@@ -186,3 +186,20 @@ test('讨论只传一次来源定位，预留请求期间取消引用会中止�
   await send()
   assert.equal(sent.length, 2)
 })
+test('无新动态时刷新容量提示，重放分片保留最近读数', async () => {
+  let idle = true
+  const run = page({
+    nextBatch: async () =>
+      idle
+        ? { project: 'p', previous: 'a', cursor: 'a', unchanged: true, capacity: '回执待落库' }
+        : { project: 'p', previous: 'a', cursor: 'c', partial: true, feed: [] },
+    ackBoard: async () => {},
+  })
+  run("project='p';confirmed='a';data={feed:[],capacity:'原读数'};feedAnchor=()=>({});paintFeed=()=>{}")
+  await run('refresh()')
+  assert.equal(run("el('capacity').textContent"), '回执待落库')
+  idle = false
+  await run('refresh()')
+  assert.equal(run('data.capacity'), '回执待落库')
+  assert.equal(run('confirmed'), 'c')
+})

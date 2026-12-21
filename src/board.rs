@@ -646,7 +646,11 @@ mod replay_tests {
         let p = project["id"].as_str().unwrap();
         let read = |after: V| json!({"cmd":"read","project":p,"body":{"after":after}});
         let first = app.call(&read(V::Null))?;
+        assert!(first["capacity"].is_string());
         let after = first["cursor"].clone();
+        let idle = app.call(&read(after.clone()))?;
+        assert_eq!(idle["unchanged"], true);
+        assert!(idle["capacity"].is_string());
         let tx = app.db.transaction()?;
         for i in 0..121 {
             emit(&tx, p, "delta", "same", &i.to_string())?;
@@ -654,6 +658,7 @@ mod replay_tests {
         tx.commit()?;
         let page = app.call(&read(after.clone()))?;
         assert_eq!(page["partial"], true);
+        assert!(page.get("capacity").is_none());
         assert_eq!(page["feed"][99]["text"], "0");
         assert_eq!(page["previous"], after);
         assert_eq!(page["more"], true);

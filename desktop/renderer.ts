@@ -49,6 +49,7 @@ type View = {
   memories: MemoryItem[]
   memoryPolicy: { rev: number; capture: number; recall: number }
   rev: number
+  capacity: string
   pilot: boolean
   paused: boolean
 }
@@ -656,6 +657,7 @@ function memoryPanel(host: HTMLElement, d: View) {
 function paint() {
   if (!data) return
   const d = data
+  el('capacity').textContent = d.capacity
   el('pilot').textContent = d.pilot ? '停止自动驾驶' : '开启自动驾驶'
   el('pilot').className = d.pilot ? 'danger' : 'primary'
   el('pause').textContent = d.paused ? '恢复项目' : '暂停项目'
@@ -719,7 +721,12 @@ async function refresh() {
         clearProjection()
         throw Error('订阅范围已变化，重新加载看板')
       }
-      if (!res.unchanged) {
+      if (res.unchanged) {
+        if (data && data.capacity !== res.capacity) {
+          data.capacity = res.capacity
+          el('capacity').textContent = res.capacity
+        }
+      } else {
         const affectsFeed = !selected || res.feed.some((x) => x.target === selected)
         if (!res.reset) res.feed = mergeFeed(res.feed, data?.feed ?? [], feedAnchor().id)
         if (res.partial && data) {

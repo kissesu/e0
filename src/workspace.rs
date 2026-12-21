@@ -261,6 +261,49 @@ fn recheck(root: &Path, db: &Db, j: &flow::Job) -> Result<()> {
     Ok(())
 }
 
+// 样例只含一个文件，逐项检查也能识别 Git 忽略的空目录和隐藏改动。
+fn reclaimable(owned: &Path) -> Result<()> {
+    let wt = owned.join("worker");
+    let common = owned.join("sample/.git");
+    let admin = common.join("worktrees/worker");
+    for path in [owned.join("hold"), admin.join("locked")] {
+        if path.try_exists()? || path.is_symlink() {
+            return Err("用户持有，归还后请重新检查".into());
+        }
+    }
+    for dir in [&common, &admin] {
+        for name in [
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+            "sequencer",
+            "index.lock",
+            "BISECT_START",
+        ] {
+            let path = dir.join(name);
+            if path.try_exists()? || path.is_symlink() {
+                return Err("冲突或操作未结束，处理后请重新检查".into());
+            }
+        }
+    }
+    for entry in fs::read_dir(&wt)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file()
+            || !matches!(entry.file_name().to_str(), Some(".git" | "layout.json"))
+        {
+            return Err("存在独有内容，保留工作区".into());
+        }
+    }
+    if fs::read(wt.join("layout.json"))? != AFTER.as_bytes()
+        || fs::read(owned.join("sample/layout.json"))? != AFTER.as_bytes()
+    {
+        return Err("交付内容变化，保留工作区".into());
+    }
+    Ok(())
+}
+
 pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     uuid::Uuid::parse_str(&j.a)?;
     if recovery && j.stage != "merge" || !recovery && j.writer.is_empty() {
@@ -274,7 +317,12 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     if matches!(j.stage.as_str(), "prepare" | "merge" | "verify") {
         recheck(root, &db, j).map_err(|e| Prerequisite(e.to_string()))?;
     }
-    let check = || j.check(&db);
+    let check = || -> Result<()> {
+        if !recovery && free(root)? < flow::FLOOR {
+            return Err("卷空间不足，停止写入".into());
+        }
+        j.check(&db)
+    };
     check()?;
     let owned = root.join(&j.a);
     let repo = owned.join("sample");
@@ -343,7 +391,9 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         if actual != *target || fs::read_to_string(owned.join("proof"))? != *target {
             return Err("交付证据不匹配".into());
         }
+        let before = free(root)?;
         if wt.try_exists()? {
+            reclaimable(&owned)?;
             clean(&wt)?;
             if head(&wt)? != *target
                 || git(&wt, &["branch", "--show-current"])? != "fix"
@@ -358,12 +408,17 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
             if creation(&owned)? != j.creation {
                 return Err(Uncertain("工作树已替换").into());
             }
+            reclaimable(&owned)?;
+            check()?;
             git(
                 &repo,
                 &["worktree", "remove", wt.to_str().ok_or("目录无效")?],
             )?;
         }
-        return Ok(json!({"head":actual}));
+        if wt.try_exists()? || wt.is_symlink() {
+            return Err(Uncertain("回收后目录仍存在").into());
+        }
+        return Ok(json!({"head":actual,"delta":free(root).ok().map(|after|after-before)}));
     }
     clean(&wt)?;
     if head(&wt)? != *target
@@ -449,4 +504,38 @@ fn bounded_layout_recheck() -> Result<()> {
             "b".into(),
         ))
     })
+}
+
+#[test]
+fn g1_hold_and_conflict() -> Result<()> {
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = env::temp_dir().join(format!("rota-g1-{}", id()));
+    fs::create_dir(&dir)?;
+    let _guard = Fixture(dir.clone());
+    fs::create_dir(dir.join("worker"))?;
+    fs::create_dir_all(dir.join("sample/.git/worktrees/worker"))?;
+    for sub in ["worker", "sample"] {
+        fs::write(dir.join(sub).join("layout.json"), AFTER)?;
+    }
+    for marker in [
+        "hold",
+        "sample/.git/worktrees/worker/locked",
+        "sample/.git/MERGE_HEAD",
+        "worker/private",
+    ] {
+        let file = dir.join(marker);
+        fs::write(&file, "保留")?;
+        assert!(reclaimable(&dir).is_err());
+        assert_eq!(fs::read_to_string(&file)?, "保留");
+        fs::remove_file(file)?;
+        reclaimable(&dir)?;
+    }
+    fs::create_dir(dir.join("worker/nested"))?;
+    assert!(reclaimable(&dir).is_err());
+    Ok(())
 }

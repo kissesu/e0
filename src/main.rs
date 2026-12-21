@@ -70,7 +70,8 @@ struct App {
     pending: confirmation::Pending,
     owner: String,
     runner: Option<analysis::Runner>,
-    worker: Option<flow::Worker>,
+    workers: Vec<flow::Worker>,
+    unsettled: Option<(flow::Job, flow::Output)>,
     db: Db,
     privacy: Db,
     drafts: Db,
@@ -144,7 +145,8 @@ impl App {
             pending: Default::default(),
             owner: id(),
             runner: None,
-            worker: None,
+            workers: vec![],
+            unsettled: None,
             db,
             privacy,
             drafts,
@@ -196,7 +198,17 @@ impl App {
         }
         if cmd == "read" {
             let tx = self.db.transaction()?;
-            let view = board::snapshot(&tx, p, body)?;
+            let mut view = board::snapshot(&tx, p, body)?;
+            // 动态分片按游标重放，不能混入实时卷读数。
+            if view["partial"] != true {
+                view["capacity"] = flow::capacity(
+                    &tx,
+                    p,
+                    workspace::free(&self.root).ok(),
+                    self.unsettled.is_some(),
+                )?
+                .into();
+            }
             tx.commit()?;
             return Ok(view);
         }
@@ -251,6 +263,14 @@ impl App {
                 cached
             });
         }
+        if self.unsettled.is_some()
+            && matches!(
+                cmd,
+                "run" | "retryCleanup" | "approve" | "permit" | "mergeOnly" | "accept"
+            )
+        {
+            return Err("执行回执尚未落库，请恢复磁盘空间后重试".into());
+        }
         if preview {
             return self
                 .pending
@@ -296,7 +316,7 @@ impl App {
             "update request set result_ref=?1 where receipt_id=?2",
             params![result.to_string(), receipt],
         )?;
-        if let Some((job, _)) = &self.worker {
+        for (job, _) in &self.workers {
             if cmd == "pause" && body["enabled"] == true {
                 job.pause(p, None);
             }
@@ -411,7 +431,7 @@ fn main() -> Result<()> {
         }
         let busy = schedule
             || analyze
-            || app.worker.is_some()
+            || (!app.workers.is_empty() && app.unsettled.is_none())
             || app.runner.is_some()
             || changes != app.db.total_changes();
         if let Ok((mut s, v)) = rx.recv_timeout(Duration::from_millis(if busy { 40 } else { 400 }))
@@ -458,7 +478,7 @@ fn main() -> Result<()> {
                 maintenance = last;
                 analyze = true;
             }
-            if schedule || app.worker.is_some() || due {
+            if schedule || (!app.workers.is_empty() && app.unsettled.is_none()) || due {
                 let before = app.db.total_changes();
                 schedule = match app.tick() {
                     Ok(()) => app.db.total_changes() != before,

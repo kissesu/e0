@@ -45,12 +45,13 @@ impl Job {
 fn completion_key(j: &Job, writer: &str, group: &str, identity: &str, pid: i64) -> String {
     hash(json!([j.a, j.c, j.creation, j.head, writer, group, identity, pid]).to_string())
 }
+#[derive(Clone)]
 pub(super) enum Failure {
     Prerequisite(String),
     Known(String),
     Unknown(String),
 }
-type Output = std::result::Result<V, Failure>;
+pub(super) type Output = std::result::Result<V, Failure>;
 pub(super) type Worker = (Job, thread::JoinHandle<Output>);
 fn jobs(db: &Db) -> Result<Vec<Job>> {
     load_jobs(db, None)
@@ -100,7 +101,7 @@ fn close(db: &Db, j: &Job) -> Result<()> {
         "update attempt set state='closed' where attempt_id=?",
         [&j.a],
     )?;
-    db.execute("delete from reservation where attempt_id=?", [&j.a])?;
+    db.execute("delete from reservation where attempt_id=?1 and not exists(select 1 from delivery where delivery_id=?1)", [&j.a])?;
     Ok(())
 }
 // 归属不明时保留预留和目录，禁止重开、重派或回收。
@@ -343,9 +344,50 @@ and (with recursive required(id) as (
  select count(*)<=32 and count(*)=count(v.delivery_id) from required r
  left join current_delivery v on v.project_id=t.project_id and v.task_id=r.id)
 and not exists(select 1 from operation where task=t.task_id and stage not in ('failed','done','held'))";
+const MIB: i64 = 1024 * 1024;
+pub(super) const FLOOR: i64 = 256 * MIB;
+const COST: i64 = 16 * MIB;
+const PROJECT: i64 = 2 * COST;
+const GLOBAL: i64 = 4 * COST;
+const LANES: usize = 2;
+
+fn reserved(db: &Db, p: &str) -> Result<(i64, i64)> {
+    Ok(db.query_row("select coalesce(sum(bytes),0),coalesce(sum(bytes) filter(where project_id=?),0) from reservation", [p],|r|Ok((r.get(0)?,r.get(1)?)))?)
+}
+pub(super) fn capacity(db: &Db, p: &str, free: Option<i64>, pending: bool) -> Result<String> {
+    let (all, local) = reserved(db, p)?;
+    let Some(free) = free else {
+        return Ok("卷空间未知，暂停派发".into());
+    };
+    let reason = if pending {
+        " · 回执待落库，暂停推进"
+    } else if free < FLOOR {
+        " · 空间不足，暂停推进"
+    } else if free.saturating_sub(all) < FLOOR + COST {
+        " · 空间不足，暂停新增"
+    } else if local > PROJECT - COST || all > GLOBAL - COST {
+        " · 预留已满"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "卷可用 {} MiB · 预留 本项目 {}/32 全局 {}/64 MiB{reason}",
+        free / MIB,
+        local / MIB,
+        all / MIB
+    ))
+}
 fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
+    let (all, local) = reserved(db, target.map_or("", |v| v.0))?;
+    if free.saturating_sub(all) < FLOOR + COST || all > GLOBAL - COST || local > PROJECT - COST {
+        if target.is_none() {
+            return Ok(());
+        }
+        return Err("可用磁盘或预留额度不足，核对占用后重试".into());
+    }
+    let room = PROJECT - COST;
     let query = format!(
-        "{AVAILABLE} and ((?1 is null and k.pilot_enabled=1) or (t.project_id=?1 and t.task_id=?2)) order by t.priority desc,t.rowid limit 1"
+        "{AVAILABLE} and (select coalesce(sum(bytes),0) from reservation where project_id=t.project_id)<={room} and ((?1 is null and k.pilot_enabled=1) or (t.project_id=?1 and t.task_id=?2)) order by t.priority desc,t.rowid limit 1"
     );
     let hit = db
         .query_row(
@@ -371,13 +413,6 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
     };
     db.execute("update dependency as d set status='verified',evidence_id=v.delivery_id,checked_rev=v.head_rev
         from current_delivery v where d.project_id=? and d.task_id=? and v.project_id=d.project_id and v.task_id=d.prerequisite_id",params![p,t])?;
-    let reserved: i64 =
-        db.query_row("select coalesce(sum(bytes),0) from reservation", [], |r| {
-            r.get(0)
-        })?;
-    if free - reserved < 256 * 1024 * 1024 {
-        return Err("可用磁盘不足，已停止派发".into());
-    }
     policy::require(db)?;
     let a = id();
     let ctl = control(db, &p)?.0;
@@ -399,8 +434,8 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
         ],
     )?;
     db.execute(
-        "insert into reservation values(?1,?2,?1,'preview',?3,16777216,?4)",
-        params![a, format!("setup-{a}"), p, expires],
+        "insert into reservation values(?1,?2,?1,'preview',?3,?5,?4)",
+        params![a, format!("setup-{a}"), p, expires, COST],
     )?;
     db.execute(
         "insert into lease values(?1,?2,?1,1,'fixture','layout',?3,null)",
@@ -499,12 +534,14 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
         return Ok(false);
     }
     let owned:bool=db.query_row("select (select max(epoch) from instance)=?1
+    and (?5='cleanup' or exists(select 1 from reservation where attempt_id=?2 and project_id=?4
+        and reservation_id=?2 and intent_id='setup-'||?2 and volume='preview' and bytes=?13))
     and not exists(select 1 from process where attempt_id=?2 and state<>'exited' and process_id<>?3)
     and (?3='' or exists(select 1 from process where process_id=?3 and attempt_id=?2 and project_id=?4 and state='running' and group_id=?11 and os_pid=?6 and start_identity=?7))
     and (?5='prepare' or exists(select 1 from workspace where workspace_id=?2 and attempt_id=?2 and project_id=?4 and path_key=?2 and repo_key=?2 and creation_id=?8 and base_ref=?9 and state='active'))
     and (?5<>'prepare' or exists(select 1 from intent where intent_id='setup-'||?2 and action='prepare' and target=?12 and outcome='pending'))
     and (?5<>'merge' or exists(select 1 from intent where intent_id=?2 and action='merge' and target=?10 and expected_state=?9 and outcome='pending'))",
-    params![j.boot,j.a,j.writer,j.p,j.stage,std::process::id(),j.identity,j.creation,j.base,j.c,j.group,j.t],|r|r.get(0))?;
+    params![j.boot,j.a,j.writer,j.p,j.stage,std::process::id(),j.identity,j.creation,j.base,j.c,j.group,j.t,COST],|r|r.get(0))?;
     if !owned {
         return Ok(false);
     }
@@ -831,6 +868,10 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
             deliver(db, j, r, build, &receipt)
         }
         "cleanup" => {
+            db.execute("delete from reservation where attempt_id=?", [a])?;
+            let delta = r["delta"]
+                .as_i64()
+                .map_or_else(|| "未知".into(), |n| format!("{n:+} 字节"));
             db.execute(
                 "update workspace set state='released' where workspace_id=?",
                 [a],
@@ -839,7 +880,10 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                 db,
                 j,
                 "done",
-                &format!("布局演练通过 · 已回收工作树 · {}", &j.head[..10]),
+                &format!(
+                    "布局演练通过 · 已回收工作树 · 卷可用变化 {delta} · {}",
+                    &j.head[..10]
+                ),
             )
         }
         _ => Err("未知阶段".into()),
@@ -934,20 +978,52 @@ impl App {
         }
         Ok(())
     }
-    pub fn tick(&mut self) -> Result<()> {
-        if self.worker.as_ref().is_some_and(|(_, h)| h.is_finished()) {
-            let (j, h) = self.worker.take().unwrap();
-            let result = h
-                .join()
-                .unwrap_or_else(|_| Err(Failure::Unknown("执行线程退出".into())));
+    // 回执留到事务提交成功。磁盘恢复只重试登记，不能再次执行副作用。
+    fn settle(&mut self) -> Result<()> {
+        if let Some((j, result)) = &self.unsettled {
             let tx = self.db.transaction()?;
-            finish(&tx, &j, result, &self.build)?;
+            finish(&tx, j, result.clone(), &self.build)?;
             tx.commit()?;
+            self.unsettled = None;
         }
-        let tx = self.db.transaction()?;
-        if self.worker.is_none() {
+        Ok(())
+    }
+    pub fn tick(&mut self) -> Result<()> {
+        self.tick_with(|root, run| {
+            workspace::run(&root, &run, false).map_err(|e| {
+                if e.is::<workspace::Prerequisite>() {
+                    Failure::Prerequisite(e.to_string())
+                } else if e.is::<workspace::Uncertain>() {
+                    Failure::Unknown(e.to_string())
+                } else {
+                    Failure::Known(e.to_string())
+                }
+            })
+        })
+    }
+
+    fn tick_with(&mut self, execute: fn(PathBuf, Job) -> Output) -> Result<()> {
+        self.settle()?;
+        while let Some(i) = self.workers.iter().position(|(_, h)| h.is_finished()) {
+            let (j, h) = self.workers.swap_remove(i);
+            self.unsettled = Some((
+                j,
+                h.join()
+                    .unwrap_or_else(|_| Err(Failure::Unknown("执行线程退出".into()))),
+            ));
+            self.settle()?;
+        }
+        let free = workspace::free(&self.root)?;
+        if free < FLOOR {
+            return Ok(());
+        }
+        for _ in self.workers.len()..LANES {
+            let tx = self.db.transaction()?;
             let mut selected = None;
             for j in jobs(&tx)? {
+                if self.workers.iter().any(|(w, _)| w.a == j.a) {
+                    continue;
+                }
                 if !idle(&tx, &j)? {
                     isolate(&tx, &j, "发现未退出的写者")?;
                     continue;
@@ -980,9 +1056,12 @@ impl App {
                 selected = Some(j);
                 break;
             }
-            if selected.is_none() && tx.query_row("select exists(select 1 from control c where pilot_enabled=1 and paused=0 and control_rev=(select max(control_rev) from control where project_id=c.project_id))",[],|r|r.get::<_,bool>(0))?{
- claim(&tx,None,workspace::free(&self.root)?)?;
- }
+            if selected.is_none() && tx.query_row(
+                "select exists(select 1 from control c where pilot_enabled=1 and paused=0
+                 and control_rev=(select max(control_rev) from control where project_id=c.project_id))",
+                [], |r|r.get::<_,bool>(0))?{
+                claim(&tx,None,free)?;
+            }
             if let Some(j) = selected.as_mut() {
                 register(&tx, j, &self.owner)?;
             }
@@ -990,23 +1069,9 @@ impl App {
             if let Some(j) = selected {
                 let root = self.root.clone();
                 let run = j.clone();
-                self.worker = Some((
-                    j,
-                    thread::spawn(move || {
-                        workspace::run(&root, &run, false).map_err(|e| {
-                            if e.is::<workspace::Prerequisite>() {
-                                Failure::Prerequisite(e.to_string())
-                            } else if e.is::<workspace::Uncertain>() {
-                                Failure::Unknown(e.to_string())
-                            } else {
-                                Failure::Known(e.to_string())
-                            }
-                        })
-                    }),
-                ))
+                self.workers
+                    .push((j, thread::spawn(move || execute(root, run))))
             }
-        } else {
-            tx.commit()?
         }
         // 研究结算失败不能回滚已经登记的执行动作。
         let tx = self.db.transaction()?;
@@ -1268,7 +1333,7 @@ mod confirmation_tests {
                 assert_eq!(audit[0]["proofMatched"], false);
                 assert_eq!(audit[0]["mainline"], "指向候选");
                 app.tick()?;
-                assert!(app.worker.is_none());
+                assert!(app.workers.is_empty());
             }
         }
         Ok(())
@@ -1282,11 +1347,11 @@ mod confirmation_tests {
         fs::rename(dir.join("owner"), dir.join("original"))?;
         fs::write(dir.join("owner"), &j.a)?;
         app.tick()?;
-        while app.worker.as_ref().is_some_and(|(_, h)| !h.is_finished()) {
+        while app.workers.iter().any(|(_, h)| !h.is_finished()) {
             thread::sleep(Duration::from_millis(5));
         }
         app.tick()?;
-        assert!(app.worker.is_none());
+        assert!(app.workers.is_empty());
         assert_eq!(
             count(
                 &app.db,
@@ -1324,7 +1389,7 @@ mod confirmation_tests {
         child.stdin.take().unwrap().write_all(b"late")?;
         assert!(child.wait()?.success());
         assert_eq!(fs::read(late)?, b"late");
-        assert!(app.worker.is_none());
+        assert!(app.workers.is_empty());
         assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
         assert_eq!(
             count(
@@ -1880,5 +1945,173 @@ mod confirmation_tests {
             assert!(jobs(&app.db)?.is_empty());
             Ok(())
         })
+    }
+
+    #[test]
+    fn g1_reserve_before_dispatch() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let t = ready(app, p, json!([]))?;
+            let tx = app.db.transaction()?;
+            assert!(claim(&tx, Some((p, t.as_str().unwrap())), 256 * 1024 * 1024).is_err());
+            assert_eq!(count(&tx, "select count(*) from reservation"), 0);
+            claim(&tx, Some((p, t.as_str().unwrap())), FLOOR + COST)?;
+            let j = jobs(&tx)?.remove(0);
+            tx.commit()?;
+            j.check(&app.db)?;
+            app.db.execute("delete from reservation", [])?;
+            assert!(j.check(&app.db).is_err());
+            Ok(())
+        })
+    }
+
+    fn g1_to_cleanup(app: &App, a: &str) -> Result<Job> {
+        for stage in ["prepare", "review", "test", "merge"] {
+            let j = jobs(&app.db)?.into_iter().find(|j| j.a == a).unwrap();
+            assert_eq!(j.stage, stage);
+            apply(
+                &app.db,
+                &j,
+                &json!({"base":"base","head":"0123456789abcdef","files":1,"verdict":"pass","before":true,"after":false}),
+                &app.build,
+            )?;
+        }
+        Ok(jobs(&app.db)?.into_iter().find(|j| j.a == a).unwrap())
+    }
+
+    #[test]
+    fn g1_batches_and_return() -> Result<()> {
+        dependency_scenario(|app, p| {
+            for _ in 0..3 {
+                for _ in 0..2 {
+                    let t = ready(app, p, json!([]))?;
+                    call(app, p, "run", json!({"id":t}))?;
+                }
+                let t = ready(app, p, json!([]))?;
+                assert!(call(app, p, "run", json!({"id":t})).is_err());
+                assert_eq!(reserved(&app.db, p)?, (PROJECT, PROJECT));
+                for job in jobs(&app.db)? {
+                    let j = g1_to_cleanup(app, &job.a)?;
+                    assert_eq!(j.stage, "cleanup");
+                    stop(&app.db, &j, "用户持有")?;
+                    assert!(reserved(&app.db, p)?.1 >= COST);
+                    f1_confirm(app, p, "retryCleanup", json!({"id":j.t,"attempt":j.a}))?;
+                    apply(
+                        &app.db,
+                        &j,
+                        &json!({"head":j.head,"delta":-100}),
+                        &app.build,
+                    )?;
+                }
+                assert_eq!(reserved(&app.db, p)?, (0, 0));
+            }
+            assert_eq!(count(&app.db, "select count(*) from delivery"), 6);
+            Ok(())
+        })
+    }
+    #[test]
+    fn g1_full_retries_receipt_only() -> Result<()> {
+        let (_root, mut app, job) = fixture()?;
+        g1_to_cleanup(&app, &job.a)?;
+        let j = dispatch(&app)?;
+        app.unsettled = Some((j.clone(), Ok(json!({"head":j.head,"delta":100}))));
+        app.db.execute_batch("create table pressure(data blob);
+            create temp trigger fill before update on main.workspace begin insert into pressure values(zeroblob(1048576)); end;
+            pragma max_page_count=1;")?;
+        let error = app.settle().unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::DiskFull)
+        );
+        assert!(app.unsettled.is_some());
+        let snapshot = call(&mut app, &j.p, "read", json!({}))?;
+        let idle = call(&mut app, &j.p, "read", json!({"after":snapshot["cursor"]}))?;
+        assert_eq!(idle["unchanged"], true);
+        assert!(idle["capacity"].as_str().unwrap().contains("回执待落库"));
+        assert_eq!(reserved(&app.db, &j.p)?.1, COST);
+        assert_eq!(jobs(&app.db)?[0].stage, "cleanup");
+        assert_eq!(
+            count(
+                &app.db,
+                "select count(*) from process where state='running'"
+            ),
+            1
+        );
+        app.db
+            .execute_batch("pragma max_page_count=100000; drop trigger fill;")?;
+        app.settle()?;
+        app.settle()?;
+        let resumed = call(&mut app, &j.p, "read", json!({"after":idle["cursor"]}))?;
+        assert!(!resumed["capacity"].as_str().unwrap().contains("回执待落库"));
+        assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
+        assert_eq!(
+            count(&app.db, "select count(*) from operation where stage='done'"),
+            1
+        );
+        assert_eq!(reserved(&app.db, &j.p)?.1, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn g1_parallel_pause_and_global_limit() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let other = call(app, "global", "project", json!({"name":"乙"}))?;
+            let q = other["id"].as_str().unwrap();
+            for project in [p, q] {
+                for _ in 0..2 {
+                    let t = ready(app, project, json!([]))?;
+                    call(app, project, "run", json!({"id":t}))?;
+                }
+            }
+            let third = call(app, "global", "project", json!({"name":"丙"}))?;
+            let r = third["id"].as_str().unwrap();
+            let t = ready(app, r, json!([]))?;
+            assert!(call(app, r, "run", json!({"id":t})).is_err());
+            assert_eq!(reserved(&app.db, r)?, (GLOBAL, 0));
+            fn receipt(_: PathBuf, j: Job) -> Output {
+                Ok(
+                    json!({"base":"base","head":if j.head.is_empty(){"0123456789abcdef"}else{&j.head},"files":1,"verdict":"pass","before":true,"after":false}),
+                )
+            }
+            call(app, p, "pause", json!({"rev":1,"enabled":true}))?;
+            for batch in 1..=2 {
+                for _ in 0..6 {
+                    app.tick_with(receipt)?;
+                    assert!(app.workers.len() <= LANES);
+                    for (_, h) in &app.workers {
+                        while !h.is_finished() {
+                            thread::yield_now()
+                        }
+                    }
+                }
+                assert_eq!(count(&app.db, "select count(*) from delivery"), 2 * batch);
+                if batch == 1 {
+                    assert_eq!(count(&app.db, "select count(*) from process"), 10);
+                    assert_eq!(reserved(&app.db, p)?, (PROJECT, PROJECT));
+                    f1_confirm(app, p, "pause", json!({"rev":2,"enabled":false}))?;
+                }
+            }
+            assert_eq!(reserved(&app.db, p)?, (0, 0));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn g1_restart_before_cleanup_requires_return() -> Result<()> {
+        let (root, app, job) = fixture()?;
+        let j = g1_to_cleanup(&app, &job.a)?;
+        drop(app);
+        let mut app = App::open(root.0.clone())?;
+        assert_eq!(reserved(&app.db, &j.p)?.1, COST);
+        assert!(jobs(&app.db)?.is_empty());
+        let body = json!({"id":j.t,"attempt":j.a});
+        f1_confirm(&mut app, &j.p, "retryCleanup", body.clone())?;
+        assert!(f1_confirm(&mut app, &j.p, "retryCleanup", body).is_err());
+        let current = jobs(&app.db)?.remove(0);
+        apply(&app.db, &current, &json!({"head":current.head}), &app.build)?;
+        assert_eq!(reserved(&app.db, &j.p)?.1, 0);
+        assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
+        Ok(())
     }
 }
