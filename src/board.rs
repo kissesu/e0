@@ -23,39 +23,111 @@ pub fn state(db: &Db, p: &str, t: &str, stage: &str, text: &str) -> Result<()> {
 pub fn control(db: &Db, p: &str) -> Result<(i64, bool, bool)> {
     Ok(db.query_row("select control_rev,pilot_enabled,paused from control where project_id=? order by control_rev desc limit 1",[p],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
 }
+// 仅当通知成功入队或整批不可见时，才越过这段已提交日志。
+pub fn notify(
+    db: &Db,
+    updates: &mpsc::SyncSender<String>,
+    sent: &mut i64,
+    grant: &mut i64,
+) -> Result<bool> {
+    let mut changed = std::collections::BTreeSet::<String>::new();
+    let mut through = *grant;
+    let mut grants=db.prepare_cached(
+        "select rev,project,exists(select 1 from board_grant old where old.project=g.project and old.rev<g.rev)
+         from board_grant g where rev>? order by rev",
+    )?;
+    let mut rs = grants.query([*grant])?;
+    while let Some(r) = rs.next()? {
+        through = r.get(0)?;
+        if r.get::<_, bool>(2)? {
+            changed.insert(r.get(1)?);
+        }
+    }
+    let mut batch = std::collections::BTreeSet::<String>::new();
+    let mut until = *sent;
+    let mut events=db.prepare_cached(
+        "select a.rowid,a.project,b.event_id is not null and exists(select 1 from readable_project where project_id=a.project)
+         from activity a left join board_event b using(project,seq) where a.rowid>? order by a.rowid",
+    )?;
+    let mut rs = events.query([*sent])?;
+    while let Some(r) = rs.next()? {
+        until = r.get(0)?;
+        if r.get::<_, bool>(2)? {
+            batch.insert(r.get(1)?);
+        }
+    }
+    if (!batch.is_empty() || !changed.is_empty())
+        && updates
+            .try_send(json!({"committed":batch,"invalidate":changed}).to_string())
+            .is_err()
+    {
+        return Ok(false);
+    }
+    *grant = through;
+    *sent = until;
+    Ok(true)
+}
+
+fn cursor_token(nonce: &str, event: &str) -> String {
+    format!("{event}{}", hash(format!("local:board:{nonce}:{event}")))
+}
+fn position(db: &Db, p: &str, token: &str) -> Result<Option<i64>> {
+    let Some(event) = token.get(..32) else {
+        return Ok(None);
+    };
+    let row=db.query_row("select seq,nonce from board_event join readable_project on project_id=project where project=?1 and event_id=?2",params![p,event],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?;
+    Ok(row.and_then(|(seq, nonce)| (cursor_token(&nonce, event) == token).then_some(seq)))
+}
+
+pub fn ack(db: &Db, p: &str, token: &str) -> Result<V> {
+    let seq = position(db, p, token)?.ok_or("订阅已失效")?;
+    let written=db.execute("insert into cursor select instance_id,'local:board',project_id,?2,rev,?3 from root,readable_project where project_id=?1
+    on conflict(instance_id,consumer_id,scope) do update set cursor_token=excluded.cursor_token,auth_rev=excluded.auth_rev,snapshot_rev=excluded.snapshot_rev
+    where cursor.auth_rev<>excluded.auth_rev or cursor.snapshot_rev<=excluded.snapshot_rev",params![p,token,seq])?;
+    if written != 1 {
+        return Err("消费位置已过期".into());
+    }
+    Ok(V::Null)
+}
+
 pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
-    let cursor: i64 = db.query_row(
-        "select coalesce(max(seq),0) from activity where project=?",
+    let nonce: String = db.query_row(
+        "select nonce from readable_project where project_id=?",
         [p],
         |r| r.get(0),
     )?;
-    let since = b["after"].as_i64().unwrap_or(-1);
-    if since == cursor {
-        return Ok(json!({"cursor":cursor,"unchanged":true}));
+    let previous = b["after"].as_str().unwrap_or_default();
+    let start = position(db, p, previous)?.unwrap_or(0);
+    let order = if start == 0 { "desc" } else { "asc" };
+    let mut feed=rows(db,&format!("select json_object('id',event_id,'type',kind,'target',subject,'text',summary,'time',created)
+        from board_event b cross join activity a using(project,seq) where b.project=?1 and b.seq>?2 order by b.seq {order} limit 101"),params![p,start])?;
+    let items = feed.as_array_mut().ok_or("动态格式错误")?;
+    let more = start > 0 && items.len() > 100;
+    items.truncate(100);
+    if start > 0 {
+        items.reverse();
     }
-    let start = if since < 0 || since > cursor || cursor - since > 100 {
-        0
-    } else {
-        since
+    let Some(first) = items.first() else {
+        return Ok(json!({"project":p,"previous":previous,"cursor":previous,"unchanged":true}));
     };
-    let feed = rows(
-        db,
-        "select json_object('id',seq,'type',kind,'target',subject,'text',summary,'time',created) from activity where project=?1 and seq>?2 order by seq desc limit 100",
-        params![p, start],
-    )?;
+    let cursor = cursor_token(&nonce, first["id"].as_str().ok_or("事件缺少标识")?);
+    let previous = (start > 0).then_some(previous);
     if start > 0
-        && feed.as_array().is_some_and(|items| {
-            items
-                .iter()
-                .all(|x| matches!(x["type"].as_str(), Some("delta" | "analysis" | "note")))
+        && items.iter().all(|x| {
+            matches!(
+                x["type"].as_str(),
+                Some("delta" | "analysis" | "note" | "tool")
+            )
         })
     {
-        return Ok(json!({"project":p,"cursor":cursor,"feed":feed,"partial":true}));
+        return Ok(
+            json!({"project":p,"previous":previous,"cursor":cursor,"more":more,"feed":feed,"partial":true}),
+        );
     }
     let (rev, pilot, paused) = control(db, p)?;
     let tasks = rows(
         db,
-        "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,'parent',(select parent_id from task_group where task_id=t.task_id and project_id=t.project_id),'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'exercise',(select protected from exercise e where e.task_id=t.task_id),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
+        "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,'parent',(select parent_id from task_group where task_id=t.task_id and project_id=t.project_id),'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'exercise',(select protected from exercise e where e.task_id=t.task_id),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x join board_event using(project,seq) where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
         params![p, start],
     )?;
     let proposals = rows(
@@ -86,7 +158,7 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     let profile:String=db.query_row("select json_object('provider',provider,'model',model,'rev',revision) from profile where project=?",[p],|r|r.get(0))?;
     let profile: V = serde_json::from_str(&profile)?;
     Ok(
-        json!({"profile":profile,"project":p,"reset":start==0,"cursor":cursor,"feed":feed,"tasks":tasks,"proposals":proposals,"goals":goals,"bot":bot,"bots":bots,"memories":memories,"rev":rev,"pilot":pilot,"paused":paused}),
+        json!({"profile":profile,"project":p,"reset":start==0,"previous":previous,"more":more,"cursor":cursor,"feed":feed,"tasks":tasks,"proposals":proposals,"goals":goals,"bot":bot,"bots":bots,"memories":memories,"rev":rev,"pilot":pilot,"paused":paused}),
     )
 }
 pub fn draft(db: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
@@ -455,4 +527,153 @@ fn bind(db: &Db, p: &str, bot: &str, enabled: bool) -> Result<()> {
             }
         ),
     )
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn replay_after_disconnect() -> Result<()> {
+        let dir = Temp(env::temp_dir().join(id()));
+        fs::create_dir(&dir.0)?;
+        let mut app = App::open(dir.0.clone())?;
+        let create =
+            || json!({"cmd":"project","project":"global","request":id(),"body":{"name":"演练"}});
+        let project = app.call(&create())?;
+        let p = project["id"].as_str().unwrap();
+        let read = |after: V| json!({"cmd":"read","project":p,"body":{"after":after}});
+        let first = app.call(&read(V::Null))?;
+        let after = first["cursor"].clone();
+        let tx = app.db.transaction()?;
+        for i in 0..121 {
+            emit(&tx, p, "delta", "same", &i.to_string())?;
+        }
+        tx.commit()?;
+        let page = app.call(&read(after.clone()))?;
+        assert_eq!(page["partial"], true);
+        assert_eq!(page["feed"][99]["text"], "0");
+        assert_eq!(page["previous"], after);
+        assert_eq!(page["more"], true);
+        drop(app);
+        let mut app = App::open(dir.0.clone())?;
+        assert_eq!(app.call(&read(after))?, page);
+        let end = app.call(&read(page["cursor"].clone()))?;
+        assert_eq!(end["feed"].as_array().unwrap().len(), 21);
+        assert_eq!(end["feed"][0]["text"], "120");
+        let ack = |cursor: &V| json!({"cmd":"ackBoard","project":p,"body":{"cursor":cursor}});
+        assert_eq!(
+            app.db
+                .query_row("select count(*) from cursor", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        app.call(&ack(&page["cursor"]))?;
+        app.call(&ack(&end["cursor"]))?;
+        app.call(&ack(&end["cursor"]))?;
+        assert!(app.call(&ack(&page["cursor"])).is_err());
+        app.call(&json!({"cmd":"create","project":p,"request":id(),"body":{"title":"新卡"}}))?;
+        let mixed = app.call(&read(end["cursor"].clone()))?;
+        assert_eq!(mixed["reset"], false);
+        assert_eq!(mixed["tasks"][0]["title"], "新卡");
+        assert_eq!(
+            app.db
+                .query_row("select cursor_token from cursor", [], |r| r
+                    .get::<_, String>(0))?,
+            end["cursor"].as_str().unwrap()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_batches_and_revocation() -> Result<()> {
+        let dir = Temp(env::temp_dir().join(id()));
+        fs::create_dir(&dir.0)?;
+        let mut app = App::open(dir.0.clone())?;
+        let create =
+            || json!({"cmd":"project","project":"global","request":id(),"body":{"name":"测试"}});
+        let project = app.call(&create())?;
+        let p = project["id"].as_str().unwrap();
+        let q = app.call(&create())?;
+        let read = |after: &V| json!({"cmd":"read","project":p,"body":{"after":after}});
+        let initial = app.call(&read(&V::Null))?;
+        let after = &initial["cursor"];
+        let (updates, rx) = mpsc::sync_channel(1);
+        let (mut sent, mut grant) = (0, 0);
+        assert!(notify(&app.db, &updates, &mut sent, &mut grant)?);
+        rx.try_recv()?;
+        let before = sent;
+        let tx = app.db.transaction()?;
+        for _ in 0..201 {
+            emit(&tx, p, "internal", "same", "不可见")?;
+        }
+        tx.commit()?;
+        assert!(notify(&app.db, &updates, &mut sent, &mut grant)?);
+        assert_eq!(sent - before, 201);
+        assert!(rx.try_recv().is_err());
+        let empty = app.call(&read(after))?;
+        assert_eq!(empty["unchanged"], true);
+        assert_eq!(&empty["cursor"], after);
+        assert!(empty.get("feed").is_none());
+        for i in 0..20 {
+            if i == 9 {
+                emit(&app.db, p, "internal", "same", "不可见")?;
+            }
+            emit(&app.db, p, "tool", "same", &format!("工具{i}"))?;
+        }
+        updates.send("占满".into())?;
+        let before = sent;
+        assert!(!notify(&app.db, &updates, &mut sent, &mut grant)?);
+        assert_eq!(sent, before);
+        rx.try_recv()?;
+        assert!(notify(&app.db, &updates, &mut sent, &mut grant)?);
+        assert_eq!(
+            serde_json::from_str::<V>(&rx.try_recv()?)?,
+            json!({"committed":[p],"invalidate":[]})
+        );
+        let page = app.call(&read(after))?;
+        assert_eq!(page["partial"], true);
+        assert!(page.get("tasks").is_none());
+        assert!(!page.to_string().contains("不可见"));
+        let items = page["feed"].as_array().unwrap();
+        assert_eq!(items.len(), 20);
+        assert_eq!(
+            items
+                .iter()
+                .map(|x| x["id"].as_str().unwrap())
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            20
+        );
+        let ack = json!({"cmd":"ackBoard","project":p,"body":{"cursor":page["cursor"]}});
+        let mut wrong = ack.clone();
+        wrong["project"] = q["id"].clone();
+        assert!(app.call(&wrong).is_err());
+        app.db
+            .execute("insert into board_grant(project,allowed) values(?,0)", [p])?;
+        emit(&app.db, p, "tool", "same", "撤权后")?;
+        assert!(notify(&app.db, &updates, &mut sent, &mut grant)?);
+        assert_eq!(
+            serde_json::from_str::<V>(&rx.try_recv()?)?,
+            json!({"committed":[],"invalidate":[p]})
+        );
+        assert!(app.call(&read(after)).is_err());
+        assert!(app.call(&ack).is_err());
+        assert!(
+            app.call(&json!({"cmd":"history","project":p,"body":{"id":"same"}}))
+                .is_err()
+        );
+        app.db
+            .execute("insert into board_grant(project,allowed) values(?,1)", [p])?;
+        assert!(app.call(&ack).is_err());
+        let reset = app.call(&read(after))?;
+        assert_eq!(reset["reset"], true);
+        assert_ne!(reset["cursor"], page["cursor"]);
+        assert!(!reset.to_string().contains("不可见"));
+        Ok(())
+    }
 }

@@ -26,24 +26,44 @@ let win: BrowserWindow | null = null,
   generation = 0
 let quitting = false,
   retries = 0
-let high = 0,
-  awaiting = 0
+// 端口只传合并后的可见变更提示。每个窗口最多保留一个未确认批次。
+let dirty = false,
+  waiting = false,
+  pulling = false
+let pending: { receipt: string; cursor: string } | undefined
+let deadline: ReturnType<typeof setTimeout> | undefined
+function arm() {
+  deadline ??= setTimeout(() => disconnect('offline'), 15000)
+}
 function flush() {
-  if (port && high > 0 && !awaiting) {
-    awaiting = high
-    port.postMessage({ project: selected, seq: high })
-  }
+  if (!port || !dirty || waiting) return
+  waiting = true
+  dirty = false
+  arm()
+  port.postMessage({ project: selected })
 }
 function closeStream() {
-  high = 0
-  awaiting = 0
+  clearTimeout(deadline)
+  deadline = undefined
+  pending = undefined
+  waiting = dirty = pulling = false
   generation++
-  port?.close()
+  const old = port
   port = undefined
   selected = ''
+  old?.close()
 }
-function report(state: string) {
-  port?.postMessage({ state })
+function disconnect(state: string) {
+  const frame = win?.webContents.mainFrame
+  closeStream()
+  if (frame?.url === pathToFileURL(file).href) frame.send('stream-state', state)
+}
+function committed(msg: { committed?: string[]; invalidate?: string[] }) {
+  if (msg.invalidate?.includes(selected)) return disconnect('revoked')
+  if (msg.committed?.includes(selected)) {
+    dirty = true
+    flush()
+  }
 }
 function launch() {
   const child = spawn(join(__dirname, '../target/debug/rotad'), [root], { stdio: 'pipe' })
@@ -56,19 +76,15 @@ function launch() {
     const msg = JSON.parse(line)
     if (msg.token) {
       auth = msg
-      report('online')
       return
     }
-    if (msg.committed?.[selected]) {
-      high = Math.max(high, msg.committed[selected])
-      flush()
-    }
+    committed(msg)
   })
   child.once('close', () => {
     if (child !== proc) return
     auth = undefined
     proc = undefined
-    report('offline')
+    if (!quitting) disconnect('offline')
     if (!quitting && retries++ < 3) setTimeout(launch, 700 * retries)
   })
 }
@@ -126,6 +142,8 @@ const commands = new Set([
   'project',
   'projects',
   'watch',
+  'nextBatch',
+  'ackBoard',
   'create',
   'read',
   'ready',
@@ -199,6 +217,9 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
     const channel = new MessageChannelMain()
     selected = project
     port = channel.port1
+    port.once('close', () => {
+      if (generation === g) disconnect('offline')
+    })
     e.senderFrame.postMessage('updates', null, [channel.port2])
     return
   }
@@ -210,6 +231,42 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   )
     throw Error('请先选择项目')
   const g = generation
+  if (cmd === 'nextBatch') {
+    if (body.after != null && (typeof body.after !== 'string' || body.after.length > 128))
+      throw Error('游标无效')
+    if (pending || pulling) throw Error('请先确认上一批动态')
+    pulling = waiting = true
+    dirty = false
+    arm()
+    try {
+      const view = (await call('read', project, { after: body.after }, request)) as { cursor: string }
+      if (g !== generation) throw Error('订阅已变化')
+      pending = { receipt: randomUUID(), cursor: view.cursor }
+      return { ...view, receipt: pending.receipt }
+    } catch (error) {
+      if (g === generation) disconnect(String(error).includes('未找到项目') ? 'revoked' : 'offline')
+      throw error
+    } finally {
+      if (g === generation) pulling = false
+    }
+  }
+  if (cmd === 'ackBoard') {
+    if (!pending || pulling || pending.receipt !== body.receipt || pending.cursor !== body.cursor)
+      throw Error('消费确认不匹配')
+    pulling = true
+    try {
+      await call(cmd, project, { cursor: pending.cursor }, request)
+      if (g !== generation) throw Error('订阅已变化')
+      pending = undefined
+      waiting = false
+      clearTimeout(deadline)
+      deadline = undefined
+      flush()
+      return
+    } finally {
+      if (g === generation) pulling = false
+    }
+  }
   const effect = effects.get(cmd)
   let proof = {}
   if (
@@ -268,14 +325,6 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   }
   const res = await call(cmd, project, body, request, proof)
   if (g !== generation) throw Error('项目已切换，已丢弃旧响应')
-  if (cmd === 'read') {
-    const cursor = (res as { cursor: number }).cursor
-    if (cursor >= awaiting) {
-      awaiting = 0
-      if (cursor >= high) high = 0
-      flush()
-    }
-  }
   return res
 })
 function windowOpen() {

@@ -1,6 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
 let port: MessagePort | undefined
 let notify: ((event: unknown) => void) | undefined
+ipcRenderer.on('stream-state', (_, state) => {
+  port?.close()
+  port = undefined
+  notify?.({ state })
+})
 ipcRenderer.on('updates', (e) => {
   port?.close()
   const next = e.ports[0]
@@ -21,6 +26,8 @@ const actions = [
   'project',
   'projects',
   'watch',
+  'nextBatch',
+  'ackBoard',
   'create',
   'read',
   'ready',

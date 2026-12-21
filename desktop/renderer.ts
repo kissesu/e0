@@ -17,11 +17,14 @@ type Task = {
   candidate: string | null
   exercise: number | null
 }
-type Feed = { id: number; type: string; text: string; time: number; target: string }
+type Feed = { id: string; type: string; text: string; time: number; target: string }
 type View = {
   profile: { provider: string | null; model: string | null; rev: number }
   partial?: boolean
-  cursor: number
+  cursor: string
+  previous: string | null
+  receipt: string
+  more?: boolean
   reset: boolean
   unchanged?: boolean
   project: string
@@ -47,6 +50,8 @@ type Command =
   | 'interrupt'
   | 'project'
   | 'watch'
+  | 'nextBatch'
+  | 'ackBoard'
   | 'projects'
   | 'create'
   | 'read'
@@ -281,6 +286,7 @@ async function renderHistory(t: Task, host: HTMLElement) {
   const origin = project
   const entries = (await bridge.history(origin, { id: t.id })) as Analysis[]
   if (!host.isConnected || selected !== t.id || origin !== project) return
+  const restore = feedAnchor()
   for (const a of entries) {
     const panel = make('article')
     panel.append(
@@ -316,18 +322,55 @@ async function renderHistory(t: Task, host: HTMLElement) {
       )
     host.append(panel)
   }
+  restore.apply()
+}
+// 滚动位置可能按设备像素取整，连续插入时补回上次未滚动的余量。
+let feedRounding: { top: number; remainder: number } | undefined
+function feedAnchor() {
+  const feed = el('feed'),
+    top = feed.scrollTop,
+    edge = feed.getBoundingClientRect().top
+  const anchor =
+    top > 0
+      ? Array.from(feed.querySelectorAll<HTMLElement>('[data-event]')).find(
+          (x) => x.getBoundingClientRect().bottom > edge,
+        )
+      : undefined
+  const id = anchor?.dataset.event
+  const remainder = feedRounding?.top === top ? feedRounding.remainder : 0
+  const offset = (anchor?.getBoundingClientRect().top ?? edge) - edge - remainder
+  return {
+    id,
+    apply() {
+      feedRounding = undefined
+      feed.scrollTop = top
+      if (!id) return
+      const same = feed.querySelector('[data-event="' + id + '"]')
+      if (!same) return
+      const target =
+        feed.scrollTop + same.getBoundingClientRect().top - feed.getBoundingClientRect().top - offset
+      feed.scrollTop = target
+      const actual = feed.scrollTop
+      if (Math.abs(target - actual) <= 1) feedRounding = { top: actual, remainder: target - actual }
+    },
+  }
+}
+function mergeFeed(batch: Feed[], old: Feed[], anchor?: string) {
+  const seen = new Set<string>()
+  const merged = batch.concat(old).filter((x) => {
+    if (seen.has(x.id)) return false
+    seen.add(x.id)
+    return true
+  })
+  const index = merged.findIndex((x) => x.id === anchor)
+  // 限定实时窗口，同时保留阅读中的旧页及其下方内容。
+  if (index >= 200) return merged.slice(0, 100).concat(merged.slice(index - 50, index + 100))
+  return merged.slice(0, 300)
 }
 function paintFeed(reset = false) {
   if (!data) return
   const feed = el('feed'),
-    top = feed.scrollTop
-  const anchor =
-    top > 10
-      ? Array.from(feed.querySelectorAll<HTMLElement>('[data-event]')).find(
-          (x) => x.getBoundingClientRect().top >= feed.getBoundingClientRect().top,
-        )
-      : null
-  const offset = anchor?.getBoundingClientRect().top ?? 0
+    anchor = feedAnchor()
   const t = tasks.get(selected)
   el('askOption').hidden = !t
   el('exit').hidden = !t
@@ -408,11 +451,10 @@ function paintFeed(reset = false) {
     a.append(line, make('p', x.text))
     feed.append(a)
   }
-  feed.scrollTop = reset ? 0 : top
-  if (anchor && !reset) {
-    const same = feed.querySelector('[data-event="' + anchor.dataset.event + '"]')
-    if (same) feed.scrollTop += same.getBoundingClientRect().top - offset
-  }
+  if (reset) {
+    feedRounding = undefined
+    feed.scrollTop = 0
+  } else anchor.apply()
 }
 function paint() {
   if (!data) return
@@ -451,41 +493,49 @@ function paint() {
   paintBoard()
   paintFeed()
 }
-let reading = false,
-  dirty = false
+let reading: number | undefined,
+  dirty = false,
+  confirmed: string | null = null
 async function refresh() {
   dirty = true
-  if (reading) return
-  reading = true
+  const g = serial,
+    p = project
+  if (reading === g) return
+  reading = g
   try {
-    while (dirty && project) {
+    while (dirty && p && g === serial) {
       dirty = false
-      const p = project,
-        g = serial
-      const res = (await bridge.read(p, { after: data?.cursor ?? -1 })) as View
-      if (p !== project || g !== serial || res.unchanged) continue
-      if (res.partial && data) {
-        const live = res.feed.filter((x) => x.type === 'delta')
-        const keep = res.feed.filter(
-          (x) => x.type !== 'delta' || live.find((y) => y.target === x.target)?.id === x.id,
-        )
-        data.feed = keep
-          .concat(
-            data.feed.filter((x) => x.type !== 'delta' || !live.some((y) => y.target === x.target)),
-          )
-          .slice(0, 100)
-        data.cursor = res.cursor
-        if (!selected || res.feed.some((x) => x.target === selected)) paintFeed()
-        continue
+      const res = (await bridge.nextBatch(p, { after: confirmed })) as View
+      if (g !== serial) return
+      if (res.project !== p || (!res.reset && res.previous !== confirmed)) throw Error('动态游标不连续')
+      if (res.reset && confirmed) {
+        clearProjection()
+        throw Error('订阅范围已变化，重新加载看板')
       }
-      if (res.reset) tasks.clear()
-      for (const item of res.tasks) tasks.set(item.id, item)
-      if (!res.reset) res.feed = res.feed.concat(data?.feed ?? []).slice(0, 100)
-      data = res
-      paint()
+      if (!res.unchanged) {
+        const affectsFeed = !selected || res.feed.some((x) => x.target === selected)
+        if (!res.reset) res.feed = mergeFeed(res.feed, data?.feed ?? [], feedAnchor().id)
+        if (res.partial && data) {
+          data.feed = res.feed
+          data.cursor = res.cursor
+          if (affectsFeed) paintFeed()
+        } else {
+          if (res.reset) tasks.clear()
+          for (const item of res.tasks) tasks.set(item.id, item)
+          data = res
+          paint()
+        }
+      }
+      await bridge.ackBoard(p, { cursor: res.cursor, receipt: res.receipt })
+      if (g !== serial) return
+      confirmed = res.cursor
+      if (res.more) dirty = true
     }
+  } catch (error) {
+    if (g === serial) retry()
+    throw error
   } finally {
-    reading = false
+    if (reading === g) reading = undefined
   }
 }
 let draftRev = 0,
@@ -581,10 +631,12 @@ async function choose(p: string) {
   }
   inp('model').value = ''
   select('provider').value = 'codex'
-  serial++
+  const g = ++serial
   selected = ''
   filter = 'active'
   project = p
+  confirmed = null
+  feedRounding = undefined
   data = undefined
   tasks.clear()
   select('projects').value = p
@@ -593,31 +645,99 @@ async function choose(p: string) {
   el('board').replaceChildren()
   el('feed').replaceChildren()
   el('bot').replaceChildren()
-  await bridge.watch(p)
+  try {
+    await bridge.watch(p)
+  } catch (error) {
+    if (g === serial) {
+      clearProjection()
+      retry()
+    }
+    throw error
+  }
+  if (g !== serial) return
   el('desk').hidden = false
+  el('desk').style.visibility = ''
   el('welcome').hidden = true
   await refresh()
-  await changeMode('task')
+  if (g === serial) await changeMode('task')
 }
 async function connect(prefer = '') {
+  const attempt = serial
   const s = (await bridge.projects('global')) as Summary
+  if (attempt !== serial) return
+  if (project && !s.projects.some((x) => x.id === project)) clearProjection()
   document.body.classList.add('connected')
   el('online').textContent = '本机服务已连接'
   el('build').textContent = '2.0.0-dev.1 · ' + s.build.slice(0, 8)
   select('projects').replaceChildren(...s.projects.map((p) => new Option(p.name, p.id)))
+  if (!prefer && data && s.projects.some((x) => x.id === project)) {
+    const g = ++serial
+    select('projects').value = project
+    await bridge.watch(project)
+    if (g !== serial) return
+    el('desk').hidden = false
+    el('welcome').hidden = true
+    await refresh()
+    if (g === serial) el('desk').style.visibility = ''
+    if (g === serial && !draftKey) await changeMode('task')
+    return
+  }
   if (s.projects.length) await choose(prefer || project || s.projects[0].id)
-  else await bridge.watch('global')
+  else {
+    await bridge.watch('global')
+    el('welcome').hidden = false
+  }
+}
+function clearProjection() {
+  el('desk').hidden = true
+  project = selected = draftKey = textBox.value = ''
+  confirmed = null
+  feedRounding = undefined
+  data = undefined
+  tasks.clear()
+  clearTimeout(draftTimer)
+  for (const id of [
+    'board',
+    'feed',
+    'bot',
+    'projects',
+    'parent',
+    'depends',
+    'goalOwner',
+    'title',
+    'sideTitle',
+    'analysisTarget',
+    'editParent',
+    'editDeps',
+    'queueTarget',
+    'toast',
+    'editError',
+    'domainError',
+    'modelError',
+    'queueError',
+  ])
+    el(id).replaceChildren()
+  document
+    .querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('dialog input,dialog textarea')
+    .forEach((x) => (x.value = ''))
+  inp('model').value = inp('search').value = ''
+  el('back').hidden = true
 }
 let reconnect = 0
 function retry() {
+  serial++
   clearTimeout(reconnect)
+  el('desk').style.visibility = 'hidden'
+  el('back').hidden = true
+  document.querySelectorAll('dialog[open]').forEach((x) => (x as HTMLDialogElement).close())
   document.body.classList.remove('connected')
   el('online').textContent = '本机服务未连接 · 正在重试'
   reconnect = window.setTimeout(() => connect().catch(retry), 900)
 }
 bridge.onChange((msg) => {
-  if (msg.state === 'offline') retry()
-  else if (msg.project === project) refresh().catch(() => retry())
+  if (msg.state === 'revoked') clearProjection()
+  if (msg.state === 'offline' || msg.state === 'revoked') retry()
+  else if (msg.project === project) refresh().catch(fail)
 })
 el('newProject').onsubmit = async (e) => {
   e.preventDefault()

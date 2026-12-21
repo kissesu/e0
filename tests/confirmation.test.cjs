@@ -7,10 +7,12 @@ const vm = require('node:vm')
 // 加载实际桥与主进程处理器，替换窗口、原生对话框和套接字边界。
 function harness() {
   let handle, api
+  const stream = { messages: [], states: [], ports: [] }
   const calls = [],
     dialogs = []
   const frame = {
     postMessage() {},
+    send: (_, state) => stream.states.push(state),
     url: require('node:url').pathToFileURL(__dirname + '/../desktop/index.html').href,
   }
   const sender = { mainFrame: frame }
@@ -23,7 +25,20 @@ function harness() {
       quit() {},
     },
     MessageChannelMain: class {
-      port1 = { close() {} }
+      port1 = {
+        close() {
+          this.closed = true
+        },
+        once(_, fn) {
+          this.drop = fn
+        },
+        postMessage(msg) {
+          stream.messages.push(msg)
+        },
+      }
+      constructor() {
+        stream.ports.push(this.port1)
+      }
       port2 = {}
     },
     ipcMain: { handle: (_, fn) => (handle = fn) },
@@ -47,19 +62,30 @@ function harness() {
       sender,
       calls,
       AbortController,
-      setTimeout,
-      clearTimeout,
+      stream,
+      setTimeout(fn, ms) {
+        stream.timeout = fn
+        stream.ms = ms
+        return 1
+      },
+      clearTimeout() {
+        stream.timeout = undefined
+      },
     })
   }
   load(
     'main',
     `
  win={webContents:sender}; selected='p'; port={close(){}};auth={owner:'owner'};
- call=async (...args)=>{calls.push(args);return args[4]?.preview? {ticket:'private',detail:'项目甲 任务乙'}:{receipt:'ok'}}
+ stream.commit=committed
+ call=async (...args)=>{calls.push(args);
+ if(args[0]==='projects')return {projects:[{id:'p'}]}
+ if(args[0]==='read')return {project:'p',cursor:'c'}
+ return args[4]?.preview? {ticket:'private',detail:'项目甲 任务乙'}:{receipt:'ok'}}
  `,
   )
   load('preload')
-  return { api, calls, dialogs, handle, sender }
+  return { api, calls, dialogs, handle, sender, stream }
 }
 test('页面直接调用不能自行批准', async () => {
   const { api, calls } = harness()
@@ -110,4 +136,48 @@ test('订阅切换使正在显示的确认失效', async () => {
   dialogs[0].resolve({ response: 2 })
   await assert.rejects(pending, /已变化/)
   assert.equal(calls.length, 1)
+})
+
+test('慢窗口仅存一批，普通读取和冒认不放行，超时后旧确认无效', async () => {
+  const { api, stream, calls } = harness()
+  await api.watch('p')
+  stream.commit({ committed: ['q'] })
+  assert.equal(stream.messages.length, 0)
+  stream.commit({ committed: ['p'] })
+  const batch = await api.nextBatch('p')
+  for (let i = 0; i < 10000; i++) stream.commit({ committed: ['p'] })
+  await api.read('p')
+  await assert.rejects(api.nextBatch('p'), /上一批/)
+  await assert.rejects(api.ackBoard('p', { cursor: 'c', receipt: '假' }), /不匹配/)
+  assert.equal(stream.messages.length, 1)
+  assert.deepEqual(Object.keys(stream.messages[0]), ['project'])
+  assert.equal(calls.filter((x) => x[0] === 'ackBoard').length, 0)
+  await api.ackBoard('p', batch)
+  assert.equal(stream.messages.length, 2)
+  const stale = await api.nextBatch('p')
+  assert.equal(stream.ms, 15000)
+  stream.timeout()
+  assert.equal(stream.ports[0].closed, true)
+  assert.deepEqual(stream.states, ['offline'])
+  await api.watch('p')
+  await assert.rejects(api.ackBoard('p', stale), /不匹配/)
+  stream.ports[0].drop()
+  stream.ports[1].drop()
+  await assert.rejects(api.read('p'), /选择项目/)
+  assert.deepEqual(stream.states, ['offline', 'offline'])
+})
+test('确认期间撤权先于更新，旧端口、待确认操作和在途批次同时失效', async () => {
+  const { api, stream, dialogs, calls } = harness()
+  await api.watch('p')
+  const batch = await api.nextBatch('p')
+  const pending = api.approve('p', target)
+  await nextTurn()
+  stream.commit({ invalidate: ['p'], committed: ['p'] })
+  dialogs[0].resolve({ response: 2 })
+  await assert.rejects(pending, /已变化/)
+  await assert.rejects(api.ackBoard('p', batch), /选择项目/)
+  assert.equal(stream.messages.length, 0)
+  assert.equal(stream.ports[0].closed, true)
+  assert.deepEqual(stream.states, ['revoked'])
+  assert.equal(calls.filter((x) => x[0] === 'approve').length, 1)
 })

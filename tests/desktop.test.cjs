@@ -180,3 +180,49 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
   })
   assert.deepEqual(ids, [original])
 })
+
+test('实时动态超过百条，正在阅读的条目保留像素位置', { timeout: 45000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-b2-'))
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    timeout: 14000,
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(10000)
+  await page.getByText('本机服务已连接').waitFor()
+  await page.fill('#name', '阅读演练')
+  await page.getByRole('button', { name: '创建项目', exact: true }).click()
+  await page.getByPlaceholder('输入任务标题').waitFor()
+  const notes = async (start, end) => {
+    await page.evaluate(
+      async ([first, last]) => {
+        const p = document.querySelector('#projects').value
+        for (let i = first; i <= last; i++) await window.rota.note(p, { text: '动态样本 ' + i })
+      },
+      [start, end],
+    )
+    await page.getByText('动态样本 ' + end, { exact: true }).waitFor()
+  }
+  await notes(1, 35)
+  const position = await page.evaluate(() => {
+    const feed = document.querySelector('#feed')
+    const event = feed.querySelectorAll('[data-event]')[18]
+    feed.scrollTop += event.getBoundingClientRect().top - feed.getBoundingClientRect().top + 8
+    return { id: event.dataset.event, top: event.getBoundingClientRect().top }
+  })
+  await notes(36, 145)
+  const anchor = page.locator('[data-event="' + position.id + '"]')
+  assert.equal(await anchor.count(), 1)
+  assert.ok(Math.abs((await anchor.evaluate((x) => x.getBoundingClientRect().top)) - position.top) <= 1)
+})

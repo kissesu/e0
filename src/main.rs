@@ -96,6 +96,7 @@ impl App {
         )?;
         db.execute_batch(include_str!("../schema/dependencies.sql"))?;
         db.execute_batch(include_str!("../schema/pending.sql"))?;
+        db.execute_batch(include_str!("../schema/board.sql"))?;
         let privacy = dbfile(
             &root.join("privacy.db"),
             include_str!("../schema/privacy.sql"),
@@ -183,7 +184,7 @@ impl App {
         let p = field(v, "project", 80)?;
         if p != "global"
             && !self.db.query_row(
-                "select exists(select 1 from project where project_id=?)",
+                "select exists(select 1 from readable_project where project_id=?)",
                 [p],
                 |r| r.get::<_, bool>(0),
             )?
@@ -193,7 +194,7 @@ impl App {
         let body = &v["body"];
         if cmd == "projects" {
             return Ok(
-                json!({"projects":rows(&self.db,"select json_object('id',project_id,'name',display_name) from project order by rowid",[])?, "build":self.build,"epoch":self.epoch,"instance":self.instance}),
+                json!({"projects":rows(&self.db,"select json_object('id',project_id,'name',display_name) from readable_project order by rev",[])?, "build":self.build,"epoch":self.epoch,"instance":self.instance}),
             );
         }
         if matches!(cmd, "reserveSubmission" | "ackSubmission") {
@@ -209,7 +210,13 @@ impl App {
             return analysis::history(&self.db, p, field(body, "id", 64)?);
         }
         if cmd == "read" {
-            return board::snapshot(&self.db, p, body);
+            let tx = self.db.transaction()?;
+            let view = board::snapshot(&tx, p, body)?;
+            tx.commit()?;
+            return Ok(view);
+        }
+        if cmd == "ackBoard" {
+            return board::ack(&self.db, p, field(body, "cursor", 128)?);
         }
         if cmd == "draft" || cmd == "saveDraft" {
             let mut draft = board::draft(&self.drafts, p, cmd, body)?;
@@ -381,6 +388,11 @@ fn main() -> Result<()> {
             .query_row("select coalesce(max(rowid),0) from activity", [], |r| {
                 r.get(0)
             })?;
+    let mut grant: i64 =
+        app.db
+            .query_row("select coalesce(max(rev),0) from board_grant", [], |r| {
+                r.get(0)
+            })?;
     let mut last = std::time::Instant::now();
     let mut maintenance = last;
     let mut schedule = true;
@@ -414,9 +426,9 @@ fn main() -> Result<()> {
                             analyze = true;
                         }
                         Some(
-                            "read" | "history" | "evidence" | "projects" | "draft" | "saveDraft"
-                            | "reserveSubmission" | "ackSubmission" | "note" | "profile"
-                            | "remember" | "forget",
+                            "read" | "ackBoard" | "history" | "evidence" | "projects" | "draft"
+                            | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
+                            | "profile" | "remember" | "forget",
                         ) => {}
                         _ => schedule = true,
                     }
@@ -428,24 +440,7 @@ fn main() -> Result<()> {
         }
         if app.db.total_changes() != changes {
             let current = app.db.total_changes();
-            let mut batch = std::collections::BTreeMap::<String, i64>::new();
-            let mut until = sent;
-            {
-                let mut st = app.db.prepare_cached(
-                    "select rowid,project,seq from activity where rowid>? order by rowid",
-                )?;
-                let mut rs = st.query([sent])?;
-                while let Some(r) = rs.next()? {
-                    until = r.get(0)?;
-                    batch.insert(r.get(1)?, r.get(2)?);
-                }
-            }
-            if batch.is_empty()
-                || updates
-                    .try_send(json!({"committed":batch}).to_string())
-                    .is_ok()
-            {
-                sent = until;
+            if board::notify(&app.db, &updates, &mut sent, &mut grant)? {
                 changes = current;
             }
         }
