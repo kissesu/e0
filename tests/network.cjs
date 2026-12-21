@@ -61,6 +61,18 @@ test(
     try {
       await page.getByText('本机服务已连接').waitFor()
       await create('神经网络实验室')
+      // 旧窗口可能记着切换过的视图，重载后也只加载神经网络。
+      await page.evaluate(() =>
+        sessionStorage.setItem('rota.view.' + document.querySelector('#projects').value, 'manage'),
+      )
+      await page.reload()
+      await page.locator('#desk.neural #neuralEmpty').waitFor()
+      assert.equal(
+        await page
+          .locator('#adminMode, #board, #sessionTower, #meshToggle, script[src="mesh.js"]')
+          .count(),
+        0,
+      )
       await shot('empty')
       const sky = page.locator('#sky')
       assert.ok(
@@ -74,7 +86,7 @@ test(
       )
       const backdrop = original.split('\n')[302].replace('body.atlas #view', '#neuralViewport')
       assert.ok(fs.readFileSync('dist/network.css', 'utf8').includes(backdrop))
-      assert.equal(await page.locator('.tower:visible,#board:visible,.side:visible').count(), 0)
+      assert.equal(await page.locator('#searchResults:visible,.side:visible').count(), 0)
       await page.fill('#text', '恢复离线消息')
       await page.check('#sample')
       await page.check('#protected')
@@ -144,7 +156,7 @@ test(
         .waitFor()
       await page.click('#meter')
       await page.fill('#search', '重传附件')
-      await page.locator('#board .card').click()
+      await page.locator('#searchResults .taskResult').click()
       await page.locator('#feed article h3', { hasText: '重传失败的附件' }).waitFor()
       assert.equal(await page.locator('#neuralLabels [data-task="' + ids[1] + '"].task').count(), 0)
       await page.keyboard.press('Escape')
@@ -189,6 +201,9 @@ test(
       await page.mouse.click(cx, cy)
       await page.locator('#feed article h3', { hasText: '视野外的微光点' }).waitFor()
       await click('关闭详情')
+      await page.click('#add')
+      await click('返回项目')
+      await page.locator('#desk.neural #neuralViewport[data-tasks="5"]').waitFor()
       await page.click('#add')
       await create('空白项目')
       assert.equal(await page.locator('#neuralLabels .task').count(), 0)

@@ -15,7 +15,6 @@ function stage(resources, service, dist) {
   for (const asset of [
     'main.js',
     'preload.js',
-    'mesh.js',
     'network.js',
     'workspace.js',
     'network.css',

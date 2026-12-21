@@ -8,7 +8,7 @@ async function findTask(page, query) {
   await page.locator('#send:enabled').waitFor()
   await page.click('#search')
   await page.fill('#search', query)
-  const results = page.locator('#desk.neural[data-pane="search"] #board .card')
+  const results = page.locator('#desk.neural[data-pane="search"] #searchResults .taskResult')
   await results.first().waitFor()
   return results
 }
@@ -201,7 +201,7 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     assert.deepEqual(await app.evaluate(() => globalThis.decisions), [
       '仅允许测试当前样例候选，不授权合入',
       '批准当前样例快进合入与签收，随后检查回收',
-      '开启自动驾驶，自动推进本项目的隔离演练待办',
+      '开启自主运行，自动推进本项目的隔离演练待办',
     ])
     assert.deepEqual(errors, [])
   } catch (err) {
@@ -298,10 +298,10 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
   await page.getByText('本机服务已连接').waitFor({ timeout: 14000 })
   await page.locator('#neuralViewport[data-tasks="3"]').waitFor()
   await page.click('#search')
-  await page.locator('.card', { hasText: '未确认的卡' }).waitFor()
+  await page.locator('.taskResult', { hasText: '未确认的卡' }).waitFor()
   await page.waitForFunction(() => document.querySelector('#text').value === '重载前最后一次输入')
-  assert.equal(await page.locator('.card').count(), 3)
-  assert.equal(await page.locator('.card', { hasText: '未确认的卡' }).count(), 1)
+  assert.equal(await page.locator('.taskResult').count(), 3)
+  assert.equal(await page.locator('.taskResult', { hasText: '未确认的卡' }).count(), 1)
 })
 
 test('实时动态超过百条，正在阅读的条目保留像素位置', { timeout: 45000 }, async (t) => {
@@ -446,9 +446,9 @@ test(
     await page.fill('#text', '阅读样本')
     await click('创建任务')
     await findTask(page, '阅读样本')
-    const number = await page.locator('.card .code').innerText()
+    const number = await page.locator('.taskResult .code').innerText()
     await page.fill('#search', number)
-    await page.locator('.card').click()
+    await page.locator('.taskResult').click()
     await page.getByRole('button', { name: '混合消息演练' }).waitFor()
     await page.locator('#text').evaluate((box) => {
       const dt = new DataTransfer()
@@ -720,7 +720,7 @@ test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, 
   await page.fill('#text', '隔离观察')
   await click('创建任务')
   const card = await findTask(page, '隔离观察')
-  const task = await card.getAttribute('data-mesh-task')
+  const task = await card.getAttribute('data-task-ids')
   assert.ok(task)
   await card.click()
   await app.evaluate(({ app, dialog }) => {
@@ -758,7 +758,7 @@ test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, 
   assert.equal(approvals, 1)
   assert.equal(windows.length, 1)
   assert.equal(await readings.count(), 1)
-  assert.equal(await readings.locator('..').getAttribute('data-mesh-task'), task)
+  assert.equal(await readings.locator('..').getAttribute('data-task-ids'), task)
   const text = await readings.innerText()
   assert.ok(
     text.startsWith(

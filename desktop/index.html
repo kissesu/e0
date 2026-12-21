@@ -48,11 +48,11 @@
               创建项目
             </button>
           </form>
-          <button id="back" hidden>返回看板</button>
+          <button id="back" hidden>返回项目</button>
         </div>
       </div>
     </main>
-    <div id="desk" hidden>
+    <div id="desk" class="neural" hidden>
       <aside>
         <div class="brand">
           <svg viewBox="0 0 32 32" width="29" height="29">
@@ -147,29 +147,6 @@
             >活动记录
           </button>
         </nav>
-        <div id="inbox" hidden></div>
-        <nav id="filters"></nav>
-        <section class="tower">
-          <div class="row">
-            <strong>会话塔</strong><small id="sessionCount"></small>
-            <div class="spacer"></div>
-            <button id="meshToggle" aria-pressed="true" aria-label="执行连线" title="显示或隐藏执行连线">
-              <svg
-                width="19"
-                height="19"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-              >
-                <circle cx="5" cy="17" r="2.7" />
-                <circle cx="19" cy="7" r="2.7" />
-                <path d="M8 17C16 17 8 7 16 7" />
-              </svg>
-            </button>
-          </div>
-          <div id="sessionTower"></div>
-        </section>
         <div id="bot"></div>
         <div class="spacer"></div>
         <div id="netTotals">
@@ -179,10 +156,9 @@
             今日用量<span id="tokenTotal"></span><small id="estimated"></small>
           </button>
         </div>
-        <button id="adminMode" hidden>任务管理</button><button id="openPrefs">应用与项目设置</button>
+        <button id="openPrefs">应用与项目设置</button>
         <button id="settings">分析模型设置</button>
         <div class="foot" id="capacity"></div>
-        <div class="foot" id="build"></div>
       </aside>
       <section class="work">
         <div id="neuralHost" hidden>
@@ -349,22 +325,21 @@
         </div>
 
         <div class="top">
-          <h2 id="title"></h2>
-          <div class="spacer"></div>
+          <input
+            id="search"
+            type="search"
+            aria-label="搜索任务"
+            placeholder="搜索标题、编号或内容　⌘ K"
+          />
           <button id="pause"></button><button class="primary" id="pilot"></button>
         </div>
-        <div class="bar">
-          <strong>任务看板</strong><span id="count"></span>
-          <div class="spacer"></div>
-          <input id="search" type="search" placeholder="搜索标题、编号或内容　⌘ K" />
-        </div>
-        <div id="board"></div>
+        <div id="searchResults" aria-label="任务搜索结果"></div>
       </section>
       <section class="side">
         <div class="bar">
           <i></i><strong id="sideTitle">实时动态</strong>
           <div class="spacer"></div>
-          <button id="exit" hidden>返回动态</button
+          <button id="exit" hidden>全部动态</button
           ><button id="closePane" aria-label="关闭详情">
             <svg
               aria-hidden="true"
@@ -489,7 +464,7 @@
         日常使用只需能访问所选项目。访问失败时，请检查所选目录及系统设置中的「隐私与安全性 →
         文件与文件夹」。无需完全磁盘访问、应用管理或输入监控。
       </p>
-      <p>通知与登录项由系统管理。以下两项仅供排查跨应用采集，未授权不影响看板。</p>
+      <p>通知与登录项由系统管理。以下两项仅供排查跨应用采集，未授权不影响神经网络工作区。</p>
       <button id="checkMac">只读检查系统状态</button>
       <p id="macResult" role="status"></p>
     </dialog>
@@ -641,7 +616,6 @@
     </dialog>
     <script src="network.js"></script>
     <script src="workspace.js"></script>
-    <script src="mesh.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

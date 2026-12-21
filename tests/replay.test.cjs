@@ -8,6 +8,7 @@ const js = ts.transpile(require('node:fs').readFileSync('desktop/renderer.ts', '
 function page(bridge = {}, feed = { replaceChildren() {} }) {
   const nodes = { feed, desk: { style: {} } }
   const context = vm.createContext({
+    installWorkspace: () => ({ start() {}, reset() {}, update() {}, close() {} }),
     window: {
       rota: { projects: () => new Promise(() => {}), onChange() {}, ...bridge },
       addEventListener() {},
@@ -210,6 +211,16 @@ test('跨状态搜索优先精确编号，详情与工种可定位原卡', () =>
   )
   assert.equal(run("searchBoard([...tasks.values()],'R2-001')[0].n"), 1)
   assert.equal(run("searchBoard([...tasks.values()],'等查前端')[0].n"), 1)
+})
+test('神经网络搜索覆盖执行中和待处理的任务，空搜索只列未完成项', () => {
+  const run = page()
+  run(
+    "const sample = [{n:1, status:'running',stage:'executing'},{n:2,status:'merging',stage:'approve'},{n:3,status:'delivered',stage:'done'}]",
+  )
+  assert.equal(run("searchBoard(sample,'执行中').length"), 2)
+  assert.equal(run("searchBoard(sample,'需要处理')[0].n"), 2)
+  assert.equal(run("searchBoard(sample,'已交付')[0].n"), 3)
+  assert.equal(run("searchBoard(sample,'').length"), 2)
 })
 test('混合粘贴保留文本和媒体顺序，超限整批拒绝', async () => {
   const run = page()

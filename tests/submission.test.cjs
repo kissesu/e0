@@ -12,6 +12,7 @@ function page(rota, kind, project) {
   const el = (id) =>
     (nodes[id] ??= { value: '', checked: false, selectedOptions: [], options: [], focus() {} })
   const ctx = vm.createContext({
+    installWorkspace: () => ({ start() {}, reset() {}, update() {}, close() {} }),
     window: { rota, addEventListener() {}, setTimeout() {} },
     document: {
       body: { dataset: {} },

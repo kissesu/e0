@@ -83,10 +83,8 @@ type View = {
 }
 let isolatedWindow = false
 type Summary = {
-  desktop: string
   isolated?: boolean
   projects: { id: string; name: string }[]
-  build: string
   epoch: number
 }
 type Command =
@@ -203,7 +201,6 @@ function fail(e: unknown) {
   toast(String(e).split('Error: ').at(-1) ?? '操作未完成')
 }
 let project = '',
-  filter = 'active',
   selected = '',
   data: View | undefined,
   serial = 0
@@ -232,24 +229,9 @@ const labels: Record<string, string> = {
   failed: '已中止',
   blocked: '前置已重开',
 }
-const filters: Record<string, string> = {
-  active: '所有未完成',
-  pending: '待定',
-  ready: '待办',
-  running: '执行中',
-  attention: '需要处理',
-  delivered: '已交付',
-}
 const needs = (t: Task) =>
   ['permit', 'tested', 'approve', 'accept', 'failed', 'blocked', 'held', 'isolated'].includes(t.stage)
-const match = (t: Task, k: string) =>
-  k === 'active'
-    ? t.status !== 'delivered'
-    : k === 'attention'
-      ? needs(t)
-      : k === 'running'
-        ? ['merging', 'running'].includes(t.status)
-        : t.status === k
+const running = (t: Task) => ['merging', 'running'].includes(t.status)
 const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
 const numberOf = (n: number) => 'R2-' + String(n).padStart(3, '0')
 const waitingDecision = (t: Task) => ['permit', 'tested', 'approve', 'accept'].includes(t.stage)
@@ -258,11 +240,11 @@ async function openCard(t: Task) {
   if (tasks.get(t.id) !== t) return
   selected = t.id
   paintBoard()
-  neural?.card()
+  neural.card()
   paintFeed(true)
 }
 function searchBoard(list: Task[], q: string) {
-  if (!q) return list.filter((t) => match(t, filter))
+  if (!q) return list.filter((t) => t.status !== 'delivered')
   const exact = /^(?:r2-)?(\d+)$/i.exec(q)
   const rank = (t: Task) => Number(!!exact && t.n === Number(exact[1]))
   return list
@@ -275,6 +257,8 @@ function searchBoard(list: Task[], q: string) {
         t.detail,
         numberOf(t.n),
         labels[t.stage],
+        running(t) ? '执行中' : '',
+        needs(t) ? '需要处理' : '',
         t.bot ? 'Bot 提案' : '手动建卡',
         t.exercise === null ? '' : t.exercise ? '保护演练' : '布局演练',
         t.priority === 3 ? '紧急' : t.priority === 2 ? '优先' : '',
@@ -288,7 +272,6 @@ function searchBoard(list: Task[], q: string) {
     .sort((a, b) => rank(b) - rank(a))
 }
 
-// 会话塔按已投递的回合及当前执行绑定分组。分析与写者不能相互冒认。
 type RouteSource = {
   session: string
   turn: string
@@ -297,249 +280,59 @@ type RouteSource = {
   provider: string
   attempt?: string
 }
-type TowerEntry = {
-  source: string
-  provider: string
-  role: string
-  tasks: Set<string>
-  state: MeshState
-}
-const sessionColor = (provider: string) =>
-  provider === 'claude' ? '#c5a5ff' : provider === 'codex' ? '#62e5c5' : '#89b9ff'
-function phase(t: Task): MeshState {
+function phase(t: Task) {
   if (['blocked', 'failed', 'held', 'isolated'].includes(t.stage)) return 'blocked'
   if (waitingDecision(t)) return 'waiting'
   if (['review', 'test', 'verify', 'checking', 'textTest'].includes(t.stage)) return 'review'
   if (t.stage === 'done') return 'done'
-  return match(t, 'running') ? 'active' : 'idle'
+  return running(t) ? 'active' : 'idle'
 }
-function turnPhase(state: string): MeshState {
-  if (['sending', 'accepted', 'running'].includes(state)) return 'active'
-  if (['interrupted', 'reconciling', 'unknown', 'failed'].includes(state)) return 'blocked'
-  return state === 'queued' ? 'waiting' : 'idle'
+const neural = installWorkspace()
+function orderedTasks() {
+  return Array.from(tasks.values()).sort((a, b) => b.priority - a.priority || a.n - b.n)
 }
-let sessionNodes: MeshNode[] = []
-function paintTower() {
-  const host = el('sessionTower')
-  const groups = new Map<string, TowerEntry>()
-  function record(source: string, provider: string, role: string, t: Task, state: MeshState) {
-    const prior = groups.get(source)
-    if (prior) {
-      prior.tasks.add(t.id)
-      if (state === 'active' && prior.state === 'waiting') prior.state = state
-      return
-    }
-    groups.set(source, { source, provider, role, tasks: new Set([t.id]), state })
-  }
-  for (const t of tasks.values()) {
-    if (t.executor) record(t.executor.session, t.executor.provider, 'executor', t, phase(t))
-    else if (t.attempt) record('job:' + t.attempt, 'system', 'operation', t, phase(t))
-  }
-  const turns = new Set<string>()
-  for (const item of data?.feed ?? []) {
-    const source = item.source,
-      t = tasks.get(item.target)
-    if (!t || !source || turns.has(source.turn)) continue
-    turns.add(source.turn)
-    if (source.attempt && source.attempt !== t.attempt) continue
-    const state = turnPhase(source.state)
-    if (state === 'idle') continue
-    record(source.session, source.provider, source.role, t, state)
-  }
-  const entries = [...groups.values()]
-  const signature = JSON.stringify([
-    project,
-    entries.map((g) => [g.source, g.provider, g.role, g.state, [...g.tasks]]),
-  ])
-  if (host.dataset.key === signature) return
-  host.dataset.key = signature
-  host.replaceChildren()
-  sessionNodes = []
-  for (const g of entries) {
-    const ids = [...g.tasks]
-    const label =
-      g.provider === 'system'
-        ? '调度器'
-        : g.provider === 'claude'
-          ? 'Claude'
-          : g.provider === 'codex'
-            ? 'Codex'
-            : g.provider
-    const role =
-      g.role === 'analysis'
-        ? '分析'
-        : g.role === 'simulation'
-          ? '演练'
-          : g.role === 'operation'
-            ? '任务'
-            : '执行'
-    const state = {
-      active: '进行中',
-      waiting: '等待中',
-      review: '复核中',
-      blocked: '需处理',
-      idle: '空闲',
-      done: '已完成',
-    }[g.state]
-    const entry = button(
-      '',
-      () => {
-        const id = ids.find((k) => tasks.has(k))
-        if (!id) return
-        const t = tasks.get(id)!
-        if (!searchBoard([t], inp('search').value.trim().toLowerCase().replace(/\s+/g, '')).length) {
-          inp('search').value = ''
-          filter = t.status === 'delivered' ? 'delivered' : 'active'
-        }
-        return openCard(t).then(() =>
-          el('board').querySelector<HTMLElement>('.selected')?.scrollIntoView({ block: 'nearest' }),
-        )
-      },
-      'session-node',
-    )
-    entry.dataset.phase = g.state
-    entry.dataset.provider = g.provider
-    const marker = make('i')
-    const name = make('strong', label + ' · ' + role)
-    const caption = make('small', ids.map((id) => numberOf(tasks.get(id)!.n)).join('、') + ' · ' + state)
-    entry.append(marker, name, caption)
-    host.append(entry)
-    sessionNodes.push({
-      el: entry,
-      id: 's:' + g.source,
-      source: g.source,
-      tasks: ids,
-      state: g.state,
-      color: sessionColor(g.provider),
-    })
-  }
-  if (!entries.length) host.append(make('small', '暂无活动会话'))
-  el('sessionCount').textContent = String(entries.length)
-}
-function meshView(): MeshView {
-  const sessions = sessionNodes
-  const cards: MeshNode[] = []
-  for (const el of document.querySelectorAll<HTMLElement>('#board [data-mesh-task]')) {
-    const id = el.dataset.meshTask!,
-      t = tasks.get(id)
-    if (!t) continue
-    cards.push({ el, id, tasks: [id], state: phase(t), color: sessionColor(t.executor?.provider ?? '') })
-  }
-  const byEvent = new Map(data?.feed.map((x) => [x.id, x]))
-  const latest = new Set<string>()
-  const live = new Set<string>()
-  for (const item of byEvent.values()) {
-    if (!item.source || latest.has(item.source.session)) continue
-    latest.add(item.source.session)
-    live.add(item.id)
-  }
-  const events: MeshNode[] = []
-  for (const el of document.querySelectorAll<HTMLElement>('#feed [data-event]')) {
-    const item = byEvent.get(el.dataset.event!)
-    if (!item || !el.dataset.meshTask) continue
-    const src = item.source
-    events.push({
-      el,
-      id: item.id,
-      tasks: el.dataset.meshTask.split(' '),
-      inset: 10,
-      port: 35,
-      source: src?.session,
-      color: src && sessionColor(src.provider),
-      state: src && live.has(item.id) ? turnPhase(src.state) : 'idle',
-    })
-  }
-  return {
-    project: el('desk').style.visibility === 'hidden' ? '' : project,
-    cards,
-    sessions,
-    events,
-    selected,
-    knownIds: byEvent.keys(),
-    paused: data?.paused,
-  }
-}
-const mesh =
-  typeof installExecutionMesh === 'function'
-    ? installExecutionMesh(el('desk'), el('board'), el('sessionTower'), el('feed'), meshView)
-    : null
-if (mesh) {
-  const toggle = el('meshToggle')
-  toggle.onclick = () => {
-    const enabled = toggle.getAttribute('aria-pressed') !== 'true'
-    toggle.setAttribute('aria-pressed', String(enabled))
-    mesh.setEnabled(enabled)
-  }
-}
-
-const neural = typeof installWorkspace === 'function' ? installWorkspace() : null
-function paintBoard() {
-  neural?.update()
-  if (mesh && !neural?.visible) {
-    paintTower()
-    mesh.invalidate()
-  }
-  const list = Array.from(tasks.values()).sort((a, b) => b.priority - a.priority || a.n - b.n)
-  const nav = el('filters')
-  nav.replaceChildren()
-  for (const [key, label] of Object.entries(filters)) {
-    const n = button(
-      label,
-      () => {
-        filter = key
-        paintBoard()
-      },
-      key === filter ? 'active' : '',
-    )
-    n.append(make('small', String(list.filter((t) => match(t, key)).length)))
-    nav.append(n)
-  }
+function paintSearch(list?: Task[]) {
+  if (el('desk').dataset.pane !== 'search') return
   const q = inp('search').value.toLowerCase().replace(/\s+/g, '')
-  const visible = searchBoard(list, q)
-  const decisions = list.filter(waitingDecision)
-  const inbox = el('inbox')
-  inbox.hidden = !decisions.length
-  inbox.replaceChildren(make('small', '等你决定 · ' + decisions.length))
-  for (const t of decisions)
-    inbox.append(button(numberOf(t.n) + ' · ' + labels[t.stage], () => openCard(t)))
-  el('count').textContent = String(visible.length)
-  const board = el('board')
-  board.replaceChildren()
-  const showCards = !neural?.visible || el('desk').dataset.pane === 'search'
-  if (showCards)
-    for (const t of visible) {
-      const card = button('', () => openCard(t), 'card' + (t.id === selected ? ' selected' : ''))
-      card.dataset.meshTask = t.id
-      const top = make('div', '', 'row')
-      top.append(
-        make('span', numberOf(t.n), 'code'),
-        make('div', '', 'spacer'),
-        chip(labels[t.stage] ?? t.stage, needs(t) ? 'amber' : t.stage === 'done' ? 'green' : 'blue'),
-      )
-      const bottom = make('div', '', 'row')
-      if (t.bot) bottom.append(chip('Bot 提案', 'green'))
-      if (t.exercise !== null) bottom.append(chip(t.exercise ? '保护演练' : '布局演练'))
-      if (t.priority > 1) bottom.append(chip(t.priority === 3 ? '紧急' : '优先', 'amber'))
-      const group = t.parent && tasks.get(t.parent)
-      if (group) bottom.append(chip('父任务 ' + numberOf(group.n)))
-      for (const dep of t.deps) {
-        const parent = tasks.get(dep)
-        if (parent) bottom.append(chip((parent.delivery ? '已满足 ' : '等待 ') + numberOf(parent.n)))
-      }
-      if (!bottom.children.length) bottom.append(make('span', '手动建卡', 'muted'))
-      card.append(top, make('strong', t.title), bottom)
-      board.append(card)
+  const visible = searchBoard(list ?? orderedTasks(), q)
+  const results = el('searchResults')
+  results.replaceChildren()
+  for (const t of visible) {
+    const card = button('', () => openCard(t), 'taskResult' + (t.id === selected ? ' selected' : ''))
+    card.dataset.taskIds = t.id
+    const top = make('div', '', 'row')
+    top.append(
+      make('span', numberOf(t.n), 'code'),
+      make('div', '', 'spacer'),
+      chip(labels[t.stage] ?? t.stage, needs(t) ? 'amber' : t.stage === 'done' ? 'green' : 'blue'),
+    )
+    const bottom = make('div', '', 'row')
+    if (t.bot) bottom.append(chip('Bot 提案', 'green'))
+    if (t.exercise !== null) bottom.append(chip(t.exercise ? '保护演练' : '布局演练'))
+    if (t.priority > 1) bottom.append(chip(t.priority === 3 ? '紧急' : '优先', 'amber'))
+    const group = t.parent && tasks.get(t.parent)
+    if (group) bottom.append(chip('父任务 ' + numberOf(group.n)))
+    for (const dep of t.deps) {
+      const parent = tasks.get(dep)
+      if (parent) bottom.append(chip((parent.delivery ? '已满足 ' : '等待 ') + numberOf(parent.n)))
     }
-  if (showCards && !visible.length) {
+    if (!bottom.children.length) bottom.append(make('span', '手动建卡', 'muted'))
+    card.append(top, make('strong', t.title), bottom)
+    results.append(card)
+  }
+  if (!visible.length) {
     const blank = make('div', '', 'blank')
     blank.append(
-      make('span', q ? 'SEARCH' : 'ROTA　/　BOARD', 'eyebrow'),
-      make('h3', q ? '没有匹配的任务' : list.length ? '这个分组暂时为空' : '看板从这里开始'),
-      make('p', q ? '可以搜索任务编号、标题或状态。' : '手动建卡，或启用 Bot 跟进项目目标。'),
+      make('h3', q ? '没有匹配的任务' : '没有未完成的任务'),
+      make('p', '可以搜索任务编号、标题、内容或状态。'),
     )
-    if (!q) blank.append(button('新建任务', () => changeMode('task')))
-    board.append(blank)
+    results.append(blank)
   }
+}
+function paintBoard() {
+  neural.update()
+  const list = orderedTasks()
+  paintSearch(list)
   const parent = select('parent')
   const previous = parent.value
   parent.replaceChildren(
@@ -1127,7 +920,7 @@ function paintFeed(reset = false) {
     const a = make('article'),
       line = make('div', '', 'row'),
       card = t ?? tasks.get(targets[0])
-    if (targets.length) a.dataset.meshTask = targets.join(' ')
+    if (targets.length) a.dataset.taskIds = targets.join(' ')
     line.append(
       make('small', card ? numberOf(card.n) : x.type === 'note' ? '项目讨论' : '项目动态'),
       make('div', '', 'spacer'),
@@ -1164,7 +957,6 @@ function paintFeed(reset = false) {
     feedRounding = undefined
     feed.scrollTop = 0
   } else anchor.apply()
-  mesh?.invalidate()
 }
 type MemoryItem = {
   id: string
@@ -1375,13 +1167,7 @@ function paint() {
   const d = data
   updateProgress()
   el('capacity').textContent = d.capacity
-  el('pilot').textContent = neural?.visible
-    ? d.pilot
-      ? '停止自主运行'
-      : '开启自主运行'
-    : d.pilot
-      ? '停止自动驾驶'
-      : '开启自动驾驶'
+  el('pilot').textContent = d.pilot ? '停止自主运行' : '开启自主运行'
   el('pilot').className = d.pilot ? 'danger' : 'primary'
   el('pause').textContent = d.paused ? '恢复项目' : '暂停项目'
   const bot = make('div'),
@@ -1446,7 +1232,7 @@ async function refresh() {
       if (res.project !== p || (!res.reset && res.previous !== confirmed)) throw Error('动态游标不连续')
       if (res.reset && confirmed) {
         clearProjection()
-        throw Error('订阅范围已变化，重新加载看板')
+        throw Error('订阅范围已变化，重新加载项目')
       }
       if (res.unchanged) {
         if (data && data.capacity !== res.capacity) {
@@ -1464,17 +1250,12 @@ async function refresh() {
           if (res.progress?.length) updateProgress()
           data.feed = res.feed
           data.cursor = res.cursor
-          neural?.update()
-          if (mesh && !neural?.visible) {
-            paintTower()
-            mesh.invalidate()
-          }
+          neural.update()
           if (affectsFeed) paintFeed()
         } else {
           if (res.reset) tasks.clear()
           for (const item of res.tasks) tasks.set(item.id, item)
           data = res
-          document.body.classList.toggle('reduceMesh', !!res.reduceMotion)
           paint()
         }
       }
@@ -1684,9 +1465,8 @@ async function choose(p: string) {
   select('provider').value = 'codex'
   const g = ++serial
   selected = ''
-  filter = 'active'
   selectCitation()
-  neural?.reset()
+  neural.reset()
   project = p
   confirmed = null
   feedRounding = undefined
@@ -1694,9 +1474,7 @@ async function choose(p: string) {
   tasks.clear()
   resetExtras()
   select('projects').value = p
-  el('title').textContent = select('projects').selectedOptions[0].text
   inp('search').value = ''
-  el('board').replaceChildren(make('p', '正在订阅项目动态'))
   el('feed').replaceChildren()
   el('bot').replaceChildren()
   try {
@@ -1711,12 +1489,10 @@ async function choose(p: string) {
   if (g !== serial) return
   el('desk').hidden = false
   el('desk').style.visibility = ''
-  mesh?.invalidate()
   el('welcome').hidden = true
-  el('board').replaceChildren(make('p', '正在读取任务和最近动态'))
   await refresh()
   if (g === serial) {
-    neural?.start()
+    neural.start()
     await changeMode('task')
   }
 }
@@ -1729,7 +1505,6 @@ async function connect(prefer = '') {
   if (project && !s.projects.some((x) => x.id === project)) clearProjection()
   document.body.classList.add('connected')
   el('online').textContent = '本机服务已连接'
-  el('build').textContent = s.desktop + ' · ' + s.build.slice(0, 8)
   select('projects').replaceChildren(...s.projects.map((p) => new Option(p.name, p.id)))
   if (!prefer && data && s.projects.some((x) => x.id === project)) {
     const g = ++serial
@@ -1741,9 +1516,8 @@ async function connect(prefer = '') {
     await refresh()
     if (g === serial) {
       el('desk').style.visibility = ''
-      neural?.start()
+      neural.start()
     }
-    mesh?.invalidate()
     if (g === serial && !draftKey) await changeMode('task')
     return
   }
@@ -1754,7 +1528,7 @@ async function connect(prefer = '') {
   }
 }
 function clearProjection() {
-  neural?.reset()
+  neural.reset()
   el('desk').hidden = true
   selectCitation()
   project = selected = draftKey = textBox.value = ''
@@ -1765,14 +1539,12 @@ function clearProjection() {
   resetExtras()
   clearTimeout(draftTimer)
   for (const id of [
-    'board',
     'feed',
     'bot',
     'projects',
     'parent',
     'depends',
     'goalOwner',
-    'title',
     'sideTitle',
     'analysisTarget',
     'editParent',
@@ -1793,14 +1565,13 @@ function clearProjection() {
 }
 let reconnect = 0
 function retry() {
-  neural?.reset()
+  neural.reset()
   serial++
   clearTimeout(progressTimer)
   el('progress').hidden = true
   progressStart = undefined
   clearTimeout(reconnect)
   el('desk').style.visibility = 'hidden'
-  mesh?.invalidate()
   el('back').hidden = true
   document.querySelectorAll('dialog[open]').forEach((x) => (x as HTMLDialogElement).close())
   document.body.classList.remove('connected')
@@ -1847,11 +1618,11 @@ inp('sample').onchange = () => {
   el('risk').hidden = !inp('sample').checked
   el('hint').textContent = inp('sample').checked ? '仅运行内置连线布局样例' : '⌘ Enter 提交'
 }
-inp('search').oninput = paintBoard
-el('exit').onclick = () => (neural?.visible ? neural.activity() : closeTask())
+inp('search').oninput = () => paintSearch()
+el('exit').onclick = () => neural.activity()
 async function closeTask() {
   if (targeted(mode()) && !(await changeMode('task'))) return
-  neural?.close()
+  neural.close()
   selected = ''
   paintBoard()
   paintFeed(true)
@@ -1975,12 +1746,11 @@ el('send').onclick = async () => {
     if (kind === 'executeTask') await changeMode('task')
     if (!targeted(kind)) {
       selected = ''
-      filter = 'active'
       inp('search').value = ''
     }
     await refresh()
     paint()
-    if (neural?.visible && !targeted(kind)) {
+    if (!targeted(kind)) {
       if (kind === 'goal' || kind === 'note') await neural.activity()
       else neural.close()
     }
@@ -1998,7 +1768,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault()
     inp('search').focus()
   }
-  if (e.key === 'Escape' && !neural?.escape()) el('exit').click()
+  if (e.key === 'Escape') neural.escape()
 })
 window.addEventListener('unhandledrejection', (e) => fail(e.reason))
 function edit(t: Task) {
@@ -2300,24 +2070,16 @@ function resetExtras() {
   for (const key of ['usageSummary', 'prefsItems', 'macResult', 'warmPreview'])
     el(key)?.replaceChildren?.()
 
-  if (mesh) {
-    sessionNodes = []
-    el('sessionTower').replaceChildren()
-    delete el('sessionTower').dataset.key
-    el('sessionCount').textContent = ''
-    mesh.invalidate()
-  }
   progressStart = undefined
   clearTimeout(progressTimer)
   el('progress').hidden = true
-  el('inbox').replaceChildren()
   const dialog = el<HTMLDialogElement>('fixture')
   if (dialog.open) dialog.close()
   dialog.replaceChildren()
 }
 function progressStage(d: View, list: Task[]) {
   if (d.paused) return '项目已暂停'
-  const current = list.find((t) => waitingDecision(t) || match(t, 'running'))
+  const current = list.find((t) => waitingDecision(t) || running(t))
   if (current)
     return numberOf(current.n) + ' · ' + (labels[current.stage] ?? current.stage) + ' ' + current.detail
   return list.some((t) => t.exercise !== null && t.stage === 'ready')
@@ -2339,11 +2101,7 @@ function updateProgress() {
   if (box.hidden) return
   const elapsed = Math.floor((Date.now() - progressStart) / 1000)
   el('stage').textContent =
-    (neural?.visible ? '自主运行' : '自动驾驶') +
-    ' · 本次观察 ' +
-    elapsed +
-    ' 秒 · ' +
-    progressStage(data, [...tasks.values()])
+    '自主运行 · 本次观察 ' + elapsed + ' 秒 · ' + progressStage(data, [...tasks.values()])
   progressTimer = window.setTimeout(updateProgress, 1000)
 }
 el('dismissProgress').onclick = () => {
@@ -2964,6 +2722,6 @@ el('checkMac').onclick = async () => {
         (state.trusted ? '已信任' : '未信任')
       : '当前系统不适用'
   } catch {
-    result.textContent = '无法读取系统状态，仍可使用看板。'
+    result.textContent = '无法读取系统状态，仍可使用神经网络工作区。'
   }
 }

@@ -101,8 +101,7 @@ function installWorkspace() {
   const desk = el('desk'),
     host = el('neuralHost'),
     search = inp('search'),
-    top = desk.querySelector('.top')!,
-    bar = desk.querySelector('.work .bar')!
+    top = desk.querySelector('.top')!
   const history: { time: string; rows: NeuralRow[] }[] = []
   const seek = inp('seek')
   let showing = false,
@@ -158,6 +157,7 @@ function installWorkspace() {
       .catch(fail)
   })
   function panel(name: string) {
+    if (name !== 'search') el('searchResults').replaceChildren()
     desk.dataset.pane = name
     desk.classList.toggle('leftPane', name === 'card' && engine.onRight(selected))
     if (name !== 'bots') el('botLinks').replaceChildren()
@@ -195,15 +195,7 @@ function installWorkspace() {
     el('rewind').setAttribute('aria-pressed', String(index >= 0))
     if (index >= 0) panel('')
     desk.classList.toggle('replaying', index >= 0)
-    for (const node of [
-      desk.querySelector('footer')!,
-      top,
-      bar,
-      el('netNav'),
-      el('inbox'),
-      el('netTotals'),
-      el('adminMode'),
-    ])
+    for (const node of [desk.querySelector('footer')!, top, el('netNav'), el('netTotals')])
       node.toggleAttribute('inert', index >= 0)
     if (index < 0 && selected) panel('card')
     draw()
@@ -241,7 +233,12 @@ function installWorkspace() {
       engine.focus(index < 0 ? selected : '')
       return
     }
-    engine.render(el('title').textContent ?? '', rows, index < 0 ? selected : '', motion)
+    engine.render(
+      select('projects').selectedOptions[0]?.text ?? '',
+      rows,
+      index < 0 ? selected : '',
+      motion,
+    )
     rendered = rows
     lastMotion = motion
   }
@@ -348,6 +345,7 @@ function installWorkspace() {
     rendered = undefined
     stamp = usageKey = ''
     showing = meter = false
+    host.hidden = true
     ticket++
     clearTimeout(timer)
     byTask.clear()
@@ -361,29 +359,6 @@ function installWorkspace() {
       el('trailTime').textContent =
         ''
     el('meter').setAttribute('aria-pressed', 'false')
-  }
-  function display(on: boolean) {
-    reset()
-    showing = on
-    desk.classList.toggle('neural', on)
-    host.hidden = !on
-    mesh?.setEnabled(!on && el('meshToggle').getAttribute('aria-pressed') === 'true')
-    el('adminMode').hidden = false
-    el('adminMode').textContent = on ? '任务管理' : '返回神经网络'
-    el('exit').textContent = on ? '全部动态' : '返回动态'
-    if (on) {
-      top.insertBefore(search, el('pause'))
-      engine.enable(true)
-      if (selected) panel('card')
-    } else bar.append(search)
-    if (data) paint()
-  }
-  el('adminMode').onclick = () => {
-    if (index >= 0) return
-    display(!showing)
-    try {
-      sessionStorage.setItem('rota.view.' + project, showing ? 'network' : 'manage')
-    } catch {}
   }
   el('homeNet').onclick = () => {
     closePane()
@@ -447,22 +422,23 @@ function installWorkspace() {
   search.addEventListener('focus', () => {
     if (showing && index < 0) {
       panel('search')
-      paintBoard()
+      paintSearch()
     }
   })
   search.addEventListener('keydown', (e) => {
     if (showing && e.key === 'Enter' && !e.isComposing) {
       e.preventDefault()
-      el('board').querySelector<HTMLButtonElement>('.card')?.click()
+      el('searchResults').querySelector<HTMLButtonElement>('.taskResult')?.click()
     }
   })
   return {
     start() {
-      let on = true
-      try {
-        on = sessionStorage.getItem('rota.view.' + project) !== 'manage'
-      } catch {}
-      display(on)
+      reset()
+      showing = true
+      host.hidden = false
+      engine.enable(true)
+      if (selected) panel('card')
+      if (data) paint()
     },
     reset,
     update,
@@ -482,24 +458,19 @@ function installWorkspace() {
       if (showing) panel('')
     },
     escape() {
-      if (!showing) return false
+      if (!showing) return
       if (index >= 0) {
         review(-1)
-        return true
+        return
       }
       if (desk.dataset.pane === 'search') {
         search.value = ''
         search.blur()
-        paintBoard()
         panel('')
-        return true
+        return
       }
       closePane()
-      return true
     },
     activity,
-    get visible() {
-      return showing
-    },
   }
 }

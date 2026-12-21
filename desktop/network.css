@@ -39,15 +39,9 @@
   border-radius: 5px;
 }
 .neural aside > label,
-.neural #filters,
-.neural .tower,
-.neural #inbox,
-.neural #title,
-.neural .work > .bar,
-.neural #board,
+.neural #searchResults,
 .neural .side,
-.neural #bot,
-.neural #build {
+.neural #bot {
   display: none;
 }
 .neural #projects {
@@ -301,7 +295,7 @@
 .neural #search {
   width: 205px;
 }
-.neural[data-pane='search'] #board,
+.neural[data-pane='search'] #searchResults,
 .neural:is([data-pane='log'], [data-pane='card']) .side {
   display: flex;
   flex-direction: column;
@@ -319,12 +313,12 @@
   overflow: hidden;
   background: linear-gradient(160deg, #1b222ffb, #101621fc);
 }
-.neural[data-pane='search'] #board {
+.neural[data-pane='search'] #searchResults {
   padding: 12px;
   overflow: auto;
   gap: 10px;
 }
-.neural[data-pane='search'] .card {
+.neural[data-pane='search'] .taskResult {
   flex: none;
   width: 100%;
   background: #111724;
