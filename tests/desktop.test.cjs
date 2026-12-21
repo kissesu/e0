@@ -677,6 +677,56 @@ test('W8 从测试安装清单打开空窗口，核对组件、双通道和回�
   assert.equal(await panel.locator('button').count(), 0)
 })
 
+// 传给 Electron 主进程执行，保持函数自包含。意外弹窗一律中止。
+function installW9Dialogs({ dialog }) {
+  const bind = '将项目绑定到此临时仓库与当前提交'
+  const approve = '快进临时仓库 main 并签收，随后检查回收'
+  const steps = [
+    [bind, 0],
+    [bind, 2],
+    ['在临时仓库登记独占工作树，保留现场和预留额度，不启动模型', 2],
+    ['发送任务至所选模型，仅允许一次文本追加并生成候选，不合入', 2],
+    ['发送候选差异至独立模型，只读复核，通过后进行文本测试', 2],
+    [approve, 0],
+    [approve, 2],
+  ]
+  dialog.decisions = []
+  dialog.showMessageBox = async (_, { message, detail }) => {
+    const step = steps.shift()
+    if (!step || message !== step[0]) {
+      steps.length = 0
+      throw Error('普通卡确认顺序异常 · ' + message)
+    }
+    if (
+      !detail ||
+      (step[1] === 2 && [bind, approve].includes(message) && detail !== dialog.decisions.at(-1))
+    ) {
+      steps.length = 0
+      throw Error('普通卡确认详情缺失或已变化')
+    }
+    dialog.decisions.push(detail)
+    return { response: step[1] }
+  }
+}
+
+test('W9 模拟确认拒绝错序、额外授权和失败后续跑', async () => {
+  const dialog = {}
+  installW9Dialogs({ dialog })
+  const bind = { message: '将项目绑定到此临时仓库与当前提交', detail: '临时基线' }
+  assert.deepEqual(await dialog.showMessageBox(null, bind), { response: 0 })
+  assert.deepEqual(await dialog.showMessageBox(null, bind), { response: 2 })
+  await assert.rejects(dialog.showMessageBox(null, bind), /确认顺序异常/)
+  await assert.rejects(
+    dialog.showMessageBox(null, { message: '发送任务至所选模型，仅允许一次文本追加并生成候选，不合入' }),
+    /确认顺序异常/,
+  )
+  assert.equal(dialog.decisions.length, 2)
+  installW9Dialogs({ dialog })
+  await dialog.showMessageBox(null, bind)
+  await assert.rejects(dialog.showMessageBox(null, { ...bind, detail: '另一基线' }), /详情缺失或已变化/)
+  assert.equal(dialog.decisions.length, 1)
+})
+
 for (const provider of ['codex', 'claude']) {
   test('W9 组装版普通任务交付与重载 · ' + provider, { timeout: 90000 }, async (t) => {
     const fs = require('node:fs')
@@ -737,14 +787,9 @@ for (const provider of ['codex', 'claude']) {
       },
       timeout: 14000,
     })
-    await app.evaluate(({ dialog }) => {
-      let first = true
-      dialog.showMessageBox = async () => {
-        const response = first ? 0 : 2
-        first = false
-        return { response }
-      }
-    })
+    await app.evaluate(installW9Dialogs)
+    const decisions = () => app.evaluate(({ dialog }) => dialog.decisions)
+    const baseline = git('rev-parse', 'HEAD')
     const page = await app.firstWindow()
     page.setDefaultTimeout(20000)
     const click = (name) => page.getByRole('button', { name, exact: true }).click()
@@ -786,10 +831,16 @@ for (const provider of ['codex', 'claude']) {
     const approve = page.getByRole('button', { name: '批准合入与签收', exact: true })
     await approve.waitFor()
     await page.locator('#toast').waitFor({ state: 'hidden' })
-    const baseline = git('rev-parse', 'HEAD')
+    const initial = await decisions()
+    assert.equal(initial.length, 5)
+    assert.equal(initial[0], initial[1])
+    assert.ok(initial[0].endsWith('仓库 "' + repo + '"\n基线 ' + baseline))
+    assert.ok(initial[2].endsWith('基线 ' + baseline))
     const summary = page.getByText('查看受管执行证据', { exact: true })
     const evidence = page.locator('#feed details').filter({ hasText: '尝试号 · ' })
     const snapshot = async () => ({
+      execution: await evidence.getByText(/ · 请求 fixture · 实报 /).innerText(),
+      verdict: await evidence.getByText('独立复核 · 通过', { exact: true }).innerText(),
       ids: await evidence.getByText(/^尝试号 · /).innerText(),
       review: await evidence.getByText(/ \/ review-pass · /).innerText(),
       check: await evidence.getByText(/^文本追加 v1/).innerText(),
@@ -809,15 +860,10 @@ for (const provider of ['codex', 'claude']) {
     assert.match(before.ids, /^尝试号 · \S+ · 候选号 · \S+$/)
     const [, attempt, , candidate] = before.ids.split(' · ')
     await summary.click()
-    await app.evaluate(({ dialog }) => {
-      dialog.decisions = []
-      dialog.showMessageBox = async (_, options) => {
-        if (options.message !== '快进临时仓库 main 并签收，随后检查回收')
-          throw Error('普通卡签收提示不匹配')
-        dialog.decisions.push(options.detail)
-        return { response: dialog.decisions.length === 2 ? 2 : 0 }
-      }
-    })
+    assert.equal(before.execution, provider + ' · 请求 fixture · 实报 fixture')
+    assert.ok(initial[3].includes('执行尝试 "' + attempt + '" · "' + provider + '" / "fixture"'))
+    assert.ok(initial[4].includes('独立复核 · "' + provider + '" / "review-pass"'))
+    assert.ok(initial[4].includes(binding))
     await approve.click()
     await page.locator('#toast', { hasText: '已拒绝操作' }).waitFor()
     assert.equal(git('rev-parse', 'HEAD'), baseline)
@@ -826,8 +872,7 @@ for (const provider of ['codex', 'claude']) {
     const candidateHead = trees[1].match(/^HEAD ([a-f0-9]+)$/m)?.[1]
     assert.ok(candidateHead && candidateHead !== baseline)
     // 重载清除已展开过的证据缓存，重新向服务读取拒绝后的状态。
-    const decisions = () => app.evaluate(({ dialog }) => dialog.decisions)
-    const [detail] = await decisions()
+    const [detail] = (await decisions()).slice(initial.length)
     assert.ok(detail.includes('执行 ' + attempt + '\n候选 ' + candidate + '\n'))
     assert.ok(detail.includes(baseline + ' → ' + candidateHead))
     await page.reload()
@@ -843,7 +888,7 @@ for (const provider of ['codex', 'claude']) {
     await page.getByText('已回收工作树', { exact: true }).waitFor()
     const receipt = await page.getByText(/^交付回执 · /).innerText()
     const ids = await page.getByText(/^尝试号 · /).innerText()
-    assert.deepEqual(await decisions(), [detail, detail])
+    assert.deepEqual(await decisions(), [...initial, detail, detail])
     assert.deepEqual(await snapshot(), before)
     assert.equal(ids, before.ids)
     assert.equal(git('rev-parse', 'HEAD'), candidateHead)
@@ -856,6 +901,10 @@ for (const provider of ['codex', 'claude']) {
     const proof = page.locator('#feed details').filter({ hasText: receipt })
     await proof.getByText('已回收工作树', { exact: true }).waitFor()
     assert.deepEqual(await snapshot(), before)
+    assert.equal(
+      await proof.getByText('普通文本已交付，生效版本效果待验证', { exact: true }).count(),
+      Number(bot),
+    )
     const text = await proof.innerText()
     for (const value of [
       ids,
