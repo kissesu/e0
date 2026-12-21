@@ -896,12 +896,13 @@ fn w9_sample_approval_replay() -> Result<()> {
         apply(
             &app.db,
             &jobs[0],
-            &json!({"base":"base","head":"head","files":1,"verdict":"owner","before":true,"after":false}),
+            &json!({"base":"base","head":jobs[0].head,"files":1,"verdict":"owner","before":true,"after":false}),
             &app.build,
         )
     };
-    for _ in 0..2 {
-        let task = f1_candidate(&mut app, p)?;
+    // 两卡的提示必须可区分，同时覆盖短号和十位截断。
+    for head in ["head", "0123456789abcdef"] {
+        let task = candidate_with_head(&mut app, p, head)?;
         advance(&app, "review")?;
         let job = jobs(&app.db)?.remove(0);
         let body = json!({"id":task,"attempt":job.a,"candidate":job.c,"rev":1});
@@ -920,6 +921,7 @@ fn w9_sample_approval_replay() -> Result<()> {
         let proof = call(&mut app, p, "evidence", task.clone())?;
         assert_eq!(proof[0]["delivery"], job.a);
         assert_eq!(proof[0]["released"], 1);
+        assert_eq!(proof[0]["merged"], head);
         records.push((task, proof, preview, reply));
     }
     drop(app);

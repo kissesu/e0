@@ -1831,12 +1831,15 @@ mod confirmation_tests {
     }
 
     fn f1_candidate(app: &mut App, p: &str) -> Result<V> {
+        candidate_with_head(app, p, "head")
+    }
+    fn candidate_with_head(app: &mut App, p: &str, head: &str) -> Result<V> {
         let t = ready(app, p, json!([]))?;
         call(app, p, "run", json!({"id":t}))?;
         apply(
             &app.db,
             &jobs(&app.db)?[0],
-            &json!({"base":"base","head":"head"}),
+            &json!({"base":"base","head":head}),
             &app.build,
         )?;
         Ok(t)
