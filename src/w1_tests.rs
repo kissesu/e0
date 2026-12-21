@@ -850,6 +850,8 @@ fn w9_managed_roundtrip() -> Result<()> {
     let p = field(&project, "id", 64)?;
     f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
     let mut records = Vec::new();
+    let mut main = workspace::git(&repo.0, &["rev-parse", "HEAD"])?;
+    let mut content = String::from("普通文件");
     for bot in [false, true] {
         let mut b = if bot {
             call(&mut app, p, "bot", json!({"enabled":true}))?;
@@ -898,6 +900,11 @@ fn w9_managed_roundtrip() -> Result<()> {
             thread::sleep(Duration::from_millis(20));
         }
         let proof = call(&mut app, p, "evidence", task.clone())?;
+        assert_eq!(proof[0]["base"], main);
+        assert_eq!(proof[0]["textEvidence"]["base"], main);
+        assert_eq!(proof[0]["textEvidence"]["head"], proof[0]["head"]);
+        assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, main);
+        assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, content);
         assert_eq!(proof[0]["tested"], "pass");
         assert_eq!(proof[0]["reviewProof"]["provider"], provider);
         assert_eq!(
@@ -952,6 +959,10 @@ fn w9_managed_roundtrip() -> Result<()> {
             workspace::git(&repo.0, &["rev-parse", "HEAD"])?
         );
         assert_eq!(delivered[0]["merged"], proof[0]["head"]);
+        assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD^"])?, main);
+        main = field(&delivered[0], "merged", 64)?.to_owned();
+        content.push_str("\n受管候选\n");
+        assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, content);
         assert_eq!(delivered[0]["effect"], "生效版本效果待验证");
         assert_eq!(delivered[0]["verification"].is_string(), bot);
         eprintln!(
@@ -966,6 +977,12 @@ fn w9_managed_roundtrip() -> Result<()> {
         assert_eq!(app.call(&preview)?["cached"], reply);
         preview["body"]["candidate"] = json!("changed");
         assert!(app.call(&preview).is_err());
+        assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, main);
+        assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, content);
+        assert_eq!(
+            count(&app.db, "select count(*) from task") as usize,
+            records.len()
+        );
         assert_eq!(
             count(&app.db, "select count(*) from control where pilot_enabled"),
             0
