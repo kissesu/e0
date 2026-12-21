@@ -133,6 +133,7 @@ const labels: Record<string, string> = {
   cleanup: '回收中',
   done: '已交付',
   held: '回收待检查',
+  isolated: '已隔离，待人工核对',
   failed: '已中止',
   blocked: '前置已重开',
 }
@@ -144,7 +145,8 @@ const filters: Record<string, string> = {
   attention: '需要处理',
   delivered: '已交付',
 }
-const needs = (t: Task) => ['permit', 'approve', 'accept', 'failed', 'blocked', 'held'].includes(t.stage)
+const needs = (t: Task) =>
+  ['permit', 'approve', 'accept', 'failed', 'blocked', 'held', 'isolated'].includes(t.stage)
 const match = (t: Task, k: string) =>
   k === 'active'
     ? t.status !== 'delivered'

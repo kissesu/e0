@@ -1,10 +1,21 @@
 // 预览执行器只允许操作内核新建的连线布局样例。没有用户命令或仓库入口。
 use super::*;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 const BEFORE: &str = "{\"card\":[10,20,120,60],\"lineY\":40}\n";
 const AFTER: &str = "{\"card\":[10,20,120,60],\"lineY\":90}\n";
+#[derive(Debug)]
+pub struct Uncertain(&'static str);
+impl std::fmt::Display for Uncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Uncertain {}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut child = Command::new("/usr/bin/git")
+        .process_group(0)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -26,14 +37,25 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    let group = child.id() as i32;
     let start = std::time::Instant::now();
-    while child.try_wait()?.is_none() {
+    while child
+        .try_wait()
+        .map_err(|_| Uncertain("无法确认 Git 退出"))?
+        .is_none()
+    {
         if start.elapsed() > Duration::from_secs(10) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Git 超时，已保留现场".into());
+            return Err(Uncertain("Git 超时，已保留现场").into());
         }
         thread::sleep(Duration::from_millis(8));
+    }
+    // 只探测本次创建的组，不向可能复用的 PID 发送终止信号。
+    if unsafe { libc::kill(-group, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    {
+        return Err(Uncertain("无法确认 Git 进程组退出").into());
     }
     let out = child.wait_with_output()?;
     if !out.status.success() {
@@ -81,8 +103,57 @@ pub fn inspect_fixture() -> Result<V> {
     }
     Ok(serde_json::from_str(BEFORE)?)
 }
+fn creation(owned: &Path) -> Result<String> {
+    let mut keys = Vec::new();
+    for name in [
+        "",
+        "owner",
+        "sample",
+        "sample/.git",
+        "worker",
+        "worker/.git",
+    ] {
+        let m = fs::symlink_metadata(owned.join(name))?;
+        if m.is_symlink()
+            || (if matches!(name, "owner" | "worker/.git") {
+                !m.is_file()
+            } else {
+                !m.is_dir()
+            })
+        {
+            return Err("工作区归属不明".into());
+        }
+        keys.push((m.dev(), m.ino()));
+    }
+    Ok(hash(serde_json::to_vec(&(
+        keys,
+        fs::read(owned.join("worker/.git"))?,
+    ))?))
+}
+
+fn write_new(path: PathBuf, value: &str) -> Result<()> {
+    let mut file = fs::File::create_new(path)?;
+    file.write_all(value.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+
+// 最后一个 Git 进程组退出后才落盘，重启只接受这次派发的凭证。
+pub fn completed(root: &Path, j: &flow::Job, writer: &str) -> bool {
+    let owned = root.join(&j.a);
+    uuid::Uuid::parse_str(&j.a).is_ok()
+        && !owned.is_symlink()
+        && creation(&owned).is_ok_and(|c| c == j.creation)
+        && !owned.join("completed").is_symlink()
+        && !owned.join("proof").is_symlink()
+        && fs::read_to_string(owned.join("completed")).is_ok_and(|s| s == writer)
+        && fs::read_to_string(owned.join("proof")).is_ok_and(|s| s == j.head)
+}
 pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     uuid::Uuid::parse_str(&j.a)?;
+    if recovery && j.stage != "merge" || !recovery && j.writer.is_empty() {
+        return Err("缺少本轮派发凭证".into());
+    }
     let db = Db::open_with_flags(
         root.join("business.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -100,7 +171,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         check()?;
         fs::create_dir(&repo)?;
         check()?;
-        fs::write(owned.join("owner"), &j.a)?;
+        write_new(owned.join("owner"), &j.a)?;
         check()?;
         git(&repo, &["init", "-b", "main"])?;
         check()?;
@@ -126,14 +197,16 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         check()?;
         git(&wt, &["commit", "-am", "连线绕开卡片"])?;
         clean(&wt)?;
-        return Ok(json!({"base":base,"head":head(&wt)?}));
+        return Ok(json!({"base":base,"head":head(&wt)?,"creation":creation(&owned)?}));
     }
     if owned.is_symlink()
+        || !creation(&owned).is_ok_and(|c| c == j.creation)
+        || owned.join("proof").is_symlink()
         || repo.is_symlink()
         || repo.join(".git").is_symlink()
-        || fs::read_to_string(owned.join("owner"))? != j.a
+        || !fs::read_to_string(owned.join("owner")).is_ok_and(|a| a == j.a)
     {
-        return Err("目录归属不符".into());
+        return Err(Uncertain("目录归属不符").into());
     }
     let base = &j.base;
     let target = &j.head;
@@ -167,6 +240,9 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
                 return Err("工作树归属改变".into());
             }
             check()?;
+            if creation(&owned)? != j.creation {
+                return Err(Uncertain("工作树已替换").into());
+            }
             git(
                 &repo,
                 &["worktree", "remove", wt.to_str().ok_or("目录无效")?],
@@ -217,7 +293,13 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         return Err("合入后复查未通过".into());
     }
     check()?;
-    fs::write(owned.join("proof"), target)?;
+    if !recovery {
+        write_new(owned.join("completed"), &j.completion_key())?;
+        check()?;
+        write_new(owned.join("proof"), target)?;
+    } else if fs::read_to_string(owned.join("proof"))? != *target {
+        return Err("原合入凭证不符".into());
+    }
     Ok(json!({"head":target,"recovered":recovery}))
 }
 #[test]

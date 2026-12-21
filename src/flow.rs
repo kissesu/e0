@@ -5,6 +5,11 @@ pub const RULES: &str = "仅新建样例仓库内的 layout.json，禁止任意�
 pub struct Job {
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub a: String,
+    pub writer: String,
+    pub creation: String,
+    boot: i64,
+    identity: String,
+    group: String,
     p: String,
     t: String,
     pub stage: String,
@@ -14,6 +19,15 @@ pub struct Job {
     pub head: String,
 }
 impl Job {
+    pub fn completion_key(&self) -> String {
+        completion_key(
+            self,
+            &self.writer,
+            &self.group,
+            &self.identity,
+            std::process::id().into(),
+        )
+    }
     pub fn ensure_active(&self) -> Result<()> {
         if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err("本次操作已被暂停，未继续写入".into());
@@ -27,9 +41,17 @@ impl Job {
         }
     }
 }
-pub type Worker = (Job, thread::JoinHandle<std::result::Result<V, String>>);
+fn completion_key(j: &Job, writer: &str, group: &str, identity: &str, pid: i64) -> String {
+    hash(json!([j.a, j.c, j.creation, j.head, writer, group, identity, pid]).to_string())
+}
+pub(super) enum Failure {
+    Known(String),
+    Unknown(String),
+}
+type Output = std::result::Result<V, Failure>;
+pub(super) type Worker = (Job, thread::JoinHandle<Output>);
 fn jobs(db: &Db) -> Result<Vec<Job>> {
-    let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,''),coalesce(c.head_ref,'') from operation o left join candidate c on c.candidate_id=o.candidate where o.stage not in ('done','failed','held') order by o.rowid")?;
+    let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,''),coalesce(c.head_ref,''),coalesce((select creation_id from workspace where workspace_id=o.attempt_id),''),(select max(epoch) from instance) from operation o left join candidate c on c.candidate_id=o.candidate where o.stage not in ('done','failed','held','isolated') order by o.rowid")?;
     Ok(s.query_map([], |r| {
         Ok(Job {
             cancelled: Default::default(),
@@ -41,6 +63,11 @@ fn jobs(db: &Db) -> Result<Vec<Job>> {
             c: r.get(5)?,
             base: r.get(6)?,
             head: r.get(7)?,
+            creation: r.get(8)?,
+            boot: r.get(9)?,
+            writer: String::new(),
+            identity: String::new(),
+            group: String::new(),
         })
     })?
     .collect::<rusqlite::Result<_>>()?)
@@ -67,7 +94,129 @@ fn close(db: &Db, j: &Job) -> Result<()> {
     db.execute("delete from reservation where attempt_id=?", [&j.a])?;
     Ok(())
 }
+// 归属不明时保留预留和目录，禁止重开、重派或回收。
+fn isolate(db: &Db, j: &Job, why: &str) -> Result<()> {
+    db.execute(
+        "update lease set revoked_at=? where attempt_id=? and revoked_at is null",
+        params![now(), j.a],
+    )?;
+    db.execute(
+        "update attempt set state='isolated' where attempt_id=? and state<>'closed'",
+        [&j.a],
+    )?;
+    db.execute(
+        "update workspace set state='isolated' where attempt_id=? and state<>'released'",
+        [&j.a],
+    )?;
+    db.execute("update intent set outcome='unknown' where outcome='pending' and (intent_id=?1 or intent_id='setup-'||?1 or (action='verify' and target=?2))",params![j.a,j.c])?;
+    db.execute("update task set status='blocked' where project_id=? and task_id=? and status in ('running','merging')",params![j.p,j.t])?;
+    next(
+        db,
+        j,
+        "isolated",
+        &format!("已隔离，保留现场。请人工核对进程、工作区和主线 · {why}"),
+    )
+}
+
+// 演练写者是本机服务中的线程，每次派发单独登记，不能凭 PID 接管。
+fn idle(db: &Db, j: &Job) -> Result<bool> {
+    Ok(db.query_row(
+        "select not exists(select 1 from process where attempt_id=?1 and state<>'exited')
+        and not exists(select 1 from intent where outcome='unknown' and (intent_id=?1 or intent_id='setup-'||?1 or (action='verify' and target=?2)))",
+        params![j.a,j.c],
+        |r| r.get(0),
+    )?)
+}
+fn register(db: &Db, j: &mut Job, owner: &str) -> Result<()> {
+    if !idle(db, j)? {
+        return Err("旧写者尚未退出".into());
+    }
+    j.writer = id();
+    j.identity = format!("{}:{}:{}", j.stage, j.boot, hash(owner));
+    j.group = unsafe { libc::getpgrp() }.to_string();
+    db.execute(
+        "insert into process values(?1,?2,?3,?4,?5,?6,'running')",
+        params![j.writer, j.p, j.a, j.group, std::process::id(), j.identity],
+    )?;
+    Ok(())
+}
+fn current(db: &Db, j: &Job) -> Result<bool> {
+    Ok(jobs(db)?.iter().any(|k| {
+        k.a == j.a
+            && k.p == j.p
+            && k.t == j.t
+            && k.boot == j.boot
+            && k.stage == j.stage
+            && k.risk == j.risk
+            && k.c == j.c
+            && k.head == j.head
+            && k.base == j.base
+            && k.creation == j.creation
+    }))
+}
+fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
+    let state = if matches!(result, Err(Failure::Unknown(_))) {
+        "unknown"
+    } else {
+        "exited"
+    };
+    let changed = db.execute(
+        "update process set state=?1 where process_id=?2 and project_id=?3 and attempt_id=?4
+         and group_id=?5 and state='running' and os_pid=?6 and start_identity=?7
+         and (select max(epoch) from instance)=?8",
+        params![
+            state,
+            j.writer,
+            j.p,
+            j.a,
+            j.group,
+            std::process::id(),
+            j.identity,
+            j.boot
+        ],
+    )?;
+    if changed != 1 {
+        // 旧回执不能碰新写者。当前派发记录消失时，也不能把它当作未执行。
+        if current(db, j)?
+            && idle(db, j)?
+            && !db.query_row(
+                "select exists(select 1 from process where process_id=?)",
+                [&j.writer],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return isolate(db, j, "派发记录缺失");
+        }
+        return Ok(());
+    }
+    if !current(db, j)? {
+        if let Some(live) = jobs(db)?
+            .into_iter()
+            .find(|k| k.a == j.a && k.stage == j.stage)
+        {
+            return isolate(db, &live, "派发后候选或工作区发生变化");
+        }
+        return Ok(());
+    }
+    let mut completed = j.clone();
+    completed.writer.clear();
+    let j = &completed;
+    if state == "exited" && !idle(db, j)? {
+        return isolate(db, j, "写者归属已变化");
+    }
+    match result {
+        Ok(v) => apply(db, j, &v, build),
+        Err(Failure::Unknown(e)) => isolate(db, j, &e),
+        Err(Failure::Known(e)) if matches!(j.stage.as_str(), "merge" | "prepare") => {
+            isolate(db, j, &e)
+        }
+        Err(Failure::Known(e)) => stop(db, j, &e),
+    }
+}
 fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
+    if !idle(db, j)? {
+        return isolate(db, j, why);
+    }
     if j.stage == "verify" {
         db.execute("update intent set outcome='failed' where action='verify' and target=?1 and outcome='pending'",[&j.c])?;
         return next(
@@ -82,8 +231,14 @@ fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
     }
     if j.stage == "merge" {
         db.execute(
-            "update intent set outcome='unknown' where intent_id=?",
+            "update intent set outcome='failed' where intent_id=? and outcome='pending'",
             [&j.a],
+        )?;
+    }
+    if j.stage == "prepare" {
+        db.execute(
+            "update intent set outcome='failed' where intent_id=? and outcome='pending'",
+            [format!("setup-{}", j.a)],
         )?;
     }
     close(db, j)?;
@@ -109,10 +264,9 @@ pub fn invalidate(db: &Db, p: &str, root: &str) -> Result<()> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if impacted
-        .iter()
-        .any(|(_, state, stage)| state == "merging" || matches!(stage.as_str(), "held" | "cleanup"))
-    {
+    if impacted.iter().any(|(_, state, stage)| {
+        state == "merging" || matches!(stage.as_str(), "held" | "cleanup" | "isolated")
+    }) {
         return Err("后继正合入、等待签收或回收，请先在原卡处理".into());
     }
     let active = jobs(db)?;
@@ -269,6 +423,16 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
     if !policy::intact(db)? || control(db, &j.p)?.2 {
         return Ok(false);
     }
+    let owned:bool=db.query_row("select (select max(epoch) from instance)=?1
+    and not exists(select 1 from process where attempt_id=?2 and state<>'exited' and process_id<>?3)
+    and (?3='' or exists(select 1 from process where process_id=?3 and attempt_id=?2 and project_id=?4 and state='running' and group_id=?11 and os_pid=?6 and start_identity=?7))
+    and (?5='prepare' or exists(select 1 from workspace where workspace_id=?2 and attempt_id=?2 and project_id=?4 and path_key=?2 and repo_key=?2 and creation_id=?8 and base_ref=?9 and state='active'))
+    and (?5<>'prepare' or exists(select 1 from intent where intent_id='setup-'||?2 and action='prepare' and target=?12 and outcome='pending'))
+    and (?5<>'merge' or exists(select 1 from intent where intent_id=?2 and action='merge' and target=?10 and expected_state=?9 and outcome='pending'))",
+    params![j.boot,j.a,j.writer,j.p,j.stage,std::process::id(),j.identity,j.creation,j.base,j.c,j.group,j.t],|r|r.get(0))?;
+    if !owned {
+        return Ok(false);
+    }
     let live:bool=db.query_row("select exists(select 1 from operation o
         join attempt a on a.attempt_id=o.attempt_id and a.project_id=o.project and a.task_id=o.task
         join task t using(project_id,task_id) join exercise e on e.task_id=o.task and e.project=o.project
@@ -280,7 +444,7 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
             and c.policy_id='preview' and c.policy_rev=1 and c.writer_epoch=1))
         and ((?4='cleanup' and a.state='closed' and exists(select 1 from delivery where delivery_id=?1 and candidate_id=?6))
         or (?4<>'cleanup' and a.state in ('running','merging') and exists(select 1 from lease l
-            where l.attempt_id=?1 and l.writer_epoch=1 and l.holder='fixture' and l.scope='layout'
+            where l.attempt_id=?1 and l.lease_id=?1 and l.writer_epoch=1 and l.holder='fixture' and l.scope='layout'
             and l.revoked_at is null and l.expires_at>?9))))",
         params![j.a,j.p,j.t,j.stage,j.risk,j.c,j.base,j.head,now()],|r|r.get(0))?;
     if !live {
@@ -384,7 +548,16 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
 }
 fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
     let (p, t, a, c) = (&j.p, &j.t, &j.a, &j.c);
-    if !matches!(j.stage.as_str(), "cleanup" | "merge") && !permits_effect(db, j, &j.stage)? {
+    if !j.writer.is_empty() || !current(db, j)? {
+        return Ok(());
+    }
+    if matches!(j.stage.as_str(), "cleanup" | "verify" | "merge") && r["head"] != j.head {
+        return isolate(db, j, "主线回执不符");
+    }
+    if j.ensure_active().is_err() || !permits_effect(db, j, &j.stage)? {
+        if matches!(j.stage.as_str(), "merge" | "cleanup") {
+            return isolate(db, j, "回执归属或许可已变化");
+        }
         return stop(db, j, "策略或许可已失效，未采纳迟到结果");
     }
     match j.stage.as_str() {
@@ -397,8 +570,8 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                 [format!("setup-{a}")],
             )?;
             db.execute(
-                "insert into workspace values(?1,?2,?1,?1,?1,?3,?1,'active')",
-                params![a, p, base],
+                "insert into workspace values(?1,?2,?1,?1,?1,?3,?4,'active')",
+                params![a, p, base, r["creation"].as_str().unwrap_or(a)],
             )?;
             db.execute(
                 "insert into candidate values(?1,?2,?3,1,?4,?5,'preview',1,'layout.json',?6)",
@@ -461,12 +634,13 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                 [a],
                 |r| r.get(0),
             )?;
+            let accept = permits_effect(db, j, "accept")?;
             db.execute("update intent set outcome='done' where intent_id=?", [a])?;
             db.execute(
                 "insert into merge_fact values(?1,?2,?3,?4,?5,?6)",
                 params![c, p, a, j.head, now(), j.risk.then(|| format!("merge-{a}"))],
             )?;
-            if !permits_effect(db, j, "merge")? || !permits_effect(db, j, "accept")? {
+            if !accept {
                 return next(
                     db,
                     j,
@@ -506,19 +680,43 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
 impl App {
     pub fn recover_jobs(&mut self) -> Result<()> {
         for j in jobs(&self.db)? {
-            if j.stage == "verify" {
-                let tx = self.db.transaction()?;
-                stop(&tx, &j, "服务重启，未完成核对")?;
+            let tx = self.db.transaction()?;
+            if j.stage == "merge" {
+                let prior=tx.query_row("select process_id,group_id,start_identity,os_pid from process where project_id=? and attempt_id=? and start_identity like 'merge:%' and state='running'",params![j.p,j.a],|r|{
+                    let writer:String=r.get(0)?;
+                    let key=completion_key(&j,&writer,&r.get::<_,String>(1)?,&r.get::<_,String>(2)?,r.get(3)?);
+                    Ok((writer,key))
+                }).optional()?;
+                if let Some((writer, key)) = prior
+                    && workspace::completed(&self.root, &j, &key)
+                {
+                    tx.execute(
+                        "update process set state='exited' where process_id=?",
+                        [writer],
+                    )?;
+                } else {
+                    isolate(&tx, &j, "缺少本轮合入完成凭证")?;
+                    tx.commit()?;
+                    continue;
+                }
+            }
+            if !idle(&tx, &j)? {
+                isolate(&tx, &j, "旧写者退出未确认")?;
                 tx.commit()?;
-            } else if j.stage == "cleanup" && control(&self.db, &j.p)?.2 {
                 continue;
-            } else if matches!(j.stage.as_str(), "merge" | "cleanup") {
+            }
+            tx.commit()?;
+            if j.stage == "merge" {
                 let result = workspace::run(&self.root, &j, true);
                 let tx = self.db.transaction()?;
                 match result {
                     Ok(v) => apply(&tx, &j, &v, &self.build)?,
-                    Err(e) => stop(&tx, &j, &e.to_string())?,
+                    Err(e) => isolate(&tx, &j, &e.to_string())?,
                 }
+                tx.commit()?;
+            } else if matches!(j.stage.as_str(), "verify" | "cleanup") {
+                let tx = self.db.transaction()?;
+                stop(&tx, &j, "服务重启，请重新核对")?;
                 tx.commit()?;
             } else if !matches!(j.stage.as_str(), "permit" | "approve" | "accept") {
                 let tx = self.db.transaction()?;
@@ -531,14 +729,11 @@ impl App {
     pub fn tick(&mut self) -> Result<()> {
         if self.worker.as_ref().is_some_and(|(_, h)| h.is_finished()) {
             let (j, h) = self.worker.take().unwrap();
-            let result = h.join().unwrap_or_else(|_| Err("执行线程退出".into()));
+            let result = h
+                .join()
+                .unwrap_or_else(|_| Err(Failure::Unknown("执行线程退出".into())));
             let tx = self.db.transaction()?;
-            if jobs(&tx)?.iter().any(|k| k.a == j.a && k.stage == j.stage) {
-                match result {
-                    Ok(v) => apply(&tx, &j, &v, &self.build)?,
-                    Err(e) => stop(&tx, &j, &e)?,
-                }
-            }
+            finish(&tx, &j, result, &self.build)?;
             tx.commit()?;
         }
         let tx = self.db.transaction()?;
@@ -546,6 +741,10 @@ impl App {
         if self.worker.is_none() {
             let mut selected = None;
             for j in jobs(&tx)? {
+                if !idle(&tx, &j)? {
+                    isolate(&tx, &j, "发现未退出的写者")?;
+                    continue;
+                }
                 let paused = control(&tx, &j.p)?.2;
                 if j.stage == "merge" {
                     let valid = permits_effect(&tx, &j, "merge")?;
@@ -577,6 +776,9 @@ impl App {
             if selected.is_none() && tx.query_row("select exists(select 1 from control c where pilot_enabled=1 and paused=0 and control_rev=(select max(control_rev) from control where project_id=c.project_id))",[],|r|r.get::<_,bool>(0))?{
  claim(&tx,None,workspace::free(&self.root)?)?;
  }
+            if let Some(j) = selected.as_mut() {
+                register(&tx, j, &self.owner)?;
+            }
             tx.commit()?;
             if let Some(j) = selected {
                 let root = self.root.clone();
@@ -584,7 +786,13 @@ impl App {
                 self.worker = Some((
                     j,
                     thread::spawn(move || {
-                        workspace::run(&root, &run, false).map_err(|e| e.to_string())
+                        workspace::run(&root, &run, false).map_err(|e| {
+                            if e.is::<workspace::Uncertain>() {
+                                Failure::Unknown(e.to_string())
+                            } else {
+                                Failure::Known(e.to_string())
+                            }
+                        })
                     }),
                 ))
             }
@@ -703,6 +911,201 @@ mod confirmation_tests {
             &mut app,
             command("forget", json!({"id":view["memories"][0]["id"]})),
         )?;
+        Ok(())
+    }
+
+    fn fixture() -> Result<(Temp, App, Job)> {
+        let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let cmd = |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
+        let t =
+            app.call(&cmd("create", json!({"title":"写者核对","exercise":true})))?["id"].clone();
+        app.call(&cmd("ready", json!({"id":t,"rev":1})))?;
+        app.call(&cmd("run", json!({"id":t})))?;
+        let j = jobs(&app.db)?.remove(0);
+        Ok((root, app, j))
+    }
+
+    #[test]
+    fn orphan_blocks_writer() -> Result<()> {
+        let (_root, app, j) = fixture()?;
+        app.db.execute(
+            "insert into process values('old',?1,?2,'old-group',42,'other-start','running')",
+            params![j.p, j.a],
+        )?;
+        assert!(j.check(&app.db).is_err());
+        Ok(())
+    }
+
+    fn dispatch(app: &App) -> Result<Job> {
+        let mut j = jobs(&app.db)?.remove(0);
+        register(&app.db, &mut j, &app.owner)?;
+        Ok(j)
+    }
+    fn execute(app: &mut App, stage: &str) -> Result<Job> {
+        let j = dispatch(app)?;
+        assert_eq!(j.stage, stage);
+        let v = workspace::run(&app.root, &j, false)?;
+        let tx = app.db.transaction()?;
+        finish(&tx, &j, Ok(v), &app.build)?;
+        tx.commit()?;
+        Ok(j)
+    }
+    fn count(db: &Db, query: &str) -> i64 {
+        db.query_row(query, [], |r| r.get(0)).unwrap()
+    }
+    #[test]
+    fn stale_receipt_and_unknown_prepare_are_fenced() -> Result<()> {
+        let (root, app, mut old) = fixture()?;
+        register(&app.db, &mut old, &app.owner)?;
+        app.db.execute("update process set state='exited'", [])?;
+        let current = dispatch(&app)?;
+        assert!(old.check(&app.db).is_err());
+        finish(
+            &app.db,
+            &old,
+            Ok(json!({"base":"old","head":"old"})),
+            &app.build,
+        )?;
+        current.check(&app.db)?;
+        assert_eq!(count(&app.db, "select count(*) from candidate"), 0);
+        drop(app);
+        let app = App::open(root.0.clone())?;
+        assert!(jobs(&app.db)?.is_empty());
+        assert_eq!(
+            count(
+                &app.db,
+                "select count(*) from attempt where state='isolated'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &app.db,
+                "select count(*) from intent where outcome='unknown'"
+            ),
+            1
+        );
+        assert_eq!(count(&app.db, "select count(*) from reservation"), 1);
+        assert!(current.check(&app.db).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restart_checks_writer_before_recording_merge() -> Result<()> {
+        for valid in [false, true] {
+            let (root, mut app, _) = fixture()?;
+            for stage in ["prepare", "review", "test"] {
+                execute(&mut app, stage)?;
+            }
+            let j = dispatch(&app)?;
+            let result = workspace::run(&app.root, &j, false)?;
+            let dir = root.0.join(&j.a);
+            if !valid {
+                fs::write(dir.join("completed"), "old")?;
+            }
+            drop(app);
+            let mut app = App::open(root.0.clone())?;
+            finish(&app.db, &j, Ok(result), &app.build)?;
+            assert_eq!(
+                count(&app.db, "select count(*) from merge_fact"),
+                i64::from(valid)
+            );
+            assert_eq!(
+                count(&app.db, "select count(*) from delivery"),
+                i64::from(valid)
+            );
+            assert!(dir.join("worker").is_dir());
+            if valid {
+                execute(&mut app, "cleanup")?;
+                assert!(!dir.join("worker").exists());
+            } else {
+                assert_eq!(
+                    count(
+                        &app.db,
+                        "select count(*) from intent where outcome='unknown'"
+                    ),
+                    1
+                );
+                assert_eq!(
+                    count(
+                        &app.db,
+                        "select count(*) from workspace where state='isolated'"
+                    ),
+                    1
+                );
+                app.tick()?;
+                assert!(app.worker.is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replaced_owner_isolated_before_review() -> Result<()> {
+        let (root, mut app, j) = fixture()?;
+        execute(&mut app, "prepare")?;
+        let dir = root.0.join(&j.a);
+        fs::rename(dir.join("owner"), dir.join("original"))?;
+        fs::write(dir.join("owner"), &j.a)?;
+        app.tick()?;
+        while app.worker.as_ref().is_some_and(|(_, h)| !h.is_finished()) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        app.tick()?;
+        assert!(app.worker.is_none());
+        assert_eq!(
+            count(
+                &app.db,
+                "select count(*) from workspace where state='isolated'"
+            ),
+            1
+        );
+        assert!(dir.join("worker").is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn orphan_prevents_cleanup_after_delivery() -> Result<()> {
+        let (root, mut app, j) = fixture()?;
+        for stage in ["prepare", "review", "test", "merge"] {
+            execute(&mut app, stage)?;
+        }
+        // 用管道控制的本地夹具模拟旧写者，重启后仍能向原目录迟到写入。
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let late = root.0.join(&j.a).join("late");
+        let mut child = Command::new("/bin/cat")
+            .env_clear()
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(fs::File::create_new(&late)?)
+            .spawn()?;
+        app.db.execute(
+            "insert into process values('old',?1,?2,?3,?4,'other-start','unknown')",
+            params![j.p, j.a, child.id().to_string(), child.id()],
+        )?;
+        drop(app);
+        let mut app = App::open(root.0.clone())?;
+        app.tick()?;
+        child.stdin.take().unwrap().write_all(b"late")?;
+        assert!(child.wait()?.success());
+        assert_eq!(fs::read(late)?, b"late");
+        assert!(app.worker.is_none());
+        assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
+        assert_eq!(
+            count(
+                &app.db,
+                "select count(*) from workspace where state='isolated'"
+            ),
+            1
+        );
+        assert!(root.0.join(&j.a).join("worker").is_dir());
         Ok(())
     }
 
