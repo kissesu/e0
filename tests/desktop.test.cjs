@@ -787,13 +787,35 @@ for (const provider of ['codex', 'claude']) {
     await approve.waitFor()
     await page.locator('#toast').waitFor({ state: 'hidden' })
     const baseline = git('rev-parse', 'HEAD')
+    const summary = page.getByText('查看受管执行证据', { exact: true })
+    const evidence = page.locator('#feed details').filter({ hasText: '尝试号 · ' })
+    const snapshot = async () => ({
+      ids: await evidence.getByText(/^尝试号 · /).innerText(),
+      review: await evidence.getByText(/ \/ review-pass · /).innerText(),
+      check: await evidence.getByText(/^文本追加 v1/).innerText(),
+      passed: await evidence.getByText('文本追加测试通过', { exact: true }).innerText(),
+    })
+    const pending = async () => {
+      await summary.click()
+      const proof = await snapshot()
+      assert.equal(await evidence.getByText(/^(交付回执|临时主线) · /).count(), 0)
+      return proof
+    }
+    const before = await pending()
+    const binding = before.review.split(' · ').at(-1)
+    assert.match(binding, /^[a-f0-9]{64}$/)
+    assert.equal(before.review, provider + ' / review-pass · ' + binding)
+    assert.ok(before.check.endsWith(' · ' + binding))
+    assert.match(before.ids, /^尝试号 · \S+ · 候选号 · \S+$/)
+    const [, attempt, , candidate] = before.ids.split(' · ')
+    await summary.click()
     await app.evaluate(({ dialog }) => {
-      const allow = dialog.showMessageBox
+      dialog.decisions = []
       dialog.showMessageBox = async (_, options) => {
-        dialog.showMessageBox = allow
         if (options.message !== '快进临时仓库 main 并签收，随后检查回收')
           throw Error('普通卡签收提示不匹配')
-        return { response: 0 }
+        dialog.decisions.push(options.detail)
+        return { response: dialog.decisions.length === 2 ? 2 : 0 }
       }
     })
     await approve.click()
@@ -803,14 +825,15 @@ for (const provider of ['codex', 'claude']) {
     assert.equal(trees.length, 2)
     const candidateHead = trees[1].match(/^HEAD ([a-f0-9]+)$/m)?.[1]
     assert.ok(candidateHead && candidateHead !== baseline)
-    await page.getByText('查看受管执行证据', { exact: true }).click()
-    const evidence = page.locator('#feed details').filter({ hasText: '尝试号 · ' })
-    const pendingIds = await evidence.getByText(/^尝试号 · /).innerText()
-    const review = await evidence.getByText(/ \/ review-pass · /).innerText()
-    const binding = review.split(' · ').at(-1)
-    assert.match(binding, /^[a-f0-9]{64}$/)
-    assert.ok((await evidence.getByText(/^文本追加 v1/).innerText()).endsWith(' · ' + binding))
-    assert.equal(await evidence.getByText(/^交付回执 · /).count(), 0)
+    // 重载清除已展开过的证据缓存，重新向服务读取拒绝后的状态。
+    const decisions = () => app.evaluate(({ dialog }) => dialog.decisions)
+    const [detail] = await decisions()
+    assert.ok(detail.includes('执行 ' + attempt + '\n候选 ' + candidate + '\n'))
+    assert.ok(detail.includes(baseline + ' → ' + candidateHead))
+    await page.reload()
+    await page.locator('#board .card').click()
+    await approve.waitFor()
+    assert.deepEqual(await pending(), before)
     await approve.click()
     await page.locator('#filters button', { hasText: /已交付\s*1/ }).waitFor()
     await page.locator('#board .card').waitFor({ state: 'hidden' })
@@ -820,7 +843,9 @@ for (const provider of ['codex', 'claude']) {
     await page.getByText('已回收工作树', { exact: true }).waitFor()
     const receipt = await page.getByText(/^交付回执 · /).innerText()
     const ids = await page.getByText(/^尝试号 · /).innerText()
-    assert.equal(ids, pendingIds)
+    assert.deepEqual(await decisions(), [detail, detail])
+    assert.deepEqual(await snapshot(), before)
+    assert.equal(ids, before.ids)
     assert.equal(git('rev-parse', 'HEAD'), candidateHead)
     assert.equal(receipt, '交付回执 · ' + ids.split(' · ')[1])
     assert.match(ids, /^尝试号 · \S+ · 候选号 · \S+$/)
@@ -830,6 +855,7 @@ for (const provider of ['codex', 'claude']) {
     await page.getByText('查看受管执行证据', { exact: true }).click()
     const proof = page.locator('#feed details').filter({ hasText: receipt })
     await proof.getByText('已回收工作树', { exact: true }).waitFor()
+    assert.deepEqual(await snapshot(), before)
     const text = await proof.innerText()
     for (const value of [
       ids,
