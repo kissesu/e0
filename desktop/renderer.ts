@@ -107,6 +107,8 @@ type Command =
   | 'remember'
   | 'memoryPolicy'
   | 'memorySearch'
+  | 'lesson'
+  | 'maintenance'
   | 'correct'
   | 'forget'
   | 'finding'
@@ -826,6 +828,82 @@ function memoryPanel(host: HTMLElement, d: View) {
       results.append(entry)
     }
   }
+  async function lessons() {
+    const g = ++generation
+    const view = (await bridge.memorySearch(d.project, { kind: 'lesson' })) as {
+      behind: boolean
+      scheduled: boolean
+      shared: string | null
+      local: {
+        id: string
+        head: string
+        source: string
+        text: string
+        verified: number | null
+        domain: string | null
+        exports: { id: string; target: string }[]
+      }[]
+    }
+    if (g !== generation || !results.isConnected || project !== d.project) return
+    results.replaceChildren()
+    const maintain = async (op: string) => {
+      if (project !== d.project) return
+      await bridge.maintenance(d.project, { op })
+      if (results.isConnected && g === generation) await lessons()
+    }
+    results.append(
+      button('立即整理', () => maintain('organize')),
+      button(view.scheduled ? '暂停每小时整理' : '开启每小时整理', () =>
+        maintain(view.scheduled ? 'stop' : 'start'),
+      ),
+      button('重建索引', () => maintain('rebuild')),
+    )
+    results.append(make('small', view.behind ? '讨论索引落后，整理时会核对新增原话' : '讨论索引已同步'))
+    if (view.shared) results.append(make('p', '共享方法 · ' + view.shared))
+    if (!view.local.length) results.append(make('p', '暂无本项目经验'))
+    for (const item of view.local) {
+      const change = async (op: string, target?: string) => {
+        if (project !== d.project || !results.isConnected || g !== generation) return
+        await action('lesson', { op, id: item.id, head: item.head, ...(target ? { target } : {}) })
+      }
+      const entry = make('details')
+      entry.append(
+        make(
+          'summary',
+          (item.verified ? (d.bots.find((x) => x.id === item.domain)?.name ?? '映射已失效') : '待核实') +
+            ' · ' +
+            item.text,
+        ),
+        make(
+          'small',
+          '本人讨论 ' +
+            item.source +
+            (item.verified ? ' · 核实于 ' + new Date(item.verified).toLocaleString() : ''),
+        ),
+      )
+      if (!item.verified) entry.append(button('核实经验', () => change('verify')))
+      else {
+        if (item.domain && d.bots.some((x) => x.active && x.id === item.domain)) {
+          for (const bot of d.bots.filter(
+            (x) => x.active && (x.id === 'general') !== (item.domain === 'general'),
+          )) {
+            entry.append(
+              button((bot.id === 'general' ? '合回' : '拆至') + bot.name, () => change('move', bot.id)),
+            )
+          }
+        }
+        if (item.head !== item.id) entry.append(button('撤回本次拆合', () => change('undo')))
+        for (const option of select('projects').options) {
+          if (item.domain && option.value && option.value !== d.project)
+            entry.append(button('预览分享方法至 ' + option.text, () => change('share', option.value)))
+        }
+        for (const share of item.exports)
+          entry.append(button('撤回分享 · ' + share.target, () => change('unshare', share.id)))
+      }
+      entry.append(button('撤回经验', () => change('withdraw')))
+      results.append(entry)
+    }
+  }
   let generation = 0
   async function search(kind: string) {
     const g = ++generation
@@ -837,6 +915,7 @@ function memoryPanel(host: HTMLElement, d: View) {
     query,
     button('搜偏好', () => search('manual')),
     button('搜原话', () => search('note')),
+    button('经验与整理', lessons),
     results,
   )
   show(d.memories)

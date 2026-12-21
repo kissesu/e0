@@ -494,6 +494,8 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 ],
             )?;
         }
+        "lesson" => experience::change(db, p, b)?,
+        "maintenance" => experience::maintain(db, p, b)?,
         "memoryPolicy" => memory::configure(db, p, b)?,
         "correct" | "remember" => memory::remember(db, p, field(b, "text", 1024)?)?,
         "forget" => emit(

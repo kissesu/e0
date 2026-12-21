@@ -52,6 +52,8 @@ const actions = [
   'remember',
   'memoryPolicy',
   'memorySearch',
+  'lesson',
+  'maintenance',
   'correct',
   'forget',
   'finding',

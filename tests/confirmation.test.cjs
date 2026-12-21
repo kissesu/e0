@@ -196,3 +196,22 @@ test('普通窗口拒绝演练暂存和队列入口，页面无发送或伪造�
   assert.equal(api.sessionEvent, undefined)
   assert.equal(calls.length, 0)
 })
+
+test('经验拆合与分享走原生确认，拒绝夹带原文和跨项目提交', async () => {
+  const { api, calls, dialogs } = harness()
+  const item = { op: 'share', id: '经验', head: '修订', target: '乙' }
+  await assert.rejects(api.lesson('p', { ...item, text: '原话' }), /确认参数/)
+  await assert.rejects(api.lesson('other', item), /选择项目/)
+  assert.equal(calls.length, 0)
+  const pending = api.lesson('p', item)
+  await nextTurn()
+  assert.match(dialogs[0].options.message, /经验/)
+  dialogs[0].resolve({ response: 0 })
+  await assert.rejects(pending, /拒绝/)
+  assert.equal(calls.length, 1)
+  const move = api.lesson('p', { ...item, op: 'move' })
+  await nextTurn()
+  dialogs[1].resolve({ response: 2 })
+  await move
+  assert.equal(calls.at(-1)[4].ticket, 'private')
+})

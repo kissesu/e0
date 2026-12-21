@@ -9,7 +9,7 @@ pub fn required(cmd: &str, b: &V) -> bool {
         "pilot" => b["enabled"] == true,
         "pause" => b["enabled"] == false,
         "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
-        | "correct" | "ask" | "reviseQuestion" => true,
+        | "lesson" | "correct" | "ask" | "reviseQuestion" => true,
         _ => false,
     }
 }
@@ -28,6 +28,9 @@ fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
             return Err("控制状态已变化".into());
         }
         return Ok(out);
+    }
+    if cmd == "lesson" {
+        return Ok(format!("{out}\n{}", experience::detail(db, p, b)?));
     }
     let key = field(b, "id", 64)?;
     if matches!(cmd, "forget" | "correct") {

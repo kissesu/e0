@@ -18,6 +18,7 @@ mod board;
 mod bots;
 mod confirmation;
 mod discovery;
+mod experience;
 mod flow;
 mod memory;
 mod policy;
@@ -278,7 +279,12 @@ impl App {
                 .check(&self.db, v, true)?
                 .ok_or_else(|| "无法生成确认".into());
         }
-        if matches!(cmd, "forget" | "correct" | "memoryPolicy") {
+        if matches!(cmd, "forget" | "correct" | "memoryPolicy")
+            || (cmd == "maintenance" && body["op"] == "stop")
+            || (cmd == "bot" && body["enabled"] == false)
+            || (cmd == "lesson"
+                && matches!(body["op"].as_str(), Some("withdraw" | "undo" | "unshare")))
+        {
             memory::protect(
                 &mut self.db,
                 &self.privacy,
@@ -444,7 +450,14 @@ fn main() -> Result<()> {
             }
         }
     });
+    let mut lesson_timer = std::time::Instant::now();
     loop {
+        if lesson_timer.elapsed() >= Duration::from_secs(3600) {
+            lesson_timer = std::time::Instant::now();
+            if experience::tick(&app.db).is_err() {
+                eprintln!("经验整理失败，下一小时重试");
+            }
+        }
         if done.try_recv().is_ok() {
             break;
         }
@@ -469,7 +482,8 @@ fn main() -> Result<()> {
                         Some(
                             "read" | "ackBoard" | "history" | "evidence" | "projects" | "draft"
                             | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
-                            | "profile" | "forget" | "memoryPolicy" | "memorySearch",
+                            | "profile" | "forget" | "memoryPolicy" | "memorySearch" | "lesson"
+                            | "maintenance",
                         ) => {}
                         Some(cmd) if session::handles(cmd) => {}
                         _ => schedule = true,

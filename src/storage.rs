@@ -5,12 +5,16 @@ const BASE: &str = concat!(
     include_str!("../schema/main.sql"),
     include_str!("../schema/runtime.sql")
 );
-const UPGRADE: &str = concat!(
+const LEGACY: &str = concat!(
     include_str!("../schema/dependencies.sql"),
     include_str!("../schema/pending.sql"),
     include_str!("../schema/board.sql"),
     "CREATE TABLE schema_history(version INTEGER PRIMARY KEY, digest TEXT NOT NULL) STRICT;"
 );
+const EXPERIENCE: &str = include_str!("../schema/experience.sql");
+fn upgrade_sql() -> String {
+    format!("{LEGACY}{EXPERIENCE}")
+}
 const PRIVACY: &str = include_str!("../schema/privacy.sql");
 const DRAFTS: &str = include_str!("../schema/drafts.sql");
 
@@ -68,13 +72,13 @@ fn verify(db: &Db, base: &str, extra: &str) -> Result<()> {
 }
 
 fn current(db: &Db) -> Result<()> {
-    verify(db, BASE, UPGRADE)?;
+    verify(db, BASE, &upgrade_sql())?;
     let digest: String = db.query_row(
         "select digest from schema_history where version=3",
         [],
         |r| r.get(0),
     )?;
-    if digest != hash(UPGRADE) {
+    if digest != hash(upgrade_sql()) {
         return Err("迁移摘要不匹配".into());
     }
     Ok(())
@@ -82,8 +86,11 @@ fn current(db: &Db) -> Result<()> {
 
 fn upgrade(db: &mut Db) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(UPGRADE)?;
-    tx.execute("insert into schema_history values(3,?)", [hash(UPGRADE)])?;
+    tx.execute_batch(&upgrade_sql())?;
+    tx.execute(
+        "insert into schema_history values(3,?)",
+        [hash(upgrade_sql())],
+    )?;
     tx.execute_batch("pragma user_version=3")?;
     current(&tx)?;
     check(&tx)?;
@@ -166,6 +173,20 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
         if version == 2 {
             rehearse(&db, root, &privacy, &instance)?;
             upgrade(&mut db)?;
+        } else if !db.table_exists(None, "lesson")? {
+            verify(&db, BASE, LEGACY)?;
+            let tx = db.transaction()?;
+            tx.execute_batch(EXPERIENCE)?;
+            if tx.execute(
+                "update schema_history set digest=? where version=3 and digest=?",
+                params![hash(upgrade_sql()), hash(LEGACY)],
+            )? != 1
+            {
+                return Err("迁移摘要不匹配".into());
+            }
+            current(&tx)?;
+            check(&tx)?;
+            tx.commit()?;
         } else {
             current(&db)?;
         }
@@ -176,6 +197,28 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lesson_upgrade() -> Result<()> {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Fixture(env::temp_dir().join(format!("rota-upgrade-{}", id())));
+        fs::create_dir(&root.0)?;
+        let app = App::open(root.0.clone())?;
+        app.db.execute_batch("drop view live_move; drop view live_lesson; drop table lesson_schedule; drop table lesson_export; drop table lesson_move; drop table lesson;")?;
+        app.db.execute(
+            "update schema_history set digest=? where version=3",
+            [hash(LEGACY)],
+        )?;
+        drop(app);
+        let app = App::open(root.0.clone())?;
+        current(&app.db)?;
+        assert!(app.db.table_exists(None, "lesson")?);
+        Ok(())
+    }
     #[test]
     fn rollback_after_version_write() -> Result<()> {
         let mut db = Db::open_in_memory()?;

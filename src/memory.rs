@@ -144,11 +144,17 @@ pub fn recover(db: &mut Db, privacy: &Db, instance: &str) -> Result<()> {
             return Err("隐私记录不完整，已保持隔离".into());
         }
         if epoch <= applied {
+            if setting.is_none() && tx.query_row("select count(*) from [forget] where instance_id=? and epoch=? and scope=? and target_ref=? and receipt_id=? and source_seq=? and item_id=target_kind",params![instance,epoch,p,m,r,seq],|r|r.get::<_,i64>(0))? != count {
+                return Err("隐私投影不完整，已保持隔离".into());
+            }
             continue;
         }
         if let Some(setting) = setting {
             set_policy(&tx, &p, setting, false)?;
             continue;
+        }
+        if m == "schedule:stop" {
+            tx.execute("delete from lesson_schedule where project=?", [&p])?;
         }
         for kind in ["source", "memory"] {
             if raw && kind == "memory" {
@@ -169,6 +175,8 @@ pub fn recover(db: &mut Db, privacy: &Db, instance: &str) -> Result<()> {
         [high],
     )?;
     tx.execute("update memory_gate set state='ready'", [])?;
+    // 就绪标记和重建同一事务提交，失败时仍隔离。
+    experience::rebuild(&tx, None)?;
     tx.commit()?;
     Ok(())
 }
@@ -182,7 +190,28 @@ pub fn protect(
     r: &str,
 ) -> Result<()> {
     let disable = cmd == "memoryPolicy";
-    let (m, seq) = if disable {
+    let (m, seq) = if cmd == "maintenance" {
+        if !db
+            .prepare("select 1 from lesson_schedule where project=?")?
+            .exists([p])?
+        {
+            return Ok(());
+        }
+        ("schedule:stop".to_owned(), 0)
+    } else if cmd == "bot" {
+        let bot = b["id"].as_str().unwrap_or("general");
+        let ctl:Option<String>=db.query_row("select bot_ctl_ref from live_bot_context c where project_id=? and bot_id=? and exists(select 1 from lesson_move where origin=c.bot_ctl_ref or destination=c.bot_ctl_ref)",params![p,bot],|r|r.get(0)).optional()?;
+        let Some(ctl) = ctl else { return Ok(()) };
+        (format!("context:{ctl}"), 0)
+    } else if cmd == "lesson" {
+        let key = match field(b, "op", 16)? {
+            "withdraw" => "id",
+            "undo" => "head",
+            "unshare" => "target",
+            _ => return Err("撤回类型无效".into()),
+        };
+        (format!("lesson:{}", field(b, key, 64)?), 0)
+    } else if disable {
         let setting = field(b, "setting", 16)?;
         let state = policy(db, p)?;
         let enabled = b["enabled"].as_bool().ok_or("开关无效")?;
@@ -213,7 +242,8 @@ pub fn protect(
     let at = now();
     db.execute("update memory_gate set state='isolated'", [])?;
     let tx = privacy.unchecked_transaction()?;
-    let raw = cmd == "forget" && b["kind"] == "note";
+    let raw =
+        matches!(cmd, "lesson" | "maintenance" | "bot") || cmd == "forget" && b["kind"] == "note";
     let record = if raw {
         json!(["note", instance, e, p, m, r, at, seq])
     } else {
@@ -281,6 +311,9 @@ pub fn search(db: &Db, p: &str, b: &V) -> Result<V> {
             return lookup(db, p, &kind, &key, "");
         }
         return Ok(json!([]));
+    }
+    if b["kind"] == "lesson" {
+        return experience::list(db, p);
     }
     let q = b["query"].as_str().unwrap_or("").trim();
     if q.len() > 1024 {
@@ -373,6 +406,7 @@ pub fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
 mod tests {
     use super::*;
 
+    include!("experience_tests.rs");
     struct Temp(PathBuf);
     impl Drop for Temp {
         fn drop(&mut self) {
@@ -478,6 +512,50 @@ mod tests {
         v.as_object_mut().unwrap().remove("preview");
         v["ticket"] = ticket;
         app.call(&v)?;
+        Ok(())
+    }
+
+    #[test]
+    fn stale_index() -> Result<()> {
+        let root = Temp(env::temp_dir().join(format!("rota-memory-{}", id())));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let cmd = |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
+        app.call(&cmd("remember", json!({"text":"旧规则"})))?;
+        let key = app.call(&cmd("memorySearch", json!({"kind":"manual"})))?[0]["id"].clone();
+        app.db.execute_batch("insert into memory_index select scope,99,source_seq,source_seq,1,'current',null from memory_source;
+        insert into memory_term select scope,99,'旧规则',source_id,1,1 from memory_source;")?;
+        confirmed(&mut app, cmd("forget", json!({"kind":"manual","id":key})))?;
+        assert!(!app.db.prepare("select 1 from memory_term")?.exists([])?);
+        assert!(app.db.execute_batch("insert into memory_term select scope,99,'迟到',source_id,1,1 from memory_source;").is_err());
+        app.call(&cmd("remember", json!({"text":"新规则"})))?;
+        let current = app.call(&cmd("memorySearch", json!({"kind":"manual"})))?[0]["id"].clone();
+        app.db.execute_batch("create temp trigger fail_rebuild before insert on memory_index begin select raise(abort,'模拟重建失败'); end;")?;
+        assert!(
+            confirmed(
+                &mut app,
+                cmd("forget", json!({"kind":"manual","id":current}))
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("模拟重建失败")
+        );
+        assert!(
+            !app.db
+                .prepare("select 1 from readable_partition")?
+                .exists([])?
+        );
+        drop(app);
+        let mut app = App::open(root.0.clone())?;
+        assert_eq!(
+            app.call(&cmd("memorySearch", json!({"kind":"manual"})))?,
+            json!([])
+        );
+        assert!(!app.db.prepare("select 1 from memory_term")?.exists([])?);
         Ok(())
     }
 
