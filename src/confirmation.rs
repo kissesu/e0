@@ -6,6 +6,7 @@ pub struct Pending(HashMap<String, (Instant, String)>);
 
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
+        "bindRepository" | "prepareTask" => true,
         "pilot" => b["enabled"] == true,
         "pause" => b["enabled"] == false,
         "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
@@ -29,6 +30,16 @@ fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
         }
         return Ok(out);
     }
+    if cmd == "bindRepository" {
+        if paused || workspace::repository::binding(db, p)?.is_some() {
+            return Err("项目已暂停或已绑定".into());
+        }
+        return Ok(format!(
+            "{out}\n仓库 {:?}\n基线 {}",
+            field(b, "path", 1024)?,
+            field(b, "base", 64)?
+        ));
+    }
     if cmd == "lesson" {
         return Ok(format!("{out}\n{}", experience::detail(db, p, b)?));
     }
@@ -48,6 +59,17 @@ fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
         return Err("任务修订已变化".into());
     }
     out += &format!("\n任务 {title:?}（{task}）修订 {head} · {stage}");
+    if cmd == "prepareTask" {
+        let repo = workspace::repository::binding(db, p)?.ok_or("请先绑定仓库")?;
+        if paused || b["rev"] != head || stage != "ready" {
+            return Err("任务未就绪或已暂停".into());
+        }
+        return Ok(format!(
+            "{out}\n仓库 {:?}\n基线 {}",
+            field(&repo, "path", 1024)?,
+            field(&repo, "base", 64)?
+        ));
+    }
     if cmd == "ask" {
         let (provider, model) = analysis::selection(b)?;
         out += &format!("\n{provider} / {model}");
@@ -73,7 +95,7 @@ fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
 }
 
 impl Pending {
-    pub fn check(&mut self, db: &Db, v: &V, preview: bool) -> Result<Option<V>> {
+    pub fn check(&mut self, db: &Db, root: &Path, v: &V, preview: bool) -> Result<Option<V>> {
         let p = field(v, "project", 80)?;
         let cmd = field(v, "cmd", 32)?;
         let b = &v["body"];
@@ -85,13 +107,23 @@ impl Pending {
             let ticket = field(v, "ticket", 64).map_err(|_| "需要主进程确认")?;
             Some(self.0.remove(ticket).ok_or("确认已失效或已消费")?)
         };
+        let repository = if cmd == "bindRepository" {
+            policy::require(db)?;
+            Some(workspace::repository::inspect(
+                root,
+                field(b, "path", 1024)?,
+            )?)
+        } else {
+            None
+        };
+        let b = repository.as_ref().unwrap_or(b);
         let detail = detail(db, p, cmd, b)?;
         let digest = hash(json!([p, cmd, b, v["request"], detail]).to_string());
         if let Some((_, original)) = prior {
             if original != digest {
                 return Err("确认目标已改变".into());
             }
-            return Ok(None);
+            return Ok(repository);
         }
         if self.0.len() >= 64 {
             return Err("待确认请求过多，请稍后重试".into());
@@ -116,7 +148,10 @@ mod tests {
         );
         let request = json!({"cmd":"approve","project":"p","ticket":"old"});
         assert_eq!(
-            pending.check(&db, &request, false).unwrap_err().to_string(),
+            pending
+                .check(&db, Path::new("."), &request, false)
+                .unwrap_err()
+                .to_string(),
             "确认已失效或已消费"
         );
         assert!(pending.0.is_empty());

@@ -1,4 +1,4 @@
-// 预览执行器只允许操作内核新建的连线布局样例。没有用户命令或仓库入口。
+pub mod repository;
 use super::*;
 pub mod managed;
 use std::os::unix::process::CommandExt;
@@ -16,7 +16,7 @@ impl std::error::Error for Uncertain {}
 
 #[cfg(test)]
 thread_local! { pub(super) static GIT_CALLS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     #[cfg(test)]
     GIT_CALLS.set(GIT_CALLS.get() + 1);
     let mut child = Command::new("/usr/bin/git")
@@ -123,15 +123,21 @@ pub fn inspect_fixture() -> Result<V> {
     Ok(serde_json::from_str(BEFORE)?)
 }
 fn creation(owned: &Path) -> Result<String> {
+    creation_for(
+        owned,
+        &[
+            "",
+            "owner",
+            "sample",
+            "sample/.git",
+            "worker",
+            "worker/.git",
+        ],
+    )
+}
+fn creation_for(owned: &Path, names: &[&str]) -> Result<String> {
     let mut keys = Vec::new();
-    for name in [
-        "",
-        "owner",
-        "sample",
-        "sample/.git",
-        "worker",
-        "worker/.git",
-    ] {
+    for &name in names {
         let m = fs::symlink_metadata(owned.join(name))?;
         if m.is_symlink()
             || (if matches!(name, "owner" | "worker/.git") {
@@ -336,13 +342,22 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     if matches!(j.stage.as_str(), "prepare" | "merge" | "verify") {
         recheck(root, &db, j).map_err(|e| Prerequisite(e.to_string()))?;
     }
+    let floor = flow::FLOOR
+        + if j.repository.is_some() {
+            flow::COST
+        } else {
+            0
+        };
     let check = || -> Result<()> {
-        if !recovery && free(root)? < flow::FLOOR {
+        if !recovery && free(root)? < floor {
             return Err("卷空间不足，停止写入".into());
         }
         j.check(&db)
     };
     check()?;
+    if let Some(b) = &j.repository {
+        return repository::prepare(root, j, b, check);
+    }
     let owned = root.join(&j.a);
     let repo = owned.join("sample");
     let wt = owned.join("worker");

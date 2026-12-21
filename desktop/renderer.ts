@@ -59,6 +59,7 @@ type View = {
   memories: MemoryItem[]
   memoryPolicy: { rev: number; capture: number; recall: number }
   rev: number
+  repository?: { path: string; base: string } | null
   capacity: string
   pilot: boolean
   paused: boolean
@@ -118,6 +119,8 @@ type Command =
   | 'pilot'
   | 'pause'
   | 'bot'
+  | 'bindRepository'
+  | 'prepareTask'
   | 'run'
   | 'permit'
   | 'approve'
@@ -183,6 +186,7 @@ const labels: Record<string, string> = {
   pending: '待定',
   ready: '待办',
   prepare: '准备工作树',
+  workspace: '工作树就绪',
   review: '独立检查',
   test: '测试中',
   permit: '待允许测试',
@@ -587,12 +591,23 @@ function paintFeed(reset = false) {
         )
       }
     }
+    if (t.exercise === null && data.repository)
+      panel.append(make('p', data.repository.path + ' · ' + data.repository.base))
     if (t.scope) panel.append(make('p', t.scope))
     if (t.acceptance) panel.append(make('p', '验收条件 · ' + t.acceptance))
     if (t.status === 'pending') controls.append(op('列为待办', 'ready'))
     if (t.status === 'ready') {
       if (t.exercise !== null) controls.append(op('开始演练', 'run'))
-      else panel.append(make('p', '普通任务可规划和跟踪。当前预览仅派发已选中的隔离演练。'))
+      else if (isolatedWindow && data.repository) {
+        controls.append(button('准备独占工作树', () => action('prepareTask', { id: t.id, rev: t.rev })))
+      } else if (isolatedWindow) {
+        const path = document.createElement('input')
+        path.placeholder = 'TMPDIR 内临时 Git 仓库的规范绝对路径'
+        panel.append(
+          path,
+          button('绑定项目仓库与基线', () => action('bindRepository', { path: path.value })),
+        )
+      } else panel.append(make('p', '普通任务可规划和跟踪。'))
     }
     if (t.stage === 'permit') controls.append(op('仅允许测试', 'permit'))
     if (t.stage === 'approve')
@@ -600,7 +615,8 @@ function paintFeed(reset = false) {
     if (t.stage === 'accept') controls.append(op('核对并签收', 'accept'))
     if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
     if (['permit', 'approve'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
-    else if (t.status === 'running') controls.append(op('取消演练', 'cancel', 'danger'))
+    else if (t.status === 'running' && t.stage !== 'workspace')
+      controls.append(op(t.exercise === null ? '取消准备' : '取消演练', 'cancel', 'danger'))
     if (t.stage === 'failed') controls.append(op('重开修订并重新验证', 'reopen', ''))
     if (['done', 'blocked'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
     controls.append(

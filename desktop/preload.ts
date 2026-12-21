@@ -63,6 +63,8 @@ const actions = [
   'pilot',
   'pause',
   'bot',
+  'bindRepository',
+  'prepareTask',
   'run',
   'permit',
   'approve',

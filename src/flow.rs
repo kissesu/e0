@@ -4,6 +4,7 @@ pub const RULES: &str = "仅新建样例仓库内的 layout.json，禁止任意�
 #[derive(Debug, Clone)]
 pub struct Job {
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub repository: Option<V>,
     pub a: String,
     pub writer: String,
     pub creation: String,
@@ -58,29 +59,38 @@ fn jobs(db: &Db) -> Result<Vec<Job>> {
 }
 fn load_jobs(db: &Db, isolated: Option<&str>) -> Result<Vec<Job>> {
     let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,''),coalesce(c.head_ref,''),coalesce((select creation_id from workspace where workspace_id=o.attempt_id),''),(select max(epoch) from instance),
-        o.protected or exists(select 1 from review where review_id=o.attempt_id and verdict='owner')
-        from operation o left join candidate c on c.candidate_id=o.candidate where (?1 is null and o.stage not in ('done','failed','held','isolated'))
+        o.protected or exists(select 1 from review where review_id=o.attempt_id and verdict='owner'),
+        case when not exists(select 1 from exercise e where e.project=o.project and e.task_id=o.task)
+        then json_object('path',i.target,'key',p.repo_key,'base',i.expected_state) end
+        from operation o join project p on p.project_id=o.project
+        left join intent i on i.intent_id='repo-'||o.project and i.action='bindRepository' and i.outcome='done'
+        left join candidate c on c.candidate_id=o.candidate where (?1 is null and o.stage not in ('done','failed','held','isolated'))
         or (o.attempt_id=?1 and o.stage='isolated') order by o.rowid")?;
-    Ok(s.query_map([isolated], |r| {
-        Ok(Job {
-            cancelled: Default::default(),
-            a: r.get(0)?,
-            p: r.get(1)?,
-            t: r.get(2)?,
-            stage: r.get(3)?,
-            risk: r.get(4)?,
-            needs_owner: r.get(10)?,
-            c: r.get(5)?,
-            base: r.get(6)?,
-            head: r.get(7)?,
-            creation: r.get(8)?,
-            boot: r.get(9)?,
-            writer: String::new(),
-            identity: String::new(),
-            group: String::new(),
-        })
-    })?
-    .collect::<rusqlite::Result<_>>()?)
+    let jobs = s
+        .query_map([isolated], |r| {
+            Ok(Job {
+                repository: r
+                    .get::<_, Option<String>>(11)?
+                    .map(|raw| serde_json::from_str(&raw).unwrap_or(V::Null)),
+                cancelled: Default::default(),
+                a: r.get(0)?,
+                p: r.get(1)?,
+                t: r.get(2)?,
+                stage: r.get(3)?,
+                risk: r.get(4)?,
+                needs_owner: r.get(10)?,
+                c: r.get(5)?,
+                base: r.get(6)?,
+                head: r.get(7)?,
+                creation: r.get(8)?,
+                boot: r.get(9)?,
+                writer: String::new(),
+                identity: String::new(),
+                group: String::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(jobs)
 }
 fn next(db: &Db, j: &Job, stage: &str, text: &str) -> Result<()> {
     if db.execute(
@@ -164,6 +174,7 @@ fn current(db: &Db, j: &Job) -> Result<bool> {
             && k.head == j.head
             && k.base == j.base
             && k.creation == j.creation
+            && k.repository == j.repository
     }))
 }
 fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
@@ -230,7 +241,7 @@ fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
     }
 }
 fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
-    if !idle(db, j)? {
+    if j.stage == "workspace" || !idle(db, j)? {
         return isolate(db, j, why);
     }
     if j.stage == "review" {
@@ -349,7 +360,7 @@ pub(super) fn repair_exhausted(db: &Db, p: &str, t: &str) -> Result<bool> {
         &format!("select exists(select 1 from task t where t.project_id=? and t.task_id=? and {REPAIR_LIMIT})"),
         params![p,t],|r|r.get(0))?)
 }
-const AVAILABLE:&str="select t.project_id,t.task_id,t.head_rev,e.protected from task t join exercise e on t.task_id=e.task_id and t.project_id=e.project join control k using(project_id)
+const AVAILABLE:&str="select t.project_id,t.task_id,t.head_rev,coalesce(e.protected,0) from task t left join exercise e on t.task_id=e.task_id and t.project_id=e.project join control k using(project_id)
 where k.control_rev=(select max(control_rev) from control where project_id=t.project_id) and k.paused=0 and t.status='ready'
 and (with recursive required(id) as (
  select prerequisite_id from dependency where project_id=t.project_id and task_id=t.task_id
@@ -360,7 +371,7 @@ and (with recursive required(id) as (
 and not exists(select 1 from operation where task=t.task_id and stage not in ('failed','done','held'))";
 const MIB: i64 = 1024 * 1024;
 pub(super) const FLOOR: i64 = 256 * MIB;
-const COST: i64 = 16 * MIB;
+pub(super) const COST: i64 = 16 * MIB;
 const PROJECT: i64 = 2 * COST;
 const GLOBAL: i64 = 4 * COST;
 const LANES: usize = 2;
@@ -392,6 +403,9 @@ pub(super) fn capacity(db: &Db, p: &str, free: Option<i64>, pending: bool) -> Re
     ))
 }
 fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
+    claim_kind(db, target, free, false)
+}
+fn claim_kind(db: &Db, target: Option<(&str, &str)>, free: i64, ordinary: bool) -> Result<()> {
     let (all, local) = reserved(db, target.map_or("", |v| v.0))?;
     if free.saturating_sub(all) < FLOOR + COST || all > GLOBAL - COST || local > PROJECT - COST {
         if target.is_none() {
@@ -401,12 +415,12 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
     }
     let room = PROJECT - COST;
     let query = format!(
-        "{AVAILABLE} and not {REPAIR_LIMIT} and (select coalesce(sum(bytes),0) from reservation where project_id=t.project_id)<={room} and ((?1 is null and k.pilot_enabled=1) or (t.project_id=?1 and t.task_id=?2)) order by t.priority desc,t.rowid limit 1"
+        "{AVAILABLE} and (e.task_id is null)=?3 and not {REPAIR_LIMIT} and (select coalesce(sum(bytes),0) from reservation where project_id=t.project_id)<={room} and ((?1 is null and k.pilot_enabled=1) or (t.project_id=?1 and t.task_id=?2)) order by t.priority desc,t.rowid limit 1"
     );
     let hit = db
         .query_row(
             &query,
-            params![target.map(|v| v.0), target.map(|v| v.1)],
+            params![target.map(|v| v.0), target.map(|v| v.1), ordinary],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -419,6 +433,9 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
         .optional()?;
     let Some((p, t, rev, risk)) = hit else {
         if let Some((p, t)) = target {
+            if ordinary {
+                return Err("请核对普通任务、项目暂停、前置签收和返工上限".into());
+            }
             if repair_exhausted(db, p, t)? {
                 return Err(REPAIR_STOP.into());
             }
@@ -427,6 +444,12 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
             );
         }
         return Ok(());
+    };
+    let scope = if ordinary {
+        let repo = workspace::repository::binding(db, &p)?.ok_or("缺少仓库绑定")?;
+        hash(repo.to_string())
+    } else {
+        "layout".to_owned()
     };
     db.execute("update dependency as d set status='verified',evidence_id=v.delivery_id,checked_rev=v.head_rev
         from current_delivery v where d.project_id=? and d.task_id=? and v.project_id=d.project_id and v.task_id=d.prerequisite_id",params![p,t])?;
@@ -455,14 +478,23 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
         params![a, format!("setup-{a}"), p, expires, COST],
     )?;
     db.execute(
-        "insert into lease values(?1,?2,?1,1,'fixture','layout',?3,null)",
-        params![a, p, expires],
+        "insert into lease values(?1,?2,?1,1,?4,?5,?3,null)",
+        params![
+            a,
+            p,
+            expires,
+            if ordinary { "repository" } else { "fixture" },
+            scope
+        ],
     )?;
     db.execute(
         "insert into operation values(?1,?2,?3,null,'prepare',null,?4)",
         params![a, p, t, risk],
     )?;
     db.execute("update task set status='running' where task_id=?1", [&t])?;
+    if ordinary {
+        return state(db, &p, &t, "prepare", "正在核对仓库、基线与独占工作树");
+    }
     // 本机执行器接收新尝试与返工回执同事务提交。未派发时仍为待发送。
     let accepted = db.execute(
         "insert into intent select ?1,?2,'reworkReceived',expected_state,?3,'done'
@@ -562,6 +594,21 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
     if !owned {
         return Ok(false);
     }
+    if let Some(b) = &j.repository {
+        if action != "prepare" || j.stage != "prepare" || j.risk || prerequisites(db, j).is_err() {
+            return Ok(false);
+        }
+        return Ok(db.query_row("select exists(select 1 from operation o join attempt a using(attempt_id)
+        join lease l using(attempt_id,project_id,writer_epoch) join task t using(project_id,task_id)
+        join project p using(project_id) join intent i on i.intent_id='repo-'||p.project_id
+        where o.attempt_id=?1 and o.project=?2 and o.task=?3 and o.stage='prepare' and o.candidate is null
+        and a.project_id=?2 and a.task_id=?3 and t.head_rev=a.revision and t.status='running'
+        and a.state='running' and a.mode='manual' and a.control_rev=?4 and a.writer_epoch=1
+        and l.lease_id=?1 and l.holder='repository' and l.scope=?9 and p.repo_key=?5
+        and i.action='bindRepository' and i.target=?6 and i.expected_state=?7 and i.outcome='done'
+        and l.revoked_at is null and l.expires_at>?8 and not exists(select 1 from exercise where task_id=?3))",
+        params![j.a,j.p,j.t,control(db,&j.p)?.0,field(b,"key",64)?,field(b,"path",1024)?,field(b,"base",64)?,now(),hash(b.to_string())],|r|r.get(0))?);
+    }
     let live:bool=db.query_row("select exists(select 1 from operation o
         join attempt a on a.attempt_id=o.attempt_id and a.project_id=o.project and a.task_id=o.task
         join task t using(project_id,task_id) join exercise e on e.task_id=o.task and e.project=o.project
@@ -635,6 +682,9 @@ fn merge_intent(db: &Db, j: &Job, r: &str) -> Result<()> {
 }
 pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> Result<()> {
     let t = field(b, "id", 60)?;
+    if cmd == "prepareTask" {
+        return claim_kind(db, Some((p, t)), free, true);
+    }
     if cmd == "run" {
         return claim(db, Some((p, t)), free);
     }
@@ -651,6 +701,9 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         .into_iter()
         .find(|j| j.p == p && j.t == t && b["attempt"] == j.a)
         .ok_or("本次执行已变化")?;
+    if j.stage == "workspace" {
+        return Err("工作树已保留，等待受管执行".into());
+    }
     if cmd == "cancel" && !matches!(j.stage.as_str(), "merge" | "cleanup" | "accept" | "verify") {
         return stop(db, &j, "已取消本次演练，现场保留");
     }
@@ -702,13 +755,33 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
         return isolate(db, j, "主线回执不符");
     }
     if j.ensure_active().is_err() || !permits_effect(db, j, &j.stage)? {
-        if matches!(j.stage.as_str(), "merge" | "cleanup") {
+        if j.repository.is_some() || matches!(j.stage.as_str(), "merge" | "cleanup") {
             return isolate(db, j, "回执归属或许可已变化");
         }
         return stop(db, j, "策略或许可已失效，未采纳迟到结果");
     }
     match j.stage.as_str() {
         "prepare" => {
+            if let Some(b) = &j.repository {
+                if r["base"] != b["base"] || r["repo"] != b["key"] {
+                    return isolate(db, j, "工作树回执不符");
+                }
+                db.execute(
+                    "update intent set outcome='done' where intent_id=?",
+                    [format!("setup-{a}")],
+                )?;
+                db.execute(
+                    "insert into workspace values(?1,?2,?3,?1,?1,?4,?5,'active')",
+                    params![
+                        a,
+                        p,
+                        field(b, "key", 64)?,
+                        field(b, "base", 64)?,
+                        field(r, "creation", 64)?
+                    ],
+                )?;
+                return next(db, j, "workspace", "独占工作树已就绪，未启动模型");
+            }
             let cid = id();
             let base = field(r, "base", 64)?;
             let head = field(r, "head", 64)?;
@@ -987,7 +1060,10 @@ impl App {
                 let tx = self.db.transaction()?;
                 stop(&tx, &j, "服务重启，请重新核对")?;
                 tx.commit()?;
-            } else if !matches!(j.stage.as_str(), "permit" | "approve" | "accept") {
+            } else if !matches!(
+                j.stage.as_str(),
+                "permit" | "approve" | "accept" | "workspace"
+            ) {
                 let tx = self.db.transaction()?;
                 stop(&tx, &j, "服务已重启，保留未交付工作区，可重开")?;
                 tx.commit()?;
@@ -1043,6 +1119,9 @@ impl App {
                 }
                 if !idle(&tx, &j)? {
                     isolate(&tx, &j, "发现未退出的写者")?;
+                    continue;
+                }
+                if j.stage == "workspace" {
                     continue;
                 }
                 let paused = control(&tx, &j.p)?.2;
@@ -1177,6 +1256,9 @@ pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
 mod confirmation_tests {
     use super::*;
 
+    mod w1_tests {
+        include!("w1_tests.rs");
+    }
     mod j1_tests {
         include!("j1_tests.rs");
     }

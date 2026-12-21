@@ -285,6 +285,8 @@ const commands = new Set([
   'pilot',
   'pause',
   'bot',
+  'bindRepository',
+  'prepareTask',
   'run',
   'permit',
   'approve',
@@ -300,6 +302,8 @@ const commands = new Set([
   'saveDraft',
 ])
 const effects = new Map([
+  ['bindRepository', '将项目绑定到此临时仓库与当前提交'],
+  ['prepareTask', '在临时仓库登记独占工作树，保留现场和预留额度，不启动模型'],
   ['permit', '仅允许测试当前样例候选，不授权合入'],
   ['approve', '批准当前样例快进合入与签收，随后检查回收'],
   ['mergeOnly', '仅快进合入样例，后继仍需等待签收'],
@@ -408,19 +412,24 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       credentials = auth,
       frame = e.senderFrame
     if (!credentials?.owner || confirming) throw Error('服务未连接或已有待确认操作')
-    const allowed = ['pilot', 'pause'].includes(cmd)
-      ? ['enabled', 'rev']
-      : cmd === 'ask'
-        ? ['id', 'rev', 'provider', 'model', 'question']
-        : cmd === 'reviseQuestion'
-          ? ['id', 'messageRev', 'question']
-          : cmd === 'lesson'
-            ? ['id', 'head', 'op', 'target']
-            : cmd === 'correct'
-              ? ['id', 'text']
-              : cmd === 'forget'
-                ? ['id', 'kind']
-                : ['id', 'rev', 'attempt', 'candidate']
+    const allowed =
+      cmd === 'bindRepository'
+        ? ['path']
+        : cmd === 'prepareTask'
+          ? ['id', 'rev']
+          : ['pilot', 'pause'].includes(cmd)
+            ? ['enabled', 'rev']
+            : cmd === 'ask'
+              ? ['id', 'rev', 'provider', 'model', 'question']
+              : cmd === 'reviseQuestion'
+                ? ['id', 'messageRev', 'question']
+                : cmd === 'lesson'
+                  ? ['id', 'head', 'op', 'target']
+                  : cmd === 'correct'
+                    ? ['id', 'text']
+                    : cmd === 'forget'
+                      ? ['id', 'kind']
+                      : ['id', 'rev', 'attempt', 'candidate']
     if (Object.keys(body).some((k) => !allowed.includes(k))) throw Error('确认参数无效')
     function checkWindow() {
       if (

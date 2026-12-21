@@ -243,9 +243,12 @@ impl App {
         if preview && (!sensitive || v["preview"] != self.owner) {
             return Err("无权请求确认".into());
         }
-        if sensitive && !preview {
-            self.pending.check(&self.db, v, false)?;
-        }
+        let confirmed = if sensitive && !preview {
+            self.pending.check(&self.db, &self.root, v, false)?
+        } else {
+            None
+        };
+        let body = confirmed.as_ref().unwrap_or(body);
         let target = if cmd == "queueMessage" {
             format!("queueMessage:{}", field(body, "session", 64)?)
         } else {
@@ -270,7 +273,13 @@ impl App {
         if self.unsettled.is_some()
             && matches!(
                 cmd,
-                "run" | "retryCleanup" | "approve" | "permit" | "mergeOnly" | "accept"
+                "run"
+                    | "prepareTask"
+                    | "retryCleanup"
+                    | "approve"
+                    | "permit"
+                    | "mergeOnly"
+                    | "accept"
             )
         {
             return Err("执行回执尚未落库，请恢复磁盘空间后重试".into());
@@ -278,7 +287,7 @@ impl App {
         if preview {
             return self
                 .pending
-                .check(&self.db, v, true)?
+                .check(&self.db, &self.root, v, true)?
                 .ok_or_else(|| "无法生成确认".into());
         }
         if matches!(cmd, "forget" | "correct" | "memoryPolicy")
@@ -314,7 +323,7 @@ impl App {
                 cmd,
                 body,
                 &receipt,
-                if cmd == "run" {
+                if matches!(cmd, "run" | "prepareTask") {
                     workspace::free(&self.root)?
                 } else {
                     0
