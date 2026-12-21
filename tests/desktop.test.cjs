@@ -783,7 +783,24 @@ for (const provider of ['codex', 'claude']) {
     await click('确认受管执行')
     await choose(/独立复核模型/, 'review-pass')
     await click('确认独立复核')
-    await click('批准合入与签收')
+    const approve = page.getByRole('button', { name: '批准合入与签收', exact: true })
+    await approve.waitFor()
+    await page.locator('#toast').waitFor({ state: 'hidden' })
+    const baseline = git('rev-parse', 'HEAD')
+    await app.evaluate(({ dialog }) => {
+      const allow = dialog.showMessageBox
+      dialog.showMessageBox = async (_, options) => {
+        dialog.showMessageBox = allow
+        if (options.message !== '快进临时仓库 main 并签收，随后检查回收')
+          throw Error('普通卡签收提示不匹配')
+        return { response: 0 }
+      }
+    })
+    await approve.click()
+    await page.locator('#toast', { hasText: '已拒绝操作' }).waitFor()
+    assert.equal(git('rev-parse', 'HEAD'), baseline)
+    assert.equal(git('worktree', 'list', '--porcelain').split('worktree ').length, 3)
+    await approve.click()
     await page.locator('#filters button', { hasText: /已交付\s*1/ }).waitFor()
     await page.locator('#board .card').waitFor({ state: 'hidden' })
     await page.locator('#filters button', { hasText: '已交付' }).click()

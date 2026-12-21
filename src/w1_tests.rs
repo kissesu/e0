@@ -914,11 +914,36 @@ fn w9_managed_roundtrip() -> Result<()> {
         let mut preview =
             json!({"project":p,"cmd":"approve","body":b,"request":request,"preview":app.owner});
         let ticket = app.call(&preview)?["ticket"].clone();
+        let owned = tmp.0.join(&job.a);
+        let hold = owned.join("hold");
+        if bot {
+            fs::write(&hold, "保留")?;
+        }
         let reply = app.call(
             &json!({"project":p,"cmd":"approve","body":b,"request":request,"ticket":ticket}),
         )?;
         drain_workers(&mut app)?;
-        assert!(!tmp.0.join(&job.a).join("worker").exists());
+        if bot {
+            let held = call(&mut app, p, "evidence", task.clone())?;
+            assert_eq!(held[0]["released"], 0);
+            assert!(held[0]["delivery"].is_string());
+            drop(app);
+            app = App::open(tmp.0.clone())?;
+            app.recover_jobs()?;
+            preview["preview"] = json!(app.owner);
+            assert_eq!(app.call(&preview)?["cached"], reply);
+            assert_eq!(call(&mut app, p, "evidence", task.clone())?, held);
+            assert_eq!(count(&app.db, "select count(*) from reservation"), 1);
+            assert!(owned.join("worker").is_dir());
+            fs::remove_file(hold)?;
+            assert!(call(&mut app, p, "retryCleanup", b.clone()).is_err());
+            f1_confirm(&mut app, p, "retryCleanup", b.clone())?;
+            drain_workers(&mut app)?;
+            let released = call(&mut app, p, "evidence", task.clone())?;
+            assert_eq!(released[0]["delivery"], held[0]["delivery"]);
+            assert!(f1_confirm(&mut app, p, "retryCleanup", b.clone()).is_err());
+        }
+        assert!(!owned.join("worker").exists());
         let delivered = call(&mut app, p, "evidence", task.clone())?;
         assert_eq!(delivered[0]["released"], 1);
         assert!(delivered[0]["delivery"].is_string());
