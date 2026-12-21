@@ -2,6 +2,20 @@ const { test } = require('node:test'),
   assert = require('node:assert/strict')
 const { _electron } = require('playwright-core')
 const path = require('node:path')
+
+async function findTask(page, query) {
+  await page.locator('#desk.neural #neuralViewport').waitFor()
+  await page.locator('#send:enabled').waitFor()
+  await page.click('#search')
+  await page.fill('#search', query)
+  const results = page.locator('#desk.neural[data-pane="search"] #board .card')
+  await results.first().waitFor()
+  return results
+}
+async function openTask(page, query) {
+  await (await findTask(page, query)).click()
+  await page.locator('#desk.neural[data-pane="card"] #feed > article:first-child > h3').waitFor()
+}
 test('桌面空库启动、建卡、复核、实时事件、草稿、查找与重载', { timeout: 55000 }, async (t) => {
   const fs = require('node:fs')
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-e2e-'))
@@ -40,33 +54,55 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await shot('welcome')
     await page.fill('#name', '界面质量')
     await click('创建项目')
-    await page.locator('.blank').waitFor()
+    await page.locator('#neuralEmpty').waitFor()
+    await click('应用与项目设置')
+    await page.locator('#warmPreview', { hasText: '已关闭' }).waitFor()
+    const row = page.locator('.prefLine', { has: page.locator('#pref-warmEnabled') })
+    await page.selectOption('#pref-warmEnabled', '1')
+    await row.getByText('保存', { exact: true }).click()
+    await page.locator('#warmPreview', { hasText: '300 Token' }).waitFor()
+    await page.selectOption('#warmScenario', 'message')
+    await page.locator('#warmPreview', { hasText: '优先处理用户消息' }).waitFor()
+    await page.selectOption('#warmScenario', 'tool')
+    await page.locator('#warmPreview', { hasText: '拒绝工具请求' }).waitFor()
+    await row.getByText('恢复继承').click()
+    await page.locator('#warmPreview', { hasText: '已关闭' }).waitFor()
+    await app.evaluate(({ systemPreferences }) => {
+      systemPreferences.getMediaAccessStatus = () => 'denied'
+      systemPreferences.isTrustedAccessibilityClient = (prompt) => {
+        if (prompt !== false) throw Error('禁止申请')
+        return false
+      }
+    })
+    await page.click('#checkMac')
+    await page
+      .locator('#macResult', { hasText: process.platform === 'darwin' ? '未信任' : '不适用' })
+      .waitFor()
+    await page.keyboard.press('Escape')
     await page.fill('#text', '避免任务之间的连线遮挡标题')
     await page.check('#sample')
     await page.check('#protected')
     await click('创建任务')
-    await page.locator('.card').click()
+    await openTask(page, '避免任务之间的连线遮挡标题')
     await click('列为待办')
     await click('开始演练')
-    await page.locator('#inbox button', { hasText: '待允许测试' }).waitFor()
-    await click('返回动态')
-    const session = page.locator('#sessionTower .session-node[data-phase="waiting"]').first()
-    await session.hover()
-    await page.locator('#board .card.mesh-lit').waitFor()
-    const wires = () =>
-      page.waitForFunction(() => Number(document.querySelector('.mesh-lights').dataset.edges) >= 2)
-    await wires()
-    await shot('mesh')
+    await page.locator('#feed button', { hasText: '仅允许测试' }).waitFor()
+    await click('关闭详情')
+    const waiting = page.locator('.neuralTag.task', { hasText: '待允许测试' })
+    await waiting.hover()
+    await page.locator('#neuralTip', { hasText: '待允许测试' }).waitFor()
+    await shot('network-waiting')
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.click('#meshToggle')
-    await page.locator('.mesh-lights[data-edges="0"]').waitFor({ state: 'attached' })
-    await page.click('#meshToggle')
-    await wires()
+    await page.click('#hold')
+    await page.locator('#hold[aria-pressed="true"]').waitFor()
+    await page.click('#hold')
+    await page.locator('#hold[aria-pressed="false"]').waitFor()
     await page.emulateMedia({ reducedMotion: 'no-preference' })
-    await session.click()
-    await page.locator('#board .card.selected').waitFor()
-    await click('返回动态')
-    await page.locator('#inbox button', { hasText: '待允许测试' }).click()
+    await waiting.click()
+    await page.locator('#feed article h3', { hasText: '避免任务之间的连线遮挡标题' }).waitFor()
+    await click('关闭详情')
+    await page.click('#showInbox')
+    await page.locator('#waitingNet button', { hasText: '待允许测试' }).click()
     await click('仅允许测试')
     await click('批准样例合入与签收')
     await page
@@ -85,12 +121,13 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     assert.deepEqual(pixels[1][0], [201, 216, 206])
     assert.deepEqual(pixels[1][1], [189, 238, 156])
     await shot('compare')
-    await click('返回动态')
+    await click('关闭详情')
     await click('分析模型设置')
     await page.selectOption('#modelProvider', 'claude')
     await page.fill('#modelName', 'fixture')
     await click('保存模型')
     await page.waitForFunction(() => window.document.querySelector('#modelDialog').open === false)
+    await page.click('#showBots')
     await click('启用 Bot')
     await click('规划模型 · 未设置')
     await page.fill('#modelName', 'planner-fixture')
@@ -101,13 +138,11 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await page.fill('#text', '复核卡片长标题在窄屏中的换行')
     await click('确认目标')
     await click('采用')
-    await page.locator('.card').first().waitFor()
-    await page.fill('#search', '窄屏换行')
-    assert.equal(await page.locator('.card').count(), 1)
-    await page.fill('#search', '')
+    const suggestions = await findTask(page, '窄屏换行')
+    assert.equal(await suggestions.count(), 1)
+    await suggestions.click()
     await page.selectOption('#mode', 'task')
     await page.getByPlaceholder('输入任务标题').waitFor()
-    await page.locator('.card').first().click()
     await click('设为主责')
     await page.getByText('通用 Bot · 主责', { exact: true }).waitFor()
     await click('检查验收条件')
@@ -115,32 +150,38 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
       .getByText(/本地检查 v1/)
       .first()
       .waitFor()
+    await page.click('#showBots')
     await click('暂停 Bot')
+    await page.getByText('恢复 Bot', { exact: true }).waitFor()
+    await openTask(page, '窄屏换行')
     await page.getByText('通用 Bot · 主责 · 已暂停', { exact: true }).waitFor()
     await click('解除责任')
     await page.getByRole('button', { name: '解除责任' }).waitFor({ state: 'hidden' })
+    await page.click('#showBots')
     await click('恢复 Bot')
     await page.getByText('授权验收检查 v1（24 小时）', { exact: true }).waitFor()
+    await openTask(page, '窄屏换行')
     await click('分析任务')
     await page.getByPlaceholder('要发送给模型的内容').waitFor()
     assert.equal(await page.inputValue('#model'), 'fixture')
     assert.equal(await page.inputValue('#provider'), 'claude')
-    await click('返回动态')
+    await click('关闭详情')
     await page.getByPlaceholder('输入任务标题').waitFor()
     await page.fill('#text', '未提交的草稿')
     await page.waitForTimeout(500)
     await page.reload()
     await page.waitForFunction(() => document.querySelector('#text').value === '未提交的草稿')
-    await shot('board')
+    await shot('network-draft')
+    await page.click('#showBots')
     await click('添加目标')
     await page.check('#goalFixture')
     await page.fill('#text', '连线不要覆盖卡片文字')
     await click('确认目标')
     await page.locator('.suggest canvas').waitFor()
     await click('采用为布局演练')
-    await page.getByRole('button', { name: /连线不要覆盖卡片文字/ }).click()
+    await openTask(page, '连线不要覆盖卡片文字')
     await click('列为待办')
-    await click('开启自动驾驶')
+    await click('开启自主运行')
     await page.locator('#progress').filter({ hasText: '本次观察' }).waitFor()
     await click('收起')
     await page.locator('#progress').waitFor({ state: 'hidden' })
@@ -148,10 +189,11 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
       .getByText(/布局演练通过/)
       .first()
       .waitFor()
-    await click('停止自动驾驶')
-    await page.locator('summary').click()
+    await click('停止自主运行')
+    await page.getByRole('button', { name: '开启自主运行', exact: true }).waitFor()
+    await page.getByText('查看演练证据', { exact: true }).click()
     await page.getByText('布局样例已复验').waitFor()
-    await click('返回动态')
+    await click('关闭详情')
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 700))
     await page.waitForTimeout(240)
     await shot('small')
@@ -194,21 +236,27 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
   await page.getByPlaceholder('输入任务标题').waitFor()
   const original = await page.evaluate(async () => {
     const p = document.querySelector('#projects').value
+    const deps = []
+    for (const title of ['前置一', '前置二']) deps.push((await window.rota.create(p, { title })).id)
     const args = {
       title: '未确认的卡',
       priority: 3,
       parent: null,
-      deps: [],
+      deps,
       exercise: true,
       protected: true,
     }
     const { rev } = await window.rota.draft(p, { mode: 'task' })
     await window.rota.saveDraft(p, { mode: 'task', text: args.title, rev })
     const request = await window.rota.reserveSubmission(p, { target: 'create', args })
-    return (await window.rota.create(p, args, request)).id
+    return { id: (await window.rota.create(p, args, request)).id, deps }
   })
   await page.reload()
   await page.waitForFunction(() => document.querySelector('#text').value === '未确认的卡')
+  assert.deepEqual(
+    await page.locator('#depends').evaluate((s) => Array.from(s.selectedOptions, (o) => o.value)),
+    original.deps,
+  )
   assert.equal(await page.inputValue('#priority'), '3')
   assert.equal(await page.isChecked('#sample'), true)
   assert.equal(await page.isChecked('#protected'), true)
@@ -220,7 +268,11 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
     const board = await window.rota.read(document.querySelector('#projects').value, { after: -1 })
     return board.tasks.map((t) => t.id)
   })
-  assert.deepEqual(ids, [original])
+  assert.deepEqual(ids.sort(), [original.id, ...original.deps].sort())
+  await openTask(page, '未确认的卡')
+  await page.getByText('交付依赖 · 2 个前置 · 0 个直接下游').click()
+  await page.getByRole('button', { name: /阻塞源 .*前置一/ }).waitFor()
+  await page.click('#closePane')
   const staged = await page.evaluate(() => {
     const box = document.querySelector('#text')
     box.value = '重载前最后一次输入'
@@ -244,9 +296,12 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
   // 留下可执行的页面但移除所有可见控件，不主动调用 reload。
   await page.evaluate(() => document.body.replaceChildren())
   await page.getByText('本机服务已连接').waitFor({ timeout: 14000 })
-  await page.locator('.card').waitFor()
+  await page.locator('#neuralViewport[data-tasks="3"]').waitFor()
+  await page.click('#search')
+  await page.locator('.card', { hasText: '未确认的卡' }).waitFor()
   await page.waitForFunction(() => document.querySelector('#text').value === '重载前最后一次输入')
-  assert.equal(await page.locator('.card').count(), 1)
+  assert.equal(await page.locator('.card').count(), 3)
+  assert.equal(await page.locator('.card', { hasText: '未确认的卡' }).count(), 1)
 })
 
 test('实时动态超过百条，正在阅读的条目保留像素位置', { timeout: 45000 }, async (t) => {
@@ -272,6 +327,7 @@ test('实时动态超过百条，正在阅读的条目保留像素位置', { tim
   await page.fill('#name', '阅读演练')
   await page.getByRole('button', { name: '创建项目', exact: true }).click()
   await page.getByPlaceholder('输入任务标题').waitFor()
+  await page.click('#showFeed')
   const notes = async (start, end) => {
     await page.evaluate(
       async ([first, last]) => {
@@ -321,12 +377,14 @@ test('项目讨论只引用本次选择，纠正后原引用不可用', { timeou
   await page.getByText('本机服务已连接').waitFor()
   await page.fill('#name', '记忆演练')
   await click('创建项目')
+  await page.click('#showMemory')
   await page.locator('#bot').getByText('记住偏好', { exact: true }).click()
   await page.getByPlaceholder('输入仅本项目使用的偏好').fill('合成偏好甲')
   await page.click('#send')
   await page.waitForFunction(
     () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
   )
+  await page.click('#showMemory')
   const old = page.locator('#bot summary', { hasText: '合成偏好甲' })
   await old.click()
   await click('本轮讨论引用')
@@ -342,12 +400,15 @@ test('项目讨论只引用本次选择，纠正后原引用不可用', { timeou
   await page.locator('#citation').waitFor({ state: 'hidden' })
   await click('查看本轮引用')
   await page.locator('#feed small', { hasText: '合成偏好甲' }).waitFor()
+  await page.click('#showMemory')
   await old.click()
   await page.getByLabel('纠正偏好').fill('合成偏好乙')
   await click('纠正')
   await page.locator('#bot summary', { hasText: '合成偏好乙' }).waitFor()
+  await page.click('#showFeed')
   await click('查看本轮引用')
   await page.getByText('无可用引用').waitFor()
+  await page.click('#showMemory')
   await click('搜原话')
   await page.locator('#bot summary', { hasText: '合成讨论' }).waitFor()
   await click('关闭检索')
@@ -384,7 +445,7 @@ test(
     await page.getByPlaceholder('输入任务标题').waitFor()
     await page.fill('#text', '阅读样本')
     await click('创建任务')
-    await page.locator('.card').waitFor()
+    await findTask(page, '阅读样本')
     const number = await page.locator('.card .code').innerText()
     await page.fill('#search', number)
     await page.locator('.card').click()
@@ -443,7 +504,7 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
       await page.reload()
       await page.waitForFunction(
         () =>
-          document.querySelector('.card')?.checkVisibility() &&
+          document.querySelector('#neuralViewport[data-outer="1"]')?.checkVisibility() &&
           document.querySelector('#text').placeholder === '输入任务标题',
       )
       const result = await page.evaluate(
@@ -453,6 +514,8 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
               requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now()))),
             )
           const first = await frame()
+          document.querySelector('#showFeed').click()
+          if (document.querySelector('#desk').dataset.pane !== 'log') throw Error('动态面板未打开')
           const p = document.querySelector('#projects').value
           const marker = '推送样本-' + Number(loaded) + '-' + round + '-'
           const start = performance.now()
@@ -656,7 +719,7 @@ test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, 
   await page.getByPlaceholder('输入任务标题').waitFor()
   await page.fill('#text', '隔离观察')
   await click('创建任务')
-  const card = page.locator('.card')
+  const card = await findTask(page, '隔离观察')
   const task = await card.getAttribute('data-mesh-task')
   assert.ok(task)
   await card.click()
@@ -962,16 +1025,18 @@ for (const provider of ['codex', 'claude']) {
     await page.getByText('本机服务已连接').waitFor()
     await page.fill('#name', '普通交付')
     await click('创建项目')
-    await page.locator('.blank').waitFor()
+    await page.locator('#neuralEmpty').waitFor()
     const bot = provider === 'claude'
     if (bot) {
+      await page.click('#showBots')
       await click('启用 Bot')
       await click('添加目标')
     }
     await page.fill('#text', '补充操作说明')
     await click(bot ? '确认目标' : '创建任务')
     if (bot) await click('采用')
-    await page.locator('#board .card').click()
+    await page.locator('#neuralViewport[data-outer="1"]').waitFor()
+    await openTask(page, '补充操作说明')
     await click('修改任务')
     await page.fill('#editScope', 'task.txt')
     await page.fill('#editAcceptance', '增加一段')
@@ -1054,17 +1119,20 @@ for (const provider of ['codex', 'claude']) {
     assert.ok(detail.includes('执行 ' + attempt + '\n候选 ' + candidate + '\n'))
     assert.ok(detail.includes(baseline + ' → ' + candidateHead))
     await page.reload()
-    await page.locator('#board .card').click()
+    await page.locator('.neuralTag.task').click()
     await approve.waitFor()
     assert.ok(detail.includes('task.txt 追加受管候选'))
     assert.deepEqual(await pending(), before)
     assert.equal(readMain(), '普通文件')
     assert.equal(git('rev-parse', 'HEAD'), baseline)
     await approve.click()
-    await page.locator('#filters button', { hasText: /已交付\s*1/ }).waitFor()
-    await page.locator('#board .card').waitFor({ state: 'hidden' })
-    await page.locator('#filters button', { hasText: '已交付' }).click()
-    await page.locator('#board .card', { hasText: '已交付' }).click()
+    await page.locator('#ratio', { hasText: '1 / 1' }).waitFor()
+    await page.locator('#neuralViewport[data-outer="1"]').waitFor()
+    assert.equal(await page.locator('#neuralBadges .task').count(), 0)
+    await click('关闭详情')
+    const delivered = await findTask(page, '已交付')
+    assert.equal(await delivered.count(), 1)
+    await delivered.filter({ hasText: '已交付' }).click()
     await page.getByText('查看受管执行证据', { exact: true }).click()
     await page.getByText('已回收工作树', { exact: true }).waitFor()
     const receipt = await page.getByText(/^交付回执 · /).innerText()
@@ -1079,8 +1147,7 @@ for (const provider of ['codex', 'claude']) {
     verifyDelivery(await evidence.locator('p').allInnerTexts(), candidateHead, attempt, cleanup)
     assert.match(ids, /^尝试号 · \S+ · 候选号 · \S+$/)
     await page.reload()
-    await page.locator('#filters button', { hasText: '已交付' }).click()
-    await page.locator('#board .card', { hasText: '已交付' }).click()
+    await openTask(page, '已交付')
     await page.getByText('查看受管执行证据', { exact: true }).click()
     const proof = page.locator('#feed details').filter({ hasText: receipt })
     await proof.getByText('已回收工作树', { exact: true }).waitFor()
@@ -1110,3 +1177,6 @@ for (const provider of ['codex', 'claude']) {
     assert.equal(git('worktree', 'list', '--porcelain').split('worktree ').length, 2)
   })
 }
+
+// 神经网络使用真实 Electron 窗口，交给桌面验收进程串行运行。
+require('./network.cjs')

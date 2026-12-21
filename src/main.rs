@@ -26,6 +26,7 @@ mod provider;
 mod release;
 mod research;
 mod session;
+mod settings;
 mod storage;
 mod submission;
 mod vision;
@@ -207,6 +208,9 @@ impl App {
         if p == "global" && cmd != "project" {
             return Err("请选择项目".into());
         }
+        if cmd == "settings" {
+            return settings::read(&self.db, p, body);
+        }
         if cmd == "evidence" {
             return self.inspect_evidence(p, field(body, "id", 64)?);
         }
@@ -220,6 +224,9 @@ impl App {
             let tx = self.db.transaction()?;
             let mut view = board::snapshot(&tx, p, body)?;
             // 动态分片按游标重放，不能混入实时卷读数。
+            if view["partial"] != true && view["unchanged"] != true {
+                view["reduceMotion"] = json!(settings::value(&tx, p, "reduceMotion")? == 1);
+            }
             if view["partial"] != true {
                 view["capacity"] = flow::capacity(
                     &tx,
@@ -340,7 +347,9 @@ impl App {
             "insert into request values(?1,?2,?3,'local',?4,?5,null,?6,null)",
             params![receipt, self.instance, p, target, request, digest],
         )?;
-        let result = if cmd == "reviewTask" {
+        let result = if cmd == "setPreference" {
+            settings::write(&tx, p, body, &receipt)?
+        } else if cmd == "reviewTask" {
             flow::review::start(&tx, &self.root, p, body, &receipt)?
         } else if cmd == "executeTask" {
             flow::execution::start(&tx, &self.root, p, body, &receipt, request)?
@@ -569,11 +578,11 @@ fn main() -> Result<()> {
                             analyze = true;
                         }
                         Some(
-                            "read" | "ackBoard" | "history" | "evidence" | "installation"
-                            | "projects" | "draft" | "saveDraft" | "reserveSubmission"
-                            | "ackSubmission" | "note" | "profile" | "forget" | "memoryPolicy"
-                            | "memorySearch" | "lesson" | "maintenance" | "vision" | "visionFrame"
-                            | "visionStop",
+                            "read" | "settings" | "ackBoard" | "history" | "evidence"
+                            | "installation" | "projects" | "draft" | "saveDraft"
+                            | "reserveSubmission" | "ackSubmission" | "note" | "setPreference"
+                            | "profile" | "forget" | "memoryPolicy" | "memorySearch" | "lesson"
+                            | "maintenance" | "vision" | "visionFrame" | "visionStop",
                         ) => {}
                         Some(cmd) if session::handles(cmd) => {}
                         _ => schedule = true,
@@ -686,6 +695,7 @@ mod recovery_tests {
     fn incompatible_drafts_leave_business_untouched() -> Result<()> {
         let dir = Fixture::new()?;
         let app = App::open(dir.0.clone())?;
+        storage::fixture_v3(&app.db)?;
         app.db.execute_batch(
             "drop table schema_history; drop table pending_submission; pragma user_version=2",
         )?;
@@ -823,6 +833,7 @@ mod recovery_tests {
             projects.push(project["id"].clone());
             assert!(App::open(dir.0.clone()).is_err());
         }
+        storage::fixture_v3(&app.db)?;
         app.db.execute_batch(
             "drop table schema_history; drop table pending_submission; pragma user_version=2",
         )?;
@@ -833,7 +844,7 @@ mod recovery_tests {
             assert_eq!(
                 app.db
                     .query_row("pragma user_version", [], |r| r.get::<_, i64>(0))?,
-                3
+                4
             );
             for project in &projects {
                 let state = app.call(&json!({"cmd":"read","project":project,"body":{}}))?;

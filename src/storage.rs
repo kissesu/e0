@@ -11,6 +11,7 @@ const LEGACY: &str = concat!(
     include_str!("../schema/board.sql"),
     "CREATE TABLE schema_history(version INTEGER PRIMARY KEY, digest TEXT NOT NULL) STRICT;"
 );
+const SETTINGS: &str = include_str!("../schema/settings.sql");
 const EXPERIENCE: &str = include_str!("../schema/experience.sql");
 fn upgrade_sql() -> String {
     format!("{LEGACY}{EXPERIENCE}")
@@ -72,7 +73,18 @@ fn verify(db: &Db, base: &str, extra: &str) -> Result<()> {
 }
 
 fn current(db: &Db) -> Result<()> {
-    verify(db, BASE, &upgrade_sql())?;
+    verify(db, BASE, &format!("{}{SETTINGS}", upgrade_sql()))?;
+    let v4: String = db.query_row(
+        "select digest from schema_history where version=4",
+        [],
+        |r| r.get(0),
+    )?;
+    if v4 != hash(SETTINGS) {
+        return Err("设置迁移摘要不匹配".into());
+    }
+    previous_digest(db)
+}
+fn previous_digest(db: &Db) -> Result<()> {
     let digest: String = db.query_row(
         "select digest from schema_history where version=3",
         [],
@@ -86,12 +98,29 @@ fn current(db: &Db) -> Result<()> {
 
 fn upgrade(db: &mut Db) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(&upgrade_sql())?;
-    tx.execute(
-        "insert into schema_history values(3,?)",
-        [hash(upgrade_sql())],
-    )?;
-    tx.execute_batch("pragma user_version=3")?;
+    let version: i64 = tx.query_row("pragma user_version", [], |r| r.get(0))?;
+    if version == 2 {
+        tx.execute_batch(&upgrade_sql())?;
+        tx.execute(
+            "insert into schema_history values(3,?)",
+            [hash(upgrade_sql())],
+        )?;
+    } else if !tx.table_exists(None, "lesson")? {
+        verify(&tx, BASE, LEGACY)?;
+        tx.execute_batch(EXPERIENCE)?;
+        if tx.execute(
+            "update schema_history set digest=? where version=3 and digest=?",
+            params![hash(upgrade_sql()), hash(LEGACY)],
+        )? != 1
+        {
+            return Err("迁移摘要不匹配".into());
+        }
+    }
+    previous_digest(&tx)?;
+    verify(&tx, BASE, &upgrade_sql())?;
+    tx.execute_batch(SETTINGS)?;
+    tx.execute("insert into schema_history values(4,?)", [hash(SETTINGS)])?;
+    tx.execute_batch("pragma user_version=4")?;
     current(&tx)?;
     check(&tx)?;
     tx.commit()?;
@@ -151,7 +180,7 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
             }
         }
     }
-    let mut db = file(&root.join("business.db"), BASE, new, &[2, 3])?;
+    let mut db = file(&root.join("business.db"), BASE, new, &[2, 3, 4])?;
     let privacy = file(&root.join("privacy.db"), PRIVACY, new, &[1])?;
     let drafts = file(&root.join("drafts.db"), DRAFTS, new, &[1])?;
     verify(&privacy, PRIVACY, "")?;
@@ -170,23 +199,9 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
         {
             return Err("隐私记录世代不匹配".into());
         }
-        if version == 2 {
+        if version < 4 {
             rehearse(&db, root, &privacy, &instance)?;
             upgrade(&mut db)?;
-        } else if !db.table_exists(None, "lesson")? {
-            verify(&db, BASE, LEGACY)?;
-            let tx = db.transaction()?;
-            tx.execute_batch(EXPERIENCE)?;
-            if tx.execute(
-                "update schema_history set digest=? where version=3 and digest=?",
-                params![hash(upgrade_sql()), hash(LEGACY)],
-            )? != 1
-            {
-                return Err("迁移摘要不匹配".into());
-            }
-            current(&tx)?;
-            check(&tx)?;
-            tx.commit()?;
         } else {
             current(&db)?;
         }
@@ -194,6 +209,11 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
     Ok((db, privacy, drafts, new))
 }
 
+#[cfg(test)]
+pub fn fixture_v3(db: &Db) -> Result<()> {
+    db.execute_batch("drop trigger relation_identity;drop trigger relation_removed;drop trigger relation_added;drop table relation_history;drop table run_settings;drop table model_meter;drop table setting_change;delete from schema_history where version=4;pragma user_version=3")?;
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +228,7 @@ mod tests {
         let root = Fixture(env::temp_dir().join(format!("rota-upgrade-{}", id())));
         fs::create_dir(&root.0)?;
         let app = App::open(root.0.clone())?;
+        fixture_v3(&app.db)?;
         app.db.execute_batch("drop view live_move; drop view live_lesson; drop table lesson_schedule; drop table lesson_export; drop table lesson_move; drop table lesson;")?;
         app.db.execute(
             "update schema_history set digest=? where version=3",

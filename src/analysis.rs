@@ -79,6 +79,7 @@ pub(super) fn enqueue_text(db: &Db, p: &str, b: &V, r: &str, limit: usize) -> Re
         params![key, r, question, now()],
     )?;
     db.execute("insert into analysis_run(id,project,task_id,question,status,created,revision) values(?1,?2,?3,?4,'queued',?5,?6)",params![key,p,t,question,now(),rev])?;
+    settings::snapshot(db, p, &key)?;
     policy::authorize(db, &key, r)?;
     board::emit_turn(
         db,
@@ -318,6 +319,7 @@ fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
         }
         Some("final") if stage == "accepted" => {
             let text = field(msg, "text", 120000)?;
+            settings::meter(db, key, &msg["usage"])?;
             let mid = id();
             db.execute(
                 "update analysis_run set answer=?1 where id=?2",

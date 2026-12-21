@@ -1,0 +1,56 @@
+/* 沿用原稿标注、引线、路径、浮窗和记录。只为宿主的工具栏和任务操作让位。 */
+body.atlas :is(#help,#tools,#guide,footer),
+body.atlas.operating :is(#rail,#follow,#drawer){display:none!important}
+body.atlas #rail.inspecting{width:min(354px,calc(100% - 32px));max-height:calc(100% - 44px)}
+body.atlas.flipped #rail.inspecting{right:auto;left:20px}
+body.atlas #tip{z-index:24;max-width:min(306px,calc(100% - 16px))}
+body.atlas #follow{z-index:7}
+body.atlas:has(#drawer:not([hidden])) #follow{display:none}
+#badges .medal.meter:after{content:"";position:absolute;inset:var(--amount);border:1px solid color-mix(in srgb,var(--a) 65%,transparent);border-radius:50%;pointer-events:none}
+@media(max-width:1340px){
+ body.atlas #rail.inspecting{top:76px;max-height:calc(100% - 100px)}
+ body.atlas #follow:not([hidden]){display:flex;white-space:nowrap;max-width:96%;overflow:auto;scrollbar-width:none}
+}
+@media(max-width:940px){
+ body.atlas #rail.inspecting{background:#101827f5}
+ body.atlas #focus .meta,body.atlas #focus .goal{display:block}
+ body.atlas #focus>button.back{position:static;margin-bottom:8px}
+ body.atlas #focus .where{padding-right:0}
+}
+@media(max-width:720px){
+ body.atlas #rail.inspecting,body.atlas.flipped #rail.inspecting{bottom:15px;top:auto;max-height:42%;left:12px;right:12px;width:auto}
+ body.atlas #follow button{font-size:11px;padding:4px}
+ body.atlas #follow{gap:2px}
+}
+@media(max-width:720px){
+ body.atlas #rail.inspecting{padding:10px 12px;max-height:48%}
+ body.atlas #focus .goal{margin:7px 0}
+ body.atlas #focus .sideActions button{padding:6px 3px}
+ body.atlas #focus>button.back{margin-bottom:4px}
+}
+
+#labels .quiet{visibility:hidden}
+#labels[data-detail="0"] .tagNode b{display:none!important}
+#labels[data-detail="0"] .tagNode{display:grid;align-content:center}
+#labels .tagNode[hidden]{display:none!important}
+#labels .tagNode code{white-space:nowrap;font-variant-numeric:tabular-nums}
+#labels:is([data-detail="3"],[data-detail="4"],[data-detail="5"]) .tagNode code{font-size:11px}
+#pointers .prereq{stroke-width:1.55;opacity:.9}
+#focus .connections:not(:empty){display:grid;gap:5px;margin:10px 0;color:#acbcd4;font-size:12px;overflow-wrap:anywhere}
+#focus .connections button{color:#eceff7;text-align:left;background:#ffffff08;border-radius:7px;padding:6px 9px;font-size:12px}
+#focus .connections button:hover{background:#ffffff15}
+
+/* 事件的注记与光点同帧移动。用文字层级保留背景与线条。 */
+body.atlas #labels button.extraStep{
+  box-sizing:border-box;display:flex;flex-direction:column;gap:1px;justify-content:center;
+  background:transparent;border:0;border-radius:8px;padding:3px 7px;
+  color:#e1e9fa;line-height:17px;font-family:system-ui;cursor:pointer;
+  text-shadow:0 0 3px #060a14,0 1px 6px #060a14,0 1px 12px #060a14;
+}
+body.atlas #labels button.extraStep[hidden]{display:none!important}
+body.atlas #labels button.extraStep:before{inset:-2px -6px;background:radial-gradient(ellipse,#091022e6,transparent 76%)}
+body.atlas #labels button.extraStep :is(.step-title,.step-stamp,.step-record){flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.atlas #labels button.extraStep .step-title{font:550 12.5px/17px system-ui}
+body.atlas #labels button.extraStep .step-stamp{font:500 11px/16px system-ui;color:var(--a);font-variant-numeric:tabular-nums}
+body.atlas #labels button.extraStep .step-record{font:11px/17px monospace;color:#b5c6de}
+body.atlas #labels button.extraStep:is(:hover,:focus-visible){background:#101827e6;color:white;outline:1px solid color-mix(in srgb,var(--a) 44%,transparent)}

@@ -237,6 +237,7 @@ pub fn write(db: &Db, root: &Path, p: &str, cmd: &str, b: &V, r: &str, request: 
     let (m, rev, state) = if cmd == "queueMessage" {
         let m = id();
         db.execute("insert into turn select ?1,?2,?3,coalesce(max(ordinal),0)+1,null,'queued',null from turn where session_id=?3",params![m,p,s])?;
+        settings::snapshot(db, p, &m)?;
         db.execute(
             "insert into message values(?1,?2,?3,?4,?5,null,?1,1,null,'queued','skip',1)",
             params![m, p, s, request, r],
@@ -537,6 +538,7 @@ pub(crate) fn event(
                 return Err("存在失败或未结清工具".into());
             }
             field(b, "text", 15000)?;
+            settings::meter(db, m, &b["usage"])?;
             let answer = b["text"].as_str().ok_or("缺终稿")?;
             let mid = id();
             db.execute(

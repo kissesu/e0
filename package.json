@@ -5,7 +5,7 @@
   "private": true,
   "main": "dist/main.js",
   "scripts": {
-    "build": "cargo build --locked && tsc && node desktop/build-claude.cjs && cp desktop/*.html desktop/*.css dist/",
+    "build": "cargo build --locked && tsc && node desktop/build-claude.cjs && cp desktop/*.html desktop/*.css dist/ && node desktop/build-network.cjs",
     "start": "pnpm build && electron .",
     "test": "python3 schema/verify_schema.py && cargo test --locked && pnpm build && node --test --test-concurrency=2 tests/*.test.cjs"
   },

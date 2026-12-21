@@ -9,7 +9,8 @@ const js = ts.transpile(require('node:fs').readFileSync('desktop/renderer.ts', '
 // 每次新建页面上下文，只保留模拟服务。真实数据库重启由 Rust 测试覆盖。
 function page(rota, kind, project) {
   const nodes = {}
-  const el = (id) => (nodes[id] ??= { value: '', checked: false, focus() {} })
+  const el = (id) =>
+    (nodes[id] ??= { value: '', checked: false, selectedOptions: [], options: [], focus() {} })
   const ctx = vm.createContext({
     window: { rota, addEventListener() {}, setTimeout() {} },
     document: {

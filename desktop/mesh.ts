@@ -101,6 +101,7 @@ function installExecutionMesh(
   read: () => MeshView,
 ) {
   const calm = matchMedia('(prefers-reduced-motion: reduce)')
+  const reduced = () => calm.matches || document.body.classList.contains('reduceMesh')
   const mouse = matchMedia('(hover: hover) and (pointer: fine)')
   const layer = (kind: string) => {
     const canvas = document.createElement('canvas')
@@ -316,7 +317,7 @@ function installExecutionMesh(
             to = incoming ? card : n
           const state = n.state ?? card.state ?? 'idle'
           const color = tint[state] ?? n.color ?? card.color ?? '#62e5c5'
-          const isNew = !incoming && initialized && !seen.has(n.id) && !paused && !calm.matches
+          const isNew = !incoming && initialized && !seen.has(n.id) && !paused && !reduced()
           const burst = isNew ? now : (previous.get(task + ':' + from.id + ':' + to.id) ?? -Infinity)
           const phase = meshSeed(task + ':' + from.id + ':' + to.id)
           const curve = meshCurve(a, b, phase, spread)
@@ -341,7 +342,7 @@ function installExecutionMesh(
     if (!lights.canvas.width) return
     if (moving.size) request()
     lights.clearRect(0, 0, innerWidth, innerHeight)
-    if (calm.matches || paused) return
+    if (reduced() || paused) return
     let animate = false
     for (const w of edges) {
       const { curve, color, state } = w
@@ -379,7 +380,7 @@ function installExecutionMesh(
     const node = target instanceof Element ? nodes.find((n) => n.el.contains(target)) : undefined
     if (focus === (node?.el ?? null)) return
     focus = node?.el ?? null
-    if (node && burst && !paused && !calm.matches) {
+    if (node && burst && !paused && !reduced()) {
       const start = performance.now()
       for (const w of edges) if (meshMatches(w, node)) w.burst = start + (w.from.id === w.task ? 820 : 0)
     }

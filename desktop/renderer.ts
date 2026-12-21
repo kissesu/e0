@@ -49,6 +49,7 @@ type Feed = {
   target: string
 }
 type View = {
+  reduceMotion?: boolean
   profile: { provider: string | null; model: string | null; rev: number }
   progress?: Pick<Task, 'id' | 'changed' | 'detail'>[]
   partial?: boolean
@@ -150,6 +151,9 @@ type Command =
   | 'accept'
   | 'retryCleanup'
   | 'evidence'
+  | 'settings'
+  | 'setPreference'
+  | 'macStatus'
   | 'profile'
   | 'reviseQuestion'
   | 'reject'
@@ -254,6 +258,7 @@ async function openCard(t: Task) {
   if (tasks.get(t.id) !== t) return
   selected = t.id
   paintBoard()
+  neural?.card()
   paintFeed(true)
 }
 function searchBoard(list: Task[], q: string) {
@@ -467,8 +472,10 @@ if (mesh) {
   }
 }
 
+const neural = typeof installWorkspace === 'function' ? installWorkspace() : null
 function paintBoard() {
-  if (mesh) {
+  neural?.update()
+  if (mesh && !neural?.visible) {
     paintTower()
     mesh.invalidate()
   }
@@ -498,31 +505,32 @@ function paintBoard() {
   el('count').textContent = String(visible.length)
   const board = el('board')
   board.replaceChildren()
-  for (const t of visible) {
-    const card = button('', () => openCard(t), 'card' + (t.id === selected ? ' selected' : ''))
-    card.dataset.meshTask = t.id
-    const top = make('div', '', 'row')
-    top.append(
-      make('span', numberOf(t.n), 'code'),
-      make('div', '', 'spacer'),
-      chip(labels[t.stage] ?? t.stage, needs(t) ? 'amber' : t.stage === 'done' ? 'green' : 'blue'),
-    )
-    const bottom = make('div', '', 'row')
-    if (t.bot) bottom.append(chip('Bot 提案', 'green'))
-    if (t.exercise !== null) bottom.append(chip(t.exercise ? '保护演练' : '布局演练'))
-    if (t.priority > 1) bottom.append(chip(t.priority === 3 ? '紧急' : '优先', 'amber'))
-    const group = t.parent && tasks.get(t.parent)
-    if (group) bottom.append(chip('父任务 ' + numberOf(group.n)))
-    for (const dep of t.deps) {
-      const parent = tasks.get(dep)
-      if (parent)
-        bottom.append(chip((parent.status === 'delivered' ? '待复验 ' : '等待 ') + numberOf(parent.n)))
+  const showCards = !neural?.visible || el('desk').dataset.pane === 'search'
+  if (showCards)
+    for (const t of visible) {
+      const card = button('', () => openCard(t), 'card' + (t.id === selected ? ' selected' : ''))
+      card.dataset.meshTask = t.id
+      const top = make('div', '', 'row')
+      top.append(
+        make('span', numberOf(t.n), 'code'),
+        make('div', '', 'spacer'),
+        chip(labels[t.stage] ?? t.stage, needs(t) ? 'amber' : t.stage === 'done' ? 'green' : 'blue'),
+      )
+      const bottom = make('div', '', 'row')
+      if (t.bot) bottom.append(chip('Bot 提案', 'green'))
+      if (t.exercise !== null) bottom.append(chip(t.exercise ? '保护演练' : '布局演练'))
+      if (t.priority > 1) bottom.append(chip(t.priority === 3 ? '紧急' : '优先', 'amber'))
+      const group = t.parent && tasks.get(t.parent)
+      if (group) bottom.append(chip('父任务 ' + numberOf(group.n)))
+      for (const dep of t.deps) {
+        const parent = tasks.get(dep)
+        if (parent) bottom.append(chip((parent.delivery ? '已满足 ' : '等待 ') + numberOf(parent.n)))
+      }
+      if (!bottom.children.length) bottom.append(make('span', '手动建卡', 'muted'))
+      card.append(top, make('strong', t.title), bottom)
+      board.append(card)
     }
-    if (!bottom.children.length) bottom.append(make('span', '手动建卡', 'muted'))
-    card.append(top, make('strong', t.title), bottom)
-    board.append(card)
-  }
-  if (!visible.length) {
+  if (showCards && !visible.length) {
     const blank = make('div', '', 'blank')
     blank.append(
       make('span', q ? 'SEARCH' : 'ROTA　/　BOARD', 'eyebrow'),
@@ -540,12 +548,9 @@ function paintBoard() {
   )
   if (tasks.has(previous)) parent.value = previous
   const deps = select('depends'),
-    old = deps.value
-  deps.replaceChildren(
-    new Option('无前置任务', ''),
-    ...list.map((t) => new Option(numberOf(t.n) + ' ' + t.title, t.id)),
-  )
-  if (tasks.has(old)) deps.value = old
+    old = new Set(Array.from(deps.selectedOptions, (o) => o.value))
+  deps.replaceChildren(...list.map((t) => new Option(numberOf(t.n) + ' ' + t.title, t.id)))
+  for (const o of Array.from(deps.options)) o.selected = old.has(o.value)
 }
 async function action(cmd: Command, body: object = {}) {
   const p = project
@@ -829,6 +834,38 @@ function paintFeed(reset = false) {
         cls,
       )
     panel.append(chip(labels[t.stage] ?? t.status), make('h3', t.title), make('p', t.detail))
+    // 只沿硬依赖追溯。交付是否有效由业务库确认，分组与任务状态均不能代替。
+    const upstream = new Set(t.deps)
+    for (const id of upstream) {
+      const prior = tasks.get(id)
+      if (prior && !prior.delivery) for (const dep of prior.deps) upstream.add(dep)
+    }
+    const downstream = Array.from(tasks.values()).filter((x) => x.deps.includes(t.id))
+    if (upstream.size || downstream.length) {
+      const box = make('details')
+      box.append(
+        make(
+          'summary',
+          '交付依赖 · ' + t.deps.length + ' 个前置 · ' + downstream.length + ' 个直接下游',
+        ),
+      )
+      for (const id of upstream) {
+        const prior = tasks.get(id)
+        if (!prior) {
+          box.append(make('p', '前置任务暂不可见，等待核验'))
+          continue
+        }
+        const state = prior.delivery
+          ? '已满足'
+          : prior.deps.every((k) => tasks.get(k)?.delivery)
+            ? '阻塞源'
+            : '等待前置'
+        box.append(button(state + ' · ' + numberOf(prior.n) + ' ' + prior.title, () => openCard(prior)))
+      }
+      for (const x of downstream)
+        box.append(button('下游 · ' + numberOf(x.n) + ' ' + x.title, () => openCard(x)))
+      panel.append(box)
+    }
     for (const x of data.bots) {
       const role = t.roles[x.id]
       if (!x.active && !role) continue
@@ -1338,10 +1375,20 @@ function paint() {
   const d = data
   updateProgress()
   el('capacity').textContent = d.capacity
-  el('pilot').textContent = d.pilot ? '停止自动驾驶' : '开启自动驾驶'
+  el('pilot').textContent = neural?.visible
+    ? d.pilot
+      ? '停止自主运行'
+      : '开启自主运行'
+    : d.pilot
+      ? '停止自动驾驶'
+      : '开启自动驾驶'
   el('pilot').className = d.pilot ? 'danger' : 'primary'
   el('pause').textContent = d.paused ? '恢复项目' : '暂停项目'
-  const bot = el('bot')
+  const bot = make('div'),
+    memory = make('div')
+  bot.id = 'botControls'
+  memory.id = 'memoryControls'
+  el('bot').replaceChildren(bot, memory)
   bot.replaceChildren(make('h3', '领域 Bot'))
   const owner = select('owner'),
     previous = owner.value
@@ -1378,7 +1425,7 @@ function paint() {
     } else bot.append(make('p', '计划已停止，请查看动态'))
     bot.append(button('撤销目标', () => action('revokeGoal', { id })))
   }
-  memoryPanel(bot, d)
+  memoryPanel(memory, d)
   paintBoard()
   paintFeed()
 }
@@ -1417,7 +1464,8 @@ async function refresh() {
           if (res.progress?.length) updateProgress()
           data.feed = res.feed
           data.cursor = res.cursor
-          if (mesh) {
+          neural?.update()
+          if (mesh && !neural?.visible) {
             paintTower()
             mesh.invalidate()
           }
@@ -1426,6 +1474,7 @@ async function refresh() {
           if (res.reset) tasks.clear()
           for (const item of res.tasks) tasks.set(item.id, item)
           data = res
+          document.body.classList.toggle('reduceMesh', !!res.reduceMotion)
           paint()
         }
       }
@@ -1586,7 +1635,7 @@ async function restoreMode(kind: string, request: number) {
   if (kind === 'task' && options) {
     select('priority').value = String(options.priority ?? 1)
     select('parent').value = options.parent ?? ''
-    select('depends').value = options.deps?.[0] ?? ''
+    for (const o of Array.from(select('depends').options)) o.selected = !!options.deps?.includes(o.value)
     inp('sample').checked = options.exercise
     inp('protected').checked = options.protected
     el('risk').hidden = !options.exercise
@@ -1637,6 +1686,7 @@ async function choose(p: string) {
   selected = ''
   filter = 'active'
   selectCitation()
+  neural?.reset()
   project = p
   confirmed = null
   feedRounding = undefined
@@ -1665,7 +1715,10 @@ async function choose(p: string) {
   el('welcome').hidden = true
   el('board').replaceChildren(make('p', '正在读取任务和最近动态'))
   await refresh()
-  if (g === serial) await changeMode('task')
+  if (g === serial) {
+    neural?.start()
+    await changeMode('task')
+  }
 }
 async function connect(prefer = '') {
   const attempt = serial
@@ -1686,7 +1739,10 @@ async function connect(prefer = '') {
     el('desk').hidden = false
     el('welcome').hidden = true
     await refresh()
-    if (g === serial) el('desk').style.visibility = ''
+    if (g === serial) {
+      el('desk').style.visibility = ''
+      neural?.start()
+    }
     mesh?.invalidate()
     if (g === serial && !draftKey) await changeMode('task')
     return
@@ -1698,6 +1754,7 @@ async function connect(prefer = '') {
   }
 }
 function clearProjection() {
+  neural?.reset()
   el('desk').hidden = true
   selectCitation()
   project = selected = draftKey = textBox.value = ''
@@ -1736,6 +1793,7 @@ function clearProjection() {
 }
 let reconnect = 0
 function retry() {
+  neural?.reset()
   serial++
   clearTimeout(progressTimer)
   el('progress').hidden = true
@@ -1790,8 +1848,10 @@ inp('sample').onchange = () => {
   el('hint').textContent = inp('sample').checked ? '仅运行内置连线布局样例' : '⌘ Enter 提交'
 }
 inp('search').oninput = paintBoard
-el('exit').onclick = async () => {
-  if (targeted(mode())) await changeMode('task')
+el('exit').onclick = () => (neural?.visible ? neural.activity() : closeTask())
+async function closeTask() {
+  if (targeted(mode()) && !(await changeMode('task'))) return
+  neural?.close()
   selected = ''
   paintBoard()
   paintFeed(true)
@@ -1868,7 +1928,7 @@ el('send').onclick = async () => {
               title: value,
               priority: Number(select('priority').value),
               parent: select('parent').value || null,
-              deps: select('depends').value ? [select('depends').value] : [],
+              deps: Array.from(select('depends').selectedOptions, (o) => o.value),
               exercise: inp('sample').checked,
               protected: inp('protected').checked,
             }
@@ -1920,6 +1980,10 @@ el('send').onclick = async () => {
     }
     await refresh()
     paint()
+    if (neural?.visible && !targeted(kind)) {
+      if (kind === 'goal' || kind === 'note') await neural.activity()
+      else neural.close()
+    }
     textBox.focus()
   } catch (e) {
     fail(e)
@@ -1934,7 +1998,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault()
     inp('search').focus()
   }
-  if (e.key === 'Escape') el('exit').click()
+  if (e.key === 'Escape' && !neural?.escape()) el('exit').click()
 })
 window.addEventListener('unhandledrejection', (e) => fail(e.reason))
 function edit(t: Task) {
@@ -2231,6 +2295,11 @@ document.body.dataset.ready = 'yes'
 let progressStart: number | undefined,
   progressTimer = 0
 function resetExtras() {
+  const settingsPanel = el<HTMLDialogElement>('preferences')
+  if (settingsPanel?.open) settingsPanel.close()
+  for (const key of ['usageSummary', 'prefsItems', 'macResult', 'warmPreview'])
+    el(key)?.replaceChildren?.()
+
   if (mesh) {
     sessionNodes = []
     el('sessionTower').replaceChildren()
@@ -2270,7 +2339,11 @@ function updateProgress() {
   if (box.hidden) return
   const elapsed = Math.floor((Date.now() - progressStart) / 1000)
   el('stage').textContent =
-    '自动驾驶 · 本次观察 ' + elapsed + ' 秒 · ' + progressStage(data, [...tasks.values()])
+    (neural?.visible ? '自主运行' : '自动驾驶') +
+    ' · 本次观察 ' +
+    elapsed +
+    ' 秒 · ' +
+    progressStage(data, [...tasks.values()])
   progressTimer = window.setTimeout(updateProgress, 1000)
 }
 el('dismissProgress').onclick = () => {
@@ -2687,4 +2760,210 @@ async function showInstallation(action?: string) {
 el('versions').onclick = () => {
   el<HTMLDialogElement>('installation').showModal()
   void showInstallation()
+}
+
+type Preference = {
+  key: string
+  label: string
+  min: number
+  max: number
+  value: number
+  source: string
+  local: number | null
+  project: number | null
+  default: number
+}
+type Preferences = {
+  revision: number
+  items: Preference[]
+  usage: Array<{
+    provider: string
+    role: string
+    model: string | null
+    calls: number
+    known: number
+    priced: number
+    cost: number | null
+    tokens: number | null
+  }>
+  preview: { status: string; seconds: number[]; tokens: number; cost: number; provider: string }
+}
+const panel = el<HTMLDialogElement>('preferences')
+const prefsScope = select('prefsScope')
+let prefsLoad = 0
+async function showPreferences() {
+  const p = project,
+    ticket = ++prefsLoad,
+    scope = prefsScope.value === 'project' ? 'project' : 'local'
+  const status = el('prefsStatus'),
+    container = el('prefsItems'),
+    usage = el('usageSummary')
+  if (!panel.open) {
+    el('macResult').textContent = ''
+    panel.showModal()
+  }
+  status.textContent = '正在读取设置'
+  container.replaceChildren()
+  usage.replaceChildren()
+  el('warmPreview').textContent = ''
+  try {
+    if (!p || p === 'global') throw Error('请先创建或选择项目')
+    const period = select('usagePeriod').value
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    if (period === 'week') start.setDate(start.getDate() - ((start.getDay() + 6) % 7))
+    if (period === 'month') start.setDate(1)
+    const filter: { from?: number; until?: number } = {}
+    if (period === 'range') {
+      const from = new Date(inp('usageStart').value + 'T00:00:00')
+      const end = new Date(inp('usageEnd').value + 'T00:00:00')
+      if (!(from <= end)) throw Error('请选择有效的开始、结束日期')
+      filter.from = from.getTime()
+      filter.until = end.setDate(end.getDate() + 1)
+    } else if (period !== 'all') filter.from = start.getTime()
+    const view = (await bridge.settings(p, {
+      ...filter,
+      scenario: select('warmScenario').value,
+    })) as Preferences
+    if (ticket !== prefsLoad || project !== p || !panel.open) return
+    status.textContent =
+      scope === 'local'
+        ? '本机默认值适用于所有项目。项目额度和时长受本机上限约束。'
+        : '恢复继承后使用本机值，未设置时使用内置值。每项单独保存。'
+    for (const s of view.items) {
+      const line = make('div', '', 'prefLine'),
+        label = make('label', s.label),
+        description = make('div')
+      const id = 'pref-' + s.key
+      label.setAttribute('for', id)
+      const names: Record<string, string[]> = {
+        reduceMotion: ['跟随系统', '减少'],
+        warmEnabled: ['关闭', '开启'],
+        warmBattery: ['否', '是'],
+        warmProvider: ['跟随模型', 'Claude', 'Codex'],
+        warmMinutes: ['15', '30', '60', '120'],
+      }
+      const opts = names[s.key]
+      const fmt = (v: number) => (opts && s.key !== 'warmMinutes' ? opts[v] : String(v))
+      description.append(
+        label,
+        make(
+          'small',
+          '项目生效 ' + fmt(s.value) + ' · ' + s.source + (s[scope] === null ? ' · 未覆盖' : ''),
+        ),
+      )
+      const input = opts ? document.createElement('select') : document.createElement('input')
+      if (input instanceof HTMLSelectElement)
+        opts.forEach((n, i) => input.add(new Option(n, s.key === 'warmMinutes' ? n : String(i))))
+      else {
+        input.type = 'number'
+        input.min = String(s.min)
+        input.max = String(s.max)
+        input.required = true
+        input.step = '1'
+      }
+      input.id = id
+      input.value = String(s[scope] ?? (scope === 'project' ? s.local : null) ?? s.default)
+      const store = async (next: number | null) => {
+        if (p !== project || ticket !== prefsLoad || !panel.open) return
+        if (next !== null && !input.reportValidity()) return
+        try {
+          await bridge.setPreference(p, { revision: view.revision, key: s.key, scope, value: next })
+          if (p === project && ticket === prefsLoad && panel.open) {
+            await showPreferences()
+            el(id)?.focus({ preventScroll: true })
+          }
+        } catch (e) {
+          status.textContent = String(e)
+          status.scrollIntoView({ block: 'nearest' })
+        }
+      }
+      const reset = button(scope === 'local' ? '恢复默认' : '恢复继承', () => store(null))
+      reset.disabled = s[scope] === null
+      line.append(
+        description,
+        input,
+        button('保存', () => store(Number(input.value))),
+        reset,
+      )
+      container.append(line)
+    }
+    const sim = view.preview
+    el('warmPreview').textContent =
+      sim.provider +
+      ' · ' +
+      sim.status +
+      ' · 模拟时刻 ' +
+      (sim.seconds.map((t) => t + ' 秒').join('、') || '无') +
+      ' · 共 ' +
+      sim.tokens +
+      ' Token，模拟估价 ' +
+      sim.cost +
+      ' 微美元'
+    if (!view.usage.length) usage.textContent = '暂无用量记录'
+    for (const row of view.usage) {
+      const cost = row.cost == null ? '估价未知' : '估价 $' + (row.cost / 1e6).toFixed(6)
+      usage.append(
+        make(
+          'p',
+          [
+            row.provider,
+            row.model ?? '模型未核实',
+            ({ analysis: '分析', review: '复核', executor: '执行' } as Record<string, string>)[
+              row.role
+            ] ?? row.role,
+            row.tokens == null ? '用量未知' : row.tokens + ' Token',
+            '已上报 ' + row.known + '/' + row.calls,
+            cost + '（' + row.priced + '/' + row.calls + '）',
+          ].join(' · '),
+        ),
+      )
+    }
+  } catch (e) {
+    status.textContent = String(e)
+  }
+}
+select('warmScenario').onchange = showPreferences
+el('openPrefs').onclick = () => {
+  select('warmScenario').value = 'idle'
+  prefsScope.value = 'project'
+  select('usagePeriod').value = 'all'
+  el('usageDates').hidden = true
+  void showPreferences()
+}
+select('usagePeriod').onchange = () => {
+  const range = select('usagePeriod').value === 'range'
+  el('usageDates').hidden = !range
+  if (range) {
+    const date = new Date()
+    const day = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+    inp('usageStart').value = inp('usageEnd').value = day
+  }
+  void showPreferences()
+}
+el('applyDates').onclick = showPreferences
+prefsScope.onchange = showPreferences
+el('reloadPrefs').onclick = showPreferences
+el('closePrefs').onclick = () => panel.close()
+el('checkMac').onclick = async () => {
+  const p = project,
+    result = el('macResult')
+  try {
+    const state = (await bridge.macStatus(p)) as { screen: string; trusted: boolean } | null
+    if (p !== project || !panel.open) return
+    const labels: Record<string, string> = {
+      granted: '已允许',
+      denied: '已拒绝',
+      restricted: '受限',
+      'not-determined': '未决定',
+    }
+    result.textContent = state
+      ? '屏幕录制 · ' +
+        (labels[state.screen] ?? '未知') +
+        '　辅助功能 · ' +
+        (state.trusted ? '已信任' : '未信任')
+      : '当前系统不适用'
+  } catch {
+    result.textContent = '无法读取系统状态，仍可使用看板。'
+  }
 }

@@ -143,7 +143,19 @@ async function run() {
             send('proof', { turn, model: m.message.model })
         } else {
           if ((managed && !done) || m.is_error || m.subtype !== 'success') invalid()
-          send('final', { turn, text: m.result })
+          send('final', {
+            turn,
+            text: m.result,
+            usage: {
+              input_tokens: m.usage?.input_tokens,
+              output_tokens: m.usage?.output_tokens,
+              cache_read_input_tokens: m.usage?.cache_read_input_tokens,
+              cache_creation_input_tokens: m.usage?.cache_creation_input_tokens,
+              usdMicro: Number.isFinite(m.total_cost_usd)
+                ? Math.round(m.total_cost_usd * 1e6)
+                : undefined,
+            },
+          })
           return
         }
       }

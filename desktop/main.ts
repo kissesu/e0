@@ -1,4 +1,12 @@
-import { app, dialog, BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain } from 'electron'
+import {
+  app,
+  systemPreferences,
+  dialog,
+  BrowserWindow,
+  ipcMain,
+  MessageChannelMain,
+  MessagePortMain,
+} from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createConnection } from 'node:net'
@@ -305,6 +313,9 @@ const commands = new Set([
   'accept',
   'retryCleanup',
   'evidence',
+  'settings',
+  'setPreference',
+  'macStatus',
   'profile',
   'reviseQuestion',
   'reject',
@@ -379,6 +390,13 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   )
     throw Error('请先选择项目')
   const g = generation
+  if (cmd === 'macStatus') {
+    if (process.platform !== 'darwin') return null
+    return {
+      screen: systemPreferences.getMediaAccessStatus('screen'),
+      trusted: systemPreferences.isTrustedAccessibilityClient(false),
+    }
+  }
   if (cmd === 'nextBatch') {
     if (body.after != null && (typeof body.after !== 'string' || body.after.length > 128))
       throw Error('游标无效')

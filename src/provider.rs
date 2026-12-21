@@ -133,6 +133,7 @@ pub fn codex(
     let mut thread = String::new();
     let mut turn = String::new();
     let mut answer = String::new();
+    let mut usage = V::Null;
     let mut called = false;
     write_frame(
         &mut input,
@@ -248,11 +249,17 @@ pub fn codex(
         if turn.is_empty() {
             continue;
         }
+        if method == "thread/tokenUsage/updated" && p["turnId"] == turn {
+            let u = &p["tokenUsage"]["total"];
+            if settings::normalize("codex", u).4.is_some() {
+                usage = json!({"inputTokens":u["inputTokens"].as_i64(),"outputTokens":u["outputTokens"].as_i64(),"cachedInputTokens":u["cachedInputTokens"].as_i64(),"totalTokens":u["totalTokens"].as_i64()});
+            }
+        }
         if method == "turn/completed" && p["turn"]["id"] == turn {
             if p["turn"]["status"] != "completed" || answer.trim().is_empty() {
                 return Err("终稿不完整".into());
             }
-            return emit(json!({"kind":"final","text":answer}));
+            return emit(json!({"kind":"final","text":answer,"usage":usage}));
         }
         if p["turnId"] != turn {
             continue;
@@ -325,7 +332,9 @@ pub fn claude(
             }
             Some("proof") if msg["model"] == req.model => proof = true,
             Some("final") if proof && (!req.managed || written) => {
-                return emit(json!({"kind":"final","text":field(&msg,"text",120000)?}));
+                return emit(
+                    json!({"kind":"final","text":field(&msg,"text",120000)?,"usage":msg["usage"]}),
+                );
             }
             _ => return Err("Claude SDK 回执缺失、错序或工具未授权".into()),
         }

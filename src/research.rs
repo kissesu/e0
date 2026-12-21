@@ -3,8 +3,6 @@ use board::emit;
 
 pub const DAY: i64 = 86_400_000;
 const WEEK: i64 = 7 * DAY;
-const PROJECT_LIMIT: i64 = 16;
-const WINDOW: i64 = 60_000;
 
 struct Plan {
     id: String,
@@ -99,6 +97,8 @@ pub fn observe(db: &Db, at: i64) -> Result<()> {
 
 fn check(db: &Db, s: &Plan, at: i64) -> Result<bool> {
     let p = &s.project;
+    let project_limit = settings::value(db, p, "studyLimit")?;
+    let window_ms = settings::value(db, p, "studyInterval")? * 1000;
     let g = &s.goal;
     let mut reasons = Vec::new();
     let mut signals=db.prepare_cached("select reason,max(seq) from (
@@ -144,7 +144,7 @@ fn check(db: &Db, s: &Plan, at: i64) -> Result<bool> {
         params![p,at-30*DAY],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let stop = if unknown {
         Some(("unknown", "费用未知，先对账"))
-    } else if cost >= PROJECT_LIMIT || s.spent >= s.limit {
+    } else if cost >= project_limit || s.spent >= s.limit {
         Some(("budget", "预算耗尽"))
     } else {
         None
@@ -221,10 +221,10 @@ fn check(db: &Db, s: &Plan, at: i64) -> Result<bool> {
         propose(db, s, &verdict)?
     }
     let due = if at >= s.due { at + WEEK } else { s.due };
-    let left = (PROJECT_LIMIT - cost - 1).min(s.limit - s.spent - 1);
-    let next = if left > 0 && at + WINDOW < s.deadline {
+    let left = (project_limit - cost - 1).min(s.limit - s.spent - 1);
+    let next = if left > 0 && at + window_ms < s.deadline {
         db.execute("insert into schedule select plan_id,cast(spent+1 as text),bot_id,project_id,goal_id,goal_rev,'monitor',?3,?4,deadline,max_count,spent,'pending',bot_ctl_ref
-          from schedule where plan_id=?1 and window_id=?2",params![s.id,s.window,at+WINDOW,due.clamp(at+WINDOW,s.deadline)])?;
+          from schedule where plan_id=?1 and window_id=?2",params![s.id,s.window,at+window_ms,due.clamp(at+window_ms,s.deadline)])?;
         if due < s.deadline {
             format!("变化时或 {} 小时后复查交付", (due - at + 3599999) / 3600000)
         } else {

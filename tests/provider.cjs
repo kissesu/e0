@@ -69,7 +69,7 @@ if sys.argv[0].endswith('/claude'):
     if model!='missing':
         block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90}) if model=='tool' else dict(type='text',text=reply)
         send(type='assistant',session_id='s',message=dict(model='other' if model=='switch' else model,content=[block]))
-    send(type='result',duration_ms=1,duration_api_ms=1,num_turns=1,session_id='else' if model=='foreign' else 's',result=reply,subtype='success',is_error=False)
+    send(type='result',usage=dict(input_tokens=5,output_tokens=7,cache_read_input_tokens=11,cache_creation_input_tokens=13),total_cost_usd=0.000042,duration_ms=1,duration_api_ms=1,num_turns=1,session_id='else' if model=='foreign' else 's',result=reply,subtype='success',is_error=False)
     sys.stdin.read()
 else:
     assert os.environ['OPENAI_API_KEY']=='fixture-not-a-credential' and 'ANTHROPIC_API_KEY' not in os.environ
@@ -114,6 +114,8 @@ else:
             assert 'error' in m
             if i!=5: continue
             p=dict(threadId='t',turnId='r')
+            for rid in ['r','r','unknown']:
+                send(method='thread/tokenUsage/updated',params=dict(threadId='t',turnId=rid,tokenUsage=dict(total=dict(inputTokens=40,cachedInputTokens=10,outputTokens=6,totalTokens=46 if rid=='r' else 99))))
             for key in p:
                 send(method='item/agentMessage/delta',params=dict(p,delta='错',**{key:'错'}))
             if model=='switch':

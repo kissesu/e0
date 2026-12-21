@@ -8,6 +8,7 @@
     />
     <title>Rota 2 · 开发预览</title>
     <link href="main.css" rel="stylesheet" />
+    <link href="network.css" rel="stylesheet" />
   </head>
   <body>
     <header>
@@ -69,6 +70,83 @@
           <select id="projects"></select
           ><button id="add" aria-label="新建项目">＋</button>
         </div>
+        <nav id="netNav">
+          <button id="homeNet">
+            <svg
+              aria-hidden="true"
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M7 17h2c5 0 1-10 6-10h2M7 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm15-10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"
+              /></svg
+            >神经网络</button
+          ><button id="showInbox">
+            <svg
+              aria-hidden="true"
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M3 13h5l2 3h4l2-3h5M3 13l3-9h12l3 9v6H3Z" /></svg
+            >待我处理</button
+          ><button id="showBots">
+            <svg
+              aria-hidden="true"
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M5 7h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V9q0-2 2-2ZM12 7V3H9m0 9v3m6-3v3M1 12v4m22-4v4"
+              /></svg
+            >领域 Bot</button
+          ><button id="showMemory">
+            <svg
+              aria-hidden="true"
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 6C9 4 5 4 2 5v14q5-2 10 0 5-2 10 0V5Q16 3 12 6v13" /></svg
+            >项目记忆</button
+          ><button id="showFeed">
+            <svg
+              aria-hidden="true"
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M3 5v5h5M3 10a9 9 0 1 1 2 8m7-11v5l3.5 2" /></svg
+            >活动记录
+          </button>
+        </nav>
         <div id="inbox" hidden></div>
         <nav id="filters"></nav>
         <section class="tower">
@@ -94,11 +172,182 @@
         </section>
         <div id="bot"></div>
         <div class="spacer"></div>
+        <div id="netTotals">
+          <div class="row">项目进度<small id="ratio"></small></div>
+          <progress id="netDelivery"></progress
+          ><button id="netUsage">
+            今日用量<span id="tokenTotal"></span><small id="estimated"></small>
+          </button>
+        </div>
+        <button id="adminMode" hidden>任务管理</button><button id="openPrefs">应用与项目设置</button>
         <button id="settings">分析模型设置</button>
         <div class="foot" id="capacity"></div>
         <div class="foot" id="build"></div>
       </aside>
       <section class="work">
+        <div id="neuralHost" hidden>
+          <div id="neuralViewport" aria-label="项目神经网络">
+            <canvas id="sky"></canvas><canvas id="graph"></canvas><canvas id="marks"></canvas>
+            <svg id="neuralLines" aria-hidden="true"></svg>
+            <div id="neuralBadges"></div>
+            <div id="neuralLabels"></div>
+            <div id="outerHint" hidden></div>
+          </div>
+          <div id="neuralEmpty" hidden>
+            从第一项任务开始<small>在下方创建任务，或让领域 Bot 跟进目标</small>
+          </div>
+          <div id="neuralTitle"><strong>神经网络</strong><small id="netCount"></small></div>
+          <div id="neuralLegend" aria-label="任务状态"></div>
+          <div id="neuralTip" hidden></div>
+          <button id="symbolKey" aria-label="图例说明">
+            <span
+              ><svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5" /></svg
+              >项目</span
+            ><span
+              ><svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path
+                  d="M5 7h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V9q0-2 2-2ZM12 7V3H9m0 9v3m6-3v3M1 12v4m22-4v4"
+                /></svg
+              >会话</span
+            ><span
+              ><svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 2 2 7l10 5 10-5Zm-10 10 10 5 10-5M2 17l10 5 10-5" /></svg
+              >任务</span
+            ><span
+              ><svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z" /></svg
+              >进展</span
+            ><span
+              ><svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path
+                  d="M6 3v12m12-6c0 6-12 3-12 8M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"
+                /></svg
+              >领域 Bot</span
+            >
+          </button>
+          <div id="neuralTools">
+            <button id="meter" aria-pressed="false">
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M3 18a10 10 0 1 1 18 0H3Zm9-4 5-5M6 12h.5M9 8l.3.5M13 7v.5" /></svg
+              >用量
+            </button>
+            <button id="rewind" aria-pressed="false">
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M3 5v5h5M3 10a9 9 0 1 1 2 8m7-11v5l3.5 2" /></svg
+              >回溯
+            </button>
+            <button id="hold" aria-pressed="false" title="暂停画面动效，不影响执行">
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M7 5v14m10-14v14" />
+              </svg>
+            </button>
+            <button id="resetNet" title="复位视角">
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M20 11a8 8 0 0 0-14-4L3 10m0-5v5h5m-4 3a8 8 0 0 0 14 4l3-3m-5 0h5v5" />
+              </svg>
+            </button>
+          </div>
+          <div id="trail" hidden>
+            <span id="trailTime"></span
+            ><input id="seek" type="range" aria-label="回看本窗口任务状态" min="0" step="1" /><button
+              id="liveNet"
+            >
+              返回当前
+            </button>
+          </div>
+        </div>
+
         <div class="top">
           <h2 id="title"></h2>
           <div class="spacer"></div>
@@ -115,7 +364,22 @@
         <div class="bar">
           <i></i><strong id="sideTitle">实时动态</strong>
           <div class="spacer"></div>
-          <button id="exit" hidden>返回动态</button>
+          <button id="exit" hidden>返回动态</button
+          ><button id="closePane" aria-label="关闭详情">
+            <svg
+              aria-hidden="true"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m6 6 12 12M6 18 18 6" />
+            </svg>
+          </button>
         </div>
         <div id="feed"></div>
       </section>
@@ -152,7 +416,13 @@
             <option value="2">优先</option>
             <option value="3">紧急</option></select
           ><select id="parent" aria-label="父任务（仅分组）"></select
-          ><select id="depends"></select
+          ><select
+            id="depends"
+            multiple
+            size="2"
+            aria-label="前置任务，可多选"
+            title="按住 Command 或 Ctrl 多选前置任务"
+          ></select
           ><label><input id="sample" type="checkbox" />隔离演练</label
           ><label id="risk" hidden><input id="protected" type="checkbox" />模拟受保护合入</label>
           <div class="spacer"></div>
@@ -161,6 +431,68 @@
       </footer>
     </div>
     <div id="toast" role="status" hidden></div>
+    <dialog id="preferences" aria-label="应用与项目设置">
+      <div class="row">
+        <h2>应用与项目设置</h2>
+        <div class="spacer"></div>
+        <select id="prefsScope" aria-label="设置范围">
+          <option value="project">当前项目</option>
+          <option value="local">本机默认</option>
+        </select>
+        <button id="reloadPrefs">重新读取</button><button id="closePrefs">关闭</button>
+      </div>
+      <p id="prefsStatus" role="status"></p>
+      <div class="row">
+        <h3>项目用量</h3>
+        <div class="spacer"></div>
+        <select id="usagePeriod" aria-label="用量区间">
+          <option value="all">累计</option>
+          <option value="today">今天</option>
+          <option value="week">本周</option>
+          <option value="month">本月</option>
+          <option value="range">自选日期</option>
+        </select>
+      </div>
+      <div id="usageDates" hidden>
+        <input type="date" id="usageStart" aria-label="开始日期" /> 至
+        <input type="date" id="usageEnd" aria-label="结束日期" /><button id="applyDates">
+          查看区间
+        </button>
+      </div>
+      <div id="usageSummary"></div>
+      <small
+        >从升级后完成的模型回合统计，按上报覆盖率展示。估价仅供参考，未计入本地研究和保温演练。</small
+      >
+      <h3>动效、研究与保温</h3>
+      <p>
+        当前仅演练提示缓存保温。假设缓存有效 5 分钟，每次 100 Token、1,000
+        微美元。不会唤醒模型、发消息或阻止 Mac 睡眠。
+      </p>
+      <label
+        >演练场景
+        <select id="warmScenario">
+          <option value="idle">空闲且缓存有效</option>
+          <option value="battery">设备电量低</option>
+          <option value="message">用户发来新消息</option>
+          <option value="revoked">本人已撤权</option>
+          <option value="unknown">缓存证据缺失</option>
+          <option value="failed">第 180 秒发生失败</option>
+          <option value="duplicate">重复窗口</option>
+          <option value="tool">模型要求使用工具</option>
+          <option value="costUnknown">费用未知</option>
+        </select></label
+      >
+      <div id="warmPreview" role="status"></div>
+      <div id="prefsItems"></div>
+      <h3>macOS 权限</h3>
+      <p>
+        日常使用只需能访问所选项目。访问失败时，请检查所选目录及系统设置中的「隐私与安全性 →
+        文件与文件夹」。无需完全磁盘访问、应用管理或输入监控。
+      </p>
+      <p>通知与登录项由系统管理。以下两项仅供排查跨应用采集，未授权不影响看板。</p>
+      <button id="checkMac">只读检查系统状态</button>
+      <p id="macResult" role="status"></p>
+    </dialog>
     <dialog id="editor">
       <h3>修改任务</h3>
       <form id="editForm" class="form">
@@ -235,6 +567,80 @@
     <div id="progress" hidden>
       <span id="stage" role="status"></span><button id="dismissProgress">收起</button>
     </div>
+    <template id="glyph-project"
+      ><svg
+        aria-hidden="true"
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5" /></svg></template
+    ><template id="glyph-session"
+      ><svg
+        aria-hidden="true"
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path
+          d="M5 7h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V9q0-2 2-2ZM12 7V3H9m0 9v3m6-3v3M1 12v4m22-4v4"
+        /></svg></template
+    ><template id="glyph-task"
+      ><svg
+        aria-hidden="true"
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M12 2 2 7l10 5 10-5Zm-10 10 10 5 10-5M2 17l10 5 10-5" /></svg></template
+    ><template id="glyph-bot"
+      ><svg
+        aria-hidden="true"
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path
+          d="M6 3v12m12-6c0 6-12 3-12 8M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"
+        /></svg
+    ></template>
+    <dialog id="keyHelp">
+      <button data-close>关闭</button>
+      <h2>怎样读懂神经网络</h2>
+      <p>
+        立方体是项目，叠层是任务。机器人代表会话，带光环的亮点是进展。金色分支表示领域 Bot
+        的任务分工。外围灰蓝色微光点是未开始的任务，悬停可查看标题，点击可打开任务。只有已交付的邻近光点会连成网。更细暗的星尘是背景。
+      </p>
+      <p>
+        点选任务查看前置和下游。三条主链间的交付依赖用曲线连接。琥珀色表示等待，红色表示中止，绿色表示交付已满足。悬停看摘要，点击光点可读到对应记录。
+      </p>
+      <p>
+        滚轮围绕鼠标缩放，拖动旋转，按 Shift
+        拖动平移。回溯只展示本窗口观察到的状态。用量外环按任务累计的已知 Token 绘制，未上报的用量不计入。
+      </p>
+    </dialog>
+    <script src="network.js"></script>
+    <script src="workspace.js"></script>
     <script src="mesh.js"></script>
     <script src="renderer.js"></script>
   </body>

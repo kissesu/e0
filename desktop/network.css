@@ -1,0 +1,560 @@
+/* 与原型一致的浮动工具，不在任务图上方另占一行。 */
+#netNav,
+#netTotals,
+#waitingNet,
+#botLinks,
+#closePane {
+  display: none;
+}
+#desk.neural {
+  --bg: #080d17;
+  --card: #151c29;
+  --weak: #97a7be;
+  --fg: #e7effa;
+  --line: #ffffff15;
+  --green: #63e3c6;
+  position: relative;
+  grid-template-columns: 218px minmax(0, 1fr);
+  background: var(--bg);
+  color: var(--fg);
+}
+.neural aside {
+  background: linear-gradient(145deg, #131720, #0f1219);
+  gap: 8px;
+  scrollbar-width: thin;
+}
+.neural .brand {
+  margin: 0 7px 14px;
+}
+.neural .brand svg {
+  background: linear-gradient(150deg, #76ffe0, #26bda5);
+}
+.neural .brand:after {
+  content: '2.0';
+  color: var(--weak);
+  letter-spacing: 0;
+  font: 11px monospace;
+  border: 1px solid #ffffff26;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+.neural aside > label,
+.neural #filters,
+.neural .tower,
+.neural #inbox,
+.neural #title,
+.neural .work > .bar,
+.neural #board,
+.neural .side,
+.neural #bot,
+.neural #build {
+  display: none;
+}
+.neural #projects {
+  flex: 1;
+  height: 44px;
+  font-weight: 550;
+  background: #ffffff08;
+  border-color: #ffffff15;
+}
+.neural #netNav {
+  display: grid;
+  margin: 10px 0 0;
+}
+.neural #netNav button {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: start;
+  background: none;
+  padding: 10px 12px;
+  color: #c5cede;
+}
+.neural #netNav button.active,
+.neural #netNav button:hover {
+  background: #60e1bc15;
+  color: #61e1c1;
+}
+.neural #netNav button[data-count]:not([data-count='0']):after {
+  content: attr(data-count);
+  font-size: 12px;
+  background: #fbb14a1c;
+  color: #ffd393;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 6px;
+}
+.neural[data-pane='inbox'] #waitingNet,
+.neural[data-pane='bots'] #botLinks:not(:empty) {
+  display: grid;
+  gap: 6px;
+}
+.neural[data-pane='bots'] #bot,
+.neural[data-pane='memory'] #bot {
+  display: block;
+}
+.neural[data-pane='bots'] #memoryControls,
+.neural[data-pane='memory'] #botControls {
+  display: none;
+}
+.neural #netTotals {
+  display: grid;
+  gap: 10px;
+  font-size: 13px;
+  padding: 0 7px;
+}
+.neural #netTotals .row {
+  justify-content: space-between;
+}
+.neural #ratio {
+  color: var(--green);
+  font: 12px monospace;
+}
+.neural progress {
+  width: 100%;
+  height: 5px;
+  appearance: none;
+  overflow: hidden;
+  border-radius: 5px;
+}
+.neural progress::-webkit-progress-bar {
+  background: #ffffff15;
+}
+.neural progress::-webkit-progress-value {
+  background: #62dec4;
+  border-radius: 4px;
+}
+.neural #netUsage {
+  display: grid;
+  gap: 5px;
+  padding: 12px 0;
+  margin: 9px 0;
+  border-radius: 0;
+  border-block: 1px solid var(--line);
+}
+.neural #tokenTotal {
+  font-size: 18px;
+  color: #eef5ff;
+  font-weight: 550;
+}
+.neural #netUsage small {
+  color: var(--weak);
+}
+.neural aside > button,
+.neural #netUsage,
+.neural #add {
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+  color: #bdc9db;
+  padding-block: 5px;
+}
+.neural aside > button:hover,
+.neural #netUsage:hover,
+.neural #add:hover {
+  background: #ffffff0a;
+  color: var(--green);
+}
+.neural .work {
+  position: relative;
+  isolation: isolate;
+}
+#neuralHost,
+#neuralViewport,
+#neuralViewport > :not(#outerHint),
+#neuralViewport canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+#neuralViewport > * {
+  pointer-events: none;
+}
+#neuralViewport #graph {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+#neuralViewport #graph:active {
+  cursor: grabbing;
+}
+#neuralLabels .quiet {
+  visibility: hidden;
+}
+#neuralLabels .tagNode {
+  padding: 4px 6px;
+}
+#neuralLabels .tagNode :is(code, b) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#neuralLabels .tagNode b {
+  color: #eaf3ff;
+}
+#neuralLabels button {
+  /* 位置和显隐由同一帧的投影决定，不能套用普通按钮的补间。 */
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+  pointer-events: auto;
+  cursor: pointer;
+}
+#neuralLabels .tagNode:not(:has(b)) {
+  border: none;
+}
+#neuralBadges .meter:after {
+  content: '';
+  position: absolute;
+  inset: var(--pad);
+  border-radius: 50%;
+  border: 1px solid var(--a);
+  background: color-mix(in srgb, var(--a) 5%, transparent);
+}
+#neuralLines {
+  stroke-width: 0.9;
+  fill: none;
+}
+#neuralTitle,
+#neuralLegend,
+#neuralTools,
+#symbolKey,
+.neural .top,
+#trail {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#neuralTitle {
+  top: 17px;
+  left: 21px;
+  font-size: 18px;
+  pointer-events: none;
+}
+#neuralTitle small {
+  font-size: 11px;
+  color: var(--weak);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #ffffff09;
+}
+#neuralLegend span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 5px;
+}
+#neuralLegend {
+  right: 18px;
+  top: 55px;
+  left: 22px;
+  gap: 17px;
+  font-size: 12px;
+  color: #b1c0d4;
+  pointer-events: none;
+}
+#neuralLegend span:before {
+  content: '';
+  display: inline-block;
+  vertical-align: 2px;
+  margin-right: 7px;
+  background: var(--dot);
+  height: 6px;
+  width: 6px;
+  box-shadow: 0 0 9px var(--dot);
+  border-radius: 50%;
+}
+.neural .top {
+  padding: 0;
+  background: none;
+  right: 20px;
+  top: 14px;
+  gap: 8px;
+}
+.neural .top :is(button, input),
+#neuralTools,
+#symbolKey,
+#trail {
+  font-size: 13px;
+  background: #111927ec;
+  border: 1px solid #a1bcef25;
+  color: #c1cfe0;
+  border-radius: 10px;
+}
+.neural .top #pilot {
+  color: #5ce5c5;
+  background: #102327ed;
+  border-color: #54ddbd38;
+}
+.neural .top #pilot.danger {
+  color: #ffad99;
+  background: #281a20;
+}
+.neural .top button:hover,
+.neural .top #pilot:hover,
+#symbolKey:hover {
+  background: #222f41;
+}
+.neural #search {
+  width: 205px;
+}
+.neural[data-pane='search'] #board,
+.neural:is([data-pane='log'], [data-pane='card']) .side {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  z-index: 4;
+  top: 85px;
+  right: 15px;
+  bottom: 12px;
+  width: min(392px, 48%);
+  margin: 0;
+  padding: 0;
+  border: 1px solid #a1bcef2b;
+  border-radius: 16px;
+  box-shadow: 0 14px 55px #0007;
+  overflow: hidden;
+  background: linear-gradient(160deg, #1b222ffb, #101621fc);
+}
+.neural[data-pane='search'] #board {
+  padding: 12px;
+  overflow: auto;
+  gap: 10px;
+}
+.neural[data-pane='search'] .card {
+  flex: none;
+  width: 100%;
+  background: #111724;
+}
+.neural .side {
+  grid-row: 1 / 2;
+  grid-column: 2 / 3;
+}
+.neural .side .bar {
+  background: #171f2b;
+}
+.neural #closePane {
+  display: inline-flex;
+  padding: 6px;
+}
+#neuralEmpty,
+#neuralTip {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  text-align: center;
+}
+#neuralEmpty {
+  top: 62%;
+  font: 600 18px system-ui;
+}
+#neuralEmpty small {
+  display: block;
+  font: 13px system-ui;
+  margin-top: 8px;
+  color: var(--weak);
+}
+#neuralTip {
+  bottom: 60px;
+  padding: 6px 12px;
+  color: #dce7f6;
+  background: #111927ed;
+  border-radius: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 80%;
+  font-size: 13px;
+}
+#symbolKey {
+  bottom: 15px;
+  left: 21px;
+  height: 37px;
+  font-size: 12px;
+}
+#symbolKey span,
+#neuralTools button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#symbolKey span:last-child svg {
+  color: var(--orange);
+}
+#neuralTools {
+  bottom: 15px;
+  right: 20px;
+  padding: 2px;
+  gap: 3px;
+}
+#neuralTools button {
+  background: transparent;
+  font-size: 12px;
+  padding: 5px 9px;
+  height: 31px;
+}
+#neuralTools :is(button:hover, [aria-pressed='true']) {
+  color: var(--green);
+  background: #6df9d612;
+}
+#trail {
+  bottom: 14px;
+  left: 18px;
+  right: 18px;
+  padding: 5px 12px;
+}
+#seek {
+  flex: 1;
+  accent-color: var(--green);
+}
+#trailTime {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.neural.replaying :is(#neuralTools, #symbolKey, .top),
+.neural:is([data-pane='log'], [data-pane='card'], [data-pane='search']) #neuralTools {
+  display: none;
+}
+.neural.replaying footer {
+  opacity: 0.38;
+}
+.neural footer {
+  background: var(--bg);
+  border: none;
+  padding: 0 21px 16px;
+}
+.neural #composer {
+  background: #131821;
+  border-color: #ffffff20;
+  border-radius: 16px;
+  padding: 10px;
+}
+.neural #composer:focus-within {
+  border-color: #68efd07a;
+}
+.neural #mode,
+.neural #options select {
+  background: #1c2431;
+  color: #c3cde1;
+}
+.neural #options {
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.neural #options select {
+  max-width: 174px;
+}
+.neural #text {
+  font-size: 14px;
+}
+.neural #send {
+  background: var(--green);
+}
+@media (max-width: 1150px) {
+  #desk.neural {
+    grid-template-columns: 187px minmax(0, 1fr);
+  }
+  .neural #search {
+    width: 177px;
+  }
+  .neural #options select {
+    max-width: 140px;
+  }
+}
+@media (max-height: 780px) {
+  .neural aside {
+    gap: 4px;
+  }
+  .neural #netNav button {
+    padding: 6px 9px;
+  }
+  .neural #netUsage {
+    margin: 3px 0;
+    padding: 5px 0;
+  }
+}
+/* 原生窗口保留左上拖动区和连接状态，不给画布增加标题栏高度。 */
+body:has(#desk.neural:not([hidden])) > header {
+  position: absolute;
+  z-index: 5;
+  inset: 0 auto auto 0;
+  width: 218px;
+  background: none;
+  border: 0;
+  font-size: 11px;
+  padding: 0 2px 0 89px;
+  color: #a7b5cb;
+  gap: 6px;
+  white-space: nowrap;
+}
+body:has(#desk.neural:not([hidden])) > header strong {
+  display: none;
+}
+body:has(#desk.neural:not([hidden])) > header #versions {
+  position: absolute;
+  top: 49px;
+  right: 13px;
+  font-size: 0;
+  padding: 4px 6px;
+  color: #92a4be;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}
+body:has(#desk.neural:not([hidden])) > header #versions:after {
+  content: '版本';
+  font-size: 11px;
+}
+#desk.neural {
+  height: 100vh;
+}
+.neural aside {
+  padding-top: 44px;
+}
+.neural .brand {
+  min-height: 32px;
+}
+#neuralTitle {
+  -webkit-app-region: drag;
+  width: 36%;
+  pointer-events: auto;
+}
+#neuralTip {
+  bottom: auto;
+  transform: none;
+  max-width: 270px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-height: 19px;
+  padding: 10px 13px;
+  background: #101724f7;
+  border: 1px solid #a3baff30;
+  box-shadow: 0 6px 20px #0004;
+  z-index: 2;
+}
+.neural.leftPane[data-pane='card'] .side {
+  left: 15px;
+  right: auto;
+}
+.neural.leftPane #symbolKey {
+  display: none;
+}
+@media (max-width: 1150px) {
+  body:has(#desk.neural:not([hidden])) > header {
+    width: 187px;
+  }
+  body:has(#desk.neural:not([hidden])) > header #versions {
+    right: 3px;
+  }
+  .neural .brand {
+    margin-left: 0;
+  }
+}
