@@ -969,14 +969,28 @@ fn w9_managed_roundtrip() -> Result<()> {
             "W9 {provider} 任务 {} 尝试 {} 候选 {} 交付 {}",
             b["id"], job.a, b["candidate"], delivered[0]["delivery"]
         );
-        records.push((task, delivered));
+        records.push((task, delivered, preview, reply));
         drop(app);
         app = App::open(tmp.0.clone())?;
         app.recover_jobs()?;
-        preview["preview"] = json!(app.owner);
-        assert_eq!(app.call(&preview)?["cached"], reply);
-        preview["body"]["candidate"] = json!("changed");
-        assert!(app.call(&preview).is_err());
+        // 后一张卡交付后仍须能重放前一张，原号不能用于另一张卡。
+        for (_, _, original, result) in &records {
+            let mut replay = original.clone();
+            replay["preview"] = json!(app.owner);
+            assert_eq!(app.call(&replay)?, json!({"cached":result}));
+            for (_, _, other, _) in &records {
+                if original["request"] != other["request"] {
+                    replay["body"] = other["body"].clone();
+                    assert_eq!(
+                        app.call(&replay).unwrap_err().to_string(),
+                        "同一请求内容已改变"
+                    );
+                }
+            }
+            replay["body"] = original["body"].clone();
+            replay["body"]["candidate"] = json!("changed");
+            assert!(app.call(&replay).is_err());
+        }
         assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, main);
         assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, content);
         assert_eq!(
@@ -992,7 +1006,7 @@ fn w9_managed_roundtrip() -> Result<()> {
             records.len()
         );
         assert_eq!(count(&app.db, "select count(*) from reservation"), 0);
-        for (task, proof) in &records {
+        for (task, proof, _, _) in &records {
             assert_eq!(&call(&mut app, p, "evidence", task.clone())?, proof);
         }
     }
