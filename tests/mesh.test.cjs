@@ -2,12 +2,15 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
-const { meshMatches, meshCurve, meshGap } = vm.runInNewContext(
-  fs.readFileSync('dist/mesh.js', 'utf8') + '\n;({meshMatches,meshCurve,meshGap})',
+const { meshMatches, meshCurve, meshSeed } = vm.runInNewContext(
+  fs.readFileSync('dist/mesh.js', 'utf8') + '\n;({meshMatches,meshCurve,meshSeed})',
   {
     Path2D: class {
       moveTo() {}
-      bezierCurveTo() {}
+      segments = []
+      bezierCurveTo(...args) {
+        this.segments.push(args)
+      }
     },
   },
 )
@@ -32,24 +35,39 @@ test('按回合关联对应会话，切换执行器后不继承旧会话动态',
   assert.deepEqual(links(card), [0, 1, 2, 3, 4])
   assert.deepEqual(links({ id: 't2', tasks: ['t2'] }), [])
 })
-test('路径借用卡片空隙，无间隙时保持自然曲线，光点按弧长走到端点', () => {
-  const a = { x: 20, y: 175 },
-    b = { x: 380, y: 225 },
-    area = { top: 0, bottom: 400 }
-  const tile = { left: 70, right: 330, width: 260, top: 0, bottom: 190 }
-  const gap = meshGap(a, b, [tile, { ...tile, top: 210, bottom: 400 }], area, 0)
-  assert.ok(gap > 190 && gap < 210)
-  assert.equal(meshGap(a, b, [{ ...tile, bottom: 400 }], area, 0), undefined)
-  for (const via of [gap, undefined]) {
-    const arc = meshCurve(a, b, -32, via)
+test('跨度变化时保持一条连续曲线，主线和细丝在两端收束', () => {
+  const a = { x: 20, y: 175 }
+  for (const b of [
+    { x: 380, y: 225 },
+    { x: 890, y: 70 },
+    { x: 130, y: 175 },
+    { x: 48, y: 555 },
+  ]) {
+    const arc = meshCurve(a, b, meshSeed('任务甲'))
+    assert.equal(arc.fibers.length, b.x - a.x > 90 ? 2 : 0)
+    for (const path of [arc.path, ...arc.fibers]) {
+      assert.equal(path.segments.length, 1)
+      const [x1, , x2, , x, y] = path.segments[0]
+      assert.ok(a.x < x1 && x1 < x2 && x2 < b.x)
+      assert.deepEqual([x, y], [b.x, b.y])
+    }
     assert.equal(arc.at(0).x, a.x)
     assert.equal(arc.at(arc.length).y, b.y)
-    const p = arc.at(arc.length / 2)
-    if (via) assert.ok(Math.abs(p.y - via) < 1)
     for (let i = 0; i < arc.length - 5; i += 5) {
       const r = arc.at(i),
         s = arc.at(i + 5)
       assert.ok(Math.abs(Math.hypot(s.x - r.x, s.y - r.y) - 5) < 0.25)
     }
   }
+})
+test('同一关系重绘保持形态，滚动跨过水平线不反向跳变', () => {
+  const id = '会话:任务:动态',
+    seed = meshSeed(id)
+  assert.equal(seed, meshSeed(id))
+  assert.notEqual(seed, meshSeed(id + '2'))
+  const arc = (y) => meshCurve({ x: 20, y: 100 }, { x: 300, y }, seed).path.segments[0]
+  const before = arc(99),
+    after = arc(101)
+  assert.deepEqual(before, arc(99))
+  assert.ok(before.every((x, i) => Math.abs(x - after[i]) <= 2.001))
 })

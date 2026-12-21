@@ -28,48 +28,47 @@ type MeshWire = {
   task: string
   curve: ReturnType<typeof meshCurve>
   burst: number
+  phase: number
+  bright: boolean
 }
-// 只借用沿途已有的卡片间隙。没有近路时从卡片背后穿过，保留连续的弧线。
-function meshGap(a: MeshPoint, b: MeshPoint, tiles: DOMRect[], area: DOMRect, bend: number) {
-  const across = tiles.filter((r) => r.width > 0 && r.left > a.x + 1 && r.right < b.x - 1)
-  if (!across.length) return
-  const center = (a.y + b.y) / 2 + bend * 0.42
-  const candidates = across.flatMap((r) => [r.top - 9, r.bottom + 9])
-  let best: number | undefined,
-    distance = 134
-  for (const y of candidates) {
-    const delta = Math.abs(center - y)
-    if (delta >= distance || y < area.top + 5 || y > area.bottom - 5) continue
-    if (across.some((r) => r.top - 4 < y && r.bottom + 4 > y)) continue
-    best = y
-    distance = delta
-  }
-  return best
+// 每条关系保持自己的节奏。卡片重排、事件增减时不重新抽样。
+function meshSeed(id: string) {
+  let seed = 0
+  for (let i = 0; i < id.length; i++) seed = (Math.imul(seed, 31) + id.charCodeAt(i)) | 0
+  const n = Math.sin(seed * 12.9898) * 43758.5453
+  return n - Math.floor(n)
 }
-// 分段采样弧长，长短曲线上的光点保持相同速度。
-function meshCurve(a: MeshPoint, b: MeshPoint, bend: number, via?: number) {
+// 固定两端，控制点随跨度和关系标识自然偏转，细丝在同一对端点收束。
+function meshCurve(a: MeshPoint, b: MeshPoint, seed: number, spread = 0) {
   const dx = b.x - a.x
-  const path = new Path2D()
-  path.moveTo(a.x, a.y)
+  const reach = Math.min(dx * 0.22, 90)
+  const bias = (seed - 0.5) * 0.18
+  const arc = reach * Math.cos(seed * 4 * Math.PI)
+  const x1 = a.x + dx * (0.43 + bias),
+    x2 = b.x - dx * (0.4 - bias)
+  // 相邻列大落差时顺势倾斜端点切线，避免光点刚离开卡片就急转。
+  const dy = b.y - a.y
+  const slope = Math.sign(dy) * Math.max(0, Math.abs(dy) - dx) * 0.22
+  const y1 = a.y + slope + arc * 0.86 + spread,
+    y2 = b.y - slope + arc * 0.42 + spread
+  function strand(f: number) {
+    const line = new Path2D()
+    line.moveTo(a.x, a.y)
+    line.bezierCurveTo(x1, y1 + f, x2, y2 - f * 0.35, b.x, b.y)
+    return line
+  }
+  const path = strand(0)
+  const fibers = dx > 90 ? [strand(reach * 0.38), strand(-reach * 0.57)] : []
   let length = 0
   const points = [{ ...a, length }]
-  function segment(x1: number, y1: number, x2: number, y2: number, end: MeshPoint) {
-    const start = points[points.length - 1]
-    path.bezierCurveTo(x1, y1, x2, y2, end.x, end.y)
-    for (let i = 1; i <= 32; i++) {
-      const t = i / 32,
-        u = 1 - t
-      const x = u * u * u * start.x + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * end.x
-      const y = u * u * u * start.y + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * end.y
-      const p = points[points.length - 1]
-      length += Math.hypot(p.x - x, p.y - y)
-      points.push({ x, y, length })
-    }
-  }
-  if (via === undefined) segment(a.x + dx * 0.42, a.y + bend, b.x - dx * 0.42, b.y + bend, b)
-  else {
-    segment(a.x + dx * 0.175, a.y, a.x + dx * 0.04, via, { x: a.x + dx * 0.5, y: via })
-    segment(b.x - dx * 0.04, via, b.x - dx * 0.175, b.y, b)
+  for (let i = 1; i <= 48; i++) {
+    const t = i / 48,
+      u = 1 - t
+    const x = u * u * u * a.x + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * b.x
+    const y = u * u * u * a.y + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * b.y
+    const p = points[i - 1]
+    length += Math.hypot(p.x - x, p.y - y)
+    points.push({ x, y, length })
   }
   function at(distance: number) {
     let lo = 0,
@@ -84,7 +83,7 @@ function meshCurve(a: MeshPoint, b: MeshPoint, bend: number, via?: number) {
       t = Math.min(1, Math.max(0, (distance - p.length) / (q.length - p.length || 1)))
     return { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t }
   }
-  return { path, length, at, a, b }
+  return { path, fibers, length, at, a, b }
 }
 
 function meshMatches(w: MeshWire, node: MeshNode) {
@@ -169,11 +168,33 @@ function installExecutionMesh(
       g.fill()
     }
   }
-  function pin(g: CanvasRenderingContext2D, p: MeshPoint, color: string, alpha: number) {
-    dot(g, p, 6, color, alpha * 0.15)
-    dot(g, p, 3.1, '#11151a', alpha)
-    dot(g, p, 3.1, color, alpha, true)
-    dot(g, p, 1.4, color, alpha)
+  function glow(g: CanvasRenderingContext2D, p: MeshPoint, color: string, alpha: number) {
+    dot(g, p, 11, color, alpha * 0.05)
+    dot(g, p, 6, color, alpha * 0.18)
+    dot(g, p, 2.5, color, alpha * 0.87)
+    dot(g, p, 1.3, 'white', alpha * 0.9)
+  }
+  // 每次脉冲留下逐渐消散的光尾，按真实距离取点，避免长短线速度不一。
+  function pulse(w: MeshWire, distance: number, intensity: number) {
+    const { curve, color } = w
+    const extent = Math.min(60, curve.length * 0.34)
+    const n = Math.ceil(extent / 3)
+    let prev = curve.at(distance)
+    lights.strokeStyle = color
+    lights.lineCap = 'round'
+    for (let i = 1; i <= n && distance > 0; i++) {
+      const tail = curve.at(distance - 3 * i),
+        k = 1 - i / (n + 1)
+      lights.globalAlpha = intensity * k * k
+      lights.lineWidth = 0.7 + 2 * k
+      lights.beginPath()
+      lights.moveTo(prev.x, prev.y)
+      lights.lineTo(tail.x, tail.y)
+      lights.stroke()
+      prev = tail
+      if (distance <= 3 * i) break
+    }
+    glow(lights, curve.at(distance), color, intensity)
   }
   function paint() {
     const current = nodes.find((n) => n.el === focus)
@@ -185,23 +206,30 @@ function installExecutionMesh(
     for (const w of edges) {
       const on = traced(w),
         fade = related.length && !on,
-        alpha = fade ? 0.09 : on ? 0.96 : w.state === 'idle' || w.state === 'done' ? 0.31 : 0.62
+        alpha = fade ? 0.09 : on ? 0.96 : w.state === 'idle' || w.state === 'done' ? 0.31 : 0.74
+      w.bright = !fade
       if (on) {
         lit.add(w.from.el)
         lit.add(w.to.el)
       }
       base.strokeStyle = w.color
-      base.globalAlpha = alpha * 0.16
-      base.lineWidth = on ? 6 : 4
-      base.stroke(w.curve.path)
+      if (on || w.state === 'active' || w.state === 'review') {
+        base.globalAlpha = alpha * 0.08
+        base.lineWidth = on ? 10 : 6
+        base.stroke(w.curve.path)
+        base.lineWidth = 0.8
+        base.globalAlpha = alpha * 0.48
+        for (const path of w.curve.fibers) base.stroke(path)
+      }
       base.globalAlpha = alpha
-      base.lineWidth = on ? 1.75 : 1.18
+      base.lineWidth = on ? 1.7 : 1.15
       base.stroke(w.curve.path)
-      pin(base, w.curve.a, w.color, alpha)
-      pin(base, w.curve.b, w.color, alpha)
+      glow(base, w.curve.a, w.color, alpha)
+      glow(base, w.curve.b, w.color, alpha)
     }
     for (const node of nodes) node.el.classList.toggle('mesh-lit', lit.has(node.el))
     root.classList.toggle('mesh-focus', lit.size > 0)
+    root.classList.toggle('mesh-visible', edges.length > 0)
     lights.canvas.dataset.edges = String(edges.length)
   }
   function measure(now: number) {
@@ -234,7 +262,7 @@ function installExecutionMesh(
     selected = view.selected || ''
     if (!on) {
       for (const g of [lights, base]) if (g.canvas.width) g.canvas.width = 0
-      root.classList.remove('mesh-focus')
+      root.classList.remove('mesh-focus', 'mesh-visible')
       lights.canvas.dataset.edges = '0'
       seen = fresh
       return
@@ -245,10 +273,6 @@ function installExecutionMesh(
       left = tower.getBoundingClientRect(),
       right = stream.getBoundingClientRect()
     const boxes = new Map(nodes.map((n) => [n.el, n.el.getBoundingClientRect()]))
-    const tiles = Array.from(
-      board.querySelectorAll<HTMLElement>('.card'),
-      (el) => boxes.get(el) ?? el.getBoundingClientRect(),
-    )
     function anchor(r: DOMRect, box: DOMRect, part: number) {
       const low = Math.max(box.top, r.top, 0) + 5,
         high = Math.min(box.bottom, r.bottom, innerHeight) - 5
@@ -294,12 +318,9 @@ function installExecutionMesh(
           const color = tint[state] ?? n.color ?? card.color ?? '#62e5c5'
           const isNew = !incoming && initialized && !seen.has(n.id) && !paused && !calm.matches
           const burst = isNew ? now : (previous.get(task + ':' + from.id + ':' + to.id) ?? -Infinity)
-          // 让长跨距曲线稍微拱起，邻线分流。遮挡由实体卡片层处理。
-          const lift = Math.min(52, (b.x - a.x) * 0.12)
-          const bend = spread + (incoming ? -1 : 1) * lift
-          const gap = meshGap(a, b, tiles, boardBox, bend)
-          const curve = meshCurve(a, b, bend, gap === undefined ? undefined : gap + spread * 0.35)
-          edges.push({ from, to, task, color, state, curve, burst })
+          const phase = meshSeed(task + ':' + from.id + ':' + to.id)
+          const curve = meshCurve(a, b, phase, spread)
+          edges.push({ from, to, task, color, state, curve, burst, phase, bright: true })
         })
       }
     }
@@ -324,35 +345,29 @@ function installExecutionMesh(
     let animate = false
     for (const w of edges) {
       const { curve, color, state } = w
-      if (
-        root.classList.contains('mesh-focus') &&
-        !(w.from.el.classList.contains('mesh-lit') && w.to.el.classList.contains('mesh-lit'))
-      )
-        continue
-      if (state === 'active' || state === 'review') {
+      if (!w.bright) continue
+      const age = now - w.burst
+      if ((state === 'active' || state === 'review') && (age < 0 || age > 1470)) {
         animate = true
-        const count = Math.max(1, Math.round(curve.length / 96))
-        for (let j = 0; j < count; j++) {
-          const d = (now * 0.07 + (curve.length * j) / count) % curve.length,
-            p = curve.at(d)
-          dot(lights, p, 4.4, color, 0.16)
-          dot(lights, p, 1.75, color, 0.96)
-        }
+        const period = 1900 + 1200 * w.phase
+        const t = (now / period + w.phase) % 1
+        const amount = Math.min(1, t * 8, (1 - t) * 6)
+        pulse(w, curve.length * t, amount * 0.95)
       } else if (state === 'waiting') {
         animate = true
         const strength = (1 + Math.sin(now * 0.003)) / 2
         dot(lights, curve.b, 5 + strength * 3, color, 0.12 + strength * 0.22)
       }
-      const age = now - w.burst
-      if (age < 0 || age > 1470) continue
+      if (age < 0) {
+        animate = true
+        continue
+      }
+      if (age > 1470) continue
       animate = true
       if (age < 820) {
         const t = age / 820,
           d = curve.length * t * t * (3 - 2 * t)
-        for (let j = 10; j >= 0; j--)
-          if (d >= j * 3) dot(lights, curve.at(d - j * 3), 3 - j * 0.22, color, (11 - j) / 11)
-        dot(lights, curve.at(d), 7, color, 0.19)
-        dot(lights, curve.at(d), 1.7, 'white', 0.98)
+        pulse(w, d, 1)
       } else {
         const t = (age - 820) / 650
         dot(lights, curve.b, 3 + 13 * t, color, 0.86 * (1 - t), true)

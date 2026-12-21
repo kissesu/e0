@@ -847,3 +847,11 @@ footer {
 #desk.mesh-focus article[data-event]:not(.mesh-lit) p {
   color: var(--weak);
 }
+
+/* 卡片保留前景文字的完整对比度，底色让下方的光透出少许。 */
+#desk.mesh-visible #board .card:not(:hover):not(.selected):not(.mesh-lit) {
+  background: color-mix(in srgb, var(--card) 78%, transparent);
+}
+#desk.mesh-focus #board .card:not(.mesh-lit):not(:hover):not(.selected) {
+  background: color-mix(in srgb, var(--card) 65%, transparent);
+}
