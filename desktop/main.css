@@ -657,3 +657,21 @@ figcaption {
 #modelError {
   color: #ffb3a7;
 }
+#bot details,
+#citation,
+article small {
+  overflow-wrap: anywhere;
+}
+#bot summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+#bot input,
+#bot textarea {
+  width: 100%;
+  margin-bottom: 6px;
+}
+#bot details small {
+  display: block;
+  margin-bottom: 6px;
+}

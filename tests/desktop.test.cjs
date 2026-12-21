@@ -249,3 +249,63 @@ test('实时动态超过百条，正在阅读的条目保留像素位置', { tim
   assert.equal(await anchor.count(), 1)
   assert.ok(Math.abs((await anchor.evaluate((x) => x.getBoundingClientRect().top)) - position.top) <= 1)
 })
+
+test('项目讨论只引用本次选择，纠正后原引用不可用', { timeout: 35000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-memory-'))
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    timeout: 14000,
+  })
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 2 })
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(8500)
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  await page.getByText('本机服务已连接').waitFor()
+  await page.fill('#name', '记忆演练')
+  await click('创建项目')
+  await page.locator('#bot').getByText('记住偏好', { exact: true }).click()
+  await page.getByPlaceholder('输入仅本项目使用的偏好').fill('合成偏好甲')
+  await page.click('#send')
+  await page.waitForFunction(
+    () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
+  )
+  const old = page.locator('#bot summary', { hasText: '合成偏好甲' })
+  await old.click()
+  await click('本轮讨论引用')
+  await click('本次不用')
+  await page.locator('#citation').waitFor({ state: 'hidden' })
+  await click('本轮讨论引用')
+  await page.locator('#citation').waitFor()
+  await page.fill('#text', '合成讨论')
+  await page.click('#send')
+  await page.waitForFunction(
+    () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
+  )
+  await page.locator('#citation').waitFor({ state: 'hidden' })
+  await click('查看本轮引用')
+  await page.locator('#feed small', { hasText: '合成偏好甲' }).waitFor()
+  await old.click()
+  await page.getByLabel('纠正偏好').fill('合成偏好乙')
+  await click('纠正')
+  await page.locator('#bot summary', { hasText: '合成偏好乙' }).waitFor()
+  await click('查看本轮引用')
+  await page.getByText('无可用引用').waitFor()
+  await click('搜原话')
+  await page.locator('#bot summary', { hasText: '合成讨论' }).waitFor()
+  await click('关闭检索')
+  await page.getByText('检索已关闭，讨论不会引用记忆').waitFor()
+  assert.equal(await page.locator('#bot summary').count(), 0)
+})

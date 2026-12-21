@@ -152,3 +152,37 @@ test('逐条插入 110 条小数高度动态，滚动取整不累积，手动滚
     feed.scrollTop += 20
   }
 })
+
+test('讨论只传一次来源定位，预留请求期间取消引用会中止提交', async () => {
+  const sent = []
+  let cancel = false
+  const run = page({
+    saveDraft: async () => ({ rev: 1 }),
+    reserveSubmission: async () => {
+      if (cancel) run('selectCitation()')
+      return crypto.randomUUID()
+    },
+    ackSubmission: async () => {},
+    note: async (_, body) => sent.push(JSON.parse(JSON.stringify(body))),
+  })
+  run(`
+    project='甲'
+    draftKey=select('mode').value='note'
+    textBox.focus=()=>{}
+    document.createElement=()=>({})
+    el('citation').append=()=>{}
+    refresh=async()=>{}
+    paint=()=>{}
+    const source={kind:'note',id:'来源',policy:2,rev:1,access:'代次',text:'原话正文'}
+    selectCitation(source)
+  `)
+  const send = () => run("textBox.value='讨论';el('send').onclick()")
+  await send()
+  assert.deepEqual(sent[0].citation, { kind: 'note', id: '来源', policy: 2, rev: 1, access: '代次' })
+  await send()
+  assert.equal(sent[1].citation, undefined)
+  cancel = true
+  run('selectCitation(source)')
+  await send()
+  assert.equal(sent.length, 2)
+})

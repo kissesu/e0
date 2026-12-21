@@ -55,6 +55,15 @@ fn rows(db: &Db, q: &str, args: impl rusqlite::Params) -> Result<V> {
             .collect::<serde_json::Result<Vec<_>>>()?,
     ))
 }
+struct InstanceLock(fs::File);
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        // 并行启动的子进程可能短暂持有副本，不能依赖最后一个描述符关闭才解锁。
+        let _ = self.0.unlock();
+    }
+}
+
 struct App {
     pending: confirmation::Pending,
     owner: String,
@@ -67,20 +76,16 @@ struct App {
     instance: String,
     epoch: i64,
     build: String,
-    _lock: fs::File,
+    _lock: InstanceLock,
 }
 impl App {
     fn open(root: PathBuf) -> Result<Self> {
         let lock = fs::File::open(&root)?;
-        if unsafe {
-            libc::flock(
-                std::os::fd::AsRawFd::as_raw_fd(&lock),
-                libc::LOCK_EX | libc::LOCK_NB,
-            )
-        } != 0
-        {
-            return Err("该实例已在使用".into());
-        }
+        let lock = match lock.try_lock() {
+            Ok(()) => InstanceLock(lock),
+            Err(fs::TryLockError::WouldBlock) => return Err("该实例已在使用".into()),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        };
         let (mut db, privacy, drafts, new) = storage::open(&root)?;
         let build = hash(fs::read(env::current_exe()?)?);
         if new {
@@ -183,6 +188,9 @@ impl App {
         if cmd == "history" {
             return analysis::history(&self.db, p, field(body, "id", 64)?);
         }
+        if cmd == "memorySearch" {
+            return memory::search(&self.db, p, body);
+        }
         if cmd == "read" {
             let tx = self.db.transaction()?;
             let view = board::snapshot(&tx, p, body)?;
@@ -227,12 +235,13 @@ impl App {
                 .check(&self.db, v, true)?
                 .ok_or_else(|| "无法生成确认".into());
         }
-        if cmd == "forget" {
-            memory::forget(
+        if matches!(cmd, "forget" | "correct" | "memoryPolicy") {
+            memory::protect(
                 &mut self.db,
                 &self.privacy,
                 &self.instance,
                 p,
+                cmd,
                 body,
                 request,
             )?;
@@ -392,7 +401,8 @@ fn main() -> Result<()> {
                         Some(
                             "read" | "ackBoard" | "history" | "evidence" | "projects" | "draft"
                             | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
-                            | "profile" | "remember" | "forget",
+                            | "profile" | "remember" | "forget" | "correct" | "memoryPolicy"
+                            | "memorySearch",
                         ) => {}
                         _ => schedule = true,
                     }

@@ -9,7 +9,7 @@ pub fn required(cmd: &str, b: &V) -> bool {
         "pilot" => b["enabled"] == true,
         "pause" => b["enabled"] == false,
         "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
-        | "ask" | "reviseQuestion" => true,
+        | "correct" | "ask" | "reviseQuestion" => true,
         _ => false,
     }
 }
@@ -30,13 +30,8 @@ fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
         return Ok(out);
     }
     let key = field(b, "id", 64)?;
-    if cmd == "forget" {
-        let content: String = db.query_row(
-            "select content from preferences where project=? and memory_id=?",
-            params![p, key],
-            |r| r.get(0),
-        )?;
-        return Ok(format!("{out}\n偏好 {key} {content:?}"));
+    if matches!(cmd, "forget" | "correct") {
+        return Ok(format!("{out}\n{}", memory::detail(db, p, cmd, b)?));
     }
     let task = if cmd == "reviseQuestion" {
         let (task,provider,model):(String,String,String)=db.query_row("select task_id,provider,requested from analysis_run join model on binding_id=id where project=? and id=? and status='queued'",params![p,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;

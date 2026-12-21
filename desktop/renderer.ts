@@ -46,7 +46,8 @@ type View = {
   proposals: { id: string; title: string; reason: string; bot: string; sample: Layout | null }[]
   goals: { id: string; name: string }[]
   bot: boolean
-  memories: { id: string; text: string }[]
+  memories: MemoryItem[]
+  memoryPolicy: { rev: number; capture: number; recall: number }
   rev: number
   pilot: boolean
   paused: boolean
@@ -76,6 +77,9 @@ type Command =
   | 'note'
   | 'goal'
   | 'remember'
+  | 'memoryPolicy'
+  | 'memorySearch'
+  | 'correct'
   | 'forget'
   | 'adopt'
   | 'dismiss'
@@ -489,12 +493,133 @@ function paintFeed(reset = false) {
     )
     a.dataset.event = String(x.id)
     a.append(line, make('p', x.text))
+    if (x.type === 'note') {
+      const evidence = make('small')
+      a.append(
+        button('查看本轮引用', async () => {
+          const found = (await bridge.memorySearch(project, { note: x.target })) as MemoryItem[]
+          if (a.isConnected)
+            evidence.textContent = found.length
+              ? '本人指定 · ' + found[0].id + ' · ' + found[0].text
+              : '无可用引用'
+        }),
+        evidence,
+      )
+    }
     feed.append(a)
   }
   if (reset) {
     feedRounding = undefined
     feed.scrollTop = 0
   } else anchor.apply()
+}
+type MemoryItem = {
+  id: string
+  kind: 'manual' | 'note'
+  text: string
+  created: number
+  policy: number
+  access: string
+  rev: number
+}
+let citation: Pick<MemoryItem, 'id' | 'kind' | 'rev' | 'policy' | 'access'> | undefined
+function selectCitation(item?: MemoryItem) {
+  const host = el('citation')
+  host.hidden = !item
+  host.replaceChildren()
+  citation = undefined
+  if (item) {
+    const { id, kind, rev, policy, access } = item
+    citation = { id, kind, rev, policy, access }
+    host.append(
+      make('small', '本轮讨论引用 · ' + item.text.slice(0, 50)),
+      button('本次不用', () => selectCitation()),
+    )
+  }
+}
+function memoryPanel(host: HTMLElement, d: View) {
+  const settings = d.memoryPolicy
+  if (
+    citation &&
+    (citation.policy !== settings.rev ||
+      (citation.kind === 'manual' && !d.memories.some((m) => m.id === citation?.id)) ||
+      d.feed.some((x) => x.type === 'forget' && x.target === citation?.id))
+  )
+    selectCitation()
+  host.append(make('h3', '项目偏好与原话'))
+  for (const setting of ['capture', 'recall'] as const) {
+    const enabled = !!settings[setting]
+    host.append(
+      button((enabled ? '关闭' : '开启') + (setting === 'capture' ? '收录' : '检索'), () =>
+        action('memoryPolicy', { setting, enabled: !enabled, rev: settings.rev }),
+      ),
+    )
+  }
+  if (!settings.recall) {
+    host.append(make('p', '检索已关闭，讨论不会引用记忆'))
+    return
+  }
+  if (settings.capture) host.append(button('记住偏好', () => changeMode('remember')))
+  const query = document.createElement('input'),
+    results = make('div')
+  query.placeholder = '关键词或来源编号'
+  query.maxLength = 150
+  function show(items: MemoryItem[]) {
+    results.replaceChildren()
+    if (!items.length) results.append(make('p', '无匹配'))
+    for (const item of items) {
+      const entry = make('details'),
+        manual = item.kind === 'manual'
+      entry.append(
+        make('summary', item.text),
+        make(
+          'small',
+          '本人 · 本项目 · ' +
+            (manual ? '手动偏好' : '讨论原话') +
+            ' · ' +
+            new Date(item.created).toLocaleString() +
+            ' · ' +
+            item.id,
+        ),
+      )
+      entry.append(
+        button('本轮讨论引用', async () => {
+          await changeMode('note')
+          if (entry.isConnected && project === d.project && mode() === 'note') selectCitation(item)
+        }),
+      )
+      if (manual && settings.capture) {
+        const replacement = document.createElement('textarea')
+        replacement.value = item.text
+        replacement.maxLength = 150
+        replacement.setAttribute('aria-label', '纠正偏好')
+        entry.append(
+          replacement,
+          button('纠正', () => action('correct', { id: item.id, text: replacement.value })),
+        )
+      }
+      entry.append(
+        button(manual ? '遗忘偏好' : '遗忘原话（保留动态）', () =>
+          action('forget', { id: item.id, kind: item.kind }),
+        ),
+      )
+      results.append(entry)
+    }
+  }
+  let generation = 0
+  async function search(kind: string) {
+    const g = ++generation
+    const found = (await bridge.memorySearch(d.project, { kind, query: query.value })) as MemoryItem[]
+    if (g === generation && results.isConnected) show(found)
+  }
+  host.append(
+    make('p', '实时检索本项目已收录内容，最多显示 100 条'),
+    query,
+    button('搜偏好', () => search('manual')),
+    button('搜原话', () => search('note')),
+    results,
+  )
+  show(d.memories)
 }
 function paint() {
   if (!data) return
@@ -531,16 +656,7 @@ function paint() {
   if (previous || mode() === 'goal') owner.value = previous
   if (owner.options.length) bot.append(button('添加目标', () => changeMode('goal')))
   bot.append(button('新建领域 Bot', () => el<HTMLDialogElement>('domain').showModal()))
-  bot.append(
-    make('h3', '项目偏好'),
-    button('记住偏好', () => changeMode('remember')),
-  )
-  for (const m of d.memories)
-    bot.append(
-      button(m.text, async () => {
-        await action('forget', { id: m.id })
-      }),
-    )
+  memoryPanel(bot, d)
   paintBoard()
   paintFeed()
 }
@@ -637,6 +753,7 @@ async function changeMode(kind: string) {
     (kind === 'ask' && storage !== 'ask-' + selected)
   )
     return
+  selectCitation()
   draftKey = storage
   draftRev = saved.rev
   textBox.value = saved.text
@@ -686,6 +803,7 @@ async function choose(p: string) {
   const g = ++serial
   selected = ''
   filter = 'active'
+  selectCitation()
   project = p
   confirmed = null
   feedRounding = undefined
@@ -742,6 +860,7 @@ async function connect(prefer = '') {
 }
 function clearProjection() {
   el('desk').hidden = true
+  selectCitation()
   project = selected = draftKey = textBox.value = ''
   confirmed = null
   feedRounding = undefined
@@ -868,6 +987,7 @@ el('send').onclick = async () => {
     toast('请核对目标任务并填写模型 ID')
     return
   }
+  const chosen = citation
   const body =
     kind === 'ask'
       ? {
@@ -888,6 +1008,7 @@ el('send').onclick = async () => {
           }
         : {
             text: value,
+            ...(kind === 'note' && citation ? { citation } : {}),
             bot: select('owner').value,
             layout: kind === 'goal' && inp('goalFixture').checked,
           }
@@ -904,11 +1025,12 @@ el('send').onclick = async () => {
   btn.disabled = true
   try {
     await save()
-    if (!current()) return
+    if (!current() || (kind === 'note' && chosen !== citation)) return
     const request = await reserve(scope, target, body)
-    if (!current()) return
+    if (!current() || (kind === 'note' && chosen !== citation)) return
     await bridge[target](scope, body, request)
     if (!current()) return
+    if (kind === 'note' && chosen === citation) selectCitation()
     if (textBox.value === value) {
       textBox.value = ''
       await save()

@@ -194,6 +194,9 @@ const commands = new Set([
   'note',
   'goal',
   'remember',
+  'memoryPolicy',
+  'memorySearch',
+  'correct',
   'forget',
   'adopt',
   'dismiss',
@@ -221,7 +224,8 @@ const effects = new Map([
   ['accept', '核对样例主线并签收，解除后继等待并检查回收'],
   ['retryCleanup', '重新检查并回收样例工作树'],
   ['reopen', '重新打开任务，后继可能停止或需要重新验证'],
-  ['forget', '遗忘此项目偏好'],
+  ['forget', '遗忘此项目记忆来源'],
+  ['correct', '撤回原偏好并保存纠正内容'],
   ['ask', '发送问题给外部模型，可能产生费用'],
   ['reviseQuestion', '替换待发送给外部模型的问题，可能产生费用'],
   ['pilot', '开启自动驾驶，自动推进本项目的隔离演练待办'],
@@ -327,9 +331,11 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
         ? ['id', 'rev', 'provider', 'model', 'question']
         : cmd === 'reviseQuestion'
           ? ['id', 'messageRev', 'question']
-          : cmd === 'forget'
-            ? ['id']
-            : ['id', 'rev', 'attempt', 'candidate']
+          : cmd === 'correct'
+            ? ['id', 'text']
+            : cmd === 'forget'
+              ? ['id', 'kind']
+              : ['id', 'rev', 'attempt', 'candidate']
     if (Object.keys(body).some((k) => !allowed.includes(k))) throw Error('确认参数无效')
     function checkWindow() {
       if (

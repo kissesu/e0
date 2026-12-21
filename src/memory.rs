@@ -11,18 +11,65 @@ pub fn initialize(db: &Db, p: &str) -> Result<()> {
     db.execute("insert into capture_span values(?1,1,null,1,1)", [p])?;
     Ok(())
 }
+pub fn validate(text: &str) -> Result<()> {
+    let lower = text.to_ascii_lowercase();
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if [
+        "ghp_",
+        "github_pat_",
+        "akia",
+        "bearer",
+        "privatekey",
+        "password",
+        "token=",
+        "token:",
+        "api_key",
+        "api-key",
+        "apikey",
+        "secret",
+        "密码",
+        "密钥",
+    ]
+    .iter()
+    .any(|x| compact.contains(x))
+        || lower
+            .match_indices("sk-")
+            .any(|(i, _)| !lower[..i].ends_with(|c: char| c.is_ascii_alphanumeric()))
+    {
+        return Err("疑似凭据，请移除后再提交".into());
+    }
+    Ok(())
+}
+
+pub fn policy(db: &Db, p: &str) -> Result<V> {
+    let raw:String=db.query_row("select json_object('rev',policy_rev,'capture',capture,'recall',recall) from readable_partition where scope=?1 and project_id=?1",[p],|r|r.get(0))?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+fn capture(db: &Db, p: &str, key: &str, kind: &str, text: &str) -> Result<()> {
+    validate(text)?;
+    let inserted=db.execute("insert into memory_source
+        select ?1,?2,1,?3,'owner','local',null,'explicit',?2,null,'all',?4,'private','valid',start_seq,
+        max(start_seq,1+coalesce((select max(source_seq) from memory_source where scope=?1),0),
+        1+coalesce((select max(source_seq) from [forget] where scope=?1),0))
+        from capture_span where scope=?1 and end_seq is null",params![p,key,kind,hash(text)])?;
+    if inserted != 1 {
+        return Err("缺少有效收录区间".into());
+    }
+    Ok(())
+}
+
 pub fn remember(db: &Db, p: &str, text: &str) -> Result<()> {
+    let settings = policy(db, p)?;
+    if settings["capture"] != 1 || settings["recall"] != 1 {
+        return Err("请先开启收录与检索再记住偏好".into());
+    }
     let m = id();
-    let seq: i64 = db.query_row(
-        "select 1+coalesce(max(source_seq),0) from memory_source where scope=?",
-        [p],
-        |r| r.get(0),
-    )?;
+    capture(db, p, &m, "manual", text)?;
     db.execute(
         "insert into blob values(?1,?2,'local',?3,?4,'preference',1)",
         params![m, p, hash(text), text.len()],
     )?;
-    db.execute("insert into memory_source values(?1,?2,1,'manual','owner','local',null,'explicit',?2,null,'all',?3,'private','valid',1,?4)",params![p,m,hash(text),seq])?;
     db.execute("insert into memory values(?1,1,'preference','手动偏好',?1,'local',100,null,null,'pending',null)",[&m])?;
     db.execute(
         "insert into memory_scope values(?1,1,1,?2,'brief',null,null,'active')",
@@ -57,7 +104,7 @@ pub fn recover(db: &mut Db, privacy: &Db, instance: &str) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute("update memory_gate set state='checking'", [])?;
     let mut high = 0;
-    let mut st=privacy.prepare("select e.epoch,e.digest,l.scope,l.target_ref,l.receipt_id,l.requested_at,l.source_seq,(select count(*) from privacy_log where epoch=e.epoch) from privacy_epoch e left join privacy_log l on l.epoch=e.epoch and l.target_kind='memory' order by e.epoch")?;
+    let mut st=privacy.prepare("select e.epoch,e.digest,l.scope,l.target_ref,l.receipt_id,l.requested_at,l.source_seq,(select count(*) from privacy_log where epoch=e.epoch) from privacy_epoch e left join privacy_log l on l.epoch=e.epoch and l.target_kind='source' order by e.epoch")?;
     let mut items = st.query([])?;
     while let Some(row) = items.next()? {
         let (epoch, digest, p, m, r, at, seq, count): (
@@ -81,17 +128,32 @@ pub fn recover(db: &mut Db, privacy: &Db, instance: &str) -> Result<()> {
         );
         high += 1;
         let valid=privacy.query_row("select count(*) from privacy_log where epoch=?1 and scope=?2 and target_ref=?3 and receipt_id=?4 and requested_at=?5 and source_seq=?6 and item_id=target_kind",params![epoch,p,m,r,at,seq],|r|r.get::<_,i64>(0))?;
+        // 关闭流只登记一条来源禁用意图。原话无长期记忆，用独立摘要区分截断的旧双条记录。
+        let raw = count == 1
+            && digest == hash(json!(["note", instance, epoch, p, m, r, at, seq]).to_string());
+        let setting = match m.as_str() {
+            "policy:capture" => Some("capture"),
+            "policy:recall" => Some("recall"),
+            _ => None,
+        };
         if epoch != high
-            || count != 2
-            || valid != 2
-            || digest != hash(json!([instance, epoch, p, m, r, at, seq]).to_string())
+            || count != if setting.is_some() || raw { 1 } else { 2 }
+            || valid != count
+            || (!raw && digest != hash(json!([instance, epoch, p, m, r, at, seq]).to_string()))
         {
             return Err("隐私记录不完整，已保持隔离".into());
         }
         if epoch <= applied {
             continue;
         }
+        if let Some(setting) = setting {
+            set_policy(&tx, &p, setting, false)?;
+            continue;
+        }
         for kind in ["source", "memory"] {
+            if raw && kind == "memory" {
+                continue;
+            }
             tx.execute("insert into \"forget\" values(?1,?2,?3,?4,?3,?5,null,'local',?6,'hidden',?7,null,?8)",params![instance,epoch,kind,p,m,at,r,seq])?;
         }
         tx.execute(
@@ -110,10 +172,39 @@ pub fn recover(db: &mut Db, privacy: &Db, instance: &str) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
-pub fn forget(db: &mut Db, privacy: &Db, instance: &str, p: &str, b: &V, r: &str) -> Result<()> {
-    let m = field(b, "id", 64)?;
-    if privacy.query_row("select exists(select 1 from privacy_log where receipt_id=?1 and scope=?2 and target_ref=?3)",params![r,p,m],|r|r.get::<_,bool>(0))?{return recover(db,privacy,instance)}
-    let seq:i64=db.query_row("select source_seq from memory_source join preferences on memory_id=source_id and project=scope where scope=?1 and source_id=?2",params![p,m],|r|r.get(0))?;
+pub fn protect(
+    db: &mut Db,
+    privacy: &Db,
+    instance: &str,
+    p: &str,
+    cmd: &str,
+    b: &V,
+    r: &str,
+) -> Result<()> {
+    let disable = cmd == "memoryPolicy";
+    let (m, seq) = if disable {
+        let setting = field(b, "setting", 16)?;
+        let state = policy(db, p)?;
+        let enabled = b["enabled"].as_bool().ok_or("开关无效")?;
+        if !matches!(setting, "capture" | "recall")
+            || b["rev"] != state["rev"]
+            || state[setting] == i64::from(enabled)
+        {
+            return Err("设置已变化，请刷新后重试".into());
+        }
+        if enabled {
+            return Ok(());
+        }
+        (format!("policy:{setting}"), 0)
+    } else {
+        let key = field(b, "id", 64)?;
+        let seq: i64 = db.query_row(
+            "select source_seq from current_source where scope=?1 and source_id=?2",
+            params![p, key],
+            |r| r.get(0),
+        )?;
+        (key.to_owned(), seq)
+    };
     let e: i64 = privacy.query_row(
         "select coalesce(max(epoch),0)+1 from privacy_epoch",
         [],
@@ -122,8 +213,17 @@ pub fn forget(db: &mut Db, privacy: &Db, instance: &str, p: &str, b: &V, r: &str
     let at = now();
     db.execute("update memory_gate set state='isolated'", [])?;
     let tx = privacy.unchecked_transaction()?;
-    tx.execute("insert into privacy_epoch select instance_id,?1,lineage,?2,'recorded',?3 from privacy_root",params![e,hash(json!([instance,e,p,m,r,at,seq]).to_string()),at])?;
+    let raw = cmd == "forget" && b["kind"] == "note";
+    let record = if raw {
+        json!(["note", instance, e, p, m, r, at, seq])
+    } else {
+        json!([instance, e, p, m, r, at, seq])
+    };
+    tx.execute("insert into privacy_epoch select instance_id,?1,lineage,?2,'recorded',?3 from privacy_root",params![e,hash(record.to_string()),at])?;
     for kind in ["source", "memory"] {
+        if (disable || raw) && kind == "memory" {
+            continue;
+        }
         tx.execute(
             "insert into privacy_log values(?1,?2,?3,?4,?3,?5,null,null,?6,?7,'local',?8,'deny')",
             params![instance, e, kind, p, m, seq, r, at],
@@ -131,4 +231,327 @@ pub fn forget(db: &mut Db, privacy: &Db, instance: &str, p: &str, b: &V, r: &str
     }
     tx.commit()?;
     recover(db, privacy, instance)
+}
+
+// 本机讨论和手动偏好均为一次写入、不可修改的本人来源。
+fn lookup(db: &Db, p: &str, kind: &str, key: &str, query: &str) -> Result<V> {
+    let source=match kind{
+        "manual"=>"preferences a join current_memory m on m.memory_id=a.memory_id and m.scope=a.project and m.purpose='brief' and m.body_ref=a.memory_id and m.revision=1 and m.scope_rev=1
+          join current_source s on s.source_id=a.memory_id
+          join memory_link l on l.scope=s.scope and l.memory_id=m.memory_id and l.revision=m.revision and l.scope_rev=m.scope_rev and l.source_id=s.source_id and l.source_rev=s.source_rev and l.relation='support' and l.required=1",
+        "note"=>"note a join current_source s on s.source_id=a.note_id",
+        _=>return Err("来源类型无效".into())
+    };
+    let mut statement=db.prepare(&format!("select s.source_id,a.content,a.created,s.digest,k.policy_rev,g.nonce
+        from {source} join readable_partition k on k.scope=s.scope join readable_project g on g.project_id=k.project_id
+        where a.project=?1 and s.scope=?1 and k.project_id=?1 and s.kind=?2 and s.actor_id='local'
+        and s.author_kind='owner' and s.proof='explicit' and s.visibility='private' and s.target_ref=s.source_id
+        and s.source_rev=1 and (?3='' or s.source_id=?3)
+        and (instr(lower(a.content),lower(?4)) or instr(s.source_id,?4))
+        order by a.created desc limit 100"))?;
+    let mut rows = statement.query(params![p, kind, key, query])?;
+    let mut items = vec![];
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(1)?;
+        if hash(&text) == row.get::<_, String>(3)? && validate(&text).is_ok() {
+            items.push(json!({"id":row.get::<_,String>(0)?,"text":text,"created":row.get::<_,i64>(2)?,"policy":row.get::<_,i64>(4)?,"access":hash(row.get::<_,String>(5)?),"kind":kind,"rev":1}));
+        }
+    }
+    Ok(V::Array(items))
+}
+
+pub fn preferences(db: &Db, p: &str) -> Result<V> {
+    lookup(db, p, "manual", "", "")
+}
+
+pub fn search(db: &Db, p: &str, b: &V) -> Result<V> {
+    if let Some(note) = b.get("note") {
+        let used: Option<(String, String, i64)> = db
+            .query_row(
+                "select s.kind,u.source_id,u.policy_rev from memory_use u
+            join current_source s using(scope,source_id,source_rev)
+            where u.project_id=?1 and u.scope=?1 and u.brief_id=?2 and u.purpose='discussion'",
+                params![p, note.as_str().ok_or("讨论无效")?],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((kind, key, rev)) = used
+            && policy(db, p)?["rev"] == rev
+        {
+            return lookup(db, p, &kind, &key, "");
+        }
+        return Ok(json!([]));
+    }
+    let q = b["query"].as_str().unwrap_or("").trim();
+    if q.len() > 1024 {
+        return Err("检索词过长".into());
+    }
+    lookup(db, p, field(b, "kind", 16)?, "", q)
+}
+
+pub fn discussion(db: &Db, p: &str, note: &str, text: &str, b: &V, receipt: &str) -> Result<()> {
+    validate(text)?;
+    let settings = policy(db, p)?;
+    let cite = &b["citation"];
+    if !cite.is_null() {
+        let key = field(cite, "id", 64)?;
+        let kind = field(cite, "kind", 16)?;
+        let found = lookup(db, p, kind, key, "")?;
+        if found[0].is_null()
+            || cite["rev"] != 1
+            || cite["access"] != found[0]["access"]
+            || cite["policy"] != settings["rev"]
+        {
+            return Err("引用已失效，请重新检索或本次不用".into());
+        }
+        let size = found[0]["text"].as_str().ok_or("引用不可用")?.len();
+        db.execute(
+            "insert into brief values(?1,?2,null,null,null,null,null,?3)",
+            params![note, p, size],
+        )?;
+        let memory = (kind == "manual").then_some(key);
+        db.execute("insert into memory_use values(?1,1,?2,null,null,?2,?3,?4,?5,?3,?6,1,?7,'discussion','local','本人本轮指定')",
+            params![receipt,p,memory.map(|_|1),settings["rev"].as_i64(),memory,key,note])?;
+        db.execute(
+            "insert into brief_item values(?1,1,?2,?3,1)",
+            params![note, p, receipt],
+        )?;
+    }
+    if settings["capture"] == 1 {
+        capture(db, p, note, "note", text)?
+    }
+    Ok(())
+}
+
+fn set_policy(db: &Db, p: &str, setting: &str, on: bool) -> Result<()> {
+    db.execute(
+        "insert into memory_policy select scope,policy_rev+1,
+        case when ?2='capture' then ?3 else capture end,
+        case when ?2='recall' then ?3 else recall end,tidy_window,retention,'local'
+        from memory_policy where scope=?1 order by policy_rev desc limit 1",
+        params![p, setting, on],
+    )?;
+    if setting == "capture" {
+        db.execute("update capture_span set end_seq=max(start_seq+1,1+coalesce((select max(source_seq) from memory_source where scope=?1),0)) where scope=?1 and end_seq is null",[p])?;
+        db.execute("insert into capture_span select scope,(select max(end_seq) from capture_span where scope=?1),null,policy_rev,capture from memory_policy where scope=?1 order by policy_rev desc limit 1",[p])?;
+    }
+    Ok(())
+}
+
+pub fn configure(db: &Db, p: &str, b: &V) -> Result<()> {
+    if b["enabled"] == true {
+        set_policy(db, p, field(b, "setting", 16)?, true)?
+    }
+    board::emit(db, p, "memoryPolicy", p, "项目记忆设置已更新")
+}
+
+pub fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
+    let key = field(b, "id", 64)?;
+    let kind = if cmd == "forget" && b["kind"] == "note" {
+        "note"
+    } else {
+        "manual"
+    };
+    let current = lookup(db, p, kind, key, "")?;
+    let text = current[0]["text"].as_str().ok_or("来源已失效")?;
+    if cmd == "correct" {
+        let new = field(b, "text", 1024)?;
+        validate(new)?;
+        if policy(db, p)?["capture"] != 1 {
+            return Err("请先开启收录".into());
+        }
+        return Ok(format!("撤回偏好 {key} {text:?}，另存为 {new:?}"));
+    }
+    let label = if kind == "note" {
+        "讨论原话（保留原动态）"
+    } else {
+        "项目偏好"
+    };
+    Ok(format!("{label} {key} {text:?}"))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    #[test]
+    fn local_citation() -> Result<()> {
+        let root = Temp(env::temp_dir().join(format!("rota-memory-{}", id())));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let cmd = |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
+        app.call(&cmd("remember", json!({"text":"合成偏好"})))?;
+        assert!(
+            app.call(&cmd(
+                "note",
+                json!({"text":"讨论","citation":{"id":"无权"}})
+            ))
+            .is_err()
+        );
+        let search = cmd("memorySearch", json!({"kind":"manual","query":"偏好"}));
+        let citation = app.call(&search)?[0].clone();
+        assert_eq!(citation["text"], "合成偏好");
+        let other = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let mut foreign = search.clone();
+        foreign["project"] = other.clone();
+        assert_eq!(app.call(&foreign)?, json!([]));
+        let cite = || cmd("note", json!({"text":"本地核对","citation":citation}));
+        let mut forged = cite();
+        forged["project"] = other;
+        assert!(app.call(&forged).is_err());
+        let round = cite();
+        let receipt = app.call(&round)?;
+        assert_eq!(app.call(&round)?, receipt);
+        let note: String = app.db.query_row(
+            "select brief_id from memory_use where receipt_id=?",
+            [receipt["receipt"].as_str().unwrap()],
+            |r| r.get(0),
+        )?;
+        let history = cmd("memorySearch", json!({"note":note}));
+        assert_eq!(app.call(&history)?[0], citation);
+        app.call(&cmd("note", json!({"text":"本次不用"})))?;
+        assert_eq!(
+            app.db
+                .query_row("select count(*) from memory_use", [], |r| r
+                    .get::<_, i64>(0))?,
+            1
+        );
+        let original = cmd("memorySearch", json!({"kind":"note","query":"核对"}));
+        let raw = app.call(&original)?[0].clone();
+        assert_eq!(raw["text"], "本地核对");
+        app.call(&cmd("note", json!({"text":"引用原话","citation":raw})))?;
+        for target in ["remember", "note", "saveDraft"] {
+            assert!(
+                app.call(&cmd(
+                    target,
+                    json!({"mode":"remember","rev":0,"text":"sk-synthetic-only"})
+                ))
+                .is_err()
+            );
+        }
+        app.db.execute(
+            "insert into board_grant(project,allowed) values(?,0)",
+            [p.as_str().unwrap()],
+        )?;
+        assert!(app.call(&search).is_err());
+        assert!(app.call(&cite()).is_err());
+        app.db.execute(
+            "insert into board_grant(project,allowed) values(?,1)",
+            [p.as_str().unwrap()],
+        )?;
+        assert!(app.call(&cite()).is_err());
+        let fresh = app.call(&search)?[0].clone();
+        assert_ne!(fresh["access"], citation["access"]);
+        app.db
+            .execute("update memory_scope set state='revoked'", [])?;
+        assert!(
+            app.call(&cmd("note", json!({"text":"撤权","citation":fresh})))
+                .is_err()
+        );
+        assert_eq!(app.call(&history)?, json!([]));
+        assert!(app.call(&cite()).is_err());
+        assert_eq!(app.call(&search)?, json!([]));
+        app.db.execute(
+            "update memory_source set state='withdrawn' where kind='note'",
+            [],
+        )?;
+        assert_eq!(app.call(&original)?, json!([]));
+        Ok(())
+    }
+
+    fn confirmed(app: &mut App, mut v: V) -> Result<()> {
+        assert!(app.call(&v).is_err());
+        v["preview"] = json!(app.owner);
+        let ticket = app.call(&v)?["ticket"].clone();
+        v.as_object_mut().unwrap().remove("preview");
+        v["ticket"] = ticket;
+        app.call(&v)?;
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_and_switches() -> Result<()> {
+        let root = Temp(env::temp_dir().join(format!("rota-memory-{}", id())));
+        fs::create_dir(&root.0)?;
+        let open = || App::open(root.0.clone());
+        let mut app = open()?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let cmd = |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
+        let toggle = |setting: &str, enabled: bool, rev: i64| {
+            cmd(
+                "memoryPolicy",
+                json!({"setting":setting,"enabled":enabled,"rev":rev}),
+            )
+        };
+        app.call(&cmd("remember", json!({"text":"旧规则"})))?;
+        app.call(&cmd("note", json!({"text":"原话"})))?;
+        let search = cmd("memorySearch", json!({"kind":"manual"}));
+        let notes = cmd("memorySearch", json!({"kind":"note"}));
+        let old = app.call(&search)?[0].clone();
+        let raw = app.call(&notes)?[0].clone();
+        drop(app);
+        let file = root.0.join("business.db");
+        let snapshot = fs::read(&file)?;
+        let mut app = open()?;
+        confirmed(
+            &mut app,
+            cmd("correct", json!({"id":old["id"],"text":"新规则"})),
+        )?;
+        assert_eq!(app.call(&search)?[0]["text"], "新规则");
+        let stale = || cmd("note", json!({"text":"迟到","citation":old}));
+        assert!(app.call(&stale()).is_err());
+        confirmed(
+            &mut app,
+            cmd("forget", json!({"kind":"note","id":raw["id"]})),
+        )?;
+        app.call(&toggle("capture", false, 1))?;
+        app.call(&cmd("note", json!({"text":"关闭期"})))?;
+        app.call(&toggle("capture", true, 2))?;
+        assert_eq!(app.call(&notes)?, json!([]));
+        let active = app.call(&search)?[0].clone();
+        app.call(&toggle("recall", false, 3))?;
+        assert_eq!(app.call(&search)?, json!([]));
+        assert!(
+            app.call(&cmd("note", json!({"text":"禁用","citation":active})))
+                .is_err()
+        );
+        // 模拟并行启动子进程时短暂持有同一打开文件的描述符。
+        let inherited = app._lock.0.try_clone()?;
+        assert_eq!(open().err().unwrap().to_string(), "该实例已在使用");
+        drop(app);
+        fs::write(file, snapshot)?;
+        let mut app = open()?;
+        drop(inherited);
+        let state = app.call(&cmd("read", json!({})))?;
+        assert_eq!(
+            state["memoryPolicy"],
+            json!({"rev":3,"capture":0,"recall":0})
+        );
+        app.call(&toggle("capture", true, 3))?;
+        app.call(&toggle("recall", true, 4))?;
+        assert!(app.call(&stale()).is_err());
+        assert_eq!(app.call(&search)?, json!([]));
+        assert_eq!(app.call(&notes)?, json!([]));
+        assert!(
+            app.call(&cmd("note", json!({"text":"恢复后迟到","citation":raw})))
+                .is_err()
+        );
+        app.call(&cmd("remember", json!({"text":"重新确认"})))?;
+        Ok(())
+    }
 }

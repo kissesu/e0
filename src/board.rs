@@ -148,15 +148,12 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
         [p],
         |r| r.get::<_, bool>(0),
     )?;
-    let memories = rows(
-        db,
-        "select json_object('id',m.memory_id,'text',content) from preferences m join current_memory using(memory_id) where project=? order by created desc",
-        [p],
-    )?;
+    let memories = memory::preferences(db, p)?;
+    let settings = memory::policy(db, p)?;
     let profile:String=db.query_row("select json_object('provider',provider,'model',model,'rev',revision) from profile where project=?",[p],|r|r.get(0))?;
     let profile: V = serde_json::from_str(&profile)?;
     Ok(
-        json!({"profile":profile,"project":p,"reset":start==0,"previous":previous,"more":more,"cursor":cursor,"feed":feed,"tasks":tasks,"proposals":proposals,"goals":goals,"bot":bot,"bots":bots,"memories":memories,"rev":rev,"pilot":pilot,"paused":paused}),
+        json!({"profile":profile,"project":p,"reset":start==0,"previous":previous,"more":more,"cursor":cursor,"feed":feed,"tasks":tasks,"proposals":proposals,"goals":goals,"bot":bot,"bots":bots,"memoryPolicy":settings,"memories":memories,"rev":rev,"pilot":pilot,"paused":paused}),
     )
 }
 pub fn draft(db: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
@@ -179,6 +176,9 @@ pub fn draft(db: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
         .as_str()
         .filter(|s| s.len() <= 32000)
         .ok_or("草稿过长")?;
+    if matches!(mode, "note" | "remember") {
+        memory::validate(s)?
+    }
     db.execute("insert into draft values('local',?1,?2,'board',?3,'[]',?4,?5) on conflict do update set text=excluded.text,revision=excluded.revision,updated_at=excluded.updated_at",params![p,mode,s,rev+1,now()])?;
     Ok(json!({"rev":rev+1}))
 }
@@ -308,6 +308,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 "insert into note values(?1,?2,?3,?4)",
                 params![note, p, text, now()],
             )?;
+            memory::discussion(db, p, &note, text, b, receipt)?;
             emit(db, p, "note", &note, text)?;
         }
         "pilot" | "pause" => {
@@ -441,8 +442,15 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 ],
             )?;
         }
-        "remember" => memory::remember(db, p, field(b, "text", 1024)?)?,
-        "forget" => emit(db, p, "forget", p, "偏好已遗忘，后续不再引用")?,
+        "memoryPolicy" => memory::configure(db, p, b)?,
+        "correct" | "remember" => memory::remember(db, p, field(b, "text", 1024)?)?,
+        "forget" => emit(
+            db,
+            p,
+            "forget",
+            field(b, "id", 64)?,
+            "来源已遗忘，后续不再引用",
+        )?,
         "run" | "mergeOnly" | "retryCleanup" | "accept" | "cancel" | "permit" | "approve"
         | "reject" => flow::command(db, p, cmd, b, receipt, free)?,
         _ => return Err("不支持此命令".into()),
