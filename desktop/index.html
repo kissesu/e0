@@ -317,8 +317,12 @@
           </div>
           <div id="trail" hidden>
             <div id="trailLinks"></div>
+            <input id="trailDate" type="date" aria-label="回看截至所选日期的事件" />
+            <button id="trailOlder">更早</button>
+            <select id="trailEvents" aria-label="定位关键事件"></select>
+            <span id="trailNew"></span>
             <span id="trailTime"></span
-            ><input id="seek" type="range" aria-label="回看本窗口任务状态" min="0" step="1" /><button
+            ><input id="seek" type="range" aria-label="回看所选页的关键事件" min="0" step="1" /><button
               id="liveNet"
             >
               返回当前
@@ -620,8 +624,8 @@
       </p>
       <p>
         滚轮围绕鼠标缩放，拖动旋转，按 Shift
-        拖动平移。回溯只展示本窗口观察到的状态。用量外环按所选时段任务已报 Token
-        或估价绘制，面积越大代表用量越高。点击左栏用量查看覆盖率与回合。
+        拖动平移。回溯只展示当前授权下有记录的历史状态，缺失的任务与用量不补推。用量外环按所选时段任务已报
+        Token 或估价绘制，面积越大代表用量越高。点击左栏用量查看覆盖率与回合。
       </p>
     </dialog>
     <script src="network.js"></script>

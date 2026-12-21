@@ -321,6 +321,7 @@ function installNeuralCanvas(root, choose) {
     compile()
     makeSlots()
   }
+  let camera, pendingLocation
   function render(name, input, id, motion, reviewing = false) {
     const previous = items
     items = new Map(input.map((r) => [r.id, r]))
@@ -331,6 +332,9 @@ function installNeuralCanvas(root, choose) {
           pulses.add(JSON.stringify([from, to]))
       }
     }
+    if (reviewing && !historyView)
+      camera = { dx, dy, yaw: ui.yaw, pitch: ui.pitch, scale: ui.scale, rotate: ui.rotate, heldAngle }
+    pendingLocation = undefined
     historyView = reviewing
     if (!outerHint.hidden) hideTip()
     rows = input
@@ -406,6 +410,16 @@ function installNeuralCanvas(root, choose) {
       legend.append(s)
     }
     focus(id)
+    if (!reviewing && camera) {
+      ;({ dx, dy, heldAngle } = camera)
+      Object.assign(ui, {
+        yaw: camera.yaw,
+        pitch: camera.pitch,
+        scale: camera.scale,
+        rotate: camera.rotate,
+      })
+      camera = undefined
+    }
   }
   function focus(id) {
     if (id && id !== selected) heldAngle = freezeAngle || angle()
@@ -503,11 +517,14 @@ function installNeuralCanvas(root, choose) {
     if (moving) invalidate()
   }
   function reset() {
+    pendingLocation = undefined
     heldAngle = null
     dx = dy = ui.yaw = ui.pitch = 0
     ui.rotate = !calm.matches
     ui.scale = 1
     hideTip()
+    // 重置前后可能处于同一档，立即同步可见投影，避免滚轮沿用旧位置。
+    if (enabled && !document.hidden && states.length) draw()
     invalidate()
   }
   const observer = new ResizeObserver(() => {
@@ -516,13 +533,17 @@ function installNeuralCanvas(root, choose) {
   observer.observe(root)
   document.addEventListener('visibilitychange', () => {
     last = 0
+    if (!document.hidden && enabled && pendingLocation !== undefined) {
+      api.locate(pendingLocation)
+      pendingLocation = undefined
+    }
     invalidate()
   })
   calm.addEventListener('change', () => {
     if (calm.matches) ui.rotate = false
     invalidate()
   })
-  return {
+  const api = {
     render,
     focus,
     reset,
@@ -530,6 +551,8 @@ function installNeuralCanvas(root, choose) {
       enabled = on
       if (on) resize()
       else {
+        camera = pendingLocation = undefined
+        historyView = false
         clearScene()
         shape = selected = ''
         lanes = rows = others = []
@@ -558,6 +581,10 @@ function installNeuralCanvas(root, choose) {
       invalidate()
     },
     locate(detailLeft = Infinity) {
+      if (!enabled || document.hidden) {
+        pendingLocation = detailLeft
+        return
+      }
       const row = rows.find((t) => t.id === selected)
       if (!row || !states.length || !W || !H || lost) return
       hideTip()
@@ -581,4 +608,5 @@ function installNeuralCanvas(root, choose) {
       }
     },
   }
+  return api
 }

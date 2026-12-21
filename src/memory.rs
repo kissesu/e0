@@ -613,6 +613,9 @@ mod tests {
         let notes = cmd("memorySearch", json!({"kind":"note"}));
         let old = app.call(&search)?[0].clone();
         let raw = app.call(&notes)?[0].clone();
+        // N5：历史任务和动态里曾出现同样的字句，恢复旧库也不能从标题或摘要取回。
+        app.call(&cmd("create", json!({"title":"旧规则与原话"})))?;
+        let point = app.call(&cmd("rewind", json!({})))?["events"][0]["key"].clone();
         drop(app);
         let file = root.0.join("business.db");
         let snapshot = fs::read(&file)?;
@@ -646,6 +649,13 @@ mod tests {
         fs::write(file, snapshot)?;
         let mut app = open()?;
         drop(inherited);
+        let timeline = app.call(&cmd("rewind", json!({})))?;
+        let frame = app.call(&cmd("rewind", json!({"at":point})))?;
+        assert_eq!(frame["rows"].as_array().unwrap().len(), 1);
+        for result in [timeline, frame] {
+            let text = result.to_string();
+            assert!(!text.contains("原话") && !text.contains("旧规则"));
+        }
         let state = app.call(&cmd("read", json!({})))?;
         assert_eq!(
             state["memoryPolicy"],

@@ -314,6 +314,7 @@ const commands = new Set([
   'retryCleanup',
   'evidence',
   'settings',
+  'rewind',
   'setPreference',
   'macStatus',
   'profile',

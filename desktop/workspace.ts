@@ -160,7 +160,146 @@ function installWorkspace() {
     host = el('neuralHost'),
     search = inp('search'),
     top = desk.querySelector('.top')!
-  const history: { time: string; rows: NeuralRow[] }[] = []
+  type Point = {
+    key: string
+    time: number
+    rev: number
+    id: string | null
+    number: number | null
+    kind: string
+    stage: string
+    state: string | null
+  }
+  type Past = Meter &
+    Pick<NeuralRow, 'number' | 'rev' | 'delivery' | 'deps' | 'status'> & {
+      stage: string
+      bots: string[]
+      session: string | null
+      turn: string | null
+    }
+  let points: Point[] = []
+  let live: NeuralRow[] = []
+  let frame = { time: '', rows: [] as NeuralRow[] }
+  let revision = 0,
+    entered = ''
+  const events = select('trailEvents'),
+    date = inp('trailDate')
+  function caption(e: Point) {
+    const actions: Record<string, string> = {
+      project: '项目建立',
+      edit: '修订',
+      reopen: '重开返工',
+      role: '责任变更',
+      pending: '建卡',
+      verified: '交付核验',
+    }
+    const states: Record<string, string> = {
+      queued: '排队',
+      sending: '发送中',
+      accepted: '已接收',
+      completed: '完成',
+      interrupted: '中断',
+      cancelled: '取消',
+      reconciling: '核对中',
+      failed: '失败',
+    }
+    const event = e.state
+      ? '会话 · ' + (states[e.state] ?? '进展')
+      : (actions[e.kind] ?? labels[e.stage] ?? e.stage)
+    return (
+      new Date(e.time).toLocaleString('zh-CN', { hour12: false }) +
+      ' · ' +
+      (e.number == null ? '' : numberOf(e.number) + ' · 修订 ' + e.rev + ' · ') +
+      event
+    )
+  }
+  function pastRow(r: Past): NeuralRow {
+    const status = labels[r.stage] ?? r.stage
+    const failed = ['blocked', 'failed', 'held', 'isolated'].includes(r.stage)
+    const amountLabel = r.calls ? usageAmount(r, false) + ' · ' + usageAmount(r, true) : '暂无用量记录'
+    return {
+      id: r.id,
+      rev: r.rev,
+      number: r.number,
+      code: numberOf(r.number),
+      title: '历史任务',
+      status,
+      done: !!r.delivery,
+      delivery: r.delivery,
+      unstarted: ['pending', 'ready'].includes(r.status),
+      attempt: false,
+      failed,
+      busy: ['running', 'merging'].includes(r.status),
+      alert: failed || ['permit', 'tested', 'approve', 'accept'].includes(r.stage),
+      more: amountLabel,
+      amountLabel,
+      meter: true,
+      amount: r.tokens,
+      deps: r.deps,
+      records: [],
+      bots: r.bots.map((id) => ({ id, name: 'Bot · ' + id.slice(-6) })),
+      session: r.session
+        ? {
+            id: r.session,
+            label: '会话 · ' + r.session.slice(-6) + (r.turn ? ' · 回合 ' + r.turn.slice(-6) : ''),
+          }
+        : undefined,
+    }
+  }
+  async function jump(i: number) {
+    const point = points[i]
+    if (!point || index < 0) return
+    const key = ++revision
+    frame = { time: '读取中', rows: [] }
+    review(i)
+    try {
+      const rows: NeuralRow[] = []
+      for (;;) {
+        const result = (await bridge.rewind(project, { at: point.key, after: rows.at(-1)?.number })) as {
+          rows: Past[]
+          more: boolean
+        }
+        if (key !== revision) return
+        rows.push(...result.rows.map(pastRow))
+        if (!result.more) break
+      }
+      frame = { time: caption(point), rows }
+      draw()
+      if (point.id) showHistory(point.id)
+    } catch {
+      if (key === revision) unavailable()
+    }
+  }
+  function unavailable() {
+    points = []
+    events.replaceChildren()
+    frame = { time: '历史不可用或授权已变更', rows: [] }
+    review(0)
+  }
+  async function timeline(before?: string) {
+    const key = ++revision
+    points = []
+    events.replaceChildren()
+    el<HTMLButtonElement>('trailOlder').disabled = true
+    frame = { time: '读取中', rows: [] }
+    review(0)
+    const day = new Date(date.value + 'T00:00:00')
+    try {
+      const page = (await bridge.rewind(project, {
+        before,
+        until: date.value ? day.setDate(day.getDate() + 1) : undefined,
+      })) as { events: Point[]; more: boolean }
+      if (key !== revision) return
+      points = page.events.reverse()
+      events.replaceChildren(...points.map((e) => make('option', caption(e))))
+      el<HTMLButtonElement>('trailOlder').disabled = !page.more
+      if (points.length) return jump(points.length - 1)
+      frame = { time: '此范围没有可回看的记录', rows: [] }
+      draw()
+    } catch {
+      if (key === revision) unavailable()
+    }
+  }
   const seek = inp('seek')
   let showing = false,
     meter = false,
@@ -204,7 +343,7 @@ function installWorkspace() {
   let historicalId = ''
   function showHistory(id: string) {
     if (index < 0) return
-    const entry = history[index]
+    const entry = frame
     const items = new Map(entry.rows.map((r) => [r.id, r]))
     const row = items.get(id)
     if (!row) return
@@ -217,9 +356,14 @@ function installWorkspace() {
       ' · ' +
       row.status +
       ' · 阻塞源 ' +
-      trace.roots.size +
+      [...trace.roots].filter((k) => items.has(k)).length +
       ' · 影响 ' +
-      trace.downstream.size
+      trace.downstream.size +
+      ' · ' +
+      row.amountLabel +
+      (row.session ? ' · ' + row.session.label : '') +
+      ([...trace.upstream].some((k) => !items.has(k)) ? ' · 前置记录缺失' : '')
+    el('trailTime').title = el('trailTime').textContent
     const links = el('trailLinks')
     links.replaceChildren()
     for (const key of [...trace.upstream, ...trace.downstream]) {
@@ -237,7 +381,7 @@ function installWorkspace() {
             target.status +
             (target.delivery && !trace.waiting.has(key) ? ' · 已满足' : ''),
           () => {
-            if (history[index] === entry) showHistory(key)
+            if (index >= 0 && frame === entry) showHistory(key)
           },
         ),
       )
@@ -323,19 +467,35 @@ function installWorkspace() {
     el('rewind').setAttribute('aria-pressed', String(index >= 0))
     if (index >= 0) panel('')
     desk.classList.toggle('replaying', index >= 0)
-    for (const node of [desk.querySelector('footer')!, top, el('netNav'), el('netTotals')])
+    for (const node of [
+      desk.querySelector('footer')!,
+      top,
+      el('netNav'),
+      el('netTotals'),
+      el('settings'),
+      el('openPrefs'),
+    ])
       node.toggleAttribute('inert', index >= 0)
-    if (index < 0 && selected) panel('card')
+    if (index < 0) {
+      revision++
+      points = []
+      frame = { time: '', rows: [] }
+      events.replaceChildren()
+      date.value = ''
+      el('trailNew').textContent = ''
+      if (selected) panel('card')
+    }
     draw()
   }
   function draw() {
-    if (!showing || !data || !history.length) return
-    const entry = history[index < 0 ? history.length - 1 : index]
-    seek.max = String(history.length - 1)
-    seek.value = String(index < 0 ? history.length - 1 : index)
-    seek.disabled = history.length < 2
-    el('trailTime').textContent =
-      index < 0 ? '' : entry.time + ' · 本窗口状态 ' + (index + 1) + ' / ' + history.length
+    if (!showing || !data) return
+    const entry = index < 0 ? { rows: live, time: '' } : frame
+    seek.max = String(Math.max(0, points.length - 1))
+    seek.value = String(Math.max(0, index))
+    events.selectedIndex = index
+    seek.disabled = points.length < 2
+    el('trailTime').textContent = entry.time
+    el('trailTime').title = entry.time
     const describe = (u?: Meter) =>
       reading || (!u ? '暂无记录' : [usageAmount(u, false), usageAmount(u, true)].join(' · '))
     const rows =
@@ -359,7 +519,7 @@ function installWorkspace() {
     const empty = el('neuralEmpty')
     empty.hidden = !!rows.length
     if (!rows.length) {
-      empty.firstChild!.textContent = index < 0 ? '从第一项任务开始' : '此时还没有任务'
+      if (empty.firstChild) empty.firstChild.textContent = index < 0 ? '从第一项任务开始' : entry.time
       empty.querySelector('small')!.hidden = index >= 0
     }
     el('netCount').textContent = rows.length + ' 项任务'
@@ -369,7 +529,7 @@ function installWorkspace() {
       return
     }
     engine.render(
-      select('projects').selectedOptions[0]?.text ?? '',
+      index >= 0 ? '历史' : (select('projects').selectedOptions[0]?.text ?? ''),
       rows,
       index < 0 ? selected : historicalId,
       motion,
@@ -400,7 +560,7 @@ function installWorkspace() {
     if (range.period === 'range') el('usageLabel').textContent = range.start + ' 至 ' + range.end
     el('tokenTotal').textContent = usageAmount(u, false)
     el('estimated').textContent = u.calls ? usageAmount(u, true) : ''
-    if (meter) draw()
+    if (meter && index < 0) draw()
   }
   function requestUsage() {
     const p = project,
@@ -416,7 +576,7 @@ function installWorkspace() {
         el('tokenTotal').textContent = reading
         el('estimated').textContent = ''
         clearUsage()
-        draw()
+        if (index < 0) draw()
       }
     }, 150)
   }
@@ -431,33 +591,10 @@ function installWorkspace() {
     progress.value = done
     const signature = JSON.stringify(rows)
     if (stamp !== signature) {
-      const reviewingLatest = index >= 0 && index === history.length - 1
       stamp = signature
-      // 只保留本窗口观察到的投影，丢弃原文和旧标题，切换授权范围时清空。
-      const prior = history.at(-1)
-      if (prior)
-        prior.rows = prior.rows.map((r) => ({
-          ...r,
-          records: [],
-          more: '',
-          title: r.status,
-          bots: [],
-          session: undefined,
-        }))
-      const limit = Math.max(3, Math.min(64, Math.floor(12000 / (rows.length || 1))))
-      while (history.length >= limit) {
-        if (index === 0) history.splice(1, 1)
-        else {
-          history.shift()
-          if (index > 0) index--
-        }
-      }
-      history.push({ rows, time: new Date().toLocaleTimeString('zh-CN', { hour12: false }) })
-      if (reviewingLatest) {
-        draw()
-        if (historicalId) showHistory(historicalId)
-      }
+      live = rows
     }
+    if (index >= 0 && data.cursor !== entered) el('trailNew').textContent = '有新进展'
     const key =
       new Date().toDateString() +
       ':' +
@@ -477,14 +614,10 @@ function installWorkspace() {
       else inbox()
     }
     if (index < 0) draw()
-    else {
-      seek.max = String(history.length - 1)
-      seek.value = String(index)
-    }
   }
   function reset() {
     if (index >= 0) review(-1)
-    history.length = 0
+    live = []
     rendered = undefined
     stamp = usageKey = ''
     showing = meter = false
@@ -559,10 +692,19 @@ function installWorkspace() {
     draw()
   }
   el('rewind').onclick = () => {
-    if (history.length) review(history.length - 1)
+    if (!data || index >= 0) return
+    entered = data.cursor
+    return timeline()
   }
   el('liveNet').onclick = () => review(-1)
-  seek.oninput = () => review(Number(seek.value))
+  seek.oninput = () => jump(Number(seek.value))
+  events.onchange = () => jump(events.selectedIndex)
+  date.onchange = () => {
+    if (index >= 0) void timeline()
+  }
+  el('trailOlder').onclick = () => {
+    if (index >= 0 && points.length) return timeline(points[0].key)
+  }
   const links = make('div')
   links.id = 'botLinks'
   el('bot').before(links)

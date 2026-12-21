@@ -56,24 +56,33 @@ function project(onChoose) {
     if (!elements.has(id)) elements.set(id, element())
     return elements.get(id)
   }
+  const visibility = { hidden: false }
   const install = vm.runInNewContext(
     script.replace(
       '    render,',
-      '    links:()=>[...wires.values()],trace:()=>trace,pickNode:(kind,j)=>chooseNode(nodes.find(n=>n.kind===kind && n.j===j)), draw, other, nearest, paintOuter, points:()=>outskirts, render,',
+      '    taskPoint:()=>tasks[0].p, links:()=>[...wires.values()],trace:()=>trace,pickNode:(kind,j)=>chooseNode(nodes.find(n=>n.kind===kind && n.j===j)), draw, other, nearest, paintOuter, points:()=>outskirts, render,',
     ) + ';installNeuralCanvas',
     {
       document: {
         getElementById: get,
         createElement: element,
         createElementNS: element,
-        addEventListener: noop,
+        get hidden() {
+          return visibility.hidden
+        },
+        addEventListener(type, fn) {
+          visibility[type] = fn
+        },
       },
       devicePixelRatio: 1,
       matchMedia: element,
       ResizeObserver: class {
         observe() {}
       },
-      requestAnimationFrame: () => 1,
+      requestAnimationFrame: (cb) => {
+        visibility.tick = cb
+        return 1
+      },
     },
   )
   const root = element(),
@@ -83,6 +92,16 @@ function project(onChoose) {
   return Object.assign(engine, {
     ctx,
     animations,
+    visibility,
+    wheelAt({ x, y }) {
+      root.wheel({
+        clientX: Math.round(x + 20),
+        clientY: Math.round(y),
+        deltaY: -250,
+        preventDefault: noop,
+        stopImmediatePropagation: noop,
+      })
+    },
     gesture() {
       const event = { clientX: 300, clientY: 250, stopImmediatePropagation: noop, preventDefault: noop }
       canvas.onpointerdown(event)
@@ -351,6 +370,13 @@ async function withWorkspace(check) {
     showPreferences() {},
     toast() {},
     bridge: {
+      async rewind(_, body) {
+        if (fixture.rewind) return fixture.rewind(body)
+        if (!body.at) return { events: [{ key: 'k', time: 1, kind: 'project' }] }
+        return {
+          rows: [...tasks.values()].map((t) => ({ ...t, number: t.n, bots: [], deps: t.deps.slice() })),
+        }
+      },
       settings: () =>
         new Promise((resolve) => {
           fixture.reply = resolve
@@ -438,7 +464,7 @@ async function withWorkspace(check) {
   tasks.get('1').deps = ['0']
   tasks.get('0').delivery = '历史签收'
   ui.update()
-  el('rewind').onclick()
+  await el('rewind').onclick()
   pick('1')
   tasks.get('0').delivery = null
   tasks.get('0').rev = 2
@@ -516,4 +542,125 @@ test('N4 费用环沿用原稿外围投影和拾取，退出后视角不变', ()
   engine.render('同窗', rows, 'b', true)
   engine.draw()
   assert.deepEqual(engine.other(180, 275), before)
+})
+
+test('N5 后台停止绘制与直接定位，恢复可见后按原编号居中', () => {
+  const engine = project()
+  const row = {
+    id: 'task5',
+    number: 5,
+    title: '历史任务',
+    bots: [],
+    records: [],
+    deps: [],
+    unstarted: true,
+    status: '待定',
+  }
+  engine.render('历史', [row], row.id, true, true)
+  const v = engine.visibility
+  v.hidden = true
+  v.visibilitychange()
+  const tick = v.tick
+  v.tick = null
+  tick(100)
+  engine.reset()
+  engine.locate(380)
+  assert.equal(v.tick, null)
+  assert.equal(engine.points().length, 0)
+  v.hidden = false
+  v.visibilitychange()
+  v.tick(200)
+  assert.equal(engine.other(180, 275)?.id, 5)
+})
+
+test('N5 时间轴按需读取，错序和退出后的历史响应不能覆盖实时进展', async () => {
+  await withWorkspace(async (f) => {
+    const { el, ui, tasks, data } = f
+    const requests = []
+    f.rewind = (body) => {
+      requests.push(body)
+      if (!body.at)
+        return {
+          events: ['b', 'a'].map((key) => ({
+            key,
+            time: 1,
+            kind: 'ready',
+            stage: 'ready',
+            id: '1',
+            number: 1,
+          })),
+        }
+      if (body.at === 'a')
+        return new Promise((resolve) => {
+          f.resolve = resolve
+        })
+      return {
+        rows: [
+          {
+            id: '1',
+            rev: 1,
+            number: 1,
+            stage: 'ready',
+            status: 'ready',
+            bots: [],
+            deps: [],
+            calls: 1,
+            tokens: 17,
+            known: 1,
+          },
+        ],
+      }
+    }
+    assert.equal(requests.length, 0)
+    await el('rewind').onclick()
+    assert.equal(requests.length, 2)
+    const seek = el('seek')
+    seek.value = '0'
+    const slow = seek.oninput()
+    seek.value = '1'
+    await seek.oninput()
+    f.resolve({ rows: [] })
+    await slow
+    assert.equal(f.rows[0].amount, 17)
+    data.cursor = '新增'
+    tasks.get('1').rev = 3
+    ui.update()
+    assert.equal(el('trailNew').textContent, '有新进展')
+    assert.equal(f.rows[0].rev, 1)
+    seek.value = '0'
+    const late = seek.oninput()
+    el('liveNet').onclick()
+    f.resolve({ rows: [] })
+    await late
+    assert.equal(f.rows[1].rev, 3)
+  })
+})
+
+test('N5 跨任务定位后重置，下一帧前按显示位置缩放仍锚定任务', () => {
+  const engine = project()
+  const rows = [1, 2].map((number) => ({
+    id: String(number),
+    number,
+    bots: [],
+    records: [],
+    unstarted: number === 2,
+  }))
+  engine.render('隔离项目', rows, '2', true)
+  engine.locate(380)
+  engine.draw()
+  engine.focus('')
+  engine.reset()
+  const p = engine.taskPoint()
+  engine.wheelAt(p)
+  engine.visibility.tick(100)
+  const q = engine.taskPoint()
+  assert.ok(Math.abs(p.x - q.x) < 2 && Math.abs(p.y - q.y) < 2, JSON.stringify({ p, q }))
+  engine.render('隔离项目', rows, '1', true, true)
+  engine.reset()
+  engine.locate(380)
+  engine.draw()
+  assert.equal(engine.nearest(180, 275)?.task, '1')
+  engine.render('隔离项目', rows, '', true)
+  engine.draw()
+  assert.deepEqual(engine.taskPoint(), q)
 })

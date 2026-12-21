@@ -411,7 +411,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.neural.replaying :is(#neuralTools, #symbolKey, .top),
+.neural.replaying :is(#neuralTools, #symbolKey, .top, #netTotals),
 .neural:is([data-pane='log'], [data-pane='card'], [data-pane='search']) #neuralTools {
   display: none;
 }
@@ -591,4 +591,22 @@ body:has(#desk.neural:not([hidden])) > header #versions:after {
 }
 .usageTurns p {
   margin: 5px 0;
+}
+#trail {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#trailEvents {
+  width: min(34%, 310px);
+}
+#trailTime {
+  order: 1;
+  flex: 1 0 100%;
+  max-width: 100%;
+}
+#trailNew {
+  color: var(--green);
+}
+#seek {
+  min-width: 70px;
 }

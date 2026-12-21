@@ -150,6 +150,7 @@ type Command =
   | 'retryCleanup'
   | 'evidence'
   | 'settings'
+  | 'rewind'
   | 'setPreference'
   | 'macStatus'
   | 'profile'

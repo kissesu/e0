@@ -25,6 +25,7 @@ mod policy;
 mod provider;
 mod release;
 mod research;
+mod rewind;
 mod session;
 mod settings;
 mod storage;
@@ -207,6 +208,10 @@ impl App {
         }
         if p == "global" && cmd != "project" {
             return Err("请选择项目".into());
+        }
+        if cmd == "rewind" {
+            let tx = self.db.unchecked_transaction()?;
+            return rewind::read(&tx, p, body);
         }
         if cmd == "settings" {
             let tx = self.db.unchecked_transaction()?;
@@ -579,7 +584,7 @@ fn main() -> Result<()> {
                             analyze = true;
                         }
                         Some(
-                            "read" | "settings" | "ackBoard" | "history" | "evidence"
+                            "rewind" | "read" | "settings" | "ackBoard" | "history" | "evidence"
                             | "installation" | "projects" | "draft" | "saveDraft"
                             | "reserveSubmission" | "ackSubmission" | "note" | "setPreference"
                             | "profile" | "forget" | "memoryPolicy" | "memorySearch" | "lesson"

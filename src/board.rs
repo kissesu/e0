@@ -12,12 +12,23 @@ pub fn emit_turn(
     text: &str,
     turn: Option<&str>,
 ) -> Result<()> {
+    record(db, p, kind, subject, text, turn, kind)
+}
+fn record(
+    db: &Db,
+    p: &str,
+    kind: &str,
+    subject: &str,
+    text: &str,
+    turn: Option<&str>,
+    action: &str,
+) -> Result<()> {
     let seq: i64 = db.query_row(
         "select coalesce(max(seq),0)+1 from activity where project=?",
         [p],
         |r| r.get(0),
     )?;
-    db.execute("insert into event select instance_id,'project',?1,?2,epoch,?3,?2,?4,?5,null from instance order by epoch desc limit 1",params![p,seq,subject,kind,turn])?;
+    db.execute("insert into event select instance_id,'project',?1,?2,epoch,?3,?2,?4,?5,?6 from instance order by epoch desc limit 1",params![p,seq,subject,kind,turn,rewind::capture(db,p,action,subject,turn)?])?;
     db.execute(
         "insert into activity values(?1,?2,?3,?4,?5,?6)",
         params![p, seq, kind, subject, text, now()],
@@ -29,8 +40,11 @@ pub fn emit_turn(
     Ok(())
 }
 pub fn state(db: &Db, p: &str, t: &str, stage: &str, text: &str) -> Result<()> {
+    state_event(db, p, t, stage, text, stage)
+}
+fn state_event(db: &Db, p: &str, t: &str, stage: &str, text: &str, action: &str) -> Result<()> {
     db.execute("insert into progress values(?1,?2,?3,?4,?5) on conflict(task_id) do update set stage=excluded.stage,detail=excluded.detail,changed=excluded.changed",params![t,p,stage,text,now()])?;
-    emit(db, p, stage, t, text)
+    record(db, p, stage, t, text, None, action)
 }
 pub fn control(db: &Db, p: &str) -> Result<(i64, bool, bool)> {
     Ok(db.query_row("select control_rev,pilot_enabled,paused from control where project_id=? order by control_rev desc limit 1",[p],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
@@ -339,7 +353,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             }
             db.execute("insert into revision select project_id,task_id,revision+1,goal_id,goal_rev,?4,?5,?6,'local' from revision where project_id=?1 and task_id=?2 and revision=?3",params![p,t,rev,title,optional(b,"scope")?,optional(b,"acceptance")?])?;
             relations(db, p, t, b)?;
-            state(db, p, t, "pending", "修订已保存，确认后可列为待办")?;
+            state_event(db, p, t, "pending", "修订已保存，确认后可列为待办", cmd)?;
         }
         "ready" | "reopen" => {
             let t = field(b, "id", 64)?;
@@ -361,7 +375,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                  where a.project_id=?2 and a.task_id=?3 and a.revision=?4 and o.stage='failed'",
                 params![receipt,p,t,rev])?==1;
             let pending=queued || db.query_row("select exists(select 1 from intent where action='rework' and target=? and outcome='pending')",[t],|r|r.get::<_,bool>(0))?;
-            state(
+            state_event(
                 db,
                 p,
                 t,
@@ -373,6 +387,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 } else {
                     "已列为待办，派发前将核对依赖"
                 },
+                cmd,
             )?;
         }
         "note" => {

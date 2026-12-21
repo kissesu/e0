@@ -941,3 +941,115 @@ fn n4_usage_windows() -> Result<()> {
     assert_eq!(empty["projectUsage"]["calls"], 0);
     Ok(())
 }
+
+#[test]
+fn n5_rewind() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let p = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"历史"}),
+    )?["id"]
+        .clone();
+    let project = p.as_str().unwrap();
+    let a = call(&mut app, &p, "create", json!({"title":"旧原文"}))?["id"].clone();
+    let b = call(&mut app, &p, "create", json!({"title":"下游","deps":[a]}))?["id"].clone();
+    let read = |body: V| json!({"project":p,"cmd":"rewind","body":body});
+    let before = app.call(&read(json!({})))?["events"][0]["key"].clone();
+    let db = &app.db;
+    db.execute(
+        "insert into model values('n5','analysis','fixture','fixture','claude',null)",
+        [],
+    )?;
+    db.execute(
+        "insert into session values('s',?,'general',1,null,'local','claude','n5',1)",
+        [project],
+    )?;
+    db.execute(
+        "insert into turn values('m',?,'s',1,null,'completed',null)",
+        [project],
+    )?;
+    db.execute("insert into analysis_run(id,project,task_id,question,status,created,revision) values('m',?,?,'旧原文','completed',1,1)",params![project,b.as_str()])?;
+    db.execute(
+        "insert into model_meter(turn_id,observed,total) values('m',1,17)",
+        [],
+    )?;
+    for _ in 0..2 {
+        board::emit_turn(
+            db,
+            project,
+            "analysis",
+            b.as_str().unwrap(),
+            "旧原文",
+            Some("m"),
+        )?;
+    }
+    let after = app.call(&read(json!({})))?["events"][0]["key"].clone();
+    call(
+        &mut app,
+        &p,
+        "edit",
+        json!({"id":b,"title":"新原文","deps":[],"rev":1}),
+    )?;
+    let tx = app.db.transaction()?;
+    for i in 0..300 {
+        board::command(
+            &tx,
+            project,
+            "create",
+            &json!({"title":format!("卡{i}")}),
+            "fixture",
+            0,
+        )?;
+    }
+    tx.commit()?;
+    drop(app);
+    let mut app = App::open(tmp.0.clone())?;
+    let page = app.call(&read(json!({})))?;
+    assert_eq!(page["events"].as_array().unwrap().len(), 40);
+    let changes = app.db.total_changes();
+    assert!(page.get("rows").is_none());
+    let next = app.call(&read(json!({"before":page["events"][39]["key"]})))?;
+    assert_ne!(page["events"][39]["key"], next["events"][0]["key"]);
+    let latest = &page["events"][0]["key"];
+    let graph = app.call(&read(json!({"at":latest})))?;
+    assert_eq!(graph["rows"].as_array().unwrap().len(), 256);
+    assert_eq!(graph["more"], true);
+    assert_eq!(graph["rows"][1]["deps"], json!([]));
+    let rest = app.call(&read(
+        json!({"at":latest,"after":graph["rows"][255]["number"]}),
+    ))?;
+    assert_eq!(rest["rows"].as_array().unwrap().len(), 46);
+    assert_eq!(rest["more"], false);
+    assert_eq!(rest["rows"][0]["number"], 257);
+    assert_eq!(app.call(&read(json!({"until":1})))?["events"], json!([]));
+    let old = app.call(&read(json!({"at":before})))?;
+    assert_eq!(old["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(old["rows"][1]["deps"], json!([a]));
+    assert!(old["rows"][1]["tokens"].is_null());
+    let metered = app.call(&read(json!({"at":after})))?;
+    assert_eq!(metered["rows"][1]["tokens"], 17);
+    assert_eq!(metered["rows"][1]["session"], "s");
+    assert!(!metered.to_string().contains("原文"));
+    assert_eq!(changes, app.db.total_changes());
+    let other = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"其他"}),
+    )?;
+    assert!(
+        app.call(&json!({"project":other["id"],"cmd":"rewind","body":{"at":after}}))
+            .is_err()
+    );
+    app.db.execute(
+        "insert into board_grant(project,allowed) values(?1,0),(?1,1)",
+        [project],
+    )?;
+    assert!(app.call(&read(json!({"at":after}))).is_err());
+    assert_eq!(app.call(&read(json!({})))?["events"], json!([]));
+    Ok(())
+}

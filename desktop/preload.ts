@@ -78,6 +78,7 @@ const actions = [
   'retryCleanup',
   'evidence',
   'settings',
+  'rewind',
   'setPreference',
   'macStatus',
   'profile',
