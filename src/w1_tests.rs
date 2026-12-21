@@ -825,6 +825,92 @@ fn w6_queued_citation() -> Result<()> {
     })
 }
 
+// 样例与双端普通任务共用同一组重放断言，拒绝后仍须能读回原回执。
+fn w9_check_replay(app: &mut App, records: &[(V, V, V, V)]) -> Result<()> {
+    for (index, (_, _, original, result)) in records.iter().enumerate() {
+        let mut replay = original.clone();
+        replay["preview"] = json!(app.owner);
+        let cached = json!({"cached":result});
+        assert_eq!(app.call(&replay)?, cached);
+        for (other_index, (_, _, other, _)) in records.iter().enumerate() {
+            if index == other_index {
+                continue;
+            }
+            assert_ne!(original["request"], other["request"]);
+            assert_ne!(original["body"]["id"], other["body"]["id"]);
+            let mut swapped = replay.clone();
+            swapped["body"] = other["body"].clone();
+            assert_eq!(
+                app.call(&swapped).unwrap_err().to_string(),
+                "同一请求内容已改变"
+            );
+        }
+        let mut changed = replay.clone();
+        changed["body"]["candidate"] = json!("changed");
+        assert_eq!(
+            app.call(&changed).unwrap_err().to_string(),
+            "同一请求内容已改变"
+        );
+        assert_eq!(app.call(&replay)?, cached);
+    }
+    for (task, proof, original, _) in records {
+        let p = field(original, "project", 64)?;
+        assert_eq!(&call(app, p, "evidence", task.clone())?, proof);
+    }
+    Ok(())
+}
+
+#[test]
+fn w9_sample_approval_replay() -> Result<()> {
+    let root = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&root.0)?;
+    let mut app = App::open(root.0.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"签收重放"}))?;
+    let p = field(&project, "id", 64)?;
+    let mut records = Vec::new();
+    // 只模拟工作线程回执，不启动供应商或创建工作树。
+    let advance = |app: &App, stage: &str| -> Result<()> {
+        let jobs = jobs(&app.db)?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].stage, stage);
+        apply(
+            &app.db,
+            &jobs[0],
+            &json!({"base":"base","head":"head","files":1,"verdict":"owner","before":true,"after":false}),
+            &app.build,
+        )
+    };
+    for _ in 0..2 {
+        let task = f1_candidate(&mut app, p)?;
+        advance(&app, "review")?;
+        let job = jobs(&app.db)?.remove(0);
+        let body = json!({"id":task,"attempt":job.a,"candidate":job.c,"rev":1});
+        f1_confirm(&mut app, p, "permit", body.clone())?;
+        advance(&app, "test")?;
+        let request = id();
+        let preview =
+            json!({"project":p,"cmd":"approve","body":body,"request":request,"preview":app.owner});
+        let ticket = app.call(&preview)?["ticket"].clone();
+        let reply = app.call(
+            &json!({"project":p,"cmd":"approve","body":body,"request":request,"ticket":ticket}),
+        )?;
+        advance(&app, "merge")?;
+        advance(&app, "cleanup")?;
+        let task = json!({"id":task});
+        let proof = call(&mut app, p, "evidence", task.clone())?;
+        assert_eq!(proof[0]["delivery"], job.a);
+        assert_eq!(proof[0]["released"], 1);
+        records.push((task, proof, preview, reply));
+    }
+    drop(app);
+    let mut app = App::open(root.0.clone())?;
+    app.recover_jobs()?;
+    w9_check_replay(&mut app, &records)?;
+    assert_eq!(count(&app.db, "select count(*) from delivery"), 2);
+    assert_eq!(count(&app.db, "select count(*) from reservation"), 0);
+    Ok(())
+}
+
 #[test]
 #[ignore = "由 managed.test.cjs 注入单一离线供应商"]
 fn w9_managed_roundtrip() -> Result<()> {
@@ -973,24 +1059,7 @@ fn w9_managed_roundtrip() -> Result<()> {
         drop(app);
         app = App::open(tmp.0.clone())?;
         app.recover_jobs()?;
-        // 后一张卡交付后仍须能重放前一张，原号不能用于另一张卡。
-        for (_, _, original, result) in &records {
-            let mut replay = original.clone();
-            replay["preview"] = json!(app.owner);
-            assert_eq!(app.call(&replay)?, json!({"cached":result}));
-            for (_, _, other, _) in &records {
-                if original["request"] != other["request"] {
-                    replay["body"] = other["body"].clone();
-                    assert_eq!(
-                        app.call(&replay).unwrap_err().to_string(),
-                        "同一请求内容已改变"
-                    );
-                }
-            }
-            replay["body"] = original["body"].clone();
-            replay["body"]["candidate"] = json!("changed");
-            assert!(app.call(&replay).is_err());
-        }
+        w9_check_replay(&mut app, &records)?;
         assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, main);
         assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, content);
         assert_eq!(
@@ -1006,9 +1075,6 @@ fn w9_managed_roundtrip() -> Result<()> {
             records.len()
         );
         assert_eq!(count(&app.db, "select count(*) from reservation"), 0);
-        for (task, proof, _, _) in &records {
-            assert_eq!(&call(&mut app, p, "evidence", task.clone())?, proof);
-        }
     }
     assert_eq!(
         count(

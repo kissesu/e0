@@ -1037,7 +1037,7 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                     } else {
                         "布局演练通过"
                     },
-                    &j.head[..10]
+                    j.head.chars().take(10).collect::<String>()
                 ),
             )
         }
