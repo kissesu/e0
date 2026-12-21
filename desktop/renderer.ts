@@ -264,12 +264,20 @@ const phases: Record<string, string> = {
   interrupted: '已中断',
 }
 async function renderHistory(t: Task, host: HTMLElement) {
-  const entries = (await bridge.history(project, { id: t.id })) as Analysis[]
-  if (!host.isConnected || selected !== t.id) return
+  const origin = project
+  const entries = (await bridge.history(origin, { id: t.id })) as Analysis[]
+  if (!host.isConnected || selected !== t.id || origin !== project) return
   for (const a of entries) {
     const panel = make('article')
     panel.append(
-      make('small', a.provider + ' · ' + (a.actual || a.requested) + ' · ' + phases[a.status]),
+      make(
+        'small',
+        a.provider +
+          ' · ' +
+          (a.actual || '请求 ' + a.requested + '（未核实）') +
+          ' · ' +
+          phases[a.status],
+      ),
       make('h3', a.question),
       make('p', a.answer),
     )
@@ -278,8 +286,14 @@ async function renderHistory(t: Task, host: HTMLElement) {
       panel.append(button('取消分析', () => action('interrupt', { id: a.id }), 'danger'))
     if (a.status === 'interrupted' || a.status === 'cancelled')
       panel.append(
+        make(
+          'p',
+          '请核对活动记录、授权、独立凭据及准确模型 ID。若可能已发送，先向供应商核对结果。取回后可修改并重新确认发送。',
+        ),
         button('取回问题', async () => {
           await changeMode('ask')
+          if (origin !== project || selected !== t.id || draftKey !== 'ask-' + t.id || mode() !== 'ask')
+            return
           textBox.value = a.question
           inp('model').value = a.requested
           select('provider').value = a.provider

@@ -32,8 +32,18 @@ require('readline').createInterface({input:process.stdin}).on('line',s=>{
 `,
     { mode: 0o700 },
   )
+  await a.rejects(
+    codex({ model: 'match', prompt: '测试' }, () => {}, new AbortController(), fake),
+    /缺少交接许可/,
+  )
   const events = []
-  await codex({ model: 'match', prompt: '测试' }, (v) => events.push(v), new AbortController(), fake)
+  await codex(
+    { model: 'match', prompt: '测试' },
+    (v) => events.push(v),
+    new AbortController(),
+    fake,
+    async () => {},
+  )
   a.deepEqual(
     events.map((v) => v.kind),
     ['accepted', 'delta', 'final'],

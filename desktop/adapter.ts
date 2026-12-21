@@ -8,9 +8,21 @@ type Sink = (m: Out) => void
 const report: Sink = (m) => {
   process.stdout.write(JSON.stringify(m) + '\n')
 }
-export async function claude({ model, prompt }: Input, send: Sink, controller: AbortController) {
+// 分析通道只有一次文字发送权，任何工具请求都不能复用该许可。
+function denyTool() {
+  return { behavior: 'deny' as const, message: '分析会话没有工具权限' }
+}
+type Handoff = () => Promise<void>
+export async function claude(
+  { model, prompt }: Input,
+  send: Sink,
+  controller: AbortController,
+  handoff: Handoff,
+) {
   const { query } = await import('@anthropic-ai/claude-agent-sdk')
-  let actual = ''
+  await handoff()
+  let actual = '',
+    session = ''
   const s = query({
     prompt,
     options: {
@@ -24,15 +36,18 @@ export async function claude({ model, prompt }: Input, send: Sink, controller: A
       abortController: controller,
       persistSession: false,
       includePartialMessages: true,
-      canUseTool: async () => ({ behavior: 'deny', message: '分析会话没有工具权限' }),
+      canUseTool: async () => denyTool(),
     },
   })
   for await (const m of s) {
     if (m.type === 'system' && m.subtype === 'init') {
+      if (session || !m.session_id?.trim()) throw Error('会话凭据无效')
+      session = m.session_id
       actual = m.model
       if (actual !== model) throw Error('实际模型与请求不符')
       send({ kind: 'accepted', model: actual, turn: m.session_id })
-    } else if (
+    } else if (session && m.session_id !== session) throw Error('会话不一致')
+    else if (
       m.type === 'stream_event' &&
       m.event.type === 'content_block_delta' &&
       m.event.delta.type === 'text_delta' &&
@@ -57,6 +72,9 @@ export async function codex(
   send: Sink,
   controller: AbortController,
   executable = 'codex',
+  handoff: Handoff = async () => {
+    throw Error('缺少交接许可')
+  },
 ) {
   const c = spawn(executable, ['app-server', '--listen', 'stdio://'], {
     stdio: 'pipe',
@@ -86,7 +104,7 @@ export async function codex(
         r = obj(m.result)
       if (m.error) throw Error('供应商拒绝请求')
       if (m.method && m.id !== undefined) {
-        write({ id: m.id, error: { code: -32601, message: '只读分析会话禁止工具与授权' } })
+        write({ id: m.id, error: { code: -32601, message: denyTool().message } })
         continue
       }
       if (m.id === 1 && !ready) {
@@ -109,6 +127,7 @@ export async function codex(
         const t = obj(r.thread).id
         if (r.model !== input.model || typeof t !== 'string' || !t) throw Error('模型或线程不匹配')
         thread = t
+        await handoff()
         write({
           id: 3,
           method: 'turn/start',
@@ -160,8 +179,13 @@ async function main() {
   stream.on('close', () => controller.abort())
   const timer = setTimeout(() => controller.abort(), 120000)
   try {
-    if (input.provider === 'codex') await codex(input, report, controller)
-    else if (input.provider === 'claude') await claude(input, report, controller)
+    const handoff = async () => {
+      const reply = once(stream, 'line', { signal: controller.signal })
+      process.stdout.write('{"kind":"handoff"}\n')
+      if ((await reply)[0] !== 'allow' || controller.signal.aborted) throw Error('拒绝发送')
+    }
+    if (input.provider === 'codex') await codex(input, report, controller, 'codex', handoff)
+    else if (input.provider === 'claude') await claude(input, report, controller, handoff)
     else throw Error('未知供应商')
   } finally {
     clearTimeout(timer)

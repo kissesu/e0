@@ -187,7 +187,7 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
     if free - reserved < 256 * 1024 * 1024 {
         return Err("可用磁盘不足，已停止派发".into());
     }
-    if !db.query_row("select exists(select 1 from policy where policy_id='preview' and revision=1 and integrity=?1 and enabled=1)",[hash(RULES)],|r|r.get::<_,bool>(0))?{return Err("演练保护规则不完整".into())}
+    policy::require(db)?;
     let a = id();
     let ctl = control(db, &p)?.0;
     let receipt = system_receipt(db, &p, &t)?;
@@ -224,7 +224,12 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
 }
 fn use_decision(db: &Db, j: &Job, action: &str, r: &str) -> Result<()> {
     let digest = hash(format!("{}:{}:{}:{}", j.base, j.head, j.c, action));
-    let d = format!("{action}-{}", j.a);
+    policy::require(db)?;
+    let d = if action == "accept" {
+        format!("accept-{r}")
+    } else {
+        format!("{action}-{}", j.a)
+    };
     db.execute(
         "insert into decision values(?1,'local',?2,?3,?4,?5,?6,?7,null,1,?8,1,null)",
         params![
@@ -244,17 +249,76 @@ fn use_decision(db: &Db, j: &Job, action: &str, r: &str) -> Result<()> {
     )?;
     Ok(())
 }
-// 检查从授权到副作用之间的完整暂停历史，立即恢复也不能复活原许可。
+// 回收时执行租约已经关闭，使用单独的、绑定交付与回收请求的短期许可。
+fn cleanup_permit(db: &Db, p: &str, a: &str, receipt: &str) -> Result<()> {
+    policy::require(db)?;
+    let d = format!("cleanup-{receipt}");
+    let digest = hash(json!([p, a, "cleanup"]).to_string());
+    db.execute(
+        "insert into decision values(?1,'local',?2,'cleanup',?3,null,null,?4,null,null,?5,1,null)",
+        params![d, p, digest, control(db, p)?.0, now() + 60000],
+    )?;
+    db.execute(
+        "insert into decision_use values(?1,1,?2,?3,'cleanup',null,?4,?5)",
+        params![d, receipt, p, digest, now()],
+    )?;
+    Ok(())
+}
+
 fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "select exists(select 1 from lease where attempt_id=?1 and revoked_at is null and expires_at>?2)
-         and exists(select 1 from policy where policy_id='preview' and revision=1 and integrity=?3 and enabled=1)
-         and (?4=0 or exists(
-           select 1 from decision d join decision_use u using(decision_id)
-           where d.candidate_id=?5 and d.attempt_id=?1 and d.action=?6 and d.revoked_at is null and d.expiry>?2
-           and not exists(select 1 from control k where k.project_id=d.project_id
-                and k.control_rev>d.control_rev and k.paused=1)))",
-        params![j.a,now(),hash(RULES),j.risk,j.c,action],|r|r.get(0))?)
+    if !policy::intact(db)? || control(db, &j.p)?.2 {
+        return Ok(false);
+    }
+    let live:bool=db.query_row("select exists(select 1 from operation o
+        join attempt a on a.attempt_id=o.attempt_id and a.project_id=o.project and a.task_id=o.task
+        join task t using(project_id,task_id) join exercise e on e.task_id=o.task and e.project=o.project
+        where o.attempt_id=?1 and o.project=?2 and o.task=?3 and o.stage=?4 and o.protected=?5
+        and e.protected=o.protected and t.head_rev=a.revision and a.writer_epoch=1 and a.binding_id='fixture'
+        and ((?4='prepare' and o.candidate is null) or exists(select 1 from candidate c
+            where c.candidate_id=o.candidate and c.candidate_id=?6 and c.attempt_id=?1 and c.project_id=?2
+            and c.base_ref=?7 and c.head_ref=?8 and c.scope='layout.json' and c.protected=?5
+            and c.policy_id='preview' and c.policy_rev=1 and c.writer_epoch=1))
+        and ((?4='cleanup' and a.state='closed' and exists(select 1 from delivery where delivery_id=?1 and candidate_id=?6))
+        or (?4<>'cleanup' and a.state in ('running','merging') and exists(select 1 from lease l
+            where l.attempt_id=?1 and l.writer_epoch=1 and l.holder='fixture' and l.scope='layout'
+            and l.revoked_at is null and l.expires_at>?9))))",
+        params![j.a,j.p,j.t,j.stage,j.risk,j.c,j.base,j.head,now()],|r|r.get(0))?;
+    if !live {
+        return Ok(false);
+    }
+    let action = if action == "verify" { "accept" } else { action };
+    if action == "cleanup" {
+        return Ok(db.query_row("select exists(select 1 from decision d join decision_use u using(decision_id)
+            where d.decision_id=(select decision_id from decision where project_id=? and action='cleanup'
+                and target_digest=? order by rowid desc limit 1)
+            and d.actor_id='local' and d.revoked_at is null and d.expiry>? and d.control_rev=?)",
+            params![j.p,hash(json!([j.p,j.a,"cleanup"]).to_string()),now(),control(db,&j.p)?.0],|r|r.get(0))?);
+    }
+    if !matches!(action, "prepare" | "review" | "test" | "merge" | "accept") {
+        return Ok(false);
+    }
+    if !j.risk || matches!(action, "prepare" | "review") {
+        return Ok(true);
+    }
+    let digest = hash(format!("{}:{}:{}:{}", j.base, j.head, j.c, action));
+    Ok(db.query_row("select exists(select 1 from decision d join decision_use u using(decision_id)
+        where d.project_id=?1 and d.attempt_id=?2 and d.candidate_id=?3 and d.action=?4
+        and d.target_digest=?5 and d.actor_id='local' and d.writer_epoch=1 and d.revoked_at is null and d.expiry>?6
+        and (?4='test' or exists(select 1 from intent i where i.receipt_id=u.receipt_id and i.target=?3
+            and i.action=case when ?7='verify' then 'verify' else 'merge' end and i.outcome in ('pending','done')))
+        and not exists(select 1 from control k where k.project_id=d.project_id and k.control_rev>d.control_rev and k.paused=1))",
+        params![j.p,j.a,j.c,action,digest,now(),j.stage],|r|r.get(0))?)
+}
+impl Job {
+    pub fn check(&self, db: &Db) -> Result<()> {
+        self.ensure_active()?;
+        let tx = db.unchecked_transaction()?;
+        if !permits_effect(&tx, self, &self.stage)? {
+            return Err("保护策略、候选、授权或租约已失效，保留现场".into());
+        }
+        tx.commit()?;
+        self.ensure_active()
+    }
 }
 fn merge_intent(db: &Db, j: &Job, r: &str) -> Result<()> {
     db.execute(
@@ -279,6 +343,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         if n != 1 {
             return Err("回收记录已变化".into());
         }
+        cleanup_permit(db, p, a, receipt)?;
         return state(db, p, t, "cleanup", "已交付，正在重新核对工作树");
     }
     let j = jobs(db)?
@@ -302,6 +367,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             merge_intent(db, &j, receipt)
         }
         ("accept", "accept") => {
+            use_decision(db, &j, "accept", receipt)?;
             db.execute(
                 "insert into intent values(?1,?2,'verify',?3,?4,'pending')",
                 params![id(), receipt, j.c, control(db, p)?.0.to_string()],
@@ -318,6 +384,9 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
 }
 fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
     let (p, t, a, c) = (&j.p, &j.t, &j.a, &j.c);
+    if !matches!(j.stage.as_str(), "cleanup" | "merge") && !permits_effect(db, j, &j.stage)? {
+        return stop(db, j, "策略或许可已失效，未采纳迟到结果");
+    }
     match j.stage.as_str() {
         "prepare" => {
             let cid = id();
@@ -397,8 +466,13 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                 "insert into merge_fact values(?1,?2,?3,?4,?5,?6)",
                 params![c, p, a, j.head, now(), j.risk.then(|| format!("merge-{a}"))],
             )?;
-            if j.risk && !db.query_row("select exists(select 1 from decision_use where action='accept' and candidate_id=?1 and receipt_id=?2)",params![c,receipt],|r|r.get::<_,bool>(0))? {
-                return next(db,j,"accept","样例已合入，尚未签收。后继任务仍在等待，签收后再回收。");
+            if !permits_effect(db, j, "merge")? || !permits_effect(db, j, "accept")? {
+                return next(
+                    db,
+                    j,
+                    "accept",
+                    "样例已合入，尚未签收。后继任务仍在等待，签收后再回收。",
+                );
             }
             deliver(db, j, r, build, &receipt)
         }
@@ -408,12 +482,6 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
             if paused || rev != current.to_string() {
                 return stop(db, j, "控制状态已变化");
             }
-            // 只为这次主动签收续期，原候选和原写者必须仍一致。
-            let n=db.execute("update lease set expires_at=?1 where attempt_id=?2 and revoked_at is null and writer_epoch=1",params![now()+60000,a])?;
-            if n != 1 {
-                return stop(db, j, "写者已交还");
-            }
-            use_decision(db, j, "accept", &receipt)?;
             db.execute(
                 "update intent set outcome='done' where receipt_id=?1 and action='verify'",
                 [&receipt],
@@ -490,7 +558,7 @@ impl App {
                     stop(&tx, &j, "原测试许可已过期、撤销或被暂停，需重开修订")?;
                     continue;
                 }
-                if paused || j.stage == "accept" {
+                if paused {
                     continue;
                 }
                 if !matches!(j.stage.as_str(), "cleanup" | "merge" | "verify") {
@@ -499,7 +567,7 @@ impl App {
                         stop(&tx, &j, "租约已过期，保留现场")?;
                         continue;
                     }
-                    if matches!(j.stage.as_str(), "permit" | "approve") {
+                    if matches!(j.stage.as_str(), "permit" | "approve" | "accept") {
                         continue;
                     }
                 }
@@ -536,7 +604,7 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
             p,
             c,
             j.head,
-            j.risk.then(|| format!("accept-{a}")),
+            j.risk.then(|| format!("accept-{receipt}")),
             receipt
         ],
     )?;
@@ -546,6 +614,7 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
         params![a, t],
     )?;
     db.execute("insert into verification select ?1,?2,finding_id,?1,?3,'布局样例已复验','pass' from finding where task_id=?4",params![a,p,build,t])?;
+    cleanup_permit(db, p, a, receipt)?;
     close(db, j)?;
     next(
         db,
@@ -638,6 +707,43 @@ mod confirmation_tests {
     }
 
     #[test]
+    fn missing_policy_blocks_dispatch_and_late_fixture_writes() -> Result<()> {
+        let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let cmd = |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
+        let t =
+            app.call(&cmd("create", json!({"title":"策略检查","exercise":true})))?["id"].clone();
+        app.call(&cmd("ready", json!({"id":t,"rev":1})))?;
+        app.db.execute("delete from policy", [])?;
+        assert!(app.call(&cmd("run", json!({"id":t}))).is_err());
+        assert!(jobs(&app.db)?.is_empty());
+        app.db.execute(
+            "insert into policy values('preview',1,'built-in','仅演练仓库',?1,1)",
+            [hash(RULES)],
+        )?;
+        app.call(&cmd("run", json!({"id":t})))?;
+        let j = jobs(&app.db)?.remove(0);
+        j.check(&app.db)?;
+        app.db
+            .execute("update policy set integrity='invalid'", [])?;
+        assert!(j.check(&app.db).is_err());
+        apply(
+            &app.db,
+            &j,
+            &json!({"base":"base","head":"head"}),
+            &app.build,
+        )?;
+        assert!(jobs(&app.db)?.is_empty());
+        assert!(!root.0.join(&j.a).exists());
+        Ok(())
+    }
+
+    #[test]
     fn protected_candidate_requires_fresh_single_use_confirmation() -> Result<()> {
         let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
         fs::create_dir(&root.0)?;
@@ -708,10 +814,61 @@ mod confirmation_tests {
         let mut changed = authorize(&mut app, command("approve", body.clone()))?;
         changed["cmd"] = json!("mergeOnly");
         assert!(app.call(&changed).is_err());
-        let approved = authorize(&mut app, command("approve", body))?;
+        let approved = authorize(&mut app, command("approve", body.clone()))?;
         app.call(&approved)?;
         assert!(app.call(&approved).is_err());
         assert_eq!(jobs(&app.db)?[0].stage, "merge");
+        let job = jobs(&app.db)?.remove(0);
+        let reader = Db::open_with_flags(
+            root.0.join("business.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        job.check(&reader)?;
+        for sql in [
+            "update policy set enabled=0",
+            "update policy set source='other'",
+            "update policy set protected_scope='all'",
+            "update lease set expires_at=0",
+            "update operation set stage='failed'",
+            "update operation set protected=0",
+        ] {
+            app.db.execute(sql, [])?;
+            assert!(job.check(&reader).is_err(), "{sql}");
+            app.db.execute_batch("update policy set enabled=1,source='built-in',protected_scope='仅演练仓库'; update lease set expires_at=9223372036854775807; update operation set stage='merge',protected=1;")?;
+        }
+        let cancelled = jobs(&app.db)?.remove(0);
+        cancelled.pause(&job.p, Some(&job.a));
+        assert!(cancelled.check(&reader).is_err());
+        for sql in [
+            "update lease set revoked_at=1",
+            "update decision set revoked_at=1 where action='merge'",
+        ] {
+            let tx = app.db.transaction()?;
+            tx.execute(sql, [])?;
+            assert!(!permits_effect(&tx, &job, "merge")?);
+            tx.rollback()?;
+        }
+        app.db
+            .execute("update decision set revoked_at=1 where action='accept'", [])?;
+        advance(&app)?;
+        assert_eq!(jobs(&app.db)?[0].stage, "accept");
+        let verify = authorize(&mut app, command("accept", body.clone()))?;
+        app.call(&verify)?;
+        let verifying = jobs(&app.db)?.remove(0);
+        verifying.check(&reader)?;
+        stop(&app.db, &verifying, "模拟核验失败")?;
+        assert!(verifying.check(&reader).is_err());
+        let retry = authorize(&mut app, command("accept", body))?;
+        app.call(&retry)?;
+        advance(&app)?;
+        let cleanup = jobs(&app.db)?.remove(0);
+        assert_eq!(cleanup.stage, "cleanup");
+        cleanup.check(&reader)?;
+        app.db.execute(
+            "update decision set revoked_at=1 where action='cleanup'",
+            [],
+        )?;
+        assert!(cleanup.check(&reader).is_err());
         Ok(())
     }
 }

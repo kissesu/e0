@@ -8,6 +8,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("HOME", "/var/empty")
         .args([
             "-c",
@@ -82,20 +83,34 @@ pub fn inspect_fixture() -> Result<V> {
 }
 pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     uuid::Uuid::parse_str(&j.a)?;
+    let db = Db::open_with_flags(
+        root.join("business.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    db.busy_timeout(Duration::from_millis(200))?;
+    let check = || j.check(&db);
+    check()?;
     let owned = root.join(&j.a);
     let repo = owned.join("sample");
     let wt = owned.join("worker");
     let head = |p: &Path| git(p, &["rev-parse", "HEAD"]);
     if j.stage == "prepare" {
-        j.ensure_active()?;
+        check()?;
         fs::create_dir(&owned)?;
+        check()?;
         fs::create_dir(&repo)?;
+        check()?;
         fs::write(owned.join("owner"), &j.a)?;
+        check()?;
         git(&repo, &["init", "-b", "main"])?;
+        check()?;
         fs::write(repo.join("layout.json"), BEFORE)?;
+        check()?;
         git(&repo, &["add", "layout.json"])?;
+        check()?;
         git(&repo, &["commit", "-m", "复现连线遮挡"])?;
         let base = head(&repo)?;
+        check()?;
         git(
             &repo,
             &[
@@ -106,8 +121,9 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
                 wt.to_str().ok_or("目录无效")?,
             ],
         )?;
-        j.ensure_active()?;
+        check()?;
         fs::write(wt.join("layout.json"), AFTER)?;
+        check()?;
         git(&wt, &["commit", "-am", "连线绕开卡片"])?;
         clean(&wt)?;
         return Ok(json!({"base":base,"head":head(&wt)?}));
@@ -150,7 +166,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
             {
                 return Err("工作树归属改变".into());
             }
-            j.ensure_active()?;
+            check()?;
             git(
                 &repo,
                 &["worktree", "remove", wt.to_str().ok_or("目录无效")?],
@@ -191,7 +207,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         return Err("合入前主线已变化，保留现场".into());
     }
     if actual == *base && !recovery {
-        j.ensure_active()?;
+        check()?;
         git(&repo, &["merge", "--ff-only", target])?;
     }
     if head(&repo)? != *target {
@@ -200,6 +216,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     if overlap(&fs::read_to_string(repo.join("layout.json"))?)? {
         return Err("合入后复查未通过".into());
     }
+    check()?;
     fs::write(owned.join("proof"), target)?;
     Ok(json!({"head":target,"recovered":recovery}))
 }

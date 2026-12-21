@@ -1,0 +1,100 @@
+// 两个供应商共用同一个只读文字通道。模型和工具名称本身不授予权限。
+use super::*;
+
+pub fn intact(db: &Db) -> Result<bool> {
+    Ok(db.query_row(
+        "select exists(select 1 from policy where policy_id='preview' and revision=1
+        and source='built-in' and protected_scope='仅演练仓库' and enabled=1 and integrity=?1)
+        and exists(select 1 from actor where actor_id='local' and channel='desktop' and origin='owner' and verified_at is not null)
+        and not exists(select 1 from policy where policy_id='preview' and revision<>1)",
+        [hash(flow::RULES)],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn require(db: &Db) -> Result<()> {
+    if !intact(db)? {
+        return Err("保护策略缺失、停用或版本不符，请核对内置策略后重试".into());
+    }
+    Ok(())
+}
+
+fn target(db: &Db, key: &str) -> Result<(String, String, String)> {
+    db.query_row(
+        "select a.project,a.task_id,a.revision,m.revision,b.provider,b.requested,a.question
+        from analysis_run a join model b on b.binding_id=a.id
+        join session s on s.binding_id=b.binding_id and s.session_id=a.id and s.project_id=a.project
+            and s.controller='local' and s.recipient=b.provider and b.role='analysis'
+        join message m on m.message_id=a.id and m.project_id=a.project and m.turn_id=a.id
+        join task t on t.task_id=a.task_id and t.project_id=a.project and t.head_rev=a.revision
+        where a.id=? and b.provider in ('claude','codex') and m.recall_mode='skip'",
+        [key],
+        |r| {
+            let p: String = r.get(0)?;
+            let rev: i64 = r.get(3)?;
+            let digest = hash(
+                json!([
+                    "analysis",
+                    key,
+                    p,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    rev,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?
+                ])
+                .to_string(),
+            );
+            Ok((p, format!("{key}:{rev}"), digest))
+        },
+    )
+    .optional()?
+    .ok_or_else(|| "任务修订或模型范围已变化，请取回问题重新核对".into())
+}
+
+pub fn authorize(db: &Db, key: &str, receipt: &str) -> Result<()> {
+    require(db)?;
+    let (p, d, digest) = target(db, key)?;
+    let expiry = now() + 180_000;
+    db.execute(
+        "insert into decision values(?1,'local',?2,'analysis',?3,null,null,?4,null,null,?5,1,null)",
+        params![d, p, digest, board::control(db, &p)?.0, expiry],
+    )?;
+    db.execute("insert into [grant] values(?1,'local',?2,'actor','local',null,null,?3,'analysis',?4,'text',?5,null)",
+        params![receipt,p,d,key,expiry])?;
+    Ok(())
+}
+
+pub fn revoke(db: &Db, key: &str) -> Result<()> {
+    db.execute("update [grant] set revoked_at=? where target=? and action='analysis' and revoked_at is null",params![now(),key])?;
+    Ok(())
+}
+
+// 仅排队转发送时消费一次。启动、交接和收录输出时必须仍是同一份获准正文。
+pub fn check(db: &Db, key: &str, stage: &str, expected: Option<&str>) -> Result<String> {
+    require(db)?;
+    let (p, d, digest) = target(db, key)?;
+    let receipt:Option<String>=db.query_row("select g.grant_id from decision d
+        join [grant] g using(project_id,decision_id) join request q on q.receipt_id=g.grant_id
+        join analysis_run a on a.id=g.target and a.project=g.project_id
+        join control c on c.project_id=d.project_id and c.control_rev=d.control_rev
+        where d.decision_id=?1 and d.project_id=?2 and d.target_digest=?3 and d.action='analysis'
+        and d.actor_id='local' and d.revoked_at is null and d.expiry>?4 and d.uses=1
+        and g.actor_id='local' and g.subject_kind='actor' and g.subject_actor='local'
+        and g.target=?5 and g.action=d.action and g.scope='text' and g.revoked_at is null and g.expires_at>?4
+        and q.scope=d.project_id and q.actor_id='local' and q.target in ('ask','reviseQuestion')
+        and a.status=?6 and c.paused=0 and c.control_rev=(select max(control_rev) from control where project_id=?2)
+        and (?6='queued' or exists(select 1 from decision_use u where u.decision_id=?1 and u.receipt_id=g.grant_id))",
+        params![d,p,digest,now(),key,stage],|r|r.get(0)).optional()?;
+    let receipt = receipt.ok_or("许可已撤销、到期或控制状态改变，请核对后取回问题")?;
+    if stage == "queued" && expected.is_none() {
+        db.execute(
+            "insert into decision_use values(?1,1,?2,?3,'analysis',null,?4,?5)",
+            params![d, receipt, p, digest, now()],
+        )?;
+    } else if expected != Some(&digest) || !matches!(stage, "sending" | "accepted") {
+        return Err("问题或许可已变化".into());
+    }
+    Ok(digest)
+}

@@ -7,6 +7,8 @@ use std::{
 };
 pub struct Runner {
     key: String,
+    digest: String,
+    handed: bool,
     child: Child,
     stream: mpsc::Receiver<V>,
     start: Instant,
@@ -65,6 +67,7 @@ pub fn enqueue(db: &Db, p: &str, b: &V, r: &str) -> Result<V> {
         params![key, p, r],
     )?;
     db.execute("insert into analysis_run(id,project,task_id,question,status,created,revision) values(?1,?2,?3,?4,'queued',?5,?6)",params![key,p,t,question,now(),rev])?;
+    policy::authorize(db, &key, r)?;
     board::emit(
         db,
         p,
@@ -98,6 +101,9 @@ fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
         "update turn set state=?1 where turn_id=?2",
         params![status, key],
     )?;
+    if !matches!(status, "sending" | "accepted") {
+        policy::revoke(db, key)?;
+    }
     let delivery = match (old.as_str(), status) {
         ("queued", "cancelled") => "cancelled",
         ("sending", "interrupted" | "cancelled") => "unknown",
@@ -145,7 +151,15 @@ pub fn recover(db: &Db) -> Result<()> {
     }
     Ok(())
 }
-fn start(root: &Path, key: String, provider: &str, model: &str, question: &str) -> Result<Runner> {
+fn start(
+    db: &Db,
+    digest: String,
+    root: &Path,
+    key: String,
+    provider: &str,
+    model: &str,
+    question: &str,
+) -> Result<Runner> {
     let path = env::current_exe()?
         .parent()
         .and_then(Path::parent)
@@ -155,6 +169,8 @@ fn start(root: &Path, key: String, provider: &str, model: &str, question: &str) 
     if !path.is_file() {
         return Err("缺少适配器，请重新构建".into());
     }
+    let check = || policy::check(db, &key, "sending", Some(&digest));
+    check()?;
     let dir = root.join(format!("session-{key}"));
     fs::create_dir(&dir)?;
     let mut command = Command::new("node");
@@ -173,11 +189,13 @@ fn start(root: &Path, key: String, provider: &str, model: &str, question: &str) 
         env::var(credential).map_err(|_| format!("缺少隔离环境的 {credential}，尚未调用模型"))?;
     command.env(credential, api);
     if provider == "codex" {
+        check()?;
         fs::write(
             dir.join("config.toml"),
             "model_provider = 'openai'\n[features]\nshell_tool = false\nhooks = false\n",
         )?;
     }
+    check()?;
     let mut child = command
         .process_group(0)
         .current_dir(&dir)
@@ -204,11 +222,14 @@ fn start(root: &Path, key: String, provider: &str, model: &str, question: &str) 
         }
     });
     let mut runner = Runner {
+        digest,
+        handed: false,
         key,
         child,
         stream,
         start: Instant::now(),
     };
+    policy::check(db, &runner.key, "sending", Some(&runner.digest))?;
     writeln!(
         runner.child.stdin.as_mut().unwrap(),
         "{}",
@@ -220,13 +241,14 @@ fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
     let (stage,model,p,t):(String,String,String,String)=db.query_row("select status,requested,project,task_id from analysis_run join model on id=binding_id where id=?",[key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     match msg["kind"].as_str() {
         Some("accepted") if stage == "sending" && msg["model"] == model => {
+            let turn = field(msg, "turn", 200)?;
             db.execute(
                 "update model set actual=?1 where binding_id=?2",
                 params![model, key],
             )?;
             db.execute(
                 "update turn set provider_turn=?1 where turn_id=?2",
-                params![field(msg, "turn", 200)?, key],
+                params![turn, key],
             )?;
             mark(db, key, "accepted", &format!("{model} · 已收到回合凭据"))?;
         }
@@ -289,7 +311,7 @@ fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
 }
 impl App {
     pub fn pump(&mut self) -> Result<()> {
-        if let Some(r) = &self.runner {
+        if let Some(r) = &mut self.runner {
             let status: String = self.db.query_row(
                 "select status from analysis_run where id=?",
                 [&r.key],
@@ -297,6 +319,14 @@ impl App {
             )?;
             if status == "cancelled" {
                 self.runner = None;
+                return Ok(());
+            }
+            if let Err(e) = policy::check(&self.db, &r.key, &status, Some(&r.digest)) {
+                let key = r.key.clone();
+                self.runner = None;
+                let tx = self.db.transaction()?;
+                mark(&tx, &key, "interrupted", &e.to_string())?;
+                tx.commit()?;
                 return Ok(());
             }
             let mut events = Vec::new();
@@ -316,10 +346,32 @@ impl App {
             let tx = self.db.transaction()?;
             let mut finished = false;
             for msg in events {
-                if ingest(&tx, &r.key, &msg)? {
-                    finished = true;
-                    break;
+                if msg["kind"] == "handoff"
+                    && !r.handed
+                    && status == "sending"
+                    && policy::check(&tx, &r.key, "sending", Some(&r.digest)).is_ok()
+                    && writeln!(r.child.stdin.as_mut().unwrap(), "allow").is_ok()
+                {
+                    r.handed = true;
+                    continue;
                 }
+                let result = if r.handed {
+                    ingest(&tx, &r.key, &msg)
+                } else {
+                    Err("缺少交接许可".into())
+                };
+                match result {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(_) => mark(
+                        &tx,
+                        &r.key,
+                        "interrupted",
+                        "模型或回合缺证，请核对后取回问题，不自动重发",
+                    )?,
+                }
+                finished = true;
+                break;
             }
             tx.commit()?;
             if finished {
@@ -334,9 +386,25 @@ impl App {
                     tx.commit()?;
                     return Ok(());
                 }
+                let digest = match policy::check(&tx, &key, "queued", None) {
+                    Ok(value) => value,
+                    Err(e) => {
+                        mark(&tx, &key, "cancelled", &e.to_string())?;
+                        tx.commit()?;
+                        return Ok(());
+                    }
+                };
                 mark(&tx, &key, "sending", "正在连接独立适配器")?;
                 tx.commit()?;
-                match start(&self.root, key.clone(), &provider, &model, &q) {
+                match start(
+                    &self.db,
+                    digest,
+                    &self.root,
+                    key.clone(),
+                    &provider,
+                    &model,
+                    &q,
+                ) {
                     Ok(r) => self.runner = Some(r),
                     Err(e) => {
                         let tx = self.db.transaction()?;
@@ -363,7 +431,7 @@ pub fn selection(b: &V) -> Result<(&str, &str)> {
     Ok((provider, model))
 }
 
-pub fn revise(db: &Db, p: &str, b: &V) -> Result<()> {
+pub fn revise(db: &Db, p: &str, b: &V, receipt: &str) -> Result<()> {
     let key = field(b, "id", 64)?;
     let text = field(b, "question", 6000)?;
     let rev = b["messageRev"].as_i64().ok_or("缺少消息修订")?;
@@ -375,6 +443,7 @@ pub fn revise(db: &Db, p: &str, b: &V) -> Result<()> {
         )
         .optional()?
         .ok_or("消息已离开队列，原内容保持不变")?;
+    policy::require(db)?;
     let blob = id();
     db.execute(
         "insert into blob values(?1,?2,'local',?3,?4,'prompt',1)",
@@ -387,6 +456,8 @@ pub fn revise(db: &Db, p: &str, b: &V) -> Result<()> {
         "update analysis_run set question=?1 where id=?2",
         params![text, key],
     )?;
+    policy::revoke(db, key)?;
+    policy::authorize(db, key, receipt)?;
     board::emit(
         db,
         p,
@@ -394,4 +465,91 @@ pub fn revise(db: &Db, p: &str, b: &V) -> Result<()> {
         &task,
         "排队问题已修改，发送位置和模型保持不变",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    #[test]
+    fn both_providers_require_policy() -> Result<()> {
+        let root = Temp(env::temp_dir().join(id()));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let task =
+            app.call(&json!({"project":p,"cmd":"create","body":{"title":"问题"},"request":id()}))?
+                ["id"]
+                .clone();
+        let ask = |app: &mut App, provider: &str| -> Result<V> {
+            let mut v = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成","provider":provider,"model":"fixture"},"request":id(),"preview":app.owner});
+            let ticket = app.call(&v)?["ticket"].clone();
+            v.as_object_mut().unwrap().remove("preview");
+            v["ticket"] = ticket;
+            app.call(&v)
+        };
+        for provider in ["claude", "codex"] {
+            for change in [
+                "revoked_at=1",
+                "expires_at=0",
+                "scope='write'",
+                "subject_actor='audit'",
+            ] {
+                let entry = ask(&mut app, provider)?;
+                let key = entry["id"].as_str().unwrap();
+                let digest = policy::check(&app.db, key, "queued", None)?;
+                assert!(policy::check(&app.db, key, "queued", None).is_err());
+                mark(&app.db, key, "sending", "模拟交接")?;
+                policy::check(&app.db, key, "sending", Some(&digest))?;
+                app.db.execute(
+                    &format!("update [grant] set {change} where target=?"),
+                    [key],
+                )?;
+                assert!(policy::check(&app.db, key, "sending", Some(&digest)).is_err());
+                mark(&app.db, key, "interrupted", "拒绝交接")?;
+            }
+            let entry = ask(&mut app, provider)?;
+            let key = entry["id"].as_str().unwrap();
+            let digest = policy::check(&app.db, key, "queued", None)?;
+            mark(&app.db, key, "sending", "模拟交接")?;
+            assert!(ingest(
+                &app.db,
+                key,
+                &json!({"kind":"accepted","model":"other","turn":"t"})
+            )?);
+            assert!(policy::check(&app.db, key, "sending", Some(&digest)).is_err());
+            let entry = ask(&mut app, provider)?;
+            let key = entry["id"].as_str().unwrap();
+            app.call(&json!({"project":p,"cmd":"interrupt","body":{"id":key},"request":id()}))?;
+            assert!(policy::check(&app.db, key, "queued", None).is_err());
+            let entry = ask(&mut app, provider)?;
+            let key = entry["id"].as_str().unwrap();
+            app.db.execute("update policy set enabled=0", [])?;
+            app.pump()?;
+            assert!(app.runner.is_none());
+            let entries = history(&app.db, p.as_str().unwrap(), task.as_str().unwrap())?;
+            assert!(
+                entries.as_array().unwrap().iter().any(|e| e["id"] == key
+                    && e["status"] == "cancelled"
+                    && e["question"] == "合成")
+            );
+            app.db.execute("update policy set enabled=1", [])?;
+        }
+        app.db.execute("delete from policy", [])?;
+        for provider in ["claude", "codex"] {
+            assert!(
+                ask(&mut app, provider).is_err(),
+                "缺策略仍允许 {provider} 入队"
+            );
+        }
+        Ok(())
+    }
 }

@@ -18,6 +18,7 @@ mod board;
 mod confirmation;
 mod flow;
 mod memory;
+mod policy;
 mod workspace;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn now() -> i64 {
