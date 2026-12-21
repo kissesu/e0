@@ -1880,6 +1880,40 @@ mod confirmation_tests {
         json!({"grant":g["grant"],"window":7,"time":now(),"stamp":"区域","upperCovered":true,"lowerCovered":false})
     }
     #[test]
+    fn w9_new_card_vision_feed() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let task = call(app, p, "create", json!({"title":"隔离观察"}))?;
+            let view = call(app, p, "read", json!({"after":null}))?;
+            let card = &view["tasks"][0];
+            assert_eq!(card["id"], task["id"]);
+            let target = json!({"id":card["id"],"rev":card["rev"],"attempt":card["attempt"],
+                "candidate":card["candidate"],"delivery":card["delivery"]});
+            let frame = window_frame(window_grant(app, p, &target)?);
+            let receipt = call(app, p, "visionFrame", frame.clone())?;
+            assert!(call(app, p, "visionFrame", frame).is_err());
+            let summary = field(&receipt, "summary", 512)?;
+            assert!(
+                summary.starts_with(
+                    "隔离样例画面 · 上线遮挡 · 下线正常 · 修订 1 · 候选 无 · 窗口 7 · "
+                )
+            );
+            for after in [view["cursor"].clone(), V::Null] {
+                let page = call(app, p, "read", json!({"after":after}))?;
+                let mut events = page["feed"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|x| x["type"] == "vision");
+                let event = events.next().expect("应能读取画面动态");
+                assert_eq!(event["target"], task["id"]);
+                assert_eq!(event["text"], summary);
+                assert!(events.next().is_none());
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn w7_window() -> Result<()> {
         dependency_scenario(|app, p| {
             let t = f1_candidate(app, p)?;

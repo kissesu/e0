@@ -647,11 +647,6 @@ test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, 
     args: [path.resolve('.'), '--isolated'],
     timeout: 14000,
   })
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async (_, options) => ({
-      response: options.detail?.includes('连线区域一次') ? 2 : 0,
-    })
-  })
   const page = await app.firstWindow()
   page.setDefaultTimeout(8500)
   const click = (name) => page.getByRole('button', { name, exact: true }).click()
@@ -661,20 +656,53 @@ test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, 
   await page.getByPlaceholder('输入任务标题').waitFor()
   await page.fill('#text', '隔离观察')
   await click('创建任务')
-  await page.locator('.card').click()
+  const card = page.locator('.card')
+  const task = await card.getAttribute('data-mesh-task')
+  assert.ok(task)
+  await card.click()
+  await app.evaluate(({ app, dialog }) => {
+    const trace = (globalThis.w7 = { approvals: 0, windows: [] })
+    app.on('browser-window-created', (_, win) => trace.windows.push(win.id))
+    dialog.showMessageBox = async (_, options) => {
+      if (!options.detail?.includes('连线区域一次')) return { response: 0 }
+      trace.approvals++
+      return { response: trace.approvals === 1 ? 2 : 0 }
+    }
+  })
   // 模拟确认框不会像系统对话框一样激活所属应用。仅在发起授权前激活原卡。
-  await app.evaluate(({ app, BrowserWindow }) => {
+  await app.evaluate(async ({ app, BrowserWindow }) => {
     const [owner] = BrowserWindow.getAllWindows()
     app.focus({ steal: true })
     owner.focus()
+    for (let i = 0; i < 80; i++) {
+      if (owner.isFocused()) return
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    throw Error('原卡窗口未获得原生焦点')
   })
   await click('授权验证隔离样例画面')
+  const readings = page.locator('article[data-event] p').filter({ hasText: '隔离样例画面 ·' })
   try {
-    await page.getByText('隔离样例画面 · 上线遮挡 · 下线正常').waitFor()
+    await readings.first().waitFor()
   } catch (error) {
     const hint = await page.locator('#toast').textContent({ timeout: 1000 })
-    throw Error('原卡读数未出现，最近提示为 ' + (hint || '空'), { cause: error })
+    const trace = await app.evaluate(() => globalThis.w7)
+    throw Error('原卡读数未出现，最近提示为 ' + (hint || '空') + '，窗口记录 ' + JSON.stringify(trace), {
+      cause: error,
+    })
   }
+  const { approvals, windows } = await app.evaluate(() => globalThis.w7)
+  assert.equal(approvals, 1)
+  assert.equal(windows.length, 1)
+  assert.equal(await readings.count(), 1)
+  assert.equal(await readings.locator('..').getAttribute('data-mesh-task'), task)
+  const text = await readings.innerText()
+  assert.ok(
+    text.startsWith(
+      '隔离样例画面 · 上线遮挡 · 下线正常 · 修订 1 · 候选 无 · 窗口 ' + windows[0] + ' · ',
+    ),
+    text,
+  )
 })
 
 test('W8 从测试安装清单打开空窗口，核对组件、双通道和回退日志', { timeout: 45000 }, async (t) => {
