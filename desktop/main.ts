@@ -26,6 +26,8 @@ let win: BrowserWindow | null = null,
   generation = 0
 let quitting = false,
   retries = 0
+let build = '服务未就绪'
+let restart: ReturnType<typeof setTimeout> | undefined
 // 端口只传合并后的可见变更提示。每个窗口最多保留一个未确认批次。
 let dirty = false,
   waiting = false,
@@ -54,7 +56,7 @@ function closeStream() {
   old?.close()
 }
 function disconnect(state: string) {
-  const frame = win?.webContents.mainFrame
+  const frame = win && !win.webContents.isCrashed() ? win.webContents.mainFrame : undefined
   closeStream()
   if (frame?.url === pathToFileURL(file).href) frame.send('stream-state', state)
 }
@@ -66,6 +68,9 @@ function committed(msg: { committed?: string[]; invalidate?: string[] }) {
   }
 }
 function launch() {
+  if (quitting || proc) return
+  clearTimeout(restart)
+  let readyAt = 0
   const child = spawn(join(__dirname, '../target/debug/rotad'), [root], { stdio: 'pipe' })
   proc = child
   child.stderr.on('data', (data) => process.stderr.write(data))
@@ -73,19 +78,53 @@ function launch() {
   const lines = createInterface({ input: child.stdout })
   lines.on('line', (line) => {
     if (child !== proc) return
-    const msg = JSON.parse(line)
-    if (msg.token) {
+    let msg
+    try {
+      msg = JSON.parse(line)
+    } catch {
+      child.kill()
+      return
+    }
+    if (msg?.token) {
+      if (msg.version !== 1 || typeof msg.build !== 'string' || auth) {
+        child.kill()
+        return
+      }
+      build = msg.build.slice(0, 12)
+      readyAt = Date.now()
       auth = msg
       return
     }
-    committed(msg)
+    if (auth && msg) committed(msg)
   })
   child.once('close', () => {
     if (child !== proc) return
     auth = undefined
     proc = undefined
-    if (!quitting) disconnect('offline')
-    if (!quitting && retries++ < 3) setTimeout(launch, 700 * retries)
+    if (quitting) return
+    disconnect('offline')
+    console.error('本机服务退出', build)
+    if (readyAt && Date.now() - readyAt >= 30000) retries = 0
+    if (++retries <= 3) {
+      restart = setTimeout(launch, 700 * retries)
+      return
+    }
+    void dialog
+      .showMessageBox({
+        type: 'error',
+        message: '本机服务连续退出，已停止自动启动',
+        detail:
+          '请核对预览版与数据版本、可用空间及其他写者。保留原数据目录，排除故障后重试。构建 ' + build,
+        buttons: ['退出', '重新连接'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      .then(({ response }) => {
+        if (quitting) return
+        if (response !== 1) return app.quit()
+        retries = 0
+        launch()
+      })
   })
 }
 function call(
@@ -327,6 +366,93 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   if (g !== generation) throw Error('项目已切换，已丢弃旧响应')
   return res
 })
+// 同时检查脚本已就绪和当前页面的可见控件。离线时允许只显示连接状态。
+const usable = `(() => {
+  const visible = selector => document.querySelector(selector)?.checkVisibility({
+    visibilityProperty:true, opacityProperty:true
+  })
+  return document.body?.dataset.ready === 'yes' && visible('#online') &&
+    (!document.body.classList.contains('connected') || visible('#name') || visible('#projects'))
+})()`
+function monitor(owner: BrowserWindow) {
+  const page = owner.webContents
+  let failures = 0,
+    reloads = 0,
+    healthy = 0,
+    navigation = 0
+  let timer: ReturnType<typeof setTimeout>
+  let paused = false,
+    shown = false
+  owner.once('show', () => {
+    shown = true
+  })
+  const active = () => !quitting && owner === win && !owner.isDestroyed()
+  function schedule() {
+    clearTimeout(timer)
+    if (active() && !paused) timer = setTimeout(probe, 2500)
+  }
+  function load() {
+    void owner.loadFile(file).catch(() => {
+      if (active()) console.error('窗口加载失败', build)
+    })
+    schedule()
+  }
+  function recover(reason: string) {
+    if (!active() || paused) return
+    navigation++
+    clearTimeout(timer)
+    closeStream()
+    console.error(reason, build)
+    healthy = failures = 0
+    if (++reloads <= 2) return load()
+    paused = true
+    void dialog
+      .showMessageBox(owner, {
+        type: 'error',
+        message: '窗口连续加载失败',
+        detail: reason + ' · 构建 ' + build,
+        buttons: ['退出', '重新加载'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      .then(({ response }) => {
+        if (!active()) return
+        if (response !== 1) return app.quit()
+        paused = false
+        reloads = 0
+        load()
+      })
+  }
+  async function probe() {
+    if (!active()) return
+    if (owner.isMinimized() || (shown && !owner.isVisible())) return schedule()
+    const attempt = navigation
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    const ok = await Promise.race([
+      page.executeJavaScript(usable).catch(() => false),
+      new Promise<boolean>((resolve) => {
+        timeout = setTimeout(() => resolve(false), 2500)
+      }),
+    ])
+    clearTimeout(timeout)
+    if (!active() || attempt !== navigation) return
+    if (ok) {
+      failures = 0
+      if (++healthy >= 12) reloads = 0
+    } else {
+      healthy = 0
+      if (++failures >= 2) return recover('窗口白屏或无响应')
+    }
+    schedule()
+  }
+  page.on('did-start-navigation', () => {
+    navigation++
+    schedule()
+  })
+  page.on('render-process-gone', () => recover('渲染进程退出'))
+  owner.on('closed', () => clearTimeout(timer))
+  load()
+}
 function windowOpen() {
   if (win) {
     win.focus()
@@ -356,13 +482,14 @@ function windowOpen() {
     win = null
   })
   win.once('ready-to-show', () => win?.show())
-  void win.loadFile(file)
+  monitor(win)
 }
 app.on('activate', () => {
   if (app.isReady()) windowOpen()
 })
 app.on('before-quit', () => {
   quitting = true
+  clearTimeout(restart)
   proc?.stdin.end('\n')
 })
 app.on('window-all-closed', () => {

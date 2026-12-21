@@ -1,0 +1,196 @@
+use super::*;
+use rusqlite::{OpenFlags, ffi};
+
+const BASE: &str = concat!(
+    include_str!("../schema/main.sql"),
+    include_str!("../schema/runtime.sql")
+);
+const UPGRADE: &str = concat!(
+    include_str!("../schema/dependencies.sql"),
+    include_str!("../schema/pending.sql"),
+    include_str!("../schema/board.sql"),
+    "CREATE TABLE schema_history(version INTEGER PRIMARY KEY, digest TEXT NOT NULL) STRICT;"
+);
+const PRIVACY: &str = include_str!("../schema/privacy.sql");
+const DRAFTS: &str = include_str!("../schema/drafts.sql");
+
+fn configure(db: &Db) -> Result<()> {
+    db.busy_timeout(Duration::from_millis(200))?;
+    db.execute_batch("pragma foreign_keys=on;pragma recursive_triggers=on;pragma synchronous=full;pragma trusted_schema=off;")?;
+    Ok(())
+}
+
+fn file(path: &Path, sql: &str, new: bool, versions: &[i64]) -> Result<Db> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if new {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let db = Db::open_with_flags(path, flags)?;
+    configure(&db)?;
+    if new {
+        db.execute_batch(sql)?;
+    }
+    let version: i64 = db.query_row("pragma user_version", [], |r| r.get(0))?;
+    let journal: String = db.query_row("pragma journal_mode", [], |r| r.get(0))?;
+    if !versions.contains(&version) || journal != "wal" {
+        return Err("数据库版本或日志模式不匹配，请核对预览版".into());
+    }
+    check(&db)?;
+    Ok(db)
+}
+
+fn check(db: &Db) -> Result<()> {
+    let status: String = db.query_row("pragma integrity_check", [], |r| r.get(0))?;
+    if status != "ok" || db.prepare("pragma foreign_key_check")?.exists([])? {
+        return Err("数据库完整性或外键检查失败".into());
+    }
+    Ok(())
+}
+
+fn schema(db: &Db) -> Result<String> {
+    let sql: String = db.query_row(
+        "select json_group_array(sql order by type,name) from sqlite_schema
+         where name not glob 'sqlite_*' and sql is not null",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(hash(sql))
+}
+
+fn verify(db: &Db, base: &str, extra: &str) -> Result<()> {
+    let expected = Db::open_in_memory()?;
+    expected.execute_batch(base)?;
+    expected.execute_batch(extra)?;
+    if schema(db)? != schema(&expected)? {
+        return Err("数据库结构与预览版本不符".into());
+    }
+    Ok(())
+}
+
+fn current(db: &Db) -> Result<()> {
+    verify(db, BASE, UPGRADE)?;
+    let digest: String = db.query_row(
+        "select digest from schema_history where version=3",
+        [],
+        |r| r.get(0),
+    )?;
+    if digest != hash(UPGRADE) {
+        return Err("迁移摘要不匹配".into());
+    }
+    Ok(())
+}
+
+fn upgrade(db: &mut Db) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(UPGRADE)?;
+    tx.execute("insert into schema_history values(3,?)", [hash(UPGRADE)])?;
+    tx.execute_batch("pragma user_version=3")?;
+    current(&tx)?;
+    check(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+// 通过 SQLite 快照包含未检查点的 WAL，内存副本随连接释放，不落地第二份隐私数据。
+fn rehearse(db: &Db, root: &Path, privacy: &Db, instance: &str) -> Result<()> {
+    let size: i64 = db.query_row(
+        "select page_count*page_size from pragma_page_count,pragma_page_size",
+        [],
+        |r| r.get(0),
+    )?;
+    if size > 256 * 1024 * 1024 {
+        return Err("业务库超出 256 MiB 预览升级预算".into());
+    }
+    if workspace::free(root)? < 2 * size + 16 * 1024 * 1024 {
+        return Err("磁盘可用空间不足，无法安全升级".into());
+    }
+    let mut copy = Db::open_in_memory()?;
+    // 两个独立连接在备份结束前保持存活，成功初始化后恰好释放一次。
+    unsafe {
+        let backup = ffi::sqlite3_backup_init(
+            copy.handle(),
+            c"main".as_ptr(),
+            db.handle(),
+            c"main".as_ptr(),
+        );
+        if backup.is_null() {
+            return Err("无法创建升级副本".into());
+        }
+        let step = ffi::sqlite3_backup_step(backup, -1);
+        let finish = ffi::sqlite3_backup_finish(backup);
+        if step != ffi::SQLITE_DONE || finish != ffi::SQLITE_OK {
+            return Err("升级副本不完整".into());
+        }
+    }
+    configure(&copy)?;
+    upgrade(&mut copy)?;
+    memory::recover(&mut copy, privacy, instance)?;
+    check(&copy)
+}
+
+pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
+    let new = fs::read_dir(root)?.next().is_none();
+    if !new {
+        for name in ["business.db", "privacy.db", "drafts.db"] {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                match root.join(format!("{name}{suffix}")).symlink_metadata() {
+                    Ok(m)
+                        if m.is_file()
+                            && m.nlink() == 1
+                            && m.uid() == unsafe { libc::geteuid() } => {}
+                    Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => (),
+                    _ => return Err("数据文件缺失或非独占，已隔离".into()),
+                }
+            }
+        }
+    }
+    let mut db = file(&root.join("business.db"), BASE, new, &[2, 3])?;
+    let privacy = file(&root.join("privacy.db"), PRIVACY, new, &[1])?;
+    let drafts = file(&root.join("drafts.db"), DRAFTS, new, &[1])?;
+    verify(&privacy, PRIVACY, "")?;
+    verify(&drafts, DRAFTS, "")?;
+    let version: i64 = db.query_row("pragma user_version", [], |r| r.get(0))?;
+    if new {
+        upgrade(&mut db)?;
+    } else {
+        let (instance, lineage): (String, String) =
+            db.query_row("select instance_id,lineage from root", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        if !privacy
+            .prepare("select 1 from privacy_root where instance_id=? and lineage=?")?
+            .exists(params![instance, lineage])?
+        {
+            return Err("隐私记录世代不匹配".into());
+        }
+        if version == 2 {
+            rehearse(&db, root, &privacy, &instance)?;
+            upgrade(&mut db)?;
+        } else {
+            current(&db)?;
+        }
+    }
+    Ok((db, privacy, drafts, new))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rollback_after_version_write() -> Result<()> {
+        let mut db = Db::open_in_memory()?;
+        configure(&db)?;
+        db.execute_batch(BASE)?;
+        db.execute_batch("create table unexpected(x int)")?;
+        let before = schema(&db)?;
+        assert!(upgrade(&mut db).unwrap_err().to_string().contains("结构"));
+        assert_eq!(schema(&db)?, before);
+        assert_eq!(
+            db.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        db.execute_batch("drop table unexpected")?;
+        upgrade(&mut db)?;
+        current(&db)
+    }
+}

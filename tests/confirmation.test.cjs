@@ -15,7 +15,7 @@ function harness() {
     send: (_, state) => stream.states.push(state),
     url: require('node:url').pathToFileURL(__dirname + '/../desktop/index.html').href,
   }
-  const sender = { mainFrame: frame }
+  const sender = { mainFrame: frame, isCrashed: () => false }
   const electron = {
     app: {
       getPath: () => '/模拟',

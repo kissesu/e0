@@ -179,6 +179,11 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
     return board.tasks.map((t) => t.id)
   })
   assert.deepEqual(ids, [original])
+  // 留下可执行的页面但移除所有可见控件，不主动调用 reload。
+  await page.evaluate(() => document.body.replaceChildren())
+  await page.getByText('本机服务已连接').waitFor({ timeout: 14000 })
+  await page.locator('.card').waitFor()
+  assert.equal(await page.locator('.card').count(), 1)
 })
 
 test('实时动态超过百条，正在阅读的条目保留像素位置', { timeout: 45000 }, async (t) => {

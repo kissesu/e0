@@ -12,7 +12,12 @@ function page(rota, kind, project) {
   const el = (id) => (nodes[id] ??= { value: '', checked: false, focus() {} })
   const ctx = vm.createContext({
     window: { rota, addEventListener() {}, setTimeout() {} },
-    document: { getElementById: el, addEventListener() {}, querySelectorAll: () => [] },
+    document: {
+      body: { dataset: {} },
+      getElementById: el,
+      addEventListener() {},
+      querySelectorAll: () => [],
+    },
     clearTimeout,
     crypto,
     kind,

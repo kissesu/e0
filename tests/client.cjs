@@ -27,7 +27,9 @@ async function start(t, folder = temp(), fakeDir) {
     await done
   }
   t.after(close)
-  const { owner, ...hello } = JSON.parse((await once(lines, 'line'))[0])
+  const first = await lines[Symbol.asyncIterator]().next()
+  if (first.done) throw Error('服务在发送握手信息前退出')
+  const { owner, ...hello } = JSON.parse(first.value)
   t.after(() => {
     if (child.signalCode && fs.existsSync(hello.path) && fs.lstatSync(hello.path).isSocket())
       fs.unlinkSync(hello.path)

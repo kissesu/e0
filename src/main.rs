@@ -19,6 +19,7 @@ mod confirmation;
 mod flow;
 mod memory;
 mod policy;
+mod storage;
 mod submission;
 mod workspace;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -53,22 +54,6 @@ fn rows(db: &Db, q: &str, args: impl rusqlite::Params) -> Result<V> {
             .collect::<serde_json::Result<Vec<_>>>()?,
     ))
 }
-fn dbfile(path: &Path, init: &str, new: bool, version: i64) -> Result<Db> {
-    if !new && !path.is_file() || path.is_symlink() {
-        return Err("数据文件缺失或为链接，已隔离".into());
-    }
-    let db = Db::open(path)?;
-    db.busy_timeout(Duration::from_millis(200))?;
-    db.execute_batch("pragma foreign_keys=on;pragma recursive_triggers=on;pragma synchronous=full;pragma trusted_schema=off;")?;
-    if new {
-        db.execute_batch(init)?;
-    }
-    let v: i64 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-    if v != version {
-        return Err("数据库版本不匹配，请核对预览版".into());
-    }
-    Ok(db)
-}
 struct App {
     pending: confirmation::Pending,
     owner: String,
@@ -81,34 +66,21 @@ struct App {
     instance: String,
     epoch: i64,
     build: String,
+    _lock: fs::File,
 }
 impl App {
     fn open(root: PathBuf) -> Result<Self> {
-        let new = fs::read_dir(&root)?.next().is_none();
-        let mut db = dbfile(
-            &root.join("business.db"),
-            concat!(
-                include_str!("../schema/main.sql"),
-                include_str!("../schema/runtime.sql")
-            ),
-            new,
-            2,
-        )?;
-        db.execute_batch(include_str!("../schema/dependencies.sql"))?;
-        db.execute_batch(include_str!("../schema/pending.sql"))?;
-        db.execute_batch(include_str!("../schema/board.sql"))?;
-        let privacy = dbfile(
-            &root.join("privacy.db"),
-            include_str!("../schema/privacy.sql"),
-            new,
-            1,
-        )?;
-        let drafts = dbfile(
-            &root.join("drafts.db"),
-            include_str!("../schema/drafts.sql"),
-            new,
-            1,
-        )?;
+        let lock = fs::File::open(&root)?;
+        if unsafe {
+            libc::flock(
+                std::os::fd::AsRawFd::as_raw_fd(&lock),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        } != 0
+        {
+            return Err("该实例已在使用".into());
+        }
+        let (mut db, privacy, drafts, new) = storage::open(&root)?;
         let build = hash(fs::read(env::current_exe()?)?);
         if new {
             let instance = id();
@@ -146,7 +118,7 @@ impl App {
             r.get(0)
         })?;
         tx.execute(
-            "insert or ignore into build values(?1,'preview','local',?1,'preview','2')",
+            "insert or ignore into build values(?1,'preview','local',?1,'preview','3')",
             [&build],
         )?;
         tx.execute(
@@ -172,6 +144,7 @@ impl App {
             instance,
             epoch,
             build,
+            _lock: lock,
         };
         let tx = app.db.transaction()?;
         analysis::recover(&tx)?;
@@ -339,16 +312,6 @@ fn main() -> Result<()> {
         libc::umask(0o077);
     }
     let root = root_dir()?;
-    let lock = fs::File::open(&root)?;
-    if unsafe {
-        libc::flock(
-            std::os::fd::AsRawFd::as_raw_fd(&lock),
-            libc::LOCK_EX | libc::LOCK_NB,
-        )
-    } != 0
-    {
-        return Err("该实例已在使用".into());
-    }
     let mut app = App::open(root)?;
     let socket = PathBuf::from(format!("/tmp/rota-v2-{}.sock", id()));
     let listener = UnixListener::bind(&socket)?;
@@ -361,7 +324,7 @@ fn main() -> Result<()> {
     });
     println!(
         "{}",
-        json!({"path":socket,"owner":app.owner,"token":token,"epoch":app.epoch,"version":1})
+        json!({"path":socket,"owner":app.owner,"token":token,"epoch":app.epoch,"version":1,"build":app.build})
     );
     for _ in 0..4 {
         let tx = tx.clone();
@@ -470,4 +433,121 @@ fn main() -> Result<()> {
     }
     fs::remove_file(socket)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Result<Self> {
+            let dir = Self(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+            fs::create_dir(&dir.0)?;
+            Ok(dir)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn incompatible_drafts_leave_business_untouched() -> Result<()> {
+        let dir = Fixture::new()?;
+        let app = App::open(dir.0.clone())?;
+        app.db.execute_batch(
+            "drop table schema_history; drop table pending_submission; pragma user_version=2",
+        )?;
+        app.drafts.execute_batch("pragma user_version=99")?;
+        drop(app);
+        assert!(App::open(dir.0.clone()).is_err());
+        let db = Db::open(dir.0.join("business.db"))?;
+        assert!(!db.table_exists(None, "pending_submission")?);
+        Ok(())
+    }
+    #[test]
+    fn reject_linked_sentinel() -> Result<()> {
+        let dir = Fixture::new()?;
+        drop(App::open(dir.0.clone())?);
+        let data = dir.0.join("business.db");
+        fs::hard_link(&data, dir.0.join("legacy.db"))?;
+        let before = hash(fs::read(&data)?);
+        let modified = data.metadata()?.modified()?;
+        assert!(App::open(dir.0.clone()).is_err());
+        assert_eq!(modified, data.metadata()?.modified()?);
+        assert_eq!(before, hash(fs::read(data)?));
+        Ok(())
+    }
+
+    #[test]
+    fn sidecar_cannot_redirect_to_legacy_config() -> Result<()> {
+        let legacy = Fixture::new()?;
+        let config = legacy.0.join("legacy.conf");
+        fs::write(&config, "模拟旧配置")?;
+        let modified = config.metadata()?.modified()?;
+        let dir = Fixture::new()?;
+        drop(App::open(dir.0.clone())?);
+        std::os::unix::fs::symlink(&config, dir.0.join("drafts.db-wal"))?;
+        assert!(App::open(dir.0.clone()).is_err());
+        assert_eq!(modified, config.metadata()?.modified()?);
+        assert_eq!(fs::read_to_string(config)?, "模拟旧配置");
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_two_projects_under_one_lock() -> Result<()> {
+        let dir = Fixture::new()?;
+        let mut app = App::open(dir.0.clone())?;
+        let mut projects = vec![];
+        for name in ["甲", "乙"] {
+            let project = app.call(
+                &json!({"cmd":"project","project":"global","request":id(),"body":{"name":name}}),
+            )?;
+            projects.push(project["id"].clone());
+            assert!(App::open(dir.0.clone()).is_err());
+        }
+        app.db.execute_batch(
+            "drop table schema_history; drop table pending_submission; pragma user_version=2",
+        )?;
+        drop(app);
+        for _ in 0..2 {
+            let mut app = App::open(dir.0.clone())?;
+            assert!(app.db.table_exists(None, "pending_submission")?);
+            assert_eq!(
+                app.db
+                    .query_row("pragma user_version", [], |r| r.get::<_, i64>(0))?,
+                3
+            );
+            for project in &projects {
+                let state = app.call(&json!({"cmd":"read","project":project,"body":{}}))?;
+                assert_eq!(state["pilot"], false);
+                assert_eq!(state["tasks"], json!([]));
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn reject_changed_digest_and_future_version() -> Result<()> {
+        let dir = Fixture::new()?;
+        let app = App::open(dir.0.clone())?;
+        app.db
+            .execute_batch("update schema_history set digest='invalid'")?;
+        drop(app);
+        assert!(
+            App::open(dir.0.clone())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("摘要")
+        );
+        Db::open(dir.0.join("business.db"))?.execute_batch("pragma user_version=99")?;
+        assert!(
+            App::open(dir.0.clone())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("版本")
+        );
+        Ok(())
+    }
 }

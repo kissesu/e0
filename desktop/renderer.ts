@@ -1080,3 +1080,4 @@ function diagram(layout: Layout, label: string) {
   figure.append(canvas, make('figcaption', label + ' · ' + (bad ? '遮挡' : '已避开')))
   return figure
 }
+document.body.dataset.ready = 'yes'

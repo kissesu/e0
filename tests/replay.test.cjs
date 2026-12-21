@@ -18,7 +18,7 @@ function page(bridge = {}, feed = { replaceChildren() {} }) {
       getElementById: (id) => (nodes[id] ??= { replaceChildren() {} }),
       querySelectorAll: () => [],
       addEventListener() {},
-      body: { classList: { remove() {}, add() {} } },
+      body: { dataset: {}, classList: { remove() {}, add() {} } },
     },
     clearTimeout,
     crypto,

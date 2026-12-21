@@ -76,3 +76,37 @@ test('隔离负载下测量读写和停派确认，停止后不新增执行', as
   }
   await c.close()
 })
+
+test('两个项目共用写者，异常退出后仅新代次可写，项目和草稿仍隔离', async (t) => {
+  const dir = temp()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const first = await start(t, dir)
+  const p = await first.project('甲')
+  await first.run('saveDraft', { mode: 'task', text: '甲的草稿', rev: 0 })
+  const q = await first.project('乙')
+  await first.run('create', { title: '乙的任务' })
+  function refuseSecond() {
+    const result = spawnSync('target/debug/rotad', [dir], {
+      input: '\n',
+      timeout: 3500,
+      encoding: 'utf8',
+    })
+    assert.match(result.stderr, /在使用/)
+  }
+  refuseSecond()
+  const exited = require('node:events').once(first.child, 'exit')
+  first.child.kill('SIGKILL')
+  await exited
+  const next = await start(t, dir)
+  refuseSecond()
+  assert.ok(next.hello.epoch > first.hello.epoch)
+  await assert.rejects(next.raw('create', { title: '过期' }, 'stale', q, { epoch: first.hello.epoch }))
+  next.choose(q)
+  const state = await next.run('read')
+  assert.equal(state.pilot, false)
+  assert.equal(state.tasks.length, 1)
+  next.choose(p)
+  assert.equal((await next.run('read')).tasks.length, 0)
+  assert.equal((await next.run('draft', { mode: 'task' })).text, '甲的草稿')
+  await next.close()
+})
