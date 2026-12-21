@@ -14,6 +14,7 @@ pub struct Job {
     t: String,
     pub stage: String,
     risk: bool,
+    needs_owner: bool,
     c: String,
     pub base: String,
     pub head: String,
@@ -52,8 +53,14 @@ pub(super) enum Failure {
 type Output = std::result::Result<V, Failure>;
 pub(super) type Worker = (Job, thread::JoinHandle<Output>);
 fn jobs(db: &Db) -> Result<Vec<Job>> {
-    let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,''),coalesce(c.head_ref,''),coalesce((select creation_id from workspace where workspace_id=o.attempt_id),''),(select max(epoch) from instance) from operation o left join candidate c on c.candidate_id=o.candidate where o.stage not in ('done','failed','held','isolated') order by o.rowid")?;
-    Ok(s.query_map([], |r| {
+    load_jobs(db, None)
+}
+fn load_jobs(db: &Db, isolated: Option<&str>) -> Result<Vec<Job>> {
+    let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,''),coalesce(c.head_ref,''),coalesce((select creation_id from workspace where workspace_id=o.attempt_id),''),(select max(epoch) from instance),
+        o.protected or exists(select 1 from review where review_id=o.attempt_id and verdict='owner')
+        from operation o left join candidate c on c.candidate_id=o.candidate where (?1 is null and o.stage not in ('done','failed','held','isolated'))
+        or (o.attempt_id=?1 and o.stage='isolated') order by o.rowid")?;
+    Ok(s.query_map([isolated], |r| {
         Ok(Job {
             cancelled: Default::default(),
             a: r.get(0)?,
@@ -61,6 +68,7 @@ fn jobs(db: &Db) -> Result<Vec<Job>> {
             t: r.get(2)?,
             stage: r.get(3)?,
             risk: r.get(4)?,
+            needs_owner: r.get(10)?,
             c: r.get(5)?,
             base: r.get(6)?,
             head: r.get(7)?,
@@ -109,6 +117,7 @@ fn isolate(db: &Db, j: &Job, why: &str) -> Result<()> {
         "update workspace set state='isolated' where attempt_id=? and state<>'released'",
         [&j.a],
     )?;
+    db.execute("update intent set outcome='unknown' where action='test' and target=? and outcome='pending'",[&j.c])?;
     db.execute("update intent set outcome='unknown' where outcome='pending' and (intent_id=?1 or intent_id='setup-'||?1 or (action='verify' and target=?2))",params![j.a,j.c])?;
     db.execute("update task set status='blocked' where project_id=? and task_id=? and status in ('running','merging')",params![j.p,j.t])?;
     next(
@@ -149,6 +158,7 @@ fn current(db: &Db, j: &Job) -> Result<bool> {
             && k.boot == j.boot
             && k.stage == j.stage
             && k.risk == j.risk
+            && k.needs_owner == j.needs_owner
             && k.c == j.c
             && k.head == j.head
             && k.base == j.base
@@ -212,12 +222,24 @@ fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
         Err(Failure::Known(e)) if matches!(j.stage.as_str(), "merge" | "prepare") => {
             isolate(db, j, &e)
         }
+        Err(Failure::Known(e)) if matches!(j.stage.as_str(), "review" | "test") => {
+            apply(db, j, &json!({"error":e}), build)
+        }
         Err(Failure::Known(e)) => stop(db, j, &e),
     }
 }
 fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
     if !idle(db, j)? {
         return isolate(db, j, why);
+    }
+    if j.stage == "review" {
+        db.execute(
+            "update review set verdict='incomplete' where review_id=? and verdict='running'",
+            [&j.a],
+        )?;
+    }
+    if j.stage == "test" {
+        db.execute("update intent set outcome='failed' where action='test' and target=? and outcome='pending'",[&j.c])?;
     }
     if j.stage == "verify" {
         db.execute("update intent set outcome='failed' where action='verify' and target=?1 and outcome='pending'",[&j.c])?;
@@ -243,6 +265,10 @@ fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
             [format!("setup-{}", j.a)],
         )?;
     }
+    db.execute(
+        "update decision set revoked_at=? where attempt_id=? and revoked_at is null",
+        params![now(), j.a],
+    )?;
     close(db, j)?;
     db.execute(
         "update task set status='failed' where project_id=?1 and task_id=?2",
@@ -385,6 +411,22 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
         params![a, p, t, risk],
     )?;
     db.execute("update task set status='running' where task_id=?1", [&t])?;
+    // 本机执行器接收新尝试与返工回执同事务提交。未派发时仍为待发送。
+    let accepted = db.execute(
+        "insert into intent select ?1,?2,'reworkReceived',expected_state,?3,'done'
+        from intent where action='rework' and target=?4 and outcome='pending'",
+        params![format!("received-{a}"), receipt, a, t],
+    )?;
+    if accepted == 1 {
+        db.execute("update intent set outcome='done' where action='rework' and target=? and outcome='pending'",[&t])?;
+        return state(
+            db,
+            &p,
+            &t,
+            "prepare",
+            "返工中 · 本机执行器已接收新尝试，正在复验前置",
+        );
+    }
     state(db, &p, &t, "prepare", "正在复验前置并准备隔离演练")
 }
 fn use_decision(db: &Db, j: &Job, action: &str, r: &str) -> Result<()> {
@@ -475,6 +517,8 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
             where c.candidate_id=o.candidate and c.candidate_id=?6 and c.attempt_id=?1 and c.project_id=?2
             and c.base_ref=?7 and c.head_ref=?8 and c.scope='layout.json' and c.protected=?5
             and c.policy_id='preview' and c.policy_rev=1 and c.writer_epoch=1))
+        and (?4<>'test' or exists(select 1 from review r where r.review_id=?1 and r.candidate_id=?6
+            and r.covered=1 and (r.verdict='owner' or (r.verdict='pass' and ?5=0))))
         and (?4 not in ('merge','verify') or exists(select 1 from tested_layout x
             where x.project_id=?2 and x.candidate_id=?6 and x.test_id=?1 and x.ref=?7))
         and ((?4='cleanup' and a.state='closed' and exists(select 1 from delivery where delivery_id=?1 and candidate_id=?6))
@@ -499,17 +543,18 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
     if !matches!(action, "prepare" | "review" | "test" | "merge" | "accept") {
         return Ok(false);
     }
-    if !j.risk || matches!(action, "prepare" | "review") {
+    if !j.needs_owner || matches!(action, "prepare" | "review") {
         return Ok(true);
     }
     let digest = hash(format!("{}:{}:{}:{}", j.base, j.head, j.c, action));
     Ok(db.query_row("select exists(select 1 from decision d join decision_use u using(decision_id)
         where d.project_id=?1 and d.attempt_id=?2 and d.candidate_id=?3 and d.action=?4
         and d.target_digest=?5 and d.actor_id='local' and d.writer_epoch=1 and d.revoked_at is null and d.expiry>?6
-        and (?4='test' or exists(select 1 from intent i where i.receipt_id=u.receipt_id and i.target=?3
-            and i.action=case when ?7='verify' then 'verify' else 'merge' end and i.outcome in ('pending','done')))
+        and exists(select 1 from intent i where i.receipt_id=u.receipt_id and i.target=?3
+            and i.action=case when ?4='test' then 'test' when ?7='verify' then 'verify' else 'merge' end
+            and i.outcome='pending' and (?4<>'test' or i.expected_state=?8))
         and not exists(select 1 from control k where k.project_id=d.project_id and k.control_rev>d.control_rev and k.paused=1))",
-        params![j.p,j.a,j.c,action,digest,now(),j.stage],|r|r.get(0))?)
+        params![j.p,j.a,j.c,action,digest,now(),j.stage,j.head],|r|r.get(0))?)
 }
 impl Job {
     pub fn check(&self, db: &Db) -> Result<()> {
@@ -559,9 +604,19 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         return Err("候选已变化或项目已暂停".into());
     }
     match (cmd, j.stage.as_str()) {
-        ("reject", "permit" | "approve") => stop(db, &j, "已退回，可重新打开修订"),
+        ("reject", "permit" | "approve") => {
+            db.execute(
+                "insert into intent values(?1,?2,'reject',?3,?4,'done')",
+                params![id(), receipt, j.c, j.stage],
+            )?;
+            stop(db, &j, "本人已退回，原许可失效。可重开修订返工")
+        }
         ("permit", "permit") => {
             use_decision(db, &j, "test", receipt)?;
+            db.execute(
+                "insert into intent values(?1,?2,'test',?3,?4,'pending')",
+                params![id(), receipt, j.c, j.head],
+            )?;
             next(db, &j, "test", "已单独允许测试，尚未批准合入")
         }
         ("mergeOnly", "approve") => {
@@ -626,24 +681,83 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
             next(db, j, "review", "已提交候选，正在独立检查文件范围")
         }
         "review" => {
-            db.execute(
-                "insert into review_step values(?1,1,?2,?3)",
-                params![a, j.head, now()],
-            )?;
-            if j.risk {
+            let verdict = match r["verdict"].as_str() {
+                Some(v @ ("pass" | "reject" | "owner"))
+                    if r["error"].is_null()
+                        && r["files"] == 1
+                        && r["head"] == j.head
+                        && r["base"] == j.base =>
+                {
+                    if v == "pass" && j.risk {
+                        "owner"
+                    } else {
+                        v
+                    }
+                }
+                _ => "incomplete",
+            };
+            let issue = match verdict {
+                "reject" => Some("差异超出演练范围，拒绝合入，请重开修订返工"),
+                "incomplete" => Some("复核缺证，请核对环境后重开修订补证"),
+                "owner" => Some("模拟保护，需本人判断合入与签收"),
+                _ => None,
+            };
+            if let Some(reason) = issue {
                 db.execute(
-                    "insert into review_issue values(?1,1,'layout.json','模拟保护','fixture',null)",
-                    [a],
+                    "insert into review_issue values(?1,1,'layout.json',?2,?3,null)",
+                    params![a, reason, r.to_string()],
                 )?;
             }
-            db.execute("update review set model_proof='本地规则演练',covered=1,verdict=?1 where review_id=?2",params![if j.risk{"owner"}else{"pass"},a])?;
-            if j.risk {
-                next(db, j, "permit", "复核完成 1/1 · 保护样例需单独允许测试")
+            if verdict == "incomplete" {
+                db.execute(
+                    "update review set verdict='incomplete' where review_id=?",
+                    [a],
+                )?;
             } else {
-                next(db, j, "test", "复核完成 1/1 · 正在比较遮挡前后坐标")
+                db.execute(
+                    "insert into review_step values(?1,1,?2,?3)",
+                    params![a, j.head, now()],
+                )?;
+                db.execute("update review set model_proof='本地规则演练',covered=1,verdict=?1 where review_id=?2",params![verdict,a])?;
+            }
+            match verdict {
+                "owner" => next(
+                    db,
+                    j,
+                    "permit",
+                    "复核完成 1/1 · 需本人处理，单独允许测试不会批准合入",
+                ),
+                "pass" => next(db, j, "test", "复核完成 1/1 · 正在比较遮挡前后坐标"),
+                _ => stop(db, j, issue.unwrap_or("复核未通过")),
             }
         }
         "test" => {
+            let (baseline, result, reason) = if !r["error"].is_null()
+                || r["base"] != j.base
+                || r["head"] != j.head
+                || !r["before"].is_boolean()
+                || !r["after"].is_boolean()
+            {
+                (
+                    "unknown",
+                    "blocked",
+                    "测试环境或回执异常，等待环境恢复后重开修订重跑",
+                )
+            } else if r["before"] == false {
+                (
+                    "failed",
+                    "blocked",
+                    "原基线未复现遮挡，请核对基线后重开修订",
+                )
+            } else if r["after"] == true {
+                (
+                    "reproduced",
+                    "fail",
+                    "候选仍有遮挡，测试失败，请重开修订返工",
+                )
+            } else {
+                ("reproduced", "pass", "")
+            };
             db.execute(
                 "insert into blob values(?1,?2,'audit',?3,?4,'fixture',1)",
                 params![a, p, hash(r.to_string()), r.to_string().len()],
@@ -653,15 +767,24 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                 params![r.to_string(), a],
             )?;
             db.execute(
-                "insert into baseline values(?1,?2,'layout',?3,'reproduced',?1)",
-                params![a, p, j.base],
+                "insert into baseline values(?1,?2,'layout',?3,?4,?1)",
+                params![a, p, j.base, baseline],
             )?;
             db.execute(
-                "insert into test values(?1,?2,?3,?1,?1,?4,'pass',?1)",
-                params![a, p, c, j.risk.then(|| format!("test-{a}"))],
+                "insert into test values(?1,?2,?3,?1,?1,?4,?5,?1)",
+                params![a, p, c, j.needs_owner.then(|| format!("test-{a}")), result],
             )?;
-            if j.risk {
-                next(db, j, "approve", "测试通过 · 仅等待批准样例合入与签收")
+            db.execute("update intent set outcome=? where action='test' and target=? and outcome='pending'",params![if result=="pass" {"done"}else{"failed"},c])?;
+            if result != "pass" {
+                return stop(db, j, reason);
+            }
+            if j.needs_owner {
+                next(
+                    db,
+                    j,
+                    "approve",
+                    "测试通过 · 本人意见仍待处理，需另行决定合入与签收",
+                )
             } else {
                 merge_intent(db, j, &system_receipt(db, p, t)?)
             }
@@ -676,7 +799,14 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
             db.execute("update intent set outcome='done' where intent_id=?", [a])?;
             db.execute(
                 "insert into merge_fact values(?1,?2,?3,?4,?5,?6)",
-                params![c, p, a, j.head, now(), j.risk.then(|| format!("merge-{a}"))],
+                params![
+                    c,
+                    p,
+                    a,
+                    j.head,
+                    now(),
+                    j.needs_owner.then(|| format!("merge-{a}"))
+                ],
             )?;
             if !accept {
                 return next(
@@ -715,16 +845,56 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
         _ => Err("未知阶段".into()),
     }
 }
+// 重启可能再次中断在已确认写者退出、尚未登记之间。仍须匹配同一份完成凭证。
+fn merge_writer(db: &Db, j: &Job) -> Result<Option<(String, String)>> {
+    Ok(db
+        .query_row(
+            "select process_id,group_id,start_identity,os_pid from process
+        where project_id=? and attempt_id=? and start_identity like 'merge:%'
+        and state in ('running','exited') order by rowid desc limit 1",
+            params![j.p, j.a],
+            |r| {
+                let writer: String = r.get(0)?;
+                let key = completion_key(
+                    j,
+                    &writer,
+                    &r.get::<_, String>(1)?,
+                    &r.get::<_, String>(2)?,
+                    r.get(3)?,
+                );
+                Ok((writer, key))
+            },
+        )
+        .optional()?)
+}
 impl App {
+    pub fn inspect_evidence(&self, p: &str, t: &str) -> Result<V> {
+        let mut records = evidence(&self.db, p, t)?;
+        for record in records.as_array_mut().ok_or("演练证据格式错误")? {
+            if record["mergeState"] != "unknown" {
+                continue;
+            }
+            let Some(j) = load_jobs(&self.db, Some(field(record, "attempt", 64)?))?.pop() else {
+                continue;
+            };
+            let matched = merge_writer(&self.db, &j)?
+                .is_some_and(|(_, key)| workspace::completed(&self.root, &j, &key));
+            record["proofMatched"] = json!(matched);
+            record["mainline"] = json!(workspace::inspect_mainline(&self.root, &j));
+        }
+        Ok(records)
+    }
     pub fn recover_jobs(&mut self) -> Result<()> {
         for j in jobs(&self.db)? {
             let tx = self.db.transaction()?;
             if j.stage == "merge" {
-                let prior=tx.query_row("select process_id,group_id,start_identity,os_pid from process where project_id=? and attempt_id=? and start_identity like 'merge:%' and state='running'",params![j.p,j.a],|r|{
-                    let writer:String=r.get(0)?;
-                    let key=completion_key(&j,&writer,&r.get::<_,String>(1)?,&r.get::<_,String>(2)?,r.get(3)?);
-                    Ok((writer,key))
-                }).optional()?;
+                let prior = merge_writer(&tx, &j)?;
+                // 意图已提交但尚无派发记录，不能重放快进或把未执行当作失联。
+                if prior.is_none() && idle(&tx,&j)? && !tx.query_row("select exists(select 1 from process where attempt_id=? and start_identity like 'merge:%')",[&j.a],|r|r.get::<_,bool>(0))? {
+                    stop(&tx,&j,"快进前服务中断，未派发合入，请重开修订重新验证")?;
+                    tx.commit()?;
+                    continue;
+                }
                 if let Some((writer, key)) = prior
                     && workspace::completed(&self.root, &j, &key)
                 {
@@ -790,7 +960,7 @@ impl App {
                         continue;
                     }
                 }
-                if j.stage == "test" && j.risk && !permits_effect(&tx, &j, "test")? {
+                if j.stage == "test" && j.needs_owner && !permits_effect(&tx, &j, "test")? {
                     stop(&tx, &j, "原测试许可已过期、撤销或被暂停，需重开修订")?;
                     continue;
                 }
@@ -855,7 +1025,7 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
             p,
             c,
             j.head,
-            j.risk.then(|| format!("accept-{receipt}")),
+            j.needs_owner.then(|| format!("accept-{receipt}")),
             receipt
         ],
     )?;
@@ -883,6 +1053,12 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
 pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
     rows(db, "select json_object('revision',a.revision,'mode',a.mode,'stage',o.stage,
       'base',c.base_ref,'head',c.head_ref,'scope',c.scope,'review',r.verdict,
+      'issue',(select severity from review_issue where review_id=r.review_id and ordinal=1),
+      'rejected',(select receipt_id from intent where target=c.candidate_id and action='reject'),
+      'rework',(select outcome from intent where intent_id='rework-'||a.attempt_id),
+      'received',(select receipt_id from intent where action='reworkReceived' and target=a.attempt_id),
+      'mergeState',(select outcome from intent where intent_id=a.attempt_id and action='merge'),
+      'attempt',a.attempt_id,'candidate',c.candidate_id,
       'tested',x.result,'layout',json(o.result),'merged',m.actual_ref,'delivery',d.delivery_id,
       'released',w.state='released','verification',v.observation,
       'actions',(select json_group_array(u.action) from decision_use u where u.candidate_id=c.candidate_id))
@@ -1041,7 +1217,7 @@ mod confirmation_tests {
 
     #[test]
     fn restart_checks_writer_before_recording_merge() -> Result<()> {
-        for valid in [false, true] {
+        for (valid, already_exited) in [(false, false), (true, false), (true, true)] {
             let (root, mut app, _) = fixture()?;
             for stage in ["prepare", "review", "test"] {
                 execute(&mut app, stage)?;
@@ -1051,6 +1227,12 @@ mod confirmation_tests {
             let dir = root.0.join(&j.a);
             if !valid {
                 fs::write(dir.join("completed"), "old")?;
+            }
+            if already_exited {
+                app.db.execute(
+                    "update process set state='exited' where process_id=?",
+                    [&j.writer],
+                )?;
             }
             drop(app);
             let mut app = App::open(root.0.clone())?;
@@ -1082,6 +1264,9 @@ mod confirmation_tests {
                     ),
                     1
                 );
+                let audit = app.inspect_evidence(&j.p, &j.t)?;
+                assert_eq!(audit[0]["proofMatched"], false);
+                assert_eq!(audit[0]["mainline"], "指向候选");
                 app.tick()?;
                 assert!(app.worker.is_none());
             }
@@ -1181,7 +1366,7 @@ mod confirmation_tests {
         apply(
             &app.db,
             &j,
-            &json!({"base":"base","head":"head"}),
+            &json!({"base":"base","head":"head","files":1,"verdict":"pass","before":true,"after":false}),
             &app.build,
         )?;
         assert!(jobs(&app.db)?.is_empty());
@@ -1212,7 +1397,7 @@ mod confirmation_tests {
             apply(
                 &app.db,
                 &jobs(&app.db)?[0],
-                &json!({"base":"base","head":"head"}),
+                &json!({"base":"base","head":"head","files":1,"verdict":"pass","before":true,"after":false}),
                 &app.build,
             )
         };
@@ -1330,6 +1515,199 @@ mod confirmation_tests {
         app.call(&json!({"project":p,"cmd":cmd,"body":body,"request":id()}))
     }
 
+    fn f1_candidate(app: &mut App, p: &str) -> Result<V> {
+        let t = ready(app, p, json!([]))?;
+        call(app, p, "run", json!({"id":t}))?;
+        apply(
+            &app.db,
+            &jobs(&app.db)?[0],
+            &json!({"base":"base","head":"head"}),
+            &app.build,
+        )?;
+        Ok(t)
+    }
+    #[test]
+    fn f1_missing_or_rejected_review_blocks_test() -> Result<()> {
+        for (v, expected) in [
+            (json!({}), "incomplete"),
+            (
+                json!({"base":"base","head":"head","files":1,"verdict":"reject"}),
+                "reject",
+            ),
+        ] {
+            dependency_scenario(|app, p| {
+                f1_candidate(app, p)?;
+                apply(&app.db, &jobs(&app.db)?[0], &v, &app.build)?;
+                assert_eq!(
+                    app.db
+                        .query_row("select verdict from review", [], |r| r.get::<_, String>(0))?,
+                    expected
+                );
+                assert!(jobs(&app.db)?.is_empty());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+    #[test]
+    fn f1_failed_test_never_merges() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let t = f1_candidate(app, p)?;
+            let child = ready(app, p, json!([t]))?;
+            for v in [
+                json!({"base":"base","head":"head","files":1,"verdict":"pass"}),
+                json!({"base":"base","head":"head","before":true,"after":true}),
+            ] {
+                apply(&app.db, &jobs(&app.db)?[0], &v, &app.build)?;
+            }
+            assert_eq!(
+                count(&app.db, "select count(*) from test where result='fail'"),
+                1
+            );
+            assert_eq!(
+                count(&app.db, "select count(*) from intent where action='merge'"),
+                0
+            );
+            assert!(call(app, p, "run", json!({"id":child})).is_err());
+            Ok(())
+        })
+    }
+
+    fn f1_confirm(app: &mut App, p: &str, cmd: &str, body: V) -> Result<V> {
+        let mut v = json!({"project":p,"cmd":cmd,"body":body,"request":id(),"preview":app.owner});
+        let ticket = app.call(&v)?["ticket"].clone();
+        v.as_object_mut().unwrap().remove("preview");
+        v["ticket"] = ticket;
+        app.call(&v)
+    }
+
+    #[test]
+    fn f1_owner_reject_rework_and_fresh_approval() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let t = f1_candidate(app, p)?;
+            let child = ready(app, p, json!([t]))?;
+            let review = json!({"base":"base","head":"head","files":1,"verdict":"owner"});
+            let passed = json!({"base":"base","head":"head","before":true,"after":false});
+            let old = jobs(&app.db)?.remove(0);
+            let b = json!({"id":t,"attempt":old.a,"candidate":old.c});
+            apply(&app.db, &old, &review, &app.build)?;
+            f1_confirm(app, p, "permit", b.clone())?;
+            {
+                let tx = app.db.transaction()?;
+                tx.execute("update intent set outcome='failed' where action='test'", [])?;
+                assert!(!permits_effect(&tx, &jobs(&tx)?[0], "test")?);
+                tx.rollback()?;
+            }
+            apply(&app.db, &jobs(&app.db)?[0], &passed, &app.build)?;
+            assert_eq!(jobs(&app.db)?[0].stage, "approve");
+            assert_eq!(evidence(&app.db, p, &old.t)?[0]["review"], "owner");
+            call(app, p, "reject", b.clone())?;
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from decision where revoked_at is null"
+                ),
+                0
+            );
+            f1_confirm(app, p, "reopen", json!({"id":t,"rev":1}))?;
+            assert_eq!(evidence(&app.db, p, &old.t)?[0]["rework"], "pending");
+            call(app, p, "run", json!({"id":t}))?;
+            assert!(evidence(&app.db, p, &old.t)?[1]["received"].is_string());
+            apply(&app.db, &jobs(&app.db)?[0], &review, &app.build)?;
+            let new = jobs(&app.db)?.remove(0);
+            assert_ne!(old.c, new.c);
+            apply(&app.db, &new, &review, &app.build)?;
+            assert!(f1_confirm(app, p, "permit", b).is_err());
+            let fresh = json!({"id":t,"attempt":new.a,"candidate":new.c});
+            f1_confirm(app, p, "permit", fresh.clone())?;
+            apply(&app.db, &jobs(&app.db)?[0], &passed, &app.build)?;
+            f1_confirm(app, p, "mergeOnly", fresh.clone())?;
+            let merge = jobs(&app.db)?.remove(0);
+            apply(&app.db, &merge, &passed, &app.build)?;
+            assert!(call(app, p, "run", json!({"id":child})).is_err());
+            f1_confirm(app, p, "accept", fresh)?;
+            apply(&app.db, &jobs(&app.db)?[0], &passed, &app.build)?;
+            apply(&app.db, &merge, &passed, &app.build)?;
+            assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
+            call(app, p, "run", json!({"id":child}))?;
+            Ok(())
+        })
+    }
+    #[test]
+    fn f1_merge_interruption_before_and_after_dispatch() -> Result<()> {
+        for dispatched in [false, true] {
+            dependency_scenario(|app, p| {
+                f1_candidate(app, p)?;
+                for _ in 0..2 {
+                    apply(
+                        &app.db,
+                        &jobs(&app.db)?[0],
+                        &json!({"base":"base","head":"head","files":1,"verdict":"pass","before":true,"after":false}),
+                        &app.build,
+                    )?;
+                }
+                if dispatched {
+                    dispatch(app)?;
+                }
+                app.recover_jobs()?;
+                app.recover_jobs()?;
+                if dispatched {
+                    let task: String = app
+                        .db
+                        .query_row("select task from operation", [], |r| r.get(0))?;
+                    let audit = call(app, p, "evidence", json!({"id":task}))?;
+                    assert_eq!(audit[0]["proofMatched"], false);
+                    assert_eq!(audit[0]["mainline"], "无法核对");
+                }
+                assert_eq!(count(&app.db, "select count(*) from delivery"), 0);
+                assert_eq!(
+                    app.db
+                        .query_row("select stage from operation", [], |r| r.get::<_, String>(0))?,
+                    if dispatched { "isolated" } else { "failed" }
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+    #[test]
+    fn f1_baseline_and_environment_blocked() -> Result<()> {
+        for (r, expected) in [
+            (
+                json!({"base":"base","head":"head","before":false,"after":false}),
+                "failed",
+            ),
+            (json!({"error":"环境不可用"}), "unknown"),
+            (
+                json!({"base":"base","head":"changed","before":true,"after":false}),
+                "unknown",
+            ),
+        ] {
+            dependency_scenario(|app, p| {
+                f1_candidate(app, p)?;
+                apply(
+                    &app.db,
+                    &jobs(&app.db)?[0],
+                    &json!({"base":"base","head":"head","files":1,"verdict":"pass"}),
+                    &app.build,
+                )?;
+                apply(&app.db, &jobs(&app.db)?[0], &r, &app.build)?;
+                assert_eq!(
+                    app.db
+                        .query_row("select result from baseline", [], |r| r.get::<_, String>(0))?,
+                    expected
+                );
+                assert_eq!(
+                    count(&app.db, "select count(*) from test where result='blocked'"),
+                    1
+                );
+                assert!(jobs(&app.db)?.is_empty());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn grouping_is_independent_and_acyclic() -> Result<()> {
         dependency_scenario(|app, p| {
@@ -1411,7 +1789,7 @@ mod confirmation_tests {
             apply(
                 &app.db,
                 &j,
-                &json!({"base":"base","head":"0123456789abcdef"}),
+                &json!({"base":"base","head":"0123456789abcdef","files":1,"verdict":"pass","before":true,"after":false}),
                 &app.build,
             )?;
         }
@@ -1465,7 +1843,7 @@ mod confirmation_tests {
                 apply(
                     &app.db,
                     &jobs(&app.db)?[0],
-                    &json!({"base":"base","head":"head"}),
+                    &json!({"base":"base","head":"head","files":1,"verdict":"pass","before":true,"after":false}),
                     &app.build,
                 )?;
             }

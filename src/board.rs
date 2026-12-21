@@ -299,7 +299,23 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             if count != 1 {
                 return Err("卡片已变化，请刷新后重试".into());
             }
-            state(db, p, t, "ready", "已列为待办，派发前将核对依赖")?;
+            let queued = cmd=="reopen" && db.execute(
+                "insert into intent select 'rework-'||a.attempt_id,?1,'rework',a.task_id,a.attempt_id,'pending'
+                 from attempt a join operation o using(attempt_id)
+                 where a.project_id=?2 and a.task_id=?3 and a.revision=?4 and o.stage='failed'",
+                params![receipt,p,t,rev])?==1;
+            let pending=queued || db.query_row("select exists(select 1 from intent where action='rework' and target=? and outcome='pending')",[t],|r|r.get::<_,bool>(0))?;
+            state(
+                db,
+                p,
+                t,
+                "ready",
+                if pending {
+                    "返工待发送 · 可修改任务或开始演练，接收后重新复核"
+                } else {
+                    "已列为待办，派发前将核对依赖"
+                },
+            )?;
         }
         "note" => {
             let note = id();

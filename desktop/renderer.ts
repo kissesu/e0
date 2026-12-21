@@ -479,7 +479,8 @@ function paintFeed(reset = false) {
     if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
     if (['permit', 'approve'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
     else if (t.status === 'running') controls.append(op('取消演练', 'cancel', 'danger'))
-    if (['failed', 'done', 'blocked'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
+    if (t.stage === 'failed') controls.append(op('重开修订并重新验证', 'reopen', ''))
+    if (['done', 'blocked'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
     controls.append(
       button('分析任务', async () => {
         if (!(await changeMode('ask'))) return
@@ -491,7 +492,8 @@ function paintFeed(reset = false) {
     )
     const thread = make('div')
     panel.append(controls)
-    if (t.exercise !== null && t.stage !== 'pending' && t.stage !== 'ready') panel.append(evidence(t))
+    if (t.exercise !== null && (t.rev > 1 || (t.stage !== 'pending' && t.stage !== 'ready')))
+      panel.append(evidence(t))
     feed.append(panel, thread)
     renderHistory(t, thread).catch(fail)
   } else {
@@ -1180,6 +1182,15 @@ type RecordOfRun = {
   scope?: string
   base?: string
   head?: string
+  issue?: string
+  rejected?: string
+  rework?: string
+  received?: string
+  mergeState?: string
+  mainline?: string
+  proofMatched?: boolean
+  attempt: string
+  candidate?: string
   review?: string
   tested?: string
   layout?: { before: boolean; after: boolean; original: Layout; fixed: Layout }
@@ -1191,9 +1202,11 @@ type RecordOfRun = {
 }
 function evidence(t: Task) {
   const node = document.createElement('details')
-  node.append(make('summary', '查看演练证据'))
+  node.append(make('summary', t.stage === 'isolated' ? '只读核对现场与演练证据' : '查看演练证据'))
   node.ontoggle = async () => {
-    if (!node.open || node.children.length > 1) return
+    if (!node.open) return
+    if (t.stage === 'isolated') node.replaceChildren(node.firstElementChild!)
+    if (node.children.length > 1) return
     try {
       const records = (await bridge.evidence(project, { id: t.id })) as RecordOfRun[]
       if (!node.isConnected) return
@@ -1203,14 +1216,37 @@ function evidence(t: Task) {
         part.append(make('h3', '修订 ' + v.revision + ' · ' + labels[v.stage]))
         if (v.head)
           part.append(make('p', v.scope + ' · ' + v.base?.slice(0, 9) + ' → ' + v.head.slice(0, 9)))
-        if (v.review)
+        const verdicts: Record<string, string> = {
+          owner: '需本人判断',
+          pass: '通过',
+          reject: '拒绝',
+          incomplete: '缺证',
+          running: '未完成',
+        }
+        if (v.review) part.append(make('p', '本地复核 · ' + verdicts[v.review]))
+        if (v.issue) part.append(make('p', v.issue))
+        if (v.rejected) part.append(make('p', '本人退回回执 · ' + v.rejected))
+        if (v.rework === 'pending') part.append(make('p', '返工待发送'))
+        if (v.received) part.append(make('p', '返工接收回执 · ' + v.received))
+        if (v.tested === 'fail') part.append(make('p', '测试失败 · 候选仍有遮挡'))
+        if (v.tested === 'blocked')
+          part.append(make('p', v.layout?.before === false ? '基线未复现遮挡' : '测试环境或回执异常'))
+        if (v.mergeState === 'unknown')
           part.append(
             make(
               'p',
-              '本地复核 · ' +
-                (v.review === 'owner' ? '需本人判断' : v.review === 'pass' ? '通过' : '进行中'),
+              '快进结果未知，请核对执行 ' +
+                v.attempt +
+                '、候选 ' +
+                v.candidate +
+                '。样例主线' +
+                v.mainline +
+                '，本轮完成凭证' +
+                (v.proofMatched ? '匹配' : '缺失或不符') +
+                '。保留隔离，请人工核对写者，禁止重复快进。',
             ),
           )
+        if (v.mergeState === 'failed') part.append(make('p', '未启动快进，原许可失效'))
         if (v.tested === 'pass' && v.layout?.before && !v.layout.after)
           part.append(make('p', '样例坐标检查通过 · 原连线穿过卡片，修正后已绕开。'))
         if (v.layout?.original && v.layout.fixed) {
@@ -1219,7 +1255,13 @@ function evidence(t: Task) {
           part.append(change)
         }
         if (v.actions.length)
-          part.append(make('p', '本人已允许 · ' + v.actions.map((x) => actions[x]).join('、')))
+          part.append(
+            make(
+              'p',
+              (v.stage === 'failed' ? '原许可已失效 · ' : '本人已允许 · ') +
+                v.actions.map((x) => actions[x]).join('、'),
+            ),
+          )
         if (v.merged) part.append(make('p', '样例主线 · ' + v.merged))
         if (v.delivery)
           part.append(

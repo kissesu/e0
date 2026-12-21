@@ -139,6 +139,37 @@ fn write_new(path: PathBuf, value: &str) -> Result<()> {
 }
 
 // 最后一个 Git 进程组退出后才落盘，重启只接受这次派发的凭证。
+// 仅读取内置样例的普通引用文件。分支已打包或目录变化时不推断实际结果。
+pub fn inspect_mainline(root: &Path, j: &flow::Job) -> &'static str {
+    let owned = root.join(&j.a);
+    let repo = owned.join("sample/.git");
+    if uuid::Uuid::parse_str(&j.a).is_err()
+        || !creation(&owned).is_ok_and(|c| c == j.creation)
+        || !fs::read_to_string(owned.join("owner")).is_ok_and(|v| v == j.a)
+        || ["refs", "refs/heads"]
+            .iter()
+            .any(|p| repo.join(p).is_symlink())
+    {
+        return "无法核对";
+    }
+    let read = |name: &str| {
+        let path = repo.join(name);
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > 128 {
+            return None;
+        }
+        Some(fs::read_to_string(path).ok()?.trim().to_owned())
+    };
+    if read("HEAD").as_deref() != Some("ref: refs/heads/main") {
+        return "无法核对";
+    }
+    match read("refs/heads/main") {
+        Some(v) if v == j.head => "指向候选",
+        Some(v) if v == j.base => "仍在原基线",
+        Some(_) => "主线已变化",
+        None => "无法核对",
+    }
+}
 pub fn completed(root: &Path, j: &flow::Job, writer: &str) -> bool {
     let owned = root.join(&j.a);
     uuid::Uuid::parse_str(&j.a).is_ok()
@@ -297,7 +328,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     clean(&repo)?;
     let actual = head(&repo)?;
     if git(&repo, &["branch", "--show-current"])? != "main" {
-        return Err("样例主分支已改变".into());
+        return Err(Prerequisite("样例主分支已改变，请核对主线后重试".into()).into());
     }
     if j.stage == "verify" {
         if actual != *target
@@ -339,32 +370,36 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         || git(&repo, &["rev-parse", &format!("{target}^")])? != *base
         || git(&repo, &["diff", "--name-only", base, target])? != "layout.json"
     {
-        return Err("候选或基线已变化".into());
+        return Err(Prerequisite("候选或基线已变化，请重开修订更新候选".into()).into());
     }
     let before = git(&repo, &["show", &format!("{base}:layout.json")])?;
     let after = git(&repo, &["show", &format!("{target}:layout.json")])?;
-    if before != BEFORE.trim() || after != AFTER.trim() {
+    if actual != *base && !recovery {
+        return Err(Prerequisite("主线已变化，未启动快进，请重开修订更新候选".into()).into());
+    }
+    let in_scope = before == BEFORE.trim() && after == AFTER.trim();
+    if j.stage == "review" {
+        return Ok(
+            json!({"files":1,"base":base,"head":target,"verdict":if in_scope {"pass"}else{"reject"}}),
+        );
+    }
+    if !in_scope {
         return Err("差异超出演练范围".into());
     }
-    if actual != *base && j.stage != "merge" {
-        return Err("待合入基线已变化".into());
-    }
-    if j.stage == "review" {
-        return Ok(json!({"files":1,"head":target}));
-    }
-    if !overlap(&before)? || overlap(&after)? {
-        return Err("布局检查未通过".into());
-    }
+    let original = overlap(&before)?;
+    let fixed = overlap(&after)?;
     if j.stage == "test" {
-        return Ok(json!({"before":true,"after":false,
+        return Ok(
+            json!({"base":base,"head":target,"before":original,"after":fixed,
             "original":serde_json::from_str::<V>(&before)?,
-            "fixed":serde_json::from_str::<V>(&after)?}));
+            "fixed":serde_json::from_str::<V>(&after)?}),
+        );
+    }
+    if !original || fixed {
+        return Err("布局检查未通过".into());
     }
     if j.stage != "merge" {
         return Err("执行阶段无效".into());
-    }
-    if actual != *base && !recovery {
-        return Err("合入前主线已变化，保留现场".into());
     }
     if actual == *base && !recovery {
         check()?;

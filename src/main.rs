@@ -186,7 +186,7 @@ impl App {
             return Err("请选择项目".into());
         }
         if cmd == "evidence" {
-            return flow::evidence(&self.db, p, field(body, "id", 64)?);
+            return self.inspect_evidence(p, field(body, "id", 64)?);
         }
         if cmd == "history" {
             return analysis::history(&self.db, p, field(body, "id", 64)?, body);
