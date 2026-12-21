@@ -1554,6 +1554,7 @@ type RecordOfRun = {
   delivery?: string
   released: number
   verification?: string
+  effect?: string
 }
 function evidence(t: Task) {
   const node = document.createElement('details')
@@ -1624,6 +1625,7 @@ function evidence(t: Task) {
             chip(v.released ? '已回收工作树' : '工作树已保留', v.released ? 'green' : 'amber'),
           )
         if (v.verification) part.append(make('p', v.verification))
+        if (v.effect) part.append(make('p', v.effect))
         node.append(part)
       }
     } catch (e) {

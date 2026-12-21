@@ -1125,7 +1125,7 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
     for source in sources.as_array().unwrap() {
         let key = field(source, "key", 64)?;
         let text = format!(
-            "{} · 样例复验通过 · 交付 {a} · 原提案 {key}",
+            "{} · 样例复验通过 · 生效版本效果待验证 · 交付 {a} · 原提案 {key}",
             field(source, "title", 512)?
         );
         board::emit(db, p, "verified", key, &text)?;
@@ -1157,6 +1157,10 @@ pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
       'attempt',a.attempt_id,'candidate',c.candidate_id,
       'tested',x.result,'layout',json(o.result),'merged',m.actual_ref,'delivery',d.delivery_id,
       'released',w.state='released','verification',v.observation,
+      'effect',case when d.delivery_id is not null then coalesce(
+        (select '隔离布局回看通过 · '||build_id from signal
+         where signal_id='layout:'||d.delivery_id and project_id=d.project_id and kind='fixture-layout-pass'),
+        '生效版本效果待验证') end,
       'actions',(select json_group_array(u.action) from decision_use u where u.candidate_id=c.candidate_id))
       from operation o join attempt a using(attempt_id)
       left join candidate c on c.candidate_id=o.candidate
@@ -1172,6 +1176,10 @@ pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
 #[cfg(test)]
 mod confirmation_tests {
     use super::*;
+
+    mod j1_tests {
+        include!("j1_tests.rs");
+    }
 
     struct Temp(PathBuf);
     impl Drop for Temp {
@@ -1956,6 +1964,7 @@ mod confirmation_tests {
             let before = evidence(&app.db, p, t.as_str().unwrap())?;
             assert_eq!(before.as_array().unwrap().len(), 1);
             assert_eq!(before[0]["verification"], "布局样例已复验");
+            assert_eq!(before[0]["effect"], "生效版本效果待验证");
             assert_eq!(count(&app.db, "select count(*) from verification"), 2);
             let view = call(app, p, "read", json!({}))?;
             assert_eq!(view["tasks"][0]["discoveries"].as_array().unwrap().len(), 2);
