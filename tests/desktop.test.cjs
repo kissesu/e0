@@ -803,6 +803,26 @@ test('W9 模拟确认拒绝摘要相同但候选错配或追加内容被替换',
   assert.throws(() => verifyReview(detail.replace('甲', '乙'), binding, {}), assert.AssertionError)
 })
 
+function verifyDelivery(lines, head, attempt) {
+  assert.deepEqual(
+    lines.filter((line) => /^(临时主线|交付回执) · /.test(line)),
+    ['临时主线 · ' + head, '交付回执 · ' + attempt],
+  )
+}
+
+test('W9 交付证据拒绝用候选补主线、错配回执和重复主线', () => {
+  const main = '临时主线 · abc'
+  const receipt = '交付回执 · a'
+  verifyDelivery([main, receipt], 'abc', 'a')
+  for (const lines of [
+    ['候选 · abc', receipt],
+    ['临时主线 · def', receipt],
+    [main, '交付回执 · b'],
+    [main, main, receipt],
+  ])
+    assert.throws(() => verifyDelivery(lines, 'abc', 'a'), assert.AssertionError)
+})
+
 for (const provider of ['codex', 'claude']) {
   test('W9 组装版普通任务交付与重载 · ' + provider, { timeout: 90000 }, async (t) => {
     const fs = require('node:fs')
@@ -984,7 +1004,7 @@ for (const provider of ['codex', 'claude']) {
     assert.equal(ids, before.ids)
     assert.equal(git('rev-parse', 'HEAD'), candidateHead)
     assert.equal(readMain(), '普通文件\n受管候选\n')
-    assert.equal(receipt, '交付回执 · ' + ids.split(' · ')[1])
+    verifyDelivery(await evidence.locator('p').allInnerTexts(), candidateHead, attempt)
     assert.match(ids, /^尝试号 · \S+ · 候选号 · \S+$/)
     await page.reload()
     await page.locator('#filters button', { hasText: '已交付' }).click()
@@ -999,6 +1019,7 @@ for (const provider of ['codex', 'claude']) {
     )
     await proof.getByText('生效版本效果待验证', { exact: true }).waitFor()
     await proof.getByText('task.txt 追加受管候选', { exact: true }).waitFor()
+    verifyDelivery(await proof.locator('p').allInnerTexts(), candidateHead, attempt)
     const text = await proof.innerText()
     for (const value of [
       ids,

@@ -926,7 +926,7 @@ fn w9_managed_roundtrip() -> Result<()> {
         if bot {
             let held = call(&mut app, p, "evidence", task.clone())?;
             assert_eq!(held[0]["released"], 0);
-            assert!(held[0]["delivery"].is_string());
+            assert_eq!(held[0]["delivery"], job.a);
             drop(app);
             app = App::open(tmp.0.clone())?;
             app.recover_jobs()?;
@@ -946,7 +946,7 @@ fn w9_managed_roundtrip() -> Result<()> {
         assert!(!owned.join("worker").exists());
         let delivered = call(&mut app, p, "evidence", task.clone())?;
         assert_eq!(delivered[0]["released"], 1);
-        assert!(delivered[0]["delivery"].is_string());
+        assert_eq!(delivered[0]["delivery"], job.a);
         assert_eq!(
             delivered[0]["merged"],
             workspace::git(&repo.0, &["rev-parse", "HEAD"])?
