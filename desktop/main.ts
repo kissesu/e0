@@ -179,6 +179,19 @@ const commands = new Set([
   'skill',
   'checkAcceptance',
   'botModel',
+  ...(isolated
+    ? [
+        'sessions',
+        'openSession',
+        'stagePart',
+        'queueMessage',
+        'sessionHistory',
+        'messageReceipt',
+        'readPart',
+        'editMessage',
+        'cancelMessage',
+      ]
+    : []),
   'history',
   'ask',
   'interrupt',
@@ -376,6 +389,7 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   }
   const res = await call(cmd, project, body, request, proof)
   if (g !== generation) throw Error('项目已切换，已丢弃旧响应')
+  if (cmd === 'projects') return { ...(res as object), isolated }
   return res
 })
 // 同时检查脚本已就绪和当前页面的可见控件。离线时允许只显示连接状态。

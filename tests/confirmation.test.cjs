@@ -181,3 +181,18 @@ test('确认期间撤权先于更新，旧端口、待确认操作和在途批�
   assert.deepEqual(stream.states, ['revoked'])
   assert.equal(calls.filter((x) => x[0] === 'approve').length, 1)
 })
+test('普通窗口拒绝演练暂存和队列入口，页面无发送或伪造事件通道', async () => {
+  const { api, calls } = harness()
+  for (const cmd of [
+    'sessions',
+    'openSession',
+    'stagePart',
+    'queueMessage',
+    'editMessage',
+    'cancelMessage',
+  ])
+    await assert.rejects(api[cmd]('p', {}), /请求无效/)
+  assert.equal(api.dispatchMessage, undefined)
+  assert.equal(api.sessionEvent, undefined)
+  assert.equal(calls.length, 0)
+})

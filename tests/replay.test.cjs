@@ -203,3 +203,89 @@ test('无新动态时刷新容量提示，重放分片保留最近读数', async
   assert.equal(run('data.capacity'), '回执待落库')
   assert.equal(run('confirmed'), 'c')
 })
+test('跨状态搜索优先精确编号，详情与工种可定位原卡', () => {
+  const run = page()
+  run(
+    "data={bots:[{id:'b',name:'前端'}]};tasks.set('a',{n:2,title:'R2-001',priority:3,roles:{}});tasks.set('b',{n:1,status:'delivered',detail:'等待核查',roles:{b:'lead'}})",
+  )
+  assert.equal(run("searchBoard([...tasks.values()],'R2-001')[0].n"), 1)
+  assert.equal(run("searchBoard([...tasks.values()],'等查前端')[0].n"), 1)
+})
+test('混合粘贴保留文本和媒体顺序，超限整批拒绝', async () => {
+  const run = page()
+  run(`function file(type,size=2){return {kind:'file',getAsFile:()=>({type,size,arrayBuffer:async()=>new Uint8Array([0,255]).buffer})}}
+ const clip={items:[file('image/png'),{kind:'string',type:'text/plain'},file('audio/wav'),file('video/mp4')],getData:()=> '说明'}`)
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await run('clipboardParts(clip)'))).map((x) => x.kind + ':' + x.data),
+    ['image:00ff', 'text:说明', 'audio:00ff', 'video:00ff'],
+  )
+  await assert.rejects(run("clipboardParts({...clip,items:[file('audio/wav',30001)]})"), /30000/)
+})
+test('等你决定只列审批，模拟启动观察暂停、等待、执行、收起和停止', () => {
+  const run = page()
+  assert.equal(
+    run(
+      "['permit','approve','accept','failed','blocked','done'].filter(stage=>waitingDecision({stage})).length",
+    ),
+    3,
+  )
+  run('data={pilot:true,paused:true};updateProgress()')
+  assert.match(run("el('stage').textContent"), /项目已暂停/)
+  run('data.paused=false;updateProgress()')
+  assert.match(run("el('stage').textContent"), /等待可派发/)
+  run("tasks.set('t',{n:9,status:'running',stage:'test',detail:'本地检查'});updateProgress()")
+  assert.match(run("el('stage').textContent"), /R2-009 · 测试中 本地检查/)
+  run("el('dismissProgress').onclick();updateProgress()")
+  assert.equal(run("el('progress').hidden"), true)
+  run('data.pilot=false;updateProgress()')
+  assert.equal(run('progressStart'), undefined)
+})
+test('流式正文读取期间合并二十次刷新，不并发覆盖终稿', async () => {
+  const run = page()
+  run(
+    'let reads=0,resume;const host={dataset:{},isConnected:true};renderHistory=async()=>{if(++reads===1)await new Promise(resolve=>resume=resolve)}',
+  )
+  const first = run('refreshHistory({},host)')
+  run('for(let i=0;i<20;i++)void refreshHistory({},host)')
+  assert.equal(run('reads'), 1)
+  run('resume()')
+  await first
+  assert.equal(run('reads'), 2)
+})
+test('模拟窗口入队丢响应后复用请求号，不重复暂存，重新打开读取原会话', async () => {
+  const staged = [],
+    queued = []
+  const run = page({
+    sessions: async () => [{ session: 's', target: 'fixture:t:1', model: 'fixture', provider: 'codex' }],
+    sessionHistory: async () => [],
+    stagePart: async (_, body) => {
+      staged.push(body.kind)
+      return { id: body.kind }
+    },
+    queueMessage: async (_, body, request) => {
+      queued.push([body.parts.join(','), request])
+      if (queued.length === 1) throw Error('丢响应')
+    },
+  })
+  await run(`project='p';selected='t'
+ document.createElement=()=>({isConnected:true,append(){},replaceChildren(){}})
+ const fixture=el('fixture')
+ fixture.showModal=()=>fixture.open=true
+ fixture.replaceChildren=(...children)=>fixture.children=children
+ const task={id:'t',n:1,rev:1}
+ composeFixture(task,[{kind:'text',data:'说明'},{kind:'image',data:'00'}])`)
+  await run('fixture.children[6].onclick()')
+  assert.match(run('fixture.children[5].textContent'), /丢响应/)
+  await run('fixture.children[6].onclick()')
+  assert.deepEqual(staged, ['text', 'image'])
+  assert.equal(queued.length, 2)
+  assert.deepEqual(queued[0], queued[1])
+  assert.equal(queued[0][0], 'text,image')
+  await run('composeFixture(task)')
+  assert.match(run('fixture.children[5].textContent'), /仅演练/)
+})
+test('脚本启动前所有静态控件均已解析', () => {
+  const html = require('node:fs').readFileSync('desktop/index.html', 'utf8')
+  const script = html.indexOf('<script src="renderer.js"')
+  assert.ok(script > html.lastIndexOf(' id="'))
+})

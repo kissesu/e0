@@ -29,6 +29,19 @@ fn durable_session() -> Result<()> {
         json!({"id":t,"rev":1,"provider":"codex","model":"fixture"}),
     )?["session"]
         .clone();
+    let sessions = call(&mut app, &p, "sessions", json!({}))?;
+    assert_eq!(sessions[0]["session"], s);
+    assert_eq!(
+        sessions[0]["target"],
+        format!("fixture:{}:1", t.as_str().unwrap())
+    );
+    let absent = call(
+        &mut app,
+        &p,
+        "sessions",
+        json!({"target":"fixture:other:1"}),
+    )?;
+    assert_eq!(absent, json!([]));
     let mut parts = vec![];
     for (kind, data) in [
         ("text", " 甲 "),

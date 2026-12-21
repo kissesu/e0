@@ -125,8 +125,8 @@ pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>
     if cmd == "sessions" {
         return Ok(Some(rows(
             db,
-            "select json_object('session',session_id,'provider',provider,'model',requested,'target',controller) from session join model using(binding_id) where project_id=?1 and role='simulation' order by session.rowid desc limit 100",
-            [p],
+            "select json_object('session',session_id,'provider',provider,'model',requested,'target',controller) from session join model using(binding_id) where project_id=?1 and role='simulation' and (?2 is null or controller=?2) order by session.rowid desc limit 100",
+            params![p, b["target"].as_str()],
         )?));
     }
     if !matches!(

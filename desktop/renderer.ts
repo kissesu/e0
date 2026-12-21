@@ -53,7 +53,13 @@ type View = {
   pilot: boolean
   paused: boolean
 }
-type Summary = { projects: { id: string; name: string }[]; build: string; epoch: number }
+let isolatedWindow = false
+type Summary = {
+  isolated?: boolean
+  projects: { id: string; name: string }[]
+  build: string
+  epoch: number
+}
 type Command =
   | 'reserveSubmission'
   | 'ackSubmission'
@@ -63,6 +69,15 @@ type Command =
   | 'skill'
   | 'checkAcceptance'
   | 'botModel'
+  | 'sessions'
+  | 'openSession'
+  | 'stagePart'
+  | 'queueMessage'
+  | 'sessionHistory'
+  | 'messageReceipt'
+  | 'readPart'
+  | 'editMessage'
+  | 'cancelMessage'
   | 'history'
   | 'ask'
   | 'interrupt'
@@ -188,6 +203,40 @@ const match = (t: Task, k: string) =>
         : t.status === k
 const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
 const numberOf = (n: number) => 'R2-' + String(n).padStart(3, '0')
+const waitingDecision = (t: Task) => ['permit', 'approve', 'accept'].includes(t.stage)
+async function openCard(t: Task) {
+  if (mode() === 'ask' && selected !== t.id && !(await changeMode('task'))) return
+  if (tasks.get(t.id) !== t) return
+  selected = t.id
+  paintBoard()
+  paintFeed(true)
+}
+function searchBoard(list: Task[], q: string) {
+  if (!q) return list.filter((t) => match(t, filter))
+  const exact = /^(?:r2-)?(\d+)$/i.exec(q)
+  const rank = (t: Task) => Number(!!exact && t.n === Number(exact[1]))
+  return list
+    .filter((t) => {
+      if (rank(t)) return true
+      const str = [
+        t.title,
+        t.scope,
+        t.acceptance,
+        t.detail,
+        numberOf(t.n),
+        labels[t.stage],
+        t.bot ? 'Bot 提案' : '手动建卡',
+        t.exercise === null ? '' : t.exercise ? '保护演练' : '布局演练',
+        t.priority === 3 ? '紧急' : t.priority === 2 ? '优先' : '',
+        ...(data?.bots.filter((b) => t.roles[b.id]).map((b) => b.name) ?? []),
+      ]
+        .join('')
+        .toLowerCase()
+      let i = -1
+      return Array.from(q.toLowerCase()).every((ch) => (i = str.indexOf(ch, i + 1)) !== -1)
+    })
+    .sort((a, b) => rank(b) - rank(a))
+}
 function paintBoard() {
   const list = Array.from(tasks.values()).sort((a, b) => b.priority - a.priority || a.n - b.n)
   const nav = el('filters')
@@ -205,36 +254,18 @@ function paintBoard() {
     nav.append(n)
   }
   const q = inp('search').value.toLowerCase().replace(/\s+/g, '')
-  const visible = list.filter((t) => {
-    if (!q) return match(t, filter)
-    const str = [
-      t.title,
-      t.acceptance,
-      t.scope,
-      numberOf(t.n),
-      labels[t.stage],
-      t.bot ? 'Bot' : '',
-      t.exercise !== null ? '演练' : '',
-    ]
-      .join('')
-      .toLowerCase()
-    let i = -1
-    return Array.from(q).every((ch) => (i = str.indexOf(ch, i + 1)) !== -1)
-  })
+  const visible = searchBoard(list, q)
+  const decisions = list.filter(waitingDecision)
+  const inbox = el('inbox')
+  inbox.hidden = !decisions.length
+  inbox.replaceChildren(make('small', '等你决定 · ' + decisions.length))
+  for (const t of decisions)
+    inbox.append(button(numberOf(t.n) + ' · ' + labels[t.stage], () => openCard(t)))
   el('count').textContent = String(visible.length)
   const board = el('board')
   board.replaceChildren()
   for (const t of visible) {
-    const card = button(
-      '',
-      async () => {
-        if (mode() === 'ask' && selected !== t.id) await changeMode('task')
-        selected = t.id
-        paintBoard()
-        paintFeed(true)
-      },
-      'card' + (t.id === selected ? ' selected' : ''),
-    )
+    const card = button('', () => openCard(t), 'card' + (t.id === selected ? ' selected' : ''))
     const top = make('div', '', 'row')
     top.append(
       make('span', numberOf(t.n), 'code'),
@@ -314,8 +345,13 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
   const entries = (await bridge.history(origin, { id: t.id, before })) as Analysis[]
   if (!host.isConnected || selected !== t.id || origin !== project) return
   const restore = feedAnchor()
+  const fragment = document.createDocumentFragment()
   for (const a of entries) {
     const panel = make('article')
+    panel.dataset.event = 'analysis-' + a.id
+    const previous = host.querySelector<HTMLElement>('[data-event="analysis-' + a.id + '"]')
+    const answer = make('p', a.answer, 'answer')
+    answer.hidden = !!previous?.querySelector<HTMLElement>('.answer')?.hidden
     panel.append(
       make(
         'small',
@@ -326,8 +362,17 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
           phases[a.status],
       ),
       make('h3', a.question),
-      make('p', a.answer),
+      answer,
     )
+    if (a.answer) {
+      const toggle = button(answer.hidden ? '展开回复' : '收起回复', () => {
+        const position = feedAnchor()
+        answer.hidden = !answer.hidden
+        toggle.textContent = answer.hidden ? '展开回复' : '收起回复'
+        position.apply()
+      })
+      panel.insertBefore(toggle, answer)
+    }
     if (a.delivery === 'unknown') panel.append(make('p', '送达结果未知，请先核对回执，系统不会重发。'))
     if (a.receipt)
       panel.append(make('small', '入队收据 ' + a.receipt + (a.turn ? ' · 已接收回合 ' + a.turn : '')))
@@ -364,13 +409,28 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
           await save()
         }),
       )
-    host.append(panel)
+    previous?.remove()
+    fragment.append(panel)
   }
-  if (entries.length === 12) {
+  if (before) host.append(fragment)
+  else host.prepend(fragment)
+  if (before && entries.length < 12) host.dataset.end = 'yes'
+  if (
+    entries.length === 12 &&
+    !host.dataset.end &&
+    (before || (!host.dataset.paging && !host.querySelector('[data-more]')))
+  ) {
     const more = button('查看更早的分析', async () => {
-      await renderHistory(t, host, entries[entries.length - 1].id)
-      more.remove()
+      host.dataset.paging = 'yes'
+      try {
+        await renderHistory(t, host, more.dataset.before)
+        more.remove()
+      } finally {
+        delete host.dataset.paging
+      }
     })
+    more.dataset.before = entries[entries.length - 1].id
+    more.dataset.more = 'yes'
     host.append(more)
   }
   restore.apply()
@@ -418,6 +478,33 @@ function mergeFeed(batch: Feed[], old: Feed[], anchor?: string) {
   if (index >= 200) return merged.slice(0, 100).concat(merged.slice(index - 50, index + 100))
   return merged.slice(0, 300)
 }
+// 流式批次复用已读页。一次只拉取一份最新正文，期间到达的更新再合并读取。
+async function refreshHistory(t: Task, host: HTMLElement) {
+  if (host.dataset.loading) {
+    host.dataset.pending = 'yes'
+    return
+  }
+  host.querySelector?.('[data-history-retry]')?.remove()
+  host.dataset.loading = 'yes'
+  try {
+    do {
+      delete host.dataset.pending
+      await renderHistory(t, host)
+    } while (host.isConnected && host.dataset.pending)
+  } catch (error) {
+    if (host.isConnected) {
+      const retry = button('重新读取会话', () => {
+        retry.remove()
+        return refreshHistory(t, host)
+      })
+      retry.dataset.historyRetry = 'yes'
+      host.append(retry)
+      fail(error)
+    }
+  } finally {
+    delete host.dataset.loading
+  }
+}
 function paintFeed(reset = false) {
   if (!data) return
   const feed = el('feed'),
@@ -426,6 +513,7 @@ function paintFeed(reset = false) {
   el('askOption').hidden = !t
   el('exit').hidden = !t
   el('sideTitle').textContent = t ? numberOf(t.n) : '实时动态'
+  const existing = !reset && t ? feed.querySelector<HTMLElement>('.thread') : null
   feed.replaceChildren()
   if (t) {
     const panel = make('article'),
@@ -491,12 +579,13 @@ function paintFeed(reset = false) {
         }
       }),
     )
-    const thread = make('div')
+    if (isolatedWindow) controls.append(button('混合消息演练', () => composeFixture(t)))
+    const thread = existing ?? make('div', '', 'thread')
     panel.append(controls)
     if (t.exercise !== null && (t.rev > 1 || (t.stage !== 'pending' && t.stage !== 'ready')))
       panel.append(evidence(t))
     feed.append(panel, thread)
-    renderHistory(t, thread).catch(fail)
+    void refreshHistory(t, thread)
   } else {
     for (const x of data.proposals) {
       const panel = make('article', '', 'suggest'),
@@ -657,6 +746,7 @@ function memoryPanel(host: HTMLElement, d: View) {
 function paint() {
   if (!data) return
   const d = data
+  updateProgress()
   el('capacity').textContent = d.capacity
   el('pilot').textContent = d.pilot ? '停止自动驾驶' : '开启自动驾驶'
   el('pilot').className = d.pilot ? 'danger' : 'primary'
@@ -867,10 +957,11 @@ async function choose(p: string) {
   feedRounding = undefined
   data = undefined
   tasks.clear()
+  resetExtras()
   select('projects').value = p
   el('title').textContent = select('projects').selectedOptions[0].text
   inp('search').value = ''
-  el('board').replaceChildren()
+  el('board').replaceChildren(make('p', '正在订阅项目动态'))
   el('feed').replaceChildren()
   el('bot').replaceChildren()
   try {
@@ -886,13 +977,16 @@ async function choose(p: string) {
   el('desk').hidden = false
   el('desk').style.visibility = ''
   el('welcome').hidden = true
+  el('board').replaceChildren(make('p', '正在读取任务和最近动态'))
   await refresh()
   if (g === serial) await changeMode('task')
 }
 async function connect(prefer = '') {
   const attempt = serial
+  if (!data) el('online').textContent = '正在读取项目列表'
   const s = (await bridge.projects('global')) as Summary
   if (attempt !== serial) return
+  isolatedWindow = !!s.isolated
   if (project && !s.projects.some((x) => x.id === project)) clearProjection()
   document.body.classList.add('connected')
   el('online').textContent = '本机服务已连接'
@@ -924,6 +1018,7 @@ function clearProjection() {
   feedRounding = undefined
   data = undefined
   tasks.clear()
+  resetExtras()
   clearTimeout(draftTimer)
   for (const id of [
     'board',
@@ -955,6 +1050,9 @@ function clearProjection() {
 let reconnect = 0
 function retry() {
   serial++
+  clearTimeout(progressTimer)
+  el('progress').hidden = true
+  progressStart = undefined
   clearTimeout(reconnect)
   el('desk').style.visibility = 'hidden'
   el('back').hidden = true
@@ -1118,12 +1216,13 @@ el('send').onclick = async () => {
   }
 }
 document.addEventListener('keydown', (e) => {
+  if (e.isComposing || document.querySelector('dialog[open]')) return
   if (e.metaKey && e.key === 'Enter' && document.activeElement === textBox) el('send').click()
   if (e.metaKey && e.key === 'k') {
     e.preventDefault()
     inp('search').focus()
   }
-  if (e.key === 'Escape' && !document.querySelector('dialog[open]')) el('exit').click()
+  if (e.key === 'Escape') el('exit').click()
 })
 window.addEventListener('unhandledrejection', (e) => fail(e.reason))
 function edit(t: Task) {
@@ -1363,3 +1462,320 @@ function diagram(layout: Layout, label: string) {
   return figure
 }
 document.body.dataset.ready = 'yes'
+
+let progressStart: number | undefined,
+  progressTimer = 0
+function resetExtras() {
+  progressStart = undefined
+  clearTimeout(progressTimer)
+  el('progress').hidden = true
+  el('inbox').replaceChildren()
+  const dialog = el<HTMLDialogElement>('fixture')
+  if (dialog.open) dialog.close()
+  dialog.replaceChildren()
+}
+function progressStage(d: View, list: Task[]) {
+  if (d.paused) return '项目已暂停'
+  const current = list.find((t) => waitingDecision(t) || match(t, 'running'))
+  if (current)
+    return numberOf(current.n) + ' · ' + (labels[current.stage] ?? current.stage) + ' ' + current.detail
+  return list.some((t) => t.exercise !== null && t.stage === 'ready')
+    ? '等待调度 · ' + d.capacity
+    : '等待可派发的演练待办'
+}
+function updateProgress() {
+  clearTimeout(progressTimer)
+  const box = el('progress')
+  if (!data?.pilot) {
+    progressStart = undefined
+    box.hidden = true
+    return
+  }
+  if (progressStart === undefined) {
+    progressStart = Date.now()
+    box.hidden = false
+  }
+  if (box.hidden) return
+  const elapsed = Math.floor((Date.now() - progressStart) / 1000)
+  el('stage').textContent =
+    '自动驾驶 · 本次观察 ' + elapsed + ' 秒 · ' + progressStage(data, [...tasks.values()])
+  progressTimer = window.setTimeout(updateProgress, 1000)
+}
+el('dismissProgress').onclick = () => {
+  el('progress').hidden = true
+  clearTimeout(progressTimer)
+}
+
+type Piece = { kind: string; data: string; id?: string }
+async function clipboardParts(clip: DataTransfer): Promise<Piece[]> {
+  const items = Array.from(clip.items)
+  const text = clip.getData('text/plain')
+  const parts: Piece[] = []
+  let added = false
+  // 在粘贴事件返回前取出所有文件，异步阶段不再读取剪贴板。
+  const entries = items.map((item) => ({ item, file: item.kind === 'file' ? item.getAsFile() : null }))
+  for (const { item, file } of entries) {
+    if (item.kind === 'file') {
+      const kind = file?.type.split('/')[0]
+      if (
+        !file ||
+        !kind ||
+        !['image', 'audio', 'video'].includes(kind) ||
+        !file.size ||
+        file.size > 30000
+      )
+        throw Error('只支持 1 至 30000 字节的图片、音频或视频')
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      parts.push({ kind, data: Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') })
+    } else if (item.type === 'text/plain' && text && !added) {
+      parts.push({ kind: 'text', data: text })
+      added = true
+    }
+  }
+  if (text && !added) parts.push({ kind: 'text', data: text })
+  if (parts.length > 32) throw Error('每条最多 32 个片段')
+  return parts
+}
+type Turn = { id: string; request: string; state: string; revision: number; ordinal: number }
+textBox.onpaste = (e) => {
+  const clip = e.clipboardData
+  if (!clip || !Array.from(clip.items).some((item) => item.kind === 'file')) return
+  e.preventDefault()
+  const t = tasks.get(selected)
+  if (!isolatedWindow || !t) {
+    toast('未粘贴。媒体仅支持隔离窗口，请先选中任务')
+    return
+  }
+  const g = serial
+  clipboardParts(clip)
+    .then((parts) => {
+      if (
+        g !== serial ||
+        selected !== t.id ||
+        tasks.get(t.id)?.rev !== t.rev ||
+        document.querySelector('dialog[open]')
+      )
+        throw Error('目标已变化，请重新粘贴')
+      return composeFixture(t, parts)
+    })
+    .catch(fail)
+}
+async function composeFixture(t: Task, initial: Piece[] = []) {
+  const p = project,
+    g = serial,
+    dialog = el<HTMLDialogElement>('fixture')
+  const heading = make('h3', numberOf(t.n) + ' · 混合消息演练')
+  const valid = () =>
+    g === serial && p === project && selected === t.id && heading.isConnected && dialog.open
+  const status = make('p', '正在读取会话'),
+    history = make('div'),
+    preview = make('div')
+  const input = document.createElement('textarea')
+  input.placeholder = '输入文字或粘贴图文、音视频，每个文件最多 30000 字节'
+  input.maxLength = 1200
+  let pieces: Piece[] = initial,
+    editing: Turn | undefined,
+    busy = false,
+    session = ''
+  const close = button('关闭', () => dialog.close())
+  dialog.onclose = () => {
+    if (!dialog.open) dialog.replaceChildren()
+  }
+  const submit = button('模拟入队', () => run(send), 'primary')
+  dialog.replaceChildren(
+    heading,
+    make('small', '仅在临时实例排队，不发送给模型。关闭会丢弃未提交的片段。'),
+    history,
+    preview,
+    input,
+    status,
+    submit,
+    close,
+  )
+  dialog.showModal()
+  draw()
+  async function run(fn: () => Promise<void>) {
+    if (busy || !valid()) return
+    busy = true
+    input.disabled = submit.disabled = true
+    try {
+      await fn()
+    } catch (e) {
+      status.textContent = String(e)
+    } finally {
+      busy = false
+      input.disabled = submit.disabled = !session
+    }
+  }
+  function draw() {
+    preview.replaceChildren()
+    pieces.forEach((part, i) => {
+      const row = make(
+        'div',
+        part.kind === 'text' ? part.data : part.kind + ' · ' + part.data.length / 2 + ' 字节',
+      )
+      row.append(
+        button('移除', () => {
+          if (!busy) {
+            pieces.splice(i, 1)
+            draw()
+          }
+        }),
+      )
+      preview.append(row)
+    })
+    submit.textContent = editing ? '保存修订' : '模拟入队'
+  }
+  input.onpaste = (e) => {
+    const clip = e.clipboardData
+    if (!clip || !Array.from(clip.items).some((x) => x.kind === 'file')) return
+    e.preventDefault()
+    void run(async () => {
+      const left = input.value.slice(0, input.selectionStart),
+        right = input.value.slice(input.selectionEnd)
+      const incoming = await clipboardParts(clip)
+      if (left) incoming.unshift({ kind: 'text', data: left })
+      if (pieces.length + incoming.length + Number(!!right) > 32) throw Error('每条最多 32 个片段')
+      pieces.push(...incoming)
+      input.value = right
+      input.setSelectionRange(0, 0)
+      draw()
+      status.textContent = '已按粘贴顺序加入，末尾可继续输入'
+    })
+  }
+  async function load(before?: number) {
+    const rows = (await bridge.sessionHistory(p, { session, before })) as Turn[]
+    if (!valid()) return
+    if (!before) history.replaceChildren()
+    for (const row of rows) {
+      const target = { session, id: row.id, revision: row.revision }
+      const card = make(
+        'article',
+        '第 ' +
+          row.ordinal +
+          ' 条 · ' +
+          (phases[row.state] ?? (row.state === 'unknown' ? '结果未知，请先核对' : row.state)) +
+          ' · 修订 ' +
+          row.revision,
+      )
+      const content = make('p')
+      async function read(edit = false) {
+        const receipt = (await bridge.messageReceipt(p, {
+          session,
+          request: row.request,
+          revision: row.revision,
+        })) as {
+          parts: string[]
+          answer: string
+          tools: number
+          results: number
+          revision: number
+          state: string
+        }
+        const loaded: Piece[] = []
+        for (const id of receipt.parts) {
+          if (!valid()) return
+          loaded.push((await bridge.readPart(p, { session, id })) as Piece)
+        }
+        content.textContent =
+          loaded.map((x) => (x.kind === 'text' ? x.data : '【' + x.kind + '】')).join('') +
+          ' · 工具 ' +
+          receipt.tools +
+          ' / 结果 ' +
+          receipt.results +
+          ' ' +
+          (receipt.answer ?? '')
+        if (edit && valid()) {
+          if (receipt.revision !== row.revision || receipt.state !== 'queued')
+            throw Error('消息已变化，请重新打开')
+          if (pieces.length || input.value || editing) throw Error('请先处理当前输入')
+          editing = row
+          pieces = loaded
+          draw()
+        }
+      }
+      card.append(
+        button('查看消息', () => run(() => read())),
+        content,
+      )
+      if (row.state === 'queued')
+        card.append(
+          button('编辑片段', () => run(() => read(true))),
+          button('取消排队', () =>
+            run(async () => {
+              await bridge.cancelMessage(p, target)
+              if (editing?.id === row.id) {
+                editing = undefined
+                pieces = []
+                input.value = ''
+                draw()
+              }
+              await load()
+            }),
+          ),
+        )
+      history.append(card)
+    }
+    if (rows.length === 50) {
+      const more = button('更早消息', () =>
+        run(async () => {
+          await load(rows.at(-1)!.ordinal)
+          more.remove()
+        }),
+      )
+      history.append(more)
+    }
+  }
+  let pending: { key: string; request: string } | undefined
+  async function send() {
+    if (input.value) {
+      pieces.push({ kind: 'text', data: input.value })
+      input.value = ''
+      draw()
+    }
+    if (!pieces.length || pieces.length > 32) throw Error('请保留 1 至 32 个片段')
+    const parts: string[] = []
+    for (const part of pieces) {
+      if (!valid()) return
+      part.id ??= (
+        (await bridge.stagePart(p, { session, kind: part.kind, data: part.data })) as { id: string }
+      ).id
+      parts.push(part.id)
+    }
+    if (!valid()) return
+    const body = editing
+      ? { session, parts, id: editing.id, revision: editing.revision }
+      : { session, parts }
+    const key = JSON.stringify(body)
+    if (!pending || pending.key !== key) pending = { key, request: crypto.randomUUID() }
+    await bridge[editing ? 'editMessage' : 'queueMessage'](p, body, pending.request)
+    pending = undefined
+    editing = undefined
+    pieces = []
+    draw()
+    status.textContent = '已持久入队 · 未投递'
+    if (valid()) await load()
+  }
+  await run(async () => {
+    const list = (await bridge.sessions(p, { target: 'fixture:' + t.id + ':' + t.rev })) as {
+      session: string
+      target: string
+      model: string
+      provider: string
+    }[]
+    if (!valid()) return
+    const found = list.find(
+      (x) =>
+        x.target === 'fixture:' + t.id + ':' + t.rev && x.model === 'fixture' && x.provider === 'codex',
+    )
+    session = (
+      found ??
+      ((await bridge.openSession(p, { id: t.id, rev: t.rev, provider: 'codex', model: 'fixture' })) as {
+        session: string
+      })
+    ).session
+    if (!valid()) return
+    await load()
+    status.textContent = '仅演练 · 最多 32 个片段'
+  })
+}

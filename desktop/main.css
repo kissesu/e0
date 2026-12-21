@@ -675,3 +675,47 @@ article small {
   display: block;
   margin-bottom: 6px;
 }
+.card strong,
+#fixture {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.card .code,
+.card .tag {
+  white-space: nowrap;
+}
+#inbox {
+  display: grid;
+  gap: 4px;
+  max-height: 145px;
+  overflow: auto;
+  flex-shrink: 0;
+}
+#progress {
+  position: fixed;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%);
+  background: var(--card);
+  padding: 15px;
+  border: 1px solid var(--teal);
+  border-radius: 12px;
+  max-width: 480px;
+  overflow-wrap: anywhere;
+  z-index: 4;
+}
+#fixture textarea {
+  width: 100%;
+  margin-top: 12px;
+}
+#fixture > div:first-of-type {
+  max-height: 32vh;
+  overflow: auto;
+}
+#feed {
+  overflow-anchor: none;
+}
+.answer {
+  white-space: pre-wrap;
+  user-select: text;
+}

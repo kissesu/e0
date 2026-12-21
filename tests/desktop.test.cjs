@@ -48,6 +48,9 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await page.locator('.card').click()
     await click('列为待办')
     await click('开始演练')
+    await page.locator('#inbox button', { hasText: '待允许测试' }).waitFor()
+    await click('返回动态')
+    await page.locator('#inbox button', { hasText: '待允许测试' }).click()
     await click('仅允许测试')
     await click('批准样例合入与签收')
     await page
@@ -122,6 +125,9 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await page.getByRole('button', { name: /连线不要覆盖卡片文字/ }).click()
     await click('列为待办')
     await click('开启自动驾驶')
+    await page.locator('#progress').filter({ hasText: '本次观察' }).waitFor()
+    await click('收起')
+    await page.locator('#progress').waitFor({ state: 'hidden' })
     await page
       .getByText(/布局演练通过/)
       .first()
@@ -311,3 +317,58 @@ test('项目讨论只引用本次选择，纠正后原引用不可用', { timeou
   await page.getByText('检索已关闭，讨论不会引用记忆').waitFor()
   assert.equal(await page.locator('#bot summary').count(), 0)
 })
+
+test(
+  '隔离桌面按编号打开原卡，底部粘贴媒体和说明后按序回读、修订与取消',
+  { timeout: 35000 },
+  async (t) => {
+    const fs = require('node:fs')
+    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-h1-'))
+    let app
+    t.after(async () => {
+      try {
+        await app?.close()
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+    app = await _electron.launch({
+      env: { ...process.env, TMPDIR: tmp },
+      executablePath: require('electron'),
+      args: [path.resolve('.'), '--isolated'],
+      timeout: 14000,
+    })
+    const page = await app.firstWindow()
+    page.setDefaultTimeout(8500)
+    const click = (name) => page.getByRole('button', { name, exact: true }).click()
+    await page.getByText('本机服务已连接').waitFor()
+    await page.fill('#name', '混合粘贴')
+    await click('创建项目')
+    await page.getByPlaceholder('输入任务标题').waitFor()
+    await page.fill('#text', '阅读样本')
+    await click('创建任务')
+    await page.locator('.card').waitFor()
+    const number = await page.locator('.card .code').innerText()
+    await page.fill('#search', number)
+    await page.locator('.card').click()
+    await page.getByRole('button', { name: '混合消息演练' }).waitFor()
+    await page.locator('#text').evaluate((box) => {
+      const dt = new DataTransfer()
+      dt.items.add('来自剪贴板', 'text/plain')
+      for (const type of ['image/png', 'audio/wav', 'video/mp4'])
+        dt.items.add(new File([new Uint8Array([0, 255])], type, { type }))
+      box.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: dt, cancelable: true, bubbles: true }),
+      )
+    })
+    await click('模拟入队')
+    await click('查看消息')
+    await page.getByText(/来自剪贴板【image】【audio】【video】/).waitFor()
+    await click('编辑片段')
+    await page.locator('#fixture textarea').fill('补充')
+    await click('保存修订')
+    await page.locator('#fixture article').filter({ hasText: '修订 2' }).waitFor()
+    await click('取消排队')
+    await page.locator('#fixture article').filter({ hasText: '已取消' }).waitFor()
+  },
+)

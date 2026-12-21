@@ -64,6 +64,7 @@
           <select id="projects"></select
           ><button id="add" aria-label="新建项目">＋</button>
         </div>
+        <div id="inbox" hidden></div>
         <nav id="filters"></nav>
         <div id="bot"></div>
         <div class="spacer"></div>
@@ -203,6 +204,10 @@
         </div>
       </form>
     </dialog>
+    <dialog id="fixture"></dialog>
+    <div id="progress" hidden>
+      <span id="stage" role="status"></span><button id="dismissProgress">收起</button>
+    </div>
     <script src="renderer.js"></script>
   </body>
 </html>

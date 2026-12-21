@@ -449,6 +449,7 @@ fn main() -> Result<()> {
                             | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
                             | "profile" | "forget" | "memoryPolicy" | "memorySearch",
                         ) => {}
+                        Some(cmd) if session::handles(cmd) => {}
                         _ => schedule = true,
                     }
                     json!({"ok":true,"data":r})
