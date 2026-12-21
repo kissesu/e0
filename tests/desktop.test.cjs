@@ -498,6 +498,54 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
   }
 })
 
+// firstWindow 可能早于 openExercise 完成。只在首次授权前激活隔离应用。
+async function focusSample({ app }) {
+  const end = Date.now() + 4000
+  let requested = false
+  while (Date.now() < end) {
+    const win = globalThis.exercise?.win
+    if (win?.isVisible()) {
+      if (win.isFocused()) return
+      if (!requested) {
+        app.focus({ steal: true })
+        win.focus()
+        requested = true
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw Error(requested ? '样例窗口未获得原生焦点' : '样例窗口未就绪或不可见')
+}
+
+test('W9 样例窗口延迟就绪且没有初始焦点时，激活后仍须核对原生焦点', async () => {
+  const calls = []
+  let now = 0
+  const context = {
+    Date: { now: () => now },
+    app: { focus: (options) => calls.push(options.steal) },
+    setTimeout(resolve, delay) {
+      now += delay
+      context.exercise = { win }
+      resolve()
+    },
+  }
+  const win = {
+    isVisible: () => true,
+    isFocused: () => {
+      calls.push('检查')
+      return calls.includes('聚焦')
+    },
+    focus: () => calls.push('聚焦'),
+  }
+  const run = () => require('node:vm').runInNewContext(`(${focusSample})({ app })`, context)
+  await run()
+  assert.deepEqual(calls, ['检查', true, '聚焦', '检查'])
+  calls.length = 0
+  win.isFocused = () => false
+  await assert.rejects(run(), /未获得原生焦点/)
+  assert.deepEqual(calls, [true, '聚焦'])
+})
+
 test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { timeout: 30000 }, async (t) => {
   const fs = require('node:fs')
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-vision-'))
@@ -529,7 +577,7 @@ test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { 
       }
       throw Error(target + '窗口未获得原生焦点')
     }, target)
-  await waitForFocus('样例')
+  await app.evaluate(focusSample)
   const grant = () => app.evaluate(() => globalThis.exercise.grant())
   const capture = (token) => app.evaluate((_, token) => globalThis.exercise.capture(token), token)
   await assert.rejects(capture(0), /未授权/)
@@ -727,6 +775,34 @@ test('W9 模拟确认拒绝错序、额外授权和失败后续跑', async () =>
   assert.equal(dialog.decisions.length, 1)
 })
 
+function digest(value) {
+  return require('node:crypto').createHash('sha256').update(value).digest('hex')
+}
+
+function verifyReview(detail, binding, expected) {
+  const { proof, append, binding: sent } = JSON.parse(detail.split('\n').at(-1))
+  assert.equal(sent, binding)
+  assert.equal(digest(JSON.stringify(proof)), binding)
+  assert.equal(append, '\n受管候选\n')
+  assert.equal(proof.diff, digest(append))
+  assert.equal(proof.digest, digest('普通文件' + append))
+  for (const [key, value] of Object.entries(expected)) assert.deepEqual(proof[key], value, key)
+}
+
+test('W9 模拟确认拒绝摘要相同但候选错配或追加内容被替换', () => {
+  const append = '\n受管候选\n'
+  const proof = { candidate: '甲', diff: digest(append), digest: digest('普通文件' + append) }
+  const binding = digest(JSON.stringify(proof))
+  const detail = JSON.stringify({ proof, append, binding })
+  verifyReview(detail, binding, { candidate: '甲' })
+  assert.throws(() => verifyReview(detail, binding, { candidate: '乙' }), assert.AssertionError)
+  assert.throws(
+    () => verifyReview(detail.replace('受管候选', '其他'), binding, {}),
+    assert.AssertionError,
+  )
+  assert.throws(() => verifyReview(detail.replace('甲', '乙'), binding, {}), assert.AssertionError)
+})
+
 for (const provider of ['codex', 'claude']) {
   test('W9 组装版普通任务交付与重载 · ' + provider, { timeout: 90000 }, async (t) => {
     const fs = require('node:fs')
@@ -871,6 +947,18 @@ for (const provider of ['codex', 'claude']) {
     assert.equal(trees.length, 2)
     const candidateHead = trees[1].match(/^HEAD ([a-f0-9]+)$/m)?.[1]
     assert.ok(candidateHead && candidateHead !== baseline)
+    const readMain = () => fs.readFileSync(path.join(repo, 'task.txt'), 'utf8')
+    assert.equal(readMain(), '普通文件')
+    verifyReview(initial[4], binding, {
+      attempt,
+      candidate,
+      base: baseline,
+      head: candidateHead,
+      tree: git('rev-parse', candidateHead + '^{tree}'),
+      file: 'task.txt',
+      reviewer: [provider, 'review-pass'],
+      test: before.check.split(' · ')[0],
+    })
     // 重载清除已展开过的证据缓存，重新向服务读取拒绝后的状态。
     const [detail] = (await decisions()).slice(initial.length)
     assert.ok(detail.includes('执行 ' + attempt + '\n候选 ' + candidate + '\n'))
@@ -878,7 +966,10 @@ for (const provider of ['codex', 'claude']) {
     await page.reload()
     await page.locator('#board .card').click()
     await approve.waitFor()
+    assert.ok(detail.includes('task.txt 追加受管候选'))
     assert.deepEqual(await pending(), before)
+    assert.equal(readMain(), '普通文件')
+    assert.equal(git('rev-parse', 'HEAD'), baseline)
     await approve.click()
     await page.locator('#filters button', { hasText: /已交付\s*1/ }).waitFor()
     await page.locator('#board .card').waitFor({ state: 'hidden' })
@@ -892,6 +983,7 @@ for (const provider of ['codex', 'claude']) {
     assert.deepEqual(await snapshot(), before)
     assert.equal(ids, before.ids)
     assert.equal(git('rev-parse', 'HEAD'), candidateHead)
+    assert.equal(readMain(), '普通文件\n受管候选\n')
     assert.equal(receipt, '交付回执 · ' + ids.split(' · ')[1])
     assert.match(ids, /^尝试号 · \S+ · 候选号 · \S+$/)
     await page.reload()
@@ -905,6 +997,8 @@ for (const provider of ['codex', 'claude']) {
       await proof.getByText('普通文本已交付，生效版本效果待验证', { exact: true }).count(),
       Number(bot),
     )
+    await proof.getByText('生效版本效果待验证', { exact: true }).waitFor()
+    await proof.getByText('task.txt 追加受管候选', { exact: true }).waitFor()
     const text = await proof.innerText()
     for (const value of [
       ids,
