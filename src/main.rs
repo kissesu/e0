@@ -22,6 +22,7 @@ mod experience;
 mod flow;
 mod memory;
 mod policy;
+mod provider;
 mod research;
 mod session;
 mod storage;
@@ -523,10 +524,12 @@ fn main() -> Result<()> {
             last = std::time::Instant::now();
             if analyze || app.runner.is_some() {
                 let before = app.db.total_changes();
+                let running = app.runner.is_some();
                 if let Err(e) = app.pump() {
                     eprintln!("分析处理失败：{e}")
                 }
-                analyze = app.db.total_changes() != before;
+                // 取消已在请求中落库。回收旧进程时即使没有新写入，也要再检查一次队首。
+                analyze = (running && app.runner.is_none()) || app.db.total_changes() != before;
             }
             // 只有改变调度条件的写命令、在途执行和低频租约检查会唤醒看板。
             let due = maintenance.elapsed() > Duration::from_secs(30);

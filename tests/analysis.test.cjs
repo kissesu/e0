@@ -1,59 +1,8 @@
 const { test } = require('node:test'),
   a = require('node:assert/strict'),
-  fs = require('node:fs'),
-  path = require('node:path')
+  fs = require('node:fs')
 const { temp, start } = require('./client.cjs')
-const { codex } = require('../dist/adapter.js')
-test('独立适配器校验线程、回合、模型，拒绝工具授权', async (t) => {
-  const folder = temp()
-  t.after(() => fs.rmSync(folder, { recursive: true }))
-  const fake = path.join(folder, 'fake')
-  fs.writeFileSync(
-    fake,
-    `#!/usr/bin/env node
-const send=v=>console.log(JSON.stringify(v))
-require('readline').createInterface({input:process.stdin}).on('line',s=>{
- const m=JSON.parse(s)
- if(m.id===1)send({id:1,result:{}})
- if(m.id===2)send({id:2,result:{thread:{id:'t'},model:'match'}})
- if(m.id===3){
- send({id:3,result:{turn:{id:'r'}}})
- send({id:4,method:'item/commandExecution/requestApproval',params:{}})
- }
- if(m.id===4&&m.error){
- const params={threadId:'t',turnId:'r'}
- send({method:'item/agentMessage/delta',params:{...params,threadId:'wrong',delta:'错'}})
- send({method:'item/agentMessage/delta',params:{...params,turnId:'wrong',delta:'错'}})
- send({method:'item/agentMessage/delta',params:{...params,delta:'对'}})
- send({method:'item/completed',params:{...params,item:{type:'agentMessage',text:'对'}}})
- send({method:'turn/completed',params:{...params,turn:{id:'r',status:'completed'}}})
- }
-})
-`,
-    { mode: 0o700 },
-  )
-  await a.rejects(
-    codex({ model: 'match', prompt: '测试' }, () => {}, new AbortController(), fake),
-    /缺少交接许可/,
-  )
-  const events = []
-  await codex(
-    { model: 'match', prompt: '测试' },
-    (v) => events.push(v),
-    new AbortController(),
-    fake,
-    async () => {},
-  )
-  a.deepEqual(
-    events.map((v) => v.kind),
-    ['accepted', 'delta', 'final'],
-  )
-  a.equal(events.at(-1).text, '对')
-  await a.rejects(
-    codex({ model: 'other', prompt: '测试' }, () => {}, new AbortController(), fake),
-    /不匹配/,
-  )
-})
+const { fixture } = require('./provider.cjs')
 test('双供应商缺凭据均保留问题，同键重试不发第二次', async (t) => {
   const folder = temp()
   t.after(() => fs.rmSync(folder, { recursive: true }))
@@ -79,27 +28,7 @@ test('合成协议经过真实适配器、队列、分片与终稿，重启无�
   t.after(() => {
     for (const f of [folder, tools]) fs.rmSync(f, { recursive: true })
   })
-  fs.writeFileSync(
-    path.join(tools, 'codex'),
-    `#!/usr/bin/env node
-const send=v=>console.log(JSON.stringify(v))
-require('readline').createInterface({input:process.stdin}).on('line',s=>{
- const m=JSON.parse(s)
- if(m.id===1)send({id:1,result:{}})
- if(m.id===2)send({id:2,result:{thread:{id:'t'},model:'fixture'}})
- if(m.id===3){
- send({id:3,result:{turn:{id:'r'}}})
- const params={threadId:'t',turnId:'r'}
- for(let i=0;i<20;i++)send({method:'item/agentMessage/delta',params:{...params,delta:'片段'+i}})
- setTimeout(()=>{
- send({method:'item/completed',params:{...params,item:{type:'agentMessage',text:'最终回复'}}})
- send({method:'turn/completed',params:{...params,turn:{id:'r',status:'completed'}}})
- },450)
- }
-})
-`,
-    { mode: 0o700 },
-  )
+  fixture(tools, 'codex')
   const c = await start(t, folder, tools)
   const p = await c.project()
   const { id } = await c.run('create', { title: '校验' })

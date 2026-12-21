@@ -300,3 +300,27 @@ test('第二次保存排队后继续输入，第二次已落库未回执时重�
   await Promise.all([a, b])
   assert.equal(next.text.value, '第三版')
 })
+
+test('添加目标读取期间不接受串到旧草稿的输入，成功和失败均恢复编辑', async () => {
+  for (const fail of [false, true]) {
+    const started = Promise.withResolvers(),
+      saved = Promise.withResolvers()
+    const view = analysisPage(() => {
+      started.resolve()
+      return saved.promise
+    })
+    const loading = view.run("changeMode('goal')")
+    assert.equal(view.text.readOnly, true)
+    await started.promise
+    assert.equal(view.text.readOnly, true)
+    if (fail) {
+      saved.reject(Error('读取失败'))
+      await assert.rejects(loading, /读取失败/)
+    } else {
+      saved.resolve({ rev: 0, text: '目标草稿' })
+      await loading
+      assert.equal(view.text.value, '目标草稿')
+    }
+    assert.equal(view.text.readOnly, false)
+  }
+})

@@ -15,8 +15,13 @@ async function start(t, folder = temp(), fakeDir, runtime) {
   delete env.OPENAI_API_KEY
   delete env.ANTHROPIC_API_KEY
   if (fakeDir) {
-    env.PATH = fakeDir + ':' + process.env.PATH
-    env.OPENAI_API_KEY = 'fixture-not-a-credential'
+    env.PATH = fakeDir
+    for (const [provider, key] of [
+      ['claude', 'ANTHROPIC_API_KEY'],
+      ['codex', 'OPENAI_API_KEY'],
+    ]) {
+      if (fs.existsSync(path.join(fakeDir, provider))) env[key] = 'fixture-not-a-credential'
+    }
   }
   const child = spawn(runtime?.file ?? 'target/debug/rotad', [folder, '--isolated'], {
     env,

@@ -23,19 +23,18 @@ function fixture(t) {
   return { file, cwd, support, env: { HOME: home, TMPDIR: cwd, PATH: '/usr/bin:/bin' } }
 }
 
-test('A1 应用层只含运行入口、页面、适配器、依赖声明和服务', (t) => {
+test('A1 应用层只含运行入口、页面、桌面清单和 Rust 服务', (t) => {
   const { cwd, file } = fixture(t)
   const app = join(cwd, 'app')
   const manifest = JSON.parse(fs.readFileSync(join(app, 'package.json'), 'utf8'))
   assert.equal(manifest.main, 'dist/main.js')
-  assert.deepEqual(Object.keys(manifest.dependencies), ['@anthropic-ai/claude-agent-sdk'])
+  assert.equal(manifest.dependencies, undefined)
   assert.ok(!manifest.scripts && !manifest.devDependencies)
   assert.equal(digest(file), digest('target/debug/rotad'))
   const files = fs
     .readdirSync(app, { recursive: true })
     .filter((name) => fs.statSync(join(app, name)).isFile())
   assert.deepEqual(files.sort(), [
-    'dist/adapter.js',
     'dist/index.html',
     'dist/main.css',
     'dist/main.js',

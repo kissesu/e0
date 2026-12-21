@@ -2,7 +2,6 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { start, temp } = require('./client.cjs')
-const { sessionReceipts } = require('../dist/managed.js')
 
 test('临时服务交接丢响应，重启后用模拟受管回执结清原消息', async (t) => {
   const root = temp()
@@ -32,18 +31,17 @@ test('临时服务交接丢响应，重启后用模拟受管回执结清原消�
   assert.deepEqual(pending.parts, parts)
   assert.deepEqual(await next.run('queueMessage', { session, parts }, '消息'), queued)
   await assert.rejects(next.run('dispatchMessage', target))
-  const owner = { attempt: 'a', writer: 'w' }
-  const sink = sessionReceipts(
-    { ...target, intent: pending.intent },
-    owner,
-    (event) => next.run('sessionEvent', event),
-    new AbortController(),
-  )
-  sink.emit({ ...owner, kind: 'accepted', model: 'fixture', turn: 'r' })
-  for (const state of ['started', 'completed'])
-    sink.emit({ ...owner, kind: 'tool', call: 'c', tool: 'apply_layout', state })
-  sink.emit({ ...owner, kind: 'final', text: '完成' })
-  await sink.flush()
+  const send = (event) =>
+    next.run('sessionEvent', { ...target, intent: pending.intent, turn: 'r', ...event })
+  await assert.rejects(send({ kind: 'accepted', model: '错误' }))
+  await send({ kind: 'accepted', model: 'fixture' })
+  const call = { kind: 'tool', call: 'c', tool: 'apply_layout' }
+  await assert.rejects(send({ ...call, state: 'completed' }))
+  await send({ ...call, state: 'started' })
+  await assert.rejects(send({ kind: 'final', text: '越过工具结果' }))
+  await send({ ...call, state: 'completed' })
+  await send({ kind: 'final', text: '完成' })
+  await assert.rejects(send({ kind: 'final', text: '覆盖' }))
   const done = await lookup()
   assert.equal(done.state, 'completed')
   assert.equal(done.tools, 1)

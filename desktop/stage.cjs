@@ -1,7 +1,7 @@
 // 只组装未归档的应用层，目标为新建的 Resources/app。
 const fs = require('node:fs')
 const path = require('node:path')
-const { name, productName, version, main, dependencies } = require('../package.json')
+const { name, productName, version, main } = require('../package.json')
 
 function stage(resources, service, dist) {
   const app = path.join(resources, 'app')
@@ -11,13 +11,10 @@ function stage(resources, service, dist) {
   const file = path.join(app, 'runtime/bin/rotad')
   fs.copyFileSync(service, file)
   fs.chmodSync(file, 0o755)
-  for (const asset of ['main.js', 'preload.js', 'renderer.js', 'adapter.js', 'index.html', 'main.css']) {
+  for (const asset of ['main.js', 'preload.js', 'renderer.js', 'index.html', 'main.css']) {
     fs.copyFileSync(path.join(dist, asset), path.join(app, 'dist', asset))
   }
-  fs.writeFileSync(
-    path.join(app, 'package.json'),
-    JSON.stringify({ name, productName, version, main, dependencies }),
-  )
+  fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name, productName, version, main }))
   return file
 }
 module.exports = { stage }

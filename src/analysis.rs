@@ -2,13 +2,14 @@
 use super::*;
 use std::{
     os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     time::Instant,
 };
 pub struct Runner {
     key: String,
     digest: String,
     handed: bool,
+    grant: mpsc::SyncSender<()>,
     child: Child,
     stream: mpsc::Receiver<V>,
     start: Instant,
@@ -182,33 +183,26 @@ fn start(
     model: &str,
     question: &str,
 ) -> Result<Runner> {
-    let path = env::current_exe()?
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .ok_or("找不到适配器")?
-        .join("dist/adapter.js");
-    if !path.is_file() {
-        return Err("缺少适配器，请重新构建".into());
-    }
     let check = || policy::check(db, &key, "sending", Some(&digest));
     check()?;
     let dir = root.join(format!("session-{key}"));
+    let credential = if provider == "codex" {
+        "OPENAI_API_KEY"
+    } else {
+        "ANTHROPIC_API_KEY"
+    };
+    let api = env::var(credential)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("缺少隔离环境的 {credential}，尚未调用模型"))?;
+    let mut command = provider::command(provider, model)?;
     fs::create_dir(&dir)?;
-    let mut command = Command::new("node");
     command
         .env_clear()
         .env("HOME", &dir)
         .env("CODEX_HOME", &dir)
         .env("CLAUDE_CONFIG_DIR", &dir)
         .env("PATH", env::var("PATH")?);
-    let credential = if provider == "codex" {
-        "OPENAI_API_KEY"
-    } else {
-        "ANTHROPIC_API_KEY"
-    };
-    let api =
-        env::var(credential).map_err(|_| format!("缺少隔离环境的 {credential}，尚未调用模型"))?;
     command.env(credential, api);
     if provider == "codex" {
         check()?;
@@ -221,43 +215,51 @@ fn start(
     let mut child = command
         .process_group(0)
         .current_dir(&dir)
-        .arg(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let out = child.stdout.take().ok_or("适配器没有输出通道")?;
+    let out = child.stdout.take().ok_or("供应商没有输出通道")?;
+    let input = child.stdin.take().ok_or("供应商没有输入通道")?;
     let (tx, stream) = mpsc::sync_channel(128);
+    let (grant, permission) = mpsc::sync_channel(1);
+    let codex = provider == "codex";
+    let model = model.to_owned();
+    let prompt = question.to_owned();
     thread::spawn(move || {
-        let mut reader = BufReader::new(out);
-        loop {
-            let mut line = String::new();
-            if !matches!((&mut reader).take(524289).read_line(&mut line),Ok(n) if n>0&&n<=524288) {
-                break;
-            }
-            let Ok(v) = serde_json::from_str(&line) else {
-                break;
-            };
-            if tx.send(v).is_err() {
-                break;
-            }
+        let handoff = || -> Result<()> {
+            tx.send(json!({"kind":"handoff"}))?;
+            permission.recv_timeout(Duration::from_secs(120))?;
+            Ok(())
+        };
+        let send = |v| -> Result<()> {
+            tx.send(v)?;
+            Ok(())
+        };
+        let req = provider::Request {
+            model: &model,
+            prompt: &prompt,
+            dir: &dir,
+        };
+        let reader = BufReader::new(out);
+        let result = if codex {
+            provider::codex(req, reader, input, handoff, send)
+        } else {
+            provider::claude(req, reader, input, handoff, send)
+        };
+        if result.is_err() {
+            let _ = tx.send(V::Null);
         }
     });
-    let mut runner = Runner {
+    Ok(Runner {
         digest,
         handed: false,
+        grant,
         key,
         child,
         stream,
         start: Instant::now(),
-    };
-    policy::check(db, &runner.key, "sending", Some(&runner.digest))?;
-    writeln!(
-        runner.child.stdin.as_mut().unwrap(),
-        "{}",
-        json!({"provider":provider,"model":model,"prompt":question})
-    )?;
-    Ok(runner)
+    })
 }
 fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
     let (stage,model,p,t):(String,String,String,String)=db.query_row("select status,requested,project,task_id from analysis_run join model on id=binding_id where id=?",[key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
@@ -372,7 +374,7 @@ impl App {
                     && !r.handed
                     && status == "sending"
                     && policy::check(&tx, &r.key, "sending", Some(&r.digest)).is_ok()
-                    && writeln!(r.child.stdin.as_mut().unwrap(), "allow").is_ok()
+                    && r.grant.try_send(()).is_ok()
                 {
                     r.handed = true;
                     continue;
@@ -416,7 +418,7 @@ impl App {
                         return Ok(());
                     }
                 };
-                mark(&tx, &key, "sending", "正在连接独立适配器")?;
+                mark(&tx, &key, "sending", "正在连接模型程序")?;
                 tx.commit()?;
                 match start(
                     &self.db,
@@ -443,7 +445,8 @@ impl App {
 pub fn selection(b: &V) -> Result<(&str, &str)> {
     let provider = field(b, "provider", 20)?;
     let model = field(b, "model", 120)?;
-    if !["claude", "codex"].contains(&provider)
+    if model.starts_with('-')
+        || !["claude", "codex"].contains(&provider)
         || !model
             .bytes()
             .all(|x| x.is_ascii_alphanumeric() || b"._-".contains(&x))

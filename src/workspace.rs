@@ -1,5 +1,6 @@
 // 预览执行器只允许操作内核新建的连线布局样例。没有用户命令或仓库入口。
 use super::*;
+mod managed;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 const BEFORE: &str = "{\"card\":[10,20,120,60],\"lineY\":40}\n";
@@ -374,7 +375,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
             ],
         )?;
         check()?;
-        fs::write(wt.join("layout.json"), AFTER)?;
+        managed::apply(&owned, &j.a, &j.writer, check)?;
         check()?;
         git(&wt, &["commit", "-am", "连线绕开卡片"])?;
         clean(&wt)?;

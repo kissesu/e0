@@ -1094,10 +1094,19 @@ function save() {
 }
 let modeRequest = 0
 async function changeMode(kind: string) {
+  const request = ++modeRequest
+  // 旧输入框在目标草稿到达前不可编辑，避免新文字被迟到的读取覆盖。
+  textBox.readOnly = true
+  try {
+    return await restoreMode(kind, request)
+  } finally {
+    if (request === modeRequest) textBox.readOnly = false
+  }
+}
+async function restoreMode(kind: string, request: number) {
   const p = project,
     g = serial,
-    target = selected,
-    request = ++modeRequest
+    target = selected
   await save()
   if (
     g !== serial ||
@@ -1372,7 +1381,7 @@ el('send').onclick = async () => {
   const kind = mode(),
     value = textBox.value,
     scope = project
-  if (!value.trim() || btn.disabled) return
+  if (!value.trim() || btn.disabled || textBox.readOnly) return
   if (kind === 'goal' && !select('owner').value) {
     toast('请重新选择跟进目标的 Bot')
     return
