@@ -825,14 +825,59 @@ fn w6_queued_citation() -> Result<()> {
     })
 }
 
+fn w9_card_detail(app: &mut App, p: &str, task: &V) -> Result<String> {
+    let view = call(app, p, "read", json!({}))?;
+    let card = view["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == task["id"])
+        .expect("应能读取原卡");
+    assert_eq!(card["stage"], "done");
+    Ok(field(card, "detail", 512)?.to_owned())
+}
+
+fn w9_valid_cleanup(detail: &str, result: &str, head: &str) -> bool {
+    let short: String = head.chars().take(10).collect();
+    let prefix = format!("{result} · 已回收工作树 · 卷可用变化 ");
+    let Some(delta) = detail
+        .strip_prefix(&prefix)
+        .and_then(|s| s.strip_suffix(&format!(" · {short}")))
+    else {
+        return false;
+    };
+    delta == "未知"
+        || delta
+            .strip_suffix(" 字节")
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_some_and(|n| delta == format!("{n:+} 字节"))
+}
+
+#[test]
+fn w9_cleanup_format() {
+    let check = |delta| {
+        w9_valid_cleanup(
+            &format!("文本任务交付通过 · 已回收工作树 · 卷可用变化 {delta} · head"),
+            "文本任务交付通过",
+            "head",
+        )
+    };
+    for delta in ["未知", "+0 字节", "-32 字节"] {
+        assert!(check(delta));
+    }
+    for delta in ["未知 · 工作树已保留", "32 字节", "+32", "+032 字节"] {
+        assert!(!check(delta));
+    }
+}
+
 // 样例与双端普通任务共用同一组重放断言，拒绝后仍须能读回原回执。
-fn w9_check_replay(app: &mut App, records: &[(V, V, V, V)]) -> Result<()> {
-    for (index, (_, _, original, result)) in records.iter().enumerate() {
+fn w9_check_replay(app: &mut App, records: &[(V, V, V, V, String)]) -> Result<()> {
+    for (index, (_, _, original, result, _)) in records.iter().enumerate() {
         let mut replay = original.clone();
         replay["preview"] = json!(app.owner);
         let cached = json!({"cached":result});
         assert_eq!(app.call(&replay)?, cached);
-        for (other_index, (_, _, other, _)) in records.iter().enumerate() {
+        for (other_index, (_, _, other, _, _)) in records.iter().enumerate() {
             if index == other_index {
                 continue;
             }
@@ -858,24 +903,10 @@ fn w9_check_replay(app: &mut App, records: &[(V, V, V, V)]) -> Result<()> {
         );
         assert_eq!(app.call(&replay)?, cached);
     }
-    for (task, proof, original, _) in records {
+    for (task, proof, original, _, detail) in records {
         let p = field(original, "project", 64)?;
         assert_eq!(&call(app, p, "evidence", task.clone())?, proof);
-        let view = call(app, p, "read", json!({}))?;
-        let card = view["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|card| card["id"] == task["id"])
-            .expect("重开后应能读取原卡");
-        assert_eq!(card["stage"], "done");
-        let detail = field(card, "detail", 512)?;
-        let head = field(&proof[0], "merged", 64)?;
-        assert!(detail.contains("已回收工作树"));
-        assert_eq!(
-            detail.rsplit(" · ").next(),
-            Some(head.get(..10).unwrap_or(head))
-        );
+        assert_eq!(&w9_card_detail(app, p, task)?, detail);
     }
     Ok(())
 }
@@ -922,7 +953,9 @@ fn w9_sample_approval_replay() -> Result<()> {
         assert_eq!(proof[0]["delivery"], job.a);
         assert_eq!(proof[0]["released"], 1);
         assert_eq!(proof[0]["merged"], head);
-        records.push((task, proof, preview, reply));
+        let detail = w9_card_detail(&mut app, p, &task)?;
+        assert!(w9_valid_cleanup(&detail, "布局演练通过", head), "{detail}");
+        records.push((task, proof, preview, reply, detail));
     }
     drop(app);
     let mut app = App::open(root.0.clone())?;
@@ -1077,7 +1110,12 @@ fn w9_managed_roundtrip() -> Result<()> {
             "W9 {provider} 任务 {} 尝试 {} 候选 {} 交付 {}",
             b["id"], job.a, b["candidate"], delivered[0]["delivery"]
         );
-        records.push((task, delivered, preview, reply));
+        let detail = w9_card_detail(&mut app, p, &task)?;
+        assert!(
+            w9_valid_cleanup(&detail, "文本任务交付通过", &main),
+            "{detail}"
+        );
+        records.push((task, delivered, preview, reply, detail));
         drop(app);
         app = App::open(tmp.0.clone())?;
         app.recover_jobs()?;
