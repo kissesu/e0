@@ -1,0 +1,326 @@
+use super::*;
+
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn call(app: &mut App, p: &V, cmd: &str, b: V) -> Result<V> {
+    app.call(&json!({"project":p,"cmd":cmd,"body":b,"request":id()}))
+}
+#[test]
+fn durable_session() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let p = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"演练"}),
+    )?["id"]
+        .clone();
+    let t = call(&mut app, &p, "create", json!({"title":"会话"}))?["id"].clone();
+    let s = call(
+        &mut app,
+        &p,
+        "openSession",
+        json!({"id":t,"rev":1,"provider":"codex","model":"fixture"}),
+    )?["session"]
+        .clone();
+    let mut parts = vec![];
+    for (kind, data) in [
+        ("text", " 甲 "),
+        ("image", "ff00"),
+        ("text", "乙"),
+        ("audio", "0001"),
+        ("video", "0203"),
+    ] {
+        parts.push(
+            call(
+                &mut app,
+                &p,
+                "stagePart",
+                json!({"session":s,"kind":kind,"data":data}),
+            )?["id"]
+                .clone(),
+        );
+    }
+    let queue = json!({"project":p,"cmd":"queueMessage","request":"首条","body":{"session":s,"parts":parts}});
+    let first = app.call(&queue)?;
+    let m = &first["id"];
+    parts.reverse();
+    let edit = json!({"session":s,"id":m,"revision":1,"parts":parts});
+    call(&mut app, &p, "editMessage", edit.clone())?;
+    assert!(call(&mut app, &p, "editMessage", edit).is_err());
+    let second = call(
+        &mut app,
+        &p,
+        "queueMessage",
+        json!({"session":s,"parts":parts}),
+    )?;
+    let next = json!({"session":s,"id":second["id"],"revision":1});
+    assert!(call(&mut app, &p, "dispatchMessage", next.clone()).is_err());
+    let target = json!({"session":s,"id":m,"revision":2});
+    let sent = call(&mut app, &p, "dispatchMessage", target.clone())?;
+    drop(app);
+    let mut app = App::open(tmp.0.clone())?;
+    assert_eq!(app.call(&queue)?, first);
+    let detail = call(
+        &mut app,
+        &p,
+        "messageReceipt",
+        json!({"session":s,"request":"首条"}),
+    )?;
+    assert_eq!(detail["state"], "unknown");
+    for (key, expected) in parts.iter().zip(["0203", "0001", "乙", "ff00", " 甲 "]) {
+        assert_eq!(
+            call(&mut app, &p, "readPart", json!({"session":s,"id":key}))?["data"],
+            expected
+        );
+    }
+    assert_eq!(detail["parts"], json!(parts));
+    assert_eq!(
+        call(
+            &mut app,
+            &p,
+            "messageReceipt",
+            json!({"session":s,"request":"首条","revision":1})
+        )?["parts"],
+        queue["body"]["parts"]
+    );
+    assert!(call(&mut app, &p, "dispatchMessage", target.clone()).is_err());
+    let mut event = json!({"session":s,"id":m,"revision":2,"intent":sent["intent"],"kind":"accepted","model":"fixture","turn":"一"});
+    let mut bad = event.clone();
+    bad["intent"] = json!("旧交接");
+    assert!(call(&mut app, &p, "sessionEvent", bad).is_err());
+    call(&mut app, &p, "sessionEvent", event.clone())?;
+    let cursor = call(&mut app, &p, "read", json!({}))?["cursor"].clone();
+    event["kind"] = json!("tool");
+    event["tool"] = json!("检查");
+    for i in 0..10 {
+        event["call"] = json!(i.to_string());
+        for state in ["started", "completed"] {
+            event["state"] = json!(state);
+            event["text"] = json!(format!("记录{i}"));
+            call(&mut app, &p, "sessionEvent", event.clone())?;
+            call(&mut app, &p, "sessionEvent", event.clone())?;
+        }
+    }
+    let feed = call(&mut app, &p, "read", json!({"after":cursor}))?;
+    assert_eq!(feed["partial"], true);
+    assert_eq!(feed["feed"].as_array().unwrap().len(), 20);
+    event["kind"] = json!("final");
+    event["text"] = json!("终稿");
+    call(&mut app, &p, "sessionEvent", event)?;
+    call(&mut app, &p, "cancelMessage", next)?;
+    drop(app);
+    let mut app = App::open(tmp.0.clone())?;
+    let history = call(&mut app, &p, "sessionHistory", json!({"session":s}))?;
+    assert_eq!(history[0]["state"], "cancelled");
+    assert_eq!(history[1]["state"], "completed");
+    let detail = call(
+        &mut app,
+        &p,
+        "messageReceipt",
+        json!({"session":s,"request":"首条"}),
+    )?;
+    assert_eq!(detail["answer"], "终稿");
+    assert_eq!(detail["tools"], 10);
+    assert_eq!(detail["results"], 10);
+    assert_eq!(detail["events"], 22);
+    let facts = call(&mut app, &p, "turnEvents", json!({"session":s,"id":m}))?;
+    assert!(facts[1]["ref"].is_string());
+    assert_ne!(facts[1]["ref"], facts[2]["ref"]);
+    assert_eq!(facts[2]["event"]["text"], "记录0");
+    Ok(())
+}
+
+#[test]
+fn proof_and_pagination() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let p = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"隔离"}),
+    )?["id"]
+        .clone();
+    let t = call(&mut app, &p, "create", json!({"title":"对账"}))?["id"].clone();
+    let open = json!({"id":t,"rev":1,"provider":"claude","model":"fixture"});
+    let s = call(&mut app, &p, "openSession", open.clone())?["session"].clone();
+    let other = call(&mut app, &p, "openSession", open)?["session"].clone();
+    let staged = call(
+        &mut app,
+        &p,
+        "stagePart",
+        json!({"session":s,"kind":"text","data":" 原文 "}),
+    )?;
+    let k = &staged["id"];
+    let body = json!({"session":s,"parts":[k]});
+    assert!(
+        call(
+            &mut app,
+            &p,
+            "queueMessage",
+            json!({"session":other,"parts":[k]})
+        )
+        .is_err()
+    );
+    let msg = call(&mut app, &p, "queueMessage", body.clone())?;
+    let m = &msg["id"];
+    let target = json!({"session":s,"id":m,"revision":1});
+    let mut edit = target.clone();
+    edit["parts"] = json!([k, id()]);
+    assert!(call(&mut app, &p, "editMessage", edit).is_err());
+    let send = json!({"cmd":"dispatchMessage","project":p,"body":target,"request":id()});
+    let first = app.call(&send)?;
+    assert_eq!(app.call(&send)?["duplicate"], true);
+    let mut e = json!({"session":s,"id":m,"revision":1,"intent":first["intent"],"kind":"unknown"});
+    call(&mut app, &p, "sessionEvent", e.clone())?;
+    e["kind"] = json!("notDelivered");
+    assert!(call(&mut app, &p, "sessionEvent", e.clone()).is_err());
+    e["proof"] = json!("模拟供应商确认未接收");
+    call(&mut app, &p, "sessionEvent", e.clone())?;
+    let retry = call(&mut app, &p, "dispatchMessage", target)?;
+    assert_eq!(first["request"], retry["request"]);
+    assert_ne!(first["intent"], retry["intent"]);
+    e = json!({"session":s,"id":m,"revision":1,"intent":first["intent"],"kind":"accepted","turn":"首轮","model":"fixture"});
+    assert!(call(&mut app, &p, "sessionEvent", e.clone()).is_err());
+    e["intent"] = retry["intent"].clone();
+    call(&mut app, &p, "sessionEvent", e.clone())?;
+    e["kind"] = json!("delta");
+    e["seq"] = json!(2);
+    e["text"] = json!("分片");
+    assert!(call(&mut app, &p, "sessionEvent", e.clone()).is_err());
+    for seq in 1..=41 {
+        e["seq"] = json!(seq);
+        call(&mut app, &p, "sessionEvent", e.clone())?;
+    }
+    drop(app);
+    let mut app = App::open(tmp.0.clone())?;
+    let events = call(
+        &mut app,
+        &p,
+        "turnEvents",
+        json!({"session":s,"id":m,"after":40}),
+    )?;
+    assert_eq!(events[3]["event"]["seq"], 41);
+    assert_eq!(
+        call(&mut app, &p, "sessionHistory", json!({"session":s}))?[0]["phase"],
+        "reconciling"
+    );
+    e["kind"] = json!("final");
+    call(&mut app, &p, "sessionEvent", e)?;
+    for _ in 0..51 {
+        call(&mut app, &p, "queueMessage", body.clone())?;
+    }
+    let page = call(&mut app, &p, "sessionHistory", json!({"session":s}))?;
+    assert_eq!(page[49]["ordinal"], 3);
+    assert_eq!(
+        call(
+            &mut app,
+            &p,
+            "sessionHistory",
+            json!({"session":s,"before":3})
+        )?[1]["id"],
+        *m
+    );
+    let read = json!({"session":s,"id":k});
+    assert_eq!(
+        call(&mut app, &p, "readPart", read.clone())?["data"],
+        " 原文 "
+    );
+    let head = call(
+        &mut app,
+        &p,
+        "sessionHistory",
+        json!({"session":s,"before":3}),
+    )?[0]["id"]
+        .clone();
+    fs::write(
+        tmp.0.join(format!("part-{}", k.as_str().unwrap())),
+        " 篡改 ",
+    )?;
+    assert!(call(&mut app, &p, "readPart", read).is_err());
+    assert!(
+        call(
+            &mut app,
+            &p,
+            "dispatchMessage",
+            json!({"session":s,"id":head,"revision":1})
+        )
+        .is_err()
+    );
+    app.db.execute(
+        "insert into board_grant(project,allowed) values(?,0)",
+        [p.as_str()],
+    )?;
+    assert!(call(&mut app, &p, "turnEvents", json!({"session":s,"id":m})).is_err());
+    Ok(())
+}
+
+#[test]
+fn analysis_revisions_survive_restart() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let p = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"分析"}),
+    )?["id"]
+        .clone();
+    let t = call(&mut app, &p, "create", json!({"title":"修订"}))?["id"].clone();
+    let approved = |app: &mut App, cmd: &str, body: V, request: &str| -> Result<V> {
+        let mut req =
+            json!({"project":p,"cmd":cmd,"body":body,"request":request,"preview":app.owner});
+        let ticket = app.call(&req)?["ticket"].clone();
+        req.as_object_mut().unwrap().remove("preview");
+        req["ticket"] = ticket;
+        app.call(&req)
+    };
+    for i in 0..13 {
+        let entry = approved(
+            &mut app,
+            "ask",
+            json!({"id":t,"rev":1,"question":"初稿","provider":"codex","model":"fixture"}),
+            &i.to_string(),
+        )?;
+        if i == 0 {
+            approved(
+                &mut app,
+                "reviseQuestion",
+                json!({"id":entry["id"],"messageRev":1,"question":"改稿"}),
+                "修订",
+            )?;
+        }
+        call(&mut app, &p, "interrupt", json!({"id":entry["id"]}))?;
+    }
+    drop(app);
+    let mut app = App::open(tmp.0.clone())?;
+    let latest = call(&mut app, &p, "history", json!({"id":t}))?;
+    let older = call(
+        &mut app,
+        &p,
+        "history",
+        json!({"id":t,"before":latest[11]["id"]}),
+    )?;
+    assert_eq!(older.as_array().unwrap().len(), 1);
+    assert_eq!(older[0]["request"], "0");
+    assert_eq!(older[0]["question"], "改稿");
+    for (rev, text) in [(1, "初稿"), (2, "改稿")] {
+        let v = call(
+            &mut app,
+            &p,
+            "history",
+            json!({"id":t,"request":"0","messageRev":rev}),
+        )?;
+        assert_eq!(v[0]["question"], text);
+    }
+    Ok(())
+}

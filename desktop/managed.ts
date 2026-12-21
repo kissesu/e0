@@ -185,3 +185,48 @@ export async function runManaged(request: Scope, owner: Owner, controller: Abort
     rmSync(home, { recursive: true, force: true })
   }
 }
+
+// 演练宿主在领取交接意图后绑定唯一写者。按产生顺序持久化，失败时停止接收后续事实。
+export function sessionReceipts(
+  delivery: { session: string; id: string; revision: number; intent: string },
+  writer: { attempt: string; writer: string },
+  commit: (fact: Record<string, unknown>) => Promise<unknown>,
+  controller: AbortController,
+) {
+  const { session, id, revision, intent } = delivery
+  if (!session || !id || !intent || !Number.isSafeInteger(revision) || revision < 1)
+    throw Error('缺少本轮交接凭据')
+  const target = { session, id, revision, intent }
+  const { attempt, writer: expected } = writer
+  let turn = '',
+    seq = 0,
+    pending = 0,
+    closed = false
+  let tail = Promise.resolve()
+  return {
+    emit(event: Parameters<Owner['emit']>[0]) {
+      if (closed || event.attempt !== attempt || event.writer !== expected || pending >= 128) {
+        controller.abort()
+        throw Error('会话写者失效或待提交事件过多')
+      }
+      if (event.kind === 'accepted') turn = event.turn
+      const fact: Record<string, unknown> = {
+        ...event,
+        ...target,
+        turn,
+        seq: event.kind === 'delta' ? ++seq : undefined,
+      }
+      if (event.kind === 'final' || event.kind === 'interrupted' || event.kind === 'stopped') {
+        closed = true
+        if (!turn) fact.kind = 'unknown'
+      }
+      pending++
+      tail = tail.then(async () => {
+        await commit(fact)
+        pending--
+      })
+      void tail.catch(() => controller.abort())
+    },
+    flush: () => tail,
+  }
+}

@@ -264,3 +264,52 @@ test('Codex 隔离子进程经真实标准管道完成布局工具往返', { tim
     ['accepted', 'started', 'completed', 'final'],
   )
 })
+
+function receipts() {
+  const exports = {}
+  managed.runInNewContext({ exports, require: (name) => (name === './adapter' ? {} : require(name)) })
+  return exports.sessionReceipts
+}
+for (const provider of ['claude', 'codex']) {
+  test(provider + ' 演练回执绑定回合，按产生顺序串行提交', async (t) => {
+    const f = fixture(t, provider, 'normal')
+    assert.equal(await f.run(), 'completed')
+    const facts = []
+    const sink = receipts()(
+      { session: 's', id: 'm', revision: 2, intent: 'i' },
+      f.request,
+      async (fact) => {
+        if (fact.kind === 'accepted') await new Promise((resolve) => setImmediate(resolve))
+        facts.push(fact)
+      },
+      new AbortController(),
+    )
+    for (const event of f.events) sink.emit(event)
+    await sink.flush()
+    assert.deepEqual(
+      facts.map((x) => x.kind),
+      f.events.map((x) => x.kind),
+    )
+    assert.ok(facts.every((x) => x.turn === f.events[0].turn && x.intent === 'i' && x.revision === 2))
+    assert.throws(() => sink.emit(f.events[0]))
+  })
+}
+test('回执提交失败后停止，禁止越过缺口写入终稿', async () => {
+  const controller = new AbortController()
+  let count = 0
+  const scope = { attempt: 'a', writer: 'w' }
+  const sink = receipts()(
+    { session: 's', id: 'm', revision: 1, intent: 'i' },
+    scope,
+    async () => {
+      count++
+      throw Error('断线')
+    },
+    controller,
+  )
+  sink.emit({ ...scope, kind: 'accepted', turn: 't', model: 'fixture' })
+  sink.emit({ ...scope, kind: 'final', text: '终稿' })
+  await assert.rejects(sink.flush(), /断线/)
+  assert.equal(count, 1)
+  assert.equal(controller.signal.aborted, true)
+})

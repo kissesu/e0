@@ -66,6 +66,14 @@ pub fn enqueue(db: &Db, p: &str, b: &V, r: &str) -> Result<V> {
         "insert into message values(?1,?2,?1,?3,?3,null,?1,1,?1,'queued','skip',1)",
         params![key, p, r],
     )?;
+    db.execute(
+        "insert into message_part values(?1,?2,1,0,'text',?2)",
+        params![p, key],
+    )?;
+    db.execute(
+        "insert into chunk values(?1,'question',1,?2,?3,0,?4)",
+        params![key, r, question, now()],
+    )?;
     db.execute("insert into analysis_run(id,project,task_id,question,status,created,revision) values(?1,?2,?3,?4,'queued',?5,?6)",params![key,p,t,question,now(),rev])?;
     policy::authorize(db, &key, r)?;
     board::emit(
@@ -77,11 +85,25 @@ pub fn enqueue(db: &Db, p: &str, b: &V, r: &str) -> Result<V> {
     )?;
     Ok(json!({"id":key,"receipt":r}))
 }
-pub fn history(db: &Db, p: &str, t: &str) -> Result<V> {
+pub fn history(db: &Db, p: &str, t: &str, filter: &V) -> Result<V> {
+    let before = filter
+        .get("before")
+        .map(|_| field(filter, "before", 64))
+        .transpose()?;
+    let request = filter
+        .get("request")
+        .map(|_| field(filter, "request", 80))
+        .transpose()?;
+    if filter.get("messageRev").is_some() {
+        let rev = filter["messageRev"].as_i64().ok_or("修订无效")?;
+        return rows(db,"select json_object('id',a.id,'messageRev',c.seq,'question',c.content_ref,'receipt',c.source)
+          from analysis_run a join chunk c on c.turn_id=a.id join message m on m.message_id=a.id join request q on q.receipt_id=m.receipt_id
+          where a.project=?1 and a.task_id=?2 and q.request_id=?3 and c.stream_id='question' and c.seq=?4",params![p,t,request.ok_or("缺请求号")?,rev]);
+    }
     rows(
         db,
-        "select json_object('messageRev',(select revision from message where message_id=a.id),'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',revision) from analysis_run a join model on id=binding_id where project=?1 and task_id=?2 order by created desc limit 12",
-        params![p, t],
+        "select json_object('delivery',m.delivery_state,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and task_id=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and task_id=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
+        params![p, t, before, request],
     )
 }
 fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
@@ -453,6 +475,14 @@ pub fn revise(db: &Db, p: &str, b: &V, receipt: &str) -> Result<()> {
      return Err("排队内容已更新，请重新核对".into());
  }
     db.execute(
+        "insert into message_part values(?1,?2,?3,0,'text',?4)",
+        params![p, key, rev + 1, blob],
+    )?;
+    db.execute(
+        "insert into chunk values(?1,'question',?2,?3,?4,0,?5)",
+        params![key, rev + 1, receipt, text, now()],
+    )?;
+    db.execute(
         "update analysis_run set question=?1 where id=?2",
         params![text, key],
     )?;
@@ -535,7 +565,12 @@ mod tests {
             app.db.execute("update policy set enabled=0", [])?;
             app.pump()?;
             assert!(app.runner.is_none());
-            let entries = history(&app.db, p.as_str().unwrap(), task.as_str().unwrap())?;
+            let entries = history(
+                &app.db,
+                p.as_str().unwrap(),
+                task.as_str().unwrap(),
+                &V::Null,
+            )?;
             assert!(
                 entries.as_array().unwrap().iter().any(|e| e["id"] == key
                     && e["status"] == "cancelled"

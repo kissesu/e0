@@ -284,6 +284,10 @@ async function action(cmd: Command, body: object = {}) {
   if (p === project) await refresh()
 }
 type Analysis = {
+  request: string
+  delivery: string
+  receipt: string
+  turn?: string
   messageRev: number
   id: string
   status: string
@@ -302,9 +306,9 @@ const phases: Record<string, string> = {
   cancelled: '已取消',
   interrupted: '已中断',
 }
-async function renderHistory(t: Task, host: HTMLElement) {
+async function renderHistory(t: Task, host: HTMLElement, before?: string) {
   const origin = project
-  const entries = (await bridge.history(origin, { id: t.id })) as Analysis[]
+  const entries = (await bridge.history(origin, { id: t.id, before })) as Analysis[]
   if (!host.isConnected || selected !== t.id || origin !== project) return
   const restore = feedAnchor()
   for (const a of entries) {
@@ -321,6 +325,23 @@ async function renderHistory(t: Task, host: HTMLElement) {
       make('h3', a.question),
       make('p', a.answer),
     )
+    if (a.delivery === 'unknown') panel.append(make('p', '送达结果未知，请先核对回执，系统不会重发。'))
+    if (a.receipt)
+      panel.append(make('small', '入队收据 ' + a.receipt + (a.turn ? ' · 已接收回合 ' + a.turn : '')))
+    if (a.messageRev > 1 && a.request) {
+      let revision = a.messageRev - 1
+      const older = button('查看上一版问题', async () => {
+        const [prior] = (await bridge.history(origin, {
+          id: t.id,
+          request: a.request,
+          messageRev: revision,
+        })) as Analysis[]
+        if (!panel.isConnected || origin !== project || selected !== t.id) return
+        panel.append(make('p', prior ? '修订 ' + revision + ' · ' + prior.question : '该版本未保留原文'))
+        if (--revision === 0 || !prior) older.remove()
+      })
+      panel.append(older)
+    }
     if (a.status === 'queued') panel.append(button('编辑排队问题', () => editQuestion(t, a)))
     if (['queued', 'sending', 'accepted'].includes(a.status))
       panel.append(button('取消分析', () => action('interrupt', { id: a.id }), 'danger'))
@@ -331,7 +352,7 @@ async function renderHistory(t: Task, host: HTMLElement) {
           '请核对活动记录、授权、独立凭据及准确模型 ID。若可能已发送，先向供应商核对结果。取回后可修改并重新确认发送。',
         ),
         button('取回问题', async () => {
-          await changeMode('ask')
+          if (!(await changeMode('ask'))) return
           if (origin !== project || selected !== t.id || draftKey !== 'ask-' + t.id || mode() !== 'ask')
             return
           textBox.value = a.question
@@ -341,6 +362,13 @@ async function renderHistory(t: Task, host: HTMLElement) {
         }),
       )
     host.append(panel)
+  }
+  if (entries.length === 12) {
+    const more = button('查看更早的分析', async () => {
+      await renderHistory(t, host, entries[entries.length - 1].id)
+      more.remove()
+    })
+    host.append(more)
   }
   restore.apply()
 }
@@ -452,7 +480,7 @@ function paintFeed(reset = false) {
     if (['failed', 'done', 'blocked'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
     controls.append(
       button('分析任务', async () => {
-        await changeMode('ask')
+        if (!(await changeMode('ask'))) return
         if (!textBox.value) {
           textBox.value = '请分析这项任务的边界和验收条件。\n' + t.title
           await save()
@@ -725,11 +753,20 @@ function save() {
     })
   return pendingSave
 }
+let modeRequest = 0
 async function changeMode(kind: string) {
   const p = project,
-    g = serial
+    g = serial,
+    target = selected,
+    request = ++modeRequest
   await save()
-  if (g !== serial) return
+  if (
+    g !== serial ||
+    p !== project ||
+    request !== modeRequest ||
+    (kind === 'ask' && target !== selected)
+  )
+    return false
   if (kind === 'ask' && !selected) throw Error('请先选择任务')
   const storage = kind === 'ask' ? 'ask-' + selected : kind
   select('mode').value = kind
@@ -749,10 +786,11 @@ async function changeMode(kind: string) {
   if (
     g !== serial ||
     p !== project ||
+    request !== modeRequest ||
     kind !== mode() ||
     (kind === 'ask' && storage !== 'ask-' + selected)
   )
-    return
+    return false
   selectCitation()
   draftKey = storage
   draftRev = saved.rev
@@ -785,6 +823,7 @@ async function changeMode(kind: string) {
   el('send').textContent = config[kind][1]
   el('options').hidden = kind !== 'task'
   textBox.focus()
+  return true
 }
 async function choose(p: string) {
   await save()

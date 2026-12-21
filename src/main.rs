@@ -20,6 +20,7 @@ mod confirmation;
 mod flow;
 mod memory;
 mod policy;
+mod session;
 mod storage;
 mod submission;
 mod workspace;
@@ -154,6 +155,7 @@ impl App {
         };
         let tx = app.db.transaction()?;
         analysis::recover(&tx)?;
+        session::recover(&tx)?;
         tx.commit()?;
         app.recover_jobs()?;
         Ok(app)
@@ -186,7 +188,7 @@ impl App {
             return flow::evidence(&self.db, p, field(body, "id", 64)?);
         }
         if cmd == "history" {
-            return analysis::history(&self.db, p, field(body, "id", 64)?);
+            return analysis::history(&self.db, p, field(body, "id", 64)?, body);
         }
         if cmd == "memorySearch" {
             return memory::search(&self.db, p, body);
@@ -207,6 +209,16 @@ impl App {
             }
             return Ok(draft);
         }
+        let simulated = session::handles(cmd);
+        if simulated {
+            if self.root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
+            {
+                return Err("会话演练仅限临时实例".into());
+            }
+            if let Some(view) = session::read(&self.db, &self.root, p, cmd, body)? {
+                return Ok(view);
+            }
+        }
         let request = field(v, "request", 80)?;
         let digest = hash(body.to_string());
         let sensitive = confirmation::required(cmd, body);
@@ -217,12 +229,21 @@ impl App {
         if sensitive && !preview {
             self.pending.check(&self.db, v, false)?;
         }
-        let prior:Option<(String,String)>=self.db.query_row("select args_digest,result_ref from request where scope=?1 and target=?2 and request_id=?3 and actor_id='local'",params![p,cmd,request],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let target = if cmd == "queueMessage" {
+            format!("queueMessage:{}", field(body, "session", 64)?)
+        } else {
+            cmd.to_owned()
+        };
+        let prior:Option<(String,String)>=self.db.query_row("select args_digest,result_ref from request where scope=?1 and target=?2 and request_id=?3 and actor_id='local'",params![p,target,request],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((original, result)) = prior {
             if original != digest {
                 return Err("同一请求内容已改变".into());
             }
-            let cached: V = serde_json::from_str(&result)?;
+            let mut cached: V = serde_json::from_str(&result)?;
+            if cmd == "dispatchMessage" {
+                // 重读交接收据不再次发放发送权。
+                cached = json!({"id":cached["id"],"receipt":cached["receipt"],"duplicate":true});
+            }
             return Ok(if preview {
                 json!({"cached":cached})
             } else {
@@ -252,20 +273,24 @@ impl App {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "insert into request values(?1,?2,?3,'local',?4,?5,null,?6,null)",
-            params![receipt, self.instance, p, cmd, request, digest],
+            params![receipt, self.instance, p, target, request, digest],
         )?;
-        let result = board::command(
-            &tx,
-            p,
-            cmd,
-            body,
-            &receipt,
-            if cmd == "run" {
-                workspace::free(&self.root)?
-            } else {
-                0
-            },
-        )?;
+        let result = if simulated {
+            session::write(&tx, &self.root, p, cmd, body, &receipt, request)?
+        } else {
+            board::command(
+                &tx,
+                p,
+                cmd,
+                body,
+                &receipt,
+                if cmd == "run" {
+                    workspace::free(&self.root)?
+                } else {
+                    0
+                },
+            )?
+        };
         tx.execute(
             "update request set result_ref=?1 where receipt_id=?2",
             params![result.to_string(), receipt],
@@ -562,3 +587,6 @@ mod recovery_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod session_tests;
