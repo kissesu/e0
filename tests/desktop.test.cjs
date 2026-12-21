@@ -481,3 +481,74 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
     }
   }
 })
+
+test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { timeout: 30000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-vision-'))
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('tests/vision.cjs')],
+    timeout: 10000,
+  })
+  const page = await app.firstWindow({ timeout: 5000 })
+  page.setDefaultTimeout(4000)
+  // Playwright 会模拟页面焦点，授权和失焦都以主进程的原生窗口为准。
+  const waitForFocus = (target) =>
+    app.evaluate(async (_, target) => {
+      const end = Date.now() + 4000
+      while (Date.now() < end) {
+        const win = globalThis.exercise?.win
+        if (win?.isFocused() && target === '样例') return
+        if (win && !win.isFocused() && globalThis.other?.isFocused() && target === '对照') return
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      throw Error(target + '窗口未获得原生焦点')
+    }, target)
+  await waitForFocus('样例')
+  const grant = () => app.evaluate(() => globalThis.exercise.grant())
+  const capture = (token) => app.evaluate((_, token) => globalThis.exercise.capture(token), token)
+  await assert.rejects(capture(0), /未授权/)
+  const first = await grant()
+  const before = await capture(first)
+  assert.equal(before.upperCovered, true)
+  assert.equal(before.lowerCovered, false)
+  await page.evaluate(() => window.scrollTo(0, 16))
+  await page.waitForFunction(() => window.scrollY === 16)
+  await assert.rejects(capture(first), /改变|失效/)
+  const second = await grant()
+  assert.equal((await capture(second)).lowerCovered, false)
+  await app.evaluate(() => globalThis.exercise.win.webContents.setZoomFactor(1.25))
+  await page.waitForFunction(() => window.innerWidth < 420)
+  await assert.rejects(capture(second), /改变|失效/)
+  const third = await grant()
+  assert.equal((await capture(third)).upperCovered, true)
+  await page.mouse.click(45, 45)
+  await assert.rejects(capture(third), /失效|改变/)
+  await page.evaluate(() => {
+    document.querySelector('article').style.height = '154px'
+    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  })
+  assert.equal((await capture(await grant())).lowerCovered, true)
+  const last = await grant()
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.other = new BrowserWindow({ width: 300, height: 220 })
+    globalThis.other.focus()
+  })
+  await waitForFocus('对照')
+  await assert.rejects(capture(last), /失效/)
+  await app.evaluate(() => globalThis.exercise.win.focus())
+  await waitForFocus('样例')
+  await assert.rejects(capture(last), /失效/)
+  const closing = await grant()
+  await app.evaluate(() => globalThis.exercise.win.destroy())
+  await assert.rejects(capture(closing), /失效/)
+})

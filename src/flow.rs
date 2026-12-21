@@ -335,6 +335,20 @@ fn system_receipt(db: &Db, p: &str, t: &str) -> Result<String> {
     )?;
     Ok(r)
 }
+// 同一卡片、范围和验收条件共享首次尝试及两次返工，改标题或重开不重置。
+const REPAIR_LIMIT: &str = "(select count(*) from attempt a
+ join operation o using(attempt_id)
+ join revision r using(project_id,task_id,revision)
+ join revision h on h.project_id=t.project_id and h.task_id=t.task_id and h.revision=t.head_rev
+ where a.project_id=t.project_id and a.task_id=t.task_id and o.stage='failed'
+ and r.scope=h.scope and r.acceptance=h.acceptance)>=3";
+pub(super) const REPAIR_STOP: &str =
+    "同一范围与验收条件已失败三次，停止返工。请核对证据，修改任务范围或验收条件后再列为待办";
+pub(super) fn repair_exhausted(db: &Db, p: &str, t: &str) -> Result<bool> {
+    Ok(db.query_row(
+        &format!("select exists(select 1 from task t where t.project_id=? and t.task_id=? and {REPAIR_LIMIT})"),
+        params![p,t],|r|r.get(0))?)
+}
 const AVAILABLE:&str="select t.project_id,t.task_id,t.head_rev,e.protected from task t join exercise e on t.task_id=e.task_id and t.project_id=e.project join control k using(project_id)
 where k.control_rev=(select max(control_rev) from control where project_id=t.project_id) and k.paused=0 and t.status='ready'
 and (with recursive required(id) as (
@@ -387,7 +401,7 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
     }
     let room = PROJECT - COST;
     let query = format!(
-        "{AVAILABLE} and (select coalesce(sum(bytes),0) from reservation where project_id=t.project_id)<={room} and ((?1 is null and k.pilot_enabled=1) or (t.project_id=?1 and t.task_id=?2)) order by t.priority desc,t.rowid limit 1"
+        "{AVAILABLE} and not {REPAIR_LIMIT} and (select coalesce(sum(bytes),0) from reservation where project_id=t.project_id)<={room} and ((?1 is null and k.pilot_enabled=1) or (t.project_id=?1 and t.task_id=?2)) order by t.priority desc,t.rowid limit 1"
     );
     let hit = db
         .query_row(
@@ -404,7 +418,10 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
         )
         .optional()?;
     let Some((p, t, rev, risk)) = hit else {
-        if target.is_some() {
+        if let Some((p, t)) = target {
+            if repair_exhausted(db, p, t)? {
+                return Err(REPAIR_STOP.into());
+            }
             return Err(
                 "仅可启动无阻塞依赖的待办演练，请核对项目暂停、前置交付与基线（最多 32 项）".into(),
             );
@@ -1628,6 +1645,63 @@ mod confirmation_tests {
         }
         Ok(())
     }
+    #[test]
+    fn p4_repair_limit_and_late_review() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let t = f1_candidate(app, p)?;
+            let first = jobs(&app.db)?.remove(0);
+            let pass = json!({"base":"base","head":"head","files":1,"verdict":"pass"});
+            for rev in 1..=3 {
+                let review = jobs(&app.db)?.remove(0);
+                assert_eq!(review.stage, "review");
+                if rev > 1 {
+                    assert_ne!(first.c, review.c);
+                    apply(&app.db, &first, &pass, &app.build)?;
+                    assert_eq!(jobs(&app.db)?[0].stage, "review");
+                }
+                apply(&app.db, &review, &pass, &app.build)?;
+                let test = jobs(&app.db)?.remove(0);
+                apply(
+                    &app.db,
+                    &test,
+                    &json!({"base":"base","head":"head","before":true,"after":true}),
+                    &app.build,
+                )?;
+                f1_confirm(app, p, "reopen", json!({"id":t,"rev":rev}))?;
+                let run = call(app, p, "run", json!({"id":t}));
+                if rev == 3 {
+                    assert!(run.unwrap_err().to_string().contains("停止返工"));
+                } else {
+                    run?;
+                    apply(&app.db, &jobs(&app.db)?[0], &pass, &app.build)?;
+                }
+            }
+            assert_eq!(
+                count(&app.db, "select count(*) from review where verdict='pass'"),
+                3
+            );
+            assert_eq!(count(&app.db, "select count(*) from delivery"), 0);
+            call(app, p, "edit", json!({"id":t,"rev":4,"title":"只改名"}))?;
+            call(app, p, "ready", json!({"id":t,"rev":5}))?;
+            assert!(call(app, p, "run", json!({"id":t})).is_err());
+            call(
+                app,
+                p,
+                "edit",
+                json!({"id":t,"rev":5,"title":"补验","acceptance":"检查完整连线"}),
+            )?;
+            call(app, p, "ready", json!({"id":t,"rev":6}))?;
+            call(app, p, "pause", json!({"rev":1,"enabled":true}))?;
+            assert!(call(app, p, "run", json!({"id":t})).is_err());
+            apply(&app.db, &first, &pass, &app.build)?;
+            assert!(jobs(&app.db)?.is_empty());
+            f1_confirm(app, p, "pause", json!({"rev":2,"enabled":false}))?;
+            call(app, p, "run", json!({"id":t}))?;
+            assert_eq!(jobs(&app.db)?[0].stage, "prepare");
+            Ok(())
+        })
+    }
+
     #[test]
     fn f1_failed_test_never_merges() -> Result<()> {
         dependency_scenario(|app, p| {

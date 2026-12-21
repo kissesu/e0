@@ -323,7 +323,9 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 p,
                 t,
                 "ready",
-                if pending {
+                if pending && flow::repair_exhausted(db, p, t)? {
+                    flow::REPAIR_STOP
+                } else if pending {
                     "返工待发送 · 可修改任务或开始演练，接收后重新复核"
                 } else {
                     "已列为待办，派发前将核对依赖"
