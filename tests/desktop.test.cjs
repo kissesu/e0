@@ -676,3 +676,140 @@ test('W8 从测试安装清单打开空窗口，核对组件、双通道和回�
   assert.match(await panel.innerText(), /本人拒绝[\s\S]*已回退至稳定版 2/)
   assert.equal(await panel.locator('button').count(), 0)
 })
+
+for (const provider of ['codex', 'claude']) {
+  test('W9 组装版普通任务交付与重载 · ' + provider, { timeout: 90000 }, async (t) => {
+    const fs = require('node:fs')
+    const tmp = fs.realpathSync(require('./client.cjs').temp())
+    let app
+    t.after(async () => {
+      try {
+        await app?.close()
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+    const resources = path.join(tmp, 'Resources')
+    const mock = path.join(tmp, 'mock')
+    const repo = path.join(tmp, 'repo')
+    for (const dir of [resources, mock, repo]) fs.mkdirSync(dir)
+    const executablePath = require('electron')
+    fs.symlinkSync(path.dirname(executablePath), path.join(tmp, 'MacOS'), 'dir')
+    require('../desktop/stage.cjs').stage(
+      resources,
+      path.resolve('target/debug/rotad'),
+      path.resolve('dist'),
+    )
+    require('./provider.cjs').fixture(mock, provider)
+    const git = (...args) =>
+      require('node:child_process')
+        .execFileSync(
+          '/usr/bin/git',
+          [
+            '-c',
+            'user.name=Rota',
+            '-c',
+            'user.email=test@localhost',
+            '-c',
+            'core.hooksPath=/dev/null',
+            ...args,
+          ],
+          {
+            cwd: repo,
+            env: { HOME: tmp, PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' },
+            encoding: 'utf8',
+          },
+        )
+        .trim()
+    git('init', '-b', 'main')
+    fs.writeFileSync(path.join(repo, 'task.txt'), '普通文件')
+    git('add', 'task.txt')
+    git('commit', '-m', '隔离基线')
+    app = await _electron.launch({
+      executablePath,
+      cwd: tmp,
+      args: [path.join(resources, 'app'), '--isolated'],
+      env: {
+        HOME: tmp,
+        TMPDIR: tmp,
+        PATH: mock,
+        [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']: 'fixture-not-a-credential',
+      },
+      timeout: 14000,
+    })
+    await app.evaluate(({ dialog }) => {
+      let first = true
+      dialog.showMessageBox = async () => {
+        const response = first ? 0 : 2
+        first = false
+        return { response }
+      }
+    })
+    const page = await app.firstWindow()
+    page.setDefaultTimeout(20000)
+    const click = (name) => page.getByRole('button', { name, exact: true }).click()
+    await page.getByText('本机服务已连接').waitFor()
+    await page.fill('#name', '普通交付')
+    await click('创建项目')
+    await page.locator('.blank').waitFor()
+    const bot = provider === 'claude'
+    if (bot) {
+      await click('启用 Bot')
+      await click('添加目标')
+    }
+    await page.fill('#text', '补充操作说明')
+    await click(bot ? '确认目标' : '创建任务')
+    if (bot) await click('采用')
+    await page.locator('#board .card').click()
+    await click('修改任务')
+    await page.fill('#editScope', 'task.txt')
+    await page.fill('#editAcceptance', '增加一段')
+    await click('保存修订')
+    await page.locator('#editor').waitFor({ state: 'hidden' })
+    await click('列为待办')
+    await page.getByPlaceholder(/TMPDIR 内临时/).fill(repo)
+    await click('绑定项目仓库与基线')
+    await page.locator('#toast', { hasText: '已拒绝操作' }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '准备独占工作树' }).count(), 0)
+    await page.getByPlaceholder(/TMPDIR 内临时/).fill(repo)
+    await click('绑定项目仓库与基线')
+    await click('准备独占工作树')
+    const choose = async (hint, model) => {
+      const input = page.getByPlaceholder(hint)
+      await input.locator('xpath=preceding-sibling::select[1]').selectOption(provider)
+      await input.fill(model)
+    }
+    await choose(/单卡执行模型/, 'fixture')
+    await click('确认受管执行')
+    await choose(/独立复核模型/, 'review-pass')
+    await click('确认独立复核')
+    await click('批准合入与签收')
+    await page.locator('#filters button', { hasText: /已交付\s*1/ }).waitFor()
+    await page.locator('#board .card').waitFor({ state: 'hidden' })
+    await page.locator('#filters button', { hasText: '已交付' }).click()
+    await page.locator('#board .card', { hasText: '已交付' }).click()
+    await page.getByText('查看受管执行证据', { exact: true }).click()
+    await page.getByText('已回收工作树', { exact: true }).waitFor()
+    const receipt = await page.getByText(/^交付回执 · /).innerText()
+    const ids = await page.getByText(/^尝试号 · /).innerText()
+    assert.match(ids, /^尝试号 · \S+ · 候选号 · \S+$/)
+    await page.reload()
+    await page.locator('#filters button', { hasText: '已交付' }).click()
+    await page.locator('#board .card', { hasText: '已交付' }).click()
+    await page.getByText('查看受管执行证据', { exact: true }).click()
+    const proof = page.locator('#feed details').filter({ hasText: receipt })
+    await proof.getByText('已回收工作树', { exact: true }).waitFor()
+    const text = await proof.innerText()
+    for (const value of [
+      ids,
+      provider + ' · 请求 fixture · 实报 fixture',
+      provider + ' / review-pass',
+      '文本追加测试通过',
+      git('rev-parse', 'HEAD'),
+      '生效版本效果待验证',
+    ])
+      assert.ok(text.includes(value), value)
+    assert.equal(git('rev-list', '--count', 'HEAD'), '2')
+    assert.equal(git('worktree', 'list', '--porcelain').split('worktree ').length, 2)
+  })
+}

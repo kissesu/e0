@@ -824,3 +824,148 @@ fn w6_queued_citation() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "由 managed.test.cjs 注入单一离线供应商"]
+fn w9_managed_roundtrip() -> Result<()> {
+    let provider = env::var("ROTA_TEST_PROVIDER")?;
+    let key = match provider.as_str() {
+        "codex" => "OPENAI_API_KEY",
+        "claude" => "ANTHROPIC_API_KEY",
+        _ => return Err("缺少模拟供应商".into()),
+    };
+    assert_eq!(env::var(key)?, "fixture-not-a-credential");
+    let bin = PathBuf::from(env::var("PATH")?).canonicalize()?;
+    assert_eq!(
+        bin.parent(),
+        Some(env::temp_dir().canonicalize()?.as_path())
+    );
+    assert!(bin.join(&provider).is_file());
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let repo = repository()?;
+    let mut app = App::open(tmp.0.clone())?;
+    assert_eq!(count(&app.db, "select count(*) from task"), 0);
+    let project = call(&mut app, "global", "project", json!({"name":"双路径"}))?;
+    let p = field(&project, "id", 64)?;
+    f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    let mut records = Vec::new();
+    for bot in [false, true] {
+        let mut b = if bot {
+            call(&mut app, p, "bot", json!({"enabled":true}))?;
+            call(&mut app, p, "goal", json!({"text":"补充操作说明"}))?;
+            research::observe(&app.db, now())?;
+            let proposal = call(&mut app, p, "read", json!({}))?["proposals"][0]["id"].clone();
+            let body = json!({"id":proposal});
+            let card = call(&mut app, p, "adopt", body.clone())?;
+            assert!(call(&mut app, p, "adopt", body).is_err());
+            call(
+                &mut app,
+                p,
+                "edit",
+                json!({"id":card["id"],"rev":1,"title":"补充操作说明","scope":"task.txt","acceptance":"增加一段"}),
+            )?;
+            let task = json!({"id":card["id"],"rev":2});
+            call(&mut app, p, "ready", task.clone())?;
+            task
+        } else {
+            ordinary(&mut app, p)?
+        };
+        let task = json!({"id":b["id"]});
+        f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+        drain_workers(&mut app)?;
+        let job = jobs(&app.db)?.remove(0);
+        assert_eq!(job.stage, "workspace");
+        b["attempt"] = json!(job.a);
+        b["provider"] = json!(provider);
+        b["model"] = json!("fixture");
+        f1_confirm(&mut app, p, "executeTask", b.clone())?;
+        drain_workers(&mut app)?;
+        b["candidate"] = call(&mut app, p, "evidence", task.clone())?[0]["candidate"].clone();
+        assert!(b["candidate"].is_string());
+        b["model"] = json!("review-pass");
+        f1_confirm(&mut app, p, "reviewTask", b.clone())?;
+        for _ in 0..600 {
+            app.pump()?;
+            app.tick()?;
+            if count(
+                &app.db,
+                "select count(*) from operation where stage='checking'",
+            ) == 0
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let proof = call(&mut app, p, "evidence", task.clone())?;
+        assert_eq!(proof[0]["tested"], "pass");
+        assert_eq!(proof[0]["reviewProof"]["provider"], provider);
+        assert_eq!(
+            proof[0]["textEvidence"]["binding"],
+            proof[0]["reviewProof"]["binding"]
+        );
+        assert_eq!(proof[0]["execution"]["provider"], provider);
+        assert_eq!(proof[0]["execution"]["actual"], "fixture");
+        assert_eq!(proof[0]["reviewProof"]["model"], "review-pass");
+        assert!(proof[0]["reviewProof"]["binding"].is_string());
+        let b =
+            json!({"id":b["id"],"rev":b["rev"],"attempt":b["attempt"],"candidate":b["candidate"]});
+        let request = id();
+        let mut preview =
+            json!({"project":p,"cmd":"approve","body":b,"request":request,"preview":app.owner});
+        let ticket = app.call(&preview)?["ticket"].clone();
+        let reply = app.call(
+            &json!({"project":p,"cmd":"approve","body":b,"request":request,"ticket":ticket}),
+        )?;
+        drain_workers(&mut app)?;
+        assert!(!tmp.0.join(&job.a).join("worker").exists());
+        let delivered = call(&mut app, p, "evidence", task.clone())?;
+        assert_eq!(delivered[0]["released"], 1);
+        assert!(delivered[0]["delivery"].is_string());
+        assert_eq!(
+            delivered[0]["merged"],
+            workspace::git(&repo.0, &["rev-parse", "HEAD"])?
+        );
+        assert_eq!(delivered[0]["merged"], proof[0]["head"]);
+        assert_eq!(delivered[0]["effect"], "生效版本效果待验证");
+        assert_eq!(delivered[0]["verification"].is_string(), bot);
+        eprintln!(
+            "W9 {provider} 任务 {} 尝试 {} 候选 {} 交付 {}",
+            b["id"], job.a, b["candidate"], delivered[0]["delivery"]
+        );
+        records.push((task, delivered));
+        drop(app);
+        app = App::open(tmp.0.clone())?;
+        app.recover_jobs()?;
+        preview["preview"] = json!(app.owner);
+        assert_eq!(app.call(&preview)?["cached"], reply);
+        preview["body"]["candidate"] = json!("changed");
+        assert!(app.call(&preview).is_err());
+        assert_eq!(
+            count(&app.db, "select count(*) from control where pilot_enabled"),
+            0
+        );
+        assert_eq!(
+            count(&app.db, "select count(*) from delivery") as usize,
+            records.len()
+        );
+        assert_eq!(count(&app.db, "select count(*) from reservation"), 0);
+        for (task, proof) in &records {
+            assert_eq!(&call(&mut app, p, "evidence", task.clone())?, proof);
+        }
+    }
+    assert_eq!(
+        count(
+            &app.db,
+            "select count(*) from verification where result='pending'"
+        ),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("task.txt"))?
+            .matches("受管候选")
+            .count(),
+        2
+    );
+    Ok(())
+}

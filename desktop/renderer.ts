@@ -2052,6 +2052,10 @@ function evidence(t: Task) {
       for (const v of records) {
         const part = make('section')
         part.append(make('h3', '修订 ' + v.revision + ' · ' + labels[v.stage]))
+        if (t.exercise === null)
+          part.append(
+            make('p', '尝试号 · ' + v.attempt + (v.candidate ? ' · 候选号 · ' + v.candidate : '')),
+          )
         if (v.vision) part.append(make('p', v.vision))
         if (v.head)
           part.append(make('p', v.scope + ' · ' + v.base?.slice(0, 9) + ' → ' + v.head.slice(0, 9)))

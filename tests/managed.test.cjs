@@ -106,7 +106,7 @@ test('官方 Claude Agent SDK 在隔离环境通过受管工具向宿主申请�
 })
 
 for (const provider of ['codex', 'claude'])
-  test(provider + ' Rust 受管回合与临时库闭环', { timeout: 120000 }, () => {
+  test(provider + ' Rust 受管回合与临时库闭环', { timeout: 240000 }, () => {
     const { execFileSync } = require('node:child_process')
     const output = execFileSync(
       'cargo',
