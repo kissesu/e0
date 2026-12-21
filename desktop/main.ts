@@ -248,6 +248,7 @@ const commands = new Set([
         'openSession',
         'stagePart',
         'queueMessage',
+        'turnEvents',
         'sessionHistory',
         'messageReceipt',
         'readPart',
@@ -418,7 +419,7 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       cmd === 'bindRepository'
         ? ['path']
         : cmd === 'executeTask'
-          ? ['id', 'rev', 'attempt', 'provider', 'model']
+          ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source']
           : cmd === 'prepareTask'
             ? ['id', 'rev']
             : ['pilot', 'pause'].includes(cmd)

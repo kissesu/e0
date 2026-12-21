@@ -219,6 +219,16 @@ test('混合粘贴保留文本和媒体顺序，超限整批拒绝', async () =>
     JSON.parse(JSON.stringify(await run('clipboardParts(clip)'))).map((x) => x.kind + ':' + x.data),
     ['image:00ff', 'text:说明', 'audio:00ff', 'video:00ff'],
   )
+  run(`isolatedWindow=true;selected='t';tasks.set('t',{id:'t',rev:1,stage:'workspace',attempt:'a'})
+  select('mode').value='executeTask';draftKey='run-a';inp('model').value='fixture';select('provider').value='codex'
+  textBox.value='甲乙';textBox.selectionStart=textBox.selectionEnd=1
+  document.querySelector=()=>null
+  let pasted=[]
+  composeFixture=async(t,parts)=>{pasted=parts}
+  textBox.onpaste({clipboardData:clip,preventDefault(){}})`)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(run("pasted.map(x=>x.data).join(',')"), '甲,00ff,说明,00ff,00ff,乙')
+  assert.equal(run('textBox.value'), '甲乙')
   await assert.rejects(run("clipboardParts({...clip,items:[file('audio/wav',30001)]})"), /30000/)
 })
 test('等你决定只列审批，模拟启动观察暂停、等待、执行、收起和停止', () => {
@@ -308,4 +318,50 @@ test('P3 模拟页面按来源拆开，原卡修订变化后撤下确认关联�
   run("tasks.get('t').rev=2; controls.clear(); paintFeed(true)")
   assert.equal(run("controls.has('确认关联') || controls.has('采用')"), false)
   assert.ok(run("controls.has('关联提案已过期，请重新选择原卡')"))
+})
+
+test('W3 受管正文断线补读，错轮不推进，重载从持久事实恢复终稿', async () => {
+  const requests = []
+  let fail = true
+  const events = ['accepted', 'tool', 'delta', 'tool', 'final'].map((kind, i) => ({
+    seq: i + 1,
+    event: {
+      kind,
+      turn: 'r',
+      tool: 'append_text',
+      call: 'c',
+      state: i === 1 ? 'started' : 'completed',
+      text: i === 2 ? '草稿' : '终稿',
+    },
+  }))
+  const run = page({
+    turnEvents: async (p, { session, id, after }) => {
+      assert.equal(p, 'p')
+      assert.equal(session, 's')
+      assert.equal(id, 'm')
+      requests.push(after)
+      if (!after && fail) return events.slice(0, 3)
+      if (fail) {
+        fail = false
+        return [{ seq: 4, event: { kind: 'delta', text: '误入', turn: 'old' } }]
+      }
+      return events.slice(after)
+    },
+  })
+  run(`project='p';document.createElement=()=>({children:[],append(...xs){this.children.push(...xs)},isConnected:true})
+  const target={session:'s',id:'m',phase:'accepted'}
+  let host=managedReader(target)`)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  await tick()
+  assert.equal(run('host.children[2].textContent'), '草稿')
+  await run('activeReader.refresh()')
+  assert.match(run('host.children[0].textContent'), /回合不符/)
+  assert.equal(run('host.children[2].textContent'), '草稿')
+  await run('activeReader.refresh()')
+  assert.equal(run('host.children[2].textContent'), '终稿')
+  assert.equal(run('host.children[1].children.length'), 2)
+  run('serial++;host=managedReader(target)')
+  await tick()
+  assert.equal(run('host.children[2].textContent'), '终稿')
+  assert.deepEqual(requests, [0, 3, 3, 0])
 })

@@ -22,7 +22,7 @@ impl App {
         let target = field(body, "target", 32)?;
         if !matches!(
             target,
-            "project" | "create" | "ask" | "note" | "goal" | "remember"
+            "project" | "create" | "executeTask" | "ask" | "note" | "goal" | "remember"
         ) || (project == "global") != (target == "project")
         {
             return Err("提交范围无效".into());
@@ -51,6 +51,13 @@ impl App {
                     "priority":args["priority"],"parent":args["parent"],"deps":args["deps"],
                     "exercise":args["exercise"],"protected":args["protected"]
                 }),
+            ),
+            "executeTask" => (
+                json!([
+                    format!("run-{}", field(args, "attempt", 64)?),
+                    args["supplement"]
+                ]),
+                json!({"model":args["model"],"provider":args["provider"]}),
             ),
             "ask" => (
                 json!([format!("ask-{}", field(args, "id", 64)?), args["question"]]),
@@ -112,6 +119,13 @@ mod tests {
         );
         assert_eq!(app.call(&key)?, first);
 
+        let attempt = id();
+        let managed = reserve(
+            &p,
+            "executeTask",
+            &json!({"id":task["id"],"attempt":attempt,"supplement":"执行补充","model":"fixture","provider":"codex"}),
+        );
+        let managed_key = app.call(&managed)?;
         let question = json!({"id":task["id"],"rev":1,"provider":"codex","model":"fixture","question":"合成问题"});
         let ask = reserve(&p, "ask", &question);
         let request = app.call(&ask)?;
@@ -126,6 +140,12 @@ mod tests {
 
         let mut app = App::open(dir.0.clone())?;
         for (mode, text, option, expected) in [
+            (
+                format!("run-{attempt}"),
+                "执行补充",
+                "model",
+                json!("fixture"),
+            ),
             ("task".to_string(), "同名卡", "priority", json!(3)),
             (
                 format!("ask-{}", task["id"].as_str().unwrap()),
@@ -143,6 +163,7 @@ mod tests {
         assert_eq!(app.call(&key)?, first);
         assert_eq!(app.call(&create)?, task);
         assert_eq!(app.call(&reserve(&q, "create", &args))?, other);
+        assert_eq!(app.call(&managed)?, managed_key);
         assert_eq!(app.call(&ask)?, request);
         preview["preview"] = json!(app.owner);
         assert_eq!(app.call(&preview)?["cached"], sent);

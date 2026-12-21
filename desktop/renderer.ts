@@ -23,6 +23,7 @@ type Task = {
   priority: number
   status: string
   stage: string
+  managed?: { session: string; id: string; phase: string }
   detail: string
   changed: number
   bot: string | null
@@ -35,6 +36,7 @@ type Task = {
 type Feed = { id: string; type: string; text: string; time: number; target: string }
 type View = {
   profile: { provider: string | null; model: string | null; rev: number }
+  progress?: Pick<Task, 'id' | 'changed' | 'detail'>[]
   partial?: boolean
   cursor: string
   previous: string | null
@@ -84,6 +86,7 @@ type Command =
   | 'openSession'
   | 'stagePart'
   | 'queueMessage'
+  | 'turnEvents'
   | 'sessionHistory'
   | 'messageReceipt'
   | 'readPart'
@@ -226,7 +229,7 @@ const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
 const numberOf = (n: number) => 'R2-' + String(n).padStart(3, '0')
 const waitingDecision = (t: Task) => ['permit', 'approve', 'accept'].includes(t.stage)
 async function openCard(t: Task) {
-  if (mode() === 'ask' && selected !== t.id && !(await changeMode('task'))) return
+  if (targeted(mode()) && selected !== t.id && !(await changeMode('task'))) return
   if (tasks.get(t.id) !== t) return
   selected = t.id
   paintBoard()
@@ -526,12 +529,75 @@ async function refreshHistory(t: Task, host: HTMLElement) {
     delete host.dataset.loading
   }
 }
+type ManagedFact = {
+  seq: number
+  event: { kind: string; turn?: string; text?: string; tool?: string; call?: string; state?: string }
+}
+function managedReader(target: NonNullable<Task['managed']>) {
+  const key = JSON.stringify([serial, project, target])
+  if (activeReader?.key === key) {
+    activeReader.refresh()
+    return activeReader.host
+  }
+  const p = project,
+    g = serial,
+    host = make('section'),
+    status = make('small', '正在补读受管回合'),
+    body = make('p'),
+    tools = make('div')
+  let after = 0,
+    running = false,
+    again = false,
+    turn: string | undefined
+  const valid = () => g === serial && project === p && host.isConnected && activeReader?.host === host
+  async function refresh() {
+    if (running) {
+      again = true
+      return
+    }
+    running = true
+    try {
+      do {
+        again = false
+        const page = (await bridge.turnEvents(p, { ...target, after })) as ManagedFact[]
+        if (!valid()) return
+        for (const { seq, event: e } of page) {
+          if (seq !== after + 1 || (turn && e.turn !== turn)) throw Error('回合不符或分片缺失')
+          if (e.kind === 'accepted') turn = e.turn
+          if (e.kind === 'tool') tools.append(make('p', e.tool + ' · ' + e.call + ' · ' + e.state))
+          if (e.kind === 'delta') body.textContent += e.text ?? ''
+          if (e.kind === 'final') body.textContent = e.text ?? ''
+          status.textContent =
+            e.kind === 'final'
+              ? '终稿已提交'
+              : ['unknown', 'interrupted', 'stopped'].includes(e.kind)
+                ? '待核对，禁止重发'
+                : '受管回合 · ' + (turn ?? '正在交接')
+          after = seq
+        }
+        if (page.length === 40) again = true
+      } while (again)
+      if (['unknown', 'reconciling'].includes(target.phase)) status.textContent = '待核对，禁止重发'
+      else if (!after) status.textContent = '等待交接回执'
+    } catch (error) {
+      if (valid()) status.textContent = String(error)
+    } finally {
+      running = false
+    }
+  }
+  host.append(status, tools, body, button('补读回执', refresh))
+  activeReader = { key, host, refresh }
+  void refresh()
+  return host
+}
+let activeReader: { key: string; host: HTMLElement; refresh: () => Promise<void> } | undefined
 function paintFeed(reset = false) {
   if (!data) return
   const feed = el('feed'),
     anchor = feedAnchor()
   const t = tasks.get(selected)
   el('askOption').hidden = !t
+  el('executeOption').hidden = !isolatedWindow || t?.stage !== 'workspace'
   el('exit').hidden = !t
   el('sideTitle').textContent = t ? numberOf(t.n) : '实时动态'
   const existing = !reset && t ? feed.querySelector<HTMLElement>('.thread') : null
@@ -612,6 +678,7 @@ function paintFeed(reset = false) {
         )
       } else panel.append(make('p', '普通任务可规划和跟踪。'))
     }
+    let execute: ((extra: object) => Promise<void>) | undefined
     if (isolatedWindow && t.stage === 'workspace') {
       const provider = document.createElement('select')
       for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
@@ -629,15 +696,15 @@ function paintFeed(reset = false) {
         provider,
         model,
       )
+      execute = (extra) =>
+        action('executeTask', {
+          ...target,
+          ...extra,
+          ...(model.value.trim() ? { provider: provider.value, model: model.value.trim() } : {}),
+        })
       controls.append(
-        button('确认受管执行', () =>
-          action(
-            'executeTask',
-            model.value.trim()
-              ? { ...target, provider: provider.value, model: model.value.trim() }
-              : target,
-          ),
-        ),
+        button('确认受管执行', () => execute!({})),
+        button('在底部补充执行要求', () => changeMode('executeTask')),
       )
     }
     if (t.stage === 'permit') controls.append(op('仅允许测试', 'permit'))
@@ -665,9 +732,10 @@ function paintFeed(reset = false) {
         }
       }),
     )
-    if (isolatedWindow) controls.append(button('混合消息演练', () => composeFixture(t)))
+    if (isolatedWindow) controls.append(button('混合消息演练', () => composeFixture(t, [], execute)))
     const thread = existing ?? make('div', '', 'thread')
     panel.append(controls)
+    if (isolatedWindow && t.managed) panel.append(managedReader(t.managed))
     if (t.exercise === null && ['executing', 'candidate', 'isolated'].includes(t.stage))
       panel.append(evidence(t))
     if (t.exercise !== null && (t.rev > 1 || (t.stage !== 'pending' && t.stage !== 'ready')))
@@ -1052,6 +1120,11 @@ async function refresh() {
         const affectsFeed = !selected || res.feed.some((x) => x.target === selected)
         if (!res.reset) res.feed = mergeFeed(res.feed, data?.feed ?? [], feedAnchor().id)
         if (res.partial && data) {
+          for (const row of res.progress ?? []) {
+            const task = tasks.get(row.id)
+            if (task?.stage === 'executing') Object.assign(task, row)
+          }
+          if (res.progress?.length) updateProgress()
           data.feed = res.feed
           data.cursor = res.cursor
           if (affectsFeed) paintFeed()
@@ -1148,6 +1221,14 @@ function save() {
   return pendingSave
 }
 let modeRequest = 0
+function targeted(kind: string) {
+  return kind === 'ask' || kind === 'executeTask'
+}
+function modeKey(kind: string) {
+  if (kind === 'ask') return 'ask-' + selected
+  if (kind === 'executeTask') return 'run-' + tasks.get(selected)?.attempt
+  return kind
+}
 async function changeMode(kind: string) {
   const request = ++modeRequest
   // 旧输入框在目标草稿到达前不可编辑，避免新文字被迟到的读取覆盖。
@@ -1167,11 +1248,16 @@ async function restoreMode(kind: string, request: number) {
     g !== serial ||
     p !== project ||
     request !== modeRequest ||
-    (kind === 'ask' && target !== selected)
+    (targeted(kind) && target !== selected)
   )
     return false
   if (kind === 'ask' && !selected) throw Error('请先选择任务')
-  const storage = kind === 'ask' ? 'ask-' + selected : kind
+  if (
+    kind === 'executeTask' &&
+    (!isolatedWindow || tasks.get(selected)?.stage !== 'workspace' || !tasks.get(selected)?.attempt)
+  )
+    throw Error('请先选择工作树已就绪的普通任务')
+  const storage = modeKey(kind)
   select('mode').value = kind
   const saved = (await bridge.draft(project, { mode: storage })) as {
     rev: number
@@ -1191,7 +1277,7 @@ async function restoreMode(kind: string, request: number) {
     p !== project ||
     request !== modeRequest ||
     kind !== mode() ||
-    (kind === 'ask' && storage !== 'ask-' + selected)
+    storage !== modeKey(kind)
   )
     return false
   selectCitation()
@@ -1211,11 +1297,12 @@ async function restoreMode(kind: string, request: number) {
     inp('protected').checked = options.protected
     el('risk').hidden = !options.exercise
   }
-  if (kind === 'ask') {
+  if (targeted(kind)) {
     select('provider').value = options?.provider ?? data?.profile.provider ?? 'codex'
     inp('model').value = options?.model ?? data?.profile.model ?? ''
   }
   const config: Record<string, [string, string]> = {
+    executeTask: ['输入补充要求，确认后随任务正文发送', '确认受管执行'],
     ask: ['要发送给模型的内容', '提交分析'],
     task: ['输入任务标题', '创建任务'],
     note: ['写入项目动态，不会发送给执行会话', '发布讨论'],
@@ -1223,9 +1310,11 @@ async function restoreMode(kind: string, request: number) {
     remember: ['输入仅本项目使用的偏好', '记住偏好'],
   }
   el('goalOwner').hidden = kind !== 'goal'
-  el('analysis').hidden = kind !== 'ask'
-  el('analysisTarget').textContent = kind === 'ask' ? numberOf(tasks.get(selected)!.n) : ''
-  textBox.maxLength = ['note', 'ask'].includes(kind) ? 1200 : 150
+  el('analysis').hidden = !targeted(kind)
+  el('modelHint').textContent =
+    kind === 'executeTask' ? '受管执行 · 含任务正文，允许一次文本追加' : '独立单轮 · 只发送下方文字'
+  el('analysisTarget').textContent = targeted(kind) ? numberOf(tasks.get(selected)!.n) : ''
+  textBox.maxLength = ['note', 'ask', 'executeTask'].includes(kind) ? 1200 : 150
   textBox.placeholder = config[kind][0]
   el('send').textContent = config[kind][1]
   el('options').hidden = kind !== 'task'
@@ -1401,7 +1490,7 @@ inp('sample').onchange = () => {
 }
 inp('search').oninput = paintBoard
 el('exit').onclick = async () => {
-  if (mode() === 'ask') await changeMode('task')
+  if (targeted(mode())) await changeMode('task')
   selected = ''
   paintBoard()
   paintFeed(true)
@@ -1442,45 +1531,60 @@ el('send').onclick = async () => {
     return
   }
   const task = tasks.get(selected)
-  if (kind === 'ask' && (!task || draftKey !== 'ask-' + selected || !inp('model').value.trim())) {
+  if (
+    targeted(kind) &&
+    (!task ||
+      (kind === 'executeTask' && (!isolatedWindow || task.stage !== 'workspace' || !task.attempt)) ||
+      draftKey !== modeKey(kind) ||
+      !inp('model').value.trim())
+  ) {
     toast('请核对目标任务并填写模型 ID')
     return
   }
   const chosen = citation
   const body =
-    kind === 'ask'
+    kind === 'executeTask'
       ? {
           id: selected,
           rev: task?.rev,
-          question: value,
+          attempt: task?.attempt,
+          supplement: value,
           provider: select('provider').value,
           model: inp('model').value.trim(),
         }
-      : kind === 'task'
+      : kind === 'ask'
         ? {
-            title: value,
-            priority: Number(select('priority').value),
-            parent: select('parent').value || null,
-            deps: select('depends').value ? [select('depends').value] : [],
-            exercise: inp('sample').checked,
-            protected: inp('protected').checked,
+            id: selected,
+            rev: task?.rev,
+            question: value,
+            provider: select('provider').value,
+            model: inp('model').value.trim(),
           }
-        : {
-            text: value,
-            ...(kind === 'note' && citation ? { citation } : {}),
-            bot: select('owner').value,
-            layout: kind === 'goal' && inp('goalFixture').checked,
-          }
+        : kind === 'task'
+          ? {
+              title: value,
+              priority: Number(select('priority').value),
+              parent: select('parent').value || null,
+              deps: select('depends').value ? [select('depends').value] : [],
+              exercise: inp('sample').checked,
+              protected: inp('protected').checked,
+            }
+          : {
+              text: value,
+              ...(kind === 'note' && citation ? { citation } : {}),
+              bot: select('owner').value,
+              layout: kind === 'goal' && inp('goalFixture').checked,
+            }
   const target = kind === 'task' ? 'create' : (kind as Command)
   const generation = serial,
     key = draftKey
-  if (!key || (kind !== 'ask' && key !== kind)) return
+  if (!key || key !== modeKey(kind)) return
   const current = () =>
     serial === generation &&
     project === scope &&
     mode() === kind &&
     draftKey === key &&
-    (kind !== 'ask' || selected === body.id)
+    (!targeted(kind) || selected === body.id)
   btn.disabled = true
   try {
     await save()
@@ -1505,7 +1609,8 @@ el('send').onclick = async () => {
     select('depends').value = ''
     select('parent').value = ''
     el('hint').textContent = '⌘ Enter 提交'
-    if (kind !== 'ask') {
+    if (kind === 'executeTask') await changeMode('task')
+    if (!targeted(kind)) {
       selected = ''
       filter = 'active'
       inp('search').value = ''
@@ -1882,21 +1987,51 @@ textBox.onpaste = (e) => {
     toast('未粘贴。媒体仅支持隔离窗口，请先选中任务')
     return
   }
-  const g = serial
+  const g = serial,
+    key = draftKey,
+    text = textBox.value,
+    left = text.slice(0, textBox.selectionStart),
+    right = text.slice(textBox.selectionEnd)
+  const managed = mode() === 'executeTask'
   clipboardParts(clip)
     .then((parts) => {
       if (
         g !== serial ||
         selected !== t.id ||
         tasks.get(t.id)?.rev !== t.rev ||
+        (managed &&
+          (draftKey !== key ||
+            textBox.value !== text ||
+            key !== modeKey('executeTask') ||
+            tasks.get(t.id)?.attempt !== t.attempt)) ||
         document.querySelector('dialog[open]')
       )
         throw Error('目标已变化，请重新粘贴')
+      if (managed) {
+        if (left) parts.unshift({ kind: 'text', data: left })
+        if (right) parts.push({ kind: 'text', data: right })
+        if (parts.length > 32) throw Error('每条最多 32 个片段')
+        const model = inp('model').value.trim(),
+          provider = select('provider').value
+        return composeFixture(t, parts, (extra) =>
+          action('executeTask', {
+            id: t.id,
+            rev: t.rev,
+            attempt: t.attempt,
+            ...extra,
+            ...(model ? { model, provider } : {}),
+          }),
+        )
+      }
       return composeFixture(t, parts)
     })
     .catch(fail)
 }
-async function composeFixture(t: Task, initial: Piece[] = []) {
+async function composeFixture(
+  t: Task,
+  initial: Piece[] = [],
+  execute?: (extra: object) => Promise<void>,
+) {
   const p = project,
     g = serial,
     dialog = el<HTMLDialogElement>('fixture')
@@ -1920,7 +2055,12 @@ async function composeFixture(t: Task, initial: Piece[] = []) {
   const submit = button('模拟入队', () => run(send), 'primary')
   dialog.replaceChildren(
     heading,
-    make('small', '仅在临时实例排队，不发送给模型。关闭会丢弃未提交的片段。'),
+    make(
+      'small',
+      t.stage === 'workspace'
+        ? '入队后可单独确认受管执行。仅发送文字与媒体占位，关闭会丢弃未提交片段。'
+        : '仅在临时实例排队，不发送给模型。关闭会丢弃未提交的片段。',
+    ),
     history,
     preview,
     input,
@@ -2050,6 +2190,20 @@ async function composeFixture(t: Task, initial: Piece[] = []) {
             }),
           ),
         )
+      if (row.state === 'queued' && t.stage === 'workspace') {
+        card.append(
+          button('转入受管执行（媒体仅留本机）', () =>
+            run(async () => {
+              if (editing || pieces.length || input.value) throw Error('请先保存当前输入')
+              if (!valid() || tasks.get(t.id)?.rev !== t.rev) return
+              if (execute) await execute({ source: target })
+              else
+                await action('executeTask', { id: t.id, rev: t.rev, attempt: t.attempt, source: target })
+              if (valid()) dialog.close()
+            }),
+          ),
+        )
+      }
       history.append(card)
     }
     if (rows.length === 50) {
@@ -2112,6 +2266,7 @@ async function composeFixture(t: Task, initial: Piece[] = []) {
     ).session
     if (!valid()) return
     await load()
-    status.textContent = '仅演练 · 最多 32 个片段'
+    status.textContent =
+      t.stage === 'workspace' ? '选择已入队消息转入受管执行' : '仅演练 · 最多 32 个片段'
   })
 }

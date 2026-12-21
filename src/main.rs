@@ -408,6 +408,12 @@ fn frame(s: &mut UnixStream) -> Result<V> {
     Ok(serde_json::from_str(&line)?)
 }
 // 只调整已到达请求的顺序，不打断在途事务，也不等待凑批。
+fn urgent(v: &V) -> bool {
+    v["cmd"] == "pilot" && v["body"]["enabled"] == false
+        || v["cmd"] == "cancel"
+        || v["cmd"] == "interrupt"
+        || v["cmd"] == "pause" && v["body"]["enabled"] == true
+}
 fn next_request<T>(
     rx: &mpsc::Receiver<(T, V)>,
     pending: &mut std::collections::VecDeque<(T, V)>,
@@ -417,11 +423,30 @@ fn next_request<T>(
         pending.push_back(rx.recv_timeout(wait).ok()?);
     }
     pending.extend(rx.try_iter().take(64 - pending.len()));
-    let index = pending
-        .iter()
-        .position(|(_, v)| v["cmd"] == "pilot" && v["body"]["enabled"] == false)
-        .unwrap_or(0);
+    let index = pending.iter().position(|(_, v)| urgent(v)).unwrap_or(0);
     pending.remove(index)
+}
+
+fn replies() -> mpsc::SyncSender<(UnixStream, V)> {
+    let (tx, rx) = mpsc::sync_channel::<(UnixStream, V)>(16);
+    let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    for _ in 0..4 {
+        let incoming = rx.clone();
+        thread::spawn(move || {
+            loop {
+                let reply = incoming.lock().unwrap().recv();
+                let Ok((mut socket, value)) = reply else {
+                    break;
+                };
+                let _ = writeln!(socket, "{value}");
+            }
+        });
+    }
+    tx
+}
+
+fn version(db: &Db) -> Result<i64> {
+    Ok(db.query_row("pragma main.data_version", [], |r| r.get(0))?)
 }
 
 fn main() -> Result<()> {
@@ -478,6 +503,9 @@ fn main() -> Result<()> {
     let mut schedule = true;
     let mut analyze = true;
     let mut changes = app.db.total_changes();
+    let mut committed = version(&app.db)?;
+    let responses = replies();
+    let controls = replies();
     let mut pending = std::collections::VecDeque::new();
     let (updates, stream) = mpsc::sync_channel::<String>(16);
     thread::spawn(move || {
@@ -503,7 +531,7 @@ fn main() -> Result<()> {
             || (!app.workers.is_empty() && app.unsettled.is_none())
             || app.runner.is_some()
             || changes != app.db.total_changes();
-        if let Some((mut s, v)) = next_request(
+        if let Some((s, v)) = next_request(
             &rx,
             &mut pending,
             Duration::from_millis(if busy { 40 } else { 400 }),
@@ -529,12 +557,16 @@ fn main() -> Result<()> {
                 }
                 Err(e) => json!({"ok":false,"error":e.to_string()}),
             };
-            let _ = writeln!(s, "{res}");
+            // 慢读或队列满只影响响应，已提交的操作由原收据恢复。
+            let _ = if urgent(&v) { &controls } else { &responses }.try_send((s, res));
         }
-        if app.db.total_changes() != changes {
+        // 受管执行器使用独立连接，total_changes 只统计本连接。
+        let observed = version(&app.db)?;
+        if app.db.total_changes() != changes || observed != committed {
             let current = app.db.total_changes();
             if board::notify(&app.db, &updates, &mut sent, &mut grant)? {
                 changes = current;
+                committed = observed;
             }
         }
         if last.elapsed() > Duration::from_millis(180) {

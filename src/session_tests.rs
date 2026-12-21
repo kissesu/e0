@@ -63,10 +63,24 @@ fn durable_session() -> Result<()> {
     let queue = json!({"project":p,"cmd":"queueMessage","request":"首条","body":{"session":s,"parts":parts}});
     let first = app.call(&queue)?;
     let m = &first["id"];
+    let mut b = json!({"id":t,"rev":1,"source":{"session":s,"id":m,"revision":1}});
+    let inputs = |app: &App, b: &V| {
+        flow::execution::inputs(&app.db, &tmp.0, p.as_str().unwrap(), b, "任务".into())
+    };
+    let mixed = inputs(&app, &b)?;
+    assert_eq!(
+        session::prompt(&mixed)?,
+        "任务\n补充要求： 甲 【image 仅本地保留】乙【audio 仅本地保留】【video 仅本地保留】"
+    );
+    assert_eq!(mixed[1]["data"], "ff00");
+    b["rev"] = json!(2);
+    assert!(inputs(&app, &b).is_err());
+    b["rev"] = json!(1);
     parts.reverse();
     let edit = json!({"session":s,"id":m,"revision":1,"parts":parts});
     call(&mut app, &p, "editMessage", edit.clone())?;
     assert!(call(&mut app, &p, "editMessage", edit).is_err());
+    assert!(inputs(&app, &b).is_err());
     let second = call(
         &mut app,
         &p,
@@ -586,5 +600,140 @@ fn managed_roundtrip() -> Result<()> {
         assert!(turn.run(&app.db).is_err());
         assert!(call(&mut app, &p, "dispatchMessage", target).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn w3_worker_commit_visible_before_notification() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let (p, mut e, sent) = managed_fixture(&mut app, "codex")?;
+    let project = p.as_str().unwrap();
+    let task = call(&mut app, &p, "read", json!({}))?["tasks"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let message = field(&e, "id", 64)?.to_owned();
+    let writer = Db::open(tmp.0.join("business.db"))?;
+    storage::configure(&writer)?;
+    call(&mut app, &p, "ready", json!({"id":task,"rev":1}))?;
+    let s = field(&e, "session", 64)?;
+    let attempt = id();
+    app.db.execute(
+        "insert into attempt values(?1,?2,?3,1,?4,1,?5,null,'running','manual')",
+        params![
+            attempt,
+            project,
+            task,
+            board::control(&app.db, project)?.0,
+            s
+        ],
+    )?;
+    app.db.execute(
+        "insert into operation values(?,?,?,null,'executing',null,0)",
+        params![attempt, project, task],
+    )?;
+    app.db.execute("update session set attempt_id=?,controller='managed:'||substr(controller,9) where session_id=?",params![attempt,s])?;
+    app.db
+        .execute("update model set role='executor' where binding_id=?", [s])?;
+    board::state(&app.db, project, &task, "executing", "交接中")?;
+    let old = version(&app.db)?;
+    let tx = writer.unchecked_transaction()?;
+    tx.execute(
+        "update intent set action='sendManaged' where target=?",
+        [&message],
+    )?;
+    e["intent"] = sent["intent"].clone();
+    e["kind"] = json!("accepted");
+    e["turn"] = json!("本轮");
+    e["model"] = json!("fixture");
+    session::event(
+        &tx,
+        &task,
+        "fixture",
+        &message,
+        "sending",
+        &e,
+        "sendManaged",
+    )?;
+    assert_eq!(old, version(&app.db)?);
+    assert_eq!(
+        session::read(&app.db, &tmp.0, project, "turnEvents", &e)?,
+        Some(json!([]))
+    );
+    tx.commit()?;
+    assert_ne!(old, version(&app.db)?);
+    let view = call(&mut app, &p, "read", json!({}))?;
+    assert_eq!(
+        view["tasks"][0]["managed"]["id"], message,
+        "{}",
+        view["tasks"][0]
+    );
+    assert_eq!(view["tasks"][0]["detail"], "受管执行 · fixture 已接收");
+    assert!(call(&mut app, &p, "sessionEvent", e.clone()).is_err());
+    let cursor = call(&mut app, &p, "read", json!({}))?["cursor"].clone();
+    e["kind"] = json!("delta");
+    e["seq"] = json!(1);
+    e["text"] = json!("正文");
+    e["turn"] = json!("旧轮");
+    let tx = writer.unchecked_transaction()?;
+    assert!(
+        session::event(
+            &tx,
+            &task,
+            "fixture",
+            &message,
+            "accepted",
+            &e,
+            "sendManaged"
+        )
+        .is_err()
+    );
+    e["turn"] = json!("本轮");
+    session::event(
+        &tx,
+        &task,
+        "fixture",
+        &message,
+        "accepted",
+        &e,
+        "sendManaged",
+    )?;
+    tx.commit()?;
+    let view = call(&mut app, &p, "read", json!({"after":cursor}))?;
+    assert_eq!(view["partial"], true);
+    assert_eq!(view["feed"][0]["text"], "受管执行 · 正文");
+    assert_eq!(view["progress"][0]["detail"], "受管执行 · 正文");
+    assert_eq!(
+        call(&mut app, &p, "turnEvents", e)?[1]["event"]["text"],
+        "正文"
+    );
+    Ok(())
+}
+
+#[test]
+fn w3_slow_reader_does_not_hold_stop() -> Result<()> {
+    let responses = replies();
+    let controls = replies();
+    let mut slow = Vec::new();
+    for _ in 0..4 {
+        let (a, b) = UnixStream::pair()?;
+        slow.push(b);
+        responses.try_send((a, json!("x".repeat(2_000_000))))?;
+    }
+    let (tx, rx) = mpsc::sync_channel(2);
+    tx.send((0, json!({"cmd":"read"})))?;
+    tx.send((1, json!({"cmd":"cancel"})))?;
+    assert_eq!(
+        next_request(&rx, &mut Default::default(), Duration::ZERO)
+            .unwrap()
+            .0,
+        1
+    );
+    let (a, mut b) = UnixStream::pair()?;
+    b.set_read_timeout(Some(Duration::from_secs(1)))?;
+    controls.try_send((a, json!({"ok":true})))?;
+    assert_eq!(frame(&mut b)?["ok"], true);
     Ok(())
 }

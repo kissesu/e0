@@ -121,11 +121,45 @@ pub(crate) fn parts(db: &Db, p: &str, m: &str, rev: i64) -> Result<V> {
     Ok(ids)
 }
 
+pub(crate) fn load_parts(
+    db: &Db,
+    root: &Path,
+    p: &str,
+    s: &str,
+    m: &str,
+    rev: i64,
+) -> Result<Vec<V>> {
+    parts(db, p, m, rev)?
+        .as_array()
+        .ok_or("缺少片段")?
+        .iter()
+        .map(|k| part(db, root, p, s, k.as_str().ok_or("缺片段编号")?))
+        .collect()
+}
+
+// 供应商只接收确认过的文字，媒体原件留在本机。
+pub(crate) fn prompt(parts: &[V]) -> Result<String> {
+    let mut text = String::new();
+    for part in parts {
+        match part["kind"].as_str() {
+            Some("text") => text.push_str(part["data"].as_str().ok_or("缺文字")?),
+            Some(k @ ("image" | "audio" | "video")) => {
+                text.push_str(&format!("【{k} 仅本地保留】"))
+            }
+            _ => return Err("无效附件".into()),
+        }
+    }
+    if text.is_empty() || text.len() > 60000 {
+        return Err("正文为空或过长".into());
+    }
+    Ok(text)
+}
+
 pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>> {
     if cmd == "sessions" {
         return Ok(Some(rows(
             db,
-            "select json_object('session',session_id,'provider',provider,'model',requested,'target',controller) from session join model using(binding_id) where project_id=?1 and role='simulation' and (?2 is null or controller=?2) order by session.rowid desc limit 100",
+            "select json_object('session',session_id,'provider',provider,'model',requested,'target',controller) from session join model using(binding_id) where project_id=?1 and role in ('simulation','executor') and (?2 is null or controller=?2) order by session.rowid desc limit 100",
             params![p, b["target"].as_str()],
         )?));
     }
@@ -283,7 +317,15 @@ pub fn write(db: &Db, root: &Path, p: &str, cmd: &str, b: &V, r: &str, request: 
         }
         _ => return Err("无效会话操作".into()),
     };
-    board::emit(db, p, "analysis", task, &format!("会话演练 · {summary}"))?;
+    let label = if db
+        .prepare("select 1 from request where receipt_id=? and target='executeTask'")?
+        .exists([r])?
+    {
+        "受管执行"
+    } else {
+        "会话演练"
+    };
+    board::emit(db, p, "analysis", task, &format!("{label} · {summary}"))?;
     Ok(result)
 }
 
@@ -323,7 +365,7 @@ pub fn recover(db: &Db) -> Result<()> {
                 .as_str()
                 .and_then(|c| c.split(':').nth(1))
                 .ok_or("缺任务")?,
-            "会话演练 · 正在核对，禁止重发",
+            "会话 · 正在核对，禁止重发",
         )?;
     }
     Ok(())
@@ -507,6 +549,12 @@ pub(crate) fn event(
         "insert into chunk values(?1,'facts',?2,?3,?4,0,?5)",
         params![m, seq, key, raw, now()],
     )?;
-    board::emit(db, &p, channel, task, &format!("会话演练 · {summary}"))?;
+    let label = if action == "sendManaged" {
+        db.execute("update progress set detail=?1,changed=?2 where project=?3 and task_id=?4 and stage='executing' and exists(select 1 from operation o join session s using(attempt_id) join turn t using(session_id) where o.task=?4 and o.stage='executing' and t.turn_id=?5)",params![format!("受管执行 · {summary}"),now(),p,task,m])?;
+        "受管执行"
+    } else {
+        "会话演练"
+    };
+    board::emit(db, &p, channel, task, &format!("{label} · {summary}"))?;
     Ok(json!({"duplicate":false}))
 }

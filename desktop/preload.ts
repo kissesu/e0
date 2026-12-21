@@ -28,6 +28,7 @@ const actions = [
   'openSession',
   'stagePart',
   'queueMessage',
+  'turnEvents',
   'sessionHistory',
   'messageReceipt',
   'readPart',

@@ -122,8 +122,13 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
             )
         })
     {
+        let progress = rows(
+            db,
+            "select json_object('id',task_id,'detail',detail,'changed',changed) from progress where project=?1 and stage='executing' and task_id in (select json_extract(value,'$.target') from json_each(?2))",
+            params![p, feed.to_string()],
+        )?;
         return Ok(
-            json!({"project":p,"previous":previous,"cursor":cursor,"more":more,"feed":feed,"partial":true}),
+            json!({"project":p,"previous":previous,"cursor":cursor,"more":more,"feed":feed,"partial":true,"progress":progress}),
         );
     }
     #[cfg(test)]
@@ -132,6 +137,7 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     let tasks = rows(
         db,
         "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,
+        'managed',json((select json_object('session',s.session_id,'id',u.turn_id,'phase',u.state) from session s join turn u using(session_id) where s.project_id=t.project_id and s.controller='managed:'||t.task_id||':'||t.head_rev and s.attempt_id is not null order by s.rowid desc limit 1)),
         'delivery',(select delivery_id from current_delivery d where d.project_id=t.project_id and d.task_id=t.task_id),
         'discoveries',(select json_group_array(json_object('id',q.proposal_id,'title',s.title,'bot',b.name,'impact',f.impact,'status',f.status,
         'history',(select json_group_array(proposal_id) from proposal old where old.finding_id=f.finding_id),
@@ -174,6 +180,7 @@ pub fn draft(db: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
     if !["task", "note", "goal", "remember"].contains(&mode)
         && mode
             .strip_prefix("ask-")
+            .or_else(|| mode.strip_prefix("run-"))
             .is_none_or(|k| uuid::Uuid::parse_str(k).is_err())
     {
         return Err("输入模式无效".into());

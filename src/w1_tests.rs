@@ -292,9 +292,26 @@ fn w2_managed_roundtrip() -> Result<()> {
             b["model"] = json!("fixture");
             b["provider"] = json!(provider);
         }
+        if case=="override" {
+            let s=call(&mut app,p,"openSession",json!({"id":b["id"],"rev":b["rev"],"provider":"codex","model":"fixture"}))?["session"].clone();
+            let mut parts=vec![];
+            for (kind,data) in [("text","补充"),("image","ff01"),("audio","0011"),("video","0022")] {
+                parts.push(call(&mut app,p,"stagePart",json!({"session":s,"kind":kind,"data":data}))?["id"].clone());
+            }
+            let msg=call(&mut app,p,"queueMessage",json!({"session":s,"parts":parts}))?;
+            b["source"]=json!({"session":s,"id":msg["id"],"revision":1});
+        }
         assert!(call(&mut app, p, "executeTask", b.clone()).is_err());
         f1_confirm(&mut app, p, "executeTask", b.clone())?;
         assert!(f1_confirm(&mut app, p, "executeTask", b.clone()).is_err());
+        if case=="override" {
+            let view=call(&mut app,p,"read",json!({}))?;
+            let target=&view["tasks"][0]["managed"];
+            let pieces=session::load_parts(&app.db,&tmp.0,p,field(target,"session",64)?,field(target,"id",64)?,1)?;
+            assert_eq!(pieces.len(),4);
+            assert_eq!(pieces[3]["data"],"0022");
+            assert!(session::prompt(&pieces)?.contains("补充【image 仅本地保留】"));
+        }
         let owned = tmp.0.join(field(&b, "attempt", 64)?);
         if case == "before" {
             call(&mut app, p, "cancel", b.clone())?;

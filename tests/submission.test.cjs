@@ -27,7 +27,8 @@ function page(rota, kind, project) {
     js +
       `
  project=scope; selected='t'; tasks.set(selected,{rev:1})
- draftKey=kind==='ask'?'ask-t':kind
+ if(kind==='executeTask'){isolatedWindow=true;tasks.set(selected,{rev:1,stage:'workspace',attempt:'a'})}
+ draftKey=kind==='ask'?'ask-t':kind==='executeTask'?'run-a':kind
  select('mode').value=kind; inp('model').value='fixture';select('provider').value='codex'
  textBox.value='相同内容';refresh=async()=>{};paint=()=>{}
  `,
@@ -43,7 +44,7 @@ function page(rota, kind, project) {
     switchProject: () => vm.runInContext("serial++;project='乙';textBox.value='乙的输入'", ctx),
   }
 }
-for (const kind of ['task', 'ask']) {
+for (const kind of ['task', 'ask', 'executeTask']) {
   test(kind + ' 丢响应重载与切换项目，确认后允许新提交', async () => {
     const pending = new Map(),
       keys = []
@@ -60,7 +61,8 @@ for (const kind of ['task', 'ask']) {
       ackSubmission: async (p, b) => {
         for (const [k, v] of pending) if (v === b.request) pending.delete(k)
       },
-      [kind === 'task' ? 'create' : 'ask']: async (p, b, r) => {
+      draft: async () => ({ rev: 0, text: '' }),
+      [kind === 'task' ? 'create' : kind]: async (p, b, r) => {
         keys.push(r)
         after?.()
       },

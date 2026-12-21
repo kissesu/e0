@@ -234,21 +234,18 @@ impl ManagedTurn<'_> {
         self.check(&tx)?;
         let (controller, _, _) = session::binding(&tx, self.project, self.session)?;
         let task = controller.split(':').nth(1).ok_or("任务缺失")?.to_owned();
-        let parts = session::parts(&tx, self.project, self.message, self.revision)?;
-        if parts.as_array().map(Vec::len) != Some(1) {
-            return Err("仅支持单段演练文字".into());
-        }
-        let part = session::part(
+        let parts = session::load_parts(
             &tx,
             self.root,
             self.project,
             self.session,
-            parts[0].as_str().ok_or("缺正文")?,
+            self.message,
+            self.revision,
         )?;
-        if part["kind"] != "text" {
-            return Err("媒体尚未授权".into());
+        if self.file.is_none() && (parts.len() != 1 || parts[0]["kind"] != "text") {
+            return Err("布局演练仅支持单段文字".into());
         }
-        let prompt = part["data"].as_str().ok_or("缺正文")?.to_owned();
+        let prompt = session::prompt(&parts)?;
         tx.commit()?;
         Ok((task, prompt))
     }

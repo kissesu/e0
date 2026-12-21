@@ -16,7 +16,7 @@ pub fn required(cmd: &str, b: &V) -> bool {
 }
 
 // 由单写者从当前业务记录生成，页面不能指定展示文本或控制代次。
-fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
+fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
     let (rev, _, paused) = board::control(db, p)?;
     let name: String = db.query_row(
         "select display_name from project where project_id=?",
@@ -60,7 +60,7 @@ fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
     }
     out += &format!("\n任务 {title:?}（{task}）修订 {head} · {stage}");
     if cmd == "executeTask" {
-        let plan = flow::execution::plan(db, p, b)?;
+        let plan = flow::execution::plan(db, root, p, b)?;
         return Ok(format!(
             "{out}\n执行尝试 {} · {} / {}\n基线 {}\n仅追加至 {}，发送以下正文\n{}",
             b["attempt"],
@@ -129,7 +129,7 @@ impl Pending {
             None
         };
         let b = repository.as_ref().unwrap_or(b);
-        let detail = detail(db, p, cmd, b)?;
+        let detail = detail(db, root, p, cmd, b)?;
         let digest = hash(json!([p, cmd, b, v["request"], detail]).to_string());
         if let Some((_, original)) = prior {
             if original != digest {

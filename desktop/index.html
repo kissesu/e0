@@ -104,7 +104,7 @@
             <option value="codex">Codex</option>
             <option value="claude">Claude</option></select
           ><input id="model" aria-label="模型名称" placeholder="准确的模型 ID" maxlength="110" /><small
-            >独立单轮 · 只发送下方文字</small
+            ><span id="modelHint">独立单轮 · 只发送下方文字</span></small
           >
         </div>
         <div id="citation" hidden></div>
@@ -114,6 +114,7 @@
             <option value="note">项目讨论</option>
             <option value="goal">确认目标</option>
             <option value="remember">记住偏好</option>
+            <option value="executeTask" hidden id="executeOption">受管执行</option>
             <option value="ask" hidden id="askOption">任务分析</option>
           </select>
           <textarea rows="2" id="text" maxlength="150" placeholder="输入任务标题"></textarea

@@ -3,7 +3,38 @@ use workspace::git;
 
 pub const RULE: &str = "仅在独占临时工作树向确认的根目录普通文本追加一次，禁止合入";
 
-pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
+pub(crate) fn inputs(db: &Db, root: &Path, p: &str, b: &V, mut base: String) -> Result<Vec<V>> {
+    let mut parts = vec![];
+    if let Some(source) = b.get("source") {
+        let s = field(source, "session", 64)?;
+        let m = field(source, "id", 64)?;
+        let rev = source["revision"].as_i64().ok_or("缺消息修订")?;
+        let target = format!(
+            "fixture:{}:{}",
+            field(b, "id", 64)?,
+            b["rev"].as_i64().ok_or("缺任务修订")?
+        );
+        if !db.prepare("select 1 from message m join session s on s.session_id=m.target_id and s.project_id=m.project_id where m.project_id=? and m.target_id=? and m.message_id=? and m.revision=? and m.delivery_state='queued' and s.controller=? and s.attempt_id is null")?.exists(params![p,s,m,rev,target])?{
+            return Err("排队消息已变化或不属于当前任务".into())
+        }
+        parts = session::load_parts(db, root, p, s, m, rev)?;
+        base.push_str("\n补充要求：");
+    } else if b.get("supplement").is_some() {
+        base.push_str("\n补充要求：");
+        base.push_str(field(b, "supplement", 4800)?);
+    }
+    if parts.first().is_some_and(|v| v["kind"] == "text") {
+        base.push_str(parts[0]["data"].as_str().ok_or("缺正文")?);
+        parts.remove(0);
+    }
+    if parts.len() >= 32 {
+        return Err("请为任务正文预留一个片段".into());
+    }
+    parts.insert(0, json!({"kind":"text","data":base}));
+    Ok(parts)
+}
+
+pub fn plan(db: &Db, root: &Path, p: &str, b: &V) -> Result<V> {
     policy::require(db)?;
     if !db.prepare("select 1 from policy where policy_id='ordinary' and revision=1 and enabled=1 and integrity=?")?.exists([hash(RULE)])? {return Err("缺少普通任务执行策略，请核对策略或使用新建隔离实例".into())}
     let t = field(b, "id", 64)?;
@@ -31,13 +62,15 @@ pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
     let prompt = format!(
         "仅调用一次 append_text，向 {scope} 追加文字，然后给出终稿。任务：{title}\n验收：{acceptance}"
     );
+    let pieces = inputs(db, root, p, b, prompt)?;
+    let prompt = session::prompt(&pieces)?;
     Ok(
-        json!({"id":t,"rev":b["rev"],"provider":provider,"model":model,"prompt":prompt,"scope":scope,"base":base}),
+        json!({"pieces":pieces,"id":t,"rev":b["rev"],"provider":provider,"model":model,"prompt":prompt,"scope":scope,"base":base}),
     )
 }
 
 pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str) -> Result<V> {
-    let plan = plan(db, p, b)?;
+    let plan = plan(db, root, p, b)?;
     let mut j = jobs(db)?
         .into_iter()
         .find(|j| j.p == p && j.a == b["attempt"] && j.repository.is_some())
@@ -49,11 +82,20 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
     }
     let send = |cmd, body: V| session::write(db, root, p, cmd, &body, receipt, request);
     let s = send("openSession", plan.clone())?["session"].clone();
-    let part = send(
-        "stagePart",
-        json!({"session":s,"kind":"text","data":plan["prompt"]}),
-    )?;
-    let m = send("queueMessage", json!({"session":s,"parts":[part["id"]]}))?;
+    let mut ids = vec![];
+    for piece in plan["pieces"].as_array().ok_or("缺少输入")? {
+        ids.push(
+            send(
+                "stagePart",
+                json!({"session":s,"kind":piece["kind"],"data":piece["data"]}),
+            )?["id"]
+                .clone(),
+        );
+    }
+    let m = send("queueMessage", json!({"session":s,"parts":ids}))?;
+    if let Some(source) = b.get("source") {
+        send("cancelMessage", source.clone())?;
+    }
     let handoff = send(
         "dispatchMessage",
         json!({"session":s,"id":m["id"],"revision":1}),
