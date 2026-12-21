@@ -901,12 +901,19 @@ function paintFeed(reset = false) {
         provider,
         model,
       )
-      execute = (extra) =>
-        action('executeTask', {
+      execute = async (extra) => {
+        const chosen =
+          mode() === 'executeTask' && selected === t.id && draftKey === 'run-' + t.attempt
+            ? citation
+            : undefined
+        await action('executeTask', {
           ...target,
+          ...(chosen ? { citation: chosen } : {}),
           ...extra,
           ...(model.value.trim() ? { provider: provider.value, model: model.value.trim() } : {}),
         })
+        if (chosen && chosen === citation) selectCitation()
+      }
       controls.append(
         button('确认受管执行', () => execute!({})),
         button('在底部补充执行要求', () => changeMode('executeTask')),
@@ -1127,7 +1134,10 @@ function selectCitation(item?: MemoryItem) {
     const { id, kind, rev, policy, access } = item
     citation = { id, kind, rev, policy, access }
     host.append(
-      make('small', '本轮讨论引用 · ' + item.text.slice(0, 50)),
+      make(
+        'small',
+        (mode() === 'executeTask' ? '仅本次执行发送 · ' : '本轮讨论引用 · ') + item.text.slice(0, 50),
+      ),
       button('本次不用', () => selectCitation()),
     )
   }
@@ -1183,6 +1193,22 @@ function memoryPanel(host: HTMLElement, d: View) {
           if (entry.isConnected && project === d.project && mode() === 'note') selectCitation(item)
         }),
       )
+      if (isolatedWindow) {
+        entry.append(
+          button('仅本次执行引用', async () => {
+            const attempt = tasks.get(selected)?.attempt
+            if (!(await changeMode('executeTask'))) return
+            if (
+              entry.isConnected &&
+              project === d.project &&
+              mode() === 'executeTask' &&
+              attempt &&
+              tasks.get(selected)?.attempt === attempt
+            )
+              selectCitation(item)
+          }),
+        )
+      }
       if (manual && settings.capture) {
         const replacement = document.createElement('textarea')
         replacement.value = item.text
@@ -1786,7 +1812,8 @@ el('send').onclick = async () => {
   const kind = mode(),
     value = textBox.value,
     scope = project
-  if (!value.trim() || btn.disabled || textBox.readOnly) return
+  if ((!value.trim() && !(kind === 'executeTask' && citation)) || btn.disabled || textBox.readOnly)
+    return
   if (kind === 'goal' && !select('owner').value) {
     toast('请重新选择跟进目标的 Bot')
     return
@@ -1809,7 +1836,8 @@ el('send').onclick = async () => {
           id: selected,
           rev: task?.rev,
           attempt: task?.attempt,
-          supplement: value,
+          ...(value.trim() ? { supplement: value } : {}),
+          ...(chosen ? { citation: chosen } : {}),
           provider: select('provider').value,
           model: inp('model').value.trim(),
         }
@@ -1849,12 +1877,12 @@ el('send').onclick = async () => {
   btn.disabled = true
   try {
     await save()
-    if (!current() || (kind === 'note' && chosen !== citation)) return
+    if (!current() || ((kind === 'note' || kind === 'executeTask') && chosen !== citation)) return
     const request = await reserve(scope, target, body)
-    if (!current() || (kind === 'note' && chosen !== citation)) return
+    if (!current() || ((kind === 'note' || kind === 'executeTask') && chosen !== citation)) return
     await bridge[target](scope, body, request)
     if (!current()) return
-    if (kind === 'note' && chosen === citation) selectCitation()
+    if (chosen && chosen === citation) selectCitation()
     if (textBox.value === value) {
       textBox.value = ''
       checkpoint()
@@ -2275,7 +2303,8 @@ textBox.onpaste = (e) => {
     text = textBox.value,
     left = text.slice(0, textBox.selectionStart),
     right = text.slice(textBox.selectionEnd)
-  const managed = mode() === 'executeTask'
+  const managed = mode() === 'executeTask',
+    chosen = citation
   clipboardParts(clip)
     .then((parts) => {
       if (
@@ -2296,15 +2325,18 @@ textBox.onpaste = (e) => {
         if (parts.length > 32) throw Error('每条最多 32 个片段')
         const model = inp('model').value.trim(),
           provider = select('provider').value
-        return composeFixture(t, parts, (extra) =>
-          action('executeTask', {
+        return composeFixture(t, parts, async (extra) => {
+          if (chosen !== citation || draftKey !== key) throw Error('引用已变化，请重新核对')
+          await action('executeTask', {
+            ...(chosen ? { citation: chosen } : {}),
             id: t.id,
             rev: t.rev,
             attempt: t.attempt,
             ...extra,
             ...(model ? { model, provider } : {}),
-          }),
-        )
+          })
+          if (chosen && chosen === citation) selectCitation()
+        })
       }
       return composeFixture(t, parts)
     })

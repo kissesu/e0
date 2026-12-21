@@ -365,3 +365,32 @@ test('W3 受管正文断线补读，错轮不推进，重载从持久事实恢�
   assert.equal(run('host.children[2].textContent'), '终稿')
   assert.deepEqual(requests, [0, 3, 3, 0])
 })
+
+test('执行引用只交定位信息，取消后不提交，成功后清空', async () => {
+  const sent = []
+  let cancel = true
+  const run = page({
+    saveDraft: async () => ({ rev: 1 }),
+    reserveSubmission: async () => {
+      if (cancel) run('selectCitation()')
+      return crypto.randomUUID()
+    },
+    ackSubmission: async () => {},
+    executeTask: async (_, body) => sent.push(JSON.parse(JSON.stringify(body))),
+  })
+  run(`
+    project='甲'; isolatedWindow=true;selected='t'
+    tasks.set('t',{id:'t',rev:1,stage:'workspace',attempt:'a'})
+    select('mode').value='executeTask'; draftKey='run-a'; inp('model').value='fixture';select('provider').value='codex'
+    textBox.focus=()=>{};document.createElement=()=>({});el('citation').append=()=>{}
+    refresh=async()=>{};paint=()=>{};changeMode=async()=>true
+    const source={kind:'manual',id:'来源',policy:2,rev:1,access:'代次',text:'偏好正文'}
+  `)
+  const send = () => run("textBox.value='';selectCitation(source);el('send').onclick()")
+  await send()
+  assert.equal(sent.length, 0)
+  cancel = false
+  await send()
+  assert.deepEqual(sent[0].citation, { kind: 'manual', id: '来源', policy: 2, rev: 1, access: '代次' })
+  assert.equal(run('citation'), undefined)
+})

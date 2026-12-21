@@ -181,6 +181,12 @@ pub fn recur(db: &Db, p: &str, b: &V) -> Result<String> {
     )?;
     emit(db, p, "recurrence", t, &text)?;
     emit(db, p, "recurrence", proposal, &text)?;
+    let attached=rows(db,"select json_object('key',q.proposal_id) from finding f join proposal q using(project_id,finding_id)
+        where f.project_id=? and f.task_id=? and f.status='attached' and f.fingerprint=?
+        and q.rowid=(select max(x.rowid) from proposal x where x.project_id=f.project_id and x.finding_id=f.finding_id)",params![p,t,root])?;
+    for source in attached.as_array().unwrap() {
+        emit(db, p, "recurrence", field(source, "key", 64)?, &text)?;
+    }
     Ok(key)
 }
 

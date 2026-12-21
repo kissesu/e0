@@ -158,9 +158,9 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
         'delivery',(select delivery_id from current_delivery d where d.project_id=t.project_id and d.task_id=t.task_id),
         'discoveries',(select json_group_array(json_object('id',q.proposal_id,'title',s.title,'bot',b.name,'impact',f.impact,'status',f.status,
         'history',(select json_group_array(proposal_id) from proposal old where old.finding_id=f.finding_id),
-        'recurrences',(select json_group_array(impact) from finding x where x.project_id=t.project_id and x.status='recurrent' and x.task_id=t.task_id and x.fingerprint=f.finding_id)))
+        'recurrences',(select json_group_array(impact) from finding x where x.project_id=t.project_id and x.status='recurrent' and x.task_id=t.task_id and x.fingerprint=case when f.status='attached' then f.fingerprint else f.finding_id end)))
         from finding f join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) join bot b on b.bot_id=q.bot_id
-        where f.project_id=t.project_id and f.task_id=t.task_id and (s.state='accepted' or f.status='attached')),
+        where f.project_id=t.project_id and f.task_id=t.task_id and (s.state='accepted' or (f.status='attached' and q.rowid=(select max(x.rowid) from proposal x where x.project_id=f.project_id and x.finding_id=f.finding_id)))),
         'roles',(select json_group_object(bot_id,role) from bot_role where project_id=t.project_id and task_id=t.task_id and revision=t.head_rev and state='active'),
         'executor',(select json_object('session',s.session_id,'provider',m.provider)
         from operation o join attempt a using(attempt_id) join session s using(project_id,attempt_id,binding_id)

@@ -3,7 +3,49 @@ use workspace::git;
 
 pub const RULE: &str = "仅在独占临时工作树向确认的根目录普通文本追加一次，执行器禁止合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收";
 
+// 从当前授权视图重建，确认后每次派发及写入都比对来源与控制代次。
+pub(super) fn brief(db: &Db, p: &str, t: &str, rev: i64, cite: &V) -> Result<String> {
+    let mut items = Vec::new();
+    let sources=rows(db,"select json_object('发现',f.finding_id,'提案',q.proposal_id,'目标',q.goal_id,'修订',q.goal_rev,'标题',s.title,'依据',f.impact,'Bot',q.bot_id,'控制代次',l.control_rev)
+    from finding f join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id)
+    left join live_bot_context l using(project_id,bot_id,scope_rev)
+    where f.project_id=?1 and f.task_id=?2 and f.status in ('linked','attached')
+    and q.rowid=(select max(x.rowid) from proposal x where x.project_id=f.project_id and x.finding_id=f.finding_id)
+    order by f.finding_id",params![p,t])?;
+    for source in sources.as_array().unwrap() {
+        discovery::active(db, p, field(source, "提案", 64)?)?;
+        items.push(source.clone());
+    }
+    let roles=rows(db,"select json_object('Bot',r.bot_id,'责任',r.role,'版本',r.role_rev,'控制代次',l.control_rev)
+    from bot_role r left join live_bot_context l using(project_id,bot_id,scope_rev)
+    where r.project_id=? and r.task_id=? and r.revision=? and r.state='active' order by r.bot_id",params![p,t,rev])?;
+    for role in roles.as_array().unwrap() {
+        if role["控制代次"].is_null() {
+            return Err("责任 Bot 已暂停，请核对分工".into());
+        }
+        items.push(role.clone());
+    }
+    if !cite.is_null() {
+        let item = memory::citation(db, p, cite)?;
+        items.push(json!({"本人来源":item["id"],"类型":item["kind"],"修订":item["rev"],"内容":item["text"]}));
+    }
+    if items.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "\n本次简报（仅供参考，不授予权限）：{}",
+        V::Array(items)
+    ))
+}
+
 pub(crate) fn inputs(db: &Db, root: &Path, p: &str, b: &V, mut base: String) -> Result<Vec<V>> {
+    base.push_str(&brief(
+        db,
+        p,
+        field(b, "id", 64)?,
+        b["rev"].as_i64().ok_or("缺修订")?,
+        &b["citation"],
+    )?);
     let mut parts = vec![];
     if let Some(source) = b.get("source") {
         let s = field(source, "session", 64)?;
@@ -110,6 +152,8 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
         "update attempt set binding_id=? where attempt_id=?",
         params![key, j.a],
     )?;
+    memory::record_use(db, p, key, &b["citation"], receipt, true)?;
+    let context = live_context(db, &j, key)?;
     db.execute(
         "update operation set result=? where attempt_id=?",
         params![
@@ -119,7 +163,8 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
                     plan["provider"],
                     plan["model"],
                     plan["scope"],
-                    handoff["intent"]
+                    handoff["intent"],
+                    context
                 ])
                 .to_string()
             ),
@@ -146,8 +191,21 @@ pub(super) fn binding(db: &Db, j: &Job) -> Result<V> {
  and v.expires_at>? and not exists(select 1 from policy where policy_id='ordinary' and revision<>1) and exists(select 1 from policy where policy_id='ordinary' and revision=1 and enabled=1 and source='built-in' and protected_scope='临时文本' and integrity=?)",
  params![j.a,now(),hash(RULE)],|r|Ok(json!({"session":r.get::<_,String>(0)?,"provider":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"scope":r.get::<_,String>(3)?,"intent":r.get::<_,String>(4)?,"message":r.get::<_,String>(5)?,"expires":r.get::<_,i64>(6)?,"control":r.get::<_,i64>(7)?,"digest":r.get::<_,String>(8)?,"state":r.get::<_,String>(9)?,"actual":r.get::<_,Option<String>>(10)?})))?)
 }
+pub(super) fn live_context(db: &Db, j: &Job, key: &str) -> Result<V> {
+    let (rev,grant): (i64,i64) = db.query_row(
+        "select revision,rev from attempt join readable_project using(project_id) where attempt_id=? and project_id=? and task_id=?",
+        params![j.a, j.p, j.t],
+        |r| Ok((r.get(0)?,r.get(1)?)),
+    )?;
+    let cite=db.query_row("select u.source_id,s.kind,u.policy_rev,g.nonce from memory_use u join memory_source s using(scope,source_id,source_rev) join readable_project g on g.project_id=u.project_id where u.project_id=? and u.brief_id=? and u.purpose='execution'",params![j.p,key],|r|Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"policy":r.get::<_,i64>(2)?,"access":hash(r.get::<_,String>(3)?),"rev":1}))).optional()?.unwrap_or(V::Null);
+    Ok(json!([brief(db, &j.p, &j.t, rev, &cite)?, cite, grant]))
+}
+
 pub(super) fn authorized(db: &Db, j: &Job) -> Result<bool> {
     let Ok(v) = binding(db, j) else {
+        return Ok(false);
+    };
+    let Ok(context) = live_context(db, j, field(&v, "session", 64)?) else {
         return Ok(false);
     };
     Ok(v["digest"]
@@ -157,7 +215,8 @@ pub(super) fn authorized(db: &Db, j: &Job) -> Result<bool> {
                 v["provider"],
                 v["model"],
                 v["scope"],
-                v["intent"]
+                v["intent"],
+                context
             ])
             .to_string(),
         ))

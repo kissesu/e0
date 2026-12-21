@@ -455,6 +455,7 @@ fn claim_kind(db: &Db, target: Option<(&str, &str)>, free: i64, ordinary: bool) 
         return Ok(());
     };
     let scope = if ordinary {
+        execution::brief(db, &p, &t, rev, &V::Null)?;
         let repo = workspace::repository::binding(db, &p)?.ok_or("缺少仓库绑定")?;
         hash(repo.to_string())
     } else {
@@ -1246,6 +1247,10 @@ impl App {
                         continue;
                     }
                 }
+                if j.stage == "executing" && !execution::authorized(&tx, &j)? {
+                    stop(&tx, &j, "执行来源或授权失效，未派发")?;
+                    continue;
+                }
                 selected = Some(j);
                 break;
             }
@@ -1274,6 +1279,34 @@ impl App {
     }
 }
 
+fn report_delivery(db: &Db, p: &str, t: &str, a: &str, build: &str, fixture: bool) -> Result<()> {
+    let (observation, result, label) = if fixture {
+        ("布局样例已复验", "pass", "样例复验通过")
+    } else {
+        (
+            "普通文本已交付，生效版本效果待验证",
+            "pending",
+            "普通文本已交付",
+        )
+    };
+    db.execute("insert into verification select ?1||':'||finding_id,?2,finding_id,?1,?3,?5,?6 from finding where project_id=?2 and task_id=?4 and status in ('linked','attached')",params![a,p,build,t,observation,result])?;
+    let sources = rows(
+        db,
+        "select json_object('key',q.proposal_id,'title',s.title) from verification v join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) where v.project_id=?1 and v.delivery_id=?2 and q.rowid=(select max(x.rowid) from proposal x where x.project_id=q.project_id and x.finding_id=q.finding_id)",
+        params![p, a],
+    )?;
+    for source in sources.as_array().unwrap() {
+        let key = field(source, "key", 64)?;
+        let text = format!(
+            "{} · {label} · 生效版本效果待验证 · 交付 {a} · 原提案 {key}",
+            field(source, "title", 512)?
+        );
+        board::emit(db, p, "verified", key, &text)?;
+        board::emit(db, p, "verified", t, &text)?;
+    }
+    Ok(())
+}
+
 fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
     let (p, t, a, c) = (&j.p, &j.t, &j.a, &j.c);
     db.execute(
@@ -1293,23 +1326,7 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
         "update dependency set status='verified',evidence_id=?1,checked_rev=(select head_rev from task where task_id=?2) where prerequisite_id=?2",
         params![a, t],
     )?;
-    if j.repository.is_none() {
-        db.execute("insert into verification select ?1||':'||finding_id,?2,finding_id,?1,?3,'布局样例已复验','pass' from finding where project_id=?2 and task_id=?4 and status in ('linked','attached')",params![a,p,build,t])?;
-        let sources = rows(
-            db,
-            "select json_object('key',q.proposal_id,'title',s.title) from verification v join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) where v.project_id=?1 and v.delivery_id=?2 and (s.state='accepted' or not exists(select 1 from proposal other where other.finding_id=q.finding_id and other.consumed_at is not null))",
-            params![p, a],
-        )?;
-        for source in sources.as_array().unwrap() {
-            let key = field(source, "key", 64)?;
-            let text = format!(
-                "{} · 样例复验通过 · 生效版本效果待验证 · 交付 {a} · 原提案 {key}",
-                field(source, "title", 512)?
-            );
-            board::emit(db, p, "verified", key, &text)?;
-            board::emit(db, p, "verified", t, &text)?;
-        }
-    }
+    report_delivery(db, p, t, a, build, j.repository.is_none())?;
     cleanup_permit(db, p, a, receipt)?;
     close(db, j)?;
     next(
@@ -2154,6 +2171,26 @@ mod confirmation_tests {
             let t = call(app, p, "adopt", json!({"id":key,"exercise":true}))?["id"].clone();
             call(app, p, "ready", json!({"id":t,"rev":1}))?;
             let delivery = simulate(app, p, &t)?;
+            // 借合成交付凭证单独核对普通文本回写，不运行 Git。
+            app.db
+                .execute_batch("savepoint ordinary_report;delete from verification")?;
+            report_delivery(
+                &app.db,
+                p,
+                t.as_str().unwrap(),
+                &delivery,
+                &app.build,
+                false,
+            )?;
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from verification where result='pending'"
+                ),
+                2
+            );
+            app.db
+                .execute_batch("rollback to ordinary_report; release ordinary_report")?;
             let before = evidence(&app.db, p, t.as_str().unwrap())?;
             assert_eq!(before.as_array().unwrap().len(), 1);
             assert_eq!(before[0]["verification"], "布局样例已复验");
@@ -2203,6 +2240,19 @@ mod confirmation_tests {
                 ),
                 1
             );
+            let refreshed = call(app, p, "read", json!({}))?;
+            for source in refreshed["tasks"][0]["discoveries"].as_array().unwrap() {
+                assert_eq!(source["recurrences"].as_array().unwrap().len(), 2);
+                assert_eq!(
+                    refreshed["feed"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|e| e["type"] == "recurrence" && e["target"] == source["id"])
+                        .count(),
+                    2
+                );
+            }
             assert_eq!(evidence(&app.db, p, t.as_str().unwrap())?, before);
             Ok(())
         })

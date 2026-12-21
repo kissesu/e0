@@ -488,6 +488,25 @@ fn w4_managed_roundtrip() -> Result<()> {
                 f1_confirm(&mut app, p, "reopen", b.clone())?;
                 b["rev"] = json!(index + 1);
             }
+            if case == "pass" {
+                call(&mut app, p, "bot", json!({"enabled":true}))?;
+                call(&mut app, p, "goal", json!({"text":"核对文件说明"}))?;
+                research::observe(&app.db, now())?;
+                let key = call(&mut app, p, "read", json!({}))?["proposals"][0]["id"].clone();
+                let link = call(
+                    &mut app,
+                    p,
+                    "finding",
+                    json!({"id":key,"op":"link","task":b["id"],"rev":b["rev"]}),
+                )?;
+                assert_eq!(
+                    call(&mut app, p, "adopt", json!({"id":link["id"]}))?["id"],
+                    b["id"]
+                );
+                call(&mut app, p, "remember", json!({"text":"本轮偏好"}))?;
+                b["citation"] =
+                    call(&mut app, p, "memorySearch", json!({"kind":"manual"}))?[0].clone();
+            }
             f1_confirm(&mut app, p, "prepareTask", b.clone())?;
             drain_workers(&mut app)?;
             b["attempt"] = call(&mut app, p, "read", json!({}))?["tasks"][0]["attempt"].clone();
@@ -498,6 +517,16 @@ fn w4_managed_roundtrip() -> Result<()> {
                 "fixture"
             });
             f1_confirm(&mut app, p, "executeTask", b.clone())?;
+            if case == "pass" {
+                let job = jobs(&app.db)?.remove(0);
+                assert!(execution::authorized(&app.db, &job)?);
+                app.db.execute_batch(
+                    "savepoint paused;update bot set state='disabled' where bot_id='general'",
+                )?;
+                assert!(!execution::authorized(&app.db, &job)?);
+                app.db.execute_batch("rollback to paused;release paused")?;
+                b.as_object_mut().unwrap().remove("citation");
+            }
             drain_workers(&mut app)?;
             b["candidate"] = call(&mut app, p, "read", json!({}))?["tasks"][0]["candidate"].clone();
             assert!(!b["candidate"].is_null());
@@ -596,6 +625,23 @@ fn w4_managed_roundtrip() -> Result<()> {
             assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, "普通文件");
             if case == "pass" {
                 app = w5_delivery(app, p, &b, &repo.0)?;
+                assert_eq!(
+                    count(
+                        &app.db,
+                        "select count(*) from verification where result='pending'"
+                    ),
+                    1
+                );
+                let view = call(&mut app, p, "read", json!({}))?;
+                let card = view["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["id"] == b["id"])
+                    .unwrap();
+                let recur = json!({"id":b["id"],"delivery":card["delivery"],"proposal":card["discoveries"][0]["id"],"version":"模拟版本"});
+                let first = call(&mut app, p, "recurrence", recur.clone())?;
+                assert_eq!(first["id"], call(&mut app, p, "recurrence", recur)?["id"]);
             }
         }
     }
@@ -703,4 +749,78 @@ fn w5_delivery(mut instance: App, p: &str, b: &V, repo: &Path) -> Result<App> {
         job.head
     );
     Ok(instance)
+}
+
+#[test]
+fn w6_sources() -> Result<()> {
+    dependency_scenario(|app, p| {
+        let manual = ordinary(app, p)?;
+        let prompt = |app: &App, p: &str, b: &V| -> Result<String> {
+            session::prompt(&execution::inputs(&app.db, &app.root, p, b, "正文".into())?)
+        };
+        assert_eq!(prompt(app, p, &manual)?, "正文");
+        call(app, p, "remember", json!({"text":"本轮偏好"}))?;
+        let mut cited = manual.clone();
+        cited["citation"] = call(app, p, "memorySearch", json!({"kind":"manual"}))?[0].clone();
+        cited["citation"]["text"] = json!("伪造");
+        let text = prompt(app, p, &cited)?;
+        assert!(text.contains("本轮偏好") && !text.contains("伪造"));
+        let q = call(app, "global", "project", json!({"name":"隔离图"}))?;
+        assert!(prompt(app, field(&q, "id", 64)?, &cited).is_err());
+        f1_confirm(
+            app,
+            p,
+            "forget",
+            json!({"id":cited["citation"]["id"],"kind":"manual"}),
+        )?;
+        assert!(prompt(app, p, &cited).is_err());
+        assert_eq!(prompt(app, p, &manual)?, "正文");
+        call(app, p, "bot", json!({"enabled":true}))?;
+        let goal = call(app, p, "goal", json!({"text":"普通缺口"}))?;
+        research::observe(&app.db, now())?;
+        let key = call(app, p, "read", json!({}))?["proposals"][0]["id"].clone();
+        let card = call(app, p, "adopt", json!({"id":key}))?;
+        assert!(call(app, p, "adopt", json!({"id":key})).is_err());
+        let b = json!({"id":card["id"],"rev":1});
+        let text = prompt(app, p, &b)?;
+        assert!(text.contains("普通缺口") && text.contains(key.as_str().unwrap()));
+        call(app, p, "bot", json!({"enabled":false}))?;
+        assert!(prompt(app, p, &b).is_err());
+        assert_eq!(prompt(app, p, &manual)?, "正文");
+        call(app, p, "bot", json!({"enabled":true}))?;
+        assert_ne!(prompt(app, p, &b)?, text);
+        call(app, p, "revokeGoal", json!({"id":goal["id"]}))?;
+        assert!(prompt(app, p, &b).is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn w6_queued_citation() -> Result<()> {
+    dependency_scenario(|app, p| {
+        // 只借演练尝试验证派发前重读，不启动写者。
+        let t = ready(app, p, json!([]))?;
+        call(app, p, "run", json!({"id":t}))?;
+        let j = jobs(&app.db)?.remove(0);
+        call(app, p, "remember", json!({"text":"派发前核对"}))?;
+        let item = call(app, p, "memorySearch", json!({"kind":"manual"}))?[0].clone();
+        let receipt: String = app.db.query_row(
+            "select receipt_id from request where target='run' and scope=?",
+            [p],
+            |r| r.get(0),
+        )?;
+        let key = id();
+        memory::record_use(&app.db, p, &key, &item, &receipt, true)?;
+        let before = execution::live_context(&app.db, &j, &key)?;
+        assert!(before[0].as_str().unwrap().contains("派发前核对"));
+        app.db
+            .execute("insert into board_grant(project,allowed) values(?,0)", [p])?;
+        assert!(execution::live_context(&app.db, &j, &key).is_err());
+        app.db
+            .execute("insert into board_grant(project,allowed) values(?,1)", [p])?;
+        assert_ne!(execution::live_context(&app.db, &j, &key)?, before);
+        f1_confirm(app, p, "forget", json!({"id":item["id"],"kind":"manual"}))?;
+        assert!(execution::live_context(&app.db, &j, &key).is_err());
+        Ok(())
+    })
 }

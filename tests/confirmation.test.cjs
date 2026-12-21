@@ -249,6 +249,15 @@ test('仓库与工作树确认禁止页面指定基线、写入位置或跨项�
       'reviewTask',
       { id: 't', rev: 1, attempt: 'a', candidate: 'c', provider: 'claude', model: 'reviewer' },
     ],
+    [
+      'executeTask',
+      {
+        id: 't',
+        rev: 1,
+        attempt: 'a',
+        citation: { id: 'm', kind: 'manual', rev: 1, policy: 1, access: '本轮' },
+      },
+    ],
     ['executeTask', { id: 't', rev: 1, attempt: 'a', provider: 'codex', model: 'fixture' }],
   ]) {
     const result = api[cmd]('p', body)

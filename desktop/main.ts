@@ -423,7 +423,7 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
         : cmd === 'reviewTask'
           ? ['id', 'rev', 'attempt', 'candidate', 'provider', 'model']
           : cmd === 'executeTask'
-            ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source']
+            ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source', 'citation']
             : cmd === 'prepareTask'
               ? ['id', 'rev']
               : ['pilot', 'pause'].includes(cmd)

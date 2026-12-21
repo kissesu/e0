@@ -322,34 +322,65 @@ pub fn search(db: &Db, p: &str, b: &V) -> Result<V> {
     lookup(db, p, field(b, "kind", 16)?, "", q)
 }
 
-pub fn discussion(db: &Db, p: &str, note: &str, text: &str, b: &V, receipt: &str) -> Result<()> {
-    validate(text)?;
+pub fn citation(db: &Db, p: &str, cite: &V) -> Result<V> {
     let settings = policy(db, p)?;
-    let cite = &b["citation"];
+    let key = field(cite, "id", 64)?;
+    let kind = field(cite, "kind", 16)?;
+    let found = lookup(db, p, kind, key, "")?;
+    if found[0].is_null()
+        || cite["rev"] != 1
+        || cite["access"] != found[0]["access"]
+        || cite["policy"] != settings["rev"]
+    {
+        return Err("引用已失效，请重新检索或本次不用".into());
+    }
+    Ok(found[0].clone())
+}
+
+pub fn record_use(
+    db: &Db,
+    p: &str,
+    note: &str,
+    cite: &V,
+    receipt: &str,
+    execution: bool,
+) -> Result<()> {
     if !cite.is_null() {
-        let key = field(cite, "id", 64)?;
-        let kind = field(cite, "kind", 16)?;
-        let found = lookup(db, p, kind, key, "")?;
-        if found[0].is_null()
-            || cite["rev"] != 1
-            || cite["access"] != found[0]["access"]
-            || cite["policy"] != settings["rev"]
-        {
-            return Err("引用已失效，请重新检索或本次不用".into());
-        }
-        let size = found[0]["text"].as_str().ok_or("引用不可用")?.len();
+        let item = citation(db, p, cite)?;
+        let key = field(&item, "id", 64)?;
+        let kind = field(&item, "kind", 16)?;
+        let size = item["text"].as_str().ok_or("引用不可用")?.len();
         db.execute(
             "insert into brief values(?1,?2,null,null,null,null,null,?3)",
             params![note, p, size],
         )?;
         let memory = (kind == "manual").then_some(key);
-        db.execute("insert into memory_use values(?1,1,?2,null,null,?2,?3,?4,?5,?3,?6,1,?7,'discussion','local','本人本轮指定')",
-            params![receipt,p,memory.map(|_|1),settings["rev"].as_i64(),memory,key,note])?;
+        db.execute(
+            "insert into memory_use values(?1,1,?2,null,null,?2,?3,?4,?5,?3,?6,1,?7,?8,?9,'本人本轮指定')",
+            params![
+                receipt,
+                p,
+                memory.map(|_| 1),
+                item["policy"].as_i64(),
+                memory,
+                key,
+                note,
+                if execution { "execution" } else { "discussion" },
+                if execution { "queued" } else { "local" },
+            ],
+        )?;
         db.execute(
             "insert into brief_item values(?1,1,?2,?3,1)",
             params![note, p, receipt],
         )?;
     }
+    Ok(())
+}
+
+pub fn discussion(db: &Db, p: &str, note: &str, text: &str, b: &V, receipt: &str) -> Result<()> {
+    validate(text)?;
+    let settings = policy(db, p)?;
+    record_use(db, p, note, &b["citation"], receipt, false)?;
     if settings["capture"] == 1 {
         capture(db, p, note, "note", text)?
     }
