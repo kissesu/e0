@@ -12,8 +12,13 @@
   <body>
     <header>
       <span class="led"></span><span id="online">正在连接本机服务</span><strong>Rota</strong
-      ><span class="edition">2.0 / 开发预览</span>
+      ><button class="edition" id="versions">版本与更新日志</button>
     </header>
+    <dialog id="installation" aria-label="版本与更新日志">
+      <button data-close>关闭</button>
+      <h2>版本与更新日志</h2>
+      <div id="components" aria-live="polite"></div>
+    </dialog>
     <main id="welcome">
       <div class="hero">
         <svg viewBox="0 0 400 330" aria-hidden="true">

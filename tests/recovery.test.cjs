@@ -9,7 +9,7 @@ const js = ts.transpile(require('node:fs').readFileSync('desktop/main.ts', 'utf8
 })
 
 // 使用实际主进程的恢复逻辑。时钟、服务和 Electron 窗口均为进程内替身。
-function harness(folder) {
+function harness(folder, staged = false) {
   const children = [],
     dialogs = [],
     events = [],
@@ -67,8 +67,8 @@ function harness(folder) {
   const context = vm.createContext({
     Buffer,
     exports: {},
-    __dirname: '/模拟',
-    process: { argv: [], resourcesPath: folder },
+    __dirname: staged ? folder + '/Resources/app/dist' : '/模拟',
+    process: { argv: staged ? ['--isolated'] : [], resourcesPath: folder },
     owner,
     console: { error: (...args) => events.push(args) },
     require: (k) =>
@@ -81,6 +81,7 @@ function harness(folder) {
                 throw Error('模拟只读目录')
               },
             },
+        'node:os': staged ? { tmpdir: () => folder } : require('node:os'),
         'node:child_process': childProcess,
         'node:readline': { createInterface: ({ input }) => input },
       })[k] ?? require(k),
@@ -205,4 +206,25 @@ test('A1 打包入口只启动包内服务，拒绝与可执行文件摘要不�
     assert.equal(Boolean(run('auth')), build === digest)
     assert.equal(Boolean(child.killed), build !== digest)
   }
+})
+
+test('W8 开发外壳打开隔离应用层时仍选择包内服务并拒绝错版', (t) => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-w8-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  const resources = path.join(tmp, 'Resources')
+  fs.mkdirSync(resources)
+  const file = require('../desktop/stage.cjs').stage(
+    resources,
+    path.resolve('target/debug/rotad'),
+    path.resolve('dist'),
+  )
+  const { run, children } = harness(tmp, true)
+  run('launch()')
+  const [child] = children
+  assert.equal(child.file, file)
+  assert.equal(child.args[1], '--isolated')
+  child.stdout.emit('line', JSON.stringify({ version: 1, token: '模拟', build: '错版' }))
+  assert.equal(child.killed, true)
 })

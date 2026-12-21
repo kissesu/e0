@@ -82,12 +82,14 @@ type View = {
 }
 let isolatedWindow = false
 type Summary = {
+  desktop: string
   isolated?: boolean
   projects: { id: string; name: string }[]
   build: string
   epoch: number
 }
 type Command =
+  | 'installation'
   | 'reserveSubmission'
   | 'ackSubmission'
   | 'edit'
@@ -1674,7 +1676,7 @@ async function connect(prefer = '') {
   if (project && !s.projects.some((x) => x.id === project)) clearProjection()
   document.body.classList.add('connected')
   el('online').textContent = '本机服务已连接'
-  el('build').textContent = '2.0.0-dev.1 · ' + s.build.slice(0, 8)
+  el('build').textContent = s.desktop + ' · ' + s.build.slice(0, 8)
   select('projects').replaceChildren(...s.projects.map((p) => new Option(p.name, p.id)))
   if (!prefer && data && s.projects.some((x) => x.id === project)) {
     const g = ++serial
@@ -2598,4 +2600,87 @@ async function composeFixture(
     status.textContent =
       t.stage === 'workspace' ? '选择已入队消息转入受管执行' : '仅演练 · 最多 32 个片段'
   })
+}
+
+type InstalledLayout = { version: number; spacing: number; actions: string[] }
+type InstallationInfo = {
+  desktop: string
+  electron: string
+  node: string
+  service: string
+  build: string
+  schema: number
+  sdk: string | null
+  sdkVersion: string | null
+  lab: null | {
+    channels: { stable: InstalledLayout; trial: InstalledLayout | null }
+    next: null | { action: string; label: string }
+    digest: string
+    history: { at: number; message: string; stable: number; digest: string }[]
+  }
+}
+let installationRequest = 0
+async function showInstallation(action?: string) {
+  const request = ++installationRequest
+  const panel = el('components')
+  panel.replaceChildren(make('p', '正在核对运行组件'))
+  try {
+    const info = (await bridge.installation('global', action ? { action } : {})) as InstallationInfo
+    if (request !== installationRequest) return
+    const { lab } = info
+    panel.replaceChildren(
+      make('p', `桌面 ${info.desktop} · Electron ${info.electron} · Node ${info.node}`),
+      make('p', `Rust 服务 ${info.service} · 业务库格式 ${info.schema}`),
+      make('small', `服务 SHA-256　${info.build}`),
+      make(
+        'p',
+        info.sdk
+          ? `Claude Agent SDK ${info.sdkVersion ?? '版本未知'} · 桥 SHA-256`
+          : 'Claude SDK 桥或运行环境缺失，禁止发送',
+      ),
+      make('small', info.sdk ?? ''),
+    )
+    if (!lab) {
+      panel.append(make('p', '当前预览未启用布局更新。双通道演练仅限隔离测试安装。'))
+      return
+    }
+    panel.append(
+      make('h3', '布局更新 · 隔离演练'),
+      make('p', '样例卡、授权、复核与健康信号均为模拟，仅切换下方布局。'),
+    )
+    for (const [name, layout] of [
+      ['稳定版', lab.channels.stable],
+      ['进化版', lab.channels.trial],
+    ] as const) {
+      if (layout)
+        panel.append(
+          make(
+            'pre',
+            `${name} ${layout.version}　　${layout.actions.join('　'.repeat(layout.spacing))}`,
+          ),
+        )
+    }
+    panel.append(make('small', `稳定布局 SHA-256　${lab.digest}`))
+    const next = lab.next
+    if (next)
+      panel.append(
+        make('p'),
+        button(next.label, () => showInstallation(next.action), 'primary'),
+      )
+    const log = make('ol')
+    for (const event of lab.history)
+      log.append(
+        make(
+          'li',
+          `${new Date(event.at).toLocaleTimeString()}　${event.message} · 稳定版 ${event.stable} / ${event.digest.slice(0, 12)}`,
+        ),
+      )
+    panel.append(lab.history.length ? log : make('p', '初始安装 · 暂无更新'))
+  } catch (error) {
+    if (request === installationRequest) panel.replaceChildren(make('p', String(error)))
+  }
+}
+el('versions').onclick = () => {
+  el<HTMLDialogElement>('installation').showModal()
+  void showInstallation()
 }

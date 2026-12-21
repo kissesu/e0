@@ -39,6 +39,7 @@ const actions = [
   'interrupt',
   'project',
   'projects',
+  'installation',
   'watch',
   'nextBatch',
   'ackBoard',

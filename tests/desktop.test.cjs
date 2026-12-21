@@ -617,3 +617,62 @@ test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, 
   await click('授权验证隔离样例画面')
   await page.getByText('隔离样例画面 · 上线遮挡 · 下线正常').waitFor()
 })
+
+test('W8 从测试安装清单打开空窗口，核对组件、双通道和回退日志', { timeout: 45000 }, async (t) => {
+  const fs = require('node:fs')
+  const { stage } = require('../desktop/stage.cjs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-w8-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  const resources = path.join(tmp, 'Resources')
+  const entry = path.join(resources, 'app')
+  const executablePath = require('electron')
+  fs.mkdirSync(resources)
+  fs.symlinkSync(path.dirname(executablePath), path.join(tmp, 'MacOS'), 'dir')
+  const service = stage(resources, path.resolve('target/debug/rotad'), path.resolve('dist'))
+  const digest = (file) =>
+    require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  const app = await _electron.launch({
+    executablePath,
+    args: [entry, '--isolated'],
+    env: { ...process.env, HOME: tmp, TMPDIR: tmp },
+    timeout: 14000,
+  })
+  t.after(() => app.close())
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(8000)
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  const open = async () => {
+    await page.getByText('本机服务已连接').waitFor()
+    await click('版本与更新日志')
+    await page.getByText(digest(service), { exact: false }).waitFor()
+  }
+  await open()
+  const panel = page.locator('#components')
+  const text = await panel.innerText()
+  assert.ok(text.includes('桌面 ' + require(path.join(entry, 'package.json')).version))
+  assert.ok(text.includes('Electron ' + require('electron/package.json').version))
+  assert.ok(
+    text.includes(
+      'Claude Agent SDK ' +
+        require('../node_modules/@anthropic-ai/claude-agent-sdk/package.json').version,
+    ),
+  )
+  assert.ok(text.includes(digest(path.join(entry, 'runtime/claude.mjs'))))
+  await click('试用进化版 2')
+  await click('按模拟授权晋级 2')
+  const stable = panel.getByText('稳定布局 SHA-256')
+  const before = await stable.textContent()
+  await click('试用进化版 3')
+  await panel.getByText(/进化版 3\s+签收\s+查看/).waitFor()
+  await click('拒绝换位')
+  assert.equal(await stable.textContent(), before)
+  await click('试用进化版 4')
+  await click('模拟健康检查失败')
+  await panel.getByText(/已回退至稳定版 2/).waitFor()
+  await page.reload()
+  await open()
+  assert.equal(await stable.textContent(), before)
+  assert.equal(await panel.locator('li').count(), 6)
+  assert.match(await panel.innerText(), /本人拒绝[\s\S]*已回退至稳定版 2/)
+  assert.equal(await panel.locator('button').count(), 0)
+})

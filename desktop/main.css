@@ -855,3 +855,19 @@ footer {
 #desk.mesh-focus #board .card:not(.mesh-lit):not(:hover):not(.selected) {
   background: color-mix(in srgb, var(--card) 65%, transparent);
 }
+
+#versions {
+  -webkit-app-region: no-drag;
+  padding: 4px 10px;
+}
+#installation {
+  width: min(92%, 620px);
+  overflow-wrap: anywhere;
+}
+#installation [data-close] {
+  float: right;
+}
+#installation pre {
+  color: var(--fg);
+  font-size: 15px;
+}

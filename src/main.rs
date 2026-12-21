@@ -23,6 +23,7 @@ mod flow;
 mod memory;
 mod policy;
 mod provider;
+mod release;
 mod research;
 mod session;
 mod storage;
@@ -188,6 +189,13 @@ impl App {
             return Err("未找到项目".into());
         }
         let body = &v["body"];
+        if cmd == "installation" && p == "global" {
+            return release::inspect(
+                self,
+                body,
+                env::args().nth(2).as_deref() == Some("--isolated"),
+            );
+        }
         if cmd == "projects" {
             return Ok(
                 json!({"projects":rows(&self.db,"select json_object('id',project_id,'name',display_name) from readable_project order by rev",[])?, "build":self.build,"epoch":self.epoch,"instance":self.instance}),
@@ -561,10 +569,11 @@ fn main() -> Result<()> {
                             analyze = true;
                         }
                         Some(
-                            "read" | "ackBoard" | "history" | "evidence" | "projects" | "draft"
-                            | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
-                            | "profile" | "forget" | "memoryPolicy" | "memorySearch" | "lesson"
-                            | "maintenance" | "vision" | "visionFrame" | "visionStop",
+                            "read" | "ackBoard" | "history" | "evidence" | "installation"
+                            | "projects" | "draft" | "saveDraft" | "reserveSubmission"
+                            | "ackSubmission" | "note" | "profile" | "forget" | "memoryPolicy"
+                            | "memorySearch" | "lesson" | "maintenance" | "vision" | "visionFrame"
+                            | "visionStop",
                         ) => {}
                         Some(cmd) if session::handles(cmd) => {}
                         _ => schedule = true,
@@ -865,3 +874,80 @@ mod session_tests;
 
 #[cfg(test)]
 mod research_tests;
+
+#[cfg(test)]
+mod w8_tests {
+    use super::*;
+    struct Installation(PathBuf);
+    impl Drop for Installation {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn fixture() -> Result<Installation> {
+        let root = Installation(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        fs::create_dir(&root.0)?;
+        Ok(root)
+    }
+    #[test]
+    fn w8_restart_rejection_and_rollback() -> Result<()> {
+        let root = fixture()?;
+        let mut app = App::open(root.0.clone())?;
+        let view =
+            |app: &App, body: V| release::inspect(app, &body, true).map(|v| v["lab"].clone());
+        let cmd = |action: &str| json!({"action":action});
+        let read = json!({"cmd":"installation","project":"global","body":{}});
+        assert_eq!(app.call(&read)?["build"], app.build);
+        assert!(release::inspect(&app, &cmd("trial2"), false).is_err());
+        assert!(view(&app, cmd("accept2")).is_err());
+        assert!(view(&app, json!({"action":"trial2","spacing":42})).is_err());
+        assert_eq!(
+            view(&app, cmd("trial2"))?["channels"]["trial"]["version"],
+            2
+        );
+        let stable = view(&app, cmd("accept2"))?;
+        assert!(view(&app, cmd("accept2")).is_err());
+        let major = view(&app, cmd("trial3"))?;
+        assert_ne!(
+            major["channels"]["trial"]["actions"],
+            stable["channels"]["stable"]["actions"]
+        );
+        assert!(view(&app, cmd("accept2")).is_err());
+        drop(app);
+        let app = App::open(root.0.clone())?;
+        assert_eq!(view(&app, json!({}))?, major);
+        assert_eq!(view(&app, cmd("reject3"))?["digest"], stable["digest"]);
+        view(&app, cmd("trial4"))?;
+        let result = view(&app, cmd("fail4"))?;
+        assert_eq!(result["channels"], stable["channels"]);
+        assert!(result["next"].is_null());
+        assert!(view(&app, cmd("trial2")).is_err());
+        drop(app);
+        let mut app = App::open(root.0.clone())?;
+        assert!(App::open(root.0.clone()).is_err());
+        assert_eq!(view(&app, json!({}))?, result);
+        assert_eq!(result["history"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            app.call(&json!({"cmd":"projects","project":"global"}))?["projects"],
+            json!([])
+        );
+        Ok(())
+    }
+    #[test]
+    fn w8_damaged_layout_and_link_stop() -> Result<()> {
+        let root = fixture()?;
+        let app = App::open(root.0.clone())?;
+        let file = root.0.join("layout-install.json");
+        release::inspect(&app, &json!({"action":"trial2"}), true)?;
+        let mut state: V = serde_json::from_slice(&fs::read(&file)?)?;
+        state["channels"]["trial"]["spacing"] = json!(999);
+        fs::write(&file, state.to_string())?;
+        let accept = || release::inspect(&app, &json!({"action":"accept2"}), true);
+        assert!(accept().is_err());
+        assert_eq!(fs::read_to_string(&file)?, state.to_string());
+        fs::remove_file(&file)?;
+        std::os::unix::fs::symlink(root.0.join("business.db"), &file)?;
+        assert!(accept().is_err());
+        Ok(())
+    }
+}

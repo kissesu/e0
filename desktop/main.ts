@@ -112,8 +112,10 @@ function diagnose(event: string, attempt: number) {
     console.error('离线诊断日志写入失败')
   }
 }
+// 允许开发用 Electron 从临时 Resources/app 的正式清单启动。
+const staged = isolated && __dirname.endsWith('/Resources/app/dist')
 function matchesService(path: string, build: string) {
-  if (!app.isPackaged) return true
+  if (!app.isPackaged && !staged) return true
   try {
     return createHash('sha256').update(readFileSync(path)).digest('hex') === build
   } catch {
@@ -126,7 +128,9 @@ function launch() {
   let readyAt = 0
   const service = app.isPackaged
     ? join(process.resourcesPath, 'app/runtime/bin/rotad')
-    : join(__dirname, '../target/debug/rotad')
+    : staged
+      ? join(__dirname, '../runtime/bin/rotad')
+      : join(__dirname, '../target/debug/rotad')
   const child = spawn(service, [root, isolated ? '--isolated' : '--preview'], { stdio: 'pipe' })
   proc = child
   child.stderr.on('data', (data) => process.stderr.write(data))
@@ -263,6 +267,7 @@ const commands = new Set([
   'interrupt',
   'project',
   'projects',
+  'installation',
   'watch',
   'nextBatch',
   'ackBoard',
@@ -369,7 +374,7 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   const globalSubmission = project === 'global' && ['reserveSubmission', 'ackSubmission'].includes(cmd)
   if (
     !globalSubmission &&
-    !['projects', 'project'].includes(cmd) &&
+    !['projects', 'project', 'installation'].includes(cmd) &&
     (!port || selected !== project || project === 'global')
   )
     throw Error('请先选择项目')
@@ -522,7 +527,14 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   }
   const res = await call(cmd, project, body, request, proof)
   if (g !== generation) throw Error('项目已切换，已丢弃旧响应')
-  if (cmd === 'projects') return { ...(res as object), isolated }
+  if (cmd === 'installation')
+    return {
+      ...(res as object),
+      desktop: app.getVersion(),
+      electron: process.versions.electron,
+      node: process.versions.node,
+    }
+  if (cmd === 'projects') return { ...(res as object), isolated, desktop: app.getVersion() }
   return res
 })
 // 同时检查脚本已就绪和当前页面的可见控件。离线时允许只显示连接状态。

@@ -45,46 +45,51 @@ pub fn command(name: &str, model: &str, mode: &str) -> Result<Command> {
             "shell_tool",
         ]);
     } else {
-        let exe = env::current_exe()?;
-        let bin = exe.parent().ok_or("服务路径无效")?;
-        // 发布版只允许同一个应用包的桌面可执行文件。开发版只用本项目锁定的 Electron。
-        let (electron, bridge) = if bin.ends_with("Resources/app/runtime/bin") {
-            let contents = bin.ancestors().nth(4).ok_or("应用目录无效")?;
-            let mut programs = fs::read_dir(contents.join("MacOS"))?
-                .collect::<std::io::Result<Vec<_>>>()?
-                .into_iter()
-                .map(|e| e.path())
-                .filter(|p| {
-                    !p.is_symlink()
-                        && p.metadata()
-                            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                });
-            let exe = programs.next().ok_or("缺少 Electron 桌面程序")?;
-            if programs.next().is_some() {
-                return Err("桌面程序不唯一，未发送".into());
-            }
-            (
-                exe.canonicalize()?,
-                contents.join("Resources/app/runtime/claude.mjs"),
-            )
-        } else {
-            let project = bin
-                .ancestors()
-                .find(|p| p.ends_with("target"))
-                .and_then(Path::parent)
-                .ok_or("缺少项目目录")?;
-            (
-                project.join("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"),
-                project.join("dist/claude.mjs"),
-            )
-        };
-        if !electron.is_file() || !bridge.is_file() || bridge.is_symlink() {
-            return Err("缺少 Claude Agent SDK 或 Electron 运行环境，未发送".into());
-        }
+        let (electron, bridge) = claude_runtime()?;
         command = Command::new(electron);
         command.arg(bridge).arg(path).arg(model).arg(mode);
     }
     Ok(command)
+}
+
+pub fn claude_runtime() -> Result<(PathBuf, PathBuf)> {
+    let exe = env::current_exe()?;
+    let bin = exe.parent().ok_or("服务路径无效")?;
+    // 发布版只允许同一个应用包的桌面可执行文件。开发版只用本项目锁定的 Electron。
+    let (electron, bridge) = if bin.ends_with("Resources/app/runtime/bin") {
+        let contents = bin.ancestors().nth(4).ok_or("应用目录无效")?;
+        let mut programs = fs::read_dir(contents.join("MacOS"))?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|e| e.path())
+            .filter(|p| {
+                !p.is_symlink()
+                    && p.metadata()
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            });
+        let exe = programs.next().ok_or("缺少 Electron 桌面程序")?;
+        if programs.next().is_some() {
+            return Err("桌面程序不唯一，未发送".into());
+        }
+        (
+            exe.canonicalize()?,
+            contents.join("Resources/app/runtime/claude.mjs"),
+        )
+    } else {
+        let project = bin
+            .ancestors()
+            .find(|p| p.ends_with("target"))
+            .and_then(Path::parent)
+            .ok_or("缺少项目目录")?;
+        (
+            project.join("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"),
+            project.join("dist/claude.mjs"),
+        )
+    };
+    if !electron.is_file() || !bridge.is_file() || bridge.is_symlink() {
+        return Err("缺少 Claude Agent SDK 或 Electron 运行环境，未发送".into());
+    }
+    Ok((electron, bridge))
 }
 
 pub struct Request<'a> {

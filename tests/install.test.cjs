@@ -209,6 +209,13 @@ test('安装目录通过 Electron 内置运行时与 TypeScript SDK 完成隔离
     cwd,
     env: { HOME: cwd, TMPDIR: require('node:os').tmpdir() },
   })
+  const info = await c.run('installation')
+  assert.equal(info.build, digest(file))
+  assert.equal(info.sdk, digest(sdk))
+  assert.equal(
+    info.sdkVersion,
+    require('../node_modules/@anthropic-ai/claude-agent-sdk/package.json').version,
+  )
   await c.project()
   const { id } = await c.run('create', { title: '应用内运行时' })
   const ask = () =>
@@ -216,6 +223,7 @@ test('安装目录通过 Electron 内置运行时与 TypeScript SDK 完成隔离
   await ask()
   await c.until((s) => s.feed.some((e) => e.text.includes('最终回复')))
   fs.renameSync(sdk, sdk + '-missing')
+  assert.equal((await c.run('installation', {}, undefined, 'global')).sdk, null)
   const req = await ask()
   await c.until((s) => s.feed.some((e) => e.text.includes('缺少 Claude Agent SDK')))
   assert.notEqual((await c.run('history', { id })).find((e) => e.id === req.id).status, 'completed')
