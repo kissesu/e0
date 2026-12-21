@@ -132,6 +132,7 @@ type Command =
   | 'bot'
   | 'bindRepository'
   | 'prepareTask'
+  | 'reviewTask'
   | 'executeTask'
   | 'run'
   | 'permit'
@@ -200,6 +201,9 @@ const labels: Record<string, string> = {
   prepare: '准备工作树',
   workspace: '工作树就绪',
   executing: '受管执行中',
+  checking: '独立复核中',
+  textTest: '文本测试中',
+  tested: '文本测试通过',
   candidate: '候选待复核',
   review: '独立检查',
   test: '测试中',
@@ -291,7 +295,7 @@ const sessionColor = (provider: string) =>
 function phase(t: Task): MeshState {
   if (['blocked', 'failed', 'held', 'isolated'].includes(t.stage)) return 'blocked'
   if (waitingDecision(t)) return 'waiting'
-  if (['review', 'test', 'verify'].includes(t.stage)) return 'review'
+  if (['review', 'test', 'verify', 'checking', 'textTest'].includes(t.stage)) return 'review'
   if (t.stage === 'done') return 'done'
   return match(t, 'running') ? 'active' : 'idle'
 }
@@ -541,6 +545,7 @@ async function action(cmd: Command, body: object = {}) {
 }
 type Analysis = {
   request: string
+  review?: number
   delivery: string
   receipt: string
   turn?: string
@@ -577,7 +582,8 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
     panel.append(
       make(
         'small',
-        a.provider +
+        (a.review ? '独立复核 · ' : '') +
+          a.provider +
           ' · ' +
           (a.actual || '请求 ' + a.requested + '（未核实）') +
           ' · ' +
@@ -612,10 +618,11 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
       })
       panel.append(older)
     }
-    if (a.status === 'queued') panel.append(button('编辑排队问题', () => editQuestion(t, a)))
-    if (['queued', 'sending', 'accepted'].includes(a.status))
+    if (!a.review && a.status === 'queued')
+      panel.append(button('编辑排队问题', () => editQuestion(t, a)))
+    if (!a.review && ['queued', 'sending', 'accepted'].includes(a.status))
       panel.append(button('取消分析', () => action('interrupt', { id: a.id }), 'danger'))
-    if (a.status === 'interrupted' || a.status === 'cancelled')
+    if (!a.review && (a.status === 'interrupted' || a.status === 'cancelled'))
       panel.append(
         make(
           'p',
@@ -905,16 +912,36 @@ function paintFeed(reset = false) {
         button('在底部补充执行要求', () => changeMode('executeTask')),
       )
     }
+    if (isolatedWindow && t.stage === 'candidate') {
+      const provider = document.createElement('select')
+      for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
+      const model = document.createElement('input')
+      model.placeholder = '独立复核模型，不能与执行模型相同'
+      panel.append(make('p', '独立复核设置 · 将发送任务和追加差异'), provider, model)
+      controls.append(
+        button('确认独立复核', () =>
+          action('reviewTask', { ...body, provider: provider.value, model: model.value.trim() }),
+        ),
+      )
+    }
     if (t.stage === 'permit') controls.append(op('仅允许测试', 'permit'))
     if (t.stage === 'approve')
       controls.append(op('批准样例合入与签收', 'approve'), op('仅合入', 'mergeOnly', ''))
     if (t.stage === 'accept') controls.append(op('核对并签收', 'accept'))
     if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
-    if (['permit', 'approve'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
-    else if (t.status === 'running' && !['workspace', 'candidate'].includes(t.stage))
+    if (['permit', 'approve', 'tested'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
+    else if (t.status === 'running' && !['workspace', 'candidate', 'tested'].includes(t.stage))
       controls.append(
         op(
-          t.stage === 'executing' ? '取消执行' : t.exercise === null ? '取消准备' : '取消演练',
+          t.stage === 'checking'
+            ? '取消复核'
+            : t.stage === 'textTest'
+              ? '取消测试'
+              : t.stage === 'executing'
+                ? '取消执行'
+                : t.exercise === null
+                  ? '取消准备'
+                  : '取消演练',
           'cancel',
           'danger',
         ),
@@ -934,7 +961,19 @@ function paintFeed(reset = false) {
     const thread = existing ?? make('div', '', 'thread')
     panel.append(controls)
     if (isolatedWindow && t.managed) panel.append(managedReader(t.managed))
-    if (t.exercise === null && ['executing', 'candidate', 'isolated'].includes(t.stage))
+    if (
+      t.exercise === null &&
+      [
+        'executing',
+        'candidate',
+        'isolated',
+        'checking',
+        'permit',
+        'textTest',
+        'tested',
+        'failed',
+      ].includes(t.stage)
+    )
       panel.append(evidence(t))
     if (t.exercise !== null && (t.rev > 1 || (t.stage !== 'pending' && t.stage !== 'ready')))
       panel.append(evidence(t))
@@ -1906,6 +1945,8 @@ el('domainForm').onsubmit = async (e) => {
 connect().catch(retry)
 
 type RecordOfRun = {
+  textEvidence?: { check: string; binding: string }
+  reviewProof?: { provider: string; model: string; binding: string }
   execution?: {
     provider: string
     requested: string
@@ -1983,12 +2024,25 @@ function evidence(t: Task) {
           incomplete: '缺证',
           running: '未完成',
         }
-        if (v.review) part.append(make('p', '本地复核 · ' + verdicts[v.review]))
+        if (v.review)
+          part.append(make('p', (v.execution ? '独立复核 · ' : '本地复核 · ') + verdicts[v.review]))
+        if (v.reviewProof)
+          part.append(
+            make(
+              'p',
+              v.reviewProof.provider + ' / ' + v.reviewProof.model + ' · ' + v.reviewProof.binding,
+            ),
+          )
+        if (v.textEvidence) part.append(make('p', v.textEvidence.check + ' · ' + v.textEvidence.binding))
+        if (v.execution && v.tested === 'pass') part.append(make('p', '文本追加测试通过'))
         if (v.issue) part.append(make('p', v.issue))
         if (v.rejected) part.append(make('p', '本人退回回执 · ' + v.rejected))
         if (v.rework === 'pending') part.append(make('p', '返工待发送'))
         if (v.received) part.append(make('p', '返工接收回执 · ' + v.received))
-        if (v.tested === 'fail') part.append(make('p', '测试失败 · 候选仍有遮挡'))
+        if (v.tested === 'fail')
+          part.append(
+            make('p', v.execution ? '文本测试失败 · 检查行尾空白或冲突标记' : '测试失败 · 候选仍有遮挡'),
+          )
         if (v.tested === 'blocked')
           part.append(make('p', v.layout?.before === false ? '基线未复现遮挡' : '测试环境或回执异常'))
         if (v.mergeState === 'unknown')

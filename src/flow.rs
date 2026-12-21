@@ -1,6 +1,7 @@
 use super::*;
 use board::{control, state};
 pub mod execution;
+pub mod review;
 pub const RULES: &str = "仅新建样例仓库内的 layout.json，禁止任意指令和真实项目写入";
 #[derive(Debug, Clone)]
 pub struct Job {
@@ -249,13 +250,16 @@ fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
     if matches!(j.stage.as_str(), "workspace" | "executing" | "candidate") || !idle(db, j)? {
         return isolate(db, j, why);
     }
-    if j.stage == "review" {
+    if j.stage == "checking" {
+        db.execute("update [grant] set revoked_at=? where target=(select binding_id from review where review_id=?) and revoked_at is null",params![now(),j.a])?;
+    }
+    if matches!(j.stage.as_str(), "review" | "checking") {
         db.execute(
             "update review set verdict='incomplete' where review_id=? and verdict='running'",
             [&j.a],
         )?;
     }
-    if j.stage == "test" {
+    if matches!(j.stage.as_str(), "test" | "textTest") {
         db.execute("update intent set outcome='failed' where action='test' and target=? and outcome='pending'",[&j.c])?;
     }
     if j.stage == "verify" {
@@ -600,8 +604,10 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
         return Ok(false);
     }
     if let Some(b) = &j.repository {
-        if !matches!(action, "prepare" | "executing")
-            || j.stage != action
+        if !matches!(
+            action,
+            "prepare" | "executing" | "candidate" | "checking" | "textTest"
+        ) || j.stage != action
             || j.risk
             || prerequisites(db, j).is_err()
         {
@@ -613,13 +619,13 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
         return Ok(db.query_row("select exists(select 1 from operation o join attempt a using(attempt_id)
         join lease l using(attempt_id,project_id,writer_epoch) join task t using(project_id,task_id)
         join project p using(project_id) join intent i on i.intent_id='repo-'||p.project_id
-        where o.attempt_id=?1 and o.project=?2 and o.task=?3 and o.stage=?10 and o.candidate is null
+        where o.attempt_id=?1 and o.project=?2 and o.task=?3 and o.stage=?10 and ((?10 in ('prepare','executing') and o.candidate is null) or (?10 in ('candidate','checking','textTest') and o.candidate=?11))
         and a.project_id=?2 and a.task_id=?3 and t.head_rev=a.revision and t.status='running'
         and a.state='running' and a.mode='manual' and a.control_rev=?4 and a.writer_epoch=1
         and l.lease_id=?1 and l.holder='repository' and l.scope=?9 and p.repo_key=?5
         and i.action='bindRepository' and i.target=?6 and i.expected_state=?7 and i.outcome='done'
         and l.revoked_at is null and l.expires_at>?8 and not exists(select 1 from exercise where task_id=?3))",
-        params![j.a,j.p,j.t,control(db,&j.p)?.0,field(b,"key",64)?,field(b,"path",1024)?,field(b,"base",64)?,now(),hash(b.to_string()),action],|r|r.get(0))?);
+        params![j.a,j.p,j.t,control(db,&j.p)?.0,field(b,"key",64)?,field(b,"path",1024)?,field(b,"base",64)?,now(),hash(b.to_string()),action,j.c],|r|r.get(0))?);
     }
     let live:bool=db.query_row("select exists(select 1 from operation o
         join attempt a on a.attempt_id=o.attempt_id and a.project_id=o.project and a.task_id=o.task
@@ -659,6 +665,9 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
     if !j.needs_owner || matches!(action, "prepare" | "review") {
         return Ok(true);
     }
+    owner_permitted(db, j, action, &j.stage)
+}
+fn owner_permitted(db: &Db, j: &Job, action: &str, stage: &str) -> Result<bool> {
     let digest = hash(format!("{}:{}:{}:{}", j.base, j.head, j.c, action));
     Ok(db.query_row("select exists(select 1 from decision d join decision_use u using(decision_id)
         where d.project_id=?1 and d.attempt_id=?2 and d.candidate_id=?3 and d.action=?4
@@ -667,7 +676,7 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
             and i.action=case when ?4='test' then 'test' when ?7='verify' then 'verify' else 'merge' end
             and i.outcome='pending' and (?4<>'test' or i.expected_state=?8))
         and not exists(select 1 from control k where k.project_id=d.project_id and k.control_rev>d.control_rev and k.paused=1))",
-        params![j.p,j.a,j.c,action,digest,now(),j.stage,j.head],|r|r.get(0))?)
+        params![j.p,j.a,j.c,action,digest,now(),stage,j.head],|r|r.get(0))?)
 }
 impl Job {
     pub fn check(&self, db: &Db) -> Result<()> {
@@ -723,7 +732,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         return Err("候选已变化或项目已暂停".into());
     }
     match (cmd, j.stage.as_str()) {
-        ("reject", "permit" | "approve") => {
+        ("reject", "permit" | "approve" | "tested") => {
             db.execute(
                 "insert into intent values(?1,?2,'reject',?3,?4,'done')",
                 params![id(), receipt, j.c, j.stage],
@@ -736,7 +745,16 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 "insert into intent values(?1,?2,'test',?3,?4,'pending')",
                 params![id(), receipt, j.c, j.head],
             )?;
-            next(db, &j, "test", "已单独允许测试，尚未批准合入")
+            next(
+                db,
+                &j,
+                if j.repository.is_some() {
+                    "textTest"
+                } else {
+                    "test"
+                },
+                "已单独允许测试，尚未批准合入",
+            )
         }
         ("mergeOnly", "approve") => {
             use_decision(db, &j, "merge", receipt)?;
@@ -1075,7 +1093,7 @@ impl App {
                 tx.commit()?;
             } else if !matches!(
                 j.stage.as_str(),
-                "permit" | "approve" | "accept" | "workspace" | "candidate"
+                "permit" | "approve" | "accept" | "workspace" | "candidate" | "tested"
             ) {
                 let tx = self.db.transaction()?;
                 stop(&tx, &j, "服务已重启，保留未交付工作区，可重开")?;
@@ -1154,7 +1172,11 @@ impl App {
                     isolate(&tx, &j, "发现未退出的写者")?;
                     continue;
                 }
-                if matches!(j.stage.as_str(), "workspace" | "candidate") {
+                if j.repository.is_some() && matches!(j.stage.as_str(), "checking" | "textTest") {
+                    review::advance(&tx, &self.root, &j)?;
+                    continue;
+                }
+                if matches!(j.stage.as_str(), "workspace" | "candidate" | "tested") {
                     continue;
                 }
                 let paused = control(&tx, &j.p)?.2;
@@ -1261,7 +1283,9 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
 pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
     rows(db, "select json_object('revision',a.revision,'mode',a.mode,'stage',o.stage,
       'base',c.base_ref,'head',c.head_ref,'scope',c.scope,'review',r.verdict,
-      'issue',(select severity from review_issue where review_id=r.review_id and ordinal=1),
+      'textEvidence',case when c.policy_id='ordinary' and x.result is not null then json(o.result) end,
+      'reviewProof',case when c.policy_id='ordinary' then json(r.model_proof) end,
+      'issue',(select case when c.policy_id='ordinary' then evidence_ref else severity end from review_issue where review_id=r.review_id and ordinal=1),
       'rejected',(select receipt_id from intent where target=c.candidate_id and action='reject'),
       'rework',(select outcome from intent where intent_id='rework-'||a.attempt_id),
       'received',(select receipt_id from intent where action='reworkReceived' and target=a.attempt_id),
@@ -1627,6 +1651,12 @@ mod confirmation_tests {
         advance(&app)?;
         let j = jobs(&app.db)?.remove(0);
         let body = json!({"id":task,"attempt":j.a,"candidate":j.c,"rev":1});
+        let mut preview = command("permit", body.clone());
+        preview["preview"] = json!(app.owner);
+        assert_eq!(
+            app.call(&preview)?["permitMessage"],
+            "仅允许测试当前样例候选，不授权合入"
+        );
         let mut permit = command("permit", body.clone());
         permit["body"]["confirmed"] = json!(true);
         assert!(app.call(&permit).is_err());

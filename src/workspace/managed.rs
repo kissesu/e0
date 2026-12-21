@@ -358,6 +358,12 @@ impl ManagedTurn<'_> {
             {
                 return Err("重复回执".into());
             }
+            if self.file.is_some() && e["kind"] == "accepted" {
+                tx.execute("insert into intent select ?1,i.receipt_id,'reworkReceived',r.expected_state,?2,'done'
+                 from intent r join intent i on i.intent_id=?3 where r.action='rework' and r.target=?4 and r.outcome='pending'",
+                 params![format!("received-{}",self.attempt),self.attempt,self.intent,task])?;
+                tx.execute("update intent set outcome='done' where action='rework' and target=? and outcome='pending'",[task])?;
+            }
             tx.commit()?;
             Ok(())
         };

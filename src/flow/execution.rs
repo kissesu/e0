@@ -135,7 +135,7 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
     Ok(json!({"session":s,"message":m["id"]}))
 }
 
-fn binding(db: &Db, j: &Job) -> Result<V> {
+pub(super) fn binding(db: &Db, j: &Job) -> Result<V> {
     Ok(db.query_row("select s.session_id,b.provider,b.requested,r.scope,i.intent_id,t.turn_id,l.expires_at,a.control_rev,o.result,t.state,b.actual
  from attempt a join operation o using(attempt_id) join model b using(binding_id)
  join session s using(project_id,attempt_id,binding_id) join turn t using(project_id,session_id)

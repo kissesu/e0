@@ -83,7 +83,7 @@ pub fn check(db: &Db, key: &str, stage: &str, expected: Option<&str>) -> Result<
         and d.actor_id='local' and d.revoked_at is null and d.expiry>?4 and d.uses=1
         and g.actor_id='local' and g.subject_kind='actor' and g.subject_actor='local'
         and g.target=?5 and g.action=d.action and g.scope='text' and g.revoked_at is null and g.expires_at>?4
-        and q.scope=d.project_id and q.actor_id='local' and q.target in ('ask','reviseQuestion')
+        and q.scope=d.project_id and q.actor_id='local' and (q.target in ('ask','reviseQuestion') or (q.target='reviewTask' and exists(select 1 from review r join operation o on o.attempt_id=r.review_id and o.candidate=r.candidate_id join lease l using(attempt_id) where r.binding_id=a.id and r.verdict='running' and o.stage='checking' and l.revoked_at is null and l.expires_at>?4)))
         and a.status=?6 and c.paused=0 and c.control_rev=(select max(control_rev) from control where project_id=?2)
         and (?6='queued' or exists(select 1 from decision_use u where u.decision_id=?1 and u.receipt_id=g.grant_id))",
         params![d,p,digest,now(),key,stage],|r|r.get(0)).optional()?;

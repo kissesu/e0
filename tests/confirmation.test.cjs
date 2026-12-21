@@ -81,7 +81,7 @@ function harness() {
  call=async (...args)=>{calls.push(args);
  if(args[0]==='projects')return {projects:[{id:'p'}]}
  if(args[0]==='read')return {project:'p',cursor:'c'}
- return args[4]?.preview? {ticket:'private',detail:'项目甲 任务乙'}:{receipt:'ok'}}
+ return args[4]?.preview? {ticket:'private',detail:'项目甲 任务乙',permitMessage:stream.permitMessage}:{receipt:'ok'}}
  `,
   )
   load('preload')
@@ -94,6 +94,18 @@ test('页面直接调用不能自行批准', async () => {
 })
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve))
 const target = { id: 't', attempt: 'a', candidate: 'c', rev: 1 }
+test('准测弹窗按服务确认目标区分样例与普通候选', async () => {
+  const { api, dialogs, stream } = harness()
+  for (const message of ['仅允许测试当前样例候选，不授权合入', '仅允许测试当前候选，不授权合入']) {
+    stream.permitMessage = message
+    const result = api.permit('p', target, 'request')
+    await nextTurn()
+    const dialog = dialogs.at(-1)
+    assert.equal(dialog.options.message, message)
+    dialog.resolve({ response: 0 })
+    await assert.rejects(result)
+  }
+})
 test('合法参数直调仍等待原生决定，拒绝和暂缓不消费，禁止并发弹窗', async () => {
   const { api, calls, dialogs } = harness()
   for (const response of [0, 1, 2]) {
@@ -224,11 +236,19 @@ test('仓库与工作树确认禁止页面指定基线、写入位置或跨项�
     api.executeTask('p', { id: 't', rev: 1, attempt: 'a', writer: '伪造' }),
     /参数无效/,
   )
+  await assert.rejects(
+    api.reviewTask('p', { id: 't', rev: 1, attempt: 'a', candidate: 'c', verdict: 'pass' }),
+    /参数无效/,
+  )
   await assert.rejects(api.prepareTask('other', { id: 't', rev: 1 }), /选择项目/)
   assert.equal(calls.length, 0)
   for (const [cmd, body] of [
     ['bindRepository', { path: '/临时' }],
     ['prepareTask', { id: 't', rev: 1 }],
+    [
+      'reviewTask',
+      { id: 't', rev: 1, attempt: 'a', candidate: 'c', provider: 'claude', model: 'reviewer' },
+    ],
     ['executeTask', { id: 't', rev: 1, attempt: 'a', provider: 'codex', model: 'fixture' }],
   ]) {
     const result = api[cmd]('p', body)

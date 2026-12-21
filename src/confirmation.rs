@@ -6,7 +6,7 @@ pub struct Pending(HashMap<String, (Instant, String)>);
 
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
-        "executeTask" | "bindRepository" | "prepareTask" => true,
+        "reviewTask" | "executeTask" | "bindRepository" | "prepareTask" => true,
         "pilot" => b["enabled"] == true,
         "pause" => b["enabled"] == false,
         "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
@@ -59,6 +59,15 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         return Err("任务修订已变化".into());
     }
     out += &format!("\n任务 {title:?}（{task}）修订 {head} · {stage}");
+    if cmd == "reviewTask" {
+        let plan = flow::review::plan(db, root, p, b)?;
+        return Ok(format!(
+            "{out}\n独立复核 · {} / {}\n发送以下正文及完整追加内容\n{}",
+            plan["provider"],
+            plan["model"],
+            field(&plan, "question", flow::review::LIMIT)?
+        ));
+    }
     if cmd == "executeTask" {
         let plan = flow::execution::plan(db, root, p, b)?;
         return Ok(format!(
@@ -102,6 +111,9 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
             return Err("候选已变化或项目已暂停".into());
         }
         out += &format!("\n执行 {attempt}\n候选 {candidate}");
+        if cmd=="permit" && let Some(detail)=db.query_row("select c.base_ref||' → '||c.head_ref||char(10)||m.provider||' / '||m.actual||char(10)||i.evidence_ref from candidate c join review r using(candidate_id) join review_issue i using(review_id) join model m using(binding_id) where c.candidate_id=? and c.policy_id='ordinary' and r.verdict='owner' and r.covered=1",[candidate],|r|r.get::<_,String>(0)).optional()?{
+            out+=&format!("\n仅允许文本测试，保留本人意见\n{detail:?}");
+        }
     }
     Ok(out)
 }
@@ -130,7 +142,21 @@ impl Pending {
         };
         let b = repository.as_ref().unwrap_or(b);
         let detail = detail(db, root, p, cmd, b)?;
-        let digest = hash(json!([p, cmd, b, v["request"], detail]).to_string());
+        let permit_message = if cmd == "permit" {
+            let policy: String = db.query_row(
+                "select policy_id from candidate where candidate_id=?",
+                [field(b, "candidate", 64)?],
+                |r| r.get(0),
+            )?;
+            Some(match policy.as_str() {
+                "preview" => "仅允许测试当前样例候选，不授权合入",
+                "ordinary" => "仅允许测试当前候选，不授权合入",
+                _ => return Err("未知候选策略".into()),
+            })
+        } else {
+            None
+        };
+        let digest = hash(json!([p, cmd, b, v["request"], detail, permit_message]).to_string());
         if let Some((_, original)) = prior {
             if original != digest {
                 return Err("确认目标已改变".into());
@@ -142,7 +168,9 @@ impl Pending {
         }
         let ticket = id();
         self.0.insert(ticket.clone(), (Instant::now(), digest));
-        Ok(Some(json!({"ticket":ticket,"detail":detail})))
+        Ok(Some(
+            json!({"ticket":ticket,"detail":detail,"permitMessage":permit_message}),
+        ))
     }
 }
 

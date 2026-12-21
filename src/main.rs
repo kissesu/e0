@@ -319,7 +319,9 @@ impl App {
             "insert into request values(?1,?2,?3,'local',?4,?5,null,?6,null)",
             params![receipt, self.instance, p, target, request, digest],
         )?;
-        let result = if cmd == "executeTask" {
+        let result = if cmd == "reviewTask" {
+            flow::review::start(&tx, &self.root, p, body, &receipt)?
+        } else if cmd == "executeTask" {
             flow::execution::start(&tx, &self.root, p, body, &receipt, request)?
         } else if simulated {
             session::write(&tx, &self.root, p, cmd, body, &receipt, request)?
@@ -539,8 +541,8 @@ fn main() -> Result<()> {
             let res = match app.call(&v) {
                 Ok(r) => {
                     match v["cmd"].as_str() {
-                        Some("ask" | "interrupt" | "reviseQuestion") => analyze = true,
-                        Some("pause") => {
+                        Some("ask" | "reviseQuestion") => analyze = true,
+                        Some("pause" | "reviewTask" | "interrupt") => {
                             schedule = true;
                             analyze = true;
                         }
@@ -579,6 +581,10 @@ fn main() -> Result<()> {
                 }
                 // 取消已在请求中落库。回收旧进程时即使没有新写入，也要再检查一次队首。
                 analyze = (running && app.runner.is_none()) || app.db.total_changes() != before;
+                // 只读回合完成或启动失败后，立即结算关联复核。
+                if analyze && app.runner.is_none() {
+                    schedule = true;
+                }
             }
             // 只有改变调度条件的写命令、在途执行和低频租约检查会唤醒看板。
             let due = maintenance.elapsed() > Duration::from_secs(30);

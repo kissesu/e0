@@ -26,8 +26,11 @@ impl Drop for Runner {
     }
 }
 pub fn enqueue(db: &Db, p: &str, b: &V, r: &str) -> Result<V> {
+    enqueue_text(db, p, b, r, 6000)
+}
+pub(super) fn enqueue_text(db: &Db, p: &str, b: &V, r: &str, limit: usize) -> Result<V> {
     let t = field(b, "id", 64)?;
-    let question = field(b, "question", 6000)?;
+    let question = field(b, "question", limit)?;
     let (provider, model) = selection(b)?;
     let rev = b["rev"].as_i64().ok_or("缺任务版本")?;
     if !db.query_row(
@@ -104,7 +107,7 @@ pub fn history(db: &Db, p: &str, t: &str, filter: &V) -> Result<V> {
     }
     rows(
         db,
-        "select json_object('delivery',m.delivery_state,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and task_id=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and task_id=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
+        "select json_object('review',q.target='reviewTask','delivery',m.delivery_state,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and task_id=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and task_id=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
         params![p, t, before, request],
     )
 }
@@ -390,6 +393,7 @@ impl App {
                     && !r.handed
                     && status == "sending"
                     && policy::check(&tx, &r.key, "sending", Some(&r.digest)).is_ok()
+                    && flow::review::handoff(&tx, &self.root, &r.key).is_ok()
                     && r.grant.try_send(()).is_ok()
                 {
                     r.handed = true;
@@ -473,6 +477,12 @@ pub fn selection(b: &V) -> Result<(&str, &str)> {
 }
 
 pub fn revise(db: &Db, p: &str, b: &V, receipt: &str) -> Result<()> {
+    if db
+        .prepare("select 1 from review where binding_id=?")?
+        .exists([field(b, "id", 64)?])?
+    {
+        return Err("复核正文不可修改".into());
+    }
     let key = field(b, "id", 64)?;
     let text = field(b, "question", 6000)?;
     let rev = b["messageRev"].as_i64().ok_or("缺少消息修订")?;

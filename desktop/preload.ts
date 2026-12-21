@@ -66,6 +66,7 @@ const actions = [
   'bot',
   'bindRepository',
   'prepareTask',
+  'reviewTask',
   'executeTask',
   'run',
   'permit',

@@ -11,6 +11,15 @@ function fixture(dir, provider) {
     path.join(dir, provider),
     `#!${python} -I
 import json, os, sys, time
+def answer(prompt):
+    if not model.startswith('review-'):
+        assert prompt=='合成输入'
+        return '最终回复'
+    data=json.loads(prompt.splitlines()[1])
+    assert data['proof']['file']=='task.txt' and '受管候选' in data['append']
+    verdict=model[7:]
+    if verdict=='empty': return '通过'
+    return json.dumps(dict(binding=data['binding'] if verdict!='old' else 'old',verdict=verdict if verdict!='old' else 'pass',evidence='task.txt 追加受管候选'))
 def send(**event):
     print(json.dumps(event),flush=True)
 assert os.listdir(os.environ['PATH']) == [os.path.basename(sys.argv[0])]
@@ -28,14 +37,15 @@ if sys.argv[0].endswith('/claude'):
     send(type='control_response',response=dict(subtype='success',request_id=init['request_id'],response={}))
     user=json.loads(sys.stdin.readline())
     ordinary='--allowedTools=mcp__rota__append_text' in args
-    assert user['type']=='user' and (user['message']['content'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else user['message']['content']=='合成输入')
+    assert user['type']=='user' and (user['message']['content'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not model.startswith('review-') or '--allowedTools=mcp__rota__layout' not in args)
+    reply='最终回复' if ordinary else answer(user['message']['content'])
     send(type='system',subtype='init',session_id='s',claude_code_version='2.1.353',model='other' if model=='wrong' else model)
     send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id='s',event=dict(type='content_block_delta',delta=dict(type='text_delta',text='片段')))
     if ordinary or '--allowedTools=mcp__rota__layout' in args:
         name='append_text' if ordinary else 'layout'
         assert '--max-turns=2' in args
         block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90})
-        if ordinary: block.update(name='mcp__rota__append_text',input={'text':'受管候选'})
+        if ordinary: block.update(name='mcp__rota__append_text',input={'text':'受管候选  '+chr(10)+'末行' if model=='badtext' else '受管候选'})
         if model=='bounds': block['input']['path']='outside'
         if model=='order':
             send(type='result',session_id='s',result='提前',subtype='success',is_error=False)
@@ -57,9 +67,9 @@ if sys.argv[0].endswith('/claude'):
         assert not any(a.startswith('--allowedTools') for a in args)
     if model=='idle': time.sleep(8)
     if model!='missing':
-        block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90}) if model=='tool' else dict(type='text',text='最终回复')
+        block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90}) if model=='tool' else dict(type='text',text=reply)
         send(type='assistant',session_id='s',message=dict(model='other' if model=='switch' else model,content=[block]))
-    send(type='result',duration_ms=1,duration_api_ms=1,num_turns=1,session_id='else' if model=='foreign' else 's',result='最终回复',subtype='success',is_error=False)
+    send(type='result',duration_ms=1,duration_api_ms=1,num_turns=1,session_id='else' if model=='foreign' else 's',result=reply,subtype='success',is_error=False)
     sys.stdin.read()
 else:
     assert os.environ['OPENAI_API_KEY']=='fixture-not-a-credential' and 'ANTHROPIC_API_KEY' not in os.environ
@@ -79,12 +89,13 @@ else:
             model=p['model']
             send(id=2,result=dict(thread=dict(id='t'),model='other' if model=='wrong' else model))
         elif i==3:
-            assert m['params']['input'][0]['text'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else m['params']['input'][0]['text']=='合成输入'
+            assert m['params']['input'][0]['text'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not managed or not model.startswith('review-')
+            reply='最终回复' if ordinary else answer(m['params']['input'][0]['text'])
             send(id=3,result=dict(turn=dict(id='r')))
             if managed:
                 p=dict(threadId='t',turnId='r')
                 send(method='item/agentMessage/delta',params=dict(p,delta='片段'))
-                args={'text':'受管候选'} if ordinary else {'lineY':90}
+                args={'text':'受管候选  '+chr(10)+'末行' if model=='badtext' else '受管候选'} if ordinary else {'lineY':90}
                 if model=='bounds': args['path']='outside'
                 if model=='order': send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text='提前')))
                 tool=dict(p,callId='call',tool=name,arguments=args)
@@ -96,7 +107,7 @@ else:
             assert m['result']['success']
             if model=='duplicate': send(id=8,method='item/tool/call',params=tool)
             if model=='idle': time.sleep(15)
-            send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text='最终回复')))
+            send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text=reply)))
             send(method='turn/completed',params=dict(p,turn=dict(id='r',status='completed')))
             break
         elif i in [4,5]:
@@ -112,7 +123,7 @@ else:
             if model=='idle': time.sleep(8)
             if model=='fixture': time.sleep(.45)
             if model!='missing':
-                send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text='最终回复')))
+                send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text=reply)))
             send(method='turn/completed',params=dict(p,turn=dict(id='else' if model=='foreign' else 'r',status='completed')))
             break
 `,

@@ -288,6 +288,7 @@ const commands = new Set([
   'bot',
   'bindRepository',
   'prepareTask',
+  'reviewTask',
   'executeTask',
   'run',
   'permit',
@@ -305,9 +306,10 @@ const commands = new Set([
 ])
 const effects = new Map([
   ['bindRepository', '将项目绑定到此临时仓库与当前提交'],
+  ['reviewTask', '发送候选差异至独立模型，只读复核，通过后进行文本测试'],
   ['executeTask', '发送任务至所选模型，仅允许一次文本追加并生成候选，不合入'],
   ['prepareTask', '在临时仓库登记独占工作树，保留现场和预留额度，不启动模型'],
-  ['permit', '仅允许测试当前样例候选，不授权合入'],
+  ['permit', '仅允许测试当前候选，不授权合入'],
   ['approve', '批准当前样例快进合入与签收，随后检查回收'],
   ['mergeOnly', '仅快进合入样例，后继仍需等待签收'],
   ['accept', '核对样例主线并签收，解除后继等待并检查回收'],
@@ -418,23 +420,25 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
     const allowed =
       cmd === 'bindRepository'
         ? ['path']
-        : cmd === 'executeTask'
-          ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source']
-          : cmd === 'prepareTask'
-            ? ['id', 'rev']
-            : ['pilot', 'pause'].includes(cmd)
-              ? ['enabled', 'rev']
-              : cmd === 'ask'
-                ? ['id', 'rev', 'provider', 'model', 'question']
-                : cmd === 'reviseQuestion'
-                  ? ['id', 'messageRev', 'question']
-                  : cmd === 'lesson'
-                    ? ['id', 'head', 'op', 'target']
-                    : cmd === 'correct'
-                      ? ['id', 'text']
-                      : cmd === 'forget'
-                        ? ['id', 'kind']
-                        : ['id', 'rev', 'attempt', 'candidate']
+        : cmd === 'reviewTask'
+          ? ['id', 'rev', 'attempt', 'candidate', 'provider', 'model']
+          : cmd === 'executeTask'
+            ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source']
+            : cmd === 'prepareTask'
+              ? ['id', 'rev']
+              : ['pilot', 'pause'].includes(cmd)
+                ? ['enabled', 'rev']
+                : cmd === 'ask'
+                  ? ['id', 'rev', 'provider', 'model', 'question']
+                  : cmd === 'reviseQuestion'
+                    ? ['id', 'messageRev', 'question']
+                    : cmd === 'lesson'
+                      ? ['id', 'head', 'op', 'target']
+                      : cmd === 'correct'
+                        ? ['id', 'text']
+                        : cmd === 'forget'
+                          ? ['id', 'kind']
+                          : ['id', 'rev', 'attempt', 'candidate']
     if (Object.keys(body).some((k) => !allowed.includes(k))) throw Error('确认参数无效')
     function checkWindow() {
       if (
@@ -451,6 +455,7 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       const preview = (await call(cmd, project, body, request, { preview: credentials.owner })) as {
         ticket: string
         detail: string
+        permitMessage?: string
         cached?: unknown
       }
       checkWindow()
@@ -458,7 +463,7 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       if (!preview.ticket || !preview.detail) throw Error('缺少确认目标')
       const choice = await dialog.showMessageBox(owner, {
         type: 'warning',
-        message: effect,
+        message: cmd === 'permit' ? (preview.permitMessage ?? effect) : effect,
         detail: preview.detail,
         buttons: ['拒绝', '暂缓', '允许一次'],
         defaultId: 0,

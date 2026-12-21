@@ -292,24 +292,55 @@ fn w2_managed_roundtrip() -> Result<()> {
             b["model"] = json!("fixture");
             b["provider"] = json!(provider);
         }
-        if case=="override" {
-            let s=call(&mut app,p,"openSession",json!({"id":b["id"],"rev":b["rev"],"provider":"codex","model":"fixture"}))?["session"].clone();
-            let mut parts=vec![];
-            for (kind,data) in [("text","补充"),("image","ff01"),("audio","0011"),("video","0022")] {
-                parts.push(call(&mut app,p,"stagePart",json!({"session":s,"kind":kind,"data":data}))?["id"].clone());
+        if case == "override" {
+            let s = call(
+                &mut app,
+                p,
+                "openSession",
+                json!({"id":b["id"],"rev":b["rev"],"provider":"codex","model":"fixture"}),
+            )?["session"]
+                .clone();
+            let mut parts = vec![];
+            for (kind, data) in [
+                ("text", "补充"),
+                ("image", "ff01"),
+                ("audio", "0011"),
+                ("video", "0022"),
+            ] {
+                parts.push(
+                    call(
+                        &mut app,
+                        p,
+                        "stagePart",
+                        json!({"session":s,"kind":kind,"data":data}),
+                    )?["id"]
+                        .clone(),
+                );
             }
-            let msg=call(&mut app,p,"queueMessage",json!({"session":s,"parts":parts}))?;
-            b["source"]=json!({"session":s,"id":msg["id"],"revision":1});
+            let msg = call(
+                &mut app,
+                p,
+                "queueMessage",
+                json!({"session":s,"parts":parts}),
+            )?;
+            b["source"] = json!({"session":s,"id":msg["id"],"revision":1});
         }
         assert!(call(&mut app, p, "executeTask", b.clone()).is_err());
         f1_confirm(&mut app, p, "executeTask", b.clone())?;
         assert!(f1_confirm(&mut app, p, "executeTask", b.clone()).is_err());
-        if case=="override" {
-            let view=call(&mut app,p,"read",json!({}))?;
-            let target=&view["tasks"][0]["managed"];
-            let pieces=session::load_parts(&app.db,&tmp.0,p,field(target,"session",64)?,field(target,"id",64)?,1)?;
-            assert_eq!(pieces.len(),4);
-            assert_eq!(pieces[3]["data"],"0022");
+        if case == "override" {
+            let view = call(&mut app, p, "read", json!({}))?;
+            let target = &view["tasks"][0]["managed"];
+            let pieces = session::load_parts(
+                &app.db,
+                &tmp.0,
+                p,
+                field(target, "session", 64)?,
+                field(target, "id", 64)?,
+                1,
+            )?;
+            assert_eq!(pieces.len(), 4);
+            assert_eq!(pieces[3]["data"], "0022");
             assert!(session::prompt(&pieces)?.contains("补充【image 仅本地保留】"));
         }
         let owned = tmp.0.join(field(&b, "attempt", 64)?);
@@ -419,6 +450,150 @@ fn w2_managed_roundtrip() -> Result<()> {
                     "普通文件"
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "需要隔离模拟供应商"]
+fn w4_managed_roundtrip() -> Result<()> {
+    let provider = env::var("ROTA_TEST_PROVIDER")?;
+    assert!(matches!(provider.as_str(), "codex" | "claude"));
+    assert_eq!(
+        env::var(if provider == "codex" {
+            "OPENAI_API_KEY"
+        } else {
+            "ANTHROPIC_API_KEY"
+        })?,
+        "fixture-not-a-credential"
+    );
+    assert_eq!(
+        Path::new(&env::var("PATH")?).canonicalize()?.parent(),
+        Some(env::temp_dir().canonicalize()?.as_path())
+    );
+    for cases in [["reject", "owner", "pass"], ["empty", "old", "badtext"]] {
+        let tmp = Temp(env::temp_dir().join(id()));
+        fs::create_dir(&tmp.0)?;
+        let repo = repository()?;
+        let mut app = App::open(tmp.0.clone())?;
+        let project = call(&mut app, "global", "project", json!({"name":"临时复核"}))?;
+        let p = field(&project, "id", 64)?;
+        f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+        let mut b = ordinary(&mut app, p)?;
+        let mut old = V::Null;
+        for (index, case) in cases.into_iter().enumerate() {
+            eprintln!("普通复核 {case}");
+            if index > 0 {
+                f1_confirm(&mut app, p, "reopen", b.clone())?;
+                b["rev"] = json!(index + 1);
+            }
+            f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+            drain_workers(&mut app)?;
+            b["attempt"] = call(&mut app, p, "read", json!({}))?["tasks"][0]["attempt"].clone();
+            b["provider"] = json!(provider);
+            b["model"] = json!(if case == "badtext" {
+                "badtext"
+            } else {
+                "fixture"
+            });
+            f1_confirm(&mut app, p, "executeTask", b.clone())?;
+            drain_workers(&mut app)?;
+            b["candidate"] = call(&mut app, p, "read", json!({}))?["tasks"][0]["candidate"].clone();
+            assert!(!b["candidate"].is_null());
+            assert!(f1_confirm(&mut app, p, "reviewTask", b.clone()).is_err());
+            b["model"] = json!(format!(
+                "review-{}",
+                if case == "badtext" { "pass" } else { case }
+            ));
+            if index > 0 {
+                assert!(f1_confirm(&mut app, p, "reviewTask", old.clone()).is_err());
+                assert!(f1_confirm(&mut app, p, "permit", old.clone()).is_err());
+            }
+            assert!(call(&mut app, p, "reviewTask", b.clone()).is_err());
+            if case == "reject" {
+                fs::write(repo.0.join("task.txt"), "基线漂移")?;
+                assert!(f1_confirm(&mut app, p, "reviewTask", b.clone()).is_err());
+                fs::write(repo.0.join("task.txt"), "普通文件")?;
+            }
+            let sent = f1_confirm(&mut app, p, "reviewTask", b.clone())?;
+            if case == "reject" {
+                assert!(
+                    f1_confirm(
+                        &mut app,
+                        p,
+                        "reviseQuestion",
+                        json!({"id":sent["id"],"messageRev":1,"question":"替换正文"})
+                    )
+                    .is_err()
+                );
+            }
+            assert!(f1_confirm(&mut app, p, "reviewTask", b.clone()).is_err());
+            assert!(
+                app.db
+                    .prepare("select 1 from review where binding_id=?")?
+                    .exists([field(&sent, "id", 64)?])?
+            );
+            for _ in 0..600 {
+                app.pump()?;
+                app.tick()?;
+                if count(
+                    &app.db,
+                    "select count(*) from operation where stage='checking'",
+                ) == 0
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            let proof = app.inspect_evidence(p, field(&b, "id", 64)?)?;
+            let row = &proof[0];
+            let history = call(&mut app, p, "history", json!({"id":b["id"]}))?;
+            assert_eq!(history[0]["review"], 1);
+            assert_eq!(history[0]["id"], sent["id"]);
+            if index > 0 {
+                assert!(proof[1]["received"].is_string());
+                assert_eq!(proof[1]["rework"], "done");
+            }
+            if row["tested"].is_string() {
+                assert_eq!(
+                    row["textEvidence"]["binding"],
+                    row["reviewProof"]["binding"]
+                );
+            }
+            assert_eq!(
+                row["review"],
+                match case {
+                    "empty" | "old" => "incomplete",
+                    "badtext" => "pass",
+                    _ => case,
+                }
+            );
+            if case == "owner" {
+                assert!(row["tested"].is_null());
+                let preview =
+                    json!({"project":p,"cmd":"permit","body":b,"request":id(),"preview":app.owner});
+                assert_eq!(
+                    app.call(&preview)?["permitMessage"],
+                    "仅允许测试当前候选，不授权合入"
+                );
+                assert!(f1_confirm(&mut app, p, "approve", b.clone()).is_err());
+                f1_confirm(&mut app, p, "permit", b.clone())?;
+                assert!(f1_confirm(&mut app, p, "permit", b.clone()).is_err());
+                app.tick()?;
+                let proof = app.inspect_evidence(p, field(&b, "id", 64)?)?;
+                assert_eq!(proof[0]["tested"], "pass");
+                assert_eq!(proof[0]["actions"], json!(["test"]));
+                call(&mut app, p, "reject", b.clone())?;
+            } else if case == "pass" {
+                assert_eq!(row["tested"], "pass")
+            } else if case == "badtext" {
+                assert_eq!(row["tested"], "fail")
+            } else {
+                assert!(row["tested"].is_null())
+            }
+            old = b.clone();
+            assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, "普通文件");
         }
     }
     Ok(())
