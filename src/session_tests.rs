@@ -604,6 +604,59 @@ fn managed_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn mesh_attribution_survives_replay() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let p = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"关系测试"}),
+    )?["id"]
+        .clone();
+    let project = p.as_str().unwrap();
+    let t = call(&mut app, &p, "create", json!({"title":"同一卡两次会话"}))?["id"].clone();
+    let first = board::snapshot(&app.db, project, &json!({}))?;
+    assert!(first["feed"][0]["source"].is_null());
+    let mut expected = vec![];
+    for name in ["codex", "claude"] {
+        let s = call(
+            &mut app,
+            &p,
+            "openSession",
+            json!({"id":t,"rev":1,"provider":name,"model":"fixture"}),
+        )?["session"]
+            .clone();
+        let part = call(
+            &mut app,
+            &p,
+            "stagePart",
+            json!({"session":s,"kind":"text","data":"关系测试"}),
+        )?;
+        let msg = call(
+            &mut app,
+            &p,
+            "queueMessage",
+            json!({"session":s,"parts":[part["id"]]}),
+        )?;
+        expected.push((s, msg["id"].clone()));
+    }
+    drop(app);
+    let app = App::open(tmp.0.clone())?;
+    let v = board::snapshot(&app.db, project, &json!({"after":first["cursor"]}))?;
+    assert_eq!(v["partial"], true);
+    for (i, (s, m)) in expected.iter().rev().enumerate() {
+        let e = &v["feed"][i];
+        assert_eq!(e["target"], t);
+        assert_eq!(e["source"]["session"], *s);
+        assert_eq!(e["source"]["turn"], *m);
+        assert_eq!(e["source"]["state"], "queued");
+    }
+    Ok(())
+}
+
+#[test]
 fn w3_worker_commit_visible_before_notification() -> Result<()> {
     let tmp = Temp(env::temp_dir().join(id()));
     fs::create_dir(&tmp.0)?;
@@ -671,6 +724,8 @@ fn w3_worker_commit_visible_before_notification() -> Result<()> {
         view["tasks"][0]
     );
     assert_eq!(view["tasks"][0]["detail"], "受管执行 · fixture 已接收");
+    assert_eq!(view["tasks"][0]["executor"]["session"], e["session"]);
+    assert_eq!(view["tasks"][0]["executor"]["provider"], "codex");
     assert!(call(&mut app, &p, "sessionEvent", e.clone()).is_err());
     let cursor = call(&mut app, &p, "read", json!({}))?["cursor"].clone();
     e["kind"] = json!("delta");
@@ -704,6 +759,10 @@ fn w3_worker_commit_visible_before_notification() -> Result<()> {
     let view = call(&mut app, &p, "read", json!({"after":cursor}))?;
     assert_eq!(view["partial"], true);
     assert_eq!(view["feed"][0]["text"], "受管执行 · 正文");
+    assert_eq!(view["feed"][0]["source"]["session"], e["session"]);
+    assert_eq!(view["feed"][0]["source"]["turn"], message);
+    assert_eq!(view["feed"][0]["source"]["attempt"], attempt);
+    assert_eq!(view["feed"][0]["source"]["provider"], "codex");
     assert_eq!(view["progress"][0]["detail"], "受管执行 · 正文");
     assert_eq!(
         call(&mut app, &p, "turnEvents", e)?[1]["event"]["text"],

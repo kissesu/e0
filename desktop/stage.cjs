@@ -12,7 +12,7 @@ function stage(resources, service, dist) {
   fs.copyFileSync(path.join(dist, 'claude.mjs'), path.join(app, 'runtime/claude.mjs'))
   fs.copyFileSync(service, file)
   fs.chmodSync(file, 0o755)
-  for (const asset of ['main.js', 'preload.js', 'renderer.js', 'index.html', 'main.css']) {
+  for (const asset of ['main.js', 'preload.js', 'mesh.js', 'renderer.js', 'index.html', 'main.css']) {
     fs.copyFileSync(path.join(dist, asset), path.join(app, 'dist', asset))
   }
   fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name, productName, version, main }))

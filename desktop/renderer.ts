@@ -29,11 +29,19 @@ type Task = {
   bot: string | null
   parent: string | null
   deps: string[]
+  executor?: { session: string; provider: string }
   attempt: string | null
   candidate: string | null
   exercise: number | null
 }
-type Feed = { id: string; type: string; text: string; time: number; target: string }
+type Feed = {
+  source?: RouteSource
+  id: string
+  type: string
+  text: string
+  time: number
+  target: string
+}
 type View = {
   profile: { provider: string | null; model: string | null; rev: number }
   progress?: Pick<Task, 'id' | 'changed' | 'detail'>[]
@@ -261,7 +269,196 @@ function searchBoard(list: Task[], q: string) {
     })
     .sort((a, b) => rank(b) - rank(a))
 }
+
+// 会话塔按已投递的回合及当前执行绑定分组。分析与写者不能相互冒认。
+type RouteSource = {
+  session: string
+  turn: string
+  state: string
+  role: string
+  provider: string
+  attempt?: string
+}
+type TowerEntry = {
+  source: string
+  provider: string
+  role: string
+  tasks: Set<string>
+  state: MeshState
+}
+const sessionColor = (provider: string) =>
+  provider === 'claude' ? '#c5a5ff' : provider === 'codex' ? '#62e5c5' : '#89b9ff'
+function phase(t: Task): MeshState {
+  if (['blocked', 'failed', 'held', 'isolated'].includes(t.stage)) return 'blocked'
+  if (waitingDecision(t)) return 'waiting'
+  if (['review', 'test', 'verify'].includes(t.stage)) return 'review'
+  if (t.stage === 'done') return 'done'
+  return match(t, 'running') ? 'active' : 'idle'
+}
+function turnPhase(state: string): MeshState {
+  if (['sending', 'accepted', 'running'].includes(state)) return 'active'
+  if (['interrupted', 'reconciling', 'unknown', 'failed'].includes(state)) return 'blocked'
+  return state === 'queued' ? 'waiting' : 'idle'
+}
+let sessionNodes: MeshNode[] = []
+function paintTower() {
+  const host = el('sessionTower')
+  const groups = new Map<string, TowerEntry>()
+  function record(source: string, provider: string, role: string, t: Task, state: MeshState) {
+    const prior = groups.get(source)
+    if (prior) {
+      prior.tasks.add(t.id)
+      if (state === 'active' && prior.state === 'waiting') prior.state = state
+      return
+    }
+    groups.set(source, { source, provider, role, tasks: new Set([t.id]), state })
+  }
+  for (const t of tasks.values()) {
+    if (t.executor) record(t.executor.session, t.executor.provider, 'executor', t, phase(t))
+    else if (t.attempt) record('job:' + t.attempt, 'system', 'operation', t, phase(t))
+  }
+  const turns = new Set<string>()
+  for (const item of data?.feed ?? []) {
+    const source = item.source,
+      t = tasks.get(item.target)
+    if (!t || !source || turns.has(source.turn)) continue
+    turns.add(source.turn)
+    if (source.attempt && source.attempt !== t.attempt) continue
+    const state = turnPhase(source.state)
+    if (state === 'idle') continue
+    record(source.session, source.provider, source.role, t, state)
+  }
+  const entries = [...groups.values()]
+  const signature = JSON.stringify([
+    project,
+    entries.map((g) => [g.source, g.provider, g.role, g.state, [...g.tasks]]),
+  ])
+  if (host.dataset.key === signature) return
+  host.dataset.key = signature
+  host.replaceChildren()
+  sessionNodes = []
+  for (const g of entries) {
+    const ids = [...g.tasks]
+    const label =
+      g.provider === 'system'
+        ? '调度器'
+        : g.provider === 'claude'
+          ? 'Claude'
+          : g.provider === 'codex'
+            ? 'Codex'
+            : g.provider
+    const role =
+      g.role === 'analysis'
+        ? '分析'
+        : g.role === 'simulation'
+          ? '演练'
+          : g.role === 'operation'
+            ? '任务'
+            : '执行'
+    const state = {
+      active: '进行中',
+      waiting: '等待中',
+      review: '复核中',
+      blocked: '需处理',
+      idle: '空闲',
+      done: '已完成',
+    }[g.state]
+    const entry = button(
+      '',
+      () => {
+        const id = ids.find((k) => tasks.has(k))
+        if (!id) return
+        const t = tasks.get(id)!
+        if (!searchBoard([t], inp('search').value.trim().toLowerCase().replace(/\s+/g, '')).length) {
+          inp('search').value = ''
+          filter = t.status === 'delivered' ? 'delivered' : 'active'
+        }
+        return openCard(t).then(() =>
+          el('board').querySelector<HTMLElement>('.selected')?.scrollIntoView({ block: 'nearest' }),
+        )
+      },
+      'session-node',
+    )
+    entry.dataset.phase = g.state
+    entry.dataset.provider = g.provider
+    const marker = make('i')
+    const name = make('strong', label + ' · ' + role)
+    const caption = make('small', ids.map((id) => numberOf(tasks.get(id)!.n)).join('、') + ' · ' + state)
+    entry.append(marker, name, caption)
+    host.append(entry)
+    sessionNodes.push({
+      el: entry,
+      id: 's:' + g.source,
+      source: g.source,
+      tasks: ids,
+      state: g.state,
+      color: sessionColor(g.provider),
+    })
+  }
+  if (!entries.length) host.append(make('small', '暂无活动会话'))
+  el('sessionCount').textContent = String(entries.length)
+}
+function meshView(): MeshView {
+  const sessions = sessionNodes
+  const cards: MeshNode[] = []
+  for (const el of document.querySelectorAll<HTMLElement>('#board [data-mesh-task]')) {
+    const id = el.dataset.meshTask!,
+      t = tasks.get(id)
+    if (!t) continue
+    cards.push({ el, id, tasks: [id], state: phase(t), color: sessionColor(t.executor?.provider ?? '') })
+  }
+  const byEvent = new Map(data?.feed.map((x) => [x.id, x]))
+  const latest = new Set<string>()
+  const live = new Set<string>()
+  for (const item of byEvent.values()) {
+    if (!item.source || latest.has(item.source.session)) continue
+    latest.add(item.source.session)
+    live.add(item.id)
+  }
+  const events: MeshNode[] = []
+  for (const el of document.querySelectorAll<HTMLElement>('#feed [data-event]')) {
+    const item = byEvent.get(el.dataset.event!)
+    if (!item || !el.dataset.meshTask) continue
+    const src = item.source
+    events.push({
+      el,
+      id: item.id,
+      tasks: el.dataset.meshTask.split(' '),
+      inset: 10,
+      port: 35,
+      source: src?.session,
+      color: src && sessionColor(src.provider),
+      state: src && live.has(item.id) ? turnPhase(src.state) : 'idle',
+    })
+  }
+  return {
+    project: el('desk').style.visibility === 'hidden' ? '' : project,
+    cards,
+    sessions,
+    events,
+    selected,
+    knownIds: byEvent.keys(),
+    paused: data?.paused,
+  }
+}
+const mesh =
+  typeof installExecutionMesh === 'function'
+    ? installExecutionMesh(el('desk'), el('board'), el('sessionTower'), el('feed'), meshView)
+    : null
+if (mesh) {
+  const toggle = el('meshToggle')
+  toggle.onclick = () => {
+    const enabled = toggle.getAttribute('aria-pressed') !== 'true'
+    toggle.setAttribute('aria-pressed', String(enabled))
+    mesh.setEnabled(enabled)
+  }
+}
+
 function paintBoard() {
+  if (mesh) {
+    paintTower()
+    mesh.invalidate()
+  }
   const list = Array.from(tasks.values()).sort((a, b) => b.priority - a.priority || a.n - b.n)
   const nav = el('filters')
   nav.replaceChildren()
@@ -290,6 +487,7 @@ function paintBoard() {
   board.replaceChildren()
   for (const t of visible) {
     const card = button('', () => openCard(t), 'card' + (t.id === selected ? ' selected' : ''))
+    card.dataset.meshTask = t.id
     const top = make('div', '', 'row')
     top.append(
       make('span', numberOf(t.n), 'code'),
@@ -813,14 +1011,18 @@ function paintFeed(reset = false) {
     }
   }
   for (const x of data.feed) {
-    if (t && x.target !== t.id) continue
+    const targets = tasks.has(x.target)
+      ? [x.target]
+      : ['proposal', 'linked', 'verified', 'finding', 'recurrence'].includes(x.type)
+        ? [...tasks.values()]
+            .filter((c) => c.discoveries?.some((d) => d.history.includes(x.target)))
+            .map((c) => c.id)
+        : []
+    if (t && !targets.includes(t.id)) continue
     const a = make('article'),
       line = make('div', '', 'row'),
-      card =
-        tasks.get(x.target) ??
-        (['proposal', 'linked', 'verified', 'finding', 'recurrence'].includes(x.type)
-          ? [...tasks.values()].find((c) => c.discoveries?.some((d) => d.history.includes(x.target)))
-          : undefined)
+      card = t ?? tasks.get(targets[0])
+    if (targets.length) a.dataset.meshTask = targets.join(' ')
     line.append(
       make('small', card ? numberOf(card.n) : x.type === 'note' ? '项目讨论' : '项目动态'),
       make('div', '', 'spacer'),
@@ -857,6 +1059,7 @@ function paintFeed(reset = false) {
     feedRounding = undefined
     feed.scrollTop = 0
   } else anchor.apply()
+  mesh?.invalidate()
 }
 type MemoryItem = {
   id: string
@@ -1127,6 +1330,10 @@ async function refresh() {
           if (res.progress?.length) updateProgress()
           data.feed = res.feed
           data.cursor = res.cursor
+          if (mesh) {
+            paintTower()
+            mesh.invalidate()
+          }
           if (affectsFeed) paintFeed()
         } else {
           if (res.reset) tasks.clear()
@@ -1323,6 +1530,10 @@ async function restoreMode(kind: string, request: number) {
 }
 async function choose(p: string) {
   await save()
+  // 切换项目时订阅可能慢于界面显示，草稿到达前沿用切换模式的只读保护。
+  ++modeRequest
+  textBox.readOnly = true
+  textBox.placeholder = '正在读取草稿'
   draftKey = ''
   textBox.value = ''
   if (p !== project) {
@@ -1363,6 +1574,7 @@ async function choose(p: string) {
   if (g !== serial) return
   el('desk').hidden = false
   el('desk').style.visibility = ''
+  mesh?.invalidate()
   el('welcome').hidden = true
   el('board').replaceChildren(make('p', '正在读取任务和最近动态'))
   await refresh()
@@ -1388,6 +1600,7 @@ async function connect(prefer = '') {
     el('welcome').hidden = true
     await refresh()
     if (g === serial) el('desk').style.visibility = ''
+    mesh?.invalidate()
     if (g === serial && !draftKey) await changeMode('task')
     return
   }
@@ -1442,6 +1655,7 @@ function retry() {
   progressStart = undefined
   clearTimeout(reconnect)
   el('desk').style.visibility = 'hidden'
+  mesh?.invalidate()
   el('back').hidden = true
   document.querySelectorAll('dialog[open]').forEach((x) => (x as HTMLDialogElement).close())
   document.body.classList.remove('connected')
@@ -1907,6 +2121,13 @@ document.body.dataset.ready = 'yes'
 let progressStart: number | undefined,
   progressTimer = 0
 function resetExtras() {
+  if (mesh) {
+    sessionNodes = []
+    el('sessionTower').replaceChildren()
+    delete el('sessionTower').dataset.key
+    el('sessionCount').textContent = ''
+    mesh.invalidate()
+  }
   progressStart = undefined
   clearTimeout(progressTimer)
   el('progress').hidden = true

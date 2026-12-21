@@ -325,7 +325,14 @@ pub fn write(db: &Db, root: &Path, p: &str, cmd: &str, b: &V, r: &str, request: 
     } else {
         "会话演练"
     };
-    board::emit(db, p, "analysis", task, &format!("{label} · {summary}"))?;
+    board::emit_turn(
+        db,
+        p,
+        "analysis",
+        task,
+        &format!("{label} · {summary}"),
+        Some(&m),
+    )?;
     Ok(result)
 }
 
@@ -357,7 +364,7 @@ pub fn recover(db: &Db) -> Result<()> {
     for row in pending.as_array().ok_or("回执无效")? {
         let m = row[0].as_str().ok_or("缺消息")?;
         unknown(db, m)?;
-        board::emit(
+        board::emit_turn(
             db,
             row[1].as_str().ok_or("缺项目")?,
             "analysis",
@@ -366,6 +373,7 @@ pub fn recover(db: &Db) -> Result<()> {
                 .and_then(|c| c.split(':').nth(1))
                 .ok_or("缺任务")?,
             "会话 · 正在核对，禁止重发",
+            Some(m),
         )?;
     }
     Ok(())
@@ -555,6 +563,13 @@ pub(crate) fn event(
     } else {
         "会话演练"
     };
-    board::emit(db, &p, channel, task, &format!("{label} · {summary}"))?;
+    board::emit_turn(
+        db,
+        &p,
+        channel,
+        task,
+        &format!("{label} · {summary}"),
+        Some(m),
+    )?;
     Ok(json!({"duplicate":false}))
 }

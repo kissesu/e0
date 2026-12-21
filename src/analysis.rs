@@ -77,12 +77,13 @@ pub fn enqueue(db: &Db, p: &str, b: &V, r: &str) -> Result<V> {
     )?;
     db.execute("insert into analysis_run(id,project,task_id,question,status,created,revision) values(?1,?2,?3,?4,'queued',?5,?6)",params![key,p,t,question,now(),rev])?;
     policy::authorize(db, &key, r)?;
-    board::emit(
+    board::emit_turn(
         db,
         p,
         "analysis",
         t,
         &format!("{provider} · 已入队，尚未发送"),
+        Some(&key),
     )?;
     Ok(json!({"id":key,"receipt":r}))
 }
@@ -137,7 +138,7 @@ fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
         "update message set delivery_state=?1 where message_id=?2",
         params![delivery, key],
     )?;
-    board::emit(db, &p, "analysis", &t, why)
+    board::emit_turn(db, &p, "analysis", &t, why, Some(key))
 }
 pub fn cancel(db: &Db, p: &str, b: &V) -> Result<()> {
     let k = field(b, "id", 64)?;
@@ -310,7 +311,7 @@ fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
                 [key],
                 |r| r.get(0),
             )?;
-            board::emit(db, &p, "delta", &t, &excerpt)?;
+            board::emit_turn(db, &p, "delta", &t, &excerpt, Some(key))?;
         }
         Some("final") if stage == "accepted" => {
             let text = field(msg, "text", 120000)?;
@@ -506,12 +507,13 @@ pub fn revise(db: &Db, p: &str, b: &V, receipt: &str) -> Result<()> {
     )?;
     policy::revoke(db, key)?;
     policy::authorize(db, key, receipt)?;
-    board::emit(
+    board::emit_turn(
         db,
         p,
         "analysis",
         &task,
         "排队问题已修改，发送位置和模型保持不变",
+        Some(key),
     )
 }
 

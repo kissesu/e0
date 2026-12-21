@@ -719,3 +719,131 @@ article small {
   white-space: pre-wrap;
   user-select: text;
 }
+
+/* 两层画布放在实体卡片背后。连线不拦截指针或键盘。 */
+.mesh-layer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+#toast {
+  z-index: 6;
+}
+.card,
+.session-node,
+.side .bar,
+.work .bar,
+.top,
+footer {
+  position: relative;
+  z-index: 2;
+}
+.work .bar,
+.top {
+  background: var(--bg);
+}
+.side .bar {
+  background: #151a1c;
+}
+.tower {
+  flex: none;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.tower > .row {
+  font-size: 13px;
+  padding: 0 3px 6px;
+  gap: 6px;
+}
+#meshToggle {
+  border: 0;
+  background: transparent;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  color: var(--weak);
+}
+#meshToggle[aria-pressed='true'] {
+  color: var(--teal);
+}
+#meshToggle:hover {
+  background: #293436;
+}
+#sessionTower {
+  display: grid;
+  gap: 6px;
+  max-height: clamp(105px, 24vh, 245px);
+  overflow: auto;
+  padding: 3px 5px 4px 1px;
+}
+#sessionTower > small {
+  padding: 0 4px 6px;
+  color: var(--weak);
+}
+.session-node {
+  --trace: #89b9ff;
+  display: grid;
+  grid-template-columns: 9px 1fr;
+  align-items: center;
+  text-align: left;
+  padding: 9px;
+  gap: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid #354143;
+  background: #1b2224;
+  min-width: 0;
+}
+.session-node[data-provider='codex'] {
+  --trace: #62e5c5;
+}
+.session-node[data-provider='claude'] {
+  --trace: #c5a5ff;
+}
+.session-node[data-phase='blocked'] {
+  --trace: #ff707b;
+}
+.session-node[data-phase='waiting'] {
+  --trace: #f4bb65;
+}
+.session-node i {
+  width: 7px;
+  height: 7px;
+  background: var(--trace);
+  box-shadow: 0 0 9px color-mix(in srgb, var(--trace) 55%, transparent);
+  border-radius: 50%;
+}
+.session-node strong {
+  font-size: 12.5px;
+}
+.session-node small {
+  grid-column: 2;
+  color: var(--weak);
+  font-size: 11px;
+}
+#feed article[data-event] {
+  position: relative;
+}
+#feed article[data-event].mesh-lit::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 15px;
+  bottom: 15px;
+  width: 2px;
+  background: var(--teal);
+  border-radius: 3px;
+}
+.session-node.mesh-lit,
+.session-node:hover,
+.card.mesh-lit {
+  border-color: var(--trace, var(--teal));
+  box-shadow: inset 0 0 15px #62e5c50d;
+}
+#desk.mesh-focus .card:not(.mesh-lit) strong,
+#desk.mesh-focus .session-node:not(.mesh-lit) strong,
+#desk.mesh-focus article[data-event]:not(.mesh-lit) p {
+  color: var(--weak);
+}

@@ -1,11 +1,23 @@
 use super::*;
 pub fn emit(db: &Db, p: &str, kind: &str, subject: &str, text: &str) -> Result<()> {
+    emit_turn(db, p, kind, subject, text, None)
+}
+
+// 来源由已核验的回合给出。历史记录或项目事件缺少来源时不借用任务当前的会话。
+pub fn emit_turn(
+    db: &Db,
+    p: &str,
+    kind: &str,
+    subject: &str,
+    text: &str,
+    turn: Option<&str>,
+) -> Result<()> {
     let seq: i64 = db.query_row(
         "select coalesce(max(seq),0)+1 from activity where project=?",
         [p],
         |r| r.get(0),
     )?;
-    db.execute("insert into event select instance_id,'project',?1,?2,epoch,?3,?2,?4,null,null from instance order by epoch desc limit 1",params![p,seq,subject,kind])?;
+    db.execute("insert into event select instance_id,'project',?1,?2,epoch,?3,?2,?4,?5,null from instance order by epoch desc limit 1",params![p,seq,subject,kind,turn])?;
     db.execute(
         "insert into activity values(?1,?2,?3,?4,?5,?6)",
         params![p, seq, kind, subject, text, now()],
@@ -101,7 +113,12 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     let previous = b["after"].as_str().unwrap_or_default();
     let start = position(db, p, previous)?.unwrap_or(0);
     let order = if start == 0 { "desc" } else { "asc" };
-    let mut feed=rows(db,&format!("select json_object('id',event_id,'type',kind,'target',subject,'text',summary,'time',created)
+    let mut feed=rows(db,&format!("select json_object('id',event_id,'type',kind,'target',subject,'text',summary,'time',created,
+        'source',(select json_object('session',s.session_id,'turn',u.turn_id,'attempt',s.attempt_id,'state',u.state,'provider',m.provider,'role',m.role)
+          from event e join turn u on u.turn_id=e.trace_id and u.project_id=e.scope_id
+          join session s using(project_id,session_id) join model m using(binding_id)
+          where e.instance_id=(select instance_id from root) and e.scope_kind='project'
+          and e.scope_id=b.project and e.seq=b.seq and e.entity=a.subject))
         from board_event b cross join activity a using(project,seq) where b.project=?1 and b.seq>?2 order by b.seq {order} limit 101"),params![p,start])?;
     let items = feed.as_array_mut().ok_or("动态格式错误")?;
     let more = start > 0 && items.len() > 100;
@@ -145,6 +162,10 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
         from finding f join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) join bot b on b.bot_id=q.bot_id
         where f.project_id=t.project_id and f.task_id=t.task_id and (s.state='accepted' or f.status='attached')),
         'roles',(select json_group_object(bot_id,role) from bot_role where project_id=t.project_id and task_id=t.task_id and revision=t.head_rev and state='active'),
+        'executor',(select json_object('session',s.session_id,'provider',m.provider)
+        from operation o join attempt a using(attempt_id) join session s using(project_id,attempt_id,binding_id)
+        join model m using(binding_id) where o.project=t.project_id and a.project_id=t.project_id and o.task=t.task_id
+        and a.task_id=t.task_id and a.revision=t.head_rev and o.stage not in ('failed','done') and m.role='executor' limit 1),
         'parent',(select parent_id from task_group where task_id=t.task_id and project_id=t.project_id),'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'exercise',(select protected from exercise e where e.task_id=t.task_id),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x join board_event using(project,seq) where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
         params![p, start],
     )?;

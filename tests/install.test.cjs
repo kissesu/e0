@@ -38,6 +38,7 @@ test('A1 应用层只含运行入口、页面、桌面清单、Rust 服务与 Cl
     'dist/index.html',
     'dist/main.css',
     'dist/main.js',
+    'dist/mesh.js',
     'dist/preload.js',
     'dist/renderer.js',
     'package.json',
