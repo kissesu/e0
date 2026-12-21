@@ -38,6 +38,8 @@ const actions = [
   'reopen',
   'note',
   'goal',
+  'reviewGoal',
+  'revokeGoal',
   'remember',
   'memoryPolicy',
   'memorySearch',

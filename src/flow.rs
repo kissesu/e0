@@ -775,7 +775,6 @@ impl App {
             tx.commit()?;
         }
         let tx = self.db.transaction()?;
-        board::observe(&tx)?;
         if self.worker.is_none() {
             let mut selected = None;
             for j in jobs(&tx)? {
@@ -839,6 +838,10 @@ impl App {
         } else {
             tx.commit()?
         }
+        // 研究结算失败不能回滚已经登记的执行动作。
+        let tx = self.db.transaction()?;
+        research::observe(&tx, now())?;
+        tx.commit()?;
         Ok(())
     }
 }

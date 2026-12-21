@@ -20,6 +20,7 @@ mod confirmation;
 mod flow;
 mod memory;
 mod policy;
+mod research;
 mod session;
 mod storage;
 mod submission;
@@ -426,8 +427,7 @@ fn main() -> Result<()> {
                         Some(
                             "read" | "ackBoard" | "history" | "evidence" | "projects" | "draft"
                             | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
-                            | "profile" | "remember" | "forget" | "correct" | "memoryPolicy"
-                            | "memorySearch",
+                            | "profile" | "forget" | "memoryPolicy" | "memorySearch",
                         ) => {}
                         _ => schedule = true,
                     }
@@ -460,10 +460,14 @@ fn main() -> Result<()> {
             }
             if schedule || app.worker.is_some() || due {
                 let before = app.db.total_changes();
-                if let Err(e) = app.tick() {
-                    eprintln!("推进中断：{e}")
-                }
-                schedule = app.db.total_changes() != before;
+                schedule = match app.tick() {
+                    Ok(()) => app.db.total_changes() != before,
+                    Err(e) => {
+                        // 回滚也会增加 total_changes，等待下一次事件或低频维护。
+                        eprintln!("推进中断：{e}");
+                        false
+                    }
+                };
             }
         }
     }
@@ -590,3 +594,6 @@ mod recovery_tests {
 
 #[cfg(test)]
 mod session_tests;
+
+#[cfg(test)]
+mod research_tests;

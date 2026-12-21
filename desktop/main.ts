@@ -193,6 +193,8 @@ const commands = new Set([
   'reopen',
   'note',
   'goal',
+  'reviewGoal',
+  'revokeGoal',
   'remember',
   'memoryPolicy',
   'memorySearch',

@@ -44,7 +44,7 @@ type View = {
   tasks: Task[]
   bots: Bot[]
   proposals: { id: string; title: string; reason: string; bot: string; sample: Layout | null }[]
-  goals: { id: string; name: string }[]
+  goals: { id: string; name: string; status: string }[]
   bot: boolean
   memories: MemoryItem[]
   memoryPolicy: { rev: number; capture: number; recall: number }
@@ -76,6 +76,8 @@ type Command =
   | 'reopen'
   | 'note'
   | 'goal'
+  | 'reviewGoal'
+  | 'revokeGoal'
   | 'remember'
   | 'memoryPolicy'
   | 'memorySearch'
@@ -684,6 +686,14 @@ function paint() {
   if (previous || mode() === 'goal') owner.value = previous
   if (owner.options.length) bot.append(button('添加目标', () => changeMode('goal')))
   bot.append(button('新建领域 Bot', () => el<HTMLDialogElement>('domain').showModal()))
+  for (const goal of d.goals ?? []) {
+    const id = goal.id
+    bot.append(make('p', goal.name))
+    if (goal.status === 'pending') {
+      bot.append(button('复查目标', () => action('reviewGoal', { id })))
+    } else bot.append(make('p', '计划已停止，请查看动态'))
+    bot.append(button('撤销目标', () => action('revokeGoal', { id })))
+  }
   memoryPanel(bot, d)
   paintBoard()
   paintFeed()

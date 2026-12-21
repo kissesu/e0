@@ -89,7 +89,7 @@ pub fn free(root: &Path) -> Result<i64> {
     let st = unsafe { st.assume_init() };
     Ok((st.f_bavail as i64).saturating_mul(st.f_frsize as i64))
 }
-fn overlap(s: &str) -> Result<bool> {
+pub(super) fn overlap(s: &str) -> Result<bool> {
     let x: V = serde_json::from_str(s)?;
     let num = |v: &V| v.as_i64().ok_or("样例坐标错误");
     let top = num(&x["card"][1])?;

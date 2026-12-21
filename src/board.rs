@@ -134,12 +134,12 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     )?;
     let proposals = rows(
         db,
-        "select json_object('id',p.proposal_id,'title',s.title,'goal',g.label,'sample',json(g.fixture),'reason',f.impact,'bot',(select name from bot where bot_id=p.bot_id)) from proposal p join proposal_state s using(proposal_id) join finding f using(finding_id) join project_goal g on g.goal_id=p.goal_id where p.project_id=? and s.state='open'",
+        "select json_object('id',p.proposal_id,'title',s.title,'goal',g.label,'sample',json(g.fixture),'reason',f.impact,'bot',(select name from bot where bot_id=p.bot_id)) from proposal p join proposal_state s using(proposal_id) join finding f using(finding_id) join project_goal g on g.goal_id=p.goal_id and g.project=p.project_id and g.revision=p.goal_rev join goal y on y.project_id=p.project_id and y.goal_id=p.goal_id and y.revision=p.goal_rev where p.project_id=? and s.state='open' and y.state='confirmed' and (y.expires_at is null or y.expires_at>unixepoch('subsec')*1000)",
         [p],
     )?;
     let goals = rows(
         db,
-        "select json_object('id',goal_id,'name',label) from project_goal where project=?",
+        "select json_object('id',g.goal_id,'name',label,'status',coalesce((select state from schedule where goal_id=g.goal_id and project_id=g.project and state<>'done'),'pending')) from project_goal g join goal y on g.project=y.project_id and g.goal_id=y.goal_id and g.revision=y.revision where project=? and y.state='confirmed' and (expires_at is null or expires_at>unixepoch('subsec')*1000)",
         [p],
     )?;
     let bots = bots::list(db, p)?;
@@ -365,6 +365,19 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             b["id"].as_str().unwrap_or("general"),
             b["enabled"].as_bool().ok_or("开关无效")?,
         )?,
+        "reviewGoal" | "revokeGoal" => {
+            let g = field(b, "id", 64)?;
+            if cmd == "revokeGoal" {
+                if db.execute("update goal set state='revoked' where project_id=?1 and goal_id=?2 and state='confirmed'",params![p,g])?==0 {return Err("目标已撤销".into())}
+                db.execute("update schedule set state='revoked' where project_id=?1 and goal_id=?2 and state='pending'",params![p,g])?;
+                emit(db, p, cmd, g, "已撤销目标，停止复查")?;
+            } else {
+                if control(db,p)?.2 || !db.query_row("select exists(select 1 from goal g join live_bot_context using(project_id,bot_id,scope_rev)
+                where project_id=?1 and goal_id=?2 and g.state='confirmed' and (expires_at is null or expires_at>?3)
+                and not exists(select 1 from schedule s where s.goal_id=g.goal_id and s.project_id=g.project_id and s.state<>'done' and (s.state<>'pending' or s.deadline<=?3)))",params![p,g,now()],|r|r.get::<_,bool>(0))? {return Err("目标暂停或计划已停止".into())}
+                emit(db, p, cmd, g, "请求核对目标缺口，同窗合并")?;
+            }
+        }
         "goal" => {
             let bot = b["bot"].as_str().unwrap_or("general");
             if !db.query_row(
@@ -382,7 +395,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             };
             let g = id();
             if db.query_row(
-                "select exists(select 1 from project_goal where project=?1 and label=?2)",
+                "select exists(select 1 from project_goal x join goal y on y.goal_id=x.goal_id and y.project_id=x.project and y.revision=x.revision where x.project=?1 and x.label=?2 and y.state='confirmed' and (y.expires_at is null or y.expires_at>unixepoch('subsec')*1000))",
                 params![p, title],
                 |r| r.get::<_, bool>(0),
             )? {
@@ -396,13 +409,14 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 "insert into project_goal values(?1,?2,1,?3,?4)",
                 params![p, g, title, fixture],
             )?;
+            result["id"] = json!(g);
             emit(db, p, "goal", &g, &format!("已确认目标 · {title}"))?;
         }
         "adopt" | "dismiss" => {
             let key = field(b, "id", 64)?;
             let (title,goal,finding):(String,String,String)=db.query_row("select s.title,p.goal_id,p.finding_id from proposal p join proposal_state s using(proposal_id) where p.project_id=?1 and p.proposal_id=?2 and s.state='open'",params![p,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
             if cmd == "adopt" {
-                if control(db,p)?.2 || !db.query_row("select exists(select 1 from proposal q join live_bot_context l using(project_id,bot_id,scope_rev) join goal g using(project_id,goal_id,bot_id) where q.proposal_id=?1 and q.project_id=?2 and g.revision=q.goal_rev and g.state='confirmed')",params![key,p],|r|r.get::<_,bool>(0))?{
+                if control(db,p)?.2 || !db.query_row("select exists(select 1 from proposal q join live_bot_context l using(project_id,bot_id,scope_rev) join goal g using(project_id,goal_id,bot_id) where q.proposal_id=?1 and q.project_id=?2 and g.revision=q.goal_rev and g.state='confirmed' and (g.expires_at is null or g.expires_at>?3))",params![key,p,now()],|r|r.get::<_,bool>(0))?{
                     return Err("项目、目标或 Bot 已暂停，请恢复后重新核对".into());
                 }
                 if db.query_row("select exists(select 1 from task t join revision r using(project_id,task_id) where t.project_id=?1 and t.head_rev=r.revision and (r.title=?2 or r.goal_id=?3))",params![p,title,goal],|r|r.get::<_,bool>(0))?{
@@ -456,40 +470,6 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         _ => return Err("不支持此命令".into()),
     }
     Ok(result)
-}
-pub fn observe(db: &Db) -> Result<()> {
-    let goal:Option<(String,String,String,String,String)>=db.query_row("select g.project,g.goal_id,g.label,l.bot_id,b.name from project_goal g join goal y on g.goal_id=y.goal_id and g.project=y.project_id and g.revision=y.revision and y.state='confirmed' join live_bot_context l on l.project_id=g.project and l.bot_id=y.bot_id and l.scope_rev=y.scope_rev join bot b on b.bot_id=l.bot_id join control c on c.project_id=g.project where c.paused=0 and c.control_rev=(select max(control_rev) from control where project_id=g.project) and not exists(select 1 from proposal where goal_id=g.goal_id) and not exists(select 1 from revision r join task t using(project_id,task_id) where r.project_id=g.project and r.revision=t.head_rev and (title=g.label or r.goal_id=g.goal_id)) limit 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
-    if let Some((p, g, title, bot, name)) = goal {
-        let f = id();
-        let sampled: bool = db.query_row(
-            "select fixture is not null from project_goal where goal_id=?",
-            [&g],
-            |r| r.get(0),
-        )?;
-        let impact = if sampled {
-            "内置样例的连线纵坐标为 40，穿过卡片的 20 至 80 区域。仅核对样例，不采集其他窗口。"
-        } else {
-            "已确认目标还没有关联任务"
-        };
-        let key = id();
-        db.execute(
-            "insert into finding values(?1,?2,?4,null,?3,null,?5,'open')",
-            params![f, p, hash(&g), bot, impact],
-        )?;
-        db.execute("insert into proposal(proposal_id,project_id,finding_id,bot_id,scope_rev,goal_id,goal_rev) values(?1,?2,?3,?5,1,?4,1)",params![key,p,f,g,bot])?;
-        db.execute(
-            "insert into proposal_state values(?1,?2,'open')",
-            params![key, title],
-        )?;
-        emit(
-            db,
-            &p,
-            "proposal",
-            &key,
-            &format!("{name} 发现目标缺口 · {title}"),
-        )?;
-    }
-    Ok(())
 }
 fn bind(db: &Db, p: &str, bot: &str, enabled: bool) -> Result<()> {
     let name: String = db.query_row(
