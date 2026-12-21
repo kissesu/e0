@@ -839,6 +839,11 @@ fn w9_check_replay(app: &mut App, records: &[(V, V, V, V)]) -> Result<()> {
             assert_ne!(original["request"], other["request"]);
             assert_ne!(original["body"]["id"], other["body"]["id"]);
             let mut swapped = replay.clone();
+            swapped["body"]["id"] = other["body"]["id"].clone();
+            assert_eq!(
+                app.call(&swapped).unwrap_err().to_string(),
+                "同一请求内容已改变"
+            );
             swapped["body"] = other["body"].clone();
             assert_eq!(
                 app.call(&swapped).unwrap_err().to_string(),
@@ -856,6 +861,21 @@ fn w9_check_replay(app: &mut App, records: &[(V, V, V, V)]) -> Result<()> {
     for (task, proof, original, _) in records {
         let p = field(original, "project", 64)?;
         assert_eq!(&call(app, p, "evidence", task.clone())?, proof);
+        let view = call(app, p, "read", json!({}))?;
+        let card = view["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["id"] == task["id"])
+            .expect("重开后应能读取原卡");
+        assert_eq!(card["stage"], "done");
+        let detail = field(card, "detail", 512)?;
+        let head = field(&proof[0], "merged", 64)?;
+        assert!(detail.contains("已回收工作树"));
+        assert_eq!(
+            detail.rsplit(" · ").next(),
+            Some(head.get(..10).unwrap_or(head))
+        );
     }
     Ok(())
 }
