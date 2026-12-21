@@ -209,7 +209,8 @@ impl App {
             return Err("请选择项目".into());
         }
         if cmd == "settings" {
-            return settings::read(&self.db, p, body);
+            let tx = self.db.unchecked_transaction()?;
+            return settings::read(&tx, p, body);
         }
         if cmd == "evidence" {
             return self.inspect_evidence(p, field(body, "id", 64)?);

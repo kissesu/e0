@@ -472,3 +472,62 @@ test('N3 失效上游穿透中间交付，汇合下游去重，分组和缺失�
   assert.equal(run("current().waiting.has('b')"), false)
   assert.equal(run("Array.from(current().roots).join(',')"), '不可见')
 })
+
+test('N4 自选窗口追溯 Bot 回合，估价按微美元显示，切项目后失效', async () => {
+  const calls = []
+  const totals = { calls: 1, known: 1, tokens: 0, priced: 1, cost: 1 }
+  const run = page({
+    settings: async (p, body) => {
+      calls.push([p, body])
+      return {
+        items: [],
+        preview: { seconds: [] },
+        usage: [],
+        byTask: [],
+        bySession: [],
+        byBot: [{ id: 'b', ...totals }],
+        projectUsage: totals,
+        turns: [
+          {
+            id: 'r',
+            session: 's',
+            ordinal: 1,
+            observed: 1,
+            bots: ['b'],
+            role: 'analysis',
+            provider: 'claude',
+            ...totals,
+          },
+        ],
+      }
+    },
+  })
+  run(
+    ts.transpile(
+      require('node:fs')
+        .readFileSync('desktop/workspace.ts', 'utf8')
+        .split('function installWorkspace')[0],
+      { target: ts.ScriptTarget.ES2022 },
+    ),
+  )
+  run(`
+ project='p'
+ data={bots:[{id:'b',name:'协作'}],feed:[]}
+ document.createElement=tag=>({tag,children:[],setAttribute(){},append(...items){this.children.push(...items)}})
+ Object.assign(el('usageSummary'),document.createElement('div'))
+ panel.open=true
+ select('usagePeriod').value='range'
+ inp('usageStart').value=inp('usageEnd').value='2026-01-01'
+ usageFocus={trace:'bot',target:'b'}
+ `)
+  await run('showPreferences()')
+  assert.equal(calls[0][1].target, 'b')
+  assert.equal(calls[0][1].from, new Date('2026-01-01T00:00:00').getTime())
+  assert.equal(calls[0][1].until, new Date('2026-01-02T00:00:00').getTime())
+  const detail = run("JSON.stringify(el('usageSummary').children)")
+  assert.match(detail, /估价 \$0\.000001/)
+  assert.match(detail, /会话 s · 第 1 回合 r/)
+  assert.match(detail, /0 Token/)
+  run("project='other';el('usageCanvas').onclick()")
+  assert.equal(run('panel.open'), true)
+})

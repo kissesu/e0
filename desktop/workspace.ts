@@ -8,7 +8,14 @@ declare function dependencyTrace(
   waiting: Set<string>
 }
 // 画布只接收当前窗口可读的数据。所有会改变任务的动作继续走原详情与 IPC。
-type Meter = { id: string; tokens: number | null; known: number; calls: number; cost: number | null }
+type Meter = {
+  id: string
+  tokens: number | null
+  known: number
+  priced: number
+  calls: number
+  cost: number | null
+}
 type NeuralRow = {
   id: string
   number: number
@@ -29,8 +36,8 @@ type NeuralRow = {
   bots: { id: string; name: string }[]
   records: { id: string; text: string; source: string; time: string }[]
   meter?: boolean
-  tokens?: number | null
-  partial?: boolean
+  amount?: number | null
+  amountLabel?: string
 }
 declare function installNeuralCanvas(
   root: HTMLElement,
@@ -114,6 +121,40 @@ function neuralProjection(view: View, list: Task[]): NeuralRow[] {
     }
   })
 }
+type UsageRange = { period: string; start: string; end: string; metric: string }
+function usageFilter(range: UsageRange) {
+  const { period } = range
+  if (period === 'all') return {}
+  if (period === 'range') {
+    const from = new Date(range.start + 'T00:00:00')
+    const end = new Date(range.end + 'T00:00:00')
+    if (!(from <= end)) throw Error('请选择有效的开始、结束日期')
+    return { from: from.getTime(), until: end.setDate(end.getDate() + 1) }
+  }
+  const start = new Date()
+  start.setHours(0, 0, 0, 0)
+  const until = new Date(start)
+  until.setDate(until.getDate() + 1)
+  if (period === 'week') start.setDate(start.getDate() - ((start.getDay() + 6) % 7))
+  if (period === 'month') start.setDate(1)
+  return { from: start.getTime(), until: until.getTime() }
+}
+function usageAmount(u: Omit<Meter, 'id'> | undefined, cost: boolean) {
+  if (!u?.calls) return '暂无记录'
+  const value = cost ? u.cost : u.tokens
+  const known = cost ? u.priced : u.known
+  return (
+    (value == null
+      ? '未上报'
+      : cost
+        ? '估价 $' + (value / 1e6).toFixed(6)
+        : value.toLocaleString() + ' Token') +
+    (known < u.calls ? '（' + (known ? '部分 ' : '') + known + '/' + u.calls + '）' : '')
+  )
+}
+function defaultRange() {
+  return { period: 'today', start: '', end: '', metric: 'tokens' }
+}
 function installWorkspace() {
   const desk = el('desk'),
     host = el('neuralHost'),
@@ -132,11 +173,21 @@ function installWorkspace() {
   let rendered: NeuralRow[] | undefined,
     lastMotion = false
   let byTask = new Map<string, Meter>()
+  let bySession = new Map<string, Meter>()
+  let byBot = new Map<string, Meter>()
+  function clearUsage() {
+    byTask.clear()
+    bySession.clear()
+    byBot.clear()
+  }
+  let range = defaultRange()
+  let reading = '读取中'
   let botId = ''
   function botLinks() {
     const list = el('botLinks')
     list.replaceChildren()
     if (!data || !data.bots.some((b) => b.id === botId)) return
+    if (meter) list.append(button('查看 Bot 用量', () => openUsage('bot', botId)))
     for (const t of tasks.values()) {
       if (t.roles[botId]) list.append(button(numberOf(t.n) + ' · ' + t.title, () => openCard(t)))
     }
@@ -195,6 +246,10 @@ function installWorkspace() {
   const engine = installNeuralCanvas(el('neuralViewport'), (id, event, kind) => {
     if (index >= 0) {
       showHistory(id)
+      return
+    }
+    if (meter && (kind === 'bot' || kind === 'session' || kind === 'project' || kind === 'task')) {
+      openUsage(kind, kind === 'session' ? (event ?? '') : kind === 'project' ? project : id)
       return
     }
     if (kind === 'bot') {
@@ -281,6 +336,8 @@ function installWorkspace() {
     seek.disabled = history.length < 2
     el('trailTime').textContent =
       index < 0 ? '' : entry.time + ' · 本窗口状态 ' + (index + 1) + ' / ' + history.length
+    const describe = (u?: Meter) =>
+      reading || (!u ? '暂无记录' : [usageAmount(u, false), usageAmount(u, true)].join(' · '))
     const rows =
       meter && index < 0
         ? entry.rows.map((r) => {
@@ -288,9 +345,14 @@ function installWorkspace() {
             return {
               ...r,
               meter: true,
-              tokens: u?.tokens ?? null,
-              partial: u && u.calls !== u.known,
-              more: u?.cost == null ? '费用未上报' : '已报估价 $' + (u.cost / 1e6).toFixed(5),
+              amount: range.metric === 'cost' ? u?.cost : u?.tokens,
+              amountLabel: reading || usageAmount(u, range.metric === 'cost'),
+              more: describe(u),
+              session: r.session && {
+                ...r.session,
+                label: r.session.label + ' · ' + describe(bySession.get(r.session.id)),
+              },
+              bots: r.bots.map((b) => ({ ...b, name: b.name + ' · ' + describe(byBot.get(b.id)) })),
             }
           })
         : entry.rows
@@ -316,41 +378,44 @@ function installWorkspace() {
     rendered = rows
     lastMotion = motion
   }
+  function openUsage(trace = 'project', target = project) {
+    select('usagePeriod').value = range.period
+    select('usageMetric').value = range.metric
+    inp('usageStart').value = range.start
+    inp('usageEnd').value = range.end
+    el('usageDates').hidden = range.period !== 'range'
+    usageFocus = { trace, target }
+    void showPreferences()
+  }
+  function displayUsage(view: Preferences) {
+    const u = view.projectUsage
+    reading = ''
+    byTask = new Map(view.byTask.map((r) => [r.id, r]))
+    bySession = new Map(view.bySession.map((r) => [r.id, r]))
+    byBot = new Map(view.byBot.map((r) => [r.id, r]))
+    el('usageLabel').textContent =
+      ({ today: '今日', week: '本周', month: '本月', all: '累计' } as Record<string, string>)[
+        range.period
+      ] + '用量'
+    if (range.period === 'range') el('usageLabel').textContent = range.start + ' 至 ' + range.end
+    el('tokenTotal').textContent = usageAmount(u, false)
+    el('estimated').textContent = u.calls ? usageAmount(u, true) : ''
+    if (meter) draw()
+  }
   function requestUsage() {
     const p = project,
       key = ++ticket
     clearTimeout(timer)
     timer = window.setTimeout(async () => {
-      const day = new Date()
-      day.setHours(0, 0, 0, 0)
       try {
-        const today = (await bridge.settings(p, { from: day.getTime() })) as Preferences
-        if (key !== ticket || !showing || p !== project) return
-        const count = today.usage.reduce((a, b) => a + b.known, 0),
-          calls = today.usage.reduce((a, b) => a + b.calls, 0)
-        const tokens = today.usage.reduce((a, b) => a + (b.tokens ?? 0), 0)
-        const cost = today.usage.reduce((a, b) => a + (b.cost ?? 0), 0)
-        el('tokenTotal').textContent = count
-          ? tokens.toLocaleString() + ' Token' + (count < calls ? '（部分）' : '')
-          : calls
-            ? '未上报'
-            : '暂无记录'
-        el('estimated').textContent = calls
-          ? today.usage.every((r) => r.priced === r.calls)
-            ? '预估费用 $' + (cost / 1e6).toFixed(4)
-            : '费用上报不完整'
-          : ''
-        if (meter) {
-          const all = (await bridge.settings(p, {})) as { byTask: Meter[] }
-          if (key !== ticket || !showing || p !== project || !meter) return
-          byTask = new Map(all.byTask.map((r) => [r.id, r]))
-          draw()
-        }
+        const result = (await bridge.settings(p, { ...usageFilter(range), meter: true })) as Preferences
+        if (key === ticket && showing && p === project) displayUsage(result)
       } catch {
-        if (key !== ticket) return
-        el('tokenTotal').textContent = '暂时无法读取'
+        if (key !== ticket || p !== project) return
+        reading = '暂时无法读取'
+        el('tokenTotal').textContent = reading
         el('estimated').textContent = ''
-        byTask.clear()
+        clearUsage()
         draw()
       }
     }, 150)
@@ -423,10 +488,13 @@ function installWorkspace() {
     rendered = undefined
     stamp = usageKey = ''
     showing = meter = false
+    range = defaultRange()
+    reading = '读取中'
+    el('usageLabel').textContent = '今日用量'
     host.hidden = true
     ticket++
     clearTimeout(timer)
-    byTask.clear()
+    clearUsage()
     engine.enable(false)
     panel('')
     el('waitingNet').replaceChildren()
@@ -478,16 +546,15 @@ function installWorkspace() {
       .querySelector('path')!
       .setAttribute('d', paused ? 'M6 4v16l14-8Z' : 'M7 5v14m10-14v14')
   }
-  el('netUsage').onclick = () => {
-    select('usagePeriod').value = 'today'
-    void showPreferences()
-  }
+  el('netUsage').onclick = () => openUsage()
   el('meter').onclick = () => {
     meter = !meter
     el('meter').setAttribute('aria-pressed', String(meter))
     if (meter) {
       requestUsage()
-      toast('外环为任务累计 Token，独立 Bot 用量仅计入项目')
+      toast(
+        '外环按已报' + (range.metric === 'cost' ? '估价' : 'Token') + '绘制，未上报不计零。左栏可选时段',
+      )
     }
     draw()
   }
@@ -555,6 +622,14 @@ function installWorkspace() {
         return
       }
       closePane()
+    },
+    applyUsage(chosen: UsageRange, view: Preferences) {
+      ticket++
+      clearTimeout(timer)
+      range = chosen
+      meter = true
+      el('meter').setAttribute('aria-pressed', 'true')
+      displayUsage(view)
     },
     activity,
   }

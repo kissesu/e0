@@ -2144,6 +2144,9 @@ let progressStart: number | undefined,
 function resetExtras() {
   const settingsPanel = el<HTMLDialogElement>('preferences')
   if (settingsPanel?.open) settingsPanel.close()
+  prefsLoad++
+  usageFocus = { trace: 'project', target: '' }
+  el('usageCanvas').onclick = null
   for (const key of ['usageSummary', 'prefsItems', 'macResult', 'warmPreview'])
     el(key)?.replaceChildren?.()
 
@@ -2608,7 +2611,31 @@ type Preference = {
   project: number | null
   default: number
 }
+type UsageTurn = {
+  id: string
+  task: string | null
+  session: string
+  ordinal: number
+  observed: number
+  attempt: string | null
+  bots: string[]
+  provider: string
+  model: string | null
+  role: string
+  input: number | null
+  output: number | null
+  cached: number | null
+  created: number | null
+  tokens: number | null
+  cost: number | null
+}
+let usageFocus = { trace: 'project', target: '' }
 type Preferences = {
+  projectUsage: Omit<Meter, 'id'>
+  byTask: Meter[]
+  bySession: Meter[]
+  byBot: Meter[]
+  turns: UsageTurn[]
   revision: number
   items: Preference[]
   usage: Array<{
@@ -2637,27 +2664,27 @@ async function showPreferences() {
     el('macResult').textContent = ''
     panel.showModal()
   }
+  const apply = el<HTMLButtonElement>('usageCanvas')
+  apply.disabled = true
+  apply.onclick = null
   status.textContent = '正在读取设置'
   container.replaceChildren()
   usage.replaceChildren()
   el('warmPreview').textContent = ''
   try {
     if (!p || p === 'global') throw Error('请先创建或选择项目')
-    const period = select('usagePeriod').value
-    const start = new Date()
-    start.setHours(0, 0, 0, 0)
-    if (period === 'week') start.setDate(start.getDate() - ((start.getDay() + 6) % 7))
-    if (period === 'month') start.setDate(1)
-    const filter: { from?: number; until?: number } = {}
-    if (period === 'range') {
-      const from = new Date(inp('usageStart').value + 'T00:00:00')
-      const end = new Date(inp('usageEnd').value + 'T00:00:00')
-      if (!(from <= end)) throw Error('请选择有效的开始、结束日期')
-      filter.from = from.getTime()
-      filter.until = end.setDate(end.getDate() + 1)
-    } else if (period !== 'all') filter.from = start.getTime()
+    const range = {
+      period: select('usagePeriod').value,
+      start: inp('usageStart').value,
+      end: inp('usageEnd').value,
+      metric: select('usageMetric').value,
+    }
+    const filter = usageFilter(range)
+    const focus = usageFocus.target ? usageFocus : { trace: 'project', target: p }
     const view = (await bridge.settings(p, {
       ...filter,
+      ...focus,
+      meter: true,
       scenario: select('warmScenario').value,
     })) as Preferences
     if (ticket !== prefsLoad || project !== p || !panel.open) return
@@ -2735,7 +2762,144 @@ async function showPreferences() {
       ' Token，模拟估价 ' +
       sim.cost +
       ' 微美元'
-    if (!view.usage.length) usage.textContent = '暂无用量记录'
+    apply.disabled = false
+    apply.onclick = () => {
+      if (ticket !== prefsLoad || p !== project || !panel.open) return
+      neural.applyUsage({ ...range, metric: select('usageMetric').value }, view)
+      panel.close()
+    }
+    const describe = (u: Omit<Meter, 'id'>) =>
+      u.calls + ' 回合 · ' + usageAmount(u, false) + ' · ' + usageAmount(u, true)
+    const botName = (id: string) => data?.bots.find((b) => b.id === id)?.name ?? id
+    const taskName = (id: string) => {
+      const t = tasks.get(id)
+      return t ? numberOf(t.n) + ' ' + t.title : id
+    }
+    const picker = document.createElement('select')
+    picker.setAttribute('aria-label', '按归属查看回合')
+    const add = (trace: string, target: string, label: string) => {
+      const option = document.createElement('option')
+      option.textContent = label
+      option.value = JSON.stringify({ trace, target })
+      option.selected = trace === focus.trace && target === focus.target
+      picker.append(option)
+    }
+    add('project', p, '全项目')
+    let current = focus.trace === 'project' ? view.projectUsage : undefined
+    for (const [trace, group] of [
+      ['task', view.byTask],
+      ['session', view.bySession],
+      ['bot', view.byBot],
+    ] as const) {
+      for (const row of group) {
+        add(
+          trace,
+          row.id,
+          trace === 'task'
+            ? '任务 ' + taskName(row.id)
+            : trace === 'bot'
+              ? 'Bot ' + botName(row.id) + ' · ' + row.id
+              : '会话 ' + row.id,
+        )
+        if (trace === focus.trace && row.id === focus.target) current = row
+      }
+    }
+    if (!current)
+      add(
+        focus.trace,
+        focus.target,
+        (focus.trace === 'task' ? taskName(focus.target) : focus.target) + ' · 暂无记录',
+      )
+    picker.onchange = () => {
+      usageFocus = JSON.parse(picker.value)
+      void showPreferences()
+    }
+    usage.append(
+      make('strong', '项目 · ' + describe(view.projectUsage)),
+      make('p', '任务、会话与 Bot 可能对应同一回合，请勿相加。'),
+      picker,
+      make('p', current ? describe(current) : '暂无记录'),
+    )
+    const details = make('div', '', 'usageTurns')
+    usage.append(details)
+    const appendTurns = (turns: UsageTurn[], offset: number) => {
+      for (const r of turns) {
+        const line = make('article')
+        const amount = usageAmount.bind(null, {
+          calls: 1,
+          known: Number(r.tokens != null),
+          priced: Number(r.cost != null),
+          cost: r.cost,
+          tokens: r.tokens,
+        })
+        const label = r.task ? taskName(r.task) : '未绑定任务'
+        line.append(
+          make('strong', new Date(r.observed).toLocaleString('zh-CN') + ' · ' + label),
+          make(
+            'p',
+            [r.provider, r.model ?? '模型未核实', r.role, amount(false), amount(true)].join(' · '),
+          ),
+          make(
+            'small',
+            '输入 ' +
+              (r.input ?? '未知') +
+              ' · 输出 ' +
+              (r.output ?? '未知') +
+              ' · 缓存读 ' +
+              (r.cached ?? '未知') +
+              (r.provider === 'codex' ? '（含在输入）' : ' · 缓存写 ' + (r.created ?? '未知')),
+          ),
+          make(
+            'p',
+            '会话 ' +
+              r.session +
+              ' · 第 ' +
+              r.ordinal +
+              ' 回合 ' +
+              r.id +
+              (r.attempt ? ' · 尝试 ' + r.attempt : '') +
+              ' · Bot ' +
+              (r.bots.map((b) => botName(b) + ' [' + b + ']').join('、') || '无归属证据'),
+          ),
+        )
+        const t = r.task && tasks.get(r.task)
+        const event = data?.feed.find(
+          (e) => e.target === r.task && e.source?.turn === r.id && e.source.session === r.session,
+        )
+        if (t)
+          line.append(
+            button(event ? '定位回合动态' : '查看原任务', () => {
+              if (project !== p || ticket !== prefsLoad) return
+              panel.close()
+              void openCard(t, event?.id).catch(fail)
+            }),
+          )
+        details.append(line)
+      }
+      const next = offset + turns.length
+      if (turns.length && next < (current?.calls ?? 0)) {
+        const more = button('更多回合', async () => {
+          more.disabled = true
+          try {
+            const page = (await bridge.settings(p, {
+              ...filter,
+              ...focus,
+              before: turns.at(-1)!.observed,
+              last: turns.at(-1)!.id,
+            })) as Preferences
+            if (project !== p || ticket !== prefsLoad || !panel.open) return
+            more.remove()
+            appendTurns(page.turns, next)
+          } catch {
+            more.disabled = false
+            more.textContent = '读取失败，重试'
+          }
+        })
+        details.append(more)
+      }
+    }
+    appendTurns(view.turns, 0)
+    usage.append(make('h4', '项目模型汇总'))
     for (const row of view.usage) {
       const cost = row.cost == null ? '估价未知' : '估价 $' + (row.cost / 1e6).toFixed(6)
       usage.append(
@@ -2755,13 +2919,14 @@ async function showPreferences() {
       )
     }
   } catch (e) {
-    status.textContent = String(e)
+    if (ticket === prefsLoad && project === p && panel.open) status.textContent = String(e)
   }
 }
 select('warmScenario').onchange = showPreferences
 el('openPrefs').onclick = () => {
   select('warmScenario').value = 'idle'
   prefsScope.value = 'project'
+  usageFocus = { trace: 'project', target: project }
   select('usagePeriod').value = 'all'
   el('usageDates').hidden = true
   void showPreferences()
@@ -2776,6 +2941,12 @@ select('usagePeriod').onchange = () => {
   }
   void showPreferences()
 }
+for (const key of ['usageStart', 'usageEnd'])
+  inp(key).oninput = () => {
+    prefsLoad++
+    el<HTMLButtonElement>('usageCanvas').disabled = true
+    el('usageSummary').replaceChildren()
+  }
 el('applyDates').onclick = showPreferences
 prefsScope.onchange = showPreferences
 el('reloadPrefs').onclick = showPreferences

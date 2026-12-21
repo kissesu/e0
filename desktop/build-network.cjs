@@ -41,7 +41,7 @@ const parts = {
     net(1373, 1377),
     '  const row=byNumber.get(n.id)',
     '  if(!row){hint.hidden=true;return}',
-    "  hint.textContent=row.code+' · '+row.status+'　'+row.title",
+    "  hint.textContent=row.code+' · '+row.status+'　'+(row.meter?row.more:row.title)",
     net(1379, 1383),
     net(1097, 1115),
     bridge(304),

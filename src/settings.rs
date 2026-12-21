@@ -105,8 +105,50 @@ pub fn snapshot(db: &Db, p: &str, turn: &str) -> Result<()> {
         "insert into run_settings values(?,?,?)",
         params![turn, revision(db, p)?, effective(db, p)?.to_string()],
     )?;
+    capture_bots(db, p, turn)
+}
+
+// 入队时固定责任切面。受管会话在同一事务绑定尝试后再采集一次。
+pub fn capture_bots(db: &Db, p: &str, turn: &str) -> Result<()> {
+    db.execute(
+        "with target as (
+ select coalesce(a.task_id,r.task_id) task,coalesce(a.revision,r.revision) rev
+ from turn t join session s using(project_id,session_id)
+ left join attempt a using(project_id,attempt_id)
+ left join analysis_run r on r.project=t.project_id and r.id=t.turn_id
+ where t.project_id=?1 and t.turn_id=?2
+ ), owners as (
+ select b.bot_id from target join bot_role b on b.project_id=?1 and b.task_id=task
+ and b.revision=rev and b.state='active'
+ union
+ select q.bot_id from target join finding f on f.project_id=?1 and f.task_id=task
+ join proposal q using(project_id,finding_id)
+ where f.status in ('linked','attached')
+ and q.rowid=(select max(x.rowid) from proposal x where x.project_id=?1 and x.finding_id=f.finding_id)
+ )
+ update run_settings set effective=json_set(effective,'$.meterBots',
+ (select json_group_array(bot_id) from owners)) where turn_id=?2",
+        params![p, turn],
+    )?;
     Ok(())
 }
+
+// 每个回合只出现一次。只在按 Bot 分组时展开已去重的归属。
+const METERED: &str = "with metered as (
+ select u.*,t.ordinal,s.session_id,s.attempt_id,m.provider,m.role,m.actual,
+ coalesce(a.task_id,r.task_id) task,
+ (select json_group_array(value) from (
+ select s.bot_id value where s.bot_id is not null
+ union select value from json_each(k.effective,'$.meterBots'))) bots
+ from model_meter u join turn t using(turn_id)
+ join session s using(project_id,session_id) join model m using(binding_id)
+ left join attempt a using(project_id,attempt_id)
+ left join analysis_run r on r.project=t.project_id and r.id=t.turn_id
+ left join run_settings k on k.turn_id=t.turn_id
+ where t.project_id=?1 and u.observed>=?2 and u.observed<?3 and m.role<>'simulation'
+)";
+const COUNTS: &str = "'known',count(total),'calls',count(*),'tokens',sum(total),'cost',sum(estimate_usd_micro),'priced',count(estimate_usd_micro)";
+
 pub fn read(db: &Db, p: &str, body: &V) -> Result<V> {
     let from = body
         .get("from")
@@ -122,19 +164,16 @@ pub fn read(db: &Db, p: &str, body: &V) -> Result<V> {
         .iter()
         .map(|s| resolve(db, p, s))
         .collect::<Result<Vec<_>>>()?;
-    let summary=rows(db,"select json_object('provider',m.provider,'role',m.role,'model',m.actual,'calls',count(*),'known',count(u.total),'tokens',sum(u.total),'cost',sum(u.estimate_usd_micro),'priced',count(u.estimate_usd_micro))
- from model_meter u join turn t using(turn_id) join session s using(project_id,session_id) join model m using(binding_id)
- where t.project_id=? and u.observed>=? and u.observed<? and m.role<>'simulation' group by m.provider,m.role,m.actual order by sum(u.total) desc",params![p,from,until])?;
-    // 只按受管执行或分析回合的显式归属汇总，独立 Bot 计入项目，不摊给任务。
-    let by_task = rows(db, "with metered as (
-        select coalesce(a.task_id,r.task_id) as task,u.total,u.estimate_usd_micro
-        from model_meter u join turn t using(turn_id)
-        join session s using(project_id,session_id) join model m using(binding_id)
-        left join attempt a on a.project_id=t.project_id and a.attempt_id=s.attempt_id
-        left join analysis_run r on r.project=t.project_id and r.id=u.turn_id
-        where t.project_id=? and u.observed>=? and u.observed<? and m.role<>'simulation'
-    ) select json_object('id',task,'known',count(total),'calls',count(*),'tokens',sum(total),'cost',sum(estimate_usd_micro))
-      from metered where task is not null group by task", params![p,from,until])?;
+    let query = |sql: &str| rows(db, &format!("{METERED} {sql}"), params![p, from, until]);
+    let summary = query(&format!(
+        "select json_object('provider',provider,'role',role,'model',actual,{COUNTS}) from metered group by provider,role,actual order by sum(total) desc"
+    ))?;
+    let group = |key: &str, join: &str| {
+        query(&format!(
+            "select json_object('id',{key},{COUNTS}) from metered {join} where {key} is not null group by {key} order by sum(total) desc,{key}"
+        ))
+    };
+    let mut by_task = group("task", "")?;
     let mut sample = json!({});
     for item in &items {
         sample[item["key"].as_str().ok_or("设置不存在")?] = item["value"].clone();
@@ -160,9 +199,34 @@ pub fn read(db: &Db, p: &str, body: &V) -> Result<V> {
         _ => return Err("未知演练场景".into()),
     };
     let preview = warm_preview(&sample, scenario, board::control(db, p)?.2);
-    Ok(
-        json!({"revision":revision(db,p)?,"items":items,"usage":summary,"byTask":by_task,"preview":preview}),
-    )
+    let mut view =
+        json!({"revision":revision(db,p)?,"items":items,"usage":summary,"preview":preview});
+    if body["meter"] == true {
+        view["projectUsage"] =
+            query(&format!("select json_object({COUNTS}) from metered"))?[0].take();
+        view["bySession"] = group("session_id", "")?;
+        view["byBot"] = group("b.value", "join json_each(bots) b")?;
+    } else {
+        // 保持旧设置接口的任务行结构。
+        for row in by_task.as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("priced");
+        }
+    }
+    view["byTask"] = by_task;
+    if let Some(trace) = body.get("trace") {
+        let condition = match trace.as_str() {
+            Some("task") => "task=?4",
+            Some("session") => "session_id=?4",
+            Some("bot") => "exists(select 1 from json_each(bots) where value=?4)",
+            Some("project") => "?4=?1",
+            _ => return Err("用量视角无效".into()),
+        };
+        let before = body["before"].as_i64();
+        let last = body["last"].as_str();
+        view["turns"]=rows(db,&format!("{METERED} select json_object('id',turn_id,'session',session_id,'ordinal',ordinal,'task',task,'attempt',attempt_id,'bots',json(bots),'observed',observed,'role',role,'provider',provider,'model',actual,'tokens',total,'cost',estimate_usd_micro,'input',input,'output',output,'cached',cached,'created',created)
+ from metered where {condition} and (?5 is null or (observed,turn_id)<(?5,?6)) order by observed desc,turn_id desc limit 40"),params![p,from,until,field(body,"target",80)?,before,last])?;
+    }
+    Ok(view)
 }
 pub fn write(db: &Db, p: &str, b: &V, receipt: &str) -> Result<V> {
     if b["revision"] != revision(db, p)? {
@@ -300,10 +364,13 @@ fn warm_preview(v: &V, scenario: &str, paused: bool) -> V {
 pub fn meter(db: &Db, turn: &str, u: &V) -> Result<()> {
     let provider:String=db.query_row("select provider from turn join session using(project_id,session_id) join model using(binding_id) where turn_id=?",[turn],|r|r.get(0))?;
     let (input, cached, created, output, total, cost) = normalize(&provider, u);
-    db.execute(
-        "insert into model_meter values(?,?,?,?,?,?,?,?)",
+    let inserted = db.execute(
+        "insert into model_meter values(?,?,?,?,?,?,?,?) on conflict(turn_id) do nothing",
         params![turn, now(), input, cached, created, output, total, cost],
     )?;
+    if inserted==0 && !db.prepare("select 1 from model_meter where turn_id=? and (input,cached,created,output,total,estimate_usd_micro) is (?,?,?,?,?,?)")?.exists(params![turn,input,cached,created,output,total,cost])?{
+        return Err("同一回合的用量回执冲突".into());
+    }
     Ok(())
 }
 type Number = Option<i64>;

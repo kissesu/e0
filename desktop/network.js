@@ -229,7 +229,21 @@ function installNeuralCanvas(root, choose) {
     if (focus.j === 3) return focus.event.related.includes(n.j)
     return n.j === focus.j || trace.upstream.has(n.task) || trace.downstream.has(n.task)
   }
+  let meterMax = 1
   labelNodes = () => {
+    const overlay = marks.getContext('2d')
+    overlay.clearRect(0, 0, W, H)
+    if (rows[0]?.meter) {
+      overlay.strokeStyle = '#6ddcc1'
+      overlay.lineWidth = 1.5
+      for (const point of outskirts) {
+        const row = byNumber.get(point.id)
+        if (!(row?.amount > 0)) continue
+        overlay.beginPath()
+        overlay.arc(point.x, point.y, Math.sqrt(16 + (900 * row.amount) / meterMax), 0, Math.PI * 2)
+        overlay.stroke()
+      }
+    }
     /* @original density */
     root.dataset.detail = layers.dataset.detail = String(level)
     originalLabels()
@@ -245,11 +259,7 @@ function installNeuralCanvas(root, choose) {
       if (i >= lanes.length) continue
       const r = lanes[i],
         code = tag.querySelector('code')
-      const line = r.meter
-        ? r.tokens == null
-          ? '未上报'
-          : r.tokens.toLocaleString() + ' Token' + (r.partial ? '（部分）' : '')
-        : r.code + (level >= 3 || r.alert ? ' · ' + r.status : '')
+      const line = r.meter ? r.amountLabel : r.code + (level >= 3 || r.alert ? ' · ' + r.status : '')
       if (code.textContent !== line) code.textContent = line
     }
     dependencies()
@@ -353,7 +363,7 @@ function installNeuralCanvas(root, choose) {
         bot: r.bots[0] ? Math.floor(dustSeed(r.bots[0].id)() * 3) : r.number % 3,
         state: r.done ? 3 : r.unstarted ? 0 : r.alert || r.failed ? 2 : r.busy ? 1 : 0,
       }))
-    const max = Math.max(1, ...rows.map((r) => r.tokens || 0))
+    meterMax = rows.reduce((max, r) => Math.max(max, r.amount || 0), 1)
     hub.title = '项目 · ' + name
     model.still = stopped || reduced
     for (const [j, r] of lanes.entries()) {
@@ -361,8 +371,8 @@ function installNeuralCanvas(root, choose) {
       tasks[j].title = r.code + ' · ' + r.title + ' · ' + r.status + (r.more ? ' · ' + r.more : '')
       const mark = medals[j]
       mark.dataset.task = r.id
-      mark.classList.toggle('meter', !!r.meter && r.tokens > 0)
-      mark.style.setProperty('--pad', 13 - Math.sqrt(169 + (900 * (r.tokens || 0)) / max) + 'px')
+      mark.classList.toggle('meter', !!r.meter && r.amount > 0)
+      mark.style.setProperty('--pad', 13 - Math.sqrt(169 + (900 * (r.amount || 0)) / meterMax) + 'px')
       for (const [i, e] of signals[j].entries()) {
         const record = r.records[r.records.length - 1 - i]
         Object.assign(e, record)
@@ -386,7 +396,7 @@ function installNeuralCanvas(root, choose) {
     for (const [j, r] of lanes.entries()) {
       const s = document.createElement('span')
       s.style.setProperty('--dot', colors[j])
-      s.textContent = r.code + ' · ' + r.status
+      s.textContent = r.code + ' · ' + (r.meter ? r.amountLabel : r.status)
       legend.append(s)
     }
     if (lanes.some((r) => r.bots.length)) {

@@ -796,3 +796,148 @@ fn w3_slow_reader_does_not_hold_stop() -> Result<()> {
     assert_eq!(frame(&mut b)?["ok"], true);
     Ok(())
 }
+
+#[test]
+fn n4_usage_windows() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let p = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"账目"}),
+    )?["id"]
+        .clone();
+    let project = p.as_str().unwrap();
+    let task = call(&mut app, &p, "create", json!({"title":"计量"}))?["id"].clone();
+    call(&mut app, &p, "bot", json!({"enabled":true}))?;
+    call(
+        &mut app,
+        &p,
+        "domain",
+        json!({"name":"协作","purpose":"补充"}),
+    )?;
+    let view = call(&mut app, &p, "read", json!({}))?;
+    for bot in view["bots"].as_array().unwrap() {
+        call(
+            &mut app,
+            &p,
+            "role",
+            json!({"id":task,"rev":1,"bot":bot["id"],"role":"assist","context":bot["context"]}),
+        )?;
+    }
+    let db = &app.db;
+    db.execute(
+        "insert into model values('n4','analysis','fixture','fixture','claude',null)",
+        [],
+    )?;
+    db.execute(
+        "insert into session values('s',?,'general',1,null,'local','claude','n4',1)",
+        [project],
+    )?;
+    for (i, n, cost) in [
+        (1, None, None),
+        (2, Some(0), Some(0)),
+        (3, Some(17), None),
+        (4, Some(300), Some(42)),
+    ] {
+        let key = format!("turn{i}");
+        db.execute(
+            "insert into turn values(?,?,'s',?,null,'completed',null)",
+            params![key, project, i],
+        )?;
+        if i != 4 {
+            db.execute("insert into analysis_run(id,project,task_id,question,status,created,revision) values(?,?,?,'合成','completed',1,1)",params![key,project,task.as_str()])?;
+        }
+        settings::snapshot(db, project, &key)?;
+        db.execute(
+            "insert into model_meter values(?,?,null,null,null,null,?,?)",
+            params![key, i, n, cost],
+        )?;
+    }
+    db.execute("update bot_role set state='ended'", [])?;
+    settings::meter(db, "turn1", &V::Null)?;
+    assert!(settings::meter(db, "turn1", &json!({"usdMicro":1})).is_err());
+    let body = json!({"from":1,"until":4,"meter":true,"trace":"bot","target":"general"});
+    let v = settings::read(db, project, &body)?;
+    assert_eq!(v["projectUsage"]["calls"], 3);
+    assert_eq!(v["projectUsage"]["known"], 2);
+    assert_eq!(v["projectUsage"]["priced"], 1);
+    assert_eq!(v["projectUsage"]["cost"], 0);
+    assert_eq!(v["byTask"][0]["tokens"], 17);
+    assert_eq!(v["bySession"][0]["calls"], 3);
+    assert_eq!(v["byBot"].as_array().unwrap().len(), 2);
+    assert!(
+        v["byBot"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["calls"] == 3)
+    );
+    assert_eq!(v["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(v["turns"][1]["tokens"], 0);
+    assert!(v["turns"][2]["tokens"].is_null());
+    assert_eq!(settings::read(db, project, &body)?, v);
+    let all = settings::read(
+        db,
+        project,
+        &json!({"meter":true,"trace":"task","target":task}),
+    )?;
+    assert_eq!(all["projectUsage"]["tokens"], 317);
+    assert_eq!(all["turns"].as_array().unwrap().len(), 3);
+    for i in 5..=46 {
+        let key = format!("page{i}");
+        db.execute(
+            "insert into turn values(?,?,'s',?,null,'completed',null)",
+            params![key, project, i],
+        )?;
+        db.execute(
+            "insert into model_meter(turn_id,observed,total) values(?,5,1)",
+            [key],
+        )?;
+    }
+    let first = settings::read(db, project, &json!({"trace":"session","target":"s"}))?;
+    let edge = &first["turns"][39];
+    db.execute(
+        "insert into turn values('late',?,'s',47,null,'completed',null)",
+        [project],
+    )?;
+    db.execute(
+        "insert into model_meter(turn_id,observed,total) values('late',6,1)",
+        [],
+    )?;
+    let rest = settings::read(
+        db,
+        project,
+        &json!({"trace":"session","target":"s","before":edge["observed"],"last":edge["id"]}),
+    )?;
+    assert_eq!(rest["turns"].as_array().unwrap().len(), 6);
+    assert!(
+        rest["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| !first["turns"].as_array().unwrap().contains(r))
+    );
+    db.execute(
+        "update model set role='simulation' where binding_id='n4'",
+        [],
+    )?;
+    assert_eq!(
+        settings::read(db, project, &body)?["projectUsage"]["calls"],
+        0
+    );
+    db.execute("update model set role='analysis' where binding_id='n4'", [])?;
+    let other = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"账目"}),
+    )?["id"]
+        .clone();
+    let empty = call(&mut app, &other, "settings", body)?;
+    assert_eq!(empty["turns"], json!([]));
+    assert_eq!(empty["projectUsage"]["calls"], 0);
+    Ok(())
+}

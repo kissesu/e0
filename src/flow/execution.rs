@@ -147,6 +147,7 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
         "update session set attempt_id=?,controller='managed:'||substr(controller,9) where session_id=?",
         params![j.a, key],
     )?;
+    settings::capture_bots(db, p, field(&m, "id", 64)?)?;
     db.execute("update model set role='executor' where binding_id=?", [key])?;
     db.execute(
         "update attempt set binding_id=? where attempt_id=?",

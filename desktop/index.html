@@ -153,7 +153,8 @@
           <div class="row">项目进度<small id="ratio"></small></div>
           <progress id="netDelivery"></progress
           ><button id="netUsage">
-            今日用量<span id="tokenTotal"></span><small id="estimated"></small>
+            <span id="usageLabel">今日用量</span><span id="tokenTotal"></span
+            ><small id="estimated"></small>
           </button>
         </div>
         <button id="openPrefs">应用与项目设置</button>
@@ -435,6 +436,13 @@
           查看区间
         </button>
       </div>
+      <div class="row">
+        <select id="usageMetric" aria-label="用量外环">
+          <option value="tokens">Token</option>
+          <option value="cost">估价（美元）</option>
+        </select>
+        <button id="usageCanvas" disabled>在原视角显示用量</button>
+      </div>
       <div id="usageSummary"></div>
       <small
         >从升级后完成的模型回合统计，按上报覆盖率展示。估价仅供参考，未计入本地研究和保温演练。</small
@@ -612,7 +620,8 @@
       </p>
       <p>
         滚轮围绕鼠标缩放，拖动旋转，按 Shift
-        拖动平移。回溯只展示本窗口观察到的状态。用量外环按任务累计的已知 Token 绘制，未上报的用量不计入。
+        拖动平移。回溯只展示本窗口观察到的状态。用量外环按所选时段任务已报 Token
+        或估价绘制，面积越大代表用量越高。点击左栏用量查看覆盖率与回合。
       </p>
     </dialog>
     <script src="network.js"></script>

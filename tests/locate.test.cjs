@@ -285,7 +285,7 @@ test('N2 原稿会话和进展按各自任务定位，共用 Bot 回传稳定编
   ])
 })
 
-test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责任与合并提案，撤回后清空', async () => {
+async function withWorkspace(check) {
   const ts = require('typescript')
   const nodes = new Map()
   function el(id) {
@@ -345,6 +345,18 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
     })),
   }
   let pick, opened, focused, located
+  const fixture = { el, tasks, data }
+  const context = {
+    usageFocus: null,
+    showPreferences() {},
+    toast() {},
+    bridge: {
+      settings: () =>
+        new Promise((resolve) => {
+          fixture.reply = resolve
+        }),
+    },
+  }
   const ui = vm.runInNewContext(
     fs.readFileSync('desktop/network.js', 'utf8').split('function installNeuralCanvas')[0] +
       '\n' +
@@ -361,13 +373,20 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
       data,
       tasks,
       button: (text, click) => ({ text, click }),
-      window: { setTimeout() {} },
+      ...context,
+      window: {
+        setTimeout(fn) {
+          fixture.run = fn
+        },
+      },
       clearTimeout,
       installNeuralCanvas: (_, cb) => {
         pick = cb
         return {
           enable() {},
-          render() {},
+          render(_, rows) {
+            fixture.rows = rows
+          },
           focus(id) {
             located = id
           },
@@ -393,6 +412,7 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
   )
   ui.start()
   ui.update()
+  if (check) return check(Object.assign(fixture, { ui, pick }))
   pick('1', 's', 'session')
   assert.deepEqual(opened, ['1', '2'])
   pick('b', undefined, 'bot')
@@ -432,4 +452,68 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
   assert.equal(el('trailLinks').children.length, 0)
   link.click()
   assert.equal(opened, undefined)
+}
+test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责任与合并提案，撤回后清空', async () => {
+  await withWorkspace()
+})
+
+test('N4 同窗主链与外围数值、缺报、零、部分估价及重置后迟到回执', async () => {
+  await withWorkspace(async (f) => {
+    const pending = f.run()
+    const range = { period: 'range', start: '2026-12-01', end: '2026-12-02', metric: 'cost' }
+    const view = {
+      bySession: [{ id: 's', calls: 4, known: 3, priced: 2, tokens: 31, cost: 1 }],
+      byBot: [{ id: 'b', calls: 4, known: 3, priced: 2, tokens: 31, cost: 1 }],
+      projectUsage: { calls: 4, known: 3, priced: 2, tokens: 31, cost: 1 },
+      byTask: [
+        { id: '0', calls: 2, known: 2, priced: 1, tokens: 31, cost: 1 },
+        { id: '3', calls: 1, known: 1, priced: 1, tokens: 0, cost: 0 },
+        { id: '4', calls: 1, known: 0, priced: 0, tokens: null, cost: null },
+      ],
+    }
+    f.ui.applyUsage(range, view)
+    assert.match(f.rows[0].session.label, /31 Token/)
+    assert.match(f.rows[0].bots[0].name, /0\.000001/)
+    assert.equal(f.rows[0].amountLabel, '估价 $0.000001（部分 1/2）')
+    assert.equal(f.rows[3].amountLabel, '估价 $0.000000')
+    assert.equal(f.rows[1].amountLabel, '暂无记录')
+    assert.match(f.rows[4].amountLabel, /未上报/)
+    assert.equal(f.el('tokenTotal').textContent, '31 Token（部分 3/4）')
+    f.pick('0', 's', 'session')
+    assert.equal(f.el('usageStart').value, range.start)
+    f.ui.applyUsage({ ...range, metric: 'tokens' }, view)
+    assert.equal(f.rows[0].amount, 31)
+    assert.equal(f.rows[3].amount, 0)
+    f.ui.reset()
+    f.reply(view)
+    await pending
+    assert.equal(f.el('tokenTotal').textContent, '')
+  })
+})
+
+test('N4 费用环沿用原稿外围投影和拾取，退出后视角不变', () => {
+  const engine = project()
+  const rows = [
+    { id: 'a', number: 1, busy: true, records: [], bots: [], deps: [] },
+    { id: 'b', number: 5, done: true, records: [], bots: [], deps: [] },
+  ]
+  engine.render('同窗', rows, 'b', true)
+  engine.gesture()
+  engine.locate(380)
+  engine.draw()
+  const before = engine.other(180, 275)
+  assert.equal(before.id, 5)
+  const arcs = []
+  engine.ctx.arc = (x, y, r) => arcs.push([x, y, r])
+  engine.render(
+    '同窗',
+    rows.map((r, i) => ({ ...r, meter: true, amount: i ? 25 : 100, amountLabel: '估价' })),
+    'b',
+    true,
+  )
+  engine.draw()
+  assert.ok(arcs.some(([x, y, r]) => x === before.x && y === before.y && r === Math.sqrt(241)))
+  engine.render('同窗', rows, 'b', true)
+  engine.draw()
+  assert.deepEqual(engine.other(180, 275), before)
 })

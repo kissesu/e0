@@ -577,3 +577,18 @@ body:has(#desk.neural:not([hidden])) > header #versions:after {
 #feed .traceFailed {
   color: #ff7979;
 }
+#usageSummary select {
+  max-width: 100%;
+}
+.usageTurns {
+  max-height: 32vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.usageTurns article {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.usageTurns p {
+  margin: 5px 0;
+}
