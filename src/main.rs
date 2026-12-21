@@ -93,6 +93,7 @@ impl App {
             new,
             2,
         )?;
+        db.execute_batch(include_str!("../schema/dependencies.sql"))?;
         let privacy = dbfile(
             &root.join("privacy.db"),
             include_str!("../schema/privacy.sql"),

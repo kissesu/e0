@@ -45,6 +45,7 @@ fn completion_key(j: &Job, writer: &str, group: &str, identity: &str, pid: i64) 
     hash(json!([j.a, j.c, j.creation, j.head, writer, group, identity, pid]).to_string())
 }
 pub(super) enum Failure {
+    Prerequisite(String),
     Known(String),
     Unknown(String),
 }
@@ -206,6 +207,7 @@ fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
     }
     match result {
         Ok(v) => apply(db, j, &v, build),
+        Err(Failure::Prerequisite(e)) => stop(db, j, &e),
         Err(Failure::Unknown(e)) => isolate(db, j, &e),
         Err(Failure::Known(e)) if matches!(j.stage.as_str(), "merge" | "prepare") => {
             isolate(db, j, &e)
@@ -308,7 +310,12 @@ fn system_receipt(db: &Db, p: &str, t: &str) -> Result<String> {
 }
 const AVAILABLE:&str="select t.project_id,t.task_id,t.head_rev,e.protected from task t join exercise e on t.task_id=e.task_id and t.project_id=e.project join control k using(project_id)
 where k.control_rev=(select max(control_rev) from control where project_id=t.project_id) and k.paused=0 and t.status='ready'
-and not exists(select 1 from dependency d join task parent on parent.project_id=d.project_id and parent.task_id=d.prerequisite_id where d.task_id=t.task_id and parent.status<>'delivered')
+and (with recursive required(id) as (
+ select prerequisite_id from dependency where project_id=t.project_id and task_id=t.task_id
+ union select d.prerequisite_id from dependency d join required r on r.id=d.task_id
+ where d.project_id=t.project_id limit 33)
+ select count(*)<=32 and count(*)=count(v.delivery_id) from required r
+ left join current_delivery v on v.project_id=t.project_id and v.task_id=r.id)
 and not exists(select 1 from operation where task=t.task_id and stage not in ('failed','done','held'))";
 fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
     let query = format!(
@@ -330,10 +337,14 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
         .optional()?;
     let Some((p, t, rev, risk)) = hit else {
         if target.is_some() {
-            return Err("仅可启动无阻塞依赖的待办演练，请核对项目暂停与依赖".into());
+            return Err(
+                "仅可启动无阻塞依赖的待办演练，请核对项目暂停、前置交付与基线（最多 32 项）".into(),
+            );
         }
         return Ok(());
     };
+    db.execute("update dependency as d set status='verified',evidence_id=v.delivery_id,checked_rev=v.head_rev
+        from current_delivery v where d.project_id=? and d.task_id=? and v.project_id=d.project_id and v.task_id=d.prerequisite_id",params![p,t])?;
     let reserved: i64 =
         db.query_row("select coalesce(sum(bytes),0) from reservation", [], |r| {
             r.get(0)
@@ -374,7 +385,7 @@ fn claim(db: &Db, target: Option<(&str, &str)>, free: i64) -> Result<()> {
         params![a, p, t, risk],
     )?;
     db.execute("update task set status='running' where task_id=?1", [&t])?;
-    state(db, &p, &t, "prepare", "正在创建隔离工作树 · 本地布局演练")
+    state(db, &p, &t, "prepare", "正在复验前置并准备隔离演练")
 }
 fn use_decision(db: &Db, j: &Job, action: &str, r: &str) -> Result<()> {
     let digest = hash(format!("{}:{}:{}:{}", j.base, j.head, j.c, action));
@@ -419,6 +430,28 @@ fn cleanup_permit(db: &Db, p: &str, a: &str, receipt: &str) -> Result<()> {
     Ok(())
 }
 
+// 每轮只沿硬依赖向上去重，超出预算时拒绝使用不完整的结果。
+pub(super) fn prerequisites(db: &Db, j: &Job) -> Result<Vec<(String, String)>> {
+    let mut q=db.prepare("with recursive upstream(id) as (
+        select ?2 union select d.prerequisite_id from dependency d join upstream u on u.id=d.task_id
+        where d.project_id=?1 limit 34)
+        select distinct v.delivery_id,v.actual_ref from upstream u join dependency d on d.task_id=u.id and d.project_id=?1
+        left join current_delivery v on v.project_id=d.project_id and v.task_id=d.prerequisite_id
+        and d.evidence_id=v.delivery_id and d.checked_rev=v.head_rev and d.status='verified' limit 33")?;
+    let mut refs = Vec::new();
+    let mut rows = q.query(params![j.p, j.t])?;
+    while let Some(row) = rows.next()? {
+        if refs.len() >= 32 {
+            return Err("前置复验超过 32 项，请拆分任务".into());
+        }
+        let a = row
+            .get::<_, Option<String>>(0)?
+            .ok_or("前置交付或基线已失效，请核对后重开")?;
+        refs.push((a, row.get(1)?));
+    }
+    Ok(refs)
+}
+
 fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
     if !policy::intact(db)? || control(db, &j.p)?.2 {
         return Ok(false);
@@ -442,6 +475,8 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
             where c.candidate_id=o.candidate and c.candidate_id=?6 and c.attempt_id=?1 and c.project_id=?2
             and c.base_ref=?7 and c.head_ref=?8 and c.scope='layout.json' and c.protected=?5
             and c.policy_id='preview' and c.policy_rev=1 and c.writer_epoch=1))
+        and (?4 not in ('merge','verify') or exists(select 1 from tested_layout x
+            where x.project_id=?2 and x.candidate_id=?6 and x.test_id=?1 and x.ref=?7))
         and ((?4='cleanup' and a.state='closed' and exists(select 1 from delivery where delivery_id=?1 and candidate_id=?6))
         or (?4<>'cleanup' and a.state in ('running','merging') and exists(select 1 from lease l
             where l.attempt_id=?1 and l.lease_id=?1 and l.writer_epoch=1 and l.holder='fixture' and l.scope='layout'
@@ -457,6 +492,9 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
                 and target_digest=? order by rowid desc limit 1)
             and d.actor_id='local' and d.revoked_at is null and d.expiry>? and d.control_rev=?)",
             params![j.p,hash(json!([j.p,j.a,"cleanup"]).to_string()),now(),control(db,&j.p)?.0],|r|r.get(0))?);
+    }
+    if prerequisites(db, j).is_err() {
+        return Ok(false);
     }
     if !matches!(action, "prepare" | "review" | "test" | "merge" | "accept") {
         return Ok(false);
@@ -787,7 +825,9 @@ impl App {
                     j,
                     thread::spawn(move || {
                         workspace::run(&root, &run, false).map_err(|e| {
-                            if e.is::<workspace::Uncertain>() {
+                            if e.is::<workspace::Prerequisite>() {
+                                Failure::Prerequisite(e.to_string())
+                            } else if e.is::<workspace::Uncertain>() {
                                 Failure::Unknown(e.to_string())
                             } else {
                                 Failure::Known(e.to_string())
@@ -818,7 +858,7 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
     )?;
     db.execute("update task set status='delivered' where task_id=?", [t])?;
     db.execute(
-        "update dependency set status='verified',evidence_id=?1 where prerequisite_id=?2",
+        "update dependency set status='verified',evidence_id=?1,checked_rev=(select head_rev from task where task_id=?2) where prerequisite_id=?2",
         params![a, t],
     )?;
     db.execute("insert into verification select ?1,?2,finding_id,?1,?3,'布局样例已复验','pass' from finding where task_id=?4",params![a,p,build,t])?;
@@ -1273,5 +1313,191 @@ mod confirmation_tests {
         )?;
         assert!(cleanup.check(&reader).is_err());
         Ok(())
+    }
+
+    fn dependency_scenario(test: impl FnOnce(&mut App, &str) -> Result<()>) -> Result<()> {
+        let root = Temp(env::temp_dir().join(format!("rota-d2-{}", id())));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = call(&mut app, "global", "project", json!({"name":"隔离图"}))?;
+        test(&mut app, p["id"].as_str().unwrap())
+    }
+
+    fn call(app: &mut App, p: &str, cmd: &str, body: V) -> Result<V> {
+        app.call(&json!({"project":p,"cmd":cmd,"body":body,"request":id()}))
+    }
+
+    #[test]
+    fn grouping_is_independent_and_acyclic() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let a = call(app, p, "create", json!({"title":"父"}))?["id"].clone();
+            let b = call(
+                app,
+                p,
+                "create",
+                json!({"title":"子","parent":a,"exercise":true}),
+            )?["id"]
+                .clone();
+            assert!(
+                call(
+                    app,
+                    p,
+                    "edit",
+                    json!({"title":"父","id":a,"rev":1,"parent":b})
+                )
+                .is_err()
+            );
+            call(
+                app,
+                p,
+                "edit",
+                json!({"title":"父","id":a,"rev":1,"deps":[b]}),
+            )?;
+            assert!(
+                call(
+                    app,
+                    p,
+                    "edit",
+                    json!({"title":"子","id":b,"rev":1,"deps":[a]})
+                )
+                .is_err()
+            );
+            assert!(call(app, p, "create", json!({"title":"缺失","deps":[id()]})).is_err());
+            let snapshot = call(app, p, "read", json!({}))?;
+            let child = snapshot["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == b)
+                .unwrap();
+            assert_eq!(child["parent"], a);
+            assert_eq!(child["deps"], json!([]));
+            assert!(
+                call(
+                    app,
+                    p,
+                    "create",
+                    json!({"title":"缺失父任务","parent":id()})
+                )
+                .is_err()
+            );
+            call(app, p, "ready", json!({"id":b,"rev":1}))?;
+            call(app, p, "run", json!({"id":b}))?;
+            Ok(())
+        })
+    }
+
+    fn ready(app: &mut App, p: &str, deps: V) -> Result<V> {
+        let t = call(
+            app,
+            p,
+            "create",
+            json!({"title":"隔离演练","exercise":true,"deps":deps}),
+        )?["id"]
+            .clone();
+        call(app, p, "ready", json!({"id":t,"rev":1}))?;
+        Ok(t)
+    }
+    // 只提交模拟阶段回执，不启动写者或 Git。
+    fn simulate(app: &mut App, p: &str, t: &V) -> Result<String> {
+        call(app, p, "run", json!({"id":t}))?;
+        let attempt = jobs(&app.db)?.remove(0).a;
+        for stage in ["prepare", "review", "test", "merge", "cleanup"] {
+            let j = jobs(&app.db)?.remove(0);
+            assert_eq!(j.stage, stage);
+            apply(
+                &app.db,
+                &j,
+                &json!({"base":"base","head":"0123456789abcdef"}),
+                &app.build,
+            )?;
+        }
+        Ok(attempt)
+    }
+
+    #[test]
+    fn delivered_status_alone_never_releases_successor() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let a = ready(app, p, json!([]))?;
+            let proof = simulate(app, p, &a)?;
+            let b = ready(app, p, json!([a]))?;
+            simulate(app, p, &b)?;
+            let c = ready(app, p, json!([b]))?;
+            let d = ready(app, p, json!([a]))?;
+            app.db.execute(
+                "update baseline set result='failed' where check_id=?",
+                [&proof],
+            )?;
+            for t in [&c, &d] {
+                assert!(call(app, p, "run", json!({"id":t})).is_err());
+            }
+            let unrelated = ready(app, p, json!([]))?;
+            simulate(app, p, &unrelated)?;
+            assert_eq!(
+                evidence(&app.db, p, a.as_str().unwrap())?[0]["delivery"],
+                proof
+            );
+            app.db.execute(
+                "update baseline set result='reproduced' where check_id=?",
+                [&proof],
+            )?;
+            call(app, p, "run", json!({"id":c}))?;
+            let job = jobs(&app.db)?.remove(0);
+            assert_eq!(prerequisites(&app.db, &job)?.len(), 2);
+            app.db.execute(
+                "update baseline set ref='changed' where check_id=?",
+                [&proof],
+            )?;
+            assert!(!permits_effect(&app.db, &job, "prepare")?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn baseline_change_before_merge_fences_candidate() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let task = ready(app, p, json!([]))?;
+            call(app, p, "run", json!({"id":task}))?;
+            for _ in 0..3 {
+                apply(
+                    &app.db,
+                    &jobs(&app.db)?[0],
+                    &json!({"base":"base","head":"head"}),
+                    &app.build,
+                )?;
+            }
+            let j = jobs(&app.db)?.remove(0);
+            assert_eq!(j.stage, "merge");
+            assert!(permits_effect(&app.db, &j, "merge")?);
+            app.db.execute("update baseline set ref='changed'", [])?;
+            assert!(!permits_effect(&app.db, &j, "merge")?);
+            // 模拟已到达的旧合入回执，禁止补登记。
+            apply(&app.db, &j, &json!({"head":"head"}), &app.build)?;
+            assert_eq!(count(&app.db, "select count(*) from delivery"), 0);
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from operation where stage='isolated'"
+                ),
+                1
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn dependency_budget_never_truncates_to_success() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let mut deps = json!([]);
+            for _ in 0..33 {
+                let task = ready(app, p, deps)?;
+                simulate(app, p, &task)?;
+                deps = json!([task]);
+            }
+            let next = ready(app, p, deps)?;
+            assert!(call(app, p, "run", json!({"id":next})).is_err());
+            assert!(jobs(&app.db)?.is_empty());
+            Ok(())
+        })
     }
 }

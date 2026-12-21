@@ -121,6 +121,7 @@
             <option value="1">普通</option>
             <option value="2">优先</option>
             <option value="3">紧急</option></select
+          ><select id="parent" aria-label="父任务（仅分组）"></select
           ><select id="depends"></select
           ><label><input id="sample" type="checkbox" />隔离演练</label
           ><label id="risk" hidden><input id="protected" type="checkbox" />模拟受保护合入</label>
@@ -143,6 +144,7 @@
             <option value="3">紧急</option>
           </select></label
         >
+        <label>父任务（仅分组）<select id="editParent"></select></label>
         <label>前置任务（可多选）<select multiple id="editDeps"></select></label>
         <p id="editError"></p>
         <div class="row">

@@ -55,7 +55,7 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     let (rev, pilot, paused) = control(db, p)?;
     let tasks = rows(
         db,
-        "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'exercise',(select protected from exercise e where e.task_id=t.task_id),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
+        "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,'parent',(select parent_id from task_group where task_id=t.task_id and project_id=t.project_id),'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'exercise',(select protected from exercise e where e.task_id=t.task_id),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
         params![p, start],
     )?;
     let proposals = rows(
@@ -118,6 +118,33 @@ fn optional<'a>(v: &'a V, k: &str) -> Result<&'a str> {
         _ => Ok(""),
     }
 }
+fn relations(db: &Db, p: &str, t: &str, b: &V) -> Result<()> {
+    if let Some(parent) = b.get("parent") {
+        db.execute(
+            "delete from task_group where project_id=? and task_id=?",
+            params![p, t],
+        )?;
+        if !parent.is_null() {
+            db.execute(
+                "insert into task_group values(?,?,?)",
+                params![p, t, field(b, "parent", 64)?],
+            )?;
+        }
+    }
+    if let Some(deps) = b.get("deps") {
+        db.execute(
+            "delete from dependency where project_id=? and task_id=?",
+            params![p, t],
+        )?;
+        for dep in deps.as_array().ok_or("前置任务列表无效")? {
+            db.execute(
+                "insert into dependency values(?,?,?,null,'open',null)",
+                params![p, t, dep.as_str().ok_or("依赖无效")?],
+            )?;
+        }
+    }
+    Ok(())
+}
 fn create(db: &Db, p: &str, b: &V, source: Option<&str>, goal: Option<&str>) -> Result<String> {
     let t = id();
     let title = field(b, "title", 512)?;
@@ -141,14 +168,7 @@ fn create(db: &Db, p: &str, b: &V, source: Option<&str>, goal: Option<&str>) -> 
             params![t, p, b["protected"] == true],
         )?;
     }
-    if let Some(deps) = b["deps"].as_array() {
-        for dep in deps {
-            db.execute(
-                "insert into dependency values(?1,?2,?3,null,'open',null)",
-                params![p, t, dep.as_str().ok_or("依赖无效")?],
-            )?;
-        }
-    }
+    relations(db, p, &t, b)?;
     state(db, p, &t, "pending", &format!("已建卡 · {title}"))?;
     Ok(t)
 }
@@ -192,18 +212,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 return Err("当前任务已被其他操作修改，请重新核对".into());
             }
             db.execute("insert into revision select project_id,task_id,revision+1,goal_id,goal_rev,?4,?5,?6,'local' from revision where project_id=?1 and task_id=?2 and revision=?3",params![p,t,rev,title,optional(b,"scope")?,optional(b,"acceptance")?])?;
-            if let Some(deps) = b["deps"].as_array() {
-                db.execute(
-                    "delete from dependency where project_id=?1 and task_id=?2",
-                    params![p, t],
-                )?;
-                for dep in deps {
-                    db.execute(
-                        "insert into dependency values(?1,?2,?3,null,'open',null)",
-                        params![p, t, dep.as_str().ok_or("依赖无效")?],
-                    )?;
-                }
-            }
+            relations(db, p, t, b)?;
             state(db, p, t, "pending", "修订已保存，确认后可列为待办")?;
         }
         "ready" | "reopen" => {

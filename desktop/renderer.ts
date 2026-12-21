@@ -11,6 +11,7 @@ type Task = {
   detail: string
   changed: number
   bot: string | null
+  parent: string | null
   deps: string[]
   attempt: string | null
   candidate: string | null
@@ -214,10 +215,12 @@ function paintBoard() {
     if (t.bot) bottom.append(chip('Bot 提案', 'green'))
     if (t.exercise !== null) bottom.append(chip(t.exercise ? '保护演练' : '布局演练'))
     if (t.priority > 1) bottom.append(chip(t.priority === 3 ? '紧急' : '优先', 'amber'))
+    const group = t.parent && tasks.get(t.parent)
+    if (group) bottom.append(chip('父任务 ' + numberOf(group.n)))
     for (const dep of t.deps) {
       const parent = tasks.get(dep)
       if (parent)
-        bottom.append(chip((parent.status === 'delivered' ? '已满足 ' : '等待 ') + numberOf(parent.n)))
+        bottom.append(chip((parent.status === 'delivered' ? '待复验 ' : '等待 ') + numberOf(parent.n)))
     }
     if (!bottom.children.length) bottom.append(make('span', '手动建卡', 'muted'))
     card.append(top, make('strong', t.title), bottom)
@@ -233,6 +236,13 @@ function paintBoard() {
     if (!q) blank.append(button('新建任务', () => changeMode('task')))
     board.append(blank)
   }
+  const parent = select('parent')
+  const previous = parent.value
+  parent.replaceChildren(
+    new Option('无父任务', ''),
+    ...list.map((t) => new Option(numberOf(t.n) + ' ' + t.title, t.id)),
+  )
+  if (tasks.has(previous)) parent.value = previous
   const deps = select('depends'),
     old = deps.value
   deps.replaceChildren(
@@ -649,6 +659,7 @@ el('send').onclick = async () => {
         ? {
             title: value,
             priority: Number(select('priority').value),
+            parent: select('parent').value || null,
             deps: select('depends').value ? [select('depends').value] : [],
             exercise: inp('sample').checked,
             protected: inp('protected').checked,
@@ -678,6 +689,7 @@ el('send').onclick = async () => {
     inp('protected').checked = false
     el('risk').hidden = true
     select('depends').value = ''
+    select('parent').value = ''
     el('hint').textContent = '⌘ Enter 提交'
     if (kind !== 'ask') {
       selected = ''
@@ -708,6 +720,14 @@ function edit(t: Task) {
   inp('editScope').value = t.scope
   inp('editAcceptance').value = t.acceptance
   select('editPriority').value = String(t.priority)
+  const parent = select('editParent')
+  parent.replaceChildren(
+    new Option('无父任务', ''),
+    ...Array.from(tasks.values())
+      .filter((x) => x.id !== t.id)
+      .map((x) => new Option(numberOf(x.n) + ' ' + x.title, x.id)),
+  )
+  parent.value = t.parent ?? ''
   const deps = select('editDeps')
   deps.replaceChildren(
     ...Array.from(tasks.values())
@@ -725,6 +745,7 @@ function edit(t: Task) {
         scope: inp('editScope').value,
         acceptance: inp('editAcceptance').value,
         priority: Number(select('editPriority').value),
+        parent: parent.value || null,
         deps: Array.from(deps.selectedOptions).map((o) => o.value),
       })
       dlg.close()

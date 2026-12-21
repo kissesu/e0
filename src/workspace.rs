@@ -149,6 +149,87 @@ pub fn completed(root: &Path, j: &flow::Job, writer: &str) -> bool {
         && fs::read_to_string(owned.join("completed")).is_ok_and(|s| s == writer)
         && fs::read_to_string(owned.join("proof")).is_ok_and(|s| s == j.head)
 }
+#[derive(Debug)]
+pub struct Prerequisite(String);
+impl std::fmt::Display for Prerequisite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "前置复验未通过 · {}。恢复样例后在原卡重试", self.0)
+    }
+}
+impl std::error::Error for Prerequisite {}
+
+// 只复查交付涉及的布局，主线移动时最多再采样一次。
+fn stable_layout(mut sample: impl FnMut() -> Result<(String, bool, String)>) -> Result<()> {
+    for _ in 0..2 {
+        let (before, valid, after) = sample()?;
+        if before == after {
+            return if valid {
+                Ok(())
+            } else {
+                Err("前置布局已失效".into())
+            };
+        }
+    }
+    Err("前置主线持续变化".into())
+}
+fn recheck(root: &Path, db: &Db, j: &flow::Job) -> Result<()> {
+    let start = std::time::Instant::now();
+    for (attempt, target) in flow::prerequisites(db, j)? {
+        uuid::Uuid::parse_str(&attempt)?;
+        let owned = root.join(&attempt);
+        let repo = owned.join("sample");
+        let layout = repo.join("layout.json");
+        for path in [&owned, &repo, &repo.join(".git")] {
+            if !fs::symlink_metadata(path)?.is_dir() {
+                return Err("前置样例目录归属不明".into());
+            }
+        }
+        for (path, value) in [
+            (owned.join("owner"), attempt),
+            (owned.join("proof"), target.clone()),
+        ] {
+            let meta = fs::symlink_metadata(&path)?;
+            if !meta.is_file()
+                || meta.len() != value.len() as u64
+                || fs::read_to_string(path)? != value
+            {
+                return Err("前置交付凭证不符".into());
+            }
+        }
+        stable_layout(|| {
+            j.ensure_active()?;
+            if start.elapsed() > Duration::from_secs(8) {
+                return Err("前置复验超时".into());
+            }
+            let read_head = || {
+                git(
+                    &repo,
+                    &["rev-parse", "--verify", "refs/heads/main^{commit}"],
+                )
+            };
+            let head = read_head()?;
+            let meta = fs::symlink_metadata(&layout)?;
+            let valid = meta.is_file()
+                && meta.len() == AFTER.len() as u64
+                && fs::read_to_string(&layout)? == AFTER
+                && git(&repo, &["branch", "--show-current"])? == "main"
+                && (head == target
+                    || (git(&repo, &["merge-base", "--is-ancestor", &target, &head]).is_ok()
+                        && git(
+                            &repo,
+                            &["diff", "--quiet", &target, &head, "--", "layout.json"],
+                        )
+                        .is_ok()));
+            let after = read_head()?;
+            if start.elapsed() > Duration::from_secs(8) {
+                return Err("前置复验超时".into());
+            }
+            Ok((head, valid, after))
+        })?;
+    }
+    Ok(())
+}
+
 pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     uuid::Uuid::parse_str(&j.a)?;
     if recovery && j.stage != "merge" || !recovery && j.writer.is_empty() {
@@ -159,6 +240,9 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     db.busy_timeout(Duration::from_millis(200))?;
+    if matches!(j.stage.as_str(), "prepare" | "merge" | "verify") {
+        recheck(root, &db, j).map_err(|e| Prerequisite(e.to_string()))?;
+    }
     let check = || j.check(&db);
     check()?;
     let owned = root.join(&j.a);
@@ -308,4 +392,26 @@ fn layout() -> Result<()> {
     assert!(!overlap(AFTER)?);
     assert!(overlap("{}").is_err());
     Ok(())
+}
+
+#[test]
+fn bounded_layout_recheck() -> Result<()> {
+    let mut calls = 0;
+    assert!(
+        stable_layout(|| {
+            calls += 1;
+            Ok(("a".into(), true, "b".into()))
+        })
+        .is_err()
+    );
+    assert_eq!(calls, 2);
+    assert!(stable_layout(|| Ok(("a".into(), false, "a".into()))).is_err());
+    let mut first = true;
+    stable_layout(|| {
+        Ok((
+            if std::mem::take(&mut first) { "a" } else { "b" }.into(),
+            true,
+            "b".into(),
+        ))
+    })
 }
