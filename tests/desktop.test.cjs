@@ -662,8 +662,19 @@ test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, 
   await page.fill('#text', '隔离观察')
   await click('创建任务')
   await page.locator('.card').click()
+  // 模拟确认框不会像系统对话框一样激活所属应用。仅在发起授权前激活原卡。
+  await app.evaluate(({ app, BrowserWindow }) => {
+    const [owner] = BrowserWindow.getAllWindows()
+    app.focus({ steal: true })
+    owner.focus()
+  })
   await click('授权验证隔离样例画面')
-  await page.getByText('隔离样例画面 · 上线遮挡 · 下线正常').waitFor()
+  try {
+    await page.getByText('隔离样例画面 · 上线遮挡 · 下线正常').waitFor()
+  } catch (error) {
+    const hint = await page.locator('#toast').textContent({ timeout: 1000 })
+    throw Error('原卡读数未出现，最近提示为 ' + (hint || '空'), { cause: error })
+  }
 })
 
 test('W8 从测试安装清单打开空窗口，核对组件、双通道和回退日志', { timeout: 45000 }, async (t) => {
@@ -807,7 +818,12 @@ function verifyDelivery(lines, head, attempt, detail) {
   const [result, state, delta, commit, ...extra] = detail.split(' · ')
   assert.equal(result, '文本任务交付通过')
   assert.equal(state, '已回收工作树')
-  assert.match(delta, /^卷可用变化 (未知|[+-]\d+ 字节)$/)
+  if (delta !== '卷可用变化 未知') {
+    const match = /^卷可用变化 (\+0|[+-][1-9]\d{0,18}) 字节$/.exec(delta)
+    assert.ok(match, delta)
+    const bytes = BigInt(match[1])
+    assert.equal(BigInt.asIntN(64, bytes), bytes)
+  }
   assert.equal(commit, head.slice(0, 10))
   assert.deepEqual(extra, [])
   assert.deepEqual(
@@ -836,6 +852,11 @@ test('W9 原卡回收提示拒绝其他提交号和保留状态', () => {
   const detail = '文本任务交付通过 · 已回收工作树 · 卷可用变化 +32 字节 · 0123456789'
   check(detail)
   check(detail.replace('+32', '-32'))
+  check(detail.replace('+32', '+0'))
+  check(detail.replace('+32', '-9223372036854775808'))
+  check(detail.replace('+32', '+9223372036854775807'))
+  for (const delta of ['-0', '+032', '+9223372036854775808', '-9223372036854775809'])
+    assert.throws(() => check(detail.replace('+32', delta)), assert.AssertionError, delta)
   assert.throws(
     () => check(detail.replace('卷可用变化', '工作树已保留 · 卷可用变化')),
     assert.AssertionError,

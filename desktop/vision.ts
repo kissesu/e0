@@ -107,7 +107,15 @@ export async function openExercise() {
     win,
     revoke,
     async grant(firstOnly = false) {
-      if (firstOnly && epoch !== 0) throw Error('测试窗口已变化，请重新发起')
+      if (firstOnly) {
+        // show 返回时系统可能还未交付首次焦点。只等待，不抢焦点或重置撤权记录。
+        for (let i = 0; ; i++) {
+          if (epoch !== 0 || win.isDestroyed()) throw Error('测试窗口已变化，请重新发起')
+          if (win.isVisible() && win.isFocused()) break
+          if (i >= 80) throw Error('测试窗口未获得原生焦点')
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+      }
       revoke()
       previous = ''
       granted = true

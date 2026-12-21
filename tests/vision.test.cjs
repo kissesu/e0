@@ -185,3 +185,30 @@ test('W7 原生确认后等待服务授权期间失焦或接管，恢复焦点�
     assert.equal(f.calls(), 0)
   }
 })
+
+test('W9 首次授权等待原生焦点，等待期间撤权后即使聚焦也禁止采集', async () => {
+  for (const stop of [false, true]) {
+    const f = fixture()
+    const { win, grant, capture } = await f.openExercise()
+    win.isFocused = () => false
+    const pending = grant(true)
+    assert.equal(f.calls(), 0)
+    if (stop) win.emit('blur')
+    win.isFocused = () => true
+    if (stop) {
+      await assert.rejects(pending, /已变化/)
+      assert.equal(f.calls(), 0)
+    } else {
+      assert.equal((await capture(await pending)).upperCovered, true)
+      assert.equal(f.calls(), 1)
+    }
+  }
+})
+
+test('W9 首次焦点始终未到时停止且零采集', async () => {
+  const f = fixture()
+  const { win, grant } = await f.openExercise()
+  win.isFocused = () => false
+  await assert.rejects(grant(true), /未获得原生焦点/)
+  assert.equal(f.calls(), 0)
+})

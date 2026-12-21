@@ -865,7 +865,15 @@ fn w9_cleanup_format() {
     for delta in ["未知", "+0 字节", "-32 字节"] {
         assert!(check(delta));
     }
-    for delta in ["未知 · 工作树已保留", "32 字节", "+32", "+032 字节"] {
+    for delta in [
+        "未知 · 工作树已保留",
+        "32 字节",
+        "+32",
+        "+032 字节",
+        "-0 字节",
+        "+9223372036854775808 字节",
+        "-9223372036854775809 字节",
+    ] {
         assert!(!check(delta));
     }
 }
@@ -920,19 +928,18 @@ fn w9_sample_approval_replay() -> Result<()> {
     let p = field(&project, "id", 64)?;
     let mut records = Vec::new();
     // 只模拟工作线程回执，不启动供应商或创建工作树。
-    let advance = |app: &App, stage: &str| -> Result<()> {
-        let jobs = jobs(&app.db)?;
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].stage, stage);
-        apply(
-            &app.db,
-            &jobs[0],
-            &json!({"base":"base","head":jobs[0].head,"files":1,"verdict":"owner","before":true,"after":false}),
-            &app.build,
-        )
-    };
-    // 两卡的提示必须可区分，同时覆盖短号和十位截断。
-    for head in ["head", "0123456789abcdef"] {
+    // 用相反的卷变化和不同长度的提交号识别跨卡串值。
+    for (head, delta) in [("head", 32), ("0123456789abcdef", -64)] {
+        let advance = |app: &App, stage: &str| -> Result<()> {
+            let jobs = jobs(&app.db)?;
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].stage, stage);
+            let mut receipt = json!({"base":"base","head":jobs[0].head,"files":1,"verdict":"owner","before":true,"after":false});
+            if stage == "cleanup" {
+                receipt["delta"] = json!(delta);
+            }
+            apply(&app.db, &jobs[0], &receipt, &app.build)
+        };
         let task = candidate_with_head(&mut app, p, head)?;
         advance(&app, "review")?;
         let job = jobs(&app.db)?.remove(0);
@@ -955,6 +962,10 @@ fn w9_sample_approval_replay() -> Result<()> {
         assert_eq!(proof[0]["merged"], head);
         let detail = w9_card_detail(&mut app, p, &task)?;
         assert!(w9_valid_cleanup(&detail, "布局演练通过", head), "{detail}");
+        assert!(
+            detail.contains(&format!(" · 卷可用变化 {delta:+} 字节 · ")),
+            "{detail}"
+        );
         records.push((task, proof, preview, reply, detail));
     }
     drop(app);
