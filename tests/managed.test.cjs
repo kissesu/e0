@@ -105,21 +105,28 @@ test('官方 Claude Agent SDK 在隔离环境通过受管工具向宿主申请�
   assert.deepEqual(events, ['ready', 'accepted', 'delta', 'invoke', 'proof', 'final'])
 })
 
+const managedCases = [
+  'session_tests::managed_roundtrip',
+  'flow::confirmation_tests::w1_tests::w2_managed_roundtrip',
+  'flow::confirmation_tests::w1_tests::w4_managed_roundtrip',
+  'flow::confirmation_tests::w1_tests::w9_managed_roundtrip',
+]
+
 function checkManagedResults(output) {
-  const passed = Array.from(output.matchAll(/^test (\S+) \.\.\. ok$/gm), (m) => m[1].split('::').pop())
-  assert.deepEqual(passed.sort(), [
-    'managed_roundtrip',
-    'w2_managed_roundtrip',
-    'w4_managed_roundtrip',
-    'w9_managed_roundtrip',
-  ])
+  const passed = Array.from(output.matchAll(/^test (\S+) \.\.\. ok$/gm), (m) => m[1])
+  assert.deepEqual(passed.sort(), [...managedCases].sort())
 }
 
-test('W9 受管结果拒绝空跑、漏测和重复计数', () => {
-  const line = (prefix) => `test sample::${prefix}managed_roundtrip ... ok\n`
-  const partial = ['', 'w2_', 'w4_'].map(line).join('')
-  checkManagedResults(partial + line('w9_'))
-  for (const output of ['', partial, partial + line('w4_')]) {
+test('W9 受管结果拒绝空跑、漏测、重复计数和其他模块同名用例', () => {
+  const line = (name) => `test ${name} ... ok\n`
+  const partial = managedCases.slice(0, 3).map(line).join('')
+  checkManagedResults(line(managedCases[3]) + partial)
+  for (const output of [
+    '',
+    partial,
+    partial + line(managedCases[2]),
+    partial + line('sample::w9_managed_roundtrip'),
+  ]) {
     assert.throws(() => checkManagedResults(output), assert.AssertionError)
   }
 })
@@ -143,7 +150,7 @@ for (const provider of ['codex', 'claude'])
         fixture(dir, provider)
         const results = execFileSync(
           binary,
-          ['--ignored', 'managed_roundtrip', '--nocapture', '--test-threads=1'],
+          ['--ignored', '--exact', ...managedCases, '--nocapture', '--test-threads=1'],
           {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'inherit'],
