@@ -12,15 +12,35 @@ const report: Sink = (m) => {
 function denyTool() {
   return { behavior: 'deny' as const, message: '分析会话没有工具权限' }
 }
+export type Broker = {
+  env: NodeJS.ProcessEnv
+  cwd: string
+  call: (id: string, tool: string, args: unknown) => boolean
+}
 type Handoff = () => Promise<void>
 export async function claude(
   { model, prompt }: Input,
   send: Sink,
   controller: AbortController,
   handoff: Handoff,
+  broker?: Broker,
 ) {
-  const { query } = await import('@anthropic-ai/claude-agent-sdk')
+  const { query, createSdkMcpServer, tool } = await import('@anthropic-ai/claude-agent-sdk')
   await handoff()
+  controller.signal.throwIfAborted()
+  let seq = 0,
+    responseModel = false
+  const server = broker
+    ? createSdkMcpServer({
+        name: 'rota',
+        tools: [
+          tool('apply_layout', '仅修复内置样例 layout.json', {}, async (args) => {
+            const ok = !!session && broker.call(String(++seq), 'apply_layout', args)
+            return { isError: !ok, content: [{ type: 'text', text: ok ? '已修改' : '拒绝工具' }] }
+          }),
+        ],
+      })
+    : undefined
   let actual = '',
     session = ''
   const s = query({
@@ -28,18 +48,23 @@ export async function claude(
     options: {
       model,
       tools: [],
-      maxTurns: 1,
+      maxTurns: broker ? 3 : 1,
       permissionMode: 'dontAsk',
       settingSources: [],
       strictMcpConfig: true,
-      mcpServers: {},
+      mcpServers: server ? { rota: server } : {},
+      ...(broker ? { cwd: broker.cwd, env: broker.env, allowedTools: ['mcp__rota__apply_layout'] } : {}),
       abortController: controller,
       persistSession: false,
       includePartialMessages: true,
-      canUseTool: async () => denyTool(),
+      canUseTool: async (name, args) => {
+        broker?.call(String(++seq), 'native/' + name, args)
+        return denyTool()
+      },
     },
   })
   for await (const m of s) {
+    controller.signal.throwIfAborted()
     if (m.type === 'system' && m.subtype === 'init') {
       if (session || !m.session_id?.trim()) throw Error('会话凭据无效')
       session = m.session_id
@@ -54,8 +79,11 @@ export async function claude(
       actual
     ) {
       send({ kind: 'delta', text: m.event.delta.text })
-    } else if (m.type === 'assistant' && m.message.model !== model) throw Error('响应模型不一致')
-    else if (m.type === 'result') {
+    } else if (m.type === 'assistant') {
+      if (!session || m.message.model !== model) throw Error('响应模型不一致')
+      responseModel = true
+    } else if (m.type === 'result') {
+      if (broker && !responseModel) throw Error('缺少响应模型证据')
       if (m.subtype !== 'success' || !actual || !m.result.trim()) throw Error('没有获得有效回复')
       send({ kind: 'final', text: m.result })
       return
@@ -75,17 +103,25 @@ export async function codex(
   handoff: Handoff = async () => {
     throw Error('缺少交接许可')
   },
+  broker?: Broker,
 ) {
+  controller.signal.throwIfAborted()
   const c = spawn(executable, ['app-server', '--listen', 'stdio://'], {
     stdio: 'pipe',
+    cwd: broker?.cwd,
+    env: broker?.env,
     signal: controller.signal,
   })
   const lines = createInterface({ input: c.stdout })
+  const frames = lines[Symbol.asyncIterator]()
+  const stop = () => lines.close()
+  controller.signal.addEventListener('abort', stop, { once: true })
   c.stderr.resume()
   c.on('error', () => lines.close())
   c.stdin.on('error', () => lines.close())
   const write = (v: unknown) => c.stdin.write(JSON.stringify(v) + '\n')
   let thread = '',
+    actual = '',
     turn = '',
     answer = '',
     ready = false
@@ -94,16 +130,44 @@ export async function codex(
       id: 1,
       method: 'initialize',
       params: {
-        capabilities: null,
+        capabilities: broker ? { experimentalApi: true } : null,
         clientInfo: { name: 'rota_preview', title: 'Rota', version: '2.0.0' },
       },
     })
-    for await (const line of lines) {
+    for await (const line of frames) {
+      controller.signal.throwIfAborted()
       const m = JSON.parse(line) as Json,
         params = obj(m.params),
         r = obj(m.result)
+      if (m.method === 'model/rerouted' && thread && params.threadId === thread)
+        throw Error('模型发生切换')
       if (m.error) throw Error('供应商拒绝请求')
       if (m.method && m.id !== undefined) {
+        if (
+          broker &&
+          thread &&
+          turn &&
+          params.threadId === thread &&
+          params.turnId === turn &&
+          typeof params.callId === 'string' &&
+          m.method === 'item/tool/call'
+        ) {
+          const ok = broker.call(
+            params.callId,
+            typeof params.tool === 'string' ? params.tool : '',
+            params.arguments,
+          )
+          write({
+            id: m.id,
+            result: {
+              success: ok,
+              contentItems: [{ type: 'inputText', text: ok ? '已修改' : '拒绝工具' }],
+            },
+          })
+          continue
+        }
+        if (broker && thread && turn && params.threadId === thread && params.turnId === turn)
+          broker.call('rpc/' + String(m.id), 'native/' + String(m.method), params)
         write({ id: m.id, error: { code: -32601, message: denyTool().message } })
         continue
       }
@@ -115,19 +179,38 @@ export async function codex(
           method: 'thread/start',
           params: {
             model: input.model,
-            cwd: process.cwd(),
+            cwd: broker?.cwd ?? process.cwd(),
+            ...(broker
+              ? {
+                  dynamicTools: [
+                    {
+                      name: 'apply_layout',
+                      description: '仅修复内置样例 layout.json',
+                      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                    },
+                  ],
+                }
+              : {}),
             ephemeral: true,
             sandbox: 'read-only',
             approvalPolicy: 'never',
-            config: { web_search: 'disabled' },
-            developerInstructions: '只回答本轮问题，不运行工具。',
+            config: {
+              web_search: 'disabled',
+              ...(broker ? { features: { shell_tool: false, hooks: false } } : {}),
+            },
+            developerInstructions: broker
+              ? '仅调用一次 apply_layout 修复内置样例。'
+              : '只回答本轮问题，不运行工具。',
           },
         })
-      } else if (m.id === 2 && !thread) {
+      } else if (m.id === 2 && ready && !thread) {
         const t = obj(r.thread).id
-        if (r.model !== input.model || typeof t !== 'string' || !t) throw Error('模型或线程不匹配')
+        if (r.model !== input.model || typeof t !== 'string' || !t.trim())
+          throw Error('模型或线程不匹配')
+        actual = r.model
         thread = t
         await handoff()
+        controller.signal.throwIfAborted()
         write({
           id: 3,
           method: 'turn/start',
@@ -141,12 +224,12 @@ export async function codex(
         })
       } else if (m.id === 3 && !turn && thread) {
         const v = obj(r.turn).id
-        if (typeof v !== 'string' || !v) throw Error('缺回合')
+        if (typeof v !== 'string' || !v.trim()) throw Error('缺回合')
         turn = v
-        send({ kind: 'accepted', model: input.model, turn })
+        send({ kind: 'accepted', model: actual, turn })
       } else if (thread && turn && params.threadId === thread) {
         const item = obj(params.item)
-        if (m.method === 'model/rerouted') throw Error('模型发生切换')
+
         if (m.method === 'turn/completed' && obj(params.turn).id === turn) {
           if (obj(params.turn).status !== 'completed' || !answer.trim()) throw Error('缺少最终答复')
           send({ kind: 'final', text: answer })
@@ -165,6 +248,7 @@ export async function codex(
     }
     throw Error('未获得最终答复')
   } finally {
+    controller.signal.removeEventListener('abort', stop)
     lines.close()
     c.stdin.end()
     if (c.exitCode === null) c.kill()
