@@ -125,6 +125,14 @@ pnpm start
 - 业务服务经 Unix 套接字和桌面主进程通信，页面通过 preload 命令和 MessagePort 更新。没有本地 HTTP 面板、SSE、全局 Hook、旧库迁移或外部终端扫描。
 - 测试使用临时目录、模拟协议及独立的 Git 夹具。常规回归无需凭据或真实模型费用。
 
+## 空白安装演练
+
+服务仅在主进程显式传入 `--preview` 时接受预览根。隔离启动传入 `--isolated`，省略模式也只允许临时测试根。测试不要把 TMPDIR 放在预览库或窗口目录内。
+
+先运行 `pnpm build`，再用支持内置 node:sqlite 的 Node 22.13 以上版本运行 `node --test tests/install.test.cjs tests/recovery.test.cjs`。测试复制开发服务到临时应用目录，分别在空账户夹具和模拟旧环境中首次启动并重启。外部会话用管道连接的 shell、合成 Hook 命令和样例文件模拟。重启后等待 32 秒，检查输入、动态、执行记录及哨兵摘要和修改时间。文件未变不能证明从未读取。
+
+检查发布布局时，在构建桌面资源及 `cargo build --locked --release` 后，用 `node desktop/stage.cjs "$resources"` 指向已有的临时 Resources 目录。脚本只新建未归档的 app 子目录，写入运行资源、生产依赖声明和 runtime/bin/rotad。打包模式只从该位置启动服务，握手时核对二进制 SHA-256。组装不含 Electron 外壳、生产依赖安装、签名或发布，无法单独验证真实模型交付。
+
 ## 验证
 
 用 `cargo test --locked --offline i2_latency -- --nocapture` 对照短批次和模拟慢 Git 下的大批次，约需 20 秒。测试只手动登记一个样例执行，保持自动驾驶关闭。测量口径和本机结果见 [I2 基准](STATUS.md#i2-隔离基准)。窗口重载和推送绘制由 `tests/desktop.test.cjs` 的 I2 用例单独测量。

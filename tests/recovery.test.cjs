@@ -30,8 +30,10 @@ function harness(folder) {
     },
   }
   const childProcess = {
-    spawn() {
+    spawn(file, args) {
       const child = Object.assign(new EventEmitter(), {
+        file,
+        args,
         stdout: new EventEmitter(),
         stderr: new EventEmitter(),
         stdin: { end() {} },
@@ -66,7 +68,7 @@ function harness(folder) {
     Buffer,
     exports: {},
     __dirname: '/模拟',
-    process: { argv: [] },
+    process: { argv: [], resourcesPath: folder },
     owner,
     console: { error: (...args) => events.push(args) },
     require: (k) =>
@@ -181,4 +183,26 @@ test('离线日志限长，不写握手内容，不跟随链接', (t) => {
   fs.symlinkSync(file + '.old', file)
   run("diagnose('本机服务退出',1)")
   assert.equal(fs.readFileSync(file, 'utf8'), lines)
+})
+
+test('A1 打包入口只启动包内服务，拒绝与可执行文件摘要不符的握手', (t) => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'a1-'))
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  const file = path.join(folder, 'app/runtime/bin/rotad')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, '服务替身')
+  const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  for (const build of ['错版', digest]) {
+    const { app, run, children } = harness(folder)
+    app.isPackaged = true
+    run('launch()')
+    const [child] = children
+    assert.equal(child.file, file)
+    assert.deepEqual([...child.args], [path.join(folder, 'Rota-v2-Preview'), '--preview'])
+    child.stdout.emit('line', JSON.stringify({ version: 1, token: '模拟', build }))
+    assert.equal(Boolean(run('auth')), build === digest)
+    assert.equal(Boolean(child.killed), build !== digest)
+  }
 })

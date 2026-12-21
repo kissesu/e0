@@ -7,6 +7,8 @@ import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import {
   mkdtempSync,
+  realpathSync,
+  readFileSync,
   openSync,
   closeSync,
   fstatSync,
@@ -14,9 +16,17 @@ import {
   writeSync,
   constants,
 } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 const file = join(__dirname, 'index.html')
 const isolated = process.argv.includes('--isolated')
+if (
+  isolated &&
+  realpathSync(tmpdir())
+    .split('/')
+    .some((part) => ['Rota-v2-Preview', 'Rota-v2-Window'].includes(part))
+) {
+  throw Error('拒绝在预览数据目录内启动隔离测试')
+}
 const root = isolated
   ? mkdtempSync(join(tmpdir(), 'rota-v2-test-'))
   : join(app.getPath('appData'), 'Rota-v2-Preview')
@@ -100,11 +110,22 @@ function diagnose(event: string, attempt: number) {
     console.error('离线诊断日志写入失败')
   }
 }
+function matchesService(path: string, build: string) {
+  if (!app.isPackaged) return true
+  try {
+    return createHash('sha256').update(readFileSync(path)).digest('hex') === build
+  } catch {
+    return false
+  }
+}
 function launch() {
   if (quitting || proc) return
   clearTimeout(restart)
   let readyAt = 0
-  const child = spawn(join(__dirname, '../target/debug/rotad'), [root], { stdio: 'pipe' })
+  const service = app.isPackaged
+    ? join(process.resourcesPath, 'app/runtime/bin/rotad')
+    : join(__dirname, '../target/debug/rotad')
+  const child = spawn(service, [root, isolated ? '--isolated' : '--preview'], { stdio: 'pipe' })
   proc = child
   child.stderr.on('data', (data) => process.stderr.write(data))
   child.on('error', () => diagnose('服务启动失败', retries))
@@ -120,7 +141,12 @@ function launch() {
       return
     }
     if (msg?.token) {
-      if (msg.version !== 1 || typeof msg.build !== 'string' || auth) {
+      if (
+        msg.version !== 1 ||
+        typeof msg.build !== 'string' ||
+        auth ||
+        !matchesService(service, msg.build)
+      ) {
         diagnose('服务握手不匹配', retries)
         child.kill()
         return

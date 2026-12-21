@@ -10,20 +10,24 @@ const { setTimeout: wait } = require('node:timers/promises')
 function temp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'rota-v2-test-'))
 }
-async function start(t, folder = temp(), fakeDir) {
-  const env = { ...process.env }
+async function start(t, folder = temp(), fakeDir, runtime) {
+  const env = { ...(runtime?.env ?? process.env) }
   delete env.OPENAI_API_KEY
   delete env.ANTHROPIC_API_KEY
   if (fakeDir) {
     env.PATH = fakeDir + ':' + process.env.PATH
     env.OPENAI_API_KEY = 'fixture-not-a-credential'
   }
-  const child = spawn('target/debug/rotad', [folder], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn(runtime?.file ?? 'target/debug/rotad', [folder, '--isolated'], {
+    env,
+    cwd: runtime?.cwd,
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
   const lines = createInterface({ input: child.stdout })
   async function close() {
     if (child.exitCode !== null || child.signalCode) return
     const done = once(child, 'exit')
-    child.stdin.end('\n')
+    child.stdin.end()
     await done
   }
   t.after(close)

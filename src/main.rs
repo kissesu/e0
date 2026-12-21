@@ -336,7 +336,12 @@ impl App {
     }
 }
 fn root_dir() -> Result<PathBuf> {
-    let path = PathBuf::from(env::args().nth(1).ok_or("缺少预览目录")?);
+    let mut args = env::args().skip(1);
+    let path = PathBuf::from(args.next().ok_or("缺少预览目录")?);
+    let mode = args.next();
+    if args.next().is_some() {
+        return Err("启动参数无效".into());
+    }
     let home = PathBuf::from(env::var("HOME")?).join("Library/Application Support");
     let temp = env::temp_dir().canonicalize()?;
     let parent = path.parent().ok_or("目录无效")?.canonicalize()?;
@@ -344,9 +349,23 @@ fn root_dir() -> Result<PathBuf> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("目录无效")?;
-    if !(parent == temp && name.starts_with("rota-v2-test-")
-        || name == "Rota-v2-Preview" && parent == home.canonicalize()?)
-    {
+    let allowed = match mode.as_deref() {
+        None | Some("--isolated") => {
+            parent == temp
+                && name.starts_with("rota-v2-test-")
+                && !temp.ancestors().any(|dir| {
+                    matches!(
+                        dir.file_name().and_then(|n| n.to_str()),
+                        Some("Rota-v2-Preview" | "Rota-v2-Window")
+                    )
+                })
+        }
+        Some("--preview") => {
+            name == "Rota-v2-Preview" && parent == home.canonicalize()? && parent != temp
+        }
+        _ => false,
+    };
+    if !allowed {
         return Err("拒绝非隔离数据根".into());
     }
     let root = parent.join(name);
@@ -622,6 +641,92 @@ mod recovery_tests {
         assert!(App::open(dir.0.clone()).is_err());
         assert_eq!(modified, config.metadata()?.modified()?);
         assert_eq!(fs::read_to_string(config)?, "模拟旧配置");
+        Ok(())
+    }
+
+    #[test]
+    fn a1_blank_install() -> Result<()> {
+        let dir = Fixture::new()?;
+        let mut identity = None;
+        for epoch in 1..=2 {
+            let mut app = App::open(dir.0.clone())?;
+            assert_eq!(app.epoch, epoch);
+            assert_eq!(identity.get_or_insert(app.instance.clone()), &app.instance);
+            assert_eq!(
+                app.call(&json!({"cmd":"projects","project":"global","body":{}}))?["projects"],
+                json!([])
+            );
+            for table in [
+                "task",
+                "attempt",
+                "decision",
+                "grant",
+                "board_grant",
+                "session",
+                "activity",
+                "control",
+                "bot_project",
+                "memory",
+                "analysis_run",
+            ] {
+                let count: i64 =
+                    app.db
+                        .query_row(&format!("select count(*) from [{table}]"), [], |row| {
+                            row.get(0)
+                        })?;
+                assert_eq!(count, 0, "{table}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a1_external_event_after_restart() -> Result<()> {
+        type BoardGrant = (i64, String, i64, String);
+        fn grants(app: &App) -> Result<Vec<BoardGrant>> {
+            let mut stmt = app
+                .db
+                .prepare("select rev, project, allowed, nonce from board_grant order by rev")?;
+            Ok(stmt
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        }
+        let dir = Fixture::new()?;
+        let mut app = App::open(dir.0.clone())?;
+        assert!(grants(&app)?.is_empty());
+        let project = app.call(
+            &json!({"cmd":"project","project":"global","request":id(),"body":{"name":"隔离"}}),
+        )?["id"]
+            .clone();
+        let created = grants(&app)?;
+        assert_eq!(created.len(), 1);
+        let (rev, owner, allowed, nonce) = &created[0];
+        assert_eq!((*rev, *allowed, nonce.len()), (1, 1, 32));
+        assert_eq!(project, owner.as_str());
+        drop(app);
+        let mut app = App::open(dir.0.clone())?;
+        assert_eq!(grants(&app)?, created);
+        let read = json!({"cmd":"read","project":project,"body":{}});
+        let before = app.call(&read)?;
+        let mut hook = json!({"cmd":"hook","project":project,"body":{"hook_event_name":"SessionStart","session_id":"external"}});
+        assert_eq!(app.call(&hook).unwrap_err().to_string(), "缺少参数");
+        hook["request"] = json!(id());
+        assert!(
+            app.call(&hook)
+                .unwrap_err()
+                .to_string()
+                .contains("不支持此命令")
+        );
+        app.pump()?;
+        app.tick()?;
+        let after = app.call(&read)?;
+        for key in ["cursor", "feed", "tasks", "pilot"] {
+            assert_eq!(before[key], after[key]);
+        }
+        assert_eq!(grants(&app)?, created);
+        assert!(app.runner.is_none() && app.workers.is_empty());
         Ok(())
     }
 
