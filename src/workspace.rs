@@ -87,6 +87,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     let wt = owned.join("worker");
     let head = |p: &Path| git(p, &["rev-parse", "HEAD"]);
     if j.stage == "prepare" {
+        j.ensure_active()?;
         fs::create_dir(&owned)?;
         fs::create_dir(&repo)?;
         fs::write(owned.join("owner"), &j.a)?;
@@ -105,6 +106,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
                 wt.to_str().ok_or("目录无效")?,
             ],
         )?;
+        j.ensure_active()?;
         fs::write(wt.join("layout.json"), AFTER)?;
         git(&wt, &["commit", "-am", "连线绕开卡片"])?;
         clean(&wt)?;
@@ -148,6 +150,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
             {
                 return Err("工作树归属改变".into());
             }
+            j.ensure_active()?;
             git(
                 &repo,
                 &["worktree", "remove", wt.to_str().ok_or("目录无效")?],
@@ -188,6 +191,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         return Err("合入前主线已变化，保留现场".into());
     }
     if actual == *base && !recovery {
+        j.ensure_active()?;
         git(&repo, &["merge", "--ff-only", target])?;
     }
     if head(&repo)? != *target {

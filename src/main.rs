@@ -245,6 +245,14 @@ impl App {
             "update request set result_ref=?1 where receipt_id=?2",
             params![result.to_string(), receipt],
         )?;
+        if let Some((job, _)) = &self.worker {
+            if cmd == "pause" && body["enabled"] == true {
+                job.pause(p, None);
+            }
+            if cmd == "cancel" {
+                job.pause(p, body["attempt"].as_str());
+            }
+        }
         tx.commit()?;
         Ok(result)
     }

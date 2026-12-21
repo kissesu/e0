@@ -213,9 +213,10 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 return Err("当前执行或回收尚未结束".into());
             }
             if cmd == "reopen" {
+                flow::invalidate(db, p, t)?;
                 db.execute("insert into revision select project_id,task_id,revision+1,goal_id,goal_rev,title,scope,acceptance,'local' from revision where project_id=?1 and task_id=?2 and revision=?3",params![p,t,rev])?;
             }
-            let count=db.execute("update task set status='ready',head_rev=head_rev+?4 where project_id=?1 and task_id=?2 and head_rev=?3 and ((?4=0 and status='pending') or (?4=1 and status in ('failed','stopped','delivered')))",params![p,t,rev,cmd=="reopen"])?;
+            let count=db.execute("update task set status='ready',head_rev=head_rev+?4 where project_id=?1 and task_id=?2 and head_rev=?3 and ((?4=0 and status='pending') or (?4=1 and status in ('failed','stopped','delivered','blocked')))",params![p,t,rev,cmd=="reopen"])?;
             if count != 1 {
                 return Err("卡片已变化，请刷新后重试".into());
             }

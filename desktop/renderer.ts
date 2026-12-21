@@ -142,6 +142,7 @@ const labels: Record<string, string> = {
   done: '已交付',
   held: '回收待检查',
   failed: '已中止',
+  blocked: '前置已重开',
 }
 const filters: Record<string, string> = {
   active: '所有未完成',
@@ -151,7 +152,7 @@ const filters: Record<string, string> = {
   attention: '需要处理',
   delivered: '已交付',
 }
-const needs = (t: Task) => ['permit', 'approve', 'accept', 'failed', 'held'].includes(t.stage)
+const needs = (t: Task) => ['permit', 'approve', 'accept', 'failed', 'blocked', 'held'].includes(t.stage)
 const match = (t: Task, k: string) =>
   k === 'active'
     ? t.status !== 'delivered'
@@ -341,6 +342,15 @@ function paintFeed(reset = false) {
             ))
           )
             return
+          if (
+            cmd === 'reopen' &&
+            t.status === 'delivered' &&
+            !(await confirmAction(
+              '重新打开已交付的修订？',
+              '正在执行的后继会停止，已交付的后继将需要重新验证。原记录保留。',
+            ))
+          )
+            return
           await action(cmd, body)
         },
         cls,
@@ -362,7 +372,7 @@ function paintFeed(reset = false) {
     if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
     if (['permit', 'approve'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
     else if (t.status === 'running') controls.append(op('取消演练', 'cancel', 'danger'))
-    if (['failed', 'done'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
+    if (['failed', 'done', 'blocked'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
     controls.append(
       button('分析任务', async () => {
         await changeMode('ask')

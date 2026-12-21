@@ -3,6 +3,7 @@ use board::{control, state};
 pub const RULES: &str = "仅新建样例仓库内的 layout.json，禁止任意指令和真实项目写入";
 #[derive(Debug, Clone)]
 pub struct Job {
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub a: String,
     p: String,
     t: String,
@@ -12,11 +13,26 @@ pub struct Job {
     pub base: String,
     pub head: String,
 }
+impl Job {
+    pub fn ensure_active(&self) -> Result<()> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("本次操作已被暂停，未继续写入".into());
+        }
+        Ok(())
+    }
+    pub fn pause(&self, p: &str, attempt: Option<&str>) {
+        if self.p == p && attempt.is_none_or(|a| a == self.a) {
+            self.cancelled
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
 pub type Worker = (Job, thread::JoinHandle<std::result::Result<V, String>>);
 fn jobs(db: &Db) -> Result<Vec<Job>> {
     let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,''),coalesce(c.head_ref,'') from operation o left join candidate c on c.candidate_id=o.candidate where o.stage not in ('done','failed','held') order by o.rowid")?;
     Ok(s.query_map([], |r| {
         Ok(Job {
+            cancelled: Default::default(),
             a: r.get(0)?,
             p: r.get(1)?,
             t: r.get(2)?,
@@ -76,6 +92,57 @@ fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
         params![j.p, j.t],
     )?;
     next(db, j, "failed", why)
+}
+pub fn invalidate(db: &Db, p: &str, root: &str) -> Result<()> {
+    // 在重开事务中冻结所有下游，阻止旧候选在新的前置交付后复用。
+    let mut q=db.prepare("with recursive downstream(id) as (
+        select task_id from dependency where project_id=?1 and prerequisite_id=?2
+        union select d.task_id from dependency d join downstream s on d.prerequisite_id=s.id where d.project_id=?1)
+        select t.task_id,t.status,g.stage from downstream s join task t on t.task_id=s.id
+        join progress g on g.task_id=t.task_id where t.project_id=?1")?;
+    let impacted = q
+        .query_map(params![p, root], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if impacted
+        .iter()
+        .any(|(_, state, stage)| state == "merging" || matches!(stage.as_str(), "held" | "cleanup"))
+    {
+        return Err("后继正合入、等待签收或回收，请先在原卡处理".into());
+    }
+    let active = jobs(db)?;
+    for (t, status, _) in impacted {
+        db.execute("update dependency set evidence_id=null,checked_rev=null,status='open' where project_id=? and task_id=?",params![p,t])?;
+        if status == "running" {
+            let job = active
+                .iter()
+                .find(|j| j.p == p && j.t == t)
+                .ok_or("后继执行归属不明，已保留现场")?;
+            stop(
+                db,
+                job,
+                "前置任务已重开，本次候选失效。请核对后重新打开修订",
+            )?;
+        } else if status == "delivered" {
+            db.execute(
+                "update task set status='blocked' where project_id=? and task_id=?",
+                params![p, t],
+            )?;
+            state(
+                db,
+                p,
+                &t,
+                "blocked",
+                "前置任务已重开，原交付证据保留。请重新打开修订后验证",
+            )?;
+        }
+    }
+    Ok(())
 }
 fn system_receipt(db: &Db, p: &str, t: &str) -> Result<String> {
     let r = id();
@@ -363,6 +430,8 @@ impl App {
                 let tx = self.db.transaction()?;
                 stop(&tx, &j, "服务重启，未完成核对")?;
                 tx.commit()?;
+            } else if j.stage == "cleanup" && control(&self.db, &j.p)?.2 {
+                continue;
             } else if matches!(j.stage.as_str(), "merge" | "cleanup") {
                 let result = workspace::run(&self.root, &j, true);
                 let tx = self.db.transaction()?;
@@ -397,7 +466,19 @@ impl App {
         if self.worker.is_none() {
             let mut selected = None;
             for j in jobs(&tx)? {
-                if j.stage == "accept" {
+                let paused = control(&tx, &j.p)?.2;
+                if j.stage == "merge" {
+                    let valid:bool=tx.query_row("select exists(select 1 from lease where attempt_id=?1 and revoked_at is null and expires_at>?2)
+                       and exists(select 1 from policy where policy_id='preview' and revision=1 and integrity=?3 and enabled=1)
+                       and (?4=0 or exists(select 1 from decision d join decision_use u using(decision_id)
+                         where d.candidate_id=?5 and d.action='merge' and d.revoked_at is null and d.expiry>?2))",
+                       params![j.a,now(),hash(RULES),j.risk,j.c],|r|r.get(0))?;
+                    if !valid || paused {
+                        stop(&tx, &j, "合入条件已变化，未启动快进，请重新打开修订")?;
+                        continue;
+                    }
+                }
+                if paused || j.stage == "accept" {
                     continue;
                 }
                 if !matches!(j.stage.as_str(), "cleanup" | "merge" | "verify") {
@@ -406,7 +487,7 @@ impl App {
                         stop(&tx, &j, "租约已过期，保留现场")?;
                         continue;
                     }
-                    if control(&tx, &j.p)?.2 || matches!(j.stage.as_str(), "permit" | "approve") {
+                    if matches!(j.stage.as_str(), "permit" | "approve") {
                         continue;
                     }
                 }
