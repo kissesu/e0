@@ -15,6 +15,14 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await app.close()
     fs.rmSync(tmp, { recursive: true, force: true })
   })
+  // 仅在测试主进程模拟系统按钮，页面没有批准入口。
+  await app.evaluate(({ dialog }) => {
+    globalThis.decisions = []
+    dialog.showMessageBox = async (_, options) => {
+      globalThis.decisions.push(options.message)
+      return { response: 2 }
+    }
+  })
   const page = await app.firstWindow()
   const errors = []
   page.setDefaultTimeout(8500)
@@ -42,7 +50,6 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await click('开始演练')
     await click('仅允许测试')
     await click('批准样例合入与签收')
-    await click('确认')
     await page
       .getByText(/布局演练通过/)
       .first()
@@ -95,7 +102,6 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await page.getByRole('button', { name: /连线不要覆盖卡片文字/ }).click()
     await click('列为待办')
     await click('开启自动驾驶')
-    await click('确认')
     await page
       .getByText(/布局演练通过/)
       .first()
@@ -108,6 +114,11 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await page.waitForTimeout(240)
     await shot('small')
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true)
+    assert.deepEqual(await app.evaluate(() => globalThis.decisions), [
+      '仅允许测试当前样例候选，不授权合入',
+      '批准当前样例快进合入与签收，随后检查回收',
+      '开启自动驾驶，自动推进本项目的隔离演练待办',
+    ])
     assert.deepEqual(errors, [])
   } catch (err) {
     console.log(errors, (await page.locator('body').innerText()).slice(-640))

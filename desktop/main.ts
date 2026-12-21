@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain } from 'electron'
+import { app, dialog, BrowserWindow, ipcMain, MessageChannelMain, MessagePortMain } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createConnection } from 'node:net'
@@ -18,7 +18,7 @@ app.setPath(
     ? mkdtempSync(join(tmpdir(), 'rota-v2-test-window-'))
     : join(app.getPath('appData'), 'Rota-v2-Window'),
 )
-type Auth = { token: string; path: string; version: number; epoch: number }
+type Auth = { owner: string; token: string; path: string; version: number; epoch: number }
 let auth: Auth | undefined, proc: ChildProcessWithoutNullStreams | undefined
 let win: BrowserWindow | null = null,
   port: MessagePortMain | undefined,
@@ -72,10 +72,26 @@ function launch() {
     if (!quitting && retries++ < 3) setTimeout(launch, 700 * retries)
   })
 }
-function call(cmd: string, project: string, body: unknown, request: string): Promise<unknown> {
+function call(
+  cmd: string,
+  project: string,
+  body: unknown,
+  request: string,
+  proof: { preview?: string; ticket?: string } = {},
+): Promise<unknown> {
   const credentials = auth
   if (!credentials) throw Error('服务正在连接，请稍后重试')
-  const data = JSON.stringify({ ...credentials, cmd, project, body, request }) + '\n'
+  const data =
+    JSON.stringify({
+      token: credentials.token,
+      version: credentials.version,
+      epoch: credentials.epoch,
+      cmd,
+      project,
+      body,
+      request,
+      ...proof,
+    }) + '\n'
   if (Buffer.byteLength(data) > 131072) throw Error('请求过长')
   return new Promise((resolve, reject) => {
     const s = createConnection(credentials.path, () => s.write(data))
@@ -135,6 +151,21 @@ const commands = new Set([
   'draft',
   'saveDraft',
 ])
+const effects = new Map([
+  ['permit', '仅允许测试当前样例候选，不授权合入'],
+  ['approve', '批准当前样例快进合入与签收，随后检查回收'],
+  ['mergeOnly', '仅快进合入样例，后继仍需等待签收'],
+  ['accept', '核对样例主线并签收，解除后继等待并检查回收'],
+  ['retryCleanup', '重新检查并回收样例工作树'],
+  ['reopen', '重新打开任务，后继可能停止或需要重新验证'],
+  ['forget', '遗忘此项目偏好'],
+  ['ask', '发送问题给外部模型，可能产生费用'],
+  ['reviseQuestion', '替换待发送给外部模型的问题，可能产生费用'],
+  ['pilot', '开启自动驾驶，自动推进本项目的隔离演练待办'],
+  ['pause', '恢复项目，待处理的演练和模型请求可能继续执行'],
+])
+let confirming = false
+
 ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   if (
     !win ||
@@ -172,7 +203,63 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   if (!['projects', 'project'].includes(cmd) && (!port || selected !== project || project === 'global'))
     throw Error('请先选择项目')
   const g = generation
-  const res = await call(cmd, project, body, request)
+  const effect = effects.get(cmd)
+  let proof = {}
+  if (
+    effect &&
+    !(cmd === 'pilot' && body.enabled === false) &&
+    !(cmd === 'pause' && body.enabled === true)
+  ) {
+    const owner = win,
+      credentials = auth,
+      frame = e.senderFrame
+    if (!credentials?.owner || confirming) throw Error('服务未连接或已有待确认操作')
+    const allowed = ['pilot', 'pause'].includes(cmd)
+      ? ['enabled', 'rev']
+      : cmd === 'ask'
+        ? ['id', 'rev', 'provider', 'model', 'question']
+        : cmd === 'reviseQuestion'
+          ? ['id', 'messageRev', 'question']
+          : cmd === 'forget'
+            ? ['id']
+            : ['id', 'rev', 'attempt', 'candidate']
+    if (Object.keys(body).some((k) => !allowed.includes(k))) throw Error('确认参数无效')
+    function checkWindow() {
+      if (
+        g !== generation ||
+        credentials !== auth ||
+        owner !== win ||
+        frame !== e.sender.mainFrame ||
+        frame?.url !== pathToFileURL(file).href
+      )
+        throw Error('确认窗口或项目已变化')
+    }
+    confirming = true
+    try {
+      const preview = (await call(cmd, project, body, request, { preview: credentials.owner })) as {
+        ticket: string
+        detail: string
+        cached?: unknown
+      }
+      checkWindow()
+      if ('cached' in preview) return preview.cached
+      if (!preview.ticket || !preview.detail) throw Error('缺少确认目标')
+      const choice = await dialog.showMessageBox(owner, {
+        type: 'warning',
+        message: effect,
+        detail: preview.detail,
+        buttons: ['拒绝', '暂缓', '允许一次'],
+        defaultId: 0,
+        cancelId: 1,
+      })
+      checkWindow()
+      if (choice.response !== 2) throw Error(choice.response === 0 ? '已拒绝操作' : '已暂缓操作')
+      proof = { ticket: preview.ticket }
+    } finally {
+      confirming = false
+    }
+  }
+  const res = await call(cmd, project, body, request, proof)
   if (g !== generation) throw Error('项目已切换，已丢弃旧响应')
   if (cmd === 'read') {
     const cursor = (res as { cursor: number }).cursor

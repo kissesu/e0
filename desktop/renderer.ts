@@ -113,14 +113,6 @@ function toast(s: string) {
 function fail(e: unknown) {
   toast(String(e).split('Error: ').at(-1) ?? '操作未完成')
 }
-async function confirmAction(title: string, note: string) {
-  const dlg = document.querySelector('dialog')!
-  el('question').textContent = title
-  el('explain').textContent = note
-  dlg.returnValue = 'no'
-  dlg.showModal()
-  return new Promise<boolean>((resolve) => (dlg.onclose = () => resolve(dlg.returnValue === 'yes')))
-}
 let project = '',
   filter = 'active',
   selected = '',
@@ -321,36 +313,6 @@ function paintFeed(reset = false) {
       button(
         label,
         async () => {
-          if (
-            cmd === 'mergeOnly' &&
-            !(await confirmAction('只合入样例？', '暂不签收，后继任务将继续等待。'))
-          )
-            return
-          if (
-            cmd === 'accept' &&
-            !(await confirmAction(
-              '签收本次样例？',
-              '重新核对样例主线与原候选，一致后签收并检查工作树。',
-            ))
-          )
-            return
-          if (
-            cmd === 'approve' &&
-            !(await confirmAction(
-              '批准样例快进并签收？',
-              '仅处理这次隔离布局样例。不会修改真实项目或推送。',
-            ))
-          )
-            return
-          if (
-            cmd === 'reopen' &&
-            t.status === 'delivered' &&
-            !(await confirmAction(
-              '重新打开已交付的修订？',
-              '正在执行的后继会停止，已交付的后继将需要重新验证。原记录保留。',
-            ))
-          )
-            return
           await action(cmd, body)
         },
         cls,
@@ -455,7 +417,7 @@ function paint() {
   for (const m of d.memories)
     bot.append(
       button(m.text, async () => {
-        if (await confirmAction('遗忘这条偏好？', m.text)) await action('forget', { id: m.id })
+        await action('forget', { id: m.id })
       }),
     )
   paintBoard()
@@ -634,14 +596,6 @@ el('pause').onclick = () => data && action('pause', { enabled: !data.paused, rev
 el('pilot').onclick = async () => {
   if (!data) return
   const enabled = !data.pilot
-  if (
-    enabled &&
-    !(await confirmAction(
-      '开启隔离演练自动驾驶？',
-      '仅推进明确标记为演练的待办任务。普通任务保持原状，可随时停止派发。',
-    ))
-  )
-    return
   try {
     await action('pilot', { enabled, rev: data.rev })
     toast(enabled ? '已开启 · 等待可派发的演练任务' : '已停止派发')
@@ -695,14 +649,6 @@ el('send').onclick = async () => {
   }
   btn.disabled = true
   try {
-    if (
-      kind === 'ask' &&
-      !(await confirmAction(
-        '发送给 ' + select('provider').value + ' 进行分析？',
-        '将使用独立环境中的 API 凭据，可能产生费用。仅发送以下文字。\n\n' + value,
-      ))
-    )
-      return
     if (project !== scope) return
     await bridge[kind === 'task' ? 'create' : (kind as Command)](scope, body, retryKey)
     retryBody = ''
@@ -737,7 +683,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault()
     inp('search').focus()
   }
-  if (e.key === 'Escape' && !document.querySelector('dialog')?.open) el('exit').click()
+  if (e.key === 'Escape' && !document.querySelector('dialog[open]')) el('exit').click()
 })
 window.addEventListener('unhandledrejection', (e) => fail(e.reason))
 function edit(t: Task) {

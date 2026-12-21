@@ -15,6 +15,7 @@ use std::{
 };
 mod analysis;
 mod board;
+mod confirmation;
 mod flow;
 mod memory;
 mod workspace;
@@ -67,6 +68,8 @@ fn dbfile(path: &Path, init: &str, new: bool, version: i64) -> Result<Db> {
     Ok(db)
 }
 struct App {
+    pending: confirmation::Pending,
+    owner: String,
     runner: Option<analysis::Runner>,
     worker: Option<flow::Worker>,
     db: Db,
@@ -153,6 +156,8 @@ impl App {
         tx.execute_batch("insert into control select project_id,control_rev+1,0,paused,'local' from control c where pilot_enabled=1 and control_rev=(select max(control_rev) from control where project_id=c.project_id)")?;
         tx.commit()?;
         let mut app = Self {
+            pending: Default::default(),
+            owner: id(),
             runner: None,
             worker: None,
             db,
@@ -204,12 +209,31 @@ impl App {
         }
         let request = field(v, "request", 80)?;
         let digest = hash(body.to_string());
+        let sensitive = confirmation::required(cmd, body);
+        let preview = v.get("preview").is_some();
+        if preview && (!sensitive || v["preview"] != self.owner) {
+            return Err("无权请求确认".into());
+        }
+        if sensitive && !preview {
+            self.pending.check(&self.db, v, false)?;
+        }
         let prior:Option<(String,String)>=self.db.query_row("select args_digest,result_ref from request where scope=?1 and target=?2 and request_id=?3 and actor_id='local'",params![p,cmd,request],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((original, result)) = prior {
             if original != digest {
                 return Err("同一请求内容已改变".into());
             }
-            return Ok(serde_json::from_str(&result)?);
+            let cached: V = serde_json::from_str(&result)?;
+            return Ok(if preview {
+                json!({"cached":cached})
+            } else {
+                cached
+            });
+        }
+        if preview {
+            return self
+                .pending
+                .check(&self.db, v, true)?
+                .ok_or_else(|| "无法生成确认".into());
         }
         if cmd == "forget" {
             memory::forget(
@@ -319,7 +343,7 @@ fn main() -> Result<()> {
     });
     println!(
         "{}",
-        json!({"path":socket,"token":token,"epoch":app.epoch,"version":1})
+        json!({"path":socket,"owner":app.owner,"token":token,"epoch":app.epoch,"version":1})
     );
     for _ in 0..4 {
         let tx = tx.clone();

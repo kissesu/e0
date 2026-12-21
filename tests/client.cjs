@@ -27,16 +27,42 @@ async function start(t, folder = temp(), fakeDir) {
     await done
   }
   t.after(close)
-  const hello = JSON.parse((await once(lines, 'line'))[0])
+  const { owner, ...hello } = JSON.parse((await once(lines, 'line'))[0])
   t.after(() => {
     if (child.signalCode && fs.existsSync(hello.path) && fs.lstatSync(hello.path).isSocket())
       fs.unlinkSync(hello.path)
   })
   let project = 'global'
+  // 测试客户端代替主进程模拟同意，raw 用于无授权反例。
   async function run(cmd, body = {}, request = randomUUID(), p = project) {
+    if (
+      [
+        'permit',
+        'approve',
+        'mergeOnly',
+        'accept',
+        'retryCleanup',
+        'reopen',
+        'forget',
+        'ask',
+        'reviseQuestion',
+      ].includes(cmd) ||
+      (cmd === 'pilot' && body.enabled) ||
+      (cmd === 'pause' && body.enabled === false)
+    ) {
+      const result = await preview(cmd, body, request, p)
+      if ('cached' in result) return result.cached
+      return raw(cmd, body, request, p, { ticket: result.ticket })
+    }
+    return raw(cmd, body, request, p)
+  }
+  function preview(cmd, body, request, p = project) {
+    return raw(cmd, body, request, p, { preview: owner })
+  }
+  async function raw(cmd, body, request, p = project, proof = {}) {
     const s = net.createConnection(hello.path)
     s.setTimeout(4000, () => s.destroy(new Error('请求超时')))
-    s.write(JSON.stringify({ ...hello, project: p, cmd, body, request }) + '\n')
+    s.write(JSON.stringify({ ...hello, project: p, cmd, body, request, ...proof }) + '\n')
     let data = ''
     for await (const chunk of s) data += chunk
     const r = JSON.parse(data)
@@ -54,6 +80,8 @@ async function start(t, folder = temp(), fakeDir) {
   }
   return {
     run,
+    raw,
+    preview,
     hello,
     child,
     folder,

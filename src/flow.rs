@@ -576,3 +576,142 @@ pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
       left join workspace w using(attempt_id)
       where o.project=?1 and o.task=?2 order by o.rowid desc limit 24",params![p,t])
 }
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn queued_question_and_forget_require_confirmation_without_starting_workers() -> Result<()> {
+        let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let command =
+            |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
+        let confirm = |app: &mut App, mut v: V| -> Result<V> {
+            assert!(app.call(&v).is_err());
+            v["preview"] = json!(app.owner);
+            let ticket = app.call(&v)?["ticket"].clone();
+            v.as_object_mut().unwrap().remove("preview");
+            v["ticket"] = ticket;
+            let result = app.call(&v)?;
+            assert!(app.call(&v).is_err());
+            v.as_object_mut().unwrap().remove("ticket");
+            v["preview"] = json!(app.owner);
+            assert_eq!(app.call(&v)?["cached"], result);
+            Ok(result)
+        };
+        let task = app.call(&command("create", json!({"title":"本地排队"})))?["id"].clone();
+        let message = confirm(
+            &mut app,
+            command(
+                "ask",
+                json!({"id":task,"rev":1,"question":"合成问题","provider":"claude","model":"fixture"}),
+            ),
+        )?;
+        confirm(
+            &mut app,
+            command(
+                "reviseQuestion",
+                json!({"id":message["id"],"messageRev":1,"question":"修改问题"}),
+            ),
+        )?;
+        assert!(app.runner.is_none());
+        app.call(&command("remember", json!({"text":"合成偏好"})))?;
+        let view = app.call(&command("read", json!({})))?;
+        confirm(
+            &mut app,
+            command("forget", json!({"id":view["memories"][0]["id"]})),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn protected_candidate_requires_fresh_single_use_confirmation() -> Result<()> {
+        let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+        )?["id"]
+            .clone();
+        let command =
+            |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
+        let task = app.call(&command(
+            "create",
+            json!({"title":"合成候选","exercise":true,"protected":true}),
+        ))?["id"]
+            .clone();
+        app.call(&command("ready", json!({"id":task,"rev":1})))?;
+        app.call(&command("run", json!({"id":task})))?;
+        // 只模拟工作线程返回值，绝不启动调度器或访问工作树。
+        let advance = |app: &App| {
+            apply(
+                &app.db,
+                &jobs(&app.db)?[0],
+                &json!({"base":"base","head":"head"}),
+                &app.build,
+            )
+        };
+        advance(&app)?;
+        advance(&app)?;
+        let j = jobs(&app.db)?.remove(0);
+        let body = json!({"id":task,"attempt":j.a,"candidate":j.c,"rev":1});
+        let mut permit = command("permit", body.clone());
+        permit["body"]["confirmed"] = json!(true);
+        assert!(app.call(&permit).is_err());
+        permit["preview"] = json!("forged");
+        assert!(app.call(&permit).is_err());
+        let authorize = |app: &mut App, mut request: V| -> Result<V> {
+            request["preview"] = json!(app.owner);
+            let response = app.call(&request)?;
+            assert!(response["detail"].as_str().unwrap().contains(&j.c));
+            request.as_object_mut().unwrap().remove("preview");
+            request["ticket"] = response["ticket"].clone();
+            Ok(request)
+        };
+        let mut swapped = authorize(&mut app, command("permit", body.clone()))?;
+        swapped["body"]["candidate"] = json!("other");
+        assert!(app.call(&swapped).is_err());
+        swapped["body"] = body.clone();
+        assert!(app.call(&swapped).is_err());
+        let mut changed_task = authorize(&mut app, command("permit", body.clone()))?;
+        changed_task["body"]["id"] = json!(id());
+        assert!(app.call(&changed_task).is_err());
+        let mut changed_request = authorize(&mut app, command("permit", body.clone()))?;
+        changed_request["request"] = json!(id());
+        assert!(app.call(&changed_request).is_err());
+        let stale = authorize(&mut app, command("permit", body.clone()))?;
+        app.call(&command("pause", json!({"enabled":true,"rev":1})))?;
+        let mut resume = command("pause", json!({"enabled":false,"rev":2}));
+        resume["preview"] = json!(app.owner);
+        let ticket = app.call(&resume)?["ticket"].clone();
+        resume.as_object_mut().unwrap().remove("preview");
+        resume["ticket"] = ticket;
+        app.call(&resume)?;
+        assert!(app.call(&stale).is_err());
+        let permit = authorize(&mut app, command("permit", body.clone()))?;
+        app.call(&permit)?;
+        assert!(app.call(&permit).is_err());
+        advance(&app)?;
+        let mut changed = authorize(&mut app, command("approve", body.clone()))?;
+        changed["cmd"] = json!("mergeOnly");
+        assert!(app.call(&changed).is_err());
+        let approved = authorize(&mut app, command("approve", body))?;
+        app.call(&approved)?;
+        assert!(app.call(&approved).is_err());
+        assert_eq!(jobs(&app.db)?[0].stage, "merge");
+        Ok(())
+    }
+}
