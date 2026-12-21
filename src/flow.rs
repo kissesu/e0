@@ -13,7 +13,7 @@ pub struct Job {
     boot: i64,
     identity: String,
     group: String,
-    p: String,
+    pub(super) p: String,
     t: String,
     pub stage: String,
     risk: bool,
@@ -61,7 +61,7 @@ fn jobs(db: &Db) -> Result<Vec<Job>> {
 }
 fn load_jobs(db: &Db, isolated: Option<&str>) -> Result<Vec<Job>> {
     let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,(select base_ref from workspace where workspace_id=o.attempt_id and o.stage='executing'),''),coalesce(c.head_ref,''),coalesce((select creation_id from workspace where workspace_id=o.attempt_id),''),(select max(epoch) from instance),
-        o.protected or exists(select 1 from review where review_id=o.attempt_id and verdict='owner'),
+        o.protected or o.stage in ('tested','merge','accept','verify','cleanup') and c.policy_id='ordinary' or exists(select 1 from review where review_id=o.attempt_id and verdict='owner'),
         case when not exists(select 1 from exercise e where e.project=o.project and e.task_id=o.task)
         then json_object('path',i.target,'key',p.repo_key,'base',i.expected_state) end
         from operation o join project p on p.project_id=o.project
@@ -268,7 +268,7 @@ fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
             db,
             j,
             "accept",
-            &format!("尚未签收 · {why}。核对并恢复原样例主线后可重试"),
+            &format!("尚未签收 · {why}。核对并恢复原主线后可重试"),
         );
     }
     if j.stage == "cleanup" {
@@ -604,6 +604,21 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
         return Ok(false);
     }
     if let Some(b) = &j.repository {
+        if matches!(j.stage.as_str(), "merge" | "verify" | "cleanup") {
+            if !review::delivery_allowed(db, j, b)? {
+                return Ok(false);
+            }
+            if j.stage == "cleanup" {
+                return cleanup_allowed(db, j);
+            }
+            return Ok(prerequisites(db, j).is_ok()
+                && owner_permitted(
+                    db,
+                    j,
+                    if action == "verify" { "accept" } else { action },
+                    &j.stage,
+                )?);
+        }
         if !matches!(
             action,
             "prepare" | "executing" | "candidate" | "checking" | "textTest"
@@ -650,11 +665,7 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
     }
     let action = if action == "verify" { "accept" } else { action };
     if action == "cleanup" {
-        return Ok(db.query_row("select exists(select 1 from decision d join decision_use u using(decision_id)
-            where d.decision_id=(select decision_id from decision where project_id=? and action='cleanup'
-                and target_digest=? order by rowid desc limit 1)
-            and d.actor_id='local' and d.revoked_at is null and d.expiry>? and d.control_rev=?)",
-            params![j.p,hash(json!([j.p,j.a,"cleanup"]).to_string()),now(),control(db,&j.p)?.0],|r|r.get(0))?);
+        return cleanup_allowed(db, j);
     }
     if prerequisites(db, j).is_err() {
         return Ok(false);
@@ -666,6 +677,13 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
         return Ok(true);
     }
     owner_permitted(db, j, action, &j.stage)
+}
+fn cleanup_allowed(db: &Db, j: &Job) -> Result<bool> {
+    Ok(db.query_row("select exists(select 1 from decision d join decision_use u using(decision_id)
+            where d.decision_id=(select decision_id from decision where project_id=? and action='cleanup'
+                and target_digest=? order by rowid desc limit 1)
+            and d.actor_id='local' and d.revoked_at is null and d.expiry>? and d.control_rev=?)",
+            params![j.p,hash(json!([j.p,j.a,"cleanup"]).to_string()),now(),control(db,&j.p)?.0],|r|r.get(0))?)
 }
 fn owner_permitted(db: &Db, j: &Job, action: &str, stage: &str) -> Result<bool> {
     let digest = hash(format!("{}:{}:{}:{}", j.base, j.head, j.c, action));
@@ -699,7 +717,7 @@ fn merge_intent(db: &Db, j: &Job, r: &str) -> Result<()> {
         [&j.a],
     )?;
     db.execute("update task set status='merging' where task_id=?", [&j.t])?;
-    next(db, j, "merge", "测试通过，正在核对样例主线并快进")
+    next(db, j, "merge", "测试通过，正在核对主线并快进")
 }
 pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> Result<()> {
     let t = field(b, "id", 60)?;
@@ -722,6 +740,16 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         .into_iter()
         .find(|j| j.p == p && j.t == t && b["attempt"] == j.a)
         .ok_or("本次执行已变化")?;
+    if j.stage == "tested"
+        && matches!(cmd, "approve" | "mergeOnly")
+        && db
+            .prepare(
+                "select 1 from operation where project=? and stage in ('merge','accept','verify')",
+            )?
+            .exists([p])?
+    {
+        return Err("请先完成项目内待签收的合入".into());
+    }
     if matches!(j.stage.as_str(), "workspace" | "candidate") {
         return Err("工作树已保留，等待受管执行".into());
     }
@@ -756,7 +784,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 "已单独允许测试，尚未批准合入",
             )
         }
-        ("mergeOnly", "approve") => {
+        ("mergeOnly", "approve" | "tested") => {
             use_decision(db, &j, "merge", receipt)?;
             merge_intent(db, &j, receipt)
         }
@@ -766,9 +794,9 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 "insert into intent values(?1,?2,'verify',?3,?4,'pending')",
                 params![id(), receipt, j.c, control(db, p)?.0.to_string()],
             )?;
-            next(db, &j, "verify", "签收前正在核对样例主线与原交付证据")
+            next(db, &j, "verify", "签收前正在核对主线与原交付证据")
         }
-        ("approve", "approve") => {
+        ("approve", "approve" | "tested") => {
             use_decision(db, &j, "merge", receipt)?;
             use_decision(db, &j, "accept", receipt)?;
             merge_intent(db, &j, receipt)
@@ -971,7 +999,7 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                     db,
                     j,
                     "accept",
-                    "样例已合入，尚未签收。后继任务仍在等待，签收后再回收。",
+                    "候选已合入，尚未签收。后继任务仍在等待，签收后再回收。",
                 );
             }
             deliver(db, j, r, build, &receipt)
@@ -1002,7 +1030,12 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                 j,
                 "done",
                 &format!(
-                    "布局演练通过 · 已回收工作树 · 卷可用变化 {delta} · {}",
+                    "{} · 已回收工作树 · 卷可用变化 {delta} · {}",
+                    if j.repository.is_some() {
+                        "文本任务交付通过"
+                    } else {
+                        "布局演练通过"
+                    },
                     &j.head[..10]
                 ),
             )
@@ -1108,6 +1141,15 @@ impl App {
             let tx = self.db.transaction()?;
             // 线程返回和登记之间可能发生接管。每次重试登记都重新核对本轮写者。
             let result = match result {
+                Ok(_)
+                    if j.repository.is_some()
+                        && matches!(j.stage.as_str(), "merge" | "verify")
+                        && (!merge_writer(&tx, j)?
+                            .is_some_and(|(_, key)| workspace::completed(&self.root, j, &key))
+                            || workspace::inspect_mainline(&self.root, j) != "指向候选") =>
+                {
+                    Err(Failure::Unknown("登记前主线或完成凭证变化".into()))
+                }
                 Ok(v)
                     if j.stage == "executing"
                         && (v["writer"] != j.writer
@@ -1245,25 +1287,28 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
             receipt
         ],
     )?;
+    if j.repository.is_some() && db.execute("update intent set expected_state=? where intent_id='repo-'||? and expected_state=? and outcome='done'",params![j.head,p,j.base])?!=1{return Err("项目基线已变化".into())}
     db.execute("update task set status='delivered' where task_id=?", [t])?;
     db.execute(
         "update dependency set status='verified',evidence_id=?1,checked_rev=(select head_rev from task where task_id=?2) where prerequisite_id=?2",
         params![a, t],
     )?;
-    db.execute("insert into verification select ?1||':'||finding_id,?2,finding_id,?1,?3,'布局样例已复验','pass' from finding where project_id=?2 and task_id=?4 and status in ('linked','attached')",params![a,p,build,t])?;
-    let sources = rows(
-        db,
-        "select json_object('key',q.proposal_id,'title',s.title) from verification v join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) where v.project_id=?1 and v.delivery_id=?2 and (s.state='accepted' or not exists(select 1 from proposal other where other.finding_id=q.finding_id and other.consumed_at is not null))",
-        params![p, a],
-    )?;
-    for source in sources.as_array().unwrap() {
-        let key = field(source, "key", 64)?;
-        let text = format!(
-            "{} · 样例复验通过 · 生效版本效果待验证 · 交付 {a} · 原提案 {key}",
-            field(source, "title", 512)?
-        );
-        board::emit(db, p, "verified", key, &text)?;
-        board::emit(db, p, "verified", t, &text)?;
+    if j.repository.is_none() {
+        db.execute("insert into verification select ?1||':'||finding_id,?2,finding_id,?1,?3,'布局样例已复验','pass' from finding where project_id=?2 and task_id=?4 and status in ('linked','attached')",params![a,p,build,t])?;
+        let sources = rows(
+            db,
+            "select json_object('key',q.proposal_id,'title',s.title) from verification v join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) where v.project_id=?1 and v.delivery_id=?2 and (s.state='accepted' or not exists(select 1 from proposal other where other.finding_id=q.finding_id and other.consumed_at is not null))",
+            params![p, a],
+        )?;
+        for source in sources.as_array().unwrap() {
+            let key = field(source, "key", 64)?;
+            let text = format!(
+                "{} · 样例复验通过 · 生效版本效果待验证 · 交付 {a} · 原提案 {key}",
+                field(source, "title", 512)?
+            );
+            board::emit(db, p, "verified", key, &text)?;
+            board::emit(db, p, "verified", t, &text)?;
+        }
     }
     cleanup_permit(db, p, a, receipt)?;
     close(db, j)?;

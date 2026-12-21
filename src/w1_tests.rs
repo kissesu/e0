@@ -594,7 +594,113 @@ fn w4_managed_roundtrip() -> Result<()> {
             }
             old = b.clone();
             assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, "普通文件");
+            if case == "pass" {
+                app = w5_delivery(app, p, &b, &repo.0)?;
+            }
         }
     }
     Ok(())
+}
+
+fn w5_delivery(mut instance: App, p: &str, b: &V, repo: &Path) -> Result<App> {
+    let app = &mut instance;
+    let history = call(app, p, "history", json!({"id":b["id"]}))?;
+    assert_eq!(history[0]["review"], 1);
+    let next = call(
+        app,
+        p,
+        "create",
+        json!({"title":"后继","scope":"task.txt","deps":[b["id"]]}),
+    )?;
+    let task = json!({"id":next["id"],"rev":1});
+    call(app, p, "ready", task.clone())?;
+    assert!(f1_confirm(app, p, "prepareTask", task.clone()).is_err());
+    assert!(call(app, p, "mergeOnly", b.clone()).is_err());
+    f1_confirm(app, p, "mergeOnly", b.clone())?;
+    let job = dispatch(app)?;
+    assert_eq!(job.stage, "merge");
+    app.db.execute_batch(
+        "savepoint evidence; update operation set result='{}' where stage='merge'",
+    )?;
+    assert!(!permits_effect(&app.db, &job, "merge")?);
+    app.db
+        .execute_batch("rollback to evidence; release evidence")?;
+    // 摘要与篡改后的结果一致，仍须按当前候选重建测试证据。
+    app.db.execute_batch("savepoint forged")?;
+    let forged: String = app.db.query_row(
+        "update operation set result=json_set(result,'$.result','fail') where attempt_id=? returning result",
+        [&job.a],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        app.db.execute(
+            "update blob set digest=? where blob_id=? and kind='text-check'",
+            params![hash(forged), job.a],
+        )?,
+        1
+    );
+    assert!(!permits_effect(&app.db, &job, "merge")?);
+    app.db.execute_batch("rollback to forged; release forged")?;
+    assert!(permits_effect(&app.db, &job, "merge")?);
+    let marker = repo.join(".git/MERGE_HEAD");
+    fs::write(&marker, &job.head)?;
+    assert!(workspace::run(&app.root, &job, false).is_err());
+    assert_eq!(workspace::git(repo, &["rev-parse", "HEAD"])?, job.base);
+    fs::remove_file(marker)?;
+    workspace::run(&app.root, &job, false)?;
+    assert_eq!(count(&app.db, "select count(*) from merge_fact"), 0);
+    let root = app.root.clone();
+    drop(instance);
+    let mut instance = App::open(root)?;
+    let app = &mut instance;
+    app.recover_jobs()?;
+    app.recover_jobs()?;
+    assert!(f1_confirm(app, p, "prepareTask", task.clone()).is_err());
+    assert_eq!(count(&app.db, "select count(*) from merge_fact"), 1);
+    assert_eq!(count(&app.db, "select count(*) from delivery"), 0);
+    let owned = app.root.join(field(b, "attempt", 64)?);
+    let worker = owned.join("worker");
+    assert_eq!(
+        workspace::git(repo, &["rev-parse", "HEAD"])?,
+        workspace::git(&worker, &["rev-parse", "HEAD"])?
+    );
+    fs::write(owned.join("hold"), "保留")?;
+    f1_confirm(app, p, "accept", b.clone())?;
+    drain_workers(app)?;
+    assert_eq!(count(&app.db, "select count(*) from current_delivery"), 1);
+    assert!(worker.exists());
+    fs::remove_file(owned.join("hold"))?;
+    // 在同一临时库制造实际未合并索引，验证归还不能绕过冲突。
+    workspace::git(repo, &["switch", "-c", "conflicting", &job.base])?;
+    fs::write(repo.join("task.txt"), "冲突版本")?;
+    workspace::git(repo, &["commit", "-am", "独立冲突提交"])?;
+    workspace::git(repo, &["switch", "main"])?;
+    assert!(workspace::git(&worker, &["merge", "--no-commit", "conflicting"]).is_err());
+    assert!(!workspace::git(&worker, &["ls-files", "-u"])?.is_empty());
+    f1_confirm(app, p, "retryCleanup", b.clone())?;
+    drain_workers(app)?;
+    assert!(!workspace::git(&worker, &["ls-files", "-u"])?.is_empty());
+    workspace::git(&worker, &["merge", "--abort"])?;
+    fs::write(worker.join("extra"), "独有")?;
+    f1_confirm(app, p, "retryCleanup", b.clone())?;
+    drain_workers(app)?;
+    assert_eq!(fs::read_to_string(worker.join("extra"))?, "独有");
+    fs::remove_file(worker.join("extra"))?;
+    f1_confirm(app, p, "retryCleanup", b.clone())?;
+    drain_workers(app)?;
+    assert!(!worker.exists());
+    assert_eq!(count(&app.db, "select count(*) from reservation"), 0);
+    assert_eq!(call(app, p, "history", json!({"id":b["id"]}))?, history);
+    f1_confirm(app, p, "prepareTask", task)?;
+    drain_workers(app)?;
+    let next = jobs(&app.db)?.remove(0);
+    assert_eq!(next.stage, "workspace");
+    assert_eq!(
+        workspace::git(
+            &app.root.join(&next.a).join("worker"),
+            &["rev-parse", "HEAD"]
+        )?,
+        job.head
+    );
+    Ok(instance)
 }

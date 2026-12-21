@@ -228,7 +228,7 @@ const filters: Record<string, string> = {
   delivered: '已交付',
 }
 const needs = (t: Task) =>
-  ['permit', 'approve', 'accept', 'failed', 'blocked', 'held', 'isolated'].includes(t.stage)
+  ['permit', 'tested', 'approve', 'accept', 'failed', 'blocked', 'held', 'isolated'].includes(t.stage)
 const match = (t: Task, k: string) =>
   k === 'active'
     ? t.status !== 'delivered'
@@ -239,7 +239,7 @@ const match = (t: Task, k: string) =>
         : t.status === k
 const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
 const numberOf = (n: number) => 'R2-' + String(n).padStart(3, '0')
-const waitingDecision = (t: Task) => ['permit', 'approve', 'accept'].includes(t.stage)
+const waitingDecision = (t: Task) => ['permit', 'tested', 'approve', 'accept'].includes(t.stage)
 async function openCard(t: Task) {
   if (targeted(mode()) && selected !== t.id && !(await changeMode('task'))) return
   if (tasks.get(t.id) !== t) return
@@ -925,6 +925,8 @@ function paintFeed(reset = false) {
       )
     }
     if (t.stage === 'permit') controls.append(op('仅允许测试', 'permit'))
+    if (t.stage === 'tested')
+      controls.append(op('批准合入与签收', 'approve'), op('仅合入', 'mergeOnly', ''))
     if (t.stage === 'approve')
       controls.append(op('批准样例合入与签收', 'approve'), op('仅合入', 'mergeOnly', ''))
     if (t.stage === 'accept') controls.append(op('核对并签收', 'accept'))
@@ -971,6 +973,12 @@ function paintFeed(reset = false) {
         'permit',
         'textTest',
         'tested',
+        'merge',
+        'accept',
+        'verify',
+        'cleanup',
+        'held',
+        'done',
         'failed',
       ].includes(t.stage)
     )
@@ -2053,7 +2061,7 @@ function evidence(t: Task) {
                 v.attempt +
                 '、候选 ' +
                 v.candidate +
-                '。样例主线' +
+                (v.execution ? '。临时主线' : '。样例主线') +
                 v.mainline +
                 '，本轮完成凭证' +
                 (v.proofMatched ? '匹配' : '缺失或不符') +
@@ -2076,7 +2084,7 @@ function evidence(t: Task) {
                 v.actions.map((x) => actions[x]).join('、'),
             ),
           )
-        if (v.merged) part.append(make('p', '样例主线 · ' + v.merged))
+        if (v.merged) part.append(make('p', (v.execution ? '临时主线 · ' : '样例主线 · ') + v.merged))
         if (v.delivery)
           part.append(
             make('p', '交付回执 · ' + v.delivery),

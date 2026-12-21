@@ -196,6 +196,14 @@ test('W4 服务从原卡唤醒只读复核并结算文本测试', async (t) => {
     assert.equal(evidence.textEvidence.binding, evidence.reviewProof.binding)
     assert.equal((await c.run('history', { id }))[0].review, 1)
     assert.equal(fs.readFileSync(path.join(repo, 'task.txt'), 'utf8'), '普通文件')
+    await confirmed('approve', { ...task, attempt, candidate })
+    await stage('done')
+    const [delivered] = await c.run('evidence', { id })
+    assert.equal(delivered.merged, git('rev-parse', 'HEAD').toString().trim())
+    assert.equal(delivered.merged, evidence.head)
+    assert.equal(delivered.released, 1)
+    assert.ok(delivered.delivery)
+    assert.equal((await c.run('history', { id }))[0].review, 1)
   } finally {
     await c.close()
   }

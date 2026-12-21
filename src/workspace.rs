@@ -25,6 +25,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("HOME", "/var/empty")
         .args([
             "-c",
@@ -164,12 +165,26 @@ fn write_new(path: PathBuf, value: &str) -> Result<()> {
 }
 
 // 最后一个 Git 进程组退出后才落盘，重启只接受这次派发的凭证。
-// 仅读取内置样例的普通引用文件。分支已打包或目录变化时不推断实际结果。
+// 仅读取核验过归属的普通引用文件。分支已打包或目录变化时不推断实际结果。
 pub fn inspect_mainline(root: &Path, j: &flow::Job) -> &'static str {
     let owned = root.join(&j.a);
-    let repo = owned.join("sample/.git");
+    let repo = if let Some(binding) = &j.repository {
+        let Ok(path) = field(binding, "path", 1024) else {
+            return "无法核对";
+        };
+        if !repository::identity(&owned).is_ok_and(|c| c == j.creation)
+            || !repository::inspect(root, path).is_ok_and(|v| v["key"] == binding["key"])
+        {
+            return "无法核对";
+        }
+        Path::new(path).join(".git")
+    } else {
+        if !creation(&owned).is_ok_and(|c| c == j.creation) {
+            return "无法核对";
+        }
+        owned.join("sample/.git")
+    };
     if uuid::Uuid::parse_str(&j.a).is_err()
-        || !creation(&owned).is_ok_and(|c| c == j.creation)
         || !fs::read_to_string(owned.join("owner")).is_ok_and(|v| v == j.a)
         || ["refs", "refs/heads"]
             .iter()
@@ -199,7 +214,12 @@ pub fn completed(root: &Path, j: &flow::Job, writer: &str) -> bool {
     let owned = root.join(&j.a);
     uuid::Uuid::parse_str(&j.a).is_ok()
         && !owned.is_symlink()
-        && creation(&owned).is_ok_and(|c| c == j.creation)
+        && (if j.repository.is_some() {
+            repository::identity(&owned)
+        } else {
+            creation(&owned)
+        })
+        .is_ok_and(|c| c == j.creation)
         && !owned.join("completed").is_symlink()
         && !owned.join("proof").is_symlink()
         && fs::read_to_string(owned.join("completed")).is_ok_and(|s| s == writer)
@@ -209,7 +229,7 @@ pub fn completed(root: &Path, j: &flow::Job, writer: &str) -> bool {
 pub struct Prerequisite(String);
 impl std::fmt::Display for Prerequisite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "前置复验未通过 · {}。恢复样例后在原卡重试", self.0)
+        write!(f, "前置复验未通过 · {}。恢复现场后在原卡重试", self.0)
     }
 }
 impl std::error::Error for Prerequisite {}
@@ -233,6 +253,20 @@ fn recheck(root: &Path, db: &Db, j: &flow::Job) -> Result<()> {
     for (attempt, target) in flow::prerequisites(db, j)? {
         uuid::Uuid::parse_str(&attempt)?;
         let owned = root.join(&attempt);
+        if db
+            .prepare("select 1 from candidate where attempt_id=? and policy_id='ordinary'")?
+            .exists([&attempt])?
+        {
+            let binding = repository::binding(db, &j.p)?.ok_or("前置仓库缺失")?;
+            let repo = Path::new(field(&binding, "path", 1024)?);
+            if repository::inspect(root, field(&binding, "path", 1024)?)? != binding
+                || fs::read_to_string(owned.join("proof"))? != target
+                || git(repo, &["merge-base", "--is-ancestor", &target, "HEAD"]).is_err()
+            {
+                return Err("前置交付已偏离主线".into());
+            }
+            continue;
+        }
         let repo = owned.join("sample");
         let layout = repo.join("layout.json");
         for path in [&owned, &repo, &repo.join(".git")] {
@@ -296,7 +330,11 @@ fn reclaimable(owned: &Path) -> Result<()> {
             return Err("用户持有，归还后请重新检查".into());
         }
     }
-    for dir in [&common, &admin] {
+    check_operations(&common, &admin)?;
+    check_layout_files(owned, &wt)
+}
+fn check_operations(common: &Path, admin: &Path) -> Result<()> {
+    for dir in [common, admin] {
         for name in [
             "MERGE_HEAD",
             "CHERRY_PICK_HEAD",
@@ -313,7 +351,10 @@ fn reclaimable(owned: &Path) -> Result<()> {
             }
         }
     }
-    for entry in fs::read_dir(&wt)? {
+    Ok(())
+}
+fn check_layout_files(owned: &Path, wt: &Path) -> Result<()> {
+    for entry in fs::read_dir(wt)? {
         let entry = entry?;
         if !entry.file_type()?.is_file()
             || !matches!(entry.file_name().to_str(), Some(".git" | "layout.json"))
@@ -339,6 +380,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     db.busy_timeout(Duration::from_millis(200))?;
+    db.execute_batch(include_str!("../schema/delivery.sql"))?;
     if matches!(j.stage.as_str(), "prepare" | "merge" | "verify") {
         recheck(root, &db, j).map_err(|e| Prerequisite(e.to_string()))?;
     }
@@ -356,7 +398,11 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     };
     check()?;
     if let Some(b) = &j.repository {
-        return repository::prepare(root, j, b, check);
+        return if j.stage == "prepare" {
+            repository::prepare(root, j, b, check)
+        } else {
+            repository::deliver(root, j, b, recovery, check)
+        };
     }
     let owned = root.join(&j.a);
     let repo = owned.join("sample");

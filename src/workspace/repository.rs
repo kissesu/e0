@@ -190,3 +190,122 @@ pub(super) fn prepare(
         json!({"base":base,"repo":b["key"],"creation":creation_for(&owned,&["","owner","worker","worker/.git"])?}),
     )
 }
+
+pub(super) fn identity(owned: &Path) -> Result<String> {
+    creation_for(owned, &["", "owner", "worker", "worker/.git"])
+}
+
+// Git 状态会隐藏空目录、assume-unchanged 和 skip-worktree。回收前按提交逐项核对。
+fn exact_files(worker: &Path, target: &str) -> Result<()> {
+    let mut entries = std::collections::HashSet::new();
+    let mut dirs = vec![worker.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for item in fs::read_dir(dir)? {
+            let path = item?.path();
+            let name = path
+                .strip_prefix(worker)?
+                .to_str()
+                .ok_or("文件名无法核对")?;
+            if name == ".git" {
+                continue;
+            }
+            let m = path.symlink_metadata()?;
+            if m.is_dir() {
+                dirs.push(path.clone());
+            } else if !m.is_file() || m.nlink() != 1 {
+                return Err("文件归属异常".into());
+            }
+            entries.insert(name.to_owned());
+        }
+    }
+    for row in git(worker, &["ls-tree", "-rtz", target])?.split_terminator('\0') {
+        let (info, name) = row.split_once('\t').ok_or("目录清单无效")?;
+        if !entries.remove(name)
+            || (!info.starts_with("040000 tree ")
+                && !info.ends_with(&git(worker, &["hash-object", "--no-filters", "--", name])?))
+        {
+            return Err("工作树有独有改动".into());
+        }
+    }
+    if !entries.is_empty() {
+        return Err("工作树有独有文件或目录".into());
+    }
+    Ok(())
+}
+
+pub(super) fn deliver(
+    root: &Path,
+    j: &flow::Job,
+    b: &V,
+    recovery: bool,
+    check: impl Fn() -> Result<()>,
+) -> Result<V> {
+    let owned = root.join(&j.a);
+    let worker = owned.join("worker");
+    let path = field(b, "path", 1024)?;
+    let repo = Path::new(path);
+    let common = repo.join(".git");
+    let verify = |expected: &str| -> Result<()> {
+        let live = inspect(root, path)?;
+        if live["key"] != b["key"]
+            || live["base"] != expected
+            || git(repo, &["symbolic-ref", "HEAD"])? != "refs/heads/main"
+            || identity(&owned)? != j.creation
+            || fs::read_to_string(owned.join("owner"))? != j.a
+            || git(&worker, &["rev-parse", "--git-common-dir"])?
+                != common.to_str().ok_or("仓库路径无效")?
+            || git(&worker, &["rev-parse", "HEAD"])? != j.head
+            || git(&worker, &["rev-parse", "HEAD^"])? != j.base
+        {
+            return Err("主线、候选或工作树归属已变化".into());
+        }
+        let admin = PathBuf::from(git(&worker, &["rev-parse", "--absolute-git-dir"])?);
+        if admin.parent() != Some(common.join("worktrees").as_path())
+            || admin.canonicalize()? != admin
+            || fs::read_to_string(admin.join("HEAD"))?.trim() != j.head
+            || Path::new(fs::read_to_string(admin.join("gitdir"))?.trim()) != worker.join(".git")
+        {
+            return Err("工作树登记不符".into());
+        }
+        check_operations(&common, &admin)?;
+        clean(&worker)?;
+        check()
+    };
+    if j.stage == "merge" && !recovery {
+        verify(&j.base).map_err(|e| Prerequisite(e.to_string()))?;
+        git(repo, &["merge", "--ff-only", "--no-edit", &j.head])?;
+        verify(&j.head)?;
+        write_new(owned.join("completed"), &j.completion_key())?;
+        write_new(owned.join("proof"), &j.head)?;
+    } else {
+        verify(if j.stage == "cleanup" {
+            field(b, "base", 64)?
+        } else {
+            &j.head
+        })?;
+        if fs::read_to_string(owned.join("proof"))? != j.head {
+            return Err("合入凭证变化".into());
+        }
+    }
+    if j.stage == "cleanup" {
+        let before = free(root)?;
+        git(repo, &["merge-base", "--is-ancestor", &j.head, "HEAD"])?;
+        exact_files(&worker, &j.head)?;
+        verify(field(b, "base", 64)?)?;
+        let hold = owned.join("hold");
+        if hold.try_exists()? || hold.is_symlink() {
+            return Err("用户持有，归还后重新检查".into());
+        }
+        git(
+            repo,
+            &[
+                "worktree",
+                "remove",
+                "--",
+                worker.to_str().ok_or("路径无效")?,
+            ],
+        )?;
+        return Ok(json!({"head":j.head,"delta":free(root).ok().map(|after|after-before)}));
+    }
+    Ok(json!({"head":j.head,"recovered":recovery}))
+}

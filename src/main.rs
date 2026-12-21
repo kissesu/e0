@@ -94,6 +94,7 @@ impl App {
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         };
         let (mut db, privacy, drafts, new) = storage::open(&root)?;
+        db.execute_batch(include_str!("../schema/delivery.sql"))?;
         let build = hash(fs::read(env::current_exe()?)?);
         if new {
             let instance = id();

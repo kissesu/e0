@@ -130,6 +130,10 @@ pub fn handoff(db: &Db, root: &Path, key: &str) -> Result<()> {
     Ok(())
 }
 
+fn text_evidence(j: &Job, binding: &str, result: &str) -> String {
+    json!({"binding":binding,"check":CHECK,"result":result,"base":j.base,"head":j.head}).to_string()
+}
+
 fn valid_text(added: &str) -> bool {
     added.starts_with('\n')
         && added.ends_with('\n')
@@ -204,9 +208,7 @@ pub(super) fn advance(db: &Db, root: &Path, j: &Job) -> Result<()> {
     }
     let passed = valid_text(s["append"].as_str().ok_or("缺追加差异")?);
     let result = if passed { "pass" } else { "fail" };
-    let evidence =
-        json!({"binding":s["binding"],"check":CHECK,"result":result,"base":j.base,"head":j.head})
-            .to_string();
+    let evidence = text_evidence(j, s["binding"].as_str().ok_or("缺复核绑定")?, result);
     db.execute(
         "insert into blob values(?1,?2,'local',?3,?4,'text-check',1)",
         params![j.a, j.p, hash(&evidence), evidence.len()],
@@ -252,4 +254,42 @@ fn w4_text_check() {
     ] {
         assert!(!valid_text(bad));
     }
+}
+
+// 执行许可仅覆盖追加。合入、签收、回收分别核对本人决定。
+pub(super) fn delivery_allowed(db: &Db, j: &Job, repo: &V) -> Result<bool> {
+    let Some((step,result,digest,binding))=db.query_row("select s.covered_ref,o.result,z.digest,json_extract(r.model_proof,'$.binding')
+    from candidate c join attempt a using(project_id,attempt_id,writer_epoch)
+    join task t using(project_id,task_id) join operation o using(attempt_id)
+    join project p using(project_id) join lease l using(project_id,attempt_id,writer_epoch)
+    join review r using(project_id,candidate_id) join review_step s using(review_id)
+    join model m on m.binding_id=r.binding_id
+    join turn u on u.turn_id=m.binding_id and u.project_id=c.project_id
+    join test x using(project_id,candidate_id,review_id)
+    join baseline b on b.project_id=x.project_id and b.check_id=x.baseline_id
+    join blob z on z.project_id=x.project_id and z.blob_id=x.evidence_id
+    join policy y on y.policy_id=c.policy_id and y.revision=c.policy_rev
+    where c.attempt_id=?1 and c.candidate_id=?2 and c.project_id=?3 and a.task_id=?4
+    and c.base_ref=?5 and c.head_ref=?6 and c.writer_epoch=1 and c.policy_id='ordinary' and c.policy_rev=1
+    and y.enabled=1 and y.integrity=?7 and y.source='built-in' and y.protected_scope='临时文本'
+    and not exists(select 1 from policy where policy_id='ordinary' and revision<>1)
+    and o.stage=?8 and o.candidate=?2 and p.repo_key=?9 and a.mode='manual'
+    and r.review_id=?1 and r.covered=1 and r.verdict in ('pass','owner') and s.ordinal=1
+    and m.role='review' and m.actual=m.requested and m.actual=json_extract(r.model_proof,'$.model')
+    and m.provider=json_extract(r.model_proof,'$.provider')
+    and u.state='completed' and u.final_id is not null and u.provider_turn=json_extract(r.model_proof,'$.turn')
+    and json_extract(s.covered_ref,'$.base')=?5 and json_extract(s.covered_ref,'$.head')=?6
+    and json_extract(s.covered_ref,'$.candidate')=?2 and json_extract(s.covered_ref,'$.file')=c.scope
+    and json_extract(s.covered_ref,'$.revision')=a.revision and json_extract(s.covered_ref,'$.policy[2]')=?7
+    and x.test_id=?1 and x.result='pass' and b.capability='text-append' and b.result='verified'
+    and b.ref=?5 and b.check_id=?1 and b.evidence_id=?1 and z.blob_id=?1 and z.kind='text-check'
+    and ((?8='cleanup' and a.state='closed' and exists(select 1 from current_delivery where delivery_id=?1 and actual_ref=?6))
+      or (?8 in ('merge','verify') and a.state='merging' and t.status='merging' and a.revision=t.head_rev
+       and a.control_rev=?10 and l.holder='repository' and l.scope=?11 and l.lease_id=?1 and l.revoked_at is null and l.expires_at>?12
+       and exists(select 1 from reservation where attempt_id=?1 and expires_at>?12)))",
+    params![j.a,j.c,j.p,j.t,j.base,j.head,hash(execution::RULE),j.stage,field(repo,"key",64)?,control(db,&j.p)?.0,hash(repo.to_string()),now()],
+    |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()? else{return Ok(false)};
+    Ok(hash(step) == binding
+        && hash(&result) == digest
+        && result == text_evidence(j, &binding, "pass"))
 }

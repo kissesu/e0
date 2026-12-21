@@ -463,7 +463,7 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       if (!preview.ticket || !preview.detail) throw Error('缺少确认目标')
       const choice = await dialog.showMessageBox(owner, {
         type: 'warning',
-        message: cmd === 'permit' ? (preview.permitMessage ?? effect) : effect,
+        message: preview.permitMessage ?? effect,
         detail: preview.detail,
         buttons: ['拒绝', '暂缓', '允许一次'],
         defaultId: 0,

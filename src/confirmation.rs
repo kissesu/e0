@@ -99,7 +99,9 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         out += &format!("\n问题 {:?}", field(b, "question", 6000)?);
     } else if cmd != "reopen" {
         let attempt = field(b, "attempt", 64)?;
+        let ordinary=db.prepare("select 1 from candidate where attempt_id=? and project_id=? and policy_id='ordinary'")?.exists(params![attempt,p])?;
         let expected = match cmd {
+            "mergeOnly" | "approve" if ordinary => "tested",
             "mergeOnly" => "approve",
             "retryCleanup" => "held",
             _ => cmd,
@@ -111,6 +113,14 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
             return Err("候选已变化或项目已暂停".into());
         }
         out += &format!("\n执行 {attempt}\n候选 {candidate}");
+        if ordinary && matches!(cmd, "mergeOnly" | "approve" | "accept" | "retryCleanup") {
+            let repo = workspace::repository::binding(db, p)?.ok_or("缺少仓库")?;
+            let refs:String=db.query_row("select c.base_ref||' → '||c.head_ref||char(10)||i.evidence_ref from candidate c join review r using(candidate_id) join review_issue i using(review_id) where c.candidate_id=? and i.ordinal=1",[&candidate],|r|r.get(0))?;
+            out += &format!(
+                "\n临时仓库 {:?} · main\n{refs:?}",
+                field(&repo, "path", 1024)?
+            );
+        }
         if cmd=="permit" && let Some(detail)=db.query_row("select c.base_ref||' → '||c.head_ref||char(10)||m.provider||' / '||m.actual||char(10)||i.evidence_ref from candidate c join review r using(candidate_id) join review_issue i using(review_id) join model m using(binding_id) where c.candidate_id=? and c.policy_id='ordinary' and r.verdict='owner' and r.covered=1",[candidate],|r|r.get::<_,String>(0)).optional()?{
             out+=&format!("\n仅允许文本测试，保留本人意见\n{detail:?}");
         }
@@ -142,7 +152,14 @@ impl Pending {
         };
         let b = repository.as_ref().unwrap_or(b);
         let detail = detail(db, root, p, cmd, b)?;
-        let permit_message = if cmd == "permit" {
+        let permit_message = if matches!(cmd,"mergeOnly"|"approve"|"accept"|"retryCleanup") && db.prepare("select 1 from candidate where attempt_id=? and project_id=? and policy_id='ordinary'")?.exists(params![b["attempt"].as_str(),p])?{
+            Some(match cmd{
+                "mergeOnly"=>"仅快进临时仓库 main，后继仍需等待签收",
+                "approve"=>"快进临时仓库 main 并签收，随后检查回收",
+                "accept"=>"核对临时仓库 main 并签收，解除后继等待并检查回收",
+                _=>"重新检查并回收当前任务的临时工作树",
+            })
+        } else if cmd == "permit" {
             let policy: String = db.query_row(
                 "select policy_id from candidate where candidate_id=?",
                 [field(b, "candidate", 64)?],

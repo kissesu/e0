@@ -1,7 +1,7 @@
 use super::*;
 use workspace::git;
 
-pub const RULE: &str = "仅在独占临时工作树向确认的根目录普通文本追加一次，禁止合入";
+pub const RULE: &str = "仅在独占临时工作树向确认的根目录普通文本追加一次，执行器禁止合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收";
 
 pub(crate) fn inputs(db: &Db, root: &Path, p: &str, b: &V, mut base: String) -> Result<Vec<V>> {
     let mut parts = vec![];
@@ -169,6 +169,7 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     storage::configure(&db)?;
+    db.execute_batch(include_str!("../../schema/delivery.sql"))?;
     let v = binding(&db, j)?;
     let name = field(&v, "scope", 255)?;
     let owned = root.join(&j.a);
