@@ -244,6 +244,18 @@ fn use_decision(db: &Db, j: &Job, action: &str, r: &str) -> Result<()> {
     )?;
     Ok(())
 }
+// 检查从授权到副作用之间的完整暂停历史，立即恢复也不能复活原许可。
+fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "select exists(select 1 from lease where attempt_id=?1 and revoked_at is null and expires_at>?2)
+         and exists(select 1 from policy where policy_id='preview' and revision=1 and integrity=?3 and enabled=1)
+         and (?4=0 or exists(
+           select 1 from decision d join decision_use u using(decision_id)
+           where d.candidate_id=?5 and d.attempt_id=?1 and d.action=?6 and d.revoked_at is null and d.expiry>?2
+           and not exists(select 1 from control k where k.project_id=d.project_id
+                and k.control_rev>d.control_rev and k.paused=1)))",
+        params![j.a,now(),hash(RULES),j.risk,j.c,action],|r|r.get(0))?)
+}
 fn merge_intent(db: &Db, j: &Job, r: &str) -> Result<()> {
     db.execute(
         "insert into intent values(?1,?2,'merge',?3,?4,'pending')",
@@ -468,15 +480,15 @@ impl App {
             for j in jobs(&tx)? {
                 let paused = control(&tx, &j.p)?.2;
                 if j.stage == "merge" {
-                    let valid:bool=tx.query_row("select exists(select 1 from lease where attempt_id=?1 and revoked_at is null and expires_at>?2)
-                       and exists(select 1 from policy where policy_id='preview' and revision=1 and integrity=?3 and enabled=1)
-                       and (?4=0 or exists(select 1 from decision d join decision_use u using(decision_id)
-                         where d.candidate_id=?5 and d.action='merge' and d.revoked_at is null and d.expiry>?2))",
-                       params![j.a,now(),hash(RULES),j.risk,j.c],|r|r.get(0))?;
+                    let valid = permits_effect(&tx, &j, "merge")?;
                     if !valid || paused {
                         stop(&tx, &j, "合入条件已变化，未启动快进，请重新打开修订")?;
                         continue;
                     }
+                }
+                if j.stage == "test" && j.risk && !permits_effect(&tx, &j, "test")? {
+                    stop(&tx, &j, "原测试许可已过期、撤销或被暂停，需重开修订")?;
+                    continue;
                 }
                 if paused || j.stage == "accept" {
                     continue;
