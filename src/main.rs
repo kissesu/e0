@@ -15,6 +15,7 @@ use std::{
 };
 mod analysis;
 mod board;
+mod bots;
 mod confirmation;
 mod flow;
 mod memory;

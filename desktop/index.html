@@ -165,7 +165,7 @@
       </form>
     </dialog>
     <dialog id="modelDialog">
-      <h3>本项目的任务分析模型</h3>
+      <h3 id="modelTitle">本项目的任务分析模型</h3>
       <form class="form" id="modelForm">
         <label
           >供应商<select id="modelProvider">
@@ -180,9 +180,7 @@
             maxlength="110"
             placeholder="填写供应商返回的准确模型 ID"
         /></label>
-        <p>
-          只用于本项目新问题，发送前可以单次覆盖。已经入队的消息不受影响。隔离演练仍由本地规则执行和复核。
-        </p>
+        <p id="modelHelp"></p>
         <p id="modelError"></p>
         <div class="row">
           <button type="button" data-close>取消</button><button class="primary">保存模型</button>

@@ -127,7 +127,9 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     let (rev, pilot, paused) = control(db, p)?;
     let tasks = rows(
         db,
-        "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,'parent',(select parent_id from task_group where task_id=t.task_id and project_id=t.project_id),'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'exercise',(select protected from exercise e where e.task_id=t.task_id),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x join board_event using(project,seq) where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
+        "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,
+        'roles',(select json_group_object(bot_id,role) from bot_role where project_id=t.project_id and task_id=t.task_id and revision=t.head_rev and state='active'),
+        'parent',(select parent_id from task_group where task_id=t.task_id and project_id=t.project_id),'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'exercise',(select protected from exercise e where e.task_id=t.task_id),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x join board_event using(project,seq) where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
         params![p, start],
     )?;
     let proposals = rows(
@@ -140,11 +142,7 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
         "select json_object('id',goal_id,'name',label) from project_goal where project=?",
         [p],
     )?;
-    let bots = rows(
-        db,
-        "select json_object('id',b.bot_id,'name',b.name,'active',exists(select 1 from live_bot_context l where l.bot_id=b.bot_id and l.project_id=?1),'bound',exists(select 1 from bot_project x where x.bot_id=b.bot_id and x.project_id=?1)) from bot b where b.state='enabled' order by b.created_at",
-        [p],
-    )?;
+    let bots = bots::list(db, p)?;
     let bot = db.query_row(
         "select exists(select 1 from live_bot_context where project_id=? and bot_id='general')",
         [p],
@@ -341,6 +339,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 },
             )?;
         }
+        "botModel" | "role" | "skill" | "checkAcceptance" => bots::command(db, p, cmd, b)?,
         "domain" => {
             let key = id();
             let name = field(b, "name", 120)?;
@@ -537,6 +536,100 @@ mod replay_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+    #[test]
+    fn v16() -> Result<()> {
+        let dir = Temp(env::temp_dir().join(id()));
+        fs::create_dir(&dir.0)?;
+        let mut app = App::open(dir.0.clone())?;
+        let mut call = |p: &str, cmd: &str, b: V| {
+            app.call(&json!({"cmd":cmd,"project":p,"request":id(),"body":b}))
+        };
+        let a = call("global", "project", json!({"name":"同名"}))?;
+        let p = a["id"].as_str().unwrap();
+        let t = call(p, "create", json!({"title":"手动"}))?;
+        let role = json!({"id":t["id"],"rev":1,"bot":"general","role":"lead"});
+        assert!(call(p, "role", role.clone()).is_err());
+        call(p, "bot", json!({"enabled":true}))?;
+        let view = call(p, "read", json!({}))?;
+        let ctx = &view["bots"][0]["context"];
+        call(
+            p,
+            "role",
+            json!({"id":t["id"],"rev":1,"bot":"general","role":"lead","context":ctx}),
+        )?;
+        let other = call(p, "domain", json!({"name":"协作","purpose":"补充"}))?;
+        let view = call(p, "read", json!({}))?;
+        let y = &view["bots"][1];
+        assert_eq!(y["id"], other["id"]);
+        let mut assist =
+            json!({"id":t["id"],"rev":1,"bot":y["id"],"role":"assist","context":y["context"]});
+        call(p, "role", assist.clone())?;
+        let check = json!({"id":t["id"],"rev":1,"bot":"general","context":ctx});
+        assert!(call(p, "checkAcceptance", check.clone()).is_err());
+        let grant = json!({"bot":"general","context":ctx,"enabled":true});
+        call(p, "skill", grant.clone())?;
+        for (provider, model) in [("codex", "first"), ("claude", "second")] {
+            call(
+                p,
+                "botModel",
+                json!({"bot":"general","context":ctx,"provider":provider,"model":model}),
+            )?;
+        }
+        call(p, "checkAcceptance", check.clone())?;
+        assert!(call(p, "checkAcceptance", assist.clone()).is_err());
+        let view = call(p, "read", json!({}))?;
+        assert_eq!(view["tasks"][0]["roles"]["general"], "lead");
+        assert_eq!(
+            view["tasks"][0]["roles"][y["id"].as_str().unwrap()],
+            "assist"
+        );
+        assert_eq!(view["bots"][0]["model"], "second");
+        assert_eq!(view["profile"]["model"], V::Null);
+        let b = call("global", "project", json!({"name":"同名"}))?;
+        let q = b["id"].as_str().unwrap();
+        call(q, "bot", json!({"enabled":true}))?;
+        assert!(call(q, "skill", grant.clone()).is_err());
+        let other_view = call(q, "read", json!({}))?;
+        assert_eq!(other_view["bots"][0]["skill"], false);
+        assert_eq!(other_view["bots"][0]["model"], V::Null);
+        call(q, "bot", json!({"enabled":false}))?;
+        call(p, "checkAcceptance", check.clone())?;
+        call(
+            p,
+            "skill",
+            json!({"bot":"general","context":ctx,"enabled":false}),
+        )?;
+        assert!(call(p, "checkAcceptance", check.clone()).is_err());
+        call(p, "skill", grant.clone())?;
+        call(p, "bot", json!({"enabled":false}))?;
+        assert!(call(p, "checkAcceptance", check).is_err());
+        assist["role"] = json!("lead");
+        call(p, "role", assist)?;
+        call(p, "bot", json!({"enabled":true}))?;
+        assert!(call(p, "skill", grant).is_err());
+        let view = call(p, "read", json!({}))?;
+        assert_eq!(view["bots"][0]["skill"], false);
+        assert_eq!(view["bots"][0]["model"], "second");
+        assert_eq!(
+            view["tasks"][0]["roles"],
+            json!({(y["id"].as_str().unwrap()):"lead"})
+        );
+        assert_eq!(view["tasks"][0]["status"], "pending");
+        assert_eq!(view["tasks"][0]["rev"], 1);
+        call(p, "bot", json!({"id":y["id"],"enabled":false}))?;
+        let paused = call(p, "read", json!({}))?;
+        call(
+            p,
+            "role",
+            json!({"bot":y["id"],"context":paused["bots"][1]["context"],"id":t["id"],"rev":1,"role":"none"}),
+        )?;
+        let cleared = call(p, "read", json!({"after":paused["cursor"]}))?;
+        assert_eq!(cleared["tasks"][0]["roles"], json!({}));
+        assert_eq!(cleared["bots"][1]["active"], 0);
+        call(p, "edit", json!({"id":t["id"],"rev":1,"title":"手动修订"}))?;
+        assert!(call(p,"role",json!({"bot":"general","context":view["bots"][0]["context"],"id":t["id"],"rev":1,"role":"lead"})).is_err());
+        Ok(())
     }
     #[test]
     fn replay_after_disconnect() -> Result<()> {

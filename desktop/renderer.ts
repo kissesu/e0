@@ -1,4 +1,16 @@
+type Bot = {
+  id: string
+  name: string
+  purpose: string
+  active: number
+  bound: number
+  context: string | null
+  model: string | null
+  provider: string | null
+  skill: boolean
+}
 type Task = {
+  roles: Record<string, 'lead' | 'assist'>
   id: string
   n: number
   rev: number
@@ -30,7 +42,7 @@ type View = {
   project: string
   feed: Feed[]
   tasks: Task[]
-  bots: { id: string; name: string; active: number; bound: number }[]
+  bots: Bot[]
   proposals: { id: string; title: string; reason: string; bot: string; sample: Layout | null }[]
   goals: { id: string; name: string }[]
   bot: boolean
@@ -45,6 +57,10 @@ type Command =
   | 'ackSubmission'
   | 'edit'
   | 'domain'
+  | 'role'
+  | 'skill'
+  | 'checkAcceptance'
+  | 'botModel'
   | 'history'
   | 'ask'
   | 'interrupt'
@@ -389,6 +405,30 @@ function paintFeed(reset = false) {
         cls,
       )
     panel.append(chip(labels[t.stage] ?? t.status), make('h3', t.title), make('p', t.detail))
+    for (const x of data.bots) {
+      const role = t.roles[x.id]
+      if (!x.active && !role) continue
+      const row = make('div', '', 'row')
+      const target = { id: t.id, rev: t.rev, bot: x.id, context: x.context }
+      row.append(
+        make(
+          'small',
+          x.name +
+            ' · ' +
+            (role === 'lead' ? '主责' : role ? '协作' : '未指派') +
+            (x.active ? '' : ' · 已暂停'),
+        ),
+      )
+      if (x.active) {
+        if (role !== 'lead')
+          row.append(button('设为主责', () => action('role', { ...target, role: 'lead' })))
+        if (role !== 'assist')
+          row.append(button('设为协作', () => action('role', { ...target, role: 'assist' })))
+        if (x.skill) row.append(button('检查验收条件', () => action('checkAcceptance', target)))
+      }
+      if (role) row.append(button('解除责任', () => action('role', { ...target, role: 'none' })))
+      panel.append(row)
+    }
     if (t.exercise !== null) panel.append(make('p', '演练只检查内置布局样例，不执行标题中的指令。'))
     if (['pending', 'ready'].includes(t.status)) controls.append(button('修改任务', () => edit(t)))
     if (t.scope) panel.append(make('p', t.scope))
@@ -476,8 +516,19 @@ function paint() {
         action('bot', { id: x.id, enabled: !x.active }),
       ),
     )
+    if (x.active) {
+      bot.append(
+        make('p', x.purpose),
+        button('规划模型 · ' + (x.model ? x.provider + ' / ' + x.model : '未设置'), () =>
+          modelSettings(x),
+        ),
+        button(x.skill ? '撤销验收检查 v1' : '授权验收检查 v1（24 小时）', () =>
+          action('skill', { bot: x.id, context: x.context, enabled: !x.skill }),
+        ),
+      )
+    }
   }
-  if (d.bots.some((x) => x.active && x.id === previous)) owner.value = previous
+  if (previous || mode() === 'goal') owner.value = previous
   if (owner.options.length) bot.append(button('添加目标', () => changeMode('goal')))
   bot.append(button('新建领域 Bot', () => el<HTMLDialogElement>('domain').showModal()))
   bot.append(
@@ -623,6 +674,7 @@ async function choose(p: string) {
   draftKey = ''
   textBox.value = ''
   if (p !== project) {
+    select('owner').replaceChildren()
     inp('sample').checked = inp('protected').checked = inp('goalFixture').checked = false
     el('risk').hidden = true
     select('parent').value = select('depends').value = ''
@@ -807,6 +859,10 @@ el('send').onclick = async () => {
     value = textBox.value,
     scope = project
   if (!value.trim() || btn.disabled) return
+  if (kind === 'goal' && !select('owner').value) {
+    toast('请重新选择跟进目标的 Bot')
+    return
+  }
   const task = tasks.get(selected)
   if (kind === 'ask' && (!task || draftKey !== 'ask-' + selected || !inp('model').value.trim())) {
     toast('请核对目标任务并填写模型 ID')
@@ -1009,9 +1065,15 @@ function evidence(t: Task) {
   return node
 }
 
-el('settings').onclick = () => {
+el('settings').onclick = () => modelSettings()
+function modelSettings(bot?: Bot) {
   if (!data) return
-  const { provider, model, rev } = data.profile
+  const { rev } = data.profile
+  const { provider, model } = bot ?? data.profile
+  el('modelTitle').textContent = bot ? bot.name + ' · 本项目规划模型' : '本项目的任务分析模型'
+  el('modelHelp').textContent = bot
+    ? '只保存规划模型选择，当前建议仍由本地规则生成。'
+    : '只用于本项目新问题，发送前可以单次覆盖。已经入队的消息不受影响。隔离演练仍由本地规则执行和复核。'
   const p = project
   const dlg = el<HTMLDialogElement>('modelDialog')
   select('modelProvider').value = provider ?? 'codex'
@@ -1021,13 +1083,13 @@ el('settings').onclick = () => {
     e.preventDefault()
     try {
       if (project !== p) throw Error('项目已切换，请重新设置')
-      await action('profile', {
-        rev,
+      await action(bot ? 'botModel' : 'profile', {
+        ...(bot ? { bot: bot.id, context: bot.context } : { rev }),
         provider: select('modelProvider').value,
         model: inp('modelName').value,
       })
       dlg.close()
-      toast('默认模型已更新，下次打开任务分析时生效')
+      toast(bot ? '已保存规划模型，未调用' : '默认模型已更新，下次打开任务分析时生效')
     } catch (err) {
       el('modelError').textContent = String(err).split('Error: ').at(-1) ?? '保存失败'
     }
