@@ -16,7 +16,14 @@ const skin = checked('skin.css', 'cfda4707b1a54377f1e6f565bbcb27d42546c05aa91c13
 const parts = {
   scene: [net(442), net(457), net(465, 478), net(501, 536)],
   // 不调用原稿第 537 行的样例初始化。在收到项目视图后才运行 compile。
-  draw: [net(538, 850), net(990, 1023), net(1320, 1372)],
+  draw: [
+    net(538, 850),
+    net(990, 1023),
+    // 原稿在平移前裁剪。保留投影，改在桥接层的屏幕坐标上裁剪。
+    net(1320, 1334),
+    'if (!visibleOuter(t, X, Y, d)) continue',
+    net(1336, 1372),
+  ],
   anchors: [net(479), 'if(j>=lanes.length) break', net(480, 485)],
   growth: [net(486, 500)],
   // 宿主保留浮动工具区域，用文本节点显示用户数据，禁止拼接 innerHTML。

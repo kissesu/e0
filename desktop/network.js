@@ -48,6 +48,14 @@ function installNeuralCanvas(root, choose) {
       if (row) chooseNode({ task: row.id, kind: 'task' }, null)
     },
   }
+  // 原稿桥接层稍后统一平移绘制和拾取表。定位需要保留裁剪前的目标。
+  let locating = null
+  function visibleOuter(t, x, y, depth) {
+    x += dx
+    y += dy
+    if (locating?.id === t.id) locating.point = { x, y, depth }
+    return depth > 0 && x >= 2 && x <= W - 2 && y >= 2 && y <= H - 2
+  }
   /* @original scene */
   /* @original draw */
   /* @original labels */
@@ -417,15 +425,27 @@ function installNeuralCanvas(root, choose) {
       model.still = stopped || reduced
       invalidate()
     },
-    locate() {
-      if (!states.length) return
-      draw()
-      const r = rows.find((t) => t.id === selected)
-      const p = ui.selected?.p || outskirts.find((o) => o.id === r?.number)
-      if (p) {
-        dx += W / 2 - p.x
+    locate(detailLeft = Infinity) {
+      const row = rows.find((t) => t.id === selected)
+      if (!row || !states.length || !W || !H || lost) return
+      hideTip()
+      heldAngle ??= angle()
+      locating = { id: row.number }
+      try {
+        draw()
+        // 极端旋转、缩小时投影可能落到相机后方，仅此时恢复正视角。
+        if (locating.point?.depth <= 0) {
+          heldAngle = [0, 0]
+          draw()
+        }
+        const p = ui.selected?.p || locating.point
+        if (!p) return
+        const width = clamp(detailLeft - root.getBoundingClientRect().left, 0, W)
+        dx += width / 2 - p.x
         dy += H / 2 - p.y
         invalidate()
+      } finally {
+        locating = null
       }
     },
   }

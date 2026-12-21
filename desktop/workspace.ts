@@ -30,7 +30,7 @@ declare function installNeuralCanvas(
   pause(on: boolean): void
   focus(id: string): void
   onRight(id: string): boolean
-  locate(): void
+  locate(detailLeft: number): void
   reset(): void
 }
 function neuralProjection(view: View, list: Task[]): NeuralRow[] {
@@ -474,8 +474,8 @@ function installWorkspace() {
       if (locate) {
         search.blur()
         search.value = ''
-        engine.locate()
         desk.classList.remove('leftPane')
+        engine.locate(desk.querySelector<HTMLElement>('.side')!.getBoundingClientRect().left)
       }
     },
     close() {

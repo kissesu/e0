@@ -164,6 +164,31 @@ test(
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 700))
       await page.waitForTimeout(300)
       await shot('narrow')
+      // 5 号微光点在原稿初始裁剪范围外。键盘选中后由真实鼠标验证拾取。
+      await page.evaluate(async () => {
+        const p = document.querySelector('#projects').value
+        await window.rota.create(p, { title: '小窗对照' })
+        await window.rota.create(p, { title: '视野外的微光点' })
+      })
+      await page.locator('#neuralViewport[data-tasks="5"]').waitFor()
+      await page.click('#resetNet')
+      await page.fill('#search', '视野外的微光点')
+      await page.press('#search', 'Enter')
+      await page.locator('#feed article h3', { hasText: '视野外的微光点' }).waitFor()
+      const graph = await page.locator('#graph').boundingBox()
+      const detail = await page.locator('#desk .side').boundingBox()
+      const cx = (graph.x + detail.x) / 2,
+        cy = graph.y + graph.height / 2
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      )
+      await page.mouse.move(cx, cy)
+      await page.locator('#outerHint', { hasText: '视野外的微光点' }).waitFor()
+      await page.keyboard.press('Escape')
+      await page.locator('#desk .side').waitFor({ state: 'hidden' })
+      await page.mouse.click(cx, cy)
+      await page.locator('#feed article h3', { hasText: '视野外的微光点' }).waitFor()
+      await click('关闭详情')
       await page.click('#add')
       await create('空白项目')
       assert.equal(await page.locator('#neuralLabels .task').count(), 0)
@@ -194,7 +219,11 @@ test(
             src
               .split('\n')
               .slice(a - 1, b)
-              .join('\n'),
+              .join('\n')
+              .replace(
+                '  if(X<2||X>W-2||Y<2||Y>H-2)continue',
+                'if (!visibleOuter(t, X, Y, d)) continue',
+              ),
           ),
           '桌面缺少原稿代码 ' + a + '–' + b,
         )
