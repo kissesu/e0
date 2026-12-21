@@ -1,0 +1,913 @@
+type Task = {
+  id: string
+  n: number
+  rev: number
+  title: string
+  scope: string
+  acceptance: string
+  priority: number
+  status: string
+  stage: string
+  detail: string
+  changed: number
+  bot: string | null
+  deps: string[]
+  attempt: string | null
+  candidate: string | null
+  exercise: number | null
+}
+type Feed = { id: number; type: string; text: string; time: number; target: string }
+type View = {
+  profile: { provider: string | null; model: string | null; rev: number }
+  partial?: boolean
+  cursor: number
+  reset: boolean
+  unchanged?: boolean
+  project: string
+  feed: Feed[]
+  tasks: Task[]
+  bots: { id: string; name: string; active: number; bound: number }[]
+  proposals: { id: string; title: string; reason: string; bot: string; sample: Layout | null }[]
+  goals: { id: string; name: string }[]
+  bot: boolean
+  memories: { id: string; text: string }[]
+  rev: number
+  pilot: boolean
+  paused: boolean
+}
+type Summary = { projects: { id: string; name: string }[]; build: string; epoch: number }
+type Command =
+  | 'edit'
+  | 'domain'
+  | 'history'
+  | 'ask'
+  | 'interrupt'
+  | 'project'
+  | 'watch'
+  | 'projects'
+  | 'create'
+  | 'read'
+  | 'ready'
+  | 'reopen'
+  | 'note'
+  | 'goal'
+  | 'remember'
+  | 'forget'
+  | 'adopt'
+  | 'dismiss'
+  | 'pilot'
+  | 'pause'
+  | 'bot'
+  | 'run'
+  | 'permit'
+  | 'approve'
+  | 'mergeOnly'
+  | 'accept'
+  | 'retryCleanup'
+  | 'evidence'
+  | 'profile'
+  | 'reviseQuestion'
+  | 'reject'
+  | 'cancel'
+  | 'draft'
+  | 'saveDraft'
+type Desktop = Record<Command, (p: string, v?: object, r?: string) => Promise<unknown>> & {
+  onChange(fn: (x: { project?: string; state?: string }) => void): void
+}
+const bridge = (window as unknown as { rota: Desktop }).rota
+const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+const inp = (id: string) => el<HTMLInputElement>(id)
+const select = (id: string) => el<HTMLSelectElement>(id)
+const textBox = el<HTMLTextAreaElement>('text')
+const mode = () => select('mode').value
+const make = (tag: string, text = '', cls = '') => {
+  const n = document.createElement(tag)
+  n.textContent = text
+  n.className = cls
+  return n
+}
+function button(s: string, fn: () => unknown, cls = '') {
+  const b = document.createElement('button')
+  b.textContent = s
+  b.className = cls
+  b.onclick = async () => {
+    b.disabled = true
+    try {
+      await fn()
+    } catch (e) {
+      fail(e)
+    } finally {
+      b.disabled = false
+    }
+  }
+  return b
+}
+let timeout = 0
+function toast(s: string) {
+  const n = el('toast')
+  n.textContent = s
+  n.hidden = false
+  clearTimeout(timeout)
+  timeout = window.setTimeout(() => (n.hidden = true), 3300)
+}
+function fail(e: unknown) {
+  toast(String(e).split('Error: ').at(-1) ?? '操作未完成')
+}
+async function confirmAction(title: string, note: string) {
+  const dlg = document.querySelector('dialog')!
+  el('question').textContent = title
+  el('explain').textContent = note
+  dlg.returnValue = 'no'
+  dlg.showModal()
+  return new Promise<boolean>((resolve) => (dlg.onclose = () => resolve(dlg.returnValue === 'yes')))
+}
+let project = '',
+  filter = 'active',
+  selected = '',
+  data: View | undefined,
+  serial = 0
+const tasks = new Map<string, Task>()
+const labels: Record<string, string> = {
+  pending: '待定',
+  ready: '待办',
+  prepare: '准备工作树',
+  review: '独立检查',
+  test: '测试中',
+  permit: '待允许测试',
+  approve: '待批准',
+  accept: '待签收',
+  verify: '核对交付中',
+  merge: '正在合入',
+  cleanup: '回收中',
+  done: '已交付',
+  held: '回收待检查',
+  failed: '已中止',
+}
+const filters: Record<string, string> = {
+  active: '所有未完成',
+  pending: '待定',
+  ready: '待办',
+  running: '执行中',
+  attention: '需要处理',
+  delivered: '已交付',
+}
+const needs = (t: Task) => ['permit', 'approve', 'accept', 'failed', 'held'].includes(t.stage)
+const match = (t: Task, k: string) =>
+  k === 'active'
+    ? t.status !== 'delivered'
+    : k === 'attention'
+      ? needs(t)
+      : k === 'running'
+        ? ['merging', 'running'].includes(t.status)
+        : t.status === k
+const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
+const numberOf = (n: number) => 'R2-' + String(n).padStart(3, '0')
+function paintBoard() {
+  const list = Array.from(tasks.values()).sort((a, b) => b.priority - a.priority || a.n - b.n)
+  const nav = el('filters')
+  nav.replaceChildren()
+  for (const [key, label] of Object.entries(filters)) {
+    const n = button(
+      label,
+      () => {
+        filter = key
+        paintBoard()
+      },
+      key === filter ? 'active' : '',
+    )
+    n.append(make('small', String(list.filter((t) => match(t, key)).length)))
+    nav.append(n)
+  }
+  const q = inp('search').value.toLowerCase().replace(/\s+/g, '')
+  const visible = list.filter((t) => {
+    if (!q) return match(t, filter)
+    const str = [
+      t.title,
+      t.acceptance,
+      t.scope,
+      numberOf(t.n),
+      labels[t.stage],
+      t.bot ? 'Bot' : '',
+      t.exercise !== null ? '演练' : '',
+    ]
+      .join('')
+      .toLowerCase()
+    let i = -1
+    return Array.from(q).every((ch) => (i = str.indexOf(ch, i + 1)) !== -1)
+  })
+  el('count').textContent = String(visible.length)
+  const board = el('board')
+  board.replaceChildren()
+  for (const t of visible) {
+    const card = button(
+      '',
+      async () => {
+        if (mode() === 'ask' && selected !== t.id) await changeMode('task')
+        selected = t.id
+        paintBoard()
+        paintFeed(true)
+      },
+      'card' + (t.id === selected ? ' selected' : ''),
+    )
+    const top = make('div', '', 'row')
+    top.append(
+      make('span', numberOf(t.n), 'code'),
+      make('div', '', 'spacer'),
+      chip(labels[t.stage] ?? t.stage, needs(t) ? 'amber' : t.stage === 'done' ? 'green' : 'blue'),
+    )
+    const bottom = make('div', '', 'row')
+    if (t.bot) bottom.append(chip('Bot 提案', 'green'))
+    if (t.exercise !== null) bottom.append(chip(t.exercise ? '保护演练' : '布局演练'))
+    if (t.priority > 1) bottom.append(chip(t.priority === 3 ? '紧急' : '优先', 'amber'))
+    for (const dep of t.deps) {
+      const parent = tasks.get(dep)
+      if (parent)
+        bottom.append(chip((parent.status === 'delivered' ? '已满足 ' : '等待 ') + numberOf(parent.n)))
+    }
+    if (!bottom.children.length) bottom.append(make('span', '手动建卡', 'muted'))
+    card.append(top, make('strong', t.title), bottom)
+    board.append(card)
+  }
+  if (!visible.length) {
+    const blank = make('div', '', 'blank')
+    blank.append(
+      make('span', q ? 'SEARCH' : 'ROTA　/　BOARD', 'eyebrow'),
+      make('h3', q ? '没有匹配的任务' : list.length ? '这个分组暂时为空' : '看板从这里开始'),
+      make('p', q ? '可以搜索任务编号、标题或状态。' : '手动建卡，或启用 Bot 跟进项目目标。'),
+    )
+    if (!q) blank.append(button('新建任务', () => changeMode('task')))
+    board.append(blank)
+  }
+  const deps = select('depends'),
+    old = deps.value
+  deps.replaceChildren(
+    new Option('无前置任务', ''),
+    ...list.map((t) => new Option(numberOf(t.n) + ' ' + t.title, t.id)),
+  )
+  if (tasks.has(old)) deps.value = old
+}
+async function action(cmd: Command, body: object = {}) {
+  const p = project
+  await bridge[cmd](p, body)
+  if (p === project) await refresh()
+}
+type Analysis = {
+  messageRev: number
+  id: string
+  status: string
+  question: string
+  answer: string
+  provider: string
+  actual?: string
+  requested: string
+  rev: number
+}
+const phases: Record<string, string> = {
+  queued: '已入队',
+  sending: '正在发送',
+  accepted: '接收中',
+  completed: '已完成',
+  cancelled: '已取消',
+  interrupted: '已中断',
+}
+async function renderHistory(t: Task, host: HTMLElement) {
+  const entries = (await bridge.history(project, { id: t.id })) as Analysis[]
+  if (!host.isConnected || selected !== t.id) return
+  for (const a of entries) {
+    const panel = make('article')
+    panel.append(
+      make('small', a.provider + ' · ' + (a.actual || a.requested) + ' · ' + phases[a.status]),
+      make('h3', a.question),
+      make('p', a.answer),
+    )
+    if (a.status === 'queued') panel.append(button('编辑排队问题', () => editQuestion(t, a)))
+    if (['queued', 'sending', 'accepted'].includes(a.status))
+      panel.append(button('取消分析', () => action('interrupt', { id: a.id }), 'danger'))
+    if (a.status === 'interrupted' || a.status === 'cancelled')
+      panel.append(
+        button('取回问题', async () => {
+          await changeMode('ask')
+          textBox.value = a.question
+          inp('model').value = a.requested
+          select('provider').value = a.provider
+          await save()
+        }),
+      )
+    host.append(panel)
+  }
+}
+function paintFeed(reset = false) {
+  if (!data) return
+  const feed = el('feed'),
+    top = feed.scrollTop
+  const anchor =
+    top > 10
+      ? Array.from(feed.querySelectorAll<HTMLElement>('[data-event]')).find(
+          (x) => x.getBoundingClientRect().top >= feed.getBoundingClientRect().top,
+        )
+      : null
+  const offset = anchor?.getBoundingClientRect().top ?? 0
+  const t = tasks.get(selected)
+  el('askOption').hidden = !t
+  el('exit').hidden = !t
+  el('sideTitle').textContent = t ? numberOf(t.n) : '实时动态'
+  feed.replaceChildren()
+  if (t) {
+    const panel = make('article'),
+      controls = make('div', '', 'row')
+    const body = { id: t.id, rev: t.rev, attempt: t.attempt, candidate: t.candidate }
+    const op = (label: string, cmd: Command, cls = 'primary') =>
+      button(
+        label,
+        async () => {
+          if (
+            cmd === 'mergeOnly' &&
+            !(await confirmAction('只合入样例？', '暂不签收，后继任务将继续等待。'))
+          )
+            return
+          if (
+            cmd === 'accept' &&
+            !(await confirmAction(
+              '签收本次样例？',
+              '重新核对样例主线与原候选，一致后签收并检查工作树。',
+            ))
+          )
+            return
+          if (
+            cmd === 'approve' &&
+            !(await confirmAction(
+              '批准样例快进并签收？',
+              '仅处理这次隔离布局样例。不会修改真实项目或推送。',
+            ))
+          )
+            return
+          await action(cmd, body)
+        },
+        cls,
+      )
+    panel.append(chip(labels[t.stage] ?? t.status), make('h3', t.title), make('p', t.detail))
+    if (t.exercise !== null) panel.append(make('p', '演练只检查内置布局样例，不执行标题中的指令。'))
+    if (['pending', 'ready'].includes(t.status)) controls.append(button('修改任务', () => edit(t)))
+    if (t.scope) panel.append(make('p', t.scope))
+    if (t.acceptance) panel.append(make('p', '验收条件 · ' + t.acceptance))
+    if (t.status === 'pending') controls.append(op('列为待办', 'ready'))
+    if (t.status === 'ready') {
+      if (t.exercise !== null) controls.append(op('开始演练', 'run'))
+      else panel.append(make('p', '普通任务可规划和跟踪。当前预览仅派发已选中的隔离演练。'))
+    }
+    if (t.stage === 'permit') controls.append(op('仅允许测试', 'permit'))
+    if (t.stage === 'approve')
+      controls.append(op('批准样例合入与签收', 'approve'), op('仅合入', 'mergeOnly', ''))
+    if (t.stage === 'accept') controls.append(op('核对并签收', 'accept'))
+    if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
+    if (['permit', 'approve'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
+    else if (t.status === 'running') controls.append(op('取消演练', 'cancel', 'danger'))
+    if (['failed', 'done'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
+    controls.append(
+      button('分析任务', async () => {
+        await changeMode('ask')
+        if (!textBox.value) {
+          textBox.value = '请分析这项任务的边界和验收条件。\n' + t.title
+          await save()
+        }
+      }),
+    )
+    const thread = make('div')
+    panel.append(controls)
+    if (t.exercise !== null && t.stage !== 'pending' && t.stage !== 'ready') panel.append(evidence(t))
+    feed.append(panel, thread)
+    renderHistory(t, thread).catch(fail)
+  } else {
+    for (const x of data.proposals) {
+      const panel = make('article', '', 'suggest'),
+        buttons = make('div', '', 'row')
+      panel.append(make('small', x.bot + ' · 建议建卡'), make('h3', x.title), make('p', x.reason))
+      buttons.append(
+        button('采用', () => action('adopt', { id: x.id }), 'primary'),
+        button('忽略', () => action('dismiss', { id: x.id })),
+      )
+      if (x.sample) {
+        panel.append(diagram(x.sample, '发现遮挡'))
+        buttons.prepend(button('采用为布局演练', () => action('adopt', { id: x.id, exercise: true })))
+      }
+      panel.append(buttons)
+      feed.append(panel)
+    }
+  }
+  for (const x of data.feed) {
+    if (t && x.target !== t.id) continue
+    const a = make('article'),
+      line = make('div', '', 'row'),
+      card = tasks.get(x.target)
+    line.append(
+      make('small', card ? numberOf(card.n) : x.type === 'note' ? '项目讨论' : '项目动态'),
+      make('div', '', 'spacer'),
+      make('time', new Date(x.time).toLocaleTimeString('zh-CN', { hour12: false })),
+    )
+    a.dataset.event = String(x.id)
+    a.append(line, make('p', x.text))
+    feed.append(a)
+  }
+  feed.scrollTop = reset ? 0 : top
+  if (anchor && !reset) {
+    const same = feed.querySelector('[data-event="' + anchor.dataset.event + '"]')
+    if (same) feed.scrollTop += same.getBoundingClientRect().top - offset
+  }
+}
+function paint() {
+  if (!data) return
+  const d = data
+  el('pilot').textContent = d.pilot ? '停止自动驾驶' : '开启自动驾驶'
+  el('pilot').className = d.pilot ? 'danger' : 'primary'
+  el('pause').textContent = d.paused ? '恢复项目' : '暂停项目'
+  const bot = el('bot')
+  bot.replaceChildren(make('h3', '领域 Bot'))
+  const owner = select('owner'),
+    previous = owner.value
+  owner.replaceChildren()
+  for (const x of d.bots) {
+    const general = x.id === 'general'
+    if (x.active) owner.append(new Option(x.name, x.id))
+    const name = general ? 'Bot' : x.name
+    bot.append(
+      button((x.active ? '暂停 ' : x.bound ? '恢复 ' : '启用 ') + name, () =>
+        action('bot', { id: x.id, enabled: !x.active }),
+      ),
+    )
+  }
+  if (d.bots.some((x) => x.active && x.id === previous)) owner.value = previous
+  if (owner.options.length) bot.append(button('添加目标', () => changeMode('goal')))
+  bot.append(button('新建领域 Bot', () => el<HTMLDialogElement>('domain').showModal()))
+  bot.append(
+    make('h3', '项目偏好'),
+    button('记住偏好', () => changeMode('remember')),
+  )
+  for (const m of d.memories)
+    bot.append(
+      button(m.text, async () => {
+        if (await confirmAction('遗忘这条偏好？', m.text)) await action('forget', { id: m.id })
+      }),
+    )
+  paintBoard()
+  paintFeed()
+}
+let reading = false,
+  dirty = false
+async function refresh() {
+  dirty = true
+  if (reading) return
+  reading = true
+  try {
+    while (dirty && project) {
+      dirty = false
+      const p = project,
+        g = serial
+      const res = (await bridge.read(p, { after: data?.cursor ?? -1 })) as View
+      if (p !== project || g !== serial || res.unchanged) continue
+      if (res.partial && data) {
+        const live = res.feed.filter((x) => x.type === 'delta')
+        const keep = res.feed.filter(
+          (x) => x.type !== 'delta' || live.find((y) => y.target === x.target)?.id === x.id,
+        )
+        data.feed = keep
+          .concat(
+            data.feed.filter((x) => x.type !== 'delta' || !live.some((y) => y.target === x.target)),
+          )
+          .slice(0, 100)
+        data.cursor = res.cursor
+        if (!selected || res.feed.some((x) => x.target === selected)) paintFeed()
+        continue
+      }
+      if (res.reset) tasks.clear()
+      for (const item of res.tasks) tasks.set(item.id, item)
+      if (!res.reset) res.feed = res.feed.concat(data?.feed ?? []).slice(0, 100)
+      data = res
+      paint()
+    }
+  } finally {
+    reading = false
+  }
+}
+let draftRev = 0,
+  draftKey = '',
+  pendingSave: Promise<void> = Promise.resolve(),
+  draftTimer = 0
+function save() {
+  clearTimeout(draftTimer)
+  const p = project,
+    kind = draftKey,
+    value = textBox.value
+  if (!kind || !p) return pendingSave
+  pendingSave = pendingSave
+    .catch(() => {})
+    .then(async () => {
+      const r = (await bridge.saveDraft(p, { mode: kind, text: value, rev: draftRev })) as {
+        rev: number
+      }
+      draftRev = r.rev
+    })
+  return pendingSave
+}
+async function changeMode(kind: string) {
+  await save()
+  const p = project
+  if (kind === 'ask' && !selected) throw Error('请先选择任务')
+  const storage = kind === 'ask' ? 'ask-' + selected : kind
+  select('mode').value = kind
+  const saved = (await bridge.draft(project, { mode: storage })) as { rev: number; text: string }
+  if (p !== project || kind !== mode()) return
+  draftKey = storage
+  draftRev = saved.rev
+  textBox.value = saved.text
+  if (kind === 'ask') {
+    select('provider').value = data?.profile.provider ?? 'codex'
+    inp('model').value = data?.profile.model ?? ''
+  }
+  const config: Record<string, [string, string]> = {
+    ask: ['要发送给模型的内容', '提交分析'],
+    task: ['输入任务标题', '创建任务'],
+    note: ['写入项目动态，不会发送给执行会话', '发布讨论'],
+    goal: ['输入希望 Bot 跟进的目标', '确认目标'],
+    remember: ['输入仅本项目使用的偏好', '记住偏好'],
+  }
+  el('goalOwner').hidden = kind !== 'goal'
+  el('analysis').hidden = kind !== 'ask'
+  el('analysisTarget').textContent = kind === 'ask' ? numberOf(tasks.get(selected)!.n) : ''
+  textBox.maxLength = ['note', 'ask'].includes(kind) ? 1200 : 150
+  textBox.placeholder = config[kind][0]
+  el('send').textContent = config[kind][1]
+  el('options').hidden = kind !== 'task'
+  textBox.focus()
+}
+async function choose(p: string) {
+  await save()
+  draftKey = ''
+  inp('model').value = ''
+  select('provider').value = 'codex'
+  serial++
+  selected = ''
+  filter = 'active'
+  project = p
+  data = undefined
+  tasks.clear()
+  select('projects').value = p
+  el('title').textContent = select('projects').selectedOptions[0].text
+  inp('search').value = ''
+  el('board').replaceChildren()
+  el('feed').replaceChildren()
+  el('bot').replaceChildren()
+  await bridge.watch(p)
+  el('desk').hidden = false
+  el('welcome').hidden = true
+  await refresh()
+  await changeMode('task')
+}
+async function connect(prefer = '') {
+  const s = (await bridge.projects('global')) as Summary
+  document.body.classList.add('connected')
+  el('online').textContent = '本机服务已连接'
+  el('build').textContent = '2.0.0-dev.1 · ' + s.build.slice(0, 8)
+  select('projects').replaceChildren(...s.projects.map((p) => new Option(p.name, p.id)))
+  if (s.projects.length) await choose(prefer || project || s.projects[0].id)
+  else await bridge.watch('global')
+}
+let reconnect = 0
+function retry() {
+  clearTimeout(reconnect)
+  document.body.classList.remove('connected')
+  el('online').textContent = '本机服务未连接 · 正在重试'
+  reconnect = window.setTimeout(() => connect().catch(retry), 900)
+}
+bridge.onChange((msg) => {
+  if (msg.state === 'offline') retry()
+  else if (msg.project === project) refresh().catch(() => retry())
+})
+el('newProject').onsubmit = async (e) => {
+  e.preventDefault()
+  const submit = el('newProject').querySelector('button')!
+  if (submit.disabled) return
+  submit.disabled = true
+  try {
+    const r = (await bridge.project('global', { name: inp('name').value })) as { id: string }
+    inp('name').value = ''
+    await connect(r.id)
+  } catch (e) {
+    fail(e)
+  } finally {
+    submit.disabled = false
+  }
+}
+el('add').onclick = () => {
+  el('desk').hidden = true
+  el('welcome').hidden = false
+  el('back').hidden = false
+  inp('name').focus()
+}
+el('back').onclick = () => {
+  el('desk').hidden = false
+  el('welcome').hidden = true
+}
+select('projects').onchange = () => choose(select('projects').value).catch(fail)
+select('mode').onchange = () => changeMode(mode()).catch(fail)
+inp('sample').onchange = () => {
+  el('risk').hidden = !inp('sample').checked
+  el('hint').textContent = inp('sample').checked ? '仅运行内置连线布局样例' : '⌘ Enter 提交'
+}
+inp('search').oninput = paintBoard
+el('exit').onclick = async () => {
+  if (mode() === 'ask') await changeMode('task')
+  selected = ''
+  paintBoard()
+  paintFeed(true)
+}
+el('pause').onclick = () => data && action('pause', { enabled: !data.paused, rev: data.rev }).catch(fail)
+el('pilot').onclick = async () => {
+  if (!data) return
+  const enabled = !data.pilot
+  if (
+    enabled &&
+    !(await confirmAction(
+      '开启隔离演练自动驾驶？',
+      '仅推进明确标记为演练的待办任务。普通任务保持原状，可随时停止派发。',
+    ))
+  )
+    return
+  try {
+    await action('pilot', { enabled, rev: data.rev })
+    toast(enabled ? '已开启 · 等待可派发的演练任务' : '已停止派发')
+  } catch (e) {
+    fail(e)
+  }
+}
+textBox.oninput = () => {
+  clearTimeout(draftTimer)
+  draftTimer = window.setTimeout(() => save().catch(fail), 200)
+}
+let retryKey = '',
+  retryBody = ''
+el('send').onclick = async () => {
+  const btn = el<HTMLButtonElement>('send')
+  const kind = mode(),
+    value = textBox.value,
+    scope = project
+  if (!value.trim() || btn.disabled) return
+  const task = tasks.get(selected)
+  if (kind === 'ask' && (!task || draftKey !== 'ask-' + selected || !inp('model').value.trim())) {
+    toast('请核对目标任务并填写模型 ID')
+    return
+  }
+  const body =
+    kind === 'ask'
+      ? {
+          id: selected,
+          rev: task?.rev,
+          question: value,
+          provider: select('provider').value,
+          model: inp('model').value.trim(),
+        }
+      : kind === 'task'
+        ? {
+            title: value,
+            priority: Number(select('priority').value),
+            deps: select('depends').value ? [select('depends').value] : [],
+            exercise: inp('sample').checked,
+            protected: inp('protected').checked,
+          }
+        : {
+            text: value,
+            bot: select('owner').value,
+            layout: kind === 'goal' && inp('goalFixture').checked,
+          }
+  const signature = JSON.stringify([kind, scope, body])
+  if (signature !== retryBody) {
+    retryBody = signature
+    retryKey = crypto.randomUUID()
+  }
+  btn.disabled = true
+  try {
+    if (
+      kind === 'ask' &&
+      !(await confirmAction(
+        '发送给 ' + select('provider').value + ' 进行分析？',
+        '将使用独立环境中的 API 凭据，可能产生费用。仅发送以下文字。\n\n' + value,
+      ))
+    )
+      return
+    if (project !== scope) return
+    await bridge[kind === 'task' ? 'create' : (kind as Command)](scope, body, retryKey)
+    retryBody = ''
+    if (project !== scope || mode() !== kind || (kind === 'ask' && body.id !== selected)) return
+    if (textBox.value === value) {
+      textBox.value = ''
+      await save()
+    }
+    inp('goalFixture').checked = false
+    inp('sample').checked = false
+    inp('protected').checked = false
+    el('risk').hidden = true
+    select('depends').value = ''
+    el('hint').textContent = '⌘ Enter 提交'
+    if (kind !== 'ask') {
+      selected = ''
+      filter = 'active'
+      inp('search').value = ''
+    }
+    await refresh()
+    paint()
+    textBox.focus()
+  } catch (e) {
+    fail(e)
+  } finally {
+    btn.disabled = false
+  }
+}
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey && e.key === 'Enter' && document.activeElement === textBox) el('send').click()
+  if (e.metaKey && e.key === 'k') {
+    e.preventDefault()
+    inp('search').focus()
+  }
+  if (e.key === 'Escape' && !document.querySelector('dialog')?.open) el('exit').click()
+})
+window.addEventListener('unhandledrejection', (e) => fail(e.reason))
+function edit(t: Task) {
+  const dlg = el<HTMLDialogElement>('editor')
+  inp('editTitle').value = t.title
+  inp('editScope').value = t.scope
+  inp('editAcceptance').value = t.acceptance
+  select('editPriority').value = String(t.priority)
+  const deps = select('editDeps')
+  deps.replaceChildren(
+    ...Array.from(tasks.values())
+      .filter((x) => x.id !== t.id)
+      .map((x) => new Option(numberOf(x.n) + ' ' + x.title, x.id, false, t.deps.includes(x.id))),
+  )
+  el('editError').textContent = ''
+  el('editForm').onsubmit = async (e) => {
+    e.preventDefault()
+    try {
+      await action('edit', {
+        id: t.id,
+        rev: t.rev,
+        title: inp('editTitle').value,
+        scope: inp('editScope').value,
+        acceptance: inp('editAcceptance').value,
+        priority: Number(select('editPriority').value),
+        deps: Array.from(deps.selectedOptions).map((o) => o.value),
+      })
+      dlg.close()
+    } catch (err) {
+      el('editError').textContent = String(err).split('Error: ').at(-1) ?? '保存失败'
+    }
+  }
+  dlg.showModal()
+}
+document
+  .querySelectorAll<HTMLButtonElement>('[data-close]')
+  .forEach((b) => (b.onclick = () => b.closest('dialog')?.close()))
+el('domainForm').onsubmit = async (e) => {
+  e.preventDefault()
+  try {
+    await action('domain', { name: inp('domainName').value, purpose: inp('purpose').value })
+    el<HTMLDialogElement>('domain').close()
+    el<HTMLFormElement>('domainForm').reset()
+    el('domainError').textContent = ''
+  } catch (err) {
+    el('domainError').textContent = String(err).split('Error: ').at(-1) ?? '创建失败'
+  }
+}
+connect().catch(retry)
+
+type RecordOfRun = {
+  revision: number
+  stage: string
+  scope?: string
+  base?: string
+  head?: string
+  review?: string
+  tested?: string
+  layout?: { before: boolean; after: boolean; original: Layout; fixed: Layout }
+  actions: string[]
+  merged?: string
+  delivery?: string
+  released: number
+  verification?: string
+}
+function evidence(t: Task) {
+  const node = document.createElement('details')
+  node.append(make('summary', '查看演练证据'))
+  node.ontoggle = async () => {
+    if (!node.open || node.children.length > 1) return
+    try {
+      const records = (await bridge.evidence(project, { id: t.id })) as RecordOfRun[]
+      if (!node.isConnected) return
+      const actions: Record<string, string> = { test: '测试', merge: '合入', accept: '签收' }
+      for (const v of records) {
+        const part = make('section')
+        part.append(make('h3', '修订 ' + v.revision + ' · ' + labels[v.stage]))
+        if (v.head)
+          part.append(make('p', v.scope + ' · ' + v.base?.slice(0, 9) + ' → ' + v.head.slice(0, 9)))
+        if (v.review)
+          part.append(
+            make(
+              'p',
+              '本地复核 · ' +
+                (v.review === 'owner' ? '需本人判断' : v.review === 'pass' ? '通过' : '进行中'),
+            ),
+          )
+        if (v.tested === 'pass' && v.layout?.before && !v.layout.after)
+          part.append(make('p', '样例坐标检查通过 · 原连线穿过卡片，修正后已绕开。'))
+        if (v.layout?.original && v.layout.fixed) {
+          const change = make('div', '', 'compare')
+          change.append(diagram(v.layout.original, '原始样例'), diagram(v.layout.fixed, '修正样例'))
+          part.append(change)
+        }
+        if (v.actions.length)
+          part.append(make('p', '本人已允许 · ' + v.actions.map((x) => actions[x]).join('、')))
+        if (v.merged) part.append(make('p', '样例主线 · ' + v.merged))
+        if (v.delivery)
+          part.append(
+            make('p', '交付回执 · ' + v.delivery),
+            chip(v.released ? '已回收工作树' : '工作树已保留', v.released ? 'green' : 'amber'),
+          )
+        if (v.verification) part.append(make('p', v.verification))
+        node.append(part)
+      }
+    } catch (e) {
+      fail(e)
+    }
+  }
+  return node
+}
+
+el('settings').onclick = () => {
+  if (!data) return
+  const { provider, model, rev } = data.profile
+  const p = project
+  const dlg = el<HTMLDialogElement>('modelDialog')
+  select('modelProvider').value = provider ?? 'codex'
+  inp('modelName').value = model ?? ''
+  el('modelError').textContent = ''
+  el('modelForm').onsubmit = async (e) => {
+    e.preventDefault()
+    try {
+      if (project !== p) throw Error('项目已切换，请重新设置')
+      await action('profile', {
+        rev,
+        provider: select('modelProvider').value,
+        model: inp('modelName').value,
+      })
+      dlg.close()
+      toast('默认模型已更新，下次打开任务分析时生效')
+    } catch (err) {
+      el('modelError').textContent = String(err).split('Error: ').at(-1) ?? '保存失败'
+    }
+  }
+  dlg.showModal()
+}
+function editQuestion(t: Task, a: Analysis) {
+  const p = project
+  const dlg = el<HTMLDialogElement>('queueDialog')
+  const text = el<HTMLTextAreaElement>('queueText')
+  el('queueError').textContent = ''
+  el('queueTarget').textContent = numberOf(t.n) + ' · ' + a.provider + ' · ' + a.requested
+  text.value = a.question
+  el('queueForm').onsubmit = async (e) => {
+    e.preventDefault()
+    try {
+      if (project !== p || selected !== t.id) throw Error('任务已切换，未修改')
+      await action('reviseQuestion', { id: a.id, messageRev: a.messageRev, question: text.value })
+      dlg.close()
+    } catch (err) {
+      el('queueError').textContent = String(err).split('Error: ').at(-1) ?? '未修改'
+    }
+  }
+  dlg.showModal()
+}
+
+type Layout = { card: [number, number, number, number]; lineY: number }
+function diagram(layout: Layout, label: string) {
+  const [x, y, w, h] = layout.card
+  const figure = make('figure')
+  const canvas = document.createElement('canvas')
+  canvas.width = 280
+  canvas.height = 212
+  const ctx = canvas.getContext('2d')!
+  ctx.scale(2, 2)
+  ctx.fillStyle = '#111719'
+  ctx.fillRect(0, 0, 140, 106)
+  ctx.fillStyle = '#2e3a3e'
+  ctx.beginPath()
+  ctx.roundRect(x, y, w, h, 6)
+  ctx.fill()
+  ctx.fillStyle = '#c9d8ce'
+  ctx.fillRect(x + 10, y + 16, w - 28, 7)
+  ctx.fillStyle = '#62716a'
+  ctx.fillRect(x + 10, y + 34, w - 50, 4)
+  ctx.fillRect(x + 10, y + 44, w - 60, 4)
+  const bad = layout.lineY >= y && layout.lineY <= y + h
+  ctx.fillStyle = bad ? '#fca968' : '#bdee9c'
+  ctx.fillRect(2, layout.lineY - 1, 136, 2)
+  figure.append(canvas, make('figcaption', label + ' · ' + (bad ? '遮挡' : '已避开')))
+  return figure
+}

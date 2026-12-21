@@ -1,0 +1,71 @@
+const { spawn } = require('node:child_process')
+const net = require('node:net'),
+  fs = require('node:fs'),
+  os = require('node:os'),
+  path = require('node:path')
+const { once } = require('node:events')
+const { createInterface } = require('node:readline')
+const { randomUUID } = require('node:crypto')
+const { setTimeout: wait } = require('node:timers/promises')
+function temp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'rota-v2-test-'))
+}
+async function start(t, folder = temp(), fakeDir) {
+  const env = { ...process.env }
+  delete env.OPENAI_API_KEY
+  delete env.ANTHROPIC_API_KEY
+  if (fakeDir) {
+    env.PATH = fakeDir + ':' + process.env.PATH
+    env.OPENAI_API_KEY = 'fixture-not-a-credential'
+  }
+  const child = spawn('target/debug/rotad', [folder], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+  const lines = createInterface({ input: child.stdout })
+  async function close() {
+    if (child.exitCode !== null || child.signalCode) return
+    const done = once(child, 'exit')
+    child.stdin.end('\n')
+    await done
+  }
+  t.after(close)
+  const hello = JSON.parse((await once(lines, 'line'))[0])
+  t.after(() => {
+    if (child.signalCode && fs.existsSync(hello.path) && fs.lstatSync(hello.path).isSocket())
+      fs.unlinkSync(hello.path)
+  })
+  let project = 'global'
+  async function run(cmd, body = {}, request = randomUUID(), p = project) {
+    const s = net.createConnection(hello.path)
+    s.setTimeout(4000, () => s.destroy(new Error('请求超时')))
+    s.write(JSON.stringify({ ...hello, project: p, cmd, body, request }) + '\n')
+    let data = ''
+    for await (const chunk of s) data += chunk
+    const r = JSON.parse(data)
+    if (!r.ok) throw Error(r.error)
+    return r.data
+  }
+  async function until(pred) {
+    let state
+    for (let i = 0; i < 180; i++) {
+      state = await run('read')
+      if (pred(state)) return state
+      await wait(90)
+    }
+    throw Error('等待超时 ' + JSON.stringify(state.tasks))
+  }
+  return {
+    run,
+    hello,
+    child,
+    folder,
+    close,
+    until,
+    choose(p) {
+      project = p
+    },
+    async project(name = '测试') {
+      project = (await run('project', { name }, randomUUID(), 'global')).id
+      return project
+    },
+  }
+}
+module.exports = { start, temp }

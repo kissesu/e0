@@ -1,0 +1,27 @@
+{
+  "name": "rota-v2",
+  "productName": "Rota 2 Preview",
+  "version": "2.0.0-dev.1",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "cargo build --locked && tsc && cp desktop/*.html desktop/*.css dist/",
+    "start": "pnpm build && electron .",
+    "test": "python3 schema/verify_schema.py && cargo test --locked && pnpm build && node --test tests/*.test.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "22",
+    "electron": "45.6.1",
+    "playwright-core": "1",
+    "prettier": "^3.10.3",
+    "typescript": "5.9.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron"
+    ]
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.353"
+  }
+}

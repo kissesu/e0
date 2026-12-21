@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none';script-src 'self';style-src 'self';img-src 'self' data:;connect-src 'none';object-src 'none';base-uri 'none';form-action 'none'"
+    />
+    <title>Rota 2 · 开发预览</title>
+    <link href="main.css" rel="stylesheet" />
+  </head>
+  <body>
+    <header>
+      <span class="led"></span><span id="online">正在连接本机服务</span><strong>Rota</strong
+      ><span class="edition">2.0 / 开发预览</span>
+    </header>
+    <main id="welcome">
+      <div class="hero">
+        <svg viewBox="0 0 400 330" aria-hidden="true">
+          <g transform="rotate(-26 200 165)" fill="none" stroke="#b4ebba">
+            <ellipse cx="200" cy="165" rx="183" ry="93" stroke-dasharray="4 6" opacity=".4" />
+            <ellipse cx="200" cy="165" rx="154" ry="72" />
+            <ellipse cx="200" cy="165" rx="131" ry="53" opacity=".25" />
+            <circle cx="46" cy="165" r="7" fill="#c8f1a1" />
+            <circle cx="354" cy="165" r="11" fill="#182324" />
+            <path
+              stroke-width="16"
+              stroke-linecap="round"
+              d="M167 192v-56h40a19 19 0 0 1 0 38h-9l26 28"
+              transform="rotate(26 200 165)"
+            />
+          </g>
+        </svg>
+        <div>
+          <span class="eyebrow">ROTA　/　工作空间</span>
+          <h1>从一个项目开始</h1>
+          <p>直接建卡，或让 Bot 帮你跟进目标。<br />这里使用独立的本机数据，不会导入旧任务。</p>
+          <form id="newProject">
+            <input id="name" maxlength="50" required placeholder="项目名称" autofocus /><button
+              class="primary"
+            >
+              创建项目
+            </button>
+          </form>
+          <button id="back" hidden>返回看板</button>
+        </div>
+      </div>
+    </main>
+    <div id="desk" hidden>
+      <aside>
+        <div class="brand">
+          <svg viewBox="0 0 32 32" width="29" height="29">
+            <path
+              d="M7 25V7h12a6 6 0 0 1 0 12h-3l7 7"
+              fill="none"
+              stroke="#172218"
+              stroke-width="5"
+              stroke-linecap="round"
+            /></svg
+          >Rota
+        </div>
+        <label for="projects">工作项目</label>
+        <div class="row">
+          <select id="projects"></select
+          ><button id="add" aria-label="新建项目">＋</button>
+        </div>
+        <nav id="filters"></nav>
+        <div id="bot"></div>
+        <div class="spacer"></div>
+        <button id="settings">分析模型设置</button>
+        <div class="foot" id="build"></div>
+      </aside>
+      <section class="work">
+        <div class="top">
+          <h2 id="title"></h2>
+          <div class="spacer"></div>
+          <button id="pause"></button><button class="primary" id="pilot"></button>
+        </div>
+        <div class="bar">
+          <strong>任务看板</strong><span id="count"></span>
+          <div class="spacer"></div>
+          <input id="search" type="search" placeholder="搜索标题、编号或内容　⌘ K" />
+        </div>
+        <div id="board"></div>
+      </section>
+      <section class="side">
+        <div class="bar">
+          <i></i><strong id="sideTitle">实时动态</strong>
+          <div class="spacer"></div>
+          <button id="exit" hidden>返回动态</button>
+        </div>
+        <div id="feed"></div>
+      </section>
+      <footer>
+        <div id="goalOwner" hidden>
+          跟进目标的 Bot　<select id="owner"></select
+          >　<label><input id="goalFixture" type="checkbox" />检查内置连线布局样例</label>
+        </div>
+        <div class="row" id="analysis" hidden>
+          <strong id="analysisTarget"></strong
+          ><select id="provider">
+            <option value="codex">Codex</option>
+            <option value="claude">Claude</option></select
+          ><input id="model" aria-label="模型名称" placeholder="准确的模型 ID" maxlength="110" /><small
+            >独立单轮 · 只发送下方文字</small
+          >
+        </div>
+        <div class="row" id="composer">
+          <select id="mode">
+            <option value="task">建任务</option>
+            <option value="note">项目讨论</option>
+            <option value="goal">确认目标</option>
+            <option value="remember">记住偏好</option>
+            <option value="ask" hidden id="askOption">任务分析</option>
+          </select>
+          <textarea rows="2" id="text" maxlength="150" placeholder="输入任务标题"></textarea
+          ><button id="send" class="primary">创建任务</button>
+        </div>
+        <div class="row" id="options">
+          <select id="priority">
+            <option value="1">普通</option>
+            <option value="2">优先</option>
+            <option value="3">紧急</option></select
+          ><select id="depends"></select
+          ><label><input id="sample" type="checkbox" />隔离演练</label
+          ><label id="risk" hidden><input id="protected" type="checkbox" />模拟受保护合入</label>
+          <div class="spacer"></div>
+          <span id="hint">⌘ Enter 提交</span>
+        </div>
+      </footer>
+    </div>
+    <div id="toast" role="status" hidden></div>
+    <dialog id="confirm">
+      <h3 id="question"></h3>
+      <p id="explain"></p>
+      <form method="dialog">
+        <button value="no">取消</button><button value="yes" class="primary">确认</button>
+      </form>
+    </dialog>
+    <dialog id="editor">
+      <h3>修改任务</h3>
+      <form id="editForm" class="form">
+        <label>标题<input id="editTitle" required maxlength="150" /></label>
+        <label>内容<textarea id="editScope" rows="4" maxlength="1200"></textarea></label>
+        <label>验收条件<textarea id="editAcceptance" rows="3" maxlength="1200"></textarea></label>
+        <label
+          >优先级<select id="editPriority">
+            <option value="1">普通</option>
+            <option value="2">优先</option>
+            <option value="3">紧急</option>
+          </select></label
+        >
+        <label>前置任务（可多选）<select multiple id="editDeps"></select></label>
+        <p id="editError"></p>
+        <div class="row">
+          <button type="button" data-close>取消</button><button class="primary">保存修订</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="domain">
+      <h3>新建领域 Bot</h3>
+      <form class="form" id="domainForm">
+        <label>名称<input id="domainName" maxlength="35" required /></label>
+        <label>负责的目标范围<textarea id="purpose" rows="3" required maxlength="300"></textarea></label>
+        <p>先绑定当前项目。Bot 能提出建议，不能自行开启执行。</p>
+        <p id="domainError"></p>
+        <div class="row">
+          <button type="button" data-close>取消</button><button class="primary">创建并启用</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="modelDialog">
+      <h3>本项目的任务分析模型</h3>
+      <form class="form" id="modelForm">
+        <label
+          >供应商<select id="modelProvider">
+            <option value="codex">Codex</option>
+            <option value="claude">Claude</option>
+          </select></label
+        >
+        <label
+          >模型 ID<input
+            id="modelName"
+            required
+            maxlength="110"
+            placeholder="填写供应商返回的准确模型 ID"
+        /></label>
+        <p>
+          只用于本项目新问题，发送前可以单次覆盖。已经入队的消息不受影响。隔离演练仍由本地规则执行和复核。
+        </p>
+        <p id="modelError"></p>
+        <div class="row">
+          <button type="button" data-close>取消</button><button class="primary">保存模型</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="queueDialog">
+      <h3>修改排队问题</h3>
+      <form class="form" id="queueForm">
+        <p id="queueTarget"></p>
+        <label
+          >仅发送以下文字<textarea rows="6" id="queueText" required maxlength="1200"></textarea>
+        </label>
+        <p>原队列会继续前进。开始发送后无法修改，也不会重复提交。</p>
+        <p id="queueError"></p>
+        <div class="row">
+          <button type="button" data-close>取消</button><button class="primary">确认替换</button>
+        </div>
+      </form>
+    </dialog>
+    <script src="renderer.js"></script>
+  </body>
+</html>

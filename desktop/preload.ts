@@ -1,0 +1,70 @@
+import { contextBridge, ipcRenderer } from 'electron'
+let port: MessagePort | undefined
+let notify: ((event: unknown) => void) | undefined
+ipcRenderer.on('updates', (e) => {
+  port?.close()
+  const next = e.ports[0]
+  port = next
+  next.onmessage = (ev) => {
+    if (port === next) notify?.(ev.data)
+  }
+  next.start()
+})
+const actions = [
+  'edit',
+  'domain',
+  'history',
+  'ask',
+  'interrupt',
+  'project',
+  'projects',
+  'watch',
+  'create',
+  'read',
+  'ready',
+  'reopen',
+  'note',
+  'goal',
+  'remember',
+  'forget',
+  'adopt',
+  'dismiss',
+  'pilot',
+  'pause',
+  'bot',
+  'run',
+  'permit',
+  'approve',
+  'mergeOnly',
+  'accept',
+  'retryCleanup',
+  'evidence',
+  'profile',
+  'reviseQuestion',
+  'reject',
+  'cancel',
+  'draft',
+  'saveDraft',
+] as const
+const api = Object.fromEntries(
+  actions.map((cmd) => [
+    cmd,
+    (p: string, v: object = {}, r = crypto.randomUUID()) => {
+      if (
+        typeof p !== 'string' ||
+        typeof r !== 'string' ||
+        !v ||
+        Array.isArray(v) ||
+        typeof v !== 'object'
+      )
+        throw Error('参数无效')
+      return ipcRenderer.invoke('rota', cmd, p, v, r)
+    },
+  ]),
+)
+contextBridge.exposeInMainWorld('rota', {
+  ...api,
+  onChange: (fn: typeof notify) => {
+    notify = fn
+  },
+})
