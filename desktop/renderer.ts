@@ -9,7 +9,10 @@ type Bot = {
   provider: string | null
   skill: boolean
 }
+type Source = { id: string; title: string; bot: string }
 type Task = {
+  discoveries: (Source & { impact: string; status: string; history: string[]; recurrences: string[] })[]
+  delivery: string | null
   roles: Record<string, 'lead' | 'assist'>
   id: string
   n: number
@@ -43,7 +46,14 @@ type View = {
   feed: Feed[]
   tasks: Task[]
   bots: Bot[]
-  proposals: { id: string; title: string; reason: string; bot: string; sample: Layout | null }[]
+  proposals: (Source & {
+    reason: string
+    sample: Layout | null
+    sources: (Source & { reason: string })[]
+    task: string | null
+    rev: number | null
+    state: string
+  })[]
   goals: { id: string; name: string; status: string }[]
   bot: boolean
   memories: MemoryItem[]
@@ -99,6 +109,8 @@ type Command =
   | 'memorySearch'
   | 'correct'
   | 'forget'
+  | 'finding'
+  | 'recurrence'
   | 'adopt'
   | 'dismiss'
   | 'pilot'
@@ -554,6 +566,25 @@ function paintFeed(reset = false) {
     }
     if (t.exercise !== null) panel.append(make('p', '演练只检查内置布局样例，不执行标题中的指令。'))
     if (['pending', 'ready'].includes(t.status)) controls.append(button('修改任务', () => edit(t)))
+    for (const source of t.discoveries ?? []) {
+      panel.append(make('p', source.bot + ' · ' + source.title + ' · ' + source.impact))
+      for (const record of source.recurrences) panel.append(make('small', record))
+      if (t.delivery && source.status === 'linked') {
+        const version = document.createElement('input')
+        version.placeholder = '模拟复发版本'
+        panel.append(
+          version,
+          button('仅记录模拟复发', () =>
+            action('recurrence', {
+              id: t.id,
+              proposal: source.id,
+              delivery: t.delivery,
+              version: version.value,
+            }),
+          ),
+        )
+      }
+    }
     if (t.scope) panel.append(make('p', t.scope))
     if (t.acceptance) panel.append(make('p', '验收条件 · ' + t.acceptance))
     if (t.status === 'pending') controls.append(op('列为待办', 'ready'))
@@ -590,14 +621,67 @@ function paintFeed(reset = false) {
     for (const x of data.proposals) {
       const panel = make('article', '', 'suggest'),
         buttons = make('div', '', 'row')
-      panel.append(make('small', x.bot + ' · 建议建卡'), make('h3', x.title), make('p', x.reason))
-      buttons.append(
-        button('采用', () => action('adopt', { id: x.id }), 'primary'),
-        button('忽略', () => action('dismiss', { id: x.id })),
+      const change = (op: string, extra: object = {}) => action('finding', { id: x.id, op, ...extra })
+      panel.append(
+        make('small', x.bot + (x.task ? ' · 建议关联' : ' · 建议建卡')),
+        make('h3', x.title),
+        make('p', x.reason),
       )
-      if (x.sample) {
-        panel.append(diagram(x.sample, '发现遮挡'))
-        buttons.prepend(button('采用为布局演练', () => action('adopt', { id: x.id, exercise: true })))
+      for (const source of x.sources) {
+        panel.append(
+          make('p', source.bot + ' · ' + source.title + ' · ' + source.reason),
+          button('拆开此来源', () => action('finding', { op: 'split', id: source.id })),
+        )
+      }
+      if (x.state === 'deferred') {
+        buttons.append(button('恢复暂缓提案', () => change('resume')))
+      } else {
+        if (x.task) {
+          const card = tasks.get(x.task)
+          if (card && card.rev === x.rev) {
+            panel.append(
+              button(numberOf(card.n) + ' · ' + card.title + ' · 修订 ' + x.rev, () => openCard(card)),
+            )
+            buttons.append(button('确认关联', () => action('adopt', { id: x.id }), 'primary'))
+          } else panel.append(make('p', '关联提案已过期，请重新选择原卡'))
+        } else {
+          buttons.append(button('采用', () => action('adopt', { id: x.id }), 'primary'))
+          if (x.sample) {
+            panel.append(diagram(x.sample, '发现遮挡'))
+            buttons.prepend(
+              button('采用为布局演练', () => action('adopt', { id: x.id, exercise: true })),
+            )
+          }
+        }
+        if (tasks.size) {
+          const picker = document.createElement('select')
+          picker.add(new Option('选择已有卡片', ''))
+          for (const card of tasks.values())
+            picker.add(new Option(numberOf(card.n) + ' · ' + card.title, card.id))
+          panel.append(
+            picker,
+            button('核对关联', () => {
+              const card = tasks.get(picker.value)
+              if (card) return change('link', { task: card.id, rev: card.rev })
+            }),
+          )
+        }
+        if (!x.task && !x.sources.length) {
+          const others = data.proposals.filter((y) => y.id !== x.id && y.state === 'open')
+          if (others.length) {
+            const picker = document.createElement('select')
+            picker.add(new Option('选择同因提案', ''))
+            for (const y of others) picker.add(new Option(y.bot + ' · ' + y.title, y.id))
+            panel.append(
+              picker,
+              button('归并到所选提案', () => picker.value && change('merge', { into: picker.value })),
+            )
+          }
+        }
+        buttons.append(
+          button('暂缓', () => change('defer')),
+          button('忽略', () => action('dismiss', { id: x.id })),
+        )
       }
       panel.append(buttons)
       feed.append(panel)
@@ -607,7 +691,11 @@ function paintFeed(reset = false) {
     if (t && x.target !== t.id) continue
     const a = make('article'),
       line = make('div', '', 'row'),
-      card = tasks.get(x.target)
+      card =
+        tasks.get(x.target) ??
+        (['proposal', 'linked', 'verified', 'finding', 'recurrence'].includes(x.type)
+          ? [...tasks.values()].find((c) => c.discoveries?.some((d) => d.history.includes(x.target)))
+          : undefined)
     line.append(
       make('small', card ? numberOf(card.n) : x.type === 'note' ? '项目讨论' : '项目动态'),
       make('div', '', 'spacer'),
@@ -615,6 +703,16 @@ function paintFeed(reset = false) {
     )
     a.dataset.event = String(x.id)
     a.append(line, make('p', x.text))
+    if (card && !t && card.id !== x.target) {
+      if (x.type === 'proposal') {
+        const source = card.discoveries.find((d) => d.history.includes(x.target))
+        a.append(
+          make('p', card.delivery ? '原卡已交付 · ' + card.delivery : '原卡进展 · ' + card.detail),
+        )
+        for (const record of source?.recurrences ?? []) a.append(make('small', record))
+      }
+      a.append(button('查看原卡', () => openCard(card)))
+    }
     if (x.type === 'note') {
       const evidence = make('small')
       a.append(

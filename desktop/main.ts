@@ -250,6 +250,8 @@ const commands = new Set([
   'memorySearch',
   'correct',
   'forget',
+  'finding',
+  'recurrence',
   'adopt',
   'dismiss',
   'pilot',

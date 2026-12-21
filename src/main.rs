@@ -17,6 +17,7 @@ mod analysis;
 mod board;
 mod bots;
 mod confirmation;
+mod discovery;
 mod flow;
 mod memory;
 mod policy;

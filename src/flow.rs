@@ -1099,7 +1099,21 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
         "update dependency set status='verified',evidence_id=?1,checked_rev=(select head_rev from task where task_id=?2) where prerequisite_id=?2",
         params![a, t],
     )?;
-    db.execute("insert into verification select ?1,?2,finding_id,?1,?3,'布局样例已复验','pass' from finding where task_id=?4",params![a,p,build,t])?;
+    db.execute("insert into verification select ?1||':'||finding_id,?2,finding_id,?1,?3,'布局样例已复验','pass' from finding where project_id=?2 and task_id=?4 and status in ('linked','attached')",params![a,p,build,t])?;
+    let sources = rows(
+        db,
+        "select json_object('key',q.proposal_id,'title',s.title) from verification v join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) where v.project_id=?1 and v.delivery_id=?2 and (s.state='accepted' or not exists(select 1 from proposal other where other.finding_id=q.finding_id and other.consumed_at is not null))",
+        params![p, a],
+    )?;
+    for source in sources.as_array().unwrap() {
+        let key = field(source, "key", 64)?;
+        let text = format!(
+            "{} · 样例复验通过 · 交付 {a} · 原提案 {key}",
+            field(source, "title", 512)?
+        );
+        board::emit(db, p, "verified", key, &text)?;
+        board::emit(db, p, "verified", t, &text)?;
+    }
     cleanup_permit(db, p, a, receipt)?;
     close(db, j)?;
     next(
@@ -1133,7 +1147,7 @@ pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
       left join test x using(candidate_id)
       left join merge_fact m using(candidate_id)
       left join delivery d using(candidate_id)
-      left join verification v using(delivery_id)
+      left join verification v on v.verification_id=(select min(verification_id) from verification where delivery_id=d.delivery_id)
       left join workspace w using(attempt_id)
       where o.project=?1 and o.task=?2 order by o.rowid desc limit 24",params![p,t])
 }
@@ -1843,6 +1857,79 @@ mod confirmation_tests {
             .clone();
         call(app, p, "ready", json!({"id":t,"rev":1}))?;
         Ok(t)
+    }
+    #[test]
+    fn p3_delivery_and_recurrence() -> Result<()> {
+        dependency_scenario(|app, p| {
+            call(app, p, "bot", json!({"enabled":true}))?;
+            let domain = call(app, p, "domain", json!({"name":"界面","purpose":"布局"}))?;
+            for (name, bot) in [
+                ("样例", json!("general")),
+                ("交叉核对", domain["id"].clone()),
+            ] {
+                call(app, p, "goal", json!({"text":name,"layout":true,"bot":bot}))?;
+            }
+            for _ in 0..2 {
+                let tx = app.db.transaction()?;
+                research::observe(&tx, now())?;
+                tx.commit()?;
+            }
+            let view = call(app, p, "read", json!({}))?;
+            let key = &view["proposals"][0]["id"];
+            let t = call(app, p, "adopt", json!({"id":key,"exercise":true}))?["id"].clone();
+            call(app, p, "ready", json!({"id":t,"rev":1}))?;
+            let delivery = simulate(app, p, &t)?;
+            let before = evidence(&app.db, p, t.as_str().unwrap())?;
+            assert_eq!(before.as_array().unwrap().len(), 1);
+            assert_eq!(before[0]["verification"], "布局样例已复验");
+            assert_eq!(count(&app.db, "select count(*) from verification"), 2);
+            let view = call(app, p, "read", json!({}))?;
+            assert_eq!(view["tasks"][0]["discoveries"].as_array().unwrap().len(), 2);
+            assert_eq!(view["tasks"][0]["delivery"], delivery);
+            for source in [key, &t] {
+                assert!(
+                    view["feed"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["target"] == *source && e["type"] == "verified")
+                );
+            }
+            assert!(
+                call(
+                    app,
+                    p,
+                    "recurrence",
+                    json!({"id":t,"proposal":key,"delivery":"旧交付","version":"v2"})
+                )
+                .is_err()
+            );
+            for version in ["v2", "v2", "v3"] {
+                call(
+                    app,
+                    p,
+                    "recurrence",
+                    json!({"id":t,"proposal":key,"delivery":delivery,"version":version}),
+                )?;
+            }
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from finding where status='recurrent'"
+                ),
+                2
+            );
+            assert_eq!(count(&app.db, "select count(*) from attempt"), 1);
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from task where status='delivered'"
+                ),
+                1
+            );
+            assert_eq!(evidence(&app.db, p, t.as_str().unwrap())?, before);
+            Ok(())
+        })
     }
     // 只提交模拟阶段回执，不启动写者或 Git。
     fn simulate(app: &mut App, p: &str, t: &V) -> Result<String> {

@@ -193,3 +193,32 @@ test('本地对照仅出提案，重启后撤销目标阻止旧提案采用', as
   a.deepEqual(end.tasks, [])
   await next.close()
 })
+
+test('P3 两个领域并发报告、拆开重合并和并发采用只产生一张待确认卡', async (t) => {
+  const folder = temp()
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  const c = await start(t, folder)
+  await c.project()
+  const bots = await Promise.all(
+    ['视觉', '交互'].map((name) => c.run('domain', { name, purpose: '核对布局' })),
+  )
+  await Promise.all(
+    bots.map(({ id }, i) => c.run('goal', { bot: id, text: '遮挡检查' + i, layout: true })),
+  )
+  const state = await c.until((v) => v.proposals.some((x) => x.sources.length === 1))
+  a.equal(state.proposals.length, 1)
+  const [main] = state.proposals
+  const [other] = main.sources
+  a.notEqual(main.bot, other.bot)
+  await c.run('finding', { op: 'split', id: other.id })
+  a.equal((await c.run('read')).proposals.length, 2)
+  await c.run('finding', { op: 'merge', id: other.id, into: main.id })
+  const replies = await Promise.allSettled([1, 2].map(() => c.run('adopt', { id: main.id })))
+  a.equal(replies.filter((r) => r.status === 'fulfilled').length, 1)
+  const view = await c.run('read')
+  a.equal(view.tasks.length, 1)
+  a.equal(view.tasks[0].discoveries.length, 2)
+  a.equal(view.tasks[0].attempt, null)
+  a.deepEqual(view.proposals, [])
+  await c.close()
+})

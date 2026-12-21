@@ -289,3 +289,23 @@ test('脚本启动前所有静态控件均已解析', () => {
   const script = html.indexOf('<script src="renderer.js"')
   assert.ok(script > html.lastIndexOf(' id="'))
 })
+
+test('P3 模拟页面按来源拆开，原卡修订变化后撤下确认关联入口', async () => {
+  const run = page({}, { replaceChildren() {}, append() {} })
+  run(`
+ const controls=new Map()
+ document.createElement=()=>({append(){},add(){},set textContent(text){controls.set(text,this)}})
+ feedAnchor=()=>({apply(){}})
+ const calls=[]
+ action=async(cmd,body)=>calls.push([cmd,body])
+ data={feed:[],proposals:[{id:'a',task:'t',rev:1,state:'open',sources:[{id:'b',title:'遮挡',bot:'交互'}]}]}
+ tasks.set('t',{id:'t',n:1,title:'原卡',rev:1})
+ paintFeed(true)
+ `)
+  await run("controls.get('拆开此来源').onclick()")
+  assert.equal(run('JSON.stringify(calls[0])'), JSON.stringify(['finding', { op: 'split', id: 'b' }]))
+  assert.ok(run("controls.has('确认关联')"))
+  run("tasks.get('t').rev=2; controls.clear(); paintFeed(true)")
+  assert.equal(run("controls.has('确认关联') || controls.has('采用')"), false)
+  assert.ok(run("controls.has('关联提案已过期，请重新选择原卡')"))
+})

@@ -132,13 +132,22 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     let tasks = rows(
         db,
         "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,
+        'delivery',(select delivery_id from current_delivery d where d.project_id=t.project_id and d.task_id=t.task_id),
+        'discoveries',(select json_group_array(json_object('id',q.proposal_id,'title',s.title,'bot',b.name,'impact',f.impact,'status',f.status,
+        'history',(select json_group_array(proposal_id) from proposal old where old.finding_id=f.finding_id),
+        'recurrences',(select json_group_array(impact) from finding x where x.project_id=t.project_id and x.status='recurrent' and x.task_id=t.task_id and x.fingerprint=f.finding_id)))
+        from finding f join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) join bot b on b.bot_id=q.bot_id
+        where f.project_id=t.project_id and f.task_id=t.task_id and (s.state='accepted' or f.status='attached')),
         'roles',(select json_group_object(bot_id,role) from bot_role where project_id=t.project_id and task_id=t.task_id and revision=t.head_rev and state='active'),
         'parent',(select parent_id from task_group where task_id=t.task_id and project_id=t.project_id),'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'exercise',(select protected from exercise e where e.task_id=t.task_id),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x join board_event using(project,seq) where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
         params![p, start],
     )?;
     let proposals = rows(
         db,
-        "select json_object('id',p.proposal_id,'title',s.title,'goal',g.label,'sample',json(g.fixture),'reason',f.impact,'bot',(select name from bot where bot_id=p.bot_id)) from proposal p join proposal_state s using(proposal_id) join finding f using(finding_id) join project_goal g on g.goal_id=p.goal_id and g.project=p.project_id and g.revision=p.goal_rev join goal y on y.project_id=p.project_id and y.goal_id=p.goal_id and y.revision=p.goal_rev where p.project_id=? and s.state='open' and y.state='confirmed' and (y.expires_at is null or y.expires_at>unixepoch('subsec')*1000)",
+        "select json_object('id',p.proposal_id,'title',s.title,'goal',g.label,'sample',json(g.fixture),'reason',f.impact,'state',f.status,'task',p.task_id,'rev',p.expected_rev,
+        'sources',(select json_group_array(json_object('id',a.proposal_id,'bot',b.name,'title',z.title,'reason',m.impact))
+        from finding m join proposal a using(project_id,finding_id) join proposal_state z using(proposal_id) join bot b on b.bot_id=a.bot_id
+        where m.project_id=p.project_id and m.fingerprint=f.finding_id and m.status='merged' and z.state='open'),'bot',(select name from bot where bot_id=p.bot_id)) from proposal p join proposal_state s using(proposal_id) join finding f using(finding_id) join project_goal g on g.goal_id=p.goal_id and g.project=p.project_id and g.revision=p.goal_rev join goal y on y.project_id=p.project_id and y.goal_id=p.goal_id and y.revision=p.goal_rev where p.project_id=? and s.state='open' and f.status in ('open','deferred') and y.state='confirmed' and (y.expires_at is null or y.expires_at>unixepoch('subsec')*1000)",
         [p],
     )?;
     let goals = rows(
@@ -390,6 +399,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             if cmd == "revokeGoal" {
                 if db.execute("update goal set state='revoked' where project_id=?1 and goal_id=?2 and state='confirmed'",params![p,g])?==0 {return Err("目标已撤销".into())}
                 db.execute("update schedule set state='revoked' where project_id=?1 and goal_id=?2 and state='pending'",params![p,g])?;
+                discovery::expire(db, p, g, now())?;
                 emit(db, p, cmd, g, "已撤销目标，停止复查")?;
             } else {
                 if control(db,p)?.2 || !db.query_row("select exists(select 1 from goal g join live_bot_context using(project_id,bot_id,scope_rev)
@@ -415,11 +425,11 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             };
             let g = id();
             if db.query_row(
-                "select exists(select 1 from project_goal x join goal y on y.goal_id=x.goal_id and y.project_id=x.project and y.revision=x.revision where x.project=?1 and x.label=?2 and y.state='confirmed' and (y.expires_at is null or y.expires_at>unixepoch('subsec')*1000))",
-                params![p, title],
+                "select exists(select 1 from project_goal x join goal y on y.goal_id=x.goal_id and y.project_id=x.project and y.revision=x.revision where x.project=?1 and x.label=?2 and y.bot_id=?3 and y.state='confirmed' and (y.expires_at is null or y.expires_at>unixepoch('subsec')*1000))",
+                params![p, title,bot],
                 |r| r.get::<_, bool>(0),
             )? {
-                return Err("项目已跟踪这个目标".into());
+                return Err("此 Bot 已跟踪这个目标".into());
             }
             db.execute(
                 "insert into goal values(?1,?2,1,?4,1,?3,'local',null,'confirmed')",
@@ -432,15 +442,20 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             result["id"] = json!(g);
             emit(db, p, "goal", &g, &format!("已确认目标 · {title}"))?;
         }
+        "finding" => result["id"] = json!(discovery::change(db, p, b)?),
+        "recurrence" => result["id"] = json!(discovery::recur(db, p, b)?),
         "adopt" | "dismiss" => {
             let key = field(b, "id", 64)?;
-            let (title,goal,finding):(String,String,String)=db.query_row("select s.title,p.goal_id,p.finding_id from proposal p join proposal_state s using(proposal_id) where p.project_id=?1 and p.proposal_id=?2 and s.state='open'",params![p,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            let (title,goal,finding,target):(String,String,String,Option<String>)=db.query_row("select s.title,p.goal_id,p.finding_id,p.task_id from proposal p join proposal_state s using(proposal_id) join finding f using(project_id,finding_id) where p.project_id=?1 and p.proposal_id=?2 and s.state='open' and f.status='open'",params![p,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?.ok_or("提案已处理或过期，请刷新")?;
             if cmd == "adopt" {
-                if control(db,p)?.2 || !db.query_row("select exists(select 1 from proposal q join live_bot_context l using(project_id,bot_id,scope_rev) join goal g using(project_id,goal_id,bot_id) where q.proposal_id=?1 and q.project_id=?2 and g.revision=q.goal_rev and g.state='confirmed' and (g.expires_at is null or g.expires_at>?3))",params![key,p,now()],|r|r.get::<_,bool>(0))?{
-                    return Err("项目、目标或 Bot 已暂停，请恢复后重新核对".into());
-                }
-                if db.query_row("select exists(select 1 from task t join revision r using(project_id,task_id) where t.project_id=?1 and t.head_rev=r.revision and (r.title=?2 or r.goal_id=?3))",params![p,title,goal],|r|r.get::<_,bool>(0))?{
-                    return Err("已有同名任务或关联任务，可忽略旧提案".into());
+                discovery::active(db, p, key)?;
+                if target.is_some(){
+                    if b["exercise"]==true || !db.query_row("select exists(select 1 from proposal join task using(project_id,task_id) where project_id=?1 and proposal_id=?2 and head_rev=expected_rev)",params![p,key],|r|r.get::<_,bool>(0))?{
+                        return Err("关联提案过期，请重新核对原卡修订".into());
+                    }
+                }else if db.query_row("select exists(select 1 from revision r join proposal q on q.project_id=r.project_id join finding f using(finding_id)
+                join proposal_state s using(proposal_id) where r.project_id=?1 and (f.finding_id=?2 or (f.fingerprint=?2 and f.status='merged')) and s.state='open' and (r.title=s.title or r.goal_id=q.goal_id))",params![p,finding],|r|r.get::<_,bool>(0))?{
+                    return Err("已有同名任务或关联任务，请核对原卡".into());
                 }
                 let d = id();
                 db.execute("insert into decision(decision_id,actor_id,project_id,action,target_digest,expiry,uses) values(?1,'local',?2,'adopt',?3,?4,1)",params![d,p,key,now()+60000])?;
@@ -448,21 +463,22 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                     "insert into decision_use values(?1,1,?2,?3,'adopt',null,?4,?5)",
                     params![d, receipt, p, key, now()],
                 )?;
-                let t = create(
-                    db,
-                    p,
-                    &json!({"title":title,"acceptance":"按原目标复查","exercise":b["exercise"],"protected":b["protected"]}),
-                    Some(key),
-                    Some(&goal),
-                )?;
+                let t = if let Some(t) = target {
+                    t
+                } else {
+                    create(
+                        db,
+                        p,
+                        &json!({"title":title,"acceptance":"按原目标复查","exercise":b["exercise"],"protected":b["protected"]}),
+                        Some(key),
+                        Some(&goal),
+                    )?
+                };
                 db.execute("update proposal set adopter='local',task_id=?1,decision_id=?2,consumed_at=?3 where proposal_id=?4",params![t,d,now(),key])?;
-                db.execute(
-                    "update finding set task_id=?1,status='linked' where finding_id=?2",
-                    params![t, finding],
-                )?;
+                discovery::resolve(db, p, &finding, Some(&t))?;
                 result["id"] = json!(t);
             } else {
-                emit(db, p, "dismiss", key, "已忽略提案")?
+                discovery::resolve(db, p, &finding, None)?
             }
             db.execute(
                 "update proposal_state set state=?1 where proposal_id=?2",

@@ -48,6 +48,7 @@ pub fn observe(db: &Db, at: i64) -> Result<()> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (p, g) in expired {
+        discovery::expire(db, &p, &g, at)?;
         emit(db, &p, "research", &g, "计划或目标已失效，停止复查")?;
     }
     let mut stmt=db.prepare_cached("select s.plan_id,s.window_id,s.project_id,s.goal_id,x.label,x.fixture,
@@ -107,7 +108,7 @@ fn check(db: &Db, s: &Plan, at: i64) -> Result<bool> {
         when a.kind='remember' and exists(select 1 from current_memory m where m.scope=?1 and m.memory_id=a.subject) then '知识变化'
         when exists(select 1 from task t join revision r using(project_id,task_id)
           where t.project_id=?1 and t.task_id=a.subject and t.head_rev=r.revision
-          and (r.goal_id=?2 or r.title=?3 or t.task_id in (
+          and (r.goal_id=?2 or r.title=?3 or exists(select 1 from proposal q join finding f using(project_id,finding_id) where q.project_id=t.project_id and q.goal_id=?2 and f.task_id=t.task_id) or t.task_id in (
             select json_extract(value,'$.id') from json_each(?5)))) then '任务事件' end reason
         from activity a where a.project=?1 and a.seq>?4 and a.kind in ('goal','reviewGoal','remember','pending','ready','delivered','failed','blocked','cleanup')
         and a.seq>=(select min(seq) from activity where project=?1 and subject=?2 and kind='goal')
@@ -174,7 +175,7 @@ fn check(db: &Db, s: &Plan, at: i64) -> Result<bool> {
     }
     let cards=rows(db,"select json_object('id',t.task_id,'rev',t.head_rev,'status',t.status,'delivery',v.delivery_id,'acceptance',trim(r.acceptance)<>'')
         from task t join revision r using(project_id,task_id) left join current_delivery v using(project_id,task_id,head_rev) where t.project_id=?1 and t.head_rev=r.revision
-        and (r.goal_id=?2 or r.title=?3) order by (r.goal_id=?2) desc,t.display_no limit 2",params![p,g,s.title])?;
+        and (r.goal_id=?2 or r.title=?3 or exists(select 1 from proposal q join finding f using(project_id,finding_id) where q.project_id=t.project_id and q.goal_id=?2 and f.task_id=t.task_id)) order by (r.goal_id=?2) desc,t.display_no limit 2",params![p,g,s.title])?;
     let target = cards[0]["id"].as_str();
     let gap = if !cards[1].is_null() {
         "多张卡匹配，先核对重复或冲突的验收条件"
@@ -257,20 +258,13 @@ fn propose(db: &Db, s: &Plan, impact: &str) -> Result<()> {
     )? {
         return Ok(());
     }
-    let f = id();
-    let key = id();
-    db.execute("insert into finding select ?1,project_id,bot_id,null,?2,null,?3,'open' from goal where goal_id=?4 and project_id=?5 and revision=?6",params![f,hash(&s.goal),impact,s.goal,s.project,s.revision])?;
-    db.execute("insert into proposal(proposal_id,project_id,finding_id,bot_id,scope_rev,goal_id,goal_rev)
-        select ?1,project_id,?2,bot_id,scope_rev,goal_id,revision from goal where project_id=?3 and goal_id=?4 and revision=?5",params![key,f,s.project,s.goal,s.revision])?;
-    db.execute(
-        "insert into proposal_state values(?1,?2,'open')",
-        params![key, s.title],
-    )?;
-    emit(
+    discovery::report(
         db,
         &s.project,
-        "proposal",
-        &key,
-        &format!("发现目标缺口 · {}", s.title),
+        &s.goal,
+        s.revision,
+        &s.title,
+        s.fixture.as_deref(),
+        impact,
     )
 }

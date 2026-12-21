@@ -319,3 +319,176 @@ fn project_budget_is_scoped_after_restart() -> Result<()> {
     idle(&mut app, at + DAY)?;
     Ok(())
 }
+
+#[test]
+fn p3_cross_bot() -> Result<()> {
+    let (_dir, mut app, p) = setup()?;
+    let bot = call(
+        &mut app,
+        &p,
+        "domain",
+        json!({"name":"视觉","purpose":"核对布局"}),
+    )?;
+    for (name, owner) in [
+        ("检查连线", json!("general")),
+        ("复查遮挡", bot["id"].clone()),
+    ] {
+        call(
+            &mut app,
+            &p,
+            "goal",
+            json!({"text":name,"bot":owner,"layout":true}),
+        )?;
+    }
+    app.tick()?;
+    app.tick()?;
+    let view = call(&mut app, &p, "read", json!({}))?;
+    assert_eq!(view["proposals"].as_array().unwrap().len(), 1);
+    let main = &view["proposals"][0];
+    let source = &main["sources"][0];
+    assert_ne!(source["bot"], main["bot"]);
+    assert_eq!(count(&app, "finding where status='open'"), 1);
+    assert!(call(&mut app, &p, "adopt", json!({"id":source["id"]})).is_err());
+    call(
+        &mut app,
+        &p,
+        "finding",
+        json!({"id":source["id"],"op":"split"}),
+    )?;
+    assert_eq!(count(&app, "finding where status='open'"), 2);
+    assert!(
+        call(
+            &mut app,
+            &p,
+            "finding",
+            json!({"id":source["id"],"op":"split"})
+        )
+        .is_err()
+    );
+    call(
+        &mut app,
+        &p,
+        "finding",
+        json!({"id":source["id"],"op":"merge","into":main["id"]}),
+    )?;
+    call(
+        &mut app,
+        &p,
+        "finding",
+        json!({"id":main["id"],"op":"defer"}),
+    )?;
+    assert!(call(&mut app, &p, "adopt", json!({"id":main["id"]})).is_err());
+    call(
+        &mut app,
+        &p,
+        "finding",
+        json!({"id":main["id"],"op":"resume"}),
+    )?;
+    let goal = view["goals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["name"] == main["title"])
+        .unwrap();
+    call(&mut app, &p, "revokeGoal", json!({"id":goal["id"]}))?;
+    let current = call(&mut app, &p, "read", json!({}))?;
+    assert_eq!(current["proposals"][0]["id"], source["id"]);
+    call(&mut app, &p, "dismiss", json!({"id":source["id"]}))?;
+    assert_eq!(count(&app, "finding where status='ignored'"), 1);
+    assert_eq!(count(&app, "task"), 0);
+    Ok(())
+}
+
+#[test]
+fn p3_link_revision_and_retry() -> Result<()> {
+    let (dir, mut app, p) = setup()?;
+    call(&mut app, &p, "goal", json!({"text":"原题"}))?;
+    app.tick()?;
+    let key = call(&mut app, &p, "read", json!({}))?["proposals"][0]["id"].clone();
+    let t = call(&mut app, &p, "create", json!({"title":"原题"}))?["id"].clone();
+    assert!(call(&mut app, &p, "adopt", json!({"id":key})).is_err());
+    let link = call(
+        &mut app,
+        &p,
+        "finding",
+        json!({"id":key,"op":"link","task":t,"rev":1}),
+    )?;
+    assert!(call(&mut app, &p, "adopt", json!({"id":key})).is_err());
+    call(
+        &mut app,
+        &p,
+        "edit",
+        json!({"id":t,"rev":1,"title":"人工修订"}),
+    )?;
+    assert!(
+        call(&mut app, &p, "adopt", json!({"id":link["id"]}))
+            .unwrap_err()
+            .to_string()
+            .contains("过期")
+    );
+    let fresh = call(
+        &mut app,
+        &p,
+        "finding",
+        json!({"id":link["id"],"op":"link","task":t,"rev":2}),
+    )?;
+    let request = json!({"cmd":"adopt","project":p,"body":{"id":fresh["id"]},"request":id()});
+    let first = app.call(&request)?;
+    assert_eq!(first["id"], t);
+    drop(app);
+    let mut app = App::open(dir.0.clone())?;
+    assert_eq!(app.call(&request)?, first);
+    assert!(call(&mut app, &p, "adopt", request["body"].clone()).is_err());
+    assert_eq!(count(&app, "decision_use where action='adopt'"), 1);
+    assert_eq!(count(&app, "task"), 1);
+    assert_eq!(count(&app, "attempt"), 0);
+    let view = call(&mut app, &p, "read", json!({}))?;
+    assert_eq!(view["tasks"][0]["title"], "人工修订");
+    assert_eq!(view["tasks"][0]["rev"], 2);
+    Ok(())
+}
+
+#[test]
+fn p3_scope_and_revoked_source_rollback() -> Result<()> {
+    let (_dir, mut app, p) = setup()?;
+    let q = call(&mut app, "global", "project", json!({"name":"另一项目"}))?["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(&mut app, &q, "bot", json!({"enabled":true}))?;
+    for project in [&p, &q] {
+        call(&mut app, project, "goal", json!({"text":"同一缺口"}))?;
+        app.tick()?;
+    }
+    let other = call(&mut app, &q, "read", json!({}))?["proposals"][0]["id"].clone();
+    let bot = call(
+        &mut app,
+        &p,
+        "domain",
+        json!({"name":"审阅","purpose":"核对"}),
+    )?["id"]
+        .clone();
+    call(&mut app, &p, "goal", json!({"text":"同一缺口","bot":bot}))?;
+    app.tick()?;
+    let view = call(&mut app, &p, "read", json!({}))?;
+    let main = &view["proposals"][0];
+    assert_eq!(main["sources"][0]["bot"], "审阅");
+    assert!(
+        call(
+            &mut app,
+            &q,
+            "finding",
+            json!({"id":other,"op":"merge","into":main["id"]})
+        )
+        .is_err()
+    );
+    call(&mut app, &p, "bot", json!({"id":bot,"enabled":false}))?;
+    assert!(call(&mut app, &p, "adopt", json!({"id":main["id"]})).is_err());
+    assert_eq!(count(&app, "task"), 0);
+    assert_eq!(count(&app, "proposal where consumed_at is not null"), 0);
+    assert_eq!(count(&app, "decision_use where action='adopt'"), 0);
+    assert_eq!(count(&app, "activity where kind='linked'"), 0);
+    call(&mut app, &q, "adopt", json!({"id":other}))?;
+    assert_eq!(count(&app, "task"), 1);
+    Ok(())
+}

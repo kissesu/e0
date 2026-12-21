@@ -54,6 +54,8 @@ const actions = [
   'memorySearch',
   'correct',
   'forget',
+  'finding',
+  'recurrence',
   'adopt',
   'dismiss',
   'pilot',
