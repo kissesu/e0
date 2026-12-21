@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 
 // 加载实际桥与主进程处理器，替换窗口、原生对话框和套接字边界。
-function harness() {
+function harness(vision) {
   let handle, api
   const stream = { messages: [], states: [], ports: [] }
   const calls = [],
@@ -53,10 +53,14 @@ function harness() {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText
     vm.runInNewContext(js + extra, {
-      require: (k) => (k === 'electron' ? electron : require(k)),
+      require: (k) => {
+        if (k === './vision') return vision
+        if (k === 'node:fs' && vision) return { ...fs, mkdtempSync: () => '/模拟' }
+        return k === 'electron' ? electron : require(k)
+      },
       __dirname: __dirname + '/../desktop',
       exports: {},
-      process: { argv: [] },
+      process: { argv: vision ? ['--isolated'] : [] },
       crypto,
       Buffer,
       sender,
@@ -79,6 +83,7 @@ function harness() {
  win={webContents:sender}; selected='p'; port={close(){}};auth={owner:'owner'};
  stream.commit=committed
  call=async (...args)=>{calls.push(args);
+ if(args[0]==='vision'&&args[4]?.ticket)return {grant:'内部授权'}
  if(args[0]==='projects')return {projects:[{id:'p'}]}
  if(args[0]==='read')return {project:'p',cursor:'c'}
  return args[4]?.preview? {ticket:'private',detail:'项目甲 任务乙',permitMessage:stream.permitMessage}:{receipt:'ok'}}
@@ -266,5 +271,50 @@ test('仓库与工作树确认禁止页面指定基线、写入位置或跨项�
     dialogs.at(-1).resolve({ response: 2 })
     await result
     assert.equal(calls.at(-1)[4].ticket, 'private')
+  }
+})
+
+test('W7 仅隔离原卡原生许可可采集一次，窗口接管撤销授权，不向页面暴露回执入口', async () => {
+  const body = { ...target, delivery: null }
+  await assert.rejects(harness().api.vision('p', body))
+  let opened = 0,
+    closed = 0,
+    taken = false
+  const { api, calls, dialogs } = harness({
+    openExercise: async () => {
+      opened++
+      return {
+        win: { id: 7, isDestroyed: () => false, destroy: () => closed++ },
+        revoke() {},
+        grant: async (first) => {
+          assert.equal(first, true)
+          return 4
+        },
+        capture: async (token) => {
+          assert.equal(token, 4)
+          if (taken) throw Error('接管')
+          return { window: 7, time: Date.now(), stamp: '区域', upperCovered: true, lowerCovered: false }
+        },
+      }
+    },
+  })
+  assert.equal(api.visionFrame, undefined)
+  assert.equal(api.visionStop, undefined)
+  await assert.rejects(api.vision('p', { ...body, window: 5 }))
+  for (const response of [0, 2, 2]) {
+    const result = api.vision('p', body)
+    await nextTurn()
+    dialogs.at(-1).resolve({ response })
+    if (!response) {
+      await assert.rejects(result)
+      assert.equal(opened, 0)
+      continue
+    }
+    if (taken) await assert.rejects(result, /接管/)
+    else assert.equal((await result).grant, undefined)
+    assert.equal(calls.at(-1)[0], taken ? 'visionStop' : 'visionFrame')
+    assert.equal(calls.at(-1)[2].grant, '内部授权')
+    assert.equal(opened, closed)
+    taken = true
   }
 })

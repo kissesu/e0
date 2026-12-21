@@ -6,7 +6,7 @@ pub struct Pending(HashMap<String, (Instant, String)>);
 
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
-        "reviewTask" | "executeTask" | "bindRepository" | "prepareTask" => true,
+        "vision" | "reviewTask" | "executeTask" | "bindRepository" | "prepareTask" => true,
         "pilot" => b["enabled"] == true,
         "pause" => b["enabled"] == false,
         "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
@@ -59,6 +59,9 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         return Err("任务修订已变化".into());
     }
     out += &format!("\n任务 {title:?}（{task}）修订 {head} · {stage}");
+    if cmd == "vision" {
+        return Ok(format!("{out}\n{}", vision::detail(db, p, b)?));
+    }
     if cmd == "reviewTask" {
         let plan = flow::review::plan(db, root, p, b)?;
         return Ok(format!(

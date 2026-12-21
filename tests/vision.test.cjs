@@ -174,3 +174,14 @@ test('P4 等待绘制时失焦或接管不能签发授权', async () => {
   f.page.executeJavaScript = execute
   assert.equal((await capture(await grant())).lowerCovered, false)
 })
+test('W7 原生确认后等待服务授权期间失焦或接管，恢复焦点也不采集', async () => {
+  for (const event of ['blur', 'before-input-event']) {
+    const f = fixture()
+    const { win, grant } = await f.openExercise()
+    if (event === 'blur') win.emit(event)
+    else f.page.emit(event)
+    win.emit('focus')
+    await assert.rejects(grant(true), /已变化/)
+    assert.equal(f.calls(), 0)
+  }
+})

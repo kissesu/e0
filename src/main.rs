@@ -27,6 +27,7 @@ mod research;
 mod session;
 mod storage;
 mod submission;
+mod vision;
 mod workspace;
 pub use workspace::managed::ManagedTurn;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -71,6 +72,7 @@ impl Drop for InstanceLock {
 }
 
 struct App {
+    vision: Option<vision::Grant>,
     pending: confirmation::Pending,
     owner: String,
     runner: Option<analysis::Runner>,
@@ -151,6 +153,7 @@ impl App {
         tx.execute_batch("insert into control select project_id,control_rev+1,0,paused,'local' from control c where pilot_enabled=1 and control_rev=(select max(control_rev) from control where project_id=c.project_id)")?;
         tx.commit()?;
         let mut app = Self {
+            vision: None,
             pending: Default::default(),
             owner: id(),
             runner: None,
@@ -254,6 +257,15 @@ impl App {
             None
         };
         let body = confirmed.as_ref().unwrap_or(body);
+        if matches!(cmd, "vision" | "visionFrame" | "visionStop") {
+            if self.root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
+            {
+                return Err("画面验证仅限隔离实例".into());
+            }
+            if !preview {
+                return self.vision(p, cmd, body, &v["window"]);
+            }
+        }
         let target = if cmd == "queueMessage" {
             format!("queueMessage:{}", field(body, "session", 64)?)
         } else {
@@ -412,7 +424,8 @@ fn frame(s: &mut UnixStream) -> Result<V> {
 }
 // 只调整已到达请求的顺序，不打断在途事务，也不等待凑批。
 fn urgent(v: &V) -> bool {
-    v["cmd"] == "pilot" && v["body"]["enabled"] == false
+    v["cmd"] == "visionStop"
+        || v["cmd"] == "pilot" && v["body"]["enabled"] == false
         || v["cmd"] == "cancel"
         || v["cmd"] == "interrupt"
         || v["cmd"] == "pause" && v["body"]["enabled"] == true
@@ -551,7 +564,7 @@ fn main() -> Result<()> {
                             "read" | "ackBoard" | "history" | "evidence" | "projects" | "draft"
                             | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
                             | "profile" | "forget" | "memoryPolicy" | "memorySearch" | "lesson"
-                            | "maintenance",
+                            | "maintenance" | "vision" | "visionFrame" | "visionStop",
                         ) => {}
                         Some(cmd) if session::handles(cmd) => {}
                         _ => schedule = true,

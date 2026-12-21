@@ -1345,6 +1345,7 @@ fn deliver(db: &Db, j: &Job, r: &V, build: &str, receipt: &str) -> Result<()> {
 pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
     rows(db, "select json_object('revision',a.revision,'mode',a.mode,'stage',o.stage,
       'base',c.base_ref,'head',c.head_ref,'scope',c.scope,'review',r.verdict,
+      'vision',(select summary from activity where project=a.project_id and subject=c.candidate_id and kind='vision' order by seq desc limit 1),
       'textEvidence',case when c.policy_id='ordinary' and x.result is not null then json(o.result) end,
       'reviewProof',case when c.policy_id='ordinary' then json(r.model_proof) end,
       'issue',(select case when c.policy_id='ordinary' then evidence_ref else severity end from review_issue where review_id=r.review_id and ordinal=1),
@@ -1863,6 +1864,58 @@ mod confirmation_tests {
         }
         Ok(())
     }
+    fn window_grant(app: &mut App, p: &str, target: &V) -> Result<V> {
+        let mut v =
+            json!({"project":p,"cmd":"vision","body":target,"request":id(),"preview":app.owner});
+        let ticket = app.call(&v)?["ticket"].clone();
+        v.as_object_mut().unwrap().remove("preview");
+        v["ticket"] = ticket;
+        v["window"] = json!(7);
+        app.call(&v)
+    }
+    fn window_frame(g: V) -> V {
+        json!({"grant":g["grant"],"window":7,"time":now(),"stamp":"区域","upperCovered":true,"lowerCovered":false})
+    }
+    #[test]
+    fn w7_window() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let t = f1_candidate(app, p)?;
+            let j = jobs(&app.db)?.remove(0);
+            let target = json!({"id":t,"rev":1,"attempt":j.a,"candidate":j.c,"delivery":null});
+            assert!(call(app, p, "vision", target.clone()).is_err());
+            let grant = |app: &mut App| window_grant(app, p, &target);
+            let frame = window_frame;
+            let mut wrong = frame(grant(app)?);
+            wrong["window"] = json!(8);
+            assert!(call(app, p, "visionFrame", wrong).is_err());
+            let mut old = frame(grant(app)?);
+            old["time"] = json!(now() - 60000);
+            assert!(call(app, p, "visionFrame", old).is_err());
+            let stopped = frame(grant(app)?);
+            call(app, p, "visionStop", json!({"grant":stopped["grant"]}))?;
+            assert!(call(app, p, "visionFrame", stopped).is_err());
+            let valid = frame(grant(app)?);
+            call(app, p, "visionFrame", valid.clone())?;
+            assert!(call(app, p, "visionFrame", valid).is_err());
+            let record = evidence(&app.db, p, t.as_str().unwrap())?;
+            assert!(record[0]["vision"].as_str().unwrap().contains("下线正常"));
+            assert_eq!(jobs(&app.db)?[0].stage, "review");
+            let late = frame(grant(app)?);
+            apply(
+                &app.db,
+                &j,
+                &json!({"base":"base","head":"head","files":1,"verdict":"pass"}),
+                &app.build,
+            )?;
+            assert!(call(app, p, "visionFrame", late).is_err());
+            let paused = frame(grant(app)?);
+            call(app, p, "pause", json!({"rev":1,"enabled":true}))?;
+            assert!(call(app, p, "visionFrame", paused).is_err());
+            assert!(grant(app).is_err());
+            Ok(())
+        })
+    }
+
     #[test]
     fn p4_repair_limit_and_late_review() -> Result<()> {
         dependency_scenario(|app, p| {
@@ -1872,6 +1925,9 @@ mod confirmation_tests {
             for rev in 1..=3 {
                 let review = jobs(&app.db)?.remove(0);
                 assert_eq!(review.stage, "review");
+                let target = json!({"id":t,"rev":rev,"attempt":review.a,"candidate":review.c,"delivery":null});
+                let frame = window_frame(window_grant(app, p, &target)?);
+                call(app, p, "visionFrame", frame)?;
                 if rev > 1 {
                     assert_ne!(first.c, review.c);
                     apply(&app.db, &first, &pass, &app.build)?;
@@ -2191,7 +2247,19 @@ mod confirmation_tests {
             );
             app.db
                 .execute_batch("rollback to ordinary_report; release ordinary_report")?;
+            let target =
+                json!({"id":t,"rev":1,"attempt":null,"candidate":null,"delivery":delivery});
+            let frame = window_frame(window_grant(app, p, &target)?);
+            call(app, p, "visionFrame", frame)?;
             let before = evidence(&app.db, p, t.as_str().unwrap())?;
+            assert!(before[0]["vision"].as_str().unwrap().contains("上线遮挡"));
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from activity where kind='vision' and subject in (select proposal_id from proposal)"
+                ),
+                2
+            );
             assert_eq!(before.as_array().unwrap().len(), 1);
             assert_eq!(before[0]["verification"], "布局样例已复验");
             assert_eq!(before[0]["effect"], "生效版本效果待验证");
@@ -2199,6 +2267,9 @@ mod confirmation_tests {
             let view = call(app, p, "read", json!({}))?;
             assert_eq!(view["tasks"][0]["discoveries"].as_array().unwrap().len(), 2);
             assert_eq!(view["tasks"][0]["delivery"], delivery);
+            for source in view["tasks"][0]["discoveries"].as_array().unwrap() {
+                assert_eq!(source["vision"], before[0]["vision"]);
+            }
             for source in [key, &t] {
                 assert!(
                     view["feed"]

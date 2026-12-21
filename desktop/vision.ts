@@ -106,7 +106,8 @@ export async function openExercise() {
   return {
     win,
     revoke,
-    async grant() {
+    async grant(firstOnly = false) {
+      if (firstOnly && epoch !== 0) throw Error('测试窗口已变化，请重新发起')
       revoke()
       previous = ''
       granted = true
@@ -137,6 +138,7 @@ export async function openExercise() {
         const { area, stamp } = await geometry(token)
         check(token)
         if (previous !== stamp) throw Error('画面已改变，请重新授权')
+        const time = Date.now()
         const frame = await page.capturePage(area)
         if ((await geometry(token)).stamp !== stamp) throw Error('画面已改变')
         check(token)
@@ -145,7 +147,7 @@ export async function openExercise() {
         const { width, height } = frame.getSize(scale)
         const result = inspectLines(frame.toBitmap({ scaleFactor: scale }), width, height)
         // 回放只返回冻结的观察记录，不暴露执行动作。
-        return Object.freeze({ window: win.id, time: Date.now(), stamp, ...result })
+        return Object.freeze({ window: win.id, time, stamp, ...result })
       } catch (e) {
         // 即使画面恢复原尺寸，也不能复用失配的授权或影响并发的新授权。
         if (token === epoch) revoke()

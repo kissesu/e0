@@ -581,3 +581,39 @@ test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { 
   await app.evaluate(() => globalThis.exercise.win.destroy())
   await assert.rejects(capture(closing), /失效/)
 })
+
+test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-w7-'))
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    timeout: 14000,
+  })
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async (_, options) => ({
+      response: options.detail?.includes('连线区域一次') ? 2 : 0,
+    })
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(8500)
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  await page.getByText('本机服务已连接').waitFor()
+  await page.fill('#name', '画面演练')
+  await click('创建项目')
+  await page.getByPlaceholder('输入任务标题').waitFor()
+  await page.fill('#text', '隔离观察')
+  await click('创建任务')
+  await page.locator('.card').click()
+  await click('授权验证隔离样例画面')
+  await page.getByText('隔离样例画面 · 上线遮挡 · 下线正常').waitFor()
+})

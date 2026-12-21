@@ -62,7 +62,9 @@ function flush() {
   arm()
   port.postMessage({ project: selected })
 }
+let stopVision: (() => void) | undefined
 function closeStream() {
+  stopVision?.()
   clearTimeout(deadline)
   deadline = undefined
   pending = undefined
@@ -195,7 +197,7 @@ function call(
   project: string,
   body: unknown,
   request: string,
-  proof: { preview?: string; ticket?: string } = {},
+  proof: { preview?: string; ticket?: string; window?: number } = {},
 ): Promise<unknown> {
   const credentials = auth
   if (!credentials) throw Error('服务正在连接，请稍后重试')
@@ -280,6 +282,7 @@ const commands = new Set([
   'correct',
   'forget',
   'finding',
+  'vision',
   'recurrence',
   'adopt',
   'dismiss',
@@ -305,6 +308,7 @@ const commands = new Set([
   'saveDraft',
 ])
 const effects = new Map([
+  ['vision', '允许一次隔离样例画面验证并回写原卡、关联发现和候选？'],
   ['bindRepository', '将项目绑定到此临时仓库与当前提交'],
   ['reviewTask', '发送候选差异至独立模型，只读复核，通过后进行文本测试'],
   ['executeTask', '发送任务至所选模型，仅允许一次文本追加并生成候选，不合入'],
@@ -406,6 +410,8 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       if (g === generation) pulling = false
     }
   }
+  if (cmd === 'vision' && !isolated) throw Error('仅限隔离测试窗口')
+  if (cmd === 'pause' && body.enabled === true) stopVision?.()
   const effect = effects.get(cmd)
   let proof = {}
   if (
@@ -418,27 +424,29 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       frame = e.senderFrame
     if (!credentials?.owner || confirming) throw Error('服务未连接或已有待确认操作')
     const allowed =
-      cmd === 'bindRepository'
-        ? ['path']
-        : cmd === 'reviewTask'
-          ? ['id', 'rev', 'attempt', 'candidate', 'provider', 'model']
-          : cmd === 'executeTask'
-            ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source', 'citation']
-            : cmd === 'prepareTask'
-              ? ['id', 'rev']
-              : ['pilot', 'pause'].includes(cmd)
-                ? ['enabled', 'rev']
-                : cmd === 'ask'
-                  ? ['id', 'rev', 'provider', 'model', 'question']
-                  : cmd === 'reviseQuestion'
-                    ? ['id', 'messageRev', 'question']
-                    : cmd === 'lesson'
-                      ? ['id', 'head', 'op', 'target']
-                      : cmd === 'correct'
-                        ? ['id', 'text']
-                        : cmd === 'forget'
-                          ? ['id', 'kind']
-                          : ['id', 'rev', 'attempt', 'candidate']
+      cmd === 'vision'
+        ? ['id', 'rev', 'attempt', 'candidate', 'delivery']
+        : cmd === 'bindRepository'
+          ? ['path']
+          : cmd === 'reviewTask'
+            ? ['id', 'rev', 'attempt', 'candidate', 'provider', 'model']
+            : cmd === 'executeTask'
+              ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source', 'citation']
+              : cmd === 'prepareTask'
+                ? ['id', 'rev']
+                : ['pilot', 'pause'].includes(cmd)
+                  ? ['enabled', 'rev']
+                  : cmd === 'ask'
+                    ? ['id', 'rev', 'provider', 'model', 'question']
+                    : cmd === 'reviseQuestion'
+                      ? ['id', 'messageRev', 'question']
+                      : cmd === 'lesson'
+                        ? ['id', 'head', 'op', 'target']
+                        : cmd === 'correct'
+                          ? ['id', 'text']
+                          : cmd === 'forget'
+                            ? ['id', 'kind']
+                            : ['id', 'rev', 'attempt', 'candidate']
     if (Object.keys(body).some((k) => !allowed.includes(k))) throw Error('确认参数无效')
     function checkWindow() {
       if (
@@ -472,6 +480,42 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       checkWindow()
       if (choice.response !== 2) throw Error(choice.response === 0 ? '已拒绝操作' : '已暂缓操作')
       proof = { ticket: preview.ticket }
+      if (cmd === 'vision') {
+        const { openExercise } = await import('./vision')
+        checkWindow()
+        const test = await openExercise()
+        let grant: string | undefined
+        const stop = () => {
+          test.revoke()
+          if (!test.win.isDestroyed()) test.win.destroy()
+        }
+        stopVision = stop
+        const timeout = setTimeout(stop, 10000)
+        try {
+          checkWindow()
+          const result = (await call(cmd, project, body, request, {
+            ...proof,
+            window: test.win.id,
+          })) as { grant: string }
+          grant = result.grant
+          if (!grant) throw Error('没有画面授权')
+          checkWindow()
+          const token = await test.grant(true)
+          checkWindow()
+          const frame = await test.capture(token)
+          checkWindow()
+          const receipt = await call('visionFrame', project, { grant, ...frame }, randomUUID())
+          grant = undefined
+          checkWindow()
+          return receipt
+        } finally {
+          clearTimeout(timeout)
+          stopVision = undefined
+          stop()
+          if (grant && auth === credentials)
+            await call('visionStop', project, { grant }, randomUUID()).catch(() => {})
+        }
+      }
     } finally {
       confirming = false
     }

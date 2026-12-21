@@ -11,7 +11,13 @@ type Bot = {
 }
 type Source = { id: string; title: string; bot: string }
 type Task = {
-  discoveries: (Source & { impact: string; status: string; history: string[]; recurrences: string[] })[]
+  discoveries: (Source & {
+    vision?: string
+    impact: string
+    status: string
+    history: string[]
+    recurrences: string[]
+  })[]
   delivery: string | null
   roles: Record<string, 'lead' | 'assist'>
   id: string
@@ -124,6 +130,7 @@ type Command =
   | 'correct'
   | 'forget'
   | 'finding'
+  | 'vision'
   | 'recurrence'
   | 'adopt'
   | 'dismiss'
@@ -846,8 +853,13 @@ function paintFeed(reset = false) {
     }
     if (t.exercise !== null) panel.append(make('p', '演练只检查内置布局样例，不执行标题中的指令。'))
     if (['pending', 'ready'].includes(t.status)) controls.append(button('修改任务', () => edit(t)))
+    if (isolatedWindow && !data.paused)
+      controls.append(
+        button('授权验证隔离样例画面', () => action('vision', { ...body, delivery: t.delivery })),
+      )
     for (const source of t.discoveries ?? []) {
       panel.append(make('p', source.bot + ' · ' + source.title + ' · ' + source.impact))
+      if (source.vision) panel.append(make('small', source.vision))
       for (const record of source.recurrences) panel.append(make('small', record))
       if (t.delivery && source.status === 'linked') {
         const version = document.createElement('input')
@@ -1067,7 +1079,7 @@ function paintFeed(reset = false) {
   for (const x of data.feed) {
     const targets = tasks.has(x.target)
       ? [x.target]
-      : ['proposal', 'linked', 'verified', 'finding', 'recurrence'].includes(x.type)
+      : ['proposal', 'linked', 'verified', 'finding', 'vision', 'recurrence'].includes(x.type)
         ? [...tasks.values()]
             .filter((c) => c.discoveries?.some((d) => d.history.includes(x.target)))
             .map((c) => c.id)
@@ -2003,6 +2015,7 @@ type RecordOfRun = {
   mainline?: string
   proofMatched?: boolean
   attempt: string
+  vision?: string
   candidate?: string
   review?: string
   tested?: string
@@ -2037,6 +2050,7 @@ function evidence(t: Task) {
       for (const v of records) {
         const part = make('section')
         part.append(make('h3', '修订 ' + v.revision + ' · ' + labels[v.stage]))
+        if (v.vision) part.append(make('p', v.vision))
         if (v.head)
           part.append(make('p', v.scope + ' · ' + v.base?.slice(0, 9) + ' → ' + v.head.slice(0, 9)))
         if (v.execution) {

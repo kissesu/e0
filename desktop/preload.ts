@@ -58,6 +58,7 @@ const actions = [
   'correct',
   'forget',
   'finding',
+  'vision',
   'recurrence',
   'adopt',
   'dismiss',
