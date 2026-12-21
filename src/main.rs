@@ -19,6 +19,7 @@ mod confirmation;
 mod flow;
 mod memory;
 mod policy;
+mod submission;
 mod workspace;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn now() -> i64 {
@@ -94,6 +95,7 @@ impl App {
             2,
         )?;
         db.execute_batch(include_str!("../schema/dependencies.sql"))?;
+        db.execute_batch(include_str!("../schema/pending.sql"))?;
         let privacy = dbfile(
             &root.join("privacy.db"),
             include_str!("../schema/privacy.sql"),
@@ -194,6 +196,9 @@ impl App {
                 json!({"projects":rows(&self.db,"select json_object('id',project_id,'name',display_name) from project order by rowid",[])?, "build":self.build,"epoch":self.epoch,"instance":self.instance}),
             );
         }
+        if matches!(cmd, "reserveSubmission" | "ackSubmission") {
+            return self.submission(p, cmd, body);
+        }
         if p == "global" && cmd != "project" {
             return Err("请选择项目".into());
         }
@@ -207,7 +212,11 @@ impl App {
             return board::snapshot(&self.db, p, body);
         }
         if cmd == "draft" || cmd == "saveDraft" {
-            return board::draft(&self.drafts, p, cmd, body);
+            let mut draft = board::draft(&self.drafts, p, cmd, body)?;
+            if cmd == "draft" && draft["text"] != "" {
+                self.restore_options(p, body, &mut draft)?;
+            }
+            return Ok(draft);
         }
         let request = field(v, "request", 80)?;
         let digest = hash(body.to_string());
@@ -406,7 +415,8 @@ fn main() -> Result<()> {
                         }
                         Some(
                             "read" | "history" | "evidence" | "projects" | "draft" | "saveDraft"
-                            | "note" | "profile" | "remember" | "forget",
+                            | "reserveSubmission" | "ackSubmission" | "note" | "profile"
+                            | "remember" | "forget",
                         ) => {}
                         _ => schedule = true,
                     }

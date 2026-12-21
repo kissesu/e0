@@ -126,3 +126,57 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     throw err
   }
 })
+
+test('建卡已落库但窗口未确认，重载恢复选项并重试只得到原卡', { timeout: 30000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-b1-'))
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    timeout: 14000,
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(8000)
+  await page.getByText('本机服务已连接').waitFor()
+  await page.fill('#name', '未决建卡')
+  await page.getByRole('button', { name: '创建项目', exact: true }).click()
+  await page.getByPlaceholder('输入任务标题').waitFor()
+  const original = await page.evaluate(async () => {
+    const p = document.querySelector('#projects').value
+    const args = {
+      title: '未确认的卡',
+      priority: 3,
+      parent: null,
+      deps: [],
+      exercise: true,
+      protected: true,
+    }
+    const { rev } = await window.rota.draft(p, { mode: 'task' })
+    await window.rota.saveDraft(p, { mode: 'task', text: args.title, rev })
+    const request = await window.rota.reserveSubmission(p, { target: 'create', args })
+    return (await window.rota.create(p, args, request)).id
+  })
+  await page.reload()
+  await page.waitForFunction(() => document.querySelector('#text').value === '未确认的卡')
+  assert.equal(await page.inputValue('#priority'), '3')
+  assert.equal(await page.isChecked('#sample'), true)
+  assert.equal(await page.isChecked('#protected'), true)
+  await page.getByRole('button', { name: '创建任务', exact: true }).click()
+  await page.waitForFunction(
+    () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
+  )
+  const ids = await page.evaluate(async () => {
+    const board = await window.rota.read(document.querySelector('#projects').value, { after: -1 })
+    return board.tasks.map((t) => t.id)
+  })
+  assert.deepEqual(ids, [original])
+})

@@ -116,6 +116,8 @@ function call(
   })
 }
 const commands = new Set([
+  'reserveSubmission',
+  'ackSubmission',
   'edit',
   'domain',
   'history',
@@ -200,7 +202,12 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
     e.senderFrame.postMessage('updates', null, [channel.port2])
     return
   }
-  if (!['projects', 'project'].includes(cmd) && (!port || selected !== project || project === 'global'))
+  const globalSubmission = project === 'global' && ['reserveSubmission', 'ackSubmission'].includes(cmd)
+  if (
+    !globalSubmission &&
+    !['projects', 'project'].includes(cmd) &&
+    (!port || selected !== project || project === 'global')
+  )
     throw Error('请先选择项目')
   const g = generation
   const effect = effects.get(cmd)

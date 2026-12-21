@@ -11,6 +11,8 @@ ipcRenderer.on('updates', (e) => {
   next.start()
 })
 const actions = [
+  'reserveSubmission',
+  'ackSubmission',
   'edit',
   'domain',
   'history',

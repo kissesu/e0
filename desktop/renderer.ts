@@ -38,6 +38,8 @@ type View = {
 }
 type Summary = { projects: { id: string; name: string }[]; build: string; epoch: number }
 type Command =
+  | 'reserveSubmission'
+  | 'ackSubmission'
   | 'edit'
   | 'domain'
   | 'history'
@@ -507,19 +509,48 @@ function save() {
   return pendingSave
 }
 async function changeMode(kind: string) {
+  const p = project,
+    g = serial
   await save()
-  const p = project
+  if (g !== serial) return
   if (kind === 'ask' && !selected) throw Error('请先选择任务')
   const storage = kind === 'ask' ? 'ask-' + selected : kind
   select('mode').value = kind
-  const saved = (await bridge.draft(project, { mode: storage })) as { rev: number; text: string }
-  if (p !== project || kind !== mode()) return
+  const saved = (await bridge.draft(project, { mode: storage })) as {
+    rev: number
+    text: string
+    options?: {
+      priority: number
+      parent: string | null
+      deps: string[]
+      exercise: boolean
+      protected: boolean
+      model: string
+      provider: string
+    }
+  }
+  if (
+    g !== serial ||
+    p !== project ||
+    kind !== mode() ||
+    (kind === 'ask' && storage !== 'ask-' + selected)
+  )
+    return
   draftKey = storage
   draftRev = saved.rev
   textBox.value = saved.text
+  const options = saved.options
+  if (kind === 'task' && options) {
+    select('priority').value = String(options.priority ?? 1)
+    select('parent').value = options.parent ?? ''
+    select('depends').value = options.deps?.[0] ?? ''
+    inp('sample').checked = options.exercise
+    inp('protected').checked = options.protected
+    el('risk').hidden = !options.exercise
+  }
   if (kind === 'ask') {
-    select('provider').value = data?.profile.provider ?? 'codex'
-    inp('model').value = data?.profile.model ?? ''
+    select('provider').value = options?.provider ?? data?.profile.provider ?? 'codex'
+    inp('model').value = options?.model ?? data?.profile.model ?? ''
   }
   const config: Record<string, [string, string]> = {
     ask: ['要发送给模型的内容', '提交分析'],
@@ -540,6 +571,14 @@ async function changeMode(kind: string) {
 async function choose(p: string) {
   await save()
   draftKey = ''
+  textBox.value = ''
+  if (p !== project) {
+    inp('sample').checked = inp('protected').checked = inp('goalFixture').checked = false
+    el('risk').hidden = true
+    select('parent').value = select('depends').value = ''
+    select('priority').selectedIndex = 0
+    el('hint').textContent = '⌘ Enter 提交'
+  }
   inp('model').value = ''
   select('provider').value = 'codex'
   serial++
@@ -586,8 +625,12 @@ el('newProject').onsubmit = async (e) => {
   if (submit.disabled) return
   submit.disabled = true
   try {
-    const r = (await bridge.project('global', { name: inp('name').value })) as { id: string }
-    inp('name').value = ''
+    const args = { name: inp('name').value }
+    const target = 'project'
+    const request = await reserve('global', target, args)
+    const r = (await bridge.project('global', args, request)) as { id: string }
+    if (inp('name').value === args.name) inp('name').value = ''
+    await bridge.ackSubmission('global', { target, request })
     await connect(r.id)
   } catch (e) {
     fail(e)
@@ -633,8 +676,11 @@ textBox.oninput = () => {
   clearTimeout(draftTimer)
   draftTimer = window.setTimeout(() => save().catch(fail), 200)
 }
-let retryKey = '',
-  retryBody = ''
+async function reserve(scope: string, target: Command, args: object) {
+  const request = await bridge.reserveSubmission(scope, { target, args })
+  if (typeof request !== 'string' || !request) throw Error('未能保存请求号')
+  return request
+}
 el('send').onclick = async () => {
   const btn = el<HTMLButtonElement>('send')
   const kind = mode(),
@@ -669,21 +715,31 @@ el('send').onclick = async () => {
             bot: select('owner').value,
             layout: kind === 'goal' && inp('goalFixture').checked,
           }
-  const signature = JSON.stringify([kind, scope, body])
-  if (signature !== retryBody) {
-    retryBody = signature
-    retryKey = crypto.randomUUID()
-  }
+  const target = kind === 'task' ? 'create' : (kind as Command)
+  const generation = serial,
+    key = draftKey
+  if (!key || (kind !== 'ask' && key !== kind)) return
+  const current = () =>
+    serial === generation &&
+    project === scope &&
+    mode() === kind &&
+    draftKey === key &&
+    (kind !== 'ask' || selected === body.id)
   btn.disabled = true
   try {
-    if (project !== scope) return
-    await bridge[kind === 'task' ? 'create' : (kind as Command)](scope, body, retryKey)
-    retryBody = ''
-    if (project !== scope || mode() !== kind || (kind === 'ask' && body.id !== selected)) return
+    await save()
+    if (!current()) return
+    const request = await reserve(scope, target, body)
+    if (!current()) return
+    await bridge[target](scope, body, request)
+    if (!current()) return
     if (textBox.value === value) {
       textBox.value = ''
       await save()
     }
+    if (!current()) return
+    await bridge.ackSubmission(scope, { target, request })
+    if (!current() || textBox.value) return
     inp('goalFixture').checked = false
     inp('sample').checked = false
     inp('protected').checked = false
