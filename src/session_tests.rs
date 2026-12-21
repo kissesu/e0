@@ -388,3 +388,202 @@ fn failed_tool_blocks_final() -> Result<()> {
     assert!(call(&mut app, &p, "sessionEvent", e).is_err());
     Ok(())
 }
+
+// 由 tests/managed.test.cjs 以全新环境和仅含模拟供应商的 PATH 启动。
+#[test]
+#[ignore = "需要隔离供应商和已构建的 SDK"]
+fn managed_roundtrip() -> Result<()> {
+    let provider = env::var("ROTA_TEST_PROVIDER")?;
+    let key = match provider.as_str() {
+        "codex" => "OPENAI_API_KEY",
+        "claude" => "ANTHROPIC_API_KEY",
+        _ => return Err("无模拟供应商".into()),
+    };
+    assert_eq!(env::var(key)?, "fixture-not-a-credential");
+    assert_eq!(
+        Path::new(&env::var("PATH")?).canonicalize()?.parent(),
+        Some(env::temp_dir().canonicalize()?.as_path())
+    );
+    for model in [
+        "fixture",
+        "bounds",
+        "order",
+        "duplicate",
+        "failure",
+        "revoked",
+        "startup",
+        "restart",
+        "idle",
+    ] {
+        eprintln!("演练 {provider} {model}");
+        let tmp = Temp(env::temp_dir().join(id()));
+        fs::create_dir(&tmp.0)?;
+        let mut app = App::open(tmp.0.clone())?;
+        let p = call(
+            &mut app,
+            &json!("global"),
+            "project",
+            json!({"name":"演练"}),
+        )?["id"]
+            .clone();
+        let t = call(&mut app, &p, "create", json!({"title":"受管演练"}))?["id"].clone();
+        let s = call(
+            &mut app,
+            &p,
+            "openSession",
+            json!({"id":t,"rev":1,"provider":provider,"model":model}),
+        )?["session"]
+            .clone();
+        let part = call(
+            &mut app,
+            &p,
+            "stagePart",
+            json!({"session":s,"kind":"text","data":"合成输入"}),
+        )?;
+        let queue = json!({"project":p,"cmd":"queueMessage","request":"原号","body":{"session":s,"parts":[part["id"]]}});
+        let queued = app.call(&queue)?;
+        let target = json!({"session":s,"id":queued["id"],"revision":1});
+        let sent = call(&mut app, &p, "dispatchMessage", target.clone())?;
+        let attempt = id();
+        let writer = id();
+        let owned = tmp.0.join(&attempt);
+        fs::create_dir_all(owned.join("worker"))?;
+        fs::write(owned.join("owner"), &attempt)?;
+        let layout = owned.join("worker/layout.json");
+        fs::write(&layout, workspace::BEFORE)?;
+        if model == "failure" {
+            fs::write(owned.join("managed-writer"), "其他写者")?;
+        }
+        let authorize = |db: &Db, r: &ManagedTurn<'_>| -> Result<()> {
+            if r.writer != writer
+                || r.attempt != attempt
+                || r.intent != sent["intent"]
+                || (model == "startup" && db.is_autocommit())
+                || (model == "revoked"
+                    && db
+                        .prepare("select 1 from tool where turn_id=?")?
+                        .exists([r.message])?)
+            {
+                return Err("写入已撤权".into());
+            }
+            Ok(())
+        };
+        let project = p.as_str().unwrap();
+        let turn = ManagedTurn {
+            root: &tmp.0,
+            project,
+            session: s.as_str().unwrap(),
+            message: field(&queued, "id", 64)?,
+            revision: 1,
+            intent: field(&sent, "intent", 64)?,
+            provider: &provider,
+            model,
+            attempt: &attempt,
+            writer: &writer,
+            control: board::control(&app.db, project)?.0,
+            expires: now() + if model == "idle" { 3500 } else { 15000 },
+            authorize: &authorize,
+        };
+        let receipt = |app: &mut App| {
+            call(
+                app,
+                &p,
+                "messageReceipt",
+                json!({"session":s,"request":"原号"}),
+            )
+        };
+        if model == "restart" {
+            // 合成接收后尚无终稿的持久状态，模拟宿主中断，跳过正常退出处理。
+            let tx = app.db.unchecked_transaction()?;
+            tx.execute(
+                "update intent set action='sendManaged' where intent_id=?",
+                [turn.intent],
+            )?;
+            let accepted = json!({"kind":"accepted","intent":turn.intent,"turn":"断点","revision":1,"model":model,"attempt":attempt,"writer":writer});
+            session::event(
+                &tx,
+                t.as_str().unwrap(),
+                model,
+                turn.message,
+                "sending",
+                &accepted,
+                "sendManaged",
+            )?;
+            tx.commit()?;
+            drop(app);
+            let mut app = App::open(tmp.0.clone())?;
+            assert_eq!(receipt(&mut app)?["phase"], "reconciling");
+            assert!(turn.run(&app.db).is_err());
+            assert!(call(&mut app, &p, "dispatchMessage", target).is_err());
+            continue;
+        }
+        let result = turn.run(&app.db);
+        if model == "fixture" {
+            result?
+        } else {
+            assert!(result.is_err());
+        }
+        assert!(turn.run(&app.db).is_err());
+        let detail = receipt(&mut app)?;
+        let facts = call(&mut app, &p, "turnEvents", target.clone())?;
+        let facts = facts.as_array().unwrap();
+        for row in facts {
+            let e = &row["event"];
+            assert_eq!(e["intent"], turn.intent);
+            assert_eq!(e["writer"], writer);
+            assert_eq!(e["attempt"], attempt);
+        }
+        let last = &facts.last().unwrap()["event"]["kind"];
+        assert_eq!(
+            last,
+            match model {
+                "startup" => "unknown",
+                "fixture" => "final",
+                _ => "interrupted",
+            }
+        );
+        if matches!(model, "failure" | "revoked") {
+            assert_eq!(facts[facts.len() - 2]["event"]["state"], "failed");
+        }
+        let fake = json!({"session":s,"id":queued["id"],"intent":turn.intent,"revision":1,"kind":"notDelivered","proof":"手工"});
+        assert!(call(&mut app, &p, "sessionEvent", fake).is_err());
+        let wrote = matches!(model, "fixture" | "duplicate" | "idle");
+        assert_eq!(
+            fs::read_to_string(layout)?,
+            if wrote {
+                workspace::AFTER
+            } else {
+                workspace::BEFORE
+            }
+        );
+        let count = i64::from(wrote || matches!(model, "failure" | "revoked"));
+        assert_eq!(detail["tools"], count);
+        assert_eq!(detail["results"], count);
+        assert_eq!(
+            detail["phase"],
+            match model {
+                "fixture" => "completed",
+                "startup" => "unknown",
+                _ => "reconciling",
+            }
+        );
+        assert_eq!(
+            detail["answer"],
+            if model == "fixture" {
+                json!("最终回复")
+            } else {
+                V::Null
+            }
+        );
+        if model == "idle" {
+            assert!(now() < turn.expires + 2000);
+        }
+        drop(app);
+        let mut app = App::open(tmp.0.clone())?;
+        assert_eq!(app.call(&queue)?, queued);
+        assert_eq!(receipt(&mut app)?, detail);
+        assert!(turn.run(&app.db).is_err());
+        assert!(call(&mut app, &p, "dispatchMessage", target).is_err());
+    }
+    Ok(())
+}

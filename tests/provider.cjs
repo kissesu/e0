@@ -33,6 +33,9 @@ if sys.argv[0].endswith('/claude'):
     if '--allowedTools=mcp__rota__layout' in args:
         assert '--max-turns=2' in args
         block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90})
+        if model=='bounds': block['input']['path']='outside'
+        if model=='order':
+            send(type='result',session_id='s',result='提前',subtype='success',is_error=False)
         send(type='assistant',session_id='s',message=dict(model=model,content=[block]))
         def mcp(op,params,i):
             msg=dict(jsonrpc='2.0',method=op,params=params)
@@ -45,6 +48,7 @@ if sys.argv[0].endswith('/claude'):
         mcp('notifications/initialized',{},2)
         assert [tool['name'] for tool in mcp('tools/list',{},3)['tools']]==['layout']
         res=mcp('tools/call',dict(name='layout',arguments=block['input']),4)
+        if model=='duplicate': send(type='assistant',session_id='s',message=dict(model=model,content=[block]))
         assert not res.get('isError') and '宿主' in res['content'][0]['text']
     else:
         assert not any(a.startswith('--allowedTools') for a in args)
@@ -65,13 +69,31 @@ else:
         elif i==2:
             p=m['params']
             assert p['ephemeral'] and p['sandbox']=='read-only' and not p['config']['features']['shell_tool']
+            managed='dynamicTools' in p
+            if managed: assert [x['name'] for x in p['dynamicTools']]==['layout']
             model=p['model']
             send(id=2,result=dict(thread=dict(id='t'),model='other' if model=='wrong' else model))
         elif i==3:
             assert m['params']['input'][0]['text']=='合成输入'
             send(id=3,result=dict(turn=dict(id='r')))
+            if managed:
+                p=dict(threadId='t',turnId='r')
+                send(method='item/agentMessage/delta',params=dict(p,delta='片段'))
+                args={'lineY':90}
+                if model=='bounds': args['path']='outside'
+                if model=='order': send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text='提前')))
+                tool=dict(p,callId='call',tool='layout',arguments=args)
+                send(id=7,method='item/tool/call',params=tool)
+                continue
             for j,name in enumerate(['fileChange','commandExecution']):
                 send(id=j+4,method='item/'+name+'/requestApproval',params={})
+        elif i==7:
+            assert m['result']['success']
+            if model=='duplicate': send(id=8,method='item/tool/call',params=tool)
+            if model=='idle': time.sleep(15)
+            send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text='最终回复')))
+            send(method='turn/completed',params=dict(p,turn=dict(id='r',status='completed')))
+            break
         elif i in [4,5]:
             assert 'error' in m
             if i!=5: continue

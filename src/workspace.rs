@@ -3,8 +3,8 @@ use super::*;
 pub mod managed;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-const BEFORE: &str = "{\"card\":[10,20,120,60],\"lineY\":40}\n";
-const AFTER: &str = "{\"card\":[10,20,120,60],\"lineY\":90}\n";
+pub(crate) const BEFORE: &str = "{\"card\":[10,20,120,60],\"lineY\":40}\n";
+pub(crate) const AFTER: &str = "{\"card\":[10,20,120,60],\"lineY\":90}\n";
 #[derive(Debug)]
 pub struct Uncertain(&'static str);
 impl std::fmt::Display for Uncertain {

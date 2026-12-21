@@ -16,7 +16,9 @@ pub fn command(name: &str, model: &str, managed: bool) -> Result<Command> {
         .ok_or("未安装对应的原生模型程序")?
         .canonicalize()?;
     // 测试实例允许本机协议夹具，正式窗口拒绝脚本包装器。
-    if env::args().nth(2).as_deref() != Some("--isolated") {
+    if env::args().nth(2).as_deref() != Some("--isolated")
+        && !(cfg!(test) && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok(name))
+    {
         let mut magic = [0_u8; 4];
         fs::File::open(&path)?.read_exact(&mut magic)?;
         if !matches!(
@@ -400,6 +402,35 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn codex_analysis_rejects_dynamic_tool() {
+        let frames = [
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{"thread":{"id":"t"},"model":"fixture"}}),
+            json!({"id":3,"result":{"turn":{"id":"r"}}}),
+            json!({"id":7,"method":"item/tool/call","params":{"threadId":"t","turnId":"r","tool":"layout","callId":"c","arguments":{"lineY":90}}}),
+        ].iter().map(|v|format!("{v}\n")).collect::<String>();
+        let mut out = Vec::new();
+        assert!(
+            codex(
+                request(),
+                frames.as_bytes(),
+                &mut out,
+                || Ok(()),
+                |e| {
+                    assert_eq!(e["kind"], "accepted");
+                    Ok(())
+                }
+            )
+            .is_err()
+        );
+        let output = String::from_utf8(out).unwrap();
+        assert!(!output.contains("dynamicTools"));
+        let reply: V = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["error"]["code"], -32601);
+    }
+
     #[test]
     fn claude_tool_is_single_use_and_requires_host_ack() {
         for case in [

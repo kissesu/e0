@@ -104,3 +104,40 @@ test('官方 Claude Agent SDK 在隔离环境通过受管工具向宿主申请�
   assert.deepEqual(await exit, [0, null])
   assert.deepEqual(events, ['ready', 'accepted', 'delta', 'invoke', 'proof', 'final'])
 })
+
+for (const provider of ['codex', 'claude'])
+  test(provider + ' Rust 受管回合与临时库闭环', { timeout: 120000 }, () => {
+    const { execFileSync } = require('node:child_process')
+    const output = execFileSync(
+      'cargo',
+      ['test', '--offline', '--locked', '--bin', 'rotad', '--no-run', '--message-format=json'],
+      { encoding: 'utf8' },
+    )
+    const binary = output
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .find((e) => e.target?.name === 'rotad' && e.executable).executable
+    {
+      const dir = temp()
+      try {
+        fixture(dir, provider)
+        execFileSync(
+          binary,
+          ['--ignored', '--exact', 'session_tests::managed_roundtrip', '--nocapture'],
+          {
+            stdio: 'inherit',
+            env: {
+              PATH: dir,
+              TMPDIR: require('node:os').tmpdir(),
+              ROTA_TEST_PROVIDER: provider,
+              [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']:
+                'fixture-not-a-credential',
+            },
+          },
+        )
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })

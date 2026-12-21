@@ -88,21 +88,78 @@ pub struct ManagedTurn<'a> {
     pub authorize: &'a dyn Fn(&Db, &ManagedTurn<'_>) -> Result<()>,
 }
 
+// 子进程可能一直不读正文，或仅返回半帧。两个方向均须能中断。
+struct Pipe<'a, T> {
+    stream: T,
+    check: &'a dyn Fn() -> Result<()>,
+}
+impl<'a, T: std::os::fd::AsRawFd> Pipe<'a, T> {
+    fn new(stream: T, check: &'a dyn Fn() -> Result<()>) -> Result<Self> {
+        let fd = stream.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(Self { stream, check })
+    }
+    fn transfer(
+        &mut self,
+        mut op: impl FnMut(&mut T) -> std::io::Result<usize>,
+    ) -> std::io::Result<usize> {
+        loop {
+            (self.check)().map_err(|e| std::io::Error::other(e.to_string()))?;
+            match op(&mut self.stream) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(50))
+                }
+                result => return result,
+            }
+        }
+    }
+}
+impl<T: Read + std::os::fd::AsRawFd> Read for Pipe<'_, T> {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.transfer(|s| s.read(b))
+    }
+}
+impl<T: Write + std::os::fd::AsRawFd> Write for Pipe<'_, T> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.transfer(|s| s.write(b))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 impl ManagedTurn<'_> {
     fn check(&self, db: &Db) -> Result<()> {
         policy::require(db)?;
         let (rev, _, paused) = board::control(db, self.project)?;
-        if paused || rev!=self.control || self.expires<=now() || !session::binding(db,self.project,self.session)?.2 ||
-    !db.prepare("select 1 from message m join turn t on t.turn_id=m.message_id and t.session_id=m.target_id
+        if paused
+            || rev != self.control
+            || self.expires <= now()
+            || !session::binding(db, self.project, self.session)?.2
+        {
+            return Err("回合或许可已失效".into());
+        }
+        let mut binding = db.prepare("select 1 from message m join turn t on t.turn_id=m.message_id and t.session_id=m.target_id
     join session s on s.session_id=t.session_id join model b using(binding_id)
     join intent i on i.target=m.message_id
     where m.project_id=?1 and m.target_id=?2 and m.message_id=?3 and m.revision=?4 and i.intent_id=?5
     and i.expected_state=cast(m.revision as text) and s.recipient=?6 and b.provider=?6 and b.requested=?7
     and i.action='sendManaged' and t.state=m.delivery_state and
-    ((t.state='sending' and i.outcome='pending') or (t.state='accepted' and i.outcome='done'))")?
-    .exists(params![self.project,self.session,self.message,self.revision,self.intent,self.provider,self.model])?{
-       return Err("回合或许可已失效".into());
-    }
+    ((t.state='sending' and i.outcome='pending') or (t.state='accepted' and i.outcome='done'))")?;
+        if !binding.exists(params![
+            self.project,
+            self.session,
+            self.message,
+            self.revision,
+            self.intent,
+            self.provider,
+            self.model
+        ])? {
+            return Err("回合或许可已失效".into());
+        }
         (self.authorize)(db, self)
     }
 
@@ -115,7 +172,13 @@ impl ManagedTurn<'_> {
         }
         analysis::selection(&json!({"model":self.model,"provider":self.provider}))?;
         let tx = db.unchecked_transaction()?;
-        if tx.execute("update intent set action='sendManaged' where intent_id=? and action='sendFixture' and outcome='pending'",[self.intent])?!=1{return Err("交接已消费".into());}
+        let claimed=tx.execute(
+            "update intent set action='sendManaged' where intent_id=? and action='sendFixture' and outcome='pending'",
+            [self.intent],
+        )?;
+        if claimed != 1 {
+            return Err("交接已消费".into());
+        }
         self.check(&tx)?;
         let (controller, _, _) = session::binding(&tx, self.project, self.session)?;
         let task = controller.split(':').nth(1).ok_or("任务缺失")?.to_owned();
@@ -141,21 +204,60 @@ impl ManagedTurn<'_> {
     pub fn run(&self, db: &Db) -> Result<()> {
         let (task, prompt) = self.claim(db)?;
         let dir = self.root.join(format!("managed-{}", id()));
-        let mut child = analysis::spawn(&dir, self.provider, self.model, true, || self.check(db))?;
-        let reader = BufReader::new(child.stdout.take().ok_or("缺输出")?);
-        let input = child.stdin.take().ok_or("缺输入")?;
-        let result = self.exchange(db, &task, &prompt, &dir, reader, input);
-        if child.try_wait()?.is_none() {
+        let start = std::time::Instant::now();
+        let check = || {
+            if start.elapsed() >= Duration::from_secs(120) {
+                return Err("受管回合超时".into());
+            }
+            self.check(db)
+        };
+        let run = || -> Result<()> {
+            let mut child = analysis::spawn(&dir, self.provider, self.model, true, check)?;
+            let result = (|| {
+                let reader =
+                    BufReader::new(Pipe::new(child.stdout.take().ok_or("缺输出")?, &check)?);
+                let input = Pipe::new(child.stdin.take().ok_or("缺输入")?, &check)?;
+                self.exchange(db, &task, &prompt, &dir, reader, input)
+            })();
+            // 先终止独立进程组，再收割组长，避免遗漏仍持有管道的后代。
             unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGTERM);
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
             let _ = child.kill();
             child.wait()?;
+            result
+        };
+        let result = run();
+        if result.is_err() {
+            let tx = db.unchecked_transaction()?;
+            let (state, turn): (String, Option<String>) = tx.query_row(
+                "select state,provider_turn from turn where turn_id=?",
+                [self.message],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if matches!(state.as_str(), "sending" | "accepted") {
+                let kind = if state == "sending" {
+                    "unknown"
+                } else {
+                    "interrupted"
+                };
+                let event = json!({"kind":kind,"turn":turn,"attempt":self.attempt,"writer":self.writer,"intent":self.intent,"revision":self.revision});
+                session::event(
+                    &tx,
+                    &task,
+                    self.model,
+                    self.message,
+                    &state,
+                    &event,
+                    "sendManaged",
+                )?;
+            }
+            tx.commit()?;
         }
         result
     }
 
-    pub(crate) fn exchange(
+    fn exchange(
         &self,
         db: &Db,
         task: &str,
@@ -170,6 +272,9 @@ impl ManagedTurn<'_> {
         let mut written = false;
         let record = |mut e: V, turn: &str| -> Result<()> {
             let tx = db.unchecked_transaction()?;
+            if e["kind"] != "tool" || e["state"] == "started" {
+                self.check(&tx)?;
+            }
             let state: String = tx.query_row(
                 "select delivery_state from message where message_id=?",
                 [self.message],
@@ -254,18 +359,11 @@ impl ManagedTurn<'_> {
             prompt,
             dir,
         };
-        let result = if self.provider == "codex" {
+        if self.provider == "codex" {
             provider::codex(req, reader, input, check, emit)
         } else {
             provider::claude(req, reader, input, check, emit)
-        };
-        if result.is_err() {
-            record(
-                json!({"kind":if turn.is_empty(){"unknown"}else{"interrupted"}}),
-                &turn,
-            )?;
         }
-        result
     }
 }
 
