@@ -86,7 +86,7 @@ function harness(vision) {
  if(args[0]==='vision'&&args[4]?.ticket)return {grant:'内部授权'}
  if(args[0]==='projects')return {projects:[{id:'p'}]}
  if(args[0]==='read')return {project:'p',cursor:'c'}
- return args[4]?.preview? {ticket:'private',detail:'项目甲 任务乙',permitMessage:stream.permitMessage}:{receipt:'ok'}}
+ return args[4]?.preview? {ticket:stream.ticket ?? 'private',detail:'项目甲 任务乙',permitMessage:stream.permitMessage}:{receipt:'ok'}}
  `,
   )
   load('preload')
@@ -99,6 +99,34 @@ test('页面直接调用不能自行批准', async () => {
 })
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve))
 const target = { id: 't', attempt: 'a', candidate: 'c', rev: 1 }
+test('W9 普通卡拒绝签收不提交票据，再次确认只提交新票据', async () => {
+  const { api, calls, dialogs, stream } = harness()
+  stream.permitMessage = '快进临时仓库 main 并签收，随后检查回收'
+  for (const [request, response] of [
+    ['首次', 0],
+    ['重试', 2],
+  ]) {
+    stream.ticket = request + '票据'
+    const pending = api.approve('p', target, request)
+    await nextTurn()
+    assert.equal(calls.length, dialogs.length)
+    assert.deepEqual(structuredClone(calls.at(-1).slice(0, 4)), ['approve', 'p', target, request])
+    assert.equal(calls.at(-1)[4].preview, 'owner')
+    const dialog = dialogs.at(-1)
+    assert.equal(dialog.options.message, stream.permitMessage)
+    assert.equal(dialog.options.defaultId, 0)
+    dialog.resolve({ response })
+    if (response === 0) {
+      await assert.rejects(pending, /已拒绝操作/)
+      assert.equal(calls.length, 1)
+    } else {
+      assert.equal((await pending).receipt, 'ok')
+      assert.equal(calls.length, 3)
+      assert.equal(calls[2][3], request)
+      assert.equal(calls[2][4].ticket, stream.ticket)
+    }
+  }
+})
 test('准测弹窗按服务确认目标区分样例与普通候选', async () => {
   const { api, dialogs, stream } = harness()
   for (const message of ['仅允许测试当前样例候选，不授权合入', '仅允许测试当前候选，不授权合入']) {

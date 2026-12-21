@@ -137,7 +137,7 @@ pnpm start
 
 ## 受管工具协议演练
 
-运行 `cargo test --locked --bin rotad -- provider::tests workspace::managed session_tests` 检查协议、写入边界和回执。构建 SDK 后运行 `node --test --test-name-pattern='Rust 受管回合' tests/managed.test.cjs`。该入口以清空后的环境和仅含模拟供应商的 PATH 分别启动 Rust 测试程序，执行默认跳过的 `managed_roundtrip` 与 `w2_managed_roundtrip`。Claude 使用 Electron 内置 Node 子进程运行官方 TypeScript Agent SDK，Codex 使用 App Server 协议。Python 仅模拟供应商程序。两端均使用合成输入和 TMPDIR 临时库。
+运行 `cargo test --locked --bin rotad -- provider::tests workspace::managed session_tests` 检查协议、写入边界和回执。构建 SDK 后运行 `node --test --test-name-pattern='Rust 受管回合' tests/managed.test.cjs`。该入口以清空后的环境和仅含模拟供应商的 PATH 分别启动 Rust 测试程序，执行默认跳过的 `managed_roundtrip`、`w2_managed_roundtrip`、`w4_managed_roundtrip` 和 `w9_managed_roundtrip`。后三组会创建临时 Git 仓库和工作树，W9 在同一空白实例依次验收人工卡和 Bot 采用卡。Claude 使用 Electron 内置 Node 子进程运行官方 TypeScript Agent SDK，Codex 使用 App Server 协议。Python 仅模拟供应商程序。两端均使用合成输入和 TMPDIR 临时库。
 
 Rust 的 `ManagedTurn` 只领取隔离会话的一次交接。布局限单段文字，普通任务按原生确认内容组合文字及本地媒体占位。宿主绑定尝试、写者和授权，写入前后核验许可及文件身份，布局演练仅允许一次 `layout` 调用将样例连线移到 90。工具开始、结果及终稿分别落库。文字分析禁用工具。等待期间复查许可，最迟在 120 秒超时后终止进程组并等待直接子进程退出。已领取但没有接收回执的交接记为 `unknown`，接收后中断的回合进入 `reconciling`，保留已有事实，重启不重发。手工演练事件不能替受管回合结账。普通卡独立绑定尝试和执行会话，工具与布局样例互斥。
 

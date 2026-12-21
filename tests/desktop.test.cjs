@@ -799,7 +799,18 @@ for (const provider of ['codex', 'claude']) {
     await approve.click()
     await page.locator('#toast', { hasText: '已拒绝操作' }).waitFor()
     assert.equal(git('rev-parse', 'HEAD'), baseline)
-    assert.equal(git('worktree', 'list', '--porcelain').split('worktree ').length, 3)
+    const trees = git('worktree', 'list', '--porcelain').split('\n\n')
+    assert.equal(trees.length, 2)
+    const candidateHead = trees[1].match(/^HEAD ([a-f0-9]+)$/m)?.[1]
+    assert.ok(candidateHead && candidateHead !== baseline)
+    await page.getByText('查看受管执行证据', { exact: true }).click()
+    const evidence = page.locator('#feed details').filter({ hasText: '尝试号 · ' })
+    const pendingIds = await evidence.getByText(/^尝试号 · /).innerText()
+    const review = await evidence.getByText(/ \/ review-pass · /).innerText()
+    const binding = review.split(' · ').at(-1)
+    assert.match(binding, /^[a-f0-9]{64}$/)
+    assert.ok((await evidence.getByText(/^文本追加 v1/).innerText()).endsWith(' · ' + binding))
+    assert.equal(await evidence.getByText(/^交付回执 · /).count(), 0)
     await approve.click()
     await page.locator('#filters button', { hasText: /已交付\s*1/ }).waitFor()
     await page.locator('#board .card').waitFor({ state: 'hidden' })
@@ -809,6 +820,9 @@ for (const provider of ['codex', 'claude']) {
     await page.getByText('已回收工作树', { exact: true }).waitFor()
     const receipt = await page.getByText(/^交付回执 · /).innerText()
     const ids = await page.getByText(/^尝试号 · /).innerText()
+    assert.equal(ids, pendingIds)
+    assert.equal(git('rev-parse', 'HEAD'), candidateHead)
+    assert.equal(receipt, '交付回执 · ' + ids.split(' · ')[1])
     assert.match(ids, /^尝试号 · \S+ · 候选号 · \S+$/)
     await page.reload()
     await page.locator('#filters button', { hasText: '已交付' }).click()
@@ -820,7 +834,7 @@ for (const provider of ['codex', 'claude']) {
     for (const value of [
       ids,
       provider + ' · 请求 fixture · 实报 fixture',
-      provider + ' / review-pass',
+      provider + ' / review-pass · ' + binding,
       '文本追加测试通过',
       git('rev-parse', 'HEAD'),
       '生效版本效果待验证',
