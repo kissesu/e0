@@ -804,8 +804,12 @@ test('W9 模拟确认拒绝摘要相同但候选错配或追加内容被替换',
 })
 
 function verifyDelivery(lines, head, attempt, detail) {
-  assert.ok(detail.startsWith('文本任务交付通过 · 已回收工作树 · '))
-  assert.equal(detail.split(' · ').at(-1), head.slice(0, 10))
+  const [result, state, delta, commit, ...extra] = detail.split(' · ')
+  assert.equal(result, '文本任务交付通过')
+  assert.equal(state, '已回收工作树')
+  assert.match(delta, /^卷可用变化 (未知|[+-]\d+ 字节)$/)
+  assert.equal(commit, head.slice(0, 10))
+  assert.deepEqual(extra, [])
   assert.deepEqual(
     lines.filter((line) => /^(临时主线|交付回执) · /.test(line)),
     ['临时主线 · ' + head, '交付回执 · ' + attempt],
@@ -831,6 +835,11 @@ test('W9 原卡回收提示拒绝其他提交号和保留状态', () => {
   const check = (detail) => verifyDelivery(['临时主线 · ' + head, '交付回执 · a'], head, 'a', detail)
   const detail = '文本任务交付通过 · 已回收工作树 · 卷可用变化 +32 字节 · 0123456789'
   check(detail)
+  check(detail.replace('+32', '-32'))
+  assert.throws(
+    () => check(detail.replace('卷可用变化', '工作树已保留 · 卷可用变化')),
+    assert.AssertionError,
+  )
   assert.throws(() => check(detail.replace('0123456789', '9876543210')), assert.AssertionError)
   assert.throws(() => check(detail.replace('已回收工作树', '工作树已保留')), assert.AssertionError)
 })
@@ -1035,6 +1044,8 @@ for (const provider of ['codex', 'claude']) {
     await proof.getByText('task.txt 追加受管候选', { exact: true }).waitFor()
     const restored = await cardDetail.innerText()
     assert.equal(restored, cleanup)
+    assert.equal(git('rev-parse', 'HEAD'), candidateHead)
+    assert.equal(readMain(), '普通文件\n受管候选\n')
     verifyDelivery(await proof.locator('p').allInnerTexts(), candidateHead, attempt, restored)
     const text = await proof.innerText()
     for (const value of [
