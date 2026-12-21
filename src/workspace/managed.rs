@@ -1,4 +1,4 @@
-// 每次尝试只允许一次固定写入。调用者无法通过工具参数指定路径和内容。
+// 每次尝试只允许一次固定写入。工具参数不能指定路径，普通任务只允许追加有界文字。
 use super::*;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 
@@ -26,6 +26,17 @@ fn open(path: &Path, write: bool) -> Result<fs::File> {
         .write(write)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?)
+}
+
+pub(crate) fn verify_writer(owned: &Path, attempt: &str, writer: &str) -> Result<()> {
+    if owned.is_symlink() || owned.join("worker").is_symlink() {
+        return Err("目录已替换".into());
+    }
+    for (name, value) in [("owner", attempt), ("managed-writer", writer)] {
+        let path = owned.join(name);
+        verify(&open(&path, false)?, &path, value)?;
+    }
+    Ok(())
 }
 
 pub(super) fn apply(
@@ -74,6 +85,7 @@ pub(super) fn apply(
 // 仅供 Rust 宿主构造。授权回调必须绑定本次交接、尝试及写者，不能由供应商提供。
 pub struct ManagedTurn<'a> {
     pub root: &'a Path,
+    pub file: Option<&'a str>,
     pub project: &'a str,
     pub session: &'a str,
     pub message: &'a str,
@@ -163,6 +175,46 @@ impl ManagedTurn<'_> {
         (self.authorize)(db, self)
     }
 
+    fn append(&self, owned: &Path, name: &str, text: &str, db: &Db) -> Result<String> {
+        let worker = owned.join("worker");
+        let path = worker.join(name);
+        let marker = owned.join("managed-writer");
+        self.check(db)?;
+        let repo = repository::binding(db, self.project)?.ok_or("缺仓库归属")?;
+        if repository::inspect(self.root, field(&repo, "path", 1024)?)? != repo
+            || git(&worker, &["rev-parse", "HEAD"])? != repo["base"]
+            || git(&worker, &["rev-parse", &format!("HEAD:{name}")])?
+                != git(&worker, &["hash-object", "--no-filters", "--", name])?
+        {
+            return Err("工具写入前基线已变化".into());
+        }
+        clean(&worker)?;
+        let file = open(&path, true)?;
+        if file.metadata()?.len() > 60000 {
+            return Err("目标文本过大".into());
+        }
+        let mut before = String::new();
+        (&file).take(60001).read_to_string(&mut before)?;
+        if before.contains('\0') {
+            return Err("需要普通文本".into());
+        }
+        self.check(db)?;
+        write_new(marker.clone(), self.writer)?;
+        let claim = open(&marker, false)?;
+        let validate = |value: &str| -> Result<()> {
+            self.check(db)?;
+            verify(&claim, &marker, self.writer)?;
+            verify(&file, &path, value)
+        };
+        clean(&worker)?;
+        validate(&before)?;
+        let extra = format!("\n{text}\n");
+        file.write_all_at(extra.as_bytes(), before.len() as u64)?;
+        file.sync_all()?;
+        before.push_str(&extra);
+        validate(&before)?;
+        Ok(before)
+    }
     fn claim(&self, db: &Db) -> Result<(String, String)> {
         if self.root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
             || self.writer.trim().is_empty()
@@ -171,7 +223,7 @@ impl ManagedTurn<'_> {
             return Err("缺少隔离尝试或写者".into());
         }
         analysis::selection(&json!({"model":self.model,"provider":self.provider}))?;
-        let tx = db.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
         let claimed=tx.execute(
             "update intent set action='sendManaged' where intent_id=? and action='sendFixture' and outcome='pending'",
             [self.intent],
@@ -212,7 +264,17 @@ impl ManagedTurn<'_> {
             self.check(db)
         };
         let run = || -> Result<()> {
-            let mut child = analysis::spawn(&dir, self.provider, self.model, true, check)?;
+            let mut child = analysis::spawn(
+                &dir,
+                self.provider,
+                self.model,
+                if self.file.is_some() {
+                    "ordinary"
+                } else {
+                    "managed"
+                },
+                check,
+            )?;
             let result = (|| {
                 let reader =
                     BufReader::new(Pipe::new(child.stdout.take().ok_or("缺输出")?, &check)?);
@@ -229,7 +291,7 @@ impl ManagedTurn<'_> {
         };
         let result = run();
         if result.is_err() {
-            let tx = db.unchecked_transaction()?;
+            let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             let (state, turn): (String, Option<String>) = tx.query_row(
                 "select state,provider_turn from turn where turn_id=?",
                 [self.message],
@@ -270,8 +332,9 @@ impl ManagedTurn<'_> {
         let mut turn = String::new();
         let mut seq = 0;
         let mut written = false;
+        let mut expected = AFTER.to_owned();
         let record = |mut e: V, turn: &str| -> Result<()> {
-            let tx = db.unchecked_transaction()?;
+            let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             if e["kind"] != "tool" || e["state"] == "started" {
                 self.check(&tx)?;
             }
@@ -310,19 +373,29 @@ impl ManagedTurn<'_> {
                 Some("invoke") if !written => {
                     let call = field(&e, "call", 128)?;
                     if e["call"] != call
-                        || e["tool"] != "layout"
-                        || e["args"] != json!({"lineY":90})
+                        || if self.file.is_some() {
+                            let text = field(&e["args"], "text", 8192)?;
+                            e["tool"] != "append_text" || e["args"] != json!({"text":text})
+                        } else {
+                            e["tool"] != "layout" || e["args"] != json!({"lineY":90})
+                        }
                     {
                         return Err("工具或参数越界".into());
                     }
                     let fact = |state: &str| {
                         record(
-                            json!({"kind":"tool","call":call,"tool":"layout","args":e["args"],"state":state}),
+                            json!({"kind":"tool","call":call,"tool":e["tool"],"args":e["args"],"state":state}),
                             &turn,
                         )
                     };
                     fact("started")?;
-                    if let Err(error) = apply(&owned, self.attempt, self.writer, check) {
+                    let result = if let Some(name) = self.file {
+                        self.append(&owned, name, field(&e["args"], "text", 8192)?, db)
+                            .map(|v| expected = v)
+                    } else {
+                        apply(&owned, self.attempt, self.writer, check)
+                    };
+                    if let Err(error) = result {
                         fact("failed")?;
                         return Err(error);
                     }
@@ -336,16 +409,13 @@ impl ManagedTurn<'_> {
                     e["seq"] = json!(seq);
                 }
                 Some("final") if written => {
-                    for (file, value) in [
-                        ("owner", self.attempt),
-                        ("managed-writer", self.writer),
-                        ("worker/layout.json", AFTER),
-                    ] {
-                        let path = owned.join(file);
-                        if owned.is_symlink() || owned.join("worker").is_symlink() {
-                            return Err("目录已替换".into());
-                        }
-                        verify(&open(&path, false)?, &path, value)?;
+                    verify_writer(&owned, self.attempt, self.writer)?;
+                    let path = owned
+                        .join("worker")
+                        .join(self.file.unwrap_or("layout.json"));
+                    verify(&open(&path, false)?, &path, &expected)?;
+                    if self.file.is_some() {
+                        e["fileDigest"] = json!(hash(&expected));
                     }
                     check()?;
                 }
@@ -355,6 +425,7 @@ impl ManagedTurn<'_> {
         };
         let req = provider::Request {
             managed: true,
+            ordinary: self.file.is_some(),
             model: self.model,
             prompt,
             dir,

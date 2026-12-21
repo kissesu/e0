@@ -225,3 +225,184 @@ fn w1_checkout_limits() -> Result<()> {
         Ok(())
     })
 }
+
+fn drain_workers(app: &mut App) -> Result<()> {
+    for _ in 0..600 {
+        app.tick()?;
+        if app.workers.is_empty() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Err("等待执行超时".into())
+}
+
+#[test]
+#[ignore = "需要隔离供应商和已构建的 SDK"]
+fn w2_managed_roundtrip() -> Result<()> {
+    let provider = env::var("ROTA_TEST_PROVIDER")?;
+    assert!(matches!(provider.as_str(), "codex" | "claude"));
+    assert_eq!(
+        env::var(if provider == "codex" {
+            "OPENAI_API_KEY"
+        } else {
+            "ANTHROPIC_API_KEY"
+        })?,
+        "fixture-not-a-credential"
+    );
+    assert_eq!(
+        Path::new(&env::var("PATH")?).canonicalize()?.parent(),
+        Some(env::temp_dir().canonicalize()?.as_path())
+    );
+    for case in [
+        "late_writer",
+        "fixture",
+        "override",
+        "before",
+        "wrong",
+        "duplicate",
+        "bounds",
+        "order",
+        "failure",
+        "cancel",
+        "revoke",
+        "restart",
+    ] {
+        eprintln!("普通任务 {provider} {case}");
+        let tmp = Temp(env::temp_dir().join(id()));
+        fs::create_dir(&tmp.0)?;
+        let repo = repository()?;
+        let mut app = App::open(tmp.0.clone())?;
+        let project = call(&mut app, "global", "project", json!({"name":"临时"}))?;
+        let p = field(&project, "id", 64)?;
+        f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+        let mut b = ordinary(&mut app, p)?;
+        f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+        drain_workers(&mut app)?;
+        let view = call(&mut app, p, "read", json!({}))?;
+        b["attempt"] = view["tasks"][0]["attempt"].clone();
+        assert!(f1_confirm(&mut app, p, "executeTask", b.clone()).is_err());
+        call(
+            &mut app,
+            p,
+            "profile",
+            json!({"rev":view["profile"]["rev"],"provider":provider,"model":if matches!(case,"cancel"|"revoke"){"idle"}else{case}}),
+        )?;
+        if matches!(case, "override" | "late_writer") {
+            b["model"] = json!("fixture");
+            b["provider"] = json!(provider);
+        }
+        assert!(call(&mut app, p, "executeTask", b.clone()).is_err());
+        f1_confirm(&mut app, p, "executeTask", b.clone())?;
+        assert!(f1_confirm(&mut app, p, "executeTask", b.clone()).is_err());
+        let owned = tmp.0.join(field(&b, "attempt", 64)?);
+        if case == "before" {
+            call(&mut app, p, "cancel", b.clone())?;
+        }
+        if case == "restart" {
+            drop(app);
+            app = App::open(tmp.0.clone())?;
+        }
+        if case == "failure" {
+            fs::write(owned.join("managed-writer"), "其他写者")?;
+        }
+        if matches!(case, "cancel" | "revoke") {
+            app.tick()?;
+            for _ in 0..500 {
+                if count(
+                    &app.db,
+                    "select count(*) from tool where status='completed'",
+                ) == 1
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from tool where status='completed'"
+                ),
+                1
+            );
+            if case == "cancel" {
+                call(&mut app, p, "cancel", b.clone())?;
+            } else {
+                app.db.execute(
+                    "update lease set revoked_at=? where revoked_at is null",
+                    [now()],
+                )?;
+            }
+        }
+        if case == "late_writer" {
+            app.tick()?;
+            let (job, handle) = app.workers.pop().expect("缺执行线程");
+            let result = handle.join().expect("执行线程异常");
+            assert!(result.is_ok());
+            // 写入和终稿都已完成，但调度器尚未登记候选。
+            fs::write(owned.join("managed-writer"), "其他写者")?;
+            app.unsettled = Some((job, result));
+        }
+        drain_workers(&mut app)?;
+        let evidence = app.inspect_evidence(p, field(&b, "id", 64)?)?;
+        let proof = &evidence[0]["execution"];
+        assert_eq!(proof["provider"], provider);
+        assert!(evidence[0]["layout"].is_null());
+        assert_eq!(
+            proof["writer"].is_null(),
+            matches!(case, "before" | "restart")
+        );
+        assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, "普通文件");
+        if matches!(case, "fixture" | "override") {
+            assert_eq!(proof["actual"], "fixture");
+            let (head,base):(String,String)=app.db.query_row("select head_ref,base_ref from candidate join attempt using(attempt_id) join model using(binding_id) where requested=actual and actual='fixture' and role='executor' and scope='task.txt'",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            assert_eq!(
+                workspace::git(&repo.0, &["diff", "--name-only", &base, &head])?,
+                "task.txt"
+            );
+            assert_eq!(
+                workspace::git(&repo.0, &["show", &format!("{head}:task.txt")])?,
+                "普通文件\n受管候选"
+            );
+            assert_eq!(fs::read_to_string(owned.join("managed-writer"))?,app.db.query_row("select process_id from process where start_identity like 'executing:%' and state='exited'",[],|r|r.get::<_,String>(0))?);
+        } else {
+            assert_eq!(count(&app.db, "select count(*) from candidate"), 0);
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from operation where stage='isolated'"
+                ),
+                1
+            );
+            if case == "late_writer" {
+                assert_eq!(
+                    count(&app.db, "select count(*) from turn where state='completed'"),
+                    1
+                );
+            } else if matches!(case, "before" | "wrong" | "restart") {
+                assert_eq!(
+                    count(&app.db, "select count(*) from turn where state='unknown'"),
+                    1
+                );
+            } else {
+                assert_eq!(
+                    count(
+                        &app.db,
+                        "select count(*) from turn where state='reconciling'"
+                    ),
+                    1
+                );
+            }
+            if matches!(
+                case,
+                "before" | "wrong" | "bounds" | "order" | "failure" | "restart"
+            ) {
+                assert_eq!(
+                    fs::read_to_string(owned.join("worker/task.txt"))?,
+                    "普通文件"
+                );
+            }
+        }
+    }
+    Ok(())
+}

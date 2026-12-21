@@ -178,7 +178,7 @@ pub(crate) fn spawn(
     dir: &Path,
     provider: &str,
     model: &str,
-    managed: bool,
+    mode: &str,
     check: impl Fn() -> Result<()>,
 ) -> Result<Child> {
     let credential = if provider == "codex" {
@@ -190,7 +190,7 @@ pub(crate) fn spawn(
         .ok()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| format!("缺少隔离环境的 {credential}，尚未调用模型"))?;
-    let mut command = provider::command(provider, model, managed)?;
+    let mut command = provider::command(provider, model, mode)?;
     fs::create_dir(dir)?;
     command
         .env_clear()
@@ -231,7 +231,7 @@ fn start(
     let check = || policy::check(db, &key, "sending", Some(&digest));
     check()?;
     let dir = root.join(format!("session-{key}"));
-    let mut child = spawn(&dir, provider, model, false, || check().map(drop))?;
+    let mut child = spawn(&dir, provider, model, "analysis", || check().map(drop))?;
     let out = child.stdout.take().ok_or("供应商没有输出通道")?;
     let input = child.stdin.take().ok_or("供应商没有输入通道")?;
     let (tx, stream) = mpsc::sync_channel(128);
@@ -251,6 +251,7 @@ fn start(
         };
         let req = provider::Request {
             managed: false,
+            ordinary: false,
             model: &model,
             prompt: &prompt,
             dir: &dir,

@@ -122,20 +122,15 @@ for (const provider of ['codex', 'claude'])
       const dir = temp()
       try {
         fixture(dir, provider)
-        execFileSync(
-          binary,
-          ['--ignored', '--exact', 'session_tests::managed_roundtrip', '--nocapture'],
-          {
-            stdio: 'inherit',
-            env: {
-              PATH: dir,
-              TMPDIR: require('node:os').tmpdir(),
-              ROTA_TEST_PROVIDER: provider,
-              [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']:
-                'fixture-not-a-credential',
-            },
+        execFileSync(binary, ['--ignored', 'managed_roundtrip', '--nocapture', '--test-threads=1'], {
+          stdio: 'inherit',
+          env: {
+            PATH: dir,
+            TMPDIR: require('node:os').tmpdir(),
+            ROTA_TEST_PROVIDER: provider,
+            [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']: 'fixture-not-a-credential',
           },
-        )
+        })
       } finally {
         fs.rmSync(dir, { recursive: true, force: true })
       }

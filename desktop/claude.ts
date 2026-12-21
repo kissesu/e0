@@ -14,8 +14,11 @@ function invalid(): never {
 async function run() {
   if (!process.versions.electron || process.env.ELECTRON_RUN_AS_NODE !== '1') invalid()
   const [, , cli, model, mode] = process.argv
-  if (!cli?.startsWith('/') || !model || !['managed', 'analysis'].includes(mode)) invalid()
-  const managed = mode === 'managed'
+  if (!cli?.startsWith('/') || !model || !['managed', 'analysis', 'ordinary'].includes(mode)) invalid()
+  const managed = mode !== 'analysis'
+  const ordinary = mode === 'ordinary'
+  const name = ordinary ? 'append_text' : 'layout'
+  const qualified = 'mcp__rota__' + name
   const input = createInterface({ input: process.stdin })
   input.on('close', () => controller.abort())
   const lines = input[Symbol.asyncIterator]()
@@ -36,28 +39,33 @@ async function run() {
     ? createSdkMcpServer({
         name: 'rota',
         tools: [
-          tool('layout', '调整演练连线位置', { lineY: z.literal(90) }, async (args) => {
-            if (requested) invalid()
-            requested = true
-            // MCP 请求与助手事件由 SDK 分开调度，必须等到这次调用的原始凭据。
-            const timer = setTimeout(() => controller.abort(), 5000)
-            try {
-              await Promise.race([
-                available,
-                new Promise<void>((resolve) =>
-                  controller.signal.addEventListener('abort', () => resolve(), { once: true }),
-                ),
-              ])
-            } finally {
-              clearTimeout(timer)
-            }
-            if (!pending || controller.signal.aborted || !isDeepStrictEqual(pending.input, args))
-              invalid()
-            send('invoke', { turn, call: pending.id, tool: 'layout', args })
-            if (!isDeepStrictEqual(await read(), { ok: true, call: pending.id })) invalid()
-            done = true
-            return { content: [{ type: 'text', text: '已由宿主写入并核验' }] }
-          }),
+          tool(
+            name,
+            ordinary ? '向指定文件追加文字' : '调整演练连线位置',
+            ordinary ? { text: z.string().min(1).max(8192) } : { lineY: z.literal(90) },
+            async (args) => {
+              if (requested) invalid()
+              requested = true
+              // MCP 请求与助手事件由 SDK 分开调度，必须等到这次调用的原始凭据。
+              const timer = setTimeout(() => controller.abort(), 5000)
+              try {
+                await Promise.race([
+                  available,
+                  new Promise<void>((resolve) =>
+                    controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+                  ),
+                ])
+              } finally {
+                clearTimeout(timer)
+              }
+              if (!pending || controller.signal.aborted || !isDeepStrictEqual(pending.input, args))
+                invalid()
+              send('invoke', { turn, call: pending.id, tool: name, args })
+              if (!isDeepStrictEqual(await read(), { ok: true, call: pending.id })) invalid()
+              done = true
+              return { content: [{ type: 'text', text: '已由宿主写入并核验' }] }
+            },
+          ),
         ],
       })
     : undefined
@@ -86,7 +94,7 @@ async function run() {
       strictMcpConfig: true,
       settingSources: [],
       mcpServers: server ? { rota: server } : {},
-      allowedTools: server ? ['mcp__rota__layout'] : [],
+      allowedTools: server ? [qualified] : [],
       includePartialMessages: true,
       persistSession: false,
       extraArgs: { bare: null },
@@ -114,7 +122,7 @@ async function run() {
           if (
             e.type === 'content_block_start' &&
             e.content_block.type === 'tool_use' &&
-            (!managed || e.content_block.name !== 'mcp__rota__layout')
+            (!managed || e.content_block.name !== qualified)
           )
             invalid()
         } else if (m.type === 'assistant') {
@@ -125,7 +133,7 @@ async function run() {
               !managed ||
               pending ||
               calls.length !== 1 ||
-              calls[0].name !== 'mcp__rota__layout' ||
+              calls[0].name !== qualified ||
               !calls[0].id?.trim()
             )
               invalid()

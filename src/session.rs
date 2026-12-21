@@ -21,8 +21,8 @@ pub fn handles(cmd: &str) -> bool {
 }
 
 pub(crate) fn binding(db: &Db, p: &str, s: &str) -> Result<(String, String, bool)> {
-    Ok(db.query_row("select controller,requested,exists(select 1 from task where project_id=?1 and controller='fixture:'||task_id||':'||head_rev)
-        from session join model using(binding_id) where project_id=?1 and session_id=?2 and controller like 'fixture:%' and role='simulation'",params![p,s],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
+    Ok(db.query_row("select controller,requested,exists(select 1 from task where project_id=?1 and controller in ('fixture:'||task_id||':'||head_rev,'managed:'||task_id||':'||head_rev))
+        from session join model using(binding_id) where project_id=?1 and session_id=?2 and ((controller like 'fixture:%' and role='simulation') or (controller like 'managed:%' and role='executor'))",params![p,s],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
 }
 
 fn stage(db: &Db, root: &Path, p: &str, s: &str, b: &V) -> Result<V> {
@@ -186,6 +186,12 @@ pub fn write(db: &Db, root: &Path, p: &str, cmd: &str, b: &V, r: &str, request: 
         return Ok(json!({"session":s}));
     }
     let s = field(b, "session", 64)?;
+    if db
+        .prepare("select 1 from session where session_id=? and attempt_id is not null")?
+        .exists([s])?
+    {
+        return Err("受管会话不接受手工操作".into());
+    }
     let (controller, model, current) = binding(db, p, s)?;
     let task = controller.split(':').nth(1).ok_or("缺少任务")?;
     if cmd != "cancelMessage" && (!current || board::control(db, p)?.2) {
@@ -293,17 +299,22 @@ fn transition(db: &Db, m: &str, state: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn unknown(db: &Db, m: &str) -> Result<()> {
+    transition(db, m, "unknown")?;
+    db.execute("update intent set outcome='unknown' where action in ('sendFixture','sendManaged') and target=? and outcome='pending'",[m])?;
+    Ok(())
+}
+
 pub fn recover(db: &Db) -> Result<()> {
-    db.execute("update turn set state='reconciling' where state='accepted' and session_id in (select session_id from session where controller like 'fixture:%')",[])?;
+    db.execute("update turn set state='reconciling' where state='accepted' and session_id in (select session_id from session where controller like 'fixture:%' or controller like 'managed:%')",[])?;
     let pending = rows(
         db,
-        "select json_array(message_id,m.project_id,controller) from message m join session s on s.session_id=m.target_id where controller like 'fixture:%' and delivery_state='sending'",
+        "select json_array(message_id,m.project_id,controller) from message m join session s on s.session_id=m.target_id where (controller like 'fixture:%' or controller like 'managed:%') and delivery_state='sending'",
         [],
     )?;
     for row in pending.as_array().ok_or("回执无效")? {
         let m = row[0].as_str().ok_or("缺消息")?;
-        transition(db, m, "unknown")?;
-        db.execute("update intent set outcome='unknown' where action in ('sendFixture','sendManaged') and target=? and outcome='pending'",[m])?;
+        unknown(db, m)?;
         board::emit(
             db,
             row[1].as_str().ok_or("缺项目")?,

@@ -279,7 +279,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                 p,
                 "profile",
                 p,
-                &format!("任务分析默认使用 {provider} · {model}，已排队的消息保持原模型"),
+                &format!("任务分析和普通执行默认使用 {provider} · {model}，已排队的消息保持原模型"),
             )?;
         }
         "reviseQuestion" => analysis::revise(db, p, b, receipt)?,

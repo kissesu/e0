@@ -471,6 +471,7 @@ fn managed_roundtrip() -> Result<()> {
         let project = p.as_str().unwrap();
         let turn = ManagedTurn {
             root: &tmp.0,
+            file: None,
             project,
             session: s.as_str().unwrap(),
             message: field(&queued, "id", 64)?,

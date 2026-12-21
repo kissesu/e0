@@ -220,11 +220,16 @@ test('仓库与工作树确认禁止页面指定基线、写入位置或跨项�
   const { api, calls, dialogs } = harness()
   await assert.rejects(api.bindRepository('p', { path: '/临时', base: '伪造' }), /参数无效/)
   await assert.rejects(api.prepareTask('p', { id: 't', rev: 1, path: '/越界' }), /参数无效/)
+  await assert.rejects(
+    api.executeTask('p', { id: 't', rev: 1, attempt: 'a', writer: '伪造' }),
+    /参数无效/,
+  )
   await assert.rejects(api.prepareTask('other', { id: 't', rev: 1 }), /选择项目/)
   assert.equal(calls.length, 0)
   for (const [cmd, body] of [
     ['bindRepository', { path: '/临时' }],
     ['prepareTask', { id: 't', rev: 1 }],
+    ['executeTask', { id: 't', rev: 1, attempt: 'a', provider: 'codex', model: 'fixture' }],
   ]) {
     const result = api[cmd]('p', body)
     await nextTurn()

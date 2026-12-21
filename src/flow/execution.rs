@@ -1,0 +1,265 @@
+use super::*;
+use workspace::git;
+
+pub const RULE: &str = "仅在独占临时工作树向确认的根目录普通文本追加一次，禁止合入";
+
+pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
+    policy::require(db)?;
+    if !db.prepare("select 1 from policy where policy_id='ordinary' and revision=1 and enabled=1 and integrity=?")?.exists([hash(RULE)])? {return Err("缺少普通任务执行策略，请核对策略或使用新建隔离实例".into())}
+    let t = field(b, "id", 64)?;
+    let a = field(b, "attempt", 64)?;
+    let (title,scope,acceptance,base):(String,String,String,String)=db.query_row("select title,r.scope,acceptance,w.base_ref from operation o join attempt a using(attempt_id) join revision r using(project_id,task_id,revision) join workspace w using(project_id,attempt_id) where o.project=? and o.task=? and o.attempt_id=? and a.revision=? and o.stage='workspace' and w.state='active'",params![p,t,a,b["rev"].as_i64()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    if scope.len() > 255
+        || scope.starts_with(['.', '-'])
+        || !scope
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v))
+        || !(scope.ends_with(".txt") || scope.ends_with(".md"))
+    {
+        return Err(
+            "范围须为仓库根目录已有的单个 .txt 或 .md 文件（英文、数字、点、横线或下划线）".into(),
+        );
+    }
+    let profile:V=db.query_row("select provider,model from profile where project=?",[p],|r|Ok(json!({"provider":r.get::<_,Option<String>>(0)?,"model":r.get::<_,Option<String>>(1)?})))?;
+    let choice = if b.get("provider").is_some() || b.get("model").is_some() {
+        b
+    } else {
+        &profile
+    };
+    let (provider, model) =
+        analysis::selection(choice).map_err(|_| "请设置项目模型或指定单卡执行模型")?;
+    let prompt = format!(
+        "仅调用一次 append_text，向 {scope} 追加文字，然后给出终稿。任务：{title}\n验收：{acceptance}"
+    );
+    Ok(
+        json!({"id":t,"rev":b["rev"],"provider":provider,"model":model,"prompt":prompt,"scope":scope,"base":base}),
+    )
+}
+
+pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str) -> Result<V> {
+    let plan = plan(db, p, b)?;
+    let mut j = jobs(db)?
+        .into_iter()
+        .find(|j| j.p == p && j.a == b["attempt"] && j.repository.is_some())
+        .ok_or("缺普通任务")?;
+    if root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
+        || !idle(db, &j)?
+    {
+        return Err("缺隔离工作树或已有写者".into());
+    }
+    let send = |cmd, body: V| session::write(db, root, p, cmd, &body, receipt, request);
+    let s = send("openSession", plan.clone())?["session"].clone();
+    let part = send(
+        "stagePart",
+        json!({"session":s,"kind":"text","data":plan["prompt"]}),
+    )?;
+    let m = send("queueMessage", json!({"session":s,"parts":[part["id"]]}))?;
+    let handoff = send(
+        "dispatchMessage",
+        json!({"session":s,"id":m["id"],"revision":1}),
+    )?;
+    let key = s.as_str().ok_or("缺会话")?;
+    db.execute(
+        "update session set attempt_id=?,controller='managed:'||substr(controller,9) where session_id=?",
+        params![j.a, key],
+    )?;
+    db.execute("update model set role='executor' where binding_id=?", [key])?;
+    db.execute(
+        "update attempt set binding_id=? where attempt_id=?",
+        params![key, j.a],
+    )?;
+    db.execute(
+        "update operation set result=? where attempt_id=?",
+        params![
+            hash(
+                json!([
+                    key,
+                    plan["provider"],
+                    plan["model"],
+                    plan["scope"],
+                    handoff["intent"]
+                ])
+                .to_string()
+            ),
+            j.a
+        ],
+    )?;
+    next(db, &j, "executing", "已确认受管执行，等待写者")?;
+    j.stage = "executing".into();
+    j.base = field(&plan, "base", 64)?.to_owned();
+    if !permits_effect(db, &j, "executing")? {
+        return Err("策略、写者、控制代次或租约失效".into());
+    }
+    Ok(json!({"session":s,"message":m["id"]}))
+}
+
+fn binding(db: &Db, j: &Job) -> Result<V> {
+    Ok(db.query_row("select s.session_id,b.provider,b.requested,r.scope,i.intent_id,t.turn_id,l.expires_at,a.control_rev,o.result,t.state,b.actual
+ from attempt a join operation o using(attempt_id) join model b using(binding_id)
+ join session s using(project_id,attempt_id,binding_id) join turn t using(project_id,session_id)
+ join intent i on i.target=t.turn_id join revision r using(project_id,task_id,revision)
+ join lease l using(project_id,attempt_id,writer_epoch) join reservation v using(project_id,attempt_id)
+ where a.attempt_id=? and b.role='executor' and s.session_id=b.binding_id and s.recipient=b.provider
+ and s.controller='managed:'||a.task_id||':'||a.revision and t.ordinal=1 and i.action in ('sendFixture','sendManaged')
+ and v.expires_at>? and not exists(select 1 from policy where policy_id='ordinary' and revision<>1) and exists(select 1 from policy where policy_id='ordinary' and revision=1 and enabled=1 and source='built-in' and protected_scope='临时文本' and integrity=?)",
+ params![j.a,now(),hash(RULE)],|r|Ok(json!({"session":r.get::<_,String>(0)?,"provider":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"scope":r.get::<_,String>(3)?,"intent":r.get::<_,String>(4)?,"message":r.get::<_,String>(5)?,"expires":r.get::<_,i64>(6)?,"control":r.get::<_,i64>(7)?,"digest":r.get::<_,String>(8)?,"state":r.get::<_,String>(9)?,"actual":r.get::<_,Option<String>>(10)?})))?)
+}
+pub(super) fn authorized(db: &Db, j: &Job) -> Result<bool> {
+    let Ok(v) = binding(db, j) else {
+        return Ok(false);
+    };
+    Ok(v["digest"]
+        == hash(
+            json!([
+                v["session"],
+                v["provider"],
+                v["model"],
+                v["scope"],
+                v["intent"]
+            ])
+            .to_string(),
+        ))
+}
+
+pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
+    let db = Db::open_with_flags(
+        root.join("business.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    storage::configure(&db)?;
+    let v = binding(&db, j)?;
+    let name = field(&v, "scope", 255)?;
+    let owned = root.join(&j.a);
+    let worker = owned.join("worker");
+    let repo = j.repository.as_ref().ok_or("缺仓库")?;
+    let check = |db: &Db| -> Result<()> {
+        j.ensure_active()?;
+        if !permits_effect(db, j, "executing")?
+            || binding(db, j)?["digest"] != v["digest"]
+            || workspace::free(root)? < FLOOR + COST
+            || workspace::creation_for(&owned, &["", "owner", "worker", "worker/.git"])?
+                != j.creation
+            || fs::read_to_string(owned.join("owner"))? != j.a
+        {
+            return Err("授权失效".into());
+        }
+        Ok(())
+    };
+    let verify = || -> Result<()> {
+        check(&db)?;
+        if workspace::repository::inspect(root, field(repo, "path", 1024)?)? != *repo
+            || git(&worker, &["rev-parse", "HEAD"])? != j.base
+            || git(&worker, &["rev-parse", "--git-common-dir"])?
+                != format!("{}/.git", field(repo, "path", 1024)?)
+        {
+            return Err("基线变化".into());
+        }
+        check(&db)
+    };
+    verify()?;
+    workspace::clean(&worker)?;
+    if git(&worker, &["ls-tree", &j.base, "--", name])?.split_once('\t')
+        != Some((
+            format!(
+                "100644 blob {}",
+                git(&worker, &["hash-object", "--no-filters", "--", name])?
+            )
+            .as_str(),
+            name,
+        ))
+    {
+        return Err("目标文件与基线不符".into());
+    }
+    let turn = ManagedTurn {
+        root,
+        file: Some(name),
+        project: &j.p,
+        session: field(&v, "session", 64)?,
+        message: field(&v, "message", 64)?,
+        revision: 1,
+        intent: field(&v, "intent", 64)?,
+        provider: field(&v, "provider", 20)?,
+        model: field(&v, "model", 120)?,
+        attempt: &j.a,
+        writer: &j.writer,
+        control: v["control"].as_i64().ok_or("缺控制代次")?,
+        expires: v["expires"].as_i64().ok_or("缺租约")?,
+        authorize: &|db, _| check(db),
+    };
+    turn.run(&db)?;
+    verify()?;
+    let expected:String=db.query_row("select json_extract(content_ref,'$.fileDigest') from chunk where turn_id=? and json_extract(content_ref,'$.kind')='final' and json_extract(content_ref,'$.writer')=?",params![turn.message,j.writer],|r|r.get(0))?;
+    let validate = || -> Result<()> {
+        check(&db)?;
+        let file = worker.join(name);
+        let meta = file.symlink_metadata()?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.len() > 70000
+            || hash(fs::read(file)?) != expected
+            || fs::read_to_string(owned.join("managed-writer"))? != j.writer
+        {
+            return Err("工具写入已变化".into());
+        }
+        Ok(())
+    };
+    validate()?;
+    git(&worker, &["add", "--", name])?;
+    check(&db)?;
+    let tree = git(&worker, &["write-tree"])?;
+    if git(&worker, &["diff", "--name-only", &j.base, &tree])? != name
+        || git(&worker, &["ls-tree", &tree, "--", name])?
+            != format!(
+                "100644 blob {}\t{name}",
+                git(&worker, &["hash-object", "--no-filters", "--", name])?
+            )
+    {
+        return Err("候选越界".into());
+    }
+    validate()?;
+    let head = git(
+        &worker,
+        &["commit-tree", &tree, "-p", &j.base, "-m", "受管文本候选"],
+    )?;
+    verify()?;
+    validate()?;
+    // 只移动本次工作树的分离 HEAD，保留候选可达性。
+    git(
+        &worker,
+        &["update-ref", "--no-deref", "HEAD", &head, &j.base],
+    )?;
+    workspace::clean(&worker)?;
+    validate()?;
+    Ok(json!({"head":head,"writer":j.writer}))
+}
+pub(super) fn complete(db: &Db, j: &Job, r: &V) -> Result<()> {
+    let v = binding(db, j)?;
+    if v["state"]!="completed" || v["actual"]!=v["model"] || !db.prepare("select 1 from chunk where turn_id=? and json_extract(content_ref,'$.kind')='final' and json_extract(content_ref,'$.writer')=?")?.exists(params![field(&v,"message",64)?,field(r,"writer",64)?])?{return isolate(db,j,"缺本轮终稿与实报模型")}
+    let c = id();
+    db.execute(
+        "insert into candidate values(?1,?2,?3,1,?4,?5,'ordinary',1,?6,0)",
+        params![
+            c,
+            j.p,
+            j.a,
+            j.base,
+            field(r, "head", 64)?,
+            field(&v, "scope", 255)?
+        ],
+    )?;
+    db.execute(
+        "update operation set candidate=? where attempt_id=?",
+        params![c, j.a],
+    )?;
+    next(
+        db,
+        j,
+        "candidate",
+        &format!(
+            "{} / {} 已生成候选 {}，等待独立复核",
+            field(&v, "provider", 20)?,
+            field(&v, "actual", 120)?,
+            field(r, "head", 64)?
+        ),
+    )
+}

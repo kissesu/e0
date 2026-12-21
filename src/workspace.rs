@@ -82,7 +82,7 @@ fn confirm_group_exit(mut probe: impl FnMut() -> std::io::Result<()>) -> Result<
     Err(Uncertain("无法确认 Git 进程组退出").into())
 }
 
-fn clean(dir: &Path) -> Result<()> {
+pub(crate) fn clean(dir: &Path) -> Result<()> {
     if dir.is_symlink()
         || !git(
             dir,
@@ -135,7 +135,7 @@ fn creation(owned: &Path) -> Result<String> {
         ],
     )
 }
-fn creation_for(owned: &Path, names: &[&str]) -> Result<String> {
+pub(crate) fn creation_for(owned: &Path, names: &[&str]) -> Result<String> {
     let mut keys = Vec::new();
     for &name in names {
         let m = fs::symlink_metadata(owned.join(name))?;

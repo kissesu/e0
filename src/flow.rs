@@ -1,5 +1,6 @@
 use super::*;
 use board::{control, state};
+pub mod execution;
 pub const RULES: &str = "仅新建样例仓库内的 layout.json，禁止任意指令和真实项目写入";
 #[derive(Debug, Clone)]
 pub struct Job {
@@ -58,7 +59,7 @@ fn jobs(db: &Db) -> Result<Vec<Job>> {
     load_jobs(db, None)
 }
 fn load_jobs(db: &Db, isolated: Option<&str>) -> Result<Vec<Job>> {
-    let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,''),coalesce(c.head_ref,''),coalesce((select creation_id from workspace where workspace_id=o.attempt_id),''),(select max(epoch) from instance),
+    let mut s=db.prepare("select o.attempt_id,o.project,o.task,o.stage,o.protected,coalesce(o.candidate,''),coalesce(c.base_ref,(select base_ref from workspace where workspace_id=o.attempt_id and o.stage='executing'),''),coalesce(c.head_ref,''),coalesce((select creation_id from workspace where workspace_id=o.attempt_id),''),(select max(epoch) from instance),
         o.protected or exists(select 1 from review where review_id=o.attempt_id and verdict='owner'),
         case when not exists(select 1 from exercise e where e.project=o.project and e.task_id=o.task)
         then json_object('path',i.target,'key',p.repo_key,'base',i.expected_state) end
@@ -116,6 +117,10 @@ fn close(db: &Db, j: &Job) -> Result<()> {
 }
 // 归属不明时保留预留和目录，禁止重开、重派或回收。
 fn isolate(db: &Db, j: &Job, why: &str) -> Result<()> {
+    // 尚未领取时直接封存交接。已领取的回合由写者或重启恢复登记结果。
+    if j.stage=="executing" && let Some(m)=db.query_row("select turn_id from session join turn using(session_id) join intent on target=turn_id where attempt_id=? and action='sendFixture' and outcome='pending' and turn.state='sending'",[&j.a],|r|r.get::<_,String>(0)).optional()?{
+ session::unknown(db,&m)?;
+ }
     db.execute(
         "update lease set revoked_at=? where attempt_id=? and revoked_at is null",
         params![now(), j.a],
@@ -241,7 +246,7 @@ fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
     }
 }
 fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
-    if j.stage == "workspace" || !idle(db, j)? {
+    if matches!(j.stage.as_str(), "workspace" | "executing" | "candidate") || !idle(db, j)? {
         return isolate(db, j, why);
     }
     if j.stage == "review" {
@@ -587,27 +592,34 @@ fn permits_effect(db: &Db, j: &Job, action: &str) -> Result<bool> {
         and reservation_id=?2 and intent_id='setup-'||?2 and volume='preview' and bytes=?13))
     and not exists(select 1 from process where attempt_id=?2 and state<>'exited' and process_id<>?3)
     and (?3='' or exists(select 1 from process where process_id=?3 and attempt_id=?2 and project_id=?4 and state='running' and group_id=?11 and os_pid=?6 and start_identity=?7))
-    and (?5='prepare' or exists(select 1 from workspace where workspace_id=?2 and attempt_id=?2 and project_id=?4 and path_key=?2 and repo_key=?2 and creation_id=?8 and base_ref=?9 and state='active'))
+    and (?5='prepare' or exists(select 1 from workspace where workspace_id=?2 and attempt_id=?2 and project_id=?4 and path_key=?2 and repo_key=coalesce(?14,?2) and creation_id=?8 and base_ref=?9 and state='active'))
     and (?5<>'prepare' or exists(select 1 from intent where intent_id='setup-'||?2 and action='prepare' and target=?12 and outcome='pending'))
     and (?5<>'merge' or exists(select 1 from intent where intent_id=?2 and action='merge' and target=?10 and expected_state=?9 and outcome='pending'))",
-    params![j.boot,j.a,j.writer,j.p,j.stage,std::process::id(),j.identity,j.creation,j.base,j.c,j.group,j.t,COST],|r|r.get(0))?;
+    params![j.boot,j.a,j.writer,j.p,j.stage,std::process::id(),j.identity,j.creation,j.base,j.c,j.group,j.t,COST,j.repository.as_ref().and_then(|b|b["key"].as_str())],|r|r.get(0))?;
     if !owned {
         return Ok(false);
     }
     if let Some(b) = &j.repository {
-        if action != "prepare" || j.stage != "prepare" || j.risk || prerequisites(db, j).is_err() {
+        if !matches!(action, "prepare" | "executing")
+            || j.stage != action
+            || j.risk
+            || prerequisites(db, j).is_err()
+        {
+            return Ok(false);
+        }
+        if action == "executing" && !execution::authorized(db, j)? {
             return Ok(false);
         }
         return Ok(db.query_row("select exists(select 1 from operation o join attempt a using(attempt_id)
         join lease l using(attempt_id,project_id,writer_epoch) join task t using(project_id,task_id)
         join project p using(project_id) join intent i on i.intent_id='repo-'||p.project_id
-        where o.attempt_id=?1 and o.project=?2 and o.task=?3 and o.stage='prepare' and o.candidate is null
+        where o.attempt_id=?1 and o.project=?2 and o.task=?3 and o.stage=?10 and o.candidate is null
         and a.project_id=?2 and a.task_id=?3 and t.head_rev=a.revision and t.status='running'
         and a.state='running' and a.mode='manual' and a.control_rev=?4 and a.writer_epoch=1
         and l.lease_id=?1 and l.holder='repository' and l.scope=?9 and p.repo_key=?5
         and i.action='bindRepository' and i.target=?6 and i.expected_state=?7 and i.outcome='done'
         and l.revoked_at is null and l.expires_at>?8 and not exists(select 1 from exercise where task_id=?3))",
-        params![j.a,j.p,j.t,control(db,&j.p)?.0,field(b,"key",64)?,field(b,"path",1024)?,field(b,"base",64)?,now(),hash(b.to_string())],|r|r.get(0))?);
+        params![j.a,j.p,j.t,control(db,&j.p)?.0,field(b,"key",64)?,field(b,"path",1024)?,field(b,"base",64)?,now(),hash(b.to_string()),action],|r|r.get(0))?);
     }
     let live:bool=db.query_row("select exists(select 1 from operation o
         join attempt a on a.attempt_id=o.attempt_id and a.project_id=o.project and a.task_id=o.task
@@ -701,7 +713,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         .into_iter()
         .find(|j| j.p == p && j.t == t && b["attempt"] == j.a)
         .ok_or("本次执行已变化")?;
-    if j.stage == "workspace" {
+    if matches!(j.stage.as_str(), "workspace" | "candidate") {
         return Err("工作树已保留，等待受管执行".into());
     }
     if cmd == "cancel" && !matches!(j.stage.as_str(), "merge" | "cleanup" | "accept" | "verify") {
@@ -761,6 +773,7 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
         return stop(db, j, "策略或许可已失效，未采纳迟到结果");
     }
     match j.stage.as_str() {
+        "executing" => execution::complete(db, j, r),
         "prepare" => {
             if let Some(b) = &j.repository {
                 if r["base"] != b["base"] || r["repo"] != b["key"] {
@@ -1062,7 +1075,7 @@ impl App {
                 tx.commit()?;
             } else if !matches!(
                 j.stage.as_str(),
-                "permit" | "approve" | "accept" | "workspace"
+                "permit" | "approve" | "accept" | "workspace" | "candidate"
             ) {
                 let tx = self.db.transaction()?;
                 stop(&tx, &j, "服务已重启，保留未交付工作区，可重开")?;
@@ -1075,7 +1088,23 @@ impl App {
     fn settle(&mut self) -> Result<()> {
         if let Some((j, result)) = &self.unsettled {
             let tx = self.db.transaction()?;
-            finish(&tx, j, result.clone(), &self.build)?;
+            // 线程返回和登记之间可能发生接管。每次重试登记都重新核对本轮写者。
+            let result = match result {
+                Ok(v)
+                    if j.stage == "executing"
+                        && (v["writer"] != j.writer
+                            || workspace::managed::verify_writer(
+                                &self.root.join(&j.a),
+                                &j.a,
+                                &j.writer,
+                            )
+                            .is_err()) =>
+                {
+                    Err(Failure::Unknown("候选登记前写者归属已变化".into()))
+                }
+                _ => result.clone(),
+            };
+            finish(&tx, j, result, &self.build)?;
             tx.commit()?;
             self.unsettled = None;
         }
@@ -1083,6 +1112,10 @@ impl App {
     }
     pub fn tick(&mut self) -> Result<()> {
         self.tick_with(|root, run| {
+            if run.stage == "executing" {
+                return execution::run(&root, &run)
+                    .map_err(|_| Failure::Unknown("受管执行中断或凭据不符，禁止重发".into()));
+            }
             workspace::run(&root, &run, false).map_err(|e| {
                 if e.is::<workspace::Prerequisite>() {
                     Failure::Prerequisite(e.to_string())
@@ -1121,7 +1154,7 @@ impl App {
                     isolate(&tx, &j, "发现未退出的写者")?;
                     continue;
                 }
-                if j.stage == "workspace" {
+                if matches!(j.stage.as_str(), "workspace" | "candidate") {
                     continue;
                 }
                 let paused = control(&tx, &j.p)?.2;
@@ -1234,7 +1267,10 @@ pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
       'received',(select receipt_id from intent where action='reworkReceived' and target=a.attempt_id),
       'mergeState',(select outcome from intent where intent_id=a.attempt_id and action='merge'),
       'attempt',a.attempt_id,'candidate',c.candidate_id,
-      'tested',x.result,'layout',json(o.result),'merged',m.actual_ref,'delivery',d.delivery_id,
+      'tested',x.result,'layout',case when a.binding_id='fixture' then json(o.result) end,
+      'execution',(select json_object('provider',b.provider,'requested',b.requested,'actual',b.actual,'state',u.state,
+       'writer',(select process_id from process where attempt_id=a.attempt_id and start_identity like 'executing:%' order by rowid desc limit 1))
+       from session s join model b using(binding_id) join turn u using(session_id) where s.attempt_id=a.attempt_id and b.binding_id=a.binding_id and b.role='executor'),'merged',m.actual_ref,'delivery',d.delivery_id,
       'released',w.state='released','verification',v.observation,
       'effect',case when d.delivery_id is not null then coalesce(
         (select '隔离布局回看通过 · '||build_id from signal

@@ -517,7 +517,20 @@ test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { 
   const grant = () => app.evaluate(() => globalThis.exercise.grant())
   const capture = (token) => app.evaluate((_, token) => globalThis.exercise.capture(token), token)
   await assert.rejects(capture(0), /未授权/)
-  const first = await grant()
+  // 启动时窗口可能只短暂获得焦点。完成未授权反例后，在同一次主进程调用中确认焦点并首次授权。
+  const first = await app.evaluate(async () => {
+    const { win, grant } = globalThis.exercise
+    win.focus()
+    const end = Date.now() + 4000
+    let since = 0
+    while (Date.now() < end) {
+      if (!win.isVisible() || !win.isFocused()) since = 0
+      else if (!since) since = Date.now()
+      else if (Date.now() - since >= 150) return grant()
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    throw Error('样例窗口未稳定获得原生焦点')
+  })
   const before = await capture(first)
   assert.equal(before.upperCovered, true)
   assert.equal(before.lowerCovered, false)

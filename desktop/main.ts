@@ -287,6 +287,7 @@ const commands = new Set([
   'bot',
   'bindRepository',
   'prepareTask',
+  'executeTask',
   'run',
   'permit',
   'approve',
@@ -303,6 +304,7 @@ const commands = new Set([
 ])
 const effects = new Map([
   ['bindRepository', '将项目绑定到此临时仓库与当前提交'],
+  ['executeTask', '发送任务至所选模型，仅允许一次文本追加并生成候选，不合入'],
   ['prepareTask', '在临时仓库登记独占工作树，保留现场和预留额度，不启动模型'],
   ['permit', '仅允许测试当前样例候选，不授权合入'],
   ['approve', '批准当前样例快进合入与签收，随后检查回收'],
@@ -415,21 +417,23 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
     const allowed =
       cmd === 'bindRepository'
         ? ['path']
-        : cmd === 'prepareTask'
-          ? ['id', 'rev']
-          : ['pilot', 'pause'].includes(cmd)
-            ? ['enabled', 'rev']
-            : cmd === 'ask'
-              ? ['id', 'rev', 'provider', 'model', 'question']
-              : cmd === 'reviseQuestion'
-                ? ['id', 'messageRev', 'question']
-                : cmd === 'lesson'
-                  ? ['id', 'head', 'op', 'target']
-                  : cmd === 'correct'
-                    ? ['id', 'text']
-                    : cmd === 'forget'
-                      ? ['id', 'kind']
-                      : ['id', 'rev', 'attempt', 'candidate']
+        : cmd === 'executeTask'
+          ? ['id', 'rev', 'attempt', 'provider', 'model']
+          : cmd === 'prepareTask'
+            ? ['id', 'rev']
+            : ['pilot', 'pause'].includes(cmd)
+              ? ['enabled', 'rev']
+              : cmd === 'ask'
+                ? ['id', 'rev', 'provider', 'model', 'question']
+                : cmd === 'reviseQuestion'
+                  ? ['id', 'messageRev', 'question']
+                  : cmd === 'lesson'
+                    ? ['id', 'head', 'op', 'target']
+                    : cmd === 'correct'
+                      ? ['id', 'text']
+                      : cmd === 'forget'
+                        ? ['id', 'kind']
+                        : ['id', 'rev', 'attempt', 'candidate']
     if (Object.keys(body).some((k) => !allowed.includes(k))) throw Error('确认参数无效')
     function checkWindow() {
       if (

@@ -121,6 +121,7 @@ type Command =
   | 'bot'
   | 'bindRepository'
   | 'prepareTask'
+  | 'executeTask'
   | 'run'
   | 'permit'
   | 'approve'
@@ -187,6 +188,8 @@ const labels: Record<string, string> = {
   ready: '待办',
   prepare: '准备工作树',
   workspace: '工作树就绪',
+  executing: '受管执行中',
+  candidate: '候选待复核',
   review: '独立检查',
   test: '测试中',
   permit: '待允许测试',
@@ -609,14 +612,48 @@ function paintFeed(reset = false) {
         )
       } else panel.append(make('p', '普通任务可规划和跟踪。'))
     }
+    if (isolatedWindow && t.stage === 'workspace') {
+      const provider = document.createElement('select')
+      for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
+      provider.value = data.profile.provider ?? 'codex'
+      const model = document.createElement('input')
+      model.placeholder = '单卡执行模型，留空采用项目设置'
+      const target = { id: t.id, rev: t.rev, attempt: t.attempt }
+      panel.append(
+        make(
+          'p',
+          '项目默认 · ' +
+            (data.profile.model ? data.profile.provider + ' / ' + data.profile.model : '未设置') +
+            '。仅向范围指定的根目录 .txt 或 .md 文件追加文字。',
+        ),
+        provider,
+        model,
+      )
+      controls.append(
+        button('确认受管执行', () =>
+          action(
+            'executeTask',
+            model.value.trim()
+              ? { ...target, provider: provider.value, model: model.value.trim() }
+              : target,
+          ),
+        ),
+      )
+    }
     if (t.stage === 'permit') controls.append(op('仅允许测试', 'permit'))
     if (t.stage === 'approve')
       controls.append(op('批准样例合入与签收', 'approve'), op('仅合入', 'mergeOnly', ''))
     if (t.stage === 'accept') controls.append(op('核对并签收', 'accept'))
     if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
     if (['permit', 'approve'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
-    else if (t.status === 'running' && t.stage !== 'workspace')
-      controls.append(op(t.exercise === null ? '取消准备' : '取消演练', 'cancel', 'danger'))
+    else if (t.status === 'running' && !['workspace', 'candidate'].includes(t.stage))
+      controls.append(
+        op(
+          t.stage === 'executing' ? '取消执行' : t.exercise === null ? '取消准备' : '取消演练',
+          'cancel',
+          'danger',
+        ),
+      )
     if (t.stage === 'failed') controls.append(op('重开修订并重新验证', 'reopen', ''))
     if (['done', 'blocked'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
     controls.append(
@@ -631,6 +668,8 @@ function paintFeed(reset = false) {
     if (isolatedWindow) controls.append(button('混合消息演练', () => composeFixture(t)))
     const thread = existing ?? make('div', '', 'thread')
     panel.append(controls)
+    if (t.exercise === null && ['executing', 'candidate', 'isolated'].includes(t.stage))
+      panel.append(evidence(t))
     if (t.exercise !== null && (t.rev > 1 || (t.stage !== 'pending' && t.stage !== 'ready')))
       panel.append(evidence(t))
     feed.append(panel, thread)
@@ -1548,6 +1587,13 @@ el('domainForm').onsubmit = async (e) => {
 connect().catch(retry)
 
 type RecordOfRun = {
+  execution?: {
+    provider: string
+    requested: string
+    actual: string | null
+    state: string
+    writer: string | null
+  }
   revision: number
   stage: string
   scope?: string
@@ -1574,7 +1620,16 @@ type RecordOfRun = {
 }
 function evidence(t: Task) {
   const node = document.createElement('details')
-  node.append(make('summary', t.stage === 'isolated' ? '只读核对现场与演练证据' : '查看演练证据'))
+  node.append(
+    make(
+      'summary',
+      t.exercise === null
+        ? '查看受管执行证据'
+        : t.stage === 'isolated'
+          ? '只读核对现场与演练证据'
+          : '查看演练证据',
+    ),
+  )
   node.ontoggle = async () => {
     if (!node.open) return
     if (t.stage === 'isolated') node.replaceChildren(node.firstElementChild!)
@@ -1588,6 +1643,20 @@ function evidence(t: Task) {
         part.append(make('h3', '修订 ' + v.revision + ' · ' + labels[v.stage]))
         if (v.head)
           part.append(make('p', v.scope + ' · ' + v.base?.slice(0, 9) + ' → ' + v.head.slice(0, 9)))
+        if (v.execution) {
+          const x = v.execution
+          const states: Record<string, string> = {
+            sending: '正在交接',
+            accepted: '已接收',
+            completed: '终稿已登记',
+            unknown: '结果未知，禁止重发',
+            reconciling: '已中断，等待核对',
+          }
+          part.append(
+            make('p', x.provider + ' · 请求 ' + x.requested + ' · 实报 ' + (x.actual ?? '未核实')),
+            make('p', '写者 ' + (x.writer ?? '未派发') + ' · ' + (states[x.state] ?? '等待核对')),
+          )
+        }
         const verdicts: Record<string, string> = {
           owner: '需本人判断',
           pass: '通过',
@@ -1656,10 +1725,10 @@ function modelSettings(bot?: Bot) {
   if (!data) return
   const { rev } = data.profile
   const { provider, model } = bot ?? data.profile
-  el('modelTitle').textContent = bot ? bot.name + ' · 本项目规划模型' : '本项目的任务分析模型'
+  el('modelTitle').textContent = bot ? bot.name + ' · 本项目规划模型' : '本项目的分析与普通任务默认模型'
   el('modelHelp').textContent = bot
     ? '只保存规划模型选择，当前建议仍由本地规则生成。'
-    : '只用于本项目新问题，发送前可以单次覆盖。已经入队的消息不受影响。隔离演练仍由本地规则执行和复核。'
+    : '用于新分析问题和普通任务受管执行，确认前可单次覆盖。已派发任务不受影响。'
   const p = project
   const dlg = el<HTMLDialogElement>('modelDialog')
   select('modelProvider').value = provider ?? 'codex'
@@ -1675,7 +1744,7 @@ function modelSettings(bot?: Bot) {
         model: inp('modelName').value,
       })
       dlg.close()
-      toast(bot ? '已保存规划模型，未调用' : '默认模型已更新，下次打开任务分析时生效')
+      toast(bot ? '已保存规划模型，未调用' : '项目默认模型已更新')
     } catch (err) {
       el('modelError').textContent = String(err).split('Error: ').at(-1) ?? '保存失败'
     }

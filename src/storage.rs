@@ -18,7 +18,7 @@ fn upgrade_sql() -> String {
 const PRIVACY: &str = include_str!("../schema/privacy.sql");
 const DRAFTS: &str = include_str!("../schema/drafts.sql");
 
-fn configure(db: &Db) -> Result<()> {
+pub(crate) fn configure(db: &Db) -> Result<()> {
     db.busy_timeout(Duration::from_millis(200))?;
     db.execute_batch("pragma foreign_keys=on;pragma recursive_triggers=on;pragma synchronous=full;pragma trusted_schema=off;")?;
     Ok(())

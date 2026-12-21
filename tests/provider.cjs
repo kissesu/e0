@@ -27,12 +27,15 @@ if sys.argv[0].endswith('/claude'):
     assert init['request']['subtype']=='initialize'
     send(type='control_response',response=dict(subtype='success',request_id=init['request_id'],response={}))
     user=json.loads(sys.stdin.readline())
-    assert user['type']=='user' and user['message']['content']=='合成输入'
+    ordinary='--allowedTools=mcp__rota__append_text' in args
+    assert user['type']=='user' and (user['message']['content'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else user['message']['content']=='合成输入')
     send(type='system',subtype='init',session_id='s',claude_code_version='2.1.353',model='other' if model=='wrong' else model)
     send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id='s',event=dict(type='content_block_delta',delta=dict(type='text_delta',text='片段')))
-    if '--allowedTools=mcp__rota__layout' in args:
+    if ordinary or '--allowedTools=mcp__rota__layout' in args:
+        name='append_text' if ordinary else 'layout'
         assert '--max-turns=2' in args
         block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90})
+        if ordinary: block.update(name='mcp__rota__append_text',input={'text':'受管候选'})
         if model=='bounds': block['input']['path']='outside'
         if model=='order':
             send(type='result',session_id='s',result='提前',subtype='success',is_error=False)
@@ -46,8 +49,8 @@ if sys.argv[0].endswith('/claude'):
             return res['response']['mcp_response']['result']
         mcp('initialize',dict(protocolVersion='2025-06-18',capabilities={},clientInfo=dict(name='fixture',version='1')),1)
         mcp('notifications/initialized',{},2)
-        assert [tool['name'] for tool in mcp('tools/list',{},3)['tools']]==['layout']
-        res=mcp('tools/call',dict(name='layout',arguments=block['input']),4)
+        assert [tool['name'] for tool in mcp('tools/list',{},3)['tools']]==[name]
+        res=mcp('tools/call',dict(name=name,arguments=block['input']),4)
         if model=='duplicate': send(type='assistant',session_id='s',message=dict(model=model,content=[block]))
         assert not res.get('isError') and '宿主' in res['content'][0]['text']
     else:
@@ -70,19 +73,21 @@ else:
             p=m['params']
             assert p['ephemeral'] and p['sandbox']=='read-only' and not p['config']['features']['shell_tool']
             managed='dynamicTools' in p
-            if managed: assert [x['name'] for x in p['dynamicTools']]==['layout']
+            ordinary=managed and p['dynamicTools'][0]['name']=='append_text'
+            name='append_text' if ordinary else 'layout'
+            if managed: assert [x['name'] for x in p['dynamicTools']]==[name]
             model=p['model']
             send(id=2,result=dict(thread=dict(id='t'),model='other' if model=='wrong' else model))
         elif i==3:
-            assert m['params']['input'][0]['text']=='合成输入'
+            assert m['params']['input'][0]['text'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else m['params']['input'][0]['text']=='合成输入'
             send(id=3,result=dict(turn=dict(id='r')))
             if managed:
                 p=dict(threadId='t',turnId='r')
                 send(method='item/agentMessage/delta',params=dict(p,delta='片段'))
-                args={'lineY':90}
+                args={'text':'受管候选'} if ordinary else {'lineY':90}
                 if model=='bounds': args['path']='outside'
                 if model=='order': send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text='提前')))
-                tool=dict(p,callId='call',tool='layout',arguments=args)
+                tool=dict(p,callId='call',tool=name,arguments=args)
                 send(id=7,method='item/tool/call',params=tool)
                 continue
             for j,name in enumerate(['fileChange','commandExecution']):

@@ -6,7 +6,7 @@ pub struct Pending(HashMap<String, (Instant, String)>);
 
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
-        "bindRepository" | "prepareTask" => true,
+        "executeTask" | "bindRepository" | "prepareTask" => true,
         "pilot" => b["enabled"] == true,
         "pause" => b["enabled"] == false,
         "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
@@ -59,6 +59,18 @@ fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
         return Err("任务修订已变化".into());
     }
     out += &format!("\n任务 {title:?}（{task}）修订 {head} · {stage}");
+    if cmd == "executeTask" {
+        let plan = flow::execution::plan(db, p, b)?;
+        return Ok(format!(
+            "{out}\n执行尝试 {} · {} / {}\n基线 {}\n仅追加至 {}，发送以下正文\n{}",
+            b["attempt"],
+            plan["provider"],
+            plan["model"],
+            plan["base"],
+            plan["scope"],
+            plan["prompt"]
+        ));
+    }
     if cmd == "prepareTask" {
         let repo = workspace::repository::binding(db, p)?.ok_or("请先绑定仓库")?;
         if paused || b["rev"] != head || stage != "ready" {

@@ -2,7 +2,7 @@
 use super::*;
 use std::process::Command;
 
-pub fn command(name: &str, model: &str, managed: bool) -> Result<Command> {
+pub fn command(name: &str, model: &str, mode: &str) -> Result<Command> {
     if !matches!(name, "codex" | "claude") || model.starts_with('-') {
         return Err("无效的供应商或模型".into());
     }
@@ -82,17 +82,14 @@ pub fn command(name: &str, model: &str, managed: bool) -> Result<Command> {
             return Err("缺少 Claude Agent SDK 或 Electron 运行环境，未发送".into());
         }
         command = Command::new(electron);
-        command
-            .arg(bridge)
-            .arg(path)
-            .arg(model)
-            .arg(if managed { "managed" } else { "analysis" });
+        command.arg(bridge).arg(path).arg(model).arg(mode);
     }
     Ok(command)
 }
 
 pub struct Request<'a> {
     pub managed: bool,
+    pub ordinary: bool,
     pub model: &'a str,
     pub prompt: &'a str,
     pub dir: &'a Path,
@@ -162,7 +159,7 @@ pub fn codex(
                 let ok = result.is_ok();
                 write_frame(
                     &mut input,
-                    json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":if ok{"已修改连线"}else{"工具失败，停止"}}]}}),
+                    json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":if ok{"已由宿主核验写入"}else{"工具失败，停止"}}]}}),
                 )?;
                 result?;
                 called = true;
@@ -185,7 +182,11 @@ pub fn codex(
                         "model":req.model,"cwd":req.dir,"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only",
                         "config":{"web_search":"disabled","features":{"shell_tool":false,"hooks":false}},
                         "developerInstructions":"只回答本轮问题，不运行工具。"}});
-                    if req.managed {
+                    if req.ordinary && req.managed {
+                        start["params"]["dynamicTools"] = json!([{"name":"append_text","description":"向已确认文件追加文字","inputSchema":{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":8192}},"required":["text"],"additionalProperties":false}}]);
+                        start["params"]["developerInstructions"] =
+                            json!("仅调用一次 append_text，成功后给出终稿。");
+                    } else if req.managed {
                         start["params"]["dynamicTools"] = json!([{"name":"layout","description":"修改样例连线","inputSchema":schema()}]);
                         start["params"]["developerInstructions"] =
                             json!("仅调用一次 layout 修改样例连线，成功后给出终稿。");
@@ -302,14 +303,17 @@ pub fn claude(
             Some("invoke")
                 if req.managed
                     && !written
-                    && msg["tool"] == "layout"
-                    && msg["args"] == json!({"lineY":90}) =>
+                    && if req.ordinary {
+                        msg["tool"] == "append_text"
+                    } else {
+                        msg["tool"] == "layout" && msg["args"] == json!({"lineY":90})
+                    } =>
             {
                 let call = field(&msg, "call", 128)?;
                 if msg["call"] != call {
                     return Err("工具调用标识无效".into());
                 }
-                emit(json!({"kind":"invoke","call":call,"tool":"layout","args":msg["args"]}))?;
+                emit(json!({"kind":"invoke","call":call,"tool":msg["tool"],"args":msg["args"]}))?;
                 write_frame(&mut input, json!({"ok":true,"call":call}))?;
                 written = true;
                 proof = false;
@@ -330,6 +334,7 @@ mod tests {
     fn request() -> Request<'static> {
         Request {
             managed: false,
+            ordinary: false,
             model: "fixture",
             prompt: "禁止泄露的正文",
             dir: Path::new("/"),

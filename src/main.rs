@@ -122,6 +122,10 @@ impl App {
                 "insert into policy values('preview',1,'built-in','仅演练仓库',?1,1)",
                 [hash(flow::RULES)],
             )?;
+            tx.execute(
+                "insert into policy values('ordinary',1,'built-in','临时文本',?1,1)",
+                [hash(flow::execution::RULE)],
+            )?;
             tx.commit()?;
         }
         let instance: String = db.query_row("select instance_id from root", [], |r| r.get(0))?;
@@ -275,6 +279,7 @@ impl App {
                 cmd,
                 "run"
                     | "prepareTask"
+                    | "executeTask"
                     | "retryCleanup"
                     | "approve"
                     | "permit"
@@ -314,7 +319,9 @@ impl App {
             "insert into request values(?1,?2,?3,'local',?4,?5,null,?6,null)",
             params![receipt, self.instance, p, target, request, digest],
         )?;
-        let result = if simulated {
+        let result = if cmd == "executeTask" {
+            flow::execution::start(&tx, &self.root, p, body, &receipt, request)?
+        } else if simulated {
             session::write(&tx, &self.root, p, cmd, body, &receipt, request)?
         } else {
             board::command(
