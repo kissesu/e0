@@ -2,7 +2,7 @@
 use super::*;
 use std::process::Command;
 
-pub fn command(name: &str, model: &str) -> Result<Command> {
+pub fn command(name: &str, model: &str, managed: bool) -> Result<Command> {
     if !matches!(name, "codex" | "claude") || model.starts_with('-') {
         return Err("无效的供应商或模型".into());
     }
@@ -29,7 +29,7 @@ pub fn command(name: &str, model: &str) -> Result<Command> {
             return Err("需要原生模型程序，拒绝脚本和 Node 包装器".into());
         }
     }
-    let mut command = Command::new(path);
+    let mut command = Command::new(&path);
     if name == "codex" {
         command.args([
             "app-server",
@@ -43,31 +43,54 @@ pub fn command(name: &str, model: &str) -> Result<Command> {
             "shell_tool",
         ]);
     } else {
-        command.args([
-            "--bare",
-            "--print",
-            "--verbose",
-            "--output-format",
-            "stream-json",
-            "--include-partial-messages",
-            "--model",
-            model,
-            "--tools",
-            "",
-            "--permission-mode",
-            "dontAsk",
-            "--strict-mcp-config",
-            "--mcp-config",
-            r#"{"mcpServers":{}}"#,
-            "--no-session-persistence",
-            "--max-turns",
-            "1",
-        ]);
+        let exe = env::current_exe()?;
+        let bin = exe.parent().ok_or("服务路径无效")?;
+        // 发布版只允许同一个应用包的桌面可执行文件。开发版只用本项目锁定的 Electron。
+        let (electron, bridge) = if bin.ends_with("Resources/app/runtime/bin") {
+            let contents = bin.ancestors().nth(4).ok_or("应用目录无效")?;
+            let mut programs = fs::read_dir(contents.join("MacOS"))?
+                .collect::<std::io::Result<Vec<_>>>()?
+                .into_iter()
+                .map(|e| e.path())
+                .filter(|p| {
+                    !p.is_symlink()
+                        && p.metadata()
+                            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                });
+            let exe = programs.next().ok_or("缺少 Electron 桌面程序")?;
+            if programs.next().is_some() {
+                return Err("桌面程序不唯一，未发送".into());
+            }
+            (
+                exe.canonicalize()?,
+                contents.join("Resources/app/runtime/claude.mjs"),
+            )
+        } else {
+            let project = bin
+                .ancestors()
+                .find(|p| p.ends_with("target"))
+                .and_then(Path::parent)
+                .ok_or("缺少项目目录")?;
+            (
+                project.join("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"),
+                project.join("dist/claude.mjs"),
+            )
+        };
+        if !electron.is_file() || !bridge.is_file() || bridge.is_symlink() {
+            return Err("缺少 Claude Agent SDK 或 Electron 运行环境，未发送".into());
+        }
+        command = Command::new(electron);
+        command
+            .arg(bridge)
+            .arg(path)
+            .arg(model)
+            .arg(if managed { "managed" } else { "analysis" });
     }
     Ok(command)
 }
 
 pub struct Request<'a> {
+    pub managed: bool,
     pub model: &'a str,
     pub prompt: &'a str,
     pub dir: &'a Path,
@@ -90,6 +113,10 @@ fn write_frame(w: &mut impl Write, v: V) -> Result<()> {
     Ok(())
 }
 
+fn schema() -> V {
+    json!({"type":"object","properties":{"lineY":{"type":"integer","enum":[90]}},"required":["lineY"],"additionalProperties":false})
+}
+
 pub fn codex(
     req: Request<'_>,
     mut reader: impl BufRead,
@@ -102,10 +129,11 @@ pub fn codex(
     let mut thread = String::new();
     let mut turn = String::new();
     let mut answer = String::new();
+    let mut called = false;
     write_frame(
         &mut input,
         json!({"id":1,"method":"initialize","params":{
-        "clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"}}}),
+        "capabilities":{"experimentalApi":req.managed},"clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"}}}),
     )?;
     loop {
         let m = frame(&mut reader)?;
@@ -115,6 +143,29 @@ pub fn codex(
         }
         let method = m["method"].as_str().unwrap_or_default();
         if !method.is_empty() && m.get("id").is_some() {
+            if req.managed {
+                if method != "item/tool/call"
+                    || turn.is_empty()
+                    || p["threadId"] != thread
+                    || p["turnId"] != turn
+                    || called
+                    || !answer.is_empty()
+                    || !(m["id"].is_i64() || m["id"].as_str().is_some_and(|s| !s.is_empty()))
+                {
+                    return Err("未授权或错序的工具调用".into());
+                }
+                let result = emit(
+                    json!({"kind":"invoke","call":p["callId"],"tool":p["tool"],"args":p["arguments"]}),
+                );
+                let ok = result.is_ok();
+                write_frame(
+                    &mut input,
+                    json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":if ok{"已修改连线"}else{"工具失败，停止"}}]}}),
+                )?;
+                result?;
+                called = true;
+                continue;
+            }
             write_frame(
                 &mut input,
                 json!({"id":m["id"],"error":{"code":-32601,"message":"文字分析未授权工具"}}),
@@ -128,13 +179,16 @@ pub fn codex(
             match stage {
                 1 => {
                     write_frame(&mut input, json!({"method":"initialized","params":{}}))?;
-                    write_frame(
-                        &mut input,
-                        json!({"id":2,"method":"thread/start","params":{
+                    let mut start = json!({"id":2,"method":"thread/start","params":{
                         "model":req.model,"cwd":req.dir,"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only",
                         "config":{"web_search":"disabled","features":{"shell_tool":false,"hooks":false}},
-                        "developerInstructions":"只回答本轮问题，不运行工具。"}}),
-                    )?;
+                        "developerInstructions":"只回答本轮问题，不运行工具。"}});
+                    if req.managed {
+                        start["params"]["dynamicTools"] = json!([{"name":"layout","description":"修改样例连线","inputSchema":schema()}]);
+                        start["params"]["developerInstructions"] =
+                            json!("仅调用一次 layout 修改样例连线，成功后给出终稿。");
+                    }
+                    write_frame(&mut input, start)?;
                 }
                 2 => {
                     if r["model"] != req.model {
@@ -157,6 +211,25 @@ pub fn codex(
             }
             stage += 1;
             continue;
+        }
+        if req.managed
+            && matches!(
+                method,
+                "turn/completed"
+                    | "item/completed"
+                    | "item/agentMessage/delta"
+                    | "error"
+                    | "model/rerouted"
+            )
+            && (turn.is_empty()
+                || p["threadId"] != thread
+                || if method == "turn/completed" {
+                    p["turn"]["id"] != turn
+                } else {
+                    p["turnId"] != turn
+                })
+        {
+            return Err("受管线程或回合错序".into());
         }
         if thread.is_empty() || p["threadId"] != thread {
             continue;
@@ -183,6 +256,9 @@ pub fn codex(
             "item/completed"
                 if p["item"]["type"] == "agentMessage" && p["item"]["phase"] != "commentary" =>
             {
+                if req.managed && (!called || !answer.is_empty()) {
+                    return Err("终稿顺序错误".into());
+                }
                 answer = field(&p["item"], "text", 120000)?.to_owned();
             }
             "error" => return Err("模型回合失败".into()),
@@ -191,6 +267,7 @@ pub fn codex(
     }
 }
 
+// SDK 子进程只转换消息。授权与写入由宿主负责，工具成功回执须等实际写入。
 pub fn claude(
     req: Request<'_>,
     mut reader: impl BufRead,
@@ -198,58 +275,48 @@ pub fn claude(
     handoff: impl FnOnce() -> Result<()>,
     mut emit: impl FnMut(V) -> Result<()>,
 ) -> Result<()> {
+    if frame(&mut reader)? != json!({"kind":"ready"}) {
+        return Err("Claude SDK 初始化失败".into());
+    }
     handoff()?;
-    input.write_all(req.prompt.as_bytes())?;
-    input.flush()?;
-    drop(input);
-    let mut session = String::new();
+    write_frame(&mut input, json!({"prompt":req.prompt}))?;
+    let init = frame(&mut reader)?;
+    if init["kind"] != "accepted" || init["model"] != req.model {
+        return Err("Claude 模型凭据不符".into());
+    }
+    let turn = field(&init, "turn", 200)?;
+    emit(json!({"kind":"accepted","turn":turn,"model":req.model}))?;
+    let mut written = false;
     let mut proof = false;
     loop {
-        let m = frame(&mut reader)?;
-        let kind = m["type"].as_str().ok_or("缺少事件类型")?;
-        if kind == "system" && m["subtype"] == "init" {
-            if !session.is_empty() || m["model"] != req.model {
-                return Err("初始化模型或会话无效".into());
-            }
-            session = field(&m, "session_id", 200)?.to_owned();
-            emit(json!({"kind":"accepted","turn":session,"model":req.model}))?;
-            continue;
+        let msg = frame(&mut reader)?;
+        if msg["turn"] != turn {
+            return Err("Claude 会话不一致".into());
         }
-        if session.is_empty() || m["session_id"] != session {
-            return Err("会话不一致".into());
-        }
-        match kind {
-            "stream_event" => {
-                let e = &m["event"];
-                if e["type"] == "content_block_delta"
-                    && e["delta"]["type"] == "text_delta"
-                    && e["delta"]["text"].is_string()
-                {
-                    emit(json!({"kind":"delta","text":e["delta"]["text"]}))?;
-                }
-                if e["content_block"]["type"] == "tool_use" {
-                    return Err("未授权的工具请求".into());
-                }
+        match msg["kind"].as_str() {
+            Some("delta") if msg["text"].is_string() => {
+                emit(json!({"kind":"delta","text":msg["text"]}))?
             }
-            "assistant" => {
-                if m["message"]["model"] != req.model
-                    || !m["error"].is_null()
-                    || m["message"]["content"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|v| v["type"] == "tool_use"))
-                {
-                    return Err("实际模型不一致或发生工具调用".into());
+            Some("invoke")
+                if req.managed
+                    && !written
+                    && msg["tool"] == "layout"
+                    && msg["args"] == json!({"lineY":90}) =>
+            {
+                let call = field(&msg, "call", 128)?;
+                if msg["call"] != call {
+                    return Err("工具调用标识无效".into());
                 }
-                proof = true;
+                emit(json!({"kind":"invoke","call":call,"tool":"layout","args":msg["args"]}))?;
+                write_frame(&mut input, json!({"ok":true,"call":call}))?;
+                written = true;
+                proof = false;
             }
-            "result" => {
-                if !proof || m["subtype"] != "success" || m["is_error"] == true {
-                    return Err("缺少有效响应模型或终稿".into());
-                }
-                let text = field(&m, "result", 120000)?;
-                return emit(json!({"kind":"final","text":text}));
+            Some("proof") if msg["model"] == req.model => proof = true,
+            Some("final") if proof && (!req.managed || written) => {
+                return emit(json!({"kind":"final","text":field(&msg,"text",120000)?}));
             }
-            _ => {}
+            _ => return Err("Claude SDK 回执缺失、错序或工具未授权".into()),
         }
     }
 }
@@ -260,6 +327,7 @@ mod tests {
 
     fn request() -> Request<'static> {
         Request {
+            managed: false,
             model: "fixture",
             prompt: "禁止泄露的正文",
             dir: Path::new("/"),
@@ -279,7 +347,13 @@ mod tests {
             let result = if name == "codex" {
                 codex(request(), &conversation[..], &mut output, deny, emit)
             } else {
-                claude(request(), &conversation[..], &mut output, deny, emit)
+                claude(
+                    request(),
+                    &b"{\"kind\":\"ready\"}\n"[..],
+                    &mut output,
+                    deny,
+                    emit,
+                )
             };
             assert_eq!(result.unwrap_err().to_string(), "已撤权");
             assert_eq!(calls, 1);
@@ -325,5 +399,73 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn claude_tool_is_single_use_and_requires_host_ack() {
+        for case in [
+            "正常",
+            "撤权",
+            "越界",
+            "重复",
+            "错序",
+            "错回合",
+            "只读",
+            "无后续证据",
+        ] {
+            let mut req = request();
+            req.managed = case != "只读";
+            let init = json!({"kind":"accepted","model":"fixture","turn":"t"});
+            let invoke = json!({"kind":"invoke","turn":if case=="错回合"{"x"}else{"t"},"tool":"layout","call":"c","args":{"lineY":if case=="越界"{91}else{90}}});
+            let proof = json!({"kind":"proof","model":"fixture","turn":"t"});
+            let mut rows = vec![json!({"kind":"ready"}), init];
+            if case == "错序" {
+                rows.swap(0, 1);
+            }
+            if case == "无后续证据" {
+                rows.push(proof.clone());
+            }
+            rows.push(invoke.clone());
+            if case == "重复" {
+                rows.push(invoke);
+            }
+            if case != "无后续证据" {
+                rows.push(proof);
+            }
+            rows.push(json!({"kind":"final","turn":"t","text":"完成"}));
+            let input = rows.iter().map(|e| format!("{e}\n")).collect::<String>();
+            let mut out = Vec::new();
+            let mut calls = 0;
+            let mut delivered = false;
+            let result = claude(
+                req,
+                input.as_bytes(),
+                &mut out,
+                || Ok(()),
+                |e| {
+                    if e["kind"] == "invoke" {
+                        calls += 1;
+                        if case == "撤权" {
+                            return Err("已撤权".into());
+                        }
+                    }
+                    delivered |= e["kind"] == "final";
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_ok(), case == "正常", "{case}");
+            assert_eq!(delivered, case == "正常");
+            assert_eq!(
+                calls,
+                usize::from(matches!(case, "正常" | "撤权" | "重复" | "无后续证据"))
+            );
+            assert_eq!(
+                String::from_utf8(out)
+                    .unwrap()
+                    .lines()
+                    .filter(|l| serde_json::from_str::<V>(l).unwrap()["ok"] == true)
+                    .count(),
+                usize::from(matches!(case, "正常" | "重复" | "无后续证据"))
+            );
+        }
     }
 }

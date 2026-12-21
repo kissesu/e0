@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const { temp, start } = require('./client.cjs')
 const { fixture } = require('./provider.cjs')
 for (const provider of ['claude', 'codex']) {
-  test(provider + ' 服务在无 Node 路径下完成分析，错模型、缺证、切换和错会话不交付', async (t) => {
+  test(provider + ' 服务在无独立 Node 路径下完成分析，错模型、缺证、切换和错会话不交付', async (t) => {
     const dir = temp(),
       folder = temp()
     t.after(() => {

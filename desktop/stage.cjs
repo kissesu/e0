@@ -9,6 +9,7 @@ function stage(resources, service, dist) {
   fs.mkdirSync(path.join(app, 'runtime/bin'), { recursive: true })
   fs.mkdirSync(path.join(app, 'dist'))
   const file = path.join(app, 'runtime/bin/rotad')
+  fs.copyFileSync(path.join(dist, 'claude.mjs'), path.join(app, 'runtime/claude.mjs'))
   fs.copyFileSync(service, file)
   fs.chmodSync(file, 0o755)
   for (const asset of ['main.js', 'preload.js', 'renderer.js', 'index.html', 'main.css']) {

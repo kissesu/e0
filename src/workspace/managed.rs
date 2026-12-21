@@ -71,6 +71,204 @@ pub(super) fn apply(
     validate(AFTER)
 }
 
+// 仅供 Rust 宿主构造。授权回调必须绑定本次交接、尝试及写者，不能由供应商提供。
+pub struct ManagedTurn<'a> {
+    pub root: &'a Path,
+    pub project: &'a str,
+    pub session: &'a str,
+    pub message: &'a str,
+    pub revision: i64,
+    pub intent: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub attempt: &'a str,
+    pub writer: &'a str,
+    pub control: i64,
+    pub expires: i64,
+    pub authorize: &'a dyn Fn(&Db, &ManagedTurn<'_>) -> Result<()>,
+}
+
+impl ManagedTurn<'_> {
+    fn check(&self, db: &Db) -> Result<()> {
+        policy::require(db)?;
+        let (rev, _, paused) = board::control(db, self.project)?;
+        if paused || rev!=self.control || self.expires<=now() || !session::binding(db,self.project,self.session)?.2 ||
+    !db.prepare("select 1 from message m join turn t on t.turn_id=m.message_id and t.session_id=m.target_id
+    join session s on s.session_id=t.session_id join model b using(binding_id)
+    join intent i on i.target=m.message_id
+    where m.project_id=?1 and m.target_id=?2 and m.message_id=?3 and m.revision=?4 and i.intent_id=?5
+    and i.expected_state=cast(m.revision as text) and s.recipient=?6 and b.provider=?6 and b.requested=?7
+    and i.action='sendManaged' and t.state=m.delivery_state and
+    ((t.state='sending' and i.outcome='pending') or (t.state='accepted' and i.outcome='done'))")?
+    .exists(params![self.project,self.session,self.message,self.revision,self.intent,self.provider,self.model])?{
+       return Err("回合或许可已失效".into());
+    }
+        (self.authorize)(db, self)
+    }
+
+    fn claim(&self, db: &Db) -> Result<(String, String)> {
+        if self.root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
+            || self.writer.trim().is_empty()
+            || uuid::Uuid::parse_str(self.attempt)?.to_string() != self.attempt
+        {
+            return Err("缺少隔离尝试或写者".into());
+        }
+        analysis::selection(&json!({"model":self.model,"provider":self.provider}))?;
+        let tx = db.unchecked_transaction()?;
+        if tx.execute("update intent set action='sendManaged' where intent_id=? and action='sendFixture' and outcome='pending'",[self.intent])?!=1{return Err("交接已消费".into());}
+        self.check(&tx)?;
+        let (controller, _, _) = session::binding(&tx, self.project, self.session)?;
+        let task = controller.split(':').nth(1).ok_or("任务缺失")?.to_owned();
+        let parts = session::parts(&tx, self.project, self.message, self.revision)?;
+        if parts.as_array().map(Vec::len) != Some(1) {
+            return Err("仅支持单段演练文字".into());
+        }
+        let part = session::part(
+            &tx,
+            self.root,
+            self.project,
+            self.session,
+            parts[0].as_str().ok_or("缺正文")?,
+        )?;
+        if part["kind"] != "text" {
+            return Err("媒体尚未授权".into());
+        }
+        let prompt = part["data"].as_str().ok_or("缺正文")?.to_owned();
+        tx.commit()?;
+        Ok((task, prompt))
+    }
+
+    pub fn run(&self, db: &Db) -> Result<()> {
+        let (task, prompt) = self.claim(db)?;
+        let dir = self.root.join(format!("managed-{}", id()));
+        let mut child = analysis::spawn(&dir, self.provider, self.model, true, || self.check(db))?;
+        let reader = BufReader::new(child.stdout.take().ok_or("缺输出")?);
+        let input = child.stdin.take().ok_or("缺输入")?;
+        let result = self.exchange(db, &task, &prompt, &dir, reader, input);
+        if child.try_wait()?.is_none() {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGTERM);
+            }
+            let _ = child.kill();
+            child.wait()?;
+        }
+        result
+    }
+
+    pub(crate) fn exchange(
+        &self,
+        db: &Db,
+        task: &str,
+        prompt: &str,
+        dir: &Path,
+        reader: impl BufRead,
+        input: impl Write,
+    ) -> Result<()> {
+        let owned = self.root.join(self.attempt);
+        let mut turn = String::new();
+        let mut seq = 0;
+        let mut written = false;
+        let record = |mut e: V, turn: &str| -> Result<()> {
+            let tx = db.unchecked_transaction()?;
+            let state: String = tx.query_row(
+                "select delivery_state from message where message_id=?",
+                [self.message],
+                |r| r.get(0),
+            )?;
+            e["intent"] = json!(self.intent);
+            e["revision"] = json!(self.revision);
+            e["turn"] = json!(turn);
+            e["attempt"] = json!(self.attempt);
+            e["writer"] = json!(self.writer);
+            if session::event(
+                &tx,
+                task,
+                self.model,
+                self.message,
+                &state,
+                &e,
+                "sendManaged",
+            )?["duplicate"]
+                == true
+            {
+                return Err("重复回执".into());
+            }
+            tx.commit()?;
+            Ok(())
+        };
+        let check = || self.check(db);
+        let emit = |mut e: V| -> Result<()> {
+            check()?;
+            match e["kind"].as_str() {
+                Some("accepted") if turn.is_empty() => turn = field(&e, "turn", 200)?.to_owned(),
+                _ if turn.is_empty() => return Err("缺少接收回执".into()),
+                Some("invoke") if !written => {
+                    let call = field(&e, "call", 128)?;
+                    if e["call"] != call
+                        || e["tool"] != "layout"
+                        || e["args"] != json!({"lineY":90})
+                    {
+                        return Err("工具或参数越界".into());
+                    }
+                    let fact = |state: &str| {
+                        record(
+                            json!({"kind":"tool","call":call,"tool":"layout","args":e["args"],"state":state}),
+                            &turn,
+                        )
+                    };
+                    fact("started")?;
+                    if let Err(error) = apply(&owned, self.attempt, self.writer, check) {
+                        fact("failed")?;
+                        return Err(error);
+                    }
+                    check()?;
+                    fact("completed")?;
+                    written = true;
+                    return Ok(());
+                }
+                Some("delta") => {
+                    seq += 1;
+                    e["seq"] = json!(seq);
+                }
+                Some("final") if written => {
+                    for (file, value) in [
+                        ("owner", self.attempt),
+                        ("managed-writer", self.writer),
+                        ("worker/layout.json", AFTER),
+                    ] {
+                        let path = owned.join(file);
+                        if owned.is_symlink() || owned.join("worker").is_symlink() {
+                            return Err("目录已替换".into());
+                        }
+                        verify(&open(&path, false)?, &path, value)?;
+                    }
+                    check()?;
+                }
+                _ => return Err("受管事件错序".into()),
+            }
+            record(e, &turn)
+        };
+        let req = provider::Request {
+            managed: true,
+            model: self.model,
+            prompt,
+            dir,
+        };
+        let result = if self.provider == "codex" {
+            provider::codex(req, reader, input, check, emit)
+        } else {
+            provider::claude(req, reader, input, check, emit)
+        };
+        if result.is_err() {
+            record(
+                json!({"kind":if turn.is_empty(){"unknown"}else{"interrupted"}}),
+                &turn,
+            )?;
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

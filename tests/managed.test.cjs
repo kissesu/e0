@@ -5,7 +5,7 @@ const path = require('node:path')
 const { start, temp } = require('./client.cjs')
 const { fixture } = require('./provider.cjs')
 
-test('无 Node 服务仍能执行受管样例，独占写者和测试授权在重启后有效', async (t) => {
+test('无独立 Node 服务仍能执行受管样例，独占写者和测试授权在重启后有效', async (t) => {
   const folder = temp()
   t.after(() => fs.rmSync(folder, { recursive: true }))
   const runtime = { env: { ...process.env, PATH: '/usr/bin:/bin' } }
@@ -59,3 +59,48 @@ for (const provider of ['codex', 'claude']) {
     await c.close()
   })
 }
+
+test('官方 Claude Agent SDK 在隔离环境通过受管工具向宿主申请写入', { timeout: 20000 }, async (t) => {
+  const { spawn } = require('node:child_process')
+  const { createInterface } = require('node:readline')
+  const { once } = require('node:events')
+  const dir = temp(),
+    home = temp()
+  fixture(dir, 'claude')
+  const bridge = path.join(home, 'claude.mjs')
+  fs.copyFileSync('dist/claude.mjs', bridge)
+  const child = spawn(require('electron'), [bridge, path.join(dir, 'claude'), 'fixture', 'managed'], {
+    cwd: home,
+    env: {
+      ELECTRON_RUN_AS_NODE: '1',
+      HOME: home,
+      PATH: dir,
+      CLAUDE_CONFIG_DIR: home,
+      ANTHROPIC_API_KEY: 'fixture-not-a-credential',
+    },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  t.after(() => {
+    child.kill()
+    for (const d of [dir, home]) fs.rmSync(d, { recursive: true, force: true })
+  })
+  const exit = once(child, 'exit')
+  const events = []
+  for await (const line of createInterface({ input: child.stdout })) {
+    const e = JSON.parse(line)
+    events.push(e.kind)
+    if (e.kind === 'ready') child.stdin.write(JSON.stringify({ prompt: '合成输入' }) + '\n')
+    if (e.kind === 'invoke') {
+      assert.deepEqual(e, {
+        kind: 'invoke',
+        turn: 's',
+        call: 'call',
+        tool: 'layout',
+        args: { lineY: 90 },
+      })
+      child.stdin.write(JSON.stringify({ call: e.call, ok: true }) + '\n')
+    }
+  }
+  assert.deepEqual(await exit, [0, null])
+  assert.deepEqual(events, ['ready', 'accepted', 'delta', 'invoke', 'proof', 'final'])
+})

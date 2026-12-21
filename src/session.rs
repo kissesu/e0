@@ -20,7 +20,7 @@ pub fn handles(cmd: &str) -> bool {
     )
 }
 
-fn binding(db: &Db, p: &str, s: &str) -> Result<(String, String, bool)> {
+pub(crate) fn binding(db: &Db, p: &str, s: &str) -> Result<(String, String, bool)> {
     Ok(db.query_row("select controller,requested,exists(select 1 from task where project_id=?1 and controller='fixture:'||task_id||':'||head_rev)
         from session join model using(binding_id) where project_id=?1 and session_id=?2 and controller like 'fixture:%' and role='simulation'",params![p,s],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
 }
@@ -69,7 +69,7 @@ fn stage(db: &Db, root: &Path, p: &str, s: &str, b: &V) -> Result<V> {
     )?;
     Ok(json!({"id":key,"kind":kind,"expires":expires,"size":bytes.len()}))
 }
-fn part(db: &Db, root: &Path, p: &str, s: &str, key: &str) -> Result<V> {
+pub(crate) fn part(db: &Db, root: &Path, p: &str, s: &str, key: &str) -> Result<V> {
     let key = uuid::Uuid::parse_str(key)?.to_string();
     let (kind, digest, size, owner, refs): (String, String, u64, String, i64) = db.query_row(
         "select kind,digest,size,owner_ref,ref_count from blob where project_id=?1 and blob_id=?2",
@@ -109,7 +109,7 @@ fn part(db: &Db, root: &Path, p: &str, s: &str, key: &str) -> Result<V> {
     Ok(json!({"id":key,"kind":kind,"data":data,"digest":digest}))
 }
 
-fn parts(db: &Db, p: &str, m: &str, rev: i64) -> Result<V> {
+pub(crate) fn parts(db: &Db, p: &str, m: &str, rev: i64) -> Result<V> {
     let ids = rows(
         db,
         "select json_quote(blob_id) from message_part where project_id=?1 and message_id=?2 and revision=?3 order by ordinal",
@@ -149,7 +149,7 @@ pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>
         where project_id=?1 and session_id=?2 and turn_id=?3 and stream_id='facts' and seq>?4 order by seq limit 40",params![p,s,field(b,"id",64)?,b["after"].as_i64().unwrap_or(0)])?,
         _=>{
             let raw:String=db.query_row("select json_object('id',message_id,'receipt',receipt_id,'revision',revision,'state',delivery_state,'phase',state,'turn',provider_turn,'final',final_id,
-            'intent',(select intent_id from intent where action='sendFixture' and target=m.message_id order by rowid desc limit 1),
+            'intent',(select intent_id from intent where action in ('sendFixture','sendManaged') and target=m.message_id order by rowid desc limit 1),
             'tools',(select count(*) from tool where turn_id=m.turn_id),
             'results',(select count(result_ref) from tool where turn_id=m.turn_id),
             'events',(select count(*) from chunk where turn_id=m.turn_id and stream_id='facts'),
@@ -209,7 +209,7 @@ pub fn write(db: &Db, root: &Path, p: &str, cmd: &str, b: &V, r: &str, request: 
         (m, rev, state)
     };
     if cmd == "sessionEvent" {
-        return event(db, task, &model, &m, &state, b);
+        return event(db, task, &model, &m, &state, b, "sendFixture");
     }
     if state != "queued" {
         return Err("消息已离队，先核对回执".into());
@@ -303,7 +303,7 @@ pub fn recover(db: &Db) -> Result<()> {
     for row in pending.as_array().ok_or("回执无效")? {
         let m = row[0].as_str().ok_or("缺消息")?;
         transition(db, m, "unknown")?;
-        db.execute("update intent set outcome='unknown' where action='sendFixture' and target=? and outcome='pending'",[m])?;
+        db.execute("update intent set outcome='unknown' where action in ('sendFixture','sendManaged') and target=? and outcome='pending'",[m])?;
         board::emit(
             db,
             row[1].as_str().ok_or("缺项目")?,
@@ -318,10 +318,18 @@ pub fn recover(db: &Db) -> Result<()> {
     Ok(())
 }
 
-// 仅演练宿主提交模拟事实。相同调用的开始和终态分别计数，冲突回放不得覆盖。
-fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &V) -> Result<V> {
+// 按交接来源隔离受管事实与手工演练。相同调用的开始和终态分别计数，冲突回放不得覆盖。
+pub(crate) fn event(
+    db: &Db,
+    task: &str,
+    model: &str,
+    m: &str,
+    state: &str,
+    b: &V,
+    action: &str,
+) -> Result<V> {
     let intent = field(b, "intent", 64)?;
-    let (p,turn,outcome):(String,Option<String>,String)=db.query_row("select t.project_id,provider_turn,outcome from turn t join intent i on target=t.turn_id where turn_id=?1 and action='sendFixture' and intent_id=?2 and expected_state=cast(?3 as text)",params![m,intent,b["revision"].as_i64()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let (p,turn,outcome):(String,Option<String>,String)=db.query_row("select t.project_id,provider_turn,outcome from turn t join intent i on target=t.turn_id where turn_id=?1 and action=?4 and intent_id=?2 and expected_state=cast(?3 as text)",params![m,intent,b["revision"].as_i64(),action],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let kind = field(b, "kind", 20)?;
     for name in ["kind", "call", "state", "turn", "intent"] {
         if let Some(value) = b[name].as_str()
@@ -462,10 +470,10 @@ fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &V) -> Resul
         }
         "final" => {
             if db
-                .prepare("select 1 from tool where turn_id=? and status='started'")?
+                .prepare("select 1 from tool where turn_id=? and status<>'completed'")?
                 .exists([m])?
             {
-                return Err("仍有未结清工具".into());
+                return Err("存在失败或未结清工具".into());
             }
             field(b, "text", 15000)?;
             let answer = b["text"].as_str().ok_or("缺终稿")?;

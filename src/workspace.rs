@@ -1,6 +1,6 @@
 // 预览执行器只允许操作内核新建的连线布局样例。没有用户命令或仓库入口。
 use super::*;
-mod managed;
+pub mod managed;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 const BEFORE: &str = "{\"card\":[10,20,120,60],\"lineY\":40}\n";

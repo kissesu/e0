@@ -1,0 +1,154 @@
+// 只在 Rust 启动的独立 Electron 子进程内运行，所有写入都须宿主回执。
+import { createInterface } from 'node:readline'
+import { isDeepStrictEqual } from 'node:util'
+import { createSdkMcpServer, query, tool, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { z } from 'zod'
+
+const send = (kind: string, data: Record<string, unknown> = {}) =>
+  process.stdout.write(JSON.stringify({ kind, ...data }) + '\n')
+const controller = new AbortController()
+function invalid(): never {
+  controller.abort()
+  throw Error('回合证据不完整')
+}
+async function run() {
+  if (!process.versions.electron || process.env.ELECTRON_RUN_AS_NODE !== '1') invalid()
+  const [, , cli, model, mode] = process.argv
+  if (!cli?.startsWith('/') || !model || !['managed', 'analysis'].includes(mode)) invalid()
+  const managed = mode === 'managed'
+  const input = createInterface({ input: process.stdin })
+  input.on('close', () => controller.abort())
+  const lines = input[Symbol.asyncIterator]()
+  async function read() {
+    const line = await lines.next()
+    if (line.done || Buffer.byteLength(line.value) > 524288) invalid()
+    return JSON.parse(line.value)
+  }
+  let turn = '',
+    requested = false,
+    done = false
+  let pending: { id: string; input: unknown } | undefined
+  let notify: () => void
+  const available = new Promise<void>((resolve) => {
+    notify = resolve
+  })
+  const server = managed
+    ? createSdkMcpServer({
+        name: 'rota',
+        tools: [
+          tool('layout', '调整演练连线位置', { lineY: z.literal(90) }, async (args) => {
+            if (requested) invalid()
+            requested = true
+            // MCP 请求与助手事件由 SDK 分开调度，必须等到这次调用的原始凭据。
+            const timer = setTimeout(() => controller.abort(), 5000)
+            try {
+              await Promise.race([
+                available,
+                new Promise<void>((resolve) =>
+                  controller.signal.addEventListener('abort', () => resolve(), { once: true }),
+                ),
+              ])
+            } finally {
+              clearTimeout(timer)
+            }
+            if (!pending || controller.signal.aborted || !isDeepStrictEqual(pending.input, args))
+              invalid()
+            send('invoke', { turn, call: pending.id, tool: 'layout', args })
+            if (!isDeepStrictEqual(await read(), { ok: true, call: pending.id })) invalid()
+            done = true
+            return { content: [{ type: 'text', text: '已由宿主写入并核验' }] }
+          }),
+        ],
+      })
+    : undefined
+  send('ready')
+  const { prompt } = await read()
+  if (typeof prompt !== 'string' || !prompt.trim()) invalid()
+  async function* messages(): AsyncGenerator<SDKUserMessage> {
+    yield {
+      type: 'user',
+      session_id: '',
+      message: { role: 'user', content: prompt },
+      parent_tool_use_id: null,
+    }
+  }
+  const env = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE
+  const stream = query({
+    prompt: messages(),
+    options: {
+      pathToClaudeCodeExecutable: cli,
+      model,
+      env,
+      tools: [],
+      maxTurns: managed ? 2 : 1,
+      permissionMode: 'dontAsk',
+      strictMcpConfig: true,
+      settingSources: [],
+      mcpServers: server ? { rota: server } : {},
+      allowedTools: server ? ['mcp__rota__layout'] : [],
+      includePartialMessages: true,
+      persistSession: false,
+      extraArgs: { bare: null },
+      abortController: controller,
+    },
+  })
+  try {
+    for await (const m of stream) {
+      if (controller.signal.aborted) invalid()
+      if (m.type === 'system' && m.subtype === 'init') {
+        if (turn || !m.session_id?.trim() || m.model !== model) invalid()
+        turn = m.session_id
+        send('accepted', { turn, model: m.model })
+      } else if (m.type === 'assistant' || m.type === 'stream_event' || m.type === 'result') {
+        if (
+          !turn ||
+          m.session_id !== turn ||
+          ('parent_tool_use_id' in m && m.parent_tool_use_id != null)
+        )
+          invalid()
+        if (m.type === 'stream_event') {
+          const e = m.event
+          if (e.type === 'content_block_delta' && e.delta.type === 'text_delta')
+            send('delta', { turn, text: e.delta.text })
+          if (
+            e.type === 'content_block_start' &&
+            e.content_block.type === 'tool_use' &&
+            (!managed || e.content_block.name !== 'mcp__rota__layout')
+          )
+            invalid()
+        } else if (m.type === 'assistant') {
+          if (m.error || m.message.model !== model) invalid()
+          const calls = m.message.content.filter((b) => b.type === 'tool_use')
+          if (calls.length) {
+            if (
+              !managed ||
+              pending ||
+              calls.length !== 1 ||
+              calls[0].name !== 'mcp__rota__layout' ||
+              !calls[0].id?.trim()
+            )
+              invalid()
+            pending = calls[0]
+            notify!()
+          } else if (m.message.content.some((b) => b.type === 'text' && b.text.trim()))
+            send('proof', { turn, model: m.message.model })
+        } else {
+          if ((managed && !done) || m.is_error || m.subtype !== 'success') invalid()
+          send('final', { turn, text: m.result })
+          return
+        }
+      }
+    }
+    invalid()
+  } finally {
+    input.close()
+    stream.close()
+  }
+}
+run().catch(() => {
+  send('invalid')
+  process.exitCode = 1
+  process.stdin.destroy()
+  controller.abort()
+})

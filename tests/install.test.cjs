@@ -23,7 +23,7 @@ function fixture(t) {
   return { file, cwd, support, env: { HOME: home, TMPDIR: cwd, PATH: '/usr/bin:/bin' } }
 }
 
-test('A1 应用层只含运行入口、页面、桌面清单和 Rust 服务', (t) => {
+test('A1 应用层只含运行入口、页面、桌面清单、Rust 服务与 Claude SDK 桥', (t) => {
   const { cwd, file } = fixture(t)
   const app = join(cwd, 'app')
   const manifest = JSON.parse(fs.readFileSync(join(app, 'package.json'), 'utf8'))
@@ -42,7 +42,9 @@ test('A1 应用层只含运行入口、页面、桌面清单和 Rust 服务', (t
     'dist/renderer.js',
     'package.json',
     'runtime/bin/rotad',
+    'runtime/claude.mjs',
   ])
+  assert.equal(digest(join(app, 'runtime/claude.mjs')), digest('dist/claude.mjs'))
   for (const name of files) {
     const bytes = fs.readFileSync(join(app, name))
     assert.ok(!/ROT-\d+/.test(bytes.toString('latin1')), name)
@@ -185,4 +187,35 @@ test('A1 空账户重启与模拟旧环境跨扫描周期，外部输入及动�
   } finally {
     terminal.kill()
   }
+})
+
+test('安装目录通过 Electron 内置运行时与 TypeScript SDK 完成隔离分析，缺失时不回退', async (t) => {
+  const cwd = temp(),
+    dir = temp(),
+    folder = temp()
+  t.after(() => {
+    for (const f of [cwd, dir, folder]) fs.rmSync(f, { recursive: true, force: true })
+  })
+  require('./provider.cjs').fixture(dir, 'claude')
+  const resources = join(cwd, 'Resources')
+  fs.mkdirSync(resources)
+  fs.symlinkSync(require('node:path').dirname(require('electron')), join(cwd, 'MacOS'), 'dir')
+  const file = stage(resources, resolve('target/debug/rotad'), resolve('dist'))
+  const sdk = join(resources, 'app/runtime/claude.mjs')
+  const c = await start(t, folder, dir, {
+    file,
+    cwd,
+    env: { HOME: cwd, TMPDIR: require('node:os').tmpdir() },
+  })
+  await c.project()
+  const { id } = await c.run('create', { title: '应用内运行时' })
+  const ask = () =>
+    c.run('ask', { id, provider: 'claude', model: 'fixture', question: '合成输入', rev: 1 })
+  await ask()
+  await c.until((s) => s.feed.some((e) => e.text.includes('最终回复')))
+  fs.renameSync(sdk, sdk + '-missing')
+  const req = await ask()
+  await c.until((s) => s.feed.some((e) => e.text.includes('缺少 Claude Agent SDK')))
+  assert.notEqual((await c.run('history', { id })).find((e) => e.id === req.id).status, 'completed')
+  await c.close()
 })

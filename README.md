@@ -4,7 +4,7 @@
 
 ## 运行
 
-桌面使用 Electron，Node 只用于桌面宿主、构建与测试。服务和两种模型适配器编译进 Rust 的 `rotad`，服务端无需独立 Node 运行时。
+桌面使用 Electron，Node 用于桌面宿主、按需启动的 SDK 子进程、构建与测试。Rust 服务管理授权、进程和回执。Claude 使用按需启动的官方 TypeScript Agent SDK，Codex 走原生 App Server，服务端无需独立 Node 运行时。
 
 在 macOS 上开发使用 Node 22、pnpm 10、Rust 1.95、系统 Git 和支持 STRICT、subsec 的 Python 3 SQLite 环境。首次安装需要下载依赖。此仓库不需要旧 Rota。
 
@@ -12,6 +12,8 @@
 pnpm install --frozen-lockfile
 pnpm start
 ```
+
+构建命令将 Claude Agent SDK 和桥接入口打包为 `dist/claude.mjs`。发布布局下用同一应用包的 Electron 可执行文件和 `runtime/claude.mjs`。只对子进程启用 `ELECTRON_RUN_AS_NODE=1`，不依赖系统 Node 或 Python 运行模型。需保留 Electron 的 runAsNode 能力，安装缺少桥接文件时停止发送。发布前还须验证签名后应用包。
 
 程序默认以空项目列表启动。窗口数据保存在本机用户目录下的 `Library/Application Support/Rota-v2-Window`，预览业务数据保存在同级 `Rota-v2-Preview`。重启服务后，自动驾驶默认关闭。当前数据格式仍在开发，暂时不要录入唯一副本或敏感资料。
 
@@ -115,7 +117,7 @@ pnpm start
 ## 模型与数据
 
 - 项目讨论留在本机。卡片中的「分析任务」是单次文字分析。先设置项目默认供应商和准确模型 ID，发送前可覆盖。本次只发送确认框展示的问题，不自动附加讨论、项目文件和偏好。
-- Rust 直接启动 Codex App Server 或 Claude 原生程序，读取标准流。预览模式要求 PATH 内的对应程序为 macOS 原生可执行文件，拒绝脚本启动器。仅在用户明确发送时使用相应的 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`。真实供应商调用可能计费，当前未完成真实账户验证。
+- Rust 直接启动 Codex App Server，或按需启动隔离的 Electron 子进程，由官方 Claude TypeScript Agent SDK 调用指定的 Claude 原生程序。预览模式要求 PATH 内的对应程序为 macOS 原生可执行文件，拒绝脚本启动器。仅在用户明确发送时使用相应的 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`。真实供应商调用可能计费，当前未完成真实账户验证。
 - Claude 和 Codex 共用文字分析策略，均不允许工具操作。确认后，本轮授权有效期为 3 分钟，绑定项目、任务修订、供应商、模型和正文。编辑排队问题需重新确认。取消或授权失效会阻止后续交接，已经发送的内容无法收回。重启后不会自动重发。
 - 分析中断或取消后，在原卡查看活动记录。模型显示“未核实”时，请核对独立凭据和模型 ID。若可能已发送，先向供应商核实结果。选择「取回问题」可修改原文或模型，再次提交时需重新确认。
 - 左侧「项目偏好与原话」可按关键词或来源编号分别检索手动偏好与开启收录期间新发布的本人讨论。直接查本项目有效记录，按时间倒序最多显示 100 条。关闭收录期间的讨论仍保留动态，重开不补采。关闭检索后不能引用，记住偏好需同时开启收录与检索。
@@ -133,7 +135,7 @@ pnpm start
 
 先运行 `pnpm build`，再用支持内置 node:sqlite 的 Node 22.13 以上版本运行 `node --test tests/install.test.cjs tests/recovery.test.cjs`。测试复制开发服务到临时应用目录，分别在空账户夹具和模拟旧环境中首次启动并重启。外部会话用管道连接的 shell、合成 Hook 命令和样例文件模拟。重启后等待 32 秒，检查输入、动态、执行记录及哨兵摘要和修改时间。文件未变不能证明从未读取。
 
-检查发布布局时，在构建桌面资源及 `cargo build --locked --release` 后，用 `node desktop/stage.cjs "$resources"` 指向已有的临时 Resources 目录。脚本只新建未归档的 app 子目录，写入桌面资源、精简清单和 runtime/bin/rotad。打包模式只从该位置启动服务，握手时核对二进制 SHA-256。组装不含 Electron 外壳、供应商程序、签名或发布，无法单独验证真实模型交付。
+检查发布布局时，在构建桌面资源及 `cargo build --locked --release` 后，用 `node desktop/stage.cjs "$resources"` 指向已有的临时 Resources 目录。脚本只新建未归档的 app 子目录，写入桌面资源、精简清单、runtime/claude.mjs 和 runtime/bin/rotad。打包模式只从该位置启动服务，握手时核对二进制 SHA-256。组装不含 Electron 外壳、供应商程序、签名或发布，无法单独验证真实模型交付。
 
 ## 验证
 

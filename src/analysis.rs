@@ -174,6 +174,51 @@ pub fn recover(db: &Db) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) fn spawn(
+    dir: &Path,
+    provider: &str,
+    model: &str,
+    managed: bool,
+    check: impl Fn() -> Result<()>,
+) -> Result<Child> {
+    let credential = if provider == "codex" {
+        "OPENAI_API_KEY"
+    } else {
+        "ANTHROPIC_API_KEY"
+    };
+    let api = env::var(credential)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("缺少隔离环境的 {credential}，尚未调用模型"))?;
+    let mut command = provider::command(provider, model, managed)?;
+    fs::create_dir(dir)?;
+    command
+        .env_clear()
+        .env("HOME", dir)
+        .env("CODEX_HOME", dir)
+        .env("CLAUDE_CONFIG_DIR", dir)
+        .env("PATH", env::var("PATH")?);
+    command.env(credential, api);
+    if provider == "claude" {
+        command.env("ELECTRON_RUN_AS_NODE", "1");
+    }
+    if provider == "codex" {
+        check()?;
+        fs::write(
+            dir.join("config.toml"),
+            "model_provider = 'openai'\n[features]\nshell_tool = false\nhooks = false\n",
+        )?;
+    }
+    check()?;
+    Ok(command
+        .process_group(0)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?)
+}
+
 fn start(
     db: &Db,
     digest: String,
@@ -186,39 +231,7 @@ fn start(
     let check = || policy::check(db, &key, "sending", Some(&digest));
     check()?;
     let dir = root.join(format!("session-{key}"));
-    let credential = if provider == "codex" {
-        "OPENAI_API_KEY"
-    } else {
-        "ANTHROPIC_API_KEY"
-    };
-    let api = env::var(credential)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| format!("缺少隔离环境的 {credential}，尚未调用模型"))?;
-    let mut command = provider::command(provider, model)?;
-    fs::create_dir(&dir)?;
-    command
-        .env_clear()
-        .env("HOME", &dir)
-        .env("CODEX_HOME", &dir)
-        .env("CLAUDE_CONFIG_DIR", &dir)
-        .env("PATH", env::var("PATH")?);
-    command.env(credential, api);
-    if provider == "codex" {
-        check()?;
-        fs::write(
-            dir.join("config.toml"),
-            "model_provider = 'openai'\n[features]\nshell_tool = false\nhooks = false\n",
-        )?;
-    }
-    check()?;
-    let mut child = command
-        .process_group(0)
-        .current_dir(&dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child = spawn(&dir, provider, model, false, || check().map(drop))?;
     let out = child.stdout.take().ok_or("供应商没有输出通道")?;
     let input = child.stdin.take().ok_or("供应商没有输入通道")?;
     let (tx, stream) = mpsc::sync_channel(128);
@@ -237,6 +250,7 @@ fn start(
             Ok(())
         };
         let req = provider::Request {
+            managed: false,
             model: &model,
             prompt: &prompt,
             dir: &dir,

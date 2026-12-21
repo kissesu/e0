@@ -337,3 +337,54 @@ fn analysis_revisions_survive_restart() -> Result<()> {
     }
     Ok(())
 }
+
+fn managed_fixture(app: &mut App, provider: &str) -> Result<(V, V, V)> {
+    let p = call(app, &json!("global"), "project", json!({"name":"受管演练"}))?["id"].clone();
+    let t = call(app, &p, "create", json!({"title":"受管连线"}))?["id"].clone();
+    let s = call(
+        app,
+        &p,
+        "openSession",
+        json!({"id":t,"rev":1,"provider":provider,"model":"fixture"}),
+    )?["session"]
+        .clone();
+    let part = call(
+        app,
+        &p,
+        "stagePart",
+        json!({"session":s,"kind":"text","data":"修改连线"}),
+    )?;
+    let m = call(
+        app,
+        &p,
+        "queueMessage",
+        json!({"session":s,"parts":[part["id"]]}),
+    )?;
+    let target = json!({"session":s,"id":m["id"],"revision":1});
+    let sent = call(app, &p, "dispatchMessage", target.clone())?;
+    Ok((p, target, sent))
+}
+
+#[test]
+fn failed_tool_blocks_final() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let (p, mut e, sent) = managed_fixture(&mut app, "codex")?;
+    e["intent"] = sent["intent"].clone();
+    e["turn"] = json!("r");
+    e["model"] = json!("fixture");
+    e["kind"] = json!("accepted");
+    call(&mut app, &p, "sessionEvent", e.clone())?;
+    e["kind"] = json!("tool");
+    e["call"] = json!("c");
+    e["tool"] = json!("layout");
+    for state in ["started", "failed"] {
+        e["state"] = json!(state);
+        call(&mut app, &p, "sessionEvent", e.clone())?;
+    }
+    e["kind"] = json!("final");
+    e["text"] = json!("错误成功");
+    assert!(call(&mut app, &p, "sessionEvent", e).is_err());
+    Ok(())
+}

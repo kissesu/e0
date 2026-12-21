@@ -18,17 +18,42 @@ assert os.getcwd() == os.path.realpath(os.environ['HOME'])
 args=sys.argv[1:]
 if sys.argv[0].endswith('/claude'):
     assert os.environ['ANTHROPIC_API_KEY']=='fixture-not-a-credential' and 'OPENAI_API_KEY' not in os.environ
-    assert args[args.index('--tools')+1]=='' and '--bare' in args and '--strict-mcp-config' in args
+    assert 'ELECTRON_RUN_AS_NODE' not in os.environ
+    assert '--tools=' in args and '--bare' in args and '--strict-mcp-config' in args
     assert '--no-session-persistence' in args and '--include-partial-messages' in args
-    assert args[args.index('--permission-mode')+1]=='dontAsk'
-    model=args[args.index('--model')+1]
-    assert sys.stdin.read()=='合成输入'
-    send(type='system',subtype='init',session_id='s',model='other' if model=='wrong' else model)
-    send(type='stream_event',session_id='s',event=dict(type='content_block_delta',delta=dict(type='text_delta',text='片段')))
+    assert '--permission-mode=dontAsk' in args and '--setting-sources=' in args
+    model=next(a.split('=',1)[1] for a in args if a.startswith('--model='))
+    init=json.loads(sys.stdin.readline())
+    assert init['request']['subtype']=='initialize'
+    send(type='control_response',response=dict(subtype='success',request_id=init['request_id'],response={}))
+    user=json.loads(sys.stdin.readline())
+    assert user['type']=='user' and user['message']['content']=='合成输入'
+    send(type='system',subtype='init',session_id='s',claude_code_version='2.1.353',model='other' if model=='wrong' else model)
+    send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id='s',event=dict(type='content_block_delta',delta=dict(type='text_delta',text='片段')))
+    if '--allowedTools=mcp__rota__layout' in args:
+        assert '--max-turns=2' in args
+        block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90})
+        send(type='assistant',session_id='s',message=dict(model=model,content=[block]))
+        def mcp(op,params,i):
+            msg=dict(jsonrpc='2.0',method=op,params=params)
+            if i!=2: msg['id']=i
+            send(type='control_request',request_id=str(i),request=dict(subtype='mcp_message',server_name='rota',message=msg))
+            res=json.loads(sys.stdin.readline())['response']
+            assert res['subtype']=='success'
+            return res['response']['mcp_response']['result']
+        mcp('initialize',dict(protocolVersion='2025-06-18',capabilities={},clientInfo=dict(name='fixture',version='1')),1)
+        mcp('notifications/initialized',{},2)
+        assert [tool['name'] for tool in mcp('tools/list',{},3)['tools']]==['layout']
+        res=mcp('tools/call',dict(name='layout',arguments=block['input']),4)
+        assert not res.get('isError') and '宿主' in res['content'][0]['text']
+    else:
+        assert not any(a.startswith('--allowedTools') for a in args)
     if model=='idle': time.sleep(8)
     if model!='missing':
-        send(type='assistant',session_id='s',message=dict(model='other' if model=='switch' else model,content=[dict(type='tool_use' if model=='tool' else 'text')]))
-    send(type='result',session_id='else' if model=='foreign' else 's',result='最终回复',subtype='success',is_error=False)
+        block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90}) if model=='tool' else dict(type='text',text='最终回复')
+        send(type='assistant',session_id='s',message=dict(model='other' if model=='switch' else model,content=[block]))
+    send(type='result',duration_ms=1,duration_api_ms=1,num_turns=1,session_id='else' if model=='foreign' else 's',result='最终回复',subtype='success',is_error=False)
+    sys.stdin.read()
 else:
     assert os.environ['OPENAI_API_KEY']=='fixture-not-a-credential' and 'ANTHROPIC_API_KEY' not in os.environ
     assert args[0]=='app-server' and 'stdio://' in args
