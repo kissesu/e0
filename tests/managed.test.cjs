@@ -105,6 +105,25 @@ test('官方 Claude Agent SDK 在隔离环境通过受管工具向宿主申请�
   assert.deepEqual(events, ['ready', 'accepted', 'delta', 'invoke', 'proof', 'final'])
 })
 
+function checkManagedResults(output) {
+  const passed = Array.from(output.matchAll(/^test (\S+) \.\.\. ok$/gm), (m) => m[1].split('::').pop())
+  assert.deepEqual(passed.sort(), [
+    'managed_roundtrip',
+    'w2_managed_roundtrip',
+    'w4_managed_roundtrip',
+    'w9_managed_roundtrip',
+  ])
+}
+
+test('W9 受管结果拒绝空跑、漏测和重复计数', () => {
+  const line = (prefix) => `test sample::${prefix}managed_roundtrip ... ok\n`
+  const partial = ['', 'w2_', 'w4_'].map(line).join('')
+  checkManagedResults(partial + line('w9_'))
+  for (const output of ['', partial, partial + line('w4_')]) {
+    assert.throws(() => checkManagedResults(output), assert.AssertionError)
+  }
+})
+
 for (const provider of ['codex', 'claude'])
   test(provider + ' Rust 受管回合与临时库闭环', { timeout: 240000 }, () => {
     const { execFileSync } = require('node:child_process')
@@ -122,15 +141,23 @@ for (const provider of ['codex', 'claude'])
       const dir = temp()
       try {
         fixture(dir, provider)
-        execFileSync(binary, ['--ignored', 'managed_roundtrip', '--nocapture', '--test-threads=1'], {
-          stdio: 'inherit',
-          env: {
-            PATH: dir,
-            TMPDIR: require('node:os').tmpdir(),
-            ROTA_TEST_PROVIDER: provider,
-            [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']: 'fixture-not-a-credential',
+        const results = execFileSync(
+          binary,
+          ['--ignored', 'managed_roundtrip', '--nocapture', '--test-threads=1'],
+          {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'inherit'],
+            env: {
+              PATH: dir,
+              TMPDIR: require('node:os').tmpdir(),
+              ROTA_TEST_PROVIDER: provider,
+              [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']:
+                'fixture-not-a-credential',
+            },
           },
-        })
+        )
+        process.stdout.write(results)
+        checkManagedResults(results)
       } finally {
         fs.rmSync(dir, { recursive: true, force: true })
       }
