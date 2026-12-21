@@ -552,3 +552,28 @@ body:has(#desk.neural:not([hidden])) > header #versions:after {
     margin-left: 0;
   }
 }
+
+#neuralLines .outerDependency {
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+#trailLinks {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  display: flex;
+  max-width: 100%;
+  overflow: auto;
+  white-space: nowrap;
+  gap: 6px;
+}
+#trailLinks button {
+  flex: none;
+}
+#feed details[data-trace] button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#feed .traceFailed {
+  color: #ff7979;
+}

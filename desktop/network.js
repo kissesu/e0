@@ -1,3 +1,45 @@
+// 仅索引当前视图里的硬依赖。交付凭证来自 Rust 的 current_delivery。
+function dependencyTrace(items, id) {
+  const upstream = new Set(),
+    downstream = new Set(),
+    roots = new Set(),
+    waiting = new Set()
+  const links = []
+  if (id && items.has(id)) {
+    const next = new Map()
+    for (const item of items.values()) {
+      for (const dep of item.deps ?? []) {
+        if (!next.has(dep)) next.set(dep, [])
+        next.get(dep).push(item.id)
+      }
+    }
+    function walk(result, children, reverse) {
+      const queue = [id]
+      for (const parent of queue) {
+        for (const child of children(parent) ?? []) {
+          links.push(reverse ? [child, parent] : [parent, child])
+          if (result.has(child)) continue
+          result.add(child)
+          queue.push(child)
+        }
+      }
+    }
+    walk(upstream, (key) => items.get(key)?.deps, true)
+    walk(downstream, (key) => next.get(key), false)
+    // 即使中间节点有交付，上游失效也必须沿路径显示。
+    for (const key of [id, ...upstream, ...downstream]) {
+      const item = items.get(key)
+      if (!item?.delivery) waiting.add(key)
+    }
+    for (const key of waiting)
+      for (const child of next.get(key) ?? [])
+        if (upstream.has(child) || downstream.has(child) || child === id) waiting.add(child)
+    for (const key of upstream)
+      if (waiting.has(key) && !items.get(key)?.deps?.some((dep) => waiting.has(dep))) roots.add(key)
+  }
+  return { upstream, downstream, roots, waiting, links }
+}
+
 // 桌面只负责把授权视图交给原稿，并把选中项映射回业务 ID。
 // build-network.cjs 按受校验的原始源文件生成静态脚本，无运行期代码拼接。
 function installNeuralCanvas(root, choose) {
@@ -60,6 +102,80 @@ function installNeuralCanvas(root, choose) {
   /* @original draw */
   /* @original labels */
   /* @original captions */
+  let items = new Map(),
+    trace = dependencyTrace(items, ''),
+    historyView = false
+  const pulses = new Set()
+  function dependencies() {
+    if (!trace.links.length && !wires.size) return
+    const positions = new Map()
+    for (const p of outskirts) positions.set(byNumber.get(p.id)?.id, p)
+    for (const node of tasks) positions.set(node.task, node.p)
+    const active = new Set()
+    for (const [from, to] of trace.links) {
+      const a = positions.get(from),
+        b = positions.get(to)
+      if (!a || !b) continue
+      const key = JSON.stringify([from, to])
+      active.add(key)
+      let line = wires.get(key)
+      if (!line) {
+        line = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+        leaders.prepend(line)
+        wires.set(key, line)
+      }
+      const x = b.x - a.x,
+        y = b.y - a.y,
+        len = Math.max(1, Math.hypot(x, y))
+      const mx = a.x + x / 2 - y * 0.09,
+        my = a.y + y / 2 + x * 0.09,
+        u = (x / len) * 5,
+        v = (y / len) * 5
+      const curve = 'M' + a.x + ' ' + a.y + ' Q' + [mx - y * 0.09, my + x * 0.09, b.x, b.y].join(' ')
+      line.setAttribute(
+        'd',
+        curve +
+          ' M' +
+          [mx - u - v, my - v + u].join(' ') +
+          ' L' +
+          [mx, my, mx - u + v, my - v - u].join(' '),
+      )
+      const done = !trace.waiting.has(from)
+      line.dataset.done = String(done)
+      line.setAttribute(
+        'class',
+        lanes.includes(items.get(from)) && lanes.includes(items.get(to)) ? 'prereq' : 'outerDependency',
+      )
+      line.setAttribute('stroke', done ? '#6ddcc190' : items.get(from).failed ? '#ff7979' : '#ffbd5e')
+      if (line.pulse) {
+        if (!done || historyView || model.still || calm.matches) line.pulse.remove()
+        else line.pulse.setAttribute('d', curve)
+      }
+      if (done && pulses.has(key) && !model.still && !calm.matches) {
+        const pulse = line.cloneNode(false)
+        pulse.setAttribute('d', curve)
+        pulse.setAttribute('pathLength', '100')
+        pulse.setAttribute('stroke-dasharray', '14 100')
+        pulse.setAttribute('stroke', '#aaffea')
+        line.pulse = pulse
+        leaders.append(pulse)
+        const animation = pulse.animate([{ strokeDashoffset: 14 }, { strokeDashoffset: -100 }], {
+          duration: 640,
+        })
+        animation.onfinish = () => {
+          pulse.remove()
+          if (line.pulse === pulse) delete line.pulse
+        }
+      }
+    }
+    pulses.clear()
+    for (const [key, path] of wires)
+      if (!active.has(key)) {
+        path.pulse?.remove()
+        path.remove()
+        wires.delete(key)
+      }
+  }
   const originalAngle = angle
   let heldAngle = null
   /* @original interactions */
@@ -111,7 +227,7 @@ function installNeuralCanvas(root, choose) {
     if (!focus || focus === hub || n === hub || n === focus) return true
     if (n.j === 3) return focus.j === 3 ? n === focus : n.event.related.includes(focus.j)
     if (focus.j === 3) return focus.event.related.includes(n.j)
-    return n.j === focus.j || related(focus.j).some((e) => e.before === n.j || e.after === n.j)
+    return n.j === focus.j || trace.upstream.has(n.task) || trace.downstream.has(n.task)
   }
   labelNodes = () => {
     /* @original density */
@@ -195,7 +311,17 @@ function installNeuralCanvas(root, choose) {
     compile()
     makeSlots()
   }
-  function render(name, input, id, motion) {
+  function render(name, input, id, motion, reviewing = false) {
+    const previous = items
+    items = new Map(input.map((r) => [r.id, r]))
+    pulses.clear()
+    if (!reviewing && !historyView && selected === id && !motion && !stopped) {
+      for (const [from, to] of trace.links) {
+        if (previous.has(from) && !previous.get(from).delivery && items.get(from)?.delivery)
+          pulses.add(JSON.stringify([from, to]))
+      }
+    }
+    historyView = reviewing
     if (!outerHint.hidden) hideTip()
     rows = input
     reduced = motion
@@ -229,17 +355,10 @@ function installNeuralCanvas(root, choose) {
       }))
     const max = Math.max(1, ...rows.map((r) => r.tokens || 0))
     hub.title = '项目 · ' + name
-    const index = new Map(lanes.map((r, j) => [r.id, j]))
-    model.prerequisites = []
     model.still = stopped || reduced
     for (const [j, r] of lanes.entries()) {
       tasks[j].task = r.id
       tasks[j].title = r.code + ' · ' + r.title + ' · ' + r.status + (r.more ? ' · ' + r.more : '')
-      for (const dep of r.deps) {
-        const k = index.get(dep)
-        if (k != null)
-          model.prerequisites.push({ before: k, after: j, done: lanes[k].done, failed: lanes[k].failed })
-      }
       const mark = medals[j]
       mark.dataset.task = r.id
       mark.classList.toggle('meter', !!r.meter && r.tokens > 0)
@@ -281,6 +400,8 @@ function installNeuralCanvas(root, choose) {
   function focus(id) {
     if (id && id !== selected) heldAngle = freezeAngle || angle()
     if (!id) release()
+    if (selected !== id) pulses.clear()
+    trace = dependencyTrace(items, id)
     selected = id
     ui.selected = tasks.find((n) => n.task === id) || null
     invalidate()
@@ -403,7 +524,9 @@ function installNeuralCanvas(root, choose) {
         shape = selected = ''
         lanes = rows = others = []
         byNumber.clear()
-        model.prerequisites = []
+        items.clear()
+        pulses.clear()
+        trace = dependencyTrace(items, '')
         hub.title = ''
         live = false
         root.dataset.tasks = '0'

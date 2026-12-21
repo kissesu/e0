@@ -24,6 +24,7 @@ function page(bridge = {}, feed = { replaceChildren() {} }) {
     clearTimeout,
     crypto,
   })
+  vm.runInContext(require('node:fs').readFileSync('desktop/network.js', 'utf8'), context)
   vm.runInContext(js, context)
   return (code) => vm.runInContext(code, context)
 }
@@ -453,4 +454,21 @@ test('N2 会话读取失败后只补读，原卡关闭后旧重试失效', async
   assert.equal(run('reads'), 2)
   await run("host.isConnected=false;selected='other';retryButton.onclick()")
   assert.equal(run('reads'), 2)
+})
+
+test('N3 失效上游穿透中间交付，汇合下游去重，分组和缺失前置不冒充凭证', () => {
+  const run = page()
+  run(`
+    for(const [id,deps,delivery] of [
+      ['a',[],null],['b',['a'],'旧签收'],['c',['b','不可见'],null],
+      ['d',['c'],null],['e',['c','d'],null],['f',[],null]
+    ]) tasks.set(id,{id,deps,delivery,parent:'c'})
+    const current=()=>dependencyTrace(tasks,'c')
+  `)
+  assert.equal(run("Array.from(current().roots).sort().join(',')"), 'a,不可见')
+  assert.ok(run("current().waiting.has('b')"))
+  assert.equal(run("Array.from(current().downstream).join(',')"), 'd,e')
+  run("tasks.get('a').delivery='新签收'")
+  assert.equal(run("current().waiting.has('b')"), false)
+  assert.equal(run("Array.from(current().roots).join(',')"), '不可见')
 })

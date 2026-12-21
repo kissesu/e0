@@ -262,7 +262,9 @@ fn relations(db: &Db, p: &str, t: &str, b: &V) -> Result<()> {
         )?;
         for dep in deps.as_array().ok_or("前置任务列表无效")? {
             db.execute(
-                "insert into dependency values(?,?,?,null,'open',null)",
+                "insert into dependency select ?1,?2,?3,v.delivery_id,
+                case when v.delivery_id is null then 'open' else 'verified' end,v.head_rev
+                from (select 1) left join current_delivery v on v.project_id=?1 and v.task_id=?3",
                 params![p, t, dep.as_str().ok_or("依赖无效")?],
             )?;
         }

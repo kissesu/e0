@@ -129,6 +129,17 @@ test(
       assert.deepEqual(await active.boundingBox(), before)
       await page.getByText(/交付依赖 · 1 个前置/).waitFor()
       assert.equal(await page.locator('#neuralLines .prereq').count(), 0)
+      await page
+        .locator('#neuralLines .outerDependency[data-done="false"]')
+        .waitFor({ state: 'attached' })
+      await page.getByText(/交付依赖 · 1 个前置/).click()
+      await page.locator('#feed details[data-trace] button', { hasText: '阻塞源' }).click()
+      await page
+        .locator('#feed details[data-trace] button', { hasText: '直接下游' })
+        .waitFor({ state: 'attached' })
+      await page.locator('#feed details[data-trace] summary').click()
+      await page.locator('#feed details[data-trace] button', { hasText: '直接下游' }).click()
+      await page.locator('#feed article h3', { hasText: '重传失败的附件' }).waitFor()
       const side = await page.locator('#desk .side').boundingBox()
       const footer = await page.locator('footer').boundingBox()
       assert.ok(side.y + side.height <= footer.y)

@@ -253,7 +253,7 @@ function focusRecord(id: string) {
   item.scrollIntoView({ block: 'center' })
   return true
 }
-async function openCard(t: Task, event?: string) {
+async function openCard(t: Task, event?: string, locateDependency = false) {
   if (targeted(mode()) && selected !== t.id && !(await changeMode('task'))) return
   if (tasks.get(t.id) !== t) return
   if (!selected)
@@ -261,7 +261,7 @@ async function openCard(t: Task, event?: string) {
       el('desk').dataset.pane === 'log' ? { generation: serial, anchor: feedAnchor() } : undefined
   selected = t.id
   paintBoard()
-  neural.card()
+  neural.card(locateDependency)
   paintFeed(true)
   if (event) focusRecord(event)
 }
@@ -637,6 +637,7 @@ function paintFeed(reset = false) {
   el('exit').hidden = !t
   el('sideTitle').textContent = t ? numberOf(t.n) : '实时动态'
   const existing = !reset && t ? feed.querySelector<HTMLElement>('.thread') : null
+  const expanded = !reset ? feed.querySelector?.<HTMLDetailsElement>('details[data-trace]') : null
   feed.replaceChildren()
   if (t) {
     const panel = make('article'),
@@ -652,35 +653,50 @@ function paintFeed(reset = false) {
       )
     panel.append(chip(labels[t.stage] ?? t.status), make('h3', t.title), make('p', t.detail))
     // 只沿硬依赖追溯。交付是否有效由业务库确认，分组与任务状态均不能代替。
-    const upstream = new Set(t.deps)
-    for (const id of upstream) {
-      const prior = tasks.get(id)
-      if (prior && !prior.delivery) for (const dep of prior.deps) upstream.add(dep)
-    }
-    const downstream = Array.from(tasks.values()).filter((x) => x.deps.includes(t.id))
-    if (upstream.size || downstream.length) {
-      const box = make('details')
-      box.append(
-        make(
-          'summary',
-          '交付依赖 · ' + t.deps.length + ' 个前置 · ' + downstream.length + ' 个直接下游',
-        ),
+    const { upstream, downstream, roots, waiting } = dependencyTrace(tasks, t.id)
+    if (upstream.size || downstream.size) {
+      const box = document.createElement('details')
+      box.dataset.trace = t.id
+      box.open = expanded?.dataset.trace === t.id && expanded.open
+      const count = [...downstream].filter((id) => tasks.get(id)?.deps.includes(t.id)).length
+      box.append(make('summary', '交付依赖 · ' + t.deps.length + ' 个前置 · ' + count + ' 个直接下游'))
+      panel.append(
+        make('small', '阻塞源 ' + roots.size + ' · 影响 ' + downstream.size + ' 个下游（含间接）'),
       )
-      for (const id of upstream) {
-        const prior = tasks.get(id)
-        if (!prior) {
+      for (const id of [...upstream, ...downstream]) {
+        const target = tasks.get(id)
+        if (!target) {
           box.append(make('p', '前置任务暂不可见，等待核验'))
           continue
         }
-        const state = prior.delivery
-          ? '已满足'
-          : prior.deps.every((k) => tasks.get(k)?.delivery)
-            ? '阻塞源'
-            : '等待前置'
-        box.append(button(state + ' · ' + numberOf(prior.n) + ' ' + prior.title, () => openCard(prior)))
+        const state = roots.has(id)
+          ? '阻塞源'
+          : upstream.has(id)
+            ? waiting.has(id)
+              ? '等待前置'
+              : '已满足'
+            : target.deps.includes(t.id)
+              ? '直接下游'
+              : '间接下游'
+        const failed = phase(target) === 'blocked' || (target.status === 'delivered' && !target.delivery)
+        const evidence = target.delivery ? ' · 交付 ' + target.delivery : ''
+        const link = button(
+          state +
+            ' · ' +
+            numberOf(target.n) +
+            ' ' +
+            target.title +
+            ' · 修订 ' +
+            target.rev +
+            ' · ' +
+            (labels[target.stage] ?? target.stage) +
+            (failed ? ' · 失败或阻塞' : '') +
+            evidence,
+          () => openCard(target, undefined, true),
+        )
+        link.classList.toggle('traceFailed', failed && !target.delivery)
+        box.append(link)
       }
-      for (const x of downstream)
-        box.append(button('下游 · ' + numberOf(x.n) + ' ' + x.title, () => openCard(x)))
       panel.append(box)
     }
     for (const x of data.bots) {

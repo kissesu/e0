@@ -318,9 +318,12 @@ pub fn invalidate(db: &Db, p: &str, root: &str) -> Result<()> {
     }) {
         return Err("后继正合入、等待签收或回收，请先在原卡处理".into());
     }
+    // 仅撤销由重开任务及其后继签发的证据，保留汇合点其他独立前置。
+    let mut revoke = db.prepare("update dependency set evidence_id=null,checked_rev=null,status='open' where project_id=? and prerequisite_id=?")?;
+    revoke.execute(params![p, root])?;
     let active = jobs(db)?;
     for (t, status, _) in impacted {
-        db.execute("update dependency set evidence_id=null,checked_rev=null,status='open' where project_id=? and task_id=?",params![p,t])?;
+        revoke.execute(params![p, t])?;
         if status == "running" {
             let job = active
                 .iter()
@@ -2380,6 +2383,83 @@ mod confirmation_tests {
             )?;
         }
         Ok(attempt)
+    }
+
+    #[test]
+    fn n3_late_dependency_survives_restart() -> Result<()> {
+        let dir = Temp(env::temp_dir().join(format!("rota-n3-{}", id())));
+        fs::create_dir(&dir.0)?;
+        let mut app = App::open(dir.0.clone())?;
+        let project = call(&mut app, "global", "project", json!({"name":"隔离追溯"}))?;
+        let p = project["id"].as_str().unwrap();
+        let a = ready(&mut app, p, json!([]))?;
+        let proof = simulate(&mut app, p, &a)?;
+        let b = ready(&mut app, p, json!([a]))?;
+        drop(app);
+        let mut app = App::open(dir.0.clone())?;
+        let verified = |db: &Db| {
+            db.query_row(
+            "select count(*) from dependency where project_id=? and task_id=? and prerequisite_id=?
+             and status='verified' and evidence_id=? and checked_rev=1",
+            params![p,b.as_str(),a.as_str(),proof],|row|row.get::<_,i64>(0))
+        };
+        assert_eq!(verified(&app.db)?, 1);
+        f1_confirm(&mut app, p, "reopen", json!({"id":a,"rev":1}))?;
+        drop(app);
+        let mut app = App::open(dir.0.clone())?;
+        assert_eq!(verified(&app.db)?, 0);
+        assert_eq!(
+            evidence(&app.db, p, a.as_str().unwrap())?[0]["delivery"],
+            proof
+        );
+        assert!(call(&mut app, p, "run", json!({"id":b})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn n3_reopen_preserves_independent_proof() -> Result<()> {
+        dependency_scenario(|app, p| {
+            let a = ready(app, p, json!([]))?;
+            let b = ready(app, p, json!([]))?;
+            let c = ready(app, p, json!([a, b]))?;
+            let d = ready(app, p, json!([c]))?;
+            let old = simulate(app, p, &a)?;
+            let other = simulate(app, p, &b)?;
+            simulate(app, p, &c)?;
+            let before = call(app, p, "read", json!({}))?;
+            f1_confirm(app, p, "reopen", json!({"id":a,"rev":1}))?;
+            let proof = |db: &Db, id: &V| {
+                db.query_row("select evidence_id,checked_rev from dependency where project_id=? and task_id=? and prerequisite_id=?",params![p,c.as_str(),id.as_str()],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<i64>>(1)?)))
+            };
+            assert_eq!(proof(&app.db, &b)?, (Some(other), Some(1)));
+            assert_eq!(proof(&app.db, &a)?, (None, None));
+            assert_eq!(
+                count(
+                    &app.db,
+                    "select count(*) from dependency where status='verified'"
+                ),
+                1
+            );
+            let after = call(app, p, "read", json!({}))?;
+            let task = |view: &V, id: &V| {
+                view["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["id"] == *id)
+                    .unwrap()
+                    .clone()
+            };
+            assert_eq!(task(&before, &a)["delivery"], old);
+            assert!(task(&after, &a)["delivery"].is_null());
+            assert_eq!(task(&after, &c)["status"], "blocked");
+            assert!(task(&after, &c)["delivery"].is_null());
+            let new = simulate(app, p, &a)?;
+            assert_ne!(old, new);
+            assert_eq!(proof(&app.db, &a)?, (Some(new), Some(2)));
+            assert!(call(app, p, "run", json!({"id":d})).is_err());
+            Ok(())
+        })
     }
 
     #[test]

@@ -1,3 +1,12 @@
+declare function dependencyTrace(
+  items: Map<string, Task> | Map<string, NeuralRow>,
+  id: string,
+): {
+  upstream: Set<string>
+  downstream: Set<string>
+  roots: Set<string>
+  waiting: Set<string>
+}
 // 画布只接收当前窗口可读的数据。所有会改变任务的动作继续走原详情与 IPC。
 type Meter = { id: string; tokens: number | null; known: number; calls: number; cost: number | null }
 type NeuralRow = {
@@ -9,6 +18,8 @@ type NeuralRow = {
   unstarted: boolean
   attempt: boolean
   done: boolean
+  delivery: string | null
+  rev: number
   busy: boolean
   alert: boolean
   failed: boolean
@@ -25,7 +36,7 @@ declare function installNeuralCanvas(
   root: HTMLElement,
   selectNode: (id: string, stamp?: string, kind?: string) => void,
 ): {
-  render(name: string, rows: NeuralRow[], id: string, reduced: boolean): void
+  render(name: string, rows: NeuralRow[], id: string, reduced: boolean, reviewing: boolean): void
   enable(on: boolean): void
   pause(on: boolean): void
   focus(id: string): void
@@ -53,7 +64,7 @@ function neuralProjection(view: View, list: Task[]): NeuralRow[] {
     const state = phase(t)
     const busy = state === 'active' || state === 'review'
     const alert = needs(t),
-      failed = state === 'blocked'
+      failed = state === 'blocked' || (t.status === 'delivered' && !t.delivery)
     const first = t.deps.map((id) => tasks.get(id)).find((x) => x && !x.delivery)
     const assigned = Object.keys(t.roles)
       .filter((id) => bots.has(id))
@@ -67,6 +78,8 @@ function neuralProjection(view: View, list: Task[]): NeuralRow[] {
       unstarted: t.status === 'pending' || t.status === 'ready',
       attempt: !!t.attempt,
       done: !!t.delivery,
+      delivery: t.delivery,
+      rev: t.rev,
       busy,
       alert,
       failed,
@@ -137,12 +150,51 @@ function installWorkspace() {
       )
     }
   }
+  let historicalId = ''
+  function showHistory(id: string) {
+    if (index < 0) return
+    const entry = history[index]
+    const items = new Map(entry.rows.map((r) => [r.id, r]))
+    const row = items.get(id)
+    if (!row) return
+    historicalId = id
+    engine.focus(id)
+    engine.locate(Infinity)
+    const trace = dependencyTrace(items, id)
+    el('trailTime').textContent =
+      row.code +
+      ' · ' +
+      row.status +
+      ' · 阻塞源 ' +
+      trace.roots.size +
+      ' · 影响 ' +
+      trace.downstream.size
+    const links = el('trailLinks')
+    links.replaceChildren()
+    for (const key of [...trace.upstream, ...trace.downstream]) {
+      const target = items.get(key)
+      if (!target) continue
+      const label = trace.roots.has(key) ? '阻塞源' : trace.upstream.has(key) ? '前置' : '下游'
+      links.append(
+        button(
+          label +
+            ' ' +
+            target.code +
+            ' · 修订 ' +
+            target.rev +
+            ' · ' +
+            target.status +
+            (target.delivery && !trace.waiting.has(key) ? ' · 已满足' : ''),
+          () => {
+            if (history[index] === entry) showHistory(key)
+          },
+        ),
+      )
+    }
+  }
   const engine = installNeuralCanvas(el('neuralViewport'), (id, event, kind) => {
     if (index >= 0) {
-      const row = history[index]?.rows.find((r) => r.id === id)
-      el('trailTime').textContent = row
-        ? row.code + ' · ' + row.status
-        : history[index]?.time + ' · 回看本窗口'
+      showHistory(id)
       return
     }
     if (kind === 'bot') {
@@ -208,6 +260,9 @@ function installWorkspace() {
     if (event) focusRecord(event)
   }
   function review(i: number) {
+    historicalId = ''
+    rendered = undefined
+    el('trailLinks').replaceChildren()
     index = i
     el('trail').hidden = index < 0
     el('rewind').setAttribute('aria-pressed', String(index >= 0))
@@ -248,14 +303,15 @@ function installWorkspace() {
     el('netCount').textContent = rows.length + ' 项任务'
     const motion = !!data.reduceMotion || index >= 0 || data.paused
     if (rendered === rows && motion === lastMotion) {
-      engine.focus(index < 0 ? selected : '')
+      engine.focus(index < 0 ? selected : historicalId)
       return
     }
     engine.render(
       select('projects').selectedOptions[0]?.text ?? '',
       rows,
-      index < 0 ? selected : '',
+      index < 0 ? selected : historicalId,
       motion,
+      index >= 0,
     )
     rendered = rows
     lastMotion = motion
@@ -332,7 +388,10 @@ function installWorkspace() {
         }
       }
       history.push({ rows, time: new Date().toLocaleTimeString('zh-CN', { hour12: false }) })
-      if (reviewingLatest) draw()
+      if (reviewingLatest) {
+        draw()
+        if (historicalId) showHistory(historicalId)
+      }
     }
     const key =
       new Date().toDateString() +
@@ -466,14 +525,16 @@ function installWorkspace() {
     },
     reset,
     update,
-    card() {
+    card(locateDependency = false) {
       if (!showing) return
       if (index >= 0) review(-1)
-      const locate = desk.dataset.pane === 'search'
+      const locate = locateDependency || desk.dataset.pane === 'search'
       panel('card')
       if (locate) {
-        search.blur()
-        search.value = ''
+        if (!locateDependency) {
+          search.blur()
+          search.value = ''
+        }
         desk.classList.remove('leftPane')
         engine.locate(desk.querySelector<HTMLElement>('.side')!.getBoundingClientRect().left)
       }

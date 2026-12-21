@@ -34,7 +34,7 @@ const parts = {
     'fillTag(el,n,action)',
     net(917, 961),
   ],
-  captions: [bridge(10, 46), bridge(48, 50), bridge(59, 162)],
+  captions: [bridge(10, 13), bridge(48, 50), bridge(59, 162)],
   density: [bridge(166, 167)],
   interactions: [
     // 沿用原稿外围命中和提示定位。编号与状态来自当前项目，不能使用演示前缀。

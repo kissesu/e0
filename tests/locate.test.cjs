@@ -22,6 +22,7 @@ function project(onChoose) {
     { createRadialGradient: () => ({ addColorStop: noop }) },
     { get: (o, k) => o[k] ?? noop },
   )
+  const animations = []
   const elements = new Map()
   const element = () => ({
     clientWidth: 740,
@@ -37,8 +38,17 @@ function project(onChoose) {
       if (type === 'lostpointercapture' || options === true || options?.capture) this[type] = handler
     },
     append: noop,
+    prepend: noop,
+    remove: noop,
+    cloneNode: () => element(),
+    animate: (frames) => {
+      animations.push(frames)
+      return {}
+    },
     replaceChildren: noop,
-    setAttribute: noop,
+    setAttribute(name, value) {
+      this[name] = value
+    },
     content: { cloneNode: noop },
     querySelector: get,
   })
@@ -49,7 +59,7 @@ function project(onChoose) {
   const install = vm.runInNewContext(
     script.replace(
       '    render,',
-      '    pickNode:(kind,j)=>chooseNode(nodes.find(n=>n.kind===kind && n.j===j)), draw, other, nearest, paintOuter, points:()=>outskirts, render,',
+      '    links:()=>[...wires.values()],trace:()=>trace,pickNode:(kind,j)=>chooseNode(nodes.find(n=>n.kind===kind && n.j===j)), draw, other, nearest, paintOuter, points:()=>outskirts, render,',
     ) + ';installNeuralCanvas',
     {
       document: {
@@ -72,6 +82,7 @@ function project(onChoose) {
   engine.enable(true)
   return Object.assign(engine, {
     ctx,
+    animations,
     gesture() {
       const event = { clientX: 300, clientY: 250, stopImmediatePropagation: noop, preventDefault: noop }
       canvas.onpointerdown(event)
@@ -177,6 +188,77 @@ test('外围微光点不成网，邻近连线两端均为已交付点', () => {
   }
 })
 
+test('N3 多前置跨主链与外围，分组不入图，交付重开后按当前证据重新着色', () => {
+  const engine = project()
+  const rows = [[], [], ['0', '1'], ['2'], ['2'], ['3', '4'], []].map((deps, i) => ({
+    id: String(i),
+    number: i + 1,
+    title: '演练' + i,
+    code: String(i),
+    bots: [],
+    records: [],
+    deps,
+    parent: '6',
+    unstarted: i >= 3,
+    failed: i === 0,
+  }))
+  engine.render('演练', rows, '2', true)
+  engine.draw()
+  assert.deepEqual([...engine.trace().roots], ['0', '1'])
+  assert.deepEqual([...engine.trace().downstream], ['3', '4', '5'])
+  assert.equal(engine.trace().links.length, 6)
+  assert.ok(engine.links().some((l) => l.class === 'prereq' && l.stroke === '#ff7979'))
+  engine.focus('3')
+  engine.locate(740)
+  engine.draw()
+  assert.ok(engine.links().some((l) => l.class === 'outerDependency' && l.d.includes(' L')))
+  assert.deepEqual([...engine.trace().upstream], ['2', '0', '1'])
+  const delivered = rows.map((r, i) =>
+    i < 2 ? { ...r, done: true, delivery: '凭证' + i, failed: false } : r,
+  )
+  engine.render('演练', delivered, '3', false)
+  engine.draw()
+  assert.deepEqual([...engine.trace().roots], ['2'])
+  engine.render('演练', rows, '3', true, true)
+  engine.draw()
+  assert.deepEqual([...engine.trace().roots], ['0', '1'])
+  engine.render('演练', delivered, '3', false)
+  assert.deepEqual([...engine.trace().roots], ['2'])
+  engine.render('演练', [rows[0], ...delivered.slice(1)], '3', false)
+  assert.deepEqual([...engine.trace().roots], ['0'])
+  engine.focus('')
+  engine.draw()
+  assert.equal(engine.links().length, 0)
+})
+
+test('N3 当前交付沿前置到下游脉冲一次，回看和返回当前不重播', () => {
+  const engine = project()
+  const rows = [1, 2].map((number) => ({
+    id: String(number),
+    number,
+    bots: [],
+    records: [],
+    deps: number === 2 ? ['1'] : [],
+    code: String(number),
+    title: '演练',
+    unstarted: true,
+  }))
+  const done = [{ ...rows[0], delivery: '新签收', done: true }, rows[1]]
+  engine.render('演练', rows, '2', false)
+  engine.draw()
+  engine.render('演练', done, '2', false)
+  engine.draw()
+  engine.draw()
+  assert.equal(engine.links()[0]?.dataset.done, 'true')
+  assert.equal(engine.animations.length, 1)
+  engine.render('演练', rows, '2', true, true)
+  engine.draw()
+  assert.equal(engine.links()[0]?.dataset.done, 'false')
+  engine.render('演练', done, '2', false)
+  engine.draw()
+  assert.equal(engine.animations.length, 1)
+})
+
 test('N2 原稿会话和进展按各自任务定位，共用 Bot 回传稳定编号', () => {
   const clicks = []
   const engine = project((...args) => clicks.push(args))
@@ -219,8 +301,9 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
         append(x) {
           this.children.push(x)
         },
+        toggleAttribute() {},
         querySelector() {
-          return {}
+          return { toggleAttribute() {} }
         },
         setAttribute() {},
         addEventListener() {},
@@ -234,6 +317,7 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
       {
         id: String(i),
         n: i,
+        rev: 1,
         title: '任务' + i,
         roles: { b: 'assist' },
         deps: [],
@@ -260,9 +344,11 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
       source: { session, provider: 'codex' },
     })),
   }
-  let pick, opened, focused
+  let pick, opened, focused, located
   const ui = vm.runInNewContext(
-    ts.transpile(fs.readFileSync('desktop/workspace.ts', 'utf8'), { target: ts.ScriptTarget.ES2022 }) +
+    fs.readFileSync('desktop/network.js', 'utf8').split('function installNeuralCanvas')[0] +
+      '\n' +
+      ts.transpile(fs.readFileSync('desktop/workspace.ts', 'utf8'), { target: ts.ScriptTarget.ES2022 }) +
       ';installWorkspace()',
     {
       el,
@@ -279,7 +365,14 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
       clearTimeout,
       installNeuralCanvas: (_, cb) => {
         pick = cb
-        return { enable() {}, render() {}, focus() {} }
+        return {
+          enable() {},
+          render() {},
+          focus(id) {
+            located = id
+          },
+          locate() {},
+        }
       },
       needs: () => false,
       phase: () => 'active',
@@ -319,4 +412,24 @@ test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责�
   data.bots = []
   ui.update()
   assert.equal(el('botLinks').children.length, 0)
+
+  // 同一窗口回看时，真实视图重开不能替换旧快照的关系与凭证。
+  opened = undefined
+  tasks.get('1').deps = ['0']
+  tasks.get('0').delivery = '历史签收'
+  ui.update()
+  el('rewind').onclick()
+  pick('1')
+  tasks.get('0').delivery = null
+  tasks.get('0').rev = 2
+  ui.update()
+  const link = el('trailLinks').children[0]
+  assert.match(link.text, /前置 0 · 修订 1 .*已满足/)
+  link.click()
+  assert.equal(located, '0')
+  assert.equal(opened, undefined)
+  el('liveNet').onclick()
+  assert.equal(el('trailLinks').children.length, 0)
+  link.click()
+  assert.equal(opened, undefined)
 })
