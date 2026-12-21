@@ -295,10 +295,9 @@ function installNeuralCanvas(root, choose) {
     hideTip()
     ui.edge = edge
     choose(
-      n.task || '',
-      n.record,
+      n.kind === 'bot' ? n.event.key : n.task || '',
+      n.kind === 'session' ? lanes[n.j].session.id : n.record,
       n.kind,
-      n.kind === 'bot' ? n.event.related.map((j) => lanes[j].id) : undefined,
     )
   }
   function hideTip() {

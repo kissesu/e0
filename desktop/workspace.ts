@@ -23,7 +23,7 @@ type NeuralRow = {
 }
 declare function installNeuralCanvas(
   root: HTMLElement,
-  selectNode: (id: string, stamp?: string, kind?: string, owners?: string[]) => void,
+  selectNode: (id: string, stamp?: string, kind?: string) => void,
 ): {
   render(name: string, rows: NeuralRow[], id: string, reduced: boolean): void
   enable(on: boolean): void
@@ -46,7 +46,9 @@ function neuralProjection(view: View, list: Task[]): NeuralRow[] {
     const source =
       t.executor ??
       (!t.attempt
-        ? recent.find((x) => x.source && !x.source.attempt && x.source.role === 'analysis')?.source
+        ? recent.find(
+            (x) => x.source && !x.source.attempt && ['analysis', 'simulation'].includes(x.source.role),
+          )?.source
         : undefined)
     const state = phase(t)
     const busy = state === 'active' || state === 'review'
@@ -74,11 +76,13 @@ function neuralProjection(view: View, list: Task[]): NeuralRow[] {
         ? {
             id: source.session,
             label:
-              (source.provider === 'claude'
-                ? 'Claude'
-                : source.provider === 'codex'
-                  ? 'Codex'
-                  : source.provider) +
+              ('role' in source && source.role === 'simulation'
+                ? '消息演练'
+                : source.provider === 'claude'
+                  ? 'Claude'
+                  : source.provider === 'codex'
+                    ? 'Codex'
+                    : source.provider) +
               ' · ' +
               source.session.slice(-5),
           }
@@ -115,7 +119,25 @@ function installWorkspace() {
   let rendered: NeuralRow[] | undefined,
     lastMotion = false
   let byTask = new Map<string, Meter>()
-  const engine = installNeuralCanvas(el('neuralViewport'), (id, event, kind, owners) => {
+  let botId = ''
+  function botLinks() {
+    const list = el('botLinks')
+    list.replaceChildren()
+    if (!data || !data.bots.some((b) => b.id === botId)) return
+    for (const t of tasks.values()) {
+      if (t.roles[botId]) list.append(button(numberOf(t.n) + ' · ' + t.title, () => openCard(t)))
+    }
+    for (const proposal of data.proposals) {
+      if (![proposal, ...proposal.sources].some((x) => x.botId === botId)) continue
+      list.append(
+        button('查看提案 · ' + proposal.title, async () => {
+          if (!data?.proposals.includes(proposal)) return
+          await activity('proposal-' + proposal.id)
+        }),
+      )
+    }
+  }
+  const engine = installNeuralCanvas(el('neuralViewport'), (id, event, kind) => {
     if (index >= 0) {
       const row = history[index]?.rows.find((r) => r.id === id)
       el('trailTime').textContent = row
@@ -124,13 +146,9 @@ function installWorkspace() {
       return
     }
     if (kind === 'bot') {
+      botId = id
       panel('bots')
-      const list = el('botLinks')
-      list.replaceChildren()
-      for (const key of owners ?? []) {
-        const t = tasks.get(key)
-        if (t) list.append(button(numberOf(t.n) + ' · ' + t.title, () => openCard(t)))
-      }
+      botLinks()
       return
     }
     if (kind === 'project') {
@@ -142,25 +160,21 @@ function installWorkspace() {
       closePane()
       return
     }
-    void openCard(t)
-      .then(() => {
-        if (!event || selected !== id || tasks.get(id) !== t) return
-        const item = [...el('feed').querySelectorAll<HTMLElement>('[data-event]')].find(
-          (n) => n.dataset.event === event,
-        )
-        if (item) {
-          item.tabIndex = -1
-          item.focus({ preventScroll: true })
-          item.scrollIntoView({ block: 'center' })
-        }
-      })
-      .catch(fail)
+    const record =
+      kind === 'session'
+        ? data?.feed.find((x) => x.target === id && x.source?.session === event)?.id
+        : event
+    void openCard(t, record).catch(fail)
   })
   function panel(name: string) {
+    if (name !== 'inbox') el('waitingNet').replaceChildren()
     if (name !== 'search') el('searchResults').replaceChildren()
     desk.dataset.pane = name
     desk.classList.toggle('leftPane', name === 'card' && engine.onRight(selected))
-    if (name !== 'bots') el('botLinks').replaceChildren()
+    if (name !== 'bots') {
+      botId = ''
+      el('botLinks').replaceChildren()
+    }
     for (const [id, value] of [
       ['homeNet', ''],
       ['showFeed', 'log'],
@@ -181,13 +195,17 @@ function installWorkspace() {
     }
     panel('')
   }
-  async function activity() {
+  async function activity(event?: string) {
+    const generation = serial
     if (index >= 0) review(-1)
     if (selected && targeted(mode()) && !(await changeMode('task'))) return
+    if (generation !== serial || !showing) return
     selected = ''
     panel('log')
     paintBoard()
     paintFeed(true)
+    returnToFeed()
+    if (event) focusRecord(event)
   }
   function review(i: number) {
     index = i
@@ -329,8 +347,9 @@ function installWorkspace() {
     const pending = rows.filter((r) => r.alert)
     el('showInbox').dataset.count = String(pending.length + data.proposals.length)
     el('showFeed').dataset.count = String(data.proposals.length)
+    if (desk.dataset.pane === 'bots' && botId) botLinks()
     if (desk.dataset.pane === 'inbox') {
-      if (!pending.length) panel('')
+      if (!pending.length && !data.proposals.length) panel('')
       else inbox()
     }
     if (index < 0) draw()
@@ -367,9 +386,8 @@ function installWorkspace() {
   el('showInbox').onclick = inbox
   function inbox() {
     const items = [...tasks.values()].filter(needs)
-    if (!items.length) {
-      if (data?.proposals.length) void activity()
-      else toast('暂时没有需要处理的事项')
+    if (!items.length && !data?.proposals.length) {
+      toast('暂时没有需要处理的事项')
       return
     }
     el('waitingNet').replaceChildren(
@@ -377,7 +395,13 @@ function installWorkspace() {
         button(numberOf(t.n) + ' · ' + labels[t.stage] + ' · ' + t.title, () => openCard(t)),
       ),
     )
-    if (data?.proposals.length) el('waitingNet').append(button('查看 Bot 提案', activity))
+    for (const x of data?.proposals ?? []) {
+      el('waitingNet').append(
+        button(x.bot + ' · ' + x.title, () => {
+          if (data?.proposals.includes(x)) return activity('proposal-' + x.id)
+        }),
+      )
+    }
     panel('inbox')
   }
   el('showMemory').onclick = () => panel(desk.dataset.pane === 'memory' ? '' : 'memory')

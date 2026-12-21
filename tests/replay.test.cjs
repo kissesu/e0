@@ -315,7 +315,7 @@ test('P3 模拟页面按来源拆开，原卡修订变化后撤下确认关联�
   const run = page({}, { replaceChildren() {}, append() {} })
   run(`
  const controls=new Map()
- document.createElement=()=>({append(){},add(){},set textContent(text){controls.set(text,this)}})
+ document.createElement=()=>({dataset:{},append(){},add(){},set textContent(text){controls.set(text,this)}})
  feedAnchor=()=>({apply(){}})
  const calls=[]
  action=async(cmd,body)=>calls.push([cmd,body])
@@ -404,4 +404,53 @@ test('执行引用只交定位信息，取消后不提交，成功后清空', as
   await send()
   assert.deepEqual(sent[0].citation, { kind: 'manual', id: '来源', policy: 2, rev: 1, access: '代次' })
   assert.equal(run('citation'), undefined)
+})
+
+test('N2 同会话分任务定位工具回执，返回保留阅读锚点，切项目清空', async () => {
+  const run = page({}, { replaceChildren() {}, append() {} })
+  run(`
+ const controls=new Map()
+ document.createElement=()=>({dataset:{},append(){},add(){},set textContent(text){controls.set(text,this)}})
+ let restored=0
+ feedAnchor=()=>({id:'old',apply(){restored++}})
+ el('desk').dataset={pane:'log'}
+ data={feed:['a','b'].map(target=>({target,id:'event-'+target,type:'tool',text:'工具回执',source:{session:'same',turn:target,provider:'codex'}})),proposals:[]}
+ for(const [i,id] of ['a','b'].entries()) tasks.set(id,{id,n:i+1,title:id,rev:1})
+ paintFeed(true)
+ `)
+  assert.ok(run("controls.has('查看原卡 · R2-002')"))
+  run(`
+ let focused=''
+ paintBoard=()=>{}
+ neural.card=()=>{el('desk').dataset.pane='card'}
+ paintFeed=()=>{}
+ el('feed').querySelectorAll=()=>data.feed.map(e=>({dataset:{event:e.id},focus(){focused=e.id},scrollIntoView(){}}))
+ `)
+  await run("controls.get('查看原卡 · R2-002').onclick()")
+  assert.equal(run('selected+focused'), 'bevent-b')
+  assert.equal(run('returnToFeed()'), true)
+  assert.equal(run('restored'), 1)
+  await run("controls.get('查看原卡 · R2-002').onclick()")
+  run('serial++')
+  assert.equal(run('returnToFeed()'), false)
+  assert.equal(run('restored'), 1)
+})
+
+test('N2 会话读取失败后只补读，原卡关闭后旧重试失效', async () => {
+  const run = page()
+  run(`
+    let reads=0, retryButton
+    project='p';selected='t'
+    const owner={id:'t'}
+    tasks.set('t',owner)
+    document.createElement=()=>({dataset:{},remove(){}})
+    const host={isConnected:true,dataset:{},append(b){retryButton=b}}
+    renderHistory=async()=>{reads++;throw Error('读取中断')}
+  `)
+  await run('refreshHistory(owner,host)')
+  assert.equal(run('retryButton.textContent'), '重新读取会话')
+  await run('retryButton.onclick()')
+  assert.equal(run('reads'), 2)
+  await run("host.isConnected=false;selected='other';retryButton.onclick()")
+  assert.equal(run('reads'), 2)
 })

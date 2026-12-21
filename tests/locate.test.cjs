@@ -5,7 +5,7 @@ const vm = require('node:vm')
 const path = require('node:path')
 
 // 在内存中运行桌面构建和原稿 Canvas 回退路径，不依赖 dist 或真实项目。
-function project() {
+function project(onChoose) {
   let script
   const files = {
     readFileSync: fs.readFileSync,
@@ -49,7 +49,7 @@ function project() {
   const install = vm.runInNewContext(
     script.replace(
       '    render,',
-      '    draw, other, nearest, paintOuter, points:()=>outskirts, render,',
+      '    pickNode:(kind,j)=>chooseNode(nodes.find(n=>n.kind===kind && n.j===j)), draw, other, nearest, paintOuter, points:()=>outskirts, render,',
     ) + ';installNeuralCanvas',
     {
       document: {
@@ -68,7 +68,7 @@ function project() {
   )
   const root = element(),
     canvas = get('#graph')
-  const engine = install(root, noop)
+  const engine = install(root, onChoose ?? noop)
   engine.enable(true)
   return Object.assign(engine, {
     ctx,
@@ -175,4 +175,148 @@ test('外围微光点不成网，邻近连线两端均为已交付点', () => {
   for (let i = 6; i < lines.length; i += 7) {
     for (const [x, y] of lines[i]) assert.equal(engine.other(x, y)?.status, '已交付')
   }
+})
+
+test('N2 原稿会话和进展按各自任务定位，共用 Bot 回传稳定编号', () => {
+  const clicks = []
+  const engine = project((...args) => clicks.push(args))
+  const rows = ['甲', '乙'].map((id, i) => ({
+    id,
+    number: i + 1,
+    code: String(i + 1),
+    title: id,
+    busy: true,
+    status: '执行中',
+    bots: [{ id: 'bot1', name: '审阅' }],
+    deps: [],
+    session: { id: '同会话', label: '消息演练' },
+    records: [{ id: '记录' + id, source: '演练', text: '工具回执', time: '12:00' }],
+  }))
+  engine.render('隔离项目', rows, '', true)
+  engine.pickNode('session', 1)
+  engine.pickNode('event', 0)
+  engine.pickNode('bot', 3)
+  assert.deepEqual(clicks, [
+    ['乙', '同会话', 'session'],
+    ['甲', '记录甲', 'event'],
+    ['bot1', undefined, 'bot'],
+  ])
+})
+
+test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责任与合并提案，撤回后清空', async () => {
+  const ts = require('typescript')
+  const nodes = new Map()
+  function el(id) {
+    if (!nodes.has(id))
+      nodes.set(id, {
+        dataset: {},
+        children: [],
+        classList: { toggle() {} },
+        selectedOptions: [],
+        replaceChildren(...values) {
+          this.children = values
+        },
+        append(x) {
+          this.children.push(x)
+        },
+        querySelector() {
+          return {}
+        },
+        setAttribute() {},
+        addEventListener() {},
+        before() {},
+      })
+    return nodes.get(id)
+  }
+  const tasks = new Map(
+    Array.from({ length: 5 }, (_, i) => [
+      String(i),
+      {
+        id: String(i),
+        n: i,
+        title: '任务' + i,
+        roles: { b: 'assist' },
+        deps: [],
+        stage: 'executing',
+        status: 'running',
+        executor: { session: 's', provider: 'codex' },
+      },
+    ]),
+  )
+  const data = {
+    bots: [{ id: 'b', name: '协作' }],
+    proposals: [{ id: 'p', botId: 'a', title: '核对', bot: '主责', sources: [{ botId: 'b' }] }],
+    feed: [
+      ['0', 's'],
+      ['1', 'other'],
+      ['1', 's'],
+      ['1', 's'],
+    ].map(([target, session], i) => ({
+      id: String(i),
+      target,
+      type: 'tool',
+      text: '工具回执',
+      time: 1,
+      source: { session, provider: 'codex' },
+    })),
+  }
+  let pick, opened, focused
+  const ui = vm.runInNewContext(
+    ts.transpile(fs.readFileSync('desktop/workspace.ts', 'utf8'), { target: ts.ScriptTarget.ES2022 }) +
+      ';installWorkspace()',
+    {
+      el,
+      inp: el,
+      select: el,
+      make: () => ({}),
+      serial: 1,
+      selected: '',
+      project: '本地',
+      data,
+      tasks,
+      button: (text, click) => ({ text, click }),
+      window: { setTimeout() {} },
+      clearTimeout,
+      installNeuralCanvas: (_, cb) => {
+        pick = cb
+        return { enable() {}, render() {}, focus() {} }
+      },
+      needs: () => false,
+      phase: () => 'active',
+      numberOf: String,
+      labels: {},
+      openCard: async (t, event) => {
+        opened = [t.id, event]
+      },
+      fail: assert.fail,
+      paint() {},
+      paintBoard() {},
+      paintFeed() {},
+      returnToFeed() {},
+      focusRecord: (id) => {
+        focused = id
+      },
+    },
+  )
+  ui.start()
+  ui.update()
+  pick('1', 's', 'session')
+  assert.deepEqual(opened, ['1', '2'])
+  pick('b', undefined, 'bot')
+  assert.equal(el('botLinks').children.length, 6)
+  const proposal = el('botLinks').children.at(-1)
+  await proposal.click()
+  assert.equal(focused, 'proposal-p')
+  focused = ''
+  el('showInbox').onclick()
+  const pending = el('waitingNet').children[0]
+  data.proposals = []
+  ui.update()
+  await pending.click()
+  assert.equal(focused, '')
+  assert.equal(el('waitingNet').children.length, 0)
+  pick('b', undefined, 'bot')
+  data.bots = []
+  ui.update()
+  assert.equal(el('botLinks').children.length, 0)
 })

@@ -172,10 +172,22 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     )?;
     let proposals = rows(
         db,
-        "select json_object('id',p.proposal_id,'title',s.title,'goal',g.label,'sample',json(g.fixture),'reason',f.impact,'state',f.status,'task',p.task_id,'rev',p.expected_rev,
-        'sources',(select json_group_array(json_object('id',a.proposal_id,'bot',b.name,'title',z.title,'reason',m.impact))
+        // 合并提案整体采用。任一来源失去当前授权时，不再作为可决定项展示。
+        "with visible as (
+          select q.proposal_id from proposal q join live_bot_context l using(project_id,bot_id,scope_rev)
+          join goal y using(project_id,goal_id,bot_id)
+          where q.project_id=?1 and y.revision=q.goal_rev and y.state='confirmed'
+          and (y.expires_at is null or y.expires_at>unixepoch('subsec')*1000)
+        )
+        select json_object('id',p.proposal_id,'botId',p.bot_id,'title',s.title,'goal',g.label,'sample',json(g.fixture),'reason',f.impact,'state',f.status,'task',p.task_id,'rev',p.expected_rev,
+        'sources',(select json_group_array(json_object('id',a.proposal_id,'botId',a.bot_id,'bot',b.name,'title',z.title,'reason',m.impact))
         from finding m join proposal a using(project_id,finding_id) join proposal_state z using(proposal_id) join bot b on b.bot_id=a.bot_id
-        where m.project_id=p.project_id and m.fingerprint=f.finding_id and m.status='merged' and z.state='open'),'bot',(select name from bot where bot_id=p.bot_id)) from proposal p join proposal_state s using(proposal_id) join finding f using(finding_id) join project_goal g on g.goal_id=p.goal_id and g.project=p.project_id and g.revision=p.goal_rev join goal y on y.project_id=p.project_id and y.goal_id=p.goal_id and y.revision=p.goal_rev where p.project_id=? and s.state='open' and f.status in ('open','deferred') and y.state='confirmed' and (y.expires_at is null or y.expires_at>unixepoch('subsec')*1000)",
+        where m.project_id=p.project_id and m.fingerprint=f.finding_id and m.status='merged' and z.state='open'),'bot',(select name from bot where bot_id=p.bot_id)) from proposal p join proposal_state s using(proposal_id) join finding f using(finding_id) join project_goal g on g.goal_id=p.goal_id and g.project=p.project_id and g.revision=p.goal_rev where p.project_id=?1 and s.state='open' and f.status in ('open','deferred')
+        and p.proposal_id in visible and not exists (
+          select 1 from finding m join proposal a using(project_id,finding_id) join proposal_state z using(proposal_id)
+          where m.project_id=p.project_id and m.fingerprint=f.finding_id and m.status='merged'
+          and z.state='open' and a.proposal_id not in visible
+        )",
         [p],
     )?;
     let goals = rows(

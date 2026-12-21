@@ -347,6 +347,10 @@ fn p3_cross_bot() -> Result<()> {
     let main = &view["proposals"][0];
     let source = &main["sources"][0];
     assert_ne!(source["bot"], main["bot"]);
+    assert_ne!(source["botId"], main["botId"]);
+    for item in [source, main] {
+        assert!(item["botId"] == "general" || item["botId"] == bot["id"]);
+    }
     assert_eq!(count(&app, "finding where status='open'"), 1);
     assert!(call(&mut app, &p, "adopt", json!({"id":source["id"]})).is_err());
     call(
@@ -483,6 +487,10 @@ fn p3_scope_and_revoked_source_rollback() -> Result<()> {
         .is_err()
     );
     call(&mut app, &p, "bot", json!({"id":bot,"enabled":false}))?;
+    assert_eq!(
+        call(&mut app, &p, "read", json!({}))?["proposals"],
+        json!([])
+    );
     assert!(call(&mut app, &p, "adopt", json!({"id":main["id"]})).is_err());
     assert_eq!(count(&app, "task"), 0);
     assert_eq!(count(&app, "proposal where consumed_at is not null"), 0);

@@ -9,7 +9,7 @@ type Bot = {
   provider: string | null
   skill: boolean
 }
-type Source = { id: string; title: string; bot: string }
+type Source = { botId: string; id: string; title: string; bot: string }
 type Task = {
   discoveries: (Source & {
     vision?: string
@@ -235,13 +235,35 @@ const running = (t: Task) => ['merging', 'running'].includes(t.status)
 const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
 const numberOf = (n: number) => 'R2-' + String(n).padStart(3, '0')
 const waitingDecision = (t: Task) => ['permit', 'tested', 'approve', 'accept'].includes(t.stage)
-async function openCard(t: Task) {
+let readingLog: { generation: number; anchor: ReturnType<typeof feedAnchor> } | undefined
+function returnToFeed() {
+  const saved = readingLog
+  readingLog = undefined
+  if (!saved || saved.generation !== serial) return false
+  saved.anchor.apply()
+  return true
+}
+function focusRecord(id: string) {
+  const item = [...el('feed').querySelectorAll<HTMLElement>('[data-event]')].find(
+    (n) => n.dataset.event === id,
+  )
+  if (!item) return false
+  item.tabIndex = -1
+  item.focus({ preventScroll: true })
+  item.scrollIntoView({ block: 'center' })
+  return true
+}
+async function openCard(t: Task, event?: string) {
   if (targeted(mode()) && selected !== t.id && !(await changeMode('task'))) return
   if (tasks.get(t.id) !== t) return
+  if (!selected)
+    readingLog =
+      el('desk').dataset.pane === 'log' ? { generation: serial, anchor: feedAnchor() } : undefined
   selected = t.id
   paintBoard()
   neural.card()
   paintFeed(true)
+  if (event) focusRecord(event)
 }
 function searchBoard(list: Task[], q: string) {
   if (!q) return list.filter((t) => t.status !== 'delivered')
@@ -529,7 +551,9 @@ async function refreshHistory(t: Task, host: HTMLElement) {
     } while (host.isConnected && host.dataset.pending)
   } catch (error) {
     if (host.isConnected) {
+      const generation = serial
       const retry = button('重新读取会话', () => {
+        if (generation !== serial || !host.isConnected || selected !== t.id || !tasks.has(t.id)) return
         retry.remove()
         return refreshHistory(t, host)
       })
@@ -842,6 +866,7 @@ function paintFeed(reset = false) {
     for (const x of data.proposals) {
       const panel = make('article', '', 'suggest'),
         buttons = make('div', '', 'row')
+      panel.dataset.event = 'proposal-' + x.id
       const change = (op: string, extra: object = {}) => action('finding', { id: x.id, op, ...extra })
       panel.append(
         make('small', x.bot + (x.task ? ' · 建议关联' : ' · 建议建卡')),
@@ -919,7 +944,7 @@ function paintFeed(reset = false) {
     if (t && !targets.includes(t.id)) continue
     const a = make('article'),
       line = make('div', '', 'row'),
-      card = t ?? tasks.get(targets[0])
+      card = t ?? (targets.length === 1 ? tasks.get(targets[0]) : undefined)
     if (targets.length) a.dataset.taskIds = targets.join(' ')
     line.append(
       make('small', card ? numberOf(card.n) : x.type === 'note' ? '项目讨论' : '项目动态'),
@@ -927,17 +952,47 @@ function paintFeed(reset = false) {
       make('time', new Date(x.time).toLocaleTimeString('zh-CN', { hour12: false })),
     )
     a.dataset.event = String(x.id)
+    if (x.source)
+      line.append(
+        make('small', x.source.provider + ' · 会话 ' + x.source.session + ' · 回合 ' + x.source.turn),
+      )
     a.append(line, make('p', x.text))
-    if (card && !t && card.id !== x.target) {
-      if (x.type === 'proposal') {
-        const source = card.discoveries.find((d) => d.history.includes(x.target))
+    if (t) {
+      const source = x.source
+      if (source?.role === 'analysis') {
         a.append(
-          make('p', card.delivery ? '原卡已交付 · ' + card.delivery : '原卡进展 · ' + card.detail),
+          button('定位本轮分析', () => {
+            if (!focusRecord('analysis-' + source.turn)) toast('本轮尚未显示，请在原卡查看更早的分析')
+          }),
         )
-        for (const record of source?.recurrences ?? []) a.append(make('small', record))
       }
-      a.append(button('查看原卡', () => openCard(card)))
+      a.append(
+        button('任务操作', () => {
+          feed.scrollTop = 0
+        }),
+      )
     }
+    if (card && !t && card.id !== x.target && x.type === 'proposal') {
+      const source = card.discoveries.find((d) => d.history.includes(x.target))
+      a.append(make('p', card.delivery ? '原卡已交付 · ' + card.delivery : '原卡进展 · ' + card.detail))
+      for (const record of source?.recurrences ?? []) a.append(make('small', record))
+    }
+    if (!t && x.type === 'proposal') {
+      const proposal = data.proposals.find(
+        (p) => p.id === x.target || p.sources.some((s) => s.id === x.target),
+      )
+      if (proposal) a.append(button('查看提案', () => focusRecord('proposal-' + proposal.id)))
+    }
+    if (!t)
+      for (const id of targets) {
+        const owner = tasks.get(id)!
+        a.append(
+          button(
+            id === x.target || targets.length > 1 ? '查看原卡 · ' + numberOf(owner.n) : '查看原卡',
+            () => openCard(owner, x.id),
+          ),
+        )
+      }
     if (x.type === 'note') {
       const evidence = make('small')
       a.append(
@@ -1241,7 +1296,8 @@ async function refresh() {
         }
       } else {
         const affectsFeed = !selected || res.feed.some((x) => x.target === selected)
-        if (!res.reset) res.feed = mergeFeed(res.feed, data?.feed ?? [], feedAnchor().id)
+        if (res.reset) readingLog = undefined
+        else res.feed = mergeFeed(res.feed, data?.feed ?? [], readingLog?.anchor.id ?? feedAnchor().id)
         if (res.partial && data) {
           for (const row of res.progress ?? []) {
             const task = tasks.get(row.id)
@@ -1466,6 +1522,7 @@ async function choose(p: string) {
   const g = ++serial
   selected = ''
   selectCitation()
+  readingLog = undefined
   neural.reset()
   project = p
   confirmed = null
@@ -1528,6 +1585,7 @@ async function connect(prefer = '') {
   }
 }
 function clearProjection() {
+  readingLog = undefined
   neural.reset()
   el('desk').hidden = true
   selectCitation()
@@ -1565,6 +1623,7 @@ function clearProjection() {
 }
 let reconnect = 0
 function retry() {
+  readingLog = undefined
   neural.reset()
   serial++
   clearTimeout(progressTimer)
@@ -1621,6 +1680,7 @@ inp('sample').onchange = () => {
 inp('search').oninput = () => paintSearch()
 el('exit').onclick = () => neural.activity()
 async function closeTask() {
+  if (readingLog?.generation === serial) return neural.activity()
   if (targeted(mode()) && !(await changeMode('task'))) return
   neural.close()
   selected = ''
@@ -1745,6 +1805,7 @@ el('send').onclick = async () => {
     el('hint').textContent = '⌘ Enter 提交'
     if (kind === 'executeTask') await changeMode('task')
     if (!targeted(kind)) {
+      readingLog = undefined
       selected = ''
       inp('search').value = ''
     }
