@@ -90,6 +90,8 @@ pub fn ack(db: &Db, p: &str, token: &str) -> Result<V> {
     Ok(V::Null)
 }
 
+#[cfg(test)]
+thread_local! { pub(super) static FULL_READS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
 pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     let nonce: String = db.query_row(
         "select nonce from readable_project where project_id=?",
@@ -124,6 +126,8 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
             json!({"project":p,"previous":previous,"cursor":cursor,"more":more,"feed":feed,"partial":true}),
         );
     }
+    #[cfg(test)]
+    FULL_READS.set(FULL_READS.get() + 1);
     let (rev, pilot, paused) = control(db, p)?;
     let tasks = rows(
         db,

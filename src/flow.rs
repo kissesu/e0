@@ -2054,6 +2054,122 @@ mod confirmation_tests {
     }
 
     #[test]
+    fn i2_latency() -> Result<()> {
+        use std::time::Instant;
+        fn delayed(_: PathBuf, _: Job) -> Output {
+            thread::sleep(Duration::from_secs(20));
+            Err(Failure::Prerequisite("模拟慢核验结束".into()))
+        }
+        let mut baseline = [[0.; 2]; 4];
+        for loaded in [false, true] {
+            dependency_scenario(|app, p| {
+                for i in 0..98 {
+                    call(app, p, "create", json!({"title":format!("样例 {i}")}))?;
+                }
+                let t = ready(app, p, json!([]))?;
+                ready(app, p, json!([]))?;
+                call(app, p, "run", json!({"id":t}))?;
+                if loaded {
+                    app.tick_with(delayed)?;
+                    assert_eq!(app.workers.len(), 1);
+                }
+                let mut samples = [const { Vec::new() }; 4];
+                let (updates, stream) = mpsc::sync_channel(1);
+                let mut sent = count(&app.db, "select max(rowid) from activity");
+                let mut grant = 0;
+                for round in 0..25 {
+                    let start = Instant::now();
+                    let view = call(app, p, "read", json!({}))?;
+                    assert_eq!(view["tasks"].as_array().unwrap().len(), 100);
+                    samples[0].push(start.elapsed().as_secs_f64() * 1000.);
+                    let (tx, rx) = mpsc::channel();
+                    let output = "输出".repeat(500);
+                    let batch = app.db.transaction()?;
+                    for n in 0..if loaded { 80 } else { 1 } {
+                        board::emit(
+                            &batch,
+                            p,
+                            if n % 4 == 0 { "tool" } else { "delta" },
+                            "同一工具",
+                            &output,
+                        )?;
+                    }
+                    thread::scope(|scope| {
+                        for n in 0..5 {
+                            let tx = tx.clone();
+                            scope.spawn(move || {
+                                let v=if n==0 {
+                                    json!({"cmd":"pilot","project":p,"request":id(),"body":{"enabled":false,"rev":1}})
+                                }else{
+                                    json!({"cmd":"note","project":p,"request":id(),"body":{"text":format!("讨论 {round}-{n}")}})
+                                };
+                                tx.send((Instant::now(),v)).unwrap()
+                            });
+                        }
+                    });
+                    batch.commit()?;
+                    let full = board::FULL_READS.get();
+                    let git = workspace::GIT_CALLS.get();
+                    let push = Instant::now();
+                    assert!(board::notify(&app.db, &updates, &mut sent, &mut grant)?);
+                    assert!(stream.try_recv()?.contains(p));
+                    let page = call(app, p, "read", json!({"after":view["cursor"]}))?;
+                    samples[3].push(push.elapsed().as_secs_f64() * 1000.);
+                    assert_eq!(board::FULL_READS.get(), full);
+                    assert_eq!(workspace::GIT_CALLS.get(), git);
+                    assert_eq!(page["partial"], true);
+                    assert_eq!(
+                        page["feed"].as_array().unwrap().len(),
+                        if loaded { 80 } else { 1 }
+                    );
+                    let mut pending = std::collections::VecDeque::new();
+                    for index in 0..5 {
+                        let (at, v) = next_request(&rx, &mut pending, Duration::ZERO).unwrap();
+                        assert_eq!(v["cmd"] == "pilot", index == 0);
+                        app.call(&v)?;
+                        let elapsed = at.elapsed();
+                        if index == 0 {
+                            assert!(!control(&app.db, p)?.1);
+                            assert!(elapsed < Duration::from_secs(1));
+                        }
+                        samples[if index == 0 { 1 } else { 2 }].push(elapsed.as_secs_f64() * 1000.);
+                    }
+                    if loaded {
+                        assert!(!app.workers[0].1.is_finished());
+                        app.tick_with(delayed)?;
+                    }
+                    assert_eq!(count(&app.db, "select count(*) from attempt"), 1);
+                }
+                if loaded {
+                    while !app.workers[0].1.is_finished() {
+                        thread::sleep(Duration::from_millis(10))
+                    }
+                    app.tick_with(delayed)?;
+                    assert!(app.workers.is_empty());
+                    assert_eq!(count(&app.db, "select count(*) from attempt"), 1);
+                }
+                for (i, values) in samples.iter_mut().enumerate() {
+                    values.sort_by(f64::total_cmp);
+                    for (j, q) in [50, 95].into_iter().enumerate() {
+                        let ms = values[(values.len() * q).div_ceil(100) - 1];
+                        if !loaded {
+                            baseline[i][j] = ms;
+                        }
+                        println!(
+                            "{} {} P{q} {ms:.2} 毫秒，差值 {:+.2}",
+                            if loaded { "负载" } else { "基线" },
+                            ["首屏数据", "停派", "提交", "推送补读"][i],
+                            ms - baseline[i][j]
+                        );
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn g1_parallel_pause_and_global_limit() -> Result<()> {
         dependency_scenario(|app, p| {
             let other = call(app, "global", "project", json!({"name":"乙"}))?;

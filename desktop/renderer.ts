@@ -846,6 +846,47 @@ let draftRev = 0,
   draftKey = '',
   pendingSave: Promise<void> = Promise.resolve(),
   draftTimer = 0
+// 仅在服务确认前保留未落库输入，按本机用户、项目和完整目标隔离。
+function cacheKey(p: string, kind: string) {
+  return JSON.stringify(['rota-draft', 'local', p, kind])
+}
+let writing: { key: string; text: string } | undefined
+function sensitiveDraft(text: string) {
+  return (
+    /ghp_|github_pat_|akia|bearer|privatekey|password|token[=:]|api[_-]?key|secret|密码|密钥/i.test(
+      text.replace(/\s/g, ''),
+    ) || /(?:^|[^a-z0-9])sk-/i.test(text)
+  )
+}
+function checkpoint() {
+  if (!project || !draftKey) return
+  const key = cacheKey(project, draftKey)
+  const text = textBox.value
+  try {
+    if (sensitiveDraft(text)) {
+      window.localStorage?.removeItem(key)
+      return
+    }
+    window.localStorage?.setItem(
+      key,
+      JSON.stringify({ text, rev: draftRev, writing: writing?.key === key ? writing.text : undefined }),
+    )
+  } catch {
+    el('hint').textContent = '窗口草稿暂存失败，请等待本机保存'
+  }
+}
+function cached(p: string, kind: string) {
+  try {
+    const raw = window.localStorage?.getItem(cacheKey(p, kind))
+    if (raw) {
+      const item = JSON.parse(raw)
+      if (typeof item?.text === 'string' && item.text.length <= 32000 && Number.isSafeInteger(item.rev))
+        return item
+    }
+  } catch {
+    el('hint').textContent = '无法读取窗口草稿'
+  }
+}
 function save() {
   clearTimeout(draftTimer)
   const p = project,
@@ -855,10 +896,22 @@ function save() {
   pendingSave = pendingSave
     .catch(() => {})
     .then(async () => {
-      const r = (await bridge.saveDraft(p, { mode: kind, text: value, rev: draftRev })) as {
-        rev: number
+      const key = cacheKey(p, kind)
+      writing = sensitiveDraft(value) ? undefined : { key, text: value }
+      try {
+        // 排队期间可能已有更新的输入，重载时需要识别本次已落库但尚未回执的写入。
+        if (project === p && draftKey === kind && textBox.value !== value) checkpoint()
+        const r = (await bridge.saveDraft(p, { mode: kind, text: value, rev: draftRev })) as {
+          rev: number
+        }
+        if (project !== p || draftKey !== kind) return
+        draftRev = r.rev
+        writing = undefined
+        if (textBox.value !== value) checkpoint()
+        else if (cached(p, kind)?.text === value) window.localStorage.removeItem(key)
+      } finally {
+        writing = undefined
       }
-      draftRev = r.rev
     })
   return pendingSave
 }
@@ -903,8 +956,12 @@ async function changeMode(kind: string) {
   selectCitation()
   draftKey = storage
   draftRev = saved.rev
-  textBox.value = saved.text
-  const options = saved.options
+  const pending = cached(p, storage)
+  const restore =
+    pending &&
+    (pending.rev === saved.rev || (pending.rev + 1 === saved.rev && pending.writing === saved.text))
+  textBox.value = restore ? pending.text : saved.text
+  const options = textBox.value === saved.text ? saved.options : undefined
   if (kind === 'task' && options) {
     select('priority').value = String(options.priority ?? 1)
     select('parent').value = options.parent ?? ''
@@ -1113,13 +1170,18 @@ el('pilot').onclick = async () => {
   if (!data) return
   const enabled = !data.pilot
   try {
-    await action('pilot', { enabled, rev: data.rev })
+    const scope = project
+    if (!enabled) toast('正在确认停派')
+    await bridge.pilot(scope, { enabled, rev: data.rev })
+    if (scope !== project) return
     toast(enabled ? '已开启 · 等待可派发的演练任务' : '已停止派发')
+    await refresh()
   } catch (e) {
     fail(e)
   }
 }
 textBox.oninput = () => {
+  checkpoint()
   clearTimeout(draftTimer)
   draftTimer = window.setTimeout(() => save().catch(fail), 200)
 }
@@ -1189,6 +1251,7 @@ el('send').onclick = async () => {
     if (kind === 'note' && chosen === citation) selectCitation()
     if (textBox.value === value) {
       textBox.value = ''
+      checkpoint()
       await save()
     }
     if (!current()) return

@@ -154,3 +154,149 @@ test('同一任务两次打开分析，迟到的旧草稿不能覆盖新正文�
   assert.equal(view.text.value, '新正文')
   assert.equal(view.model.value, 'fixture')
 })
+
+test('输入未到保存时间即重启，按项目与模式恢复，保存确认后清理', async () => {
+  const cache = new Map()
+  const localStorage = {
+    getItem: (k) => cache.get(k) ?? null,
+    setItem: (k, v) => cache.set(k, v),
+    removeItem: (k) => cache.delete(k),
+  }
+  const rota = {
+    localStorage,
+    onChange() {},
+    projects: () => new Promise(() => {}),
+    draft: async () => ({ rev: 0, text: '' }),
+    saveDraft: async () => ({ rev: 1 }),
+  }
+  const load = (p) => {
+    const view = page(rota, 'task', p)
+    view.run("window.localStorage=bridge.localStorage;el('citation').replaceChildren=()=>{}")
+    return view
+  }
+  const first = load('甲')
+  first.text.value = '尚未提交'
+  first.text.oninput()
+  for (const [p, mode, want] of [
+    ['乙', 'task', ''],
+    ['甲', 'note', ''],
+    ['甲', 'task', '尚未提交'],
+  ]) {
+    const next = load(p)
+    await next.run("draftKey='';changeMode('" + mode + "')")
+    assert.equal(next.text.value, want)
+    if (want) await next.run('save()')
+  }
+  assert.equal(cache.size, 0)
+})
+
+test('保存已落库但回执未到时重载保留后续输入，较新修订优先', async () => {
+  const cache = new Map()
+  const pending = Promise.withResolvers()
+  let rev = 1
+  const rota = {
+    onChange() {},
+    projects: () => new Promise(() => {}),
+    saveDraft: () => pending.promise,
+    draft: async () => ({ text: '旧输入', rev }),
+    storage: {
+      getItem: (k) => cache.get(k),
+      setItem: (k, v) => cache.set(k, v),
+      removeItem: (k) => cache.delete(k),
+    },
+  }
+  const load = () => {
+    const view = page(rota, 'task', '甲')
+    view.run("window.localStorage=bridge.storage;el('citation').replaceChildren=()=>{}")
+    return view
+  }
+  const first = load()
+  first.text.value = '旧输入'
+  const saving = first.run('save()')
+  await new Promise((resolve) => setImmediate(resolve))
+  first.text.value = '最新输入'
+  first.text.oninput()
+  for (rev of [1, 2]) {
+    const view = load()
+    await view.run("draftKey='';changeMode('task')")
+    assert.equal(view.text.value, rev === 1 ? '最新输入' : '旧输入')
+  }
+  pending.resolve({ rev: 1 })
+  await saving
+  first.text.value = '模拟密钥'
+  first.text.oninput()
+  assert.equal(cache.size, 0)
+})
+
+test('停派先显示等待，回执到达即提示，不等待整板刷新', async () => {
+  const stop = Promise.withResolvers(),
+    paint = Promise.withResolvers()
+  const view = page(
+    {
+      onChange() {},
+      projects: () => new Promise(() => {}),
+      pilot: (_, body) => {
+        assert.equal(body.enabled, false)
+        return stop.promise
+      },
+      paint: () => paint.promise,
+    },
+    'task',
+    '甲',
+  )
+  const action = view.run("data={pilot:true,rev:5};refresh=bridge.paint;el('pilot').onclick()")
+  assert.equal(view.run("el('toast').textContent"), '正在确认停派')
+  stop.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(view.run("el('toast').textContent"), '已停止派发')
+  paint.resolve()
+  await action
+})
+
+test('第二次保存排队后继续输入，第二次已落库未回执时重载保留第三次输入', async () => {
+  const cache = new Map()
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  let saved = { rev: 0, text: '' }
+  const rota = {
+    onChange() {},
+    projects: () => new Promise(() => {}),
+    storage: {
+      getItem: (k) => cache.get(k),
+      setItem: (k, v) => cache.set(k, v),
+      removeItem: (k) => cache.delete(k),
+    },
+    draft: async () => saved,
+    saveDraft: (_, { rev, text }) => {
+      assert.equal(rev, saved.rev)
+      saved = { rev: rev + 1, text }
+      if (!rev) return first.promise
+      started.resolve()
+      return second.promise
+    },
+  }
+  const load = () => {
+    const view = page(rota, 'task', '甲')
+    view.run("window.localStorage=bridge.storage;el('citation').replaceChildren=()=>{}")
+    return view
+  }
+  const view = load()
+  const input = (text) => {
+    view.text.value = text
+    view.text.oninput()
+  }
+  input('第一版')
+  const a = view.run('save()')
+  await new Promise((resolve) => setImmediate(resolve))
+  input('第二版')
+  const b = view.run('save()')
+  input('第三版')
+  first.resolve({ rev: 1 })
+  await started.promise
+  const next = load()
+  await next.run("draftKey='';changeMode('task')")
+  second.resolve({ rev: 2 })
+  await Promise.all([a, b])
+  assert.equal(next.text.value, '第三版')
+})

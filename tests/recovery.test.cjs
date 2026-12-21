@@ -9,13 +9,13 @@ const js = ts.transpile(require('node:fs').readFileSync('desktop/main.ts', 'utf8
 })
 
 // 使用实际主进程的恢复逻辑。时钟、服务和 Electron 窗口均为进程内替身。
-function harness() {
+function harness(folder) {
   const children = [],
     dialogs = [],
     events = [],
     timers = new Map()
   const app = Object.assign(new EventEmitter(), {
-    getPath: () => '/模拟',
+    getPath: () => folder ?? '/模拟',
     setPath() {},
     requestSingleInstanceLock: () => false,
     quit() {},
@@ -63,6 +63,7 @@ function harness() {
     }),
   })
   const context = vm.createContext({
+    Buffer,
     exports: {},
     __dirname: '/模拟',
     process: { argv: [] },
@@ -71,6 +72,13 @@ function harness() {
     require: (k) =>
       ({
         electron: electron,
+        'node:fs': folder
+          ? require('node:fs')
+          : {
+              openSync() {
+                throw Error('模拟只读目录')
+              },
+            },
         'node:child_process': childProcess,
         'node:readline': { createInterface: ({ input }) => input },
       })[k] ?? require(k),
@@ -144,4 +152,33 @@ test('服务退出撤销原会话，错版拒接，重试耗尽可手动恢复�
   assert.equal(timers.size, 1)
   app.emit('before-quit')
   assert.equal(timers.size, 0)
+})
+
+test('离线日志限长，不写握手内容，不跟随链接', (t) => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-i2-'))
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  const file = path.join(folder, 'recovery.log')
+  fs.writeFileSync(file, 'a'.repeat(65536))
+  const { run, children } = harness(folder)
+  run('launch()')
+  children[0].stdout.emit(
+    'line',
+    JSON.stringify({ version: 99, token: '模拟敏感字段', build: '模拟版本' }),
+  )
+  children[0].emit('close')
+  const lines = fs.readFileSync(file, 'utf8')
+  assert.doesNotMatch(lines, /模拟/)
+  assert.deepEqual(
+    lines
+      .trim()
+      .split('\n')
+      .map((x) => JSON.parse(x).event),
+    ['服务握手不匹配', '服务就绪前退出'],
+  )
+  fs.renameSync(file, file + '.old')
+  fs.symlinkSync(file + '.old', file)
+  run("diagnose('本机服务退出',1)")
+  assert.equal(fs.readFileSync(file, 'utf8'), lines)
 })

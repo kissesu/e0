@@ -363,6 +363,23 @@ fn frame(s: &mut UnixStream) -> Result<V> {
     }
     Ok(serde_json::from_str(&line)?)
 }
+// 只调整已到达请求的顺序，不打断在途事务，也不等待凑批。
+fn next_request<T>(
+    rx: &mpsc::Receiver<(T, V)>,
+    pending: &mut std::collections::VecDeque<(T, V)>,
+    wait: Duration,
+) -> Option<(T, V)> {
+    if pending.is_empty() {
+        pending.push_back(rx.recv_timeout(wait).ok()?);
+    }
+    pending.extend(rx.try_iter().take(64 - pending.len()));
+    let index = pending
+        .iter()
+        .position(|(_, v)| v["cmd"] == "pilot" && v["body"]["enabled"] == false)
+        .unwrap_or(0);
+    pending.remove(index)
+}
+
 fn main() -> Result<()> {
     unsafe {
         libc::umask(0o077);
@@ -417,6 +434,7 @@ fn main() -> Result<()> {
     let mut schedule = true;
     let mut analyze = true;
     let mut changes = app.db.total_changes();
+    let mut pending = std::collections::VecDeque::new();
     let (updates, stream) = mpsc::sync_channel::<String>(16);
     thread::spawn(move || {
         for batch in stream {
@@ -434,8 +452,11 @@ fn main() -> Result<()> {
             || (!app.workers.is_empty() && app.unsettled.is_none())
             || app.runner.is_some()
             || changes != app.db.total_changes();
-        if let Ok((mut s, v)) = rx.recv_timeout(Duration::from_millis(if busy { 40 } else { 400 }))
-        {
+        if let Some((mut s, v)) = next_request(
+            &rx,
+            &mut pending,
+            Duration::from_millis(if busy { 40 } else { 400 }),
+        ) {
             let res = match app.call(&v) {
                 Ok(r) => {
                     match v["cmd"].as_str() {
@@ -511,6 +532,40 @@ mod recovery_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+    #[test]
+    fn i2_stop_precedes_backlog() {
+        let (tx, rx) = mpsc::channel();
+        for (n, cmd) in ["read", "note", "pilot", "draft"].into_iter().enumerate() {
+            tx.send((n, json!({"cmd":cmd,"body":{"enabled":false}})))
+                .unwrap();
+        }
+        let mut pending = std::collections::VecDeque::new();
+        for expected in [2, 0, 1, 3] {
+            assert_eq!(
+                next_request(&rx, &mut pending, Duration::ZERO).unwrap().0,
+                expected
+            );
+        }
+    }
+    #[test]
+    fn i2_restart_draft() -> Result<()> {
+        let dir = Fixture::new()?;
+        let mut app = App::open(dir.0.clone())?;
+        let p = app.call(
+            &json!({"cmd":"project","project":"global","request":id(),"body":{"name":"恢复演练"}}),
+        )?["id"]
+            .clone();
+        let save = json!({"cmd":"saveDraft","project":p,"body":{"mode":"task","text":"重启前输入","rev":0}});
+        app.call(&save)?;
+        drop(app);
+        let mut app = App::open(dir.0.clone())?;
+        assert!(app.call(&save).is_err());
+        assert_eq!(
+            app.call(&json!({"cmd":"draft","project":p,"body":{"mode":"task"}}))?["text"],
+            "重启前输入"
+        );
+        Ok(())
     }
     #[test]
     fn incompatible_drafts_leave_business_untouched() -> Result<()> {

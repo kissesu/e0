@@ -205,10 +205,31 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
     return board.tasks.map((t) => t.id)
   })
   assert.deepEqual(ids, [original])
+  const staged = await page.evaluate(() => {
+    const box = document.querySelector('#text')
+    box.value = '重载前最后一次输入'
+    box.dispatchEvent(new Event('input'))
+    const key = JSON.stringify([
+      'rota-draft',
+      'local',
+      document.querySelector('#projects').value,
+      'task',
+    ])
+    return JSON.parse(localStorage.getItem(key))?.text
+  })
+  assert.equal(staged, '重载前最后一次输入')
+  // 主进程拦截页面主动导航，由测试端触发真实重载。
+  await page.reload()
+  await page.waitForFunction(
+    () =>
+      document.querySelector('#text')?.value === '重载前最后一次输入' &&
+      document.querySelector('#text').placeholder === '输入任务标题',
+  )
   // 留下可执行的页面但移除所有可见控件，不主动调用 reload。
   await page.evaluate(() => document.body.replaceChildren())
   await page.getByText('本机服务已连接').waitFor({ timeout: 14000 })
   await page.locator('.card').waitFor()
+  await page.waitForFunction(() => document.querySelector('#text').value === '重载前最后一次输入')
   assert.equal(await page.locator('.card').count(), 1)
 })
 
@@ -372,3 +393,91 @@ test(
     await page.locator('#fixture article').filter({ hasText: '已取消' }).waitFor()
   },
 )
+
+test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { timeout: 90000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-i2-'))
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    timeout: 14000,
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(10000)
+  await page.getByText('本机服务已连接').waitFor()
+  await page.fill('#name', '窗口时延')
+  await page.getByRole('button', { name: '创建项目', exact: true }).click()
+  await page.getByPlaceholder('输入任务标题').waitFor()
+  await page.evaluate(() =>
+    window.rota.create(document.querySelector('#projects').value, { title: '首屏样例' }),
+  )
+  const baseline = {}
+  for (const loaded of [false, true]) {
+    const samples = { 首屏: [], 停派: [], 提交: [], 推送: [] }
+    for (let round = 0; round < 20; round++) {
+      await page.reload()
+      await page.waitForFunction(
+        () =>
+          document.querySelector('.card')?.checkVisibility() &&
+          document.querySelector('#text').placeholder === '输入任务标题',
+      )
+      const result = await page.evaluate(
+        async ({ loaded, round }) => {
+          const frame = () =>
+            new Promise((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now()))),
+            )
+          const first = await frame()
+          const p = document.querySelector('#projects').value
+          const marker = '推送样本-' + Number(loaded) + '-' + round + '-'
+          const start = performance.now()
+          const elapsed = () => performance.now() - start
+          const notes = Array.from({ length: 4 }, (_, i) =>
+            window.rota.note(p, { text: marker + i + '输出'.repeat(loaded ? 500 : 1) }).then(elapsed),
+          )
+          const [stop, ...submit] = await Promise.all([
+            window.rota.pilot(p, { enabled: false, rev: 1 }).then(elapsed),
+            ...notes,
+          ])
+          while (
+            !notes.every((_, i) => document.querySelector('#feed').textContent.includes(marker + i))
+          ) {
+            if (elapsed() > 8000) throw Error('讨论推送未绘制')
+            await frame()
+          }
+          return { first, stop, submit, push: (await frame()) - start }
+        },
+        { loaded, round },
+      )
+      samples.首屏.push(result.first)
+      samples.停派.push(result.stop)
+      samples.提交.push(...result.submit)
+      samples.推送.push(result.push)
+    }
+    for (const [name, values] of Object.entries(samples)) {
+      values.sort((a, b) => a - b)
+      for (const q of [50, 95]) {
+        const ms = values[Math.ceil((values.length * q) / 100) - 1]
+        const key = name + ' P' + q
+        if (!loaded) baseline[key] = ms
+        t.diagnostic(
+          (loaded ? '长讨论 ' : '短讨论 ') +
+            key +
+            ' ' +
+            ms.toFixed(2) +
+            ' 毫秒，差值 ' +
+            (ms - baseline[key]).toFixed(2),
+        )
+      }
+    }
+  }
+})

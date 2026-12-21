@@ -5,7 +5,15 @@ import { createConnection } from 'node:net'
 import { spawn, ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
-import { mkdtempSync } from 'node:fs'
+import {
+  mkdtempSync,
+  openSync,
+  closeSync,
+  fstatSync,
+  ftruncateSync,
+  writeSync,
+  constants,
+} from 'node:fs'
 import { randomUUID } from 'node:crypto'
 const file = join(__dirname, 'index.html')
 const isolated = process.argv.includes('--isolated')
@@ -67,6 +75,31 @@ function committed(msg: { committed?: string[]; invalidate?: string[] }) {
     flush()
   }
 }
+// 服务不可用时仍能诊断。只记录固定事件，不复制握手、标准错误或页面内容。
+function diagnose(event: string, attempt: number) {
+  try {
+    const fd = openSync(
+      join(app.getPath('userData'), 'recovery.log'),
+      constants.O_APPEND |
+        constants.O_CREAT |
+        constants.O_WRONLY |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK,
+      0o600,
+    )
+    try {
+      const stat = fstatSync(fd)
+      if (!stat.isFile() || stat.nlink !== 1) return
+      const line = JSON.stringify({ time: new Date().toISOString(), event, attempt }) + '\n'
+      if (stat.size + Buffer.byteLength(line) > 65536) ftruncateSync(fd, 0)
+      writeSync(fd, line)
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    console.error('离线诊断日志写入失败')
+  }
+}
 function launch() {
   if (quitting || proc) return
   clearTimeout(restart)
@@ -74,7 +107,7 @@ function launch() {
   const child = spawn(join(__dirname, '../target/debug/rotad'), [root], { stdio: 'pipe' })
   proc = child
   child.stderr.on('data', (data) => process.stderr.write(data))
-  child.on('error', (e) => console.error(e.message))
+  child.on('error', () => diagnose('服务启动失败', retries))
   const lines = createInterface({ input: child.stdout })
   lines.on('line', (line) => {
     if (child !== proc) return
@@ -82,11 +115,13 @@ function launch() {
     try {
       msg = JSON.parse(line)
     } catch {
+      diagnose('服务消息格式错误', retries)
       child.kill()
       return
     }
     if (msg?.token) {
       if (msg.version !== 1 || typeof msg.build !== 'string' || auth) {
+        diagnose('服务握手不匹配', retries)
         child.kill()
         return
       }
@@ -103,6 +138,7 @@ function launch() {
     proc = undefined
     if (quitting) return
     disconnect('offline')
+    diagnose(readyAt ? '本机服务退出' : '服务就绪前退出', retries)
     console.error('本机服务退出', build)
     if (readyAt && Date.now() - readyAt >= 30000) retries = 0
     if (++retries <= 3) {
@@ -114,7 +150,8 @@ function launch() {
         type: 'error',
         message: '本机服务连续退出，已停止自动启动',
         detail:
-          '请核对预览版与数据版本、可用空间及其他写者。保留原数据目录，排除故障后重试。构建 ' + build,
+          '窗口数据目录下可查看 recovery.log。请核对预览版与数据版本、可用空间及其他写者。保留原数据目录，排除故障后重试。构建 ' +
+          build,
         buttons: ['退出', '重新连接'],
         defaultId: 0,
         cancelId: 0,
@@ -428,6 +465,7 @@ function monitor(owner: BrowserWindow) {
     navigation++
     clearTimeout(timer)
     closeStream()
+    diagnose(reason, reloads)
     console.error(reason, build)
     healthy = failures = 0
     if (++reloads <= 2) return load()

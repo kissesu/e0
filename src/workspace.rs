@@ -13,7 +13,11 @@ impl std::fmt::Display for Uncertain {
 }
 impl std::error::Error for Uncertain {}
 
+#[cfg(test)]
+thread_local! { pub(super) static GIT_CALLS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    #[cfg(test)]
+    GIT_CALLS.set(GIT_CALLS.get() + 1);
     let mut child = Command::new("/usr/bin/git")
         .process_group(0)
         .env_clear()
@@ -51,18 +55,32 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         }
         thread::sleep(Duration::from_millis(8));
     }
-    // 只探测本次创建的组，不向可能复用的 PID 发送终止信号。
-    if unsafe { libc::kill(-group, 0) } == 0
-        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    {
-        return Err(Uncertain("无法确认 Git 进程组退出").into());
-    }
+    confirm_group_exit(|| {
+        // 只探测本次创建的组，不向可能复用的 PID 发送终止信号。
+        if unsafe { libc::kill(-group, 0) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    })?;
     let out = child.wait_with_output()?;
     if !out.status.success() {
         return Err(format!("Git {} 未成功，已保留现场", args[0]).into());
     }
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
+fn confirm_group_exit(mut probe: impl FnMut() -> std::io::Result<()>) -> Result<()> {
+    // 主进程回收后，辅助进程可能仍在退出。仅组仍存在时短暂等待。
+    for attempt in 0..=25 {
+        match probe() {
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
+            Ok(()) if attempt < 25 => thread::sleep(Duration::from_millis(8)),
+            _ => break,
+        }
+    }
+    Err(Uncertain("无法确认 Git 进程组退出").into())
+}
+
 fn clean(dir: &Path) -> Result<()> {
     if dir.is_symlink()
         || !git(
@@ -537,5 +555,31 @@ fn g1_hold_and_conflict() -> Result<()> {
     }
     fs::create_dir(dir.join("worker/nested"))?;
     assert!(reclaimable(&dir).is_err());
+    Ok(())
+}
+
+#[test]
+fn i2_group_exit() -> Result<()> {
+    let mut probes = 0;
+    confirm_group_exit(|| {
+        probes += 1;
+        if probes < 3 {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(libc::ESRCH))
+        }
+    })?;
+    assert_eq!(probes, 3);
+    assert!(confirm_group_exit(|| Ok(())).unwrap_err().is::<Uncertain>());
+    let mut denied = 0;
+    assert!(
+        confirm_group_exit(|| {
+            denied += 1;
+            Err(std::io::Error::from_raw_os_error(libc::EPERM))
+        })
+        .unwrap_err()
+        .is::<Uncertain>()
+    );
+    assert_eq!(denied, 1);
     Ok(())
 }
