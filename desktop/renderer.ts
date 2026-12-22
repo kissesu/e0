@@ -379,6 +379,7 @@ async function action(cmd: Command, body: object = {}) {
 type Analysis = {
   request: string
   review?: number
+  blockedReason?: string | null
   delivery: string
   receipt: string
   turn?: string
@@ -433,6 +434,14 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
         position.apply()
       })
       panel.insertBefore(toggle, answer)
+    }
+    if (a.provider === 'codex' && a.delivery === 'cancelled' && a.blockedReason) {
+      panel.append(
+        make('p', a.blockedReason),
+        button('打开账号与额度设置', () => {
+          if (origin === project && panel.isConnected) el('openPrefs').click()
+        }),
+      )
     }
     if (a.delivery === 'unknown') panel.append(make('p', '送达结果未知，请先核对回执，系统不会重发。'))
     if (a.receipt)

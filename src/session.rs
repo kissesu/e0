@@ -183,7 +183,7 @@ pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>
         where project_id=?1 and session_id=?2 and turn_id=?3 and stream_id='facts' and seq>?4 order by seq limit 40",params![p,s,field(b,"id",64)?,b["after"].as_i64().unwrap_or(0)])?,
         _=>{
             let raw:String=db.query_row("select json_object('id',message_id,'receipt',receipt_id,'revision',revision,'state',delivery_state,'phase',state,'turn',provider_turn,'final',final_id,
-            'intent',(select intent_id from intent where action in ('sendFixture','sendManaged') and target=m.message_id order by rowid desc limit 1),
+            'intent',(select intent_id from intent where action in ('sendFixture','sendManaged','sendDirect') and target=m.message_id order by rowid desc limit 1),
             'tools',(select count(*) from tool where turn_id=m.turn_id),
             'results',(select count(result_ref) from tool where turn_id=m.turn_id),
             'events',(select count(*) from chunk where turn_id=m.turn_id and stream_id='facts'),
@@ -191,6 +191,10 @@ pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>
             from message m join turn using(turn_id) where m.project_id=?1 and target_id=?2 and request_id=?3 and message_id=m.turn_id",params![p,s,field(b,"request",80)?],|r|r.get(0))?;
             let mut v:V=serde_json::from_str(&raw)?;
             if v["state"]!="completed"{v["answer"]=V::Null}
+            if v["state"]=="cancelled" {
+                let reason:Option<String>=db.query_row("select negative_proof from message where message_id=?",[field(&v,"id",64)?],|r|r.get(0))?;
+                if let Some(reason)=reason.filter(|s|accounts::dispatch::blocked(s)){v["blockedReason"]=json!(reason);}
+            }
             let rev=b["revision"].as_i64().or(v["revision"].as_i64()).ok_or("缺少修订")?;
             v["parts"]=parts(db,p,field(&v,"id",64)?,rev)?;
             v["partsRevision"]=json!(rev);
@@ -364,9 +368,15 @@ fn transition(db: &Db, m: &str, state: &str) -> Result<()> {
     Ok(())
 }
 
+// 同一事务按原消息约束登记确定未写出正文的依据，再由调用者终止回合。
+pub(crate) fn unsent(db: &Db, m: &str, reason: &str) -> Result<()> {
+    db.execute("update message set delivery_state='unknown' where message_id=? and delivery_state='sending'",[m])?;
+    db.execute("update message set delivery_state='queued',negative_proof=? where message_id=? and delivery_state='unknown'",params![reason,m])?;
+    Ok(())
+}
 pub(crate) fn unknown(db: &Db, m: &str) -> Result<()> {
     transition(db, m, "unknown")?;
-    db.execute("update intent set outcome='unknown' where action in ('sendFixture','sendManaged') and target=? and outcome='pending'",[m])?;
+    db.execute("update intent set outcome='unknown' where action in ('sendFixture','sendManaged','sendDirect') and target=? and outcome='pending'",[m])?;
     Ok(())
 }
 
@@ -445,6 +455,20 @@ pub(crate) fn event(
     )?;
     let mut channel = "analysis";
     let summary = match kind {
+        "blocked"
+            if matches!(action, "sendManaged" | "sendDirect")
+                && state == "sending"
+                && outcome == "pending" =>
+        {
+            let reason = field(b, "reason", 512)?;
+            db.execute(
+                "update intent set outcome='failed' where intent_id=?",
+                [intent],
+            )?;
+            unsent(db, m, reason)?;
+            transition(db, m, "cancelled")?;
+            reason.to_owned()
+        }
         "unknown" if state == "sending" && outcome == "pending" => {
             db.execute(
                 "update intent set outcome='unknown' where intent_id=?",

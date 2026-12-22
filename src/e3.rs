@@ -166,6 +166,7 @@ mod tests {
                     Ok(())
                 };
                 let req = provider::Request {
+                    dispatch: None,
                     managed: round == 3,
                     ordinary: false,
                     model: "fixture",
@@ -174,7 +175,7 @@ mod tests {
                 };
                 // 在真实适配器写正文后断流，不向任何子进程传输。
                 let result = if name == "codex" {
-                    let input=b"{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"t\"},\"model\":\"fixture\"}}\n";
+                    let input=b"{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"modelProvider\":\"openai\",\"thread\":{\"id\":\"t\"},\"model\":\"fixture\"}}\n";
                     provider::codex(req, &input[..], &mut output, permit, |_| {
                         panic!("断流不应交付")
                     })

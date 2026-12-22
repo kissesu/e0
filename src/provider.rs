@@ -98,6 +98,7 @@ pub fn claude_runtime() -> Result<(PathBuf, PathBuf)> {
 }
 
 pub struct Request<'a> {
+    pub dispatch: Option<&'a accounts::dispatch::Dispatch>,
     pub managed: bool,
     pub ordinary: bool,
     pub model: &'a str,
@@ -188,6 +189,11 @@ pub fn codex(
             }
             match stage {
                 1 => {
+                    if req.dispatch.is_some() {
+                        accounts::check_init(r).map_err(|_| accounts::dispatch::LOGIN)?;
+                    } else if !cfg!(test) {
+                        return Err(accounts::dispatch::LOGIN.into());
+                    }
                     write_frame(&mut input, json!({"method":"initialized","params":{}}))?;
                     let mut start = json!({"id":2,"method":"thread/start","params":{
                         "model":req.model,"cwd":req.dir,"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only",
@@ -205,11 +211,28 @@ pub fn codex(
                     write_frame(&mut input, start)?;
                 }
                 2 => {
+                    if r["modelProvider"] != "openai"
+                        || r["thread"]
+                            .get("modelProvider")
+                            .is_some_and(|v| v != "openai")
+                    {
+                        return Err(accounts::dispatch::PROVIDER.into());
+                    }
                     if r["model"] != req.model {
                         return Err("线程模型不一致".into());
                     }
                     thread = field(&r["thread"], "id", 200)?.to_owned();
+                    let proof = if let Some(d) = req.dispatch {
+                        let deadline = d.verify(&mut reader, &mut input, req.model)?;
+                        d.current(deadline)?;
+                        Some((d, deadline))
+                    } else {
+                        None
+                    };
                     permit.take().ok_or("未取得发送许可")?()?;
+                    if let Some((d, deadline)) = proof {
+                        d.current(deadline)?;
+                    }
                     write_frame(
                         &mut input,
                         json!({"id":3,"method":"turn/start","params":{
@@ -352,6 +375,7 @@ mod tests {
 
     fn request() -> Request<'static> {
         Request {
+            dispatch: None,
             managed: false,
             ordinary: false,
             model: "fixture",
@@ -361,7 +385,7 @@ mod tests {
     }
     #[test]
     fn no_prompt_before_permission() {
-        let conversation=b"{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"t\"},\"model\":\"fixture\"}}\n";
+        let conversation=b"{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"modelProvider\":\"openai\",\"thread\":{\"id\":\"t\"},\"model\":\"fixture\"}}\n";
         for name in ["codex", "claude"] {
             let mut output = Vec::new();
             let mut calls = 0;
@@ -430,7 +454,7 @@ mod tests {
     fn codex_analysis_rejects_dynamic_tool() {
         let frames = [
             json!({"id":1,"result":{}}),
-            json!({"id":2,"result":{"thread":{"id":"t"},"model":"fixture"}}),
+            json!({"id":2,"result":{"modelProvider":"openai","thread":{"id":"t"},"model":"fixture"}}),
             json!({"id":3,"result":{"turn":{"id":"r"}}}),
             json!({"id":7,"method":"item/tool/call","params":{"threadId":"t","turnId":"r","tool":"layout","callId":"c","arguments":{"lineY":90}}}),
         ].iter().map(|v|format!("{v}\n")).collect::<String>();

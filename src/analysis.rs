@@ -1,11 +1,13 @@
 // 一轮任务分析只收到用户核对过的文字，不授予任务修改权。
 use super::*;
+pub mod direct;
 use std::{
     os::unix::process::CommandExt,
     process::{Child, Stdio},
     time::Instant,
 };
 pub struct Runner {
+    direct: Option<direct::Direct>,
     key: String,
     digest: String,
     handed: bool,
@@ -108,7 +110,7 @@ pub fn history(db: &Db, p: &str, t: &str, filter: &V) -> Result<V> {
     }
     rows(
         db,
-        "select json_object('review',q.target='reviewTask','delivery',m.delivery_state,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and task_id=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and task_id=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
+        "select json_object('review',q.target='reviewTask','delivery',m.delivery_state,'blockedReason',m.negative_proof,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and task_id=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and task_id=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
         params![p, t, before, request],
     )
 }
@@ -133,6 +135,10 @@ fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
         policy::revoke(db, key)?;
     }
     let delivery = match (old.as_str(), status) {
+        ("sending", "cancelled" | "interrupted") if accounts::dispatch::blocked(why) => {
+            session::unsent(db, key, why)?;
+            "cancelled"
+        }
         ("queued", "cancelled") => "cancelled",
         ("sending", "interrupted" | "cancelled") => "unknown",
         ("accepted", "interrupted" | "cancelled") => "accepted",
@@ -180,54 +186,55 @@ pub fn recover(db: &Db) -> Result<()> {
     Ok(())
 }
 pub(crate) fn spawn(
+    auth: (&Db, &str),
     dir: &Path,
     provider: &str,
     model: &str,
     mode: &str,
     check: impl Fn() -> Result<()>,
-) -> Result<Child> {
+) -> Result<(Child, Option<accounts::dispatch::Dispatch>)> {
     if e3::isolated(dir.parent().ok_or("缺少运行目录")?) {
         return Err("E3 离线实例禁止启动模型，未发送".into());
     }
     if let Some(reason) = accounts::subscription_block(provider) {
         return Err(reason.into());
     }
-    let credential = if provider == "codex" {
-        "OPENAI_API_KEY"
+    let (mut command, dispatch) = if provider == "codex" {
+        let (dispatch, c) = accounts::dispatch::Dispatch::prepare(
+            auth.0,
+            dir.parent().ok_or("缺运行目录")?,
+            auth.1,
+        )
+        .map_err(|_| accounts::dispatch::LOGIN)?;
+        (c, Some(dispatch))
     } else {
-        "ANTHROPIC_API_KEY"
+        let credential = "ANTHROPIC_API_KEY";
+        let api = env::var(credential)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("缺少隔离环境的 ANTHROPIC_API_KEY，尚未调用模型")?;
+        let mut c = provider::command(provider, model, mode)?;
+        c.env_clear()
+            .env("CLAUDE_CONFIG_DIR", dir)
+            .env("PATH", env::var("PATH")?)
+            .env(credential, api)
+            .env("ELECTRON_RUN_AS_NODE", "1");
+        (c, None)
     };
-    let api = env::var(credential)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| format!("缺少隔离环境的 {credential}，尚未调用模型"))?;
-    let mut command = provider::command(provider, model, mode)?;
-    fs::create_dir(dir)?;
-    command
-        .env_clear()
-        .env("HOME", dir)
-        .env("CODEX_HOME", dir)
-        .env("CLAUDE_CONFIG_DIR", dir)
-        .env("PATH", env::var("PATH")?);
-    command.env(credential, api);
-    if provider == "claude" {
-        command.env("ELECTRON_RUN_AS_NODE", "1");
-    }
-    if provider == "codex" {
-        check()?;
-        fs::write(
-            dir.join("config.toml"),
-            "model_provider = 'openai'\n[features]\nshell_tool = false\nhooks = false\n",
-        )?;
-    }
     check()?;
-    Ok(command
-        .process_group(0)
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?)
+    fs::create_dir(dir)?;
+    command.env("HOME", dir);
+    check()?;
+    Ok((
+        command
+            .process_group(0)
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?,
+        dispatch,
+    ))
 }
 
 fn start(
@@ -242,7 +249,20 @@ fn start(
     let check = || policy::check(db, &key, "sending", Some(&digest));
     check()?;
     let dir = root.join(format!("session-{key}"));
-    let mut child = spawn(&dir, provider, model, "analysis", || check().map(drop))?;
+    let pair = spawn((db, &key), &dir, provider, model, "analysis", || {
+        check().map(drop)
+    })?;
+    connect(pair, dir, key, digest, provider, model, question)
+}
+fn connect(
+    (mut child, dispatch): (Child, Option<accounts::dispatch::Dispatch>),
+    dir: PathBuf,
+    key: String,
+    digest: String,
+    provider: &str,
+    model: &str,
+    question: &str,
+) -> Result<Runner> {
     let out = child.stdout.take().ok_or("供应商没有输出通道")?;
     let input = child.stdin.take().ok_or("供应商没有输入通道")?;
     let (tx, stream) = mpsc::sync_channel(128);
@@ -261,6 +281,7 @@ fn start(
             Ok(())
         };
         let req = provider::Request {
+            dispatch: dispatch.as_ref(),
             managed: false,
             ordinary: false,
             model: &model,
@@ -273,11 +294,17 @@ fn start(
         } else {
             provider::claude(req, reader, input, handoff, send)
         };
-        if result.is_err() {
-            let _ = tx.send(V::Null);
+        if let Err(e) = result {
+            let reason = e.to_string();
+            let _ = tx.send(if codex && accounts::dispatch::blocked(&reason) {
+                json!({"kind":"blocked","reason":reason})
+            } else {
+                V::Null
+            });
         }
     });
     Ok(Runner {
+        direct: None,
         digest,
         handed: false,
         grant,
@@ -363,6 +390,15 @@ fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
 impl App {
     pub fn pump(&mut self) -> Result<()> {
         if let Some(r) = &mut self.runner {
+            if r.direct.is_some() {
+                let tx = self.db.transaction()?;
+                let finished = direct::poll(r, &tx, &self.root)?;
+                tx.commit()?;
+                if finished {
+                    self.runner = None;
+                }
+                return Ok(());
+            }
             let status: String = self.db.query_row(
                 "select status from analysis_run where id=?",
                 [&r.key],
@@ -397,6 +433,11 @@ impl App {
             let tx = self.db.transaction()?;
             let mut finished = false;
             for msg in events {
+                if msg["kind"] == "blocked" {
+                    mark(&tx, &r.key, "cancelled", field(&msg, "reason", 512)?)?;
+                    finished = true;
+                    break;
+                }
                 if msg["kind"] == "handoff"
                     && !r.handed
                     && status == "sending"
@@ -548,6 +589,173 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+    #[test]
+    fn r5_codex_dispatch() -> Result<()> {
+        let root = Temp(env::temp_dir().join(id()));
+        fs::create_dir(&root.0)?;
+        if env::var("ROTA_TEST_PROVIDER").as_deref() != Ok("codex") {
+            let made = std::process::Command::new("node")
+                .args([
+                    "-e",
+                    "require('./tests/provider.cjs').fixture(process.argv[1],'codex')",
+                ])
+                .arg(&root.0)
+                .status()?;
+            assert!(made.success());
+            let status = std::process::Command::new(env::current_exe()?)
+                .args([
+                    "--exact",
+                    "analysis::tests::r5_codex_dispatch",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("TMPDIR", env::temp_dir())
+                .env("PATH", &root.0)
+                .env("HOME", &root.0)
+                .env("ROTA_TEST_PROVIDER", "codex")
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        }
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"离线"},"request":id()}),
+        )?["id"]
+            .clone();
+        let task =
+            app.call(&json!({"project":p,"cmd":"create","body":{"title":"离线"},"request":id()}))?
+                ["id"]
+                .clone();
+        let (_guard, stop) = mpsc::channel();
+        let login = accounts::sign_in(&root.0, &stop)?;
+        assert_eq!(login["login"], true);
+        assert!(!login.to_string().contains("mock@"));
+        let mut pending = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":"fixture"},"request":id(),"preview":app.owner});
+        let ticket = app.call(&pending)?["ticket"].clone();
+        pending.as_object_mut().unwrap().remove("preview");
+        pending["ticket"] = ticket;
+        let changed = root.0.join("codex-account/changed");
+        fs::write(&changed, "")?;
+        accounts::sign_in(&root.0, &stop)?;
+        assert_eq!(
+            app.call(&pending).unwrap_err().to_string(),
+            accounts::dispatch::LOGIN
+        );
+        fs::remove_file(changed)?;
+        accounts::sign_in(&root.0, &stop)?;
+        for (model, status) in [
+            ("fixture", "completed"),
+            ("no-provider", "cancelled"),
+            ("foreign-thread", "cancelled"),
+            ("drift", "cancelled"),
+            ("empty-quota", "cancelled"),
+            ("window-change", "cancelled"),
+            ("mixed-limits", "cancelled"),
+            ("late-limits", "cancelled"),
+            ("matched-limits", "completed"),
+            ("paid", "cancelled"),
+            ("uncapped", "cancelled"),
+            ("expired", "cancelled"),
+            ("credits", "cancelled"),
+            ("different", "cancelled"),
+            ("disconnect", "interrupted"),
+        ] {
+            let mut v = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":model},"request":id(),"preview":app.owner});
+            let ticket = app.call(&v)?["ticket"].clone();
+            v.as_object_mut().unwrap().remove("preview");
+            v["ticket"] = ticket;
+            let result = app.call(&v)?;
+            let key = field(&result, "id", 64)?;
+            let dir = root.0.join(format!("session-{key}"));
+            app.pump()?;
+            let start = Instant::now();
+            while app.runner.is_some() && start.elapsed() < Duration::from_secs(8) {
+                thread::sleep(Duration::from_millis(15));
+                app.pump()?;
+            }
+            let state: String =
+                app.db
+                    .query_row("select status from analysis_run where id=?", [key], |r| {
+                        r.get(0)
+                    })?;
+            assert_eq!(state, status, "{model}");
+            assert_eq!(dir.join("sent").exists(), status != "cancelled", "{model}");
+            if status == "cancelled" {
+                let delivery: String = app.db.query_row(
+                    "select delivery_state from message where message_id=?",
+                    [key],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(delivery, "cancelled");
+                let proof: String = app.db.query_row(
+                    "select negative_proof from message where message_id=?",
+                    [key],
+                    |r| r.get(0),
+                )?;
+                assert!(
+                    proof.contains(match model {
+                        "no-provider" | "foreign-thread" => "模型供应商",
+                        "drift" => "登录或更换",
+                        "empty-quota" | "window-change" | "mixed-limits" | "late-limits" =>
+                            "用量窗口",
+                        _ => "零额外费用",
+                    }),
+                    "{model} {proof}"
+                );
+            }
+        }
+        for (model, state) in [
+            ("fixture", "completed"),
+            ("uncapped", "cancelled"),
+            ("disconnect", "unknown"),
+        ] {
+            let mut call = |cmd: &str, body: V| {
+                app.call(&json!({"project":p,"cmd":cmd,"request":id(),"body":body}))
+            };
+            let session = call(
+                "openSession",
+                json!({"provider":"codex","model":model,"id":task,"rev":1}),
+            )?["session"]
+                .clone();
+            let part = call(
+                "stagePart",
+                json!({"session":session,"kind":"text","data":"合成输入"}),
+            )?;
+            let msg = call(
+                "queueMessage",
+                json!({"session":session,"parts":[part["id"]]}),
+            )?;
+            let mut v = json!({"project":p,"cmd":"dispatchMessage","request":id(),"preview":app.owner,"body":{"session":session,"id":msg["id"],"revision":1}});
+            let ticket = app.call(&v)?["ticket"].clone();
+            v.as_object_mut().unwrap().remove("preview");
+            v["ticket"] = ticket;
+            app.call(&v)?;
+            let start = Instant::now();
+            while app.runner.is_some() && start.elapsed() < Duration::from_secs(8) {
+                thread::sleep(Duration::from_millis(15));
+                app.pump()?;
+            }
+            let delivery: String = app.db.query_row(
+                "select delivery_state from message where message_id=?",
+                [msg["id"].as_str()],
+                |r| r.get(0),
+            )?;
+            assert_eq!(delivery, state, "{model}");
+        }
+        drop(app);
+        let mut again = App::open(root.0.clone())?;
+        again.pump()?;
+        assert!(again.runner.is_none());
+        assert_eq!(
+            fs::read_dir(&root.0)?
+                .flatten()
+                .filter(|d| d.path().join("sent").exists())
+                .inspect(|d| assert_eq!(fs::read(d.path().join("sent")).unwrap(), b"1"))
+                .count(),
+            5 // 分析两次成功、直发一次成功，两条路径各一次断流。
+        );
+        Ok(())
     }
     #[test]
     fn both_providers_require_policy() -> Result<()> {

@@ -280,13 +280,23 @@ impl App {
         }
         let request = field(v, "request", 80)?;
         let digest = hash(body.to_string());
-        let sensitive = confirmation::required(cmd, body);
+        let direct =
+            cmd == "dispatchMessage" && (v.get("preview").is_some() || v.get("ticket").is_some());
+        let sensitive = direct || confirmation::required(cmd, body);
         let preview = v.get("preview").is_some();
         if preview && (!sensitive || v["preview"] != self.owner) {
             return Err("无权请求确认".into());
         }
+        let pin = (body["provider"] != "claude"
+            && matches!(
+                cmd,
+                "ask" | "reviseQuestion" | "reviewTask" | "executeTask" | "dispatchMessage"
+            ))
+        .then(|| accounts::dispatch::pin(&self.root))
+        .flatten();
         let confirmed = if sensitive && !preview {
-            self.pending.check(&self.db, &self.root, v, false)?
+            self.pending
+                .check(&self.db, &self.root, v, false, pin.as_deref())?
         } else {
             None
         };
@@ -339,7 +349,7 @@ impl App {
         if preview {
             return self
                 .pending
-                .check(&self.db, &self.root, v, true)?
+                .check(&self.db, &self.root, v, true, pin.as_deref())?
                 .ok_or_else(|| "无法生成确认".into());
         }
         if matches!(cmd, "forget" | "correct" | "memoryPolicy")
@@ -388,6 +398,24 @@ impl App {
                 },
             )?
         };
+        if let Some(pin) = pin {
+            let turn = match cmd {
+                "executeTask" => &result["message"],
+                "reviseQuestion" => &body["id"],
+                _ => &result["id"],
+            };
+            if let Some(turn) = turn.as_str() {
+                accounts::dispatch::bind(&tx, p, turn, &pin)?;
+            }
+        }
+        let launched = if direct && result["blocked"] != true {
+            if self.runner.is_some() {
+                return Err("文字通道忙，请稍后重新确认".into());
+            }
+            analysis::direct::launch(&tx, &self.root, p, body, &result)?
+        } else {
+            None
+        };
         tx.execute(
             "update request set result_ref=?1 where receipt_id=?2",
             params![result.to_string(), receipt],
@@ -401,6 +429,9 @@ impl App {
             }
         }
         tx.commit()?;
+        if launched.is_some() {
+            self.runner = launched;
+        }
         Ok(result)
     }
 }

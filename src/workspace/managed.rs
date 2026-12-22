@@ -264,7 +264,8 @@ impl ManagedTurn<'_> {
             self.check(db)
         };
         let run = || -> Result<()> {
-            let mut child = analysis::spawn(
+            let (mut child, dispatch) = analysis::spawn(
+                (db, self.message),
                 &dir,
                 self.provider,
                 self.model,
@@ -279,7 +280,7 @@ impl ManagedTurn<'_> {
                 let reader =
                     BufReader::new(Pipe::new(child.stdout.take().ok_or("缺输出")?, &check)?);
                 let input = Pipe::new(child.stdin.take().ok_or("缺输入")?, &check)?;
-                self.exchange(db, &task, &prompt, &dir, reader, input)
+                self.exchange(db, &task, &prompt, (&dir, dispatch.as_ref()), reader, input)
             })();
             // 先终止独立进程组，再收割组长，避免遗漏仍持有管道的后代。
             unsafe {
@@ -290,7 +291,7 @@ impl ManagedTurn<'_> {
             result
         };
         let result = run();
-        if result.is_err() {
+        if let Err(error) = &result {
             let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             let (state, turn): (String, Option<String>) = tx.query_row(
                 "select state,provider_turn from turn where turn_id=?",
@@ -298,12 +299,21 @@ impl ManagedTurn<'_> {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             if matches!(state.as_str(), "sending" | "accepted") {
-                let kind = if state == "sending" {
+                let reason = error.to_string();
+                let kind = if state == "sending"
+                    && self.provider == "codex"
+                    && accounts::dispatch::blocked(&reason)
+                {
+                    "blocked"
+                } else if state == "sending" {
                     "unknown"
                 } else {
                     "interrupted"
                 };
-                let event = json!({"kind":kind,"turn":turn,"attempt":self.attempt,"writer":self.writer,"intent":self.intent,"revision":self.revision});
+                let mut event = json!({"kind":kind,"turn":turn,"attempt":self.attempt,"writer":self.writer,"intent":self.intent,"revision":self.revision});
+                if kind == "blocked" {
+                    event["reason"] = json!(reason);
+                }
                 session::event(
                     &tx,
                     &task,
@@ -324,7 +334,7 @@ impl ManagedTurn<'_> {
         db: &Db,
         task: &str,
         prompt: &str,
-        dir: &Path,
+        (dir, dispatch): (&Path, Option<&accounts::dispatch::Dispatch>),
         reader: impl BufRead,
         input: impl Write,
     ) -> Result<()> {
@@ -430,6 +440,7 @@ impl ManagedTurn<'_> {
             record(e, &turn)
         };
         let req = provider::Request {
+            dispatch,
             managed: true,
             ordinary: self.file.is_some(),
             model: self.model,

@@ -4,6 +4,13 @@ const { execFileSync } = require('node:child_process')
 
 // 服务的 PATH 只含夹具，不含 node、用户安装的供应商程序或项目命令。
 function fixture(dir, provider) {
+  if (provider === 'codex') {
+    const pin = require('node:crypto')
+      .createHash('sha256')
+      .update(JSON.stringify(['mock@invalid', 'plus', 'offline']))
+      .digest('hex')
+    fs.writeFileSync(path.join(dir, 'codex.identity'), pin)
+  }
   const python = execFileSync('python3', ['-c', 'import sys;print(sys.executable)'], {
     encoding: 'utf8',
   }).trim()
@@ -22,7 +29,25 @@ def answer(prompt):
     return json.dumps(dict(binding=data['binding'] if verdict!='old' else 'old',verdict=verdict if verdict!='old' else 'pass',evidence='task.txt 追加受管候选'))
 def send(**event):
     print(json.dumps(event),flush=True)
-assert os.listdir(os.environ['PATH']) == [os.path.basename(sys.argv[0])]
+if sys.argv[0].endswith('/claude'): assert os.listdir(os.environ['PATH']) == ['claude']
+if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
+    assert os.environ['HOME']==os.environ['CODEX_HOME'] and 'OPENAI_API_KEY' not in os.environ
+    for line in sys.stdin:
+        m=json.loads(line)
+        method=m['method']
+        if method=='initialized': continue
+        if method=='initialize': result=dict(userAgent='codex_cli_rs/mock')
+        elif method=='account/login/start':
+            send(id=m['id'],result=dict(type='chatgpt',loginId='mock',authUrl='https://auth.openai.com/oauth/authorize?state=mock&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback'))
+            send(method='account/login/completed',params=dict(loginId='mock',success=True))
+            continue
+        elif method=='account/read':
+            user='changed' if os.path.exists(os.path.join(os.environ['HOME'],'changed')) else 'offline'
+            result=dict(account=dict(type='chatgpt',email='mock@invalid',planType='plus',accountId=user))
+        elif method=='account/rateLimits/read': result=dict(rateLimits=dict(limitId='codex',planType='plus'))
+        else: raise AssertionError(method)
+        send(id=m['id'],result=result)
+    sys.exit()
 assert os.getcwd() == os.path.realpath(os.environ['HOME'])
 args=sys.argv[1:]
 if sys.argv[0].endswith('/claude'):
@@ -72,13 +97,43 @@ if sys.argv[0].endswith('/claude'):
     send(type='result',usage=dict(input_tokens=5,output_tokens=7,cache_read_input_tokens=11,cache_creation_input_tokens=13),total_cost_usd=0.000042,duration_ms=1,duration_api_ms=1,num_turns=1,session_id='else' if model=='foreign' else 's',result=reply,subtype='success',is_error=False)
     sys.stdin.read()
 else:
-    assert os.environ['OPENAI_API_KEY']=='fixture-not-a-credential' and 'ANTHROPIC_API_KEY' not in os.environ
+    assert 'OPENAI_API_KEY' not in os.environ and 'ANTHROPIC_API_KEY' not in os.environ
+    assert os.environ['PATH']=='/usr/bin:/bin'
+    assert os.path.realpath(os.environ['CODEX_HOME'])==os.path.join(os.path.dirname(os.getcwd()),'codex-account')
+    assert 'forced_login_method="chatgpt"' in args and 'mcp_servers={}' in args
+    account=dict(type='chatgpt',email='mock@invalid',planType='plus',accountId='offline')
+    reads=0
+    reset=int(time.time())+900
+    verified=False
     assert args[0]=='app-server' and 'stdio://' in args
     for line in sys.stdin:
         m=json.loads(line)
         i=m.get('id')
         if i==1:
-            send(id=1,result={})
+            send(id=1,result=dict(userAgent='codex_cli_rs/mock'))
+        elif m.get('method')=='account/read':
+            reads+=1
+            if model=='drift' and reads>1: account['accountId']='other'
+            send(id=i,result=dict(account=account))
+        elif m.get('method')=='account/rateLimits/read':
+            w=dict(usedPercent=100 if model=='empty-quota' else 20,windowDurationMins=300,resetsAt=reset)
+            limits=dict(limitId='codex',planType='plus',primary=w,secondary=dict(w,windowDurationMins=10080))
+            if verified and model=="window-change": limits["secondary"]["usedPercent"]=100
+            result=dict(rateLimits=limits)
+            if model=='mixed-limits' or (verified and model=='late-limits'):
+                result['rateLimitsByLimitId']=dict(codex=dict(limits,primary=dict(w,usedPercent=100)))
+            if model=='matched-limits': result['rateLimitsByLimitId']=dict(codex=limits)
+            send(id=i,result=result)
+        elif m.get('method')=='fixture/subscription':
+            now=int(time.time()*1000)
+            proof=dict(account=account,limits=limits,model=model,issued=now,expires=now+4000,extraCostCeiling=0,paidFallback=False,useCredits=False)
+            if model=='uncapped': del proof['extraCostCeiling']
+            if model=='paid': proof['paidFallback']=True
+            if model=='credits': proof['useCredits']=True
+            if model=='expired': proof['expires']=now-1
+            if model=='different': proof['model']='other'
+            verified=True
+            send(id=i,result=proof)
         elif i==2:
             p=m['params']
             assert p['ephemeral'] and p['sandbox']=='read-only' and not p['config']['features']['shell_tool']
@@ -87,8 +142,14 @@ else:
             name='append_text' if ordinary else 'layout'
             if managed: assert [x['name'] for x in p['dynamicTools']]==[name]
             model=p['model']
-            send(id=2,result=dict(thread=dict(id='t'),model='other' if model=='wrong' else model))
+            thread=dict(id='t',modelProvider='other' if model=='foreign-thread' else 'openai')
+            result=dict(thread=thread,model='other' if model=='wrong' else model)
+            if model!='no-provider': result['modelProvider']='openai'
+            send(id=2,result=result)
         elif i==3:
+            assert verified and reads==2
+            with open('sent','a') as marker: marker.write('1')
+            if model=='disconnect': break
             assert m['params']['input'][0]['text'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not managed or not model.startswith('review-')
             reply='最终回复' if ordinary else answer(m['params']['input'][0]['text'])
             send(id=3,result=dict(turn=dict(id='r')))

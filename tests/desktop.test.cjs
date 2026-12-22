@@ -701,6 +701,22 @@ test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { 
   await app.evaluate(() => globalThis.exercise.win.webContents.setZoomFactor(1.25))
   await page.waitForFunction(() => window.innerWidth < 420)
   await assert.rejects(capture(second), /改变|失效/)
+  // 视口先于原生缩放事件更新，等待缩放和页面版本稳定后再授权一次。
+  await page.evaluate(async () => {
+    const end = performance.now() + 2500
+    let stamp = '',
+      since = performance.now()
+    while (performance.now() < end) {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      const current = [window.version, innerWidth, innerHeight, devicePixelRatio, scrollY].join('/')
+      if (stamp !== current) {
+        stamp = current
+        since = performance.now()
+      } else if (performance.now() - since >= 250) return
+    }
+    throw Error('缩放后画面未稳定')
+  })
+  await waitForFocus('样例')
   const third = await grant()
   assert.equal((await capture(third)).upperCovered, true)
   await page.mouse.click(45, 45)

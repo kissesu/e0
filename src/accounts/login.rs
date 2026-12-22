@@ -56,6 +56,10 @@ impl Login {
 
 pub fn app_program(root: &Path) -> Result<Command> {
     let mut command = program("codex")?;
+    configure(&mut command, root)?;
+    Ok(command)
+}
+pub(super) fn configure(command: &mut Command, root: &Path) -> Result<()> {
     let dir = root.join("codex-account");
     if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir)
         && e.kind() != std::io::ErrorKind::AlreadyExists
@@ -72,7 +76,7 @@ pub fn app_program(root: &Path) -> Result<Command> {
         "-c",
         "forced_login_method=\"chatgpt\"",
     ]);
-    Ok(command)
+    Ok(())
 }
 
 fn open_official(url: &str) -> Result<()> {
@@ -134,7 +138,15 @@ fn open_official(url: &str) -> Result<()> {
     Ok(())
 }
 
-fn sign_in(root: &Path, stop: &mpsc::Receiver<()>) -> Result<V> {
+fn save_pin(root: &Path, value: &str) -> Result<()> {
+    let file = root.join(id());
+    fs::File::create_new(&file)?.write_all(value.as_bytes())?;
+    fs::rename(file, root.join("codex-identity"))?;
+    Ok(())
+}
+pub(crate) fn sign_in(root: &Path, stop: &mpsc::Receiver<()>) -> Result<V> {
+    // 换号一开始即撤销旧绑定。取消或失败须由本人重新登录。
+    save_pin(root, "")?;
     let mut child = app_program(root)?
         .process_group(0)
         .stdin(Stdio::piped())
@@ -173,15 +185,18 @@ fn sign_in(root: &Path, stop: &mpsc::Receiver<()>) -> Result<V> {
     result?;
     // 从另一个进程重新查询，避免把一次回调当作可持久使用的身份。
     let (_guard, abort) = mpsc::channel();
-    let status = run(
+    let (tx, rx) = mpsc::channel();
+    let status = run_query(
         app_program(root)?,
         true,
         abort,
         Instant::now() + Duration::from_secs(4),
+        Some(tx),
     )?;
     if status["login"] != true || stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
         return Err("尚未核实登录".into());
     }
+    save_pin(root, &rx.try_recv()?)?;
     Ok(status)
 }
 

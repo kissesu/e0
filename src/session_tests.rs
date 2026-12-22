@@ -426,9 +426,14 @@ fn managed_roundtrip() -> Result<()> {
         "failure",
         "revoked",
         "startup",
+        "uncapped",
+        "drift",
         "restart",
         "idle",
     ] {
+        if provider != "codex" && matches!(model, "uncapped" | "drift") {
+            continue;
+        }
         eprintln!("演练 {provider} {model}");
         let tmp = Temp(env::temp_dir().join(id()));
         fs::create_dir(&tmp.0)?;
@@ -554,6 +559,7 @@ fn managed_roundtrip() -> Result<()> {
         assert_eq!(
             last,
             match model {
+                "uncapped" | "drift" => "blocked",
                 "startup" => "unknown",
                 "fixture" => "final",
                 _ => "interrupted",
@@ -580,6 +586,7 @@ fn managed_roundtrip() -> Result<()> {
             detail["phase"],
             match model {
                 "fixture" => "completed",
+                "uncapped" | "drift" => "cancelled",
                 "startup" => "unknown",
                 _ => "reconciling",
             }
@@ -1163,10 +1170,13 @@ fn e3_analysis_and_managed_guards() -> Result<()> {
         for mode in ["analysis", "ordinary", "managed"] {
             let dir = tmp.0.join(id());
             assert!(
-                analysis::spawn(&dir, provider, "fixture", mode, || panic!("不应启动"))
-                    .unwrap_err()
-                    .to_string()
-                    .contains("禁止启动")
+                analysis::spawn((&app.db, key), &dir, provider, "fixture", mode, || panic!(
+                    "不应启动"
+                ))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("禁止启动")
             );
             assert!(!dir.exists());
         }

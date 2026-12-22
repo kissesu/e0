@@ -2,7 +2,7 @@ use super::*;
 use std::{collections::HashMap, time::Instant};
 
 #[derive(Default)]
-pub struct Pending(HashMap<String, (Instant, String)>);
+pub struct Pending(HashMap<String, (Instant, String, Option<String>)>);
 
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
@@ -29,6 +29,12 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
             return Err("控制状态已变化".into());
         }
         return Ok(out);
+    }
+    if cmd == "dispatchMessage" {
+        let (task, model, prompt) = analysis::direct::content(db, root, p, b)?;
+        return Ok(format!(
+            "{out}\n任务 {task} · codex / {model} · 只读直发\n{prompt}"
+        ));
     }
     if cmd == "bindRepository" {
         if paused || workspace::repository::binding(db, p)?.is_some() {
@@ -132,12 +138,19 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
 }
 
 impl Pending {
-    pub fn check(&mut self, db: &Db, root: &Path, v: &V, preview: bool) -> Result<Option<V>> {
+    pub fn check(
+        &mut self,
+        db: &Db,
+        root: &Path,
+        v: &V,
+        preview: bool,
+        pin: Option<&str>,
+    ) -> Result<Option<V>> {
         let p = field(v, "project", 80)?;
         let cmd = field(v, "cmd", 32)?;
         let b = &v["body"];
         self.0
-            .retain(|_, (start, _)| start.elapsed() < Duration::from_secs(60));
+            .retain(|_, (start, _, _)| start.elapsed() < Duration::from_secs(60));
         let prior = if preview {
             None
         } else {
@@ -176,8 +189,12 @@ impl Pending {
         } else {
             None
         };
-        let digest = hash(json!([p, cmd, b, v["request"], detail, permit_message]).to_string());
-        if let Some((_, original)) = prior {
+        let digest =
+            hash(json!([p, cmd, b, v["request"], detail, permit_message, pin]).to_string());
+        if let Some((_, original, account)) = prior {
+            if account.as_deref() != pin {
+                return Err(accounts::dispatch::LOGIN.into());
+            }
             if original != digest {
                 return Err("确认目标已改变".into());
             }
@@ -187,7 +204,10 @@ impl Pending {
             return Err("待确认请求过多，请稍后重试".into());
         }
         let ticket = id();
-        self.0.insert(ticket.clone(), (Instant::now(), digest));
+        self.0.insert(
+            ticket.clone(),
+            (Instant::now(), digest, pin.map(str::to_owned)),
+        );
         Ok(Some(
             json!({"ticket":ticket,"detail":detail,"permitMessage":permit_message}),
         ))
@@ -204,12 +224,16 @@ mod tests {
         let mut pending = Pending::default();
         pending.0.insert(
             "old".into(),
-            (Instant::now() - Duration::from_secs(61), String::new()),
+            (
+                Instant::now() - Duration::from_secs(61),
+                String::new(),
+                None,
+            ),
         );
         let request = json!({"cmd":"approve","project":"p","ticket":"old"});
         assert_eq!(
             pending
-                .check(&db, Path::new("."), &request, false)
+                .check(&db, Path::new("."), &request, false, None)
                 .unwrap_err()
                 .to_string(),
             "确认已失效或已消费"

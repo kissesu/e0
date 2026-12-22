@@ -1,7 +1,10 @@
-// 只返回显示字段，不持有数据库连接、发送许可或供应商会话。
+// 账号查询只返回显示字段。登录绑定和派发前核验分别由 login 与 dispatch 处理。
 use super::*;
+pub mod dispatch;
 mod login;
 pub use login::Login;
+#[cfg(test)]
+pub(crate) use login::sign_in;
 use std::{
     os::unix::process::CommandExt,
     process::{Command, Stdio},
@@ -10,13 +13,10 @@ use std::{
 
 // 预览窗口只接受订阅内用量。账号查询只提供展示信息，不能充当发送证明。
 pub fn subscription_block(provider: &str) -> Option<&'static str> {
-    if env::args().nth(2).as_deref() != Some("--preview") {
+    if provider == "codex" || env::args().nth(2).as_deref() != Some("--preview") {
         return None;
     }
     Some(match provider {
-        "codex" => {
-            "Codex 未发送。请在设置核对 Rota 的 ChatGPT 登录。当前无法验证用尽后不消耗付费积分，已禁止 API Key 回退。"
-        }
         "claude" => {
             "Claude 未发送。请在设置核对本机登录。尚未核实 SDK 订阅资格与额外用量关闭状态，已禁止 API Key 回退。"
         }
@@ -140,11 +140,15 @@ fn query(name: &str, stop: mpsc::Receiver<()>, deadline: Instant) -> V {
         .unwrap_or_default()
 }
 
-fn run(
+fn run(command: Command, codex: bool, stop: mpsc::Receiver<()>, deadline: Instant) -> Result<V> {
+    run_query(command, codex, stop, deadline, None)
+}
+fn run_query(
     mut command: Command,
     codex: bool,
     stop: mpsc::Receiver<()>,
     deadline: Instant,
+    pin: Option<mpsc::Sender<String>>,
 ) -> Result<V> {
     let check = || -> Result<()> {
         if Instant::now() >= deadline || stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
@@ -164,7 +168,7 @@ fn run(
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let result = if codex {
-            exchange(input, output, || json!(id()))
+            exchange_bound(input, output, || json!(id()), pin)
         } else {
             drop(input);
             read_claude(output)
@@ -248,7 +252,7 @@ fn window(v: &V) -> V {
 fn init_params() -> V {
     json!({"clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"},"capabilities":{"experimentalApi":false}})
 }
-fn check_init(init: &V) -> Result<()> {
+pub(super) fn check_init(init: &V) -> Result<()> {
     if !init["userAgent"].as_str().is_some_and(|s| {
         s.starts_with("codex_cli_rs/") || s.starts_with("codex/") || s.starts_with("rota_preview/")
     }) {
@@ -256,7 +260,16 @@ fn check_init(init: &V) -> Result<()> {
     }
     Ok(())
 }
-fn exchange(mut input: impl Write, output: impl Read, mut next_id: impl FnMut() -> V) -> Result<V> {
+#[cfg(test)]
+fn exchange(input: impl Write, output: impl Read, next_id: impl FnMut() -> V) -> Result<V> {
+    exchange_bound(input, output, next_id, None)
+}
+fn exchange_bound(
+    mut input: impl Write,
+    output: impl Read,
+    mut next_id: impl FnMut() -> V,
+    pin: Option<mpsc::Sender<String>>,
+) -> Result<V> {
     let mut reader = BufReader::new(output.take(LIMIT));
     let mut request = |method: &str, params: V| -> Result<V> {
         let id = next_id();
@@ -290,6 +303,9 @@ fn exchange(mut input: impl Write, output: impl Read, mut next_id: impl FnMut() 
     let a = &account["account"];
     if a["type"] != "chatgpt" {
         return Err("非 ChatGPT 账号".into());
+    }
+    if let Some(tx) = pin {
+        tx.send(dispatch::identity(a).ok_or(dispatch::LOGIN)?)?;
     }
     let result = request("account/rateLimits/read", json!({}))?;
     let limits = &result["rateLimits"];
