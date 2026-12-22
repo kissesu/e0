@@ -215,11 +215,14 @@ impl App {
             let tx = self.db.unchecked_transaction()?;
             return rewind::read(&tx, p, body);
         }
-        if matches!(cmd, "accounts" | "cancelAccounts") {
+        if matches!(cmd, "accounts" | "cancelAccounts" | "loginCodex") {
             if body.as_object().is_none_or(|o| o.len() != 1)
                 || uuid::Uuid::parse_str(field(body, "ticket", 36)?).is_err()
             {
                 return Err("查询参数无效".into());
+            }
+            if cmd == "loginCodex" && (v["loginOwner"] != self.owner || e3::isolated(&self.root)) {
+                return Err("必须从本机设置确认登录".into());
             }
             return Ok(V::Null);
         }
@@ -558,7 +561,8 @@ fn main() -> Result<()> {
     let mut changes = app.db.total_changes();
     let mut committed = version(&app.db)?;
     let responses = replies();
-    let mut accounts = accounts::Queries::new(responses.clone());
+    let mut accounts = accounts::Queries::new(responses.clone(), app.root.clone());
+    let mut login: Option<accounts::Login> = None;
     let controls = replies();
     let mut pending = std::collections::VecDeque::new();
     let (updates, stream) = mpsc::sync_channel::<String>(16);
@@ -593,11 +597,18 @@ fn main() -> Result<()> {
             let result = app.call(&v);
             if result.is_ok() && v["cmd"] == "accounts" {
                 accounts.start(s, &v);
+            } else if result.is_ok() && v["cmd"] == "loginCodex" {
+                accounts::Login::start(&mut login, &app.root, s, &v, responses.clone());
             } else {
                 let res = match result {
                     Ok(r) => {
                         match v["cmd"].as_str() {
-                            Some("cancelAccounts") => accounts.cancel(&v),
+                            Some("cancelAccounts") => {
+                                accounts.cancel(&v);
+                                if let Some(job) = &login {
+                                    job.cancel(&v)
+                                }
+                            }
                             Some("ask" | "reviseQuestion") => analyze = true,
                             Some("pause" | "reviewTask" | "interrupt") => {
                                 schedule = true;
@@ -663,6 +674,9 @@ fn main() -> Result<()> {
                 };
             }
         }
+    }
+    if let Some(job) = login {
+        job.shutdown()
     }
     accounts.shutdown();
     fs::remove_file(socket)?;

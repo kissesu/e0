@@ -1,34 +1,64 @@
 // 只返回显示字段，不持有数据库连接、发送许可或供应商会话。
 use super::*;
+mod login;
+pub use login::Login;
 use std::{
     os::unix::process::CommandExt,
     process::{Command, Stdio},
     time::Instant,
 };
 
+// 预览窗口只接受订阅内用量。账号查询只提供展示信息，不能充当发送证明。
+pub fn subscription_block(provider: &str) -> Option<&'static str> {
+    if env::args().nth(2).as_deref() != Some("--preview") {
+        return None;
+    }
+    Some(match provider {
+        "codex" => {
+            "Codex 未发送。请在设置核对 Rota 的 ChatGPT 登录。当前无法验证用尽后不消耗付费积分，已禁止 API Key 回退。"
+        }
+        "claude" => {
+            "Claude 未发送。请在设置核对本机登录。尚未核实 SDK 订阅资格与额外用量关闭状态，已禁止 API Key 回退。"
+        }
+        _ => "未知供应商，未发送",
+    })
+}
+
 type Reply = mpsc::SyncSender<(UnixStream, V)>;
 struct Job {
     socket: UnixStream,
     deadline: Instant,
-    stop: [mpsc::Receiver<()>; 2],
+    stop: [mpsc::Receiver<()>; 3],
 }
 pub struct Queries {
     queue: mpsc::SyncSender<Job>,
     worker: thread::JoinHandle<()>,
     replies: Reply,
-    active: Option<(V, V, [mpsc::Sender<()>; 2])>,
+    active: Option<(V, V, [mpsc::Sender<()>; 3])>,
 }
 impl Queries {
-    pub fn new(replies: Reply) -> Self {
+    pub fn new(replies: Reply, root: PathBuf) -> Self {
         let (queue, rx) = mpsc::sync_channel::<Job>(1);
         let out = replies.clone();
         let worker = thread::spawn(move || {
             for job in rx {
-                let [a, b] = job.stop;
+                let [a, b, c] = job.stop;
                 let data = thread::scope(|scope| {
                     let codex = scope.spawn(move || query("codex", a, job.deadline));
+                    let app = root.join("codex-account").exists().then(|| {
+                        scope.spawn(|| {
+                            login::app_program(&root)
+                                .and_then(|cmd| run(cmd, true, c, job.deadline))
+                                .unwrap_or_default()
+                        })
+                    });
                     let claude = query("claude", b, job.deadline);
-                    json!({"codex":codex.join().unwrap_or_default(),"claude":claude})
+                    let mut data =
+                        json!({"codex":codex.join().unwrap_or_default(),"claude":claude});
+                    if let Some(worker) = app {
+                        data["rotaCodex"] = worker.join().unwrap_or_default();
+                    }
+                    data
                 });
                 let _ = out.try_send((job.socket, json!({"ok":true,"data":data})));
             }
@@ -43,14 +73,15 @@ impl Queries {
     pub fn start(&mut self, socket: UnixStream, v: &V) {
         let (a, x) = mpsc::channel();
         let (b, y) = mpsc::channel();
+        let (d, z) = mpsc::channel();
         let job = Job {
             socket,
             deadline: Instant::now() + Duration::from_secs(3),
-            stop: [x, y],
+            stop: [x, y, z],
         };
         match self.queue.try_send(job) {
             Ok(()) => {
-                self.active = Some((v["project"].clone(), v["body"]["ticket"].clone(), [a, b]))
+                self.active = Some((v["project"].clone(), v["body"]["ticket"].clone(), [a, b, d]))
             }
             Err(e) => {
                 let job = match e {
@@ -214,6 +245,17 @@ fn window(v: &V) -> V {
  "minutes":v["windowDurationMins"].as_u64().filter(|n|(1..=525600).contains(n)),
  "reset":v["resetsAt"].as_u64().filter(|n|(1..=253402300799).contains(n))})
 }
+fn init_params() -> V {
+    json!({"clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"},"capabilities":{"experimentalApi":false}})
+}
+fn check_init(init: &V) -> Result<()> {
+    if !init["userAgent"].as_str().is_some_and(|s| {
+        s.starts_with("codex_cli_rs/") || s.starts_with("codex/") || s.starts_with("rota_preview/")
+    }) {
+        return Err("程序身份错误".into());
+    }
+    Ok(())
+}
 fn exchange(mut input: impl Write, output: impl Read, mut next_id: impl FnMut() -> V) -> Result<V> {
     let mut reader = BufReader::new(output.take(LIMIT));
     let mut request = |method: &str, params: V| -> Result<V> {
@@ -240,15 +282,7 @@ fn exchange(mut input: impl Write, output: impl Read, mut next_id: impl FnMut() 
         }
         Ok(v["result"].take())
     };
-    let init = request(
-        "initialize",
-        json!({"clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"},"capabilities":{"experimentalApi":false}}),
-    )?;
-    if !init["userAgent"].as_str().is_some_and(|s| {
-        s.starts_with("codex_cli_rs/") || s.starts_with("codex/") || s.starts_with("rota_preview/")
-    }) {
-        return Err("程序身份错误".into());
-    }
+    check_init(&request("initialize", init_params())?)?;
     let account = request("account/read", json!({"refreshToken":false}))?;
     if account.get("account") == Some(&V::Null) {
         return Ok(json!({"login":false}));

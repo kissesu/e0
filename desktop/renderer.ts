@@ -152,6 +152,7 @@ type Command =
   | 'settings'
   | 'accounts'
   | 'cancelAccounts'
+  | 'loginCodex'
   | 'rewind'
   | 'setPreference'
   | 'macStatus'
@@ -2675,33 +2676,77 @@ function describeWindow(w?: AccountWindow) {
 function login(a?: AccountStatus) {
   return !a ? '未知' : a.login ? '已登录 · ' + (a.plan ?? '方案未知') : '未登录'
 }
-const accountButton = el('queryAccounts')
+const accountButton = el<HTMLButtonElement>('queryAccounts')
+const loginButton = el<HTMLButtonElement>('loginCodex')
 const accountText = el('accountText')
-let pendingAccount: { p: string; ticket: string } | undefined
+let pendingAccount: { p: string; ticket: string; signingIn?: boolean } | undefined
 function clearAccounts() {
   const current = pendingAccount
   pendingAccount = undefined
   accountText.textContent = ''
+  loginButton.disabled = accountButton.disabled = false
+  loginButton.textContent = '登录或更换 ChatGPT 账号'
   accountButton.textContent = '查询本机账号与额度'
   if (current) void bridge.cancelAccounts(current.p, { ticket: current.ticket }).catch(() => {})
 }
 panel.onclose = clearAccounts
+function appLoginLines(a?: AccountStatus | null) {
+  if (a === undefined) return ['Rota · 尚未登录 ChatGPT']
+  if (!a?.login) return ['Rota · 登录失效或暂时无法核实，请重新查询或登录']
+  return [
+    'Rota · ChatGPT ' + login(a),
+    '主窗口 · ' + describeWindow(a.primary),
+    '次窗口 · ' + describeWindow(a.secondary),
+    '登录完成，发送权限和费用条件仍需单独核实',
+  ]
+}
+loginButton.onclick = async () => {
+  if (pendingAccount?.signingIn) {
+    clearAccounts()
+    accountText.textContent = '已停止等待。如已在浏览器授权，请重新查询登录状态。'
+    return
+  }
+  if (pendingAccount || !project || project === 'global' || !panel.open) return
+  const p = project,
+    ticket = crypto.randomUUID()
+  pendingAccount = { p, ticket, signingIn: true }
+  accountButton.disabled = true
+  loginButton.textContent = '取消登录'
+  accountText.textContent = '确认后请在浏览器登录，最多等待两分钟'
+  try {
+    const a = (await bridge.loginCodex(p, { ticket })) as AccountStatus | null
+    if (pendingAccount?.ticket !== ticket || p !== project || !panel.open) return
+    accountText.textContent = a ? appLoginLines(a).join('\n') : '已取消登录'
+  } catch {
+    if (pendingAccount?.ticket === ticket)
+      accountText.textContent = '登录未完成。请检查 Codex 安装、钥匙串和浏览器授权，重新查询后再试。'
+  } finally {
+    if (pendingAccount?.ticket === ticket) {
+      pendingAccount = undefined
+      accountButton.disabled = false
+      loginButton.textContent = '登录或更换 ChatGPT 账号'
+    }
+  }
+}
 accountButton.onclick = async () => {
   if (pendingAccount) return clearAccounts()
   if (!project || project === 'global' || !panel.open) return
   const p = project,
     ticket = crypto.randomUUID()
+  loginButton.disabled = true
   pendingAccount = { p, ticket }
   accountButton.textContent = '取消查询'
   accountText.textContent = '正在查询本机账号'
   try {
-    const { codex, claude } = (await bridge.accounts(p, { ticket })) as {
+    const { codex, claude, rotaCodex } = (await bridge.accounts(p, { ticket })) as {
+      rotaCodex?: AccountStatus | null
       codex?: AccountStatus
       claude?: AccountStatus
     }
     if (pendingAccount?.ticket !== ticket || project !== p || !panel.open) return
     accountText.textContent = [
-      'Codex · ChatGPT ' + login(codex),
+      ...appLoginLines(rotaCodex),
+      '本机终端 Codex · ChatGPT ' + login(codex),
       '主窗口 · ' + describeWindow(codex?.primary),
       '次窗口 · ' + describeWindow(codex?.secondary),
       'Claude 本机 ' + login(claude) + (claude?.method ? ' · ' + claude.method : ''),
@@ -2711,6 +2756,7 @@ accountButton.onclick = async () => {
   } finally {
     if (pendingAccount?.ticket === ticket) {
       pendingAccount = undefined
+      loginButton.disabled = false
       accountButton.textContent = '重新查询账号与额度'
     }
   }

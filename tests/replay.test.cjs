@@ -563,3 +563,31 @@ test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响�
   assert.match(run('accountText.textContent'), /已用 0%，恢复时间 未知/)
   assert.match(run('accountText.textContent'), /Claude 本机 未知/)
 })
+
+test('R4 换项目、取消登录时不接收旧账号，不触发派发', async () => {
+  const replies = [],
+    stopped = []
+  const run = page({
+    loginCodex: (_, b) => new Promise((resolve) => replies.push({ resolve, ...b })),
+    cancelAccounts: async (_, b) => stopped.push(b.ticket),
+  })
+  run("project='p';panel.open=true")
+  const first = run('loginButton.onclick()')
+  await run('loginButton.onclick()')
+  const second = run('loginButton.onclick()')
+  replies[0].resolve({ login: true, plan: 'old' })
+  await first
+  assert.doesNotMatch(run('accountText.textContent'), /old/)
+  run("project='q';clearAccounts()")
+  replies[1].resolve({ login: true, plan: 'late' })
+  await second
+  assert.equal(run('accountText.textContent'), '')
+  assert.deepEqual(
+    stopped,
+    replies.map((r) => r.ticket),
+  )
+  const third = run('loginButton.onclick()')
+  replies[2].resolve({ login: true, plan: 'plus' })
+  await third
+  assert.match(run('accountText.textContent'), /plus.*[\s\S]+费用条件仍需单独核实/)
+})

@@ -189,6 +189,9 @@ pub(crate) fn spawn(
     if e3::isolated(dir.parent().ok_or("缺少运行目录")?) {
         return Err("E3 离线实例禁止启动模型，未发送".into());
     }
+    if let Some(reason) = accounts::subscription_block(provider) {
+        return Err(reason.into());
+    }
     let credential = if provider == "codex" {
         "OPENAI_API_KEY"
     } else {

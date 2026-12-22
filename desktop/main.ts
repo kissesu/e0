@@ -71,7 +71,9 @@ function flush() {
   port.postMessage({ project: selected })
 }
 let stopVision: (() => void) | undefined
+let loginAttempt: { project: string; ticket: string; cancel: () => void } | undefined
 function closeStream() {
+  loginAttempt?.cancel()
   stopVision?.()
   clearTimeout(deadline)
   deadline = undefined
@@ -209,7 +211,7 @@ function call(
   project: string,
   body: unknown,
   request: string,
-  proof: { preview?: string; ticket?: string; window?: number } = {},
+  proof: { loginOwner?: string; preview?: string; ticket?: string; window?: number } = {},
 ): Promise<unknown> {
   const credentials = auth
   if (!credentials) throw Error('服务正在连接，请稍后重试')
@@ -229,7 +231,7 @@ function call(
     const s = createConnection(credentials.path, () => s.write(data))
     let raw = ''
     s.setEncoding('utf8')
-    s.setTimeout(5000, () => s.destroy(Error('请求超时，保留原请求号')))
+    s.setTimeout(cmd === 'loginCodex' ? 140000 : 5000, () => s.destroy(Error('请求超时，保留原请求号')))
     s.on('data', (chunk) => {
       raw += chunk
       if (raw.length > 4_000_000) s.destroy(Error('响应超出上限'))
@@ -316,6 +318,7 @@ const commands = new Set([
   'settings',
   'accounts',
   'cancelAccounts',
+  'loginCodex',
   'rewind',
   'setPreference',
   'macStatus',
@@ -393,6 +396,74 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
   )
     throw Error('请先选择项目')
   const g = generation
+  if (
+    cmd === 'cancelAccounts' &&
+    loginAttempt?.project === project &&
+    loginAttempt?.ticket === body.ticket
+  ) {
+    loginAttempt?.cancel()
+    return
+  }
+  if (cmd === 'loginCodex') {
+    const credentials = auth,
+      owner = win,
+      frame = e.senderFrame
+    if (
+      !credentials?.owner ||
+      confirming ||
+      loginAttempt ||
+      typeof body.ticket !== 'string' ||
+      Object.keys(body).length !== 1
+    )
+      throw Error('登录繁忙或参数错误')
+    const ticket = body.ticket
+    let cancelled = false
+    const attempt = {
+      project,
+      ticket,
+      cancel: () => {
+        if (cancelled) return
+        cancelled = true
+        if (credentials === auth)
+          void call('cancelAccounts', project, { ticket }, randomUUID()).catch(() => {})
+      },
+    }
+    loginAttempt = attempt
+    try {
+      confirming = true
+      let choice
+      try {
+        choice = await dialog.showMessageBox(owner, {
+          type: 'question',
+          message: '为 Rota 登录 ChatGPT？',
+          detail:
+            '使用官方浏览器登录。重新登录会更换 Rota 使用的账号，不影响终端。凭据由 Codex 存入系统钥匙串。此次操作不发送任务，也不授权付费。',
+          buttons: ['取消', '继续登录'],
+          defaultId: 0,
+          cancelId: 0,
+        })
+      } finally {
+        confirming = false
+      }
+      if (
+        choice.response !== 1 ||
+        cancelled ||
+        g !== generation ||
+        owner !== win ||
+        credentials !== auth ||
+        frame !== e.sender.mainFrame ||
+        frame.url !== pathToFileURL(file).href
+      )
+        return null
+      const result = await call(cmd, project, { ticket }, request, { loginOwner: credentials.owner })
+      return g === generation && !cancelled ? result : null
+    } catch {
+      attempt.cancel()
+      throw Error('登录未完成')
+    } finally {
+      loginAttempt = undefined
+    }
+  }
   if (cmd === 'macStatus') {
     if (process.platform !== 'darwin') return null
     return {

@@ -92,6 +92,7 @@ async function start(t, folder = temp(), fakeDir, runtime) {
   return {
     run,
     raw,
+    loginCodex: (ticket) => raw('loginCodex', { ticket }, randomUUID(), project, { loginOwner: owner }),
     preview,
     hello,
     child,

@@ -194,7 +194,7 @@ pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>
             let rev=b["revision"].as_i64().or(v["revision"].as_i64()).ok_or("缺少修订")?;
             v["parts"]=parts(db,p,field(&v,"id",64)?,rev)?;
             v["partsRevision"]=json!(rev);
-            if e3::isolated(root) && v["state"]=="queued" {
+            if v["state"]=="queued" {
                 let blocked:Option<String>=db.query_row(
                     "select result_ref from request where scope=?1 and actor_id='local' and target='dispatchMessage'
                      and json_extract(result_ref,'$.id')=?2 and json_extract(result_ref,'$.revision')=?3

@@ -75,3 +75,125 @@ test('设置查询只返回脱敏状态，等待中可写、可取消，超时�
   assert.deepEqual(await c.run('accounts', { ticket: randomUUID() }), { codex: null, claude: null })
   assert(Date.now() - before >= 2800)
 })
+
+test('R4 官方登录只接受本机确认，隔离凭据，取消、旧事件、失败、重启复查', async (t) => {
+  const root = temp(),
+    home = temp()
+  t.after(() => {
+    for (const dir of [root, home]) fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const marker = path.join(root, 'codex-account', 'marker')
+  function fake(mode) {
+    fs.writeFileSync(
+      path.join(home, 'codex'),
+      `#!${process.execPath}
+const assert=require('node:assert/strict'), fs=require('node:fs')
+const mode='${mode}', marker=${JSON.stringify(marker)}
+assert(!process.env.OPENAI_API_KEY)
+const app=!!process.env.CODEX_HOME
+if(app){
+assert.equal(process.env.CODEX_HOME,require('node:path').dirname(marker))
+assert.equal(process.env.HOME,process.env.CODEX_HOME)
+assert(process.argv.includes('cli_auth_credentials_store="keyring"'))
+}
+require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+const {method,id,params}=JSON.parse(line)
+function send(val){console.log(JSON.stringify(val))}
+function reply(result){send({id,result})}
+function done(loginId,success){send({method:'account/login/completed',params:{success,loginId}})}
+if(method==='initialize')reply({userAgent:'rota_preview/2.0'})
+else if(method==='account/login/start'){
+assert(app)
+assert.deepEqual(params,{type:'chatgpt'})
+reply({type:'chatgpt',loginId:'current',authUrl:mode==='wrong'?'https://auth.openai.com.evil/oauth/authorize?private':'https://auth.openai.com/oauth/authorize?state=private&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback'})
+done('other',true)
+fs.writeFileSync(marker,mode)
+if(mode!=='wait')done('current',mode!=='deny')
+}else if(method==='account/login/cancel'){
+assert.equal(params.loginId,'current')
+fs.writeFileSync(marker,'cancelled')
+reply({})
+}else if(method==='account/read'){
+const plan=app&&fs.existsSync(marker)&&({ok:'plus',switched:'pro'})[fs.readFileSync(marker,'utf8')]
+reply({account:plan?{type:'chatgpt',planType:plan,email:'private'}:null})
+}
+else if(method==='account/rateLimits/read')reply({rateLimits:{limitId:'codex',primary:{usedPercent:42}}})
+else assert.equal(method,'initialized')
+})`,
+      { mode: 0o700 },
+    )
+  }
+  const launch = () =>
+    start(t, root, home, {
+      file: 'target/debug/rotad',
+      env: { HOME: home, TMPDIR: require('node:os').tmpdir() },
+    })
+  fake('wait')
+  const c = await launch(),
+    p = await c.project()
+  await assert.rejects(c.run('loginCodex', { ticket: randomUUID() }), /确认登录/)
+  const ticket = randomUUID(),
+    active = c.loginCodex(ticket)
+  for (let i = 0; i < 150 && !fs.existsSync(marker); i++) await wait(10)
+  assert(fs.existsSync(marker))
+  await assert.rejects(c.loginCodex(randomUUID()), /已有登录/)
+  await c.run('cancelAccounts', { ticket: randomUUID() })
+  await c.run('create', { title: '登录中仍能建卡' })
+  await c.run('cancelAccounts', { ticket })
+  await assert.rejects(active, /登录未完成/)
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'cancelled')
+  for (const mode of ['wrong', 'deny', 'expired']) {
+    fake(mode)
+    await assert.rejects(c.loginCodex(randomUUID()), /登录未完成/)
+  }
+  fake('ok')
+  const a = await c.loginCodex(randomUUID())
+  assert.equal(a.plan, 'plus')
+  assert.equal(a.primary.used, 42)
+  assert(!JSON.stringify(a).includes('private'))
+  await c.close()
+  const next = await launch()
+  next.choose(p)
+  const report = await next.run('accounts', { ticket: randomUUID() })
+  assert.deepEqual(report.rotaCodex, a)
+  assert.deepEqual(report.codex, { login: false })
+  fake('switched')
+  assert.equal((await next.loginCodex(randomUUID())).plan, 'pro')
+  fake('wait')
+  const pending = assert.rejects(next.loginCodex(randomUUID()))
+  for (let i = 0; i < 150 && fs.readFileSync(marker, 'utf8') !== 'wait'; i++) await wait(10)
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'wait')
+  const exited = require('node:events').once(next.child, 'exit')
+  next.child.kill('SIGKILL')
+  await Promise.all([exited, pending])
+  const recovered = await launch()
+  recovered.choose(p)
+  const state = await recovered.run('accounts', { ticket: randomUUID() })
+  assert.deepEqual(state.rotaCodex, { login: false })
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'wait')
+})
+
+test('预览入口遇到环境密钥也不会把订阅请求转到 API', async (t) => {
+  const home = temp(),
+    root = path.join(home, 'Library/Application Support/Rota-v2-Preview')
+  fs.mkdirSync(root, { mode: 0o700, recursive: true })
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  for (const provider of ['codex', 'claude'])
+    fs.writeFileSync(path.join(home, provider), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  const c = await start(t, root, home, {
+    mode: '--preview',
+    env: { HOME: home, TMPDIR: require('node:os').tmpdir() },
+  })
+  await c.project()
+  const { id } = await c.run('create', { title: '合成任务' })
+  for (const provider of ['codex', 'claude']) {
+    await c.run('ask', { id, provider, model: 'fixture', question: '只分析合成文字', rev: 1 })
+    await c.until((s) =>
+      s.feed.some(
+        (x) =>
+          x.text.toLowerCase().includes(provider + ' 未发送') && x.text.includes('已禁止 API Key 回退'),
+      ),
+    )
+  }
+  assert(!fs.readdirSync(root).some((n) => n.startsWith('session-')))
+})

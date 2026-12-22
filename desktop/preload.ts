@@ -80,6 +80,7 @@ const actions = [
   'settings',
   'accounts',
   'cancelAccounts',
+  'loginCodex',
   'rewind',
   'setPreference',
   'macStatus',

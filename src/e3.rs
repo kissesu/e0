@@ -75,7 +75,7 @@ pub fn blocked(
     turn: &str,
 ) -> Result<Option<String>> {
     if !isolated(root) {
-        return Ok(None);
+        return Ok(accounts::subscription_block(provider).map(str::to_owned));
     }
     // 尚无可信供应商证明源，不能将离线演练接入真实传输。
     Ok(reserve(db, provider, model, turn, None)?.err())
