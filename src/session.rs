@@ -194,6 +194,14 @@ pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>
             let rev=b["revision"].as_i64().or(v["revision"].as_i64()).ok_or("缺少修订")?;
             v["parts"]=parts(db,p,field(&v,"id",64)?,rev)?;
             v["partsRevision"]=json!(rev);
+            if e3::isolated(root) && v["state"]=="queued" {
+                let blocked:Option<String>=db.query_row(
+                    "select result_ref from request where scope=?1 and actor_id='local' and target='dispatchMessage'
+                     and json_extract(result_ref,'$.id')=?2 and json_extract(result_ref,'$.revision')=?3
+                     and json_extract(result_ref,'$.blocked')=1 order by rowid desc limit 1",
+                    params![p,field(&v,"id",64)?,rev],|r|r.get(0)).optional()?;
+                if let Some(result)=blocked {v["preflight"]=serde_json::from_str(&result)?;}
+            }
             v
         }
     };
@@ -295,6 +303,17 @@ pub fn write(db: &Db, root: &Path, p: &str, cmd: &str, b: &V, r: &str, request: 
             for k in list.as_array().ok_or("缺少片段")? {
                 part(db, root, p, s, k.as_str().ok_or("片段无效")?)?;
             }
+            let provider: String = db.query_row(
+                "select recipient from session where session_id=?",
+                [s],
+                |row| row.get(0),
+            )?;
+            if let Some(reason) = e3::blocked(db, root, &provider, &model, &m)? {
+                board::emit_turn(db, p, "analysis", task, &reason, Some(&m))?;
+                return Ok(
+                    json!({"id":m,"receipt":r,"revision":rev,"provider":provider,"blocked":true,"reason":reason}),
+                );
+            }
             let intent = id();
             db.execute(
                 "insert into intent values(?1,?2,'sendFixture',?3,?4,'pending')",
@@ -303,11 +322,7 @@ pub fn write(db: &Db, root: &Path, p: &str, cmd: &str, b: &V, r: &str, request: 
             transition(db, &m, "sending")?;
             result["intent"] = json!(intent);
             result["model"] = json!(model);
-            result["provider"] = json!(db.query_row(
-                "select recipient from session where session_id=?",
-                [s],
-                |row| row.get::<_, String>(0)
-            )?);
+            result["provider"] = json!(provider);
             result["request"] = json!(db.query_row(
                 "select request_id from message where message_id=?",
                 [&m],

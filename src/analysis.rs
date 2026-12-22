@@ -186,6 +186,9 @@ pub(crate) fn spawn(
     mode: &str,
     check: impl Fn() -> Result<()>,
 ) -> Result<Child> {
+    if e3::isolated(dir.parent().ok_or("缺少运行目录")?) {
+        return Err("E3 离线实例禁止启动模型，未发送".into());
+    }
     let credential = if provider == "codex" {
         "OPENAI_API_KEY"
     } else {
@@ -440,6 +443,11 @@ impl App {
                         return Ok(());
                     }
                 };
+                if let Some(reason) = e3::blocked(&tx, &self.root, &provider, &model, &key)? {
+                    mark(&tx, &key, "cancelled", &reason)?;
+                    tx.commit()?;
+                    return Ok(());
+                }
                 mark(&tx, &key, "sending", "正在连接模型程序")?;
                 tx.commit()?;
                 match start(

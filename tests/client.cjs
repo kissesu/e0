@@ -23,7 +23,7 @@ async function start(t, folder = temp(), fakeDir, runtime) {
       if (fs.existsSync(path.join(fakeDir, provider))) env[key] = 'fixture-not-a-credential'
     }
   }
-  const child = spawn(runtime?.file ?? 'target/debug/rotad', [folder, '--isolated'], {
+  const child = spawn(runtime?.file ?? 'target/debug/rotad', [folder, runtime?.mode ?? '--isolated'], {
     env,
     cwd: runtime?.cwd,
     stdio: ['pipe', 'pipe', 'inherit'],

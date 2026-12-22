@@ -251,6 +251,9 @@ impl ManagedTurn<'_> {
     }
 
     pub fn run(&self, db: &Db) -> Result<()> {
+        if let Some(reason) = e3::blocked(db, self.root, self.provider, self.model, self.message)? {
+            return Err(reason.into());
+        }
         let (task, prompt) = self.claim(db)?;
         let dir = self.root.join(format!("managed-{}", id()));
         let start = std::time::Instant::now();

@@ -122,6 +122,18 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
     {
         return Err("缺隔离工作树或已有写者".into());
     }
+    if let Some(reason) = e3::blocked(
+        db,
+        root,
+        field(&plan, "provider", 20)?,
+        field(&plan, "model", 120)?,
+        receipt,
+    )? {
+        board::emit_turn(db, p, "analysis", &j.t, &reason, None)?;
+        return Ok(
+            json!({"receipt":receipt,"provider":plan["provider"],"blocked":true,"reason":reason}),
+        );
+    }
     let send = |cmd, body: V| session::write(db, root, p, cmd, &body, receipt, request);
     let s = send("openSession", plan.clone())?["session"].clone();
     let mut ids = vec![];

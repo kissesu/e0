@@ -18,6 +18,7 @@ mod board;
 mod bots;
 mod confirmation;
 mod discovery;
+mod e3;
 mod experience;
 mod flow;
 mod memory;
@@ -298,7 +299,7 @@ impl App {
                 return Err("同一请求内容已改变".into());
             }
             let mut cached: V = serde_json::from_str(&result)?;
-            if cmd == "dispatchMessage" {
+            if cmd == "dispatchMessage" && cached["blocked"] != true {
                 // 重读交接收据不再次发放发送权。
                 cached = json!({"id":cached["id"],"receipt":cached["receipt"],"duplicate":true});
             }
@@ -406,9 +407,13 @@ fn root_dir() -> Result<PathBuf> {
         .and_then(|s| s.to_str())
         .ok_or("目录无效")?;
     let allowed = match mode.as_deref() {
-        None | Some("--isolated") => {
+        None | Some("--isolated" | "--e3") => {
             parent == temp
-                && name.starts_with("rota-v2-test-")
+                && if mode.as_deref() == Some("--e3") {
+                    e3::isolated(&path)
+                } else {
+                    name.starts_with("rota-v2-test-")
+                }
                 && !temp.ancestors().any(|dir| {
                     matches!(
                         dir.file_name().and_then(|n| n.to_str()),

@@ -47,3 +47,54 @@ test('临时服务交接丢响应，重启后用模拟受管回执结清原消�
   assert.equal(done.tools, 1)
   assert.equal(done.answer, '完成')
 })
+
+test('E3 隔离服务拒绝模拟密钥、登录和页面额度声明，重启后仍可追溯', async (t) => {
+  const os = require('node:os')
+  const path = require('node:path')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rota-v2-e3-'))
+  const tools = temp()
+  t.after(() => {
+    for (const dir of [root, tools]) fs.rmSync(dir, { recursive: true, force: true })
+  })
+  for (const name of ['codex', 'claude']) require('./provider.cjs').fixture(tools, name)
+  const open = () =>
+    start(t, root, tools, {
+      mode: '--e3',
+      env: { HOME: root, TMPDIR: os.tmpdir(), SUBSCRIPTION: 'true', LOGGED_IN: 'true' },
+    })
+  const c = await open()
+  const project = await c.project()
+  const { id } = await c.run('create', { title: '合成任务' })
+  const messages = []
+  for (const provider of ['codex', 'claude']) {
+    const body = { id, rev: 1, provider, model: 'fixture', subscription: true, extraCost: 0 }
+    await c.run('ask', { ...body, question: '合成输入' })
+    await c.until((s) => s.feed.some((e) => e.text.includes('E3 ' + provider + ' 未发送')))
+    const { session } = await c.run('openSession', body)
+    const part = await c.run('stagePart', { session, kind: 'text', data: '合成输入' })
+    const queued = await c.run('queueMessage', { session, parts: [part.id] }, provider)
+    const blocked = await c.run('dispatchMessage', {
+      session,
+      id: queued.id,
+      revision: 1,
+      subscription: true,
+    })
+    assert.equal(blocked.blocked, true)
+    assert.match(blocked.reason, /缺少可信订阅证明/)
+    messages.push({ session, provider, blocked })
+  }
+  await c.close()
+  const next = await open()
+  next.choose(project)
+  for (const { session, provider, blocked } of messages) {
+    const receipt = await next.run('messageReceipt', { session, request: provider })
+    assert.deepEqual(receipt.preflight, blocked)
+    assert.equal(receipt.state, 'queued')
+    assert.equal(receipt.intent, null)
+    assert.equal(receipt.tools, 0)
+  }
+  const history = await next.run('history', { id })
+  assert.equal(history.length, 2)
+  assert.ok(history.every((entry) => entry.delivery === 'cancelled' && !entry.turn))
+  await next.close()
+})

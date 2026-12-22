@@ -532,6 +532,8 @@ fn managed_roundtrip() -> Result<()> {
             assert!(call(&mut app, &p, "dispatchMessage", target).is_err());
             continue;
         }
+        // 只在原有离线供应商夹具上核验预留与受管回合，模拟值不能进入服务。
+        assert_eq!(e3::simulate(&app.db, &provider, model, turn.message)?, 1);
         let result = turn.run(&app.db);
         if model == "fixture" {
             result?
@@ -1051,5 +1053,123 @@ fn n5_rewind() -> Result<()> {
     )?;
     assert!(app.call(&read(json!({"at":after}))).is_err());
     assert_eq!(app.call(&read(json!({})))?["events"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn e3_dispatch_without_proof() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(format!("rota-v2-e3-{}", id())));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    for provider in ["codex", "claude"] {
+        let (p, target, sent) = managed_fixture(&mut app, provider)?;
+        assert!(sent.get("intent").is_none(), "缺证仍签发发送意图");
+        assert_eq!(sent["blocked"], true);
+        assert_eq!(sent["provider"], provider);
+        assert!(field(&sent, "reason", 500)?.contains("订阅"));
+        let request = json!({"project":p,"cmd":"dispatchMessage","body":target,"request":id()});
+        let blocked = app.call(&request)?;
+        drop(app);
+        app = App::open(tmp.0.clone())?;
+        assert_eq!(app.call(&request)?, blocked);
+        let original: String = app.db.query_row(
+            "select request_id from message where message_id=?",
+            [field(&target, "id", 64)?],
+            |r| r.get(0),
+        )?;
+        let receipt = call(
+            &mut app,
+            &p,
+            "messageReceipt",
+            json!({"session":target["session"],"request":original}),
+        )?;
+        assert_eq!(receipt["preflight"], blocked);
+        assert_eq!(receipt["intent"], V::Null);
+        assert_eq!(receipt["tools"], 0);
+        assert_eq!(
+            app.db.query_row(
+                "select delivery_state from message where message_id=?",
+                [field(&target, "id", 64)?],
+                |r| r.get::<_, String>(0)
+            )?,
+            "queued"
+        );
+        assert!(
+            !app.db
+                .prepare("select 1 from intent where target=?")?
+                .exists([field(&target, "id", 64)?])?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn e3_analysis_and_managed_guards() -> Result<()> {
+    let tmp = Temp(env::temp_dir().join(format!("rota-v2-e3-{}", id())));
+    fs::create_dir(&tmp.0)?;
+    let mut app = App::open(tmp.0.clone())?;
+    let p = call(
+        &mut app,
+        &json!("global"),
+        "project",
+        json!({"name":"离线"}),
+    )?["id"]
+        .clone();
+    let t = call(&mut app, &p, "create", json!({"title":"合成任务"}))?["id"].clone();
+    for provider in ["codex", "claude"] {
+        let mut v = json!({"project":p,"cmd":"ask","request":id(),"preview":app.owner,
+            "body":{"id":t,"rev":1,"provider":provider,"model":"fixture","question":"合成输入","subscription":true,"paidFallback":false}});
+        v["ticket"] = app.call(&v)?["ticket"].clone();
+        v.as_object_mut().unwrap().remove("preview");
+        let entry = app.call(&v)?;
+        app.pump()?;
+        let key = field(&entry, "id", 64)?;
+        assert_eq!(
+            app.db.query_row(
+                "select delivery_state from message where message_id=?",
+                [key],
+                |r| r.get::<_, String>(0)
+            )?,
+            "cancelled"
+        );
+        assert!(
+            app.db
+                .prepare("select 1 from activity where project=? and summary like ?")?
+                .exists(params![p.as_str(), format!("E3 {provider} 未发送%订阅%")])?
+        );
+        let snapshot = call(&mut app, &p, "read", json!({}))?;
+        assert!(snapshot["feed"].as_array().unwrap().iter().any(|row| {
+            row["text"]
+                .as_str()
+                .is_some_and(|s| s.contains(&format!("E3 {provider} 未发送")))
+        }));
+        let turn = ManagedTurn {
+            root: &tmp.0,
+            file: None,
+            project: p.as_str().unwrap(),
+            session: key,
+            message: key,
+            revision: 1,
+            intent: key,
+            provider,
+            model: "fixture",
+            attempt: key,
+            writer: key,
+            control: 1,
+            expires: now() + 10000,
+            authorize: &|_, _| panic!("缺证不得进入写入授权"),
+        };
+        assert!(turn.run(&app.db).unwrap_err().to_string().contains("订阅"));
+        for mode in ["analysis", "ordinary", "managed"] {
+            let dir = tmp.0.join(id());
+            assert!(
+                analysis::spawn(&dir, provider, "fixture", mode, || panic!("不应启动"))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("禁止启动")
+            );
+            assert!(!dir.exists());
+        }
+    }
     Ok(())
 }
