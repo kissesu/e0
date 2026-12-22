@@ -109,6 +109,7 @@ type Command =
   | 'cancelMessage'
   | 'history'
   | 'ask'
+  | 'checkQuota'
   | 'interrupt'
   | 'project'
   | 'watch'
@@ -380,6 +381,7 @@ type Analysis = {
   request: string
   review?: number
   blockedReason?: string | null
+  resetAt?: number | null
   delivery: string
   receipt: string
   turn?: string
@@ -394,6 +396,7 @@ type Analysis = {
   rev: number
 }
 const phases: Record<string, string> = {
+  waiting: '等待订阅额度',
   queued: '已入队',
   sending: '正在发送',
   accepted: '接收中',
@@ -435,7 +438,29 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
       })
       panel.insertBefore(toggle, answer)
     }
-    if (a.delivery === 'cancelled' && a.blockedReason) {
+    if (a.status === 'waiting' && a.resetAt) {
+      panel.append(
+        make(
+          'p',
+          '预计恢复 ' +
+            new Date(a.resetAt).toLocaleString() +
+            '。到时自动核验，原授权到期后需重新确认。',
+        ),
+        button('立即核验，符合条件时继续发送', () => {
+          if (origin === project && selected === t.id && panel.isConnected)
+            return action('checkQuota', { id: a.id, request: a.request, resetAt: a.resetAt })
+        }),
+        button(
+          '取消等待',
+          () => {
+            if (origin === project && selected === t.id && panel.isConnected)
+              return action('interrupt', { id: a.id })
+          },
+          'danger',
+        ),
+      )
+    }
+    if ((a.delivery === 'cancelled' || a.status === 'waiting') && a.blockedReason) {
       panel.append(
         make('p', a.blockedReason),
         button('打开账号与额度设置', () => {
@@ -443,7 +468,8 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
         }),
       )
     }
-    if (a.delivery === 'unknown') panel.append(make('p', '送达结果未知，请先核对回执，系统不会重发。'))
+    if (a.delivery === 'unknown' || (a.delivery === 'accepted' && a.status === 'interrupted'))
+      panel.append(make('p', '送达结果未知，请先核对回执，系统不会重发。'))
     if (a.receipt)
       panel.append(make('small', '入队收据 ' + a.receipt + (a.turn ? ' · 已接收回合 ' + a.turn : '')))
     if (a.messageRev > 1 && a.request) {
@@ -2236,7 +2262,14 @@ async function clipboardParts(clip: DataTransfer): Promise<Piece[]> {
   if (parts.length > 32) throw Error('每条最多 32 个片段')
   return parts
 }
-type Turn = { id: string; request: string; state: string; revision: number; ordinal: number }
+type Turn = {
+  resetAt?: number
+  id: string
+  request: string
+  state: string
+  revision: number
+  ordinal: number
+}
 textBox.onpaste = (e) => {
   const clip = e.clipboardData
   if (!clip || !Array.from(clip.items).some((item) => item.kind === 'file')) return
@@ -2397,6 +2430,17 @@ async function composeFixture(
           ' · 修订 ' +
           row.revision,
       )
+      if (row.resetAt && row.state === 'queued') {
+        card.append(
+          make(
+            'p',
+            '订阅用量已耗尽，预计恢复 ' + new Date(row.resetAt).toLocaleString() + '。直发须重新确认。',
+          ),
+          button('打开账号与额度设置', () => {
+            if (valid()) el('openPrefs').click()
+          }),
+        )
+      }
       const content = make('p')
       async function read(edit = false) {
         const receipt = (await bridge.messageReceipt(p, {

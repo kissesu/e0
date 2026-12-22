@@ -341,6 +341,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         }
         "reviseQuestion" => analysis::revise(db, p, b, receipt)?,
         "ask" => result = analysis::enqueue(db, p, b, receipt)?,
+        "checkQuota" => analysis::check_quota(db, p, b)?,
         "interrupt" => analysis::cancel(db, p, b)?,
         "create" => result["id"] = json!(create(db, p, b, None, None)?),
         "edit" => {

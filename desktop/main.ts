@@ -274,6 +274,7 @@ const commands = new Set([
     : []),
   'history',
   'ask',
+  'checkQuota',
   'interrupt',
   'project',
   'projects',

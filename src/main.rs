@@ -403,6 +403,9 @@ impl App {
             "insert into request values(?1,?2,?3,'local',?4,?5,null,?6,null)",
             params![receipt, self.instance, p, target, request, digest],
         )?;
+        if cmd == "dispatchMessage" {
+            analysis::direct::check_retry(&tx, p, field(body, "id", 64)?, direct)?;
+        }
         let result = if cmd == "setPreference" {
             settings::write(&tx, p, body, &receipt)?
         } else if cmd == "reviewTask" {
@@ -671,7 +674,7 @@ fn main() -> Result<()> {
                                     job.cancel(&v)
                                 }
                             }
-                            Some("ask" | "reviseQuestion") => analyze = true,
+                            Some("ask" | "reviseQuestion" | "checkQuota") => analyze = true,
                             Some("pause" | "reviewTask" | "interrupt") => {
                                 schedule = true;
                                 analyze = true;

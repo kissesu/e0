@@ -8,19 +8,29 @@ pub const COST: &str =
     "Codex 未发送。缺少本轮零额外费用上限和禁止扣除付费积分的可信证明，已禁止 API Key 回退。";
 const LIMIT: &str = "Codex 未发送。订阅用量窗口缺失、已过期、已变化或额度不足，未核实零额外费用上限。请在设置查询额度，恢复后重新确认。";
 
+// 只在身份和两档窗口都可核实时报告耗尽。恢复时间统一为毫秒。
+const FULL: &str = "订阅用量窗口已耗尽，未发送。预计恢复时间（毫秒）";
+pub fn exhausted(reset: i64) -> Box<dyn std::error::Error> {
+    format!("{FULL}{reset}").into()
+}
+pub fn reset_at(reason: &str) -> Option<i64> {
+    reason.strip_prefix(FULL)?.parse().ok()
+}
 pub fn blocked(reason: &str) -> bool {
-    matches!(
-        reason,
-        LOGIN
-            | LIMIT
-            | COST
-            | PROVIDER
-            | claude::LOGIN
-            | claude::RUNTIME
-            | claude::SDK
-            | claude::COST
-            | claude::LIMIT
-    )
+    reset_at(reason).is_some()
+        || matches!(
+            reason,
+            LOGIN
+                | LIMIT
+                | COST
+                | PROVIDER
+                | claude::LOGIN
+                | claude::RUNTIME
+                | claude::SDK
+                | claude::COST
+                | claude::EMPTY
+                | claude::LIMIT
+        )
 }
 
 pub fn identity(a: &V) -> Option<String> {
@@ -177,18 +187,29 @@ impl Dispatch {
         }
         let result = rpc("account/rateLimits/read", json!({})).map_err(|_| LIMIT)?;
         let limits = codex_limits(&result)?;
-        if limits["planType"] != a["planType"] || !limits["rateLimitReachedType"].is_null() {
+        if limits["planType"] != a["planType"] {
             return Err(LIMIT.into());
         }
         let mut deadline = start + 5000;
+        let mut reset = 0;
         for key in ["primary", "secondary"] {
             let w = window(&limits[key]);
-            if !w["used"].as_f64().is_some_and(|n| n < 100.) || w["minutes"].is_null() {
+            if w["minutes"].is_null() {
                 return Err(LIMIT.into());
             }
-            deadline = deadline.min(w["reset"].as_i64().ok_or(LIMIT)? * 1000);
+            let end = w["reset"].as_i64().ok_or(LIMIT)? * 1000;
+            if w["used"].as_f64().ok_or(LIMIT)? == 100. {
+                reset = reset.max(end);
+            }
+            deadline = deadline.min(end);
         }
         if deadline <= now() {
+            return Err(LIMIT.into());
+        }
+        if reset > 0 {
+            return Err(exhausted(reset));
+        }
+        if !limits["rateLimitReachedType"].is_null() {
             return Err(LIMIT.into());
         }
         if !self.mock {

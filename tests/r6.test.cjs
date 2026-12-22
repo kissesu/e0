@@ -124,3 +124,34 @@ test('Claude 订阅在初始化后核对本人身份，恢复后只交接一次'
   assert.deepEqual(await recovered.run('ask', body, key), result)
   assert.deepEqual(sent(), ['session-' + result.id])
 })
+
+test('Claude SDK 窗口耗尽跨重启保留，恢复后原号仅一次正文', async (t) => {
+  const { c, p, body, proof, root, tools, runtime } = await setup(t)
+  body.model = 'resume'
+  proof({ model: body.model })
+  const request = randomUUID()
+  const round = await c.run('ask', body, request)
+  await c.until((s) => s.feed.some((x) => x.text.includes('用量窗口已耗尽')))
+  const sent = () =>
+    fs
+      .readdirSync(root)
+      .filter(
+        (name) => name.startsWith('session-' + round.id) && fs.existsSync(path.join(root, name, 'sent')),
+      )
+  assert.deepEqual(sent(), [])
+  await c.close()
+  const next = await start(t, root, tools, runtime)
+  next.choose(p)
+  const [row] = await next.run('history', { id: body.id, request })
+  assert.equal(row.status, 'waiting')
+  assert.ok(row.resetAt > Date.now())
+  proof({ model: body.model })
+  fs.writeFileSync(path.join(root, 'restored'), '')
+  const check = { id: round.id, request, resetAt: row.resetAt }
+  const token = randomUUID()
+  await next.run('checkQuota', check, token)
+  await next.until((s) => s.feed.some((x) => x.text.includes('最终回复')))
+  await next.run('checkQuota', check, token)
+  assert.deepEqual(await next.run('ask', body, request), round)
+  assert.equal(sent().length, 1)
+})

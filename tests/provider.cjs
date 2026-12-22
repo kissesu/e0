@@ -70,7 +70,7 @@ if sys.argv[0].endswith('/claude'):
     if subscription:
         usage=json.loads(sys.stdin.readline())
         assert usage['request']==dict(subtype='get_usage',skip_behaviors=True)
-        window=dict(utilization=10,resets_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+300)))
+        window=dict(utilization=100 if model=='resume' and not os.path.exists('../restored') else 10,resets_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+300)))
         limits=dict(five_hour=window,seven_day=window,extra_usage=dict(is_enabled=model=='sdk-extra'),model_scoped=[])
         data=dict(subscription_type='max',rate_limits_available=True,rate_limits=None if model=='sdk-missing' else limits)
         send(type='control_response',response=dict(subtype='success',request_id=usage['request_id'],response=data))
@@ -131,8 +131,11 @@ else:
             if model=='drift' and reads>1: account['accountId']='other'
             send(id=i,result=dict(account=account))
         elif m.get('method')=='account/rateLimits/read':
-            w=dict(usedPercent=100 if model=='empty-quota' else 20,windowDurationMins=300,resetsAt=reset)
+            w=dict(usedPercent=100 if model=='empty-quota' or (model=='resume' and not os.path.exists('../restored')) else 20,windowDurationMins=300,resetsAt=reset)
             limits=dict(limitId='codex',planType='plus',primary=w,secondary=dict(w,windowDurationMins=10080))
+            if model=='resume':
+                limits['primary']['resetsAt']=reset-855
+                limits['secondary']['resetsAt']=reset-810
             if verified and model=="window-change": limits["secondary"]["usedPercent"]=100
             result=dict(rateLimits=limits)
             if model=='mixed-limits' or (verified and model=='late-limits'):
@@ -142,7 +145,7 @@ else:
         elif m.get('method')=='fixture/subscription':
             now=int(time.time()*1000)
             proof=dict(account=account,limits=limits,model=model,issued=now,expires=now+4000,extraCostCeiling=0,paidFallback=False,useCredits=False)
-            if model=='uncapped': del proof['extraCostCeiling']
+            if model=='uncapped' or os.path.exists('../no-cost-proof'): del proof['extraCostCeiling']
             if model=='paid': proof['paidFallback']=True
             if model=='credits': proof['useCredits']=True
             if model=='expired': proof['expires']=now-1

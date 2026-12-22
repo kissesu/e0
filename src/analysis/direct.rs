@@ -33,6 +33,25 @@ pub fn content(db: &Db, root: &Path, p: &str, b: &V) -> Result<(String, String, 
     ))
 }
 
+// 直发票仅用一次。耗尽后只允许本人重新确认原消息，禁止降为手工演练。
+pub fn check_retry(db: &Db, p: &str, key: &str, confirmed: bool) -> Result<()> {
+    if !db
+        .prepare("select 1 from intent where action='sendDirect' and target=?")?
+        .exists([key])?
+    {
+        return Ok(());
+    }
+    if !confirmed || !db.prepare("select 1 from message m join session s on s.session_id=m.target_id
+        join model b using(binding_id) join intent i on i.target=m.message_id join request q on q.receipt_id=i.receipt_id
+        where m.message_id=?1 and m.project_id=?2 and m.delivery_state='queued' and i.action='sendDirect'
+        and i.outcome='failed' and json_extract(q.result_ref,'$.request')=m.request_id
+        and json_extract(q.result_ref,'$.provider')=s.recipient and json_extract(q.result_ref,'$.model')=b.requested
+        and (s.recipient='codex' or ?3)")?.exists(params![key,p,accounts::claude::enabled()])? {
+        return Err("直发恢复须重新确认原账号、模型和消息".into());
+    }
+    Ok(())
+}
+
 pub fn launch(db: &Db, root: &Path, p: &str, b: &V, result: &V) -> Result<Option<Runner>> {
     let (task, model, prompt, provider) = content(db, root, p, b)?;
     let key = field(b, "id", 64)?;
@@ -51,7 +70,7 @@ pub fn launch(db: &Db, root: &Path, p: &str, b: &V, result: &V) -> Result<Option
         turn: None,
         seq: 0,
     };
-    let dir = root.join(format!("session-{key}"));
+    let dir = session_dir(root, key);
     let child = spawn((db, key), &dir, &provider, &model, "analysis", || {
         policy::require(db)
     });

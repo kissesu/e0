@@ -21,11 +21,12 @@ pub fn require(db: &Db) -> Result<()> {
 
 fn target(db: &Db, key: &str) -> Result<(String, String, String)> {
     db.query_row(
-        "select a.project,a.task_id,a.revision,m.revision,b.provider,b.requested,a.question
+        "select a.project,a.task_id,a.revision,m.revision,b.provider,b.requested,a.question,q.request_id,m.receipt_id
         from analysis_run a join model b on b.binding_id=a.id
         join session s on s.binding_id=b.binding_id and s.session_id=a.id and s.project_id=a.project
             and s.controller='local' and s.recipient=b.provider and b.role='analysis'
         join message m on m.message_id=a.id and m.project_id=a.project and m.turn_id=a.id
+        join request q on q.receipt_id=m.receipt_id and q.scope=a.project and q.actor_id='local'
         join task t on t.task_id=a.task_id and t.project_id=a.project and t.head_rev=a.revision
         where a.id=? and b.provider in ('claude','codex') and m.recall_mode='skip'",
         [key],
@@ -42,7 +43,9 @@ fn target(db: &Db, key: &str) -> Result<(String, String, String)> {
                     rev,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?
                 ])
                 .to_string(),
             );
@@ -93,7 +96,7 @@ pub fn check(db: &Db, key: &str, stage: &str, expected: Option<&str>) -> Result<
             "insert into decision_use values(?1,1,?2,?3,'analysis',null,?4,?5)",
             params![d, receipt, p, digest, now()],
         )?;
-    } else if expected != Some(&digest) || !matches!(stage, "sending" | "accepted") {
+    } else if expected != Some(&digest) || !matches!(stage, "sending" | "accepted" | "waiting") {
         return Err("问题或许可已变化".into());
     }
     Ok(digest)

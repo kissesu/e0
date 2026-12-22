@@ -5,8 +5,10 @@ pub const LOGIN: &str = "Claude 未发送。请在本机 Claude Code 核对本�
 pub const RUNTIME: &str = "Claude 未发送。缺少 Claude Agent SDK 或 Electron 运行环境，请恢复完整应用包（含 runtime/claude.mjs）后重新确认。";
 pub const SDK: &str = "Claude 未发送。SDK 初始化或资格核验失败，请检查官方 Claude Code、应用内 SDK 桥与订阅资格后重新确认。";
 pub const COST: &str = "Claude 未发送。费用缺报或存在额外用量，请关闭额外用量并核实零费用上限与禁用付费回退后重新确认。已禁止 API Key 回退。";
+pub const EMPTY: &str =
+    "Claude 未发送。订阅额度已用尽，恢复时间未知（窗口额度缺报）。请在设置重新查询后确认。";
 pub const LIMIT: &str =
-    "Claude 未发送。额度缺报、用尽或证明已过期，请等待额度恢复，在设置重新查询并确认。";
+    "Claude 未发送。额度缺报或证明已过期，请等待额度恢复，在设置重新查询并确认。";
 
 pub fn enabled() -> bool {
     (env::args().nth(2).as_deref() == Some("--isolated")
@@ -74,9 +76,12 @@ fn verify(v: &V, account: &str, model: &str, time: i64) -> Result<()> {
         || issued < time - 180000
         || expires <= time
         || expires > issued + 180000
-        || v["remaining"].as_u64().unwrap_or(0) == 0
+        || v["remaining"].as_u64().is_none()
     {
         return Err(LIMIT.into());
+    }
+    if v["remaining"] == 0 {
+        return Err(EMPTY.into());
     }
     Ok(())
 }
@@ -105,15 +110,24 @@ pub fn check(root: &Path, account: &str, model: &str, ready: &V) -> Result<()> {
     {
         return Err(LIMIT.into());
     }
+    let mut reset = 0;
     for key in ["primary", "secondary"] {
         let w = &ready[key];
+        let end = w["reset"].as_i64().ok_or(LIMIT)?;
         if !w["used"]
             .as_f64()
-            .is_some_and(|n| (0.0..100.0).contains(&n))
-            || w["reset"].as_i64().unwrap_or_default() <= time
+            .is_some_and(|n| (0.0..=100.0).contains(&n))
+            || end <= time
+            || end > 253402300799999
         {
             return Err(LIMIT.into());
         }
+        if w["used"].as_f64() == Some(100.) {
+            reset = reset.max(end);
+        }
+    }
+    if reset > 0 {
+        return Err(dispatch::exhausted(reset));
     }
     Ok(())
 }
@@ -217,7 +231,11 @@ mod tests {
             match case {
                 "sdk-extra" => ready["extraUsage"] = json!(true),
                 "sdk-expired" => ready["primary"]["reset"] = json!(now()),
-                "sdk-full" => ready["secondary"]["used"] = json!(100),
+                "sdk-full" => {
+                    ready["primary"]["used"] = json!(100);
+                    ready["primary"]["reset"] = json!(now() + 90000);
+                    ready["secondary"]["used"] = json!(100);
+                }
                 "sdk-missing" => ready["primary"] = V::Null,
                 "sdk-scoped" => ready["scoped"] = json!([window]),
                 _ => {}
@@ -263,6 +281,12 @@ mod tests {
                 |_| panic!("无终稿不能交付"),
             );
             assert!(result.is_err());
+            if case == "sdk-full" {
+                assert_eq!(
+                    dispatch::reset_at(&result.unwrap_err().to_string()),
+                    ready["primary"]["reset"].as_i64()
+                );
+            }
             assert_eq!(
                 grants,
                 usize::from(!matches!(case, "startup" | "account") && !case.starts_with("sdk-"))

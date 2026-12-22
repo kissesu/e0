@@ -604,3 +604,48 @@ test('R4 换项目、取消登录时不接收旧账号，不触发派发', async
   await third
   assert.match(run('accountText.textContent'), /plus.*[\s\S]+费用条件仍需单独核实/)
 })
+
+test('订阅等待显示本地恢复时间，核验携带原请求，旧项目按钮失效', async () => {
+  const calls = []
+  const run = page(
+    {
+      history: async () => [
+        {
+          id: 'a',
+          request: 'original',
+          status: 'waiting',
+          delivery: 'queued',
+          resetAt: 1900000000000,
+          blockedReason: '额度用尽',
+          provider: 'codex',
+          requested: 'fixture',
+        },
+      ],
+      checkQuota: async (...args) => calls.push(args),
+      interrupt: async (...args) => calls.push(args),
+    },
+    { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }) },
+  )
+  await run(`
+    project='p'; selected='t'; refresh=async()=>{}
+    const node=()=>({isConnected:true,dataset:{},children:[],append(...items){this.children.push(...items)},querySelector(){return null},prepend(item){this.children.unshift(item)}})
+    document.createElement=node
+    document.createDocumentFragment=node
+    const host=node()
+    renderHistory({id:'t'},host)
+  `)
+  assert.ok(
+    run(
+      'host.children[0].children[0].children.some(n=>n.textContent.includes(new Date(1900000000000).toLocaleString()))',
+    ),
+  )
+  await run(
+    `const press=(s)=>host.children[0].children[0].children.find(n=>n.textContent.startsWith(s)).onclick();press('立即核验')`,
+  )
+  await run("press('取消等待')")
+  await run("project='other';press('立即核验')")
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['p', { id: 'a', request: 'original', resetAt: 1900000000000 }],
+    ['p', { id: 'a' }],
+  ])
+})

@@ -174,8 +174,17 @@ pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>
     let before = b["before"].as_i64().unwrap_or(i64::MAX);
     let view = match cmd {
         "readPart"=>part(db,root,p,s,field(b,"id",64)?)?,
-        "sessionHistory"=>rows(db,"select json_object('ordinal',ordinal,'id',message_id,'request',request_id,'revision',revision,'state',delivery_state,'phase',state,'turn',provider_turn,'final',final_id)
-        from turn t join message m on m.message_id=t.turn_id where session_id=?1 and m.project_id=?2 and ordinal<?3 order by ordinal desc limit 50",params![s,p,before])?,
+        "sessionHistory"=>{
+            let mut list=rows(db,"select json_object('proof',negative_proof,'ordinal',ordinal,'id',message_id,'request',request_id,'revision',revision,'state',delivery_state,'phase',state,'turn',provider_turn,'final',final_id)
+        from turn t join message m on m.message_id=t.turn_id where session_id=?1 and m.project_id=?2 and ordinal<?3 order by ordinal desc limit 50",params![s,p,before])?;
+            for row in list.as_array_mut().ok_or("会话列表无效")? {
+                let proof=row.as_object_mut().ok_or("回合无效")?.remove("proof");
+                if let Some(reset)=proof.as_ref().and_then(V::as_str).and_then(accounts::dispatch::reset_at) {
+                    row["resetAt"]=json!(reset);
+                }
+            }
+            list
+        },
         "turnEvents"=>rows(db,"select json_object('seq',seq,'event',json(content_ref),'ref',
         (select case when json_extract(content_ref,'$.state')='started' then args_ref else result_ref end
          from tool where tool.turn_id=c.turn_id and json_extract(content_ref,'$.kind')='tool'
@@ -191,9 +200,9 @@ pub fn read(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>
             from message m join turn using(turn_id) where m.project_id=?1 and target_id=?2 and request_id=?3 and message_id=m.turn_id",params![p,s,field(b,"request",80)?],|r|r.get(0))?;
             let mut v:V=serde_json::from_str(&raw)?;
             if v["state"]!="completed"{v["answer"]=V::Null}
-            if v["state"]=="cancelled" {
+            if v["state"]=="cancelled" || v["state"]=="queued" {
                 let reason:Option<String>=db.query_row("select negative_proof from message where message_id=?",[field(&v,"id",64)?],|r|r.get(0))?;
-                if let Some(reason)=reason.filter(|s|accounts::dispatch::blocked(s)){v["blockedReason"]=json!(reason);}
+                if let Some(reason)=reason.filter(|s|accounts::dispatch::blocked(s)){v["resetAt"]=json!(accounts::dispatch::reset_at(&reason));v["blockedReason"]=json!(reason);}
             }
             let rev=b["revision"].as_i64().or(v["revision"].as_i64()).ok_or("缺少修订")?;
             v["parts"]=parts(db,p,field(&v,"id",64)?,rev)?;
@@ -276,7 +285,7 @@ pub fn write(db: &Db, root: &Path, p: &str, cmd: &str, b: &V, r: &str, request: 
                 .filter(|a| !a.is_empty() && a.len() <= 32)
                 .ok_or("片段数量无效")?;
             db.execute(
-                "update message set revision=?1 where message_id=?2",
+                "update message set revision=?1,negative_proof=null where message_id=?2",
                 params![next, m],
             )?;
             for (i, k) in list.iter().enumerate() {
@@ -466,7 +475,11 @@ pub(crate) fn event(
                 [intent],
             )?;
             unsent(db, m, reason)?;
-            transition(db, m, "cancelled")?;
+            if action != "sendDirect" || accounts::dispatch::reset_at(reason).is_none() {
+                transition(db, m, "cancelled")?;
+            } else {
+                transition(db, m, "queued")?;
+            }
             reason.to_owned()
         }
         "unknown" if state == "sending" && outcome == "pending" => {

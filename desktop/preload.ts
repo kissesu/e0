@@ -36,6 +36,7 @@ const actions = [
   'cancelMessage',
   'history',
   'ask',
+  'checkQuota',
   'interrupt',
   'project',
   'projects',

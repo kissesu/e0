@@ -156,7 +156,10 @@ pub(super) fn advance(db: &Db, root: &Path, j: &Job) -> Result<()> {
         params![j.a,j.c,j.t,j.p],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,Option<String>>(6)?))).optional()? else {
             return stop(db,j,"候选或复核身份已变化")
         };
-    if matches!(status.as_str(), "queued" | "sending" | "accepted") {
+    if matches!(
+        status.as_str(),
+        "waiting" | "queued" | "sending" | "accepted"
+    ) {
         return Ok(());
     }
     let Some(turn) = turn.filter(|_| status == "completed") else {

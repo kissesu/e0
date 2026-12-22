@@ -110,17 +110,48 @@ pub fn history(db: &Db, p: &str, t: &str, filter: &V) -> Result<V> {
     }
     rows(
         db,
-        "select json_object('review',q.target='reviewTask','delivery',m.delivery_state,'blockedReason',m.negative_proof,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and task_id=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and task_id=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
+        "select json_object('review',q.target='reviewTask','delivery',m.delivery_state,'blockedReason',case when a.status='waiting' then '订阅用量窗口已耗尽，尚未发送' else m.negative_proof end,
+         'resetAt',case when a.status='waiting' then json_extract(m.negative_proof,'$.reset') end,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and task_id=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and task_id=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
         params![p, t, before, request],
     )
 }
+// 只有适配器明确未交接时才可退回队列。保留原许可消费，不重签或延长。
+fn pause_quota(db: &Db, key: &str, digest: &str, reset: i64) -> Result<()> {
+    let evidence = json!({"reset":reset,"due":reset.max(now()+30_000),"digest":digest}).to_string();
+    session::unsent(db, key, &evidence)?;
+    mark(
+        db,
+        key,
+        "waiting",
+        "订阅用量窗口已耗尽，尚未发送，可在原任务核验或取消",
+    )
+}
+
+pub fn check_quota(db: &Db, p: &str, b: &V) -> Result<()> {
+    let key = field(b, "id", 64)?;
+    let request = field(b, "request", 80)?;
+    let reset = b["resetAt"].as_i64().ok_or("缺少原窗口")?;
+    if db.execute(
+        "update message set negative_proof=json_set(negative_proof,'$.due',0)
+        where message_id=?1 and project_id=?2 and delivery_state='queued'
+        and exists(select 1 from analysis_run a join request q on q.receipt_id=message.receipt_id
+         where a.id=message.message_id and a.status='waiting' and q.request_id=?3)
+        and json_extract(negative_proof,'$.reset')=?4 and json_extract(negative_proof,'$.due')>0",
+        params![key, p, request, reset],
+    )? != 1
+    {
+        return Err("等待项或原请求已变化，请刷新".into());
+    }
+    Ok(())
+}
+
 fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
     let (p, t, old): (String, String, String) = db.query_row(
         "select project,task_id,status from analysis_run where id=?",
         [key],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    if !matches!(old.as_str(), "queued" | "sending" | "accepted") {
+    if !matches!(old.as_str(), "waiting" | "queued" | "sending" | "accepted") {
         return Err("该轮已结束".into());
     }
     db.execute(
@@ -131,7 +162,7 @@ fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
         "update turn set state=?1 where turn_id=?2",
         params![status, key],
     )?;
-    if !matches!(status, "sending" | "accepted") {
+    if !matches!(status, "waiting" | "sending" | "accepted") {
         policy::revoke(db, key)?;
     }
     let delivery = match (old.as_str(), status) {
@@ -139,14 +170,15 @@ fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
             session::unsent(db, key, why)?;
             "cancelled"
         }
-        ("queued", "cancelled") => "cancelled",
+        ("sending", "waiting") => "queued",
+        ("waiting" | "queued", "cancelled") => "cancelled",
         ("sending", "interrupted" | "cancelled") => "unknown",
         ("accepted", "interrupted" | "cancelled") => "accepted",
         _ => status,
     };
     db.execute(
-        "update message set delivery_state=?1 where message_id=?2",
-        params![delivery, key],
+        "update message set delivery_state=?1,negative_proof=case when ?3='waiting' then ?4 else negative_proof end where message_id=?2",
+        params![delivery, key,old,(status=="cancelled").then_some(why)],
     )?;
     board::emit_turn(db, &p, "analysis", &t, why, Some(key))
 }
@@ -259,6 +291,15 @@ pub(crate) fn spawn(
     ))
 }
 
+fn session_dir(root: &Path, key: &str) -> PathBuf {
+    let first = root.join(format!("session-{key}"));
+    if first.exists() {
+        root.join(format!("session-{key}-{}", id()))
+    } else {
+        first
+    }
+}
+
 fn start(
     db: &Db,
     digest: String,
@@ -270,7 +311,7 @@ fn start(
 ) -> Result<Runner> {
     let check = || policy::check(db, &key, "sending", Some(&digest));
     check()?;
-    let dir = root.join(format!("session-{key}"));
+    let dir = session_dir(root, &key);
     let pair = spawn((db, &key), &dir, provider, model, "analysis", || {
         check().map(drop)
     })?;
@@ -411,6 +452,11 @@ fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
 }
 impl App {
     pub fn pump(&mut self) -> Result<()> {
+        self.pump_at(now())
+    }
+
+    // 时间参数只决定是否到期，授权和费用始终读取当前时钟。
+    fn pump_at(&mut self, wake: i64) -> Result<()> {
         if let Some(r) = &mut self.runner {
             if r.direct.is_some() {
                 let tx = self.db.transaction()?;
@@ -456,7 +502,14 @@ impl App {
             let mut finished = false;
             for msg in events {
                 if msg["kind"] == "blocked" {
-                    mark(&tx, &r.key, "cancelled", field(&msg, "reason", 512)?)?;
+                    let reason = field(&msg, "reason", 512)?;
+                    if !r.handed
+                        && let Some(reset) = accounts::dispatch::reset_at(reason)
+                    {
+                        pause_quota(&tx, &r.key, &r.digest, reset)?;
+                    } else {
+                        mark(&tx, &r.key, "cancelled", reason)?;
+                    }
                     finished = true;
                     break;
                 }
@@ -493,15 +546,35 @@ impl App {
                 self.runner = None
             }
         } else {
-            let next=self.db.query_row("select id,provider,requested,question,a.revision=t.head_rev from analysis_run a join task t on a.project=t.project_id and a.task_id=t.task_id join model on id=binding_id join control c on c.project_id=a.project where a.status='queued' and c.control_rev=(select max(control_rev) from control where project_id=a.project) and c.paused=0 order by created limit 1",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,bool>(4)?))).optional()?;
-            if let Some((key, provider, model, q, valid)) = next {
+            let next = self.db.query_row(
+                "select id,provider,requested,question,a.revision=t.head_rev,a.status,
+                   case when a.status='waiting' then json_extract(m.negative_proof,'$.digest') end
+                 from analysis_run a join task t on a.project=t.project_id and a.task_id=t.task_id
+                 join model on id=binding_id join control c on c.project_id=a.project
+                 join message m on m.message_id=a.id join turn u on u.turn_id=a.id
+                 where (a.status='queued' or (a.status='waiting' and json_extract(m.negative_proof,'$.due')<=?1))
+                 and m.delivery_state='queued' and u.provider_turn is null and u.state=a.status
+                 and c.control_rev=(select max(control_rev) from control where project_id=a.project) and c.paused=0
+                 order by created limit 1",
+                [wake],
+                |r| Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                )),
+            ).optional()?;
+            if let Some((key, provider, model, q, valid, stage, expected)) = next {
                 let tx = self.db.transaction()?;
                 if !valid {
                     mark(&tx, &key, "cancelled", "原任务修订已变，未发送")?;
                     tx.commit()?;
                     return Ok(());
                 }
-                let digest = match policy::check(&tx, &key, "queued", None) {
+                let digest = match policy::check(&tx, &key, &stage, expected.as_deref()) {
                     Ok(value) => value,
                     Err(e) => {
                         mark(&tx, &key, "cancelled", &e.to_string())?;
@@ -509,6 +582,11 @@ impl App {
                         return Ok(());
                     }
                 };
+                if stage == "waiting" && provider == "claude" && !accounts::claude::enabled() {
+                    mark(&tx, &key, "cancelled", accounts::claude::LOGIN)?;
+                    tx.commit()?;
+                    return Ok(());
+                }
                 if let Some(reason) = e3::blocked(&tx, &self.root, &provider, &model, &key)? {
                     mark(&tx, &key, "cancelled", &reason)?;
                     tx.execute("update message set negative_proof=? where message_id=? and delivery_state='cancelled'",params![reason,key])?;
@@ -665,14 +743,124 @@ mod tests {
             app.call(&pending).unwrap_err().to_string(),
             accounts::dispatch::LOGIN
         );
-        fs::remove_file(changed)?;
+        fs::remove_file(&changed)?;
         accounts::sign_in(&root.0, &stop)?;
+        let mut wait = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":"resume"},"request":id(),"preview":app.owner});
+        let ticket = app.call(&wait)?["ticket"].clone();
+        wait.as_object_mut().unwrap().remove("preview");
+        wait["ticket"] = ticket;
+        let result = app.call(&wait)?;
+        let history =
+            json!({"project":p,"cmd":"history","body":{"id":task,"request":wait["request"]}});
+        let drain = |app: &mut App| -> Result<()> {
+            app.pump()?;
+            let start = Instant::now();
+            while app.runner.is_some() && start.elapsed() < Duration::from_secs(8) {
+                thread::sleep(Duration::from_millis(15));
+                app.pump()?;
+            }
+            assert!(app.runner.is_none());
+            Ok(())
+        };
+        drain(&mut app)?;
+        let row = app.call(&history)?[0].clone();
+        assert_eq!(row["status"], "waiting");
+        assert!(row["resetAt"].as_i64().unwrap() > now() + 60_000);
+        drop(app);
+        let mut app = App::open(root.0.clone())?;
+        app.pump()?;
+        assert!(app.runner.is_none());
+        assert_eq!(app.call(&history)?[0], row);
+        let mut retry = json!({"project":p,"cmd":"checkQuota","request":id(),"body":{"id":result["id"],"request":id(),"resetAt":row["resetAt"]}});
+        assert!(app.call(&retry).is_err());
+        retry["body"]["request"] = wait["request"].clone();
+        fs::write(root.0.join("restored"), "")?;
+        app.call(&retry)?;
+        drain(&mut app)?;
+        assert_eq!(app.call(&history)?[0]["delivery"], "completed");
+        app.call(&retry)?;
+        wait["preview"] = json!(app.owner);
+        assert_eq!(app.call(&wait)?["cached"]["id"], result["id"]);
+        let count: i64 = app.db.query_row(
+            "select count(*) from decision_use where receipt_id=?",
+            [result["receipt"].as_str()],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 1);
+        for case in [
+            "cancel", "revoked", "expired", "cost", "account", "model", "auto",
+        ] {
+            fs::remove_file(root.0.join("restored"))?;
+            wait["request"] = json!(id());
+            let ticket = app.call(&wait)?["ticket"].clone();
+            wait.as_object_mut().unwrap().remove("preview");
+            wait["ticket"] = ticket;
+            let key = app.call(&wait)?["id"].as_str().unwrap().to_owned();
+            wait["preview"] = json!(app.owner);
+            drain(&mut app)?;
+            let history =
+                json!({"project":p,"cmd":"history","body":{"id":task,"request":wait["request"]}});
+            let row = app.call(&history)?[0].clone();
+            let reset = row["resetAt"].as_i64().unwrap();
+            app.pump_at(reset - 1)?;
+            assert!(app.runner.is_none());
+            fs::write(root.0.join("restored"), "")?;
+            match case {
+                "cancel" => {
+                    app.call(
+                        &json!({"project":p,"cmd":"interrupt","request":id(),"body":{"id":key}}),
+                    )?;
+                }
+                "revoked" => policy::revoke(&app.db, &key)?,
+                "expired" => {
+                    app.db
+                        .execute("update [grant] set expires_at=0 where target=?", [&key])?;
+                }
+                "model" => {
+                    app.db.execute(
+                        "update model set requested='fixture' where binding_id=?",
+                        [&key],
+                    )?;
+                }
+                "cost" => fs::write(root.0.join("no-cost-proof"), "")?,
+                "account" => {
+                    fs::write(&changed, "")?;
+                    accounts::sign_in(&root.0, &stop)?;
+                }
+                _ => {}
+            }
+            app.pump_at(reset)?;
+            drain(&mut app)?;
+            let after = app.call(&history)?[0].clone();
+            assert_eq!(
+                after["delivery"],
+                if case == "auto" {
+                    "completed"
+                } else {
+                    "cancelled"
+                },
+                "{case}"
+            );
+            assert!(after["turn"].is_null() || case == "auto");
+            if case == "cost" {
+                assert_eq!(after["blockedReason"], accounts::dispatch::COST);
+                fs::remove_file(root.0.join("no-cost-proof"))?;
+            }
+            if case == "account" {
+                assert_eq!(after["blockedReason"], accounts::dispatch::LOGIN);
+                fs::remove_file(&changed)?;
+                accounts::sign_in(&root.0, &stop)?;
+            }
+            assert!(app.call(&json!({"project":p,"cmd":"checkQuota","request":id(),"body":{"id":key,"request":wait["request"],"resetAt":reset}})).is_err());
+        }
+        app.pump()?;
+        assert!(app.runner.is_none());
         for (model, status) in [
             ("fixture", "completed"),
             ("no-provider", "cancelled"),
             ("foreign-thread", "cancelled"),
             ("drift", "cancelled"),
-            ("empty-quota", "cancelled"),
+            ("empty-quota", "waiting"),
             ("window-change", "cancelled"),
             ("mixed-limits", "cancelled"),
             ("late-limits", "cancelled"),
@@ -703,7 +891,23 @@ mod tests {
                         r.get(0)
                     })?;
             assert_eq!(state, status, "{model}");
-            assert_eq!(dir.join("sent").exists(), status != "cancelled", "{model}");
+            assert_eq!(
+                dir.join("sent").exists(),
+                !matches!(status, "waiting" | "cancelled"),
+                "{model}"
+            );
+            if status == "waiting" {
+                let row = app.call(
+                    &json!({"cmd":"history","project":p,"body":{"id":task,"request":v["request"]}}),
+                )?;
+                assert_eq!(row[0]["delivery"], "queued");
+                assert!(
+                    row[0]["blockedReason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("用量窗口")
+                );
+            }
             if status == "cancelled" {
                 let delivery: String = app.db.query_row(
                     "select delivery_state from message where message_id=?",
@@ -731,8 +935,13 @@ mod tests {
         for (model, state) in [
             ("fixture", "completed"),
             ("uncapped", "cancelled"),
+            ("resume", "queued"),
+            ("empty-quota", "queued"),
             ("disconnect", "unknown"),
         ] {
+            if model == "resume" {
+                fs::remove_file(root.0.join("restored"))?;
+            }
             let mut call = |cmd: &str, body: V| {
                 app.call(&json!({"project":p,"cmd":cmd,"request":id(),"body":body}))
             };
@@ -745,10 +954,8 @@ mod tests {
                 "stagePart",
                 json!({"session":session,"kind":"text","data":"合成输入"}),
             )?;
-            let msg = call(
-                "queueMessage",
-                json!({"session":session,"parts":[part["id"]]}),
-            )?;
+            let original = id();
+            let msg=app.call(&json!({"project":p,"cmd":"queueMessage","body":{"session":session,"parts":[part["id"]]},"request":original}))?;
             let mut v = json!({"project":p,"cmd":"dispatchMessage","request":id(),"preview":app.owner,"body":{"session":session,"id":msg["id"],"revision":1}});
             let ticket = app.call(&v)?["ticket"].clone();
             v.as_object_mut().unwrap().remove("preview");
@@ -765,6 +972,26 @@ mod tests {
                 |r| r.get(0),
             )?;
             assert_eq!(delivery, state, "{model}");
+            if state == "queued" {
+                let receipt=app.call(&json!({"project":p,"cmd":"messageReceipt","body":{"session":session,"request":original}}))?;
+                assert!(receipt["resetAt"].as_i64().unwrap() > now());
+                assert!(app.call(&json!({"project":p,"cmd":"dispatchMessage","request":id(),"body":v["body"]})).is_err());
+                if model == "resume" {
+                    fs::write(root.0.join("restored"), "")?;
+                    v["request"] = json!(id());
+                    v["preview"] = json!(app.owner);
+                    v["ticket"] = app.call(&v)?["ticket"].clone();
+                    v.as_object_mut().unwrap().remove("preview");
+                    app.call(&v)?;
+                    drain(&mut app)?;
+                    let receipt=app.call(&json!({"project":p,"cmd":"messageReceipt","body":{"session":session,"request":original}}))?;
+                    assert_eq!(receipt["state"], "completed");
+                    continue;
+                }
+                app.call(
+                    &json!({"project":p,"cmd":"cancelMessage","body":v["body"],"request":id()}),
+                )?;
+            }
         }
         drop(app);
         let mut again = App::open(root.0.clone())?;
@@ -776,7 +1003,7 @@ mod tests {
                 .filter(|d| d.path().join("sent").exists())
                 .inspect(|d| assert_eq!(fs::read(d.path().join("sent")).unwrap(), b"1"))
                 .count(),
-            5 // 分析两次成功、直发一次成功，两条路径各一次断流。
+            8 // 分析四次成功、直发两次成功，两条路径各一次断流。
         );
         Ok(())
     }
@@ -800,6 +1027,17 @@ mod tests {
             v["ticket"] = ticket;
             app.call(&v)
         };
+        // 一端等待不占用八个活动名额，也不能阻塞另一端。
+        for _ in 0..8 {
+            let entry = ask(&mut app, "claude")?;
+            let key = entry["id"].as_str().unwrap();
+            let digest = policy::check(&app.db, key, "queued", None)?;
+            mark(&app.db, key, "sending", "模拟预检")?;
+            pause_quota(&app.db, key, &digest, now() + 60000)?;
+        }
+        let other = ask(&mut app, "codex")?;
+        assert!(policy::check(&app.db, other["id"].as_str().unwrap(), "queued", None).is_ok());
+        app.call(&json!({"project":p,"cmd":"interrupt","request":id(),"body":{"id":other["id"]}}))?;
         for provider in ["claude", "codex"] {
             for change in [
                 "revoked_at=1",
