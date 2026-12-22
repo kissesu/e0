@@ -1394,7 +1394,7 @@ test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 600
   await click('分析任务')
   await page.getByPlaceholder('要发送给模型的内容').waitFor()
   for (const [provider, model, count] of [
-    ['codex', 'uncapped', 0],
+    ['codex', 'missing-window', 0],
     ['codex', 'fixture', 1],
     ['claude', 'fixture', 2],
   ]) {
@@ -1404,7 +1404,7 @@ test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 600
     await click('提交分析')
     const receipt = page
       .locator('article[data-event^="analysis-"]', { hasText: provider + ' · ' })
-      .filter({ hasText: count ? '已完成' : '零额外费用上限' })
+      .filter({ hasText: count ? '已完成' : '用量窗口缺失' })
     await receipt.first().waitFor()
     assert.match(await receipt.first().innerText(), /入队收据/)
     assert.equal(sent().length, count)

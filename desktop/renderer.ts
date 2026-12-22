@@ -2750,7 +2750,7 @@ function appLoginLines(a?: AccountStatus | null) {
     'Rota · ChatGPT ' + login(a),
     '主窗口 · ' + describeWindow(a.primary),
     '次窗口 · ' + describeWindow(a.secondary),
-    '登录完成，发送权限和费用条件仍需单独核实。订阅已含额度与额外付费状态未核实，缺证不发送。',
+    '登录完成，发送仍需本人授权。发送前会复核账号和额度，可能消耗积分。不会切换到 API Key。',
   ]
 }
 loginButton.onclick = async () => {

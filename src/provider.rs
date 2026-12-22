@@ -226,15 +226,15 @@ pub fn codex(
                         return Err("线程模型不一致".into());
                     }
                     thread = field(&r["thread"], "id", 200)?.to_owned();
-                    let proof = if let Some(d) = req.dispatch {
-                        let deadline = d.verify(&mut reader, &mut input, req.model)?;
+                    let verified = if let Some(d) = req.dispatch {
+                        let deadline = d.verify(&mut reader, &mut input, &thread)?;
                         d.current(deadline)?;
                         Some((d, deadline))
                     } else {
                         None
                     };
                     permit.take().ok_or("未取得发送许可")?()?;
-                    if let Some((d, deadline)) = proof {
+                    if let Some((d, deadline)) = verified {
                         d.current(deadline)?;
                     }
                     write_frame(

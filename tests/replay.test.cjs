@@ -583,7 +583,7 @@ test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响�
   })
   await sixth
   const current = run('accountText.textContent')
-  assert.match(current, /Rota .*plus[\s\S]*已用 42%[\s\S]*已含额度与额外付费状态未核实/)
+  assert.match(current, /Rota .*plus[\s\S]*已用 42%[\s\S]*发送前会复核账号和额度/)
   assert.match(current, /终端 Codex .*pro.*不用于 Rota 派发[\s\S]*已用 87%/)
   assert.doesNotMatch(current, /剩余 1|额外用量关闭|模拟证明有效至/)
 })
@@ -613,7 +613,10 @@ test('R4 换项目、取消登录时不接收旧账号，不触发派发', async
   const third = run('loginButton.onclick()')
   replies[2].resolve({ login: true, plan: 'plus' })
   await third
-  assert.match(run('accountText.textContent'), /plus.*[\s\S]+费用条件仍需单独核实/)
+  assert.match(
+    run('accountText.textContent'),
+    /plus.*[\s\S]+发送仍需本人授权.*可能消耗积分.*不会切换到 API Key/,
+  )
 })
 
 test('订阅等待显示本地恢复时间，核验携带原请求，旧项目按钮失效', async () => {

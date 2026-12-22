@@ -1,12 +1,11 @@
-// 账号指纹只在宿主内使用。真实费用上限尚无证明源，模拟证明只来自临时脚本管道。
+// 账号指纹只在宿主内使用。隔离替身与预览共用同一套交接检查。
 use super::*;
 
 pub const LOGIN: &str = "Codex 未发送。请在设置中登录或更换 ChatGPT 账号，核对 Rota 身份后重新确认。已禁止 API Key 回退，不使用 OPENAI_API_KEY。";
 pub const PROVIDER: &str =
     "Codex 未发送。模型供应商缺失或不一致，请核对官方程序及所选模型后重新确认。";
-pub const COST: &str =
-    "Codex 未发送。缺少本轮零额外费用上限和禁止扣除付费积分的可信证明，已禁止 API Key 回退。";
-const LIMIT: &str = "Codex 未发送。订阅用量窗口缺失、已过期、已变化或额度不足，未核实零额外费用上限。请在设置查询额度，恢复后重新确认。";
+const LIMIT: &str =
+    "Codex 未发送。订阅用量窗口缺失、已过期、已变化或额度不足。请在设置查询额度，恢复后重新确认。";
 
 // 只在身份和两档窗口都可核实时报告耗尽。恢复时间统一为毫秒。
 const FULL: &str = "订阅用量窗口已耗尽，未发送。预计恢复时间（毫秒）";
@@ -22,7 +21,6 @@ pub fn blocked(reason: &str) -> bool {
             reason,
             LOGIN
                 | LIMIT
-                | COST
                 | PROVIDER
                 | claude::LOGIN
                 | claude::RUNTIME
@@ -97,14 +95,12 @@ pub(super) fn codex_limits(result: &V) -> Result<&V> {
 pub struct Dispatch {
     root: PathBuf,
     account: String,
-    mock: bool,
 }
 impl Dispatch {
     pub fn subscription(root: &Path, account: String) -> Self {
         Self {
             root: root.into(),
             account,
-            mock: true,
         }
     }
     pub fn check_claude(&self, model: &str, ready: &V) -> Result<()> {
@@ -112,15 +108,11 @@ impl Dispatch {
     }
 
     pub fn prepare(db: &Db, root: &Path, turn: &str) -> Result<(Self, Command)> {
-        let mock = env::args().nth(2).as_deref() != Some("--preview");
-        let mut cmd = if mock {
-            let mut c = provider::command("codex", "", "")?;
-            fixture(Path::new(c.get_program()), root, "codex")?;
-            c.env_clear().env("PATH", "/usr/bin:/bin");
-            c
-        } else {
-            program("codex")?
-        };
+        let mut cmd = provider::command("codex", "", "")?;
+        if env::args().nth(2).as_deref() != Some("--preview") {
+            fixture(Path::new(cmd.get_program()), root, "codex")?;
+        }
+        cmd.env_clear().env("PATH", "/usr/bin:/bin");
         let account = pin(root).ok_or(LOGIN)?;
         if !db.prepare("select 1 from blob where blob_id=? and owner_ref=? and kind='codex-identity' and digest=?")?.exists(params![format!("codex:{turn}"),turn,hash(format!("{turn}:{account}"))])? {
             return Err(LOGIN.into());
@@ -154,7 +146,6 @@ impl Dispatch {
             Self {
                 root: root.into(),
                 account,
-                mock,
             },
             cmd,
         ))
@@ -164,13 +155,25 @@ impl Dispatch {
         &self,
         reader: &mut impl BufRead,
         input: &mut impl Write,
-        model: &str,
+        thread: &str,
     ) -> Result<i64> {
         let start = now();
+        let mut started = false;
         let mut rpc = |method: &str, params: V| -> Result<V> {
             let key = id();
             provider::write_frame(input, json!({"method":method,"id":key,"params":params}))?;
             let mut v = provider::frame(reader)?;
+            // 线程启动通知可能排在首个账号响应前，不能把通知当作 RPC 回执。
+            if !started
+                && v["method"] == "thread/started"
+                && v.get("id").is_none()
+                && v.get("error").is_none()
+                && v.get("result").is_none()
+                && v["params"]["thread"]["id"] == thread
+            {
+                started = true;
+                v = provider::frame(reader)?;
+            }
             if v["id"] != key
                 || v.get("method").is_some()
                 || v.get("error").is_some()
@@ -212,22 +215,6 @@ impl Dispatch {
         if !limits["rateLimitReachedType"].is_null() {
             return Err(LIMIT.into());
         }
-        if !self.mock {
-            return Err(COST.into());
-        }
-        let proof = rpc("fixture/subscription", json!({"model":model})).map_err(|_| COST)?;
-        if proof["model"] != model
-            || proof["account"] != *a
-            || proof["limits"] != *limits
-            || proof["extraCostCeiling"] != 0
-            || proof["paidFallback"] != false
-            || proof["useCredits"] != false
-            || !proof["issued"]
-                .as_i64()
-                .is_some_and(|v| v >= start && v <= now())
-        {
-            return Err(COST.into());
-        }
         let latest = rpc("account/rateLimits/read", json!({})).map_err(|_| LIMIT)?;
         if codex_limits(&latest)? != limits {
             return Err(LIMIT.into());
@@ -236,14 +223,14 @@ impl Dispatch {
         if last["account"] != *a {
             return Err(LOGIN.into());
         }
-        Ok(deadline.min(proof["expires"].as_i64().ok_or(COST)?))
+        Ok(deadline)
     }
     pub fn current(&self, deadline: i64) -> Result<()> {
         if pin(&self.root).as_ref() != Some(&self.account) {
             return Err(LOGIN.into());
         }
         if now() >= deadline {
-            return Err(COST.into());
+            return Err(LIMIT.into());
         }
         Ok(())
     }

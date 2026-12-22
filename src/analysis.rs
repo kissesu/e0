@@ -704,6 +704,8 @@ mod tests {
                 .arg(&root.0)
                 .status()?;
             assert!(made.success());
+            // 仅依赖登录后保存的绑定，不能使用夹具旁的预置身份。
+            fs::remove_file(root.0.join("codex.identity"))?;
             let status = std::process::Command::new(env::current_exe()?)
                 .args([
                     "--exact",
@@ -801,7 +803,7 @@ mod tests {
         )?;
         assert_eq!(count, 1);
         for case in [
-            "cancel", "revoked", "expired", "cost", "account", "model", "auto",
+            "cancel", "revoked", "expired", "window", "account", "model", "auto",
         ] {
             fs::remove_file(root.0.join("restored"))?;
             wait["request"] = json!(id());
@@ -835,7 +837,7 @@ mod tests {
                         [&key],
                     )?;
                 }
-                "cost" => fs::write(root.0.join("no-cost-proof"), "")?,
+                "window" => fs::write(root.0.join("missing-window"), "")?,
                 "account" => {
                     fs::write(&changed, "")?;
                     accounts::sign_in(&root.0, &stop)?;
@@ -855,9 +857,14 @@ mod tests {
                 "{case}"
             );
             assert!(after["turn"].is_null() || case == "auto");
-            if case == "cost" {
-                assert_eq!(after["blockedReason"], accounts::dispatch::COST);
-                fs::remove_file(root.0.join("no-cost-proof"))?;
+            if case == "window" {
+                assert!(
+                    after["blockedReason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("用量窗口")
+                );
+                fs::remove_file(root.0.join("missing-window"))?;
             }
             if case == "account" {
                 assert_eq!(after["blockedReason"], accounts::dispatch::LOGIN);
@@ -872,17 +879,18 @@ mod tests {
             ("fixture", "completed"),
             ("no-provider", "cancelled"),
             ("foreign-thread", "cancelled"),
+            ("wrong-notice", "cancelled"),
             ("drift", "cancelled"),
             ("empty-quota", "waiting"),
             ("window-change", "cancelled"),
             ("mixed-limits", "cancelled"),
             ("late-limits", "cancelled"),
             ("matched-limits", "completed"),
-            ("paid", "cancelled"),
-            ("uncapped", "cancelled"),
+            ("api-key", "cancelled"),
+            ("uncapped", "completed"),
             ("expired", "cancelled"),
-            ("credits", "cancelled"),
-            ("different", "cancelled"),
+            ("missing-window", "cancelled"),
+            ("different-plan", "cancelled"),
             ("disconnect", "interrupted"),
         ] {
             let mut v = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":model},"request":id(),"preview":app.owner});
@@ -904,6 +912,14 @@ mod tests {
                         r.get(0)
                     })?;
             assert_eq!(state, status, "{model}");
+            if status == "completed" {
+                let answer: String = app.db.query_row(
+                    "select answer from analysis_run join turn on turn_id=id where id=? and final_id is not null",
+                    [key],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(answer, "最终回复");
+            }
             assert_eq!(
                 dir.join("sent").exists(),
                 !matches!(status, "waiting" | "cancelled"),
@@ -936,10 +952,8 @@ mod tests {
                 assert!(
                     proof.contains(match model {
                         "no-provider" | "foreign-thread" => "模型供应商",
-                        "drift" => "登录或更换",
-                        "empty-quota" | "window-change" | "mixed-limits" | "late-limits" =>
-                            "用量窗口",
-                        _ => "零额外费用",
+                        "drift" | "api-key" | "wrong-notice" => "登录或更换",
+                        _ => "用量窗口",
                     }),
                     "{model} {proof}"
                 );
@@ -947,7 +961,7 @@ mod tests {
         }
         for (model, state) in [
             ("fixture", "completed"),
-            ("uncapped", "cancelled"),
+            ("uncapped", "completed"),
             ("resume", "queued"),
             ("empty-quota", "queued"),
             ("disconnect", "unknown"),
@@ -1016,7 +1030,7 @@ mod tests {
                 .filter(|d| d.path().join("sent").exists())
                 .inspect(|d| assert_eq!(fs::read(d.path().join("sent")).unwrap(), b"1"))
                 .count(),
-            8 // 分析四次成功、直发两次成功，两条路径各一次断流。
+            10 // 分析五次成功、直发三次成功，两条路径各一次断流。
         );
         Ok(())
     }

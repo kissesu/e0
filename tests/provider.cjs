@@ -123,7 +123,7 @@ else:
     account=dict(type='chatgpt',email='mock@invalid',planType='plus',accountId='offline')
     reads=0
     reset=int(time.time())+900
-    verified=False
+    limit_reads=0
     assert args[0]=='app-server' and 'stdio://' in args
     for line in sys.stdin:
         m=json.loads(line)
@@ -131,31 +131,28 @@ else:
         if i==1:
             send(id=1,result=dict(userAgent='codex_cli_rs/mock'))
         elif m.get('method')=='account/read':
+            assert (reads,limit_reads) in [(0,0),(1,2)]
             reads+=1
+            if model=='api-key': account=dict(type='apiKey')
             if model=='drift' and reads>1: account['accountId']='other'
             send(id=i,result=dict(account=account))
         elif m.get('method')=='account/rateLimits/read':
+            assert reads==1
+            limit_reads+=1
             w=dict(usedPercent=100 if model=='empty-quota' or (model=='resume' and not os.path.exists('../restored')) else 20,windowDurationMins=300,resetsAt=reset)
             limits=dict(limitId='codex',planType='plus',primary=w,secondary=dict(w,windowDurationMins=10080))
             if model=='resume':
                 limits['primary']['resetsAt']=reset-855
                 limits['secondary']['resetsAt']=reset-810
-            if verified and model=="window-change": limits["secondary"]["usedPercent"]=100
+            if model=='missing-window' or os.path.exists('../missing-window'): del limits['secondary']
+            if model=='different-plan': limits['planType']='team'
+            if model=='expired': limits['primary']['resetsAt']=reset-901
+            if limit_reads==2 and model=="window-change": limits["secondary"]["usedPercent"]=100
             result=dict(rateLimits=limits)
-            if model=='mixed-limits' or (verified and model=='late-limits'):
+            if model=='mixed-limits' or (limit_reads==2 and model=='late-limits'):
                 result['rateLimitsByLimitId']=dict(codex=dict(limits,primary=dict(w,usedPercent=100)))
             if model=='matched-limits': result['rateLimitsByLimitId']=dict(codex=limits)
             send(id=i,result=result)
-        elif m.get('method')=='fixture/subscription':
-            now=int(time.time()*1000)
-            proof=dict(account=account,limits=limits,model=model,issued=now,expires=now+4000,extraCostCeiling=0,paidFallback=False,useCredits=False)
-            if model=='uncapped' or os.path.exists('../no-cost-proof'): del proof['extraCostCeiling']
-            if model=='paid': proof['paidFallback']=True
-            if model=='credits': proof['useCredits']=True
-            if model=='expired': proof['expires']=now-1
-            if model=='different': proof['model']='other'
-            verified=True
-            send(id=i,result=proof)
         elif i==2:
             p=m['params']
             assert p['ephemeral'] and p['sandbox']=='read-only' and not p['config']['features']['shell_tool']
@@ -168,8 +165,10 @@ else:
             result=dict(thread=thread,model='other' if model=='wrong' else model)
             if model!='no-provider': result['modelProvider']='openai'
             send(id=2,result=result)
+            if model!='uncapped':
+                send(method='thread/started',params=dict(thread=dict(id='other' if model=='wrong-notice' else 't')))
         elif i==3:
-            assert verified and reads==2
+            assert limit_reads==reads==2 and m['method']=='turn/start'
             with open('sent','a') as marker: marker.write('1')
             if model=='disconnect': break
             assert m['params']['input'][0]['text'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not managed or not model.startswith('review-')
@@ -211,6 +210,8 @@ else:
                 send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text=reply)))
             send(method='turn/completed',params=dict(p,turn=dict(id='else' if model=='foreign' else 'r',status='completed')))
             break
+        elif m.get('method')!='initialized':
+            raise AssertionError('非预期请求')
 `,
     { mode: 0o700 },
   )

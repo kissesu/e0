@@ -426,12 +426,12 @@ fn managed_roundtrip() -> Result<()> {
         "failure",
         "revoked",
         "startup",
-        "uncapped",
+        "missing-window",
         "drift",
         "restart",
         "idle",
     ] {
-        if provider != "codex" && matches!(model, "uncapped" | "drift") {
+        if provider != "codex" && matches!(model, "missing-window" | "drift") {
             continue;
         }
         eprintln!("演练 {provider} {model}");
@@ -559,7 +559,7 @@ fn managed_roundtrip() -> Result<()> {
         assert_eq!(
             last,
             match model {
-                "uncapped" | "drift" => "blocked",
+                "missing-window" | "drift" => "blocked",
                 "startup" => "unknown",
                 "fixture" => "final",
                 _ => "interrupted",
@@ -586,7 +586,7 @@ fn managed_roundtrip() -> Result<()> {
             detail["phase"],
             match model {
                 "fixture" => "completed",
-                "uncapped" | "drift" => "cancelled",
+                "missing-window" | "drift" => "cancelled",
                 "startup" => "unknown",
                 _ => "reconciling",
             }
