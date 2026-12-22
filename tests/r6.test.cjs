@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto')
 const { temp, start } = require('./client.cjs')
 const { fixture } = require('./provider.cjs')
 
-async function setup(t) {
+async function setup(t, personal = false) {
   const root = temp(),
     tools = temp()
   t.after(() => {
@@ -18,7 +18,7 @@ async function setup(t) {
     env: {
       TMPDIR: require('node:os').tmpdir(),
       HOME: root,
-      ROTA_TEST_CLAUDE_SUBSCRIPTION: '1',
+      ...(personal ? { ROTA_TEST_CLAUDE_NATIVE: '1' } : { ROTA_TEST_CLAUDE_SUBSCRIPTION: '1' }),
       ANTHROPIC_AUTH_TOKEN: 'synthetic',
     },
   }
@@ -125,10 +125,27 @@ test('Claude 订阅在初始化后核对本人身份，恢复后只交接一次'
   assert.deepEqual(sent(), ['session-' + result.id])
 })
 
-test('Claude SDK 窗口耗尽跨重启保留，恢复后原号仅一次正文', async (t) => {
-  const { c, p, body, proof, root, tools, runtime } = await setup(t)
+test('R9 本人登录换号与撤权使旧确认失效，SDK 不接收正文', async (t) => {
+  const { c, body, root } = await setup(t, true)
+  const status = await c.run('accounts', { ticket: randomUUID() })
+  assert.match(status.claude.binding, /^[0-9a-f]{12}$/)
+  assert.ok(!JSON.stringify(status).includes('mock@'))
+  for (const flag of ['changed', 'revoked']) {
+    const request = randomUUID()
+    const { ticket } = await c.preview('ask', body, request)
+    fs.writeFileSync(path.join(root, flag), '')
+    await assert.rejects(c.raw('ask', body, request, undefined, { ticket }), /本人账号/)
+    fs.unlinkSync(path.join(root, flag))
+  }
+  assert.ok(!fs.readdirSync(root).some((n) => n.startsWith('session-')))
+})
+
+test('Claude SDK 窗口耗尽跨重启保留，恢复后原号仅一次正文', (t) => resume(t, false))
+test('R9 本人登录不依赖模拟证明，SDK 限额跨重启后原号收发一次', (t) => resume(t, true))
+async function resume(t, personal) {
+  const { c, p, body, proof, root, tools, runtime } = await setup(t, personal)
   body.model = 'resume'
-  proof({ model: body.model })
+  if (!personal) proof({ model: body.model })
   const request = randomUUID()
   const round = await c.run('ask', body, request)
   await c.until((s) => s.feed.some((x) => x.text.includes('用量窗口已耗尽')))
@@ -145,7 +162,7 @@ test('Claude SDK 窗口耗尽跨重启保留，恢复后原号仅一次正文', 
   const [row] = await next.run('history', { id: body.id, request })
   assert.equal(row.status, 'waiting')
   assert.ok(row.resetAt > Date.now())
-  proof({ model: body.model })
+  if (!personal) proof({ model: body.model })
   fs.writeFileSync(path.join(root, 'restored'), '')
   const check = { id: round.id, request, resetAt: row.resetAt }
   const token = randomUUID()
@@ -154,4 +171,4 @@ test('Claude SDK 窗口耗尽跨重启保留，恢复后原号仅一次正文', 
   await next.run('checkQuota', check, token)
   assert.deepEqual(await next.run('ask', body, request), round)
   assert.equal(sent().length, 1)
-})
+}

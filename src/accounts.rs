@@ -14,15 +14,11 @@ use std::{
 
 // 预览窗口只接受订阅内用量。账号查询只提供展示信息，不能充当发送证明。
 pub fn subscription_block(provider: &str) -> Option<&'static str> {
-    if provider == "codex" || env::args().nth(2).as_deref() != Some("--preview") {
+    if matches!(provider, "codex" | "claude") || env::args().nth(2).as_deref() != Some("--preview")
+    {
         return None;
     }
-    Some(match provider {
-        "claude" => {
-            "Claude 未发送。请在本机 Claude Code 核对本人登录，关闭额外用量后在设置重新查询。尚无可信 SDK 资格、额度与零额外费用证明，已禁止 API Key 回退。"
-        }
-        _ => "未知供应商，未发送",
-    })
+    Some("未知供应商，未发送")
 }
 
 type Reply = mpsc::SyncSender<(UnixStream, V)>;
@@ -49,14 +45,14 @@ impl Queries {
                     let app = root.join("codex-account").exists().then(|| {
                         scope.spawn(|| bound_status(&root, c, job.deadline).unwrap_or_default())
                     });
-                    let claude = if claude::enabled() {
+                    let claude = if claude::synthetic() {
                         V::Null
                     } else {
                         query("claude", b, job.deadline)
                     };
                     let mut data =
                         json!({"codex":codex.join().unwrap_or_default(),"claude":claude});
-                    if claude::enabled() {
+                    if claude::synthetic() {
                         data.as_object_mut()
                             .unwrap()
                             .extend(claude::status(&root).as_object().unwrap().clone());
@@ -190,7 +186,7 @@ fn run_query(
             exchange_bound(input, output, || json!(id()), pin)
         } else {
             drop(input);
-            read_claude(output)
+            read_claude_bound(output, pin)
         };
         let _ = tx.send(result.ok());
     });
@@ -230,21 +226,34 @@ fn run_query(
 }
 
 const LIMIT: u64 = 65536;
+#[cfg(test)]
 fn read_claude(output: impl Read) -> Result<V> {
+    read_claude_bound(output, None)
+}
+fn read_claude_bound(output: impl Read, pin: Option<mpsc::Sender<String>>) -> Result<V> {
     let mut bytes = Vec::new();
     output.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT {
         return Err("输出超限".into());
     }
     let v: V = serde_json::from_slice(&bytes)?;
-    match (v["loggedIn"].as_bool(), v["authMethod"].as_str()) {
-        (Some(false), None | Some("none")) => Ok(json!({"login":false})),
+    if let Some(tx) = pin {
+        tx.send(claude::native_identity(&v)?)?;
+    }
+    let mut status = match (v["loggedIn"].as_bool(), v["authMethod"].as_str()) {
+        (Some(false), None | Some("none")) => json!({"login":false}),
         (
             Some(true),
             Some("claude.ai" | "console" | "api_key" | "bedrock" | "vertex" | "foundry"),
-        ) => Ok(json!({"login":true,"method":v["authMethod"],"plan":plan(&v["subscriptionType"])})),
-        _ => Err("无法确认登录类型".into()),
+        ) => json!({"login":true,"method":v["authMethod"],"plan":plan(&v["subscriptionType"])}),
+        _ => return Err("无法确认登录类型".into()),
+    };
+    if claude::native()
+        && let Ok(account) = claude::native_identity(&v)
+    {
+        status["binding"] = json!(&account[..12]);
     }
+    Ok(status)
 }
 fn plan(v: &V) -> Option<&str> {
     v.as_str().filter(|s| {

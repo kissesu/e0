@@ -586,6 +586,12 @@ test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响�
   assert.match(current, /Rota .*plus[\s\S]*已用 42%[\s\S]*发送前会复核账号和额度/)
   assert.match(current, /终端 Codex .*pro.*不用于 Rota 派发[\s\S]*已用 87%/)
   assert.doesNotMatch(current, /剩余 1|额外用量关闭|模拟证明有效至/)
+  const native = run('accountButton.onclick()')
+  replies[6].resolve({
+    claude: { login: true, method: 'claude.ai', plan: 'max', binding: '123456789abc' },
+  })
+  await native
+  assert.match(run('accountText.textContent'), /本人账号标识 123456789abc.*SDK 复核账号与额度/)
 })
 
 test('R4 换项目、取消登录时不接收旧账号，不触发派发', async () => {

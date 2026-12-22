@@ -2714,6 +2714,7 @@ type Preferences = {
 const panel = el<HTMLDialogElement>('preferences')
 type AccountWindow = { used: number | null; minutes: number | null; reset: number | null }
 type AccountStatus = {
+  binding?: string
   login: boolean
   plan?: string
   method?: string
@@ -2808,7 +2809,9 @@ accountButton.onclick = async () => {
       '次窗口 · ' + describeWindow(codex?.secondary),
       'Claude 本机 ' + login(claude) + (claude?.method ? ' · ' + claude.method : ''),
       claudeCheck ??
-        'SDK 资格、订阅余额、额外用量与有效期未核实。请在本人 Claude Code 核对登录与方案，关闭额外用量后重新查询。缺少可信证明时不发送。',
+        (claude?.binding
+          ? '本人账号标识 ' + claude.binding + ' · 发送前由 SDK 复核账号与额度。请关闭额外用量。'
+          : 'SDK 资格未确认。请在原版 Claude Code 登录本人 Pro 或 Max 账号，关闭额外用量后重新查询。'),
       ...(claudeExpires ? ['模拟证明有效至 ' + new Date(claudeExpires).toLocaleString()] : []),
     ].join('\n')
   } catch {

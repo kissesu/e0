@@ -53,13 +53,24 @@ if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
         else: raise AssertionError(method)
         send(id=m['id'],result=result)
     sys.exit()
-assert os.getcwd() == os.path.realpath(os.environ['HOME'])
+personal=subscription and 'CLAUDE_CONFIG_DIR' not in os.environ
+if personal:
+    assert 'ANTHROPIC_API_KEY' not in os.environ
+    if sys.argv[1:]==['auth','status','--json']:
+        if os.path.exists(os.path.join(os.environ['HOME'],'revoked')):
+            send(loggedIn=False,authMethod='none')
+            sys.exit(1)
+        email='other@invalid' if os.path.exists(os.path.join(os.environ['HOME'],'changed')) else 'mock@invalid'
+        send(loggedIn=True,authMethod='claude.ai',subscriptionType='max',apiProvider='firstParty',email=email,orgName='offline')
+        sys.exit()
+    assert os.path.dirname(os.getcwd())==os.path.realpath(os.environ['HOME'])
+else: assert os.getcwd() == os.path.realpath(os.environ['HOME'])
 args=sys.argv[1:]
 if sys.argv[0].endswith('/claude'):
     assert 'OPENAI_API_KEY' not in os.environ and 'ANTHROPIC_AUTH_TOKEN' not in os.environ
     if subscription:
         assert 'ANTHROPIC_API_KEY' not in os.environ and '--bare' not in args
-        assert os.environ['CLAUDE_CONFIG_DIR']==os.environ['HOME']
+        if not personal: assert os.environ['CLAUDE_CONFIG_DIR']==os.environ['HOME']
     else: assert os.environ['ANTHROPIC_API_KEY']=='fixture-not-a-credential' and '--bare' in args
     assert 'ELECTRON_RUN_AS_NODE' not in os.environ
     assert '--tools=' in args and '--strict-mcp-config' in args

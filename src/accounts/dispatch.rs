@@ -25,6 +25,7 @@ pub fn blocked(reason: &str) -> bool {
                 | claude::LOGIN
                 | claude::RUNTIME
                 | claude::SDK
+                | claude::EXTRA
                 | claude::COST
                 | claude::EMPTY
                 | claude::LIMIT
@@ -103,6 +104,13 @@ impl Dispatch {
             account,
         }
     }
+    pub fn check_claude_receipt(&self) -> Result<()> {
+        if claude::native() && claude::current().ok().as_ref() != Some(&self.account) {
+            return Err("Claude 已交接，账号已变化或无法核对，请核查原会话，勿重复发送".into());
+        }
+        Ok(())
+    }
+
     pub fn check_claude(&self, model: &str, ready: &V) -> Result<()> {
         claude::check(&self.root, &self.account, model, ready)
     }

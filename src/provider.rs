@@ -349,6 +349,11 @@ pub fn claude(
         if msg["turn"] != turn {
             return Err("Claude 会话不一致".into());
         }
+        if matches!(msg["kind"].as_str(), Some("invoke" | "final"))
+            && let Some(dispatch) = req.dispatch
+        {
+            dispatch.check_claude_receipt()?;
+        }
         match msg["kind"].as_str() {
             Some("delta") if msg["text"].is_string() => {
                 emit(json!({"kind":"delta","text":msg["text"]}))?

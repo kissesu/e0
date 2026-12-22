@@ -117,7 +117,8 @@ async function run() {
       ) => ({
         used: value?.utilization,
         reset:
-          typeof value?.resets_at === 'string' && /^\d{4}-\d{2}-\d{2}T.*Z$/.test(value.resets_at)
+          typeof value?.resets_at === 'string' &&
+          /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value.resets_at)
             ? Date.parse(value.resets_at)
             : null,
       })

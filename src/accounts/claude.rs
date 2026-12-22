@@ -1,16 +1,34 @@
-// 仅限隔离实例的合成证明。真实登录状态不授予 SDK 或计费许可。
+// 本人登录和隔离证明分开读取，只有 SDK 初始化与当前登录一致才交接。
 use super::*;
 
-pub const LOGIN: &str = "Claude 未发送。请在本机 Claude Code 核对本人账号与方案，回设置重新查询，再确认原问题。已禁止 API Key 回退。";
+pub const LOGIN: &str = "Claude 未发送。请在本机 Claude Code 核对本人账号与方案，关闭额外用量后回设置重新查询，再确认原问题。已禁止 API Key 回退。";
 pub const RUNTIME: &str = "Claude 未发送。缺少 Claude Agent SDK 或 Electron 运行环境，请恢复完整应用包（含 runtime/claude.mjs）后重新确认。";
 pub const SDK: &str = "Claude 未发送。SDK 初始化或资格核验失败，请检查官方 Claude Code、应用内 SDK 桥与订阅资格后重新确认。";
+pub const EXTRA: &str = "Claude 未发送。无法确认额外用量已关闭，请在官方客户端关闭额外用量后重新核对。已禁止 API Key 回退。";
 pub const COST: &str = "Claude 未发送。费用缺报或存在额外用量，请关闭额外用量并核实零费用上限与禁用付费回退后重新确认。已禁止 API Key 回退。";
 pub const EMPTY: &str =
     "Claude 未发送。订阅额度已用尽，恢复时间未知（窗口额度缺报）。请在设置重新查询后确认。";
 pub const LIMIT: &str =
     "Claude 未发送。额度缺报或证明已过期，请等待额度恢复，在设置重新查询并确认。";
 
+pub fn native() -> bool {
+    match env::args().nth(2).as_deref() {
+        Some("--preview") => true,
+        Some("--isolated") => env::var("ROTA_TEST_CLAUDE_NATIVE").as_deref() == Ok("1"),
+        _ => {
+            cfg!(test)
+                && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok("claude")
+                && env::var("ROTA_TEST_CLAUDE_NATIVE").as_deref() == Ok("1")
+        }
+    }
+}
 pub fn enabled() -> bool {
+    native() || synthetic()
+}
+pub fn synthetic() -> bool {
+    if native() {
+        return false;
+    }
     (env::args().nth(2).as_deref() == Some("--isolated")
         || cfg!(test) && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok("claude"))
         && env::var("ROTA_TEST_CLAUDE_SUBSCRIPTION").as_deref() == Ok("1")
@@ -40,7 +58,51 @@ fn identity(v: &V) -> Result<String> {
     Ok(hash(a.to_string()))
 }
 
+fn fingerprint(a: &V, org: &str) -> Result<String> {
+    let email = field(a, "email", 256)?;
+    let organization = field(a, org, 256)?;
+    let plan = field(a, "subscriptionType", 32)?;
+    if !matches!(plan, "pro" | "max") {
+        return Err(LOGIN.into());
+    }
+    Ok(hash(json!([email, organization, plan]).to_string()))
+}
+
+fn no_key(a: &V) -> bool {
+    a["apiKeySource"].is_null() || a["apiKeySource"] == "none"
+}
+
+pub(super) fn native_identity(v: &V) -> Result<String> {
+    if v["loggedIn"] != true
+        || v["authMethod"] != "claude.ai"
+        || v["apiProvider"] != "firstParty"
+        || !no_key(v)
+    {
+        return Err(LOGIN.into());
+    }
+    fingerprint(v, "orgName")
+}
+
+pub(super) fn current() -> Result<String> {
+    let (_cancel, stop) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    run_query(
+        program("claude")?,
+        false,
+        stop,
+        Instant::now() + Duration::from_secs(3),
+        Some(tx),
+    )?;
+    Ok(rx.try_recv()?)
+}
+
 pub fn pin(root: &Path) -> String {
+    if native() {
+        if e3::isolated(root) {
+            return String::new();
+        }
+        return current().unwrap_or_default();
+    }
     read(root).and_then(|v| identity(&v)).unwrap_or_default()
 }
 
@@ -51,12 +113,17 @@ pub fn bind(db: &Db, p: &str, turn: &str, pin: &str) -> Result<()> {
 }
 
 pub fn prepare(db: &Db, root: &Path, turn: &str, model: &str) -> Result<String> {
-    let v = read(root).map_err(|_| COST)?;
-    let account = identity(&v)?;
+    let account = if native() {
+        current().map_err(|_| LOGIN)?
+    } else {
+        let v = read(root).map_err(|_| COST)?;
+        let account = identity(&v)?;
+        verify(&v, &account, model, now())?;
+        account
+    };
     if !db.prepare("select 1 from blob where blob_id=? and owner_ref=? and kind='claude-identity' and digest=?")?.exists(params![format!("claude:{turn}"),turn,hash(format!("{turn}:{account}"))])?{
         return Err(LOGIN.into());
     }
-    verify(&v, &account, model, now())?;
     Ok(account)
 }
 
@@ -90,20 +157,51 @@ pub fn check(root: &Path, account: &str, model: &str, ready: &V) -> Result<()> {
     if ready["kind"] != "ready" {
         return Err(SDK.into());
     }
+    if native() {
+        if current().map_err(|_| LOGIN)? != account {
+            return Err(LOGIN.into());
+        }
+        return check_native(account, ready);
+    }
     let v = read(root).map_err(|_| COST)?;
     if ready["account"] != v["account"] {
         return Err(LOGIN.into());
     }
     let time = now();
     verify(&v, account, model, time)?;
-    if ready["plan"] != v["account"]["subscriptionType"] || ready["available"] != true {
+    windows(ready, time, false)
+}
+
+fn check_native(account: &str, ready: &V) -> Result<()> {
+    let a = &ready["account"];
+    if a["apiProvider"] != "firstParty"
+        || a["tokenSource"] != "claude.ai"
+        || !no_key(a)
+        || fingerprint(a, "organization").map_err(|_| LOGIN)? != account
+    {
+        return Err(LOGIN.into());
+    }
+    windows(ready, now(), true)
+}
+
+fn windows(ready: &V, time: i64, personal: bool) -> Result<()> {
+    if ready["plan"] != ready["account"]["subscriptionType"] || ready["available"] != true {
         return Err(SDK.into());
     }
     if ready["extraUsage"] != false {
-        return Err(COST.into());
+        return Err(if personal { EXTRA } else { COST }.into());
     }
-    // 当前仅支持明确无模型专属窗口的合成方案。
-    if ready["scoped"] != json!([])
+    let mut windows = vec![&ready["primary"], &ready["secondary"]];
+    if personal {
+        if !ready["scoped"].is_null() {
+            windows.extend(ready["scoped"].as_array().ok_or(LIMIT)?);
+        }
+        for key in ["oauth", "opus", "sonnet"] {
+            if !ready[key].is_null() {
+                windows.push(&ready[key]);
+            }
+        }
+    } else if ready["scoped"] != json!([])
         || ["oauth", "opus", "sonnet"]
             .iter()
             .any(|key| !ready[*key].is_null())
@@ -111,8 +209,7 @@ pub fn check(root: &Path, account: &str, model: &str, ready: &V) -> Result<()> {
         return Err(LIMIT.into());
     }
     let mut reset = 0;
-    for key in ["primary", "secondary"] {
-        let w = &ready[key];
+    for w in windows {
         let end = w["reset"].as_i64().ok_or(LIMIT)?;
         if !w["used"]
             .as_f64()
@@ -155,6 +252,83 @@ mod tests {
     fn proof() -> V {
         json!({"provider":"claude","account":{"email":"mock@invalid","organization":"offline","subscriptionType":"max","apiProvider":"firstParty","tokenSource":"claude.ai"},"sdk":true,"model":"fixture","extraUsage":false,"paidFallback":false,"extraCostCeiling":0,"issued":now(),"expires":now()+60000,"remaining":1})
     }
+    #[test]
+    fn r9_native_login() -> Result<()> {
+        if !native() {
+            let root = Temp(env::temp_dir().join(id()));
+            fs::create_dir(&root.0)?;
+            assert!(
+                Command::new("node")
+                    .args([
+                        "-e",
+                        "require('./tests/provider.cjs').fixture(process.argv[1],'claude')"
+                    ])
+                    .arg(&root.0)
+                    .status()?
+                    .success()
+            );
+            assert!(
+                Command::new(env::current_exe()?)
+                    .args(["--exact", "accounts::claude::tests::r9_native_login"])
+                    .env_clear()
+                    .env("TMPDIR", env::temp_dir())
+                    .env("HOME", &root.0)
+                    .env("PATH", &root.0)
+                    .env("ROTA_TEST_PROVIDER", "claude")
+                    .env("ROTA_TEST_CLAUDE_NATIVE", "1")
+                    .env("ANTHROPIC_API_KEY", "synthetic")
+                    .status()?
+                    .success()
+            );
+            return Ok(());
+        }
+        let root = PathBuf::from(env::var_os("HOME").unwrap()).canonicalize()?;
+        assert_eq!(
+            root.parent(),
+            Some(env::temp_dir().canonicalize()?.as_path())
+        );
+        let account = current()?;
+        let (_tx, rx) = mpsc::channel();
+        let status = query("claude", rx, Instant::now() + Duration::from_secs(3));
+        assert_eq!(status["binding"], account[..12]);
+        assert!(!status.to_string().contains("mock@"));
+        let window = json!({"used":12,"reset":now()+60000});
+        let ready = json!({"kind":"ready","account":proof()["account"],"plan":"max","available":true,"extraUsage":false,"primary":window,"secondary":window});
+        check(&root, &account, "fixture", &ready)?;
+        for key in [
+            "organization",
+            "email",
+            "tokenSource",
+            "apiProvider",
+            "apiKeySource",
+            "subscriptionType",
+        ] {
+            let mut bad = ready.clone();
+            bad["account"][key] = json!("other");
+            assert!(check_native(&account, &bad).is_err());
+        }
+        let mut no_api_key = ready.clone();
+        no_api_key["account"]["apiKeySource"] = json!("none");
+        check_native(&account, &no_api_key)?;
+        let mut bad = ready.clone();
+        bad["extraUsage"] = json!(true);
+        assert!(check_native(&account, &bad).is_err());
+        let mut full = ready.clone();
+        full["oauth"] = json!({"used":100,"reset":now()+60000});
+        assert!(
+            dispatch::reset_at(&check_native(&account, &full).unwrap_err().to_string()).is_some()
+        );
+        let dispatch = dispatch::Dispatch::subscription(&root, account.clone());
+        dispatch.check_claude_receipt()?;
+        for flag in ["changed", "revoked"] {
+            fs::write(root.join(flag), "")?;
+            assert!(check(&root, &account, "fixture", &ready).is_err());
+            assert!(dispatch.check_claude_receipt().is_err());
+            fs::remove_file(root.join(flag))?;
+        }
+        check(&root, &account, "fixture", &ready)
+    }
+
     #[test]
     fn subscription_evidence() -> Result<()> {
         let v = proof();

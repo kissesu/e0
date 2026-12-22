@@ -255,10 +255,13 @@ pub(crate) fn spawn(
         };
         let mut c = provider::command(provider, model, mode)?;
         let cli = Path::new(c.get_args().nth(1).ok_or(accounts::claude::SDK)?);
-        accounts::dispatch::fixture(cli, root, "claude").map_err(|_| accounts::claude::SDK)?;
-        c.env_clear()
-            .env("CLAUDE_CONFIG_DIR", dir)
-            .env("ELECTRON_RUN_AS_NODE", "1");
+        if env::args().nth(2).as_deref() != Some("--preview") {
+            accounts::dispatch::fixture(cli, root, "claude").map_err(|_| accounts::claude::SDK)?;
+        }
+        c.env_clear().env("ELECTRON_RUN_AS_NODE", "1");
+        if !accounts::claude::native() {
+            c.env("CLAUDE_CONFIG_DIR", dir);
+        }
         if subscription {
             c.arg("subscription").env("PATH", "/usr/bin:/bin");
         } else {
@@ -270,7 +273,22 @@ pub(crate) fn spawn(
     };
     check()?;
     fs::create_dir(dir)?;
-    command.env("HOME", dir);
+    if provider == "claude" && accounts::claude::native() {
+        let home =
+            PathBuf::from(env::var_os("HOME").ok_or(accounts::claude::LOGIN)?).canonicalize()?;
+        if env::args().nth(2).as_deref() == Some("--isolated")
+            && home
+                != dir
+                    .parent()
+                    .ok_or(accounts::claude::LOGIN)?
+                    .canonicalize()?
+        {
+            return Err(accounts::claude::LOGIN.into());
+        }
+        command.env("HOME", home);
+    } else {
+        command.env("HOME", dir);
+    }
     check()?;
     Ok((
         command
