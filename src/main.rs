@@ -130,10 +130,6 @@ impl App {
                 "insert into policy values('preview',1,'built-in','仅演练仓库',?1,1)",
                 [hash(flow::RULES)],
             )?;
-            tx.execute(
-                "insert into policy values('ordinary',1,'built-in','临时文本',?1,1)",
-                [hash(flow::execution::RULE)],
-            )?;
             tx.commit()?;
         }
         let instance: String = db.query_row("select instance_id from root", [], |r| r.get(0))?;
@@ -236,6 +232,9 @@ impl App {
         if cmd == "evidence" {
             return self.inspect_evidence(p, field(body, "id", 64)?);
         }
+        if cmd == "actions" {
+            return policy::action::read(&self.db, p, body);
+        }
         if cmd == "history" {
             return analysis::history(&self.db, p, field(body, "id", 64)?, body);
         }
@@ -250,6 +249,7 @@ impl App {
                 view["reduceMotion"] = json!(settings::value(&tx, p, "reduceMotion")? == 1);
             }
             if view["partial"] != true {
+                view["guarded"] = json!(policy::intact(&tx)?);
                 view["capacity"] = flow::capacity(
                     &tx,
                     p,
@@ -718,9 +718,9 @@ fn main() -> Result<()> {
                             }
                             Some(
                                 "rewind" | "read" | "repository" | "settings" | "ackBoard"
-                                | "history" | "evidence" | "installation" | "projects" | "draft"
-                                | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
-                                | "setPreference" | "profile" | "forget" | "memoryPolicy"
+                                | "history" | "actions" | "evidence" | "installation" | "projects"
+                                | "draft" | "saveDraft" | "reserveSubmission" | "ackSubmission"
+                                | "note" | "setPreference" | "profile" | "forget" | "memoryPolicy"
                                 | "memorySearch" | "lesson" | "maintenance" | "vision"
                                 | "visionFrame" | "visionStop",
                             ) => {}
@@ -989,7 +989,7 @@ mod recovery_tests {
             assert_eq!(
                 app.db
                     .query_row("pragma user_version", [], |r| r.get::<_, i64>(0))?,
-                5
+                6
             );
             for project in &projects {
                 let state = app.call(&json!({"cmd":"read","project":project,"body":{}}))?;

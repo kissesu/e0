@@ -325,6 +325,8 @@ const commands = new Set([
   'accept',
   'retryCleanup',
   'evidence',
+  'actions',
+  'actionRule',
   'settings',
   'accounts',
   'cancelAccounts',
@@ -352,6 +354,7 @@ const effects = new Map([
   ['accept', '核对样例主线并签收，解除后继等待并检查回收'],
   ['retryCleanup', '重新检查并回收样例工作树'],
   ['reopen', '重新打开任务，后继可能停止或需要重新验证'],
+  ['actionRule', '更改动作许可、命令登记或恢复内置保护规则'],
   ['lesson', '确认项目经验操作'],
   ['forget', '遗忘此项目记忆来源'],
   ['correct', '撤回原偏好并保存纠正内容'],
@@ -569,21 +572,23 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
             ? ['id', 'rev', 'attempt', 'candidate', 'provider', 'model']
             : cmd === 'executeTask'
               ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source', 'citation']
-              : cmd === 'prepareTask'
-                ? ['id', 'rev']
-                : ['pilot', 'pause'].includes(cmd)
-                  ? ['enabled', 'rev']
-                  : cmd === 'ask'
-                    ? ['id', 'rev', 'provider', 'model', 'question']
-                    : cmd === 'reviseQuestion'
-                      ? ['id', 'messageRev', 'question']
-                      : cmd === 'lesson'
-                        ? ['id', 'head', 'op', 'target']
-                        : cmd === 'correct'
-                          ? ['id', 'text']
-                          : cmd === 'forget'
-                            ? ['id', 'kind']
-                            : ['id', 'rev', 'attempt', 'candidate']
+              : cmd === 'actionRule'
+                ? ['op', 'id', 'seq', 'rule']
+                : cmd === 'prepareTask'
+                  ? ['id', 'rev']
+                  : ['pilot', 'pause'].includes(cmd)
+                    ? ['enabled', 'rev']
+                    : cmd === 'ask'
+                      ? ['id', 'rev', 'provider', 'model', 'question']
+                      : cmd === 'reviseQuestion'
+                        ? ['id', 'messageRev', 'question']
+                        : cmd === 'lesson'
+                          ? ['id', 'head', 'op', 'target']
+                          : cmd === 'correct'
+                            ? ['id', 'text']
+                            : cmd === 'forget'
+                              ? ['id', 'kind']
+                              : ['id', 'rev', 'attempt', 'candidate']
     if (Object.keys(body).some((k) => !allowed.includes(k))) throw Error('确认参数无效')
     function checkWindow() {
       if (

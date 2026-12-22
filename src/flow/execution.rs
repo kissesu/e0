@@ -78,7 +78,6 @@ pub(crate) fn inputs(db: &Db, root: &Path, p: &str, b: &V, mut base: String) -> 
 
 pub fn plan(db: &Db, root: &Path, p: &str, b: &V) -> Result<V> {
     policy::require(db)?;
-    if !db.prepare("select 1 from policy where policy_id='ordinary' and revision=1 and enabled=1 and integrity=?")?.exists([hash(RULE)])? {return Err("缺少普通任务执行策略，请核对策略或使用新建隔离实例".into())}
     let t = field(b, "id", 64)?;
     let a = field(b, "attempt", 64)?;
     let (title,scope,acceptance,base):(String,String,String,String)=db.query_row("select title,r.scope,acceptance,w.base_ref from operation o join attempt a using(attempt_id) join revision r using(project_id,task_id,revision) join workspace w using(project_id,attempt_id) where o.project=? and o.task=? and o.attempt_id=? and a.revision=? and o.stage='workspace' and w.state='active'",params![p,t,a,b["rev"].as_i64()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;

@@ -1712,10 +1712,12 @@ mod confirmation_tests {
         app.db.execute("delete from policy", [])?;
         assert!(app.call(&cmd("run", json!({"id":t}))).is_err());
         assert!(jobs(&app.db)?.is_empty());
-        app.db.execute(
-            "insert into policy values('preview',1,'built-in','仅演练仓库',?1,1)",
-            [hash(RULES)],
-        )?;
+        let mut repair = cmd("actionRule", json!({"op":"repair"}));
+        assert!(app.call(&repair).is_err());
+        repair["preview"] = json!(app.owner);
+        repair["ticket"] = app.call(&repair)?["ticket"].clone();
+        repair.as_object_mut().unwrap().remove("preview");
+        app.call(&repair)?;
         app.call(&cmd("run", json!({"id":t})))?;
         let j = jobs(&app.db)?.remove(0);
         j.check(&app.db)?;
@@ -1830,7 +1832,7 @@ mod confirmation_tests {
         ] {
             app.db.execute(sql, [])?;
             assert!(job.check(&reader).is_err(), "{sql}");
-            app.db.execute_batch("update policy set enabled=1,source='built-in',protected_scope='仅演练仓库'; update lease set expires_at=9223372036854775807; update operation set stage='merge',protected=1;")?;
+            app.db.execute_batch("update policy set enabled=1,source='built-in',protected_scope=case policy_id when 'preview' then '仅演练仓库' when 'action' then '任务工作树' else '临时文本' end; update lease set expires_at=9223372036854775807; update operation set stage='merge',protected=1;")?;
         }
         let cancelled = jobs(&app.db)?.remove(0);
         cancelled.pause(&job.p, Some(&job.a));

@@ -569,6 +569,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             result["repository"] = b.clone();
         }
         "unbindRepository" => workspace::repository::unbind(db, p)?,
+        "actionRule" => result = policy::action::write(db, p, b, receipt)?,
         "prepareTask" | "run" | "mergeOnly" | "retryCleanup" | "accept" | "cancel" | "permit"
         | "approve" | "reject" => flow::command(db, p, cmd, b, receipt, free)?,
         _ => return Err("不支持此命令".into()),

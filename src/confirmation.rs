@@ -7,7 +7,7 @@ pub struct Pending(HashMap<String, (Instant, String, Option<String>)>);
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
         "vision" | "reviewTask" | "executeTask" | "bindRepository" | "unbindRepository"
-        | "prepareTask" => true,
+        | "prepareTask" | "actionRule" => true,
         "pilot" => b["enabled"] == true,
         "pause" => b["enabled"] == false,
         "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
@@ -61,6 +61,9 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
             field(&old, "path", 1024)?,
             field(&old, "base", 64)?
         ));
+    }
+    if cmd == "actionRule" {
+        return Ok(format!("{out}\n{}", policy::action::detail(db, p, b)?));
     }
     if cmd == "lesson" {
         return Ok(format!("{out}\n{}", experience::detail(db, p, b)?));

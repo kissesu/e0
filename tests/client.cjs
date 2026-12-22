@@ -57,6 +57,7 @@ async function start(t, folder = temp(), fakeDir, runtime) {
         'forget',
         'ask',
         'reviseQuestion',
+        'actionRule',
       ].includes(cmd) ||
       (cmd === 'pilot' && body.enabled) ||
       (cmd === 'pause' && body.enabled === false)

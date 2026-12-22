@@ -436,6 +436,7 @@ pub(crate) fn event(
     }
     let key = match kind {
         "tool" => json!([intent, kind, field(b, "call", 128)?, field(b, "state", 16)?]),
+        "approval" => json!([intent, kind, b["seq"].as_i64().ok_or("缺判定记录")?]),
         "delta" => json!([intent, kind, b["seq"].as_u64().ok_or("缺分片序号")?]),
         _ => json!([intent, kind]),
     }
@@ -569,6 +570,21 @@ pub(crate) fn event(
             channel = "tool";
             format!("{tool} · {call} · {status}")
         }
+        // 判定由 action_log 记录，这里只向回合和动态转述已有结果。
+        "approval" if action == "sendManaged" => {
+            channel = "approval";
+            let (target, reason, outcome): (String, String, String) = db.query_row(
+                "select target,reason,outcome from action_log where seq=? and project=? and task=? and call=?",
+                params![b["seq"].as_i64(), p, task, field(b, "call", 128)?],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let label = match outcome.as_str() {
+                "allow" => "已放行",
+                "ask" => "等待本人确认",
+                _ => "已拒绝",
+            };
+            format!("{label} · {target} · {reason}")
+        }
         "delta" => {
             let seq:i64=db.query_row("select count(*)+1 from chunk where turn_id=? and stream_id='facts' and json_extract(content_ref,'$.kind')='delta'",[m],|r|r.get(0))?;
             if b["seq"] != seq {
@@ -584,7 +600,9 @@ pub(crate) fn event(
         }
         "final" => {
             if db
-                .prepare("select 1 from tool where turn_id=? and status<>'completed'")?
+                .prepare(
+                    "select 1 from tool where turn_id=? and status not in ('completed','denied')",
+                )?
                 .exists([m])?
             {
                 return Err("存在失败或未结清工具".into());

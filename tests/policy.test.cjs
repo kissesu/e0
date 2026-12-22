@@ -1,6 +1,8 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const path = require('node:path')
+const { execFileSync } = require('node:child_process')
 const { temp, start } = require('./client.cjs')
 const { fixture } = require('./provider.cjs')
 for (const provider of ['claude', 'codex']) {
@@ -41,3 +43,30 @@ for (const provider of ['claude', 'codex']) {
     await c.close()
   })
 }
+test('规则损坏后重启仍停止派发，只有本人确认恢复后才能继续', async (t) => {
+  const folder = temp()
+  t.after(() => fs.rmSync(folder, { recursive: true }))
+  const c = await start(t, folder)
+  const project = await c.project()
+  const { id } = await c.run('create', { title: '规则', exercise: true })
+  await c.run('ready', { id, rev: 1 })
+  assert.equal((await c.run('read')).guarded, true)
+  assert.deepEqual((await c.run('actions', { id })).log, [])
+  await c.close()
+  execFileSync('python3', [
+    '-c',
+    "import sqlite3,sys;d=sqlite3.connect(sys.argv[1]);d.execute(\"update policy set integrity='x' where policy_id='action'\");d.commit()",
+    path.join(folder, 'business.db'),
+  ])
+  const d = await start(t, folder)
+  d.choose(project)
+  const { cursor, guarded } = await d.run('read')
+  assert.equal(guarded, false)
+  assert.equal((await d.run('read', { after: cursor })).guarded, false)
+  await assert.rejects(d.run('run', { id }), /恢复内置规则/)
+  await assert.rejects(d.raw('actionRule', { op: 'repair' }, 'request'), /确认/)
+  await d.run('actionRule', { op: 'repair' })
+  assert.equal((await d.run('read', { after: cursor })).guarded, true)
+  await d.run('run', { id })
+  await d.close()
+})

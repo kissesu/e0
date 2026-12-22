@@ -79,6 +79,8 @@ const actions = [
   'accept',
   'retryCleanup',
   'evidence',
+  'actions',
+  'actionRule',
   'settings',
   'accounts',
   'cancelAccounts',

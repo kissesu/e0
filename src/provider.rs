@@ -2,6 +2,9 @@
 use super::*;
 use std::process::Command;
 
+pub mod event;
+use event::{Event, Reply, Tools};
+
 pub fn command(name: &str, model: &str, mode: &str) -> Result<Command> {
     if name == "claude" {
         if model.starts_with('-') {
@@ -150,14 +153,14 @@ pub fn codex(
     mut reader: impl BufRead,
     mut input: impl Write,
     handoff: impl FnOnce() -> Result<()>,
-    mut emit: impl FnMut(V) -> Result<()>,
+    mut emit: impl FnMut(Event) -> Result<Reply>,
 ) -> Result<()> {
     let mut permit = Some(handoff);
+    let mut tools = Tools::default();
     let mut stage = 1;
     let mut thread = String::new();
     let mut turn = String::new();
     let mut answer = String::new();
-    let mut usage = V::Null;
     let mut called = false;
     write_frame(
         &mut input,
@@ -177,19 +180,33 @@ pub fn codex(
         let method = m["method"].as_str().unwrap_or_default();
         if !method.is_empty() && m.get("id").is_some() {
             if req.managed {
-                if method != "item/tool/call"
-                    || turn.is_empty()
-                    || p["threadId"] != thread
-                    || p["turnId"] != turn
-                    || called
-                    || !answer.is_empty()
-                    || !(m["id"].is_i64() || m["id"].as_str().is_some_and(|s| !s.is_empty()))
-                {
+                let current = !turn.is_empty()
+                    && p["threadId"] == thread
+                    && p["turnId"] == turn
+                    && answer.is_empty()
+                    && (m["id"].is_i64() || m["id"].as_str().is_some_and(|s| !s.is_empty()));
+                if current && let Some(ask) = tools.codex_request(&m) {
+                    let call = ask.call.clone();
+                    let reply = emit(Event::Approval(ask));
+                    let allowed = matches!(reply, Ok(Reply::Allow));
+                    if !allowed {
+                        tools.deny(&call);
+                    }
+                    write_frame(
+                        &mut input,
+                        json!({"id":m["id"],"result":{"decision":if allowed{"accept"}else{"decline"}}}),
+                    )?;
+                    reply?;
+                    continue;
+                }
+                if !current || method != "item/tool/call" || called {
                     return Err("未授权或错序的工具调用".into());
                 }
-                let result = emit(
-                    json!({"kind":"invoke","call":p["callId"],"tool":p["tool"],"args":p["arguments"]}),
-                );
+                let result = emit(Event::Invoke {
+                    call: p["callId"].as_str().unwrap_or_default().into(),
+                    tool: p["tool"].as_str().unwrap_or_default().into(),
+                    args: p["arguments"].clone(),
+                });
                 let ok = result.is_ok();
                 write_frame(
                     &mut input,
@@ -311,7 +328,10 @@ pub fn codex(
                 }
                 3 => {
                     turn = field(&r["turn"], "id", 200)?.to_owned();
-                    emit(json!({"kind":"accepted","model":req.model,"turn":turn}))?;
+                    emit(Event::Accepted {
+                        turn: turn.clone(),
+                        model: req.model.into(),
+                    })?;
                 }
                 _ => return Err("未请求的响应".into()),
             }
@@ -349,21 +369,26 @@ pub fn codex(
         if method == "thread/tokenUsage/updated" && p["turnId"] == turn {
             let u = &p["tokenUsage"]["total"];
             if settings::normalize("codex", u).4.is_some() {
-                usage = json!({"inputTokens":u["inputTokens"].as_i64(),"outputTokens":u["outputTokens"].as_i64(),"cachedInputTokens":u["cachedInputTokens"].as_i64(),"totalTokens":u["totalTokens"].as_i64()});
+                emit(Event::Usage(
+                    json!({"inputTokens":u["inputTokens"].as_i64(),"outputTokens":u["outputTokens"].as_i64(),"cachedInputTokens":u["cachedInputTokens"].as_i64(),"totalTokens":u["totalTokens"].as_i64()}),
+                ))?;
             }
         }
         if method == "turn/completed" && p["turn"]["id"] == turn {
             if p["turn"]["status"] != "completed" || answer.trim().is_empty() {
+                emit(Event::Interrupted("终稿不完整".into()))?;
                 return Err("终稿不完整".into());
             }
-            return emit(json!({"kind":"final","text":answer,"usage":usage}));
+            return emit(Event::Final(answer)).map(drop);
         }
         if p["turnId"] != turn {
             continue;
         }
         match method {
-            "item/agentMessage/delta" if p["delta"].is_string() => {
-                emit(json!({"kind":"delta","text":p["delta"]}))?
+            "item/agentMessage/delta" => {
+                if let Some(text) = p["delta"].as_str() {
+                    emit(Event::Text(text.into()))?;
+                }
             }
             "item/completed"
                 if p["item"]["type"] == "agentMessage" && p["item"]["phase"] != "commentary" =>
@@ -373,7 +398,15 @@ pub fn codex(
                 }
                 answer = field(&p["item"], "text", 120000)?.to_owned();
             }
-            "error" => return Err("模型回合失败".into()),
+            "error" => {
+                emit(Event::Interrupted("模型回合失败".into()))?;
+                return Err("模型回合失败".into());
+            }
+            _ if req.managed => {
+                if let Some(event) = tools.codex_notice(&m) {
+                    emit(event)?;
+                }
+            }
             _ => {}
         }
     }
@@ -385,8 +418,9 @@ pub fn claude(
     mut reader: impl BufRead,
     mut input: impl Write,
     handoff: impl FnOnce() -> Result<()>,
-    mut emit: impl FnMut(V) -> Result<()>,
+    mut emit: impl FnMut(Event) -> Result<Reply>,
 ) -> Result<()> {
+    let mut tools = Tools::default();
     let ready = frame(&mut reader).map_err(|_| accounts::claude::SDK)?;
     let check = || -> Result<()> {
         if let Some(dispatch) = req.dispatch {
@@ -406,7 +440,10 @@ pub fn claude(
         return Err("Claude 模型凭据不符".into());
     }
     let turn = field(&init, "turn", 200)?;
-    emit(json!({"kind":"accepted","turn":turn,"model":req.model}))?;
+    emit(Event::Accepted {
+        turn: turn.into(),
+        model: req.model.into(),
+    })?;
     let mut written = false;
     let mut proof = false;
     loop {
@@ -421,7 +458,29 @@ pub fn claude(
         }
         match msg["kind"].as_str() {
             Some("delta") if msg["text"].is_string() => {
-                emit(json!({"kind":"delta","text":msg["text"]}))?
+                emit(Event::Text(msg["text"].as_str().unwrap_or_default().into()))?;
+            }
+            // 桥接转交的 SDK 原始消息。官方工具执行前等待宿主判定。
+            Some("native") if req.managed => {
+                for event in tools.claude(&msg["message"]) {
+                    let Event::Approval(ask) = event else {
+                        emit(event)?;
+                        continue;
+                    };
+                    let call = ask.call.clone();
+                    let reply = emit(Event::Approval(ask));
+                    let answer = match &reply {
+                        Ok(Reply::Allow) => json!({"ok":true,"call":call}),
+                        Ok(Reply::Deny(reason)) => json!({"ok":false,"call":call,"reason":reason}),
+                        _ => json!({"ok":false,"call":call,"reason":"宿主未放行"}),
+                    };
+                    if answer["ok"] != true {
+                        tools.deny(&call);
+                    }
+                    write_frame(&mut input, answer)?;
+                    reply?;
+                }
+                proof = false;
             }
             Some("invoke")
                 if req.managed
@@ -436,16 +495,20 @@ pub fn claude(
                 if msg["call"] != call {
                     return Err("工具调用标识无效".into());
                 }
-                emit(json!({"kind":"invoke","call":call,"tool":msg["tool"],"args":msg["args"]}))?;
+                emit(Event::Invoke {
+                    call: call.into(),
+                    tool: field(&msg, "tool", 128)?.into(),
+                    args: msg["args"].clone(),
+                })?;
                 write_frame(&mut input, json!({"ok":true,"call":call}))?;
                 written = true;
                 proof = false;
             }
             Some("proof") if msg["model"] == req.model => proof = true,
             Some("final") if proof && (!req.managed || written) => {
-                return emit(
-                    json!({"kind":"final","text":field(&msg,"text",120000)?,"usage":msg["usage"]}),
-                );
+                let text = field(&msg, "text", 120000)?.to_owned();
+                emit(Event::Usage(msg["usage"].clone()))?;
+                return emit(Event::Final(text)).map(drop);
             }
             _ => return Err("Claude SDK 回执缺失、错序或工具未授权".into()),
         }
@@ -476,7 +539,7 @@ mod tests {
                 calls += 1;
                 Err("已撤权".into())
             };
-            let emit = |_| -> Result<()> { panic!("不应交付") };
+            let emit = |_| -> Result<Reply> { panic!("不应交付") };
             let result = if name == "codex" {
                 codex(request(), &conversation[..], &mut output, deny, emit)
             } else {
@@ -549,8 +612,8 @@ mod tests {
                 &mut out,
                 || Ok(()),
                 |e| {
-                    assert_eq!(e["kind"], "accepted");
-                    Ok(())
+                    assert!(matches!(e, Event::Accepted { .. }));
+                    Ok(Reply::Done)
                 }
             )
             .is_err()
@@ -604,14 +667,14 @@ mod tests {
                 &mut out,
                 || Ok(()),
                 |e| {
-                    if e["kind"] == "invoke" {
+                    if matches!(e, Event::Invoke { .. }) {
                         calls += 1;
                         if case == "撤权" {
                             return Err("已撤权".into());
                         }
                     }
-                    delivered |= e["kind"] == "final";
-                    Ok(())
+                    delivered |= matches!(e, Event::Final(_));
+                    Ok(Reply::Done)
                 },
             );
             assert_eq!(result.is_ok(), case == "正常", "{case}");

@@ -1,20 +1,22 @@
-// 两个供应商共用同一个只读文字通道。模型和工具名称本身不授予权限。
+// 只读文字通道的发送许可。工具动作由 action 判定，两家供应商共用，模型和工具名称本身不授予权限。
 use super::*;
 
+pub mod action;
+
 pub fn intact(db: &Db) -> Result<bool> {
+    if !action::intact(db)? {
+        return Ok(false);
+    }
     Ok(db.query_row(
-        "select exists(select 1 from policy where policy_id='preview' and revision=1
-        and source='built-in' and protected_scope='仅演练仓库' and enabled=1 and integrity=?1)
-        and exists(select 1 from actor where actor_id='local' and channel='desktop' and origin='owner' and verified_at is not null)
-        and not exists(select 1 from policy where policy_id='preview' and revision<>1)",
-        [hash(flow::RULES)],
+        "select exists(select 1 from actor where actor_id='local' and channel='desktop' and origin='owner' and verified_at is not null)",
+        [],
         |r| r.get(0),
     )?)
 }
 
 pub fn require(db: &Db) -> Result<()> {
     if !intact(db)? {
-        return Err("保护策略缺失、停用或版本不符，请核对内置策略后重试".into());
+        return Err(action::REPAIR.into());
     }
     Ok(())
 }

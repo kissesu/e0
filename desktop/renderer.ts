@@ -80,6 +80,7 @@ type View = {
   capacity: string
   pilot: boolean
   paused: boolean
+  guarded?: boolean
 }
 // 路径和基线由服务保存，改动数量与处理规则是绑定时的记录。
 type Repository = {
@@ -161,6 +162,8 @@ type Command =
   | 'accept'
   | 'retryCleanup'
   | 'evidence'
+  | 'actions'
+  | 'actionRule'
   | 'settings'
   | 'accounts'
   | 'cancelAccounts'
@@ -214,7 +217,10 @@ function toast(s: string) {
   timeout = window.setTimeout(() => (n.hidden = true), 3300)
 }
 function fail(e: unknown) {
-  toast(String(e).split('Error: ').at(-1) ?? '操作未完成')
+  const text = String(e).split('Error: ').at(-1) ?? '操作未完成'
+  toast(text)
+  // 规则损坏不产生动态，收到拒绝后重新读取，使恢复入口立即出现。
+  if (text.includes('恢复内置规则') && data?.guarded) refresh().catch(() => {})
 }
 let project = '',
   selected = '',
@@ -705,7 +711,9 @@ function paintFeed(reset = false) {
       ] ?? '实时动态'
   const existing = !reset ? feed.querySelector<HTMLElement>('.thread') : null
   const expanded = !reset ? feed.querySelector?.<HTMLDetailsElement>('details[data-trace]') : null
+  const logged = !reset ? feed.querySelector?.<HTMLDetailsElement>('details[data-actions]') : null
   feed.replaceChildren()
+  if (data.guarded === false) feed.append(repairRules())
   if (t) {
     const panel = make('article'),
       controls = make('div', '', 'row')
@@ -948,6 +956,8 @@ function paintFeed(reset = false) {
       panel.append(evidence(t))
     if (t.exercise !== null && (t.rev > 1 || (t.stage !== 'pending' && t.stage !== 'ready')))
       panel.append(evidence(t))
+    if (t.exercise === null && (t.rev > 1 || !['pending', 'ready'].includes(t.stage)))
+      panel.append(actionLog(t, !!logged?.open && logged.dataset.actions === t.id))
     feed.append(panel, thread)
     void refreshHistory(t, thread)
   } else {
@@ -1327,6 +1337,10 @@ async function refresh() {
         if (data && data.capacity !== res.capacity) {
           data.capacity = res.capacity
           el('capacity').textContent = res.capacity
+        }
+        if (data && data.guarded !== res.guarded) {
+          data.guarded = res.guarded
+          paintFeed()
         }
       } else {
         const affectsFeed = !selected || res.feed.some((x) => x.target === selected)
@@ -2008,6 +2022,125 @@ type RecordOfRun = {
   released: number
   verification?: string
   effect?: string
+}
+type ActionRecord = {
+  seq: number
+  revision: number
+  attempt: string
+  provider: string
+  call: string
+  kind: string
+  target: string
+  command: string | null
+  outcome: 'allow' | 'ask' | 'deny'
+  rule: string
+  reason: string
+  policy: string
+  time: number
+  permit: string | null
+  approvable: number
+  granted: number
+}
+type ActionLog = {
+  log: ActionRecord[]
+  commands: { id: number; command: string[] }[]
+}
+const actionKinds: Record<string, string> = {
+  read: '读取',
+  write: '写入',
+  command: '命令',
+  network: '联网',
+  credential: '凭据',
+  push: '推送',
+  protect: '保护配置',
+}
+const outcomes = { allow: '允许', ask: '等待确认', deny: '拒绝' }
+function repairRules() {
+  const panel = make('article')
+  panel.append(
+    make('h3', '保护规则缺失或损坏'),
+    make('p', '已停止派发。恢复后不会自动重发先前的请求，任务和暂停状态不变。'),
+    button('恢复内置规则', () => action('actionRule', { op: 'repair' }), 'primary'),
+  )
+  return panel
+}
+function actionLog(t: Task, open: boolean) {
+  const node = document.createElement('details')
+  node.dataset.actions = t.id
+  node.append(make('summary', '动作判定记录'))
+  const change = (op: string, extra: object) => action('actionRule', { op, ...extra })
+  async function load(before?: number) {
+    const page = (await bridge.actions(project, {
+      id: t.id,
+      ...(before ? { before } : {}),
+    })) as ActionLog
+    if (!node.isConnected) return
+    if (!before) {
+      for (const { id, command } of page.commands) {
+        const row = make('div', '', 'row')
+        row.append(
+          make('small', '已登记命令 · ' + command.join(' ')),
+          button('取消登记', () => change('remove', { rule: id })),
+        )
+        node.append(row)
+      }
+      if (!page.log.length) node.append(make('p', '暂无判定记录'))
+    }
+    for (const x of page.log) {
+      const part = make('section'),
+        row = make('div', '', 'row'),
+        target = { id: t.id, seq: x.seq }
+      part.append(
+        make('p', outcomes[x.outcome] + ' · ' + (actionKinds[x.kind] ?? '其他') + ' · ' + x.target),
+        make('p', '依据 · ' + x.reason),
+        make(
+          'small',
+          [
+            new Date(x.time).toLocaleString('zh-CN', { hour12: false }),
+            x.provider,
+            '修订 ' + x.revision,
+            '尝试 ' + x.attempt,
+            '规则 ' + x.rule + '@' + x.policy,
+          ].join(' · '),
+        ),
+      )
+      if (x.command) part.append(make('p', '命令 · ' + x.command))
+      if (x.granted)
+        row.append(
+          make('small', '已允许一次，尚未使用'),
+          button('撤销许可', () => change('revoke', target)),
+        )
+      else if (x.approvable) {
+        row.append(button('允许一次', () => change('allow', target), 'primary'))
+        if (x.rule === 'unregistered')
+          row.append(button('登记为本项目命令', () => change('register', target)))
+      }
+      if (row.children.length) part.append(row)
+      node.append(part)
+    }
+    const last = page.log.at(-1)
+    if (page.log.length === 50 && last) {
+      const more = button('更早的判定', async () => {
+        await load(last.seq)
+        more.remove()
+      })
+      node.append(more)
+    }
+  }
+  let loading = false
+  node.ontoggle = async () => {
+    if (!node.open || loading || node.children.length > 1) return
+    loading = true
+    try {
+      await load()
+    } catch (e) {
+      fail(e)
+    } finally {
+      loading = false
+    }
+  }
+  node.open = open
+  return node
 }
 function evidence(t: Task) {
   const node = document.createElement('details')

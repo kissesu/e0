@@ -356,6 +356,28 @@ test('工作树确认禁止页面指定写入位置或跨项目消费', async ()
   }
 })
 
+test('动作许可只提交任务和记录号，页面不能指定命令、摘要或跨项目处理', async () => {
+  const { api, calls } = harness()
+  for (const extra of [
+    { command: 'git push' },
+    { digest: '伪造' },
+    { attempt: 'a' },
+    { outcome: 'allow' },
+  ])
+    await assert.rejects(api.actionRule('p', { op: 'allow', id: 't', seq: 1, ...extra }), /参数无效/)
+  await assert.rejects(api.actionRule('other', { op: 'repair' }), /选择项目/)
+  assert.equal(calls.length, 0)
+  for (const body of [{ op: 'allow', id: 't', seq: 1 }, { op: 'remove', rule: 2 }, { op: 'repair' }]) {
+    assert.equal((await api.actionRule('p', body, 'request')).receipt, 'ok')
+    assert.deepEqual(structuredClone(calls.splice(0)), [
+      ['actionRule', 'p', body, 'request', { preview: 'owner' }],
+      ['actionRule', 'p', body, 'request', { ticket: 'private' }],
+    ])
+  }
+  await api.actions('p', { id: 't' }, 'request')
+  assert.deepEqual(structuredClone(calls), [['actions', 'p', { id: 't' }, 'request', {}]])
+})
+
 test('W7 仅隔离原卡原生许可可采集一次，窗口接管撤销授权，不向页面暴露回执入口', async () => {
   const body = { ...target, delivery: null }
   await assert.rejects(harness().api.vision('p', body))

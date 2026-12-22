@@ -13,6 +13,7 @@ const LEGACY: &str = concat!(
 );
 const QUESTIONS: &str = include_str!("../schema/project_questions.sql");
 const SETTINGS: &str = include_str!("../schema/settings.sql");
+const ACTIONS: &str = include_str!("../schema/actions.sql");
 const EXPERIENCE: &str = include_str!("../schema/experience.sql");
 fn upgrade_sql() -> String {
     format!("{LEGACY}{EXPERIENCE}")
@@ -74,7 +75,22 @@ fn verify(db: &Db, base: &str, extra: &str) -> Result<()> {
 }
 
 fn current(db: &Db) -> Result<()> {
-    verify(db, BASE, &format!("{}{SETTINGS}{QUESTIONS}", upgrade_sql()))?;
+    verify(
+        db,
+        BASE,
+        &format!("{}{SETTINGS}{QUESTIONS}{ACTIONS}", upgrade_sql()),
+    )?;
+    let digest: String = db.query_row(
+        "select digest from schema_history where version=6",
+        [],
+        |r| r.get(0),
+    )?;
+    if digest != hash(ACTIONS) {
+        return Err("动作判定迁移摘要不匹配".into());
+    }
+    questions_digest(db)
+}
+fn questions_digest(db: &Db) -> Result<()> {
     let digest: String = db.query_row(
         "select digest from schema_history where version=5",
         [],
@@ -111,7 +127,14 @@ fn previous_digest(db: &Db) -> Result<()> {
 fn upgrade(db: &mut Db) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("pragma user_version", [], |r| r.get(0))?;
-    if version == 4 {
+    if version == 5 {
+        verify(
+            &tx,
+            BASE,
+            &format!("{}{SETTINGS}{QUESTIONS}", upgrade_sql()),
+        )?;
+        questions_digest(&tx)?;
+    } else if version == 4 {
         verify(&tx, BASE, &format!("{}{SETTINGS}", upgrade_sql()))?;
         settings_digest(&tx)?;
     } else {
@@ -137,9 +160,14 @@ fn upgrade(db: &mut Db) -> Result<()> {
         tx.execute_batch(SETTINGS)?;
         tx.execute("insert into schema_history values(4,?)", [hash(SETTINGS)])?;
     }
-    tx.execute_batch(QUESTIONS)?;
-    tx.execute("insert into schema_history values(5,?)", [hash(QUESTIONS)])?;
-    tx.execute_batch("pragma user_version=5")?;
+    if version < 5 {
+        tx.execute_batch(QUESTIONS)?;
+        tx.execute("insert into schema_history values(5,?)", [hash(QUESTIONS)])?;
+    }
+    tx.execute_batch(ACTIONS)?;
+    tx.execute("insert into schema_history values(6,?)", [hash(ACTIONS)])?;
+    policy::action::install(&tx)?;
+    tx.execute_batch("pragma user_version=6")?;
     current(&tx)?;
     check(&tx)?;
     tx.commit()?;
@@ -199,7 +227,7 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
             }
         }
     }
-    let mut db = file(&root.join("business.db"), BASE, new, &[2, 3, 4, 5])?;
+    let mut db = file(&root.join("business.db"), BASE, new, &[2, 3, 4, 5, 6])?;
     let privacy = file(&root.join("privacy.db"), PRIVACY, new, &[1])?;
     let drafts = file(&root.join("drafts.db"), DRAFTS, new, &[1])?;
     verify(&privacy, PRIVACY, "")?;
@@ -218,7 +246,7 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
         {
             return Err("隐私记录世代不匹配".into());
         }
-        if version < 5 {
+        if version < 6 {
             rehearse(&db, root, &privacy, &instance)?;
             upgrade(&mut db)?;
         } else {
@@ -229,7 +257,13 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
 }
 
 #[cfg(test)]
+pub fn fixture_v5(db: &Db) -> Result<()> {
+    db.execute_batch("drop table action_log; drop table command_rule; delete from policy where policy_id='action'; delete from schema_history where version=6; pragma user_version=5")?;
+    Ok(())
+}
+#[cfg(test)]
 fn fixture_v4(db: &Db) -> Result<()> {
+    fixture_v5(db)?;
     let original = BASE
         .split_once("CREATE TABLE analysis_run(")
         .unwrap()

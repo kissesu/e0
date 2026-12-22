@@ -378,6 +378,70 @@ test('W3 受管正文断线补读，错轮不推进，重载从持久事实恢�
   assert.deepEqual(requests, [0, 3, 3, 0])
 })
 
+test('判定记录按任务读取，只有可处理的请求显示操作，规则损坏时出现恢复入口', async () => {
+  const calls = []
+  const row = (seq, extra) => ({
+    seq,
+    kind: 'command',
+    target: 'cargo test',
+    command: 'cargo test',
+    outcome: 'ask',
+    rule: 'unregistered',
+    reason: '命令未登记',
+    provider: 'codex',
+    revision: 1,
+    attempt: '尝试',
+    policy: '规则',
+    time: 0,
+    approvable: 0,
+    granted: 0,
+    ...extra,
+  })
+  const run = page({
+    actions: async (p, body) => {
+      calls.push(['actions', p, { ...body }])
+      return {
+        commands: [{ id: 3, command: ['cargo', 'build'] }],
+        log: [
+          row(5, { approvable: 1 }),
+          row(4, { granted: 1, approvable: 1 }),
+          row(3, { approvable: 1, kind: 'network', rule: 'network' }),
+          row(2, { outcome: 'deny', kind: 'push', rule: 'push', command: null }),
+          row(1),
+        ],
+      }
+    },
+    actionRule: async (p, body) => calls.push(['actionRule', p, { ...body }]),
+  })
+  run(`project='p';refresh=async()=>{};
+  document.createElement=(tag)=>({tag,dataset:{},children:[],append(...xs){this.children.push(...xs)},isConnected:true})
+  const all=(n)=>[n,...n.children.flatMap(all)]
+  const buttons=(n)=>all(n).filter(x=>x.tag==='button')
+  const node=actionLog({id:'t'},true)`)
+  await run('node.ontoggle()')
+  assert.equal(
+    run("buttons(node).map(x=>x.textContent).join('/')"),
+    '取消登记/允许一次/登记为本项目命令/撤销许可/允许一次',
+  )
+  assert.equal(run("all(node).filter(x=>x.tag==='section').length"), 5)
+  // 再次展开不重复读取。
+  await run('node.ontoggle()')
+  for (const i of [0, 1, 2, 3]) await run(`buttons(node)[${i}].onclick()`)
+  await run('buttons(repairRules())[0].onclick()')
+  assert.deepEqual(calls, [
+    ['actions', 'p', { id: 't' }],
+    ['actionRule', 'p', { op: 'remove', rule: 3 }],
+    ['actionRule', 'p', { op: 'allow', id: 't', seq: 5 }],
+    ['actionRule', 'p', { op: 'register', id: 't', seq: 5 }],
+    ['actionRule', 'p', { op: 'revoke', id: 't', seq: 4 }],
+    ['actionRule', 'p', { op: 'repair' }],
+  ])
+  // 派发被拒后重新读取，恢复入口随之出现。
+  run("let reads=0;refresh=async()=>{reads++};data={guarded:true};fail(Error('其他错误'))")
+  assert.equal(run('reads'), 0)
+  run("fail(Error('请在任务或项目动态中选择「恢复内置规则」后重试'))")
+  assert.equal(run('reads'), 1)
+})
 test('执行引用只交定位信息，取消后不提交，成功后清空', async () => {
   const sent = []
   let cancel = true

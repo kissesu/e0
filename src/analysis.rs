@@ -362,9 +362,12 @@ fn connect(
             permission.recv_timeout(Duration::from_secs(120))?;
             Ok(())
         };
-        let send = |v| -> Result<()> {
-            tx.send(v)?;
-            Ok(())
+        let mut usage = V::Null;
+        let send = |event: provider::event::Event| -> Result<provider::event::Reply> {
+            if let Some(v) = event.text_only(&mut usage)? {
+                tx.send(v)?;
+            }
+            Ok(provider::event::Reply::Done)
         };
         let req = provider::Request {
             dispatch: dispatch.as_ref(),
