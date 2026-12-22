@@ -531,3 +531,35 @@ test('N4 自选窗口追溯 Bot 回合，估价按微美元显示，切项目后
   run("project='other';el('usageCanvas').onclick()")
   assert.equal(run('panel.open'), true)
 })
+
+test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响应', async () => {
+  const replies = [],
+    stopped = []
+  const run = page({
+    accounts: (_, b) => new Promise((resolve) => replies.push({ resolve, ...b })),
+    cancelAccounts: async (_, b) => stopped.push(b.ticket),
+  })
+  run("project='p';panel.open=true")
+  assert.equal(replies.length, 0)
+  const first = run('accountButton.onclick()')
+  await run('accountButton.onclick()')
+  const second = run('accountButton.onclick()')
+  replies[0].resolve({ codex: { login: true } })
+  await first
+  assert.match(run('accountText.textContent'), /正在查询/)
+  run("project='q'")
+  replies[1].resolve({ codex: { login: true } })
+  await second
+  assert.doesNotMatch(run('accountText.textContent'), /已登录/)
+  const third = run('accountButton.onclick()')
+  run('panel.open=false;panel.onclose()')
+  replies[2].resolve({})
+  await third
+  assert.deepEqual(stopped, [replies[0].ticket, replies[2].ticket])
+  assert.equal(run('accountText.textContent'), '')
+  const fourth = run('panel.open=true;accountButton.onclick()')
+  replies[3].resolve({ codex: { login: true, primary: { used: 0 } }, claude: null })
+  await fourth
+  assert.match(run('accountText.textContent'), /已用 0%，恢复时间 未知/)
+  assert.match(run('accountText.textContent'), /Claude 本机 未知/)
+})

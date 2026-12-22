@@ -751,3 +751,7 @@ footer {
 #depends:empty {
   display: none;
 }
+
+#accountText {
+  white-space: pre-line;
+}

@@ -150,6 +150,8 @@ type Command =
   | 'retryCleanup'
   | 'evidence'
   | 'settings'
+  | 'accounts'
+  | 'cancelAccounts'
   | 'rewind'
   | 'setPreference'
   | 'macStatus'
@@ -1520,6 +1522,7 @@ async function restoreMode(kind: string, request: number) {
   return true
 }
 async function choose(p: string) {
+  clearAccounts()
   await save()
   // 切换项目时订阅可能慢于界面显示，草稿到达前沿用切换模式的只读保护。
   ++modeRequest
@@ -1603,6 +1606,7 @@ async function connect(prefer = '') {
   }
 }
 function clearProjection() {
+  clearAccounts()
   readingLog = undefined
   neural.reset()
   el('desk').hidden = true
@@ -1641,6 +1645,7 @@ function clearProjection() {
 }
 let reconnect = 0
 function retry() {
+  clearAccounts()
   readingLog = undefined
   neural.reset()
   serial++
@@ -2653,6 +2658,63 @@ type Preferences = {
   preview: { status: string; seconds: number[]; tokens: number; cost: number; provider: string }
 }
 const panel = el<HTMLDialogElement>('preferences')
+type AccountWindow = { used: number | null; minutes: number | null; reset: number | null }
+type AccountStatus = {
+  login: boolean
+  plan?: string
+  method?: string
+  primary?: AccountWindow
+  secondary?: AccountWindow
+}
+function describeWindow(w?: AccountWindow) {
+  const duration = w?.minutes == null ? '时长未知' : w.minutes + ' 分钟'
+  const used = w?.used == null ? '未知' : w.used + '%'
+  const reset = w?.reset == null ? '未知' : new Date(w.reset * 1000).toLocaleString()
+  return duration + '，已用 ' + used + '，恢复时间 ' + reset
+}
+function login(a?: AccountStatus) {
+  return !a ? '未知' : a.login ? '已登录 · ' + (a.plan ?? '方案未知') : '未登录'
+}
+const accountButton = el('queryAccounts')
+const accountText = el('accountText')
+let pendingAccount: { p: string; ticket: string } | undefined
+function clearAccounts() {
+  const current = pendingAccount
+  pendingAccount = undefined
+  accountText.textContent = ''
+  accountButton.textContent = '查询本机账号与额度'
+  if (current) void bridge.cancelAccounts(current.p, { ticket: current.ticket }).catch(() => {})
+}
+panel.onclose = clearAccounts
+accountButton.onclick = async () => {
+  if (pendingAccount) return clearAccounts()
+  if (!project || project === 'global' || !panel.open) return
+  const p = project,
+    ticket = crypto.randomUUID()
+  pendingAccount = { p, ticket }
+  accountButton.textContent = '取消查询'
+  accountText.textContent = '正在查询本机账号'
+  try {
+    const { codex, claude } = (await bridge.accounts(p, { ticket })) as {
+      codex?: AccountStatus
+      claude?: AccountStatus
+    }
+    if (pendingAccount?.ticket !== ticket || project !== p || !panel.open) return
+    accountText.textContent = [
+      'Codex · ChatGPT ' + login(codex),
+      '主窗口 · ' + describeWindow(codex?.primary),
+      '次窗口 · ' + describeWindow(codex?.secondary),
+      'Claude 本机 ' + login(claude) + (claude?.method ? ' · ' + claude.method : ''),
+    ].join('\n')
+  } catch {
+    if (pendingAccount?.ticket === ticket) accountText.textContent = '查询失败，账号和额度未知'
+  } finally {
+    if (pendingAccount?.ticket === ticket) {
+      pendingAccount = undefined
+      accountButton.textContent = '重新查询账号与额度'
+    }
+  }
+}
 const prefsScope = select('prefsScope')
 let prefsLoad = 0
 async function showPreferences() {

@@ -78,6 +78,8 @@ const actions = [
   'retryCleanup',
   'evidence',
   'settings',
+  'accounts',
+  'cancelAccounts',
   'rewind',
   'setPreference',
   'macStatus',

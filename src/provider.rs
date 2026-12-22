@@ -6,6 +6,29 @@ pub fn command(name: &str, model: &str, mode: &str) -> Result<Command> {
     if !matches!(name, "codex" | "claude") || model.starts_with('-') {
         return Err("无效的供应商或模型".into());
     }
+    let path = native(name)?;
+    let mut command = Command::new(&path);
+    if name == "codex" {
+        command.args([
+            "app-server",
+            "--listen",
+            "stdio://",
+            "--disable",
+            "hooks",
+            "--disable",
+            "plugins",
+            "--disable",
+            "shell_tool",
+        ]);
+    } else {
+        let (electron, bridge) = claude_runtime()?;
+        command = Command::new(electron);
+        command.arg(bridge).arg(path).arg(model).arg(mode);
+    }
+    Ok(command)
+}
+
+pub fn native(name: &str) -> Result<PathBuf> {
     let path = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
         .map(|p| p.join(name))
@@ -31,25 +54,7 @@ pub fn command(name: &str, model: &str, mode: &str) -> Result<Command> {
             return Err("需要原生模型程序，拒绝脚本和 Node 包装器".into());
         }
     }
-    let mut command = Command::new(&path);
-    if name == "codex" {
-        command.args([
-            "app-server",
-            "--listen",
-            "stdio://",
-            "--disable",
-            "hooks",
-            "--disable",
-            "plugins",
-            "--disable",
-            "shell_tool",
-        ]);
-    } else {
-        let (electron, bridge) = claude_runtime()?;
-        command = Command::new(electron);
-        command.arg(bridge).arg(path).arg(model).arg(mode);
-    }
-    Ok(command)
+    Ok(path)
 }
 
 pub fn claude_runtime() -> Result<(PathBuf, PathBuf)> {
@@ -99,7 +104,7 @@ pub struct Request<'a> {
     pub prompt: &'a str,
     pub dir: &'a Path,
 }
-fn frame(reader: &mut impl BufRead) -> Result<V> {
+pub(super) fn frame(reader: &mut impl BufRead) -> Result<V> {
     let mut line = String::new();
     let n = reader.take(524289).read_line(&mut line)?;
     if n == 0 || n > 524288 || !line.ends_with('\n') {
@@ -111,7 +116,7 @@ fn frame(reader: &mut impl BufRead) -> Result<V> {
     }
     Ok(v)
 }
-fn write_frame(w: &mut impl Write, v: V) -> Result<()> {
+pub(super) fn write_frame(w: &mut impl Write, v: V) -> Result<()> {
     writeln!(w, "{v}")?;
     w.flush()?;
     Ok(())

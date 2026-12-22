@@ -13,6 +13,7 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+mod accounts;
 mod analysis;
 mod board;
 mod bots;
@@ -213,6 +214,14 @@ impl App {
         if cmd == "rewind" {
             let tx = self.db.unchecked_transaction()?;
             return rewind::read(&tx, p, body);
+        }
+        if matches!(cmd, "accounts" | "cancelAccounts") {
+            if body.as_object().is_none_or(|o| o.len() != 1)
+                || uuid::Uuid::parse_str(field(body, "ticket", 36)?).is_err()
+            {
+                return Err("查询参数无效".into());
+            }
+            return Ok(V::Null);
         }
         if cmd == "settings" {
             let tx = self.db.unchecked_transaction()?;
@@ -549,6 +558,7 @@ fn main() -> Result<()> {
     let mut changes = app.db.total_changes();
     let mut committed = version(&app.db)?;
     let responses = replies();
+    let mut accounts = accounts::Queries::new(responses.clone());
     let controls = replies();
     let mut pending = std::collections::VecDeque::new();
     let (updates, stream) = mpsc::sync_channel::<String>(16);
@@ -580,30 +590,36 @@ fn main() -> Result<()> {
             &mut pending,
             Duration::from_millis(if busy { 40 } else { 400 }),
         ) {
-            let res = match app.call(&v) {
-                Ok(r) => {
-                    match v["cmd"].as_str() {
-                        Some("ask" | "reviseQuestion") => analyze = true,
-                        Some("pause" | "reviewTask" | "interrupt") => {
-                            schedule = true;
-                            analyze = true;
+            let result = app.call(&v);
+            if result.is_ok() && v["cmd"] == "accounts" {
+                accounts.start(s, &v);
+            } else {
+                let res = match result {
+                    Ok(r) => {
+                        match v["cmd"].as_str() {
+                            Some("cancelAccounts") => accounts.cancel(&v),
+                            Some("ask" | "reviseQuestion") => analyze = true,
+                            Some("pause" | "reviewTask" | "interrupt") => {
+                                schedule = true;
+                                analyze = true;
+                            }
+                            Some(
+                                "rewind" | "read" | "settings" | "ackBoard" | "history"
+                                | "evidence" | "installation" | "projects" | "draft" | "saveDraft"
+                                | "reserveSubmission" | "ackSubmission" | "note" | "setPreference"
+                                | "profile" | "forget" | "memoryPolicy" | "memorySearch" | "lesson"
+                                | "maintenance" | "vision" | "visionFrame" | "visionStop",
+                            ) => {}
+                            Some(cmd) if session::handles(cmd) => {}
+                            _ => schedule = true,
                         }
-                        Some(
-                            "rewind" | "read" | "settings" | "ackBoard" | "history" | "evidence"
-                            | "installation" | "projects" | "draft" | "saveDraft"
-                            | "reserveSubmission" | "ackSubmission" | "note" | "setPreference"
-                            | "profile" | "forget" | "memoryPolicy" | "memorySearch" | "lesson"
-                            | "maintenance" | "vision" | "visionFrame" | "visionStop",
-                        ) => {}
-                        Some(cmd) if session::handles(cmd) => {}
-                        _ => schedule = true,
+                        json!({"ok":true,"data":r})
                     }
-                    json!({"ok":true,"data":r})
-                }
-                Err(e) => json!({"ok":false,"error":e.to_string()}),
-            };
-            // 慢读或队列满只影响响应，已提交的操作由原收据恢复。
-            let _ = if urgent(&v) { &controls } else { &responses }.try_send((s, res));
+                    Err(e) => json!({"ok":false,"error":e.to_string()}),
+                };
+                // 慢读或队列满只影响响应，已提交的操作由原收据恢复。
+                let _ = if urgent(&v) { &controls } else { &responses }.try_send((s, res));
+            }
         }
         // 受管执行器使用独立连接，total_changes 只统计本连接。
         let observed = version(&app.db)?;
@@ -648,6 +664,7 @@ fn main() -> Result<()> {
             }
         }
     }
+    accounts.shutdown();
     fs::remove_file(socket)?;
     Ok(())
 }

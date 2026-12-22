@@ -1,0 +1,405 @@
+// 只返回显示字段，不持有数据库连接、发送许可或供应商会话。
+use super::*;
+use std::{
+    os::unix::process::CommandExt,
+    process::{Command, Stdio},
+    time::Instant,
+};
+
+type Reply = mpsc::SyncSender<(UnixStream, V)>;
+struct Job {
+    socket: UnixStream,
+    deadline: Instant,
+    stop: [mpsc::Receiver<()>; 2],
+}
+pub struct Queries {
+    queue: mpsc::SyncSender<Job>,
+    worker: thread::JoinHandle<()>,
+    replies: Reply,
+    active: Option<(V, V, [mpsc::Sender<()>; 2])>,
+}
+impl Queries {
+    pub fn new(replies: Reply) -> Self {
+        let (queue, rx) = mpsc::sync_channel::<Job>(1);
+        let out = replies.clone();
+        let worker = thread::spawn(move || {
+            for job in rx {
+                let [a, b] = job.stop;
+                let data = thread::scope(|scope| {
+                    let codex = scope.spawn(move || query("codex", a, job.deadline));
+                    let claude = query("claude", b, job.deadline);
+                    json!({"codex":codex.join().unwrap_or_default(),"claude":claude})
+                });
+                let _ = out.try_send((job.socket, json!({"ok":true,"data":data})));
+            }
+        });
+        Self {
+            queue,
+            worker,
+            replies,
+            active: None,
+        }
+    }
+    pub fn start(&mut self, socket: UnixStream, v: &V) {
+        let (a, x) = mpsc::channel();
+        let (b, y) = mpsc::channel();
+        let job = Job {
+            socket,
+            deadline: Instant::now() + Duration::from_secs(3),
+            stop: [x, y],
+        };
+        match self.queue.try_send(job) {
+            Ok(()) => {
+                self.active = Some((v["project"].clone(), v["body"]["ticket"].clone(), [a, b]))
+            }
+            Err(e) => {
+                let job = match e {
+                    mpsc::TrySendError::Full(j) | mpsc::TrySendError::Disconnected(j) => j,
+                };
+                let _ = self
+                    .replies
+                    .try_send((job.socket, json!({"ok":false,"error":"查询繁忙"})));
+            }
+        }
+    }
+    pub fn shutdown(self) {
+        drop(self.active);
+        drop(self.queue);
+        let _ = self.worker.join();
+    }
+    pub fn cancel(&mut self, v: &V) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(p, t, _)| p == &v["project"] && t == &v["body"]["ticket"])
+        {
+            self.active = None;
+        }
+    }
+}
+
+fn program(name: &str) -> Result<Command> {
+    let mut cmd = if name == "codex" {
+        provider::command(name, "", "")?
+    } else {
+        let mut c = Command::new(provider::native("claude")?);
+        c.args(["auth", "status", "--json"]);
+        c
+    };
+    let home = PathBuf::from(env::var_os("HOME").ok_or("缺少用户目录")?).canonicalize()?;
+    if cfg!(test) || env::args().nth(2).as_deref() != Some("--preview") {
+        let tmp = env::temp_dir().canonicalize()?;
+        let path = Path::new(cmd.get_program());
+        let mut magic = [0; 2];
+        fs::File::open(path)?.read_exact(&mut magic)?;
+        if !home.starts_with(&tmp) || home == tmp || !path.starts_with(&tmp) || &magic != b"#!" {
+            return Err("仅限临时目录夹具".into());
+        }
+    }
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir("/");
+    Ok(cmd)
+}
+
+fn query(name: &str, stop: mpsc::Receiver<()>, deadline: Instant) -> V {
+    program(name)
+        .and_then(|cmd| run(cmd, name == "codex", stop, deadline))
+        .unwrap_or_default()
+}
+
+fn run(
+    mut command: Command,
+    codex: bool,
+    stop: mpsc::Receiver<()>,
+    deadline: Instant,
+) -> Result<V> {
+    let check = || -> Result<()> {
+        if Instant::now() >= deadline || stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
+            return Err("已取消或超时".into());
+        }
+        Ok(())
+    };
+    check()?;
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let result = if codex {
+            exchange(input, output, || json!(id()))
+        } else {
+            drop(input);
+            read_claude(output)
+        };
+        let _ = tx.send(result.ok());
+    });
+    let result = (|| -> Result<V> {
+        loop {
+            check()?;
+            match rx.recv_timeout(Duration::from_millis(30)) {
+                Ok(Some(value)) => {
+                    if !codex {
+                        loop {
+                            check()?;
+                            if let Some(status) = child.try_wait()? {
+                                if !(status.success()
+                                    || status.code() == Some(1) && value["login"] == false)
+                                {
+                                    return Err("登录查询失败".into());
+                                }
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                    return Ok(value);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => return Err("账号响应无效".into()),
+            }
+        }
+    })();
+    if child.try_wait()?.is_none() {
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        child.wait()?;
+    }
+    result
+}
+
+const LIMIT: u64 = 65536;
+fn read_claude(output: impl Read) -> Result<V> {
+    let mut bytes = Vec::new();
+    output.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("输出超限".into());
+    }
+    let v: V = serde_json::from_slice(&bytes)?;
+    match (v["loggedIn"].as_bool(), v["authMethod"].as_str()) {
+        (Some(false), None | Some("none")) => Ok(json!({"login":false})),
+        (
+            Some(true),
+            Some("claude.ai" | "console" | "api_key" | "bedrock" | "vertex" | "foundry"),
+        ) => Ok(json!({"login":true,"method":v["authMethod"],"plan":plan(&v["subscriptionType"])})),
+        _ => Err("无法确认登录类型".into()),
+    }
+}
+fn plan(v: &V) -> Option<&str> {
+    v.as_str().filter(|s| {
+        matches!(
+            *s,
+            "free"
+                | "go"
+                | "pro"
+                | "plus"
+                | "max"
+                | "team"
+                | "business"
+                | "enterprise"
+                | "edu"
+                | "prolite"
+        )
+    })
+}
+fn window(v: &V) -> V {
+    json!({"used":v["usedPercent"].as_f64().filter(|n|(0.0..=100.).contains(n)),
+ "minutes":v["windowDurationMins"].as_u64().filter(|n|(1..=525600).contains(n)),
+ "reset":v["resetsAt"].as_u64().filter(|n|(1..=253402300799).contains(n))})
+}
+fn exchange(mut input: impl Write, output: impl Read, mut next_id: impl FnMut() -> V) -> Result<V> {
+    let mut reader = BufReader::new(output.take(LIMIT));
+    let mut request = |method: &str, params: V| -> Result<V> {
+        let id = next_id();
+        if method == "account/read" {
+            provider::write_frame(&mut input, json!({"method":"initialized","params":{}}))?;
+        }
+        provider::write_frame(&mut input, json!({"id":id,"method":method,"params":params}))?;
+        let mut v = provider::frame(&mut reader)?;
+        if method == "account/rateLimits/read"
+            && v["id"] == id
+            && v["error"]["code"].is_i64()
+            && v.get("result").is_none()
+            && v.get("method").is_none()
+        {
+            return Ok(V::Null);
+        }
+        if v["id"] != id
+            || v.get("method").is_some()
+            || v.get("error").is_some()
+            || !v["result"].is_object()
+        {
+            return Err("响应不匹配".into());
+        }
+        Ok(v["result"].take())
+    };
+    let init = request(
+        "initialize",
+        json!({"clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"},"capabilities":{"experimentalApi":false}}),
+    )?;
+    if !init["userAgent"].as_str().is_some_and(|s| {
+        s.starts_with("codex_cli_rs/") || s.starts_with("codex/") || s.starts_with("rota_preview/")
+    }) {
+        return Err("程序身份错误".into());
+    }
+    let account = request("account/read", json!({"refreshToken":false}))?;
+    if account.get("account") == Some(&V::Null) {
+        return Ok(json!({"login":false}));
+    }
+    let a = &account["account"];
+    if a["type"] != "chatgpt" {
+        return Err("非 ChatGPT 账号".into());
+    }
+    let result = request("account/rateLimits/read", json!({}))?;
+    let limits = &result["rateLimits"];
+    if !limits["limitId"].is_null() && limits["limitId"] != "codex"
+        || !limits["planType"].is_null()
+            && !a["planType"].is_null()
+            && limits["planType"] != a["planType"]
+    {
+        return Err("额度身份不匹配".into());
+    }
+    Ok(
+        json!({"login":true,"plan":plan(&a["planType"]),"primary":window(&limits["primary"]),"secondary":window(&limits["secondary"])}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn read_codex(input: impl Write, output: impl Read) -> Result<V> {
+        let mut i = 0;
+        exchange(input, output, || {
+            i += 1;
+            json!(i)
+        })
+    }
+    const FRAMES: &str = r#"{"id":1,"result":{"userAgent":"codex_cli_rs/0.179.0"}}
+{"id":2,"result":{"account":{"type":"chatgpt","email":"private","planType":"plus"}}}
+{"id":3,"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1900000000},"credits":{"balance":"private"}}}}
+"#;
+
+    #[test]
+    fn protocol_and_redaction() -> Result<()> {
+        let mut input = vec![];
+        let v = read_codex(&mut input, FRAMES.as_bytes())?;
+        assert_eq!(
+            v["primary"],
+            json!({"used":0.0,"minutes":300,"reset":1900000000})
+        );
+        assert!(v["secondary"]["used"].is_null());
+        assert!(!v.to_string().contains("private"));
+        let calls: Vec<V> = String::from_utf8(input)?
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0]["method"], "initialize");
+        assert_eq!(calls[1]["method"], "initialized");
+        assert_eq!(
+            calls[2],
+            json!({"id":2,"method":"account/read","params":{"refreshToken":false}})
+        );
+        assert_eq!(
+            calls[3],
+            json!({"id":3,"method":"account/rateLimits/read","params":{}})
+        );
+        let v=read_claude(br#"{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max","email":"private","sdk":true}"#.as_slice())?;
+        assert_eq!(v, json!({"login":true,"method":"claude.ai","plan":"max"}));
+        Ok(())
+    }
+    #[test]
+    fn wrong_identity_replay_and_oversize() {
+        assert!(exchange(Vec::new(), FRAMES.as_bytes(), || json!(id())).is_err());
+        for bad in [
+            FRAMES.replace("chatgpt", "apiKey"),
+            FRAMES.replace("codex_cli_rs", "foreign"),
+            FRAMES.replace("\"codex\"", "\"other\""),
+            FRAMES.replace("\"id\":3", "\"id\":2"),
+            FRAMES.replace("\"id\":3", "\"method\":\"fake\",\"id\":3"),
+            FRAMES.replace("private", &"x".repeat(65536)),
+        ] {
+            assert!(read_codex(Vec::new(), bad.as_bytes()).is_err())
+        }
+        assert!(read_claude(br#"{"loggedIn":true,"authMethod":"fake"}"#.as_slice()).is_err());
+        assert!(read_claude(vec![b' '; 65537].as_slice()).is_err());
+    }
+    #[test]
+    fn no_account_or_quota_is_not_zero() -> Result<()> {
+        let text = FRAMES.lines().take(2).collect::<Vec<_>>().join("\n") + "\n";
+        let missing = text.clone() + "{\"id\":3,\"error\":{\"code\":-1}}\n";
+        let v = read_codex(Vec::new(), missing.as_bytes())?;
+        assert_eq!(v["login"], true);
+        assert!(v["primary"]["used"].is_null());
+        let logout = FRAMES.lines().next().unwrap().to_string()
+            + "\n{\"id\":2,\"result\":{\"account\":null}}\n";
+        let mut input = vec![];
+        assert_eq!(
+            read_codex(&mut input, logout.as_bytes())?,
+            json!({"login":false})
+        );
+        assert!(!String::from_utf8(input)?.contains("rateLimits"));
+        Ok(())
+    }
+    #[test]
+    fn process_deadline_and_cancel() {
+        for cancel in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            let mut cmd = Command::new("/bin/sleep");
+            cmd.env_clear().arg("10");
+            let start = Instant::now();
+            if cancel {
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(60));
+                    drop(tx);
+                });
+            }
+            let limit = if cancel { 5_000 } else { 150 };
+            assert!(run(cmd, false, rx, start + Duration::from_millis(limit)).is_err());
+            assert!(start.elapsed() < Duration::from_secs(2));
+        }
+    }
+    #[test]
+    fn codex_interactive_fixture() -> Result<()> {
+        let (_tx, rx) = mpsc::channel();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env_clear().arg("-c").arg(
+            r#"
+        reply(){
+          IFS= read -r line || exit 1
+          key=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":"([^"]+)".*/\1/')
+          printf '{"id":"%s","result":%s}\n' "$key" "$1"
+        }
+        reply '{"userAgent":"rota_preview/2.0"}'
+        IFS= read -r ready || exit 1
+        reply '{"account":{"type":"chatgpt","planType":"plus"}}'
+        reply '{"rateLimits":{"primary":{"usedPercent":42}}}'
+        "#,
+        );
+        let result = run(cmd, true, rx, Instant::now() + Duration::from_secs(2))?;
+        assert_eq!(result["primary"]["used"], 42.0);
+        Ok(())
+    }
+    #[test]
+    fn status_process_exit_checked() -> Result<()> {
+        for exit in [0, 1] {
+            let (_tx, rx) = mpsc::channel();
+            let mut cmd = Command::new("/bin/sh");
+            cmd.env_clear().arg("-c").arg(format!(
+                "echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}}'; exit {exit}"
+            ));
+            assert_eq!(
+                run(cmd, false, rx, Instant::now() + Duration::from_secs(1)).is_ok(),
+                exit == 0
+            );
+        }
+        Ok(())
+    }
+}
