@@ -71,6 +71,7 @@ function flush() {
   port.postMessage({ project: selected })
 }
 let stopVision: (() => void) | undefined
+let discussion: ReturnType<typeof installChat> | undefined
 let loginAttempt: { project: string; ticket: string; cancel: () => void } | undefined
 function closeStream() {
   loginAttempt?.cancel()
@@ -232,7 +233,11 @@ function call(
     let raw = ''
     s.setEncoding('utf8')
     s.setTimeout(
-      cmd === 'loginCodex' ? 140000 : ['ask', 'reviseQuestion', 'accounts'].includes(cmd) ? 13000 : 5000,
+      cmd === 'loginCodex'
+        ? 140000
+        : ['ask', 'reviseQuestion', 'accounts', 'bindRepository'].includes(cmd)
+          ? 13000
+          : 5000,
       () => s.destroy(Error('请求超时，保留原请求号')),
     )
     s.on('data', (chunk) => {
@@ -309,6 +314,7 @@ const commands = new Set([
   'pause',
   'bot',
   'bindRepository',
+  'unbindRepository',
   'prepareTask',
   'reviewTask',
   'executeTask',
@@ -335,7 +341,8 @@ const commands = new Set([
 ])
 const effects = new Map([
   ['vision', '允许一次隔离样例画面验证并回写原卡、关联发现和候选？'],
-  ['bindRepository', '将项目绑定到此临时仓库与当前提交'],
+  ['bindRepository', '将项目绑定到所选仓库、当前分支与提交'],
+  ['unbindRepository', '解除项目与仓库的绑定，不改动仓库'],
   ['reviewTask', '发送候选差异至独立模型，只读复核，通过后进行文本测试'],
   ['executeTask', '发送任务至所选模型，仅允许一次文本追加并生成候选，不合入'],
   ['prepareTask', '在临时仓库登记独占工作树，保留现场和预留额度，不启动模型'],
@@ -511,6 +518,35 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
       if (g === generation) pulling = false
     }
   }
+  if (cmd === 'bindRepository' || cmd === 'unbindRepository') {
+    // 仓库只由系统目录框选定，页面不能传入路径。讨论读取同一目录，回复期间不更换。
+    if (Object.keys(body).length) throw Error('确认参数无效')
+    const settled = () => {
+      if (discussion?.busy(project)) throw Error('项目讨论正在回复，请等待结束或停止后再更改仓库')
+    }
+    settled()
+    if (cmd === 'bindRepository') {
+      const owner = win,
+        credentials = auth
+      if (!credentials?.owner || confirming) throw Error('服务未连接或已有待确认操作')
+      confirming = true
+      let pick
+      try {
+        pick = await dialog.showOpenDialog(owner, {
+          title: '选择项目仓库',
+          message: '选择本机 Git 仓库的根目录。e0 只读取信息，不改动仓库。',
+          buttonLabel: '核对并绑定',
+          properties: ['openDirectory'],
+        })
+      } finally {
+        confirming = false
+      }
+      if (g !== generation || owner !== win || credentials !== auth) throw Error('确认窗口或项目已变化')
+      if (pick.canceled || !pick.filePaths[0]) return null
+      settled()
+      body = { path: pick.filePaths[0] }
+    }
+  }
   if (cmd === 'vision' && !isolated) throw Error('仅限隔离测试窗口')
   if (cmd === 'pause' && body.enabled === true) stopVision?.()
   const effect = effects.get(cmd)
@@ -527,7 +563,7 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
     const allowed =
       cmd === 'vision'
         ? ['id', 'rev', 'attempt', 'candidate', 'delivery']
-        : cmd === 'bindRepository'
+        : ['bindRepository', 'unbindRepository'].includes(cmd)
           ? ['path']
           : cmd === 'reviewTask'
             ? ['id', 'rev', 'attempt', 'candidate', 'provider', 'model']
@@ -765,7 +801,12 @@ else {
     nativeTheme.themeSource = 'dark'
     if (process.platform === 'darwin') app.dock?.setIcon(join(__dirname, 'e0.png'))
     launch()
-    installChat(() => win, root, pathToFileURL(file).href)
+    discussion = installChat(
+      () => win,
+      root,
+      pathToFileURL(file).href,
+      async (p) => ((await call('repository', p, {}, randomUUID())) as { path: string } | null)?.path,
+    )
     windowOpen()
   })
 }

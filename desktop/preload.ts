@@ -68,6 +68,7 @@ const actions = [
   'pause',
   'bot',
   'bindRepository',
+  'unbindRepository',
   'prepareTask',
   'reviewTask',
   'executeTask',

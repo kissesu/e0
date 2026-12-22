@@ -360,7 +360,7 @@
         <div id="discussion">
           <div class="chatHead">
             <select id="chatModel" aria-label="对话模型"></select>
-            <button id="chatFolder" title="让模型读取项目文件（只读）"></button>
+            <button id="openRepository">绑定项目仓库</button>
             <div class="spacer"></div>
             <button id="chatReset" title="清空当前对话，旧记录会保留在本机">新对话</button>
           </div>
@@ -511,6 +511,16 @@
           <button type="button" data-close>取消</button><button class="primary">保存模型</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="repositoryDialog" aria-label="项目仓库">
+      <h3>项目仓库</h3>
+      <div id="repositoryInfo"></div>
+      <p id="repositoryError" role="alert"></p>
+      <div class="row">
+        <button type="button" data-close>关闭</button
+        ><button type="button" id="unbindRepository">解除绑定</button
+        ><button type="button" id="bindRepository" class="primary">选择仓库</button>
+      </div>
     </dialog>
     <dialog id="queueDialog">
       <h3>修改排队问题</h3>

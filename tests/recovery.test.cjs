@@ -84,6 +84,7 @@ function harness(folder, staged = false) {
         'node:os': staged ? { tmpdir: () => folder } : require('node:os'),
         'node:child_process': childProcess,
         'node:readline': { createInterface: ({ input }) => input },
+        './chat': { installChat() {} },
       })[k] ?? require(k),
     setTimeout(fn, ms) {
       timers.set(fn, ms)

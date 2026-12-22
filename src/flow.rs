@@ -1869,7 +1869,11 @@ mod confirmation_tests {
     }
 
     fn dependency_scenario(test: impl FnOnce(&mut App, &str) -> Result<()>) -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("e0-d2-{}", id())));
+        let root = Temp(
+            env::temp_dir()
+                .canonicalize()?
+                .join(format!("e0-d2-{}", id())),
+        );
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = call(&mut app, "global", "project", json!({"name":"隔离图"}))?;

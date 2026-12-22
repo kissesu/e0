@@ -6,7 +6,8 @@ pub struct Pending(HashMap<String, (Instant, String, Option<String>)>);
 
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
-        "vision" | "reviewTask" | "executeTask" | "bindRepository" | "prepareTask" => true,
+        "vision" | "reviewTask" | "executeTask" | "bindRepository" | "unbindRepository"
+        | "prepareTask" => true,
         "pilot" => b["enabled"] == true,
         "pause" => b["enabled"] == false,
         "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
@@ -37,13 +38,28 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         ));
     }
     if cmd == "bindRepository" {
-        if paused || workspace::repository::binding(db, p)?.is_some() {
-            return Err("项目已暂停或已绑定".into());
+        if paused {
+            return Err("项目已暂停，恢复后再绑定仓库".into());
         }
+        if let Some(old) = workspace::repository::binding(db, p)? {
+            workspace::repository::idle(db, p)?;
+            out += &format!("\n原仓库 {:?}", field(&old, "path", 1024)?);
+        }
+        workspace::repository::available(db, p, field(b, "key", 64)?)?;
         return Ok(format!(
-            "{out}\n仓库 {:?}\n基线 {}",
+            "{out}\n仓库 {:?}\n分支 {:?}\n基线 {}",
             field(b, "path", 1024)?,
+            field(b, "branch", 1024)?,
             field(b, "base", 64)?
+        ));
+    }
+    if cmd == "unbindRepository" {
+        let old = workspace::repository::binding(db, p)?.ok_or("项目未绑定仓库")?;
+        workspace::repository::idle(db, p)?;
+        return Ok(format!(
+            "{out}\n解除仓库 {:?}\n基线 {}",
+            field(&old, "path", 1024)?,
+            field(&old, "base", 64)?
         ));
     }
     if cmd == "lesson" {
@@ -103,6 +119,9 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         ));
     }
     if cmd == "prepareTask" {
+        if !workspace::repository::isolated(root)? {
+            return Err("普通窗口尚不能准备工作树".into());
+        }
         let repo = workspace::repository::binding(db, p)?.ok_or("请先绑定仓库")?;
         if paused || b["rev"] != head || stage != "ready" {
             return Err("任务未就绪或已暂停".into());
@@ -221,7 +240,15 @@ impl Pending {
             if original != digest {
                 return Err("确认目标已改变".into());
             }
-            return Ok(repository);
+            // 改动数量随时可能变化，只在登记时统计一次，不参与目标核对。
+            let Some(mut target) = repository else {
+                return Ok(None);
+            };
+            let notes = workspace::repository::survey(field(&target, "path", 1024)?)?;
+            for name in ["changes", "ignored", "notes", "checked"] {
+                target[name] = notes[name].clone();
+            }
+            return Ok(Some(target));
         }
         if self.0.len() >= 64 {
             return Err("待确认请求过多，请稍后重试".into());

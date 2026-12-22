@@ -181,7 +181,7 @@ impl ManagedTurn<'_> {
         let marker = owned.join("managed-writer");
         self.check(db)?;
         let repo = repository::binding(db, self.project)?.ok_or("缺仓库归属")?;
-        if repository::inspect(self.root, field(&repo, "path", 1024)?)? != repo
+        if repository::exclusive(self.root, field(&repo, "path", 1024)?)? != repo
             || git(&worker, &["rev-parse", "HEAD"])? != repo["base"]
             || git(&worker, &["rev-parse", &format!("HEAD:{name}")])?
                 != git(&worker, &["hash-object", "--no-filters", "--", name])?

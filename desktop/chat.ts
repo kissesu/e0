@@ -1,9 +1,9 @@
 // 项目讨论：与 Claude / Codex 的多轮对话。直接调用本机 CLI，按项目保存会话。
-import { BrowserWindow, dialog, ipcMain, IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, ipcMain, IpcMainInvokeEvent } from 'electron'
 import { spawn, execFile, ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { randomUUID } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { appendFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { delimiter, extname, join } from 'node:path'
 import { homedir } from 'node:os'
@@ -27,7 +27,8 @@ export type Message = {
 type Chat = {
   provider: Provider
   model: string
-  folder?: string
+  // 当前会话所在目录的摘要，只用来判断绑定是否变化。目录本身由 e0d 保存。
+  place?: string
   sessions: Partial<Record<Provider, string>>
   messages: Message[]
 }
@@ -63,8 +64,16 @@ function childEnv() {
   return env
 }
 
-export function installChat(getWin: () => BrowserWindow | null, dataDir: string, pageUrl: string) {
+const placeOf = (folder?: string) => folder && createHash('sha256').update(folder).digest('hex')
+
+export function installChat(
+  getWin: () => BrowserWindow | null,
+  dataDir: string,
+  pageUrl: string,
+  repository: (project: string) => Promise<string | undefined>,
+) {
   const root = join(dataDir, 'chat')
+  const starting = new Set<string>()
   const running = new Map<string, { child: ChildProcess; message: string; stopped: boolean }>()
   const cache = new Map<string, Chat>()
   let codexModels: Promise<{ id: string; name: string }[]> | undefined
@@ -84,6 +93,10 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
     }
     chat.sessions ??= {}
     chat.messages ??= []
+    // 旧版在这里另存过文件夹路径。只留下会话目录摘要，不再作为读取依据。
+    const old = chat as Chat & { folder?: string }
+    if (old.folder) chat.place = placeOf(old.folder)
+    delete old.folder
     cache.set(p, chat)
     return chat
   }
@@ -209,26 +222,42 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
       .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.text.slice(0, 3000)}`)
     return lines.length ? `以下是本项目讨论中此前的对话记录：\n${lines.join('\n\n')}\n\n---\n\n` : ''
   }
-  function systemNote(chat: Chat, context: string) {
+  function systemNote(folder: string | undefined, context: string) {
     return [
       '你在 e0 桌面应用的「项目讨论」里和用户对话。请用用户使用的语言直接、具体地回答。',
-      chat.folder
-        ? `项目文件夹是 ${chat.folder}，你可以读取其中的文件来回答，但不能修改。`
-        : '用户还没有为这个项目关联文件夹，你看不到项目文件。',
+      folder
+        ? `项目仓库是 ${folder}，你可以读取其中的文件来回答，但不能修改。`
+        : '用户还没有为这个项目绑定仓库，你看不到项目文件。',
       context ? `项目当前状态：\n${context}` : '',
     ]
       .filter(Boolean)
       .join('\n')
   }
 
-  async function send(p: string, body: { text?: unknown; attachments?: unknown; context?: unknown }) {
-    if (running.has(p)) throw Error('上一条回复还没结束')
+  type Outgoing = { text?: unknown; attachments?: unknown; context?: unknown }
+  async function send(p: string, body: Outgoing) {
+    if (busy(p)) throw Error('上一条回复还没结束')
+    starting.add(p)
+    try {
+      return await begin(p, body)
+    } finally {
+      starting.delete(p)
+    }
+  }
+  const busy = (p: string) => running.has(p) || starting.has(p)
+  async function begin(p: string, body: Outgoing) {
     const text = typeof body.text === 'string' ? body.text.slice(0, 50000) : ''
     const incoming = (Array.isArray(body.attachments) ? body.attachments : []) as Incoming[]
     if (!text.trim() && !incoming.length) throw Error('消息为空')
     if (incoming.length > 10) throw Error('一次最多附带 10 个文件')
     const context = typeof body.context === 'string' ? body.context.slice(0, 8000) : ''
+    const folder = await repository(p)
     const chat = await load(p)
+    // 会话绑定在工作目录上。仓库换绑或解绑后重新开始各自的会话。
+    if (chat.place !== placeOf(folder)) {
+      chat.sessions = {}
+      chat.place = placeOf(folder)
+    }
     await mkdir(mediaDir(p), { recursive: true })
     const attachments: Attachment[] = []
     for (const a of incoming) {
@@ -273,8 +302,15 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
     try {
       const child =
         chat.provider === 'claude'
-          ? runClaude(p, chat, reply, prompt, attachments, systemNote(chat, context))
-          : runCodex(p, chat, reply, (fresh ? systemNote(chat, context) + '\n\n' : '') + prompt, attachments)
+          ? runClaude(p, chat, folder, reply, prompt, attachments, systemNote(folder, context))
+          : runCodex(
+              p,
+              chat,
+              folder,
+              reply,
+              (fresh ? systemNote(folder, context) + '\n\n' : '') + prompt,
+              attachments,
+            )
       running.set(p, { child, message: reply.id, stopped: false })
     } catch (e) {
       reply.error = e instanceof Error ? e.message : String(e)
@@ -305,9 +341,6 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
   function spawnTool(bin: string, args: string[], cwd: string) {
     return spawn(findBin(bin), args, { cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
   }
-  function cwdFor(p: string, chat: Chat) {
-    return chat.folder && existsSync(chat.folder) ? chat.folder : mediaDir(p)
-  }
   function tail(buf: string) {
     return buf.trim().split('\n').slice(-3).join(' ').slice(0, 400)
   }
@@ -315,12 +348,13 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
   function runClaude(
     p: string,
     chat: Chat,
+    folder: string | undefined,
     reply: Message,
     prompt: string,
     attachments: Attachment[],
     system: string,
   ) {
-    const tools = chat.folder ? READ_TOOLS : ''
+    const tools = folder ? READ_TOOLS : ''
     const args = [
       '-p',
       '--output-format',
@@ -336,12 +370,12 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
       '--allowedTools',
       tools,
       '--setting-sources',
-      chat.folder ? 'project' : '',
+      folder ? 'project' : '',
       '--append-system-prompt',
       system,
     ]
     if (chat.sessions.claude) args.push('--resume', chat.sessions.claude)
-    const child = spawnTool('claude', args, cwdFor(p, chat))
+    const child = spawnTool('claude', args, folder ?? mediaDir(p))
     let stderr = '',
       result = false,
       gap = false
@@ -418,7 +452,15 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
     return child
   }
 
-  function runCodex(p: string, chat: Chat, reply: Message, prompt: string, attachments: Attachment[]) {
+  function runCodex(
+    p: string,
+    chat: Chat,
+    folder: string | undefined,
+    reply: Message,
+    prompt: string,
+    attachments: Attachment[],
+  ) {
+    const cwd = folder ?? mediaDir(p)
     const images = attachments.filter((a) => IMAGE.has(a.type))
     const others = attachments.filter((a) => !IMAGE.has(a.type))
     if (others.length)
@@ -438,8 +480,8 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
     const session = chat.sessions.codex
     const args = session
       ? ['exec', 'resume', ...common, '--', session, prompt]
-      : ['exec', ...common, '-s', 'read-only', '-C', cwdFor(p, chat), '--', prompt]
-    const child = spawnTool('codex', args, cwdFor(p, chat))
+      : ['exec', ...common, '-s', 'read-only', '-C', cwd, '--', prompt]
+    const child = spawnTool('codex', args, cwd)
     child.stdin!.end()
     let stderr = '',
       ended = false,
@@ -511,25 +553,8 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
         await save(p)
         return view(p, chat)
       }
-      case 'folder': {
-        const chat = await load(p)
-        if (body.clear) delete chat.folder
-        else {
-          const win = getWin()
-          const pick = await dialog.showOpenDialog(win!, {
-            title: '选择项目文件夹',
-            properties: ['openDirectory', 'createDirectory'],
-          })
-          if (pick.canceled || !pick.filePaths[0]) return view(p, chat)
-          chat.folder = pick.filePaths[0]
-        }
-        // 关联目录变化后旧会话的工作目录不同，重新开始各自的会话。
-        chat.sessions = {}
-        await save(p)
-        return view(p, chat)
-      }
       case 'reset': {
-        if (running.has(p)) throw Error('请先停止当前回复')
+        if (busy(p)) throw Error('请先停止当前回复')
         const chat = await load(p)
         if (chat.messages.length) {
           await mkdir(root, { recursive: true })
@@ -552,4 +577,5 @@ export function installChat(getWin: () => BrowserWindow | null, dataDir: string,
     }
     throw Error('未知操作')
   })
+  return { busy }
 }

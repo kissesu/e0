@@ -15,7 +15,7 @@ fn repository() -> Result<Temp> {
 }
 #[test]
 fn w1_boards() -> Result<()> {
-    let root = Temp(env::temp_dir().join(id()));
+    let root = Temp(env::temp_dir().canonicalize()?.join(id()));
     fs::create_dir(&root.0)?;
     let mut instance = App::open(root.0.clone())?;
     let app = &mut instance;
@@ -117,8 +117,10 @@ fn w1_refusal() -> Result<()> {
         assert!(f1_confirm(app, p, "bindRepository", json!({"path":traversal})).is_err());
         let binding = json!({"path":dir.0});
         f1_confirm(app, p, "bindRepository", binding.clone())?;
-        assert!(f1_confirm(app, &q, "bindRepository", binding).is_err());
-        assert!(f1_confirm(app, p, "bindRepository", json!({"path":second.0})).is_err());
+        assert!(f1_confirm(app, &q, "bindRepository", binding.clone()).is_err());
+        f1_confirm(app, p, "bindRepository", json!({"path":second.0}))?;
+        assert!(f1_confirm(app, &q, "bindRepository", json!({"path":second.0})).is_err());
+        f1_confirm(app, p, "bindRepository", binding)?;
         f1_confirm(app, &q, "bindRepository", json!({"path":second.0}))?;
         let body = ordinary(app, p)?;
         assert!(f1_confirm(app, &q, "prepareTask", body.clone()).is_err());
@@ -1090,7 +1092,7 @@ fn w9_check_replay(app: &mut App, records: &[(V, V, V, V, String)]) -> Result<()
 
 #[test]
 fn w9_sample_approval_replay() -> Result<()> {
-    let root = Temp(env::temp_dir().join(id()));
+    let root = Temp(env::temp_dir().canonicalize()?.join(id()));
     fs::create_dir(&root.0)?;
     let mut app = App::open(root.0.clone())?;
     let project = call(&mut app, "global", "project", json!({"name":"签收重放"}))?;
@@ -1329,5 +1331,291 @@ fn w9_managed_roundtrip() -> Result<()> {
             .count(),
         2
     );
+    Ok(())
+}
+
+// 来源仓库的提交、状态、配置和索引。过滤器在此停用，避免核对动作自己触发它。
+fn fingerprint(repo: &Path) -> Result<(String, String, Vec<u8>, Vec<u8>)> {
+    Ok((
+        fs::read_to_string(repo.join(".git/HEAD"))? + &workspace::git(repo, &["rev-parse", "HEAD"])?,
+        workspace::git(
+            repo,
+            &[
+                "-c",
+                "filter.mark.clean=",
+                "-c",
+                "filter.mark.required=false",
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=all",
+            ],
+        )?,
+        fs::read(repo.join(".git/config"))?,
+        fs::read(repo.join(".git/index"))?,
+    ))
+}
+
+// 普通预览根不在临时根下一层，绑定不受隔离实例的路径限制。
+fn preview() -> Result<(Temp, PathBuf)> {
+    let home = Temp(
+        env::temp_dir()
+            .canonicalize()?
+            .join(format!("e0-bind-{}", id())),
+    );
+    let root = home.0.join("e0-Preview");
+    fs::create_dir_all(&root)?;
+    Ok((home, root))
+}
+
+#[test]
+fn binding_keeps_source_untouched() -> Result<()> {
+    let (home, root) = preview()?;
+    let marker = home.0.join("ran");
+    let first = repository()?;
+    let second = repository()?;
+    let dir = &first.0;
+    let tool = home.0.join("tool.sh");
+    fs::write(&tool, format!("#!/bin/sh\necho x >> '{}'\ncat\n", marker.display()))?;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755))?;
+    let tool = tool.to_str().unwrap();
+    fs::write(dir.join(".gitignore"), "node_modules/\n")?;
+    fs::write(dir.join(".gitattributes"), "*.txt filter=mark\n*.bin filter=lfs\n")?;
+    workspace::git(dir, &["add", "."])?;
+    workspace::git(dir, &["commit", "-m", "忽略依赖"])?;
+    for (key, value) in [
+        ("remote.origin.url", "https://user:secret@example.invalid/a.git"),
+        ("branch.main.remote", "origin"),
+        ("filter.mark.clean", tool),
+        ("filter.mark.required", "true"),
+        ("core.fsmonitor", tool),
+        ("core.sshCommand", tool),
+        ("credential.helper", tool),
+        ("submodule.lib.url", "https://example.invalid/lib.git"),
+        ("commit.gpgSign", "true"),
+    ] {
+        workspace::git(dir, &["config", key, value])?;
+    }
+    for hook in ["pre-commit", "post-checkout", "post-index-change"] {
+        fs::copy(tool, dir.join(".git/hooks").join(hook))?;
+    }
+    fs::create_dir_all(dir.join("node_modules/pkg"))?;
+    fs::write(dir.join("node_modules/pkg/index.js"), "依赖")?;
+    fs::write(dir.join("task.txt"), "尚未提交")?;
+    let sources = [fingerprint(dir)?, fingerprint(&second.0)?];
+    let untouched = || -> Result<()> {
+        assert_eq!(fingerprint(dir)?, sources[0]);
+        assert_eq!(fingerprint(&second.0)?, sources[1]);
+        assert!(!marker.exists(), "来源仓库的程序被运行");
+        Ok(())
+    };
+
+    let mut app = App::open(root.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"真实仓库"}))?;
+    let p = field(&project, "id", 64)?;
+    assert_eq!(call(&mut app, p, "read", json!({}))?["repository"], V::Null);
+    assert_eq!(call(&mut app, p, "repository", json!({}))?, V::Null);
+    f1_confirm(&mut app, p, "bindRepository", json!({"path":dir}))?;
+    untouched()?;
+    let view = call(&mut app, p, "read", json!({}))?["repository"].clone();
+    assert_eq!(view["path"], json!(dir));
+    assert_eq!(view["branch"], "main");
+    assert_eq!(view["base"], json!(workspace::git(dir, &["rev-parse", "HEAD"])?));
+    assert_eq!((&view["changes"], &view["ignored"]), (&json!(1), &json!(1)));
+    assert!(!view.to_string().contains("secret"));
+    let rules = view["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["item"].as_str().unwrap(), v["rule"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rules,
+        [
+            ("远端", "允许"),
+            ("钩子", "停用"),
+            ("LFS", "停用"),
+            ("过滤器", "停用"),
+            ("子模块", "允许"),
+            ("凭据助手", "停用"),
+            ("外部程序", "停用"),
+        ]
+    );
+
+    drop(app);
+    let mut app = App::open(root)?;
+    assert_eq!(call(&mut app, p, "read", json!({}))?["repository"], view);
+    assert_eq!(call(&mut app, p, "repository", json!({}))?["path"], json!(dir));
+    untouched()?;
+
+    // 普通窗口可以绑定，尚不能写入工作树。
+    let body = ordinary(&mut app, p)?;
+    let refused = f1_confirm(&mut app, p, "prepareTask", body).unwrap_err();
+    assert!(refused.to_string().contains("尚不能准备工作树"));
+    assert_eq!(count(&app.db, "select count(*) from attempt"), 0);
+
+    f1_confirm(&mut app, p, "bindRepository", json!({"path":second.0}))?;
+    let moved = call(&mut app, p, "read", json!({}))?["repository"].clone();
+    assert_eq!(moved["path"], json!(second.0));
+    assert_eq!((&moved["changes"], &moved["ignored"]), (&json!(0), &json!(0)));
+    untouched()?;
+    assert!(call(&mut app, p, "unbindRepository", json!({})).is_err());
+    f1_confirm(&mut app, p, "unbindRepository", json!({}))?;
+    assert_eq!(call(&mut app, p, "read", json!({}))?["repository"], V::Null);
+    assert_eq!(call(&mut app, p, "repository", json!({}))?, V::Null);
+    assert!(f1_confirm(&mut app, p, "unbindRepository", json!({})).is_err());
+    untouched()?;
+    // 解除后其他项目可以使用，同一项目也能重新绑定。
+    let other = call(&mut app, "global", "project", json!({"name":"另一项目"}))?;
+    let q = field(&other, "id", 64)?;
+    f1_confirm(&mut app, q, "bindRepository", json!({"path":second.0}))?;
+    let taken = f1_confirm(&mut app, p, "bindRepository", json!({"path":second.0})).unwrap_err();
+    assert!(taken.to_string().contains("另一项目"), "{taken}");
+    f1_confirm(&mut app, p, "bindRepository", json!({"path":dir}))?;
+    untouched()?;
+    assert_eq!(
+        count(&app.db, "select count(*) from intent where action='bindRepository'"),
+        4
+    );
+    Ok(())
+}
+
+#[test]
+fn binding_refusals_explain_reason() -> Result<()> {
+    let (home, root) = preview()?;
+    let mut app = App::open(root.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"拒绝"}))?;
+    let p = field(&project, "id", 64)?;
+    let mut refuse = |path: &Path, reason: &str| {
+        let error = f1_confirm(&mut app, p, "bindRepository", json!({"path":path}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{} · {error}", path.display());
+    };
+    let plain = home.0.join("plain");
+    fs::create_dir(&plain)?;
+    refuse(&plain, "不是 Git 仓库");
+    refuse(&home.0.join("missing"), "目录不存在");
+    refuse(&root, "属于 e0 数据目录");
+    let inside = home.0.join("e0-Window/repo");
+    fs::create_dir_all(&inside)?;
+    workspace::git(&inside, &["init", "-b", "main"])?;
+    refuse(&inside, "属于 e0 数据目录");
+    refuse(&home.0, "包含 e0 数据目录");
+
+    let source = repository()?;
+    let link = home.0.join("link");
+    std::os::unix::fs::symlink(&source.0, &link)?;
+    refuse(&link, "符号链接");
+    fs::create_dir(source.0.join("sub"))?;
+    refuse(&link.join("sub"), "符号链接");
+    refuse(&source.0.join("sub"), "请选择仓库根目录");
+    refuse(&source.0.join("sub/.."), "规范绝对路径");
+    refuse(&source.0.join(".git"), "裸仓库或 Git 管理目录");
+    let tree = home.0.join("tree");
+    workspace::git(
+        &source.0,
+        &["worktree", "add", "--detach", tree.to_str().unwrap()],
+    )?;
+    refuse(&tree, "请选择它的主仓库");
+
+    type Setup = fn(&Path, &Path) -> Result<()>;
+    let cases: [(&str, Setup); 9] = [
+        ("includeIf", |dir, _| {
+            workspace::git(dir, &["config", "includeIf.gitdir:/.path", "/tmp/extra"]).map(drop)
+        }),
+        ("includeIf", |dir, _| {
+            workspace::git(dir, &["config", "include.path", "/tmp/extra"]).map(drop)
+        }),
+        ("core.worktree", |dir, _| {
+            workspace::git(dir, &["config", "core.worktree", "/tmp"]).map(drop)
+        }),
+        ("部分克隆", |dir, _| {
+            workspace::git(dir, &["config", "remote.origin.promisor", "true"]).map(drop)
+        }),
+        ("分离 HEAD", |dir, _| {
+            workspace::git(dir, &["checkout", "--detach"]).map(drop)
+        }),
+        ("还没有提交", |dir, _| {
+            workspace::git(dir, &["checkout", "--orphan", "empty"]).map(drop)
+        }),
+        ("裸仓库", |dir, _| {
+            workspace::git(dir, &["config", "core.bare", "true"]).map(drop)
+        }),
+        ("alternates", |dir, _| {
+            Ok(fs::write(dir.join(".git/objects/info/alternates"), "/tmp")?)
+        }),
+        (".git/config 是符号链接", |dir, home| {
+            fs::rename(dir.join(".git/config"), home.join("config"))?;
+            std::os::unix::fs::symlink(home.join("config"), dir.join(".git/config"))?;
+            Ok(())
+        }),
+    ];
+    for (reason, setup) in cases {
+        let dir = repository()?;
+        setup(&dir.0, &home.0)?;
+        refuse(&dir.0, reason);
+    }
+    let dir = repository()?;
+    fs::rename(dir.0.join(".git"), home.0.join("admin"))?;
+    std::os::unix::fs::symlink(home.0.join("admin"), dir.0.join(".git"))?;
+    refuse(&dir.0, ".git 是符号链接");
+    // 主仓库带有关联工作树时仍可绑定，且不清理它。
+    let bound = f1_confirm(&mut app, p, "bindRepository", json!({"path":source.0}))?;
+    assert_eq!(bound["repository"]["notes"][0]["item"], "已有工作树");
+    assert!(tree.join(".git").is_file());
+    Ok(())
+}
+
+#[test]
+fn binding_changes_wait_for_execution() -> Result<()> {
+    dependency_scenario(|app, p| {
+        let first = repository()?;
+        let second = repository()?;
+        f1_confirm(app, p, "bindRepository", json!({"path":first.0}))?;
+        let locked = |app: &mut App| {
+            for (cmd, body) in [
+                ("bindRepository", json!({"path":second.0})),
+                ("unbindRepository", json!({})),
+            ] {
+                let error = f1_confirm(app, p, cmd, body).unwrap_err().to_string();
+                assert!(error.contains("执行尚未结束"), "{error}");
+            }
+        };
+        let mut body = ordinary(app, p)?;
+        f1_confirm(app, p, "prepareTask", body.clone())?;
+        locked(app);
+        body["attempt"] = json!(jobs(&app.db)?[0].a);
+        call(app, p, "cancel", body)?;
+        // 样例演练同样算在途执行。
+        let sample = ready(app, p, json!([]))?;
+        call(app, p, "run", json!({"id":sample}))?;
+        locked(app);
+        let attempt = jobs(&app.db)?[0].a.clone();
+        call(app, p, "cancel", json!({"id":sample,"rev":1,"attempt":attempt}))?;
+        f1_confirm(app, p, "bindRepository", json!({"path":second.0}))?;
+
+        // 确认前后各核对一次。目录被替换后，讨论不再沿用原路径。
+        let aside = Temp(second.0.with_extension("aside"));
+        fs::rename(&second.0, &aside.0)?;
+        assert!(call(app, p, "repository", json!({})).is_err());
+        fs::create_dir_all(second.0.join(".git"))?;
+        let replaced = call(app, p, "repository", json!({})).unwrap_err();
+        assert!(replaced.to_string().contains("已被替换"), "{replaced}");
+        f1_confirm(app, p, "unbindRepository", json!({}))?;
+        assert_eq!(call(app, p, "repository", json!({}))?, V::Null);
+        Ok(())
+    })
+}
+
+// 真实仓库的状态输出常超过系统管道容量，不能因此超时或漏计。
+#[test]
+fn binding_counts_large_status() -> Result<()> {
+    let dir = repository()?;
+    for i in 0..1500 {
+        fs::write(dir.0.join(format!("{i:0>90}")), "")?;
+    }
+    let notes = workspace::repository::survey(dir.0.to_str().unwrap())?;
+    assert_eq!(notes["changes"], 1500);
     Ok(())
 }

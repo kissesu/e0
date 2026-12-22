@@ -46,6 +46,7 @@ function harness(vision) {
     contextBridge: { exposeInMainWorld: (_, value) => (api = value) },
     dialog: {
       showMessageBox: (_, options) => new Promise((resolve) => dialogs.push({ options, resolve })),
+      showOpenDialog: (_, options) => new Promise((resolve) => dialogs.push({ options, resolve })),
     },
   }
   function load(name, extra = '') {
@@ -55,6 +56,7 @@ function harness(vision) {
     vm.runInNewContext(js + extra, {
       require: (k) => {
         if (k === './vision') return vision
+        if (k === './chat') return { installChat() {} }
         if (k === 'node:fs' && vision) return { ...fs, mkdtempSync: () => '/模拟' }
         return k === 'electron' ? electron : require(k)
       },
@@ -81,6 +83,7 @@ function harness(vision) {
     'main',
     `
  win={webContents:sender}; selected='p'; port={close(){}};auth={owner:'owner'};
+ discussion={busy:()=>stream.busy};
  stream.commit=committed
  call=async (...args)=>{calls.push(args);
  if(args[0]==='vision'&&args[4]?.ticket)return {grant:'内部授权'}
@@ -261,9 +264,55 @@ test('经验拆合与分享走原生确认，拒绝夹带原文和跨项目提�
   assert.equal(calls.at(-1)[4].ticket, 'private')
 })
 
-test('仓库与工作树确认禁止页面指定基线、写入位置或跨项目消费', async () => {
-  const { api, calls, dialogs } = harness()
-  await assert.rejects(api.bindRepository('p', { path: '/临时', base: '伪造' }), /参数无效/)
+test('仓库只由系统目录框选定，页面不能传路径，取消和讨论回复中均不提交', async () => {
+  const { api, calls, dialogs, stream } = harness()
+  for (const body of [{ path: '/临时' }, { base: '伪造' }]) {
+    await assert.rejects(api.bindRepository('p', body), /参数无效/)
+    await assert.rejects(api.unbindRepository('p', body), /参数无效/)
+  }
+  await assert.rejects(api.bindRepository('other'), /选择项目/)
+  stream.busy = true
+  await assert.rejects(api.bindRepository('p'), /正在回复/)
+  await assert.rejects(api.unbindRepository('p'), /正在回复/)
+  stream.busy = false
+  assert.equal(dialogs.length, 0)
+
+  const cancelled = api.bindRepository('p')
+  await nextTurn()
+  assert.deepEqual([...dialogs[0].options.properties], ['openDirectory'])
+  await assert.rejects(api.bindRepository('p'), /待确认/)
+  dialogs[0].resolve({ canceled: true, filePaths: [] })
+  assert.equal(await cancelled, null)
+
+  const late = api.bindRepository('p')
+  await nextTurn()
+  stream.busy = true
+  dialogs[1].resolve({ canceled: false, filePaths: ['/仓库'] })
+  await assert.rejects(late, /正在回复/)
+  stream.busy = false
+  assert.equal(calls.length, 0)
+
+  const bound = api.bindRepository('p', {}, 'request')
+  await nextTurn()
+  dialogs[2].resolve({ canceled: false, filePaths: ['/仓库'] })
+  assert.equal((await bound).receipt, 'ok')
+  assert.equal((await api.unbindRepository('p', {}, 'other')).receipt, 'ok')
+  assert.deepEqual(structuredClone(calls), [
+    ['bindRepository', 'p', { path: '/仓库' }, 'request', { preview: 'owner' }],
+    ['bindRepository', 'p', { path: '/仓库' }, 'request', { ticket: 'private' }],
+    ['unbindRepository', 'p', {}, 'other', { preview: 'owner' }],
+    ['unbindRepository', 'p', {}, 'other', { ticket: 'private' }],
+  ])
+
+  const switched = api.bindRepository('p')
+  await nextTurn()
+  await api.watch('p')
+  dialogs[3].resolve({ canceled: false, filePaths: ['/仓库'] })
+  await assert.rejects(switched, /已变化/)
+})
+
+test('工作树确认禁止页面指定写入位置或跨项目消费', async () => {
+  const { api, calls, stream } = harness()
   await assert.rejects(api.prepareTask('p', { id: 't', rev: 1, path: '/越界' }), /参数无效/)
   await assert.rejects(
     api.executeTask('p', { id: 't', rev: 1, attempt: 'a', writer: '伪造' }),
@@ -276,7 +325,6 @@ test('仓库与工作树确认禁止页面指定基线、写入位置或跨项�
   await assert.rejects(api.prepareTask('other', { id: 't', rev: 1 }), /选择项目/)
   assert.equal(calls.length, 0)
   for (const [cmd, body] of [
-    ['bindRepository', { path: '/临时' }],
     ['prepareTask', { id: 't', rev: 1 }],
     [
       'reviewTask',
@@ -293,12 +341,18 @@ test('仓库与工作树确认禁止页面指定基线、写入位置或跨项�
     ],
     ['executeTask', { id: 't', rev: 1, attempt: 'a', provider: 'codex', model: 'fixture' }],
   ]) {
-    const result = api[cmd]('p', body)
-    await nextTurn()
-    assert.equal(calls.at(-1)[4].preview, 'owner')
-    dialogs.at(-1).resolve({ response: 2 })
-    await result
-    assert.equal(calls.at(-1)[4].ticket, 'private')
+    // 先由服务核对目标并签发票据，再用同一正文和请求号提交，两步不能合并或夹带对方的凭证。
+    const preview = [cmd, 'p', body, 'request', { preview: 'owner' }]
+    assert.equal((await api[cmd]('p', body, 'request')).receipt, 'ok')
+    assert.deepEqual(structuredClone(calls.splice(0)), [
+      preview,
+      [cmd, 'p', body, 'request', { ticket: 'private' }],
+    ])
+    // 服务没有签发票据时停在核对，不提交。
+    stream.ticket = ''
+    await assert.rejects(api[cmd]('p', body, 'request'), /缺少确认目标/)
+    assert.deepEqual(structuredClone(calls.splice(0)), [preview])
+    stream.ticket = undefined
   }
 })
 

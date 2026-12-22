@@ -17,6 +17,10 @@ impl std::error::Error for Uncertain {}
 #[cfg(test)]
 thread_local! { pub(super) static GIT_CALLS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    git_within(dir, args, Duration::from_secs(10))
+}
+// 命令行参数优先于仓库配置。联网、钩子、监视、凭据和签名程序一律停用。
+fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
     #[cfg(test)]
     GIT_CALLS.set(GIT_CALLS.get() + 1);
     let mut child = Command::new("/usr/bin/git")
@@ -26,6 +30,8 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("HOME", "/var/empty")
         .args([
             "-c",
@@ -36,6 +42,14 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
             "user.email=preview@localhost",
             "-c",
             "protocol.allow=never",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "submodule.recurse=false",
         ])
         .args(args)
         .current_dir(dir)
@@ -43,20 +57,28 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    // 真实仓库的输出可能超过管道容量，边运行边读取，避免 Git 写满后停住。
+    let mut pipe = child.stdout.take().ok_or("缺少 Git 输出")?;
+    let output = thread::spawn(move || {
+        let mut raw = Vec::new();
+        pipe.read_to_end(&mut raw).map(|_| raw)
+    });
     let group = child.id() as i32;
     let start = std::time::Instant::now();
-    while child
-        .try_wait()
-        .map_err(|_| Uncertain("无法确认 Git 退出"))?
-        .is_none()
-    {
-        if start.elapsed() > Duration::from_secs(10) {
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|_| Uncertain("无法确认 Git 退出"))?
+        {
+            break status;
+        }
+        if start.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Uncertain("Git 超时，已保留现场").into());
         }
         thread::sleep(Duration::from_millis(8));
-    }
+    };
     confirm_group_exit(|| {
         // 只探测本次创建的组，不向可能复用的 PID 发送终止信号。
         if unsafe { libc::kill(-group, 0) } == 0 {
@@ -65,11 +87,11 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
             Err(std::io::Error::last_os_error())
         }
     })?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
+    let raw = output.join().map_err(|_| "读取 Git 输出失败")??;
+    if !status.success() {
         return Err(format!("Git {} 未成功，已保留现场", args[0]).into());
     }
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    Ok(String::from_utf8(raw)?.trim().to_owned())
 }
 fn confirm_group_exit(mut probe: impl FnMut() -> std::io::Result<()>) -> Result<()> {
     // 主进程回收后，辅助进程可能仍在退出。仅组仍存在时短暂等待。
@@ -173,7 +195,7 @@ pub fn inspect_mainline(root: &Path, j: &flow::Job) -> &'static str {
             return "无法核对";
         };
         if !repository::identity(&owned).is_ok_and(|c| c == j.creation)
-            || !repository::inspect(root, path).is_ok_and(|v| v["key"] == binding["key"])
+            || !repository::exclusive(root, path).is_ok_and(|v| v["key"] == binding["key"])
         {
             return "无法核对";
         }
@@ -259,7 +281,7 @@ fn recheck(root: &Path, db: &Db, j: &flow::Job) -> Result<()> {
         {
             let binding = repository::binding(db, &j.p)?.ok_or("前置仓库缺失")?;
             let repo = Path::new(field(&binding, "path", 1024)?);
-            if repository::inspect(root, field(&binding, "path", 1024)?)? != binding
+            if repository::exclusive(root, field(&binding, "path", 1024)?)? != binding
                 || fs::read_to_string(owned.join("proof"))? != target
                 || git(repo, &["merge-base", "--is-ancestor", &target, "HEAD"]).is_err()
             {

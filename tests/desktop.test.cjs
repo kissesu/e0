@@ -872,11 +872,8 @@ test('W8 从测试安装清单打开空窗口，核对组件、双通道和回�
 
 // 传给 Electron 主进程执行，保持函数自包含。意外弹窗一律中止。
 function installW9Dialogs({ dialog }) {
-  const bind = '将项目绑定到此临时仓库与当前提交'
   const approve = '快进临时仓库 main 并签收，随后检查回收'
   const steps = [
-    [bind, 0],
-    [bind, 2],
     ['在临时仓库登记独占工作树，保留现场和预留额度，不启动模型', 2],
     ['发送任务至所选模型，仅允许一次文本追加并生成候选，不合入', 2],
     ['发送候选差异至独立模型，只读复核，通过后进行文本测试', 2],
@@ -890,10 +887,7 @@ function installW9Dialogs({ dialog }) {
       steps.length = 0
       throw Error('普通卡确认顺序异常 · ' + message)
     }
-    if (
-      !detail ||
-      (step[1] === 2 && [bind, approve].includes(message) && detail !== dialog.decisions.at(-1))
-    ) {
+    if (!detail || (step[1] === 2 && message === approve && detail !== dialog.decisions.at(-1))) {
       steps.length = 0
       throw Error('普通卡确认详情缺失或已变化')
     }
@@ -904,20 +898,31 @@ function installW9Dialogs({ dialog }) {
 
 test('W9 模拟确认拒绝错序、额外授权和失败后续跑', async () => {
   const dialog = {}
-  installW9Dialogs({ dialog })
-  const bind = { message: '将项目绑定到此临时仓库与当前提交', detail: '临时基线' }
-  assert.deepEqual(await dialog.showMessageBox(null, bind), { response: 0 })
-  assert.deepEqual(await dialog.showMessageBox(null, bind), { response: 2 })
-  await assert.rejects(dialog.showMessageBox(null, bind), /确认顺序异常/)
+  const execute = '发送任务至所选模型，仅允许一次文本追加并生成候选，不合入'
+  const setup = [
+    '在临时仓库登记独占工作树，保留现场和预留额度，不启动模型',
+    execute,
+    '发送候选差异至独立模型，只读复核，通过后进行文本测试',
+  ]
+  const approve = { message: '快进临时仓库 main 并签收，随后检查回收', detail: '临时基线' }
+  const prepare = async () => {
+    installW9Dialogs({ dialog })
+    for (const message of setup)
+      assert.deepEqual(await dialog.showMessageBox(null, { message, detail: '详情' }), { response: 2 })
+  }
+  await prepare()
+  assert.deepEqual(await dialog.showMessageBox(null, approve), { response: 0 })
+  assert.deepEqual(await dialog.showMessageBox(null, approve), { response: 2 })
+  await assert.rejects(dialog.showMessageBox(null, approve), /确认顺序异常/)
+  await assert.rejects(dialog.showMessageBox(null, { message: execute }), /确认顺序异常/)
+  assert.equal(dialog.decisions.length, 5)
+  await prepare()
+  await dialog.showMessageBox(null, approve)
   await assert.rejects(
-    dialog.showMessageBox(null, { message: '发送任务至所选模型，仅允许一次文本追加并生成候选，不合入' }),
-    /确认顺序异常/,
+    dialog.showMessageBox(null, { ...approve, detail: '另一基线' }),
+    /详情缺失或已变化/,
   )
-  assert.equal(dialog.decisions.length, 2)
-  installW9Dialogs({ dialog })
-  await dialog.showMessageBox(null, bind)
-  await assert.rejects(dialog.showMessageBox(null, { ...bind, detail: '另一基线' }), /详情缺失或已变化/)
-  assert.equal(dialog.decisions.length, 1)
+  assert.equal(dialog.decisions.length, 4)
 })
 
 function digest(value) {
@@ -1060,6 +1065,16 @@ for (const provider of ['codex', 'claude']) {
       timeout: 14000,
     })
     await app.evaluate(installW9Dialogs)
+    // 系统目录框先取消，再选非仓库目录，最后选定仓库。
+    await app.evaluate(
+      ({ dialog }, picks) => {
+        dialog.showOpenDialog = async () => {
+          const filePaths = picks.shift()
+          return { canceled: !filePaths.length, filePaths }
+        }
+      },
+      [[], [mock], [repo]],
+    )
     const decisions = () => app.evaluate(({ dialog }) => dialog.decisions)
     const baseline = git('rev-parse', 'HEAD')
     const page = await app.firstWindow()
@@ -1086,12 +1101,19 @@ for (const provider of ['codex', 'claude']) {
     await click('保存修订')
     await page.locator('#editor').waitFor({ state: 'hidden' })
     await click('列为待办')
-    await page.getByPlaceholder(/TMPDIR 内临时/).fill(repo)
-    await click('绑定项目仓库与基线')
-    await page.locator('#toast', { hasText: '已拒绝操作' }).waitFor()
+    await click('项目仓库')
+    await click('选择仓库')
+    await page.locator('#bindRepository:enabled').waitFor()
+    assert.equal(await page.locator('#repositoryError').innerText(), '')
+    await page.getByText(/^选择本机 Git 仓库的根目录/).waitFor()
+    await click('选择仓库')
+    await page.locator('#repositoryError', { hasText: '不是 Git 仓库' }).waitFor()
     assert.equal(await page.getByRole('button', { name: '准备独占工作树' }).count(), 0)
-    await page.getByPlaceholder(/TMPDIR 内临时/).fill(repo)
-    await click('绑定项目仓库与基线')
+    await click('选择仓库')
+    const bound = page.locator('#repositoryInfo')
+    for (const line of ['路径 · ' + repo, '目标分支 · main', '基线提交 · ' + baseline])
+      await bound.getByText(line, { exact: true }).waitFor()
+    await page.locator('#repositoryDialog [data-close]').click()
     await click('准备独占工作树')
     const choose = async (hint, model) => {
       const input = page.getByPlaceholder(hint)
@@ -1109,10 +1131,8 @@ for (const provider of ['codex', 'claude']) {
     await approve.waitFor()
     await page.locator('#toast').waitFor({ state: 'hidden' })
     const initial = await decisions()
-    assert.equal(initial.length, 5)
-    assert.equal(initial[0], initial[1])
+    assert.equal(initial.length, 3)
     assert.ok(initial[0].endsWith('仓库 "' + repo + '"\n基线 ' + baseline))
-    assert.ok(initial[2].endsWith('基线 ' + baseline))
     const summary = page.getByText('查看受管执行证据', { exact: true })
     const evidence = page.locator('#feed details').filter({ hasText: '尝试号 · ' })
     const snapshot = async () => ({
@@ -1138,9 +1158,9 @@ for (const provider of ['codex', 'claude']) {
     const [, attempt, , candidate] = before.ids.split(' · ')
     await summary.click()
     assert.equal(before.execution, provider + ' · 请求 fixture · 实报 fixture')
-    assert.ok(initial[3].includes('执行尝试 "' + attempt + '" · "' + provider + '" / "fixture"'))
-    assert.ok(initial[4].includes('独立复核 · "' + provider + '" / "review-pass"'))
-    assert.ok(initial[4].includes(binding))
+    assert.ok(initial[1].includes('执行尝试 "' + attempt + '" · "' + provider + '" / "fixture"'))
+    assert.ok(initial[2].includes('独立复核 · "' + provider + '" / "review-pass"'))
+    assert.ok(initial[2].includes(binding))
     await approve.click()
     await page.locator('#toast', { hasText: '已拒绝操作' }).waitFor()
     assert.equal(git('rev-parse', 'HEAD'), baseline)
@@ -1150,7 +1170,7 @@ for (const provider of ['codex', 'claude']) {
     assert.ok(candidateHead && candidateHead !== baseline)
     const readMain = () => fs.readFileSync(path.join(repo, 'task.txt'), 'utf8')
     assert.equal(readMain(), '普通文件')
-    verifyReview(initial[4], binding, {
+    verifyReview(initial[2], binding, {
       attempt,
       candidate,
       base: baseline,

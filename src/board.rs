@@ -220,7 +220,7 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
     let profile:String=db.query_row("select json_object('provider',provider,'model',model,'rev',revision) from profile where project=?",[p],|r|r.get(0))?;
     let profile: V = serde_json::from_str(&profile)?;
     Ok(
-        json!({"repository":workspace::repository::binding(db,p)?,"profile":profile,"project":p,"reset":start==0,"previous":previous,"more":more,"cursor":cursor,"feed":feed,"tasks":tasks,"proposals":proposals,"goals":goals,"bot":bot,"bots":bots,"memoryPolicy":settings,"memories":memories,"rev":rev,"pilot":pilot,"paused":paused}),
+        json!({"repository":workspace::repository::view(db,p)?,"profile":profile,"project":p,"reset":start==0,"previous":previous,"more":more,"cursor":cursor,"feed":feed,"tasks":tasks,"proposals":proposals,"goals":goals,"bot":bot,"bots":bots,"memoryPolicy":settings,"memories":memories,"rev":rev,"pilot":pilot,"paused":paused}),
     )
 }
 pub fn draft(db: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
@@ -564,7 +564,11 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             field(b, "id", 64)?,
             "来源已遗忘，后续不再引用",
         )?,
-        "bindRepository" => workspace::repository::bind(db, p, b, receipt)?,
+        "bindRepository" => {
+            workspace::repository::bind(db, p, b, receipt)?;
+            result["repository"] = b.clone();
+        }
+        "unbindRepository" => workspace::repository::unbind(db, p)?,
         "prepareTask" | "run" | "mergeOnly" | "retryCleanup" | "accept" | "cancel" | "permit"
         | "approve" | "reject" => flow::command(db, p, cmd, b, receipt, free)?,
         _ => return Err("不支持此命令".into()),

@@ -262,7 +262,7 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     };
     let verify = || -> Result<()> {
         check(&db)?;
-        if workspace::repository::inspect(root, field(repo, "path", 1024)?)? != *repo
+        if workspace::repository::exclusive(root, field(repo, "path", 1024)?)? != *repo
             || git(&worker, &["rev-parse", "HEAD"])? != j.base
             || git(&worker, &["rev-parse", "--git-common-dir"])?
                 != format!("{}/.git", field(repo, "path", 1024)?)

@@ -1010,6 +1010,10 @@ dialog {
   box-shadow: var(--shadow-lg);
   padding: 22px 24px;
 }
+#repositoryDialog {
+  width: min(560px, 90vw);
+  overflow-wrap: anywhere;
+}
 dialog[open] {
   animation: sheetIn 340ms var(--ease) both;
 }

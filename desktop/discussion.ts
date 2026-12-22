@@ -17,7 +17,6 @@ type ChatMessage = {
 type ChatView = {
   provider: ChatProvider
   model: string
-  folder?: string
   messages: ChatMessage[]
   running: string | null
 }
@@ -103,24 +102,13 @@ function paintModelPicker() {
 function paintChat() {
   if (!talk) return
   paintModelPicker()
-  const folder = el('chatFolder')
-  folder.textContent = talk.folder ? '📁 ' + talk.folder.split('/').pop() : '关联项目文件夹'
-  folder.title = talk.folder
-    ? talk.folder + '\n模型可以读取这里的文件（只读）。点击更换，按住 Option 点击解除关联'
-    : '让模型读取项目文件（只读）'
   const log = el('chatLog')
   log.replaceChildren()
   if (!talk.messages.length) {
     const empty = make('div', '', 'chatEmpty')
-    empty.append(
-      make('strong', '和模型讨论这个项目'),
-      make(
-        'p',
-        talk.folder
-          ? '模型能读取关联文件夹里的代码和文档。可以直接粘贴或拖入截图。'
-          : '关联项目文件夹后，模型能读取代码和文档来回答。可以直接粘贴或拖入截图。',
-      ),
-    )
+    const hint = make('p', repositoryHint())
+    hint.id = 'chatHint'
+    empty.append(make('strong', '和模型讨论这个项目'), hint)
     log.append(empty)
   }
   for (const m of talk.messages) log.append(messageNode(m))
@@ -412,14 +400,6 @@ select('chatModel').onchange = async () => {
     paintChat()
   } catch (e) {
     fail(e)
-  }
-}
-el('chatFolder').onclick = async (e) => {
-  try {
-    talk = (await chatBridge.call('folder', chatFor, { clear: (e as MouseEvent).altKey })) as ChatView
-    paintChat()
-  } catch (error) {
-    fail(error)
   }
 }
 el('chatReset').onclick = async () => {

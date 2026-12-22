@@ -230,6 +230,9 @@ impl App {
             let tx = self.db.unchecked_transaction()?;
             return settings::read(&tx, p, body);
         }
+        if cmd == "repository" {
+            return workspace::repository::folder(&self.db, &self.root, p);
+        }
         if cmd == "evidence" {
             return self.inspect_evidence(p, field(body, "id", 64)?);
         }
@@ -714,11 +717,12 @@ fn main() -> Result<()> {
                                 analyze = true;
                             }
                             Some(
-                                "rewind" | "read" | "settings" | "ackBoard" | "history"
-                                | "evidence" | "installation" | "projects" | "draft" | "saveDraft"
-                                | "reserveSubmission" | "ackSubmission" | "note" | "setPreference"
-                                | "profile" | "forget" | "memoryPolicy" | "memorySearch" | "lesson"
-                                | "maintenance" | "vision" | "visionFrame" | "visionStop",
+                                "rewind" | "read" | "repository" | "settings" | "ackBoard"
+                                | "history" | "evidence" | "installation" | "projects" | "draft"
+                                | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
+                                | "setPreference" | "profile" | "forget" | "memoryPolicy"
+                                | "memorySearch" | "lesson" | "maintenance" | "vision"
+                                | "visionFrame" | "visionStop",
                             ) => {}
                             Some(cmd) if session::handles(cmd) => {}
                             _ => schedule = true,

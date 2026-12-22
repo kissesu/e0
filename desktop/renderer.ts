@@ -76,10 +76,20 @@ type View = {
   memories: MemoryItem[]
   memoryPolicy: { rev: number; capture: number; recall: number }
   rev: number
-  repository?: { path: string; base: string } | null
+  repository?: Repository | null
   capacity: string
   pilot: boolean
   paused: boolean
+}
+// 路径和基线由服务保存，改动数量与处理规则是绑定时的记录。
+type Repository = {
+  path: string
+  base: string
+  branch?: string
+  changes?: number | null
+  ignored?: number | null
+  notes?: { item: string; rule: string; text: string }[]
+  checked?: number
 }
 let isolatedWindow = false
 type Summary = {
@@ -140,6 +150,7 @@ type Command =
   | 'pause'
   | 'bot'
   | 'bindRepository'
+  | 'unbindRepository'
   | 'prepareTask'
   | 'reviewTask'
   | 'executeTask'
@@ -806,7 +817,14 @@ function paintFeed(reset = false) {
       }
     }
     if (t.exercise === null && data.repository)
-      panel.append(make('p', data.repository.path + ' · ' + data.repository.base))
+      panel.append(
+        make(
+          'p',
+          [data.repository.path, data.repository.branch, data.repository.base]
+            .filter(Boolean)
+            .join(' · '),
+        ),
+      )
     if (t.scope) panel.append(make('p', t.scope))
     if (t.acceptance) panel.append(make('p', '验收条件 · ' + t.acceptance))
     if (t.status === 'pending') controls.append(op('列为待办', 'ready'))
@@ -814,14 +832,10 @@ function paintFeed(reset = false) {
       if (t.exercise !== null) controls.append(op('开始演练', 'run'))
       else if (isolatedWindow && data.repository) {
         controls.append(button('准备独占工作树', () => action('prepareTask', { id: t.id, rev: t.rev })))
-      } else if (isolatedWindow) {
-        const path = document.createElement('input')
-        path.placeholder = 'TMPDIR 内临时 Git 仓库的规范绝对路径'
-        panel.append(
-          path,
-          button('绑定项目仓库与基线', () => action('bindRepository', { path: path.value })),
-        )
-      } else panel.append(make('p', '普通任务可规划和跟踪。'))
+      } else {
+        controls.append(button('项目仓库', openRepository))
+        if (!isolatedWindow) panel.append(make('p', '普通任务可规划和跟踪。'))
+      }
     }
     let execute: ((extra: object) => Promise<void>) | undefined
     if (isolatedWindow && t.stage === 'workspace') {
@@ -1234,6 +1248,7 @@ function paint() {
   el('pilot').textContent = d.pilot ? '停止自主运行' : '开启自主运行'
   el('pilot').className = d.pilot ? 'danger' : 'primary'
   el('pause').textContent = d.paused ? '恢复项目' : '暂停项目'
+  paintRepository()
   const bot = make('div'),
     memory = make('div')
   bot.id = 'botControls'
@@ -2114,6 +2129,66 @@ function evidence(t: Task) {
   return node
 }
 
+// 仓库只在这个面板选择、换绑和解绑。讨论与任务面板显示同一条绑定。
+const repositoryHint = () =>
+  data?.repository
+    ? '模型能读取绑定仓库里的代码和文档。可以直接粘贴或拖入截图。'
+    : '绑定项目仓库后，模型能读取代码和文档来回答。可以直接粘贴或拖入截图。'
+function paintRepository() {
+  const r = data?.repository
+  const hint = document.getElementById('chatHint')
+  if (hint) hint.textContent = repositoryHint()
+  const entry = el('openRepository')
+  entry.textContent = r ? r.path.split('/').pop() + (r.branch ? ' · ' + r.branch : '') : '绑定项目仓库'
+  entry.title = r ? r.path + '\n模型可以读取这里的文件，不能修改' : '绑定后模型可以读取项目文件，不能修改'
+  const info = el('repositoryInfo')
+  info.replaceChildren()
+  if (r) {
+    info.append(make('p', '路径 · ' + r.path))
+    if (r.branch) info.append(make('p', '目标分支 · ' + r.branch))
+    info.append(make('p', '基线提交 · ' + r.base))
+    if (r.checked)
+      info.append(
+        make(
+          'p',
+          new Date(r.checked).toLocaleString() +
+            ' 核对 · ' +
+            (r.changes == null
+              ? '改动较多，未能及时统计，均保留原样'
+              : `${r.changes} 项未提交改动，${r.ignored} 项忽略内容，均保留原样`),
+        ),
+      )
+    for (const v of r.notes ?? []) info.append(make('p', `${v.item} · ${v.rule} · ${v.text}`))
+  } else info.append(make('p', '选择本机 Git 仓库的根目录。项目讨论和任务都使用这个仓库。'))
+  el('bindRepository').textContent = r ? '更换或重新核对' : '选择仓库'
+  el('unbindRepository').hidden = !r
+}
+function openRepository() {
+  if (!data) return
+  paintRepository()
+  el('repositoryError').textContent = ''
+  el<HTMLDialogElement>('repositoryDialog').showModal()
+}
+async function changeRepository(cmd: 'bindRepository' | 'unbindRepository') {
+  const p = project
+  const buttons = [el<HTMLButtonElement>('bindRepository'), el<HTMLButtonElement>('unbindRepository')]
+  for (const b of buttons) b.disabled = true
+  el('repositoryError').textContent = ''
+  try {
+    const done = await bridge[cmd](p)
+    if (p !== project || !done) return
+    await refresh()
+    toast(cmd === 'bindRepository' ? '已绑定仓库' : '已解除绑定，仓库内容未改动')
+  } catch (e) {
+    if (p === project)
+      el('repositoryError').textContent = String(e).split('Error: ').at(-1) ?? '操作未完成'
+  } finally {
+    for (const b of buttons) b.disabled = false
+  }
+}
+el('openRepository').onclick = openRepository
+el('bindRepository').onclick = () => void changeRepository('bindRepository')
+el('unbindRepository').onclick = () => void changeRepository('unbindRepository')
 el('settings').onclick = () => modelSettings()
 function modelSettings(bot?: Bot) {
   if (!data) return

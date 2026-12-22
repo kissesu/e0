@@ -23,7 +23,7 @@ fn snapshot(db: &Db, root: &Path, j: &Job, provider: &str, model: &str) -> Resul
     let owned = root.join(&j.a);
     let worker = owned.join("worker");
     let name = field(&v, "scope", 255)?;
-    if workspace::repository::inspect(root, field(repo, "path", 1024)?)? != *repo
+    if workspace::repository::exclusive(root, field(repo, "path", 1024)?)? != *repo
         || repo["base"] != j.base
         || workspace::creation_for(&owned, &["", "owner", "worker", "worker/.git"])? != j.creation
         || workspace::managed::verify_writer(&owned, &j.a, &writer).is_err()
