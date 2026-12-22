@@ -1208,3 +1208,71 @@ for (const provider of ['codex', 'claude']) {
 
 // 神经网络使用真实 Electron 窗口，交给桌面验收进程串行运行。
 require('./network.cjs')
+
+// 父进程桌面复测。每次启动仍由 --isolated 创建空根，禁止向主进程注入已有数据目录。
+test('J2b 整包窗口核对运行版本、服务、桥、样式及新卡重载', { timeout: 120000 }, async (t) => {
+  const fs = require('node:fs')
+  const { join } = path
+  const { digest, installation } = require('./j2b-install.cjs')
+  const { stable, trial, activate, recover } = installation(t)
+  async function open(pkg) {
+    const app = await _electron.launch({
+      executablePath: join(pkg.root, 'Contents/MacOS/Electron'),
+      args: [pkg.app, '--isolated'],
+      env: { ...pkg.env, TMPDIR: pkg.cwd },
+      timeout: 15000,
+    })
+    try {
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(8000)
+      await page.getByText('本机服务已连接').waitFor()
+      assert.equal(
+        fs.realpathSync(require('node:url').fileURLToPath(page.url())),
+        fs.realpathSync(join(pkg.app, 'dist/index.html')),
+      )
+      await page.fill('#name', '隔离安装')
+      await page.getByRole('button', { name: '创建项目', exact: true }).click()
+      await page.locator('#neuralEmpty').waitFor()
+      await page.fill('#text', '核对切换')
+      await page.getByRole('button', { name: '创建任务', exact: true }).click()
+      const point = page.locator('#neuralViewport[data-outer="1"][data-tasks="1"]')
+      async function readCard() {
+        await point.waitFor()
+        const result = await findTask(page, '核对切换')
+        assert.equal(await result.count(), 1)
+        assert.match(await result.innerText(), /核对切换/)
+        const id = await result.getAttribute('data-task-ids')
+        assert.ok(id)
+        await page.keyboard.press('Escape')
+        return id
+      }
+      const id = await readCard()
+      await page.reload()
+      assert.equal(await readCard(), id)
+      assert.equal(
+        await page.evaluate(() =>
+          getComputedStyle(document.documentElement).getPropertyValue('--installation').trim(),
+        ),
+        pkg === trial ? 'trial' : '',
+      )
+      await page.click('#versions')
+      await page.getByText(digest(pkg.file), { exact: false }).waitFor()
+      const info = await page.locator('#components').innerText()
+      for (const component of [
+        '桌面 ' + pkg.version,
+        'Electron ' + require('electron/package.json').version,
+        digest(join(pkg.app, 'runtime/claude.mjs')),
+      ])
+        assert.ok(info.includes(component), component)
+      t.diagnostic('窗口重载通过 ' + pkg.version + ' ' + pkg.sha)
+    } finally {
+      await app.close()
+    }
+  }
+  await open(recover())
+  await activate(open)
+  assert.equal(recover(), trial)
+  fs.appendFileSync(join(trial.app, 'dist/main.css'), '/* 损坏 */')
+  assert.equal(recover(), stable)
+  await open(recover())
+})
