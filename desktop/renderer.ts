@@ -1256,6 +1256,7 @@ function paint() {
     if (x.active) owner.append(new Option(x.name, x.id))
     const name = general ? 'Bot' : x.name
     bot.append(
+      button('查看任务与提案 · ' + x.name, () => neural.showBot(x.id)),
       button((x.active ? '暂停 ' : x.bound ? '恢复 ' : '启用 ') + name, () =>
         action('bot', { id: x.id, enabled: !x.active }),
       ),

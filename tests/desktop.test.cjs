@@ -143,6 +143,13 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await page.locator('#waitingNet button', { hasText: proposalTitle }).click()
     await page.locator('#desk[data-pane="log"] #feed article.suggest:focus').waitFor()
     await click('采用')
+    await page.locator('#feed article.suggest').waitFor({ state: 'hidden' })
+    await page.click('#showBots')
+    await click('查看任务与提案 · 通用 Bot')
+    await page.locator('#botLinks button', { hasText: '提案来源' }).click()
+    await page
+      .locator('#desk[data-pane="card"] #feed article:first-child h3', { hasText: proposalTitle })
+      .waitFor()
     const suggestions = await findTask(page, '窄屏换行')
     assert.equal(await suggestions.count(), 1)
     await suggestions.click()

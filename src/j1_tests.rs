@@ -237,6 +237,7 @@ fn j1_manual_then_bot() -> Result<()> {
         assert_eq!(card["delivery"], j.a);
         if bot {
             assert_eq!(card["discoveries"][0]["id"], proposal);
+            assert_eq!(card["discoveries"][0]["botId"], "general");
             assert_eq!(
                 card["discoveries"][0]["recurrences"]
                     .as_array()

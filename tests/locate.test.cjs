@@ -423,7 +423,8 @@ async function withWorkspace(check) {
       phase: () => 'active',
       numberOf: String,
       labels: {},
-      openCard: async (t, event) => {
+      openCard: async (t, event, locate) => {
+        fixture.card = [t.id, locate]
         opened = [t.id, event]
       },
       fail: assert.fail,
@@ -663,4 +664,27 @@ test('N5 跨任务定位后重置，下一帧前按显示位置缩放仍锚定�
   engine.render('隔离项目', rows, '', true)
   engine.draw()
   assert.deepEqual(engine.taskPoint(), q)
+})
+
+test('J2a 采用后按来源编号定位外围原卡，重复来源及兼任责任不重复列卡', async () => {
+  await withWorkspace(async (f) => {
+    const { ui, tasks, data, el } = f
+    data.proposals = []
+    const card = tasks.get('0')
+    card.roles = {}
+    card.status = 'delivered'
+    card.stage = 'done'
+    card.discoveries = [{ botId: 'b' }, { botId: 'b' }]
+    tasks.get('1').discoveries = [{ botId: 'b' }]
+    tasks.get('2').roles = {}
+    tasks.get('2').discoveries = [{ botId: 'other', bot: '协作' }]
+    ui.update()
+    ui.showBot('b')
+    const links = el('botLinks').children
+    assert.equal(links.length, 4)
+    assert.match(links[0].text, /提案来源.*任务0/)
+    await links[0].click()
+    assert.deepEqual(f.card, ['0', true])
+    assert.ok(!links.some((x) => x.text.includes('任务2')))
+  })
 })

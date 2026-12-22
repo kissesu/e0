@@ -500,3 +500,40 @@ fn p3_scope_and_revoked_source_rollback() -> Result<()> {
     assert_eq!(count(&app, "task"), 1);
     Ok(())
 }
+
+#[test]
+fn j2a_adopted_sources_survive_restart() -> Result<()> {
+    let (dir, mut app, p) = setup()?;
+    let bot = call(
+        &mut app,
+        &p,
+        "domain",
+        json!({"name":"审阅","purpose":"核对"}),
+    )?["id"]
+        .clone();
+    for owner in [json!("general"), bot.clone()] {
+        call(&mut app, &p, "goal", json!({"text":"同一缺口","bot":owner}))?;
+        app.tick()?;
+    }
+    let view = call(&mut app, &p, "read", json!({}))?;
+    let main = &view["proposals"][0];
+    assert_eq!(main["sources"][0]["botId"], bot);
+    let task = call(&mut app, &p, "adopt", json!({"id":main["id"]}))?;
+    drop(app);
+    let mut app = App::open(dir.0.clone())?;
+    let view = call(&mut app, &p, "read", json!({}))?;
+    assert_eq!(view["proposals"], json!([]));
+    let card = &view["tasks"][0];
+    assert_eq!(card["id"], task["id"]);
+    assert_eq!(card["roles"], json!({}));
+    for source in [main, &main["sources"][0]] {
+        assert!(
+            card["discoveries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["id"] == source["id"] && d["botId"] == source["botId"])
+        );
+    }
+    Ok(())
+}

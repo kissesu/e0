@@ -170,7 +170,7 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
         "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,
         'managed',json((select json_object('session',s.session_id,'id',u.turn_id,'phase',u.state) from session s join turn u using(session_id) where s.project_id=t.project_id and s.controller='managed:'||t.task_id||':'||t.head_rev and s.attempt_id is not null order by s.rowid desc limit 1)),
         'delivery',(select delivery_id from current_delivery d where d.project_id=t.project_id and d.task_id=t.task_id),
-        'discoveries',(select json_group_array(json_object('id',q.proposal_id,'title',s.title,'bot',b.name,'impact',f.impact,'status',f.status,
+        'discoveries',(select json_group_array(json_object('id',q.proposal_id,'botId',q.bot_id,'title',s.title,'bot',b.name,'impact',f.impact,'status',f.status,
         'vision',(select summary from activity where project=f.project_id and subject=q.proposal_id and kind='vision' order by seq desc limit 1),
         'history',(select json_group_array(proposal_id) from proposal old where old.finding_id=f.finding_id),
         'recurrences',(select json_group_array(impact) from finding x where x.project_id=t.project_id and x.status='recurrent' and x.task_id=t.task_id and x.fingerprint=case when f.status='attached' then f.fingerprint else f.finding_id end)))

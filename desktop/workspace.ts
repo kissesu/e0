@@ -322,13 +322,26 @@ function installWorkspace() {
   let range = defaultRange()
   let reading = '读取中'
   let botId = ''
+  function showBot(id: string) {
+    if (!data?.bots.some((b) => b.id === id)) return
+    if (index >= 0) review(-1)
+    botId = id
+    panel('bots')
+    botLinks()
+    el('botLinks').scrollIntoView?.({ block: 'nearest' })
+  }
   function botLinks() {
     const list = el('botLinks')
     list.replaceChildren()
     if (!data || !data.bots.some((b) => b.id === botId)) return
     if (meter) list.append(button('查看 Bot 用量', () => openUsage('bot', botId)))
     for (const t of tasks.values()) {
-      if (t.roles[botId]) list.append(button(numberOf(t.n) + ' · ' + t.title, () => openCard(t)))
+      const role = t.roles[botId]
+      if (!role && !t.discoveries?.some((source) => source.botId === botId)) continue
+      const origin = role ? (role === 'lead' ? '主责' : '协作') : '提案来源'
+      list.append(
+        button(origin + ' · ' + numberOf(t.n) + ' · ' + t.title, () => openCard(t, undefined, true)),
+      )
     }
     for (const proposal of data.proposals) {
       if (![proposal, ...proposal.sources].some((x) => x.botId === botId)) continue
@@ -397,9 +410,7 @@ function installWorkspace() {
       return
     }
     if (kind === 'bot') {
-      botId = id
-      panel('bots')
-      botLinks()
+      showBot(id)
       return
     }
     if (kind === 'project') {
@@ -724,6 +735,7 @@ function installWorkspace() {
     }
   })
   return {
+    showBot,
     start() {
       reset()
       showing = true
