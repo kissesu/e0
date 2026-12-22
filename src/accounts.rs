@@ -417,8 +417,8 @@ fn exchange_bound(
     if a["type"] != "chatgpt" {
         return Err("非 ChatGPT 账号".into());
     }
-    let identity = dispatch::identity(a).ok_or(dispatch::LOGIN)?;
     let result = request("account/rateLimits/read", json!({}))?;
+    let identity = dispatch::identity(a, &result).ok_or(dispatch::LOGIN)?;
     let limits = if result.is_null() {
         &V::Null
     } else {
@@ -455,6 +455,27 @@ mod tests {
 
     const LAST: &str = r#"{"id":4,"result":{"account":{"type":"chatgpt","email":"private","planType":"plus"}}}
 "#;
+
+    #[test]
+    fn e3_codex_identity() {
+        let a = json!({"type":"chatgpt","email":"mock@invalid","planType":"prolite"});
+        let mut explicit = a.clone();
+        explicit["accountId"] = json!("offline");
+        let quota = json!({"accountId":"offline","ordinaryUsageAllowed":true});
+        let pin = dispatch::identity(&explicit, &quota).unwrap();
+        assert_eq!(dispatch::identity(&a, &quota), Some(pin.clone()));
+        assert_ne!(
+            dispatch::identity(&a, &json!({"accountId":"changed"})),
+            Some(pin)
+        );
+        assert_eq!(
+            dispatch::identity(&explicit, &json!({"accountId":"changed"})),
+            None
+        );
+        for id in [V::Null, json!(1), json!(" ")] {
+            assert_eq!(dispatch::identity(&a, &json!({"accountId":id})), None);
+        }
+    }
 
     #[test]
     fn e3_codex_notices() -> Result<()> {

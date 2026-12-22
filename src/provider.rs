@@ -28,6 +28,12 @@ pub fn command(name: &str, model: &str, mode: &str) -> Result<Command> {
         "plugins",
         "--disable",
         "shell_tool",
+        "--disable",
+        "apps",
+        "--disable",
+        "browser_use",
+        "--disable",
+        "computer_use",
     ]);
     Ok(command)
 }
@@ -205,7 +211,7 @@ pub fn codex(
                     write_frame(&mut input, json!({"method":"initialized","params":{}}))?;
                     let mut start = json!({"id":2,"method":"thread/start","params":{
                         "model":req.model,"cwd":req.dir,"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only",
-                        "config":{"web_search":"disabled","features":{"shell_tool":false,"hooks":false}},
+                        "config":{"web_search":"disabled","features":{"shell_tool":false,"hooks":false,"plugins":false,"apps":false,"browser_use":false,"computer_use":false}},
                         "developerInstructions":"只回答本轮问题，不运行工具。"}});
                     if req.ordinary && req.managed {
                         start["params"]["dynamicTools"] = json!([{"name":"append_text","description":"向已确认文件追加文字","inputSchema":{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":8192}},"required":["text"],"additionalProperties":false}}]);

@@ -907,6 +907,11 @@ mod tests {
             ("late-limits", "cancelled"),
             ("matched-limits", "completed"),
             ("weekly", "completed"),
+            ("weekly-native", "completed"),
+            ("weekly-native-drift", "cancelled"),
+            ("weekly-native-missing", "cancelled"),
+            ("weekly-native-foreign", "cancelled"),
+            ("weekly-native-forged", "cancelled"),
             ("weekly-lost", "cancelled"),
             ("weekly-forged", "cancelled"),
             ("weekly-account", "cancelled"),
@@ -983,7 +988,13 @@ mod tests {
                 assert!(
                     proof.contains(match model {
                         "no-provider" | "foreign-thread" => "模型供应商",
-                        "drift" | "api-key" | "wrong-notice" => "登录或更换",
+                        "drift"
+                        | "api-key"
+                        | "wrong-notice"
+                        | "weekly-native-drift"
+                        | "weekly-native-missing"
+                        | "weekly-native-foreign"
+                        | "weekly-native-forged" => "登录或更换",
                         _ => "用量窗口",
                     }),
                     "{model} {proof}"
@@ -994,6 +1005,9 @@ mod tests {
             ("fixture", "completed"),
             ("uncapped", "completed"),
             ("weekly", "completed"),
+            ("weekly-native", "completed"),
+            ("weekly-native-drift", "cancelled"),
+            ("weekly-native-forged", "cancelled"),
             ("weekly-empty", "queued"),
             ("weekly-change", "cancelled"),
             ("weekly-lost", "cancelled"),
@@ -1066,7 +1080,7 @@ mod tests {
                 .filter(|d| d.path().join("sent").exists())
                 .inspect(|d| assert_eq!(fs::read(d.path().join("sent")).unwrap(), b"1"))
                 .count(),
-            12 // 分析六次成功、直发四次成功，两条路径各一次断流。
+            14 // 分析七次成功、直发五次成功，两条路径各一次断流。
         );
         Ok(())
     }

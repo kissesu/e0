@@ -32,13 +32,26 @@ pub fn blocked(reason: &str) -> bool {
         )
 }
 
-pub fn identity(a: &V) -> Option<String> {
+// 0.179 的 account/read 可缺少账号 ID。登录和派发必须从同一来源组合指纹。
+pub(super) fn identity(a: &V, result: &V) -> Option<String> {
     if a["type"] != "chatgpt" {
         return None;
     }
     let email = field(a, "email", 512).ok()?;
     let plan = field(a, "planType", 64).ok()?;
-    Some(hash(json!([email, plan, a["accountId"]]).to_string()))
+    let id = match (a.get("accountId"), result.get("accountId")) {
+        (Some(x), Some(y)) if x != y => return None,
+        (Some(x), _) | (_, Some(x)) => {
+            let id = x.as_str()?;
+            if id.trim().is_empty() || id.len() > 512 {
+                return None;
+            }
+            x
+        }
+        (None, None) if result.get("ordinaryUsageAllowed").is_some() => return None,
+        (None, None) => &V::Null,
+    };
+    Some(hash(json!([email, plan, id]).to_string()))
 }
 
 pub fn fixture(path: &Path, root: &Path, name: &str) -> Result<()> {
@@ -98,9 +111,6 @@ fn dispatch_limits<'a>(result: &'a V, account: &V) -> Result<&'a V> {
     let limits = codex_limits(result)?;
     let allowed = result.get("ordinaryUsageAllowed");
     if limits["planType"] != account["planType"]
-        || result
-            .get("accountId")
-            .is_some_and(|id| !id.is_string() || id != &account["accountId"])
         || allowed.is_some_and(|v| v != true)
         || limits
             .get("ordinaryUsageAllowed")
@@ -193,15 +203,28 @@ impl Dispatch {
             let key = id();
             provider::write_frame(input, json!({"method":method,"id":key,"params":params}))?;
             let mut v = response(|| provider::frame(reader))?;
-            // 线程启动通知可能排在首个账号响应前，不能把通知当作 RPC 回执。
-            if !started
-                && v["method"] == "thread/started"
-                && v.get("id").is_none()
-                && v.get("error").is_none()
-                && v.get("result").is_none()
-                && v["params"]["thread"]["id"] == thread
-            {
-                started = true;
+            // 只跳过当前线程的启动通知，限制帧数，带请求号或响应内容的帧必须单独校验。
+            for _ in 0..8 {
+                if ["id", "result", "error"]
+                    .iter()
+                    .any(|k| v.get(*k).is_some())
+                {
+                    break;
+                }
+                let p = &v["params"];
+                match v["method"].as_str() {
+                    Some("thread/started") if !started && p["thread"]["id"] == thread => {
+                        started = true
+                    }
+                    Some("mcpServer/startupStatus/updated")
+                        if p["threadId"] == thread
+                            && field(p, "name", 128).is_ok()
+                            && matches!(
+                                p["status"].as_str(),
+                                Some("starting" | "ready" | "failed" | "cancelled")
+                            ) => {}
+                    _ => break,
+                }
                 v = response(|| provider::frame(reader))?;
             }
             if v["id"] != key
@@ -215,10 +238,13 @@ impl Dispatch {
         };
         let account = rpc("account/read", json!({"refreshToken":false})).map_err(|_| LOGIN)?;
         let a = &account["account"];
-        if identity(a).as_ref() != Some(&self.account) {
+        if a["type"] != "chatgpt" {
             return Err(LOGIN.into());
         }
         let result = rpc("account/rateLimits/read", json!({})).map_err(|_| LIMIT)?;
+        if identity(a, &result).as_ref() != Some(&self.account) {
+            return Err(LOGIN.into());
+        }
         let limits = dispatch_limits(&result, a)?;
         let mut deadline = start + 5000;
         let mut reset = 0;

@@ -173,6 +173,19 @@ pub fn check(root: &Path, account: &str, model: &str, ready: &V) -> Result<()> {
 }
 
 fn check_native(account: &str, ready: &V) -> Result<()> {
+    // 原生客户端返回方案代号，SDK 的账号字段可能是展示名称。用量接口必须独立印证。
+    let mut normalized;
+    let ready = match (
+        ready["account"]["subscriptionType"].as_str(),
+        ready["plan"].as_str(),
+    ) {
+        (Some("Claude Pro"), Some("pro")) | (Some("Claude Max"), Some("max")) => {
+            normalized = ready.clone();
+            normalized["account"]["subscriptionType"] = ready["plan"].clone();
+            &normalized
+        }
+        _ => ready,
+    };
     let a = &ready["account"];
     if a["apiProvider"] != "firstParty"
         || a.get("tokenSource").is_some_and(|s| s != "claude.ai")
@@ -267,6 +280,13 @@ mod tests {
         )?;
         let ready = json!({"kind":"ready","account":{"apiProvider":"firstParty","email":"mock@invalid","organization":"offline","subscriptionType":"pro"},"plan":"pro","available":true,"extraUsage":false,"primary":{"used":0,"reset":null},"secondary":{"used":4,"reset":now()+60000},"scoped":[]});
         check_native(&account, &ready)?;
+        let mut display = ready.clone();
+        display["account"]["subscriptionType"] = json!("Claude Pro");
+        check_native(&account, &display)?;
+        display["plan"] = json!("max");
+        assert!(check_native(&account, &display).is_err());
+        display["account"]["subscriptionType"] = json!("Claude Max");
+        assert!(check_native(&account, &display).is_err());
         for (key, value) in [
             ("tokenSource", json!("api_key")),
             ("tokenSource", V::Null),

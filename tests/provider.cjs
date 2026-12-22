@@ -159,6 +159,7 @@ else:
             reads+=1
             send(method='remoteControl/status/changed',emittedAtMs=123,params=dict(status='disabled'))
             send(method='account/updated',emittedAtMs=124,params=dict(authMode='chatgpt'))
+            if model.startswith('weekly-native'): account.pop('accountId',None)
             if model=='api-key': account=dict(type='apiKey')
             if model=='drift' and reads>1: account['accountId']='other'
             send(id=i,result=dict(account=account))
@@ -188,6 +189,8 @@ else:
                     del result['ordinaryUsageAllowed']
                     limits['ordinaryUsageAllowed']=True
                 if model=='weekly-account' and limit_reads==2: result['accountId']='other'
+                if model=='weekly-native-drift': result['accountId']='other'
+                if model=='weekly-native-missing': del result['accountId']
                 if model=='weekly-spend': limits['spendControlReached']=True
                 if model=='weekly-reached': limits['rateLimitReachedType']='usageLimitReached'
             if model=='dual-denied': result['ordinaryUsageAllowed']=False
@@ -210,6 +213,10 @@ else:
             send(id=2,result=result)
             if model!='uncapped':
                 send(method='thread/started',params=dict(thread=dict(id='other' if model=='wrong-notice' else 't')))
+            if model.startswith('weekly-native'):
+                notice=dict(method='mcpServer/startupStatus/updated',params=dict(threadId='other' if model=='weekly-native-foreign' else 't',name='offline',status='starting'))
+                if model=='weekly-native-forged': notice['id']=7
+                send(**notice)
         elif i==3:
             assert limit_reads==reads==2 and m['method']=='turn/start'
             with open('sent','a') as marker: marker.write('1')
