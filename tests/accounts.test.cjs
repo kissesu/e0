@@ -82,7 +82,17 @@ test('R4 官方登录只接受本机确认，隔离凭据，取消、旧事件�
   t.after(() => {
     for (const dir of [root, home]) fs.rmSync(dir, { recursive: true, force: true })
   })
-  const marker = path.join(root, 'codex-account', 'marker')
+  // 与 Rust 的隔离根目录一致，兼容 macOS 的 /var 与 /private/var。
+  const marker = path.join(fs.realpathSync(root), 'codex-account', 'marker')
+  async function waitForLogin(active) {
+    // 在客户端四秒超时前确认本次登录已开始，提前退出直接报告请求错误。
+    const deadline = performance.now() + 3000
+    while (performance.now() < deadline) {
+      if (fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === 'wait') return
+      if (await Promise.race([active, wait(20)])) assert.fail('登录提前完成')
+    }
+    assert.fail('未收到模拟登录开始标记')
+  }
   function fake(mode) {
     fs.writeFileSync(
       path.join(home, 'codex'),
@@ -134,8 +144,7 @@ else assert.equal(method,'initialized')
   await assert.rejects(c.run('loginCodex', { ticket: randomUUID() }), /确认登录/)
   const ticket = randomUUID(),
     active = c.loginCodex(ticket)
-  for (let i = 0; i < 150 && !fs.existsSync(marker); i++) await wait(10)
-  assert(fs.existsSync(marker))
+  await waitForLogin(active)
   await assert.rejects(c.loginCodex(randomUUID()), /已有登录/)
   await c.run('cancelAccounts', { ticket: randomUUID() })
   await c.run('create', { title: '登录中仍能建卡' })
@@ -160,9 +169,9 @@ else assert.equal(method,'initialized')
   fake('switched')
   assert.equal((await next.loginCodex(randomUUID())).plan, 'pro')
   fake('wait')
-  const pending = assert.rejects(next.loginCodex(randomUUID()))
-  for (let i = 0; i < 150 && fs.readFileSync(marker, 'utf8') !== 'wait'; i++) await wait(10)
-  assert.equal(fs.readFileSync(marker, 'utf8'), 'wait')
+  const restarting = next.loginCodex(randomUUID())
+  await waitForLogin(restarting)
+  const pending = assert.rejects(restarting)
   const exited = require('node:events').once(next.child, 'exit')
   next.child.kill('SIGKILL')
   await Promise.all([exited, pending])
@@ -195,5 +204,7 @@ test('预览入口遇到环境密钥也不会把订阅请求转到 API', async (
       ),
     )
   }
+  const history = await c.run('history', { id })
+  assert.match(history.find((row) => row.provider === 'claude').blockedReason, /关闭额外用量/)
   assert(!fs.readdirSync(root).some((n) => n.startsWith('session-')))
 })

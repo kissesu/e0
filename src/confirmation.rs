@@ -31,9 +31,9 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         return Ok(out);
     }
     if cmd == "dispatchMessage" {
-        let (task, model, prompt) = analysis::direct::content(db, root, p, b)?;
+        let (task, model, prompt, provider) = analysis::direct::content(db, root, p, b)?;
         return Ok(format!(
-            "{out}\n任务 {task} · codex / {model} · 只读直发\n{prompt}"
+            "{out}\n任务 {task} · {provider} / {model} · 只读直发\n{prompt}"
         ));
     }
     if cmd == "bindRepository" {
@@ -193,6 +193,9 @@ impl Pending {
             hash(json!([p, cmd, b, v["request"], detail, permit_message, pin]).to_string());
         if let Some((_, original, account)) = prior {
             if account.as_deref() != pin {
+                if pin.is_some_and(|v| v.starts_with("claude:")) {
+                    return Err(accounts::claude::LOGIN.into());
+                }
                 return Err(accounts::dispatch::LOGIN.into());
             }
             if original != digest {

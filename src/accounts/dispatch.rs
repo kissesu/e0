@@ -9,7 +9,18 @@ pub const COST: &str =
 const LIMIT: &str = "Codex 未发送。订阅用量窗口缺失、已过期、已变化或额度不足，未核实零额外费用上限。请在设置查询额度，恢复后重新确认。";
 
 pub fn blocked(reason: &str) -> bool {
-    matches!(reason, LOGIN | LIMIT | COST | PROVIDER)
+    matches!(
+        reason,
+        LOGIN
+            | LIMIT
+            | COST
+            | PROVIDER
+            | claude::LOGIN
+            | claude::RUNTIME
+            | claude::SDK
+            | claude::COST
+            | claude::LIMIT
+    )
 }
 
 pub fn identity(a: &V) -> Option<String> {
@@ -21,11 +32,11 @@ pub fn identity(a: &V) -> Option<String> {
     Some(hash(json!([email, plan, a["accountId"]]).to_string()))
 }
 
-fn fixture(path: &Path, root: &Path) -> Result<()> {
+pub fn fixture(path: &Path, root: &Path, name: &str) -> Result<()> {
     let tmp = env::temp_dir().canonicalize()?;
     let mut magic = [0; 2];
     if !(env::args().nth(2).as_deref() == Some("--isolated")
-        || cfg!(test) && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok("codex"))
+        || cfg!(test) && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok(name))
         || root.canonicalize()?.parent() != Some(&tmp)
         || !path.starts_with(&tmp)
         || path.parent() == Some(&tmp)
@@ -45,7 +56,7 @@ pub fn pin(root: &Path) -> Option<String> {
         file
     } else {
         let path = provider::native("codex").ok()?;
-        fixture(&path, root).ok()?;
+        fixture(&path, root, "codex").ok()?;
         path.with_extension("identity")
     };
     let meta = file.symlink_metadata().ok()?;
@@ -79,11 +90,22 @@ pub struct Dispatch {
     mock: bool,
 }
 impl Dispatch {
+    pub fn subscription(root: &Path, account: String) -> Self {
+        Self {
+            root: root.into(),
+            account,
+            mock: true,
+        }
+    }
+    pub fn check_claude(&self, model: &str, ready: &V) -> Result<()> {
+        claude::check(&self.root, &self.account, model, ready)
+    }
+
     pub fn prepare(db: &Db, root: &Path, turn: &str) -> Result<(Self, Command)> {
         let mock = env::args().nth(2).as_deref() != Some("--preview");
         let mut cmd = if mock {
             let mut c = provider::command("codex", "", "")?;
-            fixture(Path::new(c.get_program()), root)?;
+            fixture(Path::new(c.get_program()), root, "codex")?;
             c.env_clear().env("PATH", "/usr/bin:/bin");
             c
         } else {

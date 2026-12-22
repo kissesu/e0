@@ -300,10 +300,7 @@ impl ManagedTurn<'_> {
             )?;
             if matches!(state.as_str(), "sending" | "accepted") {
                 let reason = error.to_string();
-                let kind = if state == "sending"
-                    && self.provider == "codex"
-                    && accounts::dispatch::blocked(&reason)
-                {
+                let kind = if state == "sending" && accounts::dispatch::blocked(&reason) {
                     "blocked"
                 } else if state == "sending" {
                     "unknown"

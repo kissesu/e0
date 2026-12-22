@@ -562,6 +562,19 @@ test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响�
   await fourth
   assert.match(run('accountText.textContent'), /已用 0%，恢复时间 未知/)
   assert.match(run('accountText.textContent'), /Claude 本机 未知/)
+  assert.match(run('accountText.textContent'), /SDK 资格.*关闭额外用量/)
+  const fifth = run('accountButton.onclick()')
+  replies[4].resolve({
+    claude: { login: true, method: 'claude.ai', plan: 'max' },
+    claudeCheck: '离线模拟 · SDK 有资格 · 剩余 1 · 额外用量关闭',
+    claudeExpires: 1900000000000,
+  })
+  await fifth
+  assert.match(
+    run('accountText.textContent'),
+    /Claude 本机 已登录 · max[\s\S]*离线模拟.*剩余 1[\s\S]*模拟证明有效至/,
+  )
+  assert.doesNotMatch(run('accountText.textContent'), /已用 0%/)
 })
 
 test('R4 换项目、取消登录时不接收旧账号，不触发派发', async () => {

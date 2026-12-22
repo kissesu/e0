@@ -3,28 +3,32 @@ use super::*;
 use std::process::Command;
 
 pub fn command(name: &str, model: &str, mode: &str) -> Result<Command> {
-    if !matches!(name, "codex" | "claude") || model.starts_with('-') {
+    if name == "claude" {
+        if model.starts_with('-') {
+            return Err(accounts::claude::SDK.into());
+        }
+        let path = native(name).map_err(|_| accounts::claude::SDK)?;
+        let (electron, bridge) = claude_runtime().map_err(|_| accounts::claude::RUNTIME)?;
+        let mut command = Command::new(electron);
+        command.arg(bridge).arg(path).arg(model).arg(mode);
+        return Ok(command);
+    }
+    if name != "codex" || model.starts_with('-') {
         return Err("无效的供应商或模型".into());
     }
     let path = native(name)?;
     let mut command = Command::new(&path);
-    if name == "codex" {
-        command.args([
-            "app-server",
-            "--listen",
-            "stdio://",
-            "--disable",
-            "hooks",
-            "--disable",
-            "plugins",
-            "--disable",
-            "shell_tool",
-        ]);
-    } else {
-        let (electron, bridge) = claude_runtime()?;
-        command = Command::new(electron);
-        command.arg(bridge).arg(path).arg(model).arg(mode);
-    }
+    command.args([
+        "app-server",
+        "--listen",
+        "stdio://",
+        "--disable",
+        "hooks",
+        "--disable",
+        "plugins",
+        "--disable",
+        "shell_tool",
+    ]);
     Ok(command)
 }
 
@@ -92,7 +96,7 @@ pub fn claude_runtime() -> Result<(PathBuf, PathBuf)> {
         )
     };
     if !electron.is_file() || !bridge.is_file() || bridge.is_symlink() {
-        return Err("缺少 Claude Agent SDK 或 Electron 运行环境，未发送".into());
+        return Err(accounts::claude::RUNTIME.into());
     }
     Ok((electron, bridge))
 }
@@ -318,10 +322,19 @@ pub fn claude(
     handoff: impl FnOnce() -> Result<()>,
     mut emit: impl FnMut(V) -> Result<()>,
 ) -> Result<()> {
-    if frame(&mut reader)? != json!({"kind":"ready"}) {
-        return Err("Claude SDK 初始化失败".into());
-    }
+    let ready = frame(&mut reader).map_err(|_| accounts::claude::SDK)?;
+    let check = || -> Result<()> {
+        if let Some(dispatch) = req.dispatch {
+            dispatch.check_claude(req.model, &ready)
+        } else if ready == json!({"kind":"ready"}) {
+            Ok(())
+        } else {
+            Err(accounts::claude::SDK.into())
+        }
+    };
+    check()?;
     handoff()?;
+    check()?;
     write_frame(&mut input, json!({"prompt":req.prompt}))?;
     let init = frame(&mut reader)?;
     if init["kind"] != "accepted" || init["model"] != req.model {

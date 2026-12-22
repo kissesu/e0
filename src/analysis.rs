@@ -208,18 +208,33 @@ pub(crate) fn spawn(
         .map_err(|_| accounts::dispatch::LOGIN)?;
         (c, Some(dispatch))
     } else {
-        let credential = "ANTHROPIC_API_KEY";
-        let api = env::var(credential)
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("缺少隔离环境的 ANTHROPIC_API_KEY，尚未调用模型")?;
+        let root = dir.parent().ok_or("缺少运行目录")?;
+        let subscription = accounts::claude::enabled();
+        if !subscription
+            && env::var("ANTHROPIC_API_KEY").as_deref() != Ok("fixture-not-a-credential")
+        {
+            return Err("缺少隔离环境的 ANTHROPIC_API_KEY，尚未调用模型".into());
+        }
+        let dispatch = if subscription {
+            let account = accounts::claude::prepare(auth.0, root, auth.1, model)?;
+            Some(accounts::dispatch::Dispatch::subscription(root, account))
+        } else {
+            None
+        };
         let mut c = provider::command(provider, model, mode)?;
+        let cli = Path::new(c.get_args().nth(1).ok_or(accounts::claude::SDK)?);
+        accounts::dispatch::fixture(cli, root, "claude").map_err(|_| accounts::claude::SDK)?;
         c.env_clear()
             .env("CLAUDE_CONFIG_DIR", dir)
-            .env("PATH", env::var("PATH")?)
-            .env(credential, api)
             .env("ELECTRON_RUN_AS_NODE", "1");
-        (c, None)
+        if subscription {
+            c.arg("subscription").env("PATH", "/usr/bin:/bin");
+        } else {
+            c.arg("key")
+                .env("PATH", env::var("PATH")?)
+                .env("ANTHROPIC_API_KEY", "fixture-not-a-credential");
+        }
+        (c, dispatch)
     };
     check()?;
     fs::create_dir(dir)?;
@@ -232,7 +247,14 @@ pub(crate) fn spawn(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()?,
+            .spawn()
+            .map_err(|error| -> Box<dyn std::error::Error> {
+                if provider == "claude" {
+                    accounts::claude::SDK.into()
+                } else {
+                    error.into()
+                }
+            })?,
         dispatch,
     ))
 }
@@ -296,7 +318,7 @@ fn connect(
         };
         if let Err(e) = result {
             let reason = e.to_string();
-            let _ = tx.send(if codex && accounts::dispatch::blocked(&reason) {
+            let _ = tx.send(if accounts::dispatch::blocked(&reason) {
                 json!({"kind":"blocked","reason":reason})
             } else {
                 V::Null
@@ -489,6 +511,7 @@ impl App {
                 };
                 if let Some(reason) = e3::blocked(&tx, &self.root, &provider, &model, &key)? {
                     mark(&tx, &key, "cancelled", &reason)?;
+                    tx.execute("update message set negative_proof=? where message_id=? and delivery_state='cancelled'",params![reason,key])?;
                     tx.commit()?;
                     return Ok(());
                 }

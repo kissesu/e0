@@ -1,5 +1,6 @@
 // 账号查询只返回显示字段。登录绑定和派发前核验分别由 login 与 dispatch 处理。
 use super::*;
+pub mod claude;
 pub mod dispatch;
 mod login;
 pub use login::Login;
@@ -18,7 +19,7 @@ pub fn subscription_block(provider: &str) -> Option<&'static str> {
     }
     Some(match provider {
         "claude" => {
-            "Claude 未发送。请在设置核对本机登录。尚未核实 SDK 订阅资格与额外用量关闭状态，已禁止 API Key 回退。"
+            "Claude 未发送。请在本机 Claude Code 核对本人登录，关闭额外用量后在设置重新查询。尚无可信 SDK 资格、额度与零额外费用证明，已禁止 API Key 回退。"
         }
         _ => "未知供应商，未发送",
     })
@@ -52,9 +53,18 @@ impl Queries {
                                 .unwrap_or_default()
                         })
                     });
-                    let claude = query("claude", b, job.deadline);
+                    let claude = if claude::enabled() {
+                        V::Null
+                    } else {
+                        query("claude", b, job.deadline)
+                    };
                     let mut data =
                         json!({"codex":codex.join().unwrap_or_default(),"claude":claude});
+                    if claude::enabled() {
+                        data.as_object_mut()
+                            .unwrap()
+                            .extend(claude::status(&root).as_object().unwrap().clone());
+                    }
                     if let Some(worker) = app {
                         data["rotaCodex"] = worker.join().unwrap_or_default();
                     }

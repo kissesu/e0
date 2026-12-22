@@ -7,21 +7,21 @@ pub struct Direct {
     body: V,
     intent: String,
     model: String,
+    provider: String,
     control: i64,
     turn: Option<String>,
     seq: i64,
 }
 
-pub fn content(db: &Db, root: &Path, p: &str, b: &V) -> Result<(String, String, String)> {
+pub fn content(db: &Db, root: &Path, p: &str, b: &V) -> Result<(String, String, String, String)> {
     policy::require(db)?;
     let s = field(b, "session", 64)?;
     let key = field(b, "id", 64)?;
     let rev = b["revision"].as_i64().ok_or("缺少修订")?;
     let (controller, model, current) = session::binding(db, p, s)?;
-    let same=db.prepare("select 1 from message m join session s on target_id=session_id
-        where message_id=? and target_id=? and m.revision=? and s.recipient='codex' and s.attempt_id is null")?
-        .exists(params![key,s,rev])?;
-    if !current || board::control(db, p)?.2 || !same {
+    let provider:String=db.query_row("select s.recipient from message m join session s on target_id=session_id
+        where message_id=? and target_id=? and m.revision=? and s.recipient in ('codex','claude') and s.attempt_id is null",params![key,s,rev],|r|r.get(0))?;
+    if !current || board::control(db, p)?.2 {
         return Err("直发目标已变化".into());
     }
     let prompt = session::prompt(&session::load_parts(db, root, p, s, key, rev)?)?;
@@ -29,11 +29,12 @@ pub fn content(db: &Db, root: &Path, p: &str, b: &V) -> Result<(String, String, 
         controller.split(':').nth(1).ok_or("缺少任务")?.into(),
         model,
         prompt,
+        provider,
     ))
 }
 
 pub fn launch(db: &Db, root: &Path, p: &str, b: &V, result: &V) -> Result<Option<Runner>> {
-    let (task, model, prompt) = content(db, root, p, b)?;
+    let (task, model, prompt, provider) = content(db, root, p, b)?;
     let key = field(b, "id", 64)?;
     let intent = field(result, "intent", 64)?;
     if db.execute("update intent set action='sendDirect' where intent_id=? and target=? and action='sendFixture' and outcome='pending'",params![intent,key])?!=1 {
@@ -45,12 +46,13 @@ pub fn launch(db: &Db, root: &Path, p: &str, b: &V, result: &V) -> Result<Option
         body: b.clone(),
         intent: intent.into(),
         model: model.clone(),
+        provider: provider.clone(),
         control: board::control(db, p)?.0,
         turn: None,
         seq: 0,
     };
     let dir = root.join(format!("session-{key}"));
-    let child = spawn((db, key), &dir, "codex", &model, "analysis", || {
+    let child = spawn((db, key), &dir, &provider, &model, "analysis", || {
         policy::require(db)
     });
     let runner = child.and_then(|pair| {
@@ -59,7 +61,7 @@ pub fn launch(db: &Db, root: &Path, p: &str, b: &V, result: &V) -> Result<Option
             dir,
             key.into(),
             hash(&prompt),
-            "codex",
+            &provider,
             &model,
             &prompt,
         )
@@ -69,11 +71,16 @@ pub fn launch(db: &Db, root: &Path, p: &str, b: &V, result: &V) -> Result<Option
             r.direct = Some(direct);
             Ok(Some(r))
         }
-        Err(_) => {
-            direct.record(
-                db,
-                json!({"kind":"blocked","reason":accounts::dispatch::LOGIN}),
-            )?;
+        Err(error) => {
+            let reason = error.to_string();
+            let reason = if accounts::dispatch::blocked(&reason) {
+                reason.as_str()
+            } else if provider == "claude" {
+                accounts::claude::SDK
+            } else {
+                accounts::dispatch::LOGIN
+            };
+            direct.record(db, json!({"kind":"blocked","reason":reason}))?;
             Ok(None)
         }
     }
@@ -128,9 +135,14 @@ pub(super) fn poll(r: &mut Runner, db: &Db, root: &Path) -> Result<bool> {
             V::Null
         };
         if event["kind"] == "handoff" && !r.handed {
-            let same = content(db, root, &d.project, &d.body).is_ok_and(|(task, model, prompt)| {
-                task == d.task && model == d.model && hash(prompt) == r.digest
-            });
+            let same = content(db, root, &d.project, &d.body).is_ok_and(
+                |(task, model, prompt, provider)| {
+                    provider == d.provider
+                        && task == d.task
+                        && model == d.model
+                        && hash(prompt) == r.digest
+                },
+            );
             let pending=db.prepare("select 1 from intent where intent_id=? and target=? and action='sendDirect' and outcome='pending'")?
                 .exists(params![d.intent,r.key])?;
             if same && pending && r.grant.try_send(()).is_ok() {

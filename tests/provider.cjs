@@ -29,7 +29,8 @@ def answer(prompt):
     return json.dumps(dict(binding=data['binding'] if verdict!='old' else 'old',verdict=verdict if verdict!='old' else 'pass',evidence='task.txt 追加受管候选'))
 def send(**event):
     print(json.dumps(event),flush=True)
-if sys.argv[0].endswith('/claude'): assert os.listdir(os.environ['PATH']) == ['claude']
+subscription=sys.argv[0].endswith('/claude') and os.environ['PATH']=='/usr/bin:/bin'
+if sys.argv[0].endswith('/claude') and not subscription: assert os.listdir(os.environ['PATH']) == ['claude']
 if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
     assert os.environ['HOME']==os.environ['CODEX_HOME'] and 'OPENAI_API_KEY' not in os.environ
     for line in sys.stdin:
@@ -51,16 +52,30 @@ if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
 assert os.getcwd() == os.path.realpath(os.environ['HOME'])
 args=sys.argv[1:]
 if sys.argv[0].endswith('/claude'):
-    assert os.environ['ANTHROPIC_API_KEY']=='fixture-not-a-credential' and 'OPENAI_API_KEY' not in os.environ
+    assert 'OPENAI_API_KEY' not in os.environ and 'ANTHROPIC_AUTH_TOKEN' not in os.environ
+    if subscription:
+        assert 'ANTHROPIC_API_KEY' not in os.environ and '--bare' not in args
+        assert os.environ['CLAUDE_CONFIG_DIR']==os.environ['HOME']
+    else: assert os.environ['ANTHROPIC_API_KEY']=='fixture-not-a-credential' and '--bare' in args
     assert 'ELECTRON_RUN_AS_NODE' not in os.environ
-    assert '--tools=' in args and '--bare' in args and '--strict-mcp-config' in args
+    assert '--tools=' in args and '--strict-mcp-config' in args
     assert '--no-session-persistence' in args and '--include-partial-messages' in args
     assert '--permission-mode=dontAsk' in args and '--setting-sources=' in args
     model=next(a.split('=',1)[1] for a in args if a.startswith('--model='))
     init=json.loads(sys.stdin.readline())
     assert init['request']['subtype']=='initialize'
-    send(type='control_response',response=dict(subtype='success',request_id=init['request_id'],response={}))
+    if subscription and model=='startup': sys.exit(1)
+    account=dict(email='mock@invalid',organization='offline',subscriptionType='max',apiProvider='firstParty',tokenSource='claude.ai')
+    send(type='control_response',response=dict(subtype='success',request_id=init['request_id'],response=dict(account=account) if subscription else {}))
+    if subscription:
+        usage=json.loads(sys.stdin.readline())
+        assert usage['request']==dict(subtype='get_usage',skip_behaviors=True)
+        window=dict(utilization=10,resets_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+300)))
+        limits=dict(five_hour=window,seven_day=window,extra_usage=dict(is_enabled=model=='sdk-extra'),model_scoped=[])
+        data=dict(subscription_type='max',rate_limits_available=True,rate_limits=None if model=='sdk-missing' else limits)
+        send(type='control_response',response=dict(subtype='success',request_id=usage['request_id'],response=data))
     user=json.loads(sys.stdin.readline())
+    if subscription: open('sent','x').close()
     ordinary='--allowedTools=mcp__rota__append_text' in args
     assert user['type']=='user' and (user['message']['content'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not model.startswith('review-') or '--allowedTools=mcp__rota__layout' not in args)
     reply='最终回复' if ordinary else answer(user['message']['content'])

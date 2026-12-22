@@ -435,7 +435,7 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
       })
       panel.insertBefore(toggle, answer)
     }
-    if (a.provider === 'codex' && a.delivery === 'cancelled' && a.blockedReason) {
+    if (a.delivery === 'cancelled' && a.blockedReason) {
       panel.append(
         make('p', a.blockedReason),
         button('打开账号与额度设置', () => {
@@ -2747,10 +2747,14 @@ accountButton.onclick = async () => {
   accountButton.textContent = '取消查询'
   accountText.textContent = '正在查询本机账号'
   try {
-    const { codex, claude, rotaCodex } = (await bridge.accounts(p, { ticket })) as {
+    const { codex, claude, rotaCodex, claudeCheck, claudeExpires } = (await bridge.accounts(p, {
+      ticket,
+    })) as {
       rotaCodex?: AccountStatus | null
       codex?: AccountStatus
       claude?: AccountStatus
+      claudeCheck?: string
+      claudeExpires?: number
     }
     if (pendingAccount?.ticket !== ticket || project !== p || !panel.open) return
     accountText.textContent = [
@@ -2759,6 +2763,9 @@ accountButton.onclick = async () => {
       '主窗口 · ' + describeWindow(codex?.primary),
       '次窗口 · ' + describeWindow(codex?.secondary),
       'Claude 本机 ' + login(claude) + (claude?.method ? ' · ' + claude.method : ''),
+      claudeCheck ??
+        'SDK 资格、订阅余额、额外用量与有效期未核实。请在本人 Claude Code 核对登录与方案，关闭额外用量后重新查询。缺少可信证明时不发送。',
+      ...(claudeExpires ? ['模拟证明有效至 ' + new Date(claudeExpires).toLocaleString()] : []),
     ].join('\n')
   } catch {
     if (pendingAccount?.ticket === ticket) accountText.textContent = '查询失败，账号和额度未知'

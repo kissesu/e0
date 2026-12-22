@@ -13,7 +13,8 @@ function invalid(): never {
 }
 async function run() {
   if (!process.versions.electron || process.env.ELECTRON_RUN_AS_NODE !== '1') invalid()
-  const [, , cli, model, mode] = process.argv
+  const [, , cli, model, mode, channel = 'key'] = process.argv
+  if (!['subscription', 'key'].includes(channel)) invalid()
   if (!cli?.startsWith('/') || !model || !['managed', 'analysis', 'ordinary'].includes(mode)) invalid()
   const managed = mode !== 'analysis'
   const ordinary = mode === 'ordinary'
@@ -69,10 +70,9 @@ async function run() {
         ],
       })
     : undefined
-  send('ready')
-  const { prompt } = await read()
-  if (typeof prompt !== 'string' || !prompt.trim()) invalid()
   async function* messages(): AsyncGenerator<SDKUserMessage> {
+    const { prompt } = await read()
+    if (typeof prompt !== 'string' || !prompt.trim()) invalid()
     yield {
       type: 'user',
       session_id: '',
@@ -93,15 +93,47 @@ async function run() {
       permissionMode: 'dontAsk',
       strictMcpConfig: true,
       settingSources: [],
+      settings: { disableAllHooks: true },
       mcpServers: server ? { rota: server } : {},
       allowedTools: server ? [qualified] : [],
       includePartialMessages: true,
       persistSession: false,
-      extraArgs: { bare: null },
+      extraArgs: channel === 'key' ? { bare: null } : {},
+      plugins: [],
       abortController: controller,
     },
   })
   try {
+    const { account } = await stream.initializationResult()
+    if (channel === 'subscription') {
+      const { email, organization, subscriptionType, apiProvider, tokenSource, apiKeySource } =
+        account ?? {}
+      const usage = await stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+        skipBehaviors: true,
+      })
+      const limits = usage.rate_limits
+      const window = (
+        value: { utilization: number | null; resets_at: string | null } | null | undefined,
+      ) => ({
+        used: value?.utilization,
+        reset:
+          typeof value?.resets_at === 'string' && /^\d{4}-\d{2}-\d{2}T.*Z$/.test(value.resets_at)
+            ? Date.parse(value.resets_at)
+            : null,
+      })
+      send('ready', {
+        plan: usage.subscription_type,
+        available: usage.rate_limits_available,
+        extraUsage: limits?.extra_usage?.is_enabled,
+        primary: window(limits?.five_hour),
+        secondary: window(limits?.seven_day),
+        scoped: limits?.model_scoped?.map(window),
+        oauth: limits?.seven_day_oauth_apps && window(limits.seven_day_oauth_apps),
+        opus: limits?.seven_day_opus && window(limits.seven_day_opus),
+        sonnet: limits?.seven_day_sonnet && window(limits.seven_day_sonnet),
+        account: { email, organization, subscriptionType, apiProvider, tokenSource, apiKeySource },
+      })
+    } else send('ready')
     for await (const m of stream) {
       if (controller.signal.aborted) invalid()
       if (m.type === 'system' && m.subtype === 'init') {

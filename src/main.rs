@@ -287,13 +287,40 @@ impl App {
         if preview && (!sensitive || v["preview"] != self.owner) {
             return Err("无权请求确认".into());
         }
-        let pin = (body["provider"] != "claude"
-            && matches!(
-                cmd,
-                "ask" | "reviseQuestion" | "reviewTask" | "executeTask" | "dispatchMessage"
-            ))
-        .then(|| accounts::dispatch::pin(&self.root))
-        .flatten();
+        let selected: Option<String> = match cmd {
+            "dispatchMessage" | "reviseQuestion" => self
+                .db
+                .query_row(
+                    "select recipient from session where project_id=? and session_id=?",
+                    params![
+                        p,
+                        body[if cmd == "dispatchMessage" {
+                            "session"
+                        } else {
+                            "id"
+                        }]
+                        .as_str()
+                    ],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            "executeTask" if body.get("provider").is_none() => self
+                .db
+                .query_row("select provider from profile where project=?", [p], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .flatten(),
+            "ask" | "reviewTask" | "executeTask" => body["provider"].as_str().map(str::to_owned),
+            _ => None,
+        };
+        let pin = match selected.as_deref() {
+            Some("claude") if accounts::claude::enabled() => {
+                Some(format!("claude:{}", accounts::claude::pin(&self.root)))
+            }
+            Some("codex") => accounts::dispatch::pin(&self.root),
+            _ => None,
+        };
         let confirmed = if sensitive && !preview {
             self.pending
                 .check(&self.db, &self.root, v, false, pin.as_deref())?
@@ -405,7 +432,11 @@ impl App {
                 _ => &result["id"],
             };
             if let Some(turn) = turn.as_str() {
-                accounts::dispatch::bind(&tx, p, turn, &pin)?;
+                if let Some(account) = pin.strip_prefix("claude:") {
+                    accounts::claude::bind(&tx, p, turn, account)?;
+                } else {
+                    accounts::dispatch::bind(&tx, p, turn, &pin)?;
+                }
             }
         }
         let launched = if direct && result["blocked"] != true {
