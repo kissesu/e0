@@ -1296,3 +1296,120 @@ test('J2b 整包窗口核对运行版本、服务、桥、样式及新卡重载'
   assert.equal(recover(), stable)
   await open(recover())
 })
+
+test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 60000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-r7-'))
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  const home = path.join(tmp, 'home')
+  fs.mkdirSync(home)
+  const bin = path.join(tmp, 'tools')
+  fs.mkdirSync(bin)
+  for (const provider of ['codex', 'claude']) require('./provider.cjs').fixture(bin, provider)
+  app = await _electron.launch({
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    env: {
+      HOME: home,
+      TMPDIR: tmp,
+      PATH: bin,
+      ROTA_TEST_CLAUDE_SUBSCRIPTION: '1',
+      OPENAI_API_KEY: 'synthetic',
+      ANTHROPIC_API_KEY: 'synthetic',
+      ANTHROPIC_AUTH_TOKEN: 'synthetic',
+    },
+  })
+  await app.evaluate(({ dialog }) => {
+    globalThis.approvals = []
+    dialog.showMessageBox = async (_, options) => {
+      globalThis.approvals.push(options.detail)
+      return { response: options.buttons.indexOf('继续登录') >= 0 ? 1 : 2 }
+    }
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(12000)
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  const status = (hasText) => page.locator('#accountText', { hasText }).waitFor()
+  await page.getByText('本机服务已连接').waitFor()
+  await page.fill('#name', '订阅演练')
+  await click('创建项目')
+  await page.locator('#neuralEmpty').waitFor()
+  await click('应用与项目设置')
+  await page.click('#loginCodex')
+  await status(/ChatGPT 已登录.*plus/)
+  const roots = fs
+    .readdirSync(tmp)
+    .filter((name) => fs.existsSync(path.join(tmp, name, 'codex-account')))
+  assert.equal(roots.length, 1)
+  const root = path.join(tmp, roots[0])
+  const sent = () =>
+    fs
+      .readdirSync(root)
+      .filter((name) => name.startsWith('session-') && fs.existsSync(path.join(root, name, 'sent')))
+  const changed = path.join(root, 'codex-account', 'changed')
+  fs.writeFileSync(changed, '1')
+  await page.click('#queryAccounts')
+  await status('账号已变')
+  fs.unlinkSync(changed)
+  await page.click('#loginCodex')
+  await status('登录完成')
+  fs.writeFileSync(
+    path.join(root, 'claude-fixture.json'),
+    JSON.stringify({
+      provider: 'claude',
+      account: {
+        email: 'mock@invalid',
+        organization: 'offline',
+        subscriptionType: 'max',
+        apiProvider: 'firstParty',
+        tokenSource: 'claude.ai',
+      },
+      model: 'fixture',
+      sdk: true,
+      remaining: 1,
+      extraUsage: false,
+      paidFallback: false,
+      extraCostCeiling: 0,
+      issued: Date.now(),
+      expires: Date.now() + 90000,
+    }),
+  )
+  await page.click('#queryAccounts')
+  await status(
+    /ChatGPT 已登录 · plus[\s\S]*已用 42%[\s\S]*终端 Codex[\s\S]*已用 87%[\s\S]*Claude 本机 已登录 · max[\s\S]*剩余 1/,
+  )
+  assert.doesNotMatch(await page.innerText('#accountText'), /mock@|synthetic/)
+  assert.equal(sent().length, 0)
+  await page.click('#closePrefs')
+  await page.fill('#text', '离线派发核对')
+  await click('创建任务')
+  await openTask(page, '离线派发核对')
+  await click('分析任务')
+  await page.getByPlaceholder('要发送给模型的内容').waitFor()
+  for (const [provider, model, count] of [
+    ['codex', 'uncapped', 0],
+    ['codex', 'fixture', 1],
+    ['claude', 'fixture', 2],
+  ]) {
+    await page.selectOption('#provider', provider)
+    await page.fill('#model', model)
+    await page.fill('#text', '合成输入')
+    await click('提交分析')
+    const receipt = page
+      .locator('article[data-event^="analysis-"]', { hasText: provider + ' · ' })
+      .filter({ hasText: count ? '已完成' : '零额外费用上限' })
+    await receipt.first().waitFor()
+    assert.match(await receipt.first().innerText(), /入队收据/)
+    assert.equal(sent().length, count)
+  }
+  const approvals = await app.evaluate(() => globalThis.approvals)
+  assert.equal(approvals.length, 5)
+  assert.doesNotMatch(JSON.stringify(approvals), /mock@|synthetic/)
+})

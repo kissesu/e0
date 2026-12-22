@@ -47,11 +47,7 @@ impl Queries {
                 let data = thread::scope(|scope| {
                     let codex = scope.spawn(move || query("codex", a, job.deadline));
                     let app = root.join("codex-account").exists().then(|| {
-                        scope.spawn(|| {
-                            login::app_program(&root)
-                                .and_then(|cmd| run(cmd, true, c, job.deadline))
-                                .unwrap_or_default()
-                        })
+                        scope.spawn(|| bound_status(&root, c, job.deadline).unwrap_or_default())
                     });
                     let claude = if claude::enabled() {
                         V::Null
@@ -148,6 +144,19 @@ fn query(name: &str, stop: mpsc::Receiver<()>, deadline: Instant) -> V {
     program(name)
         .and_then(|cmd| run(cmd, name == "codex", stop, deadline))
         .unwrap_or_default()
+}
+
+pub(crate) fn bound_status(root: &Path, stop: mpsc::Receiver<()>, deadline: Instant) -> Result<V> {
+    let before = dispatch::pin(root);
+    let (tx, rx) = mpsc::channel();
+    let status = run_query(login::app_program(root)?, true, stop, deadline, Some(tx))?;
+    if status["login"] == true {
+        let observed = rx.try_recv()?;
+        if before.as_ref() != Some(&observed) || dispatch::pin(root).as_ref() != Some(&observed) {
+            return Err(dispatch::LOGIN.into());
+        }
+    }
+    Ok(status)
 }
 
 fn run(command: Command, codex: bool, stop: mpsc::Receiver<()>, deadline: Instant) -> Result<V> {
@@ -281,9 +290,11 @@ fn exchange_bound(
     pin: Option<mpsc::Sender<String>>,
 ) -> Result<V> {
     let mut reader = BufReader::new(output.take(LIMIT));
+    let mut initialized = false;
     let mut request = |method: &str, params: V| -> Result<V> {
         let id = next_id();
-        if method == "account/read" {
+        if method == "account/read" && !initialized {
+            initialized = true;
             provider::write_frame(&mut input, json!({"method":"initialized","params":{}}))?;
         }
         provider::write_frame(&mut input, json!({"id":id,"method":method,"params":params}))?;
@@ -314,17 +325,21 @@ fn exchange_bound(
     if a["type"] != "chatgpt" {
         return Err("非 ChatGPT 账号".into());
     }
-    if let Some(tx) = pin {
-        tx.send(dispatch::identity(a).ok_or(dispatch::LOGIN)?)?;
-    }
+    let identity = dispatch::identity(a).ok_or(dispatch::LOGIN)?;
     let result = request("account/rateLimits/read", json!({}))?;
-    let limits = &result["rateLimits"];
-    if !limits["limitId"].is_null() && limits["limitId"] != "codex"
-        || !limits["planType"].is_null()
-            && !a["planType"].is_null()
-            && limits["planType"] != a["planType"]
-    {
+    let limits = if result.is_null() {
+        &V::Null
+    } else {
+        dispatch::codex_limits(&result)?
+    };
+    if !limits["planType"].is_null() && limits["planType"] != a["planType"] {
         return Err("额度身份不匹配".into());
+    }
+    if request("account/read", json!({"refreshToken":false}))?["account"] != *a {
+        return Err(dispatch::LOGIN.into());
+    }
+    if let Some(tx) = pin {
+        tx.send(identity)?;
     }
     Ok(
         json!({"login":true,"plan":plan(&a["planType"]),"primary":window(&limits["primary"]),"secondary":window(&limits["secondary"])}),
@@ -346,10 +361,27 @@ mod tests {
 {"id":3,"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1900000000},"credits":{"balance":"private"}}}}
 "#;
 
+    const LAST: &str = r#"{"id":4,"result":{"account":{"type":"chatgpt","email":"private","planType":"plus"}}}
+"#;
+
+    #[test]
+    fn r7_reject_mixed_quota() {
+        for bad in [
+            FRAMES.replace(
+                r#""rateLimits":"#,
+                r#""rateLimitsByLimitId":{"codex":{}},"rateLimits":"#,
+            ) + LAST,
+            FRAMES.to_owned()
+                + r#"{"id":4,"result":{"account":{"type":"chatgpt","email":"other","planType":"plus"}}}"#,
+        ] {
+            assert!(read_codex(Vec::new(), bad.as_bytes()).is_err());
+        }
+    }
+
     #[test]
     fn protocol_and_redaction() -> Result<()> {
         let mut input = vec![];
-        let v = read_codex(&mut input, FRAMES.as_bytes())?;
+        let v = read_codex(&mut input, (FRAMES.to_owned() + LAST).as_bytes())?;
         assert_eq!(
             v["primary"],
             json!({"used":0.0,"minutes":300,"reset":1900000000})
@@ -360,7 +392,11 @@ mod tests {
             .lines()
             .map(|s| serde_json::from_str(s).unwrap())
             .collect();
-        assert_eq!(calls.len(), 4);
+        assert_eq!(calls.len(), 5);
+        assert_eq!(
+            calls[4],
+            json!({"id":4,"method":"account/read","params":{"refreshToken":false}})
+        );
         assert_eq!(calls[0]["method"], "initialize");
         assert_eq!(calls[1]["method"], "initialized");
         assert_eq!(
@@ -386,7 +422,7 @@ mod tests {
             FRAMES.replace("\"id\":3", "\"method\":\"fake\",\"id\":3"),
             FRAMES.replace("private", &"x".repeat(65536)),
         ] {
-            assert!(read_codex(Vec::new(), bad.as_bytes()).is_err())
+            assert!(read_codex(Vec::new(), (bad + LAST).as_bytes()).is_err())
         }
         assert!(read_claude(br#"{"loggedIn":true,"authMethod":"fake"}"#.as_slice()).is_err());
         assert!(read_claude(vec![b' '; 65537].as_slice()).is_err());
@@ -395,7 +431,7 @@ mod tests {
     fn no_account_or_quota_is_not_zero() -> Result<()> {
         let text = FRAMES.lines().take(2).collect::<Vec<_>>().join("\n") + "\n";
         let missing = text.clone() + "{\"id\":3,\"error\":{\"code\":-1}}\n";
-        let v = read_codex(Vec::new(), missing.as_bytes())?;
+        let v = read_codex(Vec::new(), (missing + LAST).as_bytes())?;
         assert_eq!(v["login"], true);
         assert!(v["primary"]["used"].is_null());
         let logout = FRAMES.lines().next().unwrap().to_string()
@@ -439,8 +475,9 @@ mod tests {
         }
         reply '{"userAgent":"rota_preview/2.0"}'
         IFS= read -r ready || exit 1
-        reply '{"account":{"type":"chatgpt","planType":"plus"}}'
-        reply '{"rateLimits":{"primary":{"usedPercent":42}}}'
+        reply '{"account":{"type":"chatgpt","planType":"plus","email":"private"}}'
+        reply '{"rateLimits":{"limitId":"codex","primary":{"usedPercent":42}}}'
+        reply '{"account":{"type":"chatgpt","planType":"plus","email":"private"}}'
         "#,
         );
         let result = run(cmd, true, rx, Instant::now() + Duration::from_secs(2))?;

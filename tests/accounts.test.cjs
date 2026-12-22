@@ -27,11 +27,12 @@ test('设置查询只返回脱敏状态，等待中可写、可取消，超时�
     `
  assert.equal(process.argv[2],'app-server')
  const results=[{userAgent:'rota_preview/2.0'},null,{account:{type:'chatgpt',email:'private',planType:'plus'}},{rateLimits:{limitId:'codex',primary:{usedPercent:0,windowDurationMins:300,resetsAt:1900000000},secondary:null,credits:{balance:'private'}}}]
+ results.push(results[2])
  let i=0
  require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line)
- assert.equal(m.method,['initialize','initialized','account/read','account/rateLimits/read'][i])
- if(i===2)assert.deepEqual(m.params,{refreshToken:false})
+ assert.equal(m.method,['initialize','initialized','account/read','account/rateLimits/read','account/read'][i])
+ if(i===2||i===4)assert.deepEqual(m.params,{refreshToken:false})
  if(i===3)assert.deepEqual(m.params,{})
  const result=results[i++]
  if(result)console.log(JSON.stringify({id:m.id,result}))
@@ -125,7 +126,7 @@ fs.writeFileSync(marker,'cancelled')
 reply({})
 }else if(method==='account/read'){
 const plan=app&&fs.existsSync(marker)&&({ok:'plus',switched:'pro'})[fs.readFileSync(marker,'utf8')]
-reply({account:plan?{type:'chatgpt',planType:plan,email:'private'}:null})
+reply({account:plan?{type:'chatgpt',planType:plan,email:mode==='other'?'other':'private'}:null})
 }
 else if(method==='account/rateLimits/read')reply({rateLimits:{limitId:'codex',primary:{usedPercent:42}}})
 else assert.equal(method,'initialized')
@@ -135,7 +136,7 @@ else assert.equal(method,'initialized')
   }
   const launch = () =>
     start(t, root, home, {
-      file: 'target/debug/rotad',
+      file: path.join(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'rotad'),
       env: { HOME: home, TMPDIR: require('node:os').tmpdir() },
     })
   fake('wait')
@@ -166,6 +167,10 @@ else assert.equal(method,'initialized')
   const report = await next.run('accounts', { ticket: randomUUID() })
   assert.deepEqual(report.rotaCodex, a)
   assert.deepEqual(report.codex, { login: false })
+  fake('other')
+  const changed = await next.run('accounts', { ticket: randomUUID() })
+  assert.equal(changed.rotaCodex, null)
+  assert(!JSON.stringify(changed).includes('other'))
   fake('switched')
   assert.equal((await next.loginCodex(randomUUID())).plan, 'pro')
   fake('wait')

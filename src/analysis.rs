@@ -714,6 +714,9 @@ mod tests {
                 .env("TMPDIR", env::temp_dir())
                 .env("PATH", &root.0)
                 .env("HOME", &root.0)
+                .env("OPENAI_API_KEY", "synthetic")
+                .env("ANTHROPIC_API_KEY", "synthetic")
+                .env("ANTHROPIC_AUTH_TOKEN", "synthetic")
                 .env("ROTA_TEST_PROVIDER", "codex")
                 .status()?;
             assert!(status.success());
@@ -732,12 +735,22 @@ mod tests {
         let login = accounts::sign_in(&root.0, &stop)?;
         assert_eq!(login["login"], true);
         assert!(!login.to_string().contains("mock@"));
+        let status = || {
+            let (_keep, stop) = mpsc::channel();
+            accounts::bound_status(
+                &root.0,
+                stop,
+                std::time::Instant::now() + Duration::from_secs(3),
+            )
+        };
+        assert_eq!(status()?, login);
         let mut pending = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":"fixture"},"request":id(),"preview":app.owner});
         let ticket = app.call(&pending)?["ticket"].clone();
         pending.as_object_mut().unwrap().remove("preview");
         pending["ticket"] = ticket;
         let changed = root.0.join("codex-account/changed");
         fs::write(&changed, "")?;
+        assert_eq!(status().unwrap_err().to_string(), accounts::dispatch::LOGIN);
         accounts::sign_in(&root.0, &stop)?;
         assert_eq!(
             app.call(&pending).unwrap_err().to_string(),

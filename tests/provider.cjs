@@ -29,23 +29,27 @@ def answer(prompt):
     return json.dumps(dict(binding=data['binding'] if verdict!='old' else 'old',verdict=verdict if verdict!='old' else 'pass',evidence='task.txt 追加受管候选'))
 def send(**event):
     print(json.dumps(event),flush=True)
+assert 'ANTHROPIC_AUTH_TOKEN' not in os.environ and 'OPENAI_API_KEY' not in os.environ
+if sys.argv[0].endswith('/codex'): assert 'ANTHROPIC_API_KEY' not in os.environ
 subscription=sys.argv[0].endswith('/claude') and os.environ['PATH']=='/usr/bin:/bin'
 if sys.argv[0].endswith('/claude') and not subscription: assert os.listdir(os.environ['PATH']) == ['claude']
 if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
-    assert os.environ['HOME']==os.environ['CODEX_HOME'] and 'OPENAI_API_KEY' not in os.environ
+    app='CODEX_HOME' in os.environ
+    if app: assert os.environ['HOME']==os.environ['CODEX_HOME']
     for line in sys.stdin:
         m=json.loads(line)
         method=m['method']
         if method=='initialized': continue
         if method=='initialize': result=dict(userAgent='codex_cli_rs/mock')
         elif method=='account/login/start':
+            assert app
             send(id=m['id'],result=dict(type='chatgpt',loginId='mock',authUrl='https://auth.openai.com/oauth/authorize?state=mock&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback'))
             send(method='account/login/completed',params=dict(loginId='mock',success=True))
             continue
         elif method=='account/read':
             user='changed' if os.path.exists(os.path.join(os.environ['HOME'],'changed')) else 'offline'
-            result=dict(account=dict(type='chatgpt',email='mock@invalid',planType='plus',accountId=user))
-        elif method=='account/rateLimits/read': result=dict(rateLimits=dict(limitId='codex',planType='plus'))
+            result=dict(account=dict(type='chatgpt',email='mock@invalid',planType='plus',accountId=user if app else 'terminal'))
+        elif method=='account/rateLimits/read': result=dict(rateLimits=dict(limitId='codex',planType='plus',primary=dict(usedPercent=42 if app else 87)))
         else: raise AssertionError(method)
         send(id=m['id'],result=result)
     sys.exit()

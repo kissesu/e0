@@ -2745,12 +2745,12 @@ function clearAccounts() {
 panel.onclose = clearAccounts
 function appLoginLines(a?: AccountStatus | null) {
   if (a === undefined) return ['Rota · 尚未登录 ChatGPT']
-  if (!a?.login) return ['Rota · 登录失效或暂时无法核实，请重新查询或登录']
+  if (!a?.login) return ['Rota · 登录失效、账号已变或暂时无法核实，请重新查询或登录']
   return [
     'Rota · ChatGPT ' + login(a),
     '主窗口 · ' + describeWindow(a.primary),
     '次窗口 · ' + describeWindow(a.secondary),
-    '登录完成，发送权限和费用条件仍需单独核实',
+    '登录完成，发送权限和费用条件仍需单独核实。订阅已含额度与额外付费状态未核实，缺证不发送。',
   ]
 }
 loginButton.onclick = async () => {
@@ -2803,7 +2803,7 @@ accountButton.onclick = async () => {
     if (pendingAccount?.ticket !== ticket || project !== p || !panel.open) return
     accountText.textContent = [
       ...appLoginLines(rotaCodex),
-      '本机终端 Codex · ChatGPT ' + login(codex),
+      '本机终端 Codex · ChatGPT ' + login(codex) + '（仅供查看，不用于 Rota 派发）',
       '主窗口 · ' + describeWindow(codex?.primary),
       '次窗口 · ' + describeWindow(codex?.secondary),
       'Claude 本机 ' + login(claude) + (claude?.method ? ' · ' + claude.method : ''),

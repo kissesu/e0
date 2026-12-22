@@ -85,7 +85,7 @@ pub fn bind(db: &Db, p: &str, turn: &str, pin: &str) -> Result<()> {
 }
 
 // 同一响应若还列出分桶额度，两处必须指向同一个 Codex 窗口。
-fn codex_limits(result: &V) -> Result<&V> {
+pub(super) fn codex_limits(result: &V) -> Result<&V> {
     let limits = &result["rateLimits"];
     let buckets = &result["rateLimitsByLimitId"];
     if limits["limitId"] != "codex" || (!buckets.is_null() && buckets["codex"] != *limits) {

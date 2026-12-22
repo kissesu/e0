@@ -575,6 +575,17 @@ test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响�
     /Claude 本机 已登录 · max[\s\S]*离线模拟.*剩余 1[\s\S]*模拟证明有效至/,
   )
   assert.doesNotMatch(run('accountText.textContent'), /已用 0%/)
+  const sixth = run('accountButton.onclick()')
+  replies[5].resolve({
+    rotaCodex: { login: true, plan: 'plus', primary: { used: 42 } },
+    codex: { login: true, plan: 'pro', primary: { used: 87 } },
+    claude: null,
+  })
+  await sixth
+  const current = run('accountText.textContent')
+  assert.match(current, /Rota .*plus[\s\S]*已用 42%[\s\S]*已含额度与额外付费状态未核实/)
+  assert.match(current, /终端 Codex .*pro.*不用于 Rota 派发[\s\S]*已用 87%/)
+  assert.doesNotMatch(current, /剩余 1|额外用量关闭|模拟证明有效至/)
 })
 
 test('R4 换项目、取消登录时不接收旧账号，不触发派发', async () => {
