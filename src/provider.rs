@@ -151,7 +151,11 @@ pub fn codex(
         "capabilities":{"experimentalApi":req.managed},"clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"}}}),
     )?;
     loop {
-        let m = frame(&mut reader)?;
+        let m = if stage == 2 && req.dispatch.is_some() {
+            accounts::response(|| frame(&mut reader))?
+        } else {
+            frame(&mut reader)?
+        };
         let (p, r) = (&m["params"], &m["result"]);
         if !m["error"].is_null() {
             return Err("模型请求失败".into());

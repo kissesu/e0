@@ -117,10 +117,13 @@ async function run() {
       ) => ({
         used: value?.utilization,
         reset:
-          typeof value?.resets_at === 'string' &&
-          /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value.resets_at)
-            ? Date.parse(value.resets_at)
-            : null,
+          value?.resets_at === null
+            ? null
+            : typeof value?.resets_at === 'string' &&
+                Number.isFinite(Date.parse(value.resets_at)) &&
+                /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value.resets_at)
+              ? Date.parse(value.resets_at)
+              : -1,
       })
       send('ready', {
         plan: usage.subscription_type,

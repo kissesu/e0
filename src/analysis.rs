@@ -258,7 +258,9 @@ pub(crate) fn spawn(
         if env::args().nth(2).as_deref() != Some("--preview") {
             accounts::dispatch::fixture(cli, root, "claude").map_err(|_| accounts::claude::SDK)?;
         }
-        c.env_clear().env("ELECTRON_RUN_AS_NODE", "1");
+        c.env_clear()
+            .env("ELECTRON_RUN_AS_NODE", "1")
+            .env("USER", accounts::username()?);
         if !accounts::claude::native() {
             c.env("CLAUDE_CONFIG_DIR", dir);
         }
@@ -904,6 +906,17 @@ mod tests {
             ("mixed-limits", "cancelled"),
             ("late-limits", "cancelled"),
             ("matched-limits", "completed"),
+            ("weekly", "completed"),
+            ("weekly-lost", "cancelled"),
+            ("weekly-forged", "cancelled"),
+            ("weekly-account", "cancelled"),
+            ("weekly-spend", "cancelled"),
+            ("dual-change", "cancelled"),
+            ("weekly-denied", "cancelled"),
+            ("weekly-malformed", "cancelled"),
+            ("weekly-change", "cancelled"),
+            ("weekly-reached", "cancelled"),
+            ("dual-denied", "cancelled"),
             ("api-key", "cancelled"),
             ("uncapped", "completed"),
             ("expired", "cancelled"),
@@ -980,6 +993,11 @@ mod tests {
         for (model, state) in [
             ("fixture", "completed"),
             ("uncapped", "completed"),
+            ("weekly", "completed"),
+            ("weekly-empty", "queued"),
+            ("weekly-change", "cancelled"),
+            ("weekly-lost", "cancelled"),
+            ("weekly-forged", "cancelled"),
             ("resume", "queued"),
             ("empty-quota", "queued"),
             ("disconnect", "unknown"),
@@ -1048,7 +1066,7 @@ mod tests {
                 .filter(|d| d.path().join("sent").exists())
                 .inspect(|d| assert_eq!(fs::read(d.path().join("sent")).unwrap(), b"1"))
                 .count(),
-            10 // 分析五次成功、直发三次成功，两条路径各一次断流。
+            12 // 分析六次成功、直发四次成功，两条路径各一次断流。
         );
         Ok(())
     }

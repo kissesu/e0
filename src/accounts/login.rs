@@ -61,7 +61,8 @@ pub fn app_program(root: &Path) -> Result<Command> {
 }
 pub(super) fn configure(command: &mut Command, root: &Path) -> Result<()> {
     let dir = root.join("codex-account");
-    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir)
+    if !env::args().skip(1).eq(["--e3-login"])
+        && let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir)
         && e.kind() != std::io::ErrorKind::AlreadyExists
     {
         return Err(e.into());
@@ -220,7 +221,7 @@ fn authorize(
     let mut request = |method: &str, params: V| -> Result<V> {
         let key = id();
         provider::write_frame(input, json!({"method":method,"id":key,"params":params}))?;
-        let v = next(deadline)?;
+        let v = response(|| next(deadline))?;
         if v["id"] != key
             || v.get("method").is_some()
             || v.get("error").is_some()

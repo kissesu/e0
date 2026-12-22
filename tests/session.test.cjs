@@ -98,3 +98,37 @@ test('E3 隔离服务拒绝模拟密钥、登录和页面额度声明，重启�
   assert.ok(history.every((entry) => entry.delivery === 'cancelled' && !entry.turn))
   await next.close()
 })
+
+test('E3 命令行只读检查与单次人工入口拒绝脚本、额外正文和伪造许可', (t) => {
+  const { spawnSync } = require('node:child_process')
+  const { join } = require('node:path')
+  const root = temp()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  for (const name of ['codex', 'claude']) {
+    fs.writeFileSync(join(root, name), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  }
+  const run = (...args) =>
+    spawnSync('target/debug/rotad', args, {
+      env: { PATH: root, HOME: root, TMPDIR: root, SUBSCRIPTION: 'true' },
+      encoding: 'utf8',
+      timeout: 10000,
+    })
+  for (const flag of ['--e3-check', '--e3-login']) {
+    const check = run(flag)
+    assert.equal(check.status, 0, check.stderr)
+    const status = JSON.parse(check.stdout.split('\n')[0])
+    assert.equal(status['允许发送'], false)
+    assert.equal(status['Codex 原生程序'], false)
+    assert.equal(status['Claude 原生程序'], false)
+    assert.equal(check.stdout.includes('终端 Codex'), flag === '--e3-login')
+  }
+  for (const provider of ['codex', 'claude']) {
+    for (const stage of ['direct', 'managed']) {
+      const result = run('--e3-manual', provider, 'fixture', stage)
+      assert.equal(result.status, 1, result.stderr)
+      assert.match(result.stderr, /缺少可信订阅证明/)
+    }
+  }
+  assert.match(run('--e3-manual', 'codex', 'fixture', 'direct', '正文').stderr, /仅支持/)
+  assert.deepEqual(fs.readdirSync(root).sort(), ['claude', 'codex'])
+})

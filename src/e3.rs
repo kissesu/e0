@@ -1,5 +1,9 @@
 // E3 专用临时实例。没有供应商可信证明通道时，任何输入都不能启用外发。
+mod entry;
 use super::*;
+pub(crate) use entry::command;
+#[cfg(test)]
+pub(crate) use entry::replay;
 
 pub fn isolated(root: &Path) -> bool {
     root.file_name()

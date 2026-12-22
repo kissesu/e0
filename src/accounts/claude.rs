@@ -175,7 +175,7 @@ pub fn check(root: &Path, account: &str, model: &str, ready: &V) -> Result<()> {
 fn check_native(account: &str, ready: &V) -> Result<()> {
     let a = &ready["account"];
     if a["apiProvider"] != "firstParty"
-        || a["tokenSource"] != "claude.ai"
+        || a.get("tokenSource").is_some_and(|s| s != "claude.ai")
         || !no_key(a)
         || fingerprint(a, "organization").map_err(|_| LOGIN)? != account
     {
@@ -209,7 +209,15 @@ fn windows(ready: &V, time: i64, personal: bool) -> Result<()> {
         return Err(LIMIT.into());
     }
     let mut reset = 0;
-    for w in windows {
+    for (index, w) in windows.into_iter().enumerate() {
+        // SDK 的空闲五小时窗口没有恢复时间，周窗口仍须完整有效。
+        if personal
+            && index == 0
+            && w["used"].as_f64() == Some(0.)
+            && w.get("reset") == Some(&V::Null)
+        {
+            continue;
+        }
         let end = w["reset"].as_i64().ok_or(LIMIT)?;
         if !w["used"]
             .as_f64()
@@ -251,6 +259,40 @@ mod tests {
     use super::*;
     fn proof() -> V {
         json!({"provider":"claude","account":{"email":"mock@invalid","organization":"offline","subscriptionType":"max","apiProvider":"firstParty","tokenSource":"claude.ai"},"sdk":true,"model":"fixture","extraUsage":false,"paidFallback":false,"extraCostCeiling":0,"issued":now(),"expires":now()+60000,"remaining":1})
+    }
+    #[test]
+    fn e3_claude_idle() -> Result<()> {
+        let account = native_identity(
+            &json!({"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"mock@invalid","orgName":"offline","subscriptionType":"pro"}),
+        )?;
+        let ready = json!({"kind":"ready","account":{"apiProvider":"firstParty","email":"mock@invalid","organization":"offline","subscriptionType":"pro"},"plan":"pro","available":true,"extraUsage":false,"primary":{"used":0,"reset":null},"secondary":{"used":4,"reset":now()+60000},"scoped":[]});
+        check_native(&account, &ready)?;
+        for (key, value) in [
+            ("tokenSource", json!("api_key")),
+            ("tokenSource", V::Null),
+            ("email", json!("changed")),
+            ("organization", json!("other")),
+            ("apiKeySource", json!("env")),
+            ("apiProvider", json!("other")),
+        ] {
+            let mut bad = ready.clone();
+            bad["account"][key] = value;
+            assert!(check_native(&account, &bad).is_err());
+        }
+        for (key, value) in [
+            ("primary", json!({"used":1,"reset":null})),
+            ("primary", json!({"used":0})),
+            ("primary", json!({"used":0,"reset":-1})),
+            ("secondary", ready["primary"].clone()),
+            ("scoped", json!([ready["primary"]])),
+            ("available", json!(false)),
+            ("extraUsage", json!(true)),
+        ] {
+            let mut bad = ready.clone();
+            bad[key] = value;
+            assert!(check_native(&account, &bad).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn r9_native_login() -> Result<()> {

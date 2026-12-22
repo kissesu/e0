@@ -574,6 +574,9 @@ fn main() -> Result<()> {
     unsafe {
         libc::umask(0o077);
     }
+    if env::args().nth(1).is_some_and(|v| v.starts_with("--e3-")) {
+        return e3::command(&env::args().skip(1).collect::<Vec<_>>());
+    }
     let root = root_dir()?;
     let mut app = App::open(root)?;
     let socket = PathBuf::from(format!("/tmp/rota-v2-{}.sock", id()));

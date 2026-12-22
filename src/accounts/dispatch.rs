@@ -7,7 +7,7 @@ pub const PROVIDER: &str =
 const LIMIT: &str =
     "Codex 未发送。订阅用量窗口缺失、已过期、已变化或额度不足。请在设置查询额度，恢复后重新确认。";
 
-// 只在身份和两档窗口都可核实时报告耗尽。恢复时间统一为毫秒。
+// 只在身份和已声明窗口都可核实时报告耗尽。恢复时间统一为毫秒。
 const FULL: &str = "订阅用量窗口已耗尽，未发送。预计恢复时间（毫秒）";
 pub fn exhausted(reset: i64) -> Box<dyn std::error::Error> {
     format!("{FULL}{reset}").into()
@@ -93,6 +93,28 @@ pub(super) fn codex_limits(result: &V) -> Result<&V> {
     Ok(limits)
 }
 
+// 0.179.0 的普通用量许可属于整次响应。旧版双窗口可缺省，分桶不能授予许可。
+fn dispatch_limits<'a>(result: &'a V, account: &V) -> Result<&'a V> {
+    let limits = codex_limits(result)?;
+    let allowed = result.get("ordinaryUsageAllowed");
+    if limits["planType"] != account["planType"]
+        || result
+            .get("accountId")
+            .is_some_and(|id| !id.is_string() || id != &account["accountId"])
+        || allowed.is_some_and(|v| v != true)
+        || limits
+            .get("ordinaryUsageAllowed")
+            .is_some_and(|v| v != true)
+        || limits
+            .get("spendControlReached")
+            .is_some_and(|v| v != false)
+        || (limits.get("secondary") == Some(&V::Null) && allowed != Some(&V::Bool(true)))
+    {
+        return Err(LIMIT.into());
+    }
+    Ok(limits)
+}
+
 pub struct Dispatch {
     root: PathBuf,
     account: String,
@@ -170,7 +192,7 @@ impl Dispatch {
         let mut rpc = |method: &str, params: V| -> Result<V> {
             let key = id();
             provider::write_frame(input, json!({"method":method,"id":key,"params":params}))?;
-            let mut v = provider::frame(reader)?;
+            let mut v = response(|| provider::frame(reader))?;
             // 线程启动通知可能排在首个账号响应前，不能把通知当作 RPC 回执。
             if !started
                 && v["method"] == "thread/started"
@@ -180,7 +202,7 @@ impl Dispatch {
                 && v["params"]["thread"]["id"] == thread
             {
                 started = true;
-                v = provider::frame(reader)?;
+                v = response(|| provider::frame(reader))?;
             }
             if v["id"] != key
                 || v.get("method").is_some()
@@ -197,13 +219,13 @@ impl Dispatch {
             return Err(LOGIN.into());
         }
         let result = rpc("account/rateLimits/read", json!({})).map_err(|_| LIMIT)?;
-        let limits = codex_limits(&result)?;
-        if limits["planType"] != a["planType"] {
-            return Err(LIMIT.into());
-        }
+        let limits = dispatch_limits(&result, a)?;
         let mut deadline = start + 5000;
         let mut reset = 0;
         for key in ["primary", "secondary"] {
+            if key == "secondary" && limits.get(key) == Some(&V::Null) {
+                continue;
+            }
             let w = window(&limits[key]);
             if w["minutes"].is_null() {
                 return Err(LIMIT.into());
@@ -224,7 +246,10 @@ impl Dispatch {
             return Err(LIMIT.into());
         }
         let latest = rpc("account/rateLimits/read", json!({})).map_err(|_| LIMIT)?;
-        if codex_limits(&latest)? != limits {
+        if dispatch_limits(&latest, a)? != limits
+            || latest.get("ordinaryUsageAllowed") != result.get("ordinaryUsageAllowed")
+            || latest.get("accountId") != result.get("accountId")
+        {
             return Err(LIMIT.into());
         }
         let last = rpc("account/read", json!({"refreshToken":false})).map_err(|_| LOGIN)?;

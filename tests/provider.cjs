@@ -19,6 +19,12 @@ function fixture(dir, provider) {
     `#!${python} -I
 import json, os, sys, time
 def answer(prompt):
+    if model=='e3-direct':
+        assert prompt=='仅回复合成回执，不使用工具。'
+        return '最终回复'
+    if model=='e3-managed':
+        assert prompt.startswith('仅调用一次 layout 工具') and '合成偏好：布局保持紧凑' in prompt and '本次简报' in prompt
+        return '最终回复'
     if not model.startswith('review-'):
         assert prompt=='合成输入'
         return '最终回复'
@@ -39,7 +45,10 @@ if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
     for line in sys.stdin:
         m=json.loads(line)
         method=m['method']
-        if method=='initialized': continue
+        if method=='initialized':
+            send(method='remoteControl/status/changed',emittedAtMs=123,params=dict(status='disabled'))
+            send(method='account/updated',emittedAtMs=124,params=dict(authMode='chatgpt'))
+            continue
         if method=='initialize': result=dict(userAgent='codex_cli_rs/mock')
         elif method=='account/login/start':
             assert app
@@ -55,6 +64,8 @@ if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
     sys.exit()
 personal=subscription and 'CLAUDE_CONFIG_DIR' not in os.environ
 if personal:
+    import pwd
+    assert os.environ.get("USER")==pwd.getpwuid(os.geteuid()).pw_name
     assert 'ANTHROPIC_API_KEY' not in os.environ
     if sys.argv[1:]==['auth','status','--json']:
         if os.path.exists(os.path.join(os.environ['HOME'],'revoked')):
@@ -81,12 +92,14 @@ if sys.argv[0].endswith('/claude'):
     assert init['request']['subtype']=='initialize'
     if subscription and model=='startup': sys.exit(1)
     account=dict(email='mock@invalid',organization='offline',subscriptionType='max',apiProvider='firstParty',tokenSource='claude.ai')
+    if personal: del account['tokenSource']
     send(type='control_response',response=dict(subtype='success',request_id=init['request_id'],response=dict(account=account) if subscription else {}))
     if subscription:
         usage=json.loads(sys.stdin.readline())
         assert usage['request']==dict(subtype='get_usage',skip_behaviors=True)
         window=dict(utilization=100 if model=='resume' and not os.path.exists('../restored') else 10,resets_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+300)))
         limits=dict(five_hour=window,seven_day=window,extra_usage=dict(is_enabled=model=='sdk-extra'),model_scoped=[])
+        if personal and model=='fixture': limits['five_hour']=dict(utilization=0,resets_at=None)
         data=dict(subscription_type='max',rate_limits_available=True,rate_limits=None if model=='sdk-missing' else limits)
         send(type='control_response',response=dict(subtype='success',request_id=usage['request_id'],response=data))
     user=json.loads(sys.stdin.readline())
@@ -144,6 +157,8 @@ else:
         elif m.get('method')=='account/read':
             assert (reads,limit_reads) in [(0,0),(1,2)]
             reads+=1
+            send(method='remoteControl/status/changed',emittedAtMs=123,params=dict(status='disabled'))
+            send(method='account/updated',emittedAtMs=124,params=dict(authMode='chatgpt'))
             if model=='api-key': account=dict(type='apiKey')
             if model=='drift' and reads>1: account['accountId']='other'
             send(id=i,result=dict(account=account))
@@ -159,7 +174,24 @@ else:
             if model=='different-plan': limits['planType']='team'
             if model=='expired': limits['primary']['resetsAt']=reset-901
             if limit_reads==2 and model=="window-change": limits["secondary"]["usedPercent"]=100
-            result=dict(rateLimits=limits)
+            result=dict(rateLimits=limits,accountId='offline')
+            if model.startswith('weekly'):
+                limits.update(secondary=None,spendControlReached=False,rateLimitReachedType=None)
+                w.update(windowDurationMins=10080,usedPercent=85)
+                result.update(ordinaryUsageAllowed=True,rateLimitsByLimitId=dict(codex=limits))
+                if model=='weekly-denied': result['ordinaryUsageAllowed']=False
+                if model=='weekly-malformed': result['ordinaryUsageAllowed']='true'
+                if model=='weekly-empty': w['usedPercent']=100
+                if model=='weekly-change' and limit_reads==2: result['ordinaryUsageAllowed']=False
+                if model=='weekly-lost' and limit_reads==2: del result['ordinaryUsageAllowed']
+                if model=='weekly-forged':
+                    del result['ordinaryUsageAllowed']
+                    limits['ordinaryUsageAllowed']=True
+                if model=='weekly-account' and limit_reads==2: result['accountId']='other'
+                if model=='weekly-spend': limits['spendControlReached']=True
+                if model=='weekly-reached': limits['rateLimitReachedType']='usageLimitReached'
+            if model=='dual-denied': result['ordinaryUsageAllowed']=False
+            if model=='dual-change': result['ordinaryUsageAllowed']=limit_reads==1
             if model=='mixed-limits' or (limit_reads==2 and model=='late-limits'):
                 result['rateLimitsByLimitId']=dict(codex=dict(limits,primary=dict(w,usedPercent=100)))
             if model=='matched-limits': result['rateLimitsByLimitId']=dict(codex=limits)

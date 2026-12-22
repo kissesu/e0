@@ -111,6 +111,34 @@ impl Queries {
     }
 }
 
+pub fn username() -> Result<String> {
+    let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut found = std::ptr::null_mut();
+    let mut buf = vec![0u8; 16384];
+    // getpwuid_r 的结果引用调用者缓冲区，离开作用域前复制用户名。
+    unsafe {
+        let uid = libc::geteuid();
+        if libc::getpwuid_r(
+            uid,
+            record.as_mut_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut found,
+        ) != 0
+            || found.is_null()
+            || (*found).pw_uid != uid
+            || (*found).pw_name.is_null()
+        {
+            return Err(claude::LOGIN.into());
+        }
+        let name = std::ffi::CStr::from_ptr((*found).pw_name).to_str()?;
+        if name.trim().is_empty() {
+            return Err(claude::LOGIN.into());
+        }
+        Ok(name.to_owned())
+    }
+}
+
 fn program(name: &str) -> Result<Command> {
     let mut cmd = if name == "codex" {
         provider::command(name, "", "")?
@@ -120,7 +148,10 @@ fn program(name: &str) -> Result<Command> {
         c
     };
     let home = PathBuf::from(env::var_os("HOME").ok_or("缺少用户目录")?).canonicalize()?;
-    if cfg!(test) || env::args().nth(2).as_deref() != Some("--preview") {
+    if cfg!(test)
+        || (env::args().nth(2).as_deref() != Some("--preview")
+            && !env::args().skip(1).eq(["--e3-login"]))
+    {
         let tmp = env::temp_dir().canonicalize()?;
         let path = Path::new(cmd.get_program());
         let mut magic = [0; 2];
@@ -133,7 +164,38 @@ fn program(name: &str) -> Result<Command> {
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
         .current_dir("/");
+    if name == "claude" {
+        cmd.env("USER", username()?);
+    }
     Ok(cmd)
+}
+
+// 仅显式账号查询使用。不给 SDK 启动权限，也不创建登录目录。
+pub fn e3_login() -> V {
+    let read = |name| {
+        let (_cancel, stop) = mpsc::channel();
+        query(name, stop, Instant::now() + Duration::from_secs(6))
+    };
+    let terminal = read("codex");
+    let claude = read("claude");
+    let app = || -> Result<V> {
+        let root = PathBuf::from(env::var_os("HOME").ok_or("缺少用户目录")?)
+            .join("Library/Application Support/Rota-v2-Preview");
+        for dir in [root.clone(), root.join("codex-account")] {
+            let meta = dir.symlink_metadata()?;
+            if !meta.is_dir()
+                || meta.uid() != unsafe { libc::geteuid() }
+                || meta.permissions().mode() & 0o077 != 0
+            {
+                return Err(dispatch::LOGIN.into());
+            }
+        }
+        dispatch::pin(&root).ok_or(dispatch::LOGIN)?;
+        let (_cancel, stop) = mpsc::channel();
+        bound_status(&root, stop, Instant::now() + Duration::from_secs(6))
+    };
+    json!({"终端 Codex":terminal,"Rota Codex":app().unwrap_or_default(),"Claude 原生":claude,
+        "说明":"空值表示未核实。终端登录不授予应用派发权限，原生登录不证明 SDK 资格。"})
 }
 
 fn query(name: &str, stop: mpsc::Receiver<()>, deadline: Instant) -> V {
@@ -292,6 +354,27 @@ pub(super) fn check_init(init: &V) -> Result<()> {
 fn exchange(input: impl Write, output: impl Read, next_id: impl FnMut() -> V) -> Result<V> {
     exchange_bound(input, output, next_id, None)
 }
+// 只消费已知的异步状态通知。带 id 的请求及异常帧交给原 RPC 校验拒绝。
+pub fn response(mut next: impl FnMut() -> Result<V>) -> Result<V> {
+    for _ in 0..=8 {
+        let v = next()?;
+        if !matches!(
+            v["method"].as_str(),
+            Some("remoteControl/status/changed" | "account/updated")
+        ) {
+            return Ok(v);
+        }
+        if !v["params"].is_object()
+            || ["id", "result", "error"]
+                .iter()
+                .any(|k| v.get(*k).is_some())
+        {
+            return Err("账号通知格式异常".into());
+        }
+    }
+    Err("账号通知过多".into())
+}
+
 fn exchange_bound(
     mut input: impl Write,
     output: impl Read,
@@ -307,7 +390,7 @@ fn exchange_bound(
             provider::write_frame(&mut input, json!({"method":"initialized","params":{}}))?;
         }
         provider::write_frame(&mut input, json!({"id":id,"method":method,"params":params}))?;
-        let mut v = provider::frame(&mut reader)?;
+        let mut v = response(|| provider::frame(&mut reader))?;
         if method == "account/rateLimits/read"
             && v["id"] == id
             && v["error"]["code"].is_i64()
@@ -373,6 +456,44 @@ mod tests {
     const LAST: &str = r#"{"id":4,"result":{"account":{"type":"chatgpt","email":"private","planType":"plus"}}}
 "#;
 
+    #[test]
+    fn e3_codex_notices() -> Result<()> {
+        let notice = json!({"method":"account/updated","emittedAtMs":124,"params":{"authMode":"chatgpt","planType":"prolite"}});
+        let remote = json!({"method":"remoteControl/status/changed","emittedAtMs":123,"params":{"status":"disabled"}});
+        let replay = |events: String| {
+            let limits = json!({"limitId":"codex","planType":"prolite","primary":{"usedPercent":85,"windowDurationMins":10080,"resetsAt":now()/1000+900},"secondary":null,"spendControlReached":false,"rateLimitReachedType":null});
+            let result = json!({"ordinaryUsageAllowed":true,"accountId":"offline","rateLimits":limits,"rateLimitsByLimitId":{"codex":limits}});
+            let account = json!({"account":{"type":"chatgpt","email":"mock@invalid","planType":"prolite","accountId":"offline"}});
+            let data = format!(
+                "{}\n{events}{}\n{}\n{}\n",
+                FRAMES.lines().next().unwrap(),
+                json!({"id":2,"result":account}),
+                json!({"id":3,"result":result}),
+                json!({"id":4,"result":account})
+            );
+            read_codex(Vec::new(), data.as_bytes())
+        };
+        let status = replay(format!("{remote}\n{notice}\n"))?;
+        assert_eq!(status["plan"], "prolite");
+        assert_eq!(status["primary"]["minutes"], 10080);
+        for key in ["id", "result", "error"] {
+            let mut bad = notice.clone();
+            bad[key] = V::Null;
+            assert!(replay(format!("{bad}\n")).is_err());
+        }
+        for bad in [
+            format!("{notice}\n").repeat(9),
+            format!(
+                "{remote}\n{}",
+                r#"{"method":"unknown","params":{}}
+"#
+            ),
+            format!("{remote}\n{}\n", json!({"id":9,"result":{}})),
+        ] {
+            assert!(replay(bad).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn r7_reject_mixed_quota() {
         for bad in [

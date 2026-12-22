@@ -418,6 +418,9 @@ fn managed_roundtrip() -> Result<()> {
         Path::new(&env::var("PATH")?).canonicalize()?.parent(),
         Some(env::temp_dir().canonicalize()?.as_path())
     );
+    let synthetic = Temp(env::temp_dir().join(id()));
+    fs::create_dir(&synthetic.0)?;
+    e3::replay(&synthetic.0, &provider)?;
     for model in [
         "fixture",
         "bounds",

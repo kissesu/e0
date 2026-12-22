@@ -558,8 +558,12 @@ test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响�
   assert.deepEqual(stopped, [replies[0].ticket, replies[2].ticket])
   assert.equal(run('accountText.textContent'), '')
   const fourth = run('panel.open=true;accountButton.onclick()')
-  replies[3].resolve({ codex: { login: true, primary: { used: 0 } }, claude: null })
+  replies[3].resolve({ codex: { login: true, plan: 'prolite', primary: { used: 0 } }, claude: null })
   await fourth
+  assert.match(
+    run('accountText.textContent'),
+    /Rota · 尚未登录 ChatGPT[\s\S]*终端 Codex .*已登录 · prolite.*不用于 Rota 派发/,
+  )
   assert.match(run('accountText.textContent'), /已用 0%，恢复时间 未知/)
   assert.match(run('accountText.textContent'), /Claude 本机 未知/)
   assert.match(run('accountText.textContent'), /SDK 资格.*关闭额外用量/)

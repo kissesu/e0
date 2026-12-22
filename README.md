@@ -215,7 +215,18 @@ Rust 沿用原队列和 30 秒维护周期，到时才向供应商核验，自�
 - **尚未支持**。Claude 本人登录路径尚未真实联验。真实零额外费用证明、按账号结算和结果未知时自动补发均不可用。项目授权不能跨账号沿用。E3 仍阻塞，需按下节复核两端各自的身份、剩余次数、有效窗口、订阅已含范围、额外用量关闭及不可转扣积分的证据。结果未明的旧回合须先对账，不能释放预算。
 - **待父进程复测**。独立临时副本构建后运行 `node --test --test-name-pattern="R7 神经网络" tests/desktop.test.cjs` 和 `node --test tests/accounts.test.cjs tests/r6.test.cjs`。桌面用例只在临时目录模拟登录和原生确认，按 Codex 窗口缺失、Codex 成功、Claude 成功的顺序核对累计正文标记数 0、1、2。Claude 使用 Electron 内置运行时和官方 SDK。正式入口不接受上述脚本和费用夹具。
 
-## E3 发送前检查（仅离线）
+## E3 发送前检查与人工联验（阻塞）
+
+1. 在当前副本执行 `cargo run --locked --offline --bin rotad -- --e3-check`。只核对本机原生程序、有效用户和 Electron 与 SDK 桥文件，不启动供应商，不读登录资料。开发入口使用构建后的 `dist/claude.mjs`，包内使用 `runtime/claude.mjs`。缺失停止。
+2. 仅在队列外获准核对账号后执行 `target/debug/rotad --e3-login`。该命令可能由原生客户端联网查询，仅读取终端 Codex、已有 Rota 绑定和 Claude 原生登录摘要，不登录、不强制刷新、不启动 SDK 回合。空值表示未核实。在神经网络设置页分别核对 Rota 和终端状态。终端登录不能替代应用绑定。Claude 原生状态和 SDK 子进程的 USER 来自有效 uid，SDK 仍须另验第一方身份、邮箱、组织、方案、用量和额外付费状态。
+3. 仅当原授权、双方历史回执、订阅余量和费用条件独立核清，且可信证明已接入后，才可按原卡逐次人工触发。以已核准的准确模型 ID 设置下列命令中的模型变量。先选一端的一条命令，核对回执后再决定下一条。禁止批量执行。当前每条命令均会在正式交接前返回阻塞和非零退出码。
+
+| 阶段 | Codex | Claude |
+| --- | --- | --- |
+| 无工具直发 | `target/debug/rotad --e3-manual codex "$CODEX_MODEL" direct` | `target/debug/rotad --e3-manual claude "$CLAUDE_MODEL" direct` |
+| 合成简报与一次布局写入 | `target/debug/rotad --e3-manual codex "$CODEX_MODEL" managed` | `target/debug/rotad --e3-manual claude "$CLAUDE_MODEL" managed` |
+
+人工入口只接受供应商、模型和阶段。在 TMPDIR 创建独占合成项目，直发只要求回复合成回执。受管任务从项目记忆读取合成偏好，只允许一次 layout 将 lineY 设为 90。核对原会话、实际模型、工具及结果数、文件和终稿。已确认未交接的临时库自动回收。未知回执须保留原目录并停止，不得换库重试。每端累计最多三回合，含历史已用和未明回合。新库的 0/3 仅为本地计数，不能恢复真实预算。
 
 Rust 服务的 `--e3` 模式只接受 TMPDIR 直属的本人独占目录 `rota-v2-e3-*`。该目录不能以普通隔离模式打开。现有预览和普通隔离策略保持不变，不能用于 E3 联验。不要给 E3 实例传入真实凭据、资料或仓库。
 
