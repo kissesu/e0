@@ -47,7 +47,7 @@ fn attempt(provider: &str, model: &str, stage: &str) -> Result<V> {
     analysis::selection(&selection)?;
     let root = env::temp_dir()
         .canonicalize()?
-        .join(format!("rota-v2-e3-{}", id()));
+        .join(format!("e0-e3-{}", id()));
     fs::DirBuilder::new().mode(0o700).create(&root)?;
     let result = prepare(&root, &selection, stage);
     // 仅回收已证明未交接的临时数据。出现未知回执时保留原库。

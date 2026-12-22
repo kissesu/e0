@@ -51,7 +51,7 @@ test('临时服务交接丢响应，重启后用模拟受管回执结清原消�
 test('E3 隔离服务拒绝模拟密钥、登录和页面额度声明，重启后仍可追溯', async (t) => {
   const os = require('node:os')
   const path = require('node:path')
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rota-v2-e3-'))
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'e0-e3-'))
   const tools = temp()
   t.after(() => {
     for (const dir of [root, tools]) fs.rmSync(dir, { recursive: true, force: true })
@@ -108,7 +108,7 @@ test('E3 命令行只读检查与单次人工入口拒绝脚本、额外正文�
     fs.writeFileSync(join(root, name), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
   }
   const run = (...args) =>
-    spawnSync('target/debug/rotad', args, {
+    spawnSync('target/debug/e0d', args, {
       env: { PATH: root, HOME: root, TMPDIR: root, SUBSCRIPTION: 'true' },
       encoding: 'utf8',
       timeout: 10000,

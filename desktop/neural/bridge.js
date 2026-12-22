@@ -1,11 +1,11 @@
 // 只接入原稿的选择、文字、视角和事件。原图负责绘制、命中、布局及动画。
 (()=>{
-const host=window.frameElement.rotaHost
+const host=window.frameElement.e0Host
 let model={},heldAngle=null,pressed=false,dx=0,dy=0,scrub=false
 const originalAdvance=advance, originalLabels=labelNodes,originalAngle=angle
 const route=n=>n===hub?'root':n.event?'signal'+n.event.k:
  (n.kind==='session'?['agentA','agentC','agentBlue']:['a','c','archive'])[n.j]
-const describeNode=n=>n.event?n.event.title:n===hub?'项目 · Rota Desktop':
+const describeNode=n=>n.event?n.event.title:n===hub?'项目 · e0':
  (n.kind==='session'?people[n.j]+' · ':'')+taskName(n.j)+' · '+titles[n.j]
 // 比例分档带迟滞。保持原图锚点、标签尺寸与投影，关系只读宿主快照。
 let level=2

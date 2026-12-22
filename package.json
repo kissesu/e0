@@ -1,11 +1,12 @@
 {
-  "name": "rota-v2",
-  "productName": "Rota 2 Preview",
+  "name": "e0",
+  "productName": "e0",
   "version": "2.0.0-dev.1",
   "private": true,
   "main": "dist/main.js",
   "scripts": {
-    "build": "cargo build --locked && tsc && node desktop/build-claude.cjs && cp desktop/*.html desktop/*.css dist/ && node desktop/build-network.cjs",
+    "build": "cargo build --locked && tsc && node desktop/build-claude.cjs && cp desktop/*.html desktop/*.css desktop/brand/*.png desktop/brand/pulse.js dist/ && node desktop/build-network.cjs",
+    "package:mac": "bash desktop/package-mac.sh",
     "start": "pnpm build && electron .",
     "test": "python3 schema/verify_schema.py && cargo test --locked && pnpm build && node --test --test-concurrency=2 tests/*.test.cjs"
   },

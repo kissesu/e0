@@ -50,7 +50,7 @@ function installation(t) {
     fs.cpSync(shell, root, { recursive: true, verbatimSymlinks: true })
     const resources = join(root, 'Contents/Resources')
     const app = join(resources, 'app')
-    const file = stage(resources, resolve('target/debug/rotad'), resolve('dist'))
+    const file = stage(resources, resolve('target/debug/e0d'), resolve('dist'))
     const pkg = join(app, 'package.json')
     const css = join(app, 'dist/main.css')
     if (name === 'trial') {
@@ -60,7 +60,7 @@ function installation(t) {
     const installed = JSON.parse(fs.readFileSync(pkg))
     assert.equal(installed.version, version)
     assert.equal(installed.main, manifest.main)
-    assert.equal(digest(file), digest('target/debug/rotad'))
+    assert.equal(digest(file), digest('target/debug/e0d'))
     assert.equal(digest(join(app, 'runtime/claude.mjs')), digest('dist/claude.mjs'))
     assert.equal(
       digest(join(root, 'Contents/MacOS/Electron')),

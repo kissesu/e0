@@ -104,11 +104,11 @@ const api = Object.fromEntries(
         typeof v !== 'object'
       )
         throw Error('参数无效')
-      return ipcRenderer.invoke('rota', cmd, p, v, r)
+      return ipcRenderer.invoke('e0', cmd, p, v, r)
     },
   ]),
 )
-contextBridge.exposeInMainWorld('rota', {
+contextBridge.exposeInMainWorld('e0', {
   ...api,
   onChange: (fn: typeof notify) => {
     notify = fn

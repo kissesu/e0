@@ -18,7 +18,7 @@ async function openTask(page, query) {
 }
 test('桌面空库启动、建卡、复核、实时事件、草稿、查找与重载', { timeout: 55000 }, async (t) => {
   const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-e2e-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-e2e-'))
   const app = await _electron.launch({
     env: { ...process.env, TMPDIR: tmp },
     executablePath: require('electron'),
@@ -46,8 +46,8 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
   })
   const click = (s) => page.getByRole('button', { name: s, exact: true }).click()
   const shot = (n) =>
-    process.env.ROTA_SHOTS
-      ? page.screenshot({ path: path.join(process.env.ROTA_SHOTS, n + '.png'), scale: 'css' })
+    process.env.E0_SHOTS
+      ? page.screenshot({ path: path.join(process.env.E0_SHOTS, n + '.png'), scale: 'css' })
       : Promise.resolve()
   try {
     await page.getByText('本机服务已连接').waitFor()
@@ -58,7 +58,7 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
     await click('应用与项目设置')
     await page.click('#loginCodex')
     await page.locator('#accountText', { hasText: '已取消登录' }).waitFor()
-    assert.equal(await app.evaluate(() => globalThis.decisions.pop()), '为 Rota 登录 ChatGPT？')
+    assert.equal(await app.evaluate(() => globalThis.decisions.pop()), '为 e0 登录 ChatGPT？')
     assert(await page.locator('#queryAccounts').isEnabled())
     await page.locator('#warmPreview', { hasText: '已关闭' }).waitFor()
     const row = page.locator('.prefLine', { has: page.locator('#pref-warmEnabled') })
@@ -229,7 +229,7 @@ test('桌面空库启动、建卡、复核、实时事件、草稿、查找与�
 
 test('建卡已落库但窗口未确认，重载恢复选项并重试只得到原卡', { timeout: 30000 }, async (t) => {
   const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-b1-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-b1-'))
   let app
   t.after(async () => {
     try {
@@ -253,7 +253,7 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
   const original = await page.evaluate(async () => {
     const p = document.querySelector('#projects').value
     const deps = []
-    for (const title of ['前置一', '前置二']) deps.push((await window.rota.create(p, { title })).id)
+    for (const title of ['前置一', '前置二']) deps.push((await window.e0.create(p, { title })).id)
     const args = {
       title: '未确认的卡',
       priority: 3,
@@ -262,10 +262,10 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
       exercise: true,
       protected: true,
     }
-    const { rev } = await window.rota.draft(p, { mode: 'task' })
-    await window.rota.saveDraft(p, { mode: 'task', text: args.title, rev })
-    const request = await window.rota.reserveSubmission(p, { target: 'create', args })
-    return { id: (await window.rota.create(p, args, request)).id, deps }
+    const { rev } = await window.e0.draft(p, { mode: 'task' })
+    await window.e0.saveDraft(p, { mode: 'task', text: args.title, rev })
+    const request = await window.e0.reserveSubmission(p, { target: 'create', args })
+    return { id: (await window.e0.create(p, args, request)).id, deps }
   })
   await page.reload()
   await page.waitForFunction(() => document.querySelector('#text').value === '未确认的卡')
@@ -281,7 +281,7 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
     () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
   )
   const ids = await page.evaluate(async () => {
-    const board = await window.rota.read(document.querySelector('#projects').value, { after: -1 })
+    const board = await window.e0.read(document.querySelector('#projects').value, { after: -1 })
     return board.tasks.map((t) => t.id)
   })
   assert.deepEqual(ids.sort(), [original.id, ...original.deps].sort())
@@ -293,12 +293,7 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
     const box = document.querySelector('#text')
     box.value = '重载前最后一次输入'
     box.dispatchEvent(new Event('input'))
-    const key = JSON.stringify([
-      'rota-draft',
-      'local',
-      document.querySelector('#projects').value,
-      'task',
-    ])
+    const key = JSON.stringify(['e0-draft', 'local', document.querySelector('#projects').value, 'task'])
     return JSON.parse(localStorage.getItem(key))?.text
   })
   assert.equal(staged, '重载前最后一次输入')
@@ -322,7 +317,7 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
 
 test('实时动态超过百条，正在阅读的条目保留像素位置', { timeout: 45000 }, async (t) => {
   const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-b2-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-b2-'))
   let app
   t.after(async () => {
     try {
@@ -348,7 +343,7 @@ test('实时动态超过百条，正在阅读的条目保留像素位置', { tim
     await page.evaluate(
       async ([first, last]) => {
         const p = document.querySelector('#projects').value
-        for (let i = first; i <= last; i++) await window.rota.note(p, { text: '动态样本 ' + i })
+        for (let i = first; i <= last; i++) await window.e0.note(p, { text: '动态样本 ' + i })
       },
       [start, end],
     )
@@ -359,7 +354,7 @@ test('实时动态超过百条，正在阅读的条目保留像素位置', { tim
   await page.getByRole('button', { name: '创建任务', exact: true }).click()
   await page.locator('#send:enabled').waitFor()
   await page.click('#showFeed')
-  const link = page.locator('#feed button', { hasText: '查看原卡 · R2-001' }).first()
+  const link = page.locator('#feed button', { hasText: '查看原卡 · E0-001' }).first()
   await link.waitFor()
   await notes(17, 35)
   await link.scrollIntoViewIfNeeded()
@@ -385,7 +380,7 @@ test('实时动态超过百条，正在阅读的条目保留像素位置', { tim
 
 test('项目讨论只引用本次选择，纠正后原引用不可用', { timeout: 35000 }, async (t) => {
   const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-memory-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-memory-'))
   let app
   t.after(async () => {
     try {
@@ -453,7 +448,7 @@ test(
   { timeout: 35000 },
   async (t) => {
     const fs = require('node:fs')
-    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-h1-'))
+    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-h1-'))
     let app
     t.after(async () => {
       try {
@@ -505,7 +500,7 @@ test(
 
 test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { timeout: 90000 }, async (t) => {
   const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-i2-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-i2-'))
   let app
   t.after(async () => {
     try {
@@ -527,7 +522,7 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
   await page.getByRole('button', { name: '创建项目', exact: true }).click()
   await page.getByPlaceholder('输入任务标题').waitFor()
   await page.evaluate(() =>
-    window.rota.create(document.querySelector('#projects').value, { title: '首屏样例' }),
+    window.e0.create(document.querySelector('#projects').value, { title: '首屏样例' }),
   )
   const baseline = {}
   for (const loaded of [false, true]) {
@@ -553,10 +548,10 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
           const start = performance.now()
           const elapsed = () => performance.now() - start
           const notes = Array.from({ length: 4 }, (_, i) =>
-            window.rota.note(p, { text: marker + i + '输出'.repeat(loaded ? 500 : 1) }).then(elapsed),
+            window.e0.note(p, { text: marker + i + '输出'.repeat(loaded ? 500 : 1) }).then(elapsed),
           )
           const [stop, ...submit] = await Promise.all([
-            window.rota.pilot(p, { enabled: false, rev: 1 }).then(elapsed),
+            window.e0.pilot(p, { enabled: false, rev: 1 }).then(elapsed),
             ...notes,
           ])
           while (
@@ -643,7 +638,7 @@ test('W9 样例窗口延迟就绪且没有初始焦点时，激活后仍须核�
 
 test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { timeout: 30000 }, async (t) => {
   const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-vision-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-vision-'))
   let app
   t.after(async () => {
     try {
@@ -743,7 +738,7 @@ test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { 
 
 test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, async (t) => {
   const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-w7-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-w7-'))
   let app
   t.after(async () => {
     try {
@@ -819,14 +814,14 @@ test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, 
 test('W8 从测试安装清单打开空窗口，核对组件、双通道和回退日志', { timeout: 45000 }, async (t) => {
   const fs = require('node:fs')
   const { stage } = require('../desktop/stage.cjs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-w8-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-w8-'))
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
   const resources = path.join(tmp, 'Resources')
   const entry = path.join(resources, 'app')
   const executablePath = require('electron')
   fs.mkdirSync(resources)
   fs.symlinkSync(path.dirname(executablePath), path.join(tmp, 'MacOS'), 'dir')
-  const service = stage(resources, path.resolve('target/debug/rotad'), path.resolve('dist'))
+  const service = stage(resources, path.resolve('target/debug/e0d'), path.resolve('dist'))
   const digest = (file) =>
     require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')
   const app = await _electron.launch({
@@ -1024,7 +1019,7 @@ for (const provider of ['codex', 'claude']) {
     fs.symlinkSync(path.dirname(executablePath), path.join(tmp, 'MacOS'), 'dir')
     require('../desktop/stage.cjs').stage(
       resources,
-      path.resolve('target/debug/rotad'),
+      path.resolve('target/debug/e0d'),
       path.resolve('dist'),
     )
     require('./provider.cjs').fixture(mock, provider)
@@ -1034,7 +1029,7 @@ for (const provider of ['codex', 'claude']) {
           '/usr/bin/git',
           [
             '-c',
-            'user.name=Rota',
+            'user.name=e0',
             '-c',
             'user.email=test@localhost',
             '-c',
@@ -1302,7 +1297,7 @@ test('J2b 整包窗口核对运行版本、服务、桥、样式及新卡重载'
 
 test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 60000 }, async (t) => {
   const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-r7-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-r7-'))
   let app
   t.after(async () => {
     try {
@@ -1323,7 +1318,7 @@ test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 600
       HOME: home,
       TMPDIR: tmp,
       PATH: bin,
-      ROTA_TEST_CLAUDE_SUBSCRIPTION: '1',
+      E0_TEST_CLAUDE_SUBSCRIPTION: '1',
       OPENAI_API_KEY: 'synthetic',
       ANTHROPIC_API_KEY: 'synthetic',
       ANTHROPIC_AUTH_TOKEN: 'synthetic',

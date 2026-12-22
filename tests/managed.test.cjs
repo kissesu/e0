@@ -136,14 +136,14 @@ for (const provider of ['codex', 'claude'])
     const { execFileSync } = require('node:child_process')
     const output = execFileSync(
       'cargo',
-      ['test', '--offline', '--locked', '--bin', 'rotad', '--no-run', '--message-format=json'],
+      ['test', '--offline', '--locked', '--bin', 'e0d', '--no-run', '--message-format=json'],
       { encoding: 'utf8' },
     )
     const binary = output
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line))
-      .find((e) => e.target?.name === 'rotad' && e.executable).executable
+      .find((e) => e.target?.name === 'e0d' && e.executable).executable
     {
       const dir = temp()
       try {
@@ -157,7 +157,7 @@ for (const provider of ['codex', 'claude'])
             env: {
               PATH: dir,
               TMPDIR: require('node:os').tmpdir(),
-              ROTA_TEST_PROVIDER: provider,
+              E0_TEST_PROVIDER: provider,
               [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']:
                 'fixture-not-a-credential',
             },

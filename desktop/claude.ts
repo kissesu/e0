@@ -19,7 +19,7 @@ async function run() {
   const managed = mode !== 'analysis'
   const ordinary = mode === 'ordinary'
   const name = ordinary ? 'append_text' : 'layout'
-  const qualified = 'mcp__rota__' + name
+  const qualified = 'mcp__e0__' + name
   const input = createInterface({ input: process.stdin })
   input.on('close', () => controller.abort())
   const lines = input[Symbol.asyncIterator]()
@@ -38,7 +38,7 @@ async function run() {
   })
   const server = managed
     ? createSdkMcpServer({
-        name: 'rota',
+        name: 'e0',
         tools: [
           tool(
             name,
@@ -94,7 +94,7 @@ async function run() {
       strictMcpConfig: true,
       settingSources: [],
       settings: { disableAllHooks: true },
-      mcpServers: server ? { rota: server } : {},
+      mcpServers: server ? { e0: server } : {},
       allowedTools: server ? [qualified] : [],
       includePartialMessages: true,
       persistSession: false,

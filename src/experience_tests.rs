@@ -1,6 +1,6 @@
 #[test]
 fn lesson_recovery() -> Result<()> {
-    let root = Temp(env::temp_dir().join(format!("rota-lesson-{}", id())));
+    let root = Temp(env::temp_dir().join(format!("e0-lesson-{}", id())));
     fs::create_dir(&root.0)?;
     let open = || App::open(root.0.clone());
     let mut app = open()?;
@@ -130,7 +130,7 @@ fn lesson_recovery() -> Result<()> {
 
 #[test]
 fn lesson_interrupted_mapping() -> Result<()> {
-    let root = Temp(env::temp_dir().join(format!("rota-split-{}", id())));
+    let root = Temp(env::temp_dir().join(format!("e0-split-{}", id())));
     fs::create_dir(&root.0)?;
     let open = || App::open(root.0.clone());
     let mut app = open()?;

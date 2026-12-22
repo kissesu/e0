@@ -14,11 +14,11 @@ async function setup(t, personal = false) {
   })
   fixture(tools, 'claude')
   const runtime = {
-    file: path.join(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'rotad'),
+    file: path.join(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'e0d'),
     env: {
       TMPDIR: require('node:os').tmpdir(),
       HOME: root,
-      ...(personal ? { ROTA_TEST_CLAUDE_NATIVE: '1' } : { ROTA_TEST_CLAUDE_SUBSCRIPTION: '1' }),
+      ...(personal ? { E0_TEST_CLAUDE_NATIVE: '1' } : { E0_TEST_CLAUDE_SUBSCRIPTION: '1' }),
       ANTHROPIC_AUTH_TOKEN: 'synthetic',
     },
   }

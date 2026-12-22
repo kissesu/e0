@@ -12,7 +12,7 @@ const api = {}
 require('node:vm').compileFunction(js, ['require', 'exports'])(require, api)
 const { Installation, digest } = api
 function fixture(t, extra = []) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rota-p6-'))
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'e0-p6-'))
   const handles = []
   function open() {
     const lab = new Installation(

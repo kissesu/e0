@@ -31,18 +31,16 @@ if (
   isolated &&
   realpathSync(tmpdir())
     .split('/')
-    .some((part) => ['Rota-v2-Preview', 'Rota-v2-Window'].includes(part))
+    .some((part) => ['e0-Preview', 'e0-Window'].includes(part))
 ) {
   throw Error('拒绝在预览数据目录内启动隔离测试')
 }
 const root = isolated
-  ? mkdtempSync(join(tmpdir(), 'rota-v2-test-'))
-  : join(app.getPath('appData'), 'Rota-v2-Preview')
+  ? mkdtempSync(join(tmpdir(), 'e0-test-'))
+  : join(app.getPath('appData'), 'e0-Preview')
 app.setPath(
   'userData',
-  isolated
-    ? mkdtempSync(join(tmpdir(), 'rota-v2-test-window-'))
-    : join(app.getPath('appData'), 'Rota-v2-Window'),
+  isolated ? mkdtempSync(join(tmpdir(), 'e0-test-window-')) : join(app.getPath('appData'), 'e0-Window'),
 )
 type Auth = { owner: string; token: string; path: string; version: number; epoch: number }
 let auth: Auth | undefined, proc: ChildProcessWithoutNullStreams | undefined
@@ -137,10 +135,10 @@ function launch() {
   clearTimeout(restart)
   let readyAt = 0
   const service = app.isPackaged
-    ? join(process.resourcesPath, 'app/runtime/bin/rotad')
+    ? join(process.resourcesPath, 'app/runtime/bin/e0d')
     : staged
-      ? join(__dirname, '../runtime/bin/rotad')
-      : join(__dirname, '../target/debug/rotad')
+      ? join(__dirname, '../runtime/bin/e0d')
+      : join(__dirname, '../target/debug/e0d')
   const child = spawn(service, [root, isolated ? '--isolated' : '--preview'], { stdio: 'pipe' })
   proc = child
   child.stderr.on('data', (data) => process.stderr.write(data))
@@ -352,7 +350,7 @@ const effects = new Map([
 ])
 let confirming = false
 
-ipcMain.handle('rota', async (e, cmd, project, body, request) => {
+ipcMain.handle('e0', async (e, cmd, project, body, request) => {
   if (
     !win ||
     e.sender !== win.webContents ||
@@ -436,9 +434,9 @@ ipcMain.handle('rota', async (e, cmd, project, body, request) => {
       try {
         choice = await dialog.showMessageBox(owner, {
           type: 'question',
-          message: '为 Rota 登录 ChatGPT？',
+          message: '为 e0 登录 ChatGPT？',
           detail:
-            '使用官方浏览器登录。重新登录会更换 Rota 使用的账号，不影响终端。凭据由 Codex 存入系统钥匙串。此次操作不发送任务，也不授权付费。',
+            '使用官方浏览器登录。重新登录会更换 e0 使用的账号，不影响终端。凭据由 Codex 存入系统钥匙串。此次操作不发送任务，也不授权付费。',
           buttons: ['取消', '继续登录'],
           defaultId: 0,
           cancelId: 0,
@@ -764,6 +762,7 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', windowOpen)
   void app.whenReady().then(() => {
+    if (process.platform === 'darwin') app.dock?.setIcon(join(__dirname, 'e0.png'))
     launch()
     windowOpen()
   })

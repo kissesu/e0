@@ -29,7 +29,7 @@ test(
   '神经网络主视图：真实建卡、跨任务追溯、缩放、用量、窗口回溯、隔离与重载',
   { timeout: 60000 },
   async (t) => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rota-net-'))
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'e0-net-'))
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
     const app = await _electron.launch({
       env: { ...process.env, TMPDIR: tmp, HOME: tmp },
@@ -49,8 +49,8 @@ test(
     })
     page.setDefaultTimeout(5000)
     const shot = async (n) => {
-      if (process.env.ROTA_SHOTS)
-        await page.screenshot({ path: path.join(process.env.ROTA_SHOTS, n + '.png'), scale: 'css' })
+      if (process.env.E0_SHOTS)
+        await page.screenshot({ path: path.join(process.env.E0_SHOTS, n + '.png'), scale: 'css' })
     }
     const click = (name) => page.getByRole('button', { name, exact: true }).click()
     const create = async (name) => {
@@ -60,7 +60,17 @@ test(
     }
     try {
       await page.getByText('本机服务已连接').waitFor()
+      assert.equal(await app.evaluate(({ app }) => app.getName()), 'e0')
+      assert.equal(await page.title(), 'e0 · 开发预览')
+      assert.equal(await page.evaluate(() => typeof window.e0.create), 'function')
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.locator('#pulseArt img:visible').waitFor()
+      assert.ok(await page.locator('#pulseArt img').evaluate((img) => img.naturalWidth > 0))
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
       await create('神经网络实验室')
+      await page.waitForFunction(() => document.querySelector('#pulse').hidden)
+      assert.equal(await page.locator('.brand').innerText(), 'e0')
+      assert.ok(await page.locator('.brand img').evaluate((img) => img.naturalWidth > 0))
       // 旧窗口可能记着切换过的视图，重载后也只加载神经网络。
       await page.evaluate(() =>
         sessionStorage.setItem('rota.view.' + document.querySelector('#projects').value, 'manage'),
@@ -107,9 +117,9 @@ test(
       const ids = await page.evaluate(async () => {
         const p = document.querySelector('#projects').value
         const id = document.querySelector('.neuralTag.task').dataset.task
-        const second = (await window.rota.create(p, { title: '重传失败的附件', deps: [id] })).id
+        const second = (await window.e0.create(p, { title: '重传失败的附件', deps: [id] })).id
         const third = (
-          await window.rota.create(p, { title: '清理临时文件 <svg onload=bad()>', parent: id })
+          await window.e0.create(p, { title: '清理临时文件 <svg onload=bad()>', parent: id })
         ).id
         return [id, second, third]
       })
@@ -214,8 +224,8 @@ test(
       // 5 号微光点在原稿初始裁剪范围外。键盘选中后由真实鼠标验证拾取。
       await page.evaluate(async () => {
         const p = document.querySelector('#projects').value
-        await window.rota.create(p, { title: '小窗对照' })
-        await window.rota.create(p, { title: '视野外的微光点' })
+        await window.e0.create(p, { title: '小窗对照' })
+        await window.e0.create(p, { title: '视野外的微光点' })
       })
       await page.locator('#neuralViewport[data-tasks="5"]').waitFor()
       await page.click('#resetNet')
@@ -249,7 +259,7 @@ test(
       const src = original
       assert.equal(
         require('node:crypto').createHash('sha256').update(src).digest('hex'),
-        '8f387866689c5f50c5eb689933444b09265640d5b7a0e1480beb9ec8d7138a2b',
+        '76a867bc215d7b075a77f668649c9282ebd1132865cc94fd0ef9a8c4b830df29',
       )
       const runtime = await page.evaluate(() => installNeuralCanvas.toString())
       for (const [a, b] of [
@@ -289,7 +299,7 @@ test(
         const input = Array.from({ length: 190 }, (_, j) => ({
           id: 'row-' + j,
           number: j + 1,
-          code: 'R2-' + (j + 1),
+          code: 'E0-' + (j + 1),
           status: j < 3 ? '执行中' : '已交付',
           done: j >= 3,
           busy: j < 3,

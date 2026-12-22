@@ -166,7 +166,7 @@ type Command =
 type Desktop = Record<Command, (p: string, v?: object, r?: string) => Promise<unknown>> & {
   onChange(fn: (x: { project?: string; state?: string }) => void): void
 }
-const bridge = (window as unknown as { rota: Desktop }).rota
+const bridge = (window as unknown as { e0: Desktop }).e0
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const inp = (id: string) => el<HTMLInputElement>(id)
 const select = (id: string) => el<HTMLSelectElement>(id)
@@ -238,7 +238,7 @@ const needs = (t: Task) =>
   ['permit', 'tested', 'approve', 'accept', 'failed', 'blocked', 'held', 'isolated'].includes(t.stage)
 const running = (t: Task) => ['merging', 'running'].includes(t.status)
 const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
-const numberOf = (n: number) => 'R2-' + String(n).padStart(3, '0')
+const numberOf = (n: number) => 'E0-' + String(n).padStart(3, '0')
 const waitingDecision = (t: Task) => ['permit', 'tested', 'approve', 'accept'].includes(t.stage)
 let readingLog: { generation: number; anchor: ReturnType<typeof feedAnchor> } | undefined
 function returnToFeed() {
@@ -272,7 +272,7 @@ async function openCard(t: Task, event?: string, locateDependency = false) {
 }
 function searchBoard(list: Task[], q: string) {
   if (!q) return list.filter((t) => t.status !== 'delivered')
-  const exact = /^(?:r2-)?(\d+)$/i.exec(q)
+  const exact = /^(?:e0-)?(\d+)$/i.exec(q)
   const rank = (t: Task) => Number(!!exact && t.n === Number(exact[1]))
   return list
     .filter((t) => {
@@ -1391,7 +1391,7 @@ let draftRev = 0,
   draftTimer = 0
 // 仅在服务确认前保留未落库输入，按本机用户、项目和完整目标隔离。
 function cacheKey(p: string, kind: string) {
-  return JSON.stringify(['rota-draft', 'local', p, kind])
+  return JSON.stringify(['e0-draft', 'local', p, kind])
 }
 let writing: { key: string; text: string } | undefined
 function sensitiveDraft(text: string) {
@@ -2747,10 +2747,10 @@ function clearAccounts() {
 }
 panel.onclose = clearAccounts
 function appLoginLines(a?: AccountStatus | null) {
-  if (a === undefined) return ['Rota · 尚未登录 ChatGPT']
-  if (!a?.login) return ['Rota · 登录失效、账号已变或暂时无法核实，请重新查询或登录']
+  if (a === undefined) return ['e0 · 尚未登录 ChatGPT']
+  if (!a?.login) return ['e0 · 登录失效、账号已变或暂时无法核实，请重新查询或登录']
   return [
-    'Rota · ChatGPT ' + login(a),
+    'e0 · ChatGPT ' + login(a),
     '主窗口 · ' + describeWindow(a.primary),
     '次窗口 · ' + describeWindow(a.secondary),
     '登录完成，发送仍需本人授权。发送前会复核账号和额度，可能消耗积分。不会切换到 API Key。',
@@ -2794,10 +2794,10 @@ accountButton.onclick = async () => {
   accountButton.textContent = '取消查询'
   accountText.textContent = '正在查询本机账号'
   try {
-    const { codex, claude, rotaCodex, claudeCheck, claudeExpires } = (await bridge.accounts(p, {
+    const { codex, claude, e0Codex, claudeCheck, claudeExpires } = (await bridge.accounts(p, {
       ticket,
     })) as {
-      rotaCodex?: AccountStatus | null
+      e0Codex?: AccountStatus | null
       codex?: AccountStatus
       claude?: AccountStatus
       claudeCheck?: string
@@ -2805,8 +2805,8 @@ accountButton.onclick = async () => {
     }
     if (pendingAccount?.ticket !== ticket || project !== p || !panel.open) return
     accountText.textContent = [
-      ...appLoginLines(rotaCodex),
-      '本机终端 Codex · ChatGPT ' + login(codex) + '（仅供查看，不用于 Rota 派发）',
+      ...appLoginLines(e0Codex),
+      '本机终端 Codex · ChatGPT ' + login(codex) + '（仅供查看，不用于 e0 派发）',
       '主窗口 · ' + describeWindow(codex?.primary),
       '次窗口 · ' + describeWindow(codex?.secondary),
       'Claude 本机 ' + login(claude) + (claude?.method ? ' · ' + claude.method : ''),

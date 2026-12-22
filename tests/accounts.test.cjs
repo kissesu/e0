@@ -26,7 +26,7 @@ test('设置查询只返回脱敏状态，等待中可写、可取消，超时�
     'codex',
     `
  assert.equal(process.argv[2],'app-server')
- const results=[{userAgent:'rota_preview/2.0'},null,{account:{type:'chatgpt',email:'private',planType:'plus'}},{rateLimits:{limitId:'codex',primary:{usedPercent:0,windowDurationMins:300,resetsAt:1900000000},secondary:null,credits:{balance:'private'}}}]
+ const results=[{userAgent:'e0_preview/2.0'},null,{account:{type:'chatgpt',email:'private',planType:'plus'}},{rateLimits:{limitId:'codex',primary:{usedPercent:0,windowDurationMins:300,resetsAt:1900000000},secondary:null,credits:{balance:'private'}}}]
  results.push(results[2])
  let i=0
  require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -45,7 +45,7 @@ test('设置查询只返回脱敏状态，等待中可写、可取消，超时�
  console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',subscriptionType:'pro',email:'private',sdk:true}))`,
   )
   const c = await start(t, root, home, {
-    file: path.join(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'rotad'),
+    file: path.join(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'e0d'),
     env: { HOME: home, TMPDIR: require('node:os').tmpdir() },
   })
   const body = { ticket: randomUUID() }
@@ -112,7 +112,7 @@ const {method,id,params}=JSON.parse(line)
 function send(val){console.log(JSON.stringify(val))}
 function reply(result){send({id,result})}
 function done(loginId,success){send({method:'account/login/completed',params:{success,loginId}})}
-if(method==='initialize')reply({userAgent:'rota_preview/2.0'})
+if(method==='initialize')reply({userAgent:'e0_preview/2.0'})
 else if(method==='account/login/start'){
 assert(app)
 assert.deepEqual(params,{type:'chatgpt'})
@@ -136,7 +136,7 @@ else assert.equal(method,'initialized')
   }
   const launch = () =>
     start(t, root, home, {
-      file: path.join(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'rotad'),
+      file: path.join(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'e0d'),
       env: { HOME: home, TMPDIR: require('node:os').tmpdir() },
     })
   fake('wait')
@@ -165,11 +165,11 @@ else assert.equal(method,'initialized')
   const next = await launch()
   next.choose(p)
   const report = await next.run('accounts', { ticket: randomUUID() })
-  assert.deepEqual(report.rotaCodex, a)
+  assert.deepEqual(report.e0Codex, a)
   assert.deepEqual(report.codex, { login: false })
   fake('other')
   const changed = await next.run('accounts', { ticket: randomUUID() })
-  assert.equal(changed.rotaCodex, null)
+  assert.equal(changed.e0Codex, null)
   assert(!JSON.stringify(changed).includes('other'))
   fake('switched')
   assert.equal((await next.loginCodex(randomUUID())).plan, 'pro')
@@ -183,13 +183,13 @@ else assert.equal(method,'initialized')
   const recovered = await launch()
   recovered.choose(p)
   const state = await recovered.run('accounts', { ticket: randomUUID() })
-  assert.deepEqual(state.rotaCodex, { login: false })
+  assert.deepEqual(state.e0Codex, { login: false })
   assert.equal(fs.readFileSync(marker, 'utf8'), 'wait')
 })
 
 test('预览入口遇到环境密钥也不会把订阅请求转到 API', async (t) => {
   const home = temp(),
-    root = path.join(home, 'Library/Application Support/Rota-v2-Preview')
+    root = path.join(home, 'Library/Application Support/e0-Preview')
   fs.mkdirSync(root, { mode: 0o700, recursive: true })
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
   for (const provider of ['codex', 'claude'])

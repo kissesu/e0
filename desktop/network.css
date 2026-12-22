@@ -26,18 +26,6 @@
 .neural .brand {
   margin: 0 7px 14px;
 }
-.neural .brand svg {
-  background: linear-gradient(150deg, #76ffe0, #26bda5);
-}
-.neural .brand:after {
-  content: '2.0';
-  color: var(--weak);
-  letter-spacing: 0;
-  font: 11px monospace;
-  border: 1px solid #ffffff26;
-  padding: 2px 4px;
-  border-radius: 5px;
-}
 .neural aside > label,
 .neural #searchResults,
 .neural .side,

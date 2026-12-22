@@ -446,7 +446,7 @@ mod tests {
     }
     #[test]
     fn local_citation() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("rota-memory-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-memory-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn stale_index() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("rota-memory-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-memory-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn rollback_and_switches() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("rota-memory-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-memory-{}", id())));
         fs::create_dir(&root.0)?;
         let open = || App::open(root.0.clone());
         let mut app = open()?;

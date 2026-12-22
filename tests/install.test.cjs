@@ -16,7 +16,7 @@ function digest(file) {
 function fixture(t) {
   const cwd = temp()
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
-  const file = stage(cwd, resolve('target/debug/rotad'), resolve('dist'))
+  const file = stage(cwd, resolve('target/debug/e0d'), resolve('dist'))
   const home = join(cwd, '账户')
   const support = join(home, 'Library/Application Support')
   fs.mkdirSync(support, { recursive: true })
@@ -27,25 +27,31 @@ test('A1 应用层只含运行入口、页面、桌面清单、Rust 服务与 Cl
   const { cwd, file } = fixture(t)
   const app = join(cwd, 'app')
   const manifest = JSON.parse(fs.readFileSync(join(app, 'package.json'), 'utf8'))
+  assert.equal(manifest.name, 'e0')
+  assert.equal(manifest.productName, 'e0')
   assert.equal(manifest.main, 'dist/main.js')
   assert.equal(manifest.dependencies, undefined)
   assert.ok(!manifest.scripts && !manifest.devDependencies)
-  assert.equal(digest(file), digest('target/debug/rotad'))
+  assert.equal(digest(file), digest('target/debug/e0d'))
   const files = fs
     .readdirSync(app, { recursive: true })
     .filter((name) => fs.statSync(join(app, name)).isFile())
   assert.deepEqual(files.sort(), [
+    'dist/e0.png',
     'dist/index.html',
     'dist/main.css',
     'dist/main.js',
+    'dist/mark.png',
     'dist/network.css',
     'dist/network.js',
     'dist/preload.js',
+    'dist/pulse.js',
+    'dist/pulse.png',
     'dist/renderer.js',
     'dist/vision.js',
     'dist/workspace.js',
     'package.json',
-    'runtime/bin/rotad',
+    'runtime/bin/e0d',
     'runtime/claude.mjs',
   ])
   assert.equal(digest(join(app, 'runtime/claude.mjs')), digest('dist/claude.mjs'))
@@ -55,20 +61,16 @@ test('A1 应用层只含运行入口、页面、桌面清单、Rust 服务与 Cl
     if (name.endsWith('.js'))
       assert.doesNotMatch(bytes.toString(), /require\(['"](?:node:)?(?:https?|http2)['"]\)|\.listen\(/)
   }
-  assert.match(fs.readFileSync(join(app, manifest.main), 'utf8'), /app\/runtime\/bin\/rotad/)
+  assert.match(fs.readFileSync(join(app, manifest.main), 'utf8'), /app\/runtime\/bin\/e0d/)
 })
 
 test('A1 隔离进程拒绝模拟预览根及指向预览根的临时路径，建库前失败', (t) => {
   const { file, cwd, env, support } = fixture(t)
-  const preview = join(support, 'Rota-v2-Preview')
+  const preview = join(support, 'e0-Preview')
   fs.mkdirSync(preview)
   const alias = join(cwd, 'tmp')
   fs.symlinkSync(preview, alias)
-  for (const args of [
-    [preview, '--isolated'],
-    [preview],
-    [join(alias, 'rota-v2-test-x'), '--isolated'],
-  ]) {
+  for (const args of [[preview, '--isolated'], [preview], [join(alias, 'e0-test-x'), '--isolated']]) {
     const result = spawnSync(file, args, {
       cwd,
       env: { ...env, TMPDIR: alias },
@@ -118,7 +120,7 @@ test('A1 空账户重启与模拟旧环境跨扫描周期，外部输入及动�
       await client.close()
     }
   }
-  const clean = fs.mkdtempSync(join(cwd, 'rota-v2-test-'))
+  const clean = fs.mkdtempSync(join(cwd, 'e0-test-'))
   const initial = await blank(clean)
   assert.equal((await blank(clean)).instance, initial.instance)
   const legacy = join(support, 'Rota')
@@ -153,7 +155,7 @@ test('A1 空账户重启与模拟旧环境跨扫描周期，外部输入及动�
   })
   try {
     assert.equal(String((await once(terminal.stdout, 'data'))[0]), 'ready')
-    const folder = fs.mkdtempSync(join(cwd, 'rota-v2-test-'))
+    const folder = fs.mkdtempSync(join(cwd, 'e0-test-'))
     const first = await blank(folder)
     assert.notEqual(first.instance, initial.instance)
     const client = await start(t, folder, null, runtime)
@@ -204,7 +206,7 @@ test('安装目录通过 Electron 内置运行时与 TypeScript SDK 完成隔离
   const resources = join(cwd, 'Resources')
   fs.mkdirSync(resources)
   fs.symlinkSync(require('node:path').dirname(require('electron')), join(cwd, 'MacOS'), 'dir')
-  const file = stage(resources, resolve('target/debug/rotad'), resolve('dist'))
+  const file = stage(resources, resolve('target/debug/e0d'), resolve('dist'))
   const sdk = join(resources, 'app/runtime/claude.mjs')
   const c = await start(t, folder, dir, {
     file,

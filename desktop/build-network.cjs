@@ -10,8 +10,8 @@ function checked(file, hash) {
   const lines = source.split('\n')
   return (start, end = start) => lines.slice(start - 1, end).join('\n')
 }
-const net = checked('network.html', '8f387866689c5f50c5eb689933444b09265640d5b7a0e1480beb9ec8d7138a2b')
-const bridge = checked('bridge.js', 'c83f40b92204d03b7f188d6d35b6feaa3ec3120ac6ad53e55fc9ef1849def59a')
+const net = checked('network.html', '76a867bc215d7b075a77f668649c9282ebd1132865cc94fd0ef9a8c4b830df29')
+const bridge = checked('bridge.js', '9795ca6c9f226c85b66be4e862f460ee9375e07a81c4beb04bfd32205041fb8a')
 const skin = checked('skin.css', 'cfda4707b1a54377f1e6f565bbcb27d42546c05aa91c138f752d8dfc768a6d62')
 const parts = {
   scene: [net(442), net(457), net(465, 478), net(501, 536)],

@@ -6,13 +6,13 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none';script-src 'self';style-src 'self';img-src 'self' data:;connect-src 'none';object-src 'none';base-uri 'none';form-action 'none'"
     />
-    <title>Rota 2 · 开发预览</title>
+    <title>e0 · 开发预览</title>
     <link href="main.css" rel="stylesheet" />
     <link href="network.css" rel="stylesheet" />
   </head>
   <body>
     <header>
-      <span class="led"></span><span id="online">正在连接本机服务</span><strong>Rota</strong
+      <span class="led"></span><span id="online">正在连接本机服务</span><strong>e0</strong
       ><button class="edition" id="versions">版本与更新日志</button>
     </header>
     <dialog id="installation" aria-label="版本与更新日志">
@@ -22,25 +22,14 @@
     </dialog>
     <main id="welcome">
       <div class="hero">
-        <svg viewBox="0 0 400 330" aria-hidden="true">
-          <g transform="rotate(-26 200 165)" fill="none" stroke="#b4ebba">
-            <ellipse cx="200" cy="165" rx="183" ry="93" stroke-dasharray="4 6" opacity=".4" />
-            <ellipse cx="200" cy="165" rx="154" ry="72" />
-            <ellipse cx="200" cy="165" rx="131" ry="53" opacity=".25" />
-            <circle cx="46" cy="165" r="7" fill="#c8f1a1" />
-            <circle cx="354" cy="165" r="11" fill="#182324" />
-            <path
-              stroke-width="16"
-              stroke-linecap="round"
-              d="M167 192v-56h40a19 19 0 0 1 0 38h-9l26 28"
-              transform="rotate(26 200 165)"
-            />
-          </g>
-        </svg>
+        <div id="pulseArt" aria-hidden="true">
+          <img src="pulse.png" alt="" />
+          <canvas id="pulse" hidden></canvas>
+        </div>
         <div>
-          <span class="eyebrow">ROTA　/　工作空间</span>
+          <span class="eyebrow">e0　/　工作空间</span>
           <h1>从一个项目开始</h1>
-          <p>直接建卡，或让 Bot 帮你跟进目标。<br />这里使用独立的本机数据，不会导入旧任务。</p>
+          <p>创建任务，让 Bot 帮你跟进目标。<br />在神经网络里查看每一步进展。</p>
           <form id="newProject">
             <input id="name" maxlength="50" required placeholder="项目名称" autofocus /><button
               class="primary"
@@ -54,17 +43,7 @@
     </main>
     <div id="desk" class="neural" hidden>
       <aside>
-        <div class="brand">
-          <svg viewBox="0 0 32 32" width="29" height="29">
-            <path
-              d="M7 25V7h12a6 6 0 0 1 0 12h-3l7 7"
-              fill="none"
-              stroke="#172218"
-              stroke-width="5"
-              stroke-linecap="round"
-            /></svg
-          >Rota
-        </div>
+        <div class="brand"><img src="mark.png" width="38" height="38" alt="" />e0</div>
         <label for="projects">工作项目</label>
         <div class="row">
           <select id="projects"></select
@@ -637,5 +616,6 @@
     <script src="network.js"></script>
     <script src="workspace.js"></script>
     <script src="renderer.js"></script>
+    <script src="pulse.js"></script>
   </body>
 </html>

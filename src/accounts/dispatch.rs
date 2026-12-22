@@ -1,7 +1,7 @@
 // 账号指纹只在宿主内使用。隔离替身与预览共用同一套交接检查。
 use super::*;
 
-pub const LOGIN: &str = "Codex 未发送。请在设置中登录或更换 ChatGPT 账号，核对 Rota 身份后重新确认。已禁止 API Key 回退，不使用 OPENAI_API_KEY。";
+pub const LOGIN: &str = "Codex 未发送。请在设置中登录或更换 ChatGPT 账号，核对 e0 身份后重新确认。已禁止 API Key 回退，不使用 OPENAI_API_KEY。";
 pub const PROVIDER: &str =
     "Codex 未发送。模型供应商缺失或不一致，请核对官方程序及所选模型后重新确认。";
 const LIMIT: &str =
@@ -58,7 +58,7 @@ pub fn fixture(path: &Path, root: &Path, name: &str) -> Result<()> {
     let tmp = env::temp_dir().canonicalize()?;
     let mut magic = [0; 2];
     if !(env::args().nth(2).as_deref() == Some("--isolated")
-        || cfg!(test) && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok(name))
+        || cfg!(test) && env::var("E0_TEST_PROVIDER").as_deref() == Ok(name))
         || root.canonicalize()?.parent() != Some(&tmp)
         || !path.starts_with(&tmp)
         || path.parent() == Some(&tmp)

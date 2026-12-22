@@ -18,7 +18,7 @@ async function ordinary(t, runtime, verify) {
       '/usr/bin/git',
       [
         '-c',
-        'user.name=Rota',
+        'user.name=e0',
         '-c',
         'user.email=test@localhost',
         '-c',

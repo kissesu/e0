@@ -7,13 +7,13 @@ const js = ts.transpile(require('node:fs').readFileSync('desktop/renderer.ts', '
 })
 
 // 每次新建页面上下文，只保留模拟服务。真实数据库重启由 Rust 测试覆盖。
-function page(rota, kind, project) {
+function page(e0, kind, project) {
   const nodes = {}
   const el = (id) =>
     (nodes[id] ??= { value: '', checked: false, selectedOptions: [], options: [], focus() {} })
   const ctx = vm.createContext({
     installWorkspace: () => ({ start() {}, reset() {}, update() {}, close() {} }),
-    window: { rota, addEventListener() {}, setTimeout() {} },
+    window: { e0, addEventListener() {}, setTimeout() {} },
     document: {
       body: { dataset: {} },
       getElementById: el,
@@ -51,7 +51,7 @@ for (const kind of ['task', 'ask', 'executeTask']) {
     const pending = new Map(),
       keys = []
     let after
-    const rota = {
+    const e0 = {
       onChange() {},
       projects: () => new Promise(() => {}),
       saveDraft: async () => ({ rev: 1 }),
@@ -72,20 +72,20 @@ for (const kind of ['task', 'ask', 'executeTask']) {
     after = () => {
       throw Error('模拟丢响应')
     }
-    await page(rota, kind, '甲').send()
-    const second = page(rota, kind, '甲')
+    await page(e0, kind, '甲').send()
+    const second = page(e0, kind, '甲')
     after = second.switchProject
     await second.send()
     assert.equal(second.text.value, '乙的输入')
     after = null
-    await page(rota, kind, '乙').send()
-    await page(rota, kind, '甲').send()
+    await page(e0, kind, '乙').send()
+    await page(e0, kind, '甲').send()
     assert.equal(keys.length, 4)
     assert.equal(keys[0], keys[1])
     assert.notEqual(keys[0], keys[2])
     assert.equal(keys[0], keys[3])
     assert.equal(pending.size, 0)
-    await page(rota, kind, '甲').send()
+    await page(e0, kind, '甲').send()
     assert.notEqual(keys[0], keys[4])
   })
 }
@@ -166,7 +166,7 @@ test('输入未到保存时间即重启，按项目与模式恢复，保存确�
     setItem: (k, v) => cache.set(k, v),
     removeItem: (k) => cache.delete(k),
   }
-  const rota = {
+  const e0 = {
     localStorage,
     onChange() {},
     projects: () => new Promise(() => {}),
@@ -174,7 +174,7 @@ test('输入未到保存时间即重启，按项目与模式恢复，保存确�
     saveDraft: async () => ({ rev: 1 }),
   }
   const load = (p) => {
-    const view = page(rota, 'task', p)
+    const view = page(e0, 'task', p)
     view.run("window.localStorage=bridge.localStorage;el('citation').replaceChildren=()=>{}")
     return view
   }
@@ -198,7 +198,7 @@ test('保存已落库但回执未到时重载保留后续输入，较新修订�
   const cache = new Map()
   const pending = Promise.withResolvers()
   let rev = 1
-  const rota = {
+  const e0 = {
     onChange() {},
     projects: () => new Promise(() => {}),
     saveDraft: () => pending.promise,
@@ -210,7 +210,7 @@ test('保存已落库但回执未到时重载保留后续输入，较新修订�
     },
   }
   const load = () => {
-    const view = page(rota, 'task', '甲')
+    const view = page(e0, 'task', '甲')
     view.run("window.localStorage=bridge.storage;el('citation').replaceChildren=()=>{}")
     return view
   }
@@ -263,7 +263,7 @@ test('第二次保存排队后继续输入，第二次已落库未回执时重�
   const second = Promise.withResolvers()
   const started = Promise.withResolvers()
   let saved = { rev: 0, text: '' }
-  const rota = {
+  const e0 = {
     onChange() {},
     projects: () => new Promise(() => {}),
     storage: {
@@ -281,7 +281,7 @@ test('第二次保存排队后继续输入，第二次已落库未回执时重�
     },
   }
   const load = () => {
-    const view = page(rota, 'task', '甲')
+    const view = page(e0, 'task', '甲')
     view.run("window.localStorage=bridge.storage;el('citation').replaceChildren=()=>{}")
     return view
   }

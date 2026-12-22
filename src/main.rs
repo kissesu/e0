@@ -489,17 +489,17 @@ fn root_dir() -> Result<PathBuf> {
                 && if mode.as_deref() == Some("--e3") {
                     e3::isolated(&path)
                 } else {
-                    name.starts_with("rota-v2-test-")
+                    name.starts_with("e0-test-")
                 }
                 && !temp.ancestors().any(|dir| {
                     matches!(
                         dir.file_name().and_then(|n| n.to_str()),
-                        Some("Rota-v2-Preview" | "Rota-v2-Window")
+                        Some("e0-Preview" | "e0-Window")
                     )
                 })
         }
         Some("--preview") => {
-            name == "Rota-v2-Preview" && parent == home.canonicalize()? && parent != temp
+            name == "e0-Preview" && parent == home.canonicalize()? && parent != temp
         }
         _ => false,
     };
@@ -579,7 +579,7 @@ fn main() -> Result<()> {
     }
     let root = root_dir()?;
     let mut app = App::open(root)?;
-    let socket = PathBuf::from(format!("/tmp/rota-v2-{}.sock", id()));
+    let socket = PathBuf::from(format!("/tmp/e0-{}.sock", id()));
     let listener = UnixListener::bind(&socket)?;
     let token = id() + &id();
     let (tx, rx) = mpsc::sync_channel::<(UnixStream, V)>(64);
@@ -757,7 +757,7 @@ mod recovery_tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Result<Self> {
-            let dir = Self(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+            let dir = Self(env::temp_dir().join(format!("e0-test-{}", id())));
             fs::create_dir(&dir.0)?;
             Ok(dir)
         }
@@ -1006,7 +1006,7 @@ mod w8_tests {
         }
     }
     fn fixture() -> Result<Installation> {
-        let root = Installation(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        let root = Installation(env::temp_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         Ok(root)
     }

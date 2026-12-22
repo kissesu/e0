@@ -4,7 +4,7 @@ fn repository() -> Result<Temp> {
     let dir = Temp(
         env::temp_dir()
             .canonicalize()?
-            .join(format!("rota-w1-{}", id())),
+            .join(format!("e0-w1-{}", id())),
     );
     fs::create_dir(&dir.0)?;
     workspace::git(&dir.0, &["init", "-b", "main"])?;
@@ -398,7 +398,7 @@ fn drain_workers(app: &mut App) -> Result<()> {
 #[test]
 #[ignore = "需要隔离供应商和已构建的 SDK"]
 fn w2_managed_roundtrip() -> Result<()> {
-    let provider = env::var("ROTA_TEST_PROVIDER")?;
+    let provider = env::var("E0_TEST_PROVIDER")?;
     assert!(matches!(provider.as_str(), "codex" | "claude"));
     assert_eq!(
         env::var(if provider == "codex" {
@@ -616,7 +616,7 @@ fn w2_managed_roundtrip() -> Result<()> {
 #[test]
 #[ignore = "需要隔离模拟供应商"]
 fn w4_managed_roundtrip() -> Result<()> {
-    let provider = env::var("ROTA_TEST_PROVIDER")?;
+    let provider = env::var("E0_TEST_PROVIDER")?;
     assert!(matches!(provider.as_str(), "codex" | "claude"));
     assert_eq!(
         env::var(if provider == "codex" {
@@ -1149,7 +1149,7 @@ fn w9_sample_approval_replay() -> Result<()> {
 #[test]
 #[ignore = "由 managed.test.cjs 注入单一离线供应商"]
 fn w9_managed_roundtrip() -> Result<()> {
-    let provider = env::var("ROTA_TEST_PROVIDER")?;
+    let provider = env::var("E0_TEST_PROVIDER")?;
     let key = match provider.as_str() {
         "codex" => "OPENAI_API_KEY",
         "claude" => "ANTHROPIC_API_KEY",

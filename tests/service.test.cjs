@@ -17,13 +17,13 @@ test('非预览根、链接、重复写者均拒绝，模拟旧库字节及时�
   fs.writeFileSync(data, '隔离哨兵')
   const stat = fs.statSync(data)
   const refuse = (dir, reason) => {
-    const run = spawnSync('target/debug/rotad', [dir], { input: '\n', timeout: 3500, encoding: 'utf8' })
+    const run = spawnSync('target/debug/e0d', [dir], { input: '\n', timeout: 3500, encoding: 'utf8' })
     assert.ok(!run.error && run.status !== 0)
     assert.match(run.stderr, reason)
   }
   refuse(folder, /隔离/)
   refuse(path.join(folder, 'other'), /拒绝非隔离/)
-  const link = path.join(os.tmpdir(), 'rota-v2-test-' + require('node:crypto').randomUUID())
+  const link = path.join(os.tmpdir(), 'e0-test-' + require('node:crypto').randomUUID())
   fs.symlinkSync(folder, link)
   try {
     refuse(link, /独占目录/)
@@ -86,7 +86,7 @@ test('两个项目共用写者，异常退出后仅新代次可写，项目和�
   const q = await first.project('乙')
   await first.run('create', { title: '乙的任务' })
   function refuseSecond() {
-    const result = spawnSync('target/debug/rotad', [dir], {
+    const result = spawnSync('target/debug/e0d', [dir], {
       input: '\n',
       timeout: 3500,
       encoding: 'utf8',

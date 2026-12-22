@@ -89,7 +89,7 @@ export class Installation {
     private readonly trusted: readonly string[],
   ) {
     const dir = realpathSync(root)
-    if (dirname(dir) !== realpathSync(tmpdir()) || !/^rota-p6-[\w-]+$/.test(basename(dir)))
+    if (dirname(dir) !== realpathSync(tmpdir()) || !/^e0-p6-[\w-]+$/.test(basename(dir)))
       throw Error('仅允许临时测试安装')
     this.dir = dir
     const file = join(dir, 'release.sqlite')

@@ -8,7 +8,7 @@ pub(crate) use entry::replay;
 pub fn isolated(root: &Path) -> bool {
     root.file_name()
         .and_then(|v| v.to_str())
-        .is_some_and(|v| v.starts_with("rota-v2-e3-"))
+        .is_some_and(|v| v.starts_with("e0-e3-"))
 }
 
 const LIMIT: i64 = 3;
@@ -116,7 +116,7 @@ mod tests {
     }
     #[test]
     fn e3_evidence_and_interrupted_handoff() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("rota-v2-e3-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-e3-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         for (name, other) in [("codex", "claude"), ("claude", "codex")] {

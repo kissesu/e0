@@ -407,7 +407,7 @@ fn failed_tool_blocks_final() -> Result<()> {
 #[test]
 #[ignore = "需要隔离供应商和已构建的 SDK"]
 fn managed_roundtrip() -> Result<()> {
-    let provider = env::var("ROTA_TEST_PROVIDER")?;
+    let provider = env::var("E0_TEST_PROVIDER")?;
     let key = match provider.as_str() {
         "codex" => "OPENAI_API_KEY",
         "claude" => "ANTHROPIC_API_KEY",
@@ -1068,7 +1068,7 @@ fn n5_rewind() -> Result<()> {
 
 #[test]
 fn e3_dispatch_without_proof() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(format!("rota-v2-e3-{}", id())));
+    let tmp = Temp(env::temp_dir().join(format!("e0-e3-{}", id())));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     for provider in ["codex", "claude"] {
@@ -1115,7 +1115,7 @@ fn e3_dispatch_without_proof() -> Result<()> {
 
 #[test]
 fn e3_analysis_and_managed_guards() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(format!("rota-v2-e3-{}", id())));
+    let tmp = Temp(env::temp_dir().join(format!("e0-e3-{}", id())));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let p = call(

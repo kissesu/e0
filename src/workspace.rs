@@ -31,7 +31,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
             "-c",
             "core.hooksPath=/dev/null",
             "-c",
-            "user.name=Rota Preview",
+            "user.name=e0",
             "-c",
             "user.email=preview@localhost",
             "-c",
@@ -594,7 +594,7 @@ fn g1_hold_and_conflict() -> Result<()> {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    let dir = env::temp_dir().join(format!("rota-g1-{}", id()));
+    let dir = env::temp_dir().join(format!("e0-g1-{}", id()));
     fs::create_dir(&dir)?;
     let _guard = Fixture(dir.clone());
     fs::create_dir(dir.join("worker"))?;

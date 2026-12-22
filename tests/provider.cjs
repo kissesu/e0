@@ -104,16 +104,16 @@ if sys.argv[0].endswith('/claude'):
         send(type='control_response',response=dict(subtype='success',request_id=usage['request_id'],response=data))
     user=json.loads(sys.stdin.readline())
     if subscription: open('sent','x').close()
-    ordinary='--allowedTools=mcp__rota__append_text' in args
-    assert user['type']=='user' and (user['message']['content'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not model.startswith('review-') or '--allowedTools=mcp__rota__layout' not in args)
+    ordinary='--allowedTools=mcp__e0__append_text' in args
+    assert user['type']=='user' and (user['message']['content'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not model.startswith('review-') or '--allowedTools=mcp__e0__layout' not in args)
     reply='最终回复' if ordinary else answer(user['message']['content'])
     send(type='system',subtype='init',session_id='s',claude_code_version='2.1.353',model='other' if model=='wrong' else model)
     send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id='s',event=dict(type='content_block_delta',delta=dict(type='text_delta',text='片段')))
-    if ordinary or '--allowedTools=mcp__rota__layout' in args:
+    if ordinary or '--allowedTools=mcp__e0__layout' in args:
         name='append_text' if ordinary else 'layout'
         assert '--max-turns=2' in args
-        block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90})
-        if ordinary: block.update(name='mcp__rota__append_text',input={'text':'受管候选  '+chr(10)+'末行' if model=='badtext' else '受管候选'})
+        block=dict(type='tool_use',id='call',name='mcp__e0__layout',input={'lineY':90})
+        if ordinary: block.update(name='mcp__e0__append_text',input={'text':'受管候选  '+chr(10)+'末行' if model=='badtext' else '受管候选'})
         if model=='bounds': block['input']['path']='outside'
         if model=='order':
             send(type='result',session_id='s',result='提前',subtype='success',is_error=False)
@@ -121,7 +121,7 @@ if sys.argv[0].endswith('/claude'):
         def mcp(op,params,i):
             msg=dict(jsonrpc='2.0',method=op,params=params)
             if i!=2: msg['id']=i
-            send(type='control_request',request_id=str(i),request=dict(subtype='mcp_message',server_name='rota',message=msg))
+            send(type='control_request',request_id=str(i),request=dict(subtype='mcp_message',server_name='e0',message=msg))
             res=json.loads(sys.stdin.readline())['response']
             assert res['subtype']=='success'
             return res['response']['mcp_response']['result']
@@ -135,7 +135,7 @@ if sys.argv[0].endswith('/claude'):
         assert not any(a.startswith('--allowedTools') for a in args)
     if model=='idle': time.sleep(8)
     if model!='missing':
-        block=dict(type='tool_use',id='call',name='mcp__rota__layout',input={'lineY':90}) if model=='tool' else dict(type='text',text=reply)
+        block=dict(type='tool_use',id='call',name='mcp__e0__layout',input={'lineY':90}) if model=='tool' else dict(type='text',text=reply)
         send(type='assistant',session_id='s',message=dict(model='other' if model=='switch' else model,content=[block]))
     send(type='result',usage=dict(input_tokens=5,output_tokens=7,cache_read_input_tokens=11,cache_creation_input_tokens=13),total_cost_usd=0.000042,duration_ms=1,duration_api_ms=1,num_turns=1,session_id='else' if model=='foreign' else 's',result=reply,subtype='success',is_error=False)
     sys.stdin.read()

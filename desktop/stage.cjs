@@ -8,11 +8,15 @@ function stage(resources, service, dist) {
   fs.mkdirSync(app)
   fs.mkdirSync(path.join(app, 'runtime/bin'), { recursive: true })
   fs.mkdirSync(path.join(app, 'dist'))
-  const file = path.join(app, 'runtime/bin/rotad')
+  const file = path.join(app, 'runtime/bin/e0d')
   fs.copyFileSync(path.join(dist, 'claude.mjs'), path.join(app, 'runtime/claude.mjs'))
   fs.copyFileSync(service, file)
   fs.chmodSync(file, 0o755)
   for (const asset of [
+    'e0.png',
+    'mark.png',
+    'pulse.js',
+    'pulse.png',
     'main.js',
     'preload.js',
     'network.js',
@@ -32,6 +36,6 @@ module.exports = { stage }
 if (require.main === module)
   stage(
     process.argv[2],
-    path.resolve(__dirname, '../target/release/rotad'),
+    path.resolve(__dirname, '../target/release/e0d'),
     path.resolve(__dirname, '../dist'),
   )

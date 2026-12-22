@@ -10,7 +10,7 @@ function page(bridge = {}, feed = { replaceChildren() {} }) {
   const context = vm.createContext({
     installWorkspace: () => ({ start() {}, reset() {}, update() {}, close() {} }),
     window: {
-      rota: { projects: () => new Promise(() => {}), onChange() {}, ...bridge },
+      e0: { projects: () => new Promise(() => {}), onChange() {}, ...bridge },
       addEventListener() {},
       setTimeout() {},
     },
@@ -208,9 +208,9 @@ test('无新动态时刷新容量提示，重放分片保留最近读数', async
 test('跨状态搜索优先精确编号，详情与工种可定位原卡', () => {
   const run = page()
   run(
-    "data={bots:[{id:'b',name:'前端'}]};tasks.set('a',{n:2,title:'R2-001',priority:3,roles:{}});tasks.set('b',{n:1,status:'delivered',detail:'等待核查',roles:{b:'lead'}})",
+    "data={bots:[{id:'b',name:'前端'}]};tasks.set('a',{n:2,title:'E0-001',priority:3,roles:{}});tasks.set('b',{n:1,status:'delivered',detail:'等待核查',roles:{b:'lead'}})",
   )
-  assert.equal(run("searchBoard([...tasks.values()],'R2-001')[0].n"), 1)
+  assert.equal(run("searchBoard([...tasks.values()],'E0-001')[0].n"), 1)
   assert.equal(run("searchBoard([...tasks.values()],'等查前端')[0].n"), 1)
 })
 test('神经网络搜索覆盖执行中和待处理的任务，空搜索只列未完成项', () => {
@@ -256,7 +256,7 @@ test('等你决定只列审批，模拟启动观察暂停、等待、执行、�
   run('data.paused=false;updateProgress()')
   assert.match(run("el('stage').textContent"), /等待可派发/)
   run("tasks.set('t',{n:9,status:'running',stage:'test',detail:'本地检查'});updateProgress()")
-  assert.match(run("el('stage').textContent"), /R2-009 · 测试中 本地检查/)
+  assert.match(run("el('stage').textContent"), /E0-009 · 测试中 本地检查/)
   run("el('dismissProgress').onclick();updateProgress()")
   assert.equal(run("el('progress').hidden"), true)
   run('data.pilot=false;updateProgress()')
@@ -419,7 +419,7 @@ test('N2 同会话分任务定位工具回执，返回保留阅读锚点，切�
  for(const [i,id] of ['a','b'].entries()) tasks.set(id,{id,n:i+1,title:id,rev:1})
  paintFeed(true)
  `)
-  assert.ok(run("controls.has('查看原卡 · R2-002')"))
+  assert.ok(run("controls.has('查看原卡 · E0-002')"))
   run(`
  let focused=''
  paintBoard=()=>{}
@@ -427,11 +427,11 @@ test('N2 同会话分任务定位工具回执，返回保留阅读锚点，切�
  paintFeed=()=>{}
  el('feed').querySelectorAll=()=>data.feed.map(e=>({dataset:{event:e.id},focus(){focused=e.id},scrollIntoView(){}}))
  `)
-  await run("controls.get('查看原卡 · R2-002').onclick()")
+  await run("controls.get('查看原卡 · E0-002').onclick()")
   assert.equal(run('selected+focused'), 'bevent-b')
   assert.equal(run('returnToFeed()'), true)
   assert.equal(run('restored'), 1)
-  await run("controls.get('查看原卡 · R2-002').onclick()")
+  await run("controls.get('查看原卡 · E0-002').onclick()")
   run('serial++')
   assert.equal(run('returnToFeed()'), false)
   assert.equal(run('restored'), 1)
@@ -562,7 +562,7 @@ test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响�
   await fourth
   assert.match(
     run('accountText.textContent'),
-    /Rota · 尚未登录 ChatGPT[\s\S]*终端 Codex .*已登录 · prolite.*不用于 Rota 派发/,
+    /e0 · 尚未登录 ChatGPT[\s\S]*终端 Codex .*已登录 · prolite.*不用于 e0 派发/,
   )
   assert.match(run('accountText.textContent'), /已用 0%，恢复时间 未知/)
   assert.match(run('accountText.textContent'), /Claude 本机 未知/)
@@ -581,14 +581,14 @@ test('账号查询仅手动触发，取消、关闭和切项目后丢弃旧响�
   assert.doesNotMatch(run('accountText.textContent'), /已用 0%/)
   const sixth = run('accountButton.onclick()')
   replies[5].resolve({
-    rotaCodex: { login: true, plan: 'plus', primary: { used: 42 } },
+    e0Codex: { login: true, plan: 'plus', primary: { used: 42 } },
     codex: { login: true, plan: 'pro', primary: { used: 87 } },
     claude: null,
   })
   await sixth
   const current = run('accountText.textContent')
-  assert.match(current, /Rota .*plus[\s\S]*已用 42%[\s\S]*发送前会复核账号和额度/)
-  assert.match(current, /终端 Codex .*pro.*不用于 Rota 派发[\s\S]*已用 87%/)
+  assert.match(current, /e0 .*plus[\s\S]*已用 42%[\s\S]*发送前会复核账号和额度/)
+  assert.match(current, /终端 Codex .*pro.*不用于 e0 派发[\s\S]*已用 87%/)
   assert.doesNotMatch(current, /剩余 1|额外用量关闭|模拟证明有效至/)
   const native = run('accountButton.onclick()')
   replies[6].resolve({

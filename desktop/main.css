@@ -125,23 +125,42 @@ header .edition {
   height: calc(100vh - 42px);
   display: grid;
   place-items: center;
-  background:
-    radial-gradient(ellipse at 28% 48%, #203432, transparent 56%),
-    radial-gradient(#2c3537 0.8px, transparent 1px) 0 0/21px 21px;
+  background: #000;
+  --green: #84efd4;
 }
 .hero {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(348px, 30%);
+  width: min(100%, 1670px);
+  padding-right: 6vw;
   align-items: center;
-  gap: 48px;
-  padding: 50px 78px 56px 34px;
-  background: #171e20ef;
-  border: 1px solid #334243;
-  border-radius: 24px;
-  box-shadow: 0 32px 82px #0003;
 }
-.hero svg {
-  width: 32vw;
-  max-width: 410px;
+#pulseArt {
+  position: relative;
+  aspect-ratio: 16/10;
+  pointer-events: none;
+}
+#pulseArt img,
+#pulseArt canvas {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  object-fit: contain;
+}
+#pulseArt:has(canvas:not([hidden])) img {
+  visibility: hidden;
+}
+#welcome input {
+  min-width: 0;
+  flex: 1;
+}
+#welcome form {
+  display: flex;
+  gap: 10px;
+}
+#welcome .primary {
+  white-space: nowrap;
 }
 h1 {
   font-size: 32px;
@@ -208,9 +227,22 @@ aside {
   letter-spacing: -0.8px;
   margin-bottom: 18px;
 }
-.brand svg {
-  background: var(--green);
-  border-radius: 8px;
+.connected .brand img {
+  animation: pulseJoin 1.7s ease-out;
+}
+@keyframes pulseJoin {
+  0%,
+  100% {
+    filter: none;
+  }
+  32% {
+    filter: brightness(1.85) drop-shadow(0 0 5px #59ecd366);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .connected .brand img {
+    animation: none;
+  }
 }
 label,
 .foot,

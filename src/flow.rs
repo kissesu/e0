@@ -1445,7 +1445,7 @@ mod confirmation_tests {
 
     #[test]
     fn queued_question_and_forget_require_confirmation_without_starting_workers() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -1493,7 +1493,7 @@ mod confirmation_tests {
     }
 
     fn fixture() -> Result<(Temp, App, Job)> {
-        let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -1698,7 +1698,7 @@ mod confirmation_tests {
 
     #[test]
     fn missing_policy_blocks_dispatch_and_late_fixture_writes() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -1735,7 +1735,7 @@ mod confirmation_tests {
 
     #[test]
     fn protected_candidate_requires_fresh_single_use_confirmation() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("rota-v2-test-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -1869,7 +1869,7 @@ mod confirmation_tests {
     }
 
     fn dependency_scenario(test: impl FnOnce(&mut App, &str) -> Result<()>) -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("rota-d2-{}", id())));
+        let root = Temp(env::temp_dir().join(format!("e0-d2-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = call(&mut app, "global", "project", json!({"name":"隔离图"}))?;
@@ -2434,7 +2434,7 @@ mod confirmation_tests {
 
     #[test]
     fn n3_late_dependency_survives_restart() -> Result<()> {
-        let dir = Temp(env::temp_dir().join(format!("rota-n3-{}", id())));
+        let dir = Temp(env::temp_dir().join(format!("e0-n3-{}", id())));
         fs::create_dir(&dir.0)?;
         let mut app = App::open(dir.0.clone())?;
         let project = call(&mut app, "global", "project", json!({"name":"隔离追溯"}))?;

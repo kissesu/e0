@@ -14,11 +14,11 @@ pub const LIMIT: &str =
 pub fn native() -> bool {
     match env::args().nth(2).as_deref() {
         Some("--preview") => true,
-        Some("--isolated") => env::var("ROTA_TEST_CLAUDE_NATIVE").as_deref() == Ok("1"),
+        Some("--isolated") => env::var("E0_TEST_CLAUDE_NATIVE").as_deref() == Ok("1"),
         _ => {
             cfg!(test)
-                && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok("claude")
-                && env::var("ROTA_TEST_CLAUDE_NATIVE").as_deref() == Ok("1")
+                && env::var("E0_TEST_PROVIDER").as_deref() == Ok("claude")
+                && env::var("E0_TEST_CLAUDE_NATIVE").as_deref() == Ok("1")
         }
     }
 }
@@ -30,8 +30,8 @@ pub fn synthetic() -> bool {
         return false;
     }
     (env::args().nth(2).as_deref() == Some("--isolated")
-        || cfg!(test) && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok("claude"))
-        && env::var("ROTA_TEST_CLAUDE_SUBSCRIPTION").as_deref() == Ok("1")
+        || cfg!(test) && env::var("E0_TEST_PROVIDER").as_deref() == Ok("claude"))
+        && env::var("E0_TEST_CLAUDE_SUBSCRIPTION").as_deref() == Ok("1")
 }
 
 fn read(root: &Path) -> Result<V> {
@@ -336,8 +336,8 @@ mod tests {
                     .env("TMPDIR", env::temp_dir())
                     .env("HOME", &root.0)
                     .env("PATH", &root.0)
-                    .env("ROTA_TEST_PROVIDER", "claude")
-                    .env("ROTA_TEST_CLAUDE_NATIVE", "1")
+                    .env("E0_TEST_PROVIDER", "claude")
+                    .env("E0_TEST_CLAUDE_NATIVE", "1")
                     .env("ANTHROPIC_API_KEY", "synthetic")
                     .status()?
                     .success()
@@ -544,7 +544,7 @@ mod tests {
             let electron = root.0.join("MacOS/Electron");
             fs::write(&electron, "#!/bin/sh\nexit 1\n")?;
             fs::set_permissions(electron, fs::Permissions::from_mode(0o700))?;
-            let exe = bin.join("rotad");
+            let exe = bin.join("e0d");
             fs::copy(env::current_exe()?, &exe)?;
             let status = Command::new(exe)
                 .args(["--exact", "accounts::claude::tests::subscription_queue"])
@@ -552,8 +552,8 @@ mod tests {
                 .env("HOME", &root.0)
                 .env("TMPDIR", env::temp_dir())
                 .env("PATH", &root.0)
-                .env("ROTA_TEST_PROVIDER", "claude")
-                .env("ROTA_TEST_CLAUDE_SUBSCRIPTION", "1")
+                .env("E0_TEST_PROVIDER", "claude")
+                .env("E0_TEST_CLAUDE_SUBSCRIPTION", "1")
                 .env("ANTHROPIC_API_KEY", "fixture-not-a-credential")
                 .status()?;
             assert!(status.success());

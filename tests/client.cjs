@@ -8,7 +8,7 @@ const { createInterface } = require('node:readline')
 const { randomUUID } = require('node:crypto')
 const { setTimeout: wait } = require('node:timers/promises')
 function temp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'rota-v2-test-'))
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'e0-test-'))
 }
 async function start(t, folder = temp(), fakeDir, runtime) {
   const env = { ...(runtime?.env ?? process.env) }
@@ -23,7 +23,7 @@ async function start(t, folder = temp(), fakeDir, runtime) {
       if (fs.existsSync(path.join(fakeDir, provider))) env[key] = 'fixture-not-a-credential'
     }
   }
-  const child = spawn(runtime?.file ?? 'target/debug/rotad', [folder, runtime?.mode ?? '--isolated'], {
+  const child = spawn(runtime?.file ?? 'target/debug/e0d', [folder, runtime?.mode ?? '--isolated'], {
     env,
     cwd: runtime?.cwd,
     stdio: ['pipe', 'pipe', 'inherit'],

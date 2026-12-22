@@ -715,7 +715,7 @@ mod tests {
     fn r5_codex_dispatch() -> Result<()> {
         let root = Temp(env::temp_dir().join(id()));
         fs::create_dir(&root.0)?;
-        if env::var("ROTA_TEST_PROVIDER").as_deref() != Ok("codex") {
+        if env::var("E0_TEST_PROVIDER").as_deref() != Ok("codex") {
             let made = std::process::Command::new("node")
                 .args([
                     "-e",
@@ -739,7 +739,7 @@ mod tests {
                 .env("OPENAI_API_KEY", "synthetic")
                 .env("ANTHROPIC_API_KEY", "synthetic")
                 .env("ANTHROPIC_AUTH_TOKEN", "synthetic")
-                .env("ROTA_TEST_PROVIDER", "codex")
+                .env("E0_TEST_PROVIDER", "codex")
                 .status()?;
             assert!(status.success());
             return Ok(());

@@ -160,7 +160,7 @@ test('服务退出撤销原会话，错版拒接，重试耗尽可手动恢复�
 test('离线日志限长，不写握手内容，不跟随链接', (t) => {
   const fs = require('node:fs')
   const path = require('node:path')
-  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-v2-i2-'))
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-i2-'))
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
   const file = path.join(folder, 'recovery.log')
   fs.writeFileSync(file, 'a'.repeat(65536))
@@ -191,7 +191,7 @@ test('A1 打包入口只启动包内服务，拒绝与可执行文件摘要不�
   const path = require('node:path')
   const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'a1-'))
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
-  const file = path.join(folder, 'app/runtime/bin/rotad')
+  const file = path.join(folder, 'app/runtime/bin/e0d')
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, '服务替身')
   const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')
@@ -201,7 +201,7 @@ test('A1 打包入口只启动包内服务，拒绝与可执行文件摘要不�
     run('launch()')
     const [child] = children
     assert.equal(child.file, file)
-    assert.deepEqual([...child.args], [path.join(folder, 'Rota-v2-Preview'), '--preview'])
+    assert.deepEqual([...child.args], [path.join(folder, 'e0-Preview'), '--preview'])
     child.stdout.emit('line', JSON.stringify({ version: 1, token: '模拟', build }))
     assert.equal(Boolean(run('auth')), build === digest)
     assert.equal(Boolean(child.killed), build !== digest)
@@ -211,13 +211,13 @@ test('A1 打包入口只启动包内服务，拒绝与可执行文件摘要不�
 test('W8 开发外壳打开隔离应用层时仍选择包内服务并拒绝错版', (t) => {
   const fs = require('node:fs')
   const path = require('node:path')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rota-w8-'))
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-w8-'))
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
   const resources = path.join(tmp, 'Resources')
   fs.mkdirSync(resources)
   const file = require('../desktop/stage.cjs').stage(
     resources,
-    path.resolve('target/debug/rotad'),
+    path.resolve('target/debug/e0d'),
     path.resolve('dist'),
   )
   const { run, children } = harness(tmp, true)

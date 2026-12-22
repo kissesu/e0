@@ -50,7 +50,7 @@ pub fn native(name: &str) -> Result<PathBuf> {
         .canonicalize()?;
     // 测试实例允许本机协议夹具，正式窗口拒绝脚本包装器。
     if env::args().nth(2).as_deref() != Some("--isolated")
-        && !(cfg!(test) && env::var("ROTA_TEST_PROVIDER").as_deref() == Ok(name))
+        && !(cfg!(test) && env::var("E0_TEST_PROVIDER").as_deref() == Ok(name))
     {
         let mut magic = [0_u8; 4];
         fs::File::open(&path)?.read_exact(&mut magic)?;
@@ -154,7 +154,7 @@ pub fn codex(
     write_frame(
         &mut input,
         json!({"id":1,"method":"initialize","params":{
-        "capabilities":{"experimentalApi":req.managed},"clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"}}}),
+        "capabilities":{"experimentalApi":req.managed},"clientInfo":{"name":"e0_preview","title":"e0","version":"2.0.0"}}}),
     )?;
     loop {
         let m = if stage == 2 && req.dispatch.is_some() {

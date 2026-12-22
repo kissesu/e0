@@ -9,6 +9,6 @@ require('esbuild').buildSync({
   target: 'node24',
   legalComments: 'inline',
   banner: {
-    js: `// Claude Agent SDK ${version}\nimport {createRequire as rotaRequire} from 'node:module';const require=rotaRequire(import.meta.url);`,
+    js: `// Claude Agent SDK ${version}\nimport {createRequire as e0Require} from 'node:module';const require=e0Require(import.meta.url);`,
   },
 })

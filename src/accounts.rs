@@ -58,7 +58,7 @@ impl Queries {
                             .extend(claude::status(&root).as_object().unwrap().clone());
                     }
                     if let Some(worker) = app {
-                        data["rotaCodex"] = worker.join().unwrap_or_default();
+                        data["e0Codex"] = worker.join().unwrap_or_default();
                     }
                     data
                 });
@@ -180,7 +180,7 @@ pub fn e3_login() -> V {
     let claude = read("claude");
     let app = || -> Result<V> {
         let root = PathBuf::from(env::var_os("HOME").ok_or("缺少用户目录")?)
-            .join("Library/Application Support/Rota-v2-Preview");
+            .join("Library/Application Support/e0-Preview");
         for dir in [root.clone(), root.join("codex-account")] {
             let meta = dir.symlink_metadata()?;
             if !meta.is_dir()
@@ -194,7 +194,7 @@ pub fn e3_login() -> V {
         let (_cancel, stop) = mpsc::channel();
         bound_status(&root, stop, Instant::now() + Duration::from_secs(6))
     };
-    json!({"终端 Codex":terminal,"Rota Codex":app().unwrap_or_default(),"Claude 原生":claude,
+    json!({"终端 Codex":terminal,"e0 Codex":app().unwrap_or_default(),"Claude 原生":claude,
         "说明":"空值表示未核实。终端登录不授予应用派发权限，原生登录不证明 SDK 资格。"})
 }
 
@@ -340,11 +340,11 @@ fn window(v: &V) -> V {
  "reset":v["resetsAt"].as_u64().filter(|n|(1..=253402300799).contains(n))})
 }
 fn init_params() -> V {
-    json!({"clientInfo":{"name":"rota_preview","title":"Rota","version":"2.0.0"},"capabilities":{"experimentalApi":false}})
+    json!({"clientInfo":{"name":"e0_preview","title":"e0","version":"2.0.0"},"capabilities":{"experimentalApi":false}})
 }
 pub(super) fn check_init(init: &V) -> Result<()> {
     if !init["userAgent"].as_str().is_some_and(|s| {
-        s.starts_with("codex_cli_rs/") || s.starts_with("codex/") || s.starts_with("rota_preview/")
+        s.starts_with("codex_cli_rs/") || s.starts_with("codex/") || s.starts_with("e0_preview/")
     }) {
         return Err("程序身份错误".into());
     }
@@ -624,7 +624,7 @@ mod tests {
           key=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":"([^"]+)".*/\1/')
           printf '{"id":"%s","result":%s}\n' "$key" "$1"
         }
-        reply '{"userAgent":"rota_preview/2.0"}'
+        reply '{"userAgent":"e0_preview/2.0"}'
         IFS= read -r ready || exit 1
         reply '{"account":{"type":"chatgpt","planType":"plus","email":"private"}}'
         reply '{"rateLimits":{"limitId":"codex","primary":{"usedPercent":42}}}'
