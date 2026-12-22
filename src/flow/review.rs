@@ -6,7 +6,7 @@ const CHECK: &str = "文本追加 v1：基线前缀一致，追加段非空、�
 
 fn snapshot(db: &Db, root: &Path, j: &Job, provider: &str, model: &str) -> Result<V> {
     if !permits_effect(db, j, &j.stage)? || !execution::authorized(db, j)? {
-        return Err("候选、策略或授权失效".into());
+        return Err("候选、策略或授权失效，可取消后重开".into());
     }
     let v = execution::binding(db, j)?;
     if v["state"] != "completed"

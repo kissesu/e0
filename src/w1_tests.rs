@@ -226,6 +226,164 @@ fn w1_checkout_limits() -> Result<()> {
     })
 }
 
+#[test]
+fn j2_waiting_stages_can_be_cancelled_and_reopened() -> Result<()> {
+    for with_candidate in [false, true] {
+        for cause in ["expired", "paused", "writer"] {
+            dependency_scenario(|app, p| {
+                let dir = repository()?;
+                f1_confirm(app, p, "bindRepository", json!({"path":dir.0}))?;
+                let mut b = ordinary(app, p)?;
+                f1_confirm(app, p, "prepareTask", b.clone())?;
+                let preparing = jobs(&app.db)?.remove(0);
+                let repo = preparing.repository.clone().ok_or("缺仓库")?;
+                // 只登记合成回执，不创建工作树，也不连接供应商。
+                apply(
+                    &app.db,
+                    &preparing,
+                    &json!({"base":repo["base"],"repo":repo["key"],"creation":"synthetic"}),
+                    &app.build,
+                )?;
+                let mut j = jobs(&app.db)?.remove(0);
+                assert_eq!(j.stage, "workspace");
+                if with_candidate {
+                    app.db.execute(
+                        "insert into candidate values('synthetic',?1,?2,1,?3,'head','ordinary',1,'task.txt',0)",
+                        params![p, j.a, field(&repo, "base", 64)?],
+                    )?;
+                    app.db.execute(
+                        "update operation set candidate='synthetic' where attempt_id=?",
+                        [&j.a],
+                    )?;
+                    next(&app.db, &j, "candidate", "合成候选，等待独立复核")?;
+                    j = jobs(&app.db)?.remove(0);
+                    assert!(permits_effect(&app.db, &j, "candidate")?);
+                    b["candidate"] = json!(j.c);
+                }
+                b["attempt"] = json!(j.a);
+                let mut stale = b.clone();
+                stale["candidate"] = json!("其他候选");
+                assert!(call(app, p, "cancel", stale).is_err());
+                assert_eq!(jobs(&app.db)?[0].stage, j.stage);
+                match cause {
+                    "expired" => {
+                        app.db.execute("update lease set expires_at=0", [])?;
+                    }
+                    "paused" => {
+                        call(app, p, "pause", json!({"enabled":true,"rev":1}))?;
+                    }
+                    _ => {
+                        app.db.execute(
+                            "insert into process values('old',?1,?2,'old-group',42,'other-start','running')",
+                            params![p, j.a],
+                        )?;
+                    }
+                }
+                if with_candidate {
+                    assert!(!permits_effect(&app.db, &j, "candidate")?);
+                }
+                call(app, p, "cancel", b.clone())?;
+                assert!(jobs(&app.db)?.is_empty());
+                assert!(call(app, p, "cancel", b.clone()).is_err());
+                let stage: String = app
+                    .db
+                    .query_row("select stage from operation", [], |r| r.get(0))?;
+                if cause == "writer" {
+                    // 写者退出未确认，仍须隔离并占住预留，禁止重开。
+                    assert_eq!(stage, "isolated");
+                    assert_eq!(reserved(&app.db, p)?.1, COST);
+                    assert!(f1_confirm(app, p, "reopen", json!({"id":b["id"],"rev":1})).is_err());
+                    return Ok(());
+                }
+                assert_eq!(stage, "failed");
+                assert_eq!(reserved(&app.db, p)?, (0, 0));
+                assert_eq!(
+                    count(
+                        &app.db,
+                        "select count(*) from lease where revoked_at is null"
+                    ),
+                    0
+                );
+                assert_eq!(
+                    count(
+                        &app.db,
+                        "select count(*) from workspace where state='active'"
+                    ),
+                    1
+                );
+                if cause == "paused" {
+                    f1_confirm(app, p, "pause", json!({"enabled":false,"rev":2}))?;
+                }
+                f1_confirm(app, p, "reopen", json!({"id":b["id"],"rev":1}))?;
+                f1_confirm(app, p, "prepareTask", json!({"id":b["id"],"rev":2}))?;
+                let fresh = jobs(&app.db)?.remove(0);
+                assert_eq!(fresh.stage, "prepare");
+                assert_ne!(fresh.a, j.a);
+                assert!(fresh.c.is_empty());
+                assert_eq!(reserved(&app.db, p)?.1, COST);
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn j2_expired_acceptance_can_still_be_signed() -> Result<()> {
+    fn unexpected(_: PathBuf, _: Job) -> Output {
+        Err(Failure::Unknown("待签收阶段不应派发".into()))
+    }
+    dependency_scenario(|app, p| {
+        let task = f1_candidate(app, p)?;
+        let child = ready(app, p, json!([task]))?;
+        let advance = |app: &App| -> Result<()> {
+            apply(
+                &app.db,
+                &jobs(&app.db)?[0],
+                &json!({"base":"base","head":"head","files":1,"verdict":"owner","before":true,"after":false}),
+                &app.build,
+            )
+        };
+        let j = jobs(&app.db)?.remove(0);
+        let b = json!({"id":task,"attempt":j.a,"candidate":j.c,"rev":1});
+        advance(app)?;
+        f1_confirm(app, p, "permit", b.clone())?;
+        advance(app)?;
+        // 尚无合入事实，不能续期。
+        assert!(renew_acceptance(&app.db, &jobs(&app.db)?[0]).is_err());
+        f1_confirm(app, p, "mergeOnly", b.clone())?;
+        advance(app)?;
+        assert_eq!(jobs(&app.db)?[0].stage, "accept");
+        app.db.execute_batch(
+            "update lease set expires_at=0; update reservation set expires_at=0;",
+        )?;
+        call(app, p, "pause", json!({"enabled":true,"rev":1}))?;
+        app.tick_with(unexpected)?;
+        assert!(f1_confirm(app, p, "accept", b.clone()).is_err());
+        f1_confirm(app, p, "pause", json!({"enabled":false,"rev":2}))?;
+        app.tick_with(unexpected)?;
+        assert!(app.workers.is_empty());
+        let waiting = jobs(&app.db)?.remove(0);
+        assert_eq!(waiting.stage, "accept");
+        assert!(call(app, p, "run", json!({"id":child})).is_err());
+        {
+            let tx = app.db.transaction()?;
+            tx.execute("update lease set revoked_at=1", [])?;
+            assert!(renew_acceptance(&tx, &waiting).is_err());
+            tx.rollback()?;
+        }
+        f1_confirm(app, p, "accept", b)?;
+        let verifying = jobs(&app.db)?.remove(0);
+        assert_eq!(verifying.stage, "verify");
+        assert!(permits_effect(&app.db, &verifying, "verify")?);
+        advance(app)?;
+        assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
+        assert_eq!(count(&app.db, "select count(*) from merge_fact"), 1);
+        call(app, p, "run", json!({"id":child}))?;
+        Ok(())
+    })
+}
+
 fn drain_workers(app: &mut App) -> Result<()> {
     for _ in 0..600 {
         app.tick()?;
@@ -710,6 +868,17 @@ fn w5_delivery(mut instance: App, p: &str, b: &V, repo: &Path) -> Result<App> {
         workspace::git(repo, &["rev-parse", "HEAD"])?,
         workspace::git(&worker, &["rev-parse", "HEAD"])?
     );
+    // 主线已前移。等待签收期间租约到期且项目曾暂停，仍须能补签收。
+    app.db.execute_batch(
+        "update lease set expires_at=0 where revoked_at is null; update reservation set expires_at=0;",
+    )?;
+    let rev = control(&app.db, p)?.0;
+    call(app, p, "pause", json!({"enabled":true,"rev":rev}))?;
+    app.tick()?;
+    f1_confirm(app, p, "pause", json!({"enabled":false,"rev":rev + 1}))?;
+    app.tick()?;
+    assert!(app.workers.is_empty());
+    assert_eq!(jobs(&app.db)?[0].stage, "accept");
     fs::write(owned.join("hold"), "保留")?;
     f1_confirm(app, p, "accept", b.clone())?;
     drain_workers(app)?;

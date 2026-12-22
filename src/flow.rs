@@ -286,6 +286,10 @@ fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
             [format!("setup-{}", j.a)],
         )?;
     }
+    retire(db, j, why)
+}
+// 仅用于写者已退出的尝试。撤销许可和租约并释放预留，工作树与候选留存，可重开。
+fn retire(db: &Db, j: &Job, why: &str) -> Result<()> {
     db.execute(
         "update decision set revoked_at=? where attempt_id=? and revoked_at is null",
         params![now(), j.a],
@@ -387,6 +391,7 @@ pub(super) const COST: i64 = 16 * MIB;
 const PROJECT: i64 = 2 * COST;
 const GLOBAL: i64 = 4 * COST;
 const LANES: usize = 2;
+const LEASE: i64 = 1_800_000;
 
 fn reserved(db: &Db, p: &str) -> Result<(i64, i64)> {
     Ok(db.query_row("select coalesce(sum(bytes),0),coalesce(sum(bytes) filter(where project_id=?),0) from reservation", [p],|r|Ok((r.get(0)?,r.get(1)?)))?)
@@ -470,7 +475,7 @@ fn claim_kind(db: &Db, target: Option<(&str, &str)>, free: i64, ordinary: bool) 
     let a = id();
     let ctl = control(db, &p)?.0;
     let receipt = system_receipt(db, &p, &t)?;
-    let expires = now() + 1_800_000;
+    let expires = now() + LEASE;
     db.execute(
         "insert into intent values(?1,?2,'prepare',?3,'ready','pending')",
         params![format!("setup-{a}"), receipt, t],
@@ -723,6 +728,29 @@ fn merge_intent(db: &Db, j: &Job, r: &str) -> Result<()> {
     db.execute("update task set status='merging' where task_id=?", [&j.t])?;
     next(db, j, "merge", "测试通过，正在核对主线并快进")
 }
+// 合入事实已成立，补签收只核对主线，不再写候选。等待签收不限时，由本人这次确认
+// 将未撤销的租约和预留续到当前控制代次。已撤销的租约不能复活。
+fn renew_acceptance(db: &Db, j: &Job) -> Result<()> {
+    let until = now() + LEASE;
+    let renewed = db.execute(
+        "update lease set expires_at=max(expires_at,?1) where attempt_id=?2 and project_id=?3 and revoked_at is null
+         and exists(select 1 from merge_fact where candidate_id=?4 and project_id=?3 and actual_ref=?5)",
+        params![until, j.a, j.p, j.c, j.head],
+    )?;
+    if renewed != 1
+        || db.execute(
+            "update reservation set expires_at=max(expires_at,?1) where attempt_id=?2 and project_id=?3",
+            params![until, j.a, j.p],
+        )? != 1
+    {
+        return Err("合入事实、租约或预留已失效，请核对交付证据".into());
+    }
+    db.execute(
+        "update attempt set control_rev=? where attempt_id=? and state='merging'",
+        params![control(db, &j.p)?.0, j.a],
+    )?;
+    Ok(())
+}
 pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> Result<()> {
     let t = field(b, "id", 60)?;
     if cmd == "prepareTask" {
@@ -755,7 +783,21 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
         return Err("请先完成项目内待签收的合入".into());
     }
     if matches!(j.stage.as_str(), "workspace" | "candidate") {
-        return Err("工作树已保留，等待受管执行".into());
+        if cmd != "cancel" {
+            return Err("工作树已保留，等待受管执行".into());
+        }
+        // 这两个阶段没有在途写者。租约到期或控制代次变化后不能继续，须能结束并重开。
+        if b["candidate"].as_str().unwrap_or("") != j.c {
+            return Err("候选已变化，请刷新后重试".into());
+        }
+        if !idle(db, &j)? {
+            return isolate(db, &j, "取消时写者退出未确认");
+        }
+        return retire(
+            db,
+            &j,
+            "已取消，工作树与候选保留。可重开修订，再用新工作树准备",
+        );
     }
     if cmd == "cancel" && !matches!(j.stage.as_str(), "merge" | "cleanup" | "accept" | "verify") {
         return stop(db, &j, "已取消本次演练，现场保留");
@@ -793,6 +835,7 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             merge_intent(db, &j, receipt)
         }
         ("accept", "accept") => {
+            renew_acceptance(db, &j)?;
             use_decision(db, &j, "accept", receipt)?;
             db.execute(
                 "insert into intent values(?1,?2,'verify',?3,?4,'pending')",
@@ -1222,7 +1265,11 @@ impl App {
                     review::advance(&tx, &self.root, &j)?;
                     continue;
                 }
-                if matches!(j.stage.as_str(), "workspace" | "candidate" | "tested") {
+                // 待签收的候选已在主线上，租约到期不能改记失败，只能由本人补签收。
+                if matches!(
+                    j.stage.as_str(),
+                    "workspace" | "candidate" | "tested" | "accept"
+                ) {
                     continue;
                 }
                 let paused = control(&tx, &j.p)?.2;
@@ -1246,7 +1293,7 @@ impl App {
                         stop(&tx, &j, "租约已过期，保留现场")?;
                         continue;
                     }
-                    if matches!(j.stage.as_str(), "permit" | "approve" | "accept") {
+                    if matches!(j.stage.as_str(), "permit" | "approve") {
                         continue;
                     }
                 }

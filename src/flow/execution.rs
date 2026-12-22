@@ -188,7 +188,7 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
     j.stage = "executing".into();
     j.base = field(&plan, "base", 64)?.to_owned();
     if !permits_effect(db, &j, "executing")? {
-        return Err("策略、写者、控制代次或租约失效".into());
+        return Err("策略、写者、控制代次或租约失效，可取消后重开".into());
     }
     Ok(json!({"session":s,"message":m["id"]}))
 }

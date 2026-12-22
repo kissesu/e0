@@ -862,22 +862,24 @@ function paintFeed(reset = false) {
     if (t.stage === 'accept') controls.append(op('核对并签收', 'accept'))
     if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
     if (['permit', 'approve', 'tested'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
-    else if (t.status === 'running' && !['workspace', 'candidate', 'tested'].includes(t.stage))
-      controls.append(
-        op(
-          t.stage === 'checking'
-            ? '取消复核'
-            : t.stage === 'textTest'
-              ? '取消测试'
-              : t.stage === 'executing'
-                ? '取消执行'
-                : t.exercise === null
-                  ? '取消准备'
-                  : '取消演练',
-          'cancel',
-          'danger',
-        ),
-      )
+    else if (t.status === 'running') {
+      if (['workspace', 'candidate'].includes(t.stage))
+        panel.append(
+          make(
+            'p',
+            '准备后 30 分钟内有效，暂停项目或切换自主运行也会使其失效。取消会保留工作树和候选，重开后使用新工作树，并计入返工次数。',
+          ),
+        )
+      const cancelLabels: Record<string, string> = {
+        workspace: '取消本次准备',
+        candidate: '取消此候选',
+        checking: '取消复核',
+        textTest: '取消测试',
+        executing: '取消执行',
+      }
+      const label = cancelLabels[t.stage] ?? (t.exercise === null ? '取消准备' : '取消演练')
+      controls.append(op(label, 'cancel', 'danger'))
+    }
     if (t.stage === 'failed') controls.append(op('重开修订并重新验证', 'reopen', ''))
     if (['done', 'blocked'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
     controls.append(

@@ -1104,8 +1104,11 @@ for (const provider of ['codex', 'claude']) {
       await input.fill(model)
     }
     await choose(/单卡执行模型/, 'fixture')
+    // 等待本人操作的两个阶段都要有取消入口，避免租约到期后无法离开。
+    await page.getByRole('button', { name: '取消本次准备', exact: true }).waitFor()
     await click('确认受管执行')
     await choose(/独立复核模型/, 'review-pass')
+    await page.getByRole('button', { name: '取消此候选', exact: true }).waitFor()
     await click('确认独立复核')
     const approve = page.getByRole('button', { name: '批准合入与签收', exact: true })
     await approve.waitFor()
