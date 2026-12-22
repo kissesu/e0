@@ -142,14 +142,12 @@ function usageFilter(range: UsageRange) {
 function usageAmount(u: Omit<Meter, 'id'> | undefined, cost: boolean) {
   if (!u?.calls) return '暂无记录'
   const value = cost ? u.cost : u.tokens
-  const known = cost ? u.priced : u.known
   return (
     (value == null
       ? '未上报'
       : cost
-        ? '估价 $' + (value / 1e6).toFixed(6)
-        : value.toLocaleString() + ' Token') +
-    (known < u.calls ? '（' + (known ? '部分 ' : '') + known + '/' + u.calls + '）' : '')
+        ? '$' + (value / 1e6).toFixed(4)
+        : value.toLocaleString() + ' Token')
   )
 }
 function defaultRange() {
@@ -432,6 +430,8 @@ function installWorkspace() {
     if (name !== 'inbox') el('waitingNet').replaceChildren()
     if (name !== 'search') el('searchResults').replaceChildren()
     desk.dataset.pane = name
+    const titles: Record<string, string> = { chat: '项目讨论', bots: '领域 Bot', memory: '项目记忆' }
+    if (titles[name]) el('sideTitle').textContent = titles[name]
     desk.classList.toggle('leftPane', name === 'card' && engine.onRight(selected))
     if (name !== 'bots') {
       botId = ''
@@ -439,6 +439,7 @@ function installWorkspace() {
     }
     for (const [id, value] of [
       ['homeNet', ''],
+      ['showChat', 'chat'],
       ['showFeed', 'log'],
       ['showMemory', 'memory'],
       ['showBots', 'bots'],
@@ -678,6 +679,15 @@ function installWorkspace() {
   el('showMemory').onclick = () => panel(desk.dataset.pane === 'memory' ? '' : 'memory')
   el('showBots').onclick = () => panel(desk.dataset.pane === 'bots' ? '' : 'bots')
   el('showFeed').onclick = () => void activity()
+  el('showChat').onclick = () => void discuss()
+  async function discuss() {
+    if (index >= 0) review(-1)
+    if (selected) await closeTask()
+    selected = ''
+    panel('chat')
+    paintBoard()
+    await openDiscussion()
+  }
   el('closePane').onclick = closePane
   el('symbolKey').onclick = () => el<HTMLDialogElement>('keyHelp').showModal()
   el('resetNet').onclick = () => engine.reset()
@@ -736,6 +746,7 @@ function installWorkspace() {
   })
   return {
     showBot,
+    discuss,
     start() {
       reset()
       showing = true

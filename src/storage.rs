@@ -11,6 +11,7 @@ const LEGACY: &str = concat!(
     include_str!("../schema/board.sql"),
     "CREATE TABLE schema_history(version INTEGER PRIMARY KEY, digest TEXT NOT NULL) STRICT;"
 );
+const QUESTIONS: &str = include_str!("../schema/project_questions.sql");
 const SETTINGS: &str = include_str!("../schema/settings.sql");
 const EXPERIENCE: &str = include_str!("../schema/experience.sql");
 fn upgrade_sql() -> String {
@@ -73,7 +74,18 @@ fn verify(db: &Db, base: &str, extra: &str) -> Result<()> {
 }
 
 fn current(db: &Db) -> Result<()> {
-    verify(db, BASE, &format!("{}{SETTINGS}", upgrade_sql()))?;
+    verify(db, BASE, &format!("{}{SETTINGS}{QUESTIONS}", upgrade_sql()))?;
+    let digest: String = db.query_row(
+        "select digest from schema_history where version=5",
+        [],
+        |r| r.get(0),
+    )?;
+    if digest != hash(QUESTIONS) {
+        return Err("项目提问迁移摘要不匹配".into());
+    }
+    settings_digest(db)
+}
+fn settings_digest(db: &Db) -> Result<()> {
     let v4: String = db.query_row(
         "select digest from schema_history where version=4",
         [],
@@ -99,28 +111,35 @@ fn previous_digest(db: &Db) -> Result<()> {
 fn upgrade(db: &mut Db) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("pragma user_version", [], |r| r.get(0))?;
-    if version == 2 {
-        tx.execute_batch(&upgrade_sql())?;
-        tx.execute(
-            "insert into schema_history values(3,?)",
-            [hash(upgrade_sql())],
-        )?;
-    } else if !tx.table_exists(None, "lesson")? {
-        verify(&tx, BASE, LEGACY)?;
-        tx.execute_batch(EXPERIENCE)?;
-        if tx.execute(
-            "update schema_history set digest=? where version=3 and digest=?",
-            params![hash(upgrade_sql()), hash(LEGACY)],
-        )? != 1
-        {
-            return Err("迁移摘要不匹配".into());
+    if version == 4 {
+        verify(&tx, BASE, &format!("{}{SETTINGS}", upgrade_sql()))?;
+        settings_digest(&tx)?;
+    } else {
+        if version == 2 {
+            tx.execute_batch(&upgrade_sql())?;
+            tx.execute(
+                "insert into schema_history values(3,?)",
+                [hash(upgrade_sql())],
+            )?;
+        } else if !tx.table_exists(None, "lesson")? {
+            verify(&tx, BASE, LEGACY)?;
+            tx.execute_batch(EXPERIENCE)?;
+            if tx.execute(
+                "update schema_history set digest=? where version=3 and digest=?",
+                params![hash(upgrade_sql()), hash(LEGACY)],
+            )? != 1
+            {
+                return Err("迁移摘要不匹配".into());
+            }
         }
+        previous_digest(&tx)?;
+        verify(&tx, BASE, &upgrade_sql())?;
+        tx.execute_batch(SETTINGS)?;
+        tx.execute("insert into schema_history values(4,?)", [hash(SETTINGS)])?;
     }
-    previous_digest(&tx)?;
-    verify(&tx, BASE, &upgrade_sql())?;
-    tx.execute_batch(SETTINGS)?;
-    tx.execute("insert into schema_history values(4,?)", [hash(SETTINGS)])?;
-    tx.execute_batch("pragma user_version=4")?;
+    tx.execute_batch(QUESTIONS)?;
+    tx.execute("insert into schema_history values(5,?)", [hash(QUESTIONS)])?;
+    tx.execute_batch("pragma user_version=5")?;
     current(&tx)?;
     check(&tx)?;
     tx.commit()?;
@@ -180,7 +199,7 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
             }
         }
     }
-    let mut db = file(&root.join("business.db"), BASE, new, &[2, 3, 4])?;
+    let mut db = file(&root.join("business.db"), BASE, new, &[2, 3, 4, 5])?;
     let privacy = file(&root.join("privacy.db"), PRIVACY, new, &[1])?;
     let drafts = file(&root.join("drafts.db"), DRAFTS, new, &[1])?;
     verify(&privacy, PRIVACY, "")?;
@@ -199,7 +218,7 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
         {
             return Err("隐私记录世代不匹配".into());
         }
-        if version < 4 {
+        if version < 5 {
             rehearse(&db, root, &privacy, &instance)?;
             upgrade(&mut db)?;
         } else {
@@ -210,7 +229,20 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
 }
 
 #[cfg(test)]
+fn fixture_v4(db: &Db) -> Result<()> {
+    let original = BASE
+        .split_once("CREATE TABLE analysis_run(")
+        .unwrap()
+        .1
+        .split_once("CREATE INDEX queued_analysis")
+        .unwrap()
+        .0;
+    db.execute_batch(&format!("alter table analysis_run rename to previous_analysis; CREATE TABLE analysis_run({original} insert into analysis_run select * from previous_analysis; drop table previous_analysis; CREATE INDEX queued_analysis ON analysis_run(status,created); delete from schema_history where version=5;pragma user_version=4"))?;
+    Ok(())
+}
+#[cfg(test)]
 pub fn fixture_v3(db: &Db) -> Result<()> {
+    fixture_v4(db)?;
     db.execute_batch("drop trigger relation_identity;drop trigger relation_removed;drop trigger relation_added;drop table relation_history;drop table run_settings;drop table model_meter;drop table setting_change;delete from schema_history where version=4;pragma user_version=3")?;
     Ok(())
 }

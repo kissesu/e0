@@ -21,14 +21,15 @@ pub fn require(db: &Db) -> Result<()> {
 
 fn target(db: &Db, key: &str) -> Result<(String, String, String)> {
     db.query_row(
-        "select a.project,a.task_id,a.revision,m.revision,b.provider,b.requested,a.question,q.request_id,m.receipt_id
+        "select a.project,coalesce(a.task_id,a.project),a.revision,m.revision,b.provider,b.requested,a.question,q.request_id,m.receipt_id
         from analysis_run a join model b on b.binding_id=a.id
         join session s on s.binding_id=b.binding_id and s.session_id=a.id and s.project_id=a.project
             and s.controller='local' and s.recipient=b.provider and b.role='analysis'
         join message m on m.message_id=a.id and m.project_id=a.project and m.turn_id=a.id
         join request q on q.receipt_id=m.receipt_id and q.scope=a.project and q.actor_id='local'
-        join task t on t.task_id=a.task_id and t.project_id=a.project and t.head_rev=a.revision
-        where a.id=? and b.provider in ('claude','codex') and m.recall_mode='skip'",
+        left join task t on t.task_id=a.task_id and t.project_id=a.project and t.head_rev=a.revision
+        where a.id=? and (t.task_id is not null or (a.task_id is null and a.revision=0 and q.target='ask'))
+            and b.provider in ('claude','codex') and m.recall_mode='skip'",
         [key],
         |r| {
             let p: String = r.get(0)?;

@@ -108,6 +108,14 @@ const api = Object.fromEntries(
     },
   ]),
 )
+let chatListener: ((event: unknown) => void) | undefined
+ipcRenderer.on('chat-event', (_, event) => chatListener?.(event))
+contextBridge.exposeInMainWorld('e0chat', {
+  call: (op: string, project: string, arg: object = {}) => ipcRenderer.invoke('chat', op, project, arg),
+  onEvent: (fn: typeof chatListener) => {
+    chatListener = fn
+  },
+})
 contextBridge.exposeInMainWorld('e0', {
   ...api,
   onChange: (fn: typeof notify) => {

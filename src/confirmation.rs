@@ -54,12 +54,25 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         return Ok(format!("{out}\n{}", memory::detail(db, p, cmd, b)?));
     }
     let task = if cmd == "reviseQuestion" {
-        let (task,provider,model):(String,String,String)=db.query_row("select task_id,provider,requested from analysis_run join model on binding_id=id where project=? and id=? and status='queued'",params![p,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        let (task,provider,model):(String,String,String)=db.query_row("select coalesce(task_id,project),provider,requested from analysis_run join model on binding_id=id where project=? and id=? and status='queued'",params![p,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         out += &format!("\n消息 {key} · {provider} / {model}");
         task
     } else {
         key.to_owned()
     };
+    if task == p && matches!(cmd, "ask" | "reviseQuestion") {
+        if paused || (cmd == "ask" && b["rev"] != 0) {
+            return Err("项目已暂停或提问范围已变化".into());
+        }
+        if cmd == "ask" {
+            let (provider, model) = analysis::selection(b)?;
+            out += &format!("\n{provider} / {model}");
+        }
+        return Ok(format!(
+            "{out}\n项目提问 · 只发送本轮文字，不附带项目文件或历史记录\n问题 {:?}",
+            field(b, "question", 6000)?
+        ));
+    }
     let (title,head,stage):(String,i64,String)=db.query_row("select title,head_rev,stage from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=? and t.task_id=? and head_rev=revision",params![p,task],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     if cmd != "reviseQuestion" && !b["rev"].is_null() && b["rev"] != head {
         return Err("任务修订已变化".into());
@@ -138,6 +151,10 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
 }
 
 impl Pending {
+    pub fn cli_identity(&self, request: &V) -> Option<&str> {
+        self.0.get(request["ticket"].as_str()?)?.2.as_deref()
+    }
+
     pub fn check(
         &mut self,
         db: &Db,
@@ -167,7 +184,10 @@ impl Pending {
             None
         };
         let b = repository.as_ref().unwrap_or(b);
-        let detail = detail(db, root, p, cmd, b)?;
+        let mut detail = detail(db, root, p, cmd, b)?;
+        if let Some(account) = pin.and_then(|v| v.strip_prefix("cli:")) {
+            detail += &format!("\n本机 Codex CLI · ChatGPT · 账号标识 {:.12}", account);
+        }
         let permit_message = if matches!(cmd,"mergeOnly"|"approve"|"accept"|"retryCleanup") && db.prepare("select 1 from candidate where attempt_id=? and project_id=? and policy_id='ordinary'")?.exists(params![b["attempt"].as_str(),p])?{
             Some(match cmd{
                 "mergeOnly"=>"仅快进临时仓库 main，后继仍需等待签收",

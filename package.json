@@ -7,6 +7,7 @@
   "scripts": {
     "build": "cargo build --locked && tsc && node desktop/build-claude.cjs && cp desktop/*.html desktop/*.css desktop/brand/*.png desktop/brand/pulse.js dist/ && node desktop/build-network.cjs",
     "package:mac": "bash desktop/package-mac.sh",
+    "install:mac": "bash desktop/package-mac.sh && ditto target/release/e0.app /Applications/e0.app && mdimport /Applications/e0.app",
     "start": "pnpm build && electron .",
     "test": "python3 schema/verify_schema.py && cargo test --locked && pnpm build && node --test --test-concurrency=2 tests/*.test.cjs"
   },

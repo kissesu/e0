@@ -35,11 +35,14 @@ pub(super) fn enqueue_text(db: &Db, p: &str, b: &V, r: &str, limit: usize) -> Re
     let question = field(b, "question", limit)?;
     let (provider, model) = selection(b)?;
     let rev = b["rev"].as_i64().ok_or("缺任务版本")?;
-    if !db.query_row(
-        "select exists(select 1 from task where project_id=? and task_id=? and head_rev=?)",
-        params![p, t, rev],
-        |r| r.get::<_, bool>(0),
-    )? || board::control(db, p)?.2
+    let project_question = t == p && rev == 0;
+    if (!project_question
+        && !db.query_row(
+            "select exists(select 1 from task where project_id=? and task_id=? and head_rev=?)",
+            params![p, t, rev],
+            |r| r.get::<_, bool>(0),
+        )?)
+        || board::control(db, p)?.2
     {
         return Err("任务已改变或项目已暂停".into());
     }
@@ -80,7 +83,7 @@ pub(super) fn enqueue_text(db: &Db, p: &str, b: &V, r: &str, limit: usize) -> Re
         "insert into chunk values(?1,'question',1,?2,?3,0,?4)",
         params![key, r, question, now()],
     )?;
-    db.execute("insert into analysis_run(id,project,task_id,question,status,created,revision) values(?1,?2,?3,?4,'queued',?5,?6)",params![key,p,t,question,now(),rev])?;
+    db.execute("insert into analysis_run(id,project,task_id,question,status,created,revision) values(?1,?2,?3,?4,'queued',?5,?6)",params![key,p,(!project_question).then_some(t),question,now(),rev])?;
     settings::snapshot(db, p, &key)?;
     policy::authorize(db, &key, r)?;
     board::emit_turn(
@@ -106,12 +109,12 @@ pub fn history(db: &Db, p: &str, t: &str, filter: &V) -> Result<V> {
         let rev = filter["messageRev"].as_i64().ok_or("修订无效")?;
         return rows(db,"select json_object('id',a.id,'messageRev',c.seq,'question',c.content_ref,'receipt',c.source)
           from analysis_run a join chunk c on c.turn_id=a.id join message m on m.message_id=a.id join request q on q.receipt_id=m.receipt_id
-          where a.project=?1 and a.task_id=?2 and q.request_id=?3 and c.stream_id='question' and c.seq=?4",params![p,t,request.ok_or("缺请求号")?,rev]);
+          where a.project=?1 and coalesce(a.task_id,a.project)=?2 and q.request_id=?3 and c.stream_id='question' and c.seq=?4",params![p,t,request.ok_or("缺请求号")?,rev]);
     }
     rows(
         db,
         "select json_object('review',q.target='reviewTask','delivery',m.delivery_state,'blockedReason',case when a.status='waiting' then '订阅用量窗口已耗尽，尚未发送' else m.negative_proof end,
-         'resetAt',case when a.status='waiting' then json_extract(m.negative_proof,'$.reset') end,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and task_id=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and task_id=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
+         'resetAt',case when a.status='waiting' then json_extract(m.negative_proof,'$.reset') end,'receipt',m.receipt_id,'request',q.request_id,'turn',u.provider_turn,'messageRev',m.revision,'id',a.id,'status',status,'question',question,'answer',answer,'requested',requested,'provider',provider,'actual',actual,'rev',a.revision) from analysis_run a join model on id=binding_id join message m on m.message_id=a.id join turn u on u.turn_id=a.id join request q on q.receipt_id=m.receipt_id where project=?1 and coalesce(task_id,project)=?2 and (?3 is null or (created,a.rowid)<(select created,rowid from analysis_run where project=?1 and coalesce(task_id,project)=?2 and id=?3)) and (?4 is null or q.request_id=?4) order by created desc,a.rowid desc limit 12",
         params![p, t, before, request],
     )
 }
@@ -147,7 +150,7 @@ pub fn check_quota(db: &Db, p: &str, b: &V) -> Result<()> {
 
 fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
     let (p, t, old): (String, String, String) = db.query_row(
-        "select project,task_id,status from analysis_run where id=?",
+        "select project,coalesce(task_id,project),status from analysis_run where id=?",
         [key],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -398,7 +401,7 @@ fn connect(
     })
 }
 fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
-    let (stage,model,p,t):(String,String,String,String)=db.query_row("select status,requested,project,task_id from analysis_run join model on id=binding_id where id=?",[key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    let (stage,model,p,t):(String,String,String,String)=db.query_row("select status,requested,project,coalesce(task_id,project) from analysis_run join model on id=binding_id where id=?",[key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     match msg["kind"].as_str() {
         Some("accepted") if stage == "sending" && msg["model"] == model => {
             let turn = field(msg, "turn", 200)?;
@@ -567,9 +570,9 @@ impl App {
             }
         } else {
             let next = self.db.query_row(
-                "select id,provider,requested,question,a.revision=t.head_rev,a.status,
+                "select id,provider,requested,question,(a.task_id is null and a.revision=0) or coalesce(a.revision=t.head_rev,0),a.status,
                    case when a.status='waiting' then json_extract(m.negative_proof,'$.digest') end
-                 from analysis_run a join task t on a.project=t.project_id and a.task_id=t.task_id
+                 from analysis_run a left join task t on a.project=t.project_id and a.task_id=t.task_id
                  join model on id=binding_id join control c on c.project_id=a.project
                  join message m on m.message_id=a.id join turn u on u.turn_id=a.id
                  where (a.status='queued' or (a.status='waiting' and json_extract(m.negative_proof,'$.due')<=?1))
@@ -663,7 +666,7 @@ pub fn revise(db: &Db, p: &str, b: &V, receipt: &str) -> Result<()> {
     let rev = b["messageRev"].as_i64().ok_or("缺少消息修订")?;
     let task: String = db
         .query_row(
-            "select task_id from analysis_run where project=?1 and id=?2 and status='queued'",
+            "select coalesce(task_id,project) from analysis_run where project=?1 and id=?2 and status='queued'",
             params![p, key],
             |r| r.get(0),
         )

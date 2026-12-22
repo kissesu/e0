@@ -37,6 +37,9 @@ test('A1 应用层只含运行入口、页面、桌面清单、Rust 服务与 Cl
     .readdirSync(app, { recursive: true })
     .filter((name) => fs.statSync(join(app, name)).isFile())
   assert.deepEqual(files.sort(), [
+    'dist/app.css',
+    'dist/chat.js',
+    'dist/discussion.js',
     'dist/e0.png',
     'dist/index.html',
     'dist/main.css',

@@ -404,10 +404,14 @@ const phases: Record<string, string> = {
   cancelled: '已取消',
   interrupted: '已中断',
 }
-async function renderHistory(t: Task, host: HTMLElement, before?: string) {
+type QuestionTarget = Pick<Task, 'id' | 'n'>
+function questionTarget() {
+  return selected || project
+}
+async function renderHistory(t: QuestionTarget, host: HTMLElement, before?: string) {
   const origin = project
   const entries = (await bridge.history(origin, { id: t.id, before })) as Analysis[]
-  if (!host.isConnected || selected !== t.id || origin !== project) return
+  if (!host.isConnected || questionTarget() !== t.id || origin !== project) return
   const restore = feedAnchor()
   const fragment = document.createDocumentFragment()
   for (const a of entries) {
@@ -447,13 +451,13 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
             '。到时自动核验，原授权到期后需重新确认。',
         ),
         button('立即核验，符合条件时继续发送', () => {
-          if (origin === project && selected === t.id && panel.isConnected)
+          if (origin === project && questionTarget() === t.id && panel.isConnected)
             return action('checkQuota', { id: a.id, request: a.request, resetAt: a.resetAt })
         }),
         button(
           '取消等待',
           () => {
-            if (origin === project && selected === t.id && panel.isConnected)
+            if (origin === project && questionTarget() === t.id && panel.isConnected)
               return action('interrupt', { id: a.id })
           },
           'danger',
@@ -471,7 +475,6 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
     if (a.delivery === 'unknown' || (a.delivery === 'accepted' && a.status === 'interrupted'))
       panel.append(make('p', '送达结果未知，请先核对回执，系统不会重发。'))
     if (a.receipt)
-      panel.append(make('small', '入队收据 ' + a.receipt + (a.turn ? ' · 已接收回合 ' + a.turn : '')))
     if (a.messageRev > 1 && a.request) {
       let revision = a.messageRev - 1
       const older = button('查看上一版问题', async () => {
@@ -480,7 +483,7 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
           request: a.request,
           messageRev: revision,
         })) as Analysis[]
-        if (!panel.isConnected || origin !== project || selected !== t.id) return
+        if (!panel.isConnected || origin !== project || questionTarget() !== t.id) return
         panel.append(make('p', prior ? '修订 ' + revision + ' · ' + prior.question : '该版本未保留原文'))
         if (--revision === 0 || !prior) older.remove()
       })
@@ -498,7 +501,12 @@ async function renderHistory(t: Task, host: HTMLElement, before?: string) {
         ),
         button('取回问题', async () => {
           if (!(await changeMode('ask'))) return
-          if (origin !== project || selected !== t.id || draftKey !== 'ask-' + t.id || mode() !== 'ask')
+          if (
+            origin !== project ||
+            questionTarget() !== t.id ||
+            draftKey !== 'ask-' + t.id ||
+            mode() !== 'ask'
+          )
             return
           textBox.value = a.question
           inp('model').value = a.requested
@@ -576,7 +584,7 @@ function mergeFeed(batch: Feed[], old: Feed[], anchor?: string) {
   return merged.slice(0, 300)
 }
 // 流式批次复用已读页。一次只拉取一份最新正文，期间到达的更新再合并读取。
-async function refreshHistory(t: Task, host: HTMLElement) {
+async function refreshHistory(t: QuestionTarget, host: HTMLElement) {
   if (host.dataset.loading) {
     host.dataset.pending = 'yes'
     return
@@ -592,7 +600,13 @@ async function refreshHistory(t: Task, host: HTMLElement) {
     if (host.isConnected) {
       const generation = serial
       const retry = button('重新读取会话', () => {
-        if (generation !== serial || !host.isConnected || selected !== t.id || !tasks.has(t.id)) return
+        if (
+          generation !== serial ||
+          !host.isConnected ||
+          questionTarget() !== t.id ||
+          (t.id !== project && !tasks.has(t.id))
+        )
+          return
         retry.remove()
         return refreshHistory(t, host)
       })
@@ -671,11 +685,14 @@ function paintFeed(reset = false) {
   const feed = el('feed'),
     anchor = feedAnchor()
   const t = tasks.get(selected)
-  el('askOption').hidden = !t
   el('executeOption').hidden = !isolatedWindow || t?.stage !== 'workspace'
   el('exit').hidden = !t
-  el('sideTitle').textContent = t ? numberOf(t.n) : '实时动态'
-  const existing = !reset && t ? feed.querySelector<HTMLElement>('.thread') : null
+  el('sideTitle').textContent = t
+    ? numberOf(t.n)
+    : ({ chat: '项目讨论', bots: '领域 Bot', memory: '项目记忆' } as Record<string, string>)[
+        el('desk').dataset.pane ?? ''
+      ] ?? '实时动态'
+  const existing = !reset ? feed.querySelector<HTMLElement>('.thread') : null
   const expanded = !reset ? feed.querySelector?.<HTMLDetailsElement>('details[data-trace]') : null
   feed.replaceChildren()
   if (t) {
@@ -920,6 +937,11 @@ function paintFeed(reset = false) {
     feed.append(panel, thread)
     void refreshHistory(t, thread)
   } else {
+    if (mode() === 'ask') {
+      const thread = existing ?? make('div', '', 'thread')
+      feed.append(thread)
+      void refreshHistory({ id: project, n: 0 }, thread)
+    }
     for (const x of data.proposals) {
       const panel = make('article', '', 'suggest'),
         buttons = make('div', '', 'row')
@@ -991,6 +1013,7 @@ function paintFeed(reset = false) {
     }
   }
   for (const x of data.feed) {
+    if (!t && mode() === 'ask' && x.target === project && x.source?.role === 'analysis') continue
     const targets = tasks.has(x.target)
       ? [x.target]
       : ['proposal', 'linked', 'verified', 'finding', 'vision', 'recurrence'].includes(x.type)
@@ -1106,179 +1129,108 @@ function memoryPanel(host: HTMLElement, d: View) {
       d.feed.some((x) => x.type === 'forget' && x.target === citation?.id))
   )
     selectCitation()
-  host.append(make('h3', '项目偏好与原话'))
-  for (const setting of ['capture', 'recall'] as const) {
-    const enabled = !!settings[setting]
-    host.append(
-      button((enabled ? '关闭' : '开启') + (setting === 'capture' ? '收录' : '检索'), () =>
-        action('memoryPolicy', { setting, enabled: !enabled, rev: settings.rev }),
-      ),
-    )
+  host.append(
+    make('h3', '项目记忆'),
+    make('p', '记下的偏好会在项目讨论中提供给模型，只在本项目使用。', 'hint'),
+  )
+  if (settings.capture) {
+    const form = make('form', '', 'memAdd') as HTMLFormElement
+    const input = document.createElement('input')
+    input.placeholder = '例如：回答尽量简短；代码用 TypeScript'
+    input.maxLength = 150
+    const add = button('记住', () => {}, 'primary')
+    add.type = 'submit'
+    form.onsubmit = async (e) => {
+      e.preventDefault()
+      if (!input.value.trim()) return
+      try {
+        await action('remember', { text: input.value })
+        input.value = ''
+      } catch (err) {
+        fail(err)
+      }
+    }
+    form.append(input, add)
+    host.append(form)
   }
-  if (!settings.recall) {
-    host.append(make('p', '检索已关闭，讨论不会引用记忆'))
-    return
-  }
-  if (settings.capture) host.append(button('记住偏好', () => changeMode('remember')))
   const query = document.createElement('input'),
-    results = make('div')
-  query.placeholder = '关键词或来源编号'
+    results = make('div', '', 'memList')
+  query.type = 'search'
+  query.placeholder = '搜索记忆'
   query.maxLength = 150
   function show(items: MemoryItem[]) {
     results.replaceChildren()
-    if (!items.length) results.append(make('p', '无匹配'))
+    if (!items.length) results.append(make('p', query.value ? '没有找到匹配的记忆' : '还没有记忆', 'hint'))
     for (const item of items) {
-      const entry = make('details'),
+      const row = make('div', '', 'memItem'),
         manual = item.kind === 'manual'
-      entry.append(
-        make('summary', item.text),
-        make(
-          'small',
-          '本人 · 本项目 · ' +
-            (manual ? '手动偏好' : '讨论原话') +
-            ' · ' +
-            new Date(item.created).toLocaleString() +
-            ' · ' +
-            item.id,
-        ),
+      const text = make('div', item.text, 'memText')
+      const meta = make(
+        'small',
+        (manual ? '偏好' : '讨论原话') + ' · ' + new Date(item.created).toLocaleDateString('zh-CN'),
       )
-      entry.append(
-        button('本轮讨论引用', async () => {
-          await changeMode('note')
-          if (entry.isConnected && project === d.project && mode() === 'note') selectCitation(item)
-        }),
-      )
-      if (isolatedWindow) {
-        entry.append(
-          button('仅本次执行引用', async () => {
-            const attempt = tasks.get(selected)?.attempt
-            if (!(await changeMode('executeTask'))) return
-            if (
-              entry.isConnected &&
-              project === d.project &&
-              mode() === 'executeTask' &&
-              attempt &&
-              tasks.get(selected)?.attempt === attempt
-            )
-              selectCitation(item)
+      const tools = make('div', '', 'memTools')
+      if (manual && settings.capture)
+        tools.append(
+          button('编辑', () => {
+            const box = document.createElement('input')
+            box.value = item.text
+            box.maxLength = 150
+            const save = button('保存', () => action('correct', { id: item.id, text: box.value }).catch(fail), 'primary')
+            box.onkeydown = (e) => {
+              if (e.key === 'Enter') save.click()
+              if (e.key === 'Escape') show(items)
+            }
+            text.replaceChildren(box, save)
+            box.focus()
           }),
         )
-      }
-      if (manual && settings.capture) {
-        const replacement = document.createElement('textarea')
-        replacement.value = item.text
-        replacement.maxLength = 150
-        replacement.setAttribute('aria-label', '纠正偏好')
-        entry.append(
-          replacement,
-          button('纠正', () => action('correct', { id: item.id, text: replacement.value })),
-        )
-      }
-      entry.append(
-        button(manual ? '遗忘偏好' : '遗忘原话（保留动态）', () =>
-          action('forget', { id: item.id, kind: item.kind }),
-        ),
+      tools.append(
+        button('删除', () => {
+          if (confirm('删除这条记忆？之后不会再引用它。'))
+            action('forget', { id: item.id, kind: item.kind }).catch(fail)
+        }),
       )
-      results.append(entry)
+      row.append(text, meta, tools)
+      results.append(row)
     }
   }
-  async function lessons() {
+  let generation = 0,
+    timer = 0
+  async function search() {
     const g = ++generation
-    const view = (await bridge.memorySearch(d.project, { kind: 'lesson' })) as {
-      behind: boolean
-      scheduled: boolean
-      shared: string | null
-      local: {
-        id: string
-        head: string
-        source: string
-        text: string
-        verified: number | null
-        domain: string | null
-        exports: { id: string; target: string }[]
-      }[]
-    }
-    if (g !== generation || !results.isConnected || project !== d.project) return
-    results.replaceChildren()
-    const maintain = async (op: string) => {
-      if (project !== d.project) return
-      await bridge.maintenance(d.project, { op })
-      if (results.isConnected && g === generation) await lessons()
-    }
-    results.append(
-      button('立即整理', () => maintain('organize')),
-      button(view.scheduled ? '暂停每小时整理' : '开启每小时整理', () =>
-        maintain(view.scheduled ? 'stop' : 'start'),
+    if (!query.value.trim()) return show(d.memories)
+    const [manual, notes] = await Promise.all(
+      ['manual', 'note'].map(
+        (kind) => bridge.memorySearch(d.project, { kind, query: query.value }) as Promise<MemoryItem[]>,
       ),
-      button('重建索引', () => maintain('rebuild')),
     )
-    results.append(make('small', view.behind ? '讨论索引落后，整理时会核对新增原话' : '讨论索引已同步'))
-    if (view.shared) results.append(make('p', '共享方法 · ' + view.shared))
-    if (!view.local.length) results.append(make('p', '暂无本项目经验'))
-    for (const item of view.local) {
-      const change = async (op: string, target?: string) => {
-        if (project !== d.project || !results.isConnected || g !== generation) return
-        await action('lesson', { op, id: item.id, head: item.head, ...(target ? { target } : {}) })
-      }
-      const entry = make('details')
-      entry.append(
-        make(
-          'summary',
-          (item.verified ? (d.bots.find((x) => x.id === item.domain)?.name ?? '映射已失效') : '待核实') +
-            ' · ' +
-            item.text,
-        ),
-        make(
-          'small',
-          '本人讨论 ' +
-            item.source +
-            (item.verified ? ' · 核实于 ' + new Date(item.verified).toLocaleString() : ''),
-        ),
-      )
-      if (!item.verified) entry.append(button('核实经验', () => change('verify')))
-      else {
-        if (item.domain && d.bots.some((x) => x.active && x.id === item.domain)) {
-          for (const bot of d.bots.filter(
-            (x) => x.active && (x.id === 'general') !== (item.domain === 'general'),
-          )) {
-            entry.append(
-              button((bot.id === 'general' ? '合回' : '拆至') + bot.name, () => change('move', bot.id)),
-            )
-          }
-        }
-        if (item.head !== item.id) entry.append(button('撤回本次拆合', () => change('undo')))
-        for (const option of select('projects').options) {
-          if (item.domain && option.value && option.value !== d.project)
-            entry.append(button('预览分享方法至 ' + option.text, () => change('share', option.value)))
-        }
-        for (const share of item.exports)
-          entry.append(button('撤回分享 · ' + share.target, () => change('unshare', share.id)))
-      }
-      entry.append(button('撤回经验', () => change('withdraw')))
-      results.append(entry)
-    }
+    if (g === generation && results.isConnected) show([...manual, ...notes])
   }
-  let generation = 0
-  async function search(kind: string) {
-    const g = ++generation
-    const found = (await bridge.memorySearch(d.project, { kind, query: query.value })) as MemoryItem[]
-    if (g === generation && results.isConnected) show(found)
+  query.oninput = () => {
+    clearTimeout(timer)
+    timer = window.setTimeout(() => search().catch(fail), 250)
   }
-  host.append(
-    make('p', '实时检索本项目已收录内容，最多显示 100 条'),
-    query,
-    button('搜偏好', () => search('manual')),
-    button('搜原话', () => search('note')),
-    button('经验与整理', lessons),
-    results,
-  )
+  const toggles = make('div', '', 'memToggles')
+  for (const setting of ['capture', 'recall'] as const) {
+    const label = make('label'),
+      box = document.createElement('input')
+    box.type = 'checkbox'
+    box.checked = !!settings[setting]
+    box.onchange = () =>
+      action('memoryPolicy', { setting, enabled: box.checked, rev: settings.rev }).catch(fail)
+    label.append(box, setting === 'capture' ? '允许记录新偏好' : '允许检索记忆')
+    toggles.append(label)
+  }
+  if (settings.recall) host.append(query, results)
+  else host.append(make('p', '记忆检索已关闭。', 'hint'))
+  host.append(toggles)
   show(d.memories)
 }
 function paint() {
   if (!data) return
   const d = data
   updateProgress()
-  el('capacity').textContent = d.capacity
   el('pilot').textContent = d.pilot ? '停止自主运行' : '开启自主运行'
   el('pilot').className = d.pilot ? 'danger' : 'primary'
   el('pause').textContent = d.paused ? '恢复项目' : '暂停项目'
@@ -1287,42 +1239,51 @@ function paint() {
   bot.id = 'botControls'
   memory.id = 'memoryControls'
   el('bot').replaceChildren(bot, memory)
-  bot.replaceChildren(make('h3', '领域 Bot'))
+  bot.replaceChildren(
+    make('h3', '领域 Bot'),
+    make('p', 'Bot 按目标拆分任务并提出建议，执行前仍需你确认。', 'hint'),
+  )
   const owner = select('owner'),
     previous = owner.value
   owner.replaceChildren()
   for (const x of d.bots) {
-    const general = x.id === 'general'
     if (x.active) owner.append(new Option(x.name, x.id))
-    const name = general ? 'Bot' : x.name
-    bot.append(
-      button('查看任务与提案 · ' + x.name, () => neural.showBot(x.id)),
-      button((x.active ? '暂停 ' : x.bound ? '恢复 ' : '启用 ') + name, () =>
-        action('bot', { id: x.id, enabled: !x.active }),
-      ),
-    )
-    if (x.active) {
-      bot.append(
-        make('p', x.purpose),
-        button('规划模型 · ' + (x.model ? x.provider + ' / ' + x.model : '未设置'), () =>
-          modelSettings(x),
-        ),
-        button(x.skill ? '撤销验收检查 v1' : '授权验收检查 v1（24 小时）', () =>
-          action('skill', { bot: x.id, context: x.context, enabled: !x.skill }),
-        ),
+    const card = make('div', '', 'botCard' + (x.active ? '' : ' off'))
+    const head = make('div', '', 'botHead')
+    const toggle = document.createElement('input')
+    toggle.type = 'checkbox'
+    toggle.checked = !!x.active
+    toggle.title = x.active ? '暂停' : '启用'
+    toggle.onchange = () => action('bot', { id: x.id, enabled: toggle.checked }).catch(fail)
+    head.append(make('strong', x.name), toggle)
+    card.append(head)
+    if (x.purpose) card.append(make('p', x.purpose))
+    const links = make('div', '', 'botActions')
+    links.append(button('查看任务', () => neural.showBot(x.id)))
+    if (x.active)
+      links.append(
+        button(x.model ? '模型 · ' + x.model : '设置模型', () => modelSettings(x)),
+        button('添加目标', async () => {
+          await changeMode('goal')
+          select('owner').value = x.id
+        }),
       )
-    }
+    card.append(links)
+    bot.append(card)
   }
   if (previous || mode() === 'goal') owner.value = previous
-  if (owner.options.length) bot.append(button('添加目标', () => changeMode('goal')))
-  bot.append(button('新建领域 Bot', () => el<HTMLDialogElement>('domain').showModal()))
+  bot.append(button('＋ 新建领域 Bot', () => el<HTMLDialogElement>('domain').showModal(), 'ghost'))
+  if (d.goals?.length) bot.append(make('h4', '跟进中的目标'))
   for (const goal of d.goals ?? []) {
     const id = goal.id
-    bot.append(make('p', goal.name))
-    if (goal.status === 'pending') {
-      bot.append(button('复查目标', () => action('reviewGoal', { id })))
-    } else bot.append(make('p', '计划已停止，请查看动态'))
-    bot.append(button('撤销目标', () => action('revokeGoal', { id })))
+    const card = make('div', '', 'botCard')
+    card.append(make('strong', goal.name))
+    const links = make('div', '', 'botActions')
+    if (goal.status === 'pending') links.append(button('复查', () => action('reviewGoal', { id })))
+    else card.append(make('p', '计划已停止', 'hint'))
+    links.append(button('撤销', () => action('revokeGoal', { id })))
+    card.append(links)
+    bot.append(card)
   }
   memoryPanel(memory, d)
   paintBoard()
@@ -1463,7 +1424,7 @@ function targeted(kind: string) {
   return kind === 'ask' || kind === 'executeTask'
 }
 function modeKey(kind: string) {
-  if (kind === 'ask') return 'ask-' + selected
+  if (kind === 'ask') return 'ask-' + questionTarget()
   if (kind === 'executeTask') return 'run-' + tasks.get(selected)?.attempt
   return kind
 }
@@ -1489,7 +1450,6 @@ async function restoreMode(kind: string, request: number) {
     (targeted(kind) && target !== selected)
   )
     return false
-  if (kind === 'ask' && !selected) throw Error('请先选择任务')
   if (
     kind === 'executeTask' &&
     (!isolatedWindow || tasks.get(selected)?.stage !== 'workspace' || !tasks.get(selected)?.attempt)
@@ -1537,28 +1497,49 @@ async function restoreMode(kind: string, request: number) {
   }
   if (targeted(kind)) {
     select('provider').value = options?.provider ?? data?.profile.provider ?? 'codex'
-    inp('model').value = options?.model ?? data?.profile.model ?? ''
+    inp('model').value = options?.model ?? suggestedModel()
   }
   const config: Record<string, [string, string]> = {
     executeTask: ['输入补充要求，确认后随任务正文发送', '确认受管执行'],
-    ask: ['要发送给模型的内容', '提交分析'],
+    ask: selected
+      ? ['要发送给模型的内容', '提交分析']
+      : ['直接向模型提问，只发送本次输入的文字', '发送'],
     task: ['输入任务标题', '创建任务'],
-    note: ['写入项目动态，不会发送给执行会话', '发布讨论'],
+    note: ['和模型讨论这个项目，可直接粘贴或拖入截图、文件', '发送'],
     goal: ['输入希望 Bot 跟进的目标', '确认目标'],
     remember: ['输入仅本项目使用的偏好', '记住偏好'],
   }
   el('goalOwner').hidden = kind !== 'goal'
   el('analysis').hidden = !targeted(kind)
+  el('chatStop').hidden = kind !== 'note' || !talk?.running
   el('modelHint').textContent =
     kind === 'executeTask' ? '受管执行 · 含任务正文，允许一次文本追加' : '独立单轮 · 只发送下方文字'
-  el('analysisTarget').textContent = targeted(kind) ? numberOf(tasks.get(selected)!.n) : ''
-  textBox.maxLength = ['note', 'ask', 'executeTask'].includes(kind) ? 1200 : 150
+  el('analysisTarget').textContent = targeted(kind)
+    ? selected
+      ? numberOf(tasks.get(selected)!.n)
+      : '项目提问'
+    : ''
+  textBox.maxLength = kind === 'note' ? 50000 : ['ask', 'executeTask'].includes(kind) ? 1200 : 150
+  paintFiles()
   textBox.placeholder = config[kind][0]
   el('send').textContent = config[kind][1]
   el('options').hidden = kind !== 'task'
+  if (kind === 'ask' && !selected) await neural.activity()
+  else if (!selected && data && el('desk').dataset.pane === 'log') paintFeed(true)
   textBox.focus()
   return true
 }
+// 仅提供可编辑的初值，项目模型和已保存草稿优先。发送时仍核验实际模型。
+function suggestedModel() {
+  const provider = select('provider').value
+  if (data?.profile.provider === provider && data.profile.model) return data.profile.model
+  if (isolatedWindow) return ''
+  return provider === 'codex' ? 'gpt-6.2-sol' : 'claude-sonnet-5'
+}
+select('provider').onchange = () => {
+  inp('model').value = suggestedModel()
+}
+el('modelAccounts').onclick = () => el('openPrefs').click()
 async function choose(p: string) {
   clearAccounts()
   await save()
@@ -1569,6 +1550,9 @@ async function choose(p: string) {
   draftKey = ''
   textBox.value = ''
   if (p !== project) {
+    talk = undefined
+    chatFor = ''
+    pendingFiles = []
     select('owner').replaceChildren()
     inp('sample').checked = inp('protected').checked = inp('goalFixture').checked = false
     el('risk').hidden = true
@@ -1609,7 +1593,8 @@ async function choose(p: string) {
   await refresh()
   if (g === serial) {
     neural.start()
-    await changeMode('task')
+    void paintUsage().catch(() => {})
+    await changeMode('note')
   }
 }
 async function connect(prefer = '') {
@@ -1634,7 +1619,7 @@ async function connect(prefer = '') {
       el('desk').style.visibility = ''
       neural.start()
     }
-    if (g === serial && !draftKey) await changeMode('task')
+    if (g === serial && !draftKey) await changeMode('note')
     return
   }
   if (s.projects.length) await choose(prefer || project || s.projects[0].id)
@@ -1778,6 +1763,24 @@ el('send').onclick = async () => {
   const kind = mode(),
     value = textBox.value,
     scope = project
+  if (kind === 'note') {
+    if (btn.disabled || textBox.readOnly) return
+    btn.disabled = true
+    try {
+      if (!(await sendChat(value))) return
+      if (textBox.value === value) {
+        textBox.value = ''
+        checkpoint()
+        await save()
+      }
+      textBox.focus()
+    } catch (e) {
+      fail(e)
+    } finally {
+      btn.disabled = false
+    }
+    return
+  }
   if ((!value.trim() && !(kind === 'executeTask' && citation)) || btn.disabled || textBox.readOnly)
     return
   if (kind === 'goal' && !select('owner').value) {
@@ -1787,8 +1790,8 @@ el('send').onclick = async () => {
   const task = tasks.get(selected)
   if (
     targeted(kind) &&
-    (!task ||
-      (kind === 'executeTask' && (!isolatedWindow || task.stage !== 'workspace' || !task.attempt)) ||
+    ((!task && (kind !== 'ask' || !!selected)) ||
+      (kind === 'executeTask' && (!isolatedWindow || task?.stage !== 'workspace' || !task.attempt)) ||
       draftKey !== modeKey(kind) ||
       !inp('model').value.trim())
   ) {
@@ -1809,8 +1812,8 @@ el('send').onclick = async () => {
         }
       : kind === 'ask'
         ? {
-            id: selected,
-            rev: task?.rev,
+            id: questionTarget(),
+            rev: task?.rev ?? 0,
             question: value,
             provider: select('provider').value,
             model: inp('model').value.trim(),
@@ -1839,8 +1842,9 @@ el('send').onclick = async () => {
     project === scope &&
     mode() === kind &&
     draftKey === key &&
-    (!targeted(kind) || selected === body.id)
+    (!targeted(kind) || questionTarget() === body.id)
   btn.disabled = true
+  if (kind === 'ask') btn.textContent = '核对账号…'
   try {
     await save()
     if (!current() || ((kind === 'note' || kind === 'executeTask') && chosen !== citation)) return
@@ -1865,6 +1869,10 @@ el('send').onclick = async () => {
     select('parent').value = ''
     el('hint').textContent = '⌘ Enter 提交'
     if (kind === 'executeTask') await changeMode('task')
+    if (kind === 'ask' && !selected) {
+      await neural.activity()
+      el('feed').scrollTop = 0
+    }
     if (!targeted(kind)) {
       readingLog = undefined
       selected = ''
@@ -1881,6 +1889,7 @@ el('send').onclick = async () => {
     fail(e)
   } finally {
     btn.disabled = false
+    if (kind === 'ask' && mode() === 'ask') btn.textContent = selected ? '提交分析' : '发送'
   }
 }
 document.addEventListener('keydown', (e) => {
@@ -2110,14 +2119,13 @@ function modelSettings(bot?: Bot) {
   if (!data) return
   const { rev } = data.profile
   const { provider, model } = bot ?? data.profile
-  el('modelTitle').textContent = bot ? bot.name + ' · 本项目规划模型' : '本项目的分析与普通任务默认模型'
+  el('modelTitle').textContent = bot ? bot.name + ' · 规划模型' : '任务默认模型'
   el('modelHelp').textContent = bot
     ? '只保存规划模型选择，当前建议仍由本地规则生成。'
-    : '用于新分析问题和普通任务受管执行，确认前可单次覆盖。已派发任务不受影响。'
+    : '新建任务的分析和执行默认用这个模型。已开始的任务不受影响。'
   const p = project
   const dlg = el<HTMLDialogElement>('modelDialog')
-  select('modelProvider').value = provider ?? 'codex'
-  inp('modelName').value = model ?? ''
+  void fillModelSelect(select('modelPick'), provider ?? 'claude', model ?? '')
   el('modelError').textContent = ''
   el('modelForm').onsubmit = async (e) => {
     e.preventDefault()
@@ -2125,8 +2133,7 @@ function modelSettings(bot?: Bot) {
       if (project !== p) throw Error('项目已切换，请重新设置')
       await action(bot ? 'botModel' : 'profile', {
         ...(bot ? { bot: bot.id, context: bot.context } : { rev }),
-        provider: select('modelProvider').value,
-        model: inp('modelName').value,
+        ...pickedModel(select('modelPick')),
       })
       dlg.close()
       toast(bot ? '已保存规划模型，未调用' : '项目默认模型已更新')
@@ -2136,17 +2143,18 @@ function modelSettings(bot?: Bot) {
   }
   dlg.showModal()
 }
-function editQuestion(t: Task, a: Analysis) {
+function editQuestion(t: QuestionTarget, a: Analysis) {
   const p = project
   const dlg = el<HTMLDialogElement>('queueDialog')
   const text = el<HTMLTextAreaElement>('queueText')
   el('queueError').textContent = ''
-  el('queueTarget').textContent = numberOf(t.n) + ' · ' + a.provider + ' · ' + a.requested
+  el('queueTarget').textContent =
+    (t.id === project ? '项目提问' : numberOf(t.n)) + ' · ' + a.provider + ' · ' + a.requested
   text.value = a.question
   el('queueForm').onsubmit = async (e) => {
     e.preventDefault()
     try {
-      if (project !== p || selected !== t.id) throw Error('任务已切换，未修改')
+      if (project !== p || questionTarget() !== t.id) throw Error('任务已切换，未修改')
       await action('reviseQuestion', { id: a.id, messageRev: a.messageRev, question: text.value })
       dlg.close()
     } catch (err) {
@@ -2208,8 +2216,8 @@ function progressStage(d: View, list: Task[]) {
   if (current)
     return numberOf(current.n) + ' · ' + (labels[current.stage] ?? current.stage) + ' ' + current.detail
   return list.some((t) => t.exercise !== null && t.stage === 'ready')
-    ? '等待调度 · ' + d.capacity
-    : '等待可派发的演练待办'
+    ? '等待调度'
+    : '没有待执行的任务'
 }
 function updateProgress() {
   clearTimeout(progressTimer)
@@ -2275,6 +2283,7 @@ type Turn = {
 textBox.onpaste = (e) => {
   const clip = e.clipboardData
   if (!clip || !Array.from(clip.items).some((item) => item.kind === 'file')) return
+  if (mode() === 'note') return
   e.preventDefault()
   const t = tasks.get(selected)
   if (!isolatedWindow || !t) {
@@ -2742,7 +2751,7 @@ function clearAccounts() {
   accountText.textContent = ''
   loginButton.disabled = accountButton.disabled = false
   loginButton.textContent = '登录或更换 ChatGPT 账号'
-  accountButton.textContent = '查询本机账号与额度'
+  accountButton.textContent = '查看账号与额度'
   if (current) void bridge.cancelAccounts(current.p, { ticket: current.ticket }).catch(() => {})
 }
 panel.onclose = clearAccounts
@@ -2794,9 +2803,13 @@ accountButton.onclick = async () => {
   accountButton.textContent = '取消查询'
   accountText.textContent = '正在查询本机账号'
   try {
-    const { codex, claude, e0Codex, claudeCheck, claudeExpires } = (await bridge.accounts(p, {
-      ticket,
-    })) as {
+    const { codex, claude, e0Codex, codexSource, claudeCheck, claudeExpires } = (await bridge.accounts(
+      p,
+      {
+        ticket,
+      },
+    )) as {
+      codexSource?: string
       e0Codex?: AccountStatus | null
       codex?: AccountStatus
       claude?: AccountStatus
@@ -2805,8 +2818,17 @@ accountButton.onclick = async () => {
     }
     if (pendingAccount?.ticket !== ticket || project !== p || !panel.open) return
     accountText.textContent = [
-      ...appLoginLines(e0Codex),
-      '本机终端 Codex · ChatGPT ' + login(codex) + '（仅供查看，不用于 e0 派发）',
+      ...(codexSource === 'cli'
+        ? [
+            '当前使用本机 Codex CLI · ChatGPT ' + login(codex),
+            codex?.login
+              ? '已使用 CLI 登录，无需再次登录。'
+              : '请在 Codex CLI 登录 ChatGPT，或为 e0 单独登录。',
+          ]
+        : [
+            ...appLoginLines(e0Codex),
+            '本机终端 Codex · ChatGPT ' + login(codex) + '（当前使用独立账号）',
+          ]),
       '主窗口 · ' + describeWindow(codex?.primary),
       '次窗口 · ' + describeWindow(codex?.secondary),
       'Claude 本机 ' + login(claude) + (claude?.method ? ' · ' + claude.method : ''),
@@ -2863,11 +2885,8 @@ async function showPreferences() {
       scenario: select('warmScenario').value,
     })) as Preferences
     if (ticket !== prefsLoad || project !== p || !panel.open) return
-    status.textContent =
-      scope === 'local'
-        ? '本机默认值适用于所有项目。项目额度和时长受本机上限约束。'
-        : '恢复继承后使用本机值，未设置时使用内置值。每项单独保存。'
-    for (const s of view.items) {
+    status.textContent = ''
+    for (const s of view.items.filter((x) => x.key === 'reduceMotion')) {
       const line = make('div', '', 'prefLine'),
         label = make('label', s.label),
         description = make('div')
@@ -2882,13 +2901,8 @@ async function showPreferences() {
       }
       const opts = names[s.key]
       const fmt = (v: number) => (opts && s.key !== 'warmMinutes' ? opts[v] : String(v))
-      description.append(
-        label,
-        make(
-          'small',
-          '项目生效 ' + fmt(s.value) + ' · ' + s.source + (s[scope] === null ? ' · 未覆盖' : ''),
-        ),
-      )
+      void fmt
+      description.append(label)
       const input = opts ? document.createElement('select') : document.createElement('input')
       if (input instanceof HTMLSelectElement)
         opts.forEach((n, i) => input.add(new Option(n, s.key === 'warmMinutes' ? n : String(i))))
@@ -2915,14 +2929,8 @@ async function showPreferences() {
           status.scrollIntoView({ block: 'nearest' })
         }
       }
-      const reset = button(scope === 'local' ? '恢复默认' : '恢复继承', () => store(null))
-      reset.disabled = s[scope] === null
-      line.append(
-        description,
-        input,
-        button('保存', () => store(Number(input.value))),
-        reset,
-      )
+      input.onchange = () => store(Number(input.value))
+      line.append(description, input)
       container.append(line)
     }
     const sim = view.preview
@@ -2991,7 +2999,6 @@ async function showPreferences() {
     }
     usage.append(
       make('strong', '项目 · ' + describe(view.projectUsage)),
-      make('p', '任务、会话与 Bot 可能对应同一回合，请勿相加。'),
       picker,
       make('p', current ? describe(current) : '暂无记录'),
     )
@@ -3007,34 +3014,17 @@ async function showPreferences() {
           cost: r.cost,
           tokens: r.tokens,
         })
-        const label = r.task ? taskName(r.task) : '未绑定任务'
+        const label = r.task ? taskName(r.task) : '项目提问'
         line.append(
           make('strong', new Date(r.observed).toLocaleString('zh-CN') + ' · ' + label),
           make(
             'p',
-            [r.provider, r.model ?? '模型未核实', r.role, amount(false), amount(true)].join(' · '),
+            [r.model ?? r.provider, amount(false), amount(true)].join(' · '),
           ),
           make(
             'small',
-            '输入 ' +
-              (r.input ?? '未知') +
-              ' · 输出 ' +
-              (r.output ?? '未知') +
-              ' · 缓存读 ' +
-              (r.cached ?? '未知') +
-              (r.provider === 'codex' ? '（含在输入）' : ' · 缓存写 ' + (r.created ?? '未知')),
-          ),
-          make(
-            'p',
-            '会话 ' +
-              r.session +
-              ' · 第 ' +
-              r.ordinal +
-              ' 回合 ' +
-              r.id +
-              (r.attempt ? ' · 尝试 ' + r.attempt : '') +
-              ' · Bot ' +
-              (r.bots.map((b) => botName(b) + ' [' + b + ']').join('、') || '无归属证据'),
+            '输入 ' + (r.input ?? '—') + ' · 输出 ' + (r.output ?? '—') +
+              (r.bots.length ? ' · ' + r.bots.map(botName).join('、') : ''),
           ),
         )
         const t = r.task && tasks.get(r.task)

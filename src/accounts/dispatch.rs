@@ -1,6 +1,19 @@
 // 账号指纹只在宿主内使用。隔离替身与预览共用同一套交接检查。
 use super::*;
 
+pub const CLI_LOGIN: &str =
+    "Codex 未发送。请核对本机 Codex CLI 的 ChatGPT 登录和订阅额度，再确认发送。不会改用 API Key。";
+
+pub fn preview() -> bool {
+    env::args().nth(2).as_deref() == Some("--preview")
+}
+
+// 已明确选择应用专属账号的用户，换号或撤权后不能静默切到终端账号。
+pub fn uses_cli(root: &Path) -> bool {
+    preview()
+        && matches!(root.join("codex-identity").symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+}
+
 pub const LOGIN: &str = "Codex 未发送。请在设置中登录或更换 ChatGPT 账号，核对 e0 身份后重新确认。已禁止 API Key 回退，不使用 OPENAI_API_KEY。";
 pub const PROVIDER: &str =
     "Codex 未发送。模型供应商缺失或不一致，请核对官方程序及所选模型后重新确认。";
@@ -20,6 +33,7 @@ pub fn blocked(reason: &str) -> bool {
         || matches!(
             reason,
             LOGIN
+                | CLI_LOGIN
                 | LIMIT
                 | PROVIDER
                 | claude::LOGIN
@@ -126,12 +140,14 @@ fn dispatch_limits<'a>(result: &'a V, account: &V) -> Result<&'a V> {
 }
 
 pub struct Dispatch {
+    cli_turn: Option<String>,
     root: PathBuf,
     account: String,
 }
 impl Dispatch {
     pub fn subscription(root: &Path, account: String) -> Self {
         Self {
+            cli_turn: None,
             root: root.into(),
             account,
         }
@@ -147,12 +163,52 @@ impl Dispatch {
         claude::check(&self.root, &self.account, model, ready)
     }
 
+    pub fn cli(&self) -> bool {
+        self.cli_turn.is_some()
+    }
+
     pub fn prepare(db: &Db, root: &Path, turn: &str) -> Result<(Self, Command)> {
         let mut cmd = provider::command("codex", "", "")?;
         if env::args().nth(2).as_deref() != Some("--preview") {
             fixture(Path::new(cmd.get_program()), root, "codex")?;
         }
         cmd.env_clear().env("PATH", "/usr/bin:/bin");
+        if uses_cli(root) {
+            let digest: String = db.query_row(
+                "select digest from blob where blob_id=? and owner_ref=? and kind='codex-identity'",
+                params![format!("codex:{turn}"), turn],
+                |r| r.get(0),
+            )?;
+            let home = PathBuf::from(env::var_os("HOME").ok_or(CLI_LOGIN)?).canonicalize()?;
+            cmd.env("CODEX_HOME", home.join(".codex")).args([
+                "--disable",
+                "memories",
+                "--disable",
+                "multi_agent",
+                "--disable",
+                "multi_agent_v2",
+                "-c",
+                "model_provider=\"openai\"",
+                "-c",
+                "forced_login_method=\"chatgpt\"",
+                "-c",
+                "notify=[]",
+                "-c",
+                "project_doc_max_bytes=0",
+                "-c",
+                "web_search=\"disabled\"",
+                "-c",
+                "skills.bundled.enabled=false",
+            ]);
+            return Ok((
+                Self {
+                    root: root.into(),
+                    account: digest,
+                    cli_turn: Some(turn.to_owned()),
+                },
+                cmd,
+            ));
+        }
         let account = pin(root).ok_or(LOGIN)?;
         if !db.prepare("select 1 from blob where blob_id=? and owner_ref=? and kind='codex-identity' and digest=?")?.exists(params![format!("codex:{turn}"),turn,hash(format!("{turn}:{account}"))])? {
             return Err(LOGIN.into());
@@ -184,6 +240,7 @@ impl Dispatch {
         ]);
         Ok((
             Self {
+                cli_turn: None,
                 root: root.into(),
                 account,
             },
@@ -242,7 +299,12 @@ impl Dispatch {
             return Err(LOGIN.into());
         }
         let result = rpc("account/rateLimits/read", json!({})).map_err(|_| LIMIT)?;
-        if identity(a, &result).as_ref() != Some(&self.account) {
+        let identity = identity(a, &result).ok_or(LOGIN)?;
+        let binding = match &self.cli_turn {
+            Some(turn) => hash(format!("{turn}:cli:{identity}")),
+            None => identity,
+        };
+        if binding != self.account {
             return Err(LOGIN.into());
         }
         let limits = dispatch_limits(&result, a)?;
@@ -285,7 +347,11 @@ impl Dispatch {
         Ok(deadline)
     }
     pub fn current(&self, deadline: i64) -> Result<()> {
-        if pin(&self.root).as_ref() != Some(&self.account) {
+        if self.cli() {
+            if !uses_cli(&self.root) {
+                return Err(CLI_LOGIN.into());
+            }
+        } else if pin(&self.root).as_ref() != Some(&self.account) {
             return Err(LOGIN.into());
         }
         if now() >= deadline {

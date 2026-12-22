@@ -6,9 +6,10 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none';script-src 'self';style-src 'self';img-src 'self' data:;connect-src 'none';object-src 'none';base-uri 'none';form-action 'none'"
     />
-    <title>e0 · 开发预览</title>
+    <title>e0</title>
     <link href="main.css" rel="stylesheet" />
     <link href="network.css" rel="stylesheet" />
+    <link href="app.css" rel="stylesheet" />
   </head>
   <body>
     <header>
@@ -66,6 +67,20 @@
                 d="M7 17h2c5 0 1-10 6-10h2M7 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm15-10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"
               /></svg
             >神经网络</button
+          ><button id="showChat">
+            <svg
+              aria-hidden="true"
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 5h16v11H9l-5 4Z" /></svg
+            >项目讨论</button
           ><button id="showInbox">
             <svg
               aria-hidden="true"
@@ -126,7 +141,6 @@
             >活动记录
           </button>
         </nav>
-        <div id="bot"></div>
         <div class="spacer"></div>
         <div id="netTotals">
           <div class="row">项目进度<small id="ratio"></small></div>
@@ -136,8 +150,9 @@
             ><small id="estimated"></small>
           </button>
         </div>
-        <button id="openPrefs">应用与项目设置</button>
-        <button id="settings">分析模型设置</button>
+        <div id="usageBox" aria-label="用量"></div>
+        <button id="openPrefs">设置</button>
+        <button id="settings">任务默认模型</button>
         <div class="foot" id="capacity"></div>
       </aside>
       <section class="work">
@@ -342,11 +357,21 @@
           </button>
         </div>
         <div id="feed"></div>
+        <div id="discussion">
+          <div class="chatHead">
+            <select id="chatModel" aria-label="对话模型"></select>
+            <button id="chatFolder" title="让模型读取项目文件（只读）"></button>
+            <div class="spacer"></div>
+            <button id="chatReset" title="清空当前对话，旧记录会保留在本机">新对话</button>
+          </div>
+          <div id="chatLog"></div>
+        </div>
+        <div id="bot"></div>
       </section>
       <footer>
         <div id="goalOwner" hidden>
           跟进目标的 Bot　<select id="owner"></select
-          >　<label><input id="goalFixture" type="checkbox" />检查内置连线布局样例</label>
+          ><label hidden><input id="goalFixture" type="checkbox" />检查内置连线布局样例</label>
         </div>
         <div class="row" id="analysis" hidden>
           <strong id="analysisTarget"></strong
@@ -356,19 +381,20 @@
           ><input id="model" aria-label="模型名称" placeholder="准确的模型 ID" maxlength="110" /><small
             ><span id="modelHint">独立单轮 · 只发送下方文字</span></small
           >
+          <button id="modelAccounts">账号与额度</button>
         </div>
         <div id="citation" hidden></div>
+        <div id="attachments" hidden></div>
         <div class="row" id="composer">
           <select id="mode">
-            <option value="task">建任务</option>
             <option value="note">项目讨论</option>
+            <option value="task">建任务</option>
             <option value="goal">确认目标</option>
             <option value="remember">记住偏好</option>
             <option value="executeTask" hidden id="executeOption">受管执行</option>
-            <option value="ask" hidden id="askOption">任务分析</option>
           </select>
-          <textarea rows="2" id="text" maxlength="150" placeholder="输入任务标题"></textarea
-          ><button id="send" class="primary">创建任务</button>
+          <textarea rows="1" id="text" maxlength="150" placeholder="输入任务标题"></textarea
+          ><button id="chatStop" hidden>停止</button><button id="send" class="primary">创建任务</button>
         </div>
         <div class="row" id="options">
           <select id="priority">
@@ -383,7 +409,7 @@
             aria-label="前置任务，可多选"
             title="按住 Command 或 Ctrl 多选前置任务"
           ></select
-          ><label><input id="sample" type="checkbox" />隔离演练</label
+          ><label hidden><input id="sample" type="checkbox" />隔离演练</label
           ><label id="risk" hidden><input id="protected" type="checkbox" />模拟受保护合入</label>
           <div class="spacer"></div>
           <span id="hint">⌘ Enter 提交</span>
@@ -391,23 +417,25 @@
       </footer>
     </div>
     <div id="toast" role="status" hidden></div>
-    <dialog id="preferences" aria-label="应用与项目设置">
+    <dialog id="preferences" aria-label="设置">
       <div class="row">
-        <h2>应用与项目设置</h2>
+        <h2>设置</h2>
         <div class="spacer"></div>
-        <select id="prefsScope" aria-label="设置范围">
-          <option value="project">当前项目</option>
+        <select id="prefsScope" aria-label="设置范围" hidden>
           <option value="local">本机默认</option>
+          <option value="project">当前项目</option>
         </select>
-        <button id="reloadPrefs">重新读取</button><button id="closePrefs">关闭</button>
+        <button id="reloadPrefs" hidden>重新读取</button><button id="closePrefs">关闭</button>
       </div>
       <p id="prefsStatus" role="status"></p>
+      <h3>账号</h3>
       <div class="row">
-        <button id="queryAccounts">查询本机账号与额度</button
+        <button id="queryAccounts">查看账号与额度</button
         ><button id="loginCodex">登录或更换 ChatGPT 账号</button>
       </div>
       <div id="accountText" role="status"></div>
-      <p>查询不授权发送或计费。Claude 仅核对本机本人状态，模拟资格不适用于真实订阅。</p>
+      <h3>外观</h3>
+      <div id="prefsItems"></div>
       <div class="row">
         <h3>项目用量</h3>
         <div class="spacer"></div>
@@ -425,7 +453,7 @@
           查看区间
         </button>
       </div>
-      <div class="row">
+      <div class="row" hidden>
         <select id="usageMetric" aria-label="用量外环">
           <option value="tokens">Token</option>
           <option value="cost">估价（美元）</option>
@@ -433,38 +461,12 @@
         <button id="usageCanvas" disabled>在原视角显示用量</button>
       </div>
       <div id="usageSummary"></div>
-      <small
-        >从升级后完成的模型回合统计，按上报覆盖率展示。估价仅供参考，未计入本地研究和保温演练。</small
-      >
-      <h3>动效、研究与保温</h3>
-      <p>
-        当前仅演练提示缓存保温。假设缓存有效 5 分钟，每次 100 Token、1,000
-        微美元。不会唤醒模型、发消息或阻止 Mac 睡眠。
-      </p>
-      <label
-        >演练场景
-        <select id="warmScenario">
-          <option value="idle">空闲且缓存有效</option>
-          <option value="battery">设备电量低</option>
-          <option value="message">用户发来新消息</option>
-          <option value="revoked">本人已撤权</option>
-          <option value="unknown">缓存证据缺失</option>
-          <option value="failed">第 180 秒发生失败</option>
-          <option value="duplicate">重复窗口</option>
-          <option value="tool">模型要求使用工具</option>
-          <option value="costUnknown">费用未知</option>
-        </select></label
-      >
-      <div id="warmPreview" role="status"></div>
-      <div id="prefsItems"></div>
-      <h3>macOS 权限</h3>
-      <p>
-        日常使用只需能访问所选项目。访问失败时，请检查所选目录及系统设置中的「隐私与安全性 →
-        文件与文件夹」。无需完全磁盘访问、应用管理或输入监控。
-      </p>
-      <p>通知与登录项由系统管理。以下两项仅供排查跨应用采集，未授权不影响神经网络工作区。</p>
-      <button id="checkMac">只读检查系统状态</button>
-      <p id="macResult" role="status"></p>
+      <div hidden>
+        <select id="warmScenario"><option value="idle">idle</option></select>
+        <div id="warmPreview"></div>
+        <button id="checkMac"></button>
+        <p id="macResult"></p>
+      </div>
     </dialog>
     <dialog id="editor">
       <h3>修改任务</h3>
@@ -502,19 +504,7 @@
     <dialog id="modelDialog">
       <h3 id="modelTitle">本项目的任务分析模型</h3>
       <form class="form" id="modelForm">
-        <label
-          >供应商<select id="modelProvider">
-            <option value="codex">Codex</option>
-            <option value="claude">Claude</option>
-          </select></label
-        >
-        <label
-          >模型 ID<input
-            id="modelName"
-            required
-            maxlength="110"
-            placeholder="填写供应商返回的准确模型 ID"
-        /></label>
+        <label>模型<select id="modelPick" required></select></label>
         <p id="modelHelp"></p>
         <p id="modelError"></p>
         <div class="row">
@@ -616,6 +606,7 @@
     <script src="network.js"></script>
     <script src="workspace.js"></script>
     <script src="renderer.js"></script>
+    <script src="discussion.js"></script>
     <script src="pulse.js"></script>
   </body>
 </html>

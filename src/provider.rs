@@ -39,7 +39,15 @@ pub fn command(name: &str, model: &str, mode: &str) -> Result<Command> {
 }
 
 pub fn native(name: &str) -> Result<PathBuf> {
+    // Finder 启动时 PATH 通常只含系统目录。仅普通桌面实例补查原生客户端安装目录，
+    // 不改子进程环境，也不让隔离测试误用真实账号。
+    let preview = env::args().nth(2).as_deref() == Some("--preview");
+    let installed = ["/opt/homebrew/bin", "/usr/local/bin"]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin")));
     let path = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .chain(installed.filter(|_| preview && matches!(name, "codex" | "claude")))
         .filter(|p| p.is_absolute())
         .map(|p| p.join(name))
         .find(|p| {
@@ -213,6 +221,53 @@ pub fn codex(
                         "model":req.model,"cwd":req.dir,"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only",
                         "config":{"web_search":"disabled","features":{"shell_tool":false,"hooks":false,"plugins":false,"apps":false,"browser_use":false,"computer_use":false}},
                         "developerInstructions":"只回答本轮问题，不运行工具。"}});
+                    if req.dispatch.is_some_and(|d| d.cli()) {
+                        // CLI 登录沿用官方凭据，线程不加载用户配置中的外部工具和项目指令。
+                        write_frame(
+                            &mut input,
+                            json!({"id":4,"method":"config/read","params":{"cwd":req.dir,"includeLayers":false}}),
+                        )?;
+                        let config = accounts::response(|| frame(&mut reader))?;
+                        let effective = &config["result"]["config"];
+                        if config["id"] != 4
+                            || !effective.is_object()
+                            || effective["model_provider"] != "openai"
+                            || !effective["openai_base_url"].is_null()
+                            || !matches!(
+                                effective["chatgpt_base_url"].as_str(),
+                                None | Some(
+                                    "https://chatgpt.com/backend-api"
+                                        | "https://chatgpt.com/backend-api/"
+                                )
+                            )
+                            || !effective["model_instructions_file"].is_null()
+                        {
+                            return Err(accounts::dispatch::PROVIDER.into());
+                        }
+                        let mut disabled = json!({});
+                        if !effective["mcp_servers"].is_null() {
+                            for name in effective["mcp_servers"]
+                                .as_object()
+                                .ok_or(accounts::dispatch::PROVIDER)?
+                                .keys()
+                            {
+                                disabled[name] = json!({"enabled":false});
+                            }
+                        }
+                        let overrides = &mut start["params"]["config"];
+                        overrides["mcp_servers"] = disabled;
+                        overrides["project_doc_max_bytes"] = json!(0);
+                        for feature in [
+                            "memories",
+                            "multi_agent",
+                            "multi_agent_v2",
+                            "image_generation",
+                            "code_mode",
+                            "standalone_web_search",
+                        ] {
+                            overrides["features"][feature] = json!(false);
+                        }
+                    }
                     if req.ordinary && req.managed {
                         start["params"]["dynamicTools"] = json!([{"name":"append_text","description":"向已确认文件追加文字","inputSchema":{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":8192}},"required":["text"],"additionalProperties":false}}]);
                         start["params"]["developerInstructions"] =

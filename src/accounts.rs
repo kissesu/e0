@@ -52,6 +52,9 @@ impl Queries {
                     };
                     let mut data =
                         json!({"codex":codex.join().unwrap_or_default(),"claude":claude});
+                    if dispatch::uses_cli(&root) {
+                        data["codexSource"] = json!("cli");
+                    }
                     if claude::synthetic() {
                         data.as_object_mut()
                             .unwrap()
@@ -78,7 +81,8 @@ impl Queries {
         let (d, z) = mpsc::channel();
         let job = Job {
             socket,
-            deadline: Instant::now() + Duration::from_secs(3),
+            deadline: Instant::now()
+                + Duration::from_secs(if dispatch::preview() { 10 } else { 3 }),
             stop: [x, y, z],
         };
         match self.queue.try_send(job) {
@@ -196,6 +200,20 @@ pub fn e3_login() -> V {
     };
     json!({"终端 Codex":terminal,"e0 Codex":app().unwrap_or_default(),"Claude 原生":claude,
         "说明":"空值表示未核实。终端登录不授予应用派发权限，原生登录不证明 SDK 资格。"})
+}
+
+// 账号查询在已校验的连接线程执行，避免网络等待占住业务库写者。
+pub(crate) fn cli_identity() -> Result<String> {
+    let (_cancel, stop) = mpsc::channel();
+    let (send, receive) = mpsc::channel();
+    run_query(
+        program("codex")?,
+        true,
+        stop,
+        Instant::now() + Duration::from_secs(10),
+        Some(send),
+    )?;
+    Ok(format!("cli:{}", receive.try_recv()?))
 }
 
 fn query(name: &str, stop: mpsc::Receiver<()>, deadline: Instant) -> V {

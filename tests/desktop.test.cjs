@@ -1411,3 +1411,51 @@ test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 600
   assert.equal(approvals.length, 5)
   assert.doesNotMatch(JSON.stringify(approvals), /mock@|synthetic/)
 })
+
+test('神经网络空项目底栏直接问模型，拒绝不丢稿，确认后显示完整回复', { timeout: 30000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-model-'))
+  const tools = fs.mkdtempSync(path.join(tmp, 'provider-'))
+  require('./provider.cjs').fixture(tools, 'codex')
+  const app = await _electron.launch({
+    env: { ...process.env, PATH: tools, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+  })
+  t.after(async () => {
+    await app.close()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+  await app.evaluate(({ dialog }) => {
+    let first = true
+    dialog.showMessageBox = async (_, options) => {
+      if (!options.detail.includes('项目提问') || !options.detail.includes('合成输入'))
+        throw Error('确认内容缺失')
+      if (first) {
+        first = false
+        return { response: 0 }
+      }
+      return { response: 2 }
+    }
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(9000)
+  await page.fill('#name', '直接提问')
+  await page.getByRole('button', { name: '创建项目' }).click()
+  await page.locator('#neuralEmpty').waitFor()
+  await page.click('#quickAsk')
+  await page.locator('#desk[data-pane=log] #analysis').waitFor()
+  await page.fill('#model', 'fixture')
+  await page.fill('#text', '合成输入')
+  await page.click('#send')
+  await page.locator('#toast', { hasText: '已拒绝' }).waitFor()
+  assert.equal(await page.inputValue('#text'), '合成输入')
+  await page.click('#send')
+  await page.locator('#feed .thread .answer', { hasText: '最终回复' }).waitFor()
+  assert.equal(await page.locator('#feed .thread .answer').count(), 1)
+  assert.equal(await page.inputValue('#text'), '')
+  await page.selectOption('#mode', 'note')
+  await page.locator('#analysis').waitFor({ state: 'hidden' })
+  await page.click('#quickAsk')
+  await page.locator('#feed .thread .answer', { hasText: '最终回复' }).waitFor()
+})

@@ -1,0 +1,1315 @@
+/*
+ * e0 应用界面（神经网络画布之外的全部 UI）。
+ * 依照 Apple 设计原则：系统字体与按字号的字距、半透明材质分层、
+ * 按下即时反馈、对称的进出路径、尊重减少动态效果与降低透明度。
+ * 神经网络画布及其图例、工具条的样式保留在 network.css，不在此覆盖。
+ */
+:root {
+  --sys:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  --accent: #5ee0c1;
+  --accent-hover: #7aead0;
+  --on-accent: #04241d;
+  --accent-soft: rgba(94, 224, 193, 0.16);
+  --label: rgba(246, 248, 252, 0.94);
+  --label-2: rgba(226, 232, 245, 0.64);
+  --label-3: rgba(226, 232, 245, 0.4);
+  --fill: rgba(255, 255, 255, 0.07);
+  --fill-hover: rgba(255, 255, 255, 0.11);
+  --fill-press: rgba(255, 255, 255, 0.15);
+  --sep: rgba(255, 255, 255, 0.08);
+  --edge: rgba(255, 255, 255, 0.12);
+  --danger: #ff8a7a;
+  --danger-fill: rgba(255, 105, 97, 0.16);
+  --canvas: #080d17;
+  --mat-thick: rgba(22, 26, 35, 0.8);
+  --mat-regular: rgba(28, 33, 44, 0.66);
+  --mat-thin: rgba(36, 42, 56, 0.5);
+  --blur-lg: blur(40px) saturate(180%);
+  --blur-md: blur(24px) saturate(170%);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.46), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.34);
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --r-sm: 7px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 18px;
+  font:
+    13.5px/1.5 var(--sys),
+    sans-serif;
+  letter-spacing: 0.005em;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ───────── 基础控件 ───────── */
+button,
+select,
+input,
+textarea {
+  font-family: var(--sys);
+  font-size: 13px;
+  letter-spacing: 0;
+  border-radius: var(--r-sm);
+}
+button,
+select {
+  background: var(--fill);
+  color: var(--label);
+  border: 0.5px solid transparent;
+  padding: 6px 12px;
+  font-weight: 500;
+  transition:
+    background-color 120ms ease,
+    transform 100ms ease-out,
+    box-shadow 160ms ease;
+}
+button:hover,
+select:hover {
+  background: var(--fill-hover);
+  transform: none;
+}
+/* 反馈在按下的瞬间出现。 */
+button:active:not(:disabled) {
+  background: var(--fill-press);
+  transform: scale(0.97);
+}
+button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+button.primary:hover {
+  background: var(--accent-hover);
+  box-shadow: none;
+}
+button.danger {
+  background: var(--danger-fill);
+  color: var(--danger);
+}
+button.danger:hover {
+  background: rgba(255, 105, 97, 0.24);
+}
+select,
+.neural select:not([multiple]),
+.neural #projects,
+.neural #mode {
+  appearance: none;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23c9d2e3' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+select[multiple] {
+  background-image: none;
+  padding-right: 12px;
+}
+input,
+textarea {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--label);
+  border: 0.5px solid var(--edge);
+  padding: 7px 10px;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--label-3);
+}
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+}
+/* macOS 式聚焦环：强调色外圈。 */
+input:focus-visible,
+select:focus-visible,
+dialog textarea:focus-visible,
+.form textarea:focus-visible,
+button:focus-visible {
+  outline: none;
+  border-color: rgba(94, 224, 193, 0.7);
+  box-shadow: 0 0 0 3px rgba(94, 224, 193, 0.22);
+}
+input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+h1,
+h2,
+h3 {
+  letter-spacing: -0.015em;
+}
+
+/* ───────── 欢迎页（脉冲画面不动，只改文字与表单） ───────── */
+#welcome h1 {
+  font-size: 34px;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  font-weight: 700;
+}
+#welcome .eyebrow {
+  font: 600 11.5px/1 var(--sys);
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+#welcome p {
+  color: var(--label-2);
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+#welcome input {
+  height: 40px;
+  border-radius: var(--r-md);
+  font-size: 14px;
+  padding: 0 14px;
+}
+#welcome .primary {
+  height: 40px;
+  border-radius: var(--r-md);
+  padding: 0 18px;
+  font-size: 14px;
+}
+
+/* ───────── 窗口骨架：侧栏用原生磨砂，画布区保持不透明 ───────── */
+html:has(#desk.neural:not([hidden])),
+html:has(#desk.neural:not([hidden])) body {
+  background: transparent;
+}
+#desk.neural {
+  background: transparent;
+}
+.neural .work,
+.neural footer {
+  background: var(--canvas);
+}
+.neural aside {
+  background: rgba(18, 21, 28, 0.72);
+  -webkit-backdrop-filter: var(--blur-md);
+  backdrop-filter: var(--blur-md);
+  border-right: 0.5px solid rgba(255, 255, 255, 0.07);
+  padding: 46px 12px 14px;
+  gap: 6px;
+}
+body:has(#desk.neural:not([hidden])) > header {
+  color: var(--label-3);
+  font-size: 11px;
+  letter-spacing: 0.01em;
+}
+body:has(#desk.neural:not([hidden])) > header #versions {
+  color: var(--label-3);
+  border-radius: 6px;
+}
+body:has(#desk.neural:not([hidden])) > header #versions:hover {
+  color: var(--label-2);
+  background: var(--fill);
+}
+.neural .brand {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0 6px 10px;
+  gap: 10px;
+}
+.neural .brand img {
+  border-radius: 9px;
+}
+.neural #projects {
+  height: 34px;
+  border-radius: var(--r-md);
+  background-color: var(--fill);
+  border: 0.5px solid var(--edge);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.neural #add {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: var(--r-md);
+  color: var(--label-2);
+  font-size: 16px;
+  text-align: center;
+}
+/* 侧栏源列表：紧凑行、圆角选中态、强调色图标。 */
+.neural #netNav {
+  gap: 2px;
+  margin: 12px 0 0;
+}
+.neural #netNav button {
+  height: 32px;
+  padding: 0 10px;
+  gap: 10px;
+  border-radius: var(--r-sm);
+  color: var(--label-2);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.neural #netNav button svg {
+  color: var(--accent);
+  opacity: 0.85;
+  flex: none;
+}
+.neural #netNav button:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--label);
+}
+.neural #netNav button.active {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--label);
+}
+.neural #netNav button.active svg {
+  opacity: 1;
+}
+.neural #netNav button[data-count]:not([data-count='0']):after {
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 7px;
+  background: rgba(255, 178, 74, 0.18);
+  color: #ffc875;
+}
+.neural #netTotals {
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--label-2);
+}
+.neural #netUsage {
+  border-block: 0.5px solid var(--sep);
+  border-radius: 0;
+  padding: 12px 0;
+}
+.neural #netUsage:hover {
+  background: transparent;
+}
+.neural #tokenTotal {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--label);
+}
+.neural #netUsage small {
+  color: var(--label-3);
+}
+.neural aside > button {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--label-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+.neural aside > button:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--label);
+}
+.neural #capacity {
+  display: none;
+}
+
+/* ───────── 顶部工具条：浮在画布上的薄材质 ───────── */
+.neural .top {
+  gap: 8px;
+}
+.neural .top button,
+.neural #search {
+  height: 32px;
+  background-color: var(--mat-thin);
+  -webkit-backdrop-filter: var(--blur-md);
+  backdrop-filter: var(--blur-md);
+  border: 0.5px solid var(--edge);
+  border-radius: var(--r-md);
+  color: var(--label);
+  font-size: 13px;
+}
+.neural .top button:hover {
+  background-color: rgba(52, 60, 78, 0.6);
+}
+.neural .top #pilot {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(94, 224, 193, 0.3);
+}
+.neural .top #pilot.danger {
+  background: var(--danger-fill);
+  color: var(--danger);
+  border-color: rgba(255, 105, 97, 0.3);
+}
+.neural #search {
+  width: 240px;
+  padding-left: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%238d98ad' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='6' cy='6' r='4.6'/%3E%3Cpath d='M9.6 9.6l3.2 3.2'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: 11px center;
+}
+
+/* ───────── 右侧面板：浮于网络之上的厚材质 ───────── */
+.neural:is(
+    [data-pane='log'],
+    [data-pane='card'],
+    [data-pane='chat'],
+    [data-pane='bots'],
+    [data-pane='memory']
+  )
+  .side,
+.neural[data-pane='search'] #searchResults {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  z-index: 4;
+  top: 76px;
+  right: 14px;
+  bottom: 12px;
+  width: min(420px, 46%);
+  margin: 0;
+  padding: 0;
+  background: var(--mat-thick);
+  -webkit-backdrop-filter: var(--blur-lg);
+  backdrop-filter: var(--blur-lg);
+  border: 0.5px solid var(--edge);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  animation: panelIn 420ms var(--ease) both;
+}
+.neural[data-pane='chat'] .side {
+  width: min(640px, 56%);
+}
+.neural[data-pane='search'] #searchResults {
+  padding: 10px;
+  gap: 6px;
+  overflow: auto;
+}
+.neural.leftPane[data-pane='card'] .side {
+  animation-name: panelInLeft;
+}
+/* 从右侧进入；靠左的卡片从左侧进入，保持路径对称。 */
+@keyframes panelIn {
+  from {
+    opacity: 0;
+    transform: translateX(18px) scale(0.985);
+    filter: blur(6px);
+  }
+}
+@keyframes panelInLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-18px) scale(0.985);
+    filter: blur(6px);
+  }
+}
+.neural .side .bar {
+  min-height: 52px;
+  padding: 10px 12px 10px 18px;
+  background: transparent;
+  border-bottom: 0.5px solid var(--sep);
+}
+.neural .side .bar i {
+  display: none;
+}
+.neural .side .bar strong {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+}
+.neural #closePane {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--label-2);
+}
+.neural #closePane:hover {
+  background: var(--fill-hover);
+  color: var(--label);
+}
+.neural #exit {
+  font-size: 12.5px;
+  padding: 4px 10px;
+}
+.neural:is([data-pane='chat'], [data-pane='bots'], [data-pane='memory']) :is(#feed, #exit) {
+  display: none;
+}
+.neural:is([data-pane='chat'], [data-pane='bots'], [data-pane='memory']) #neuralTools {
+  display: none;
+}
+
+/* 动态与任务卡片 */
+.neural #feed {
+  padding: 4px 18px 18px;
+  font-size: 13.5px;
+}
+.neural #feed article {
+  padding: 14px 0;
+  border-bottom: 0.5px solid var(--sep);
+}
+.neural #feed article:last-child {
+  border-bottom: 0;
+}
+.neural #feed article h3 {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+.neural #feed article p {
+  color: var(--label-2);
+  line-height: 1.6;
+}
+.neural #feed article small {
+  color: var(--label-3);
+  font-size: 12px;
+}
+.neural #feed article .row {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.neural #feed article button {
+  font-size: 12.5px;
+  padding: 5px 11px;
+}
+.neural #feed details summary {
+  cursor: pointer;
+  color: var(--label-2);
+}
+.tag {
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  letter-spacing: 0.01em;
+  background: var(--fill);
+  color: var(--label-2);
+}
+.tag.green {
+  background: rgba(94, 224, 193, 0.15);
+  color: var(--accent);
+}
+.tag.amber {
+  background: rgba(255, 178, 74, 0.16);
+  color: #ffc875;
+}
+.tag.blue {
+  background: rgba(100, 170, 255, 0.16);
+  color: #9cc7ff;
+}
+.code,
+time {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--label-3);
+}
+.neural .taskResult {
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+}
+.neural .taskResult:hover,
+.neural .taskResult.selected {
+  background: var(--fill);
+}
+
+/* ───────── 底部输入区 ───────── */
+.neural footer {
+  padding: 0 20px 16px;
+}
+.neural #composer {
+  background: var(--mat-regular);
+  border: 0.5px solid var(--edge);
+  border-radius: var(--r-xl);
+  padding: 8px 8px 8px 10px;
+  gap: 8px;
+  align-items: flex-end;
+  min-height: 50px;
+  box-shadow: var(--shadow-md);
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+.neural #composer:focus-within {
+  border-color: rgba(94, 224, 193, 0.45);
+  box-shadow:
+    var(--shadow-md),
+    0 0 0 3px rgba(94, 224, 193, 0.14);
+}
+.neural #composer.dropping {
+  border-color: var(--accent);
+  background: rgba(30, 60, 54, 0.7);
+}
+.neural #mode {
+  height: 32px;
+  background-color: var(--fill);
+  color: var(--label);
+  font-weight: 500;
+  border-radius: var(--r-md);
+}
+.neural #text {
+  font-size: 14px;
+  line-height: 20px;
+  padding: 6px 4px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 220px;
+  overflow-y: auto;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.neural #send {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: var(--r-md);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+#chatStop {
+  height: 32px;
+  border-radius: var(--r-md);
+  background: var(--danger-fill);
+  color: var(--danger);
+}
+.neural #options {
+  margin-top: 10px;
+  gap: 8px;
+  color: var(--label-2);
+  font-size: 12.5px;
+}
+.neural #options select,
+.neural #goalOwner select {
+  background-color: var(--fill);
+  color: var(--label);
+  height: 30px;
+}
+.neural #hint {
+  color: var(--label-3);
+  font-size: 12px;
+}
+#attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+#attachments[hidden] {
+  display: none;
+}
+#attachments .pending {
+  position: relative;
+  display: flex;
+  align-items: center;
+  background: var(--mat-regular);
+  border: 0.5px solid var(--edge);
+  border-radius: var(--r-md);
+  padding: 4px;
+  font-size: 12px;
+  animation: chipIn 280ms var(--ease) both;
+}
+@keyframes chipIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+#attachments .pending img {
+  height: 56px;
+  max-width: 120px;
+  border-radius: 7px;
+  object-fit: cover;
+  display: block;
+}
+#attachments .pending span {
+  padding: 0 8px;
+}
+#attachments .remove {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 1;
+  background: #3b4457;
+  color: var(--label);
+  border: 0.5px solid var(--edge);
+}
+
+/* ───────── 项目讨论 ───────── */
+#discussion {
+  display: none;
+}
+.neural[data-pane='chat'] #discussion {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.chatHead {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 0.5px solid var(--sep);
+}
+.chatHead select,
+.chatHead button {
+  height: 28px;
+  font-size: 12.5px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background-color: var(--fill);
+}
+#chatLog {
+  flex: 1;
+  overflow: auto;
+  padding: 18px 20px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  overflow-wrap: anywhere;
+}
+.chatEmpty {
+  margin: auto;
+  max-width: 320px;
+  text-align: center;
+  color: var(--label-2);
+  display: grid;
+  gap: 8px;
+  line-height: 1.6;
+}
+.chatEmpty strong {
+  color: var(--label);
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.msg {
+  display: grid;
+  gap: 6px;
+  max-width: 100%;
+}
+.msg.user {
+  align-self: flex-end;
+  justify-items: end;
+  max-width: 82%;
+}
+.msg.user .msgBody {
+  background: #1d6b5b;
+  color: #f2fffb;
+  padding: 8px 13px;
+  border-radius: 18px 18px 6px 18px;
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+.msg.assistant .msgBody {
+  font-size: 14px;
+  line-height: 1.72;
+  color: var(--label);
+}
+.msgBody > * + * {
+  margin-top: 10px;
+}
+.msgBody :is(h3, h4, h5, h6) {
+  font-size: 15px;
+  font-weight: 650;
+  margin-top: 16px;
+}
+.msgBody :is(ul, ol) {
+  margin: 6px 0;
+  padding-left: 22px;
+}
+.msgBody li + li {
+  margin-top: 4px;
+}
+.msgBody strong {
+  font-weight: 650;
+}
+.msgBody code {
+  font: 12.5px var(--mono);
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+.msgBody pre {
+  background: rgba(0, 0, 0, 0.32);
+  border: 0.5px solid var(--sep);
+  border-radius: var(--r-md);
+  padding: 11px 13px;
+  overflow: auto;
+}
+.msgBody pre code {
+  background: none;
+  padding: 0;
+  white-space: pre;
+  line-height: 1.55;
+}
+.msgBody .link {
+  color: #8fc8ff;
+}
+.thinking {
+  color: var(--label-3);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+.msgMeta {
+  font-size: 11.5px;
+  color: var(--label-3);
+}
+.msgError {
+  font-size: 13px;
+  color: var(--danger);
+  background: var(--danger-fill);
+  border-radius: var(--r-md);
+  padding: 8px 11px;
+}
+.msgSteps {
+  font-size: 12px;
+  color: var(--label-3);
+}
+.msgSteps summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.msgSteps code {
+  display: block;
+  font: 11.5px var(--mono);
+  margin-top: 3px;
+  color: var(--label-2);
+}
+.msgFiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.msgFiles img {
+  max-width: 240px;
+  max-height: 170px;
+  border-radius: 14px;
+  object-fit: cover;
+  display: block;
+  border: 0.5px solid var(--edge);
+}
+.fileChip {
+  font-size: 12px;
+  background: var(--fill);
+  padding: 5px 10px;
+  border-radius: var(--r-md);
+}
+
+/* ───────── 领域 Bot、项目记忆 ───────── */
+.neural:is([data-pane='bots'], [data-pane='memory']) #bot {
+  display: block;
+  overflow: auto;
+  border: none;
+  padding: 16px 18px 20px;
+}
+.neural #bot > div > h3 {
+  display: none;
+}
+.neural #bot p.hint {
+  color: var(--label-2);
+  font-size: 13px;
+  margin: 0 0 14px;
+}
+.neural #bot h4 {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--label-3);
+  margin: 20px 0 8px;
+}
+.neural #bot button {
+  width: auto;
+  margin: 0;
+  font-size: 12.5px;
+  text-align: center;
+}
+.neural #bot button.ghost {
+  width: 100%;
+  height: 36px;
+  margin-top: 6px;
+  background: transparent;
+  border: 0.5px dashed rgba(255, 255, 255, 0.22);
+  color: var(--label-2);
+}
+.neural #bot button.ghost:hover {
+  background: var(--fill);
+  color: var(--label);
+}
+/* 分组列表：圆角组内的行，与系统设置一致。 */
+.botCard,
+.memItem {
+  background: rgba(255, 255, 255, 0.045);
+  border: 0.5px solid var(--sep);
+  border-radius: var(--r-lg);
+}
+.botCard {
+  padding: 13px 14px;
+  margin-bottom: 8px;
+  display: grid;
+  gap: 8px;
+}
+.botCard.off {
+  opacity: 0.6;
+}
+.botCard p {
+  margin: 0 !important;
+  font-size: 13px !important;
+  color: var(--label-2);
+}
+.botHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.neural #bot .botHead strong {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+}
+.botActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.botActions button {
+  padding: 4px 10px;
+}
+/* 系统样式开关 */
+.neural #bot :is(.botHead, .memToggles) input[type='checkbox'] {
+  appearance: none;
+  width: 38px;
+  min-width: 38px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 11px;
+  background: rgba(120, 128, 150, 0.38);
+  position: relative;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 200ms ease;
+}
+.neural #bot :is(.botHead, .memToggles) input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+  transition: transform 260ms var(--ease);
+}
+.neural #bot :is(.botHead, .memToggles) input:checked {
+  background: #34c79f;
+}
+.neural #bot :is(.botHead, .memToggles) input:checked::after {
+  transform: translateX(16px);
+}
+.memAdd {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.neural #bot .memAdd input,
+.neural #bot #memoryControls > input[type='search'] {
+  flex: 1;
+  width: 100%;
+  margin: 0;
+  height: 34px;
+  border-radius: var(--r-md);
+}
+.memList {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 18px;
+}
+.memItem {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 10px;
+  padding: 10px 12px;
+}
+.memText {
+  display: flex;
+  gap: 6px;
+  font-size: 13.5px;
+}
+.neural #bot .memText input {
+  flex: 1;
+  margin: 0;
+}
+.memItem small {
+  grid-column: 1;
+  color: var(--label-3);
+  font-size: 11.5px;
+}
+.memTools {
+  grid-row: 1 / 3;
+  grid-column: 2;
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.memItem:hover .memTools,
+.memTools:focus-within {
+  opacity: 1;
+}
+.neural #bot .memTools button {
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--label-2);
+}
+.neural #bot .memTools button:hover {
+  background: var(--fill);
+  color: var(--label);
+}
+.memToggles {
+  display: grid;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 0.5px solid var(--sep);
+  font-size: 13px;
+  color: var(--label);
+}
+.memToggles label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-direction: row-reverse;
+  gap: 10px;
+}
+
+/* ───────── 对话框：带暗幕的厚材质 ───────── */
+dialog {
+  background: var(--mat-thick);
+  -webkit-backdrop-filter: var(--blur-lg);
+  backdrop-filter: var(--blur-lg);
+  color: var(--label);
+  border: 0.5px solid var(--edge);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-lg);
+  padding: 22px 24px;
+}
+dialog[open] {
+  animation: sheetIn 340ms var(--ease) both;
+}
+@keyframes sheetIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+    filter: blur(4px);
+  }
+}
+dialog::backdrop {
+  background: rgba(4, 7, 12, 0.42);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: fadeIn 260ms ease both;
+}
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+}
+dialog h2 {
+  font-size: 20px;
+  font-weight: 700;
+  max-width: none;
+}
+dialog h3 {
+  font-size: 16px;
+  font-weight: 650;
+}
+dialog p {
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.form {
+  gap: 14px;
+}
+.form label {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--label-2);
+}
+.form input,
+.form textarea,
+.form select {
+  font-size: 13.5px;
+  color: var(--label);
+  border-radius: var(--r-sm);
+}
+.form select {
+  height: 34px;
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 0.5px solid var(--edge);
+}
+.form .row {
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.form .row button {
+  min-width: 76px;
+  height: 32px;
+}
+#editError,
+#domainError,
+#queueError,
+#modelError {
+  color: var(--danger);
+}
+
+/* 设置 */
+#preferences {
+  width: min(92%, 600px);
+  max-height: 84vh;
+}
+#preferences > .row:first-child {
+  margin-bottom: 4px;
+}
+#preferences h3 {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--label-3);
+  margin: 22px 0 8px;
+}
+#preferences .row:has(> h3) h3 {
+  margin: 0;
+}
+#preferences .row:has(> h3) {
+  margin: 22px 0 8px;
+}
+#preferences .prefLine {
+  background: rgba(255, 255, 255, 0.045);
+  border: 0.5px solid var(--sep);
+  border-radius: var(--r-lg);
+  padding: 10px 12px;
+  align-items: center;
+}
+#preferences .prefLine label {
+  font-size: 13.5px;
+  color: var(--label);
+}
+#preferences p:empty {
+  display: none;
+}
+#accountText:not(:empty) {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--label-2);
+}
+#usageSummary {
+  font-size: 13px;
+}
+.usageTurns article {
+  padding: 10px 0;
+  border-bottom: 0.5px solid var(--sep);
+}
+.usageTurns article strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.usageTurns article p,
+.usageTurns article small {
+  color: var(--label-2);
+  font-size: 12.5px;
+}
+
+/* ───────── 提示：底部 HUD 胶囊，从下方升起 ───────── */
+#toast {
+  top: auto;
+  bottom: 118px;
+  left: calc(50% + 109px);
+  transform: translateX(-50%);
+  background: rgba(34, 40, 52, 0.86);
+  -webkit-backdrop-filter: var(--blur-md);
+  backdrop-filter: var(--blur-md);
+  border: 0.5px solid var(--edge);
+  color: var(--label);
+  border-radius: 999px;
+  padding: 9px 18px;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--shadow-md);
+  animation: toastIn 380ms var(--ease) both;
+}
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px) scale(0.96);
+  }
+}
+#progress {
+  background: var(--mat-thick);
+  -webkit-backdrop-filter: var(--blur-lg);
+  backdrop-filter: var(--blur-lg);
+  border: 0.5px solid var(--edge);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  color: var(--label);
+}
+
+/* ───────── 辅助功能 ───────── */
+@media (prefers-reduced-motion: reduce) {
+  .neural .side,
+  .neural[data-pane='search'] #searchResults,
+  dialog[open],
+  #toast,
+  #attachments .pending {
+    animation: fadeIn 180ms ease both !important;
+  }
+  button:active:not(:disabled) {
+    transform: none;
+  }
+  .neural #bot :is(.botHead, .memToggles) input[type='checkbox']::after {
+    transition: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .neural aside {
+    background: #12151c;
+    backdrop-filter: none;
+  }
+  .neural .side,
+  .neural[data-pane='search'] #searchResults,
+  dialog,
+  #toast,
+  #progress,
+  .neural #composer,
+  .neural .top button,
+  .neural #search {
+    background-color: #1a1f2a;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --edge: rgba(255, 255, 255, 0.4);
+    --sep: rgba(255, 255, 255, 0.24);
+    --label-2: rgba(240, 244, 252, 0.85);
+    --label-3: rgba(240, 244, 252, 0.65);
+  }
+}
+/* 长代码在气泡内横向滚动，不撑宽面板。 */
+.msg {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.msg > *,
+.msgBody pre {
+  min-width: 0;
+  max-width: 100%;
+}
+/* 隐藏式标题栏：不画额外的标题条。 */
+body > header {
+  background: transparent;
+  border-bottom: 0;
+}
+body > header #versions {
+  background: transparent;
+  color: var(--label-3);
+  font-size: 12px;
+}
+body > header #versions:hover {
+  background: var(--fill);
+  color: var(--label-2);
+}
+/* 前置任务多选：完整显示两行，与其它控件同高对齐。 */
+.neural #options #depends {
+  height: 56px;
+  min-width: 220px;
+  padding: 4px;
+  border-radius: var(--r-md);
+  background: var(--fill);
+  border: 0.5px solid var(--edge);
+  font-size: 12.5px;
+}
+.neural #options #depends option {
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+.neural #options #depends option:checked {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.neural #options {
+  align-items: center;
+}
+
+/* 侧栏用量：今天 / 本项目 / 全部项目 */
+.neural #netUsage {
+  display: none;
+}
+#usageBox {
+  display: grid;
+  gap: 2px;
+  margin: 10px 6px 8px;
+  padding: 12px 0 10px;
+  border-top: 0.5px solid var(--sep);
+  border-bottom: 0.5px solid var(--sep);
+}
+#usageBox:empty {
+  display: none;
+}
+#usageBox .usageHead {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--label-3);
+  margin-bottom: 4px;
+}
+#usageBox .usageRow {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--label-2);
+  padding: 2px 0;
+}
+#usageBox .usageRow strong {
+  font-weight: 600;
+  color: var(--label);
+  font-variant-numeric: tabular-nums;
+}
+#usageBox .usageRow small {
+  min-width: 42px;
+  text-align: right;
+  color: var(--label-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+#usageBox .usageRow.main strong {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+#usageBox .usageRow.main {
+  margin-bottom: 4px;
+}

@@ -318,6 +318,22 @@ impl App {
             Some("claude") if accounts::claude::enabled() => {
                 Some(format!("claude:{}", accounts::claude::pin(&self.root)))
             }
+            Some("codex")
+                if accounts::dispatch::uses_cli(&self.root)
+                    && matches!(cmd, "ask" | "reviseQuestion") =>
+            {
+                let value = if preview {
+                    v["cliIdentity"].as_str()
+                } else {
+                    self.pending.cli_identity(v)
+                };
+                Some(
+                    value
+                        .filter(|s| s.starts_with("cli:"))
+                        .ok_or(accounts::dispatch::CLI_LOGIN)?
+                        .to_owned(),
+                )
+            }
             Some("codex") => accounts::dispatch::pin(&self.root),
             _ => None,
         };
@@ -597,16 +613,31 @@ fn main() -> Result<()> {
         let listener = listener.try_clone()?;
         let token = token.clone();
         let epoch = app.epoch;
+        let root = app.root.clone();
+        let owner = app.owner.clone();
         thread::spawn(move || {
             for s in listener.incoming().flatten() {
                 let mut s = s;
                 let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
                 let _ = s.set_write_timeout(Some(Duration::from_millis(200)));
-                if let Ok(v) = frame(&mut s)
+                if let Ok(mut v) = frame(&mut s)
                     && v["token"] == token
                     && v["version"] == 1
                     && v["epoch"] == epoch
                 {
+                    // 不接受客户端自行声明的账号。确认票在数据库写者内绑定身份，
+                    // 派发时在实际发送进程中重新读取并核对同一账号。
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.remove("cliIdentity");
+                    }
+                    if v["preview"] == owner
+                        && accounts::dispatch::uses_cli(&root)
+                        && ((v["cmd"] == "ask" && v["body"]["provider"] == "codex")
+                            || v["cmd"] == "reviseQuestion")
+                        && let Ok(identity) = accounts::cli_identity()
+                    {
+                        v["cliIdentity"] = json!(identity);
+                    }
                     let _ = tx.try_send((s, v));
                 }
             }
@@ -954,7 +985,7 @@ mod recovery_tests {
             assert_eq!(
                 app.db
                     .query_row("pragma user_version", [], |r| r.get::<_, i64>(0))?,
-                4
+                5
             );
             for project in &projects {
                 let state = app.call(&json!({"cmd":"read","project":project,"body":{}}))?;

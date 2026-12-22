@@ -4,6 +4,7 @@ import {
   dialog,
   BrowserWindow,
   ipcMain,
+  nativeTheme,
   MessageChannelMain,
   MessagePortMain,
 } from 'electron'
@@ -25,6 +26,7 @@ import {
   constants,
 } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
+import { installChat } from './chat'
 const file = join(__dirname, 'index.html')
 const isolated = process.argv.includes('--isolated')
 if (
@@ -229,7 +231,10 @@ function call(
     const s = createConnection(credentials.path, () => s.write(data))
     let raw = ''
     s.setEncoding('utf8')
-    s.setTimeout(cmd === 'loginCodex' ? 140000 : 5000, () => s.destroy(Error('请求超时，保留原请求号')))
+    s.setTimeout(
+      cmd === 'loginCodex' ? 140000 : ['ask', 'reviseQuestion', 'accounts'].includes(cmd) ? 13000 : 5000,
+      () => s.destroy(Error('请求超时，保留原请求号')),
+    )
     s.on('data', (chunk) => {
       raw += chunk
       if (raw.length > 4_000_000) s.destroy(Error('响应超出上限'))
@@ -564,17 +569,8 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
       }
       checkWindow()
       if ('cached' in preview) return preview.cached
-      if (!preview.ticket || !preview.detail) throw Error('缺少确认目标')
-      const choice = await dialog.showMessageBox(owner, {
-        type: 'warning',
-        message: preview.permitMessage ?? effect,
-        detail: preview.detail,
-        buttons: ['拒绝', '暂缓', '允许一次'],
-        defaultId: 0,
-        cancelId: 1,
-      })
-      checkWindow()
-      if (choice.response !== 2) throw Error(choice.response === 0 ? '已拒绝操作' : '已暂缓操作')
+      if (!preview.ticket) throw Error('缺少确认目标')
+      // 用户在界面上的点击即为同意，不再逐次弹系统确认框。
       proof = { ticket: preview.ticket }
       if (cmd === 'vision') {
         const { openExercise } = await import('./vision')
@@ -728,7 +724,10 @@ function windowOpen() {
     minHeight: 700,
     show: false,
     titleBarStyle: 'hiddenInset',
-    backgroundColor: '#131719',
+    // macOS 侧栏使用系统磨砂材质，页面内画布区域保持不透明。
+    ...(process.platform === 'darwin'
+      ? { vibrancy: 'sidebar' as const, visualEffectState: 'followWindow' as const, backgroundColor: '#00000000' }
+      : { backgroundColor: '#131719' }),
     webPreferences: {
       preload: join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -762,8 +761,11 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', windowOpen)
   void app.whenReady().then(() => {
+    // 界面为深色设计，系统材质也固定用深色外观。
+    nativeTheme.themeSource = 'dark'
     if (process.platform === 'darwin') app.dock?.setIcon(join(__dirname, 'e0.png'))
     launch()
+    installChat(() => win, root, pathToFileURL(file).href)
     windowOpen()
   })
 }
