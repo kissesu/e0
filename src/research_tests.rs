@@ -9,7 +9,7 @@ fn call(app: &mut App, p: &str, cmd: &str, b: V) -> Result<V> {
     app.call(&json!({"cmd":cmd,"project":p,"request":id(),"body":b}))
 }
 fn setup() -> Result<(Temp, App, String)> {
-    let dir = Temp(env::temp_dir().join(id()));
+    let dir = Temp(test_dir().join(id()));
     fs::create_dir(&dir.0)?;
     let mut app = App::open(dir.0.clone())?;
     let p = call(&mut app, "global", "project", json!({"name":"研究"}))?["id"]

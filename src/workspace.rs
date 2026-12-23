@@ -20,7 +20,11 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_within(dir, args, Duration::from_secs(10))
 }
 // 命令行参数优先于仓库配置。联网、钩子、监视、凭据和签名程序一律停用。
-fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
+pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
+    Ok(git_raw(dir, args, limit)?.trim().to_owned())
+}
+// 保留首尾空白，供检查差异内容使用。
+pub(crate) fn git_raw(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
     #[cfg(test)]
     GIT_CALLS.set(GIT_CALLS.get() + 1);
     let mut child = Command::new("/usr/bin/git")
@@ -91,7 +95,7 @@ fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
     if !status.success() {
         return Err(format!("Git {} 未成功，已保留现场", args[0]).into());
     }
-    Ok(String::from_utf8(raw)?.trim().to_owned())
+    Ok(String::from_utf8(raw)?)
 }
 fn confirm_group_exit(mut probe: impl FnMut() -> std::io::Result<()>) -> Result<()> {
     // 主进程回收后，辅助进程可能仍在退出。仅组仍存在时短暂等待。
@@ -119,6 +123,15 @@ pub(crate) fn clean(dir: &Path) -> Result<()> {
         .is_empty()
     {
         return Err("存在独有内容或目录变化，保留工作区".into());
+    }
+    Ok(())
+}
+// 依赖目录等被忽略的文件不进入候选，复核和合入时不要求清空。回收仍逐项核对。
+pub(crate) fn settled(dir: &Path) -> Result<()> {
+    if dir.is_symlink()
+        || !git(dir, &["status", "--porcelain", "--untracked-files=all"])?.is_empty()
+    {
+        return Err("工作树有尚未归集的改动".into());
     }
     Ok(())
 }
@@ -616,7 +629,7 @@ fn g1_hold_and_conflict() -> Result<()> {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    let dir = env::temp_dir().join(format!("e0-g1-{}", id()));
+    let dir = test_dir().join(format!("e0-g1-{}", id()));
     fs::create_dir(&dir)?;
     let _guard = Fixture(dir.clone());
     fs::create_dir(dir.join("worker"))?;

@@ -631,7 +631,7 @@ mod replay_tests {
     }
     #[test]
     fn v16() -> Result<()> {
-        let dir = Temp(env::temp_dir().join(id()));
+        let dir = Temp(test_dir().join(id()));
         fs::create_dir(&dir.0)?;
         let mut app = App::open(dir.0.clone())?;
         let mut call = |p: &str, cmd: &str, b: V| {
@@ -725,7 +725,7 @@ mod replay_tests {
     }
     #[test]
     fn replay_after_disconnect() -> Result<()> {
-        let dir = Temp(env::temp_dir().join(id()));
+        let dir = Temp(test_dir().join(id()));
         fs::create_dir(&dir.0)?;
         let mut app = App::open(dir.0.clone())?;
         let create =
@@ -781,7 +781,7 @@ mod replay_tests {
 
     #[test]
     fn hidden_batches_and_revocation() -> Result<()> {
-        let dir = Temp(env::temp_dir().join(id()));
+        let dir = Temp(test_dir().join(id()));
         fs::create_dir(&dir.0)?;
         let mut app = App::open(dir.0.clone())?;
         let create =

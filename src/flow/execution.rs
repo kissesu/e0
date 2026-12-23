@@ -1,7 +1,12 @@
 use super::*;
 use workspace::git;
+use workspace::managed::Stopped;
 
-pub const RULE: &str = "仅在独占临时工作树向确认的根目录普通文本追加一次，执行器禁止合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收";
+pub const RULE: &str = "执行器在独占工作树内完成任务，只禁止改动 macOS 系统级文件和配置，其余操作不逐项询问。e0 归集候选，执行器不合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收";
+// 旧版内置规则只允许追加一段文字。打开旧实例时换成现行规则。
+pub const PRIOR: &str = "仅在独占临时工作树向确认的根目录普通文本追加一次，执行器禁止合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收";
+// 单次执行的最长时间，按完整的安装、构建和测试预留。到期后可在原工作树继续。
+const RUN: i64 = 4 * 3_600_000;
 
 // 从当前授权视图重建，确认后每次派发及写入都比对来源与控制代次。
 pub(super) fn brief(db: &Db, p: &str, t: &str, rev: i64, cite: &V) -> Result<String> {
@@ -76,23 +81,17 @@ pub(crate) fn inputs(db: &Db, root: &Path, p: &str, b: &V, mut base: String) -> 
     Ok(parts)
 }
 
+// 范围是说明文字，可以留空，长度只在建卡时限制。执行、登记候选和复核都原样使用，不另设上限。
+pub(super) fn scope(v: &V) -> Result<&str> {
+    Ok(v["scope"].as_str().ok_or("缺范围")?)
+}
+
 pub fn plan(db: &Db, root: &Path, p: &str, b: &V) -> Result<V> {
     policy::require(db)?;
     if !db.prepare("select 1 from policy where policy_id='ordinary' and revision=1 and enabled=1 and integrity=?")?.exists([hash(RULE)])? {return Err("缺少普通任务执行策略，请核对策略或使用新建隔离实例".into())}
     let t = field(b, "id", 64)?;
     let a = field(b, "attempt", 64)?;
     let (title,scope,acceptance,base):(String,String,String,String)=db.query_row("select title,r.scope,acceptance,w.base_ref from operation o join attempt a using(attempt_id) join revision r using(project_id,task_id,revision) join workspace w using(project_id,attempt_id) where o.project=? and o.task=? and o.attempt_id=? and a.revision=? and o.stage='workspace' and w.state='active'",params![p,t,a,b["rev"].as_i64()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    if scope.len() > 255
-        || scope.starts_with(['.', '-'])
-        || !scope
-            .bytes()
-            .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v))
-        || !(scope.ends_with(".txt") || scope.ends_with(".md"))
-    {
-        return Err(
-            "范围须为仓库根目录已有的单个 .txt 或 .md 文件（英文、数字、点、横线或下划线）".into(),
-        );
-    }
     let profile:V=db.query_row("select provider,model from profile where project=?",[p],|r|Ok(json!({"provider":r.get::<_,Option<String>>(0)?,"model":r.get::<_,Option<String>>(1)?})))?;
     let choice = if b.get("provider").is_some() || b.get("model").is_some() {
         b
@@ -101,14 +100,55 @@ pub fn plan(db: &Db, root: &Path, p: &str, b: &V) -> Result<V> {
     };
     let (provider, model) =
         analysis::selection(choice).map_err(|_| "请设置项目模型或指定单卡执行模型")?;
-    let prompt = format!(
-        "仅调用一次 append_text，向 {scope} 追加文字，然后给出终稿。任务：{title}\n验收：{acceptance}"
-    );
+    let shown = if scope.is_empty() {
+        "未填写，按任务说明判断"
+    } else {
+        &scope
+    };
+    let mut prompt = format!("任务：{title}\n范围：{shown}\n验收：{acceptance}");
+    if accepted(db, a)?.is_some() {
+        prompt.push_str("\n上次执行中断，工作树保留了当时的改动。先核对现状，再继续完成。");
+    }
     let pieces = inputs(db, root, p, b, prompt)?;
     let prompt = session::prompt(&pieces)?;
     Ok(
         json!({"pieces":pieces,"id":t,"rev":b["rev"],"provider":provider,"model":model,"prompt":prompt,"scope":scope,"base":base}),
     )
+}
+
+// 最近一次被供应商接收的回合。有记录时工作树可能留有改动。
+// 其他流的分片不是 JSON，先按流筛选再取字段。
+fn accepted(db: &Db, attempt: &str) -> Result<Option<(String, String, Option<String>)>> {
+    Ok(db
+        .query_row(
+            "select b.provider,b.requested,json_extract(c.content_ref,'$.thread')
+             from session s join model b using(binding_id) join turn t using(session_id) join chunk c using(turn_id)
+             where s.attempt_id=? and case when c.stream_id='facts' then json_extract(c.content_ref,'$.kind') end='accepted'
+             order by c.rowid desc limit 1",
+            [attempt],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+// 本人这次启动执行，把未撤销的租约和预留续到当前控制代次。
+fn renew(db: &Db, j: &Job) -> Result<()> {
+    let until = now() + RUN;
+    let lease = db.execute(
+        "update lease set expires_at=max(expires_at,?1) where attempt_id=?2 and project_id=?3 and revoked_at is null",
+        params![until, j.a, j.p],
+    )?;
+    let reservation = db.execute(
+        "update reservation set expires_at=max(expires_at,?1) where attempt_id=?2 and project_id=?3",
+        params![until, j.a, j.p],
+    )?;
+    if (lease, reservation) != (1, 1) {
+        return Err("租约或预留已失效，可取消后重开".into());
+    }
+    db.execute(
+        "update attempt set control_rev=? where attempt_id=? and state='running'",
+        params![control(db, &j.p)?.0, j.a],
+    )?;
+    Ok(())
 }
 
 pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str) -> Result<V> {
@@ -122,6 +162,9 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
     {
         return Err("缺隔离工作树或已有写者".into());
     }
+    // 系统保护不可用时留在原处，修复后重新执行。没有放行入口。
+    guard::ready(&[&root.join(&j.a).join("worker")])?;
+    renew(db, &j)?;
     if let Some(reason) = e3::blocked(
         db,
         root,
@@ -243,7 +286,6 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     storage::configure(&db)?;
     db.execute_batch(include_str!("../../schema/delivery.sql"))?;
     let v = binding(&db, j)?;
-    let name = field(&v, "scope", 255)?;
     let owned = root.join(&j.a);
     let worker = owned.join("worker");
     let repo = j.repository.as_ref().ok_or("缺仓库")?;
@@ -263,7 +305,6 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     let verify = || -> Result<()> {
         check(&db)?;
         if workspace::repository::exclusive(root, field(repo, "path", 1024)?)? != *repo
-            || git(&worker, &["rev-parse", "HEAD"])? != j.base
             || git(&worker, &["rev-parse", "--git-common-dir"])?
                 != format!("{}/.git", field(repo, "path", 1024)?)
         {
@@ -272,29 +313,32 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
         check(&db)
     };
     verify()?;
-    workspace::clean(&worker)?;
-    if git(&worker, &["ls-tree", &j.base, "--", name])?.split_once('\t')
-        != Some((
-            format!(
-                "100644 blob {}",
-                git(&worker, &["hash-object", "--no-filters", "--", name])?
-            )
-            .as_str(),
-            name,
-        ))
-    {
-        return Err("目标文件与基线不符".into());
+    // 续接时保留上次的改动和提交，首次执行必须从干净基线开始。
+    let provider = field(&v, "provider", 20)?;
+    let model = field(&v, "model", 120)?;
+    let last = accepted(&db, &j.a)?;
+    if last.is_some() {
+        git(&worker, &["merge-base", "--is-ancestor", &j.base, "HEAD"])?;
+    } else if git(&worker, &["rev-parse", "HEAD"])? != j.base {
+        return Err("基线变化".into());
+    } else {
+        workspace::clean(&worker)?;
     }
+    // 换了供应商或模型时从新会话开始，工作树保持不变。
+    let resume = last
+        .filter(|v| v.0 == provider && v.1 == model)
+        .and_then(|v| v.2);
     let turn = ManagedTurn {
         root,
-        file: Some(name),
+        native: true,
+        resume: resume.as_deref(),
         project: &j.p,
         session: field(&v, "session", 64)?,
         message: field(&v, "message", 64)?,
         revision: 1,
         intent: field(&v, "intent", 64)?,
-        provider: field(&v, "provider", 20)?,
-        model: field(&v, "model", 120)?,
+        provider,
+        model,
         attempt: &j.a,
         writer: &j.writer,
         control: v["control"].as_i64().ok_or("缺控制代次")?,
@@ -303,48 +347,39 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     };
     turn.run(&db)?;
     verify()?;
-    let expected:String=db.query_row("select json_extract(content_ref,'$.fileDigest') from chunk where turn_id=? and json_extract(content_ref,'$.kind')='final' and json_extract(content_ref,'$.writer')=?",params![turn.message,j.writer],|r|r.get(0))?;
-    let validate = || -> Result<()> {
-        check(&db)?;
-        let file = worker.join(name);
-        let meta = file.symlink_metadata()?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.len() > 70000
-            || hash(fs::read(file)?) != expected
-            || fs::read_to_string(owned.join("managed-writer"))? != j.writer
-        {
-            return Err("工具写入已变化".into());
-        }
-        Ok(())
-    };
-    validate()?;
-    git(&worker, &["add", "--", name])?;
+    let writer = || workspace::managed::verify_writer(&owned, &j.a, &j.writer);
+    writer()?;
+    // 执行进程已全部退出，从工作树归集一份以原基线为父提交的候选。
+    let current = git(&worker, &["rev-parse", "HEAD"])?;
+    git(&worker, &["merge-base", "--is-ancestor", &j.base, &current])?;
+    workspace::git_within(&worker, &["add", "-A"], Duration::from_secs(60))?;
     check(&db)?;
     let tree = git(&worker, &["write-tree"])?;
-    if git(&worker, &["diff", "--name-only", &j.base, &tree])? != name
-        || git(&worker, &["ls-tree", &tree, "--", name])?
-            != format!(
-                "100644 blob {}\t{name}",
-                git(&worker, &["hash-object", "--no-filters", "--", name])?
-            )
+    let entries = git(
+        &worker,
+        &["ls-tree", "-r", "--format=%(objectmode) %(path)", &tree],
+    )?;
+    if let Some(other) = entries
+        .lines()
+        .find(|l| !l.starts_with("100644 ") && !l.starts_with("100755 "))
     {
-        return Err("候选越界".into());
+        return Err(Stopped(format!("候选含链接或子仓库，暂不能归集 · {other}")).into());
     }
-    validate()?;
+    if tree == git(&worker, &["rev-parse", &format!("{}^{{tree}}", j.base)])? {
+        return Err(Stopped("回合已结束，工作树没有可提交的改动".into()).into());
+    }
     let head = git(
         &worker,
-        &["commit-tree", &tree, "-p", &j.base, "-m", "受管文本候选"],
+        &["commit-tree", &tree, "-p", &j.base, "-m", "受管候选"],
     )?;
     verify()?;
-    validate()?;
     // 只移动本次工作树的分离 HEAD，保留候选可达性。
     git(
         &worker,
-        &["update-ref", "--no-deref", "HEAD", &head, &j.base],
+        &["update-ref", "--no-deref", "HEAD", &head, &current],
     )?;
-    workspace::clean(&worker)?;
-    validate()?;
+    workspace::settled(&worker)?;
+    writer()?;
     Ok(json!({"head":head,"writer":j.writer}))
 }
 pub(super) fn complete(db: &Db, j: &Job, r: &V) -> Result<()> {
@@ -353,14 +388,7 @@ pub(super) fn complete(db: &Db, j: &Job, r: &V) -> Result<()> {
     let c = id();
     db.execute(
         "insert into candidate values(?1,?2,?3,1,?4,?5,'ordinary',1,?6,0)",
-        params![
-            c,
-            j.p,
-            j.a,
-            j.base,
-            field(r, "head", 64)?,
-            field(&v, "scope", 255)?
-        ],
+        params![c, j.p, j.a, j.base, field(r, "head", 64)?, scope(&v)?],
     )?;
     db.execute(
         "update operation set candidate=? where attempt_id=?",

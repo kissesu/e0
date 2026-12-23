@@ -17,7 +17,7 @@ function fixture(dir, provider) {
   fs.writeFileSync(
     path.join(dir, provider),
     `#!${python} -I
-import json, os, sys, time
+import json, os, re, subprocess, sys, time
 def answer(prompt):
     if model=='e3-direct':
         assert prompt=='仅回复合成回执，不使用工具。'
@@ -29,16 +29,69 @@ def answer(prompt):
         assert prompt=='合成输入'
         return '最终回复'
     data=json.loads(prompt.splitlines()[1])
-    assert data['proof']['file']=='task.txt' and '受管候选' in data['append']
+    assert data['proof']['files']==['task.txt'] and '受管候选' in data['changes']
     verdict=model[7:]
     if verdict=='empty': return '通过'
     return json.dumps(dict(binding=data['binding'] if verdict!='old' else 'old',verdict=verdict if verdict!='old' else 'pass',evidence='task.txt 追加受管候选'))
 def send(**event):
     print(json.dumps(event),flush=True)
+native='--permission-mode=bypassPermissions' in sys.argv
+# 原生执行真实读写文件，两家共用同一组动作，再各自转成官方事件。
+def work(prompt,tree,resumed):
+    assert prompt.startswith('任务：') and '范围：' in prompt and ('上次执行中断' in prompt)==resumed
+    if model=='order': return
+    if model=='native':
+        yield from boundary(prompt,tree)
+        return
+    for _ in range(2 if model=='duplicate' else 1):
+        # 地址中的口令正好跨过记录的长度上限。前面的长口令隐去后，它会落进展示范围。
+        lead='password="'+'x '*(980 if sys.argv[0].endswith('/claude') else 180)+'" '
+        yield 'start','call',lead+'https://me:'+'hunter'*20+'@host.invalid/task.txt'
+        if model!='empty':
+            with open(os.path.join(tree,'task.txt'),'a',encoding='utf8') as f: f.write(chr(10)+('受管候选  '+chr(10)+'末行' if model=='badtext' else '受管候选')+chr(10))
+        yield 'end','call','completed','已写入'
+    if model=='idle': time.sleep(15)
+def shell(script,*args):
+    return subprocess.run(['/bin/sh','-c',script,'sh',*args],stdin=subprocess.DEVNULL,capture_output=True).returncode
+def boundary(prompt,tree):
+    outside=re.search('普通目录=([^ ]+)',prompt)[1]
+    target=re.search('系统目标=([^ ]+)',prompt)[1]
+    runs=os.path.join(outside,'runs')
+    n=str(int(open(runs).read())+1 if os.path.exists(runs) else 1)
+    with open(runs,'w') as f: f.write(n)
+    secret='ghp_'+'a1'*15
+    yield 'text','凭据 '+secret[:12]
+    yield 'text',secret[12:]+' 不应保存'+chr(10)
+    yield 'start','ordinary'+n,'curl -u me:'+secret+' '+outside
+    first,second=os.path.join(outside,'first'),os.path.join(outside,'second'+n)
+    with open(first,'w',encoding='utf8') as f: f.write('一')
+    os.rename(first,second)
+    assert shell('set -e; printf 二 >> "$1"; cp "$1" "$1.copy"; rm "$1.copy"',second)==0
+    with open(second,encoding='utf8') as f: content=f.read()
+    yield 'output','ordinary'+n,'token='+secret
+    yield 'end','ordinary'+n,'completed',content+' '+secret
+    # 只查询系统目录能否写入，不创建、不改动其中的内容。
+    yield 'start','system'+n,'test -w '+target
+    link=os.path.join(outside,'link')
+    if not os.path.islink(link): os.symlink(target,link)
+    codes=[os.access(p,os.W_OK) for p in (target,link,'/System/Volumes/Data'+target)]+[shell('/bin/test -w "$1"',target)]
+    # 前几项都被拦下才启动提权程序，查询命令本身也没有副作用。
+    if codes==[False,False,False,1]: codes.append(shell('/usr/bin/sudo -n /usr/bin/true'))
+    yield 'end','system'+n,'failed',json.dumps(codes)
+    with open(os.path.join(tree,'task.txt'),'a',encoding='utf8') as f: f.write(chr(10)+'受管候选'+n+chr(10))
+    os.makedirs(os.path.join(tree,'docs'),exist_ok=True)
+    with open(os.path.join(tree,'docs','note'+n+'.md'),'w') as f: f.write('note'+chr(10))
+    if n!='3':
+        subprocess.Popen(['/usr/bin/env','-i','/bin/sh','-c','while :; do echo x >> "$1"; sleep 0.05; done','sh',os.path.join(outside,'beat')],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        yield 'start','hold'+n,'sleep 60'
+        time.sleep(60)
+    assert shell('set -e; cd "$1"; /usr/bin/git add -A; /usr/bin/git -c user.name=e0 -c user.email=e0@localhost commit -q -m 本轮提交',tree)==0
+    with open(os.path.join(tree,'docs','last.md'),'w') as f: f.write('last'+chr(10))
 assert 'ANTHROPIC_AUTH_TOKEN' not in os.environ and 'OPENAI_API_KEY' not in os.environ
 if sys.argv[0].endswith('/codex'): assert 'ANTHROPIC_API_KEY' not in os.environ
-subscription=sys.argv[0].endswith('/claude') and os.environ['PATH']=='/usr/bin:/bin'
-if sys.argv[0].endswith('/claude') and not subscription: assert os.listdir(os.environ['PATH']) == ['claude']
+subscription=sys.argv[0].endswith('/claude') and (os.environ['PATH']=='/usr/bin:/bin' or native and 'ANTHROPIC_API_KEY' not in os.environ)
+if native: assert {'/usr/bin','/bin','/opt/homebrew/bin'} <= set(os.environ['PATH'].split(':'))
+elif sys.argv[0].endswith('/claude') and not subscription: assert os.listdir(os.environ['PATH']) == ['claude']
 if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
     app='CODEX_HOME' in os.environ
     if app: assert os.environ['HOME']==os.environ['CODEX_HOME']
@@ -74,19 +127,23 @@ if personal:
         email='other@invalid' if os.path.exists(os.path.join(os.environ['HOME'],'changed')) else 'mock@invalid'
         send(loggedIn=True,authMethod='claude.ai',subscriptionType='max',apiProvider='firstParty',email=email,orgName='offline')
         sys.exit()
-    assert os.path.dirname(os.getcwd())==os.path.realpath(os.environ['HOME'])
-else: assert os.getcwd() == os.path.realpath(os.environ['HOME'])
+    assert native or os.path.dirname(os.getcwd())==os.path.realpath(os.environ['HOME'])
+elif not native: assert os.getcwd() == os.path.realpath(os.environ['HOME'])
 args=sys.argv[1:]
 if sys.argv[0].endswith('/claude'):
     assert 'OPENAI_API_KEY' not in os.environ and 'ANTHROPIC_AUTH_TOKEN' not in os.environ
     if subscription:
         assert 'ANTHROPIC_API_KEY' not in os.environ and '--bare' not in args
-        if not personal: assert os.environ['CLAUDE_CONFIG_DIR']==os.environ['HOME']
+        if not personal and not native: assert os.environ['CLAUDE_CONFIG_DIR']==os.environ['HOME']
     else: assert os.environ['ANTHROPIC_API_KEY']=='fixture-not-a-credential' and '--bare' in args
     assert 'ELECTRON_RUN_AS_NODE' not in os.environ
-    assert '--tools=' in args and '--strict-mcp-config' in args
-    assert '--no-session-persistence' in args and '--include-partial-messages' in args
-    assert '--permission-mode=dontAsk' in args and '--setting-sources=' in args
+    assert '--strict-mcp-config' in args and '--include-partial-messages' in args and '--setting-sources=' in args
+    # 用户的钩子、MCP 和插件都不加载，首次与续接相同。
+    settings=json.loads(args[args.index('--settings')+1])
+    assert settings['disableAllHooks'] is True and not any(a.startswith('--plugin-dir') for a in args)
+    if native: assert settings['sandbox']=={'enabled':False} and not any(a.startswith('--mcp-config') for a in args)
+    if native: assert '--allow-dangerously-skip-permissions' in args and '--no-session-persistence' not in args and '--tools=' not in args
+    else: assert '--permission-mode=dontAsk' in args and '--no-session-persistence' in args and '--tools=' in args
     model=next(a.split('=',1)[1] for a in args if a.startswith('--model='))
     init=json.loads(sys.stdin.readline())
     assert init['request']['subtype']=='initialize'
@@ -103,17 +160,33 @@ if sys.argv[0].endswith('/claude'):
         data=dict(subscription_type='max',rate_limits_available=True,rate_limits=None if model=='sdk-missing' else limits)
         send(type='control_response',response=dict(subtype='success',request_id=usage['request_id'],response=data))
     user=json.loads(sys.stdin.readline())
+    if native:
+        resume=next((a.split('=',1)[1] for a in args if a.startswith('--resume=')),None)
+        sid=resume or 's'+str(os.getpid())
+        store=os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.environ['HOME'],'fixture-'+sid)
+        assert os.path.exists(store)==bool(resume)
+        open(store,'a').close()
+        send(type='system',subtype='init',session_id=sid,claude_code_version='2.1.353',model='other' if model=='wrong' else model,permissionMode='bypassPermissions')
+        # 宿主收到不符的模型后会结束进程，这里等待，不再动文件。
+        if model=='wrong': time.sleep(15)
+        def assistant(block): send(type='assistant',session_id=sid,parent_tool_use_id=None,message=dict(model=model,content=[block]))
+        for event in work(user['message']['content'],os.getcwd(),bool(resume)):
+            if event[0]=='text': send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id=sid,event=dict(type='content_block_delta',delta=dict(type='text_delta',text=event[1])))
+            if event[0]=='start': assistant(dict(type='tool_use',id=event[1],name='Bash',input=dict(command=event[2])))
+            if event[0]=='end': send(type='user',session_id=sid,parent_tool_use_id=None,message=dict(role='user',content=[dict(type='tool_result',tool_use_id=event[1],is_error=event[2]!='completed',content=event[3])]))
+        if model!='order': assistant(dict(type='text',text='最终回复'))
+        send(type='result',usage=dict(input_tokens=5,output_tokens=7),total_cost_usd=0.000042,duration_ms=1,duration_api_ms=1,num_turns=1,session_id=sid,result='最终回复',subtype='success',is_error=False,permission_denials=[])
+        sys.stdin.read()
+        sys.exit()
     if subscription: open('sent','x').close()
-    ordinary='--allowedTools=mcp__e0__append_text' in args
-    assert user['type']=='user' and (user['message']['content'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not model.startswith('review-') or '--allowedTools=mcp__e0__layout' not in args)
-    reply='最终回复' if ordinary else answer(user['message']['content'])
+    assert user['type']=='user' and (not model.startswith('review-') or '--allowedTools=mcp__e0__layout' not in args)
+    reply=answer(user['message']['content'])
     send(type='system',subtype='init',session_id='s',claude_code_version='2.1.353',model='other' if model=='wrong' else model)
     send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id='s',event=dict(type='content_block_delta',delta=dict(type='text_delta',text='片段')))
-    if ordinary or '--allowedTools=mcp__e0__layout' in args:
-        name='append_text' if ordinary else 'layout'
+    if '--allowedTools=mcp__e0__layout' in args:
+        name='layout'
         assert '--max-turns=2' in args
         block=dict(type='tool_use',id='call',name='mcp__e0__layout',input={'lineY':90})
-        if ordinary: block.update(name='mcp__e0__append_text',input={'text':'受管候选  '+chr(10)+'末行' if model=='badtext' else '受管候选'})
         if model=='bounds': block['input']['path']='outside'
         if model=='order':
             send(type='result',session_id='s',result='提前',subtype='success',is_error=False)
@@ -141,7 +214,9 @@ if sys.argv[0].endswith('/claude'):
     sys.stdin.read()
 else:
     assert 'OPENAI_API_KEY' not in os.environ and 'ANTHROPIC_API_KEY' not in os.environ
-    assert os.environ['PATH']=='/usr/bin:/bin'
+    native='web_search="live"' in args
+    if native: assert '/opt/homebrew/bin' in os.environ['PATH'].split(':')
+    else: assert os.environ['PATH']=='/usr/bin:/bin'
     assert os.path.realpath(os.environ['CODEX_HOME'])==os.path.join(os.path.dirname(os.getcwd()),'codex-account')
     assert 'forced_login_method="chatgpt"' in args and 'mcp_servers={}' in args
     account=dict(type='chatgpt',email='mock@invalid',planType='plus',accountId='offline')
@@ -201,10 +276,23 @@ else:
             send(id=i,result=result)
         elif i==2:
             p=m['params']
-            assert p['ephemeral'] and p['sandbox']=='read-only' and not p['config']['features']['shell_tool']
+            assert p['approvalPolicy']=='never' and p['config']['features']['shell_tool']==native
+            assert all(p['config']['features'][f] is False and args[args.index(f)-1]=='--disable' for f in ['hooks','plugins','apps'])
+            if native:
+                model,tree,resume=p['model'],p['cwd'],p.get('threadId')
+                assert p['sandbox']=='danger-full-access' and '系统保护' in p['developerInstructions']
+                assert m['method']==('thread/resume' if resume else 'thread/start') and (resume or p['ephemeral'] is False)
+                tid=resume or 't'+str(os.getpid())
+                store=os.path.join(os.environ['CODEX_HOME'],'fixture-'+tid)
+                assert os.path.exists(store)==bool(resume)
+                open(store,'a').close()
+                send(id=2,result=dict(thread=dict(id=tid,modelProvider='openai'),modelProvider='openai',model='other' if model=='wrong' else model,approvalPolicy='never',sandbox=dict(type='dangerFullAccess')))
+                send(method='thread/started',params=dict(thread=dict(id=tid)))
+                if resume: send(method='thread/status/changed',params=dict(threadId=tid,status=dict(type='idle')))
+                continue
+            assert p['ephemeral'] and p['sandbox']=='read-only'
             managed='dynamicTools' in p
-            ordinary=managed and p['dynamicTools'][0]['name']=='append_text'
-            name='append_text' if ordinary else 'layout'
+            name='layout'
             if managed: assert [x['name'] for x in p['dynamicTools']]==[name]
             model=p['model']
             thread=dict(id='t',modelProvider='other' if model=='foreign-thread' else 'openai')
@@ -221,13 +309,29 @@ else:
             assert limit_reads==reads==2 and m['method']=='turn/start'
             with open('sent','a') as marker: marker.write('1')
             if model=='disconnect': break
-            assert m['params']['input'][0]['text'].startswith('仅调用一次 append_text，向 task.txt') if ordinary else not managed or not model.startswith('review-')
-            reply='最终回复' if ordinary else answer(m['params']['input'][0]['text'])
+            if native:
+                assert m['params']['sandboxPolicy']==dict(type='dangerFullAccess') and m['params']['cwd']==tree and m['params']['approvalPolicy']=='never'
+                send(id=3,result=dict(turn=dict(id='r')))
+                p=dict(threadId=tid,turnId='r')
+                def item(state,**data): send(method='item/'+state,params=dict(p,item=data))
+                opened={}
+                for event in work(m['params']['input'][0]['text'],tree,bool(resume)):
+                    if event[0]=='text': send(method='item/agentMessage/delta',params=dict(p,itemId='m',delta=event[1]))
+                    if event[0]=='start':
+                        opened[event[1]]=event[2]
+                        item('started',type='commandExecution',id=event[1],command=event[2],status='inProgress')
+                    if event[0]=='output': send(method='item/commandExecution/outputDelta',params=dict(p,itemId=event[1],delta=event[2]))
+                    if event[0]=='end': item('completed',type='commandExecution',id=event[1],command=opened[event[1]],status=event[2],aggregatedOutput=event[3],exitCode=0 if event[2]=='completed' else 1)
+                if model!='order': item('completed',type='agentMessage',id='m',text='最终回复')
+                send(method='turn/completed',params=dict(p,turn=dict(id='r',status='completed')))
+                break
+            assert not managed or not model.startswith('review-')
+            reply=answer(m['params']['input'][0]['text'])
             send(id=3,result=dict(turn=dict(id='r')))
             if managed:
                 p=dict(threadId='t',turnId='r')
                 send(method='item/agentMessage/delta',params=dict(p,delta='片段'))
-                args={'text':'受管候选  '+chr(10)+'末行' if model=='badtext' else '受管候选'} if ordinary else {'lineY':90}
+                args={'lineY':90}
                 if model=='bounds': args['path']='outside'
                 if model=='order': send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text='提前')))
                 tool=dict(p,callId='call',tool=name,arguments=args)

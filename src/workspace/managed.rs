@@ -1,4 +1,5 @@
-// 每次尝试只允许一次固定写入。工具参数不能指定路径，普通任务只允许追加有界文字。
+// 受管回合。普通任务由两家官方客户端在独占工作树内执行，整个进程树受系统保护约束。
+// 布局样例仍只允许宿主做一次固定写入。
 use super::*;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 
@@ -85,7 +86,10 @@ pub(super) fn apply(
 // 仅供 Rust 宿主构造。授权回调必须绑定本次交接、尝试及写者，不能由供应商提供。
 pub struct ManagedTurn<'a> {
     pub root: &'a Path,
-    pub file: Option<&'a str>,
+    // 普通任务。为假时是内置布局样例。
+    pub native: bool,
+    // 本次尝试上一回合的会话，仅同一供应商和模型可续接。
+    pub resume: Option<&'a str>,
     pub project: &'a str,
     pub session: &'a str,
     pub message: &'a str,
@@ -98,6 +102,115 @@ pub struct ManagedTurn<'a> {
     pub control: i64,
     pub expires: i64,
     pub authorize: &'a dyn Fn(&Db, &ManagedTurn<'_>) -> Result<()>,
+}
+
+// 回合没有完成，但本次执行的进程已确认全部退出，工作树可以继续使用。
+#[derive(Debug)]
+pub struct Stopped(pub String);
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Stopped {}
+
+const SHOWN: usize = 3000;
+fn tail(text: &str) -> String {
+    let skip = text.chars().count().saturating_sub(SHOWN);
+    text.chars().skip(skip).collect()
+}
+fn head(text: &str, size: usize) -> String {
+    text.chars().take(size).collect()
+}
+
+// 失败原因来自供应商，先对全文脱敏再截短。
+fn stopped(e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    Stopped(head(&policy::redact::redact(&e.to_string()), 600)).into()
+}
+
+// 分片到达的文字。凑满一行再脱敏，避免密钥被分片拆开后漏掉。
+#[derive(Default)]
+struct Lines {
+    rest: String,
+    rule: policy::redact::Redactor,
+}
+impl Lines {
+    fn take(&mut self, all: bool) -> String {
+        let end = if all {
+            self.rest.len()
+        } else {
+            self.rest.rfind('\n').map_or(0, |n| n + 1)
+        };
+        let ready: String = self.rest.drain(..end).collect();
+        self.rule.text(&ready)
+    }
+}
+// 已开始、尚无结果的工具。输出只保留脱敏后的结尾。
+struct Open {
+    call: String,
+    tool: String,
+    lines: Lines,
+    shown: String,
+}
+impl Open {
+    fn new(call: &str, tool: &str) -> Self {
+        Self {
+            call: call.into(),
+            tool: tool.into(),
+            lines: Lines::default(),
+            shown: String::new(),
+        }
+    }
+    fn push(&mut self, text: &str) {
+        self.lines.rest.push_str(text);
+        self.shown += &self.lines.take(false);
+        if self.shown.len() > 1 << 16 {
+            self.shown = tail(&self.shown);
+        }
+    }
+    fn finish(mut self) -> String {
+        self.shown += &self.lines.take(true);
+        tail(&self.shown)
+    }
+}
+// 尚未写入记录的内容。
+#[derive(Default)]
+struct Trace {
+    turn: String,
+    text: Lines,
+    deltas: u64,
+    limits: u64,
+    open: Vec<Open>,
+}
+impl Trace {
+    fn deltas(&mut self, all: bool) -> Vec<V> {
+        let ready: Vec<char> = self.text.take(all).chars().collect();
+        ready
+            .chunks(SHOWN)
+            .map(|part| {
+                self.deltas += 1;
+                json!({"kind":"delta","seq":self.deltas,"text":part.iter().collect::<String>()})
+            })
+            .collect()
+    }
+    fn output(&mut self, call: &str, text: &str) -> Result<()> {
+        self.open
+            .iter_mut()
+            .find(|v| v.call == call)
+            .ok_or("工具缺开始记录")?
+            .push(text);
+        Ok(())
+    }
+    // 回合结束仍没有结果的工具按失败登记，保留已收到的输出。
+    fn unfinished(&mut self) -> Vec<V> {
+        self.open
+            .drain(..)
+            .map(|v| {
+                json!({"kind":"tool","call":v.call,"tool":v.tool,"state":"failed","missing":true,
+                    "output":v.finish()})
+            })
+            .collect()
+    }
 }
 
 // 子进程可能一直不读正文，或仅返回半帧。两个方向均须能中断。
@@ -175,45 +288,30 @@ impl ManagedTurn<'_> {
         (self.authorize)(db, self)
     }
 
-    fn append(&self, owned: &Path, name: &str, text: &str, db: &Db) -> Result<String> {
-        let worker = owned.join("worker");
-        let path = worker.join(name);
+    // 同一尝试续接时换写者。上一写者须已登记退出，来历不明的凭证不能替换。
+    fn take_over(&self, db: &Db, owned: &Path) -> Result<()> {
         let marker = owned.join("managed-writer");
-        self.check(db)?;
-        let repo = repository::binding(db, self.project)?.ok_or("缺仓库归属")?;
-        if repository::exclusive(self.root, field(&repo, "path", 1024)?)? != repo
-            || git(&worker, &["rev-parse", "HEAD"])? != repo["base"]
-            || git(&worker, &["rev-parse", &format!("HEAD:{name}")])?
-                != git(&worker, &["hash-object", "--no-filters", "--", name])?
-        {
-            return Err("工具写入前基线已变化".into());
+        if marker.try_exists()? || marker.is_symlink() {
+            let mut prior = String::new();
+            let file = open(&marker, false)?;
+            (&file).take(65).read_to_string(&mut prior)?;
+            if !db
+                .prepare(
+                    "select 1 from process where process_id=? and attempt_id=? and state='exited'
+                     and start_identity like 'executing:%'",
+                )?
+                .exists(params![prior, self.attempt])?
+            {
+                return Err("工作树由其他写者占用".into());
+            }
+            verify(&file, &marker, &prior)?;
+            let next = owned.join(format!("managed-writer-{}", self.writer));
+            write_new(next.clone(), self.writer)?;
+            fs::rename(next, &marker)?;
+        } else {
+            write_new(marker, self.writer)?;
         }
-        clean(&worker)?;
-        let file = open(&path, true)?;
-        if file.metadata()?.len() > 60000 {
-            return Err("目标文本过大".into());
-        }
-        let mut before = String::new();
-        (&file).take(60001).read_to_string(&mut before)?;
-        if before.contains('\0') {
-            return Err("需要普通文本".into());
-        }
-        self.check(db)?;
-        write_new(marker.clone(), self.writer)?;
-        let claim = open(&marker, false)?;
-        let validate = |value: &str| -> Result<()> {
-            self.check(db)?;
-            verify(&claim, &marker, self.writer)?;
-            verify(&file, &path, value)
-        };
-        clean(&worker)?;
-        validate(&before)?;
-        let extra = format!("\n{text}\n");
-        file.write_all_at(extra.as_bytes(), before.len() as u64)?;
-        file.sync_all()?;
-        before.push_str(&extra);
-        validate(&before)?;
-        Ok(before)
+        verify_writer(owned, self.attempt, self.writer)
     }
     fn claim(&self, db: &Db) -> Result<(String, String)> {
         if self.root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
@@ -242,7 +340,7 @@ impl ManagedTurn<'_> {
             self.message,
             self.revision,
         )?;
-        if self.file.is_none() && (parts.len() != 1 || parts[0]["kind"] != "text") {
+        if !self.native && (parts.len() != 1 || parts[0]["kind"] != "text") {
             return Err("布局演练仅支持单段文字".into());
         }
         let prompt = session::prompt(&parts)?;
@@ -256,47 +354,77 @@ impl ManagedTurn<'_> {
         }
         let (task, prompt) = self.claim(db)?;
         let dir = self.root.join(format!("managed-{}", id()));
+        let owned = self.root.join(self.attempt);
+        let tree = owned.join("worker");
         let start = std::time::Instant::now();
         let check = || {
-            if start.elapsed() >= Duration::from_secs(120) {
+            // 真实任务的时长以租约为限，本人可随时停止。
+            if !self.native && start.elapsed() >= Duration::from_secs(120) {
                 return Err("受管回合超时".into());
             }
             self.check(db)
         };
-        let run = || -> Result<()> {
+        let mut trace = Trace::default();
+        let stopped = |e| if self.native { stopped(e) } else { e };
+        let mut run = || -> Result<()> {
+            let guard = self
+                .native
+                .then(|| guard::Guard::new(self.attempt))
+                .transpose()
+                .map_err(stopped)?;
+            let mode = match &guard {
+                Some(guard) => {
+                    self.take_over(db, &owned)?;
+                    provider::Mode::Native(provider::Native {
+                        guard,
+                        tree: &tree,
+                        resume: self.resume,
+                    })
+                }
+                None => provider::Mode::Layout,
+            };
             let (mut child, dispatch) = analysis::spawn(
                 (db, self.message),
                 &dir,
                 self.provider,
                 self.model,
-                if self.file.is_some() {
-                    "ordinary"
-                } else {
-                    "managed"
-                },
+                mode,
                 check,
-            )?;
+            )
+            .map_err(stopped)?;
+            let pid = child.id();
             let result = (|| {
                 let reader =
                     BufReader::new(Pipe::new(child.stdout.take().ok_or("缺输出")?, &check)?);
                 let input = Pipe::new(child.stdin.take().ok_or("缺输入")?, &check)?;
-                self.exchange(db, &task, &prompt, (&dir, dispatch.as_ref()), reader, input)
+                let request = provider::Request {
+                    dispatch: dispatch.as_ref(),
+                    mode,
+                    model: self.model,
+                    prompt: &prompt,
+                    dir: &dir,
+                };
+                self.exchange(db, &task, request, pid, &mut trace, reader, input)
             })();
             // 先终止独立进程组，再收割组长，避免遗漏仍持有管道的后代。
             unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
+                libc::kill(-(pid as i32), libc::SIGKILL);
             }
             let _ = child.kill();
             child.wait()?;
-            result
+            // 工具可能启动过脱离进程组的后台进程。全部退出后才能交还工作树。
+            if let Some(guard) = &guard {
+                guard.stop()?;
+            }
+            result.map_err(stopped)
         };
         let result = run();
         if let Err(error) = &result {
             let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-            let (state, turn): (String, Option<String>) = tx.query_row(
-                "select state,provider_turn from turn where turn_id=?",
+            let state: String = tx.query_row(
+                "select state from turn where turn_id=?",
                 [self.message],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )?;
             if matches!(state.as_str(), "sending" | "accepted") {
                 let reason = error.to_string();
@@ -307,68 +435,72 @@ impl ManagedTurn<'_> {
                 } else {
                     "interrupted"
                 };
-                let mut event = json!({"kind":kind,"turn":turn,"attempt":self.attempt,"writer":self.writer,"intent":self.intent,"revision":self.revision});
-                if kind == "blocked" {
-                    event["reason"] = json!(reason);
+                if kind == "interrupted" {
+                    for e in trace.deltas(true).into_iter().chain(trace.unfinished()) {
+                        self.fact(&tx, &task, &trace.turn, e)?;
+                    }
                 }
-                session::event(
-                    &tx,
-                    &task,
-                    self.model,
-                    self.message,
-                    &state,
-                    &event,
-                    "sendManaged",
-                )?;
+                let event = json!({"kind":kind,"reason":head(&reason, 400)});
+                self.fact(&tx, &task, &trace.turn, event)?;
             }
             tx.commit()?;
         }
         result
     }
 
+    // 所有事实都带同一组来源，重复回执按错误处理。
+    fn fact(&self, tx: &Db, task: &str, turn: &str, mut e: V) -> Result<()> {
+        let state: String = tx.query_row(
+            "select delivery_state from message where message_id=?",
+            [self.message],
+            |r| r.get(0),
+        )?;
+        e["intent"] = json!(self.intent);
+        e["revision"] = json!(self.revision);
+        e["turn"] = if turn.is_empty() {
+            V::Null
+        } else {
+            json!(turn)
+        };
+        e["attempt"] = json!(self.attempt);
+        e["writer"] = json!(self.writer);
+        if session::event(
+            tx,
+            task,
+            self.model,
+            self.message,
+            &state,
+            &e,
+            "sendManaged",
+        )?["duplicate"]
+            == true
+        {
+            return Err("重复回执".into());
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn exchange(
         &self,
         db: &Db,
         task: &str,
-        prompt: &str,
-        (dir, dispatch): (&Path, Option<&accounts::dispatch::Dispatch>),
+        req: provider::Request<'_>,
+        pid: u32,
+        trace: &mut Trace,
         reader: impl BufRead,
         input: impl Write,
     ) -> Result<()> {
         let owned = self.root.join(self.attempt);
-        let mut turn = String::new();
-        let mut seq = 0;
         let mut written = false;
-        let mut expected = AFTER.to_owned();
-        let record = |mut e: V, turn: &str| -> Result<()> {
+        let record = |e: V, turn: &str| -> Result<()> {
             let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             if e["kind"] != "tool" || e["state"] == "started" {
                 self.check(&tx)?;
             }
-            let state: String = tx.query_row(
-                "select delivery_state from message where message_id=?",
-                [self.message],
-                |r| r.get(0),
-            )?;
-            e["intent"] = json!(self.intent);
-            e["revision"] = json!(self.revision);
-            e["turn"] = json!(turn);
-            e["attempt"] = json!(self.attempt);
-            e["writer"] = json!(self.writer);
-            if session::event(
-                &tx,
-                task,
-                self.model,
-                self.message,
-                &state,
-                &e,
-                "sendManaged",
-            )?["duplicate"]
-                == true
-            {
-                return Err("重复回执".into());
-            }
-            if self.file.is_some() && e["kind"] == "accepted" {
+            let accepted = e["kind"] == "accepted";
+            self.fact(&tx, task, turn, e)?;
+            if self.native && accepted {
                 tx.execute("insert into intent select ?1,i.receipt_id,'reworkReceived',r.expected_state,?2,'done'
                  from intent r join intent i on i.intent_id=?3 where r.action='rework' and r.target=?4 and r.outcome='pending'",
                  params![format!("received-{}",self.attempt),self.attempt,self.intent,task])?;
@@ -380,35 +512,34 @@ impl ManagedTurn<'_> {
         let check = || self.check(db);
         let emit = |mut e: V| -> Result<()> {
             check()?;
-            match e["kind"].as_str() {
-                Some("accepted") if turn.is_empty() => turn = field(&e, "turn", 200)?.to_owned(),
-                _ if turn.is_empty() => return Err("缺少接收回执".into()),
-                Some("invoke") if !written => {
+            let kind = e["kind"].as_str().unwrap_or_default().to_owned();
+            if kind == "accepted" && trace.turn.is_empty() {
+                trace.turn = field(&e, "turn", 200)?.to_owned();
+                return record(e, &trace.turn);
+            }
+            if trace.turn.is_empty() {
+                return Err("缺少接收回执".into());
+            }
+            if self.native {
+                return self.native_event(&owned, trace, &kind, e, &record);
+            }
+            match kind.as_str() {
+                "invoke" if !written => {
                     let call = field(&e, "call", 128)?;
                     if e["call"] != call
-                        || if self.file.is_some() {
-                            let text = field(&e["args"], "text", 8192)?;
-                            e["tool"] != "append_text" || e["args"] != json!({"text":text})
-                        } else {
-                            e["tool"] != "layout" || e["args"] != json!({"lineY":90})
-                        }
+                        || e["tool"] != "layout"
+                        || e["args"] != json!({"lineY":90})
                     {
                         return Err("工具或参数越界".into());
                     }
                     let fact = |state: &str| {
                         record(
                             json!({"kind":"tool","call":call,"tool":e["tool"],"args":e["args"],"state":state}),
-                            &turn,
+                            &trace.turn,
                         )
                     };
                     fact("started")?;
-                    let result = if let Some(name) = self.file {
-                        self.append(&owned, name, field(&e["args"], "text", 8192)?, db)
-                            .map(|v| expected = v)
-                    } else {
-                        apply(&owned, self.attempt, self.writer, check)
-                    };
-                    if let Err(error) = result {
+                    if let Err(error) = apply(&owned, self.attempt, self.writer, check) {
                         fact("failed")?;
                         return Err(error);
                     }
@@ -417,38 +548,111 @@ impl ManagedTurn<'_> {
                     written = true;
                     return Ok(());
                 }
-                Some("delta") => {
-                    seq += 1;
-                    e["seq"] = json!(seq);
+                "delta" => {
+                    trace.deltas += 1;
+                    e["seq"] = json!(trace.deltas);
                 }
-                Some("final") if written => {
+                "final" if written => {
                     verify_writer(&owned, self.attempt, self.writer)?;
-                    let path = owned
-                        .join("worker")
-                        .join(self.file.unwrap_or("layout.json"));
-                    verify(&open(&path, false)?, &path, &expected)?;
-                    if self.file.is_some() {
-                        e["fileDigest"] = json!(hash(&expected));
-                    }
+                    let path = owned.join("worker/layout.json");
+                    verify(&open(&path, false)?, &path, AFTER)?;
                     check()?;
                 }
                 _ => return Err("受管事件错序".into()),
             }
-            record(e, &turn)
+            record(e, &trace.turn)
         };
-        let req = provider::Request {
-            dispatch,
-            managed: true,
-            ordinary: self.file.is_some(),
-            model: self.model,
-            prompt,
-            dir,
+        // 交出正文前向内核核对实际进程，未受保护时不发送。
+        let mode = req.mode;
+        let handoff = || -> Result<()> {
+            check()?;
+            if let provider::Mode::Native(n) = mode {
+                let home = env::var_os("HOME").map(PathBuf::from);
+                let temp = env::temp_dir();
+                let mut places = vec![n.tree, temp.as_path()];
+                places.extend(home.as_deref());
+                n.guard.confirm(pid, &places)?;
+            }
+            check()
         };
         if self.provider == "codex" {
-            provider::codex(req, reader, input, check, emit)
+            provider::codex(req, reader, input, handoff, emit)
         } else {
-            provider::claude(req, reader, input, check, emit)
+            provider::claude(req, reader, input, handoff, emit)
         }
+    }
+
+    // 两家的工具事件已转成同一格式，这里只负责脱敏、截短和配对。上游不截短，否则跨过截断处的凭据认不出来。
+    fn native_event(
+        &self,
+        owned: &Path,
+        trace: &mut Trace,
+        kind: &str,
+        e: V,
+        record: &dyn Fn(V, &str) -> Result<()>,
+    ) -> Result<()> {
+        use policy::redact::redact;
+        if kind == "delta" {
+            trace
+                .text
+                .rest
+                .push_str(e["text"].as_str().ok_or("分片无效")?);
+        }
+        if kind == "output" {
+            return trace.output(
+                field(&e, "call", 128)?,
+                e["text"].as_str().ok_or("工具输出无效")?,
+            );
+        }
+        for part in trace.deltas(kind != "delta") {
+            record(part, &trace.turn)?;
+        }
+        let next = match (kind, e["state"].as_str()) {
+            ("delta", _) => return Ok(()),
+            ("tool", Some("started")) => {
+                let call = field(&e, "call", 128)?;
+                let tool = field(&e, "tool", 128)?;
+                let target = redact(e["target"].as_str().unwrap_or_default());
+                let next = json!({"kind":"tool","call":call,"tool":tool,"target":head(&target, 400),"state":"started"});
+                // 开始记录入库后才算打开，编号重复等被拒的调用不参与中断补记。
+                record(next, &trace.turn)?;
+                trace.open.push(Open::new(call, tool));
+                return Ok(());
+            }
+            ("tool", Some(state @ ("completed" | "failed" | "denied"))) => {
+                let call = field(&e, "call", 128)?;
+                let at = trace
+                    .open
+                    .iter()
+                    .position(|v| v.call == call)
+                    .ok_or("工具缺开始记录或已有结果")?;
+                let open = trace.open.remove(at);
+                let tool = open.tool.clone();
+                let output = e["output"]
+                    .as_str()
+                    .map_or_else(|| open.finish(), |v| tail(&redact(v)));
+                json!({"kind":"tool","call":call,"tool":tool,"state":state,"output":output,"exit":e["exit"].as_i64()})
+            }
+            ("limit", _) => {
+                trace.limits += 1;
+                json!({"kind":"limit","n":trace.limits,"source":field(&e, "source", 20)?,"call":e["call"],
+                    "text":head(&redact(e["text"].as_str().ok_or("限制说明无效")?), 1000)})
+            }
+            ("final", _) => {
+                for part in trace.unfinished() {
+                    record(part, &trace.turn)?;
+                }
+                verify_writer(owned, self.attempt, self.writer)?;
+                let text = redact(field(&e, "text", 120000)?);
+                let mut shown = head(&text, 16000);
+                if shown.len() < text.len() {
+                    shown += "\n（终稿过长，只保留开头）";
+                }
+                json!({"kind":"final","text":shown,"usage":e["usage"]})
+            }
+            _ => return Err("受管事件错序".into()),
+        };
+        record(next, &trace.turn)
     }
 }
 
@@ -462,10 +666,138 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    // 凭据跨过每一处长度上限。对象、限制、输出和失败原因都要先看完整内容再截短。
+    #[test]
+    fn credentials_across_cuts_stay_hidden() -> Result<()> {
+        let word = "hunter";
+        let cross = |cut: usize| {
+            let filler = "x ".repeat((cut - 80) / 2);
+            format!("{filler}https://me:{}@host.dev/a", word.repeat(20))
+        };
+        let tree = env::temp_dir();
+        let guard = guard::Guard::new("test")?;
+        let request = || provider::Request {
+            dispatch: None,
+            mode: provider::Mode::Native(provider::Native {
+                guard: &guard,
+                tree: &tree,
+                resume: None,
+            }),
+            model: "fixture",
+            prompt: "正文",
+            dir: &tree,
+        };
+        let turn = ManagedTurn {
+            root: &tree,
+            native: true,
+            resume: None,
+            project: "",
+            session: "",
+            message: "",
+            revision: 1,
+            intent: "",
+            provider: "",
+            model: "",
+            attempt: "",
+            writer: "",
+            control: 0,
+            expires: 0,
+            authorize: &|_, _| Ok(()),
+        };
+        for cut in [400, 600, 1000, 2000, SHOWN] {
+            let text = cross(cut);
+            let at = json!({"threadId":"t","turnId":"r"});
+            let item = |method: &str, status: &str| {
+                let mut p = at.clone();
+                p["item"] = json!({"type":"commandExecution","id":"c","command":text,"status":status,"aggregatedOutput":text});
+                json!({"method":method,"params":p})
+            };
+            let codex = [
+                json!({"id":1,"result":{}}),
+                json!({"id":2,"result":{"thread":{"id":"t"},"modelProvider":"openai","model":"fixture","approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"}}}),
+                json!({"id":3,"result":{"turn":{"id":"r"}}}),
+                item("item/started", "inProgress"),
+                item("item/completed", "declined"),
+                json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"r","status":"failed","error":{"message":text}}}}),
+            ];
+            let claude = [
+                json!({"kind":"ready"}),
+                json!({"kind":"accepted","turn":"r","model":"fixture"}),
+                json!({"kind":"tool","turn":"r","call":"c","tool":"Bash","target":text,"state":"started"}),
+                json!({"kind":"limit","turn":"r","call":"c","text":text}),
+                json!({"kind":"tool","turn":"r","call":"c","tool":"Bash","state":"denied","output":text}),
+                json!({"kind":"failed","turn":"r","text":text}),
+            ];
+            for (name, frames) in [("codex", &codex), ("claude", &claude)] {
+                let input = frames.iter().map(|v| format!("{v}\n")).collect::<String>();
+                let saved = std::cell::RefCell::new(Vec::new());
+                let record = |e: V, _: &str| -> Result<()> {
+                    saved.borrow_mut().push(e);
+                    Ok(())
+                };
+                let mut trace = Trace::default();
+                let emit = |e: V| -> Result<()> {
+                    let kind = e["kind"].as_str().unwrap_or_default().to_owned();
+                    if kind == "accepted" {
+                        return Ok(());
+                    }
+                    turn.native_event(&tree, &mut trace, &kind, e, &record)
+                };
+                let mut out = Vec::new();
+                let result = if name == "codex" {
+                    provider::codex(request(), input.as_bytes(), &mut out, || Ok(()), emit)
+                } else {
+                    provider::claude(request(), input.as_bytes(), &mut out, || Ok(()), emit)
+                };
+                let reason = stopped(result.unwrap_err()).to_string();
+                assert!(reason.contains("回合未完成"), "{name} {reason}");
+                let saved = saved.into_inner();
+                assert_eq!(saved.len(), 3, "{name} {saved:?}");
+                for shown in saved.iter().map(V::to_string).chain([reason]) {
+                    assert!(!shown.contains(word), "{name} {cut} {shown}");
+                    assert!(cut > 400 || shown.contains("【已隐去】"), "{name} {shown}");
+                }
+            }
+        }
+        Ok(())
+    }
+    // 没有汇总结果时用收到的分片。很长的输出只留结尾，凭据和私钥被分片拆开也不能露出后半段。
+    #[test]
+    fn long_output_is_hidden_before_it_is_cut() -> Result<()> {
+        let word = "hunter";
+        let edge = |side: &str| format!("-----{side} PRIVATE KEY{}", "-".repeat(5));
+        for (text, end) in [
+            (
+                format!("https://me:{}@host.dev/a\n", word.repeat(20)),
+                "https://【已隐去】@host.dev/a\n",
+            ),
+            (
+                format!(
+                    "{}\n{}{}\n完成",
+                    edge("BEGIN"),
+                    format!("{word}\n").repeat(200_000),
+                    edge("END")
+                ),
+                "完成",
+            ),
+        ] {
+            let mut trace = Trace::default();
+            trace.open.push(Open::new("c", "Bash"));
+            let text: Vec<char> = text.chars().collect();
+            for part in text.chunks(if text.len() > 1000 { 8191 } else { 50 }) {
+                trace.output("c", &part.iter().collect::<String>())?;
+            }
+            let shown = trace.unfinished();
+            let shown = shown[0]["output"].as_str().ok_or("缺输出")?;
+            assert!(!shown.contains(word) && shown.ends_with(end), "{shown}");
+            assert!(shown.chars().count() <= SHOWN);
+        }
+        Ok(())
+    }
     #[test]
     fn only_current_writer_once() -> Result<()> {
         let attempt = id();
-        let root = Temp(env::temp_dir().join(&attempt));
+        let root = Temp(test_dir().join(&attempt));
         let dir = &root.0;
         fs::create_dir(dir)?;
         fs::create_dir(dir.join("worker"))?;
@@ -498,7 +830,7 @@ mod tests {
             "替换归属",
         ] {
             let attempt = id();
-            let root = Temp(env::temp_dir().join(&attempt));
+            let root = Temp(test_dir().join(&attempt));
             let dir = &root.0;
             fs::create_dir(dir)?;
             fs::create_dir(dir.join("worker"))?;

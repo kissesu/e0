@@ -340,8 +340,10 @@ test('W3 受管正文断线补读，错轮不推进，重载从持久事实恢�
     event: {
       kind,
       turn: 'r',
-      tool: 'append_text',
+      tool: 'Bash',
       call: 'c',
+      target: 'ls',
+      output: i === 3 ? '两行输出' : undefined,
       state: i === 1 ? 'started' : 'completed',
       text: i === 2 ? '草稿' : '终稿',
     },
@@ -366,12 +368,19 @@ test('W3 受管正文断线补读，错轮不推进，重载从持久事实恢�
   const tick = () => new Promise((resolve) => setImmediate(resolve))
   await tick()
   assert.equal(run('host.children[2].textContent'), '草稿')
+  assert.equal(run('host.children[1].children[0].children[1].textContent'), '运行中')
   await run('activeReader.refresh()')
   assert.match(run('host.children[0].textContent'), /回合不符/)
   assert.equal(run('host.children[2].textContent'), '草稿')
   await run('activeReader.refresh()')
   assert.equal(run('host.children[2].textContent'), '终稿')
-  assert.equal(run('host.children[1].children.length'), 2)
+  // 开始和结果合并为一行，显示工具对象、状态和输出。
+  assert.equal(run('host.children[1].children.length'), 1)
+  assert.deepEqual(
+    Array.from(run('host.children[1].children[0].children.map((c) => c.textContent)')).slice(0, 2),
+    ['Bash · ls', '完成'],
+  )
+  assert.equal(run('host.children[1].children[0].children[2].children[1].textContent'), '两行输出')
   run('serial++;host=managedReader(target)')
   await tick()
   assert.equal(run('host.children[2].textContent'), '终稿')

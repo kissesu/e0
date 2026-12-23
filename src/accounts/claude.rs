@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn r9_native_login() -> Result<()> {
         if !native() {
-            let root = Temp(env::temp_dir().join(id()));
+            let root = Temp(test_dir().join(id()));
             fs::create_dir(&root.0)?;
             assert!(
                 Command::new("node")
@@ -333,7 +333,7 @@ mod tests {
                 Command::new(env::current_exe()?)
                     .args(["--exact", "accounts::claude::tests::r9_native_login"])
                     .env_clear()
-                    .env("TMPDIR", env::temp_dir())
+                    .env("TMPDIR", test_dir())
                     .env("HOME", &root.0)
                     .env("PATH", &root.0)
                     .env("E0_TEST_PROVIDER", "claude")
@@ -438,7 +438,7 @@ mod tests {
     }
     #[test]
     fn subscription_handoff() -> Result<()> {
-        let root = Temp(env::temp_dir().join(id()));
+        let root = Temp(test_dir().join(id()));
         fs::create_dir(&root.0)?;
         let file = root.0.join("claude-fixture.json");
         let v = proof();
@@ -488,8 +488,7 @@ mod tests {
             let request = provider::Request {
                 dispatch: Some(&dispatch),
                 model: "fixture",
-                managed: false,
-                ordinary: false,
+                mode: provider::Mode::Analysis,
                 prompt: "合成输入",
                 dir: &root.0,
             };
@@ -534,7 +533,7 @@ mod tests {
 
     #[test]
     fn subscription_queue() -> Result<()> {
-        let root = Temp(env::temp_dir().join(id()));
+        let root = Temp(test_dir().join(id()));
         fs::create_dir(&root.0)?;
         if !enabled() {
             // 用临时安装布局验证缺桥时的回执，不启动 Electron。
@@ -550,7 +549,7 @@ mod tests {
                 .args(["--exact", "accounts::claude::tests::subscription_queue"])
                 .env_clear()
                 .env("HOME", &root.0)
-                .env("TMPDIR", env::temp_dir())
+                .env("TMPDIR", test_dir())
                 .env("PATH", &root.0)
                 .env("E0_TEST_PROVIDER", "claude")
                 .env("E0_TEST_CLAUDE_SUBSCRIPTION", "1")

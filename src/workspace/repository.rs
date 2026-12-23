@@ -629,7 +629,7 @@ pub(super) fn deliver(
             return Err("工作树登记不符".into());
         }
         check_operations(&common, &admin)?;
-        clean(&worker)?;
+        settled(&worker)?;
         check()
     };
     if j.stage == "merge" && !recovery {

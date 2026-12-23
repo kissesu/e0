@@ -22,6 +22,7 @@ mod discovery;
 mod e3;
 mod experience;
 mod flow;
+mod guard;
 mod memory;
 mod policy;
 mod provider;
@@ -136,6 +137,10 @@ impl App {
             )?;
             tx.commit()?;
         }
+        db.execute(
+            "update policy set integrity=? where policy_id='ordinary' and revision=1 and source='built-in' and integrity=?",
+            [flow::execution::RULE, flow::execution::PRIOR].map(hash),
+        )?;
         let instance: String = db.query_row("select instance_id from root", [], |r| r.get(0))?;
         memory::recover(&mut db, &privacy, &instance)?;
         let tx = db.transaction()?;
@@ -786,13 +791,19 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+// 数据库拒绝经过符号链接的路径。系统临时目录可能是链接，测试一律换成物理路径。
+#[cfg(test)]
+fn test_dir() -> PathBuf {
+    env::temp_dir().canonicalize().expect("临时目录不可用")
+}
+
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Result<Self> {
-            let dir = Self(env::temp_dir().join(format!("e0-test-{}", id())));
+            let dir = Self(test_dir().join(format!("e0-test-{}", id())));
             fs::create_dir(&dir.0)?;
             Ok(dir)
         }
@@ -1041,7 +1052,7 @@ mod w8_tests {
         }
     }
     fn fixture() -> Result<Installation> {
-        let root = Installation(env::temp_dir().join(format!("e0-test-{}", id())));
+        let root = Installation(test_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         Ok(root)
     }

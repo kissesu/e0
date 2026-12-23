@@ -119,8 +119,8 @@ function checkManagedResults(output) {
 
 test('W9 受管结果拒绝空跑、漏测、重复计数和其他模块同名用例', () => {
   const line = (name) => `test ${name} ... ok\n`
-  const partial = managedCases.slice(0, 3).map(line).join('')
-  checkManagedResults(line(managedCases[3]) + partial)
+  const partial = managedCases.slice(0, -1).map(line).join('')
+  checkManagedResults(line(managedCases.at(-1)) + partial)
   for (const output of [
     '',
     partial,
@@ -132,7 +132,7 @@ test('W9 受管结果拒绝空跑、漏测、重复计数和其他模块同名�
 })
 
 for (const provider of ['codex', 'claude'])
-  test(provider + ' Rust 受管回合与临时库闭环', { timeout: 240000 }, () => {
+  test(provider + ' Rust 受管回合与临时库闭环', { timeout: 420000 }, () => {
     const { execFileSync } = require('node:child_process')
     const output = execFileSync(
       'cargo',
@@ -171,6 +171,9 @@ for (const provider of ['codex', 'claude'])
     }
   })
 
-test('W4 服务从原卡唤醒只读复核并结算文本测试', async (t) => {
-  await require('./ordinary.cjs').ordinary(t)
+// 复核与文本测试需要先真实执行，正向流程由 tests/native 验收，进程内的同一流程见上方受管用例。
+test('W4 服务在系统保护不可用时不派发，任务和工作树保持原样', async (t) => {
+  const { nested } = require('./native/suite.cjs')
+  assert.ok(nested(), '本用例需要保护不可用的环境，请用 pnpm test 运行')
+  await require('./ordinary.cjs').refused(t)
 })

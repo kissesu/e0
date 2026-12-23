@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn lost_responses_across_projects_and_restart() -> Result<()> {
-        let dir = Temp(env::temp_dir().join(id()));
+        let dir = Temp(test_dir().join(id()));
         fs::create_dir(&dir.0)?;
         let mut app = App::open(dir.0.clone())?;
         let project = |name: &str| json!({"cmd":"project","project":"global","request":id(),"body":{"name":name}});

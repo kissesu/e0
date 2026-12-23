@@ -52,6 +52,8 @@ fn completion_key(j: &Job, writer: &str, group: &str, identity: &str, pid: i64) 
 pub(super) enum Failure {
     Prerequisite(String),
     Known(String),
+    // 执行未完成，进程已确认全部退出，工作树可继续使用。
+    Stopped(String),
     Unknown(String),
 }
 pub(super) type Output = std::result::Result<V, Failure>;
@@ -237,6 +239,7 @@ fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
         Ok(v) => apply(db, j, &v, build),
         Err(Failure::Prerequisite(e)) => stop(db, j, &e),
         Err(Failure::Unknown(e)) => isolate(db, j, &e),
+        Err(Failure::Stopped(e)) => resumable(db, j, &e),
         Err(Failure::Known(e)) if matches!(j.stage.as_str(), "merge" | "prepare") => {
             isolate(db, j, &e)
         }
@@ -246,7 +249,23 @@ fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
         Err(Failure::Known(e)) => stop(db, j, &e),
     }
 }
+// 执行中断但没有遗留进程。工作树和候选基线不变，可在原卡继续执行。
+fn resumable(db: &Db, j: &Job, why: &str) -> Result<()> {
+    if j.stage != "executing" || j.repository.is_none() {
+        return isolate(db, j, why);
+    }
+    next(
+        db,
+        j,
+        "workspace",
+        &format!("执行已停止，工作树已保留，可继续执行 · {why}"),
+    )
+}
 fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
+    if j.stage == "executing" && j.repository.is_some() && idle(db, j)? {
+        session::withdraw(db, &j.a, why)?;
+        return resumable(db, j, why);
+    }
     if matches!(j.stage.as_str(), "workspace" | "executing" | "candidate") || !idle(db, j)? {
         return isolate(db, j, why);
     }
@@ -799,6 +818,13 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
             "已取消，工作树与候选保留。可重开修订，再用新工作树准备",
         );
     }
+    if cmd == "cancel" && j.stage == "executing" && j.repository.is_some() {
+        if idle(db, &j)? {
+            return stop(db, &j, "本人在派发前停止，未发送");
+        }
+        // 写者收到停止信号后结束全部执行进程，再登记停止并交还工作树。
+        return state(db, p, t, "executing", "正在停止，等待执行进程全部退出");
+    }
     if cmd == "cancel" && !matches!(j.stage.as_str(), "merge" | "cleanup" | "accept" | "verify") {
         return stop(db, &j, "已取消本次演练，现场保留");
     }
@@ -860,6 +886,9 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
         return isolate(db, j, "主线回执不符");
     }
     if j.ensure_active().is_err() || !permits_effect(db, j, &j.stage)? {
+        if j.stage == "executing" {
+            return resumable(db, j, "回合已结束，登记候选前停止或许可失效");
+        }
         if j.repository.is_some() || matches!(j.stage.as_str(), "merge" | "cleanup") {
             return isolate(db, j, "回执归属或许可已变化");
         }
@@ -1153,8 +1182,20 @@ impl App {
                     continue;
                 }
             }
+            // 执行进程可能比服务活得久。按本次尝试的标记全部结束后，才登记旧写者退出。
+            if j.stage == "executing" && j.repository.is_some() && guard::clear(&j.a).is_ok() {
+                tx.execute(
+                    "update process set state='exited' where attempt_id=? and state='running' and start_identity like 'executing:%'",
+                    [&j.a],
+                )?;
+            }
             if !idle(&tx, &j)? {
                 isolate(&tx, &j, "旧写者退出未确认")?;
+                tx.commit()?;
+                continue;
+            }
+            if j.stage == "executing" && j.repository.is_some() {
+                resumable(&tx, &j, "e0 服务曾中断，上次的执行进程已全部结束")?;
                 tx.commit()?;
                 continue;
             }
@@ -1220,8 +1261,13 @@ impl App {
     pub fn tick(&mut self) -> Result<()> {
         self.tick_with(|root, run| {
             if run.stage == "executing" {
-                return execution::run(&root, &run)
-                    .map_err(|_| Failure::Unknown("受管执行中断或凭据不符，禁止重发".into()));
+                return execution::run(&root, &run).map_err(|e| {
+                    if e.is::<workspace::managed::Stopped>() {
+                        Failure::Stopped(e.to_string())
+                    } else {
+                        Failure::Unknown(e.to_string())
+                    }
+                });
             }
             workspace::run(&root, &run, false).map_err(|e| {
                 if e.is::<workspace::Prerequisite>() {
@@ -1445,7 +1491,7 @@ mod confirmation_tests {
 
     #[test]
     fn queued_question_and_forget_require_confirmation_without_starting_workers() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("e0-test-{}", id())));
+        let root = Temp(test_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -1493,7 +1539,7 @@ mod confirmation_tests {
     }
 
     fn fixture() -> Result<(Temp, App, Job)> {
-        let root = Temp(env::temp_dir().join(format!("e0-test-{}", id())));
+        let root = Temp(test_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -1698,7 +1744,7 @@ mod confirmation_tests {
 
     #[test]
     fn missing_policy_blocks_dispatch_and_late_fixture_writes() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("e0-test-{}", id())));
+        let root = Temp(test_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -1735,7 +1781,7 @@ mod confirmation_tests {
 
     #[test]
     fn protected_candidate_requires_fresh_single_use_confirmation() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("e0-test-{}", id())));
+        let root = Temp(test_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
@@ -2438,7 +2484,7 @@ mod confirmation_tests {
 
     #[test]
     fn n3_late_dependency_survives_restart() -> Result<()> {
-        let dir = Temp(env::temp_dir().join(format!("e0-n3-{}", id())));
+        let dir = Temp(test_dir().join(format!("e0-n3-{}", id())));
         fs::create_dir(&dir.0)?;
         let mut app = App::open(dir.0.clone())?;
         let project = call(&mut app, "global", "project", json!({"name":"隔离追溯"}))?;

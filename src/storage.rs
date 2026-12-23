@@ -257,7 +257,7 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
-        let root = Fixture(env::temp_dir().join(format!("e0-upgrade-{}", id())));
+        let root = Fixture(test_dir().join(format!("e0-upgrade-{}", id())));
         fs::create_dir(&root.0)?;
         let app = App::open(root.0.clone())?;
         fixture_v3(&app.db)?;

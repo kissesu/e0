@@ -71,9 +71,14 @@ pub fn launch(db: &Db, root: &Path, p: &str, b: &V, result: &V) -> Result<Option
         seq: 0,
     };
     let dir = session_dir(root, key);
-    let child = spawn((db, key), &dir, &provider, &model, "analysis", || {
-        policy::require(db)
-    });
+    let child = spawn(
+        (db, key),
+        &dir,
+        &provider,
+        &model,
+        provider::Mode::Analysis,
+        || policy::require(db),
+    );
     let runner = child.and_then(|pair| {
         connect(
             pair,

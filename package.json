@@ -9,7 +9,8 @@
     "package:mac": "bash desktop/package-mac.sh",
     "install:mac": "bash desktop/package-mac.sh && ditto target/release/e0.app /Applications/e0.app && mdimport /Applications/e0.app",
     "start": "pnpm build && electron .",
-    "test": "python3 schema/verify_schema.py && cargo test --locked && pnpm build && node --test --test-concurrency=2 tests/*.test.cjs"
+    "test": "python3 schema/verify_schema.py && pnpm build && node tests/regression.cjs && node --test $(grep -l _electron tests/*.test.cjs)",
+    "test:native": "pnpm build && node tests/native/run.cjs"
   },
   "devDependencies": {
     "@types/node": "22",

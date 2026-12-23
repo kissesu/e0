@@ -225,7 +225,7 @@ pub(crate) fn spawn(
     dir: &Path,
     provider: &str,
     model: &str,
-    mode: &str,
+    mode: provider::Mode<'_>,
     check: impl Fn() -> Result<()>,
 ) -> Result<(Child, Option<accounts::dispatch::Dispatch>)> {
     if e3::isolated(dir.parent().ok_or("缺少运行目录")?) {
@@ -239,6 +239,7 @@ pub(crate) fn spawn(
             auth.0,
             dir.parent().ok_or("缺运行目录")?,
             auth.1,
+            mode,
         )
         .map_err(|_| accounts::dispatch::LOGIN)?;
         (c, Some(dispatch))
@@ -257,15 +258,24 @@ pub(crate) fn spawn(
             None
         };
         let mut c = provider::command(provider, model, mode)?;
-        let cli = Path::new(c.get_args().nth(1).ok_or(accounts::claude::SDK)?);
         if env::args().nth(2).as_deref() != Some("--preview") {
-            accounts::dispatch::fixture(cli, root, "claude").map_err(|_| accounts::claude::SDK)?;
+            let cli = provider::native("claude").map_err(|_| accounts::claude::SDK)?;
+            accounts::dispatch::fixture(&cli, root, "claude").map_err(|_| accounts::claude::SDK)?;
         }
         c.env_clear()
             .env("ELECTRON_RUN_AS_NODE", "1")
             .env("USER", accounts::username()?);
         if !accounts::claude::native() {
-            c.env("CLAUDE_CONFIG_DIR", dir);
+            // 会话记录随尝试保存，重启后可续接。
+            let home = match mode {
+                provider::Mode::Native(n) => {
+                    let home = n.tree.with_file_name("claude");
+                    fs::create_dir_all(&home)?;
+                    home
+                }
+                _ => dir.to_owned(),
+            };
+            c.env("CLAUDE_CONFIG_DIR", home);
         }
         if subscription {
             c.arg("subscription").env("PATH", "/usr/bin:/bin");
@@ -273,6 +283,9 @@ pub(crate) fn spawn(
             c.arg("key")
                 .env("PATH", env::var("PATH")?)
                 .env("ANTHROPIC_API_KEY", "fixture-not-a-credential");
+        }
+        if let provider::Mode::Native(n) = mode {
+            c.arg(n.tree).arg(provider::GUIDE).args(n.resume);
         }
         (c, dispatch)
     };
@@ -293,6 +306,9 @@ pub(crate) fn spawn(
         command.env("HOME", home);
     } else {
         command.env("HOME", dir);
+    }
+    if matches!(mode, provider::Mode::Native(_)) {
+        provider::toolchain(&mut command)?;
     }
     check()?;
     Ok((
@@ -335,9 +351,14 @@ fn start(
     let check = || policy::check(db, &key, "sending", Some(&digest));
     check()?;
     let dir = session_dir(root, &key);
-    let pair = spawn((db, &key), &dir, provider, model, "analysis", || {
-        check().map(drop)
-    })?;
+    let pair = spawn(
+        (db, &key),
+        &dir,
+        provider,
+        model,
+        provider::Mode::Analysis,
+        || check().map(drop),
+    )?;
     connect(pair, dir, key, digest, provider, model, question)
 }
 fn connect(
@@ -368,8 +389,7 @@ fn connect(
         };
         let req = provider::Request {
             dispatch: dispatch.as_ref(),
-            managed: false,
-            ordinary: false,
+            mode: provider::Mode::Analysis,
             model: &model,
             prompt: &prompt,
             dir: &dir,
@@ -716,7 +736,7 @@ mod tests {
     }
     #[test]
     fn r5_codex_dispatch() -> Result<()> {
-        let root = Temp(env::temp_dir().join(id()));
+        let root = Temp(test_dir().join(id()));
         fs::create_dir(&root.0)?;
         if env::var("E0_TEST_PROVIDER").as_deref() != Ok("codex") {
             let made = std::process::Command::new("node")
@@ -736,7 +756,7 @@ mod tests {
                     "--nocapture",
                 ])
                 .env_clear()
-                .env("TMPDIR", env::temp_dir())
+                .env("TMPDIR", test_dir())
                 .env("PATH", &root.0)
                 .env("HOME", &root.0)
                 .env("OPENAI_API_KEY", "synthetic")
@@ -1089,7 +1109,7 @@ mod tests {
     }
     #[test]
     fn both_providers_require_policy() -> Result<()> {
-        let root = Temp(env::temp_dir().join(id()));
+        let root = Temp(test_dir().join(id()));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(

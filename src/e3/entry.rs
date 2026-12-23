@@ -126,7 +126,8 @@ fn prepare(root: &Path, selection: &V, stage: &str) -> Result<V> {
             fs::write(&layout, workspace::BEFORE)?;
             let turn = ManagedTurn {
                 root,
-                file: None,
+                native: false,
+                resume: None,
                 project: p,
                 session: s,
                 message: field(&queued, "id", 64)?,

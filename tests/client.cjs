@@ -7,6 +7,8 @@ const { once } = require('node:events')
 const { createInterface } = require('node:readline')
 const { randomUUID } = require('node:crypto')
 const { setTimeout: wait } = require('node:timers/promises')
+// 数据库拒绝经过符号链接的路径。系统临时目录可能是链接，测试与子进程统一使用物理路径。
+process.env.TMPDIR = fs.realpathSync(os.tmpdir())
 function temp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'e0-test-'))
 }

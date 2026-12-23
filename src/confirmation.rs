@@ -100,7 +100,7 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
     if cmd == "reviewTask" {
         let plan = flow::review::plan(db, root, p, b)?;
         return Ok(format!(
-            "{out}\n独立复核 · {} / {}\n发送以下正文及完整追加内容\n{}",
+            "{out}\n独立复核 · {} / {}\n发送以下正文及完整差异\n{}",
             plan["provider"],
             plan["model"],
             field(&plan, "question", flow::review::LIMIT)?
@@ -109,12 +109,16 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
     if cmd == "executeTask" {
         let plan = flow::execution::plan(db, root, p, b)?;
         return Ok(format!(
-            "{out}\n执行尝试 {} · {} / {}\n基线 {}\n仅追加至 {}，发送以下正文\n{}",
+            "{out}\n执行尝试 {} · {} / {}\n基线 {}\n范围 {}。只禁止改动 macOS 系统文件和配置，其余操作不再逐项询问。发送以下正文\n{}",
             b["attempt"],
             plan["provider"],
             plan["model"],
             plan["base"],
-            plan["scope"],
+            if plan["scope"] == "" {
+                "未填写".into()
+            } else {
+                plan["scope"].to_string()
+            },
             plan["prompt"]
         ));
     }

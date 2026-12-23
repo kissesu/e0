@@ -39,7 +39,7 @@ fn revisit(app: &mut App, j: &Job, active: &Path) -> Result<bool> {
 
 #[test]
 fn j1_manual_then_bot() -> Result<()> {
-    let root = Temp(env::temp_dir().join(format!("e0-j1-{}", id())));
+    let root = Temp(test_dir().join(format!("e0-j1-{}", id())));
     fs::create_dir(&root.0)?;
     let open = || App::open(root.0.clone());
     let mut app = open()?;

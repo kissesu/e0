@@ -1,5 +1,6 @@
 // 两个供应商共用同一个只读文字通道。模型和工具名称本身不授予权限。
 use super::*;
+pub mod redact;
 
 pub fn intact(db: &Db) -> Result<bool> {
     Ok(db.query_row(

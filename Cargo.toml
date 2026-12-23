@@ -11,6 +11,10 @@ sha2="0.10"
 uuid={version="1",features=["v4"]}
 libc="0.2"
 
+[features]
+# 只影响测试程序。启用后编译原生系统验收，入口见 tests/native/run.cjs。
+native-acceptance=[]
+
 [profile.dev]
 debug=0
 incremental=false

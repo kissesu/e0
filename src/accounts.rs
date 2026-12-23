@@ -145,7 +145,7 @@ pub fn username() -> Result<String> {
 
 fn program(name: &str) -> Result<Command> {
     let mut cmd = if name == "codex" {
-        provider::command(name, "", "")?
+        provider::command(name, "", provider::Mode::Analysis)?
     } else {
         let mut c = Command::new(provider::native("claude")?);
         c.args(["auth", "status", "--json"]);

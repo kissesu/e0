@@ -383,6 +383,26 @@ pub(crate) fn unsent(db: &Db, m: &str, reason: &str) -> Result<()> {
     db.execute("update message set delivery_state='queued',negative_proof=? where message_id=? and delivery_state='unknown'",params![reason,m])?;
     Ok(())
 }
+// 派发前收回交接。正文没有离开本机，可以重新发送。
+pub(crate) fn withdraw(db: &Db, attempt: &str, reason: &str) -> Result<()> {
+    let pending: Option<String> = db
+        .query_row(
+            "select turn_id from session join turn using(session_id) join intent on target=turn_id
+             where attempt_id=? and action='sendFixture' and outcome='pending' and turn.state='sending'",
+            [attempt],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(m) = pending {
+        db.execute(
+            "update intent set outcome='failed' where action='sendFixture' and target=? and outcome='pending'",
+            [&m],
+        )?;
+        unsent(db, &m, reason)?;
+        transition(db, &m, "cancelled")?;
+    }
+    Ok(())
+}
 pub(crate) fn unknown(db: &Db, m: &str) -> Result<()> {
     transition(db, m, "unknown")?;
     db.execute("update intent set outcome='unknown' where action in ('sendFixture','sendManaged','sendDirect') and target=? and outcome='pending'",[m])?;
@@ -437,12 +457,20 @@ pub(crate) fn event(
     let key = match kind {
         "tool" => json!([intent, kind, field(b, "call", 128)?, field(b, "state", 16)?]),
         "delta" => json!([intent, kind, b["seq"].as_u64().ok_or("缺分片序号")?]),
+        "limit" => json!([intent, kind, b["n"].as_u64().ok_or("缺限制序号")?]),
         _ => json!([intent, kind]),
     }
     .to_string();
     let raw = b.to_string();
-    if raw.len() > 16000 {
-        return Err("事件超出演练上限".into());
+    let managed = action == "sendManaged";
+    if raw.len()
+        > if managed && kind == "final" {
+            130000
+        } else {
+            16000
+        }
+    {
+        return Err("事件超出记录上限".into());
     }
     if let Some(old) = db
         .query_row(
@@ -469,7 +497,7 @@ pub(crate) fn event(
                 && state == "sending"
                 && outcome == "pending" =>
         {
-            let reason = field(b, "reason", 512)?;
+            let reason = field(b, "reason", 2000)?;
             db.execute(
                 "update intent set outcome='failed' where intent_id=?",
                 [intent],
@@ -488,7 +516,10 @@ pub(crate) fn event(
                 [intent],
             )?;
             transition(db, m, "unknown")?;
-            "正在核对，禁止重发".to_owned()
+            match b["reason"].as_str() {
+                Some(reason) if managed => format!("正在核对，禁止重发 · {reason}"),
+                _ => "正在核对，禁止重发".to_owned(),
+            }
         }
         "notDelivered" if state == "unknown" && outcome == "unknown" => {
             let proof = field(b, "proof", 256)?;
@@ -529,7 +560,22 @@ pub(crate) fn event(
         }
         "interrupted" | "stopped" => {
             db.execute("update turn set state='reconciling' where turn_id=?", [m])?;
-            "接收中断，已有回执待核对".to_owned()
+            match b["reason"].as_str() {
+                Some(reason) if managed => format!("回合中断 · {reason}"),
+                _ => "接收中断，已有回执待核对".to_owned(),
+            }
+        }
+        // 供应商或 macOS 自身的限制，不是 e0 的许可步骤。
+        "limit" if managed => {
+            channel = "tool";
+            format!(
+                "平台限制 · {} · {}",
+                field(b, "source", 20)?,
+                field(b, "text", 8000)?
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            )
         }
         "tool" => {
             let call = field(b, "call", 128)?;
@@ -549,10 +595,13 @@ pub(crate) fn event(
             )?;
             match status {
                 "started" => {
-                    db.execute(
-                        "insert into tool values(?1,?2,?3,null,?4,?5,null,'started')",
+                    if db.execute(
+                        "insert or ignore into tool values(?1,?2,?3,null,?4,?5,null,'started')",
                         params![m, call, p, tool, evidence],
-                    )?;
+                    )? != 1
+                    {
+                        return Err("工具调用编号重复".into());
+                    }
                 }
                 "completed" | "failed" | "denied" => {
                     if db.execute(
@@ -567,7 +616,15 @@ pub(crate) fn event(
                 _ => return Err("无效工具状态".into()),
             }
             channel = "tool";
-            format!("{tool} · {call} · {status}")
+            let target = b["target"].as_str().unwrap_or(call);
+            let target: String = target
+                .lines()
+                .next()
+                .unwrap_or(call)
+                .chars()
+                .take(160)
+                .collect();
+            format!("{tool} · {target} · {status}")
         }
         "delta" => {
             let seq:i64=db.query_row("select count(*)+1 from chunk where turn_id=? and stream_id='facts' and json_extract(content_ref,'$.kind')='delta'",[m],|r|r.get(0))?;
@@ -584,12 +641,14 @@ pub(crate) fn event(
         }
         "final" => {
             if db
-                .prepare("select 1 from tool where turn_id=? and status<>'completed'")?
-                .exists([m])?
+                .prepare(
+                    "select 1 from tool where turn_id=?1 and (status='started' or ?2=0 and status<>'completed')",
+                )?
+                .exists(params![m, managed])?
             {
                 return Err("存在失败或未结清工具".into());
             }
-            field(b, "text", 15000)?;
+            field(b, "text", if managed { 60000 } else { 15000 })?;
             settings::meter(db, m, &b["usage"])?;
             let answer = b["text"].as_str().ok_or("缺终稿")?;
             let mid = id();

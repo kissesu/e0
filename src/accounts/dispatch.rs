@@ -30,6 +30,8 @@ pub fn reset_at(reason: &str) -> Option<i64> {
 }
 pub fn blocked(reason: &str) -> bool {
     reset_at(reason).is_some()
+        || guard::blocked(reason)
+        || reason == provider::LIMITED
         || matches!(
             reason,
             LOGIN
@@ -167,10 +169,20 @@ impl Dispatch {
         self.cli_turn.is_some()
     }
 
-    pub fn prepare(db: &Db, root: &Path, turn: &str) -> Result<(Self, Command)> {
-        let mut cmd = provider::command("codex", "", "")?;
+    pub fn prepare(
+        db: &Db,
+        root: &Path,
+        turn: &str,
+        mode: provider::Mode<'_>,
+    ) -> Result<(Self, Command)> {
+        let mut cmd = provider::command("codex", "", mode)?;
+        let search = if matches!(mode, provider::Mode::Native(_)) {
+            "web_search=\"live\""
+        } else {
+            "web_search=\"disabled\""
+        };
         if env::args().nth(2).as_deref() != Some("--preview") {
-            fixture(Path::new(cmd.get_program()), root, "codex")?;
+            fixture(&provider::native("codex")?, root, "codex")?;
         }
         cmd.env_clear().env("PATH", "/usr/bin:/bin");
         if uses_cli(root) {
@@ -196,7 +208,7 @@ impl Dispatch {
                 "-c",
                 "project_doc_max_bytes=0",
                 "-c",
-                "web_search=\"disabled\"",
+                search,
                 "-c",
                 "skills.bundled.enabled=false",
             ]);
@@ -236,7 +248,7 @@ impl Dispatch {
             "-c",
             "mcp_servers={}",
             "-c",
-            "web_search=\"disabled\"",
+            search,
         ]);
         Ok((
             Self {
@@ -280,6 +292,9 @@ impl Dispatch {
                                 p["status"].as_str(),
                                 Some("starting" | "ready" | "failed" | "cancelled")
                             ) => {}
+                    // 续接时先补发原线程的状态和累计用量，不影响账号核对。
+                    Some("thread/status/changed" | "thread/tokenUsage/updated")
+                        if p["threadId"] == thread => {}
                     _ => break,
                 }
                 v = response(|| provider::frame(reader))?;

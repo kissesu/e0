@@ -116,7 +116,7 @@ mod tests {
     }
     #[test]
     fn e3_evidence_and_interrupted_handoff() -> Result<()> {
-        let root = Temp(env::temp_dir().join(format!("e0-e3-{}", id())));
+        let root = Temp(test_dir().join(format!("e0-e3-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         for (name, other) in [("codex", "claude"), ("claude", "codex")] {
@@ -171,8 +171,11 @@ mod tests {
                 };
                 let req = provider::Request {
                     dispatch: None,
-                    managed: round == 3,
-                    ordinary: false,
+                    mode: if round == 3 {
+                        provider::Mode::Layout
+                    } else {
+                        provider::Mode::Analysis
+                    },
                     model: "fixture",
                     prompt: "合成输入",
                     dir: &root.0,

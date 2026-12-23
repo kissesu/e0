@@ -875,7 +875,7 @@ function installW9Dialogs({ dialog }) {
   const approve = '快进临时仓库 main 并签收，随后检查回收'
   const steps = [
     ['在临时仓库登记独占工作树，保留现场和预留额度，不启动模型', 2],
-    ['发送任务至所选模型，仅允许一次文本追加并生成候选，不合入', 2],
+    ['发送任务至所选模型，在独占工作树内执行并生成候选，不合入', 2],
     ['发送候选差异至独立模型，只读复核，通过后进行文本测试', 2],
     [approve, 0],
     [approve, 2],
@@ -898,7 +898,7 @@ function installW9Dialogs({ dialog }) {
 
 test('W9 模拟确认拒绝错序、额外授权和失败后续跑', async () => {
   const dialog = {}
-  const execute = '发送任务至所选模型，仅允许一次文本追加并生成候选，不合入'
+  const execute = '发送任务至所选模型，在独占工作树内执行并生成候选，不合入'
   const setup = [
     '在临时仓库登记独占工作树，保留现场和预留额度，不启动模型',
     execute,
@@ -930,20 +930,23 @@ function digest(value) {
 }
 
 function verifyReview(detail, binding, expected) {
-  const { proof, append, binding: sent } = JSON.parse(detail.split('\n').at(-1))
+  const { proof, changes, binding: sent } = JSON.parse(detail.split('\n').at(-1))
   assert.equal(sent, binding)
   assert.equal(digest(JSON.stringify(proof)), binding)
-  assert.equal(append, '\n受管候选\n')
-  assert.equal(proof.diff, digest(append))
-  assert.equal(proof.digest, digest('普通文件' + append))
+  assert.ok(changes.startsWith('diff --git a/task.txt b/task.txt\n'))
+  const added = changes.split('\n').filter((line) => /^\+(?!\+\+ )/.test(line))
+  assert.deepEqual(added, ['+普通文件', '+受管候选'])
+  assert.equal(proof.diff, digest(changes))
+  assert.deepEqual(proof.files, ['task.txt'])
   for (const [key, value] of Object.entries(expected)) assert.deepEqual(proof[key], value, key)
 }
 
-test('W9 模拟确认拒绝摘要相同但候选错配或追加内容被替换', () => {
-  const append = '\n受管候选\n'
-  const proof = { candidate: '甲', diff: digest(append), digest: digest('普通文件' + append) }
+test('W9 模拟确认拒绝摘要相同但候选错配或差异内容被替换', () => {
+  const changes =
+    'diff --git a/task.txt b/task.txt\n--- a/task.txt\n+++ b/task.txt\n@@ -1 +1,2 @@\n-普通文件\n+普通文件\n+受管候选\n'
+  const proof = { candidate: '甲', diff: digest(changes), files: ['task.txt'] }
   const binding = digest(JSON.stringify(proof))
-  const detail = JSON.stringify({ proof, append, binding })
+  const detail = JSON.stringify({ proof, changes, binding })
   verifyReview(detail, binding, { candidate: '甲' })
   assert.throws(() => verifyReview(detail, binding, { candidate: '乙' }), assert.AssertionError)
   assert.throws(
@@ -1140,8 +1143,8 @@ for (const provider of ['codex', 'claude']) {
       verdict: await evidence.getByText('独立复核 · 通过', { exact: true }).innerText(),
       ids: await evidence.getByText(/^尝试号 · /).innerText(),
       review: await evidence.getByText(/ \/ review-pass · /).innerText(),
-      check: await evidence.getByText(/^文本追加 v1/).innerText(),
-      passed: await evidence.getByText('文本追加测试通过', { exact: true }).innerText(),
+      check: await evidence.getByText(/^文本差异 v2/).innerText(),
+      passed: await evidence.getByText('文本测试通过', { exact: true }).innerText(),
     })
     const pending = async () => {
       await summary.click()
@@ -1234,7 +1237,7 @@ for (const provider of ['codex', 'claude']) {
       ids,
       provider + ' · 请求 fixture · 实报 fixture',
       provider + ' / review-pass · ' + binding,
-      '文本追加测试通过',
+      '文本测试通过',
       git('rev-parse', 'HEAD'),
       '生效版本效果待验证',
     ])

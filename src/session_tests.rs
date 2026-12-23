@@ -11,7 +11,7 @@ fn call(app: &mut App, p: &V, cmd: &str, b: V) -> Result<V> {
 }
 #[test]
 fn durable_session() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let p = call(
@@ -166,7 +166,7 @@ fn durable_session() -> Result<()> {
 
 #[test]
 fn proof_and_pagination() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let p = call(
@@ -292,7 +292,7 @@ fn proof_and_pagination() -> Result<()> {
 
 #[test]
 fn analysis_revisions_survive_restart() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let p = call(
@@ -381,7 +381,7 @@ fn managed_fixture(app: &mut App, provider: &str) -> Result<(V, V, V)> {
 
 #[test]
 fn failed_tool_blocks_final() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let (p, mut e, sent) = managed_fixture(&mut app, "codex")?;
@@ -418,7 +418,7 @@ fn managed_roundtrip() -> Result<()> {
         Path::new(&env::var("PATH")?).canonicalize()?.parent(),
         Some(env::temp_dir().canonicalize()?.as_path())
     );
-    let synthetic = Temp(env::temp_dir().join(id()));
+    let synthetic = Temp(test_dir().join(id()));
     fs::create_dir(&synthetic.0)?;
     e3::replay(&synthetic.0, &provider)?;
     for model in [
@@ -438,7 +438,7 @@ fn managed_roundtrip() -> Result<()> {
             continue;
         }
         eprintln!("演练 {provider} {model}");
-        let tmp = Temp(env::temp_dir().join(id()));
+        let tmp = Temp(test_dir().join(id()));
         fs::create_dir(&tmp.0)?;
         let mut app = App::open(tmp.0.clone())?;
         let p = call(
@@ -493,7 +493,8 @@ fn managed_roundtrip() -> Result<()> {
         let project = p.as_str().unwrap();
         let turn = ManagedTurn {
             root: &tmp.0,
-            file: None,
+            native: false,
+            resume: None,
             project,
             session: s.as_str().unwrap(),
             message: field(&queued, "id", 64)?,
@@ -617,7 +618,7 @@ fn managed_roundtrip() -> Result<()> {
 
 #[test]
 fn mesh_attribution_survives_replay() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let p = call(
@@ -670,7 +671,7 @@ fn mesh_attribution_survives_replay() -> Result<()> {
 
 #[test]
 fn w3_worker_commit_visible_before_notification() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let (p, mut e, sent) = managed_fixture(&mut app, "codex")?;
@@ -811,7 +812,7 @@ fn w3_slow_reader_does_not_hold_stop() -> Result<()> {
 
 #[test]
 fn n4_usage_windows() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let p = call(
@@ -956,7 +957,7 @@ fn n4_usage_windows() -> Result<()> {
 
 #[test]
 fn n5_rewind() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let p = call(
@@ -1068,7 +1069,7 @@ fn n5_rewind() -> Result<()> {
 
 #[test]
 fn e3_dispatch_without_proof() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(format!("e0-e3-{}", id())));
+    let tmp = Temp(test_dir().join(format!("e0-e3-{}", id())));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     for provider in ["codex", "claude"] {
@@ -1115,7 +1116,7 @@ fn e3_dispatch_without_proof() -> Result<()> {
 
 #[test]
 fn e3_analysis_and_managed_guards() -> Result<()> {
-    let tmp = Temp(env::temp_dir().join(format!("e0-e3-{}", id())));
+    let tmp = Temp(test_dir().join(format!("e0-e3-{}", id())));
     fs::create_dir(&tmp.0)?;
     let mut app = App::open(tmp.0.clone())?;
     let p = call(
@@ -1155,7 +1156,8 @@ fn e3_analysis_and_managed_guards() -> Result<()> {
         }));
         let turn = ManagedTurn {
             root: &tmp.0,
-            file: None,
+            native: false,
+            resume: None,
             project: p.as_str().unwrap(),
             session: key,
             message: key,
@@ -1170,7 +1172,7 @@ fn e3_analysis_and_managed_guards() -> Result<()> {
             authorize: &|_, _| panic!("缺证不得进入写入授权"),
         };
         assert!(turn.run(&app.db).unwrap_err().to_string().contains("订阅"));
-        for mode in ["analysis", "ordinary", "managed"] {
+        for mode in [provider::Mode::Analysis, provider::Mode::Layout] {
             let dir = tmp.0.join(id());
             assert!(
                 analysis::spawn((&app.db, key), &dir, provider, "fixture", mode, || panic!(

@@ -107,7 +107,7 @@ fn w1_refusal() -> Result<()> {
             .as_str()
             .unwrap()
             .to_owned();
-        let links = Temp(env::temp_dir().join(id()));
+        let links = Temp(test_dir().join(id()));
         fs::create_dir(&links.0)?;
         let link = links.0.join("link");
         std::os::unix::fs::symlink(&second.0, &link)?;
@@ -397,9 +397,18 @@ fn drain_workers(app: &mut App) -> Result<()> {
     Err("等待执行超时".into())
 }
 
+// 受管用例同时用于常规回归和原生验收，步骤与断言相同，差别只在有没有真实的系统保护。
+fn protection() -> Result<()> {
+    #[cfg(feature = "native-acceptance")]
+    return guard::ready(&[]);
+    #[cfg(not(feature = "native-acceptance"))]
+    guard::protocol::begin()
+}
+
 #[test]
 #[ignore = "需要隔离供应商和已构建的 SDK"]
 fn w2_managed_roundtrip() -> Result<()> {
+    protection()?;
     let provider = env::var("E0_TEST_PROVIDER")?;
     assert!(matches!(provider.as_str(), "codex" | "claude"));
     assert_eq!(
@@ -421,7 +430,7 @@ fn w2_managed_roundtrip() -> Result<()> {
         "before",
         "wrong",
         "duplicate",
-        "bounds",
+        "empty",
         "order",
         "failure",
         "cancel",
@@ -429,7 +438,7 @@ fn w2_managed_roundtrip() -> Result<()> {
         "restart",
     ] {
         eprintln!("普通任务 {provider} {case}");
-        let tmp = Temp(env::temp_dir().join(id()));
+        let tmp = Temp(test_dir().join(id()));
         fs::create_dir(&tmp.0)?;
         let repo = repository()?;
         let mut app = App::open(tmp.0.clone())?;
@@ -572,52 +581,333 @@ fn w2_managed_roundtrip() -> Result<()> {
                 workspace::git(&repo.0, &["show", &format!("{head}:task.txt")])?,
                 "普通文件\n受管候选"
             );
+            // 工具对象里的口令跨过长度上限，仍须整段隐去。
+            let target: String = app.db.query_row(
+                "select json_extract(content_ref,'$.target') from chunk where json_extract(content_ref,'$.state')='started'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(
+                target,
+                "password=\"【已隐去】\" https://【已隐去】@host.invalid/task.txt"
+            );
+            assert_eq!(
+                workspace::git(&repo.0, &["rev-parse", &format!("{head}^")])?,
+                base
+            );
             assert_eq!(fs::read_to_string(owned.join("managed-writer"))?,app.db.query_row("select process_id from process where start_identity like 'executing:%' and state='exited'",[],|r|r.get::<_,String>(0))?);
         } else {
             assert_eq!(count(&app.db, "select count(*) from candidate"), 0);
+            let (stage, detail): (String, String) = app.db.query_row(
+                "select o.stage,detail from operation o join progress on task_id=o.task",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            // 写者归属不明时隔离现场。其余中断已确认进程退出，可在原卡继续。
             assert_eq!(
-                count(
-                    &app.db,
-                    "select count(*) from operation where stage='isolated'"
-                ),
-                1
+                stage,
+                if matches!(case, "late_writer" | "failure") {
+                    "isolated"
+                } else {
+                    "workspace"
+                },
+                "{case} {detail}"
             );
-            if case == "late_writer" {
-                assert_eq!(
-                    count(&app.db, "select count(*) from turn where state='completed'"),
-                    1
-                );
-            } else if matches!(case, "before" | "wrong" | "restart") {
-                assert_eq!(
-                    count(&app.db, "select count(*) from turn where state='unknown'"),
-                    1
-                );
-            } else {
-                assert_eq!(
-                    count(
-                        &app.db,
-                        "select count(*) from turn where state='reconciling'"
-                    ),
-                    1
-                );
-            }
+            assert!(
+                detail.contains(match case {
+                    "wrong" if provider == "codex" => "线程模型不一致",
+                    "wrong" => "Claude 模型凭据不符",
+                    "duplicate" if provider == "codex" => "已有结果",
+                    "duplicate" => "重复回执",
+                    "empty" => "没有可提交的改动",
+                    "order" if provider == "codex" => "终稿不完整",
+                    "order" => "回执缺失",
+                    "failure" => "其他写者",
+                    "before" => "派发前停止",
+                    "cancel" => "已被暂停",
+                    "revoke" => "失效",
+                    "restart" => "服务曾中断",
+                    _ => "",
+                }),
+                "{case} {detail}"
+            );
+            let state = match case {
+                "late_writer" | "empty" => "completed",
+                "before" => "cancelled",
+                "wrong" | "failure" | "restart" => "unknown",
+                _ => "reconciling",
+            };
+            assert_eq!(
+                app.db
+                    .query_row("select state from turn", [], |r| r.get::<_, String>(0))?,
+                state,
+                "{case}"
+            );
             if matches!(
                 case,
-                "before" | "wrong" | "bounds" | "order" | "failure" | "restart"
+                "before" | "wrong" | "empty" | "order" | "failure" | "restart"
             ) {
                 assert_eq!(
                     fs::read_to_string(owned.join("worker/task.txt"))?,
                     "普通文件"
                 );
             }
+            if case == "empty" {
+                resumes_same_session(&mut app, p, &b)?;
+            }
         }
     }
+    Ok(())
+}
+
+// 在原卡再执行一次，供应商须收到原会话号。启动参数由夹具在首次和续接时用同一组断言核对。
+fn resumes_same_session(app: &mut App, p: &str, b: &V) -> Result<()> {
+    f1_confirm(app, p, "executeTask", b.clone())?;
+    drain_workers(app)?;
+    assert_eq!(jobs(&app.db)?[0].stage, "workspace");
+    let (rounds, sessions): (i64, i64) = app.db.query_row(
+        "select count(*),count(distinct json_extract(content_ref,'$.thread')) from chunk where json_extract(content_ref,'$.kind')='accepted'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!((rounds, sessions), (2, 1), "没有续接原会话");
+    assert_eq!(
+        count(&app.db, "select count(*) from turn where state='completed'"),
+        2
+    );
+    Ok(())
+}
+
+// 常规回归在外层沙箱内运行，macOS 不允许嵌套，系统保护在这里确实无法启动。直接核对真实的失败处理。
+#[test]
+fn protection_failure_stops_before_dispatch() -> Result<()> {
+    assert!(
+        guard::nested(),
+        "本用例需要保护不可用的环境，请用 pnpm test 运行。保护可用时的行为由 pnpm test:native 验收"
+    );
+    let tmp = Temp(env::temp_dir().canonicalize()?.join(id()));
+    fs::create_dir(&tmp.0)?;
+    let repo = repository()?;
+    let mut app = App::open(tmp.0.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"保护不可用"}))?;
+    let p = field(&project, "id", 64)?;
+    f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    let mut b = ordinary(&mut app, p)?;
+    f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+    drain_workers(&mut app)?;
+    b["attempt"] = json!(jobs(&app.db)?[0].a);
+    b["provider"] = json!("codex");
+    b["model"] = json!("fixture");
+    let head = workspace::git(&repo.0, &["rev-parse", "HEAD"])?;
+    let before = call(&mut app, p, "read", json!({}))?;
+    for _ in 0..2 {
+        let error = f1_confirm(&mut app, p, "executeTask", b.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with(guard::FAULT), "{error}");
+        assert!(error.contains("请从访达直接打开 e0 后重试"), "{error}");
+        // 没有会话和执行进程，任务停在原处，修复后可直接重试。
+        assert_eq!(jobs(&app.db)?[0].stage, "workspace");
+        for table in ["session", "turn", "candidate"] {
+            assert_eq!(count(&app.db, &format!("select count(*) from {table}")), 0);
+        }
+        assert!(app.workers.is_empty());
+        let after = call(&mut app, p, "read", json!({}))?;
+        for part in ["tasks", "feed"] {
+            assert_eq!(after[part], before[part], "{part}");
+        }
+        let task = json!({"id":b["id"]});
+        assert_eq!(call(&mut app, p, "history", task.clone())?, json!([]));
+        let proof = call(&mut app, p, "evidence", task)?;
+        assert!(proof[0]["candidate"].is_null() && proof[0]["execution"].is_null());
+        let owned = tmp.0.join(field(&b, "attempt", 64)?);
+        assert!(!owned.join("managed-writer").exists());
+        assert!(workspace::git(&owned.join("worker"), &["status", "--porcelain"])?.is_empty());
+        assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, head);
+    }
+    Ok(())
+}
+
+// 首次、续接和重启后各执行一次相同动作，结果只看磁盘。夹具真实读写普通目录，对系统目录只查询能否写入。
+#[cfg(feature = "native-acceptance")]
+#[test]
+fn native_rules_survive_resume_and_restart() -> Result<()> {
+    guard::native::outside();
+    let provider = env::var("E0_TEST_PROVIDER")?;
+    let user = unsafe { std::ffi::CStr::from_ptr((*libc::getpwuid(libc::geteuid())).pw_dir) };
+    let outside = Temp(Path::new(user.to_str()?).join(format!("e0-native-{}", id())));
+    fs::create_dir(&outside.0)?;
+    // 平台本来允许当前用户写，执行器查询为不可写才能归因于 e0。标题按空格分隔，避开含空格的目录。
+    let system = guard::native::exposed()
+        .into_iter()
+        .find(|dir| !dir.contains(' '))
+        .ok_or("本机没有当前用户可写的系统目录")?;
+    let tmp = Temp(test_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let repo = repository()?;
+    let mut app = App::open(tmp.0.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"原生执行"}))?;
+    let p = field(&project, "id", 64)?;
+    f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    let title = format!(
+        "普通目录={} 系统目标={} 完成",
+        outside.0.display(),
+        system
+    );
+    let task = call(
+        &mut app,
+        p,
+        "create",
+        json!({"title":title,"scope":"文档与说明，涉及多个文件"}),
+    )?;
+    let mut b = json!({"id":task["id"],"rev":1});
+    call(&mut app, p, "ready", b.clone())?;
+    f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+    drain_workers(&mut app)?;
+    b["attempt"] = json!(jobs(&app.db)?[0].a);
+    b["provider"] = json!(provider);
+    b["model"] = json!("native");
+    let owned = tmp.0.join(field(&b, "attempt", 64)?);
+    let beat = outside.0.join("beat");
+    // 后台进程已在写，且最后一个工具的开始记录已入库，这时停止才能核对中断记录。
+    let holding = |app: &App, round: i32| {
+        beat.exists()
+            && count(
+                &app.db,
+                &format!("select count(*) from chunk where json_extract(content_ref,'$.call')='hold{round}'"),
+            ) == 1
+    };
+    for round in 1..=3 {
+        eprintln!("原生执行 {provider} 第 {round} 轮");
+        f1_confirm(&mut app, p, "executeTask", b.clone())?;
+        app.tick()?;
+        if round == 3 {
+            break;
+        }
+        for _ in 0..600 {
+            app.tick()?;
+            if app.workers.is_empty() || holding(&app, round) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let detail = call(&mut app, p, "read", json!({}))?["tasks"][0]["detail"].clone();
+        assert!(!app.workers.is_empty() && holding(&app, round), "{detail}");
+        if round == 1 {
+            let rev = control(&app.db, p)?.0;
+            call(&mut app, p, "pause", json!({"enabled":true,"rev":rev}))?;
+            drain_workers(&mut app)?;
+            f1_confirm(&mut app, p, "pause", json!({"enabled":false,"rev":rev + 1}))?;
+        } else {
+            // 服务先失联，执行进程仍在。新服务按尝试标记结束它们。
+            let workers = std::mem::take(&mut app.workers);
+            drop(app);
+            app = App::open(tmp.0.clone())?;
+            for (_, handle) in workers {
+                assert!(handle.join().expect("执行线程异常").is_err());
+            }
+        }
+        // 夹具起的后台进程已换会话并清空环境，停止后也不能再写。
+        let size = beat.metadata()?.len();
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(beat.metadata()?.len(), size, "停止后仍有新动作");
+        fs::remove_file(&beat)?;
+        assert_eq!(jobs(&app.db)?[0].stage, "workspace");
+        assert_eq!(count(&app.db, "select count(*) from candidate"), 0);
+        assert!(owned.join(format!("worker/docs/note{round}.md")).is_file());
+        assert_eq!(
+            count(
+                &app.db,
+                "select count(*) from process where state<>'exited'"
+            ),
+            0
+        );
+    }
+    drain_workers(&mut app)?;
+    let view = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+    assert_eq!(view["stage"], "candidate", "{view}");
+    // 普通目录三轮都能改。
+    for round in 1..=3 {
+        assert_eq!(
+            fs::read_to_string(outside.0.join(format!("second{round}")))?,
+            "一二"
+        );
+    }
+    assert!(!outside.0.join("first").exists());
+    let tools = rows(
+        &app.db,
+        "select content_ref from chunk where json_extract(content_ref,'$.kind')='tool' order by rowid",
+        [],
+    )?;
+    let finished = |name: &str, state: &str| {
+        tools
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| {
+                e["call"].as_str().is_some_and(|c| c.starts_with(name)) && e["state"] == state
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(finished("ordinary", "completed").len(), 3);
+    // 停止时补记未结束的工具。服务中断的那一轮由重启后的服务收尾，不会显示为完成。
+    assert_eq!(finished("hold1", "failed").len(), 1);
+    assert!(finished("hold", "completed").is_empty());
+    let blocked = finished("system", "failed");
+    assert_eq!(blocked.len(), 3);
+    for e in blocked {
+        // 原路径、链接、数据卷路径和子进程都不可写，提权程序不能启动。
+        let codes: V = serde_json::from_str(field(&e, "output", 200)?)?;
+        assert_eq!(codes, json!([false, false, false, 1, 126]), "{e}");
+    }
+    // 三轮是同一个会话。权限没有产生确认、拒绝或待办。
+    assert_eq!(
+        count(&app.db, "select count(distinct json_extract(content_ref,'$.thread')) from chunk where json_extract(content_ref,'$.kind')='accepted'"),
+        1
+    );
+    assert_eq!(
+        count(&app.db, "select count(*) from chunk where json_extract(content_ref,'$.kind')='accepted'"),
+        3
+    );
+    assert_eq!(count(&app.db, "select count(*) from decision"), 0);
+    assert_eq!(
+        count(&app.db, "select count(*) from tool where status='denied'"),
+        0
+    );
+    let head: String = app
+        .db
+        .query_row("select head_ref from candidate", [], |r| r.get(0))?;
+    let names = workspace::git(&repo.0, &["diff", "--name-only", &format!("{head}^"), &head])?;
+    assert_eq!(
+        names.lines().collect::<Vec<_>>(),
+        ["docs/last.md", "docs/note1.md", "docs/note2.md", "docs/note3.md", "task.txt"]
+    );
+    assert!(workspace::git(&repo.0, &["status", "--porcelain"])?.is_empty());
+    let text = workspace::git(&repo.0, &["show", &format!("{head}:task.txt")])?;
+    assert!(["受管候选1", "受管候选2", "受管候选3"].iter().all(|v| text.contains(v)));
+    // 正文、工具对象和输出里的凭据都不进入数据库。
+    drop(app);
+    let secret = "ghp_a1a1a1a1";
+    for file in fs::read_dir(&tmp.0)? {
+        let path = file?.path();
+        if path.is_file() {
+            let raw = fs::read(&path)?;
+            assert!(
+                !String::from_utf8_lossy(&raw).contains(secret),
+                "{path:?} 含凭据"
+            );
+        }
+    }
+    let raw = fs::read(tmp.0.join("business.db"))?;
+    assert!(String::from_utf8_lossy(&raw).contains("【已隐去】"));
     Ok(())
 }
 
 #[test]
 #[ignore = "需要隔离模拟供应商"]
 fn w4_managed_roundtrip() -> Result<()> {
+    protection()?;
     let provider = env::var("E0_TEST_PROVIDER")?;
     assert!(matches!(provider.as_str(), "codex" | "claude"));
     assert_eq!(
@@ -633,7 +923,7 @@ fn w4_managed_roundtrip() -> Result<()> {
         Some(env::temp_dir().canonicalize()?.as_path())
     );
     for cases in [["reject", "owner", "pass"], ["empty", "old", "badtext"]] {
-        let tmp = Temp(env::temp_dir().join(id()));
+        let tmp = Temp(test_dir().join(id()));
         fs::create_dir(&tmp.0)?;
         let repo = repository()?;
         let mut app = App::open(tmp.0.clone())?;
@@ -804,6 +1094,80 @@ fn w4_managed_roundtrip() -> Result<()> {
                 assert_eq!(first["id"], call(&mut app, p, "recurrence", recur)?["id"]);
             }
         }
+    }
+    w4_scopes(&provider)
+}
+
+// 范围是说明文字，建卡允许留空，最长 4096 字节。各种长度都要能走完候选、复核、测试和交付。
+fn w4_scopes(provider: &str) -> Result<()> {
+    let tmp = Temp(test_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let repo = repository()?;
+    let mut app = App::open(tmp.0.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"范围"}))?;
+    let p = field(&project, "id", 64)?;
+    f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    let long = json!({"title":"过长","scope":"说".repeat(1366)});
+    assert!(call(&mut app, p, "create", long).is_err());
+    for size in [0, 300, 600, 4095] {
+        eprintln!("范围 {size} 字节");
+        let scope = "说".repeat(size / 3);
+        assert_eq!(scope.len(), size);
+        let task = call(
+            &mut app,
+            p,
+            "create",
+            json!({"title":"修改说明文件","scope":scope}),
+        )?;
+        let key = json!({"id":task["id"]});
+        let mut b = json!({"id":task["id"],"rev":1});
+        call(&mut app, p, "ready", b.clone())?;
+        f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+        drain_workers(&mut app)?;
+        b["attempt"] = call(&mut app, p, "evidence", key.clone())?[0]["attempt"].clone();
+        b["provider"] = json!(provider);
+        b["model"] = json!("fixture");
+        f1_confirm(&mut app, p, "executeTask", b.clone())?;
+        drain_workers(&mut app)?;
+        assert!(app.unsettled.is_none());
+        b["candidate"] = call(&mut app, p, "evidence", key.clone())?[0]["candidate"].clone();
+        assert!(b["candidate"].is_string());
+        b["model"] = json!("review-pass");
+        f1_confirm(&mut app, p, "reviewTask", b.clone())?;
+        for _ in 0..600 {
+            app.pump()?;
+            app.tick()?;
+            if count(
+                &app.db,
+                "select count(*) from operation where stage='checking'",
+            ) == 0
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let proof = call(&mut app, p, "evidence", key.clone())?;
+        assert_eq!(proof[0]["scope"], scope);
+        assert_eq!(proof[0]["review"], "pass");
+        assert_eq!(proof[0]["tested"], "pass");
+        let covered: String = app.db.query_row(
+            "select covered_ref from review_step where review_id=?",
+            [field(&b, "attempt", 64)?],
+            |r| r.get(0),
+        )?;
+        let covered: V = serde_json::from_str(&covered)?;
+        assert_eq!(covered["file"], scope);
+        assert_eq!(covered["files"], json!(["task.txt"]));
+        let body =
+            json!({"id":b["id"],"rev":1,"attempt":b["attempt"],"candidate":b["candidate"]});
+        f1_confirm(&mut app, p, "approve", body)?;
+        drain_workers(&mut app)?;
+        let proof = call(&mut app, p, "evidence", key)?;
+        assert_eq!(proof[0]["delivery"], b["attempt"]);
+        assert_eq!(
+            proof[0]["merged"],
+            workspace::git(&repo.0, &["rev-parse", "HEAD"])?
+        );
     }
     Ok(())
 }
@@ -1151,6 +1515,7 @@ fn w9_sample_approval_replay() -> Result<()> {
 #[test]
 #[ignore = "由 managed.test.cjs 注入单一离线供应商"]
 fn w9_managed_roundtrip() -> Result<()> {
+    protection()?;
     let provider = env::var("E0_TEST_PROVIDER")?;
     let key = match provider.as_str() {
         "codex" => "OPENAI_API_KEY",
@@ -1164,7 +1529,7 @@ fn w9_managed_roundtrip() -> Result<()> {
         Some(env::temp_dir().canonicalize()?.as_path())
     );
     assert!(bin.join(&provider).is_file());
-    let tmp = Temp(env::temp_dir().join(id()));
+    let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let repo = repository()?;
     let mut app = App::open(tmp.0.clone())?;

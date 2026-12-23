@@ -631,7 +631,25 @@ async function refreshHistory(t: QuestionTarget, host: HTMLElement) {
 }
 type ManagedFact = {
   seq: number
-  event: { kind: string; turn?: string; text?: string; tool?: string; call?: string; state?: string }
+  event: {
+    kind: string
+    turn?: string
+    text?: string
+    tool?: string
+    call?: string
+    state?: string
+    target?: string
+    output?: string
+    source?: string
+    reason?: string
+    missing?: boolean
+  }
+}
+const toolStates: Record<string, string> = {
+  started: '运行中',
+  completed: '完成',
+  failed: '失败',
+  denied: '被平台拒绝',
 }
 function managedReader(target: NonNullable<Task['managed']>) {
   const key = JSON.stringify([serial, project, target])
@@ -649,6 +667,26 @@ function managedReader(target: NonNullable<Task['managed']>) {
     running = false,
     again = false,
     turn: string | undefined
+  let interrupted = false
+  // 同一次调用只占一行，结果到达后更新状态并附上输出。
+  const rows = new Map<string, { row: HTMLElement; state: HTMLElement }>()
+  function showTool(e: ManagedFact['event']) {
+    const call = e.call ?? ''
+    let shown = rows.get(call)
+    if (!shown) {
+      shown = { row: make('div'), state: make('small') }
+      shown.row.append(make('p', e.tool + ' · ' + (e.target || call)), shown.state)
+      rows.set(call, shown)
+      tools.append(shown.row)
+    }
+    shown.state.textContent =
+      (toolStates[e.state ?? ''] ?? e.state ?? '') + (e.missing ? ' · 没有收到结果' : '')
+    if (e.output) {
+      const box = document.createElement('details')
+      box.append(make('summary', '输出'), make('pre', e.output))
+      shown.row.append(box)
+    }
+  }
   const valid = () => g === serial && project === p && host.isConnected && activeReader?.host === host
   async function refresh() {
     if (running) {
@@ -664,21 +702,26 @@ function managedReader(target: NonNullable<Task['managed']>) {
         for (const { seq, event: e } of page) {
           if (seq !== after + 1 || (turn && e.turn !== turn)) throw Error('回合不符或分片缺失')
           if (e.kind === 'accepted') turn = e.turn
-          if (e.kind === 'tool') tools.append(make('p', e.tool + ' · ' + e.call + ' · ' + e.state))
+          if (e.kind === 'tool') showTool(e)
+          // 供应商或系统自己的限制，单独标明来源，不提供放行按钮。
+          if (e.kind === 'limit') tools.append(make('p', '平台限制 · ' + e.source + ' · ' + e.text))
           if (e.kind === 'delta') body.textContent += e.text ?? ''
           if (e.kind === 'final') body.textContent = e.text ?? ''
           status.textContent =
             e.kind === 'final'
               ? '终稿已提交'
-              : ['unknown', 'interrupted', 'stopped'].includes(e.kind)
-                ? '待核对，禁止重发'
+              : ['unknown', 'interrupted', 'stopped', 'blocked'].includes(e.kind)
+                ? (e.kind === 'blocked' ? '未发送' : '已中断，本轮不自动重发') +
+                  (e.reason ? ' · ' + e.reason : '')
                 : '受管回合 · ' + (turn ?? '正在交接')
+          interrupted ||= ['unknown', 'interrupted', 'blocked'].includes(e.kind)
           after = seq
         }
         if (page.length === 40) again = true
       } while (again)
-      if (['unknown', 'reconciling'].includes(target.phase)) status.textContent = '待核对，禁止重发'
-      else if (!after) status.textContent = '等待交接回执'
+      if (['unknown', 'reconciling'].includes(target.phase)) {
+        if (!interrupted) status.textContent = '已中断，本轮不自动重发'
+      } else if (!after) status.textContent = '等待交接回执'
     } catch (error) {
       if (valid()) status.textContent = String(error)
     } finally {
@@ -850,7 +893,7 @@ function paintFeed(reset = false) {
           'p',
           '项目默认 · ' +
             (data.profile.model ? data.profile.provider + ' / ' + data.profile.model : '未设置') +
-            '。仅向范围指定的根目录 .txt 或 .md 文件追加文字。',
+            '。执行时可读写普通目录、运行命令和联网，不再逐项询问。执行前会核对 macOS 系统保护，未生效时不会启动。拦截效果尚未完成实测。',
         ),
         provider,
         model,
@@ -869,7 +912,7 @@ function paintFeed(reset = false) {
         if (chosen && chosen === citation) selectCitation()
       }
       controls.append(
-        button('确认受管执行', () => execute!({})),
+        button(t.managed ? '继续受管执行' : '确认受管执行', () => execute!({})),
         button('在底部补充执行要求', () => changeMode('executeTask')),
       )
     }
@@ -878,7 +921,7 @@ function paintFeed(reset = false) {
       for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
       const model = document.createElement('input')
       model.placeholder = '独立复核模型，不能与执行模型相同'
-      panel.append(make('p', '独立复核设置 · 将发送任务和追加差异'), provider, model)
+      panel.append(make('p', '独立复核设置 · 将发送任务和候选差异'), provider, model)
       controls.append(
         button('确认独立复核', () =>
           action('reviewTask', { ...body, provider: provider.value, model: model.value.trim() }),
@@ -898,7 +941,10 @@ function paintFeed(reset = false) {
         panel.append(
           make(
             'p',
-            '准备后 30 分钟内有效，暂停项目或切换自主运行也会使其失效。取消会保留工作树和候选，重开后使用新工作树，并计入返工次数。',
+            (t.stage === 'workspace'
+              ? '每次执行最长 4 小时，停止或到期后可在原工作树继续。'
+              : '候选在执行开始后 4 小时内有效，暂停项目或切换自主运行也会使其失效。') +
+              '取消会保留工作树和候选，重开后使用新工作树，并计入返工次数。',
           ),
         )
       const cancelLabels: Record<string, string> = {
@@ -906,7 +952,7 @@ function paintFeed(reset = false) {
         candidate: '取消此候选',
         checking: '取消复核',
         textTest: '取消测试',
-        executing: '取消执行',
+        executing: '停止执行',
       }
       const label = cancelLabels[t.stage] ?? (t.exercise === null ? '取消准备' : '取消演练')
       controls.append(op(label, 'cancel', 'danger'))
@@ -1528,7 +1574,7 @@ async function restoreMode(kind: string, request: number) {
   el('analysis').hidden = !targeted(kind)
   el('chatStop').hidden = kind !== 'note' || !talk?.running
   el('modelHint').textContent =
-    kind === 'executeTask' ? '受管执行 · 含任务正文，允许一次文本追加' : '独立单轮 · 只发送下方文字'
+    kind === 'executeTask' ? '受管执行 · 含任务正文，在独占工作树内完成' : '独立单轮 · 只发送下方文字'
   el('analysisTarget').textContent = targeted(kind)
     ? selected
       ? numberOf(tasks.get(selected)!.n)
@@ -2038,7 +2084,7 @@ function evidence(t: Task) {
           )
         if (v.vision) part.append(make('p', v.vision))
         if (v.head)
-          part.append(make('p', v.scope + ' · ' + v.base?.slice(0, 9) + ' → ' + v.head.slice(0, 9)))
+          part.append(make('p', (v.scope || '未填写范围') + ' · ' + v.base?.slice(0, 9) + ' → ' + v.head.slice(0, 9)))
         if (v.execution) {
           const x = v.execution
           const states: Record<string, string> = {
@@ -2070,7 +2116,7 @@ function evidence(t: Task) {
             ),
           )
         if (v.textEvidence) part.append(make('p', v.textEvidence.check + ' · ' + v.textEvidence.binding))
-        if (v.execution && v.tested === 'pass') part.append(make('p', '文本追加测试通过'))
+        if (v.execution && v.tested === 'pass') part.append(make('p', '文本测试通过'))
         if (v.issue) part.append(make('p', v.issue))
         if (v.rejected) part.append(make('p', '本人退回回执 · ' + v.rejected))
         if (v.rework === 'pending') part.append(make('p', '返工待发送'))
