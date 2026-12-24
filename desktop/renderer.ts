@@ -9,6 +9,8 @@ type Bot = {
   provider: string | null
   skill: boolean
 }
+// 停下的原因由服务归类。本人主动停止记为 owner。
+type Trouble = { cause: string; text: string }
 type Source = { botId: string; id: string; title: string; bot: string }
 type Task = {
   discoveries: (Source & {
@@ -30,11 +32,13 @@ type Task = {
   stage: string
   managed?: { session: string; id: string; phase: string }
   detail: string
+  cause?: string | null
+  notice?: Trouble | null
   changed: number
   bot: string | null
   parent: string | null
   deps: string[]
-  executor?: { session: string; provider: string }
+  executor?: { session: string; provider: string; model?: string }
   attempt: string | null
   candidate: string | null
 }
@@ -51,6 +55,7 @@ type View = {
   profile: { provider: string | null; model: string | null; rev: number }
   progress?: Pick<Task, 'id' | 'changed' | 'detail'>[]
   partial?: boolean
+  notices?: Record<string, Trouble>
   cursor: string
   previous: string | null
   receipt: string
@@ -75,6 +80,7 @@ type View = {
   rev: number
   repository?: Repository | null
   capacity: string
+  shortage?: boolean
   paused: boolean
 }
 // 路径和基线由服务保存，改动数量与处理规则是绑定时的记录。
@@ -170,7 +176,10 @@ function button(s: string, fn: () => unknown, cls = '') {
   const b = document.createElement('button')
   b.textContent = s
   b.className = cls
-  b.onclick = async () => {
+  // 主要操作和停止连点只算一次，界面重绘后落在新按钮上的第二下也不算。键盘触发不受影响。
+  const once = cls === 'primary' || cls === 'danger'
+  b.onclick = async (event?: MouseEvent) => {
+    if (once && event && event.detail > 1) return
     b.disabled = true
     try {
       await fn()
@@ -223,7 +232,25 @@ const labels: Record<string, string> = {
   accept: '等待签收',
   verify: '核对交付',
 }
-const needs = (t: Task) => ['failed', 'blocked', 'held', 'isolated'].includes(t.stage)
+const stopped = (t: Task) => ['failed', 'blocked', 'held', 'isolated'].includes(t.stage)
+const causes: Record<string, string> = {
+  login: '账号登录',
+  macos: 'macOS 授权',
+  resource: '资源不足',
+  technical: '技术失败',
+}
+// 执行中断但工作树仍可续用。
+const halted = (t: Task) => t.stage === 'workspace' && !!t.cause && t.cause !== 'owner'
+// 执行停下的原因优先，其次是最近一轮没有完成的分析。
+function trouble(t: Task): Trouble | undefined {
+  const cause = t.cause ?? (stopped(t) ? 'technical' : undefined)
+  if (cause && (stopped(t) || t.stage === 'workspace'))
+    return cause === 'owner' ? undefined : { cause, text: t.detail }
+  return t.notice ?? undefined
+}
+// 只有账号登录、macOS 授权和资源不足要本人处理，测试失败、复核退回、断线等归技术失败。
+const needs = (t: Task) => ['login', 'macos', 'resource'].includes(trouble(t)?.cause ?? '')
+const faulty = (t: Task) => trouble(t)?.cause === 'technical'
 const running = (t: Task) => ['merging', 'running'].includes(t.status)
 const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
 const numberOf = (n: number) => 'E0-' + String(n).padStart(3, '0')
@@ -272,7 +299,7 @@ function searchBoard(list: Task[], q: string) {
         numberOf(t.n),
         labels[t.stage],
         running(t) ? '执行中' : '',
-        needs(t) ? '需要处理' : '',
+        needs(t) ? '需要你' : faulty(t) ? '技术失败' : '',
         t.bot ? 'Bot 提案' : '手动建卡',
         t.priority === 3 ? '紧急' : t.priority === 2 ? '优先' : '',
         ...(data?.bots.filter((b) => t.roles[b.id]).map((b) => b.name) ?? []),
@@ -294,10 +321,17 @@ type RouteSource = {
   attempt?: string
 }
 function phase(t: Task) {
-  if (needs(t)) return 'blocked'
+  if (stopped(t) || halted(t)) return 'blocked'
   if (t.stage === 'checking') return 'review'
   if (t.stage === 'done') return 'done'
   return running(t) ? 'active' : 'idle'
+}
+const paneTitles: Record<string, string> = {
+  chat: '项目讨论',
+  bots: '领域 Bot',
+  memory: '项目记忆',
+  inbox: '需要你',
+  failures: '技术失败',
 }
 const neural = installWorkspace()
 function orderedTasks() {
@@ -316,9 +350,11 @@ function paintSearch(list?: Task[]) {
     top.append(
       make('span', numberOf(t.n), 'code'),
       make('div', '', 'spacer'),
-      chip(labels[t.stage] ?? t.stage, needs(t) ? 'amber' : t.stage === 'done' ? 'green' : 'blue'),
+      chip(labels[t.stage] ?? t.stage, stopped(t) ? 'amber' : t.stage === 'done' ? 'green' : 'blue'),
     )
     const bottom = make('div', '', 'row')
+    const issue = trouble(t)
+    if (issue) bottom.append(chip(causes[issue.cause], 'amber'))
     if (t.bot) bottom.append(chip('Bot 提案', 'green'))
     if (t.priority > 1) bottom.append(chip(t.priority === 3 ? '紧急' : '优先', 'amber'))
     const group = t.parent && tasks.get(t.parent)
@@ -356,11 +392,75 @@ function paintBoard() {
   deps.replaceChildren(...list.map((t) => new Option(numberOf(t.n) + ' ' + t.title, t.id)))
   for (const o of Array.from(deps.options)) o.selected = old.has(o.value)
 }
-async function action(cmd: Command, body: object = {}) {
+// 页面重绘会换掉按钮。同一操作还没有结果时，再次点击沿用原请求。
+const once = new Set<Command>([
+  'ready',
+  'cancel',
+  'prepareTask',
+  'executeTask',
+  'reviewTask',
+  'reopen',
+  'retryCleanup',
+  'adopt',
+])
+const inflight = new Map<string, Promise<void>>()
+async function send(cmd: Command, body: object) {
   const p = project
   await bridge[cmd](p, body)
   if (p === project) await refresh()
 }
+function action(cmd: Command, body: object = {}) {
+  if (!once.has(cmd)) return send(cmd, body)
+  const key = JSON.stringify([serial, project, cmd, body])
+  const sent =
+    inflight.get(key) ??
+    send(cmd, body).finally(() => {
+      inflight.delete(key)
+    })
+  inflight.set(key, sent)
+  return sent
+}
+// 执行或复核所用的模型。输入在重绘后保留，留空采用项目设置。
+const picks = new Map<string, { provider: string; model: string }>()
+function modelPicker(key: string, placeholder: string, preset = { provider: 'codex', model: '' }) {
+  const picked = picks.get(key) ?? preset
+  const provider = document.createElement('select')
+  for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
+  provider.value = picked.provider
+  provider.setAttribute('aria-label', '供应商')
+  const model = document.createElement('input')
+  model.placeholder = placeholder
+  model.value = picked.model
+  provider.onchange = model.oninput = () =>
+    picks.set(key, { provider: provider.value, model: model.value })
+  const value = () => ({ provider: provider.value, model: model.value.trim() })
+  return { fields: [provider, model], value, optional: () => (value().model ? value() : {}) }
+}
+// 在原卡重试。执行中断时续用原工作树，已结束的修订重开后用新工作树再执行。
+async function retryTask(t: Task, choice?: object) {
+  if (t.stage === 'held')
+    return action('retryCleanup', { id: t.id, rev: t.rev, attempt: t.attempt, candidate: t.candidate })
+  let model = choice
+  if (!model) {
+    const origin = project
+    const [last] = (await bridge.evidence(origin, { id: t.id })) as RecordOfRun[]
+    if (origin !== project || tasks.get(t.id)?.rev !== t.rev) throw Error('任务已变化，请刷新后重试')
+    model = last?.execution ? { provider: last.execution.provider, model: last.execution.requested } : {}
+  }
+  if (t.stage === 'workspace')
+    return action('executeTask', { id: t.id, rev: t.rev, attempt: t.attempt, ...model })
+  const origin = project
+  await action('reopen', { id: t.id, rev: t.rev, attempt: t.attempt, candidate: t.candidate })
+  if (origin === project)
+    await action('prepareTask', { id: t.id, rev: t.rev + 1, execute: true, ...model })
+}
+// 供原卡和技术失败列表共用。隔离中的现场归属不明，只能核对。前置未交付时重开也不能执行。
+const retryable = (t: Task) =>
+  t.stage === 'held' ||
+  (isolatedWindow &&
+    !!data?.repository &&
+    (halted(t) ||
+      (['failed', 'blocked'].includes(t.stage) && t.deps.every((id) => tasks.get(id)?.delivery))))
 type Analysis = {
   request: string
   review?: number
@@ -412,7 +512,11 @@ async function renderHistory(t: QuestionTarget, host: HTMLElement, before?: stri
           ' · ' +
           (a.actual || '请求 ' + a.requested + '（未核实）') +
           ' · ' +
-          phases[a.status],
+          (a.delivery === 'cancelled' && a.blockedReason
+            ? '未发送'
+            : a.status === 'interrupted'
+              ? '技术失败 · 已中断'
+              : phases[a.status]),
       ),
       make('h3', a.question),
       answer,
@@ -432,7 +536,7 @@ async function renderHistory(t: QuestionTarget, host: HTMLElement, before?: stri
           'p',
           '预计恢复 ' +
             new Date(a.resetAt).toLocaleString() +
-            '。到时自动核验，原授权到期后需重新确认。',
+            '。到时自动核验，过期未恢复时需重新提交。',
         ),
         button('立即核验，符合条件时继续发送', () => {
           if (origin === project && questionTarget() === t.id && panel.isConnected)
@@ -482,7 +586,26 @@ async function renderHistory(t: QuestionTarget, host: HTMLElement, before?: stri
       panel.append(
         make(
           'p',
-          '请核对活动记录、授权、独立凭据及准确模型 ID。若可能已发送，先向供应商核对结果。取回后可修改并重新确认发送。',
+          '请核对活动记录、授权、独立凭据及准确模型 ID。若可能已发送，先向供应商核对结果。可直接重新发送，或取回修改。',
+        ),
+        button(
+          '重新发送',
+          async () => {
+            const body = {
+              id: t.id,
+              rev: tasks.get(t.id)?.rev ?? 0,
+              question: a.question,
+              provider: a.provider,
+              model: a.requested,
+            }
+            const current = () => origin === project && questionTarget() === t.id
+            const request = await reserve(origin, 'ask', body)
+            if (!current()) return
+            await bridge.ask(origin, body, request)
+            await bridge.ackSubmission(origin, { target: 'ask', request })
+            if (current()) await refresh()
+          },
+          'primary',
         ),
         button('取回问题', async () => {
           if (!(await changeMode('ask'))) return
@@ -707,19 +830,52 @@ function managedReader(target: NonNullable<Task['managed']>) {
   void refresh()
   return host
 }
+// 按住按钮时不重绘，避免按下与松开落在不同的按钮上，停止因此失效。
+let pressing = false,
+  postponed = false
+el('feed').addEventListener?.('pointerdown', () => {
+  pressing = true
+})
+for (const name of ['pointerup', 'pointercancel', 'blur'])
+  window.addEventListener(name, () => {
+    if (!pressing) return
+    pressing = false
+    if (postponed) setTimeout(() => postponed && paintFeed())
+  })
+// 重绘后把焦点还给同一个控件，键盘操作不中断。
+function feedFocus(feed: HTMLElement) {
+  const old = document.activeElement as HTMLInputElement | null
+  if (!old || !feed.contains?.(old)) return () => {}
+  const name = (n: HTMLInputElement) =>
+    n.tagName + (n.placeholder || n.getAttribute('aria-label') || n.textContent)
+  const wanted = name(old),
+    at = old.tagName === 'INPUT' ? old.selectionStart : null
+  return () => {
+    const next = old.isConnected
+      ? old
+      : [...feed.querySelectorAll<HTMLInputElement>('button,input,select,summary')].find(
+          (n) => name(n) === wanted,
+        )
+    next?.focus({ preventScroll: true })
+    if (next && at != null) next.setSelectionRange(at, at)
+  }
+}
 let activeReader: { key: string; host: HTMLElement; refresh: () => Promise<void> } | undefined
 function paintFeed(reset = false) {
   if (!data) return
+  if (pressing && !reset) {
+    postponed = true
+    return
+  }
+  postponed = false
   const feed = el('feed'),
-    anchor = feedAnchor()
+    anchor = feedAnchor(),
+    refocus = reset ? () => {} : feedFocus(feed)
   const t = tasks.get(selected)
   el('executeOption').hidden = !isolatedWindow || t?.stage !== 'workspace'
   el('exit').hidden = !t
-  el('sideTitle').textContent = t
-    ? numberOf(t.n)
-    : ({ chat: '项目讨论', bots: '领域 Bot', memory: '项目记忆', inbox: '待我处理' } as Record<string, string>)[
-        el('desk').dataset.pane ?? ''
-      ] ?? '实时动态'
+  el('sideTitle').textContent =
+    paneTitles[el('desk').dataset.pane ?? ''] ?? (t ? numberOf(t.n) : '实时动态')
   const existing = !reset ? feed.querySelector<HTMLElement>('.thread') : null
   const expanded = !reset ? feed.querySelector?.<HTMLDetailsElement>('details[data-trace]') : null
   feed.replaceChildren()
@@ -735,7 +891,13 @@ function paintFeed(reset = false) {
         },
         cls,
       )
-    panel.append(chip(labels[t.stage] ?? t.status), make('h3', t.title), make('p', t.detail))
+    const issue = trouble(t)
+    panel.append(chip(labels[t.stage] ?? t.status))
+    if (issue) panel.append(chip(causes[issue.cause], 'amber'))
+    panel.append(make('h3', t.title), make('p', t.detail))
+    if (issue && issue.text !== t.detail) panel.append(make('p', issue.text))
+    if (issue?.cause === 'login')
+      controls.append(button('打开账号与额度设置', () => el('openPrefs').click()))
     // 只沿硬依赖追溯。交付是否有效由业务库确认，分组与任务状态均不能代替。
     const { upstream, downstream, roots, waiting } = dependencyTrace(tasks, t.id)
     if (upstream.size || downstream.size) {
@@ -826,29 +988,32 @@ function paintFeed(reset = false) {
     if (t.status === 'pending') controls.append(op('列为待办', 'ready'))
     if (t.status === 'ready') {
       if (isolatedWindow && data.repository) {
-        controls.append(button('准备独占工作树', () => action('prepareTask', { id: t.id, rev: t.rev })))
+        const target = { id: t.id, rev: t.rev }
+        const model = modelPicker(t.id + ':' + t.rev, '单卡执行模型，留空采用项目设置', {
+          provider: data.profile.provider ?? 'codex',
+          model: '',
+        })
+        panel.append(executionNote(data), ...model.fields)
+        controls.append(
+          button(
+            '开始执行',
+            () => action('prepareTask', { ...target, execute: true, ...model.optional() }),
+            'primary',
+          ),
+          button('准备独占工作树', () => action('prepareTask', target)),
+        )
       } else {
         controls.append(button('项目仓库', openRepository))
         if (!isolatedWindow) panel.append(make('p', '普通任务可规划和跟踪。'))
       }
     }
     if (isolatedWindow && t.stage === 'workspace') {
-      const provider = document.createElement('select')
-      for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
-      provider.value = data.profile.provider ?? 'codex'
-      const model = document.createElement('input')
-      model.placeholder = '单卡执行模型，留空采用项目设置'
+      const model = modelPicker(t.id + ':' + t.attempt, '单卡执行模型，留空采用项目设置', {
+        provider: t.executor?.provider ?? data.profile.provider ?? 'codex',
+        model: t.executor?.model ?? '',
+      })
       const target = { id: t.id, rev: t.rev, attempt: t.attempt }
-      panel.append(
-        make(
-          'p',
-          '项目默认 · ' +
-            (data.profile.model ? data.profile.provider + ' / ' + data.profile.model : '未设置') +
-            '。执行时可读写普通目录、运行命令和联网，不再逐项询问。执行前会核对 macOS 系统保护，未生效时不会启动。拦截效果尚未完成实测。',
-        ),
-        provider,
-        model,
-      )
+      panel.append(executionNote(data), ...model.fields)
       const execute = async () => {
         const chosen =
           mode() === 'executeTask' && selected === t.id && draftKey === 'run-' + t.attempt
@@ -857,25 +1022,23 @@ function paintFeed(reset = false) {
         await action('executeTask', {
           ...target,
           ...(chosen ? { citation: chosen } : {}),
-          ...(model.value.trim() ? { provider: provider.value, model: model.value.trim() } : {}),
+          ...model.optional(),
         })
         if (chosen && chosen === citation) selectCitation()
       }
       controls.append(
-        button(t.managed ? '继续受管执行' : '确认受管执行', execute),
+        button(halted(t) ? '重试' : t.managed ? '继续执行' : '开始执行', execute, 'primary'),
         button('在底部补充执行要求', () => changeMode('executeTask')),
       )
     }
     if (isolatedWindow && t.stage === 'candidate') {
-      const provider = document.createElement('select')
-      for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
-      const model = document.createElement('input')
-      model.placeholder = '独立复核模型，不能与执行模型相同'
-      panel.append(make('p', '独立复核设置 · 将发送任务和候选差异，通过后自动合入并登记交付'), provider, model)
+      const model = modelPicker(t.id + ':' + t.candidate, '独立复核模型，不能与执行模型相同')
+      panel.append(
+        make('p', '独立复核设置 · 将发送任务和候选差异，通过后自动合入并登记交付'),
+        ...model.fields,
+      )
       controls.append(
-        button('确认独立复核并交付', () =>
-          action('reviewTask', { ...body, provider: provider.value, model: model.value.trim() }),
-        ),
+        button('开始独立复核', () => action('reviewTask', { ...body, ...model.value() }), 'primary'),
       )
     }
     if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
@@ -899,6 +1062,8 @@ function paintFeed(reset = false) {
       const label = cancelLabels[t.stage] ?? '取消准备'
       controls.append(op(label, 'cancel', 'danger'))
     }
+    if (['failed', 'blocked'].includes(t.stage) && retryable(t))
+      controls.append(button('重试', () => retryTask(t), 'primary'))
     if (t.stage === 'failed') controls.append(op('重开修订并重新验证', 'reopen', ''))
     if (['done', 'blocked'].includes(t.stage)) controls.append(op('重开修订', 'reopen', ''))
     controls.append(
@@ -913,7 +1078,7 @@ function paintFeed(reset = false) {
     const thread = existing ?? make('div', '', 'thread')
     panel.append(controls)
     if (isolatedWindow && t.managed) panel.append(managedReader(t.managed))
-    if (t.rev > 1 || !['pending', 'ready', 'prepare', 'workspace'].includes(t.stage))
+    if (t.rev > 1 || issue || !['pending', 'ready', 'prepare', 'workspace'].includes(t.stage))
       panel.append(evidence(t))
     feed.append(panel, thread)
     void refreshHistory(t, thread)
@@ -1067,6 +1232,16 @@ function paintFeed(reset = false) {
     feedRounding = undefined
     feed.scrollTop = 0
   } else anchor.apply()
+  refocus()
+}
+function executionNote(view: View) {
+  const { provider, model } = view.profile
+  return make(
+    'p',
+    '项目默认 · ' +
+      (model ? provider + ' / ' + model : '未设置') +
+      '。执行时可读写普通目录、运行命令和联网，不再逐项询问。执行前会核对 macOS 系统保护，未生效时不会启动。拦截效果尚未完成实测。',
+  )
 }
 type MemoryItem = {
   id: string
@@ -1214,7 +1389,7 @@ function paint() {
   el('bot').replaceChildren(bot, memory)
   bot.replaceChildren(
     make('h3', '领域 Bot'),
-    make('p', 'Bot 按目标拆分任务并提出建议，执行前仍需你确认。', 'hint'),
+    make('p', 'Bot 按目标拆分任务并提出建议，由你决定是否采用。', 'hint'),
   )
   const owner = select('owner'),
     previous = owner.value
@@ -1286,14 +1461,23 @@ async function refresh() {
           data.capacity = res.capacity
           el('capacity').textContent = res.capacity
         }
+        if (data && data.shortage !== res.shortage) {
+          data.shortage = res.shortage
+          neural.update()
+        }
       } else {
         const affectsFeed = !selected || res.feed.some((x) => x.target === selected)
+        const touched = res.feed.map((x) => x.target)
         if (res.reset) readingLog = undefined
         else res.feed = mergeFeed(res.feed, data?.feed ?? [], readingLog?.anchor.id ?? feedAnchor().id)
         if (res.partial && data) {
           for (const row of res.progress ?? []) {
             const task = tasks.get(row.id)
             if (task?.stage === 'executing') Object.assign(task, row)
+          }
+          for (const id of touched) {
+            const task = tasks.get(id)
+            if (task) task.notice = res.notices?.[id] ?? null
           }
           data.feed = res.feed
           data.cursor = res.cursor
@@ -1467,7 +1651,7 @@ async function restoreMode(kind: string, request: number) {
     inp('model').value = options?.model ?? suggestedModel()
   }
   const config: Record<string, [string, string]> = {
-    executeTask: ['输入补充要求，确认后随任务正文发送', '确认受管执行'],
+    executeTask: ['输入补充要求，随任务正文发送', '开始执行'],
     ask: selected
       ? ['要发送给模型的内容', '提交分析']
       : ['直接向模型提问，只发送本次输入的文字', '发送'],
@@ -1537,6 +1721,7 @@ async function choose(p: string) {
   feedRounding = undefined
   data = undefined
   tasks.clear()
+  picks.clear()
   resetExtras()
   select('projects').value = p
   inp('search').value = ''
@@ -1691,18 +1876,22 @@ async function closeTask() {
   paintBoard()
   paintFeed(true)
 }
-el('pause').onclick = async () => {
-  if (!data) return
+let pausing = ''
+el('pause').onclick = async (event?: MouseEvent) => {
+  if (!data || pausing === project || (event && event.detail > 1)) return
   const enabled = !data.paused,
     scope = project
+  pausing = scope
   try {
-    if (enabled) toast('正在确认暂停')
+    if (enabled) toast('正在暂停')
     await bridge.pause(scope, { enabled, rev: data.rev })
     if (scope !== project) return
     toast(enabled ? '项目已暂停 · 不再派发' : '项目已恢复')
     await refresh()
   } catch (e) {
     fail(e)
+  } finally {
+    if (pausing === scope) pausing = ''
   }
 }
 textBox.oninput = () => {
@@ -2280,7 +2469,7 @@ function appLoginLines(a?: AccountStatus | null) {
     'e0 · ChatGPT ' + login(a),
     '主窗口 · ' + describeWindow(a.primary),
     '次窗口 · ' + describeWindow(a.secondary),
-    '登录完成，发送仍需本人授权。发送前会复核账号和额度，可能消耗积分。不会切换到 API Key。',
+    '登录完成。发送前会复核账号和额度，可能消耗积分。不会切换到 API Key。',
   ]
 }
 loginButton.onclick = async () => {
@@ -2295,7 +2484,7 @@ loginButton.onclick = async () => {
   pendingAccount = { p, ticket, signingIn: true }
   accountButton.disabled = true
   loginButton.textContent = '取消登录'
-  accountText.textContent = '确认后请在浏览器登录，最多等待两分钟'
+  accountText.textContent = '请在打开的浏览器中登录，最多等待两分钟'
   try {
     const a = (await bridge.loginCodex(p, { ticket })) as AccountStatus | null
     if (pendingAccount?.ticket !== ticket || p !== project || !panel.open) return

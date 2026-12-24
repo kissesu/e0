@@ -166,6 +166,8 @@ if sys.argv[0].endswith('/claude'):
         send(type='system',subtype='init',session_id=sid,claude_code_version='2.1.353',model='other' if model=='wrong' else model,permissionMode='bypassPermissions')
         # 宿主收到不符的模型后会结束进程，这里等待，不再动文件。
         if model=='wrong': time.sleep(15)
+        # 连接中途断开，没有终稿和结束回执。续接原会话时恢复正常。
+        if model=='disconnect' and not resume: sys.exit(1)
         def assistant(block): send(type='assistant',session_id=sid,parent_tool_use_id=None,message=dict(model=model,content=[block]))
         for event in work(user['message']['content'],os.getcwd(),bool(resume)):
             if event[0]=='text': send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id=sid,event=dict(type='content_block_delta',delta=dict(type='text_delta',text=event[1])))

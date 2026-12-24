@@ -50,7 +50,8 @@ test('旋转、平移、缩放后依次定位待定、待办、执行和交付�
       ';neuralProjection',
     {
       phase: (t) => (t.status === 'running' ? 'active' : 'idle'),
-      needs: () => false,
+      stopped: () => false,
+      trouble: () => undefined,
       labels: {},
       numberOf: String,
     },
@@ -301,7 +302,7 @@ async function withWorkspace(check) {
       el,
       inp: el,
       select: el,
-      make: () => ({}),
+      make: (_, text) => ({ text }),
       serial: 1,
       selected: '',
       project: '本地',
@@ -332,6 +333,11 @@ async function withWorkspace(check) {
         }
       },
       needs: () => false,
+      faulty: () => false,
+      stopped: () => false,
+      trouble: () => undefined,
+      paneTitles: {},
+      orderedTasks: () => [...tasks.values()],
       phase: () => 'active',
       numberOf: String,
       labels: {},
@@ -366,7 +372,8 @@ async function withWorkspace(check) {
   ui.update()
   await pending.click()
   assert.equal(focused, '')
-  assert.equal(el('waitingNet').children.length, 0)
+  assert.equal(el('waitingNet').children.length, 1)
+  assert.match(el('waitingNet').children[0].text, /没有需要你处理的事项/)
   pick('b', undefined, 'bot')
   data.bots = []
   ui.update()

@@ -103,13 +103,13 @@ pub fn list(db: &Db, p: &str) -> Result<V> {
     )
 }
 
-fn binding(db: &Db, p: &str, bot: &str) -> Result<(String, String)> {
-    Ok(db.query_row("select c.bot_ctl_ref,json_array(b.name,b.head_rev,r.purpose,c.scope_rev,c.control_rev)
+fn binding(db: &Db, p: &str, bot: &str) -> Result<String> {
+    Ok(db.query_row("select c.bot_ctl_ref
         from live_bot_context c join bot b using(bot_id) join bot_revision r on r.bot_id=b.bot_id and r.revision=b.head_rev
-        where c.project_id=? and c.bot_id=? and not exists(select 1 from [forget] where scope=c.project_id and target_ref='context:'||c.bot_ctl_ref)",params![p,bot],|r|Ok((r.get(0)?,r.get(1)?)))?)
+        where c.project_id=? and c.bot_id=? and not exists(select 1 from [forget] where scope=c.project_id and target_ref='context:'||c.bot_ctl_ref)",params![p,bot],|r|r.get(0))?)
 }
 
-fn endpoints(db: &Db, p: &str, b: &V) -> Result<(String, String, String)> {
+fn endpoints(db: &Db, p: &str, b: &V) -> Result<(String, String)> {
     let source: String = db.query_row(
         "select case when l.head is null then 'general' else m.bot_id end
         from live_lesson l left join live_move m on m.id=l.head and m.project_id=l.project
@@ -121,15 +121,11 @@ fn endpoints(db: &Db, p: &str, b: &V) -> Result<(String, String, String)> {
     if (source == "general") == (target == "general") {
         return Err("拆合目标无效".into());
     }
-    let (origin, from) = binding(db, p, &source)?;
-    let (destination, to) = binding(db, p, target)?;
-    let preview = format!(
-        "来源与目标（名称、版本、职责、授权代次、控制代次）\n{from} → {to}\n仅调整本项经验归属，不迁移授权、技能、预算、目标、任务、计划或会话"
-    );
-    Ok((origin, destination, preview))
+    Ok((binding(db, p, &source)?, binding(db, p, target)?))
 }
 
-pub fn detail(db: &Db, p: &str, b: &V) -> Result<String> {
+// 执行前核对条目版本、归属和目标，与页面所见不一致时拒绝。
+pub fn check(db: &Db, p: &str, b: &V) -> Result<()> {
     let key = field(b, "id", 64)?;
     let view = list(db, p)?;
     let item = view["local"]
@@ -140,27 +136,16 @@ pub fn detail(db: &Db, p: &str, b: &V) -> Result<String> {
         .ok_or("经验已失效，请刷新")?;
     let verified = !item["verified"].is_null();
     let op = field(b, "op", 16)?;
-    let version:String=db.query_row("select json_array((select count(*) from lesson_move where lesson=?1),(select count(*) from lesson_export where lesson=?1),(select count(*) from [forget] where scope=?2))",params![key,p],|r|r.get(0))?;
-    let mut out = format!(
-        "来源 {} · {:?}\n{} · 当前领域 {} · 版本 {} · 本项目修订 {version}",
-        item["source"],
-        item["text"].as_str().unwrap(),
-        if verified { "已核实" } else { "候选" },
-        item["domain"],
-        item["head"]
-    );
     if !matches!(op, "withdraw" | "undo" | "unshare") {
         context(db, p)?;
     }
     match op {
-        "verify" if !verified => out += "\n核实本项目经验",
-        "withdraw" => out += "\n撤回此项及所有分享，保留原讨论",
-        "undo" if item["head"] != key => {
-            let prior:String=db.query_row("select case when m.previous=m.lesson then '通用' else b.name end
-             from lesson_move m left join live_move a on a.id=m.previous and a.project_id=? left join bot b on b.bot_id=a.bot_id where m.id=?",params![p,item["head"].as_str()],|r|r.get(0))?;
-            out += &format!("\n仅撤回当前映射，恢复到 {prior:?}");
+        "verify" if !verified => {}
+        "withdraw" => {}
+        "undo" if item["head"] != key => {}
+        "move" if verified => {
+            endpoints(db, p, b)?;
         }
-        "move" if verified => out += &format!("\n{}", endpoints(db, p, b)?.2),
         "share" if verified && !item["domain"].is_null() => {
             let target = field(b, "target", 80)?;
             if target == p {
@@ -172,28 +157,18 @@ pub fn detail(db: &Db, p: &str, b: &V) -> Result<String> {
               and not exists(select 1 from [forget] where scope=?7 and target_ref='lesson:'||e.id)")?.exists(params![key,target,access,rev,now(),item["head"].as_str(),p])?{
                 return Err("此版本已分享至目标项目".into());
             }
-            let name: String = db.query_row(
-                "select display_name from readable_project where project_id=?",
-                [target],
-                |r| r.get(0),
-            )?;
-            out += &format!(
-                "\n请核对反例与适用范围。仅分享方法「{METHOD}」至 {name:?}（{target}），30 天有效，授权 {} / {rev}",
-                hash(access)
-            );
         }
         "unshare" => {
-            let export = item["exports"]
+            item["exports"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|e| e["id"] == b["target"])
                 .ok_or("分享已失效")?;
-            out += &format!("\n撤回对 {} 的分享 {}", export["target"], export["id"]);
         }
         _ => return Err("操作不可用".into()),
     }
-    Ok(out)
+    Ok(())
 }
 
 pub fn change(db: &Db, p: &str, b: &V) -> Result<()> {
@@ -205,7 +180,7 @@ pub fn change(db: &Db, p: &str, b: &V) -> Result<()> {
             )?;
         }
         "move" => {
-            let (origin, destination, _) = endpoints(db, p, b)?;
+            let (origin, destination) = endpoints(db, p, b)?;
             db.execute(
                 "insert into lesson_move values(?,?,?,?,?)",
                 params![

@@ -1,15 +1,15 @@
 // 本人登录和隔离证明分开读取，只有 SDK 初始化与当前登录一致才交接。
 use super::*;
 
-pub const LOGIN: &str = "Claude 未发送。请在本机 Claude Code 核对本人账号与方案，关闭额外用量后回设置重新查询，再确认原问题。已禁止 API Key 回退。";
-pub const RUNTIME: &str = "Claude 未发送。缺少 Claude Agent SDK 或 Electron 运行环境，请恢复完整应用包（含 runtime/claude.mjs）后重新确认。";
-pub const SDK: &str = "Claude 未发送。SDK 初始化或资格核验失败，请检查官方 Claude Code、应用内 SDK 桥与订阅资格后重新确认。";
+pub const LOGIN: &str = "Claude 未发送。请在本机 Claude Code 核对本人账号与方案，关闭额外用量后回设置重新查询，再重试。已禁止 API Key 回退。";
+pub const RUNTIME: &str = "Claude 未发送。缺少 Claude Agent SDK 或 Electron 运行环境，请恢复完整应用包（含 runtime/claude.mjs）后重试。";
+pub const SDK: &str = "Claude 未发送。SDK 初始化或资格核验失败，请检查官方 Claude Code、应用内 SDK 桥与订阅资格后重试。";
 pub const EXTRA: &str = "Claude 未发送。无法确认额外用量已关闭，请在官方客户端关闭额外用量后重新核对。已禁止 API Key 回退。";
-pub const COST: &str = "Claude 未发送。费用缺报或存在额外用量，请关闭额外用量并核实零费用上限与禁用付费回退后重新确认。已禁止 API Key 回退。";
+pub const COST: &str = "Claude 未发送。费用缺报或存在额外用量，请关闭额外用量并核实零费用上限与禁用付费回退后重试。已禁止 API Key 回退。";
 pub const EMPTY: &str =
-    "Claude 未发送。订阅额度已用尽，恢复时间未知（窗口额度缺报）。请在设置重新查询后确认。";
+    "Claude 未发送。订阅额度已用尽，恢复时间未知（窗口额度缺报）。请在设置重新查询后重试。";
 pub const LIMIT: &str =
-    "Claude 未发送。额度缺报或证明已过期，请等待额度恢复，在设置重新查询并确认。";
+    "Claude 未发送。额度缺报或证明已过期，请等待额度恢复，在设置重新查询后重试。";
 
 pub fn native() -> bool {
     match env::args().nth(2).as_deref() {
@@ -566,22 +566,13 @@ mod tests {
                 .clone();
         let file = root.0.join("claude-fixture.json");
         for case in [
-            "missing", "ticket", "changed", "extra", "expired", "startup", "bridge",
+            "missing", "changed", "extra", "expired", "startup", "bridge",
         ] {
             let mut v = proof();
             if case != "missing" {
                 fs::write(&file, v.to_string())?;
             }
-            let mut ask = json!({"project":p,"cmd":"ask","preview":app.owner,"request":id(),"body":{"id":task,"rev":1,"provider":"claude","model":"fixture","question":"合成输入"}});
-            let ticket = app.call(&ask)?["ticket"].clone();
-            ask.as_object_mut().unwrap().remove("preview");
-            ask["ticket"] = ticket;
-            if case == "ticket" {
-                v["account"]["email"] = json!("other@invalid");
-                fs::write(&file, v.to_string())?;
-                assert_eq!(app.call(&ask).unwrap_err().to_string(), LOGIN);
-                continue;
-            }
+            let ask = json!({"project":p,"cmd":"ask","owner":app.owner,"request":id(),"body":{"id":task,"rev":1,"provider":"claude","model":"fixture","question":"合成输入"}});
             let result = app.call(&ask)?;
             let key = field(&result, "id", 64)?;
             let expected = match case {
@@ -617,7 +608,15 @@ mod tests {
             assert!(!root.0.join(format!("session-{key}")).exists());
             let row = app.call(&json!({"project":p,"cmd":"history","body":{"id":task}}))?;
             assert_eq!(row[0]["blockedReason"], expected, "{case}");
+            // 启动前就被挡下：本轮中断，消息记为未发送。
+            assert_eq!(row[0]["status"], "interrupted", "{case}");
             assert_eq!(row[0]["delivery"], "cancelled");
+            let board = app.call(&json!({"project":p,"cmd":"read","body":{}}))?;
+            assert_eq!(
+                board["tasks"][0]["notice"],
+                json!({"cause":cause::of(expected),"text":expected}),
+                "{case}"
+            );
         }
         drop(app);
         let mut reopened = App::open(root.0.clone())?;

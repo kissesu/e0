@@ -15,7 +15,8 @@ function checkCanvas(pkg, view, id, delivery) {
     fs.readFileSync(join(pkg.app, 'dist/workspace.js'), 'utf8') + ';neuralProjection',
     {
       phase: (t) => t.stage,
-      needs: () => false,
+      stopped: () => false,
+      trouble: () => undefined,
       labels: {},
       numberOf: String,
       tasks: new Map(view.tasks.map((t) => [t.id, t])),
@@ -92,10 +93,8 @@ async function switched(t, advance) {
         try {
           assert.equal(client.hello.epoch, ++epoch)
           client.choose(projectId)
-          const receipt = await client.preview(cmd, body, request)
-          assert.deepEqual(receipt, { cached: saved })
           await assert.rejects(client.run(cmd, { ...body, rev: 2 }, request), /同一请求内容已改变/)
-          assert.deepEqual(await client.run(cmd, body, request), receipt.cached)
+          assert.deepEqual(await client.run(cmd, body, request), saved)
           await check(client, pkg)
         } finally {
           await client.close()

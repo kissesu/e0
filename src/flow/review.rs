@@ -182,7 +182,14 @@ pub(super) fn advance(db: &Db, root: &Path, j: &Job) -> Result<()> {
         return Ok(());
     }
     let Some(turn) = turn.filter(|_| status == "completed") else {
-        return stop(db, j, "复核中断或缺模型凭据，请重开补证");
+        if status == "completed" {
+            return stop(db, j, "复核缺模型凭据，请重试补证");
+        }
+        let reason = analysis::outcome(db, &key)?;
+        if reason == analysis::CANCELLED {
+            j.pause(&j.p, None);
+        }
+        return stop(db, j, &format!("复核中断，请重试补证 · {reason}"));
     };
     let Ok(s) = snapshot(db, root, j, &provider, &model) else {
         return stop(db, j, "复核绑定或授权失效，需重新验证");

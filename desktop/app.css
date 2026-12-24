@@ -271,6 +271,12 @@ body:has(#desk.neural:not([hidden])) > header #versions:hover {
   background: rgba(255, 178, 74, 0.18);
   color: #ffc875;
 }
+/* 窗口较矮时压缩导航行高，七个入口与用量同屏可见。 */
+@media (max-height: 780px) {
+  .neural #netNav button {
+    height: 28px;
+  }
+}
 .neural #netTotals {
   padding: 0 6px;
   font-size: 12px;
@@ -342,7 +348,8 @@ body:has(#desk.neural:not([hidden])) > header #versions:hover {
     [data-pane='chat'],
     [data-pane='bots'],
     [data-pane='memory'],
-    [data-pane='inbox']
+    [data-pane='inbox'],
+    [data-pane='failures']
   )
   .side,
 .neural[data-pane='search'] #searchResults {
@@ -424,11 +431,24 @@ body:has(#desk.neural:not([hidden])) > header #versions:hover {
   font-size: 12.5px;
   padding: 4px 10px;
 }
-.neural:is([data-pane='chat'], [data-pane='bots'], [data-pane='memory'], [data-pane='inbox'])
+.neural:is(
+    [data-pane='chat'],
+    [data-pane='bots'],
+    [data-pane='memory'],
+    [data-pane='inbox'],
+    [data-pane='failures']
+  )
   :is(#feed, #exit) {
   display: none;
 }
-.neural:is([data-pane='chat'], [data-pane='bots'], [data-pane='memory'], [data-pane='inbox']) #neuralTools {
+.neural:is(
+    [data-pane='chat'],
+    [data-pane='bots'],
+    [data-pane='memory'],
+    [data-pane='inbox'],
+    [data-pane='failures']
+  )
+  #neuralTools {
   display: none;
 }
 .neural #waitingNet {
@@ -437,6 +457,33 @@ body:has(#desk.neural:not([hidden])) > header #versions:hover {
 }
 .neural #waitingNet button {
   text-align: left;
+}
+.neural #waitingNet > button,
+.neural #waitingNet .failure > button:first-child {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.neural #waitingNet .failure {
+  display: flex;
+  align-items: start;
+  gap: 6px;
+}
+.neural #waitingNet .failure > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.neural #waitingNet .failure > .primary {
+  flex: none;
+}
+.neural #waitingNet p {
+  margin: 0;
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.neural #waitingNet .waitingNote {
+  color: #ffc875;
 }
 
 /* 动态与任务卡片 */
@@ -774,6 +821,13 @@ time {
   background: var(--danger-fill);
   border-radius: var(--r-md);
   padding: 8px 11px;
+}
+.msgError p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.msgError button {
+  margin-top: 8px;
 }
 .msgSteps {
   font-size: 12px;

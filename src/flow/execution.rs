@@ -52,11 +52,8 @@ pub(super) fn scope(v: &V) -> Result<&str> {
     Ok(v["scope"].as_str().ok_or("缺范围")?)
 }
 
-pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
-    policy::require(db)?;
-    let t = field(b, "id", 64)?;
-    let a = field(b, "attempt", 64)?;
-    let (title,scope,acceptance,base):(String,String,String,String)=db.query_row("select title,r.scope,acceptance,w.base_ref from operation o join attempt a using(attempt_id) join revision r using(project_id,task_id,revision) join workspace w using(project_id,attempt_id) where o.project=? and o.task=? and o.attempt_id=? and a.revision=? and o.stage='workspace' and w.state='active'",params![p,t,a,b["rev"].as_i64()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+// 单卡指定的模型优先，没有指定时用项目设置。
+pub(super) fn choice(db: &Db, p: &str, b: &V) -> Result<(String, String)> {
     let profile:V=db.query_row("select provider,model from profile where project=?",[p],|r|Ok(json!({"provider":r.get::<_,Option<String>>(0)?,"model":r.get::<_,Option<String>>(1)?})))?;
     let choice = if b.get("provider").is_some() || b.get("model").is_some() {
         b
@@ -65,6 +62,15 @@ pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
     };
     let (provider, model) =
         analysis::selection(choice).map_err(|_| "请设置项目模型或指定单卡执行模型")?;
+    Ok((provider.into(), model.into()))
+}
+
+pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
+    policy::require(db)?;
+    let t = field(b, "id", 64)?;
+    let a = field(b, "attempt", 64)?;
+    let (title,scope,acceptance,base):(String,String,String,String)=db.query_row("select title,r.scope,acceptance,w.base_ref from operation o join attempt a using(attempt_id) join revision r using(project_id,task_id,revision) join workspace w using(project_id,attempt_id) where o.project=? and o.task=? and o.attempt_id=? and a.revision=? and o.stage='workspace' and w.state='active'",params![p,t,a,b["rev"].as_i64()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    let (provider, model) = choice(db, p, b)?;
     let shown = if scope.is_empty() {
         "未填写，按任务说明判断"
     } else {
@@ -176,7 +182,7 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
             j.a
         ],
     )?;
-    next(db, &j, "executing", "已确认受管执行，等待写者")?;
+    next(db, &j, "executing", "执行已提交，等待派发")?;
     j.stage = "executing".into();
     j.base = field(&plan, "base", 64)?.to_owned();
     if !permits_effect(db, &j)? {
@@ -242,9 +248,11 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     let repo = &j.repository;
     let check = |db: &Db| -> Result<()> {
         j.ensure_active()?;
+        if workspace::free(root)? < FLOOR + COST {
+            return Err(workspace::SPACE.into());
+        }
         if !permits_effect(db, j)?
             || binding(db, j)?["digest"] != v["digest"]
-            || workspace::free(root)? < FLOOR + COST
             || workspace::creation_for(&owned, &["", "owner", "worker", "worker/.git"])?
                 != j.creation
             || fs::read_to_string(owned.join("owner"))? != j.a

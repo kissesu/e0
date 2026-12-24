@@ -183,6 +183,7 @@ fn mark(db: &Db, key: &str, status: &str, why: &str) -> Result<()> {
     )?;
     board::emit_turn(db, &p, "analysis", &t, why, Some(key))
 }
+pub const CANCELLED: &str = "已取消本地处理，不自动重发";
 pub fn cancel(db: &Db, p: &str, b: &V) -> Result<()> {
     let k = field(b, "id", 64)?;
     if !db.query_row(
@@ -192,7 +193,19 @@ pub fn cancel(db: &Db, p: &str, b: &V) -> Result<()> {
     )? {
         return Err("项目范围无效".into());
     }
-    mark(db, k, "cancelled", "已取消本地处理，不自动重发")
+    mark(db, k, "cancelled", CANCELLED)
+}
+// 一轮结束时登记的说明，用来区分本人取消、账号问题和技术失败。
+pub fn outcome(db: &Db, key: &str) -> Result<String> {
+    Ok(db
+        .query_row(
+            "select a.summary from session s join event e on e.scope_kind='project' and e.scope_id=s.project_id and e.trace_id=s.session_id
+             join activity a on a.project=e.scope_id and a.seq=e.seq where s.session_id=? and a.kind='analysis' order by e.seq desc limit 1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
 }
 pub fn recover(db: &Db) -> Result<()> {
     let ids = db
@@ -775,24 +788,35 @@ mod tests {
             )
         };
         assert_eq!(status()?, login);
-        let mut pending = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":"fixture"},"request":id(),"preview":app.owner});
-        let ticket = app.call(&pending)?["ticket"].clone();
-        pending.as_object_mut().unwrap().remove("preview");
-        pending["ticket"] = ticket;
+        let pending = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":"fixture"},"request":id(),"owner":app.owner});
+        let queued = app.call(&pending)?;
         let changed = root.0.join("codex-account/changed");
         fs::write(&changed, "")?;
         assert_eq!(status().unwrap_err().to_string(), accounts::dispatch::LOGIN);
         accounts::sign_in(&root.0, &stop)?;
+        // 排队后换号，派发前核对出账号不同，不发送正文。
+        app.pump()?;
+        let start = Instant::now();
+        while app.runner.is_some() && start.elapsed() < Duration::from_secs(8) {
+            thread::sleep(Duration::from_millis(15));
+            app.pump()?;
+        }
+        let row = app.call(
+            &json!({"project":p,"cmd":"history","body":{"id":task,"request":pending["request"]}}),
+        )?[0]
+            .clone();
+        assert_eq!(row["status"], "interrupted");
+        assert_eq!(row["delivery"], "cancelled");
+        assert_eq!(row["blockedReason"], accounts::dispatch::LOGIN);
+        assert_eq!(app.call(&pending)?, queued);
+        let board = app.call(&json!({"project":p,"cmd":"read","body":{}}))?;
         assert_eq!(
-            app.call(&pending).unwrap_err().to_string(),
-            accounts::dispatch::LOGIN
+            board["tasks"][0]["notice"],
+            json!({"cause":"login","text":accounts::dispatch::LOGIN})
         );
         fs::remove_file(&changed)?;
         accounts::sign_in(&root.0, &stop)?;
-        let mut wait = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":"resume"},"request":id(),"preview":app.owner});
-        let ticket = app.call(&wait)?["ticket"].clone();
-        wait.as_object_mut().unwrap().remove("preview");
-        wait["ticket"] = ticket;
+        let mut wait = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":"resume"},"request":id(),"owner":app.owner});
         let result = app.call(&wait)?;
         let history =
             json!({"project":p,"cmd":"history","body":{"id":task,"request":wait["request"]}});
@@ -823,8 +847,8 @@ mod tests {
         drain(&mut app)?;
         assert_eq!(app.call(&history)?[0]["delivery"], "completed");
         app.call(&retry)?;
-        wait["preview"] = json!(app.owner);
-        assert_eq!(app.call(&wait)?["cached"]["id"], result["id"]);
+        wait["owner"] = json!(app.owner);
+        assert_eq!(app.call(&wait)?["id"], result["id"]);
         let count: i64 = app.db.query_row(
             "select count(*) from decision_use where receipt_id=?",
             [result["receipt"].as_str()],
@@ -836,11 +860,7 @@ mod tests {
         ] {
             fs::remove_file(root.0.join("restored"))?;
             wait["request"] = json!(id());
-            let ticket = app.call(&wait)?["ticket"].clone();
-            wait.as_object_mut().unwrap().remove("preview");
-            wait["ticket"] = ticket;
             let key = app.call(&wait)?["id"].as_str().unwrap().to_owned();
-            wait["preview"] = json!(app.owner);
             drain(&mut app)?;
             let history =
                 json!({"project":p,"cmd":"history","body":{"id":task,"request":wait["request"]}});
@@ -941,10 +961,7 @@ mod tests {
             ("slow-permit", "completed"),
             ("slow-drift", "cancelled"),
         ] {
-            let mut v = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":model},"request":id(),"preview":app.owner});
-            let ticket = app.call(&v)?["ticket"].clone();
-            v.as_object_mut().unwrap().remove("preview");
-            v["ticket"] = ticket;
+            let v = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":model},"request":id(),"owner":app.owner});
             let result = app.call(&v)?;
             let key = field(&result, "id", 64)?;
             let dir = root.0.join(format!("session-{key}"));
@@ -1041,10 +1058,7 @@ mod tests {
             &json!({"project":"global","cmd":"project","body":{"name":"并发"},"request":id()}),
         )?["id"]
             .clone();
-        let mut v = json!({"project":p,"cmd":"ask","body":{"id":p,"rev":0,"question":"合成","provider":"claude","model":"fixture"},"request":id(),"preview":app.owner});
-        let ticket = app.call(&v)?["ticket"].clone();
-        v.as_object_mut().unwrap().remove("preview");
-        v["ticket"] = ticket;
+        let v = json!({"project":p,"cmd":"ask","body":{"id":p,"rev":0,"question":"合成","provider":"claude","model":"fixture"},"request":id(),"owner":app.owner});
         let key = field(&app.call(&v)?, "id", 64)?.to_owned();
         let digest = policy::check(&app.db, &key, "queued", None)?;
         mark(&app.db, &key, "sending", "模拟交接")?;
@@ -1097,10 +1111,7 @@ mod tests {
                 ["id"]
                 .clone();
         let ask = |app: &mut App, provider: &str| -> Result<V> {
-            let mut v = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成","provider":provider,"model":"fixture"},"request":id(),"preview":app.owner});
-            let ticket = app.call(&v)?["ticket"].clone();
-            v.as_object_mut().unwrap().remove("preview");
-            v["ticket"] = ticket;
+            let v = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成","provider":provider,"model":"fixture"},"request":id(),"owner":app.owner});
             app.call(&v)
         };
         // 一端等待不占用八个活动名额，也不能阻塞另一端。

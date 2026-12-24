@@ -128,13 +128,10 @@ mod tests {
         let question = json!({"id":task["id"],"rev":1,"provider":"codex","model":"fixture","question":"合成问题"});
         let ask = reserve(&p, "ask", &question);
         let request = app.call(&ask)?;
-        let mut preview =
-            json!({"project":p,"cmd":"ask","body":question,"request":request,"preview":app.owner});
-        let ticket = app.call(&preview)?["ticket"].clone();
-        let sent = app.call(
-            &json!({"project":p,"cmd":"ask","body":question,"request":request,"ticket":ticket}),
-        )?;
-        assert_eq!(app.call(&preview)?["cached"], sent);
+        let mut send =
+            json!({"project":p,"cmd":"ask","body":question,"request":request,"owner":app.owner});
+        let sent = app.call(&send)?;
+        assert_eq!(app.call(&send)?, sent);
         drop(app);
 
         let mut app = App::open(dir.0.clone())?;
@@ -164,8 +161,10 @@ mod tests {
         assert_eq!(app.call(&reserve(&q, "create", &args))?, other);
         assert_eq!(app.call(&managed)?, managed_key);
         assert_eq!(app.call(&ask)?, request);
-        preview["preview"] = json!(app.owner);
-        assert_eq!(app.call(&preview)?["cached"], sent);
+        // 重启后来源凭证更换，旧窗口不能重放，新窗口取回同一结果。
+        assert!(app.call(&send).is_err());
+        send["owner"] = json!(app.owner);
+        assert_eq!(app.call(&send)?, sent);
         for scope in [&p, &q] {
             let board = app.call(&json!({"cmd":"read","project":scope,"body":{}}))?;
             assert_eq!(board["tasks"].as_array().unwrap().len(), 1);

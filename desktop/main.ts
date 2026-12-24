@@ -209,7 +209,7 @@ function call(
   project: string,
   body: unknown,
   request: string,
-  proof: { loginOwner?: string; preview?: string; ticket?: string } = {},
+  proof: { owner?: string } = {},
 ): Promise<unknown> {
   const credentials = auth
   if (!credentials) throw Error('服务正在连接，请稍后重试')
@@ -313,22 +313,25 @@ const commands = new Set([
   'draft',
   'saveDraft',
 ])
-const effects = new Map([
-  ['bindRepository', '将项目绑定到所选仓库、当前分支与提交'],
-  ['unbindRepository', '解除项目与仓库的绑定，不改动仓库'],
-  ['reviewTask', '发送候选差异至独立模型，只读复核，通过后自动合入、登记交付并回收'],
-  ['executeTask', '发送任务至所选模型，在独占工作树内执行并生成候选'],
-  ['prepareTask', '为绑定仓库登记独占工作树，保留现场和预留额度，不启动模型'],
-  ['retryCleanup', '重新检查并回收工作树'],
-  ['reopen', '重新打开任务，后继可能停止或需要重新验证'],
-  ['lesson', '确认项目经验操作'],
-  ['forget', '遗忘此项目记忆来源'],
-  ['correct', '撤回原偏好并保存纠正内容'],
-  ['ask', '发送问题给外部模型，可能产生费用'],
-  ['reviseQuestion', '替换待发送给外部模型的问题，可能产生费用'],
-  ['pause', '恢复项目，待处理的任务和模型请求可能继续执行'],
-])
-let confirming = false
+// 这些操作点击后直接提交，由主进程附上来源凭证。只接受列出的参数，页面不能夹带其他字段。
+const guarded: Record<string, string[]> = {
+  bindRepository: ['path'],
+  unbindRepository: [],
+  prepareTask: ['id', 'rev', 'execute', 'provider', 'model'],
+  executeTask: ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'citation'],
+  reviewTask: ['id', 'rev', 'attempt', 'candidate', 'provider', 'model'],
+  retryCleanup: ['id', 'rev', 'attempt', 'candidate'],
+  reopen: ['id', 'rev', 'attempt', 'candidate'],
+  pause: ['enabled', 'rev'],
+  ask: ['id', 'rev', 'provider', 'model', 'question'],
+  reviseQuestion: ['id', 'messageRev', 'question'],
+  lesson: ['id', 'head', 'op', 'target'],
+  correct: ['id', 'text'],
+  forget: ['id', 'kind'],
+}
+// 连点产生的相同请求合并为一次提交，共用同一结果。提问的编号由页面预留，不在此合并。
+const inflight = new Map<string, Promise<unknown>>()
+let choosing = false
 
 ipcMain.handle('e0', async (e, cmd, project, body, request) => {
   if (
@@ -384,12 +387,9 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
     return
   }
   if (cmd === 'loginCodex') {
-    const credentials = auth,
-      owner = win,
-      frame = e.senderFrame
+    const credentials = auth
     if (
       !credentials?.owner ||
-      confirming ||
       loginAttempt ||
       typeof body.ticket !== 'string' ||
       Object.keys(body).length !== 1
@@ -409,32 +409,7 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
     }
     loginAttempt = attempt
     try {
-      confirming = true
-      let choice
-      try {
-        choice = await dialog.showMessageBox(owner, {
-          type: 'question',
-          message: '为 e0 登录 ChatGPT？',
-          detail:
-            '使用官方浏览器登录。重新登录会更换 e0 使用的账号，不影响终端。凭据由 Codex 存入系统钥匙串。此次操作不发送任务，也不授权付费。',
-          buttons: ['取消', '继续登录'],
-          defaultId: 0,
-          cancelId: 0,
-        })
-      } finally {
-        confirming = false
-      }
-      if (
-        choice.response !== 1 ||
-        cancelled ||
-        g !== generation ||
-        owner !== win ||
-        credentials !== auth ||
-        frame !== e.sender.mainFrame ||
-        frame.url !== pathToFileURL(file).href
-      )
-        return null
-      const result = await call(cmd, project, { ticket }, request, { loginOwner: credentials.owner })
+      const result = await call(cmd, project, { ticket }, request, { owner: credentials.owner })
       return g === generation && !cancelled ? result : null
     } catch {
       attempt.cancel()
@@ -481,7 +456,7 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
   }
   if (cmd === 'bindRepository' || cmd === 'unbindRepository') {
     // 仓库只由系统目录框选定，页面不能传入路径。讨论读取同一目录，回复期间不更换。
-    if (Object.keys(body).length) throw Error('确认参数无效')
+    if (Object.keys(body).length) throw Error('参数无效')
     const settled = () => {
       if (discussion?.busy(project)) throw Error('项目讨论正在回复，请等待结束或停止后再更改仓库')
     }
@@ -489,8 +464,8 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
     if (cmd === 'bindRepository') {
       const owner = win,
         credentials = auth
-      if (!credentials?.owner || confirming) throw Error('服务未连接或已有待确认操作')
-      confirming = true
+      if (!credentials?.owner || choosing) throw Error('服务未连接或已在选择目录')
+      choosing = true
       let pick
       try {
         pick = await dialog.showOpenDialog(owner, {
@@ -500,72 +475,35 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
           properties: ['openDirectory'],
         })
       } finally {
-        confirming = false
+        choosing = false
       }
-      if (g !== generation || owner !== win || credentials !== auth) throw Error('确认窗口或项目已变化')
+      if (g !== generation || owner !== win || credentials !== auth) throw Error('窗口或项目已变化')
       if (pick.canceled || !pick.filePaths[0]) return null
       settled()
       body = { path: pick.filePaths[0] }
     }
   }
-  const effect = effects.get(cmd)
-  let proof = {}
-  if (effect && !(cmd === 'pause' && body.enabled === true)) {
-    const owner = win,
-      credentials = auth,
-      frame = e.senderFrame
-    if (!credentials?.owner || confirming) throw Error('服务未连接或已有待确认操作')
-    const allowed =
-      ['bindRepository', 'unbindRepository'].includes(cmd)
-        ? ['path']
-        : cmd === 'reviewTask'
-            ? ['id', 'rev', 'attempt', 'candidate', 'provider', 'model']
-            : cmd === 'executeTask'
-              ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'citation']
-              : cmd === 'prepareTask'
-                ? ['id', 'rev']
-                : cmd === 'pause'
-                  ? ['enabled', 'rev']
-                  : cmd === 'ask'
-                    ? ['id', 'rev', 'provider', 'model', 'question']
-                    : cmd === 'reviseQuestion'
-                      ? ['id', 'messageRev', 'question']
-                      : cmd === 'lesson'
-                        ? ['id', 'head', 'op', 'target']
-                        : cmd === 'correct'
-                          ? ['id', 'text']
-                          : cmd === 'forget'
-                            ? ['id', 'kind']
-                            : ['id', 'rev', 'attempt', 'candidate']
-    if (Object.keys(body).some((k) => !allowed.includes(k))) throw Error('确认参数无效')
-    function checkWindow() {
-      if (
-        g !== generation ||
-        credentials !== auth ||
-        owner !== win ||
-        frame !== e.sender.mainFrame ||
-        frame?.url !== pathToFileURL(file).href
-      )
-        throw Error('确认窗口或项目已变化')
-    }
-    confirming = true
-    try {
-      const preview = (await call(cmd, project, body, request, { preview: credentials.owner })) as {
-        ticket: string
-        detail: string
-        permitMessage?: string
-        cached?: unknown
+  const allowed: string[] | undefined = guarded[cmd]
+  if (allowed && Object.keys(body).some((k) => !allowed.includes(k))) throw Error('参数无效')
+  if (allowed) {
+    if (!auth?.owner) throw Error('服务正在连接，请稍后重试')
+    const proof = { owner: auth.owner }
+    const key = JSON.stringify([g, cmd, project, body])
+    let sent = cmd === 'ask' ? undefined : inflight.get(key)
+    if (!sent) {
+      sent = call(cmd, project, body, request, proof)
+      if (cmd !== 'ask') {
+        inflight.set(key, sent)
+        const settle = () => inflight.delete(key)
+        sent.then(settle, settle)
       }
-      checkWindow()
-      if ('cached' in preview) return preview.cached
-      if (!preview.ticket) throw Error('缺少确认目标')
-      // 用户在界面上的点击即为同意，不再逐次弹系统确认框。
-      proof = { ticket: preview.ticket }
-    } finally {
-      confirming = false
     }
+    const frame = e.senderFrame
+    const result = await sent
+    if (g !== generation || frame !== e.sender.mainFrame) throw Error('窗口或项目已变化，已丢弃旧响应')
+    return result
   }
-  const res = await call(cmd, project, body, request, proof)
+  const res = await call(cmd, project, body, request)
   if (g !== generation) throw Error('项目已切换，已丢弃旧响应')
   if (cmd === 'installation')
     return {

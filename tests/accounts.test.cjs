@@ -142,7 +142,7 @@ else assert.equal(method,'initialized')
   fake('wait')
   const c = await launch(),
     p = await c.project()
-  await assert.rejects(c.run('loginCodex', { ticket: randomUUID() }), /确认登录/)
+  await assert.rejects(c.run('loginCodex', { ticket: randomUUID() }), /来源窗口无效/)
   const ticket = randomUUID(),
     active = c.loginCodex(ticket)
   await waitForLogin(active)

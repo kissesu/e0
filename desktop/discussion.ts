@@ -140,10 +140,19 @@ function messageNode(m: ChatMessage) {
     const parts = [modelLabel(m.provider ?? 'claude', m.model ?? '')]
     if (m.stopped) parts.push('已停止')
     meta.textContent = parts.filter(Boolean).join(' · ')
-    if (m.error) node.append(make('div', m.error, 'msgError'))
+    if (m.error) node.append(chatFailure(m))
     if (!live) node.append(meta)
   }
   return node
+}
+// 断线和供应商报错都是技术失败，注明来源并可直接重试。附件不保留原数据，须重新添加后发送。
+function chatFailure(m: ChatMessage) {
+  const box = make('div', '', 'msgError')
+  box.append(make('p', '技术失败 · ' + (m.provider === 'codex' ? 'Codex' : 'Claude') + ' · ' + m.error))
+  const asked = talk?.messages.at(-1)?.id === m.id ? talk.messages.at(-2) : undefined
+  if (asked?.role === 'user' && !asked.attachments?.length && asked.text)
+    box.append(button('重试', () => sendChat(asked.text), 'primary'))
+  return box
 }
 function attachmentNode(a: ChatAttachment) {
   if (a.type.startsWith('image/')) {

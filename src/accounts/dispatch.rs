@@ -2,7 +2,7 @@
 use super::*;
 
 pub const CLI_LOGIN: &str =
-    "Codex 未发送。请核对本机 Codex CLI 的 ChatGPT 登录和订阅额度，再确认发送。不会改用 API Key。";
+    "Codex 未发送。请核对本机 Codex CLI 的 ChatGPT 登录和订阅额度后重试。不会改用 API Key。";
 
 pub fn preview() -> bool {
     env::args().nth(2).as_deref() == Some("--preview")
@@ -14,11 +14,10 @@ pub fn uses_cli(root: &Path) -> bool {
         && matches!(root.join("codex-identity").symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
 }
 
-pub const LOGIN: &str = "Codex 未发送。请在设置中登录或更换 ChatGPT 账号，核对 e0 身份后重新确认。已禁止 API Key 回退，不使用 OPENAI_API_KEY。";
-pub const PROVIDER: &str =
-    "Codex 未发送。模型供应商缺失或不一致，请核对官方程序及所选模型后重新确认。";
+pub const LOGIN: &str = "Codex 未发送。请在设置中登录或更换 ChatGPT 账号，核对 e0 身份后重试。已禁止 API Key 回退，不使用 OPENAI_API_KEY。";
+pub const PROVIDER: &str = "Codex 未发送。模型供应商缺失或不一致，请核对官方程序及所选模型后重试。";
 const LIMIT: &str =
-    "Codex 未发送。订阅用量窗口缺失、已过期、已变化或额度不足。请在设置查询额度，恢复后重新确认。";
+    "Codex 未发送。订阅用量窗口缺失、已过期、已变化或额度不足。请在设置查询额度，恢复后重试。";
 
 // 只在身份和已声明窗口都可核实时报告耗尽。恢复时间统一为毫秒。
 const FULL: &str = "订阅用量窗口已耗尽，未发送。预计恢复时间（毫秒）";
@@ -27,6 +26,18 @@ pub fn exhausted(reset: i64) -> Box<dyn std::error::Error> {
 }
 pub fn reset_at(reason: &str) -> Option<i64> {
     reason.strip_prefix(FULL)?.parse().ok()
+}
+// 需要本人在官方客户端或设置中处理账号。前面可能带有所在步骤的说明。
+pub fn signed_out(reason: &str) -> bool {
+    [LOGIN, CLI_LOGIN, claude::LOGIN, claude::EXTRA, claude::COST]
+        .iter()
+        .any(|text| reason.contains(text))
+}
+// 账号正常，订阅额度不足或无法核实。
+pub fn used_up(reason: &str) -> bool {
+    [FULL, LIMIT, claude::EMPTY, claude::LIMIT]
+        .iter()
+        .any(|text| reason.contains(text))
 }
 pub fn blocked(reason: &str) -> bool {
     reset_at(reason).is_some()

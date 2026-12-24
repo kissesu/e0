@@ -7,13 +7,15 @@ const js = ts.transpile(require('node:fs').readFileSync('desktop/renderer.ts', '
 })
 function page(bridge = {}, feed = { replaceChildren() {} }) {
   const nodes = { feed, desk: { style: {}, dataset: {} } }
+  const released = {}
   const context = vm.createContext({
     installWorkspace: () => ({ start() {}, reset() {}, update() {}, close() {} }),
     window: {
       e0: { projects: () => new Promise(() => {}), onChange() {}, ...bridge },
-      addEventListener() {},
+      addEventListener: (name, fn) => (released[name] ??= []).push(fn),
       setTimeout() {},
     },
+    released,
     Option: class {},
     document: {
       getElementById: (id) => (nodes[id] ??= { replaceChildren() {} }),
@@ -213,23 +215,134 @@ test('跨状态搜索优先精确编号，详情与工种可定位原卡', () =>
   assert.equal(run("searchBoard([...tasks.values()],'E0-001')[0].n"), 1)
   assert.equal(run("searchBoard([...tasks.values()],'等查前端')[0].n"), 1)
 })
-test('神经网络搜索覆盖执行中和待处理的任务，空搜索只列未完成项', () => {
+test('神经网络搜索覆盖执行中、技术失败和需要本人处理的任务，空搜索只列未完成项', () => {
   const run = page()
   run(
-    "const sample = [{n:1, status:'running',stage:'executing'},{n:2,status:'merging',stage:'merge'},{n:4,status:'blocked',stage:'held'},{n:3,status:'delivered',stage:'done'}]",
+    "const sample = [{n:1, status:'running',stage:'executing'},{n:2,status:'merging',stage:'merge'},{n:4,status:'blocked',stage:'held'},{n:3,status:'delivered',stage:'done'},{n:5,status:'running',stage:'workspace',cause:'login'}]",
   )
-  assert.equal(run("searchBoard(sample,'执行中').length"), 2)
-  assert.equal(run("searchBoard(sample,'需要处理')[0].n"), 4)
+  assert.equal(run("searchBoard(sample,'执行中').length"), 3)
+  assert.equal(run("searchBoard(sample,'技术失败').map(t=>t.n).join()"), '4')
+  assert.equal(run("searchBoard(sample,'需要你').map(t=>t.n).join()"), '5')
   assert.equal(run("searchBoard(sample,'已交付')[0].n"), 3)
-  assert.equal(run("searchBoard(sample,'').length"), 3)
+  assert.equal(run("searchBoard(sample,'').length"), 4)
 })
-test('待我处理只列失败、隔离和待检查的任务，复核与合入自动推进', () => {
+test('测试失败、复核退回和断线归技术失败，只有登录、macOS 授权和资源不足需要本人', () => {
   const run = page()
   const stages = (test) =>
     run(`Object.keys(labels).filter(stage=>(${test})({stage,status:'running'})).join()`)
-  assert.equal(stages('needs'), 'held,isolated,failed,blocked')
+  assert.equal(stages('needs'), '')
+  assert.equal(stages('faulty'), 'held,isolated,failed,blocked')
+  const sorted = (task) =>
+    run(`(t=>[needs(t),faulty(t),phase(t)].join())(${JSON.stringify({ status: 'running', ...task })})`)
+  for (const cause of ['login', 'macos', 'resource']) {
+    assert.equal(sorted({ stage: 'failed', cause }), 'true,false,blocked')
+    assert.equal(sorted({ stage: 'workspace', cause }), 'true,false,blocked')
+  }
+  for (const stage of ['failed', 'workspace'])
+    assert.equal(sorted({ stage, cause: 'technical' }), 'false,true,blocked')
+  // 本人停止不算失败。重新执行后旧原因不再提示。
+  assert.equal(sorted({ stage: 'failed', cause: 'owner' }), 'false,false,blocked')
+  assert.equal(sorted({ stage: 'workspace', cause: 'owner' }), 'false,false,active')
+  assert.equal(sorted({ stage: 'executing', cause: 'technical' }), 'false,false,active')
+  // 分析断线留在原卡，不改变任务阶段。
+  const notice = (cause) => ({ stage: 'ready', status: 'ready', notice: { cause, text: '原因' } })
+  assert.equal(sorted(notice('technical')), 'false,true,idle')
+  assert.equal(sorted(notice('login')), 'true,false,idle')
   assert.equal(stages("t=>phase(t)==='blocked'"), 'held,isolated,failed,blocked')
   assert.equal(stages("t=>phase(t)==='review'"), 'checking')
+})
+test('主要操作连点只算一次，重绘换掉按钮后仍沿用在途请求', async () => {
+  const sent = []
+  const reply = Promise.withResolvers()
+  const run = page({
+    executeTask: (...args) => {
+      sent.push(args)
+      return reply.promise
+    },
+  })
+  run(`document.createElement=()=>({});project='p';refresh=async()=>{}
+    const body={id:'t',rev:1,attempt:'a'}
+    const draw=()=>button('开始执行',()=>action('executeTask',body),'primary')`)
+  const first = run('draw().onclick({detail:1})')
+  // 重绘后的新按钮：双击的第二下忽略，再次单击或按键并入原请求。
+  assert.equal(await run('draw().onclick({detail:2})'), undefined)
+  const again = run('draw().onclick({detail:1})')
+  const keyed = run('draw().onclick({detail:0})')
+  assert.deepEqual(structuredClone(sent), [['p', { id: 't', rev: 1, attempt: 'a' }]])
+  reply.resolve()
+  await Promise.all([first, again, keyed])
+  await run('draw().onclick({detail:1})')
+  assert.equal(sent.length, 2)
+  // 普通按钮不受限制。
+  assert.equal(run("let n=0;button('展开',()=>n++).onclick({detail:2});n"), 1)
+})
+test('一次重试：中断续用原工作树，已结束的修订重开后再执行，回收待检查只重新核对', async () => {
+  const calls = []
+  const keep = (cmd) => async (_, body) => void calls.push([cmd, structuredClone(body)])
+  const run = page({
+    ...Object.fromEntries(
+      ['executeTask', 'reopen', 'prepareTask', 'retryCleanup'].map((cmd) => [cmd, keep(cmd)]),
+    ),
+    evidence: async () => [
+      { execution: { provider: 'claude', requested: '上次模型' } },
+      { execution: { provider: 'codex', requested: '更早' } },
+    ],
+  })
+  run("project='p';refresh=async()=>{}")
+  const retry = (task) =>
+    run(
+      `(async()=>{const t=${JSON.stringify({ id: 't', rev: 2, attempt: 'a', candidate: null, ...task })};tasks.set('t',t);await retryTask(t)})()`,
+    )
+  const target = { id: 't', rev: 2, attempt: 'a', candidate: null }
+  const last = { provider: 'claude', model: '上次模型' }
+  await retry({ stage: 'workspace' })
+  await retry({ stage: 'failed' })
+  await retry({ stage: 'held' })
+  assert.deepEqual(calls, [
+    ['executeTask', { id: 't', rev: 2, attempt: 'a', ...last }],
+    ['reopen', target],
+    ['prepareTask', { id: 't', rev: 3, execute: true, ...last }],
+    ['retryCleanup', target],
+  ])
+  // 普通窗口、归属不明的现场和前置未交付的任务不提供重试。
+  run("data={repository:{path:'/仓库'}};isolatedWindow=true")
+  const allowed = (task) => run(`retryable(${JSON.stringify({ deps: [], ...task })})`)
+  assert.equal(allowed({ stage: 'failed' }), true)
+  assert.equal(allowed({ stage: 'workspace', cause: 'technical' }), true)
+  // 刚就绪、只有分析断线的工作树要由本人开始，不算重试。
+  assert.equal(allowed({ stage: 'workspace', notice: { cause: 'technical', text: '' } }), false)
+  assert.equal(allowed({ stage: 'isolated' }), false)
+  assert.equal(allowed({ stage: 'blocked', deps: ['t'] }), false)
+  run("tasks.get('t').delivery='d'")
+  assert.equal(allowed({ stage: 'blocked', deps: ['t'] }), true)
+  run('isolatedWindow=false')
+  assert.equal(allowed({ stage: 'failed' }), false)
+})
+test('按住按钮时推迟重绘，松开后补画，打开原卡不受影响', () => {
+  const listeners = {}
+  let painted = 0
+  const host = {
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    append() {},
+    replaceChildren: () => void painted++,
+    addEventListener: (name, fn) => (listeners[name] = fn),
+  }
+  const run = page({}, host)
+  run('data={feed:[],proposals:[]};tasks.clear();setTimeout=(fn)=>fn();const wait=()=>paintFeed()')
+  painted = 0
+  run('wait()')
+  assert.equal(painted, 1)
+  listeners.pointerdown()
+  run('wait();wait()')
+  assert.equal(painted, 1)
+  run('for(const fn of released.pointerup)fn()')
+  assert.equal(painted, 2)
+  listeners.pointerdown()
+  run('paintFeed(true)')
+  assert.equal(painted, 3)
 })
 test('流式正文读取期间合并二十次刷新，不并发覆盖终稿', async () => {
   const run = page()
@@ -571,8 +684,41 @@ test('R4 换项目、取消登录时不接收旧账号，不触发派发', async
   await third
   assert.match(
     run('accountText.textContent'),
-    /plus.*[\s\S]+发送仍需本人授权.*可能消耗积分.*不会切换到 API Key/,
+    /plus.*[\s\S]+发送前会复核账号和额度.*可能消耗积分.*不会切换到 API Key/,
   )
+})
+
+test('没有发出的分析写明未发送和原因，发出后断线才显示技术失败', async () => {
+  const row = { request: 'r', question: '问', answer: '', provider: 'claude', requested: 'fixture' }
+  const run = page(
+    {
+      history: async () => [
+        // 启动前被挡下与启动后被挡下的状态不同，都没有交出正文。
+        { ...row, id: 'a', status: 'interrupted', delivery: 'cancelled', blockedReason: '账号已变化' },
+        { ...row, id: 'b', status: 'cancelled', delivery: 'cancelled', blockedReason: '额度缺报' },
+        { ...row, id: 'c', status: 'interrupted', delivery: 'unknown', blockedReason: null },
+        { ...row, id: 'd', status: 'cancelled', delivery: 'accepted', blockedReason: null },
+      ],
+    },
+    { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }) },
+  )
+  await run(`
+    project='p'; selected='t'; refresh=async()=>{}
+    const node=()=>({isConnected:true,dataset:{},children:[],append(...items){this.children.push(...items)},querySelector(){return null},prepend(item){this.children.unshift(item)}})
+    document.createElement=node
+    document.createDocumentFragment=node
+    const host=node()
+    renderHistory({id:'t'},host)
+  `)
+  const texts = JSON.parse(
+    run('JSON.stringify(host.children[0].children.map(p=>p.children.map(n=>n.textContent)))'),
+  )
+  assert.deepEqual(
+    texts.map(([head]) => head.split('（未核实） · ')[1]),
+    ['未发送', '未发送', '技术失败 · 已中断', '已取消'],
+  )
+  assert.ok(texts[0].includes('账号已变化') && texts[0].includes('打开账号与额度设置'))
+  assert.ok(texts.every((x) => x.includes('重新发送') && x.includes('取回问题')))
 })
 
 test('订阅等待显示本地恢复时间，核验携带原请求，旧项目按钮失效', async () => {

@@ -76,10 +76,6 @@ test('Claude 订阅在初始化后核对本人身份，恢复后只交接一次'
     tokenSource: 'claude.ai',
   }
   proof()
-  const request = randomUUID()
-  const { ticket } = await c.preview('ask', body, request)
-  proof({ account: other })
-  await assert.rejects(c.raw('ask', body, request, p, { ticket }), /本人账号/)
   for (const [changes, reason] of [
     [{ account: other }, '本人账号'],
     [{ model: 'startup' }, 'SDK 初始化'],
@@ -123,21 +119,59 @@ test('Claude 订阅在初始化后核对本人身份，恢复后只交接一次'
   await recovered.run('pause', { enabled: false, rev: 2 })
   assert.deepEqual(await recovered.run('ask', body, key), result)
   assert.deepEqual(sent(), ['session-' + result.id])
+  proof({ model: 'idle' })
+  const { busy, round } = await switched(recovered, body, proof, () => proof({ account: other }))
+  assert.deepEqual(sent().sort(), ['session-' + result.id, 'session-' + busy.id].sort())
+  assert.ok(!sent().includes('session-' + round.id))
 })
+// 提交时绑定本人账号，派发前重新核对。上一条占住发送通道期间换号或撤权，排队的正文不得发送。
+async function switched(c, body, ready, change) {
+  const settled = async (id, states) => {
+    for (let n = 0; n < 150; n++) {
+      const row = (await c.run('history', { id: body.id })).find((x) => x.id === id)
+      if (states.includes(row?.status)) return row
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    }
+    assert.fail('回合没有到达 ' + states)
+  }
+  const { rev } = (await c.run('read')).tasks.find((t) => t.id === body.id)
+  const busy = await c.run('ask', { ...body, rev, model: 'idle' })
+  await settled(busy.id, ['accepted'])
+  ready()
+  const round = await c.run('ask', { ...body, rev })
+  change()
+  await c.run('interrupt', { id: busy.id })
+  const row = await settled(round.id, ['cancelled', 'completed', 'interrupted'])
+  // 换号在启动模型程序前就被核对出来：本轮中断，消息未发送，也没有回合凭据。
+  assert.equal(row.status, 'interrupted')
+  assert.equal(row.delivery, 'cancelled')
+  assert.equal(row.turn, null)
+  assert.match(row.blockedReason, /本人账号/)
+  const { tasks } = await c.run('read')
+  assert.equal(tasks.find((t) => t.id === body.id).notice.cause, 'login')
+  return { busy, round }
+}
 
-test('R9 本人登录换号与撤权使旧确认失效，SDK 不接收正文', async (t) => {
+test('R9 本人登录换号与撤权使排队的正文失效，SDK 不接收正文', async (t) => {
   const { c, body, root } = await setup(t, true)
   const status = await c.run('accounts', { ticket: randomUUID() })
   assert.match(status.claude.binding, /^[0-9a-f]{12}$/)
   assert.ok(!JSON.stringify(status).includes('mock@'))
   for (const flag of ['changed', 'revoked']) {
-    const request = randomUUID()
-    const { ticket } = await c.preview('ask', body, request)
-    fs.writeFileSync(path.join(root, flag), '')
-    await assert.rejects(c.raw('ask', body, request, undefined, { ticket }), /本人账号/)
+    const { busy, round } = await switched(
+      c,
+      body,
+      () => {},
+      () => fs.writeFileSync(path.join(root, flag), ''),
+    )
     fs.unlinkSync(path.join(root, flag))
+    // 只有先发出的那条写过正文，排队的一条没有。
+    const sent = fs
+      .readdirSync(root)
+      .filter((n) => n.startsWith('session-') && fs.existsSync(path.join(root, n, 'sent')))
+    assert.ok(sent.some((n) => n.startsWith('session-' + busy.id)))
+    assert.ok(!sent.some((n) => n.startsWith('session-' + round.id)))
   }
-  assert.ok(!fs.readdirSync(root).some((n) => n.startsWith('session-')))
 })
 
 test('Claude SDK 窗口耗尽跨重启保留，恢复后原号仅一次正文', (t) => resume(t, false))

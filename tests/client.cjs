@@ -46,30 +46,28 @@ async function start(t, folder = temp(), fakeDir, runtime) {
       fs.unlinkSync(hello.path)
   })
   let project = 'global'
-  // 测试客户端代替主进程模拟同意，raw 用于无授权反例。
+  // 测试客户端代替主进程附上来源凭证，raw 用于没有凭证或凭证伪造的反例。
   async function run(cmd, body = {}, request = randomUUID(), p = project) {
     if (
       [
         'bindRepository',
+        'unbindRepository',
         'prepareTask',
         'executeTask',
         'reviewTask',
         'retryCleanup',
         'reopen',
         'forget',
+        'lesson',
+        'correct',
         'ask',
         'reviseQuestion',
       ].includes(cmd) ||
       (cmd === 'pause' && body.enabled === false)
     ) {
-      const result = await preview(cmd, body, request, p)
-      if ('cached' in result) return result.cached
-      return raw(cmd, body, request, p, { ticket: result.ticket })
+      return raw(cmd, body, request, p, { owner })
     }
     return raw(cmd, body, request, p)
-  }
-  function preview(cmd, body, request, p = project) {
-    return raw(cmd, body, request, p, { preview: owner })
   }
   async function raw(cmd, body, request, p = project, proof = {}) {
     const s = net.createConnection(hello.path)
@@ -93,8 +91,7 @@ async function start(t, folder = temp(), fakeDir, runtime) {
   return {
     run,
     raw,
-    loginCodex: (ticket) => raw('loginCodex', { ticket }, randomUUID(), project, { loginOwner: owner }),
-    preview,
+    loginCodex: (ticket) => raw('loginCodex', { ticket }, randomUUID(), project, { owner }),
     hello,
     child,
     folder,

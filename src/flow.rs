@@ -110,6 +110,22 @@ fn close(db: &Db, j: &Job) -> Result<()> {
     db.execute("delete from reservation where attempt_id=?1 and not exists(select 1 from delivery where delivery_id=?1)", [&j.a])?;
     Ok(())
 }
+// 停下的原因随尝试保存，供页面分流。已有文本检查的尝试保留证据，按技术失败显示。
+fn mark(db: &Db, j: &Job, cause: &str) -> Result<()> {
+    db.execute(
+        "update operation set result=json_object('cause',?1) where attempt_id=?2
+         and not exists(select 1 from test where candidate_id=operation.candidate)",
+        params![cause, j.a],
+    )?;
+    Ok(())
+}
+fn cause(j: &Job, why: &str) -> &'static str {
+    if j.ensure_active().is_err() {
+        cause::OWNER
+    } else {
+        cause::of(why)
+    }
+}
 // 归属不明时保留预留和目录，禁止重开、重派或回收。
 fn isolate(db: &Db, j: &Job, why: &str) -> Result<()> {
     // 尚未领取时直接封存交接。已领取的回合由写者或重启恢复登记结果。
@@ -130,6 +146,8 @@ fn isolate(db: &Db, j: &Job, why: &str) -> Result<()> {
     )?;
     db.execute("update intent set outcome='unknown' where outcome='pending' and (intent_id=?1 or intent_id='setup-'||?1)",[&j.a])?;
     db.execute("update task set status='blocked' where project_id=? and task_id=? and status in ('running','merging')",params![j.p,j.t])?;
+    // 归属不明必须核对，本人停止引起的也不例外。
+    mark(db, j, cause::of(why))?;
     next(
         db,
         j,
@@ -240,6 +258,7 @@ fn resumable(db: &Db, j: &Job, why: &str) -> Result<()> {
     if j.stage != "executing" {
         return isolate(db, j, why);
     }
+    mark(db, j, cause(j, why))?;
     next(
         db,
         j,
@@ -290,6 +309,7 @@ fn retire(db: &Db, j: &Job, why: &str) -> Result<()> {
         "update task set status='failed' where project_id=?1 and task_id=?2",
         params![j.p, j.t],
     )?;
+    mark(db, j, cause(j, why))?;
     next(db, j, "failed", why)
 }
 pub fn invalidate(db: &Db, p: &str, root: &str) -> Result<()> {
@@ -410,8 +430,14 @@ pub(super) fn capacity(db: &Db, p: &str, free: Option<i64>, pending: bool) -> Re
         all / MIB
     ))
 }
+// 磁盘不足时新任务不会派发，须由本人清理空间。
+pub(super) fn shortage(db: &Db, free: Option<i64>) -> Result<bool> {
+    let all = reserved(db, "")?.0;
+    Ok(free.is_some_and(|free| free.saturating_sub(all) < FLOOR + COST))
+}
 // 只由本人对某张卡启动。后续写入都在独占工作树中进行。
-fn claim(db: &Db, p: &str, t: &str, free: i64) -> Result<()> {
+fn claim(db: &Db, p: &str, b: &V, free: i64) -> Result<()> {
+    let t = field(b, "id", 60)?;
     let (all, local) = reserved(db, p)?;
     if free.saturating_sub(all) < FLOOR + COST || all > GLOBAL - COST || local > PROJECT - COST {
         return Err("可用磁盘或预留额度不足，核对占用后重试".into());
@@ -432,6 +458,13 @@ fn claim(db: &Db, p: &str, t: &str, free: i64) -> Result<()> {
     db.execute("update dependency as d set status='verified',evidence_id=v.delivery_id,checked_rev=v.head_rev
         from current_delivery v where d.project_id=? and d.task_id=? and v.project_id=d.project_id and v.task_id=d.prerequisite_id",params![p,t])?;
     policy::require(db)?;
+    // 选了开始执行时，模型在建工作树之前核对，就绪后不再等第二次点击。
+    let start = if b["execute"] == true {
+        let choice = execution::choice(db, p, b)?;
+        Some(json!({"start":{"provider":choice.0,"model":choice.1}}).to_string())
+    } else {
+        None
+    };
     let a = id();
     let receipt = system_receipt(db, p, t)?;
     let expires = now() + LEASE;
@@ -452,8 +485,8 @@ fn claim(db: &Db, p: &str, t: &str, free: i64) -> Result<()> {
         params![a, p, expires, hash(repo.to_string())],
     )?;
     db.execute(
-        "insert into operation values(?1,?2,?3,null,'prepare',null,0)",
-        params![a, p, t],
+        "insert into operation values(?1,?2,?3,null,'prepare',?4,0)",
+        params![a, p, t, start],
     )?;
     db.execute("update task set status='running' where task_id=?1", [t])?;
     state(db, p, t, "prepare", "正在核对仓库、基线与独占工作树")
@@ -568,7 +601,7 @@ fn merge_intent(db: &Db, j: &Job) -> Result<()> {
 pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> Result<()> {
     let t = field(b, "id", 60)?;
     if cmd == "prepareTask" {
-        return claim(db, p, t, free);
+        return claim(db, p, b, free);
     }
     if cmd == "retryCleanup" {
         let a = field(b, "attempt", 64)?;
@@ -586,6 +619,8 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
     if cmd != "cancel" {
         return Err("操作与当前阶段不符".into());
     }
+    // 之后登记的停止原因都是本人取消。
+    j.pause(p, None);
     match j.stage.as_str() {
         // 这两个阶段没有在途写者。租约到期或控制代次变化后不能继续，须能结束并重开。
         "workspace" | "candidate" => {
@@ -643,7 +678,16 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                     field(r, "creation", 64)?
                 ],
             )?;
-            next(db, j, "workspace", "独占工作树已就绪，未启动模型")
+            next(
+                db,
+                j,
+                "workspace",
+                if starting(db, a)? {
+                    "独占工作树已就绪，正在开始执行"
+                } else {
+                    "独占工作树已就绪，未启动模型"
+                },
+            )
         }
         "merge" => {
             db.execute("update intent set outcome='done' where intent_id=?", [a])?;
@@ -674,6 +718,11 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
         }
         _ => Err("未知阶段".into()),
     }
+}
+fn starting(db: &Db, a: &str) -> Result<bool> {
+    Ok(db
+        .prepare("select 1 from operation where attempt_id=? and case when json_valid(result) then json_extract(result,'$.start') end is not null")?
+        .exists([a])?)
 }
 // 旧版布局样例和分步许可已经移除。启动时结清停在这些阶段的尝试，目录和历史记录保留。
 fn retire_legacy(db: &Db) -> Result<()> {
@@ -801,6 +850,8 @@ impl App {
     pub fn recover_jobs(&mut self) -> Result<()> {
         let tx = self.db.transaction()?;
         retire_legacy(&tx)?;
+        // 服务重启后不自动开始执行，工作树留在原卡，由本人继续。
+        tx.execute("update operation set result=null where stage='workspace' and case when json_valid(result) then json_extract(result,'$.start') end is not null",[])?;
         tx.commit()?;
         for j in jobs(&self.db)? {
             let tx = self.db.transaction()?;
@@ -897,6 +948,49 @@ impl App {
         }
         Ok(())
     }
+    // 没有派发也就没有写者，工作树保持原状。原因留在原卡，核对后可直接重试。
+    pub fn refuse(&mut self, p: &str, attempt: &str, why: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        if let Some(j) = jobs(&tx)?
+            .into_iter()
+            .find(|j| j.p == p && j.a == attempt && j.stage == "workspace")
+        {
+            mark(&tx, &j, cause::of(why))?;
+            state(&tx, p, &j.t, "workspace", &format!("执行未开始 · {why}"))?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    // 点击开始执行时工作树还没有建好。就绪后按当时的选择继续，核对与直接提交相同。
+    fn launch(&mut self) -> Result<()> {
+        let waiting = rows(
+            &self.db,
+            "select json_object('project',o.project,'body',json_object('id',o.task,'rev',a.revision,'attempt',o.attempt_id,
+              'provider',json_extract(o.result,'$.start.provider'),'model',json_extract(o.result,'$.start.model')))
+             from operation o join attempt a using(attempt_id) where o.stage='workspace'
+             and case when json_valid(o.result) then json_extract(o.result,'$.start') end is not null order by o.rowid",
+            [],
+        )?;
+        for v in waiting.as_array().ok_or("待执行记录无效")? {
+            let p = field(v, "project", 64)?;
+            let a = field(&v["body"], "attempt", 64)?;
+            self.db.execute(
+                "update operation set result=null where attempt_id=? and stage='workspace'",
+                [a],
+            )?;
+            // 准备期间暂停的项目不派发，恢复后由本人继续。
+            if control(&self.db, p)?.1 {
+                continue;
+            }
+            let request = json!({"cmd":"executeTask","project":p,"body":v["body"],"request":id(),"owner":self.owner});
+            if let Err(e) = self.call(&request)
+                && !guard::blocked(&e.to_string())
+            {
+                self.refuse(p, a, &e.to_string())?;
+            }
+        }
+        Ok(())
+    }
     pub fn tick(&mut self) -> Result<()> {
         self.tick_with(|root, run| {
             if run.stage == "executing" {
@@ -931,9 +1025,11 @@ impl App {
             ));
             self.settle()?;
         }
-        if workspace::free(&self.root)? < FLOOR {
+        let free = workspace::free(&self.root)?;
+        if free < FLOOR {
             return Ok(());
         }
+        self.launch()?;
         for _ in self.workers.len()..LANES {
             let tx = self.db.transaction()?;
             let mut selected = None;
@@ -973,6 +1069,10 @@ impl App {
                 // 排队期间暂停过或基线已变化时尚未写入，直接结束并允许重开。
                 if j.stage == "prepare" && !permits_effect(&tx, &j)? {
                     stop(&tx, &j, "准备条件已变化，未创建工作树，请重新打开修订")?;
+                    continue;
+                }
+                if j.stage == "executing" && free < FLOOR + COST {
+                    stop(&tx, &j, workspace::SPACE)?;
                     continue;
                 }
                 if j.stage == "executing" && !execution::authorized(&tx, &j)? {
@@ -1100,38 +1200,35 @@ mod confirmation_tests {
     }
 
     #[test]
-    fn queued_question_and_forget_require_confirmation_without_starting_workers() -> Result<()> {
+    fn queued_question_and_forget_submit_once_without_starting_workers() -> Result<()> {
         let root = Temp(test_dir().join(format!("e0-test-{}", id())));
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
-            &json!({"project":"global","cmd":"project","body":{"name":"排队确认"},"request":id()}),
+            &json!({"project":"global","cmd":"project","body":{"name":"排队提交"},"request":id()}),
         )?["id"]
             .clone();
         let command =
             |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
-        let confirm = |app: &mut App, mut v: V| -> Result<V> {
-            assert!(app.call(&v).is_err());
-            v["preview"] = json!(app.owner);
-            let ticket = app.call(&v)?["ticket"].clone();
-            v.as_object_mut().unwrap().remove("preview");
-            v["ticket"] = ticket;
+        let submit = |app: &mut App, mut v: V| -> Result<V> {
+            assert_eq!(app.call(&v).unwrap_err().to_string(), confirmation::SOURCE);
+            v["owner"] = json!(app.owner);
             let result = app.call(&v)?;
-            assert!(app.call(&v).is_err());
-            v.as_object_mut().unwrap().remove("ticket");
-            v["preview"] = json!(app.owner);
-            assert_eq!(app.call(&v)?["cached"], result);
+            // 连点使用同一请求号，只取回原结果。换掉来源凭证后连原结果也取不到。
+            assert_eq!(app.call(&v)?, result);
+            v["owner"] = json!("forged");
+            assert_eq!(app.call(&v).unwrap_err().to_string(), confirmation::SOURCE);
             Ok(result)
         };
         let task = app.call(&command("create", json!({"title":"本地排队"})))?["id"].clone();
-        let message = confirm(
+        let message = submit(
             &mut app,
             command(
                 "ask",
                 json!({"id":task,"rev":1,"question":"合成问题","provider":"claude","model":"fixture"}),
             ),
         )?;
-        confirm(
+        submit(
             &mut app,
             command(
                 "reviseQuestion",
@@ -1141,7 +1238,7 @@ mod confirmation_tests {
         assert!(app.runner.is_none());
         app.call(&command("remember", json!({"text":"合成偏好"})))?;
         let view = app.call(&command("read", json!({})))?;
-        confirm(
+        submit(
             &mut app,
             command("forget", json!({"id":view["memories"][0]["id"]})),
         )?;
@@ -1151,12 +1248,8 @@ mod confirmation_tests {
     fn call(app: &mut App, p: &str, cmd: &str, body: V) -> Result<V> {
         app.call(&json!({"project":p,"cmd":cmd,"body":body,"request":id()}))
     }
-    fn confirm(app: &mut App, p: &str, cmd: &str, body: V) -> Result<V> {
-        let mut v = json!({"project":p,"cmd":cmd,"body":body,"request":id(),"preview":app.owner});
-        let ticket = app.call(&v)?["ticket"].clone();
-        v.as_object_mut().unwrap().remove("preview");
-        v["ticket"] = ticket;
-        app.call(&v)
+    fn submit(app: &mut App, p: &str, cmd: &str, body: V) -> Result<V> {
+        app.call(&json!({"project":p,"cmd":cmd,"body":body,"request":id(),"owner":app.owner}))
     }
     fn repository() -> Result<Temp> {
         let dir = Temp(
@@ -1185,7 +1278,7 @@ mod confirmation_tests {
     fn bound(test: impl FnOnce(&mut App, &str) -> Result<()>) -> Result<()> {
         scenario(|app, p| {
             let repo = repository()?;
-            confirm(app, p, "bindRepository", json!({"path":repo.0}))?;
+            submit(app, p, "bindRepository", json!({"path":repo.0}))?;
             test(app, p)
         })
     }
@@ -1206,7 +1299,7 @@ mod confirmation_tests {
             [t.as_str()],
             |r| r.get(0),
         )?;
-        confirm(app, p, "prepareTask", json!({"id":t,"rev":rev})).map(drop)
+        submit(app, p, "prepareTask", json!({"id":t,"rev":rev})).map(drop)
     }
     // 真实 Git 工作树由 fixture 和 execute 使用。其余用例只登记写者回执，核对状态流转。
     fn fixture() -> Result<(Temp, Temp, App, Job)> {
@@ -1216,7 +1309,7 @@ mod confirmation_tests {
         let mut app = App::open(root.0.clone())?;
         let project = call(&mut app, "global", "project", json!({"name":"写者核对"}))?;
         let p = field(&project, "id", 64)?;
-        confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+        submit(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
         let t = ready(&mut app, p, json!([]))?;
         prepare(&mut app, p, &t)?;
         let j = jobs(&app.db)?.remove(0);
@@ -1555,50 +1648,69 @@ mod confirmation_tests {
     }
 
     #[test]
-    fn confirmation_is_bound_fresh_and_single_use() -> Result<()> {
+    fn submission_checks_source_target_and_runs_once() -> Result<()> {
         bound(|app, p| {
             let t = ready(app, p, json!([]))?;
             let other = ready(app, p, json!([]))?;
             let body = json!({"id":t,"rev":1});
             let command = || json!({"project":p,"cmd":"prepareTask","body":body,"request":id()});
-            let mut forged = command();
-            forged["body"]["confirmed"] = json!(true);
-            assert!(app.call(&forged).is_err());
-            forged["preview"] = json!("forged");
-            assert!(app.call(&forged).is_err());
-            let authorize = |app: &mut App| -> Result<V> {
-                let mut request = command();
-                request["preview"] = json!(app.owner);
-                let response = app.call(&request)?;
-                assert!(response["permitMessage"].is_null());
-                assert!(
-                    response["detail"]
-                        .as_str()
-                        .unwrap()
-                        .contains(t.as_str().unwrap())
+            // 没有来源凭证、凭证伪造或只带旧式票据的请求都不执行。
+            for (key, value) in [
+                ("", V::Null),
+                ("owner", json!("forged")),
+                ("ticket", json!(id())),
+            ] {
+                let mut forged = command();
+                if !key.is_empty() {
+                    forged[key] = value;
+                }
+                assert_eq!(
+                    app.call(&forged).unwrap_err().to_string(),
+                    confirmation::SOURCE
                 );
-                request.as_object_mut().unwrap().remove("preview");
-                request["ticket"] = response["ticket"].clone();
-                Ok(request)
+            }
+            // 任务只属于本项目，其他项目带着有效凭证也不能执行。
+            let q = call(app, "global", "project", json!({"name":"另一项目"}))?;
+            assert!(submit(app, field(&q, "id", 64)?, "prepareTask", body.clone()).is_err());
+            let request = |app: &App| {
+                let mut request = command();
+                request["owner"] = json!(app.owner);
+                request
             };
-            let mut swapped = authorize(app)?;
-            swapped["body"]["id"] = other.clone();
-            assert!(app.call(&swapped).is_err());
-            swapped["body"] = body.clone();
-            assert!(app.call(&swapped).is_err());
-            let mut renamed = authorize(app)?;
-            renamed["request"] = json!(id());
-            assert!(app.call(&renamed).is_err());
-            let mut changed = authorize(app)?;
-            changed["cmd"] = json!("reopen");
-            assert!(app.call(&changed).is_err());
-            let stale = authorize(app)?;
+            // 暂停期间不执行。恢复后按当前状态重新核对。
+            let paused = request(app);
             call(app, p, "pause", json!({"enabled":true,"rev":1}))?;
-            confirm(app, p, "pause", json!({"enabled":false,"rev":2}))?;
-            assert!(app.call(&stale).is_err());
+            assert!(app.call(&paused).is_err());
+            let error = submit(app, p, "pause", json!({"enabled":false,"rev":1})).unwrap_err();
+            assert!(error.to_string().contains("请刷新"), "{error}");
+            submit(app, p, "pause", json!({"enabled":false,"rev":2}))?;
+            // 修订变化后，旧页面的点击只得到刷新提示。
+            call(
+                app,
+                p,
+                "edit",
+                json!({"id":t,"rev":1,"title":"改过的说明","scope":"task.txt"}),
+            )?;
+            call(app, p, "ready", json!({"id":t,"rev":2}))?;
+            for cmd in ["prepareTask", "reopen", "executeTask", "ask"] {
+                let mut stale = body.clone();
+                stale["attempt"] = json!("a");
+                let error = submit(app, p, cmd, stale).unwrap_err().to_string();
+                assert!(error.contains("请刷新"), "{cmd} · {error}");
+            }
             assert_eq!(count(&app.db, "select count(*) from attempt"), 0);
-            let valid = authorize(app)?;
-            app.call(&valid)?;
+            let mut valid = request(app);
+            valid["body"]["rev"] = json!(2);
+            let result = app.call(&valid)?;
+            // 同一请求号重复提交取回原结果，换了目标则拒绝。新请求号遇到已开始的任务也不再执行。
+            assert_eq!(app.call(&valid)?, result);
+            let mut swapped = valid.clone();
+            swapped["body"]["id"] = other.clone();
+            assert_eq!(
+                app.call(&swapped).unwrap_err().to_string(),
+                "同一请求内容已改变"
+            );
+            valid["request"] = json!(id());
             assert!(app.call(&valid).is_err());
             assert_eq!(count(&app.db, "select count(*) from attempt"), 1);
             Ok(())
@@ -1698,7 +1810,7 @@ mod confirmation_tests {
                 );
                 assert!(prepare(app, p, &child).is_err());
                 // 重开后返工要求随卡保留，等下一次执行接收。
-                confirm(app, p, "reopen", json!({"id":t,"rev":1}))?;
+                submit(app, p, "reopen", json!({"id":t,"rev":1}))?;
                 assert_eq!(
                     evidence(&app.db, p, t.as_str().unwrap())?[0]["rework"],
                     "pending"
@@ -1726,7 +1838,7 @@ mod confirmation_tests {
                     assert_eq!(job(app, &j.a)?.stage, "candidate");
                 }
                 reviewed(app, &j.a, "pass", TRAILING)?;
-                confirm(app, p, "reopen", json!({"id":t,"rev":rev}))?;
+                submit(app, p, "reopen", json!({"id":t,"rev":rev}))?;
                 let run = prepare(app, p, &t);
                 if rev == 3 {
                     assert!(run.unwrap_err().to_string().contains("停止返工"));
@@ -1750,7 +1862,7 @@ mod confirmation_tests {
             assert!(prepare(app, p, &t).is_err());
             apply(&app.db, &first, &receipt(&first), &app.build)?;
             assert!(jobs(&app.db)?.is_empty());
-            confirm(app, p, "pause", json!({"rev":2,"enabled":false}))?;
+            submit(app, p, "pause", json!({"rev":2,"enabled":false}))?;
             prepare(app, p, &t)?;
             assert_eq!(jobs(&app.db)?[0].stage, "prepare");
             Ok(())
@@ -1927,7 +2039,7 @@ mod confirmation_tests {
             params![p,b.as_str(),job.t,job.a],|row|row.get::<_,i64>(0))
         };
         assert_eq!(verified(&app.db)?, 1);
-        confirm(&mut app, p, "reopen", json!({"id":a,"rev":1}))?;
+        submit(&mut app, p, "reopen", json!({"id":a,"rev":1}))?;
         drop(app);
         let mut app = App::open(dir.0.clone())?;
         assert_eq!(verified(&app.db)?, 0);
@@ -1947,7 +2059,7 @@ mod confirmation_tests {
             let other = delivered(app, p, &b)?;
             delivered(app, p, &c)?;
             let before = call(app, p, "read", json!({}))?;
-            confirm(app, p, "reopen", json!({"id":a,"rev":1}))?;
+            submit(app, p, "reopen", json!({"id":a,"rev":1}))?;
             let proof = |db: &Db, id: &V| {
                 db.query_row("select evidence_id,checked_rev from dependency where project_id=? and task_id=? and prerequisite_id=?",params![p,c.as_str(),id.as_str()],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<i64>>(1)?)))
             };
@@ -2066,9 +2178,9 @@ mod confirmation_tests {
         bound(|app, p| {
             let t = ready(app, p, json!([]))?;
             let tx = app.db.transaction()?;
-            assert!(claim(&tx, p, t.as_str().unwrap(), 256 * 1024 * 1024).is_err());
+            assert!(claim(&tx, p, &json!({"id":t}), 256 * 1024 * 1024).is_err());
             assert_eq!(count(&tx, "select count(*) from reservation"), 0);
-            claim(&tx, p, t.as_str().unwrap(), FLOOR + COST)?;
+            claim(&tx, p, &json!({"id":t}), FLOOR + COST)?;
             let j = jobs(&tx)?.remove(0);
             tx.commit()?;
             j.check(&app.db)?;
@@ -2093,12 +2205,9 @@ mod confirmation_tests {
                 stop(&app.db, &j, "用户持有")?;
                 assert_eq!(reserved(&app.db, p)?.1, PROJECT);
                 let body = json!({"id":j.t,"attempt":j.a});
-                let preview = json!({"project":p,"cmd":"retryCleanup","body":body,"request":id(),"preview":app.owner});
-                assert_eq!(
-                    app.call(&preview)?["permitMessage"],
-                    "重新检查并回收当前任务的临时工作树"
-                );
-                confirm(app, p, "retryCleanup", body)?;
+                let forged = call(app, p, "retryCleanup", body.clone()).unwrap_err();
+                assert_eq!(forged.to_string(), confirmation::SOURCE);
+                submit(app, p, "retryCleanup", body)?;
                 step(app, &j.a, "cleanup")?;
                 // 主线已前移，同批另一项的旧基线失效，不能继续占用预留。
                 app.tick()?;
@@ -2295,7 +2404,7 @@ mod confirmation_tests {
             let (repo, spare) = (repository()?, repository()?);
             let other = call(app, "global", "project", json!({"name":"乙"}))?;
             let q = other["id"].as_str().unwrap();
-            confirm(app, q, "bindRepository", json!({"path":repo.0}))?;
+            submit(app, q, "bindRepository", json!({"path":repo.0}))?;
             for project in [p, q] {
                 for _ in 0..2 {
                     let t = ready(app, project, json!([]))?;
@@ -2304,7 +2413,7 @@ mod confirmation_tests {
             }
             let third = call(app, "global", "project", json!({"name":"丙"}))?;
             let r = third["id"].as_str().unwrap();
-            confirm(app, r, "bindRepository", json!({"path":spare.0}))?;
+            submit(app, r, "bindRepository", json!({"path":spare.0}))?;
             let t = ready(app, r, json!([]))?;
             assert!(prepare(app, r, &t).is_err());
             assert_eq!(reserved(&app.db, r)?, (GLOBAL, 0));
@@ -2333,7 +2442,7 @@ mod confirmation_tests {
             );
             assert_eq!(reserved(&app.db, p)?, (PROJECT + COST, PROJECT));
             // 恢复后控制代次已变化，尚未写入的准备直接结束，可以重开。
-            confirm(app, p, "pause", json!({"rev":2,"enabled":false}))?;
+            submit(app, p, "pause", json!({"rev":2,"enabled":false}))?;
             drain(app, reply)?;
             assert!(stages(app, p)?.is_empty());
             assert_eq!(reserved(&app.db, p)?, (COST, 0));
@@ -2357,8 +2466,8 @@ mod confirmation_tests {
         assert_eq!(reserved(&app.db, &j.p)?.1, COST);
         assert!(jobs(&app.db)?.is_empty());
         let body = json!({"id":j.t,"attempt":j.a});
-        confirm(&mut app, &j.p, "retryCleanup", body.clone())?;
-        assert!(confirm(&mut app, &j.p, "retryCleanup", body).is_err());
+        submit(&mut app, &j.p, "retryCleanup", body.clone())?;
+        assert!(submit(&mut app, &j.p, "retryCleanup", body).is_err());
         step(&app, &j.a, "cleanup")?;
         assert_eq!(reserved(&app.db, &j.p)?.1, 0);
         assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
@@ -2543,7 +2652,7 @@ mod confirmation_tests {
         assert_eq!(count(&app.db, "select count(*) from activity"), total);
         // 结清后可重开，由普通任务流程重新交付。
         let task = json!(old[1].0);
-        confirm(&mut app, &p, "reopen", json!({"id":task,"rev":1}))?;
+        submit(&mut app, &p, "reopen", json!({"id":task,"rev":1}))?;
         let delivery = delivered(&mut app, &p, &task)?;
         let proof = evidence(&app.db, &p, &old[1].0)?;
         assert_eq!(proof[0]["delivery"], delivery);

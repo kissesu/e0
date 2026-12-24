@@ -66,7 +66,7 @@
   padding: 0 6px;
   border-radius: 6px;
 }
-.neural[data-pane='inbox'] #waitingNet,
+.neural:is([data-pane='inbox'], [data-pane='failures']) #waitingNet,
 .neural[data-pane='bots'] #botLinks:not(:empty) {
   display: grid;
   gap: 6px;

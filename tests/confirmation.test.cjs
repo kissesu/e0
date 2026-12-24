@@ -83,11 +83,12 @@ function harness() {
  win={webContents:sender}; selected='p'; port={close(){}};auth={owner:'owner'};
  discussion={busy:()=>stream.busy};
  stream.commit=committed
+ stream.offline=()=>{auth=undefined}
  call=async (...args)=>{calls.push(args);
  if(args[0]==='projects')return {projects:[{id:'p'}]}
  if(args[0]==='read')return {project:'p',cursor:'c'}
- if(args[4]?.preview)await stream.hold
- return args[4]?.preview? {ticket:stream.ticket ?? 'private',detail:'项目甲 任务乙'}:{receipt:'ok'}}
+ if(args[4]?.owner)await stream.hold
+ return {receipt:'ok'}}
  `,
   )
   load('preload')
@@ -110,36 +111,56 @@ test('旧流水线、手工会话和画面演示的入口不再存在，页面�
 })
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve))
 const target = { id: 't', attempt: 'a', candidate: 'c', rev: 1 }
-// 核对目标期间停在服务端，用来在签发票据前后改变窗口状态。
+// 提交停在服务端，用来在结果返回前改变窗口状态。
 function hold(stream) {
   let release
   stream.hold = new Promise((resolve) => (release = resolve))
   return release
 }
-test('合法参数直调先由服务核对目标再提交票据，核对期间拒绝其他确认', async () => {
+test('合法参数一次提交，连点合并为同一请求，不弹确认也不挡住其他操作', async () => {
   const { api, calls, stream, dialogs } = harness()
   const release = hold(stream)
   const result = api.retryCleanup('p', target, 'request')
+  const again = api.retryCleanup('p', target, 'second')
   await nextTurn()
   assert.deepEqual(structuredClone(calls), [
-    ['retryCleanup', 'p', target, 'request', { preview: 'owner' }],
+    ['retryCleanup', 'p', target, 'request', { owner: 'owner' }],
   ])
-  await assert.rejects(api.reopen('p', target), /待确认/)
-  assert.equal(calls.length, 1)
-  release()
-  assert.equal((await result).receipt, 'ok')
+  // 目标或修订不同就是另一项操作，由服务端各自核对。
+  const other = api.reopen('p', target, 'reopen')
+  const stale = api.retryCleanup('p', { ...target, rev: 2 }, 'stale')
+  await nextTurn()
   assert.deepEqual(structuredClone(calls.slice(1)), [
-    ['retryCleanup', 'p', target, 'request', { ticket: 'private' }],
+    ['reopen', 'p', target, 'reopen', { owner: 'owner' }],
+    ['retryCleanup', 'p', { ...target, rev: 2 }, 'stale', { owner: 'owner' }],
+  ])
+  release()
+  for (const reply of [result, again, other, stale]) assert.equal((await reply).receipt, 'ok')
+  assert.equal(calls.length, 3)
+  // 已有结果后再次点击是新的请求，由服务端按当前状态决定。
+  await api.retryCleanup('p', target, 'later')
+  assert.equal(calls.length, 4)
+  // 提问沿用页面预留的请求号，由服务端按请求号去重。
+  const body = { id: 't', rev: 1, provider: 'codex', model: 'm', question: '问' }
+  await Promise.all([api.ask('p', body, 'one'), api.ask('p', body, 'one')])
+  assert.deepEqual(structuredClone(calls.slice(4)), [
+    ['ask', 'p', body, 'one', { owner: 'owner' }],
+    ['ask', 'p', body, 'one', { owner: 'owner' }],
   ])
   assert.equal(dialogs.length, 0)
 })
-test('伪造窗口、跨项目和核对期间更换主框架均不转发决定', async () => {
+test('伪造窗口、跨项目和更换主框架均不转发决定，迟到结果不返回新页面', async () => {
   const { api, calls, handle, sender, stream } = harness()
   await assert.rejects(
     handle({ sender: {}, senderFrame: sender.mainFrame }, 'retryCleanup', 'p', target, 'r'),
     /窗口/,
   )
+  for (const senderFrame of [undefined, { ...sender.mainFrame }]) {
+    await assert.rejects(handle({ sender, senderFrame }, 'retryCleanup', 'p', target, 'r'), /窗口/)
+  }
   await assert.rejects(api.retryCleanup('other', target), /选择项目/)
+  // 页面自报的来源凭证按夹带处理，不会带到服务端。
+  await assert.rejects(api.retryCleanup('p', { ...target, owner: 'owner' }), /参数无效/)
   assert.equal(calls.length, 0)
   const release = hold(stream)
   const pending = api.retryCleanup('p', target)
@@ -149,18 +170,23 @@ test('伪造窗口、跨项目和核对期间更换主框架均不转发决定',
   await assert.rejects(pending, /已变化/)
   assert.equal(calls.length, 1)
 })
-test('订阅切换使正在核对的确认失效', async () => {
+test('订阅切换后丢弃在途结果，不与新订阅的点击合并', async () => {
   const { api, calls, stream } = harness()
   const release = hold(stream)
   const pending = api.retryCleanup('p', target)
   await nextTurn()
   await api.watch('global')
+  await assert.rejects(api.retryCleanup('p', target), /选择项目/)
+  await api.watch('p')
+  const next = api.retryCleanup('p', target)
+  await nextTurn()
   release()
   await assert.rejects(pending, /已变化/)
-  assert.equal(calls.length, 1)
+  assert.equal((await next).receipt, 'ok')
+  assert.equal(calls.filter((x) => x[0] === 'retryCleanup').length, 2)
 })
 
-test('慢窗口仅存一批，普通读取和冒认不放行，超时后旧确认无效', async () => {
+test('慢窗口仅存一批，普通读取和冒认不放行，超时后旧批次无效', async () => {
   const { api, stream, calls } = harness()
   await api.watch('p')
   stream.commit({ committed: ['q'] })
@@ -188,7 +214,7 @@ test('慢窗口仅存一批，普通读取和冒认不放行，超时后旧确�
   await assert.rejects(api.read('p'), /选择项目/)
   assert.deepEqual(stream.states, ['offline', 'offline'])
 })
-test('确认期间撤权先于更新，旧端口、待确认操作和在途批次同时失效', async () => {
+test('提交期间撤权先于更新，旧端口、在途操作和在途批次同时失效', async () => {
   const { api, stream, calls } = harness()
   await api.watch('p')
   const batch = await api.nextBatch('p')
@@ -204,18 +230,18 @@ test('确认期间撤权先于更新，旧端口、待确认操作和在途批�
   assert.deepEqual(stream.states, ['revoked'])
   assert.equal(calls.filter((x) => x[0] === 'retryCleanup').length, 1)
 })
-test('经验拆合与分享先核对再提交，拒绝夹带原文和跨项目提交', async () => {
-  const { api, calls, stream } = harness()
+test('经验拆合与分享一次提交，拒绝夹带原文和跨项目提交', async () => {
+  const { api, calls } = harness()
   const item = { op: 'share', id: '经验', head: '修订', target: '乙' }
-  await assert.rejects(api.lesson('p', { ...item, text: '原话' }), /确认参数/)
+  await assert.rejects(api.lesson('p', { ...item, text: '原话' }), /参数无效/)
   await assert.rejects(api.lesson('other', item), /选择项目/)
   assert.equal(calls.length, 0)
-  stream.ticket = ''
-  await assert.rejects(api.lesson('p', item), /缺少确认目标/)
-  assert.equal(calls.length, 1)
-  stream.ticket = undefined
-  await api.lesson('p', { ...item, op: 'move' })
-  assert.equal(calls.at(-1)[4].ticket, 'private')
+  await api.lesson('p', item, 'share')
+  await api.lesson('p', { ...item, op: 'move' }, 'move')
+  assert.deepEqual(structuredClone(calls), [
+    ['lesson', 'p', item, 'share', { owner: 'owner' }],
+    ['lesson', 'p', { ...item, op: 'move' }, 'move', { owner: 'owner' }],
+  ])
 })
 
 test('仓库只由系统目录框选定，页面不能传路径，取消和讨论回复中均不提交', async () => {
@@ -234,7 +260,7 @@ test('仓库只由系统目录框选定，页面不能传路径，取消和讨�
   const cancelled = api.bindRepository('p')
   await nextTurn()
   assert.deepEqual([...dialogs[0].options.properties], ['openDirectory'])
-  await assert.rejects(api.bindRepository('p'), /待确认/)
+  await assert.rejects(api.bindRepository('p'), /已在选择目录/)
   dialogs[0].resolve({ canceled: true, filePaths: [] })
   assert.equal(await cancelled, null)
 
@@ -252,10 +278,8 @@ test('仓库只由系统目录框选定，页面不能传路径，取消和讨�
   assert.equal((await bound).receipt, 'ok')
   assert.equal((await api.unbindRepository('p', {}, 'other')).receipt, 'ok')
   assert.deepEqual(structuredClone(calls), [
-    ['bindRepository', 'p', { path: '/仓库' }, 'request', { preview: 'owner' }],
-    ['bindRepository', 'p', { path: '/仓库' }, 'request', { ticket: 'private' }],
-    ['unbindRepository', 'p', {}, 'other', { preview: 'owner' }],
-    ['unbindRepository', 'p', {}, 'other', { ticket: 'private' }],
+    ['bindRepository', 'p', { path: '/仓库' }, 'request', { owner: 'owner' }],
+    ['unbindRepository', 'p', {}, 'other', { owner: 'owner' }],
   ])
 
   const switched = api.bindRepository('p')
@@ -263,10 +287,11 @@ test('仓库只由系统目录框选定，页面不能传路径，取消和讨�
   await api.watch('p')
   dialogs[3].resolve({ canceled: false, filePaths: ['/仓库'] })
   await assert.rejects(switched, /已变化/)
+  assert.equal(calls.filter((x) => x[0] === 'bindRepository').length, 1)
 })
 
-test('工作树确认禁止页面指定写入位置或跨项目消费', async () => {
-  const { api, calls, stream } = harness()
+test('工作树操作禁止页面指定写入位置或跨项目提交，讨论、开始、重试和恢复都一次提交', async () => {
+  const { api, calls, dialogs } = harness()
   await assert.rejects(api.prepareTask('p', { id: 't', rev: 1, path: '/越界' }), /参数无效/)
   await assert.rejects(
     api.executeTask('p', { id: 't', rev: 1, attempt: 'a', writer: '伪造' }),
@@ -280,6 +305,11 @@ test('工作树确认禁止页面指定写入位置或跨项目消费', async ()
   assert.equal(calls.length, 0)
   for (const [cmd, body] of [
     ['prepareTask', { id: 't', rev: 1 }],
+    ['prepareTask', { id: 't', rev: 1, execute: true, provider: 'codex', model: 'fixture' }],
+    ['reopen', target],
+    ['pause', { enabled: true, rev: 1 }],
+    ['pause', { enabled: false, rev: 2 }],
+    ['ask', { id: 't', rev: 1, provider: 'claude', model: 'fixture', question: '合成提问' }],
     [
       'reviewTask',
       { id: 't', rev: 1, attempt: 'a', candidate: 'c', provider: 'claude', model: 'reviewer' },
@@ -295,17 +325,36 @@ test('工作树确认禁止页面指定写入位置或跨项目消费', async ()
     ],
     ['executeTask', { id: 't', rev: 1, attempt: 'a', provider: 'codex', model: 'fixture' }],
   ]) {
-    // 先由服务核对目标并签发票据，再用同一正文和请求号提交，两步不能合并或夹带对方的凭证。
-    const preview = [cmd, 'p', body, 'request', { preview: 'owner' }]
+    // 正文、请求号和来源凭证在同一次提交中交给服务端，没有第二步，也不弹窗。
     assert.equal((await api[cmd]('p', body, 'request')).receipt, 'ok')
-    assert.deepEqual(structuredClone(calls.splice(0)), [
-      preview,
-      [cmd, 'p', body, 'request', { ticket: 'private' }],
-    ])
-    // 服务没有签发票据时停在核对，不提交。
-    stream.ticket = ''
-    await assert.rejects(api[cmd]('p', body, 'request'), /缺少确认目标/)
-    assert.deepEqual(structuredClone(calls.splice(0)), [preview])
-    stream.ticket = undefined
+    assert.deepEqual(structuredClone(calls.splice(0)), [[cmd, 'p', body, 'request', { owner: 'owner' }]])
   }
+  assert.equal(dialogs.length, 0)
+  // 停止和取消不需要来源凭证，随时可用。
+  for (const cmd of ['cancel', 'interrupt']) {
+    await api[cmd]('p', target, 'stop')
+    assert.deepEqual(structuredClone(calls.splice(0)), [[cmd, 'p', target, 'stop']])
+  }
+})
+test('服务未连接时不提交，登录 ChatGPT 点击后直接打开官方登录，页面只能传登录编号', async () => {
+  const { api, calls, dialogs, stream } = harness()
+  await assert.rejects(api.loginCodex('p', { ticket: 'n', owner: 'owner' }), /参数错误/)
+  await assert.rejects(api.loginCodex('other', { ticket: 'n' }), /选择项目/)
+  assert.equal(calls.length, 0)
+  const release = hold(stream)
+  const login = api.loginCodex('p', { ticket: 'n' }, 'login')
+  await nextTurn()
+  assert.deepEqual(structuredClone(calls.splice(0)), [
+    ['loginCodex', 'p', { ticket: 'n' }, 'login', { owner: 'owner' }],
+  ])
+  await assert.rejects(api.loginCodex('p', { ticket: 'n2' }), /登录繁忙/)
+  // 一次点击即取消，迟到的登录结果不再返回。
+  await api.cancelAccounts('p', { ticket: 'n' })
+  assert.equal(calls[0][0], 'cancelAccounts')
+  release()
+  assert.equal(await login, null)
+  assert.equal(dialogs.length, 0)
+  stream.offline()
+  await assert.rejects(api.retryCleanup('p', target), /正在连接/)
+  assert.equal(calls.filter((x) => x[0] === 'retryCleanup').length, 0)
 })

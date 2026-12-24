@@ -35,35 +35,30 @@ async function prepare(t, runtime) {
   fixture(mock, 'codex')
   const c = await start(t, root, mock, runtime)
   const project = await c.project()
-  const confirmed = async (cmd, body, request = randomUUID()) => {
-    const { ticket } = await c.preview(cmd, body, request, project)
-    return c.raw(cmd, body, request, project, { ticket })
-  }
+  // 与窗口点击一致，一次提交，没有第二步确认。
+  const submit = (cmd, body, request = randomUUID()) => c.run(cmd, body, request, project)
   const { id } = await c.run('create', { title: '修改文档', scope: 'task.txt' })
   const task = { id, rev: 1 }
   await c.run('ready', task)
-  await confirmed('bindRepository', { path: repo })
+  await submit('bindRepository', { path: repo })
   const request = randomUUID()
-  const receipt = await confirmed('prepareTask', task, request)
+  const receipt = await submit('prepareTask', task, request)
   const stage = async (name) => (await c.until((s) => s.tasks[0]?.stage === name)).tasks[0]
   const { attempt } = await stage('workspace')
-  return { c, project, root, mock, repo, git, confirmed, stage, task, attempt, request, receipt }
+  return { c, project, root, mock, repo, git, submit, stage, task, attempt, request, receipt }
 }
 
 // 真实执行，复核和文本测试通过后自动合入、登记和回收。执行须启用系统保护，只能在普通终端验收。
 async function ordinary(t, runtime, verify) {
-  const { c, project, root, mock, repo, git, confirmed, stage, task, attempt } = await prepare(
-    t,
-    runtime,
-  )
+  const { c, project, root, mock, repo, git, submit, stage, task, attempt } = await prepare(t, runtime)
   const { id } = task
   try {
-    await confirmed('executeTask', { ...task, attempt, provider: 'codex', model: 'fixture' })
+    await submit('executeTask', { ...task, attempt, provider: 'codex', model: 'fixture' })
     const { candidate } = await stage('candidate')
     assert.equal(fs.readFileSync(path.join(repo, 'task.txt'), 'utf8'), '普通文件')
     const request = randomUUID()
     const body = { ...task, attempt, candidate, provider: 'codex', model: 'review-pass' }
-    const approval = await confirmed('reviewTask', body, request)
+    const approval = await submit('reviewTask', body, request)
     await stage('done')
     const [delivered] = await c.run('evidence', { id })
     assert.equal(delivered.review, 'pass')
@@ -124,21 +119,33 @@ async function prepared(t, runtime, verify) {
 
 // 保护不可用时，正式服务在派发前停下，任务、仓库和工作树都不变，也没有放行入口。
 async function refused(t) {
-  const { c, root, repo, git, confirmed, task, attempt } = await prepare(t)
+  const { c, root, repo, git, submit, task, attempt } = await prepare(t)
   try {
     const head = git('rev-parse', 'HEAD').toString()
     const body = { ...task, attempt, provider: 'codex', model: 'fixture' }
     const before = await c.run('read')
     for (let n = 0; n < 2; n++) {
       await assert.rejects(
-        confirmed('executeTask', body),
+        submit('executeTask', body),
         /^Error: 系统保护未生效，已停止执行。[\s\S]*请从访达直接打开 e0 后重试$/,
       )
     }
     const after = await c.run('read')
-    assert.equal(after.tasks[0].stage, 'workspace')
-    assert.deepEqual(after.tasks, before.tasks)
-    assert.deepEqual(after.feed, before.feed)
+    // 只在原卡留下技术失败的原因，任务仍停在工作树就绪，可直接重试。
+    const { changed, detail, cause, ...card } = after.tasks[0]
+    assert.equal(card.stage, 'workspace')
+    assert.equal(cause, 'technical')
+    assert.match(detail, /^执行未开始 · 系统保护未生效，已停止执行。/)
+    assert.ok(changed >= before.tasks[0].changed)
+    assert.deepEqual(after.tasks, [{ ...before.tasks[0], ...card, changed, detail, cause }])
+    assert.deepEqual({ ...before.tasks[0], ...card }, before.tasks[0])
+    const known = new Set(before.feed.map((x) => x.id))
+    const added = after.feed.filter((x) => !known.has(x.id))
+    assert.ok(added.length > 0 && added.every((x) => x.target === task.id && x.text === detail))
+    assert.deepEqual(
+      after.feed.filter((x) => known.has(x.id)),
+      before.feed,
+    )
     assert.deepEqual(await c.run('history', { id: task.id }), [])
     const [evidence] = await c.run('evidence', { id: task.id })
     assert.equal(evidence.candidate, null)
@@ -147,6 +154,23 @@ async function refused(t) {
     assert.equal(fs.readFileSync(path.join(repo, 'task.txt'), 'utf8'), '普通文件')
     assert.equal(fs.readFileSync(path.join(root, attempt, 'worker/task.txt'), 'utf8'), '普通文件')
     assert.equal(fs.existsSync(path.join(root, attempt, 'managed-writer')), false)
+
+    // 从待办一次点击开始，连点只登记一次。工作树就绪后自动尝试执行，不等第二次确认。
+    const next = await c.run('create', { title: '一次开始', scope: 'task.txt' })
+    await c.run('ready', { id: next.id, rev: 1 })
+    const start = { id: next.id, rev: 1, execute: true, provider: 'codex', model: 'fixture' }
+    const key = randomUUID()
+    const [first, again] = await Promise.all([
+      submit('prepareTask', start, key),
+      submit('prepareTask', start, key),
+    ])
+    assert.deepEqual(again, first)
+    const find = (view) => view.tasks.find((x) => x.id === next.id)
+    const stopped = find(await c.until((view) => find(view)?.cause))
+    assert.equal(stopped.stage, 'workspace')
+    assert.equal(stopped.cause, 'technical')
+    assert.match(stopped.detail, /^执行未开始 · 系统保护未生效/)
+    assert.equal((await c.run('evidence', { id: next.id })).length, 1)
   } finally {
     await c.close()
   }

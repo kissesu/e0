@@ -253,7 +253,7 @@ test('暂停先显示等待，回执到达即提示，不等待整板刷新', as
     '甲',
   )
   const action = view.run("data={paused:false,rev:5};refresh=bridge.paint;el('pause').onclick()")
-  assert.equal(view.run("el('toast').textContent"), '正在确认暂停')
+  assert.equal(view.run("el('toast').textContent"), '正在暂停')
   stop.resolve()
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(view.run("el('toast').textContent"), '项目已暂停 · 不再派发')

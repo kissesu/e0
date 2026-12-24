@@ -17,6 +17,7 @@ mod accounts;
 mod analysis;
 mod board;
 mod bots;
+mod cause;
 mod confirmation;
 mod discovery;
 mod experience;
@@ -76,7 +77,6 @@ impl Drop for InstanceLock {
 }
 
 struct App {
-    pending: confirmation::Pending,
     owner: String,
     runner: Option<analysis::Runner>,
     workers: Vec<flow::Worker>,
@@ -163,7 +163,6 @@ impl App {
         tx.execute_batch("insert into control select project_id,control_rev+1,0,paused,'local' from control c where pilot_enabled=1 and control_rev=(select max(control_rev) from control where project_id=c.project_id)")?;
         tx.commit()?;
         let mut app = Self {
-            pending: Default::default(),
             owner: id(),
             runner: None,
             workers: vec![],
@@ -221,8 +220,8 @@ impl App {
             {
                 return Err("查询参数无效".into());
             }
-            if cmd == "loginCodex" && v["loginOwner"] != self.owner {
-                return Err("必须从本机设置确认登录".into());
+            if cmd == "loginCodex" && v["owner"] != self.owner {
+                return Err(confirmation::SOURCE.into());
             }
             return Ok(V::Null);
         }
@@ -259,6 +258,7 @@ impl App {
                     self.unsettled.is_some(),
                 )?
                 .into();
+                view["shortage"] = json!(flow::shortage(&tx, workspace::free(&self.root).ok())?);
             }
             tx.commit()?;
             return Ok(view);
@@ -279,9 +279,20 @@ impl App {
         let request = field(v, "request", 80)?;
         let digest = hash(body.to_string());
         let sensitive = confirmation::required(cmd, body);
-        let preview = v.get("preview").is_some();
-        if preview && (!sensitive || v["preview"] != self.owner) {
-            return Err("无权请求确认".into());
+        if sensitive && v["owner"] != self.owner {
+            return Err(confirmation::SOURCE.into());
+        }
+        // 同一请求号只执行一次，重复提交取回原结果，内容变化则拒绝。
+        let prior:Option<(String,String)>=self.db.query_row("select args_digest,result_ref from request where scope=?1 and target=?2 and request_id=?3 and actor_id='local'",params![p,cmd,request],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        if let Some((original, result)) = prior {
+            if original != digest {
+                return Err("同一请求内容已改变".into());
+            }
+            return Ok(serde_json::from_str(&result)?);
+        }
+        if self.unsettled.is_some() && matches!(cmd, "prepareTask" | "executeTask" | "retryCleanup")
+        {
+            return Err("执行回执尚未落库，请恢复磁盘空间后重试".into());
         }
         let selected: Option<String> = match cmd {
             "reviseQuestion" => self
@@ -310,13 +321,9 @@ impl App {
                 if accounts::dispatch::uses_cli(&self.root)
                     && matches!(cmd, "ask" | "reviseQuestion") =>
             {
-                let value = if preview {
-                    v["cliIdentity"].as_str()
-                } else {
-                    self.pending.cli_identity(v)
-                };
                 Some(
-                    value
+                    v["cliIdentity"]
+                        .as_str()
                         .filter(|s| s.starts_with("cli:"))
                         .ok_or(accounts::dispatch::CLI_LOGIN)?
                         .to_owned(),
@@ -325,35 +332,12 @@ impl App {
             Some("codex") => accounts::dispatch::pin(&self.root),
             _ => None,
         };
-        let confirmed = if sensitive && !preview {
-            self.pending
-                .check(&self.db, &self.root, v, false, pin.as_deref())?
+        let target = if sensitive {
+            confirmation::check(&self.db, &self.root, p, cmd, body)?
         } else {
             None
         };
-        let body = confirmed.as_ref().unwrap_or(body);
-        let prior:Option<(String,String)>=self.db.query_row("select args_digest,result_ref from request where scope=?1 and target=?2 and request_id=?3 and actor_id='local'",params![p,cmd,request],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((original, result)) = prior {
-            if original != digest {
-                return Err("同一请求内容已改变".into());
-            }
-            let cached: V = serde_json::from_str(&result)?;
-            return Ok(if preview {
-                json!({"cached":cached})
-            } else {
-                cached
-            });
-        }
-        if self.unsettled.is_some() && matches!(cmd, "prepareTask" | "executeTask" | "retryCleanup")
-        {
-            return Err("执行回执尚未落库，请恢复磁盘空间后重试".into());
-        }
-        if preview {
-            return self
-                .pending
-                .check(&self.db, &self.root, v, true, pin.as_deref())?
-                .ok_or_else(|| "无法生成确认".into());
-        }
+        let body = target.as_ref().unwrap_or(body);
         if matches!(cmd, "forget" | "correct" | "memoryPolicy")
             || (cmd == "maintenance" && body["op"] == "stop")
             || (cmd == "bot" && body["enabled"] == false)
@@ -383,7 +367,17 @@ impl App {
         } else if cmd == "reviewTask" {
             flow::review::start(&tx, &self.root, p, body, &receipt)?
         } else if cmd == "executeTask" {
-            flow::execution::start(&tx, &self.root, p, body, &receipt, request)?
+            match flow::execution::start(&tx, &self.root, p, body, &receipt, request) {
+                Ok(result) => result,
+                Err(e) => {
+                    drop(tx);
+                    // 系统保护故障没有派发，仍要在原卡留下原因和重试入口。
+                    if guard::blocked(&e.to_string()) {
+                        self.refuse(p, field(body, "attempt", 64)?, &e.to_string())?;
+                    }
+                    return Err(e);
+                }
+            }
         } else {
             board::command(
                 &tx,
@@ -559,12 +553,12 @@ fn main() -> Result<()> {
                     && v["version"] == 1
                     && v["epoch"] == epoch
                 {
-                    // 不接受客户端自行声明的账号。确认票在数据库写者内绑定身份，
+                    // 不接受客户端自行声明的账号。提交时由本机读取并绑定身份，
                     // 派发时在实际发送进程中重新读取并核对同一账号。
                     if let Some(obj) = v.as_object_mut() {
                         obj.remove("cliIdentity");
                     }
-                    if v["preview"] == owner
+                    if v["owner"] == owner
                         && accounts::dispatch::uses_cli(&root)
                         && ((v["cmd"] == "ask" && v["body"]["provider"] == "codex")
                             || v["cmd"] == "reviseQuestion")
@@ -954,14 +948,10 @@ mod recovery_tests {
         }
         Ok(())
     }
-    // 与窗口相同：先取确认票据，再凭票提交。
+    // 与窗口相同：主进程附上来源凭证，一次提交。
     fn ask(app: &mut App, target: &V, p: &V, rev: i64) -> Result<V> {
         let body = json!({"id":target,"rev":rev,"question":"合成提问","provider":"claude","model":"fixture"});
-        let mut request =
-            json!({"cmd":"ask","project":p,"request":id(),"body":body,"preview":app.owner});
-        request["ticket"] = app.call(&request)?["ticket"].clone();
-        request.as_object_mut().unwrap().remove("preview");
-        app.call(&request)
+        app.call(&json!({"cmd":"ask","project":p,"request":id(),"body":body,"owner":app.owner}))
     }
     // 普通任务策略出现之前的实例只有 preview 一行，格式 2 至 5 都可能如此。
     #[test]

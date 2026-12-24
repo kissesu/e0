@@ -68,7 +68,7 @@ function neuralProjection(view: View, list: Task[]): NeuralRow[] {
         : undefined)
     const state = phase(t)
     const busy = state === 'active' || state === 'review'
-    const alert = needs(t),
+    const alert = stopped(t) || !!trouble(t),
       failed = state === 'blocked' || (t.status === 'delivered' && !t.delivery)
     const first = t.deps.map((id) => tasks.get(id)).find((x) => x && !x.delivery)
     const assigned = Object.keys(t.roles)
@@ -423,16 +423,13 @@ function installWorkspace() {
     void openCard(t, record).catch(fail)
   })
   function panel(name: string) {
-    if (name !== 'inbox') el('waitingNet').replaceChildren()
+    if (name !== desk.dataset.pane) {
+      el('waitingNet').replaceChildren()
+      waitingKey = ''
+    }
     if (name !== 'search') el('searchResults').replaceChildren()
     desk.dataset.pane = name
-    const titles: Record<string, string> = {
-      chat: '项目讨论',
-      bots: '领域 Bot',
-      memory: '项目记忆',
-      inbox: '待我处理',
-    }
-    if (titles[name]) el('sideTitle').textContent = titles[name]
+    if (paneTitles[name]) el('sideTitle').textContent = paneTitles[name]
     desk.classList.toggle('leftPane', name === 'card' && engine.onRight(selected))
     if (name !== 'bots') {
       botId = ''
@@ -445,6 +442,7 @@ function installWorkspace() {
       ['showMemory', 'memory'],
       ['showBots', 'bots'],
       ['showInbox', 'inbox'],
+      ['showFailures', 'failures'],
     ])
       el(id).classList.toggle('active', name === value)
   }
@@ -618,14 +616,13 @@ function installWorkspace() {
       usageKey = key
       requestUsage()
     }
-    const pending = rows.filter((r) => r.alert)
-    el('showInbox').dataset.count = String(pending.length + data.proposals.length)
+    const pending = list.filter(needs).length + data.proposals.length + Number(!!data.shortage)
+    el('showInbox').dataset.count = String(pending)
+    el('showFailures').dataset.count = String(list.filter(faulty).length)
     el('showFeed').dataset.count = String(data.proposals.length)
     if (desk.dataset.pane === 'bots' && botId) botLinks()
-    if (desk.dataset.pane === 'inbox') {
-      if (!pending.length && !data.proposals.length) panel('')
-      else inbox()
-    }
+    if (desk.dataset.pane === 'inbox') inbox()
+    if (desk.dataset.pane === 'failures') failures()
     if (index < 0) draw()
   }
   function reset() {
@@ -644,6 +641,7 @@ function installWorkspace() {
     engine.enable(false)
     panel('')
     el('waitingNet').replaceChildren()
+    waitingKey = ''
     el('tokenTotal').textContent =
       el('estimated').textContent =
       el('ratio').textContent =
@@ -657,25 +655,67 @@ function installWorkspace() {
     engine.reset()
   }
   el('showInbox').onclick = inbox
+  el('showFailures').onclick = failures
+  // 内容没有变化时保留原按钮，焦点和按下的位置不受刷新影响。
+  let waitingKey = ''
+  function waitingList(name: string, state: unknown, build: () => HTMLElement[], empty: string) {
+    panel(name)
+    const key = JSON.stringify([name, state])
+    if (key === waitingKey) return
+    waitingKey = key
+    const items = build()
+    el('waitingNet').replaceChildren(...(items.length ? items : [make('p', empty, 'hint')]))
+  }
+  const summary = (t: Task) => [t.id, t.n, t.rev, t.stage, t.title, trouble(t), retryable(t)]
   function inbox() {
-    const items = [...tasks.values()].filter(needs)
-    if (!items.length && !data?.proposals.length) {
-      toast('暂时没有需要处理的事项')
-      return
-    }
-    el('waitingNet').replaceChildren(
-      ...items.map((t) =>
-        button(numberOf(t.n) + ' · ' + labels[t.stage] + ' · ' + t.title, () => openCard(t)),
-      ),
-    )
-    for (const x of data?.proposals ?? []) {
-      el('waitingNet').append(
-        button(x.bot + ' · ' + x.title, () => {
-          if (data?.proposals.includes(x)) return activity('proposal-' + x.id)
+    const items = orderedTasks().filter(needs),
+      proposals = data?.proposals ?? []
+    waitingList(
+      'inbox',
+      [items.map(summary), proposals.map((x) => [x.id, x.bot, x.title]), !!data?.shortage],
+      () => [
+        ...(data?.shortage
+          ? [make('p', '资源不足 · 磁盘可用空间不足，新任务暂不派发，请清理空间', 'waitingNote')]
+          : []),
+        ...items.map((t) => {
+          const { cause, text } = trouble(t)!
+          return button(numberOf(t.n) + ' · ' + causes[cause] + ' · ' + t.title + '\n' + text, () =>
+            openWaiting(t),
+          )
         }),
-      )
-    }
-    panel('inbox')
+        ...proposals.map((x) =>
+          button(x.bot + ' · ' + x.title, () => {
+            if (data?.proposals.some((y) => y.id === x.id)) return activity('proposal-' + x.id)
+          }),
+        ),
+      ],
+      '没有需要你处理的事项。需求取舍、账号登录、macOS 授权和资源不足会列在这里。',
+    )
+  }
+  function failures() {
+    const items = orderedTasks().filter(faulty)
+    waitingList(
+      'failures',
+      items.map(summary),
+      () =>
+        items.map((t) => {
+          const row = make('div', '', 'failure')
+          row.append(
+            button(
+              numberOf(t.n) + ' · ' + labels[t.stage] + ' · ' + t.title + '\n' + trouble(t)!.text,
+              () => openWaiting(t),
+            ),
+          )
+          if (retryable(t)) row.append(button('重试', () => retryTask(t), 'primary'))
+          return row
+        }),
+      '没有技术失败。测试失败、复核不通过、断线和沙箱故障会列在这里，可直接重试。',
+    )
+  }
+  // 列表保留期间任务可能已有新快照，按编号取当前的一份。
+  function openWaiting(t: Task) {
+    const current = tasks.get(t.id)
+    if (current) return openCard(current)
   }
   el('showMemory').onclick = () => panel(desk.dataset.pane === 'memory' ? '' : 'memory')
   el('showBots').onclick = () => panel(desk.dataset.pane === 'bots' ? '' : 'bots')

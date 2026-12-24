@@ -82,7 +82,7 @@ test('按项目配置模型、排队修订保持原模型、旧内容不能覆�
   await c.close()
 })
 
-test('空项目提问经本人确认、流式接收、隔离历史，重启不补发也不生成任务', async (t) => {
+test('空项目提问一次提交、流式接收、隔离历史，重启不补发也不生成任务', async (t) => {
   const tools = temp(),
     folder = temp()
   t.after(() => {
@@ -94,11 +94,12 @@ test('空项目提问经本人确认、流式接收、隔离历史，重启不�
   const body = { id: p, rev: 0, provider: 'codex', model: 'fixture', question: '合成输入' }
   await a.rejects(c.raw('ask', body))
   await a.rejects(c.run('ask', { ...body, rev: 1 }))
-  const { ticket, detail } = await c.preview('ask', body, 'mismatch')
-  a.match(detail, /项目提问.*\n问题.*合成输入/)
-  await a.rejects(c.raw('ask', { ...body, question: '变更' }, 'mismatch', p, { ticket }))
+  for (const proof of [{}, { owner: 'forged' }, { ticket: 'forged' }])
+    await a.rejects(c.raw('ask', body, 'mismatch', p, proof), /来源窗口无效/)
+  a.deepEqual(await c.run('history', { id: p }), [])
   const reply = await c.run('ask', body, 'one')
   a.deepEqual(await c.run('ask', body, 'one'), reply)
+  await a.rejects(c.run('ask', { ...body, question: '变更' }, 'one'), /同一请求内容已改变/)
   const state = await c.until((s) => s.feed.some((x) => x.text.includes('最终回复')))
   a.deepEqual(state.tasks, [])
   a.equal(state.feed.filter((x) => x.type === 'delta').length, 20)

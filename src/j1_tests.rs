@@ -15,7 +15,7 @@ fn j1_manual_then_bot() -> Result<()> {
             json!({"name":if bot {"目标巡视"} else {"人工建卡"}}),
         )?;
         let p = field(&project, "id", 64)?;
-        confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+        submit(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
         let mut proposal = V::Null;
         let task = if bot {
             call(&mut app, p, "bot", json!({"enabled":true}))?;
@@ -75,7 +75,7 @@ fn j1_manual_then_bot() -> Result<()> {
         assert_eq!(held[0]["stage"], "held");
         assert_eq!(held[0]["released"], 0);
         let body = json!({"id":task,"attempt":j.a});
-        confirm(&mut app, p, "retryCleanup", body)?;
+        submit(&mut app, p, "retryCleanup", body)?;
         execute(&mut app, "cleanup")?;
         assert!(!root.0.join(&j.a).join("worker").exists());
         let audit = call(&mut app, p, "evidence", json!({"id":task}))?;
@@ -96,9 +96,9 @@ fn j1_manual_then_bot() -> Result<()> {
             let item = lessons(&mut app)?["local"][0].clone();
             assert_eq!(item["text"], note);
             let change = |op: &str| json!({"id":item["id"],"head":item["head"],"op":op});
-            confirm(&mut app, p, "lesson", change("verify"))?;
+            submit(&mut app, p, "lesson", change("verify"))?;
             assert!(!lessons(&mut app)?["local"][0]["verified"].is_null());
-            confirm(&mut app, p, "lesson", change("withdraw"))?;
+            submit(&mut app, p, "lesson", change("withdraw"))?;
             assert_eq!(lessons(&mut app)?["local"], json!([]));
             let correction = format!("纠正交付 {} 的结论，仍有步骤缺少前提", j.a);
             call(&mut app, p, "note", json!({"text":correction}))?;

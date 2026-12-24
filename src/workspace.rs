@@ -220,6 +220,7 @@ pub fn completed(root: &Path, j: &flow::Job, writer: &str) -> bool {
         && fs::read_to_string(owned.join("completed")).is_ok_and(|s| s == writer)
         && fs::read_to_string(owned.join("proof")).is_ok_and(|s| s == j.head)
 }
+pub const SPACE: &str = "磁盘可用空间不足，已停止写入。请清理空间后重试";
 #[derive(Debug)]
 pub struct Prerequisite(String);
 impl std::fmt::Display for Prerequisite {
@@ -288,7 +289,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     }
     let check = || -> Result<()> {
         if !recovery && free(root)? < flow::FLOOR + flow::COST {
-            return Err("卷空间不足，停止写入".into());
+            return Err(SPACE.into());
         }
         j.check(&db)
     };

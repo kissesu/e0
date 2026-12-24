@@ -409,29 +409,22 @@ pub fn configure(db: &Db, p: &str, b: &V) -> Result<()> {
     board::emit(db, p, "memoryPolicy", p, "项目记忆设置已更新")
 }
 
-pub fn detail(db: &Db, p: &str, cmd: &str, b: &V) -> Result<String> {
-    let key = field(b, "id", 64)?;
+// 执行前核对来源仍在本项目有效，纠正还须允许收录。
+pub fn check(db: &Db, p: &str, cmd: &str, b: &V) -> Result<()> {
     let kind = if cmd == "forget" && b["kind"] == "note" {
         "note"
     } else {
         "manual"
     };
-    let current = lookup(db, p, kind, key, "")?;
-    let text = current[0]["text"].as_str().ok_or("来源已失效")?;
+    let current = lookup(db, p, kind, field(b, "id", 64)?, "")?;
+    current[0]["text"].as_str().ok_or("来源已失效")?;
     if cmd == "correct" {
-        let new = field(b, "text", 1024)?;
-        validate(new)?;
+        validate(field(b, "text", 1024)?)?;
         if policy(db, p)?["capture"] != 1 {
             return Err("请先开启收录".into());
         }
-        return Ok(format!("撤回偏好 {key} {text:?}，另存为 {new:?}"));
     }
-    let label = if kind == "note" {
-        "讨论原话（保留原动态）"
-    } else {
-        "项目偏好"
-    };
-    Ok(format!("{label} {key} {text:?}"))
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -536,12 +529,9 @@ mod tests {
         Ok(())
     }
 
-    fn confirmed(app: &mut App, mut v: V) -> Result<()> {
-        assert!(app.call(&v).is_err());
-        v["preview"] = json!(app.owner);
-        let ticket = app.call(&v)?["ticket"].clone();
-        v.as_object_mut().unwrap().remove("preview");
-        v["ticket"] = ticket;
+    fn submitted(app: &mut App, mut v: V) -> Result<()> {
+        assert_eq!(app.call(&v).unwrap_err().to_string(), confirmation::SOURCE);
+        v["owner"] = json!(app.owner);
         app.call(&v)?;
         Ok(())
     }
@@ -560,14 +550,14 @@ mod tests {
         let key = app.call(&cmd("memorySearch", json!({"kind":"manual"})))?[0]["id"].clone();
         app.db.execute_batch("insert into memory_index select scope,99,source_seq,source_seq,1,'current',null from memory_source;
         insert into memory_term select scope,99,'旧规则',source_id,1,1 from memory_source;")?;
-        confirmed(&mut app, cmd("forget", json!({"kind":"manual","id":key})))?;
+        submitted(&mut app, cmd("forget", json!({"kind":"manual","id":key})))?;
         assert!(!app.db.prepare("select 1 from memory_term")?.exists([])?);
         assert!(app.db.execute_batch("insert into memory_term select scope,99,'迟到',source_id,1,1 from memory_source;").is_err());
         app.call(&cmd("remember", json!({"text":"新规则"})))?;
         let current = app.call(&cmd("memorySearch", json!({"kind":"manual"})))?[0]["id"].clone();
         app.db.execute_batch("create temp trigger fail_rebuild before insert on memory_index begin select raise(abort,'模拟重建失败'); end;")?;
         assert!(
-            confirmed(
+            submitted(
                 &mut app,
                 cmd("forget", json!({"kind":"manual","id":current}))
             )
@@ -620,14 +610,14 @@ mod tests {
         let file = root.0.join("business.db");
         let snapshot = fs::read(&file)?;
         let mut app = open()?;
-        confirmed(
+        submitted(
             &mut app,
             cmd("correct", json!({"id":old["id"],"text":"新规则"})),
         )?;
         assert_eq!(app.call(&search)?[0]["text"], "新规则");
         let stale = || cmd("note", json!({"text":"迟到","citation":old}));
         assert!(app.call(&stale()).is_err());
-        confirmed(
+        submitted(
             &mut app,
             cmd("forget", json!({"kind":"note","id":raw["id"]})),
         )?;

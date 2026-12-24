@@ -1,9 +1,10 @@
+// 点击后直接提交，服务端仍核对来源窗口、项目和目标修订。请求号去重由 App::call 完成。
 use super::*;
-use std::{collections::HashMap, time::Instant};
 
-#[derive(Default)]
-pub struct Pending(HashMap<String, (Instant, String, Option<String>)>);
+pub const SOURCE: &str = "来源窗口无效，请回到 e0 窗口重新操作";
+const STALE: &str = "任务修订已变化，请刷新后重试";
 
+// 这些命令会派发模型、改动仓库绑定或撤回记录，只接受主进程持有的来源凭证。
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
         "reviewTask" | "executeTask" | "bindRepository" | "unbindRepository" | "prepareTask"
@@ -14,57 +15,50 @@ pub fn required(cmd: &str, b: &V) -> bool {
     }
 }
 
-// 由单写者从当前业务记录生成，页面不能指定展示文本或控制代次。
-fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
+// 由单写者按当前业务记录核对。绑定仓库时返回重新读取的仓库信息，页面不能指定。
+pub fn check(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V>> {
     let (rev, paused) = board::control(db, p)?;
-    let name: String = db.query_row(
-        "select display_name from project where project_id=?",
-        [p],
-        |r| r.get(0),
-    )?;
-    let mut out = format!("项目 {name:?}（{p}）\n控制代次 {rev}");
-    if cmd == "pause" {
-        if b["rev"] != rev {
-            return Err("控制状态已变化".into());
+    match cmd {
+        "pause" => {
+            if b["rev"] != rev {
+                return Err("控制状态已变化，请刷新后重试".into());
+            }
+            return Ok(None);
         }
-        return Ok(out);
-    }
-    if cmd == "bindRepository" {
-        if paused {
-            return Err("项目已暂停，恢复后再绑定仓库".into());
+        "bindRepository" => {
+            policy::require(db)?;
+            let mut target = workspace::repository::inspect(root, field(b, "path", 1024)?)?;
+            if paused {
+                return Err("项目已暂停，恢复后再绑定仓库".into());
+            }
+            if workspace::repository::binding(db, p)?.is_some() {
+                workspace::repository::idle(db, p)?;
+            }
+            workspace::repository::available(db, p, field(&target, "key", 64)?)?;
+            let notes = workspace::repository::survey(field(&target, "path", 1024)?)?;
+            for name in ["changes", "ignored", "notes", "checked"] {
+                target[name] = notes[name].clone();
+            }
+            return Ok(Some(target));
         }
-        if let Some(old) = workspace::repository::binding(db, p)? {
+        "unbindRepository" => {
+            workspace::repository::binding(db, p)?.ok_or("项目未绑定仓库")?;
             workspace::repository::idle(db, p)?;
-            out += &format!("\n原仓库 {:?}", field(&old, "path", 1024)?);
+            return Ok(None);
         }
-        workspace::repository::available(db, p, field(b, "key", 64)?)?;
-        return Ok(format!(
-            "{out}\n仓库 {:?}\n分支 {:?}\n基线 {}",
-            field(b, "path", 1024)?,
-            field(b, "branch", 1024)?,
-            field(b, "base", 64)?
-        ));
-    }
-    if cmd == "unbindRepository" {
-        let old = workspace::repository::binding(db, p)?.ok_or("项目未绑定仓库")?;
-        workspace::repository::idle(db, p)?;
-        return Ok(format!(
-            "{out}\n解除仓库 {:?}\n基线 {}",
-            field(&old, "path", 1024)?,
-            field(&old, "base", 64)?
-        ));
-    }
-    if cmd == "lesson" {
-        return Ok(format!("{out}\n{}", experience::detail(db, p, b)?));
+        "lesson" => return experience::check(db, p, b).map(|()| None),
+        "forget" | "correct" => return memory::check(db, p, cmd, b).map(|()| None),
+        _ => {}
     }
     let key = field(b, "id", 64)?;
-    if matches!(cmd, "forget" | "correct") {
-        return Ok(format!("{out}\n{}", memory::detail(db, p, cmd, b)?));
-    }
-    let task = if cmd == "reviseQuestion" {
-        let (task,provider,model):(String,String,String)=db.query_row("select coalesce(task_id,project),provider,requested from analysis_run join model on binding_id=id where project=? and id=? and status='queued'",params![p,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        out += &format!("\n消息 {key} · {provider} / {model}");
-        task
+    let task: String = if cmd == "reviseQuestion" {
+        db.query_row(
+            "select coalesce(task_id,project) from analysis_run where project=? and id=? and status='queued'",
+            params![p, key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or("消息已离开队列，原内容保持不变")?
     } else {
         key.to_owned()
     };
@@ -72,181 +66,44 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         if paused || (cmd == "ask" && b["rev"] != 0) {
             return Err("项目已暂停或提问范围已变化".into());
         }
-        if cmd == "ask" {
-            let (provider, model) = analysis::selection(b)?;
-            out += &format!("\n{provider} / {model}");
-        }
-        return Ok(format!(
-            "{out}\n项目提问 · 只发送本轮文字，不附带项目文件或历史记录\n问题 {:?}",
-            field(b, "question", 6000)?
-        ));
+        return Ok(None);
     }
-    let (title,head,stage):(String,i64,String)=db.query_row("select title,head_rev,stage from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=? and t.task_id=? and head_rev=revision",params![p,task],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let (head, stage): (i64, String) = db
+        .query_row(
+            "select head_rev,stage from task t join progress g on g.task_id=t.task_id where t.project_id=? and t.task_id=?",
+            params![p, task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or("未找到任务")?;
     if cmd != "reviseQuestion" && !b["rev"].is_null() && b["rev"] != head {
-        return Err("任务修订已变化".into());
-    }
-    out += &format!("\n任务 {title:?}（{task}）修订 {head} · {stage}");
-    if cmd == "reviewTask" {
-        let plan = flow::review::plan(db, root, p, b)?;
-        return Ok(format!(
-            "{out}\n独立复核 · {} / {}\n发送以下正文及完整差异\n{}",
-            plan["provider"],
-            plan["model"],
-            field(&plan, "question", flow::review::LIMIT)?
-        ));
-    }
-    if cmd == "executeTask" {
-        let plan = flow::execution::plan(db, p, b)?;
-        return Ok(format!(
-            "{out}\n执行尝试 {} · {} / {}\n基线 {}\n范围 {}。只禁止改动 macOS 系统文件和配置，其余操作不再逐项询问。发送以下正文\n{}",
-            b["attempt"],
-            plan["provider"],
-            plan["model"],
-            plan["base"],
-            if plan["scope"] == "" {
-                "未填写".into()
-            } else {
-                plan["scope"].to_string()
-            },
-            plan["prompt"]
-        ));
+        return Err(STALE.into());
     }
     if cmd == "prepareTask" {
         if !workspace::repository::isolated(root)? {
             return Err("普通窗口尚不能准备工作树".into());
         }
-        let repo = workspace::repository::binding(db, p)?.ok_or("请先绑定仓库")?;
-        if paused || b["rev"] != head || stage != "ready" {
+        workspace::repository::binding(db, p)?.ok_or("请先绑定仓库")?;
+        if b["rev"] != head {
+            return Err(STALE.into());
+        }
+        if paused || stage != "ready" {
             return Err("任务未就绪或已暂停".into());
         }
-        return Ok(format!(
-            "{out}\n仓库 {:?}\n基线 {}",
-            field(&repo, "path", 1024)?,
-            field(&repo, "base", 64)?
-        ));
     }
-    if cmd == "ask" {
-        let (provider, model) = analysis::selection(b)?;
-        out += &format!("\n{provider} / {model}");
-    }
-    if matches!(cmd, "ask" | "reviseQuestion") {
-        out += &format!("\n问题 {:?}", field(b, "question", 6000)?);
-    } else if cmd != "reopen" {
-        let attempt = field(b, "attempt", 64)?;
-        let candidate:String=db.query_row("select coalesce(candidate,'') from operation where project=? and task=? and attempt_id=? and stage='held'",params![p,task,attempt],|r|r.get(0))?;
+    if cmd == "retryCleanup" {
+        let candidate: String = db
+            .query_row(
+                "select coalesce(candidate,'') from operation where project=? and task=? and attempt_id=? and stage='held'",
+                params![p, task, field(b, "attempt", 64)?],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or("回收记录已变化，请刷新后重试")?;
         if paused || !b["candidate"].is_null() && b["candidate"] != candidate {
             return Err("候选已变化或项目已暂停".into());
         }
-        let repo = workspace::repository::binding(db, p)?.ok_or("缺少仓库")?;
-        let refs:String=db.query_row("select c.base_ref||' → '||c.head_ref||char(10)||i.evidence_ref from candidate c join review r using(candidate_id) join review_issue i using(review_id) where c.candidate_id=? and i.ordinal=1",[&candidate],|r|r.get(0))?;
-        out += &format!(
-            "\n执行 {attempt}\n候选 {candidate}\n临时仓库 {:?} · main\n{refs:?}",
-            field(&repo, "path", 1024)?
-        );
+        workspace::repository::binding(db, p)?.ok_or("缺少仓库")?;
     }
-    Ok(out)
-}
-
-impl Pending {
-    pub fn cli_identity(&self, request: &V) -> Option<&str> {
-        self.0.get(request["ticket"].as_str()?)?.2.as_deref()
-    }
-
-    pub fn check(
-        &mut self,
-        db: &Db,
-        root: &Path,
-        v: &V,
-        preview: bool,
-        pin: Option<&str>,
-    ) -> Result<Option<V>> {
-        let p = field(v, "project", 80)?;
-        let cmd = field(v, "cmd", 32)?;
-        let b = &v["body"];
-        self.0
-            .retain(|_, (start, _, _)| start.elapsed() < Duration::from_secs(60));
-        let prior = if preview {
-            None
-        } else {
-            let ticket = field(v, "ticket", 64).map_err(|_| "需要主进程确认")?;
-            Some(self.0.remove(ticket).ok_or("确认已失效或已消费")?)
-        };
-        let repository = if cmd == "bindRepository" {
-            policy::require(db)?;
-            Some(workspace::repository::inspect(
-                root,
-                field(b, "path", 1024)?,
-            )?)
-        } else {
-            None
-        };
-        let b = repository.as_ref().unwrap_or(b);
-        let mut detail = detail(db, root, p, cmd, b)?;
-        if let Some(account) = pin.and_then(|v| v.strip_prefix("cli:")) {
-            detail += &format!("\n本机 Codex CLI · ChatGPT · 账号标识 {:.12}", account);
-        }
-        let permit_message =
-            (cmd == "retryCleanup").then_some("重新检查并回收当前任务的临时工作树");
-        let digest =
-            hash(json!([p, cmd, b, v["request"], detail, permit_message, pin]).to_string());
-        if let Some((_, original, account)) = prior {
-            if account.as_deref() != pin {
-                if pin.is_some_and(|v| v.starts_with("claude:")) {
-                    return Err(accounts::claude::LOGIN.into());
-                }
-                return Err(accounts::dispatch::LOGIN.into());
-            }
-            if original != digest {
-                return Err("确认目标已改变".into());
-            }
-            // 改动数量随时可能变化，只在登记时统计一次，不参与目标核对。
-            let Some(mut target) = repository else {
-                return Ok(None);
-            };
-            let notes = workspace::repository::survey(field(&target, "path", 1024)?)?;
-            for name in ["changes", "ignored", "notes", "checked"] {
-                target[name] = notes[name].clone();
-            }
-            return Ok(Some(target));
-        }
-        if self.0.len() >= 64 {
-            return Err("待确认请求过多，请稍后重试".into());
-        }
-        let ticket = id();
-        self.0.insert(
-            ticket.clone(),
-            (Instant::now(), digest, pin.map(str::to_owned)),
-        );
-        Ok(Some(
-            json!({"ticket":ticket,"detail":detail,"permitMessage":permit_message}),
-        ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expired_ticket_is_removed_before_use() {
-        let db = Db::open_in_memory().unwrap();
-        let mut pending = Pending::default();
-        pending.0.insert(
-            "old".into(),
-            (
-                Instant::now() - Duration::from_secs(61),
-                String::new(),
-                None,
-            ),
-        );
-        let request = json!({"cmd":"retryCleanup","project":"p","ticket":"old"});
-        assert_eq!(
-            pending
-                .check(&db, Path::new("."), &request, false, None)
-                .unwrap_err()
-                .to_string(),
-            "确认已失效或已消费"
-        );
-        assert!(pending.0.is_empty());
-    }
+    Ok(None)
 }

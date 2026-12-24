@@ -116,6 +116,27 @@ pub fn ack(db: &Db, p: &str, token: &str) -> Result<V> {
     Ok(V::Null)
 }
 
+// 任务最近一轮分析没有完成时的原因。之后任务有新进展，或本人主动取消，都不再提示。
+fn notices(db: &Db, p: &str, items: &V, key: &str) -> Result<V> {
+    let mut query = db.prepare_cached(
+        "select t.task_id,a.id from task t join progress g on g.task_id=t.task_id
+         join analysis_run a on a.rowid=(select max(x.rowid) from analysis_run x where x.project=t.project_id and x.task_id=t.task_id)
+         where t.project_id=?1 and t.task_id in (select json_extract(value,?3) from json_each(?2))
+         and a.revision=t.head_rev and a.created>=g.changed and a.status in ('cancelled','interrupted')
+         and not exists(select 1 from review where binding_id=a.id)",
+    )?;
+    let mut notices = serde_json::Map::new();
+    let mut found = query.query(params![p, items.to_string(), format!("$.{key}")])?;
+    while let Some(row) = found.next()? {
+        let text = analysis::outcome(db, &row.get::<_, String>(1)?)?;
+        let cause = cause::of(&text);
+        if cause != cause::OWNER {
+            notices.insert(row.get(0)?, json!({"cause":cause,"text":text}));
+        }
+    }
+    Ok(V::Object(notices))
+}
+
 #[cfg(test)]
 thread_local! { pub(super) static FULL_READS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
 pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
@@ -158,16 +179,18 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
             "select json_object('id',task_id,'detail',detail,'changed',changed) from progress where project=?1 and stage='executing' and task_id in (select json_extract(value,'$.target') from json_each(?2))",
             params![p, feed.to_string()],
         )?;
+        let notices = notices(db, p, &feed, "target")?;
         return Ok(
-            json!({"project":p,"previous":previous,"cursor":cursor,"more":more,"feed":feed,"partial":true,"progress":progress}),
+            json!({"project":p,"previous":previous,"cursor":cursor,"more":more,"feed":feed,"partial":true,"progress":progress,"notices":notices}),
         );
     }
     #[cfg(test)]
     FULL_READS.set(FULL_READS.get() + 1);
     let (rev, paused) = control(db, p)?;
-    let tasks = rows(
+    let mut tasks = rows(
         db,
         "select json_object('id',t.task_id,'n',display_no,'rev',head_rev,'title',title,'scope',scope,'acceptance',acceptance,'priority',priority,'status',status,'stage',stage,'detail',detail,'changed',changed,'bot',source_id,
+        'cause',(select case when json_valid(o.result) then json_extract(o.result,'$.cause') end from operation o join attempt a using(attempt_id) where o.task=t.task_id and a.revision=t.head_rev order by o.rowid desc limit 1),
         'managed',json((select json_object('session',s.session_id,'id',u.turn_id,'phase',u.state) from session s join turn u using(session_id) where s.project_id=t.project_id and s.controller='managed:'||t.task_id||':'||t.head_rev and s.attempt_id is not null order by s.rowid desc limit 1)),
         'delivery',(select delivery_id from current_delivery d where d.project_id=t.project_id and d.task_id=t.task_id),
         'discoveries',(select json_group_array(json_object('id',q.proposal_id,'botId',q.bot_id,'title',s.title,'bot',b.name,'impact',f.impact,'status',f.status,
@@ -176,13 +199,17 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
         from finding f join proposal q using(project_id,finding_id) join proposal_state s using(proposal_id) join bot b on b.bot_id=q.bot_id
         where f.project_id=t.project_id and f.task_id=t.task_id and (s.state='accepted' or (f.status='attached' and q.rowid=(select max(x.rowid) from proposal x where x.project_id=f.project_id and x.finding_id=f.finding_id)))),
         'roles',(select json_group_object(bot_id,role) from bot_role where project_id=t.project_id and task_id=t.task_id and revision=t.head_rev and state='active'),
-        'executor',(select json_object('session',s.session_id,'provider',m.provider)
+        'executor',(select json_object('session',s.session_id,'provider',m.provider,'model',m.requested)
         from operation o join attempt a using(attempt_id) join session s using(project_id,attempt_id,binding_id)
         join model m using(binding_id) where o.project=t.project_id and a.project_id=t.project_id and o.task=t.task_id
         and a.task_id=t.task_id and a.revision=t.head_rev and o.stage not in ('failed','done') and m.role='executor' limit 1),
         'parent',(select parent_id from task_group where task_id=t.task_id and project_id=t.project_id),'deps',(select json_group_array(prerequisite_id) from dependency d where d.project_id=t.project_id and d.task_id=t.task_id),'attempt',(select attempt_id from operation o where o.task=t.task_id and stage not in ('failed','done') limit 1),'candidate',(select candidate from operation o where o.task=t.task_id and o.stage not in ('done','failed') limit 1)) from task t join revision r using(project_id,task_id) join progress g on g.task_id=t.task_id where t.project_id=?1 and head_rev=revision and (?2=0 or exists(select 1 from activity x join board_event using(project,seq) where x.project=?1 and x.seq>?2 and x.subject=t.task_id)) order by priority desc,display_no",
         params![p, start],
     )?;
+    let notices = notices(db, p, &tasks, "id")?;
+    for task in tasks.as_array_mut().ok_or("任务格式错误")? {
+        task["notice"] = notices[task["id"].as_str().ok_or("任务缺少标识")?].clone();
+    }
     let proposals = rows(
         db,
         // 合并提案整体采用。任一来源失去当前授权时，不再作为可决定项展示。

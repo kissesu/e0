@@ -13,12 +13,12 @@ fn explain(e: Box<dyn std::error::Error>, text: &str) -> Box<dyn std::error::Err
     if e.is::<Uncertain>() { e } else { text.into() }
 }
 
+pub const DENIED: &str = "macOS 没有允许 e0 读取此目录。限制来自 macOS，请在系统设置的「隐私与安全性 · 文件与文件夹」中允许 e0 后重试";
+
 fn unreadable(e: std::io::Error) -> Box<dyn std::error::Error> {
     match e.kind() {
         std::io::ErrorKind::NotFound => "目录不存在，请重新选择".into(),
-        std::io::ErrorKind::PermissionDenied => {
-            "没有读取此目录的权限，请在系统设置的「文件与文件夹」中允许 e0 后重试".into()
-        }
+        std::io::ErrorKind::PermissionDenied => DENIED.into(),
         _ => format!("无法读取目录：{e}").into(),
     }
 }

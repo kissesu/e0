@@ -94,7 +94,21 @@
               stroke-linejoin="round"
             >
               <path d="M3 13h5l2 3h4l2-3h5M3 13l3-9h12l3 9v6H3Z" /></svg
-            >待我处理</button
+            >需要你</button
+          ><button id="showFailures">
+            <svg
+              aria-hidden="true"
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 4 2.5 20h19ZM12 10v4m0 3v.01" /></svg
+            >技术失败</button
           ><button id="showBots">
             <svg
               aria-hidden="true"
@@ -431,6 +445,10 @@
         <button id="queryAccounts">查看账号与额度</button
         ><button id="loginCodex">登录或更换 ChatGPT 账号</button>
       </div>
+      <p>
+        登录使用官方浏览器页面，会更换 e0 使用的账号，不影响终端。凭据由 Codex
+        存入系统钥匙串。登录时不发送任务。
+      </p>
       <div id="accountText" role="status"></div>
       <h3>外观</h3>
       <div id="prefsItems"></div>
@@ -524,7 +542,7 @@
         <p>原队列会继续前进。开始发送后无法修改，也不会重复提交。</p>
         <p id="queueError"></p>
         <div class="row">
-          <button type="button" data-close>取消</button><button class="primary">确认替换</button>
+          <button type="button" data-close>取消</button><button class="primary">替换问题</button>
         </div>
       </form>
     </dialog>

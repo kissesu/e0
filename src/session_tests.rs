@@ -228,12 +228,7 @@ fn analysis_revisions_survive_restart() -> Result<()> {
         .clone();
     let t = call(&mut app, &p, "create", json!({"title":"修订"}))?["id"].clone();
     let approved = |app: &mut App, cmd: &str, body: V, request: &str| -> Result<V> {
-        let mut req =
-            json!({"project":p,"cmd":cmd,"body":body,"request":request,"preview":app.owner});
-        let ticket = app.call(&req)?["ticket"].clone();
-        req.as_object_mut().unwrap().remove("preview");
-        req["ticket"] = ticket;
-        app.call(&req)
+        app.call(&json!({"project":p,"cmd":cmd,"body":body,"request":request,"owner":app.owner}))
     };
     for i in 0..13 {
         let entry = approved(
