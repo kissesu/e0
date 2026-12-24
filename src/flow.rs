@@ -1,5 +1,6 @@
 use super::*;
 use board::{control, state};
+pub mod check;
 pub mod execution;
 pub mod review;
 #[derive(Debug, Clone)]
@@ -258,6 +259,8 @@ fn resumable(db: &Db, j: &Job, why: &str) -> Result<()> {
     if j.stage != "executing" {
         return isolate(db, j, why);
     }
+    // 停在领取之前的交接没有发出，一并收回。
+    session::withdraw(db, &j.a, why)?;
     mark(db, j, cause(j, why))?;
     next(
         db,
@@ -268,7 +271,6 @@ fn resumable(db: &Db, j: &Job, why: &str) -> Result<()> {
 }
 fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
     if j.stage == "executing" && idle(db, j)? {
-        session::withdraw(db, &j.a, why)?;
         return resumable(db, j, why);
     }
     if matches!(j.stage.as_str(), "workspace" | "executing" | "candidate") || !idle(db, j)? {

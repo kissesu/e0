@@ -8,11 +8,6 @@ pub fn isolated(root: &Path) -> Result<bool> {
     Ok(root.canonicalize()?.parent() == Some(env::temp_dir().canonicalize()?.as_path()))
 }
 
-// 保留 Git 超时等不确定结果的类型，其余失败改为可操作的说明。
-fn explain(e: Box<dyn std::error::Error>, text: &str) -> Box<dyn std::error::Error> {
-    if e.is::<Uncertain>() { e } else { text.into() }
-}
-
 pub const DENIED: &str = "macOS 没有允许 e0 读取此目录。限制来自 macOS，请在系统设置的「隐私与安全性 · 文件与文件夹」中允许 e0 后重试";
 
 fn unreadable(e: std::io::Error) -> Box<dyn std::error::Error> {
@@ -153,11 +148,9 @@ fn config(repo: &Path) -> Result<Vec<String>> {
     Ok(keys)
 }
 
-pub fn inspect(root: &Path, path: &str) -> Result<V> {
-    let (repo, key) = locate(root, path)?;
-    let path = repo.to_str().ok_or("路径不是有效的 UTF-8 文本")?;
-    // 先按名称拒绝会改变读取范围的配置，再运行其他 Git 命令。
-    for name in config(&repo)? {
+// 先按名称拒绝会改变读取范围的配置，再运行其他 Git 命令。
+pub fn vet(repo: &Path) -> Result<()> {
+    for name in config(repo)? {
         if name.starts_with("include.") || name.starts_with("includeif.") {
             return Err(
                 "仓库配置用 include 或 includeIf 引入外部文件，e0 无法核对其中的程序，不能绑定"
@@ -174,6 +167,13 @@ pub fn inspect(root: &Path, path: &str) -> Result<V> {
             return Err("仓库含名称异常的过滤器，无法停用，不能绑定".into());
         }
     }
+    Ok(())
+}
+
+pub fn inspect(root: &Path, path: &str) -> Result<V> {
+    let (repo, key) = locate(root, path)?;
+    let path = repo.to_str().ok_or("路径不是有效的 UTF-8 文本")?;
+    vet(&repo)?;
     let read = |args: &[&str], reason: &str| git(&repo, args).map_err(|e| explain(e, reason));
     let broken = "Git 无法读取此仓库，请先修复";
     if read(&["rev-parse", "--is-bare-repository"], broken)? == "true" {
@@ -664,4 +664,46 @@ pub(super) fn deliver(
         return Ok(json!({"head":j.head,"delta":free(root).ok().map(|after|after-before)}));
     }
     Ok(json!({"head":j.head,"recovered":recovery}))
+}
+
+// Git 没有给出回答时，不能写成仓库的问题。逐个让读取命令落空，核对错误的类型和文字都不变。
+#[test]
+fn uncertain_reads_are_not_repository_faults() -> Result<()> {
+    struct Dirs(PathBuf);
+    impl Drop for Dirs {
+        fn drop(&mut self) {
+            GIT_UNSURE.set("");
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let base = Dirs(test_dir().join(format!("e0-test-{}", id())));
+    let (root, repo) = (base.0.join("root"), base.0.join("repo"));
+    fs::create_dir_all(&root)?;
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "-b", "main"])?;
+    let path = repo.to_str().unwrap();
+    // Git 明确回答失败时仍给出具体原因。
+    let empty = inspect(&root, path).unwrap_err();
+    assert!(empty.to_string().contains("还没有提交"), "{empty}");
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "基线"])?;
+    inspect(&root, path)?;
+    for name in [
+        "config",
+        "--is-bare-repository",
+        "--show-toplevel",
+        "symbolic-ref",
+        "HEAD^{commit}",
+    ] {
+        GIT_UNSURE.set(name);
+        let error = inspect(&root, path).unwrap_err();
+        assert!(error.is::<Uncertain>(), "{name} {error}");
+        assert!(answers(&repo, &[name]).unwrap_err().is::<Uncertain>());
+    }
+    GIT_UNSURE.set("");
+    assert!(answers(&repo, &["rev-parse", "--verify", "HEAD"])?);
+    assert!(!answers(&repo, &["rev-parse", "--verify", "absent"])?);
+    // 真实超时同样如此。
+    let late = git_within(&repo, &["status"], Duration::ZERO).unwrap_err();
+    assert!(explain(late, "仓库有问题").is::<Uncertain>());
+    Ok(())
 }

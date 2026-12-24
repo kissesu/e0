@@ -238,7 +238,15 @@ function call(
         ? 140000
         : cmd === 'discussionModels'
           ? 20000
-          : ['ask', 'reviseQuestion', 'accounts', 'bindRepository', 'discuss', 'discussionTask'].includes(cmd)
+          : [
+                'ask',
+                'reviseQuestion',
+                'accounts',
+                'bindRepository',
+                'discuss',
+                'discussionTask',
+                'runCheck',
+              ].includes(cmd)
             ? 13000
             : 5000,
       () => s.destroy(Error('请求超时，保留原请求号')),
@@ -302,6 +310,11 @@ const commands = new Set([
   'bot',
   'bindRepository',
   'unbindRepository',
+  'checks',
+  'saveCheck',
+  'removeCheck',
+  'runCheck',
+  'cancelCheck',
   'prepareTask',
   'reviewTask',
   'executeTask',
@@ -334,6 +347,9 @@ const guarded: Record<string, string[]> = {
   lesson: ['id', 'head', 'op', 'target'],
   correct: ['id', 'text'],
   forget: ['id', 'kind'],
+  saveCheck: ['id', 'rev', 'name', 'command', 'timeout', 'output', 'env', 'files'],
+  removeCheck: ['id', 'rev'],
+  runCheck: ['id', 'ref', 'baseline'],
 }
 // 连点产生的相同请求合并为一次提交，共用同一结果。提问的编号由页面预留，不在此合并。
 const inflight = new Map<string, Promise<unknown>>()

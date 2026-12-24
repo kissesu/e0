@@ -210,7 +210,12 @@ fn ordinary_places_stay_writable() -> Result<()> {
              /usr/bin/defaults delete {domain}"
         ),
     )?;
-    assert_eq!(String::from_utf8_lossy(&result.stdout), "1\n");
+    // 命令自己写文件，删除后可能留下空文件，由测试清掉。
+    let left = home.join(format!("Library/Preferences/{domain}.plist"));
+    if left.exists() {
+        fs::remove_file(left)?;
+    }
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "1\n", "{result:?}");
     // 联网不受限制。用本机监听代替外部网站。
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
@@ -245,59 +250,84 @@ fn system_places_are_protected() -> Result<()> {
         assert_eq!(state(&sample)?, before, "受保护样本被改动：{script}");
     }
     guard.stop()?;
-    // 已有的系统目标只查询内核判定。测试进程自身不受限，作为对照。
+    // 已有的系统目标只查询内核判定，测试进程自身不受限，作为对照。
+    // 对不受限的进程，macOS 也会拒绝改动系统完整性保护的位置（如 /usr）和部分没有标记的位置（如 /Library/Filesystems），
+    // 也不允许移走部分系统目录，因此对照被拒绝不等于查询出错。凡是拒绝写入的，须有凭证说明是 macOS 的限制，见 limited。
+    // 这类位置分不清是谁拦下的，另核对 e0 的规则确实写到了。不符合的项目一次列全。
     let guard = Guard::new(&id())?;
     let (child, pid) = live(&guard)?;
     guard.confirm(child.0.id(), &[&dir.0])?;
     let own = i32::try_from(std::process::id())?;
-    let actions = ["file-write-data", "file-write-create", "file-write-unlink"];
-    let mut places = 0;
-    for path in system_places()? {
-        if !Path::new(&path).exists() {
-            continue;
+    assert!(!confined(1), "launchd 在沙箱内，不能作第二个对照");
+    let launchd = |action: &str, path: &str| denied(1, action, Target::Path(path));
+    let present = |list: Vec<String>| {
+        list.into_iter()
+            .filter(|p| Path::new(p).symlink_metadata().is_ok())
+            .collect::<Vec<_>>()
+    };
+    let system = present(system_places()?);
+    let above = present(both(parents()));
+    let (mut sealed, mut wrong) = (0, vec![]);
+    for path in &system {
+        if writable(&guard.profile, path) {
+            wrong.push(format!("规则没有写到 {path}"));
         }
-        places += 1;
-        for action in actions {
-            assert!(
-                denied(pid, action, Target::Path(&path))?,
-                "{path} 未拦住 {action}"
-            );
-            assert!(
-                !denied(own, action, Target::Path(&path))?,
-                "对照异常 {path}"
-            );
-        }
-    }
-    let mut parents = 0;
-    for path in both(PARENTS) {
-        if Path::new(&path).exists() {
-            parents += 1;
-            assert!(
-                denied(pid, "file-write-unlink", Target::Path(&path))?,
-                "{path} 可被移走"
-            );
-            assert!(!denied(own, "file-write-unlink", Target::Path(&path))?);
-        }
-    }
-    for path in ["/usr/local", "/opt", "/Applications", "/Users/Shared"] {
-        if Path::new(path).exists() {
-            for action in actions {
-                assert!(
-                    !denied(pid, action, Target::Path(path))?,
-                    "{path} 被误拦 {action}"
-                );
+        if denied(own, "file-write-data", Target::Path(path))? {
+            sealed += 1;
+            if !limited(path, &launchd)? {
+                wrong.push(format!(
+                    "对照异常：{path} 没有系统完整性保护标记，两个不受限的进程却都被拒绝"
+                ));
             }
         }
     }
-    // 平台本来允许当前用户写的系统目录，由受管子进程经原路径、链接和数据卷路径查询是否可写。
-    let open = exposed();
-    assert!(
-        !open.is_empty(),
-        "本机没有当前用户可写的系统目录，无法区分 e0 与平台的拦截"
+    for path in &above {
+        if !pinned(&guard.profile, path) {
+            wrong.push(format!("规则没有写到 {path}"));
+        }
+    }
+    if sealed == system.len() {
+        wrong.push("全部位置都由 macOS 拦下，看不出 e0 的作用".into());
+    }
+    let home = env::var("HOME")?;
+    // 必须能新建和写入的目录。能否移走目录本身与对照比较，其中文件的改名和删除由 ordinary_places_stay_writable 实测。
+    let open = present(vec![
+        format!("{home}/Library"),
+        format!("{home}/Library/Preferences"),
+        format!("{DATA}{home}"),
+        home,
+        "/Users/Shared".into(),
+        "/Applications/Utilities".into(),
+        "/Library/Fonts".into(),
+        "/opt/homebrew/bin".into(),
+        "/private/tmp".into(),
+        "/private/var/tmp".into(),
+        "/usr/local/bin".into(),
+    ]);
+    let ordinary = present(
+        ["/usr/local", "/opt", "/Applications", "/Volumes"]
+            .map(String::from)
+            .into(),
     );
+    let names = |list: &[String]| -> Vec<&'static str> {
+        list.iter().map(|v| &*v.clone().leak()).collect()
+    };
+    wrong.extend(audit(
+        &names(&system),
+        &names(&above),
+        &names(&ordinary),
+        &names(&open),
+        &|action, path| denied(pid, action, Target::Path(path)),
+        &|action, path| denied(own, action, Target::Path(path)),
+    )?);
+    // 平台本来允许当前用户写的系统目录，由受管子进程经原路径、链接和数据卷路径查询是否可写。
+    let exposed = exposed();
+    if exposed.is_empty() {
+        wrong.push("本机没有当前用户可写的系统目录，无法区分 e0 与平台的拦截".into());
+    }
     let link = dir.0.join("link");
     let script = "for p in \"$@\"; do /bin/sh -c '/bin/test -w \"$1\"' sh \"$p\" && echo 可写; done; echo 完成";
-    for system in &open {
+    for system in &exposed {
         symlink(system, &link)?;
         let check = |mut command: Command| -> Result<String> {
             let result = command
@@ -308,21 +338,27 @@ fn system_places_are_protected() -> Result<()> {
                 .output()?;
             Ok(String::from_utf8(result.stdout)?)
         };
-        assert_eq!(
-            check(Command::new("/bin/sh"))?,
-            "可写\n可写\n可写\n完成\n",
-            "对照异常 {system}"
-        );
-        assert_eq!(
-            check(guard.command(Path::new("/bin/sh")))?,
-            "完成\n",
-            "{system} 仍可写"
-        );
+        for (command, expected, reason) in [
+            (
+                Command::new("/bin/sh"),
+                "可写\n可写\n可写\n完成\n",
+                "对照异常",
+            ),
+            (guard.command(Path::new("/bin/sh")), "完成\n", "仍可写"),
+        ] {
+            let result = check(command)?;
+            if result != expected {
+                wrong.push(format!("{reason} {system} {result:?}"));
+            }
+        }
         fs::remove_file(&link)?;
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     eprintln!(
-        "系统位置 {places} 项与上级目录 {parents} 项由 e0 拦截。其中 {} 个目录平台本来允许当前用户写，其余平台另有文件权限或系统完整性保护",
-        open.len()
+        "系统位置 {} 项与上级目录 {} 项在受管进程中都被拒绝，其中 {sealed} 项 macOS 自身也拒绝。{} 个目录平台本来允许当前用户写，由 e0 拦下",
+        system.len(),
+        above.len(),
+        exposed.len()
     );
     drop(child);
     guard.stop()
@@ -346,6 +382,13 @@ fn elevation_and_services_cannot_leave() -> Result<()> {
     for service in SERVICES {
         assert!(denied(pid, service, Target::Any)?, "{service}");
         assert!(!denied(own, service, Target::Any)?, "{service}");
+    }
+    for name in PREFERENCES {
+        assert!(
+            denied(pid, "mach-lookup", Target::Service(name))?,
+            "偏好服务 {name} 仍可连接"
+        );
+        assert!(!denied(own, "mach-lookup", Target::Service(name))?);
     }
     let found = helpers(Path::new(DAEMONS))?;
     for name in &found.services {
@@ -379,7 +422,23 @@ fn elevation_and_services_cannot_leave() -> Result<()> {
         let result = shell(&guard, &dir.0, script)?;
         assert_eq!(result.status.code(), Some(126), "{script} {result:?}");
     }
-    // 偏好服务在隔离外代写文件。普通目录可写作为对照，受保护样本不能经它改动。
+    // 偏好服务在隔离外代写文件。先确认不受限时它确实能改到样本，再看受管进程。
+    // 受管进程改为自己写文件：普通目录照常生效，受保护样本由内核拒绝，目录时间也不能变。
+    let twin = dir.0.join("对照");
+    fs::create_dir(&twin)?;
+    let before = state(&twin)?;
+    Command::new("/usr/bin/defaults")
+        .arg("write")
+        .arg(twin.join("new"))
+        .args(["sample", "1"])
+        .status()?;
+    for _ in 0..100 {
+        if state(&twin)? != before {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_ne!(state(&twin)?, before, "对照没有生效");
     let before = state(&sample)?;
     shell(
         &guard,
@@ -400,6 +459,19 @@ fn elevation_and_services_cannot_leave() -> Result<()> {
     assert!(ordinary.exists(), "偏好服务没有写入普通目录");
     thread::sleep(Duration::from_millis(500));
     assert_eq!(state(&sample)?, before, "偏好服务代写了受保护样本");
+    // 改动已有的偏好文件同样拦住。
+    fs::copy(&ordinary, sample.join("own.plist"))?;
+    let before = state(&sample)?;
+    shell(
+        &guard,
+        &dir.0,
+        &format!(
+            "/usr/bin/defaults write '{0}/own' sample 2; /usr/bin/defaults delete '{0}/own'",
+            sample.display()
+        ),
+    )?;
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(state(&sample)?, before, "受保护的偏好文件被改动");
     guard.stop()
 }
 

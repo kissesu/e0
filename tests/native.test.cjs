@@ -65,13 +65,22 @@ test('原生套件可编译且清单完整，在已有沙箱内误启动时逐�
   suite.checkRust(control, [suite.control])
 
   // 逐项单独启动。每项都要给出原因并以失败退出，不能空跑或算作通过。
-  for (const name of [...suite.protection, suite.rounds]) {
+  for (const name of [...suite.protection, suite.checks[0], suite.rounds]) {
     const result = spawnSync(file, ['--exact', name], { env, encoding: 'utf8', timeout: 120000 })
+    const direct = suite.run(file, [name], env, 120000)
     assert.equal(result.status, 101, name)
     assert.match(result.stdout + result.stderr, refusal, name)
     assert.match(result.stdout, /0 passed; 1 failed; 0 ignored/, name)
     assert.throws(() => suite.checkRust(result, [name]), assert.AssertionError)
+    // 验收入口的报错要带上断言内容，只有用例名查不出原因。
+    assert.throws(() => suite.checkRust(direct, [name]), refusal)
   }
+
+  // 后面还有其他步骤时，断言内容仍出现在输出末尾。
+  const later = `require('./tests/native/suite.cjs').run(...JSON.parse(process.argv[1]));console.log('后续步骤')`
+  const args = JSON.stringify([file, [suite.protection[1]], env, 120000])
+  const log = spawnSync(process.execPath, ['-e', later, args], { encoding: 'utf8', timeout: 120000 })
+  assert.match(log.stdout.split('后续步骤')[1], refusal)
 
   const entry = spawnSync(process.execPath, ['tests/native/run.cjs'], {
     encoding: 'utf8',

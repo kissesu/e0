@@ -234,6 +234,147 @@ pub fn write(db: &Db, p: &str, b: &V, receipt: &str) -> Result<V> {
     Ok(json!({"revision":revision(db,p)?}))
 }
 
+// 由 e0 按本机环境提供的变量，不需要登记。
+const PROVIDED: [&str; 7] = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM"];
+fn names(b: &V, key: &str, valid: impl Fn(&str) -> bool, why: &str) -> Result<Vec<String>> {
+    let mut list = Vec::new();
+    for item in b[key].as_array().ok_or("缺少参数")? {
+        let name = item.as_str().unwrap_or_default().trim();
+        if !valid(name) {
+            return Err(format!("{why}：{name:.80}").into());
+        }
+        if !list.iter().any(|v| v == name) {
+            list.push(name.to_owned());
+        }
+    }
+    if list.len() > 32 {
+        return Err("最多登记 32 项".into());
+    }
+    Ok(list)
+}
+
+// 项目验证命令只存在业务库，不从仓库读取，因此候选分支改不了本次使用的命令。
+pub fn save_check(db: &Db, p: &str, b: &V, receipt: &str) -> Result<V> {
+    let name = field(b, "name", 160)?;
+    let command = field(b, "command", 4000)?;
+    if flow::check::scrub(command) != command {
+        return Err("命令中疑似含凭据，请改为登记环境变量名".into());
+    }
+    let range = |key: &str, min: i64, max: i64, why: &'static str| -> Result<i64> {
+        Ok(b[key]
+            .as_i64()
+            .filter(|v| (min..=max).contains(v))
+            .ok_or(why)?)
+    };
+    let timeout = range("timeout", 1, 7200, "超时须为 1 至 7200 秒")?;
+    let output = range("output", 16, 1024, "输出上限须为 16 至 1024 KiB")?;
+    let env = names(
+        b,
+        "env",
+        |v| {
+            v.len() <= 64
+                && v.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                && !PROVIDED.contains(&v)
+        },
+        "环境变量名无效，或已由 e0 提供",
+    )?;
+    let files = names(
+        b,
+        "files",
+        |v| {
+            !v.is_empty()
+                && v.len() <= 255
+                && !v.chars().any(char::is_control)
+                && Path::new(v)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        },
+        "测试配置文件须为仓库内的相对路径",
+    )?;
+    let (key, rev) = if b["id"].is_null() {
+        if checks(db, p)?.as_array().map_or(0, Vec::len) >= 20 {
+            return Err("每个项目最多登记 20 条验证命令".into());
+        }
+        (id(), 1)
+    } else {
+        let current = check(db, p, field(b, "id", 64)?)?;
+        if current["rev"] != b["rev"] {
+            return Err("验证命令已变化，请重新读取".into());
+        }
+        (
+            field(&current, "id", 64)?.to_owned(),
+            current["rev"].as_i64().ok_or("缺少修订")? + 1,
+        )
+    };
+    db.execute(
+        "insert into project_check values(?1,?2,?3,?4,?5,?6,?7,?8,?9,'active',?10,?11)",
+        params![
+            key,
+            rev,
+            p,
+            name,
+            command,
+            timeout,
+            output,
+            json!(env).to_string(),
+            json!(files).to_string(),
+            now(),
+            receipt
+        ],
+    )?;
+    board::emit(
+        db,
+        p,
+        "projectCheck",
+        p,
+        &format!("已保存验证命令「{name}」第 {rev} 版"),
+    )?;
+    Ok(json!({"id":key,"rev":rev,"receipt":receipt}))
+}
+
+// 旧修订被历史证据引用，移除时只新增一条停用修订。
+pub fn remove_check(db: &Db, p: &str, b: &V, receipt: &str) -> Result<V> {
+    let current = check(db, p, field(b, "id", 64)?)?;
+    if current["rev"] != b["rev"] {
+        return Err("验证命令已变化，请重新读取".into());
+    }
+    db.execute(
+        "insert into project_check select check_id,revision+1,project,name,command,timeout,output,env,files,'removed',?1,?2
+         from project_check where check_id=?3 and revision=?4",
+        params![now(), receipt, current["id"].as_str(), current["rev"].as_i64()],
+    )?;
+    let name = field(&current, "name", 160)?;
+    board::emit(
+        db,
+        p,
+        "projectCheck",
+        p,
+        &format!("已移除验证命令「{name}」，历史证据保留"),
+    )?;
+    Ok(json!({"receipt":receipt}))
+}
+
+pub fn checks(db: &Db, p: &str) -> Result<V> {
+    rows(
+        db,
+        "select json_object('id',check_id,'rev',revision,'name',name,'command',command,'timeout',timeout,
+         'output',output,'env',json(env),'files',json(files))
+         from project_check c where project=?1 and state='active'
+         and revision=(select max(revision) from project_check where check_id=c.check_id)
+         order by (select created from project_check where check_id=c.check_id and revision=1),check_id",
+        [p],
+    )
+}
+
+pub fn check(db: &Db, p: &str, key: &str) -> Result<V> {
+    checks(db, p)?
+        .as_array()
+        .and_then(|list| list.iter().find(|v| v["id"] == key))
+        .cloned()
+        .ok_or_else(|| "验证命令不存在或已移除".into())
+}
+
 // 同一调用仅在终稿落库一次。Codex 缓存读已含在输入，Claude 分开上报。
 pub fn meter(db: &Db, turn: &str, u: &V) -> Result<()> {
     let provider:String=db.query_row("select provider from turn join session using(project_id,session_id) join model using(binding_id) where turn_id=?",[turn],|r|r.get(0))?;

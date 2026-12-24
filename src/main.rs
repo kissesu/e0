@@ -81,6 +81,7 @@ struct App {
     owner: String,
     runner: Option<analysis::Runner>,
     workers: Vec<flow::Worker>,
+    checks: Vec<flow::check::Runner>,
     unsettled: Option<(flow::Job, flow::Output)>,
     talks: Vec<discussion::Run>,
     // 讨论有变化、尚未通知窗口的项目。
@@ -172,6 +173,7 @@ impl App {
             owner: id(),
             runner: None,
             workers: vec![],
+            checks: vec![],
             unsettled: None,
             talks: vec![],
             told: Default::default(),
@@ -189,6 +191,7 @@ impl App {
         analysis::recover(&tx)?;
         session::recover(&tx)?;
         discussion::recover(&tx)?;
+        flow::check::recover(&tx, &app.root)?;
         tx.commit()?;
         app.failed = discussion::import(&mut app.db, &app.root);
         app.recover_jobs()?;
@@ -261,6 +264,9 @@ impl App {
         }
         if cmd == "repository" {
             return workspace::repository::folder(&self.db, &self.root, p);
+        }
+        if cmd == "checks" {
+            return flow::check::read(&self.db, p, body);
         }
         if cmd == "evidence" {
             return self.inspect_evidence(p, field(body, "id", 64)?);
@@ -393,6 +399,7 @@ impl App {
             params![receipt, self.instance, p, cmd, request, digest],
         )?;
         let mut turn = None;
+        let mut planned = None;
         let result = if cmd == "discuss" {
             let origin = (receipt.as_str(), request);
             let (sent, next) = discussion::begin(&tx, &self.root, &self.failed, p, body, origin)?;
@@ -408,6 +415,16 @@ impl App {
             discussion::convert(&tx, &self.root, p, body, &receipt)?
         } else if cmd == "setPreference" {
             settings::write(&tx, p, body, &receipt)?
+        } else if cmd == "saveCheck" {
+            settings::save_check(&tx, p, body, &receipt)?
+        } else if cmd == "removeCheck" {
+            settings::remove_check(&tx, p, body, &receipt)?
+        } else if cmd == "runCheck" {
+            let (result, plan) = flow::check::start(&tx, &self.root, p, body, &receipt)?;
+            planned = Some(plan);
+            result
+        } else if cmd == "cancelCheck" {
+            flow::check::cancel(&tx, p, body, &receipt)?
         } else if cmd == "reviewTask" {
             flow::review::start(&tx, &self.root, p, body, &receipt)?
         } else if cmd == "executeTask" {
@@ -463,6 +480,16 @@ impl App {
             }
         }
         tx.commit()?;
+        for runner in &self.checks {
+            if cmd == "pause" && body["enabled"] == true {
+                runner.stop(p, None, flow::check::PAUSE);
+            }
+            if cmd == "cancelCheck" {
+                runner.stop(p, body["id"].as_str(), flow::check::CANCEL);
+            }
+        }
+        // 先落库再启动，异常退出后才能按记录清理。
+        self.checks.extend(planned.map(flow::check::Runner::launch));
         if let Some(turn) = turn {
             self.start_talk(turn);
         }
@@ -535,6 +562,7 @@ fn frame(s: &mut UnixStream) -> Result<V> {
 // 只调整已到达请求的顺序，不打断在途事务，也不等待凑批。
 fn urgent(v: &V) -> bool {
     v["cmd"] == "cancel"
+        || v["cmd"] == "cancelCheck"
         || v["cmd"] == "interrupt"
         || v["cmd"] == "stopDiscussion"
         || v["cmd"] == "pause" && v["body"]["enabled"] == true
@@ -675,6 +703,7 @@ fn main() -> Result<()> {
             || app.runner.is_some()
             || !app.talks.is_empty()
             || !app.told.is_empty()
+            || !app.checks.is_empty()
             || changes != app.db.total_changes();
         if let Some((s, v)) = next_request(
             &rx,
@@ -716,7 +745,8 @@ fn main() -> Result<()> {
                                 | "memorySearch" | "lesson" | "maintenance" | "turnEvents"
                                 | "discussion" | "discussionReply" | "discussionFile"
                                 | "discussionUsage" | "discuss" | "stopDiscussion"
-                                | "discussionModel" | "resetDiscussion",
+                                | "discussionModel" | "resetDiscussion" | "checks" | "saveCheck"
+                                | "removeCheck" | "runCheck" | "cancelCheck",
                             ) => {}
                             _ => schedule = true,
                         }
@@ -747,6 +777,7 @@ fn main() -> Result<()> {
         }
         if last.elapsed() > Duration::from_millis(180) {
             last = std::time::Instant::now();
+            app.settle_checks();
             if analyze || app.runner.is_some() {
                 let before = app.db.total_changes();
                 let running = app.runner.is_some();
@@ -779,6 +810,7 @@ fn main() -> Result<()> {
             }
         }
     }
+    app.stop_checks();
     if let Some(job) = login {
         job.shutdown()
     }
@@ -1017,7 +1049,7 @@ mod recovery_tests {
             assert_eq!(
                 app.db
                     .query_row("pragma user_version", [], |r| r.get::<_, i64>(0))?,
-                6
+                7
             );
             for project in &projects {
                 let state = app.call(&json!({"cmd":"read","project":project,"body":{}}))?;
@@ -1031,10 +1063,10 @@ mod recovery_tests {
         let body = json!({"id":target,"rev":rev,"question":"合成提问","provider":"claude","model":"fixture"});
         app.call(&json!({"cmd":"ask","project":p,"request":id(),"body":body,"owner":app.owner}))
     }
-    // 普通任务策略出现之前的实例只有 preview 一行，格式 2 至 6 都可能如此。
+    // 普通任务策略出现之前的实例只有 preview 一行，格式 2 至 7 都可能如此。
     #[test]
     fn earlier_library_without_ordinary_policy_stays_usable() -> Result<()> {
-        for version in 2..=6 {
+        for version in 2..=7 {
             let dir = Fixture::new()?;
             let mut app = App::open(dir.0.clone())?;
             let p = app.call(
@@ -1199,7 +1231,7 @@ mod w8_tests {
         let mut read = json!({"cmd":"installation","project":"global","body":{}});
         let view = app.call(&read)?;
         assert_eq!(view["build"], app.build);
-        assert_eq!(view["schema"], 6);
+        assert_eq!(view["schema"], 7);
         assert_eq!(view.as_object().unwrap().len(), 5);
         read["body"] = json!({"action":"trial2"});
         assert!(app.call(&read).is_err());

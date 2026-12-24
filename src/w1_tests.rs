@@ -352,6 +352,7 @@ fn w2_managed_roundtrip() -> Result<()> {
         Path::new(&env::var("PATH")?).canonicalize()?.parent(),
         Some(env::temp_dir().canonicalize()?.as_path())
     );
+    early_stop(&provider)?;
     for case in [
         "late_writer",
         "fixture",
@@ -582,6 +583,69 @@ fn w2_managed_roundtrip() -> Result<()> {
     one_click_start(&provider)
 }
 
+// 执行按钮出现后立即停止。此时可能还在核对仓库，模型程序没有启动，也可能刚启动。
+// 执行进程都已退出，工作树归属清楚，任何时刻停止都回到原处，不能隔离现场。
+fn early_stop(provider: &str) -> Result<()> {
+    eprintln!("立即停止 {provider}");
+    let tmp = Temp(test_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let repo = repository()?;
+    let mut app = App::open(tmp.0.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"立即停止"}))?;
+    let p = field(&project, "id", 64)?;
+    submit(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    let mut b = ordinary(&mut app, p)?;
+    submit(&mut app, p, "prepareTask", b.clone())?;
+    drain_workers(&mut app)?;
+    b["attempt"] = json!(jobs(&app.db)?[0].a);
+    b["provider"] = json!(provider);
+    b["model"] = json!("idle");
+    // 前段加密取点，覆盖核对期间停止标志与控制记录先后生效的间隙。
+    let delays = [0, 0, 20, 60, 120, 200, 300, 450]
+        .into_iter()
+        .chain((0..60).map(|n| n * 2));
+    for (n, delay) in delays.enumerate() {
+        submit(&mut app, p, "executeTask", b.clone())?;
+        app.tick()?;
+        assert_eq!(app.workers.len(), 1);
+        thread::sleep(Duration::from_millis(delay));
+        let paused = n % 2 == 1;
+        let rev = control(&app.db, p)?.0;
+        if paused {
+            call(&mut app, p, "pause", json!({"enabled":true,"rev":rev}))?;
+        } else {
+            call(&mut app, p, "cancel", b.clone())?;
+        }
+        drain_workers(&mut app)?;
+        let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+        let (stage, detail) = (&card["stage"], &card["detail"]);
+        assert_eq!(stage, "workspace", "{delay} 毫秒 {detail}");
+        assert_eq!(card["cause"], cause::OWNER, "{delay} 毫秒 {detail}");
+        // 没有领取的交接要收回，不能留在发送中。
+        assert_eq!(
+            count(
+                &app.db,
+                "select count(*) from turn where state in ('queued','sending')"
+            ),
+            0,
+            "{delay} 毫秒"
+        );
+        if delay == 0 {
+            assert_eq!(card["managed"]["phase"], "cancelled", "{detail}");
+        }
+        if paused {
+            submit(&mut app, p, "pause", json!({"enabled":false,"rev":rev + 1}))?;
+        }
+    }
+    assert_eq!(count(&app.db, "select count(*) from candidate"), 0);
+    // 停止后在原工作树再次执行，照常得到候选。
+    b["model"] = json!("fixture");
+    submit(&mut app, p, "executeTask", b.clone())?;
+    drain_workers(&mut app)?;
+    assert_eq!(jobs(&app.db)?[0].stage, "candidate");
+    Ok(())
+}
+
 // 点击一次开始执行，工作树就绪后自动派发一次。准备期间暂停则停在工作树就绪，由本人继续。
 fn one_click_start(provider: &str) -> Result<()> {
     for paused in [false, true] {
@@ -648,10 +712,25 @@ fn resumes_same_session(app: &mut App, p: &str, b: &V) -> Result<()> {
 // 常规回归在外层沙箱内运行，macOS 不允许嵌套，系统保护在这里确实无法启动。直接核对真实的失败处理。
 #[test]
 fn protection_failure_stops_before_dispatch() -> Result<()> {
-    assert!(
-        guard::nested(),
-        "本用例需要保护不可用的环境，请用 pnpm test 运行。保护可用时的行为由 pnpm test:native 验收"
-    );
+    // 本用例需要保护不可用的环境。不在沙箱内时，由全放行的沙箱重新启动自己，只运行这一项，
+    // 因此直接执行 cargo test 与在沙箱内执行的结果相同。
+    if !guard::nested() {
+        let name = std::thread::current()
+            .name()
+            .ok_or("缺用例名称")?
+            .to_owned();
+        let result = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1)(allow default)"])
+            .arg(env::current_exe()?)
+            .args(["--exact", &name, "--nocapture"])
+            .output()?;
+        let text = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && text.contains("test result: ok. 1 passed; 0 failed;"),
+            "{result:?}"
+        );
+        return Ok(());
+    }
     let tmp = Temp(env::temp_dir().canonicalize()?.join(id()));
     fs::create_dir(&tmp.0)?;
     let repo = repository()?;
@@ -965,7 +1044,49 @@ fn w4_managed_roundtrip() -> Result<()> {
                 assert!(submit(&mut app, p, "reviewTask", b.clone()).is_err());
                 fs::write(repo.0.join("task.txt"), "普通文件")?;
             }
+            if case == "pass" {
+                // 真实运行一次项目验证，复核正文须带上它，从发出到收回结论绑定保持一致。
+                let check = submit(
+                    &mut app,
+                    p,
+                    "saveCheck",
+                    json!({"name":"内容检查","command":"grep 受管候选 task.txt","timeout":60,"output":64,"env":[],"files":[]}),
+                )?;
+                let head = jobs(&app.db)?.remove(0).head;
+                submit(
+                    &mut app,
+                    p,
+                    "runCheck",
+                    json!({"id":check["id"],"ref":head}),
+                )?;
+                for _ in 0..3000 {
+                    app.settle_checks();
+                    if app.checks.is_empty() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                assert!(app.checks.is_empty());
+            }
             let sent = submit(&mut app, p, "reviewTask", b.clone())?;
+            let question: String = app.db.query_row(
+                "select question from analysis_run where id=?",
+                [field(&sent, "id", 64)?],
+                |r| r.get(0),
+            )?;
+            let data = serde_json::from_str::<V>(question.lines().nth(1).unwrap())?;
+            if case == "pass" {
+                let run = &data["checks"]["runs"][0];
+                assert_eq!(run["result"], "pass");
+                assert_eq!(run["steps"][0]["exit"], 1);
+                assert_eq!(run["steps"][1]["exit"], 0);
+                assert_eq!(
+                    data["proof"]["checks"],
+                    json!(hash(data["checks"].to_string()))
+                );
+            } else {
+                assert!(data["checks"].is_null() && data["proof"]["checks"].is_null());
+            }
             if case == "reject" {
                 assert!(
                     submit(

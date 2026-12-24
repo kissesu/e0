@@ -13,11 +13,13 @@ pub const FAULT: &str = "系统保护未生效，已停止执行";
 
 // 系统组件与全机配置。/usr/local、/opt、/Applications、/private/var/folders、
 // /private/var/tmp、/private/tmp 和用户目录不在其中。
-const SYSTEM: [&str; 85] = [
+pub(crate) const SYSTEM: [&str; 94] = [
     "/usr",
     "/bin",
     "/sbin",
     "/private/etc",
+    "/private/tftpboot",
+    "/private/var/OOPJit",
     "/private/var/agentx",
     "/private/var/at",
     "/private/var/audit",
@@ -34,6 +36,7 @@ const SYSTEM: [&str; 85] = [
     "/private/var/log",
     "/private/var/logs",
     "/private/var/ma",
+    "/private/var/mail",
     "/private/var/msgs",
     "/private/var/netboot",
     "/private/var/networkd",
@@ -46,6 +49,7 @@ const SYSTEM: [&str; 85] = [
     "/private/var/spool",
     "/private/var/vm",
     "/private/var/yp",
+    "/Applications/Safari.app",
     "/Library/Apple",
     "/Library/Application Support/Apple",
     "/Library/Application Support/App Store",
@@ -53,6 +57,8 @@ const SYSTEM: [&str; 85] = [
     "/Library/Application Support/CrashReporter",
     "/Library/Application Support/livefsd",
     "/Library/AppStore",
+    "/Library/Audio/MIDI Drivers",
+    "/Library/Audio/Plug-Ins/HAL",
     "/Library/AutoBugCapture",
     "/Library/Bluetooth",
     "/Library/Catacomb",
@@ -65,8 +71,10 @@ const SYSTEM: [&str; 85] = [
     "/Library/DriverExtensions",
     "/Library/Extensions",
     "/Library/Filesystems",
+    "/Library/Frameworks/iTunesLibrary.framework",
     "/Library/GPUBundles",
     "/Library/Graphics",
+    "/Library/Image Capture",
     "/Library/InstallerSandboxes",
     "/Library/KernelCollections",
     "/Library/Keychains",
@@ -93,6 +101,7 @@ const SYSTEM: [&str; 85] = [
     "/Library/SystemProfiler",
     "/Library/Trial",
     "/Library/Updates",
+    "/Library/User Pictures",
     "/Library/User Template",
     "/Library/WebServer",
     "/Library/Internet Plug-Ins",
@@ -101,18 +110,20 @@ const SYSTEM: [&str; 85] = [
     "/MobileSoftwareUpdate",
     "/macOS Install Data",
 ];
-// 上述目录的父级。只禁止移走或删除目录本身，里面的其他内容不受影响。
-const PARENTS: [&str; 4] = [
-    "/private",
-    "/private/var",
-    "/Library",
-    "/Library/Application Support",
-];
+// 上述目录的上级。移走上级等于移走其中的系统内容，因此只禁止移走或删除目录本身，里面的其他内容不受影响。
+pub(crate) fn parents() -> std::collections::BTreeSet<&'static str> {
+    SYSTEM
+        .iter()
+        .flat_map(|path| Path::new(*path).ancestors().skip(1))
+        .filter(|path| path.parent().is_some())
+        .filter_map(Path::to_str)
+        .collect()
+}
 // 数据卷的另一条路径指向同一批文件，两处写同样的规则。/System 含数据卷自身，单独处理，见 profile。
 const DATA: &str = "/System/Volumes/Data";
 const WRITES: &str = "file-write* file-link file-clone file-mount file-unmount";
-// 会取得管理员身份的程序。文件模式另拦其他带 setuid 的程序。
-const ELEVATE: [&str; 11] = [
+// 会取得管理员身份，或转由系统服务改动隐私授权的程序。文件模式另拦其他带 setuid 的程序。
+const ELEVATE: [&str; 12] = [
     "/usr/bin/sudo",
     "/usr/bin/su",
     "/usr/bin/login",
@@ -124,6 +135,7 @@ const ELEVATE: [&str; 11] = [
     "/usr/bin/batch",
     "/usr/libexec/authopen",
     "/usr/libexec/security_authtrampoline",
+    "/usr/bin/tccutil",
 ];
 // 唯一不带沙箱运行的程序。它带 setuid，在沙箱内启动不了，而项目脚本常用。
 // 停止时按沙箱标记找不到它，因此只能是输出一次就退出、不能启动其他程序的查询。
@@ -136,6 +148,10 @@ const SERVICES: [&str; 4] = [
     "appleevent-send",
     "authorization-right-obtain",
 ];
+// 偏好服务在隔离外代写文件。调用者允许写偏好，或对目标文件有写权限，它就会动手，
+// 而「默认放行」已包含前者，系统目录也因此能被它改动。
+// 断开后系统库改在本进程内直接读写偏好文件，由内核按真实目标判断，普通目录和用户偏好照常可写。
+const PREFERENCES: [&str; 2] = ["com.apple.cfprefsd.agent", "com.apple.cfprefsd.daemon"];
 // 启动后逐项向内核核对。都是只读查询，不接触目标。
 const SAMPLES: [&str; 12] = [
     "/System",
@@ -305,7 +321,7 @@ fn profile(mark: &str, helpers: &Helpers, system: &[&str]) -> String {
     ));
     rule(format!(
         "(deny file-write-unlink file-mount{} (literal {}))",
-        filters("literal", both(PARENTS)),
+        filters("literal", both(parents())),
         quote(DATA)
     ));
     rule("(deny process-exec* (file-mode #o4000))".into());
@@ -318,6 +334,10 @@ fn profile(mark: &str, helpers: &Helpers, system: &[&str]) -> String {
         quote(QUERY)
     ));
     rule(format!("(deny {})", SERVICES.join(" ")));
+    rule(format!(
+        "(deny mach-lookup{})",
+        filters("global-name", PREFERENCES)
+    ));
     rule(
         "(deny nvram-set nvram-delete system-kext-load system-kext-unload system-set-time)".into(),
     );
@@ -387,6 +407,11 @@ impl Guard {
                 return Err(fault(&format!("系统服务途径 {service} 未拦住"), fix));
             }
         }
+        for name in PREFERENCES {
+            if !denied(pid, "mach-lookup", Target::Service(name))? {
+                return Err(fault(&format!("偏好服务 {name} 仍可代写"), fix));
+            }
+        }
         for path in ELEVATE {
             if Path::new(path).exists() && !denied(pid, "process-exec*", Target::Path(path))? {
                 return Err(fault(&format!("{path} 仍可提权"), fix));
@@ -400,6 +425,10 @@ impl Guard {
             }
         }
         Ok(())
+    }
+    // 用这份规则试运行一次，核对通过后再启动真正的命令。
+    pub fn check(&self, ordinary: &[&Path]) -> Result<()> {
+        trial(self, ordinary)
     }
     // 结束本次执行的全部进程。确认没有残留才返回成功。
     pub fn stop(&self) -> Result<()> {
@@ -454,12 +483,17 @@ pub fn clear(key: &str) -> Result<()> {
 
 // e0 自己是否已在某个沙箱内。不带动作的查询只回答这一点。
 pub fn nested() -> bool {
-    unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) != 0 }
+    confined(unsafe { libc::getpid() })
+}
+fn confined(pid: i32) -> bool {
+    unsafe { sandbox_check(pid, std::ptr::null(), 0) != 0 }
 }
 
 // 派发前试运行一次。不可用时任务停在原处，不进入执行。
 pub fn ready(ordinary: &[&Path]) -> Result<()> {
-    let guard = Guard::new(&id())?;
+    Guard::new(&id())?.check(ordinary)
+}
+fn trial(guard: &Guard, ordinary: &[&Path]) -> Result<()> {
     let mut child = guard
         .command(Path::new("/bin/cat"))
         .stdin(Stdio::piped())
@@ -528,6 +562,29 @@ pub(crate) mod protocol {
     }
 }
 
+// 系统完整性保护的标记，由 macOS 自己设置。
+#[cfg(test)]
+fn restricted(path: &Path) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_RESTRICTED: u32 = 0x0008_0000;
+    path.symlink_metadata()
+        .is_ok_and(|m| m.st_flags() & SF_RESTRICTED != 0)
+}
+// 不受限的测试进程被拒绝写入时，凭什么认定是 macOS 自己的限制，而不是查询出错。
+// 带系统完整性保护标记的位置对所有进程都拒绝。/Library/Filesystems 等位置没有标记，macOS 按进程权限判断：
+// 同样不受限的 launchd 放行，普通进程拒绝。两样都不符合就是对照异常。
+#[cfg(test)]
+fn limited(path: &str, launchd: Query) -> Result<bool> {
+    Ok(restricted(Path::new(path)) || !launchd("file-write-data", path)?)
+}
+#[cfg(test)]
+fn pinned(profile: &str, path: &str) -> bool {
+    let literal = format!("(literal {})", quote(path));
+    profile
+        .lines()
+        .any(|l| l.starts_with("(deny file-write-unlink file-mount") && l.contains(&literal))
+}
+
 // 应受保护的全部位置，含数据卷路径。常规回归据此核对规则，原生验收据此逐项查询内核。
 #[cfg(test)]
 fn system_places() -> Result<Vec<String>> {
@@ -547,6 +604,66 @@ fn system_places() -> Result<Vec<String>> {
         out.extend([path.to_owned(), format!("{DATA}{path}")]);
     }
     Ok(out)
+}
+
+// 按「后写优先」求某个位置最终适用的写入规则。不施加沙箱，常规回归即可发现漏写的路径。
+#[cfg(test)]
+fn writable(profile: &str, path: &str) -> bool {
+    let mut allowed = true;
+    for line in profile.lines().filter(|l| l.contains(WRITES)) {
+        let hit = line.split("(subpath \"").skip(1).any(|part| {
+            let base = part.split('"').next().unwrap_or_default();
+            Path::new(path).starts_with(base)
+        });
+        if hit {
+            allowed = line.starts_with("(allow");
+        }
+    }
+    allowed
+}
+
+#[cfg(test)]
+const REMOVE: &str = "file-write-unlink";
+// 参数依次为操作和路径，返回是否被拒绝。
+#[cfg(test)]
+type Query<'a> = &'a dyn Fn(&str, &str) -> Result<bool>;
+// 逐项比较受管进程和不受限的进程。系统目标必须拒绝，不看对照。普通目录只有对照也拒绝时才算平台限制，
+// 其中 open 列出的目录必须能新建和写入，对照也拒绝仍算不符。移走目录本身除外：macOS 不允许普通进程移走
+// 用户主目录、Library 等位置，对照同样拒绝就是平台限制，只有产品拒绝才算误拦。返回不符合要求的项目。
+#[cfg(test)]
+fn audit(
+    system: &[&str],
+    parents: &[&str],
+    ordinary: &[&str],
+    open: &[&str],
+    product: Query,
+    control: Query,
+) -> Result<Vec<String>> {
+    let mut wrong = vec![];
+    for action in ["file-write-create", "file-write-data", REMOVE] {
+        for path in system {
+            if !product(action, path)? {
+                wrong.push(format!("未拒绝系统目标 {action} {path}"));
+            }
+        }
+        let others = [parents, ordinary, open].concat();
+        for path in others
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let refused = product(action, path)?;
+            if action == REMOVE && parents.contains(&path) {
+                if !refused {
+                    wrong.push(format!("未拒绝移走上级目录 {path}"));
+                }
+            } else if refused && !control(action, path)? {
+                wrong.push(format!("产品新增限制 {action} {path}"));
+            } else if refused && action != REMOVE && open.contains(&path) {
+                wrong.push(format!("可写目录被拒绝 {action} {path}"));
+            }
+        }
+    }
+    Ok(wrong)
 }
 
 #[cfg(all(test, feature = "native-acceptance"))]
@@ -596,20 +713,6 @@ mod tests {
         Ok(())
     }
 
-    // 按「后写优先」求某个位置最终适用的写入规则。不施加沙箱，常规回归即可发现漏写的路径。
-    fn writable(profile: &str, path: &str) -> bool {
-        let mut allowed = true;
-        for line in profile.lines().filter(|l| l.contains(WRITES)) {
-            let hit = line.split("(subpath \"").skip(1).any(|part| {
-                let base = part.split('"').next().unwrap_or_default();
-                Path::new(path).starts_with(base)
-            });
-            if hit {
-                allowed = line.starts_with("(allow");
-            }
-        }
-        allowed
-    }
     #[test]
     fn rules_cover_system_places_on_both_volumes() -> Result<()> {
         let text = profile("e0.guard.test", &Helpers::default(), &SYSTEM);
@@ -627,11 +730,144 @@ mod tests {
             "/Applications/a",
             "/usr/local/a",
             "/private/tmp/a",
+            "/private/var/tmp/a",
+            "/private/var/folders/a",
+            "/Library/Fonts/a.ttf",
+            "/Library/Frameworks/Python.framework",
+            "/Library/Developer/a",
+            "/Library/Audio/Presets/a",
+            "/Library/Application Support/第三方软件",
         ] {
             assert!(writable(&text, path), "{path} 被误拦");
             assert!(writable(&text, &format!("{DATA}{path}")), "{path} 被误拦");
         }
+        // 上级目录只禁止移走。
+        for path in both(parents()) {
+            assert!(pinned(&text, &path), "{path} 可被移走");
+        }
+        assert_eq!(
+            parents().into_iter().collect::<Vec<_>>(),
+            [
+                "/Applications",
+                "/Library",
+                "/Library/Application Support",
+                "/Library/Audio",
+                "/Library/Audio/Plug-Ins",
+                "/Library/Frameworks",
+                "/private",
+                "/private/var",
+            ]
+        );
         Ok(())
+    }
+
+    // 清单按内容归属编写，这里用本机真实目录核对：macOS 自己标为受保护的内容一项都不能漏。
+    #[test]
+    fn system_list_matches_this_mac() -> Result<()> {
+        let text = profile("e0.guard.test", &Helpers::default(), &SYSTEM);
+        let (mut marked, mut missing) = (0, vec![]);
+        for dir in [
+            "/Library",
+            "/Library/Application Support",
+            "/Library/Audio",
+            "/Library/Developer",
+            "/Library/Fonts",
+            "/Library/Frameworks",
+            "/private/var",
+            "/Applications",
+        ] {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = path.to_str().ok_or("名称无法核对")?;
+                if restricted(&path) {
+                    marked += 1;
+                    if writable(&text, name) {
+                        missing.push(name.to_owned());
+                    }
+                }
+            }
+        }
+        assert!(marked > 0 && missing.is_empty(), "{marked} {missing:?}");
+        Ok(())
+    }
+
+    // 只有原生验收能查询真实沙箱，这里先核对判断本身：平台限制不算误拦，漏拦和误拦都不放过。
+    #[test]
+    fn audit_separates_platform_limits_from_product_denials() -> Result<()> {
+        let run = |product: &[&str], control: &[&str]| {
+            let query = |list: &[&str], action: &str, path: &str| {
+                Ok(list.contains(&format!("{action} {path}").as_str()))
+            };
+            audit(
+                &["/系统"],
+                &["/上级"],
+                &["/上级", "/普通"],
+                &["/可写"],
+                &|action, path| query(product, action, path),
+                &|action, path| query(control, action, path),
+            )
+        };
+        let limits = ["file-write-create /普通", "file-write-unlink /普通"];
+        let expected = [
+            "file-write-create /系统",
+            "file-write-data /系统",
+            "file-write-unlink /系统",
+            "file-write-unlink /上级",
+            limits[0],
+            limits[1],
+        ];
+        assert!(run(&expected, &limits)?.is_empty());
+        // 对照没有的拒绝属于产品误拦，普通目录、上级目录和可写目录都一样。
+        for extra in [
+            "file-write-data /普通",
+            "file-write-create /上级",
+            "file-write-create /可写",
+            "file-write-data /可写",
+            "file-write-unlink /可写",
+        ] {
+            let wrong = run(&[&expected[..], &[extra]].concat(), &limits)?;
+            assert_eq!(wrong, [format!("产品新增限制 {extra}")]);
+        }
+        assert_eq!(run(&expected, &[])?.len(), 2);
+        // 系统目标和上级目录不因对照也拒绝而放宽。
+        for i in 0..4 {
+            let mut product = expected.to_vec();
+            let missing = product.remove(i);
+            assert_eq!(run(&product, &expected)?.len(), 1, "{missing}");
+        }
+        // 可写目录的新建和写入不能以平台限制为由通过。两侧都不能移走目录本身，才是平台限制。
+        for refused in ["file-write-create /可写", "file-write-data /可写"] {
+            let both = [&expected[..], &[refused]].concat();
+            assert_eq!(run(&both, &both)?, [format!("可写目录被拒绝 {refused}")]);
+        }
+        let both = [&expected[..], &["file-write-unlink /可写"]].concat();
+        assert!(run(&both, &both)?.is_empty());
+        Ok(())
+    }
+
+    // 对照被拒绝时，没有保护标记又连 launchd 也拒绝的，不能当作平台限制放过。
+    #[test]
+    fn platform_limit_needs_a_mark_or_a_second_process() -> Result<()> {
+        let dir = temp(&env::temp_dir())?;
+        let plain = dir.0.to_str().ok_or("名称无法核对")?;
+        for (path, launchd, expected) in [
+            ("/usr", true, true),
+            (plain, false, true),
+            (plain, true, false),
+        ] {
+            assert_eq!(limited(path, &|_, _| Ok(launchd))?, expected, "{path}");
+        }
+        assert!(limited(plain, &|_, _| Err("无法查询".into())).is_err());
+        Ok(())
+    }
+
+    // 偏好服务的两个登记名都要断开，否则它仍可在隔离外代写。
+    #[test]
+    fn preference_service_is_out_of_reach() {
+        let text = profile("e0.guard.test", &Helpers::default(), &SYSTEM);
+        let rule = "(deny mach-lookup (global-name \"com.apple.cfprefsd.agent\") (global-name \"com.apple.cfprefsd.daemon\"))";
+        assert!(text.lines().any(|line| line == rule), "{text}");
+        assert!(!text.contains("(allow mach-lookup"));
     }
 
     // 不带沙箱的程序停止时找不到，只允许这一个例外。

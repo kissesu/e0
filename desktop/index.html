@@ -450,6 +450,10 @@
         存入系统钥匙串。登录时不发送任务。
       </p>
       <div id="accountText" role="status"></div>
+      <h3>项目验证</h3>
+      <div class="row">
+        <button id="openChecks">测试与构建命令、运行记录</button>
+      </div>
       <h3>外观</h3>
       <div id="prefsItems"></div>
       <div class="row">
@@ -531,6 +535,80 @@
         ><button type="button" id="unbindRepository">解除绑定</button
         ><button type="button" id="bindRepository" class="primary">选择仓库</button>
       </div>
+    </dialog>
+    <dialog id="checksDialog" aria-label="项目验证">
+      <div class="row">
+        <h3>项目验证</h3>
+        <div class="spacer"></div>
+        <button type="button" id="addCheck">登记命令</button
+        ><button type="button" data-close>关闭</button>
+      </div>
+      <p>
+        命令只存在本机的项目设置里，不从仓库读取，候选分支改不了。每次在独立检出中运行，可以联网、安装依赖和读写其他普通目录，不需要逐次许可。
+      </p>
+      <p>
+        命令与任务执行使用同一套系统保护，用来拦住对 macOS
+        系统文件和配置的改动。每次运行前先核对保护是否生效，没有生效时不运行并说明原因。拦截效果尚未完成实测。
+      </p>
+      <p id="checksError" role="alert"></p>
+      <form class="form" id="checkForm" hidden>
+        <label>名称<input id="checkName" maxlength="50" required placeholder="例如：单元测试" /></label>
+        <label
+          >命令<textarea
+            id="checkCommand"
+            rows="3"
+            maxlength="4000"
+            required
+            spellcheck="false"
+            placeholder="例如：cargo test --locked。多行时任一行失败即停止"
+          ></textarea>
+        </label>
+        <div class="checkLimits">
+          <label
+            >超时（秒）<input id="checkTimeout" type="number" min="1" max="7200" step="1" required
+          /></label>
+          <label
+            >输出上限（KiB）<input id="checkOutput" type="number" min="16" max="1024" step="1" required
+          /></label>
+        </div>
+        <label
+          >所需环境变量名<input
+            id="checkEnv"
+            spellcheck="false"
+            placeholder="只填名称，用空格分隔。未登记的变量不会传给命令"
+        /></label>
+        <label
+          >额外的测试配置文件<textarea
+            id="checkFiles"
+            rows="2"
+            spellcheck="false"
+            placeholder="每行一个仓库内路径。候选改动它们时会用原配置再验一次，package.json 等常见配置已包含"
+          ></textarea>
+        </label>
+        <div class="row">
+          <button type="button" id="cancelCheckForm">取消</button
+          ><button class="primary">保存命令</button>
+        </div>
+      </form>
+      <div id="checkList"></div>
+      <div class="form" id="checkTarget">
+        <label
+          >运行哪个提交<input
+            id="checkRef"
+            maxlength="200"
+            spellcheck="false"
+            placeholder="分支名或提交号，留空为当前分支的最新提交"
+        /></label>
+        <label class="checkToggle"
+          ><input
+            id="checkBaseline"
+            type="checkbox"
+            checked
+          />先在基线提交上运行一次，区分新增失败和原有失败</label
+        >
+      </div>
+      <h4>运行记录</h4>
+      <div id="checkRuns"></div>
     </dialog>
     <dialog id="queueDialog">
       <h3>修改排队问题</h3>

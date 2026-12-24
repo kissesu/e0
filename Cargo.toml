@@ -15,6 +15,8 @@ libc="0.2"
 [features]
 # 只影响测试程序。启用后编译原生系统验收，入口见 tests/native/run.cjs。
 native-acceptance=[]
+# 只编译 e0 仓库对照用例，由 tests/own_repository.rs 启用，不影响正式构建。
+self-check=[]
 
 [profile.dev]
 debug=0

@@ -32,6 +32,8 @@ function main() {
   const base = { HOME: os.homedir(), PATH: '/usr/bin:/bin', TMPDIR: tmp }
   step('系统保护', suite.run(file, guards, base, 180000), suite.checkRust, guards)
 
+  step('项目验证命令', suite.run(file, suite.checks, base, 600000), suite.checkRust, suite.checks)
+
   const installed = ['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local/bin')]
   const real = { ...base, PATH: [...installed, base.PATH].join(':') }
   step('本机 Codex', suite.run(file, suite.clients, real, 240000), suite.checkRust, suite.clients)
@@ -65,13 +67,17 @@ function main() {
 
   // 证据须能对应到具体版本。只列摘要，不含本机路径。
   const macos = spawnSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).stdout.trim()
-  const counts = [suite.protection, suite.turns, suite.services, suite.clients].map((l) => l.length)
+  const counts = [suite.protection, suite.checks, suite.turns, suite.services, suite.clients].map(
+    (l) => l.length,
+  )
   console.log(
-    `\n原生验收通过 · macOS ${macos} · 系统保护 ${counts[0]} 项，两家各 ${counts[1]} 项，服务 ${counts[2]} 项，本机 Codex ${counts[3]} 项`,
+    `\n原生验收通过 · macOS ${macos} · 系统保护 ${counts[0]} 项，项目验证 ${counts[1]} 项，两家各 ${counts[2]} 项，服务 ${counts[3]} 项，本机 Codex ${counts[4]} 项`,
   )
   for (const source of [
     'src/guard.rs',
     'src/guard/native.rs',
+    'src/flow/check.rs',
+    'src/flow/check/process.rs',
     'src/provider.rs',
     'src/provider/discussion.rs',
     'src/provider/discussion/native.rs',

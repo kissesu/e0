@@ -1,6 +1,7 @@
 // 原生系统验收的清单、编译与结果核对。常规回归只编译并核对清单和失败处理，不把编译当作保护通过。
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
+const { writeSync } = require('node:fs')
 
 // 系统保护的实测，少一项都不算验收。
 const protection = [
@@ -19,6 +20,14 @@ const turns = [
   'flow::confirmation_tests::w1_tests::w2_managed_roundtrip',
   'flow::confirmation_tests::w1_tests::w4_managed_roundtrip',
   'flow::confirmation_tests::w1_tests::w9_managed_roundtrip',
+]
+// 项目验证命令与执行器同用一份保护。首项只在这里编译，其余与常规回归是同一份用例，这里启用真实保护。
+const checks = [
+  'flow::check::tests::registered_command_runs_under_system_protection',
+  'flow::check::tests::command_uses_unregistered_user_directory',
+  'flow::check::tests::four_outcomes_keep_real_evidence',
+  'flow::check::tests::timeout_and_cancel_end_every_process',
+  'flow::check::tests::crash_leaves_no_process_and_no_false_result',
 ]
 // 本机安装的真实 Codex。不登录，模型由本机的替身接口代替。
 const clients = ['provider::discussion::native::installed_codex_never_runs_commands_in_discussions']
@@ -68,22 +77,44 @@ function checkManifest(file) {
     [...protection, control].sort(),
     '系统保护用例与清单不一致',
   )
-  for (const name of [...turns, ...clients]) assert.ok(names.includes(name), '清单缺少 ' + name)
+  for (const name of [...checks, ...turns, ...clients])
+    assert.ok(names.includes(name), '清单缺少 ' + name)
 }
 
 function run(file, names, env, timeout) {
-  return spawnSync(file, ['--exact', ...names, '--include-ignored', '--nocapture', '--test-threads=1'], {
+  const args = ['--exact', ...names, '--include-ignored', '--nocapture', '--test-threads=1']
+  const result = spawnSync(file, args, {
     env,
     encoding: 'utf8',
     timeout,
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 1 << 26,
   })
+  process.stderr.write(result.stderr ?? '')
+  const text = reasons(result.stderr)
+  if (result.status !== 0 && text) {
+    // 后面的步骤还会输出很多内容，截取日志时常只剩末尾。退出前再写一次，失败原因不会丢。
+    process.once('exit', () => writeSync(1, `\n未通过的断言 · ${names.length} 项用例中\n${text}\n`))
+  }
+  return result
+}
+// 只取断言内容，去掉其他输出，过长时保留开头。
+function reasons(stderr) {
+  const found = (stderr ?? '').match(
+    /^thread '.*panicked at [\s\S]*?(?=^note: |^thread '|(?![\s\S]))|^Error: .*$/gm,
+  )
+  return (found ?? [])
+    .map((v) => v.trim())
+    .join('\n')
+    .slice(0, 4000)
 }
 
 // 每个名称恰好通过一次才算数。空跑、漏测、失败、跳过、重复、同名用例和超时都不接受。
-function checkRust({ status, stdout }, names) {
+// 断言内容只在错误输出中，随失败一起报出，不能只留用例名。
+function checkRust({ status, stdout, stderr }, names) {
   const seen = Array.from(stdout.matchAll(/^test (\S+) \.\.\. (.*)$/gm), (m) => m[1] + ' ' + m[2])
-  assert.deepEqual(seen.sort(), names.map((n) => n + ' ok').sort(), '原生用例没有全部通过')
+  const reason = ['原生用例没有全部通过', reasons(stderr)].filter(Boolean).join('\n')
+  assert.deepEqual(seen.sort(), names.map((n) => n + ' ok').sort(), reason)
   const total = stdout.match(/^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;/m)
   assert.deepEqual(total?.slice(1), [String(names.length), '0', '0'], '原生用例汇总不符')
   assert.equal(status, 0, '原生验收程序异常退出')
@@ -102,6 +133,7 @@ module.exports = {
   control,
   rounds,
   turns,
+  checks,
   clients,
   services,
   hint,

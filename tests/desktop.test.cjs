@@ -1588,6 +1588,209 @@ for (const provider of ['codex', 'claude']) {
   })
 }
 
+// 命令由服务在系统保护中真实运行。全程在最小窗口宽度下操作，结果、失败提示和输出都从界面核对。
+test(
+  '窄窗口项目验证：登记、修改、运行、停止、对照基线和移除，四种结果与失败提示都可展开',
+  { timeout: 180000 },
+  async (t) => {
+    const fs = require('node:fs')
+    const { app, page, repo, git, click } = await deliveryWindow(t, 'codex')
+    const decisions = await watchDialogs(app)
+    // 基线自带一项失败。两个分支分别新增一项失败，以及改动登记的测试配置把它藏起来。
+    const commit = (files) => {
+      for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(repo, name), text)
+      git('add', '--all')
+      git('commit', '-m', '验证夹具')
+    }
+    commit({
+      'run.sh': 'sh t.sh\n',
+      't.sh':
+        "echo 'test old::a ... FAILED'\ngrep -q good value.txt || echo 'test new::b ... FAILED'\nexit 101\n",
+      'value.txt': 'good\n',
+    })
+    git('checkout', '-b', 'broken')
+    commit({ 'value.txt': 'bad\n' })
+    git('checkout', '-b', 'hidden')
+    commit({ 'run.sh': 'true\n' })
+    git('checkout', 'main')
+    const head = git('rev-parse', 'HEAD')
+
+    await page.getByText('本机服务已连接').waitFor()
+    await narrow(app, page)
+    await page.fill('#name', '项目验证')
+    await click('创建项目')
+    await taskMode(page)
+    const dialog = page.locator('#checksDialog')
+    const button = (name, scope = dialog) => scope.getByRole('button', { name, exact: true })
+    const exact = (text) => new RegExp('^' + text + '$')
+    const item = (name) =>
+      dialog.locator('#checkList .checkItem', { has: page.locator('strong', { hasText: exact(name) }) })
+    const history = (name) =>
+      dialog.locator('#checkRuns .checkRun', {
+        has: page.locator('summary strong', { hasText: exact(name) }),
+      })
+    const shows = (text, scope = dialog) => scope.getByText(text, { exact: true }).first().waitFor()
+    const failed = (hasText) => dialog.locator('#checksError', { hasText }).waitFor()
+    const open = async () => {
+      await page.click('#openPrefs')
+      await page.click('#openChecks')
+      await dialog.waitFor()
+    }
+    const close = async () => {
+      await button('关闭').click()
+      await page.click('#closePrefs')
+    }
+    const save = async () => {
+      await button('保存命令').click()
+      await dialog.locator('#checkForm').waitFor({ state: 'hidden' })
+    }
+    const register = async (name, command, more = {}) => {
+      await button('登记命令').click()
+      await page.fill('#checkName', name)
+      await page.fill('#checkCommand', command)
+      for (const [id, value] of Object.entries(more)) await page.fill(id, value)
+      await save()
+      await item(name).waitFor()
+    }
+    // 运行一条命令，等到预期结论后展开这条记录。
+    const run = async (name, label, ref = '') => {
+      await page.fill('#checkRef', ref)
+      await button('运行', item(name)).click()
+      const record = history(name)
+        .filter({ has: page.locator('summary .tag', { hasText: exact(label) }) })
+        .first()
+      await record.waitFor()
+      if (!(await record.evaluate((node) => node.open))) await record.locator('summary').click()
+      return record
+    }
+    const output = async (record, role, text) => {
+      const step = record.locator('.checkStep', { has: page.getByText(role, { exact: true }) })
+      await button('查看输出', step).click()
+      await step.locator('pre', { hasText: text }).waitFor()
+    }
+
+    // 未绑定仓库时可以登记，不能运行。
+    await open()
+    await shows('还没有绑定项目仓库，绑定后才能运行。')
+    await shows('还没有登记命令。')
+    await shows('还没有运行记录。')
+    await fits(page, '#checksDialog')
+    // 必填项由表单拦下，其余由服务说明原因，表单和已填内容保留。
+    await button('登记命令').click()
+    await button('保存命令').click()
+    assert.equal(await page.locator('#checkName:invalid').count(), 1)
+    await page.fill('#checkName', '通过')
+    await page.fill('#checkCommand', 'curl https://u:p4ss@host.invalid')
+    await button('保存命令').click()
+    await failed('疑似含凭据')
+    await page.fill('#checkCommand', 'cat task.txt')
+    await page.fill('#checkEnv', 'PATH')
+    await button('保存命令').click()
+    await failed('环境变量名无效')
+    await page.fill('#checkEnv', '')
+    await fits(page, '#checksDialog')
+    await save()
+    assert.equal(await page.locator('#checksError').innerText(), '')
+    await item('通过').getByText('第 1 版 · 超时 1800 秒 · 输出上限 256 KiB', { exact: true }).waitFor()
+    assert.equal(await button('运行').count(), 0)
+    await button('项目仓库').click()
+    await click('选择仓库')
+    await page
+      .locator('#repositoryInfo')
+      .getByText('路径 · ' + repo, { exact: true })
+      .waitFor()
+    await page.locator('#repositoryDialog [data-close]').click()
+    await open()
+
+    // 通过、失败、超时、命令不存在，都有真实退出码和输出。
+    let record = await run('通过', '通过')
+    await record.getByText(/通过 · 退出码 0 · /).waitFor()
+    await output(record, '本次提交', '普通文件')
+    await register('失败', 'cat task.txt\nexit 4\necho 不应执行')
+    record = await run('失败', '原有失败')
+    await record.getByText(/失败 · 退出码 4 · /).waitFor()
+    await output(record, '本次提交', /^普通文件$/)
+    await register('超时', 'echo 已开始\nexec sleep 600', { '#checkTimeout': '5' })
+    record = await run('超时', '原有失败')
+    await record.getByText(/超时 · 无退出码 · 信号 15 · /).waitFor()
+    await output(record, '本次提交', '已开始')
+    await register('缺命令', 'e0-no-such-command')
+    record = await run('缺命令', '环境故障')
+    await record.getByText(/命令不存在或无法执行 · 退出码 127 · /).waitFor()
+    await output(record, '本次提交', 'not found')
+
+    // 缺少环境变量、提交不存在时写明原因，不产生通过记录。
+    await register('缺变量', 'true', { '#checkEnv': 'E0_ABSENT_VARIABLE' })
+    record = await run('缺变量', '环境故障')
+    await record.getByText('本机没有环境变量 E0_ABSENT_VARIABLE，未运行命令', { exact: true }).waitFor()
+    await page.fill('#checkRef', 'absent')
+    await button('运行', item('通过')).click()
+    await failed('仓库中没有这个提交或分支')
+
+    // 基线已有的失败标为原有失败，新增的单独列出。
+    await register('对照', 'sh run.sh', { '#checkFiles': 'run.sh' })
+    record = await run('对照', '新增失败', 'broken')
+    for (const text of ['新增失败 1 项', 'new::b', '原有失败 1 项', 'old::a', '基线提交', '本次提交'])
+      await shows(text, record)
+    assert.equal(await record.getByText(/失败 · 退出码 101 · /).count(), 2)
+    // 候选把测试命令改成 true，仍按登记命令运行，用原配置再验并提示，不要求人工批准。
+    record = await run('对照', '交独立复核', 'hidden')
+    for (const text of ['候选改动的测试配置 1 项', 'run.sh', 'new::b', '本次提交，用原测试配置再验'])
+      await shows(text, record)
+    await record.getByText(/通过 · 退出码 0 · /).waitFor()
+    await output(record, '本次提交，用原测试配置再验', 'test new::b ... FAILED')
+    // 不跑基线时只说失败，不猜测新旧。
+    await page.uncheck('#checkBaseline')
+    record = await run('对照', '失败', 'broken')
+    await record.getByText('失败（退出码 101），没有与基线比较', { exact: true }).waitFor()
+    await page.check('#checkBaseline')
+
+    // 运行期间不能再次启动，一次点击停止。
+    await register('停止', 'echo 已开始\nsleep 600')
+    record = await run('停止', '运行中')
+    assert.equal(await button('运行').count(), 0)
+    await button('停止', record).click()
+    record = dialog.locator('#checkRuns .checkRun').first()
+    await record.locator('summary .tag', { hasText: '已取消' }).waitFor()
+    await button('运行', item('停止')).waitFor()
+
+    // 修改另存一版，旧记录仍显示当时的命令。移除后记录保留。
+    await button('修改', item('失败')).click()
+    assert.equal(await page.inputValue('#checkCommand'), 'cat task.txt\nexit 4\necho 不应执行')
+    await page.fill('#checkCommand', 'exit 0')
+    await save()
+    await item('失败')
+      .getByText(/^第 2 版 · /)
+      .waitFor()
+    await run('失败', '通过')
+    await button('修改', item('失败')).click()
+    await button('取消').click()
+    await dialog.locator('#checkForm').waitFor({ state: 'hidden' })
+    await button('移除', item('失败')).click()
+    await item('失败').waitFor({ state: 'detached' })
+    const records = history('失败')
+    await records.filter({ hasText: 'exit 4' }).first().waitFor({ state: 'attached' })
+    await fits(page, '#checksDialog')
+    assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), '出现横向滚动')
+    await close()
+
+    // 重载后从服务读回同样的记录。仓库没有变化，全程没有系统确认框。
+    const count = await records.count()
+    await page.reload()
+    await page.getByText('本机服务已连接').waitFor()
+    await page.locator('#send:enabled').waitFor()
+    await open()
+    await item('对照').waitFor()
+    assert.equal(await records.count(), count)
+    await close()
+    assert.equal(git('rev-parse', 'HEAD'), head)
+    assert.equal(git('status', '--porcelain', '--ignored'), '')
+    assert.equal(git('worktree', 'list', '--porcelain').split('worktree ').length, 2)
+    assert.doesNotMatch(await page.locator('body').innerText(), removed)
+    assert.deepEqual(await decisions(), [])
+  },
+)
+
 for (const provider of ['codex', 'claude']) {
   test('窄窗口讨论中点开始做，直接准备并执行到候选 · ' + provider, { timeout: 90000 }, async (t) => {
     const { app, page, repo, git, baseline, readMain, click } = await deliveryWindow(t, provider)

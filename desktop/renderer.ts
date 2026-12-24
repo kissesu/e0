@@ -141,6 +141,11 @@ type Command =
   | 'bot'
   | 'bindRepository'
   | 'unbindRepository'
+  | 'checks'
+  | 'saveCheck'
+  | 'removeCheck'
+  | 'runCheck'
+  | 'cancelCheck'
   | 'prepareTask'
   | 'reviewTask'
   | 'executeTask'
@@ -1467,6 +1472,7 @@ async function refresh() {
           neural.update()
         }
       } else {
+        if (checksDialog.open && res.feed.some((x) => x.type === 'projectCheck')) void showChecks()
         const affectsFeed = !selected || res.feed.some((x) => x.target === selected)
         const touched = res.feed.map((x) => x.target)
         if (res.reset) readingLog = undefined
@@ -2340,6 +2346,7 @@ function resetExtras() {
   el('usageCanvas').onclick = null
   for (const key of ['usageSummary', 'prefsItems'])
     el(key)?.replaceChildren?.()
+  resetChecks()
 }
 
 type InstallationInfo = {
@@ -2767,6 +2774,276 @@ async function showPreferences() {
   } catch (e) {
     if (ticket === prefsLoad && project === p && panel.open) status.textContent = String(e)
   }
+}
+// 项目验证：登记命令、运行并查看保存的证据。通过与否只看服务记录的退出码。
+type Check = {
+  id: string
+  rev: number
+  name: string
+  command: string
+  timeout: number
+  output: number
+  env: string[]
+  files: string[]
+}
+type CheckStep = {
+  role: string
+  commit: string
+  status: string
+  exit: number | null
+  signal: number | null
+  elapsed: number
+  bytes: number
+  digest: string
+  truncated: number
+  failures: string[]
+  note: string
+}
+type CheckRun = {
+  id: string
+  name: string
+  rev: number
+  command: string
+  base: string
+  head: string
+  result: string
+  detail: {
+    reason?: string
+    new?: string[]
+    existing?: string[]
+    hidden?: string[]
+    config?: string[]
+    note?: string
+  }
+  created: number
+  steps: CheckStep[]
+}
+const checkResults: Record<string, [string, string]> = {
+  running: ['运行中', 'blue'],
+  pass: ['通过', 'green'],
+  review: ['交独立复核', 'amber'],
+  new: ['新增失败', 'amber'],
+  existing: ['原有失败', 'amber'],
+  environment: ['环境故障', 'amber'],
+  failed: ['失败', 'amber'],
+  unknown: ['无法区分', 'amber'],
+  cancelled: ['已取消', ''],
+  interrupted: ['已中断', 'amber'],
+}
+const checkRoles: Record<string, string> = {
+  baseline: '基线提交',
+  candidate: '本次提交',
+  original: '本次提交，用原测试配置再验',
+}
+const checkStates: Record<string, string> = {
+  pass: '通过',
+  fail: '失败',
+  timeout: '超时',
+  missing: '命令不存在或无法执行',
+  cancelled: '已停止',
+}
+const checksDialog = el<HTMLDialogElement>('checksDialog')
+let checksLoad = 0,
+  editingCheck: Check | undefined
+// 未变化的记录沿用原节点，刷新时保留展开状态、已读输出和滚动位置。
+const checkNodes = new Map<string, { key: string; node: HTMLDetailsElement }>()
+function resetChecks() {
+  checksLoad++
+  if (checksDialog.open) checksDialog.close()
+  checkNodes.clear()
+  editingCheck = undefined
+  el('checkForm').hidden = true
+  el('checksError').textContent = ''
+  inp('checkRef').value = ''
+  for (const key of ['checkList', 'checkRuns']) el(key).replaceChildren()
+}
+function checkFailed(e: unknown) {
+  el('checksError').textContent = String(e).split('Error: ').at(-1) ?? '操作未完成'
+}
+async function showChecks() {
+  const p = project,
+    ticket = ++checksLoad
+  try {
+    const view = (await bridge.checks(p)) as { checks: Check[]; bound: boolean; runs: CheckRun[] }
+    if (ticket !== checksLoad || p !== project || !checksDialog.open) return
+    paintChecks(view)
+  } catch (e) {
+    if (ticket === checksLoad && p === project) checkFailed(e)
+  }
+}
+async function checkAction(cmd: 'saveCheck' | 'removeCheck' | 'runCheck' | 'cancelCheck', body: object) {
+  const p = project
+  el('checksError').textContent = ''
+  try {
+    await bridge[cmd](p, body)
+  } catch (e) {
+    if (p === project) checkFailed(e)
+    return false
+  }
+  if (p !== project) return false
+  await showChecks()
+  return true
+}
+function editCheck(check?: Check) {
+  editingCheck = check
+  inp('checkName').value = check?.name ?? ''
+  inp('checkCommand').value = check?.command ?? ''
+  inp('checkTimeout').value = String(check?.timeout ?? 1800)
+  inp('checkOutput').value = String(check?.output ?? 256)
+  inp('checkEnv').value = check?.env.join(' ') ?? ''
+  inp('checkFiles').value = check?.files.join('\n') ?? ''
+  el('checksError').textContent = ''
+  el('checkForm').hidden = false
+  inp('checkName').focus()
+}
+function paintChecks(view: { checks: Check[]; bound: boolean; runs: CheckRun[] }) {
+  const busy = view.runs.some((r) => r.result === 'running')
+  const list = el('checkList')
+  list.replaceChildren()
+  if (!view.bound)
+    list.append(
+      make('p', '还没有绑定项目仓库，绑定后才能运行。'),
+      button('项目仓库', () => {
+        checksDialog.close()
+        if (panel.open) panel.close()
+        openRepository()
+      }),
+    )
+  if (!view.checks.length) list.append(make('p', '还没有登记命令。'))
+  for (const check of view.checks) {
+    const card = make('div', '', 'checkItem')
+    const head = make('div', '', 'row')
+    const run = button(
+      '运行',
+      () =>
+        checkAction('runCheck', {
+          id: check.id,
+          baseline: inp('checkBaseline').checked,
+          ...(inp('checkRef').value.trim() ? { ref: inp('checkRef').value.trim() } : {}),
+        }),
+      'primary',
+    )
+    head.append(
+      make('strong', check.name),
+      make('div', '', 'spacer'),
+      button('修改', () => editCheck(check)),
+      button('移除', () => checkAction('removeCheck', { id: check.id, rev: check.rev }), 'danger'),
+    )
+    if (view.bound && !busy) head.append(run)
+    card.append(
+      head,
+      make('pre', check.command),
+      make(
+        'p',
+        [
+          `第 ${check.rev} 版`,
+          `超时 ${check.timeout} 秒`,
+          `输出上限 ${check.output} KiB`,
+          ...(check.env.length ? ['环境变量 ' + check.env.join('、')] : []),
+          ...(check.files.length ? ['额外测试配置 ' + check.files.join('、')] : []),
+        ].join(' · '),
+      ),
+    )
+    list.append(card)
+  }
+  const nodes = view.runs.map((r) => {
+    const key = JSON.stringify(r),
+      old = checkNodes.get(r.id)
+    if (old?.key === key) return old.node
+    const node = checkRun(r)
+    node.open = old?.node.open ?? r.result === 'running'
+    checkNodes.set(r.id, { key, node })
+    return node
+  })
+  for (const id of checkNodes.keys()) if (!view.runs.some((r) => r.id === id)) checkNodes.delete(id)
+  el('checkRuns').replaceChildren(...(nodes.length ? nodes : [make('p', '还没有运行记录。')]))
+}
+function checkRun(r: CheckRun) {
+  const node = document.createElement('details')
+  node.className = 'checkRun'
+  const [label, tone] = checkResults[r.result] ?? [r.result, '']
+  const summary = make('summary')
+  summary.append(
+    chip(label, tone),
+    make('strong', r.name),
+    make('span', `${new Date(r.created).toLocaleString('zh-CN')} · 提交 ${r.head.slice(0, 10)}`),
+  )
+  node.append(summary, make('pre', r.command))
+  const { reason, note, config = [], existing = [], hidden = [] } = r.detail
+  if (reason) node.append(make('p', reason))
+  if (note) node.append(make('p', note))
+  for (const [title, names] of [
+    ['新增失败', r.detail.new ?? []],
+    ['原有失败', existing],
+    ['只在原配置下出现的失败', hidden],
+    ['候选改动的测试配置', config],
+  ] as const) {
+    if (!names.length) continue
+    const items = make('ul')
+    items.append(...names.map((name) => make('li', name)))
+    node.append(make('p', `${title} ${names.length} 项`), items)
+  }
+  for (const step of r.steps) node.append(checkStep(r, step))
+  if (r.result === 'running')
+    node.append(button('停止', () => checkAction('cancelCheck', { id: r.id }), 'danger'))
+  return node
+}
+function checkStep(r: CheckRun, step: CheckStep) {
+  const p = project,
+    box = make('div', '', 'checkStep')
+  box.append(
+    make('strong', checkRoles[step.role] ?? step.role),
+    make(
+      'p',
+      [
+        '提交 ' + step.commit.slice(0, 10),
+        checkStates[step.status] ?? step.status,
+        step.exit === null ? '无退出码' : '退出码 ' + step.exit,
+        ...(step.signal === null ? [] : ['信号 ' + step.signal]),
+        (step.elapsed / 1000).toFixed(1) + ' 秒',
+        `输出 ${step.bytes} 字节${step.truncated ? '，已截断' : ''}`,
+      ].join(' · '),
+    ),
+    make('p', '完整输出 SHA-256 · ' + step.digest),
+  )
+  if (step.note) box.append(make('p', step.note))
+  const open = button('查看输出', async () => {
+    try {
+      const { output } = (await bridge.checks(p, { run: r.id, role: step.role })) as { output: string }
+      if (p === project) open.replaceWith(make('pre', output || '命令没有输出'))
+    } catch (e) {
+      if (p === project) checkFailed(e)
+    }
+  })
+  box.append(open)
+  return box
+}
+el('openChecks').onclick = () => {
+  if (!project || project === 'global') return
+  el('checkForm').hidden = true
+  el('checksError').textContent = ''
+  checksDialog.showModal()
+  void showChecks()
+}
+el('addCheck').onclick = () => editCheck()
+el('cancelCheckForm').onclick = () => (el('checkForm').hidden = true)
+el('checkForm').onsubmit = async (e) => {
+  e.preventDefault()
+  const saved = await checkAction('saveCheck', {
+    ...(editingCheck ? { id: editingCheck.id, rev: editingCheck.rev } : {}),
+    name: inp('checkName').value,
+    command: inp('checkCommand').value,
+    timeout: Number(inp('checkTimeout').value),
+    output: Number(inp('checkOutput').value),
+    env: inp('checkEnv')
+      .value.split(/[\s,，、]+/)
+      .filter(Boolean),
+    files: inp('checkFiles')
+      .value.split('\n')
+      .map((v) => v.trim())
+      .filter(Boolean),
+  })
+  if (saved) el('checkForm').hidden = true
 }
 el('openPrefs').onclick = () => {
   prefsScope.value = 'project'

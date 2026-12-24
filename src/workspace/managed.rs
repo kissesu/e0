@@ -212,6 +212,8 @@ impl<T: Write + std::os::fd::AsRawFd> Write for Pipe<'_, T> {
 
 impl ManagedTurn<'_> {
     fn check(&self, db: &Db) -> Result<()> {
+        // 先看本人是否已停止，避免暂停后读到的控制状态被当成许可失效。
+        (self.authorize)(db, self)?;
         policy::require(db)?;
         let (rev, paused) = board::control(db, self.project)?;
         if paused
@@ -239,7 +241,7 @@ impl ManagedTurn<'_> {
         ])? {
             return Err("回合或许可已失效".into());
         }
-        (self.authorize)(db, self)
+        Ok(())
     }
 
     // 同一尝试续接时换写者。上一写者须已登记退出，来历不明的凭证不能替换。

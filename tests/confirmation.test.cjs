@@ -290,6 +290,39 @@ test('仓库只由系统目录框选定，页面不能传路径，取消和讨�
   assert.equal(calls.filter((x) => x[0] === 'bindRepository').length, 1)
 })
 
+test('验证命令登记、运行、停止和移除一次提交，不弹许可，限当前项目，拒绝夹带参数', async () => {
+  const { api, calls, dialogs, stream } = harness()
+  const check = { name: '测试', command: 'true', timeout: 60, output: 64, env: [], files: [] }
+  const source = { owner: 'owner' }
+  // 会在本机执行命令的操作附上来源凭证。读取和停止不需要，随时可用。
+  const steps = [
+    ['saveCheck', check, source],
+    ['saveCheck', { ...check, id: 'c', rev: 1 }, source],
+    ['checks', {}],
+    ['runCheck', { id: 'c', baseline: true, ref: 'main' }, source],
+    ['cancelCheck', { id: 'r' }],
+    ['removeCheck', { id: 'c', rev: 2 }, source],
+  ]
+  for (const [cmd, body, owner] of steps) {
+    await assert.rejects(api[cmd]('other', body), /选择项目/)
+    if (owner)
+      for (const extra of [{ owner: 'owner' }, { path: '/越界' }, { result: 'pass' }])
+        await assert.rejects(api[cmd]('p', { ...body, ...extra }), /参数无效/)
+    assert.equal((await api[cmd]('p', body, cmd)).receipt, 'ok')
+    assert.deepEqual(structuredClone(calls.splice(0)), [
+      [cmd, 'p', body, cmd, ...(owner ? [owner] : [])],
+    ])
+  }
+  // 连点只运行一次。
+  const release = hold(stream)
+  const runs = ['one', 'two'].map((request) => api.runCheck('p', { id: 'c', baseline: true }, request))
+  await nextTurn()
+  release()
+  for (const run of runs) assert.equal((await run).receipt, 'ok')
+  assert.equal(calls.length, 1)
+  assert.equal(dialogs.length, 0)
+})
+
 test('工作树操作禁止页面指定写入位置或跨项目提交，讨论、开始、重试和恢复都一次提交', async () => {
   const { api, calls, dialogs } = harness()
   await assert.rejects(api.prepareTask('p', { id: 't', rev: 1, path: '/越界' }), /参数无效/)

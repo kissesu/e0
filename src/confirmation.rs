@@ -4,12 +4,13 @@ use super::*;
 pub const SOURCE: &str = "来源窗口无效，请回到 e0 窗口重新操作";
 const STALE: &str = "任务修订已变化，请刷新后重试";
 
-// 这些命令会派发模型、改动仓库绑定或撤回记录，只接受主进程持有的来源凭证。
+// 这些命令会派发模型、登记或运行本机命令、改动仓库绑定或撤回记录，只接受主进程持有的来源凭证。
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
         "reviewTask" | "executeTask" | "bindRepository" | "unbindRepository" | "prepareTask"
         | "retryCleanup" | "reopen" | "forget" | "lesson" | "correct" | "ask"
-        | "reviseQuestion" | "discuss" | "discussionTask" => true,
+        | "reviseQuestion" | "discuss" | "discussionTask" | "saveCheck" | "removeCheck"
+        | "runCheck" => true,
         "pause" => b["enabled"] == false,
         _ => false,
     }
@@ -46,8 +47,10 @@ pub fn check(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V
             workspace::repository::idle(db, p)?;
             return Ok(None);
         }
-        // 讨论和转为任务由各自的登记过程核对回复与任务状态。
-        "discuss" | "discussionTask" => return Ok(None),
+        // 讨论、转为任务和验证命令由各自的登记过程核对。
+        "discuss" | "discussionTask" | "saveCheck" | "removeCheck" | "runCheck" => {
+            return Ok(None);
+        }
         "lesson" => return experience::check(db, p, b).map(|()| None),
         "forget" | "correct" => return memory::check(db, p, cmd, b).map(|()| None),
         _ => {}

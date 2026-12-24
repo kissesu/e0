@@ -250,15 +250,20 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     let owned = root.join(&j.a);
     let worker = owned.join("worker");
     let repo = &j.repository;
+    // 本人停止不等于归属不明。只在没有执行进程时直接返回，执行期间由回合先确认进程全部退出。
+    // Git 无法确认退出、写者不符等仍按原样上报并隔离。
+    let active = || j.ensure_active().map_err(|e| Stopped(e.to_string()));
     let check = |db: &Db| -> Result<()> {
-        j.ensure_active()?;
+        active()?;
         if workspace::free(root)? < FLOOR + COST {
             return Err(workspace::SPACE.into());
         }
-        if !permits_effect(db, j)?
-            || binding(db, j)?["digest"] != v["digest"]
-            || workspace::creation_for(&owned, &["", "owner", "worker", "worker/.git"])?
-                != j.creation
+        if !permits_effect(db, j)? || binding(db, j)?["digest"] != v["digest"] {
+            // 停止标志先于控制记录生效。上面核对之后才停止的，在这里认出，不当成授权失效。
+            active()?;
+            return Err("授权失效".into());
+        }
+        if workspace::creation_for(&owned, &["", "owner", "worker", "worker/.git"])? != j.creation
             || fs::read_to_string(owned.join("owner"))? != j.a
         {
             return Err("授权失效".into());

@@ -765,3 +765,160 @@ test('订阅等待显示本地恢复时间，核验携带原请求，旧项目�
     ['p', { id: 'a' }],
   ])
 })
+
+// 只替换页面节点，登记表单、运行按钮和记录展开均走真实界面代码。
+function checksPage(bridge) {
+  const run = page(bridge)
+  run(`
+ project='p'
+ data={bots:[],feed:[]}
+ const node=tag=>({tag,children:[],append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},
+  replaceWith(v){Object.assign(this,v)},focus(){},showModal(){this.open=true},close(){this.open=false}})
+ document.createElement=node
+ for(const id of ['checksDialog','checkList','checkRuns','checkForm','checksError','checkName'])Object.assign(el(id),node(id))
+ for(const id of ['checkRef','checkName','checkCommand','checkTimeout','checkOutput','checkEnv','checkFiles'])el(id).value=''
+ inp('checkBaseline').checked=true
+ const texts=n=>[n.textContent??'',...(n.children??[]).map(texts)].filter(Boolean).join('|')
+ const find=(n,text)=>n.textContent===text?n:(n.children??[]).map(c=>find(c,text)).find(Boolean)
+ `)
+  return run
+}
+const checkView = (runs) => ({
+  bound: true,
+  checks: [
+    {
+      id: 'c',
+      rev: 2,
+      name: '单元测试',
+      command: 'run',
+      timeout: 60,
+      output: 64,
+      env: ['CI'],
+      files: [],
+    },
+  ],
+  runs,
+})
+const step = (role, status, exit, more = {}) => ({
+  role,
+  commit: role === 'baseline' ? 'b'.repeat(40) : 'a'.repeat(40),
+  status,
+  exit,
+  signal: null,
+  elapsed: 1500,
+  bytes: 12,
+  digest: 'd'.repeat(64),
+  truncated: 0,
+  failures: [],
+  note: '',
+  ...more,
+})
+const record = (id, result, steps, detail = {}) => ({
+  id,
+  name: '单元测试',
+  rev: 2,
+  command: 'run',
+  base: 'b'.repeat(40),
+  head: 'a'.repeat(40),
+  result,
+  detail,
+  created: 1,
+  steps,
+})
+test('验证记录展开后显示真实退出码和输出，原有失败与新增失败分列', async () => {
+  const reads = []
+  const view = checkView([
+    record('1', 'pass', [step('candidate', 'pass', 0)], { reason: '通过' }),
+    record('2', 'new', [step('baseline', 'fail', 1), step('candidate', 'fail', 1, { truncated: 1 })], {
+      reason: '新增失败 1 项，原有失败 1 项',
+      new: ['tests::fresh'],
+      existing: ['tests::old'],
+    }),
+    record('3', 'existing', [step('candidate', 'timeout', null, { signal: 9 })], { existing: [] }),
+    record('4', 'environment', [step('candidate', 'missing', 127)]),
+    record('5', 'review', [step('candidate', 'fail', 1), step('original', 'fail', 4)], {
+      new: ['tests::skipped'],
+      existing: ['tests::old'],
+      hidden: ['tests::skipped'],
+      config: ['package.json'],
+    }),
+  ])
+  const run = checksPage({
+    checks: async (p, body = {}) => {
+      reads.push([p, structuredClone(body)])
+      return body.run ? { output: '第一行\n<b>原文</b>' } : view
+    },
+  })
+  await run("el('checksDialog').open=true;showChecks()")
+  const lines = run("el('checkRuns').children.map(texts)")
+  assert.match(lines[0], /^通过\|.*退出码 0 · 1\.5 秒/s)
+  assert.match(lines[1], /^新增失败\|/)
+  assert.match(lines[1], /新增失败 1 项\|tests::fresh\|原有失败 1 项\|tests::old/)
+  assert.match(lines[1], /基线提交\|提交 bbbbbbbbbb · 失败 · 退出码 1/)
+  assert.match(lines[1], /已截断/)
+  assert.match(lines[2], /^原有失败\|.*超时 · 无退出码 · 信号 9/s)
+  assert.match(lines[3], /^环境故障\|.*命令不存在或无法执行 · 退出码 127/s)
+  assert.match(lines[4], /^交独立复核\|.*package\.json.*用原测试配置再验\|.*退出码 4/s)
+  assert.match(lines[4], /新增失败 1 项\|tests::skipped\|原有失败 1 项\|tests::old/)
+  assert.match(lines[4], /只在原配置下出现的失败 1 项\|tests::skipped/)
+  // 输出只在展开时读取，按纯文本显示。刷新后未变化的记录保留展开内容。
+  assert.equal(reads.length, 1)
+  await run("find(el('checkRuns').children[0],'查看输出').onclick()")
+  assert.deepEqual(reads[1], ['p', { run: '1', role: 'candidate' }])
+  assert.match(run("texts(el('checkRuns').children[0])"), /第一行\n<b>原文<\/b>/)
+  view.runs[1].detail.note = '变化'
+  await run("var kept=el('checkRuns').children[0];el('checkRuns').children[1].open=true;showChecks()")
+  assert.equal(run("el('checkRuns').children[0]===kept"), true)
+  assert.equal(run("el('checkRuns').children[1].open"), true)
+  assert.match(run("texts(el('checkRuns').children[1])"), /变化/)
+})
+test('验证命令按填写内容登记和运行，运行中只留停止，切换项目后清空', async () => {
+  const calls = []
+  let runs = [],
+    failure
+  const send = (cmd) => async (p, body) => {
+    calls.push([cmd, p, structuredClone(body)])
+    if (failure) throw Error(failure)
+  }
+  const run = checksPage({
+    checks: async () => checkView(runs),
+    ...Object.fromEntries(['saveCheck', 'runCheck', 'cancelCheck'].map((cmd) => [cmd, send(cmd)])),
+  })
+  run("el('checksDialog').open=true;el('addCheck').onclick()")
+  assert.equal(run("el('checkForm').hidden"), false)
+  run(`inp('checkName').value='构建';inp('checkCommand').value='make\\nmake test'
+ inp('checkEnv').value='CI，TOKEN_NAME  LANG';inp('checkFiles').value='ci/run.sh\\n\\n'`)
+  const submit = "el('checkForm').onsubmit({preventDefault(){}})"
+  failure = '超时须为 1 至 7200 秒'
+  await run(submit)
+  assert.equal(run("el('checksError').textContent"), failure)
+  assert.equal(run("el('checkForm').hidden"), false)
+  failure = undefined
+  await run(submit)
+  assert.equal(run("el('checkForm').hidden"), true)
+  assert.deepEqual(calls[1], [
+    'saveCheck',
+    'p',
+    {
+      name: '构建',
+      command: 'make\nmake test',
+      timeout: 1800,
+      output: 256,
+      env: ['CI', 'TOKEN_NAME', 'LANG'],
+      files: ['ci/run.sh'],
+    },
+  ])
+  run("inp('checkRef').value=' feature '")
+  await run("find(el('checkList'),'运行').onclick()")
+  assert.deepEqual(calls[2], ['runCheck', 'p', { id: 'c', baseline: true, ref: 'feature' }])
+  runs = [record('r', 'running', [])]
+  await run('showChecks()')
+  assert.equal(run("find(el('checkList'),'运行')"), undefined)
+  await run("find(el('checkRuns'),'停止').onclick()")
+  assert.deepEqual(calls[3], ['cancelCheck', 'p', { id: 'r' }])
+  const late = run('showChecks()')
+  run("project='q';resetChecks()")
+  await late
+  assert.equal(run("el('checksDialog').open"), false)
+  assert.equal(run("el('checkRuns').children.length+el('checkList').children.length"), 0)
+})

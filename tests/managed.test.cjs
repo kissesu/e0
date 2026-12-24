@@ -119,7 +119,9 @@ for (const provider of ['codex', 'claude'])
       .map((line) => JSON.parse(line))
       .find((e) => e.target?.name === 'e0d' && e.executable).executable
     {
-      const dir = temp()
+      // 正式服务总有用户目录，两家夹具都须在同样的环境下应答。
+      const dir = temp(),
+        home = temp()
       try {
         fixture(dir, provider)
         const results = execFileSync(
@@ -130,6 +132,7 @@ for (const provider of ['codex', 'claude'])
             stdio: ['ignore', 'pipe', 'inherit'],
             env: {
               PATH: dir,
+              HOME: home,
               TMPDIR: require('node:os').tmpdir(),
               E0_TEST_PROVIDER: provider,
               [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']:
@@ -140,7 +143,7 @@ for (const provider of ['codex', 'claude'])
         process.stdout.write(results)
         checkManagedResults(results)
       } finally {
-        fs.rmSync(dir, { recursive: true, force: true })
+        for (const f of [dir, home]) fs.rmSync(f, { recursive: true, force: true })
       }
     }
   })

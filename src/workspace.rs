@@ -12,8 +12,34 @@ impl std::fmt::Display for Uncertain {
 }
 impl std::error::Error for Uncertain {}
 
+// Git 正常结束并以退出码回答失败。只有这种结果能说明仓库的状态。
+#[derive(Debug)]
+struct Refused(String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Git {} 未成功，已保留现场", self.0)
+    }
+}
+impl std::error::Error for Refused {}
+// Git 回答失败时换成可操作的说明。超时、无法确认退出等结果与仓库状态无关，原样上报。
+pub(crate) fn explain(e: Box<dyn std::error::Error>, text: &str) -> Box<dyn std::error::Error> {
+    if e.is::<Refused>() { text.into() } else { e }
+}
+// 用退出码回答是或否的命令。没有得到回答时上报，不当作否。
+pub(crate) fn answers(dir: &Path, args: &[&str]) -> Result<bool> {
+    match git(dir, args) {
+        Ok(_) => Ok(true),
+        Err(e) if e.is::<Refused>() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
-thread_local! { pub(super) static GIT_CALLS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
+thread_local! {
+    pub(super) static GIT_CALLS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    // 指定的 Git 子命令返回无法确认，用来核对各处是否原样上报。
+    pub(crate) static GIT_UNSURE: std::cell::Cell<&'static str> = const {std::cell::Cell::new("")};
+}
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_within(dir, args, Duration::from_secs(10))
 }
@@ -25,6 +51,10 @@ pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<S
 pub(crate) fn git_raw(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
     #[cfg(test)]
     GIT_CALLS.set(GIT_CALLS.get() + 1);
+    #[cfg(test)]
+    if args.contains(&GIT_UNSURE.get()) {
+        return Err(Uncertain("无法确认进程组退出，已保留现场").into());
+    }
     let mut child = Command::new("/usr/bin/git")
         .process_group(0)
         .env_clear()
@@ -81,30 +111,39 @@ pub(crate) fn git_raw(dir: &Path, args: &[&str], limit: Duration) -> Result<Stri
         }
         thread::sleep(Duration::from_millis(8));
     };
-    confirm_group_exit(|| {
-        // 只探测本次创建的组，不向可能复用的 PID 发送终止信号。
-        if unsafe { libc::kill(-group, 0) } == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
-    })?;
+    confirm_group_exit(GROUP_EXIT, || probe_group(group))?;
     let raw = output.join().map_err(|_| "读取 Git 输出失败")??;
     if !status.success() {
-        return Err(format!("Git {} 未成功，已保留现场", args[0]).into());
+        return Err(Refused(args[0].to_owned()).into());
     }
     Ok(String::from_utf8(raw)?)
 }
-fn confirm_group_exit(mut probe: impl FnMut() -> std::io::Result<()>) -> Result<()> {
-    // 主进程回收后，辅助进程可能仍在退出。仅组仍存在时短暂等待。
-    for attempt in 0..=25 {
-        match probe() {
-            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
-            Ok(()) if attempt < 25 => thread::sleep(Duration::from_millis(8)),
-            _ => break,
+// 只有 ESRCH 才算退出。组仍存在和 EPERM 都在时限内继续探测，到时仍不能确认就如实上报。
+// 单独实验中，组内进程刚退出时 macOS 会短暂返回 EPERM，随后变为 ESRCH，高负载下最长约 117 毫秒。
+// 最可能的原因是进程已退出但尚未被系统回收，没有直接证据。时限留出十余倍余量，组已退出时不等待。
+pub(crate) const GROUP_EXIT: Duration = Duration::from_secs(2);
+pub(crate) fn confirm_group_exit(
+    limit: Duration,
+    mut probe: impl FnMut() -> std::io::Result<()>,
+) -> Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        match probe().map_err(|e| e.raw_os_error()) {
+            Err(Some(libc::ESRCH)) => return Ok(()),
+            Ok(()) | Err(Some(libc::EPERM)) if start.elapsed() < limit => {
+                thread::sleep(Duration::from_millis(8));
+            }
+            _ => return Err(Uncertain("无法确认进程组退出，已保留现场").into()),
         }
     }
-    Err(Uncertain("无法确认 Git 进程组退出").into())
+}
+// 只探测本次创建的组，不发送终止信号，因此不影响可能复用的 PID。
+pub(crate) fn probe_group(group: i32) -> std::io::Result<()> {
+    if unsafe { libc::kill(-group, 0) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 pub(crate) fn clean(dir: &Path) -> Result<()> {
@@ -245,7 +284,7 @@ fn recheck(root: &Path, db: &Db, j: &flow::Job) -> Result<()> {
         let repo = Path::new(field(&binding, "path", 1024)?);
         if repository::exclusive(root, field(&binding, "path", 1024)?)? != binding
             || fs::read_to_string(owned.join("proof"))? != target
-            || git(repo, &["merge-base", "--is-ancestor", &target, "HEAD"]).is_err()
+            || !answers(repo, &["merge-base", "--is-ancestor", &target, "HEAD"])?
         {
             return Err("前置交付已偏离主线".into());
         }
@@ -303,26 +342,66 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
 
 #[test]
 fn i2_group_exit() -> Result<()> {
-    let mut probes = 0;
-    confirm_group_exit(|| {
-        probes += 1;
-        if probes < 3 {
-            Ok(())
-        } else {
-            Err(std::io::Error::from_raw_os_error(libc::ESRCH))
-        }
-    })?;
-    assert_eq!(probes, 3);
-    assert!(confirm_group_exit(|| Ok(())).unwrap_err().is::<Uncertain>());
-    let mut denied = 0;
-    assert!(
-        confirm_group_exit(|| {
-            denied += 1;
-            Err(std::io::Error::from_raw_os_error(libc::EPERM))
+    let denied = || std::io::Error::from_raw_os_error(libc::EPERM);
+    let gone = || std::io::Error::from_raw_os_error(libc::ESRCH);
+    // 组仍存在和短暂的 EPERM 都继续等待，直到系统明确回答组已不存在。
+    for early in [Ok(()), Err(libc::EPERM)] {
+        let mut probes = 0;
+        confirm_group_exit(GROUP_EXIT, || {
+            probes += 1;
+            if probes < 20 {
+                early.map_err(std::io::Error::from_raw_os_error)
+            } else {
+                Err(gone())
+            }
+        })?;
+        assert_eq!(probes, 20);
+    }
+    // 到时仍未确认就上报，不当作已退出。
+    let limit = Duration::from_millis(60);
+    for lasting in [Ok(()), Err(libc::EPERM)] {
+        let mut probes = 0;
+        let start = std::time::Instant::now();
+        let error = confirm_group_exit(limit, || {
+            probes += 1;
+            lasting.map_err(std::io::Error::from_raw_os_error)
         })
-        .unwrap_err()
-        .is::<Uncertain>()
+        .unwrap_err();
+        assert!(error.is::<Uncertain>());
+        assert!(probes > 1 && start.elapsed() >= limit);
+    }
+    // 其他错误不属于上述情况，立即上报。
+    let mut probes = 0;
+    let error = confirm_group_exit(GROUP_EXIT, || {
+        probes += 1;
+        Err(std::io::Error::from_raw_os_error(libc::EINVAL))
+    })
+    .unwrap_err();
+    assert!(error.is::<Uncertain>() && probes == 1);
+    // 出现 EPERM 后组又可见，仍要等到 ESRCH。
+    let mut answers = [Err(denied()), Ok(()), Err(denied()), Err(gone())].into_iter();
+    confirm_group_exit(GROUP_EXIT, || answers.next().unwrap())?;
+    assert!(answers.next().is_none());
+    Ok(())
+}
+
+// 真实的进程组：主进程先回收，组内另一个进程晚些才退出。
+#[test]
+fn group_exit_waits_for_the_last_member() -> Result<()> {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "/bin/sleep 2 & exit 0"])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .spawn()?;
+    let group = child.id() as i32;
+    child.wait()?;
+    assert!(
+        confirm_group_exit(Duration::from_millis(20), || probe_group(group))
+            .unwrap_err()
+            .is::<Uncertain>()
     );
-    assert_eq!(denied, 1);
+    confirm_group_exit(Duration::from_secs(20), || probe_group(group))?;
+    let error = probe_group(group).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
     Ok(())
 }
