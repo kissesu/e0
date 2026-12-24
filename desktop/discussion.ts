@@ -1,4 +1,4 @@
-// 项目讨论面板：多轮对话、附件、模型选择。对话本身由主进程的 talk 模块执行。
+// 项目讨论面板：多轮对话、附件、模型选择。对话由本机服务执行，页面只读取和显示。
 type ChatProvider = 'claude' | 'codex'
 type ChatAttachment = { id: string; name: string; type: string; file: string; size: number }
 type ChatMessage = {
@@ -13,20 +13,24 @@ type ChatMessage = {
   error?: string
   activity?: string[]
   stopped?: boolean
+  // 本轮改用新会话等情况的说明。
+  notice?: string
+  task?: { id: string; n: number; stage: string; start: number }
 }
 type ChatView = {
   provider: ChatProvider
   model: string
   messages: ChatMessage[]
   running: string | null
+  notices: string[]
 }
 type ChatModels = Record<ChatProvider, { id: string; name: string }[]>
 type ChatEvent = {
-  project: string
-  kind: 'delta' | 'activity' | 'done' | 'usage'
-  id?: string
-  text?: string
-  message?: ChatMessage
+  // 服务重启时不带项目，当前讨论需要重新读取。
+  project?: string
+  kind: 'update' | 'usage' | 'reload'
+  message?: ChatMessage | null
+  running?: string | null
 }
 type PendingFile = { name: string; type: string; data: string; url: string; size: number }
 
@@ -42,6 +46,9 @@ let talk: ChatView | undefined
 let chatFor = ''
 let chatModels: ChatModels | undefined
 let pendingFiles: PendingFile[] = []
+// 最近一次更新。发送或整段读取还没返回时，更新可能先到，返回后补上。
+let sending = false
+let newest: ChatEvent | undefined
 const mediaCache = new Map<string, Promise<string>>()
 
 async function openDiscussion() {
@@ -54,17 +61,32 @@ async function openDiscussion() {
 async function loadChat(force = false) {
   const p = project
   if (!p) return
+  // 模型列表可能较慢，不挡住对话。没有读到 Codex 时下次再试。
+  if (!chatModels?.codex.length)
+    void (chatBridge.call('models', 'global') as Promise<ChatModels>)
+      .then((models) => {
+        chatModels = models
+        paintModelPicker()
+      })
+      .catch(() => {})
   if (force || chatFor !== p || !talk) {
-    const [view, models] = await Promise.all([
-      chatBridge.call('load', p) as Promise<ChatView>,
-      chatModels ? Promise.resolve(chatModels) : (chatBridge.call('models', 'global') as Promise<ChatModels>),
-    ])
+    const seen = newest
+    const view = (await chatBridge.call('load', p)) as ChatView
     if (p !== project) return
     talk = view
     chatFor = p
-    chatModels = models
+    if (newest !== seen) mergeReply(newest)
   }
   paintChat()
+}
+function mergeReply(e: ChatEvent | undefined) {
+  const m = e?.message
+  if (!talk || !m || e.project !== chatFor) return false
+  const i = talk.messages.findIndex((x) => x.id === m.id)
+  if (i < 0) return false
+  talk.messages[i] = m
+  talk.running = e.running ?? null
+  return true
 }
 function modelLabel(provider: ChatProvider, id: string) {
   const found = chatModels?.[provider].find((m) => m.id === id)
@@ -104,6 +126,7 @@ function paintChat() {
   paintModelPicker()
   const log = el('chatLog')
   log.replaceChildren()
+  for (const text of talk.notices) log.append(make('div', text, 'msgNotice'))
   if (!talk.messages.length) {
     const empty = make('div', '', 'chatEmpty')
     const hint = make('p', repositoryHint())
@@ -112,8 +135,72 @@ function paintChat() {
     log.append(empty)
   }
   for (const m of talk.messages) log.append(messageNode(m))
-  el('chatStop').hidden = !talk.running
+  paintStop()
   log.scrollTop = log.scrollHeight
+}
+function paintStop() {
+  el('chatStop').hidden = mode() !== 'note' || !talk?.running
+}
+function replaceMessage(m: ChatMessage) {
+  const node = el('chatLog').querySelector<HTMLElement>(`[data-id="${m.id}"]`)
+  if (!node) return
+  const next = messageNode(m)
+  // 展开的读取记录在更新后保持展开。
+  if (node.querySelector('details')?.open) next.querySelector('details')?.setAttribute('open', '')
+  node.replaceWith(next)
+}
+// 最近一条回复可以转为任务。已经转换的回复始终能打开对应任务。
+function taskActions(m: ChatMessage) {
+  const row = make('div', '', 'msgActions')
+  if (m.role !== 'assistant' || talk?.running === m.id) return row
+  const stage = (m.task && tasks.get(m.task.id)?.stage) ?? m.task?.stage
+  if (m.task) {
+    const { id, n } = m.task
+    const open = async () => {
+      const t = tasks.get(id)
+      if (t) await openCard(t)
+      else toast('任务尚未显示，请稍后再试')
+    }
+    row.append(button('查看任务 ' + numberOf(n), open))
+  } else if (m.id === talk?.messages.at(-1)?.id && m.text.trim() && !m.error)
+    row.append(button('转为任务', () => convertReply(m, false)))
+  else return row
+  if (!m.task || (stage === 'ready' && !m.task.start))
+    row.append(button('开始做', () => convertReply(m, true), 'primary'))
+  row.dataset.stage = stage ?? ''
+  return row
+}
+// 点击即生成任务。「开始做」随后由本机服务准备工作树并执行，不再确认。
+async function convertReply(m: ChatMessage, start: boolean) {
+  const p = chatFor
+  const made = (await chatBridge.call('task', p, { id: m.id, start })) as {
+    id: string
+    n: number
+    reason?: string | null
+  }
+  if (p !== project) return
+  await refresh()
+  if (p !== project || !talk || chatFor !== p) return
+  // 等待期间可能已经收到新的内容，按编号更新当前这一条。
+  const now = talk.messages.find((x) => x.id === m.id)
+  if (now) {
+    now.task = { id: made.id, n: made.n, stage: 'ready', start: Number(start && !made.reason) }
+    replaceMessage(now)
+  }
+  const name = numberOf(made.n)
+  if (!start) toast('已转为任务 ' + name)
+  else if (made.reason) toast(name + ' 尚未开始 · ' + made.reason)
+  else toast(name + ' 已开始，正在准备工作树')
+}
+// 任务阶段变化后，讨论里的按钮随之更新。
+function paintTaskActions() {
+  if (!talk || chatFor !== project) return
+  for (const m of talk.messages) {
+    if (!m.task) continue
+    const row = el('chatLog').querySelector<HTMLElement>(`[data-id="${m.id}"] .msgActions`)
+    const next = taskActions(m)
+    if (row && row.dataset.stage !== next.dataset.stage) row.replaceWith(next)
+  }
 }
 function messageNode(m: ChatMessage) {
   const node = make('div', '', 'msg ' + m.role)
@@ -136,12 +223,15 @@ function messageNode(m: ChatMessage) {
       node.insertBefore(steps, body)
     }
     if (live && !m.text) body.append(make('span', '正在思考…', 'thinking'))
+    if (m.notice) node.prepend(make('div', m.notice, 'msgNotice'))
     const meta = make('div', '', 'msgMeta')
     const parts = [modelLabel(m.provider ?? 'claude', m.model ?? '')]
     if (m.stopped) parts.push('已停止')
     meta.textContent = parts.filter(Boolean).join(' · ')
     if (m.error) node.append(chatFailure(m))
     if (!live) node.append(meta)
+    const actions = taskActions(m)
+    if (actions.childElementCount) node.append(actions)
   }
   return node
 }
@@ -164,7 +254,12 @@ function attachmentNode(a: ChatAttachment) {
       url = chatBridge.call('media', chatFor, { file: a.file }) as Promise<string>
       mediaCache.set(a.file, url)
     }
-    url.then((src) => (img.src = src)).catch(() => (img.alt = a.name + '（已丢失）'))
+    url
+      .then((src) => (img.src = src))
+      .catch(() => {
+        mediaCache.delete(a.file)
+        img.alt = a.name + '（无法读取）'
+      })
     return img
   }
   return make('span', '📄 ' + a.name, 'fileChip')
@@ -271,45 +366,47 @@ async function sendChat(text: string) {
   }
   if (!text.trim() && !pendingFiles.length) return false
   const files = pendingFiles
-  const { user, reply } = (await chatBridge.call('send', p, {
-    text,
-    attachments: files.map(({ name, type, data }) => ({ name, type, data })),
-    context: projectContext(),
-  })) as { user: ChatMessage; reply: ChatMessage }
-  if (p !== project) return true
+  sending = true
+  let sent: { user: ChatMessage; reply: ChatMessage }
+  try {
+    sent = (await chatBridge.call('send', p, {
+      text,
+      attachments: files.map(({ name, type, data }) => ({ name, type, data })),
+      context: projectContext(),
+    })) as typeof sent
+  } catch (e) {
+    // 请求可能已经登记，以服务保存的对话为准。
+    if (p === project) await loadChat(true).catch(() => {})
+    throw e
+  } finally {
+    sending = false
+  }
+  if (p !== project || !talk) return true
   pendingFiles = []
   paintFiles()
+  const { user, reply } = sent
+  // 发送期间重新读取过对话时，这两条可能已经在列。
+  talk.messages = talk.messages.filter((m) => m.id !== user.id && m.id !== reply.id)
   talk.messages.push(user, reply)
-  talk.running = reply.error ? null : reply.id
+  talk.running = reply.id
+  mergeReply(newest)
   if (el('desk').dataset.pane !== 'chat') await neural.discuss()
   else paintChat()
   return true
 }
 chatBridge.onEvent((e) => {
-  if (e.kind === 'usage') {
-    if (e.project === project) void paintUsage()
-    return
-  }
-  if (!talk || e.project !== chatFor) return
-  if (e.kind === 'done' && e.message) {
-    const i = talk.messages.findIndex((m) => m.id === e.message!.id)
-    if (i >= 0) talk.messages[i] = e.message
-    if (talk.running === e.message.id) talk.running = null
-    const node = el('chatLog').querySelector<HTMLElement>(`[data-id="${e.message.id}"]`)
-    node?.replaceWith(messageNode(e.message))
-    el('chatStop').hidden = !talk.running
-    scrollChat(true)
-    return
-  }
-  const m = talk.messages.find((x) => x.id === e.id)
-  if (!m || !e.text) return
-  if (e.kind === 'delta') m.text += e.text
-  else m.activity = [...(m.activity ?? []), e.text]
-  const node = el('chatLog').querySelector<HTMLElement>(`[data-id="${m.id}"]`)
-  if (!node) return
+  if (e.kind !== 'update' && (!e.project || e.project === project)) void paintUsage().catch(() => {})
+  if (e.kind === 'usage') return
+  if (e.kind === 'update' && e.project === project) newest = e
+  if (!talk || chatFor !== project || (e.project && e.project !== chatFor)) return
+  if (e.kind === 'reload') return void loadChat(true).catch(() => {})
+  if (!e.message) return
   const near = isNearBottom()
-  node.replaceWith(messageNode(m))
-  scrollChat(near)
+  if (mergeReply(e)) {
+    replaceMessage(e.message)
+    paintStop()
+    scrollChat(near)
+  } else if (!sending) void loadChat(true).catch(() => {})
 })
 function isNearBottom() {
   const log = el('chatLog')

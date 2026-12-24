@@ -9,7 +9,7 @@ pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
         "reviewTask" | "executeTask" | "bindRepository" | "unbindRepository" | "prepareTask"
         | "retryCleanup" | "reopen" | "forget" | "lesson" | "correct" | "ask"
-        | "reviseQuestion" => true,
+        | "reviseQuestion" | "discuss" | "discussionTask" => true,
         "pause" => b["enabled"] == false,
         _ => false,
     }
@@ -46,6 +46,8 @@ pub fn check(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V
             workspace::repository::idle(db, p)?;
             return Ok(None);
         }
+        // 讨论和转为任务由各自的登记过程核对回复与任务状态。
+        "discuss" | "discussionTask" => return Ok(None),
         "lesson" => return experience::check(db, p, b).map(|()| None),
         "forget" | "correct" => return memory::check(db, p, cmd, b).map(|()| None),
         _ => {}

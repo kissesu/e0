@@ -1,8 +1,9 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
+const { source: discussion } = require('./discussion.cjs')
 
-// 服务的 PATH 只含夹具，不含 node、用户安装的供应商程序或项目命令。
+// 服务的 PATH 只含夹具，不含 node、用户安装的供应商程序或项目命令。项目讨论的请求交给讨论替身。
 function fixture(dir, provider) {
   if (provider === 'codex') {
     const pin = require('node:crypto')
@@ -18,6 +19,10 @@ function fixture(dir, provider) {
     path.join(dir, provider),
     `#!${python} -I
 import json, os, re, subprocess, sys, time
+${discussion}
+if discussing():
+    discuss()
+    sys.exit()
 def answer(prompt):
     if not model.startswith('review-'):
         assert prompt=='合成输入'

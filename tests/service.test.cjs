@@ -79,6 +79,74 @@ test('隔离负载下测量读写和暂停确认，暂停后不新增执行', as
   await c.close()
 })
 
+test('项目讨论经服务收发：长正文、变更提示、停止、强制退出后续聊', { timeout: 60000 }, async (t) => {
+  const { tools, calls } = require('./discussion.cjs')
+  const dir = temp(),
+    state = temp()
+  t.after(() => {
+    for (const f of [dir, state]) fs.rmSync(f, { recursive: true, force: true })
+  })
+  const hold = path.join(state, 'hold')
+  const programs = tools(path.join(state, 'tools'), ['codex'])
+  const first = await start(t, dir, programs)
+  let hints = ''
+  first.child.stdout.on('data', (chunk) => (hints += chunk))
+  const p = await first.project()
+  const { codex } = await first.run('discussionModels', {}, undefined, 'global')
+  assert.deepEqual(
+    codex.map((m) => m.id),
+    ['gpt-fixture', 'fixture'],
+  )
+  await first.run('discussionModel', { provider: 'codex', model: 'fixture' })
+  const reply = async (c, pred) => {
+    for (;;) {
+      const view = await c.run('discussionReply')
+      if (pred(view)) return view.message
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
+  const ended = (c) => reply(c, (view) => !view.running)
+  const half = (c) => reply(c, (view) => view.message?.text === '最终')
+
+  // 正文和项目状态都取上限，仍在一次请求之内。
+  const long = '汉'.repeat(50000)
+  await first.run('discuss', { text: long, context: '状'.repeat(8000) })
+  assert.equal((await ended(first)).text, '最终回复')
+  assert.equal(calls(state).at(-1).text, long)
+  assert.ok(hints.split('\n').includes(JSON.stringify({ discussion: [p] })))
+  assert.ok(!hints.includes('最终'))
+
+  fs.writeFileSync(hold, '')
+  await first.run('discuss', { text: '第二轮' })
+  await half(first)
+  await assert.rejects(first.run('discuss', { text: '重复' }), /还没结束/)
+  await assert.rejects(first.run('unbindRepository'), /正在回复/)
+  await first.run('stopDiscussion')
+  assert.equal((await ended(first)).stopped, true)
+
+  await first.run('discuss', { text: '第三轮' })
+  await half(first)
+  const exited = require('node:events').once(first.child, 'exit')
+  first.child.kill('SIGKILL')
+  await exited
+  fs.unlinkSync(hold)
+  const next = await start(t, dir, programs)
+  next.choose(p)
+  assert.match((await ended(next)).error, /服务中断/)
+  await next.run('discuss', { text: '第四轮' })
+  assert.equal((await ended(next)).text, '最终回复')
+  const { resume, open } = calls(state).at(-1)
+  assert.ok(resume)
+  assert.equal(open.sandbox, 'read-only')
+  const { messages } = await next.run('discussion')
+  assert.deepEqual(
+    messages.map((m) => m.text),
+    [long, '最终回复', '第二轮', '最终', '第三轮', '最终', '第四轮', '最终回复'],
+  )
+  assert.equal((await next.run('discussionUsage', { from: 0 })).project.turns, 2)
+  await next.close()
+})
+
 test('两个项目共用写者，异常退出后仅新代次可写，项目和草稿仍隔离', async (t) => {
   const dir = temp()
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))

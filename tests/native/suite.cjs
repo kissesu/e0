@@ -20,6 +20,8 @@ const turns = [
   'flow::confirmation_tests::w1_tests::w4_managed_roundtrip',
   'flow::confirmation_tests::w1_tests::w9_managed_roundtrip',
 ]
+// 本机安装的真实 Codex。不登录，模型由本机的替身接口代替。
+const clients = ['provider::discussion::native::installed_codex_never_runs_commands_in_discussions']
 // 正式服务程序，见 service.cjs。
 const services = [
   'W4 服务从原卡唤醒只读复核，通过后自动合入并交付',
@@ -66,7 +68,7 @@ function checkManifest(file) {
     [...protection, control].sort(),
     '系统保护用例与清单不一致',
   )
-  for (const name of turns) assert.ok(names.includes(name), '清单缺少 ' + name)
+  for (const name of [...turns, ...clients]) assert.ok(names.includes(name), '清单缺少 ' + name)
 }
 
 function run(file, names, env, timeout) {
@@ -100,6 +102,7 @@ module.exports = {
   control,
   rounds,
   turns,
+  clients,
   services,
   hint,
   nested,

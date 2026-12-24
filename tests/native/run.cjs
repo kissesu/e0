@@ -1,4 +1,5 @@
-// 原生系统验收入口。真实启用系统保护，只用模拟供应商，不联系模型，不打开窗口。
+// 原生系统验收入口。真实启用系统保护，执行只用模拟供应商。另用本机安装的 Codex 核对讨论只读，
+// 不登录，模型由本机的替身接口代替。全程不联系真实模型，不打开窗口。
 // 须在普通终端运行。任何一项没有实际通过都以非零状态退出。
 const { spawnSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
@@ -31,6 +32,10 @@ function main() {
   const base = { HOME: os.homedir(), PATH: '/usr/bin:/bin', TMPDIR: tmp }
   step('系统保护', suite.run(file, guards, base, 180000), suite.checkRust, guards)
 
+  const installed = ['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local/bin')]
+  const real = { ...base, PATH: [...installed, base.PATH].join(':') }
+  step('本机 Codex', suite.run(file, suite.clients, real, 240000), suite.checkRust, suite.clients)
+
   for (const provider of ['codex', 'claude']) {
     const dir = fs.mkdtempSync(path.join(tmp, 'e0-test-'))
     try {
@@ -60,14 +65,16 @@ function main() {
 
   // 证据须能对应到具体版本。只列摘要，不含本机路径。
   const macos = spawnSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).stdout.trim()
-  const counts = [suite.protection.length, suite.turns.length, suite.services.length]
+  const counts = [suite.protection, suite.turns, suite.services, suite.clients].map((l) => l.length)
   console.log(
-    `\n原生验收通过 · macOS ${macos} · 系统保护 ${counts[0]} 项，两家各 ${counts[1]} 项，服务 ${counts[2]} 项`,
+    `\n原生验收通过 · macOS ${macos} · 系统保护 ${counts[0]} 项，两家各 ${counts[1]} 项，服务 ${counts[2]} 项，本机 Codex ${counts[3]} 项`,
   )
   for (const source of [
     'src/guard.rs',
     'src/guard/native.rs',
     'src/provider.rs',
+    'src/provider/discussion.rs',
+    'src/provider/discussion/native.rs',
     'src/workspace/managed.rs',
     'desktop/claude.ts',
     'target/debug/e0d',

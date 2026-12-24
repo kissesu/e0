@@ -1,5 +1,6 @@
 // 只在 Rust 启动的独立 Electron 子进程内运行。执行任务使用官方工具，整个进程树由 Rust 施加系统保护。
-// 分析和复核不提供任何工具。
+// 分析和复核不提供任何工具，项目讨论只提供读取工具。
+import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import {
   query,
@@ -31,11 +32,145 @@ function invalid(): never {
   controller.abort()
   throw Error('回合证据不完整')
 }
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+type Talk = {
+  cwd: string
+  note: string
+  resume?: string | null
+  read: boolean
+  prompt: string
+  files: { name: string; type: string; path: string }[]
+}
+type Content = Exclude<SDKUserMessage['message']['content'], string>
+const READ = ['Read', 'Glob', 'Grep']
+async function attachments(files: Talk['files']): Promise<Content> {
+  return Promise.all(
+    files.map(async ({ name, type, path }): Promise<Content[number]> => {
+      const data = await readFile(path)
+      if (type === 'image/png' || type === 'image/jpeg' || type === 'image/gif' || type === 'image/webp')
+        return {
+          type: 'image',
+          source: { type: 'base64', media_type: type, data: data.toString('base64') },
+        }
+      if (type === 'application/pdf')
+        return {
+          type: 'document',
+          source: { type: 'base64', media_type: type, data: data.toString('base64') },
+          title: name,
+        }
+      return { type: 'text', text: `附件 ${name}：\n${data.toString('utf8').slice(0, 200000)}` }
+    }),
+  )
+}
+// 项目讨论。首轮和续接使用同一组只读选项，并核对 Claude 实际报告的工具和权限。
+// 续接前没有得到只读确认时报告 unverified，由宿主新开会话。
+async function discuss(talk: Talk, base: Options, closed: () => void) {
+  const tools = talk.read ? READ : []
+  const resume = talk.resume ?? undefined
+  let content: Content
+  try {
+    content = [...(await attachments(talk.files)), { type: 'text', text: talk.prompt }]
+  } catch (e) {
+    return send('failed', { text: '读取附件失败：' + reason(e) })
+  }
+  async function* messages(): AsyncGenerator<SDKUserMessage> {
+    yield { type: 'user', session_id: '', message: { role: 'user', content }, parent_tool_use_id: null }
+  }
+  const stream = query({
+    prompt: messages(),
+    options: {
+      ...base,
+      cwd: talk.cwd,
+      resume,
+      tools,
+      allowedTools: tools,
+      permissionMode: 'dontAsk',
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: talk.note },
+      // 不读取用户和仓库的设置，仓库自带的钩子、插件和外部工具都不加载。
+      settings: { disableAllHooks: true },
+      mcpServers: {},
+      persistSession: true,
+    },
+  })
+  let turn = '',
+    said = false,
+    gap = false
+  const open = new Map<string, string>()
+  const say = (text: string) => {
+    if (!text) return
+    send('delta', { text: gap ? '\n\n' + text : text })
+    said = true
+    gap = false
+  }
+  const lost = (text: string) =>
+    send(resume && !turn ? 'unverified' : 'failed', {
+      text: (resume && !turn ? 'Claude 无法续接 · ' : '') + text,
+    })
+  try {
+    for await (const m of stream) {
+      if (m.type === 'system' && m.subtype === 'init') {
+        const extra = m.tools.filter((name) => !tools.includes(name))
+        if (extra.length || !['dontAsk', 'default', 'plan'].includes(m.permissionMode)) {
+          const text = extra.length
+            ? '带有非只读工具 ' + extra.join('、')
+            : '权限模式是 ' + m.permissionMode
+          return send('unverified', { text: 'Claude ' + text })
+        }
+        if (turn) continue
+        turn = m.session_id
+        send('accepted', { turn, model: m.model })
+      } else if (m.type === 'result') {
+        const u = m.usage
+        const usage = {
+          input_tokens: u?.input_tokens,
+          output_tokens: u?.output_tokens,
+          cache_read_input_tokens: u?.cache_read_input_tokens,
+          cache_creation_input_tokens: u?.cache_creation_input_tokens,
+          // 续接时是整个会话的累计费用，由宿主减去上次的累计。
+          totalMicro: Number.isFinite(m.total_cost_usd) ? Math.round(m.total_cost_usd * 1e6) : undefined,
+        }
+        const text = m.subtype === 'success' ? m.result : m.errors.join('\n') || m.subtype
+        if (!turn) return lost(text)
+        if (m.subtype !== 'success' || m.is_error)
+          return send('failed', { usage, text: text || '模型返回错误' })
+        if (!said) say(text)
+        return send('final', { usage })
+      } else if (!('parent_tool_use_id' in m) || m.parent_tool_use_id != null || !turn) continue
+      else if (m.type === 'stream_event') {
+        const e = m.event
+        if (e.type === 'message_start') gap = said
+        if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') say(e.delta.text)
+      } else if (m.type === 'assistant') {
+        for (const b of m.message.content) {
+          if (b.type !== 'tool_use' || open.has(b.id)) continue
+          open.set(b.id, b.name.slice(0, 128))
+          send('tool', { call: b.id, tool: open.get(b.id), target: target(b.input), state: 'started' })
+        }
+      } else if (m.type === 'user' && Array.isArray(m.message.content)) {
+        for (const b of m.message.content) {
+          if (b.type !== 'tool_result' || !open.has(b.tool_use_id)) continue
+          const tool = open.get(b.tool_use_id)
+          open.delete(b.tool_use_id)
+          send('tool', { call: b.tool_use_id, tool, state: b.is_error ? 'failed' : 'completed' })
+        }
+      }
+    }
+    lost('Claude 没有返回结果')
+  } catch (e) {
+    lost(reason(e))
+  } finally {
+    closed()
+    stream.close()
+  }
+}
 async function run() {
   if (!process.versions.electron || process.env.ELECTRON_RUN_AS_NODE !== '1') invalid()
   const [, , cli, model, mode, channel = 'key', tree, guide, resume] = process.argv
-  if (!['subscription', 'key'].includes(channel)) invalid()
-  if (!cli?.startsWith('/') || !model || !['analysis', 'native'].includes(mode)) invalid()
+  // 讨论沿用本机 Claude 自己的登录。
+  const talk = mode === 'discussion'
+  if (!(talk ? ['login'] : ['subscription', 'key']).includes(channel)) invalid()
+  if (!cli?.startsWith('/') || !model || !['analysis', 'native', 'discussion'].includes(mode)) invalid()
   const native = mode === 'native'
   if (native && (!tree?.startsWith('/') || !guide)) invalid()
   const input = createInterface({ input: process.stdin })
@@ -43,7 +178,7 @@ async function run() {
   const lines = input[Symbol.asyncIterator]()
   async function read() {
     const line = await lines.next()
-    if (line.done || Buffer.byteLength(line.value) > 524288) invalid()
+    if (line.done || Buffer.byteLength(line.value) > (talk ? 2097152 : 524288)) invalid()
     return JSON.parse(line.value)
   }
   let turn = ''
@@ -172,6 +307,7 @@ async function run() {
     plugins: [],
     abortController: controller,
   }
+  if (talk) return discuss(await read(), common, () => input.close())
   const stream = query({
     prompt: messages(),
     options: native

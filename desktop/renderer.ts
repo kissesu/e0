@@ -993,7 +993,7 @@ function paintFeed(reset = false) {
           provider: data.profile.provider ?? 'codex',
           model: '',
         })
-        panel.append(executionNote(data), ...model.fields)
+        panel.append(runNote(data), ...model.fields)
         controls.append(
           button(
             '开始执行',
@@ -1013,7 +1013,7 @@ function paintFeed(reset = false) {
         model: t.executor?.model ?? '',
       })
       const target = { id: t.id, rev: t.rev, attempt: t.attempt }
-      panel.append(executionNote(data), ...model.fields)
+      panel.append(runNote(data), ...model.fields)
       const execute = async () => {
         const chosen =
           mode() === 'executeTask' && selected === t.id && draftKey === 'run-' + t.attempt
@@ -1234,7 +1234,7 @@ function paintFeed(reset = false) {
   } else anchor.apply()
   refocus()
 }
-function executionNote(view: View) {
+function runNote(view: View) {
   const { provider, model } = view.profile
   return make(
     'p',
@@ -1382,6 +1382,7 @@ function paint() {
   const d = data
   el('pause').textContent = d.paused ? '恢复项目' : '暂停项目'
   paintRepository()
+  paintTaskActions()
   const bot = make('div'),
     memory = make('div')
   bot.id = 'botControls'
@@ -2418,6 +2419,7 @@ type Preferences = {
   turns: UsageTurn[]
   revision: number
   items: Preference[]
+  imported?: Array<{ source: string; calls: number; tokens: number; cost: number }>
   usage: Array<{
     provider: string
     role: string
@@ -2685,7 +2687,7 @@ async function showPreferences() {
           cost: r.cost,
           tokens: r.tokens,
         })
-        const label = r.task ? taskName(r.task) : '项目提问'
+        const label = r.task ? taskName(r.task) : r.role === 'discussion' ? '项目讨论' : '项目提问'
         line.append(
           make('strong', new Date(r.observed).toLocaleString('zh-CN') + ' · ' + label),
           make(
@@ -2744,9 +2746,9 @@ async function showPreferences() {
           [
             row.provider,
             row.model ?? '模型未核实',
-            ({ analysis: '分析', review: '复核', executor: '执行' } as Record<string, string>)[
-              row.role
-            ] ?? row.role,
+            (
+              { analysis: '分析', review: '复核', executor: '执行', discussion: '讨论' } as Record<string, string>
+            )[row.role] ?? row.role,
             row.tokens == null ? '用量未知' : row.tokens + ' Token',
             '已上报 ' + row.known + '/' + row.calls,
             cost + '（' + row.priced + '/' + row.calls + '）',
@@ -2754,6 +2756,14 @@ async function showPreferences() {
         ),
       )
     }
+    // 旧讨论账本没有供应商和模型，只计入侧栏总数，在这里标明来源。
+    for (const row of view.imported ?? [])
+      usage.append(
+        make(
+          'p',
+          `旧讨论账本 · ${row.source} · ${row.calls} 次回复 · ${row.tokens} Token · 估价 $${(row.cost / 1e6).toFixed(6)}`,
+        ),
+      )
   } catch (e) {
     if (ticket === prefsLoad && project === p && panel.open) status.textContent = String(e)
   }
