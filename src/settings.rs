@@ -28,7 +28,7 @@ const fn item(
 }
 const SPECS: &[Spec] = &[
     item("reduceMotion", "减少连线动效", 0, 0, 1, false),
-    item("studyLimit", "研究 · 近 30 天演练单位上限", 16, 0, 16, true),
+    item("studyLimit", "研究 · 近 30 天次数上限", 16, 0, 16, true),
     item(
         "studyInterval",
         "研究 · 排期间隔（秒）",
@@ -37,22 +37,6 @@ const SPECS: &[Spec] = &[
         86400,
         false,
     ),
-    item("warmEnabled", "启用保温演练", 0, 0, 1, false),
-    item("warmMinutes", "保温时长（分钟）", 30, 15, 120, true),
-    item("warmLead", "在缓存过期前（秒）", 30, 5, 120, false),
-    item("warmCount", "每次开启最多演练次数", 3, 0, 20, true),
-    item("warmTokens", "项目演练 Token 上限", 1000, 0, 1000000, true),
-    item(
-        "warmCost",
-        "演练估价上限（微美元）",
-        10000,
-        0,
-        1000000,
-        true,
-    ),
-    item("warmBattery", "低电量暂停", 1, 0, 1, false),
-    item("warmBackoff", "失败后退避（秒）", 60, 30, 3600, false),
-    item("warmProvider", "演练提供方", 0, 0, 2, false),
 ];
 fn revision(db: &Db, p: &str) -> Result<i64> {
     Ok(db.query_row(
@@ -174,33 +158,7 @@ pub fn read(db: &Db, p: &str, body: &V) -> Result<V> {
         ))
     };
     let mut by_task = group("task", "")?;
-    let mut sample = json!({});
-    for item in &items {
-        sample[item["key"].as_str().ok_or("设置不存在")?] = item["value"].clone();
-    }
-    let scenario = match body.get("scenario") {
-        None => "idle",
-        Some(V::String(s))
-            if matches!(
-                s.as_str(),
-                "idle"
-                    | "battery"
-                    | "message"
-                    | "revoked"
-                    | "unknown"
-                    | "failed"
-                    | "duplicate"
-                    | "tool"
-                    | "costUnknown"
-            ) =>
-        {
-            s.as_str()
-        }
-        _ => return Err("未知演练场景".into()),
-    };
-    let preview = warm_preview(&sample, scenario, board::control(db, p)?.2);
-    let mut view =
-        json!({"revision":revision(db,p)?,"items":items,"usage":summary,"preview":preview});
+    let mut view = json!({"revision":revision(db,p)?,"items":items,"usage":summary});
     if body["meter"] == true {
         view["projectUsage"] =
             query(&format!("select json_object({COUNTS}) from metered"))?[0].take();
@@ -242,9 +200,7 @@ pub fn write(db: &Db, p: &str, b: &V, receipt: &str) -> Result<V> {
         V::Null => None,
         v => {
             let n = v.as_i64().ok_or("需要整数")?;
-            if !(s.min..=s.max).contains(&n)
-                || s.key == "warmMinutes" && !matches!(n, 15 | 30 | 60 | 120)
-            {
+            if !(s.min..=s.max).contains(&n) {
                 return Err("设置值超出范围".into());
             }
             Some(n)
@@ -266,98 +222,6 @@ pub fn write(db: &Db, p: &str, b: &V, receipt: &str) -> Result<V> {
         ),
     )?;
     Ok(json!({"revision":revision(db,p)?}))
-}
-
-// 纯本地时钟和合成缓存凭据。没有创建模型请求或任务的能力。
-#[derive(Default)]
-struct Window {
-    now: i64,
-    expires: i64,
-    count: i64,
-    tokens: i64,
-    cost: i64,
-    failed_at: Option<i64>,
-    busy: bool,
-    paused: bool,
-    revoked: bool,
-    battery: bool,
-    used: bool,
-    proof: bool,
-    tool: bool,
-    unpriced: bool,
-}
-fn gate(v: &V, w: &Window) -> &'static str {
-    let n = |key: &str| v[key].as_i64().unwrap_or(0);
-    if n("warmEnabled") != 1 {
-        return "已关闭";
-    }
-    if w.revoked || w.paused {
-        return "已停止";
-    }
-    if w.tool {
-        return "拒绝工具请求，已终止";
-    }
-    if w.unpriced {
-        return "缺少估价，禁止消耗";
-    }
-    if w.busy {
-        return "优先处理用户消息或任务";
-    }
-    if w.battery && n("warmBattery") == 1 {
-        return "低电量暂停";
-    }
-    if !w.proof || w.now >= w.expires {
-        return "缓存凭据缺失或过期";
-    }
-    if w.now >= 60 * n("warmMinutes") || w.count >= n("warmCount") {
-        return "已到时长或次数上限";
-    }
-    if w.used {
-        return "当前窗口已经处理";
-    }
-    if w.failed_at.is_some_and(|at| w.now - at < n("warmBackoff")) {
-        return "失败退避中";
-    }
-    if w.tokens + 100 > n("warmTokens") || w.cost + 1000 > n("warmCost") {
-        return "剩余额度不足";
-    }
-    if w.expires - w.now > n("warmLead") {
-        return "尚未到期";
-    }
-    "可演练"
-}
-fn warm_preview(v: &V, scenario: &str, paused: bool) -> V {
-    let mut w = Window {
-        expires: 300,
-        proof: scenario != "unknown",
-        paused,
-        battery: scenario == "battery",
-        busy: scenario == "message",
-        revoked: scenario == "revoked",
-        used: scenario == "duplicate",
-        tool: scenario == "tool",
-        unpriced: scenario == "costUnknown",
-        failed_at: (scenario == "failed").then_some(180),
-        ..Default::default()
-    };
-    let mut times = Vec::new();
-    loop {
-        w.now = (w.expires - v["warmLead"].as_i64().unwrap_or(0))
-            .min(60 * v["warmMinutes"].as_i64().unwrap_or(0));
-        if let Some(failed) = w.failed_at {
-            w.now = w.now.max(failed);
-        }
-        let status = gate(v, &w);
-        if status != "可演练" {
-            return json!({"status":status,"seconds":times,"tokens":w.tokens,"cost":w.cost,"provider":match v["warmProvider"].as_i64(){Some(1)=>"Claude",Some(2)=>"Codex",_=>"跟随模型"}});
-        }
-        w.failed_at = None;
-        times.push(w.now);
-        w.count += 1;
-        w.tokens += 100;
-        w.cost += 1000;
-        w.expires = w.now + 300;
-    }
 }
 
 // 同一调用仅在终稿落库一次。Codex 缓存读已含在输入，Claude 分开上报。
@@ -430,57 +294,5 @@ mod tests {
         for p in ["claude", "codex"] {
             assert_eq!(normalize(p, &V::Null).4, None)
         }
-    }
-    #[test]
-    fn no_work_during_warming() {
-        let mut v = json!({});
-        for s in SPECS {
-            v[s.key] = json!(s.initial)
-        }
-        assert_eq!(warm_preview(&v, "idle", false)["status"], "已关闭");
-        v["warmEnabled"] = json!(1);
-        assert_eq!(
-            warm_preview(&v, "idle", false)["seconds"],
-            json!([270, 540, 810])
-        );
-        for case in [
-            "battery",
-            "message",
-            "revoked",
-            "unknown",
-            "duplicate",
-            "tool",
-            "costUnknown",
-        ] {
-            assert_eq!(warm_preview(&v, case, false)["tokens"], 0);
-        }
-        assert_eq!(warm_preview(&v, "idle", true)["tokens"], 0);
-        v["warmBackoff"] = json!(120);
-        assert_eq!(warm_preview(&v, "failed", false)["status"], "失败退避中");
-        let mut w = Window {
-            now: 275,
-            expires: 300,
-            proof: true,
-            ..Default::default()
-        };
-        assert_eq!(gate(&v, &w), "可演练");
-        for state in [
-            Window { busy: true, ..w },
-            Window { revoked: true, ..w },
-            Window { paused: true, ..w },
-            Window { battery: true, ..w },
-            Window { used: true, ..w },
-            Window {
-                failed_at: Some(271),
-                ..w
-            },
-            Window { proof: false, ..w },
-            Window { now: 300, ..w },
-            Window { cost: 9999, ..w },
-        ] {
-            assert_ne!(gate(&v, &state), "可演练")
-        }
-        w.tokens = 901;
-        assert_eq!(gate(&v, &w), "剩余额度不足");
     }
 }

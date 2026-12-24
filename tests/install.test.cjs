@@ -51,7 +51,6 @@ test('A1 应用层只含运行入口、页面、桌面清单、Rust 服务与 Cl
     'dist/pulse.js',
     'dist/pulse.png',
     'dist/renderer.js',
-    'dist/vision.js',
     'dist/workspace.js',
     'package.json',
     'runtime/bin/e0d',
@@ -175,7 +174,7 @@ test('A1 空账户重启与模拟旧环境跨扫描周期，外部输入及动�
       assert.equal(grants[0].rev, 1)
       assert.match(grants[0].nonce, /^[a-f0-9]{32}$/)
       const base = await client.run('read')
-      assert.equal(base.pilot, false)
+      assert.equal(base.paused, false)
       assert.deepEqual(base.tasks, [])
       await assert.rejects(client.raw('hook', hook), /缺少参数/)
       await assert.rejects(client.run('hook', hook), /不支持此命令/)
@@ -183,7 +182,7 @@ test('A1 空账户重启与模拟旧环境跨扫描周期，外部输入及动�
       await wait(32000)
       assert.equal(terminal.exitCode, null)
       const after = await client.run('read')
-      for (const key of ['cursor', 'feed', 'tasks', 'pilot']) assert.deepEqual(after[key], base[key])
+      for (const key of ['cursor', 'feed', 'tasks', 'paused']) assert.deepEqual(after[key], base[key])
       const output = once(terminal.stdout, 'data')
       terminal.stdin.end('手动输入\n')
       assert.equal(String((await output)[0]), '手动输入')

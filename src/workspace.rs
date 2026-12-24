@@ -3,8 +3,6 @@ use super::*;
 pub mod managed;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-pub(crate) const BEFORE: &str = "{\"card\":[10,20,120,60],\"lineY\":40}\n";
-pub(crate) const AFTER: &str = "{\"card\":[10,20,120,60],\"lineY\":90}\n";
 #[derive(Debug)]
 pub struct Uncertain(&'static str);
 impl std::fmt::Display for Uncertain {
@@ -144,33 +142,6 @@ pub fn free(root: &Path) -> Result<i64> {
     let st = unsafe { st.assume_init() };
     Ok((st.f_bavail as i64).saturating_mul(st.f_frsize as i64))
 }
-pub(super) fn overlap(s: &str) -> Result<bool> {
-    let x: V = serde_json::from_str(s)?;
-    let num = |v: &V| v.as_i64().ok_or("样例坐标错误");
-    let top = num(&x["card"][1])?;
-    let bottom = top + num(&x["card"][3])?;
-    let y = num(&x["lineY"])?;
-    Ok((top..=bottom).contains(&y))
-}
-pub fn inspect_fixture() -> Result<V> {
-    if !overlap(BEFORE)? {
-        return Err("样例未复现遮挡，不提出修复".into());
-    }
-    Ok(serde_json::from_str(BEFORE)?)
-}
-fn creation(owned: &Path) -> Result<String> {
-    creation_for(
-        owned,
-        &[
-            "",
-            "owner",
-            "sample",
-            "sample/.git",
-            "worker",
-            "worker/.git",
-        ],
-    )
-}
 pub(crate) fn creation_for(owned: &Path, names: &[&str]) -> Result<String> {
     let mut keys = Vec::new();
     for &name in names {
@@ -203,22 +174,16 @@ fn write_new(path: PathBuf, value: &str) -> Result<()> {
 // 仅读取核验过归属的普通引用文件。分支已打包或目录变化时不推断实际结果。
 pub fn inspect_mainline(root: &Path, j: &flow::Job) -> &'static str {
     let owned = root.join(&j.a);
-    let repo = if let Some(binding) = &j.repository {
-        let Ok(path) = field(binding, "path", 1024) else {
-            return "无法核对";
-        };
-        if !repository::identity(&owned).is_ok_and(|c| c == j.creation)
-            || !repository::exclusive(root, path).is_ok_and(|v| v["key"] == binding["key"])
-        {
-            return "无法核对";
-        }
-        Path::new(path).join(".git")
-    } else {
-        if !creation(&owned).is_ok_and(|c| c == j.creation) {
-            return "无法核对";
-        }
-        owned.join("sample/.git")
+    let binding = &j.repository;
+    let Ok(path) = field(binding, "path", 1024) else {
+        return "无法核对";
     };
+    if !repository::identity(&owned).is_ok_and(|c| c == j.creation)
+        || !repository::exclusive(root, path).is_ok_and(|v| v["key"] == binding["key"])
+    {
+        return "无法核对";
+    }
+    let repo = Path::new(path).join(".git");
     if uuid::Uuid::parse_str(&j.a).is_err()
         || !fs::read_to_string(owned.join("owner")).is_ok_and(|v| v == j.a)
         || ["refs", "refs/heads"]
@@ -249,12 +214,7 @@ pub fn completed(root: &Path, j: &flow::Job, writer: &str) -> bool {
     let owned = root.join(&j.a);
     uuid::Uuid::parse_str(&j.a).is_ok()
         && !owned.is_symlink()
-        && (if j.repository.is_some() {
-            repository::identity(&owned)
-        } else {
-            creation(&owned)
-        })
-        .is_ok_and(|c| c == j.creation)
+        && repository::identity(&owned).is_ok_and(|c| c == j.creation)
         && !owned.join("completed").is_symlink()
         && !owned.join("proof").is_symlink()
         && fs::read_to_string(owned.join("completed")).is_ok_and(|s| s == writer)
@@ -269,105 +229,29 @@ impl std::fmt::Display for Prerequisite {
 }
 impl std::error::Error for Prerequisite {}
 
-// 只复查交付涉及的布局，主线移动时最多再采样一次。
-fn stable_layout(mut sample: impl FnMut() -> Result<(String, bool, String)>) -> Result<()> {
-    for _ in 0..2 {
-        let (before, valid, after) = sample()?;
-        if before == after {
-            return if valid {
-                Ok(())
-            } else {
-                Err("前置布局已失效".into())
-            };
-        }
-    }
-    Err("前置主线持续变化".into())
-}
+// 逐项核对前置任务的交付仍在当前主线上。
 fn recheck(root: &Path, db: &Db, j: &flow::Job) -> Result<()> {
-    let start = std::time::Instant::now();
     for (attempt, target) in flow::prerequisites(db, j)? {
         uuid::Uuid::parse_str(&attempt)?;
         let owned = root.join(&attempt);
-        if db
+        if !db
             .prepare("select 1 from candidate where attempt_id=? and policy_id='ordinary'")?
             .exists([&attempt])?
         {
-            let binding = repository::binding(db, &j.p)?.ok_or("前置仓库缺失")?;
-            let repo = Path::new(field(&binding, "path", 1024)?);
-            if repository::exclusive(root, field(&binding, "path", 1024)?)? != binding
-                || fs::read_to_string(owned.join("proof"))? != target
-                || git(repo, &["merge-base", "--is-ancestor", &target, "HEAD"]).is_err()
-            {
-                return Err("前置交付已偏离主线".into());
-            }
-            continue;
+            return Err("前置是旧版布局样例，没有写入项目仓库。请重开前置任务后交付".into());
         }
-        let repo = owned.join("sample");
-        let layout = repo.join("layout.json");
-        for path in [&owned, &repo, &repo.join(".git")] {
-            if !fs::symlink_metadata(path)?.is_dir() {
-                return Err("前置样例目录归属不明".into());
-            }
+        let binding = repository::binding(db, &j.p)?.ok_or("前置仓库缺失")?;
+        let repo = Path::new(field(&binding, "path", 1024)?);
+        if repository::exclusive(root, field(&binding, "path", 1024)?)? != binding
+            || fs::read_to_string(owned.join("proof"))? != target
+            || git(repo, &["merge-base", "--is-ancestor", &target, "HEAD"]).is_err()
+        {
+            return Err("前置交付已偏离主线".into());
         }
-        for (path, value) in [
-            (owned.join("owner"), attempt),
-            (owned.join("proof"), target.clone()),
-        ] {
-            let meta = fs::symlink_metadata(&path)?;
-            if !meta.is_file()
-                || meta.len() != value.len() as u64
-                || fs::read_to_string(path)? != value
-            {
-                return Err("前置交付凭证不符".into());
-            }
-        }
-        stable_layout(|| {
-            j.ensure_active()?;
-            if start.elapsed() > Duration::from_secs(8) {
-                return Err("前置复验超时".into());
-            }
-            let read_head = || {
-                git(
-                    &repo,
-                    &["rev-parse", "--verify", "refs/heads/main^{commit}"],
-                )
-            };
-            let head = read_head()?;
-            let meta = fs::symlink_metadata(&layout)?;
-            let valid = meta.is_file()
-                && meta.len() == AFTER.len() as u64
-                && fs::read_to_string(&layout)? == AFTER
-                && git(&repo, &["branch", "--show-current"])? == "main"
-                && (head == target
-                    || (git(&repo, &["merge-base", "--is-ancestor", &target, &head]).is_ok()
-                        && git(
-                            &repo,
-                            &["diff", "--quiet", &target, &head, "--", "layout.json"],
-                        )
-                        .is_ok()));
-            let after = read_head()?;
-            if start.elapsed() > Duration::from_secs(8) {
-                return Err("前置复验超时".into());
-            }
-            Ok((head, valid, after))
-        })?;
     }
     Ok(())
 }
 
-// 样例只含一个文件，逐项检查也能识别 Git 忽略的空目录和隐藏改动。
-fn reclaimable(owned: &Path) -> Result<()> {
-    let wt = owned.join("worker");
-    let common = owned.join("sample/.git");
-    let admin = common.join("worktrees/worker");
-    for path in [owned.join("hold"), admin.join("locked")] {
-        if path.try_exists()? || path.is_symlink() {
-            return Err("用户持有，归还后请重新检查".into());
-        }
-    }
-    check_operations(&common, &admin)?;
-    check_layout_files(owned, &wt)
-}
 fn check_operations(common: &Path, admin: &Path) -> Result<()> {
     for dir in [common, admin] {
         for name in [
@@ -388,23 +272,6 @@ fn check_operations(common: &Path, admin: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn check_layout_files(owned: &Path, wt: &Path) -> Result<()> {
-    for entry in fs::read_dir(wt)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file()
-            || !matches!(entry.file_name().to_str(), Some(".git" | "layout.json"))
-        {
-            return Err("存在独有内容，保留工作区".into());
-        }
-    }
-    if fs::read(wt.join("layout.json"))? != AFTER.as_bytes()
-        || fs::read(owned.join("sample/layout.json"))? != AFTER.as_bytes()
-    {
-        return Err("交付内容变化，保留工作区".into());
-    }
-    Ok(())
-}
-
 pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     uuid::Uuid::parse_str(&j.a)?;
     if recovery && j.stage != "merge" || !recovery && j.writer.is_empty() {
@@ -416,243 +283,21 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     )?;
     db.busy_timeout(Duration::from_millis(200))?;
     db.execute_batch(include_str!("../schema/delivery.sql"))?;
-    if matches!(j.stage.as_str(), "prepare" | "merge" | "verify") {
+    if matches!(j.stage.as_str(), "prepare" | "merge") {
         recheck(root, &db, j).map_err(|e| Prerequisite(e.to_string()))?;
     }
-    let floor = flow::FLOOR
-        + if j.repository.is_some() {
-            flow::COST
-        } else {
-            0
-        };
     let check = || -> Result<()> {
-        if !recovery && free(root)? < floor {
+        if !recovery && free(root)? < flow::FLOOR + flow::COST {
             return Err("卷空间不足，停止写入".into());
         }
         j.check(&db)
     };
     check()?;
-    if let Some(b) = &j.repository {
-        return if j.stage == "prepare" {
-            repository::prepare(root, j, b, check)
-        } else {
-            repository::deliver(root, j, b, recovery, check)
-        };
-    }
-    let owned = root.join(&j.a);
-    let repo = owned.join("sample");
-    let wt = owned.join("worker");
-    let head = |p: &Path| git(p, &["rev-parse", "HEAD"]);
     if j.stage == "prepare" {
-        check()?;
-        fs::create_dir(&owned)?;
-        check()?;
-        fs::create_dir(&repo)?;
-        check()?;
-        write_new(owned.join("owner"), &j.a)?;
-        check()?;
-        git(&repo, &["init", "-b", "main"])?;
-        check()?;
-        fs::write(repo.join("layout.json"), BEFORE)?;
-        check()?;
-        git(&repo, &["add", "layout.json"])?;
-        check()?;
-        git(&repo, &["commit", "-m", "复现连线遮挡"])?;
-        let base = head(&repo)?;
-        check()?;
-        git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "fix",
-                wt.to_str().ok_or("目录无效")?,
-            ],
-        )?;
-        check()?;
-        managed::apply(&owned, &j.a, &j.writer, check)?;
-        check()?;
-        git(&wt, &["commit", "-am", "连线绕开卡片"])?;
-        clean(&wt)?;
-        return Ok(json!({"base":base,"head":head(&wt)?,"creation":creation(&owned)?}));
+        repository::prepare(root, j, check)
+    } else {
+        repository::deliver(root, j, recovery, check)
     }
-    if owned.is_symlink()
-        || !creation(&owned).is_ok_and(|c| c == j.creation)
-        || owned.join("proof").is_symlink()
-        || repo.is_symlink()
-        || repo.join(".git").is_symlink()
-        || !fs::read_to_string(owned.join("owner")).is_ok_and(|a| a == j.a)
-    {
-        return Err(Uncertain("目录归属不符").into());
-    }
-    let base = &j.base;
-    let target = &j.head;
-    clean(&repo)?;
-    let actual = head(&repo)?;
-    if git(&repo, &["branch", "--show-current"])? != "main" {
-        return Err(Prerequisite("样例主分支已改变，请核对主线后重试".into()).into());
-    }
-    if j.stage == "verify" {
-        if actual != *target
-            || fs::read_to_string(owned.join("proof"))? != *target
-            || fs::read_to_string(repo.join("layout.json"))? != AFTER
-        {
-            return Err("主线或原始交付证据不符".into());
-        }
-        return Ok(json!({"head":actual}));
-    }
-    if j.stage == "cleanup" {
-        if actual != *target || fs::read_to_string(owned.join("proof"))? != *target {
-            return Err("交付证据不匹配".into());
-        }
-        let before = free(root)?;
-        if wt.try_exists()? {
-            reclaimable(&owned)?;
-            clean(&wt)?;
-            if head(&wt)? != *target
-                || git(&wt, &["branch", "--show-current"])? != "fix"
-                || git(
-                    &wt,
-                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                )? != repo.join(".git").to_string_lossy()
-            {
-                return Err("工作树归属改变".into());
-            }
-            check()?;
-            if creation(&owned)? != j.creation {
-                return Err(Uncertain("工作树已替换").into());
-            }
-            reclaimable(&owned)?;
-            check()?;
-            git(
-                &repo,
-                &["worktree", "remove", wt.to_str().ok_or("目录无效")?],
-            )?;
-        }
-        if wt.try_exists()? || wt.is_symlink() {
-            return Err(Uncertain("回收后目录仍存在").into());
-        }
-        return Ok(json!({"head":actual,"delta":free(root).ok().map(|after|after-before)}));
-    }
-    clean(&wt)?;
-    if head(&wt)? != *target
-        || git(&repo, &["rev-parse", &format!("{target}^")])? != *base
-        || git(&repo, &["diff", "--name-only", base, target])? != "layout.json"
-    {
-        return Err(Prerequisite("候选或基线已变化，请重开修订更新候选".into()).into());
-    }
-    let before = git(&repo, &["show", &format!("{base}:layout.json")])?;
-    let after = git(&repo, &["show", &format!("{target}:layout.json")])?;
-    if actual != *base && !recovery {
-        return Err(Prerequisite("主线已变化，未启动快进，请重开修订更新候选".into()).into());
-    }
-    let in_scope = before == BEFORE.trim() && after == AFTER.trim();
-    if j.stage == "review" {
-        return Ok(
-            json!({"files":1,"base":base,"head":target,"verdict":if in_scope {"pass"}else{"reject"}}),
-        );
-    }
-    if !in_scope {
-        return Err("差异超出演练范围".into());
-    }
-    let original = overlap(&before)?;
-    let fixed = overlap(&after)?;
-    if j.stage == "test" {
-        return Ok(
-            json!({"base":base,"head":target,"before":original,"after":fixed,
-            "original":serde_json::from_str::<V>(&before)?,
-            "fixed":serde_json::from_str::<V>(&after)?}),
-        );
-    }
-    if !original || fixed {
-        return Err("布局检查未通过".into());
-    }
-    if j.stage != "merge" {
-        return Err("执行阶段无效".into());
-    }
-    if actual == *base && !recovery {
-        check()?;
-        git(&repo, &["merge", "--ff-only", target])?;
-    }
-    if head(&repo)? != *target {
-        return Err("未确认合入，已停止重放".into());
-    }
-    if overlap(&fs::read_to_string(repo.join("layout.json"))?)? {
-        return Err("合入后复查未通过".into());
-    }
-    check()?;
-    if !recovery {
-        write_new(owned.join("completed"), &j.completion_key())?;
-        check()?;
-        write_new(owned.join("proof"), target)?;
-    } else if fs::read_to_string(owned.join("proof"))? != *target {
-        return Err("原合入凭证不符".into());
-    }
-    Ok(json!({"head":target,"recovered":recovery}))
-}
-#[test]
-fn layout() -> Result<()> {
-    assert!(overlap(BEFORE)?);
-    assert!(!overlap(AFTER)?);
-    assert!(overlap("{}").is_err());
-    Ok(())
-}
-
-#[test]
-fn bounded_layout_recheck() -> Result<()> {
-    let mut calls = 0;
-    assert!(
-        stable_layout(|| {
-            calls += 1;
-            Ok(("a".into(), true, "b".into()))
-        })
-        .is_err()
-    );
-    assert_eq!(calls, 2);
-    assert!(stable_layout(|| Ok(("a".into(), false, "a".into()))).is_err());
-    let mut first = true;
-    stable_layout(|| {
-        Ok((
-            if std::mem::take(&mut first) { "a" } else { "b" }.into(),
-            true,
-            "b".into(),
-        ))
-    })
-}
-
-#[test]
-fn g1_hold_and_conflict() -> Result<()> {
-    struct Fixture(PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let dir = test_dir().join(format!("e0-g1-{}", id()));
-    fs::create_dir(&dir)?;
-    let _guard = Fixture(dir.clone());
-    fs::create_dir(dir.join("worker"))?;
-    fs::create_dir_all(dir.join("sample/.git/worktrees/worker"))?;
-    for sub in ["worker", "sample"] {
-        fs::write(dir.join(sub).join("layout.json"), AFTER)?;
-    }
-    for marker in [
-        "hold",
-        "sample/.git/worktrees/worker/locked",
-        "sample/.git/MERGE_HEAD",
-        "worker/private",
-    ] {
-        let file = dir.join(marker);
-        fs::write(&file, "保留")?;
-        assert!(reclaimable(&dir).is_err());
-        assert_eq!(fs::read_to_string(&file)?, "保留");
-        fs::remove_file(file)?;
-        reclaimable(&dir)?;
-    }
-    fs::create_dir(dir.join("worker/nested"))?;
-    assert!(reclaimable(&dir).is_err());
-    Ok(())
 }
 
 #[test]

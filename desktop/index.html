@@ -331,7 +331,7 @@
             aria-label="搜索任务"
             placeholder="搜索标题、编号或内容　⌘ K"
           />
-          <button id="pause"></button><button class="primary" id="pilot"></button>
+          <button id="pause"></button>
         </div>
         <div id="searchResults" aria-label="任务搜索结果"></div>
       </section>
@@ -370,8 +370,7 @@
       </section>
       <footer>
         <div id="goalOwner" hidden>
-          跟进目标的 Bot　<select id="owner"></select
-          ><label hidden><input id="goalFixture" type="checkbox" />检查内置连线布局样例</label>
+          跟进目标的 Bot　<select id="owner"></select>
         </div>
         <div class="row" id="analysis" hidden>
           <strong id="analysisTarget"></strong
@@ -389,6 +388,7 @@
           <select id="mode">
             <option value="note">项目讨论</option>
             <option value="task">建任务</option>
+            <option value="ask" hidden id="askOption">任务分析</option>
             <option value="goal">确认目标</option>
             <option value="remember">记住偏好</option>
             <option value="executeTask" hidden id="executeOption">受管执行</option>
@@ -408,9 +408,7 @@
             size="2"
             aria-label="前置任务，可多选"
             title="按住 Command 或 Ctrl 多选前置任务"
-          ></select
-          ><label hidden><input id="sample" type="checkbox" />隔离演练</label
-          ><label id="risk" hidden><input id="protected" type="checkbox" />模拟受保护合入</label>
+          ></select>
           <div class="spacer"></div>
           <span id="hint">⌘ Enter 提交</span>
         </div>
@@ -461,12 +459,6 @@
         <button id="usageCanvas" disabled>在原视角显示用量</button>
       </div>
       <div id="usageSummary"></div>
-      <div hidden>
-        <select id="warmScenario"><option value="idle">idle</option></select>
-        <div id="warmPreview"></div>
-        <button id="checkMac"></button>
-        <p id="macResult"></p>
-      </div>
     </dialog>
     <dialog id="editor">
       <h3>修改任务</h3>
@@ -536,10 +528,6 @@
         </div>
       </form>
     </dialog>
-    <dialog id="fixture"></dialog>
-    <div id="progress" hidden>
-      <span id="stage" role="status"></span><button id="dismissProgress">收起</button>
-    </div>
     <template id="glyph-project"
       ><svg
         aria-hidden="true"

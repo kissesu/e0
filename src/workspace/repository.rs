@@ -374,11 +374,10 @@ pub fn folder(db: &Db, root: &Path, p: &str) -> Result<V> {
     Ok(json!({"path":path}))
 }
 
-// 样例演练收尾时保留的现场不涉及仓库。普通任务的现场仍依赖原仓库，不能换绑。
+// 保留的现场仍依赖原仓库，不能换绑。
 pub fn idle(db: &Db, p: &str) -> Result<()> {
     if db.query_row(
-        "select exists(select 1 from operation o where project=?1 and (stage not in ('done','failed','held','isolated')
-         or (stage in ('held','isolated') and not exists(select 1 from exercise e where e.project=o.project and e.task_id=o.task))))",
+        "select exists(select 1 from operation where project=? and stage not in ('done','failed'))",
         [p],
         |r| r.get::<_, bool>(0),
     )? {
@@ -460,12 +459,8 @@ pub fn unbind(db: &Db, p: &str) -> Result<()> {
     )
 }
 
-pub(super) fn prepare(
-    root: &Path,
-    j: &flow::Job,
-    b: &V,
-    check: impl Fn() -> Result<()>,
-) -> Result<V> {
+pub(super) fn prepare(root: &Path, j: &flow::Job, check: impl Fn() -> Result<()>) -> Result<V> {
+    let b = &j.repository;
     let path = field(b, "path", 1024)?;
     let repo = Path::new(path);
     let base = field(b, "base", 64)?;
@@ -597,10 +592,10 @@ fn exact_files(worker: &Path, target: &str) -> Result<()> {
 pub(super) fn deliver(
     root: &Path,
     j: &flow::Job,
-    b: &V,
     recovery: bool,
     check: impl Fn() -> Result<()>,
 ) -> Result<V> {
+    let b = &j.repository;
     let owned = root.join(&j.a);
     let worker = owned.join("worker");
     let path = field(b, "path", 1024)?;

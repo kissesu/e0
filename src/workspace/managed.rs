@@ -1,5 +1,4 @@
 // 受管回合。普通任务由两家官方客户端在独占工作树内执行，整个进程树受系统保护约束。
-// 布局样例仍只允许宿主做一次固定写入。
 use super::*;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 
@@ -40,54 +39,9 @@ pub(crate) fn verify_writer(owned: &Path, attempt: &str, writer: &str) -> Result
     Ok(())
 }
 
-pub(super) fn apply(
-    owned: &Path,
-    attempt: &str,
-    writer: &str,
-    mut check: impl FnMut() -> Result<()>,
-) -> Result<()> {
-    let worker = owned.join("worker");
-    let owner = owned.join("owner");
-    let marker = owned.join("managed-writer");
-    let layout = worker.join("layout.json");
-    let directory = || -> Result<()> {
-        if writer.trim().is_empty()
-            || attempt.trim().is_empty()
-            || owned.file_name().and_then(|v| v.to_str()) != Some(attempt)
-            || owned.is_symlink()
-            || worker.is_symlink()
-        {
-            return Err("缺少执行写者或原工作区".into());
-        }
-        Ok(())
-    };
-    check()?;
-    directory()?;
-    let token = open(&owner, false)?;
-    verify(&token, &owner, attempt)?;
-    write_new(marker.clone(), writer)?;
-    let claim = open(&marker, false)?;
-    let file = open(&layout, true)?;
-    let validate = |value| -> Result<()> {
-        directory()?;
-        verify(&token, &owner, attempt)?;
-        verify(&claim, &marker, writer)?;
-        verify(&file, &layout, value)
-    };
-    validate(BEFORE)?;
-    check()?;
-    validate(BEFORE)?;
-    file.write_all_at(AFTER.as_bytes(), 0)?;
-    file.sync_all()?;
-    check()?;
-    validate(AFTER)
-}
-
 // 仅供 Rust 宿主构造。授权回调必须绑定本次交接、尝试及写者，不能由供应商提供。
 pub struct ManagedTurn<'a> {
     pub root: &'a Path,
-    // 普通任务。为假时是内置布局样例。
-    pub native: bool,
     // 本次尝试上一回合的会话，仅同一供应商和模型可续接。
     pub resume: Option<&'a str>,
     pub project: &'a str,
@@ -259,7 +213,7 @@ impl<T: Write + std::os::fd::AsRawFd> Write for Pipe<'_, T> {
 impl ManagedTurn<'_> {
     fn check(&self, db: &Db) -> Result<()> {
         policy::require(db)?;
-        let (rev, _, paused) = board::control(db, self.project)?;
+        let (rev, paused) = board::control(db, self.project)?;
         if paused
             || rev != self.control
             || self.expires <= now()
@@ -323,7 +277,7 @@ impl ManagedTurn<'_> {
         analysis::selection(&json!({"model":self.model,"provider":self.provider}))?;
         let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
         let claimed=tx.execute(
-            "update intent set action='sendManaged' where intent_id=? and action='sendFixture' and outcome='pending'",
+            "update intent set action='sendManaged' where intent_id=? and action='handoff' and outcome='pending'",
             [self.intent],
         )?;
         if claimed != 1 {
@@ -332,7 +286,7 @@ impl ManagedTurn<'_> {
         self.check(&tx)?;
         let (controller, _, _) = session::binding(&tx, self.project, self.session)?;
         let task = controller.split(':').nth(1).ok_or("任务缺失")?.to_owned();
-        let parts = session::load_parts(
+        let prompt = session::prompt(
             &tx,
             self.root,
             self.project,
@@ -340,49 +294,26 @@ impl ManagedTurn<'_> {
             self.message,
             self.revision,
         )?;
-        if !self.native && (parts.len() != 1 || parts[0]["kind"] != "text") {
-            return Err("布局演练仅支持单段文字".into());
-        }
-        let prompt = session::prompt(&parts)?;
         tx.commit()?;
         Ok((task, prompt))
     }
 
     pub fn run(&self, db: &Db) -> Result<()> {
-        if let Some(reason) = e3::blocked(db, self.root, self.provider, self.model, self.message)? {
-            return Err(reason.into());
-        }
         let (task, prompt) = self.claim(db)?;
         let dir = self.root.join(format!("managed-{}", id()));
         let owned = self.root.join(self.attempt);
         let tree = owned.join("worker");
-        let start = std::time::Instant::now();
-        let check = || {
-            // 真实任务的时长以租约为限，本人可随时停止。
-            if !self.native && start.elapsed() >= Duration::from_secs(120) {
-                return Err("受管回合超时".into());
-            }
-            self.check(db)
-        };
+        // 时长以租约为限，本人可随时停止。
+        let check = || self.check(db);
         let mut trace = Trace::default();
-        let stopped = |e| if self.native { stopped(e) } else { e };
         let mut run = || -> Result<()> {
-            let guard = self
-                .native
-                .then(|| guard::Guard::new(self.attempt))
-                .transpose()
-                .map_err(stopped)?;
-            let mode = match &guard {
-                Some(guard) => {
-                    self.take_over(db, &owned)?;
-                    provider::Mode::Native(provider::Native {
-                        guard,
-                        tree: &tree,
-                        resume: self.resume,
-                    })
-                }
-                None => provider::Mode::Layout,
-            };
+            let guard = guard::Guard::new(self.attempt).map_err(stopped)?;
+            self.take_over(db, &owned)?;
+            let mode = provider::Mode::Native(provider::Native {
+                guard: &guard,
+                tree: &tree,
+                resume: self.resume,
+            });
             let (mut child, dispatch) = analysis::spawn(
                 (db, self.message),
                 &dir,
@@ -413,9 +344,7 @@ impl ManagedTurn<'_> {
             let _ = child.kill();
             child.wait()?;
             // 工具可能启动过脱离进程组的后台进程。全部退出后才能交还工作树。
-            if let Some(guard) = &guard {
-                guard.stop()?;
-            }
+            guard.stop()?;
             result.map_err(stopped)
         };
         let result = run();
@@ -464,17 +393,7 @@ impl ManagedTurn<'_> {
         };
         e["attempt"] = json!(self.attempt);
         e["writer"] = json!(self.writer);
-        if session::event(
-            tx,
-            task,
-            self.model,
-            self.message,
-            &state,
-            &e,
-            "sendManaged",
-        )?["duplicate"]
-            == true
-        {
+        if session::event(tx, task, self.model, self.message, &state, &e)?["duplicate"] == true {
             return Err("重复回执".into());
         }
         Ok(())
@@ -492,7 +411,6 @@ impl ManagedTurn<'_> {
         input: impl Write,
     ) -> Result<()> {
         let owned = self.root.join(self.attempt);
-        let mut written = false;
         let record = |e: V, turn: &str| -> Result<()> {
             let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
             if e["kind"] != "tool" || e["state"] == "started" {
@@ -500,7 +418,7 @@ impl ManagedTurn<'_> {
             }
             let accepted = e["kind"] == "accepted";
             self.fact(&tx, task, turn, e)?;
-            if self.native && accepted {
+            if accepted {
                 tx.execute("insert into intent select ?1,i.receipt_id,'reworkReceived',r.expected_state,?2,'done'
                  from intent r join intent i on i.intent_id=?3 where r.action='rework' and r.target=?4 and r.outcome='pending'",
                  params![format!("received-{}",self.attempt),self.attempt,self.intent,task])?;
@@ -510,7 +428,7 @@ impl ManagedTurn<'_> {
             Ok(())
         };
         let check = || self.check(db);
-        let emit = |mut e: V| -> Result<()> {
+        let emit = |e: V| -> Result<()> {
             check()?;
             let kind = e["kind"].as_str().unwrap_or_default().to_owned();
             if kind == "accepted" && trace.turn.is_empty() {
@@ -520,47 +438,7 @@ impl ManagedTurn<'_> {
             if trace.turn.is_empty() {
                 return Err("缺少接收回执".into());
             }
-            if self.native {
-                return self.native_event(&owned, trace, &kind, e, &record);
-            }
-            match kind.as_str() {
-                "invoke" if !written => {
-                    let call = field(&e, "call", 128)?;
-                    if e["call"] != call
-                        || e["tool"] != "layout"
-                        || e["args"] != json!({"lineY":90})
-                    {
-                        return Err("工具或参数越界".into());
-                    }
-                    let fact = |state: &str| {
-                        record(
-                            json!({"kind":"tool","call":call,"tool":e["tool"],"args":e["args"],"state":state}),
-                            &trace.turn,
-                        )
-                    };
-                    fact("started")?;
-                    if let Err(error) = apply(&owned, self.attempt, self.writer, check) {
-                        fact("failed")?;
-                        return Err(error);
-                    }
-                    check()?;
-                    fact("completed")?;
-                    written = true;
-                    return Ok(());
-                }
-                "delta" => {
-                    trace.deltas += 1;
-                    e["seq"] = json!(trace.deltas);
-                }
-                "final" if written => {
-                    verify_writer(&owned, self.attempt, self.writer)?;
-                    let path = owned.join("worker/layout.json");
-                    verify(&open(&path, false)?, &path, AFTER)?;
-                    check()?;
-                }
-                _ => return Err("受管事件错序".into()),
-            }
-            record(e, &trace.turn)
+            self.native_event(&owned, trace, &kind, e, &record)
         };
         // 交出正文前向内核核对实际进程，未受保护时不发送。
         let mode = req.mode;
@@ -659,13 +537,6 @@ impl ManagedTurn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
-    struct Temp(PathBuf);
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
     // 凭据跨过每一处长度上限。对象、限制、输出和失败原因都要先看完整内容再截短。
     #[test]
     fn credentials_across_cuts_stay_hidden() -> Result<()> {
@@ -689,7 +560,6 @@ mod tests {
         };
         let turn = ManagedTurn {
             root: &tree,
-            native: true,
             resume: None,
             project: "",
             session: "",
@@ -791,87 +661,6 @@ mod tests {
             let shown = shown[0]["output"].as_str().ok_or("缺输出")?;
             assert!(!shown.contains(word) && shown.ends_with(end), "{shown}");
             assert!(shown.chars().count() <= SHOWN);
-        }
-        Ok(())
-    }
-    #[test]
-    fn only_current_writer_once() -> Result<()> {
-        let attempt = id();
-        let root = Temp(test_dir().join(&attempt));
-        let dir = &root.0;
-        fs::create_dir(dir)?;
-        fs::create_dir(dir.join("worker"))?;
-        fs::write(dir.join("owner"), &attempt)?;
-        let file = dir.join("worker/layout.json");
-        fs::write(&file, BEFORE)?;
-        assert!(apply(dir, &attempt, "", || Ok(())).is_err());
-        assert!(apply(dir, "其他尝试", "w", || Ok(())).is_err());
-        assert!(apply(dir, &attempt, "旧写者", || Err("写者失效".into())).is_err());
-        assert_eq!(fs::read_to_string(&file)?, BEFORE);
-        apply(dir, &attempt, "w", || Ok(()))?;
-        assert_eq!(fs::read_to_string(&file)?, AFTER);
-        fs::write(&file, BEFORE)?;
-        assert!(apply(dir, &attempt, "w", || Ok(())).is_err());
-        assert!(apply(dir, &attempt, "第二写者", || Ok(())).is_err());
-        assert_eq!(fs::read_to_string(&file)?, BEFORE);
-        Ok(())
-    }
-    #[test]
-    fn recheck_at_side_effect_and_completion() -> Result<()> {
-        for case in [
-            "替换",
-            "符号链接",
-            "硬链接",
-            "换写者",
-            "撤权",
-            "到期",
-            "篡改",
-            "暂停",
-            "替换归属",
-        ] {
-            let attempt = id();
-            let root = Temp(test_dir().join(&attempt));
-            let dir = &root.0;
-            fs::create_dir(dir)?;
-            fs::create_dir(dir.join("worker"))?;
-            fs::write(dir.join("owner"), &attempt)?;
-            let file = dir.join("worker/layout.json");
-            fs::write(&file, BEFORE)?;
-            let spare = dir.join("副本");
-            let mut count = 0;
-            let result = apply(dir, &attempt, "w", || {
-                count += 1;
-                match (count, case) {
-                    (2, "替换") => {
-                        fs::rename(&file, &spare)?;
-                        fs::write(&file, BEFORE)?;
-                    }
-                    (2, "符号链接") => {
-                        fs::rename(&file, &spare)?;
-                        symlink(&spare, &file)?;
-                    }
-                    (2, "硬链接") => fs::hard_link(&file, &spare)?,
-                    (2, "换写者") => fs::write(dir.join("managed-writer"), "other")?,
-                    (2, "替换归属") => {
-                        fs::rename(dir.join("owner"), &spare)?;
-                        fs::write(dir.join("owner"), &attempt)?;
-                    }
-                    (2, "撤权" | "暂停") | (3, "到期") => return Err("许可失效".into()),
-                    (3, "篡改") => fs::write(&file, "外部修改")?,
-                    _ => {}
-                }
-                Ok(())
-            });
-            assert!(result.is_err(), "{case}");
-            assert_eq!(
-                fs::read_to_string(&file)?,
-                match case {
-                    "到期" => AFTER,
-                    "篡改" => "外部修改",
-                    _ => BEFORE,
-                }
-            );
-            assert!(apply(dir, &attempt, "w", || Ok(())).is_err());
         }
         Ok(())
     }

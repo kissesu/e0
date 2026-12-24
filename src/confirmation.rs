@@ -6,36 +6,28 @@ pub struct Pending(HashMap<String, (Instant, String, Option<String>)>);
 
 pub fn required(cmd: &str, b: &V) -> bool {
     match cmd {
-        "vision" | "reviewTask" | "executeTask" | "bindRepository" | "unbindRepository"
-        | "prepareTask" => true,
-        "pilot" => b["enabled"] == true,
+        "reviewTask" | "executeTask" | "bindRepository" | "unbindRepository" | "prepareTask"
+        | "retryCleanup" | "reopen" | "forget" | "lesson" | "correct" | "ask"
+        | "reviseQuestion" => true,
         "pause" => b["enabled"] == false,
-        "permit" | "approve" | "mergeOnly" | "accept" | "retryCleanup" | "reopen" | "forget"
-        | "lesson" | "correct" | "ask" | "reviseQuestion" => true,
         _ => false,
     }
 }
 
 // 由单写者从当前业务记录生成，页面不能指定展示文本或控制代次。
 fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
-    let (rev, _, paused) = board::control(db, p)?;
+    let (rev, paused) = board::control(db, p)?;
     let name: String = db.query_row(
         "select display_name from project where project_id=?",
         [p],
         |r| r.get(0),
     )?;
     let mut out = format!("项目 {name:?}（{p}）\n控制代次 {rev}");
-    if matches!(cmd, "pilot" | "pause") {
+    if cmd == "pause" {
         if b["rev"] != rev {
             return Err("控制状态已变化".into());
         }
         return Ok(out);
-    }
-    if cmd == "dispatchMessage" {
-        let (task, model, prompt, provider) = analysis::direct::content(db, root, p, b)?;
-        return Ok(format!(
-            "{out}\n任务 {task} · {provider} / {model} · 只读直发\n{prompt}"
-        ));
     }
     if cmd == "bindRepository" {
         if paused {
@@ -94,9 +86,6 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         return Err("任务修订已变化".into());
     }
     out += &format!("\n任务 {title:?}（{task}）修订 {head} · {stage}");
-    if cmd == "vision" {
-        return Ok(format!("{out}\n{}", vision::detail(db, p, b)?));
-    }
     if cmd == "reviewTask" {
         let plan = flow::review::plan(db, root, p, b)?;
         return Ok(format!(
@@ -107,7 +96,7 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         ));
     }
     if cmd == "executeTask" {
-        let plan = flow::execution::plan(db, root, p, b)?;
+        let plan = flow::execution::plan(db, p, b)?;
         return Ok(format!(
             "{out}\n执行尝试 {} · {} / {}\n基线 {}\n范围 {}。只禁止改动 macOS 系统文件和配置，其余操作不再逐项询问。发送以下正文\n{}",
             b["attempt"],
@@ -144,31 +133,16 @@ fn detail(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<String> {
         out += &format!("\n问题 {:?}", field(b, "question", 6000)?);
     } else if cmd != "reopen" {
         let attempt = field(b, "attempt", 64)?;
-        let ordinary=db.prepare("select 1 from candidate where attempt_id=? and project_id=? and policy_id='ordinary'")?.exists(params![attempt,p])?;
-        let expected = match cmd {
-            "mergeOnly" | "approve" if ordinary => "tested",
-            "mergeOnly" => "approve",
-            "retryCleanup" => "held",
-            _ => cmd,
-        };
-        let candidate:String=db.query_row("select coalesce(candidate,'') from operation where project=? and task=? and attempt_id=? and stage=?",params![p,task,attempt,expected],|r|r.get(0))?;
-        if paused
-            || (cmd != "retryCleanup" || !b["candidate"].is_null()) && b["candidate"] != candidate
-        {
+        let candidate:String=db.query_row("select coalesce(candidate,'') from operation where project=? and task=? and attempt_id=? and stage='held'",params![p,task,attempt],|r|r.get(0))?;
+        if paused || !b["candidate"].is_null() && b["candidate"] != candidate {
             return Err("候选已变化或项目已暂停".into());
         }
-        out += &format!("\n执行 {attempt}\n候选 {candidate}");
-        if ordinary && matches!(cmd, "mergeOnly" | "approve" | "accept" | "retryCleanup") {
-            let repo = workspace::repository::binding(db, p)?.ok_or("缺少仓库")?;
-            let refs:String=db.query_row("select c.base_ref||' → '||c.head_ref||char(10)||i.evidence_ref from candidate c join review r using(candidate_id) join review_issue i using(review_id) where c.candidate_id=? and i.ordinal=1",[&candidate],|r|r.get(0))?;
-            out += &format!(
-                "\n临时仓库 {:?} · main\n{refs:?}",
-                field(&repo, "path", 1024)?
-            );
-        }
-        if cmd=="permit" && let Some(detail)=db.query_row("select c.base_ref||' → '||c.head_ref||char(10)||m.provider||' / '||m.actual||char(10)||i.evidence_ref from candidate c join review r using(candidate_id) join review_issue i using(review_id) join model m using(binding_id) where c.candidate_id=? and c.policy_id='ordinary' and r.verdict='owner' and r.covered=1",[candidate],|r|r.get::<_,String>(0)).optional()?{
-            out+=&format!("\n仅允许文本测试，保留本人意见\n{detail:?}");
-        }
+        let repo = workspace::repository::binding(db, p)?.ok_or("缺少仓库")?;
+        let refs:String=db.query_row("select c.base_ref||' → '||c.head_ref||char(10)||i.evidence_ref from candidate c join review r using(candidate_id) join review_issue i using(review_id) where c.candidate_id=? and i.ordinal=1",[&candidate],|r|r.get(0))?;
+        out += &format!(
+            "\n执行 {attempt}\n候选 {candidate}\n临时仓库 {:?} · main\n{refs:?}",
+            field(&repo, "path", 1024)?
+        );
     }
     Ok(out)
 }
@@ -211,27 +185,8 @@ impl Pending {
         if let Some(account) = pin.and_then(|v| v.strip_prefix("cli:")) {
             detail += &format!("\n本机 Codex CLI · ChatGPT · 账号标识 {:.12}", account);
         }
-        let permit_message = if matches!(cmd,"mergeOnly"|"approve"|"accept"|"retryCleanup") && db.prepare("select 1 from candidate where attempt_id=? and project_id=? and policy_id='ordinary'")?.exists(params![b["attempt"].as_str(),p])?{
-            Some(match cmd{
-                "mergeOnly"=>"仅快进临时仓库 main，后继仍需等待签收",
-                "approve"=>"快进临时仓库 main 并签收，随后检查回收",
-                "accept"=>"核对临时仓库 main 并签收，解除后继等待并检查回收",
-                _=>"重新检查并回收当前任务的临时工作树",
-            })
-        } else if cmd == "permit" {
-            let policy: String = db.query_row(
-                "select policy_id from candidate where candidate_id=?",
-                [field(b, "candidate", 64)?],
-                |r| r.get(0),
-            )?;
-            Some(match policy.as_str() {
-                "preview" => "仅允许测试当前样例候选，不授权合入",
-                "ordinary" => "仅允许测试当前候选，不授权合入",
-                _ => return Err("未知候选策略".into()),
-            })
-        } else {
-            None
-        };
+        let permit_message =
+            (cmd == "retryCleanup").then_some("重新检查并回收当前任务的临时工作树");
         let digest =
             hash(json!([p, cmd, b, v["request"], detail, permit_message, pin]).to_string());
         if let Some((_, original, account)) = prior {
@@ -284,7 +239,7 @@ mod tests {
                 None,
             ),
         );
-        let request = json!({"cmd":"approve","project":"p","ticket":"old"});
+        let request = json!({"cmd":"retryCleanup","project":"p","ticket":"old"});
         assert_eq!(
             pending
                 .check(&db, Path::new("."), &request, false, None)

@@ -1,4 +1,4 @@
--- 连接级扩展，保留格式 3 的持久视图和布局验收条件。
+-- 连接级扩展。持久视图只认旧版布局样例的交付，普通任务的交付在这里补充。
 CREATE TEMP VIEW current_delivery AS
 SELECT * FROM main.current_delivery
 UNION ALL
@@ -15,4 +15,4 @@ WHERE t.status='delivered' AND t.head_rev=a.revision AND a.state='closed'
  AND c.policy_id='ordinary' AND c.policy_rev=1 AND d.actual_ref=c.head_ref
  AND x.test_id=a.attempt_id AND x.result='pass' AND b.capability='text-append'
  AND b.result='verified' AND b.ref=c.base_ref AND b.evidence_id=x.evidence_id
- AND b.check_id=x.test_id AND m.decision_id IS NOT NULL AND d.decision_id IS NOT NULL;
+ AND b.check_id=x.test_id;

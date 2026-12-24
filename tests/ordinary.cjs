@@ -43,13 +43,14 @@ async function prepare(t, runtime) {
   const task = { id, rev: 1 }
   await c.run('ready', task)
   await confirmed('bindRepository', { path: repo })
-  await confirmed('prepareTask', task)
+  const request = randomUUID()
+  const receipt = await confirmed('prepareTask', task, request)
   const stage = async (name) => (await c.until((s) => s.tasks[0]?.stage === name)).tasks[0]
   const { attempt } = await stage('workspace')
-  return { c, project, root, mock, repo, git, confirmed, stage, task, attempt }
+  return { c, project, root, mock, repo, git, confirmed, stage, task, attempt, request, receipt }
 }
 
-// 真实执行、复核、测试和交付。执行须启用系统保护，只能在普通终端验收。
+// 真实执行，复核和文本测试通过后自动合入、登记和回收。执行须启用系统保护，只能在普通终端验收。
 async function ordinary(t, runtime, verify) {
   const { c, project, root, mock, repo, git, confirmed, stage, task, attempt } = await prepare(
     t,
@@ -59,69 +60,63 @@ async function ordinary(t, runtime, verify) {
   try {
     await confirmed('executeTask', { ...task, attempt, provider: 'codex', model: 'fixture' })
     const { candidate } = await stage('candidate')
-    await confirmed('reviewTask', {
-      ...task,
-      attempt,
-      candidate,
-      provider: 'codex',
-      model: 'review-pass',
-    })
-    await stage('tested')
-    const [evidence] = await c.run('evidence', { id })
-    assert.equal(evidence.review, 'pass')
-    assert.equal(evidence.tested, 'pass')
-    assert.equal(evidence.textEvidence.binding, evidence.reviewProof.binding)
-    assert.equal((await c.run('history', { id }))[0].review, 1)
     assert.equal(fs.readFileSync(path.join(repo, 'task.txt'), 'utf8'), '普通文件')
     const request = randomUUID()
-    const body = { ...task, attempt, candidate }
-    const approval = await confirmed('approve', body, request)
+    const body = { ...task, attempt, candidate, provider: 'codex', model: 'review-pass' }
+    const approval = await confirmed('reviewTask', body, request)
     await stage('done')
     const [delivered] = await c.run('evidence', { id })
+    assert.equal(delivered.review, 'pass')
+    assert.equal(delivered.tested, 'pass')
+    assert.equal(delivered.textEvidence.binding, delivered.reviewProof.binding)
     assert.equal(delivered.merged, git('rev-parse', 'HEAD').toString().trim())
-    assert.equal(delivered.merged, evidence.head)
+    assert.equal(delivered.merged, delivered.head)
     assert.equal(delivered.released, 1)
     assert.ok(delivered.delivery)
     assert.equal((await c.run('history', { id }))[0].review, 1)
-    await verify?.({ c, project, delivered, approval, request, body, git, root, mock })
+    await verify?.({
+      c,
+      project,
+      record: delivered,
+      cmd: 'reviewTask',
+      receipt: approval,
+      request,
+      body,
+      git,
+      root,
+      mock,
+    })
   } finally {
     await c.close()
   }
 }
 
-// 内置布局样例的真实交付，不启动执行器。交给 verify 的内容与 ordinary 相同。
-async function sample(t, runtime, verify) {
-  const root = temp(),
-    mock = temp()
-  t.after(() => {
-    for (const dir of [root, mock]) fs.rmSync(dir, { recursive: true, force: true })
-  })
-  fixture(mock, 'codex')
-  const c = await start(t, root, mock, runtime)
+// 停在工作树就绪的真实任务，不启动执行器。交给 verify 的内容与 ordinary 相同。
+async function prepared(t, runtime, verify) {
+  const { c, project, root, mock, git, stage, task, attempt, request, receipt } = await prepare(
+    t,
+    runtime,
+  )
   try {
-    const project = await c.project()
-    const { id } = await c.run('create', { title: '修改文档', exercise: true, protected: true })
-    await c.run('ready', { id, rev: 1 })
-    await c.run('run', { id })
-    const stage = async (name) => (await c.until((s) => s.tasks[0]?.stage === name)).tasks[0]
-    const { attempt, candidate } = await stage('permit')
-    const body = { id, rev: 1, attempt, candidate }
-    await c.run('permit', body)
-    await stage('approve')
-    const request = randomUUID()
-    const approval = await c.run('approve', body, request)
-    await stage('done')
-    const git = (...args) =>
-      execFileSync('/usr/bin/git', args, {
-        cwd: path.join(root, attempt, 'sample'),
-        env: { PATH: '/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1' },
-      })
-    const [delivered] = await c.run('evidence', { id })
-    assert.equal(delivered.merged, git('rev-parse', 'HEAD').toString().trim())
-    assert.equal(delivered.merged, delivered.head)
-    assert.equal(delivered.released, 1)
-    assert.ok(delivered.delivery)
-    await verify({ c, project, delivered, approval, request, body, git, root, mock })
+    const [record] = await c.run('evidence', { id: task.id })
+    assert.equal(record.attempt, attempt)
+    assert.equal(record.candidate, null)
+    assert.equal(record.merged, null)
+    assert.equal(record.delivery, null)
+    assert.equal(record.released, 0)
+    assert.equal((await stage('workspace')).attempt, attempt)
+    await verify({
+      c,
+      project,
+      record,
+      cmd: 'prepareTask',
+      receipt,
+      request,
+      body: task,
+      git,
+      root,
+      mock,
+    })
   } finally {
     await c.close()
   }
@@ -156,4 +151,4 @@ async function refused(t) {
     await c.close()
   }
 }
-module.exports = { ordinary, sample, refused }
+module.exports = { prepare, ordinary, prepared, refused }

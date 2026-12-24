@@ -1,20 +1,9 @@
 use super::*;
 use board::emit;
 
-// 主发现按项目和可复现样例判重。归并来源保留独立的目标、证据和提案，指向主发现。
-pub fn report(
-    db: &Db,
-    p: &str,
-    goal: &str,
-    rev: i64,
-    title: &str,
-    fixture: Option<&str>,
-    impact: &str,
-) -> Result<()> {
-    let fingerprint = fixture.map_or_else(
-        || hash(format!("goal:{title}")),
-        |raw| hash(format!("layout-v1:{raw}")),
-    );
+// 主发现按项目和目标名称判重。归并来源保留独立的目标、证据和提案，指向主发现。
+pub fn report(db: &Db, p: &str, goal: &str, rev: i64, title: &str, impact: &str) -> Result<()> {
+    let fingerprint = hash(format!("goal:{title}"));
     let parent:Option<(String,String,Option<String>)>=db.query_row("select f.finding_id,f.status,f.task_id from finding f join proposal q using(project_id,finding_id) join goal g on g.project_id=q.project_id and g.goal_id=q.goal_id and g.revision=q.goal_rev
  where f.project_id=?1 and f.fingerprint=?2 and (f.status='linked' or (f.status in ('open','deferred','ignored') and g.state='confirmed' and (g.expires_at is null or g.expires_at>?3))) order by f.status='linked' desc limit 1",params![p,fingerprint,now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
     let f = id();
@@ -71,7 +60,7 @@ pub fn report(
 }
 
 pub fn active(db: &Db, p: &str, key: &str) -> Result<()> {
-    if board::control(db,p)?.2 || !db.query_row("select exists(select 1 from proposal q join live_bot_context l using(project_id,bot_id,scope_rev) join goal g using(project_id,goal_id,bot_id) where q.proposal_id=?1 and q.project_id=?2 and g.revision=q.goal_rev and g.state='confirmed' and (g.expires_at is null or g.expires_at>?3))",params![key,p,now()],|r|r.get::<_,bool>(0))?{
+    if board::control(db,p)?.1 || !db.query_row("select exists(select 1 from proposal q join live_bot_context l using(project_id,bot_id,scope_rev) join goal g using(project_id,goal_id,bot_id) where q.proposal_id=?1 and q.project_id=?2 and g.revision=q.goal_rev and g.state='confirmed' and (g.expires_at is null or g.expires_at>?3))",params![key,p,now()],|r|r.get::<_,bool>(0))?{
  return Err("项目、目标或 Bot 已暂停或过期，请恢复后重新核对".into());
  }
     Ok(())
@@ -161,33 +150,6 @@ pub fn resolve(db: &Db, p: &str, f: &str, task: Option<&str>) -> Result<()> {
     db.execute("update finding set task_id=?1,status=case when finding_id=?2 then iif(?1 is null,'ignored','linked') else iif(?1 is null,'ignored_source','attached') end where project_id=?3 and (finding_id=?2 or (fingerprint=?2 and status='merged'))",params![task,f,p])?;
     db.execute("update proposal_state set state='dismissed' where state='open' and proposal_id in (select proposal_id from proposal join finding using(project_id,finding_id) where project_id=?1 and fingerprint=?2 and status in ('attached','ignored_source'))",params![p,f])?;
     Ok(())
-}
-
-pub fn recur(db: &Db, p: &str, b: &V) -> Result<String> {
-    let t = field(b, "id", 64)?;
-    let delivery = field(b, "delivery", 64)?;
-    let version = field(b, "version", 128)?;
-    let proposal = field(b, "proposal", 64)?;
-    let root:String=db.query_row("select f.finding_id from current_delivery d join finding f using(project_id,task_id) join proposal q using(project_id,finding_id)
-    where d.project_id=?1 and d.task_id=?2 and d.delivery_id=?3 and f.status='linked' and q.proposal_id=?4 and q.consumed_at is not null",params![p,t,delivery,proposal],|r|r.get(0)).optional()?.ok_or("原卡交付或提案已变化")?;
-    let text = format!("模拟复发 · 版本 {version} · 交付 {delivery} · 仅记录，待核实");
-    if let Some(old)=db.query_row("select finding_id from finding where project_id=? and fingerprint=? and status='recurrent' and impact=?",params![p,root,text],|r|r.get::<_,String>(0)).optional()?{
-        return Ok(old)
-    }
-    let key = id();
-    db.execute(
-        "insert into finding values(?1,?2,null,null,?3,?4,?5,'recurrent')",
-        params![key, p, root, t, text],
-    )?;
-    emit(db, p, "recurrence", t, &text)?;
-    emit(db, p, "recurrence", proposal, &text)?;
-    let attached=rows(db,"select json_object('key',q.proposal_id) from finding f join proposal q using(project_id,finding_id)
-        where f.project_id=? and f.task_id=? and f.status='attached' and f.fingerprint=?
-        and q.rowid=(select max(x.rowid) from proposal x where x.project_id=f.project_id and x.finding_id=f.finding_id)",params![p,t,root])?;
-    for source in attached.as_array().unwrap() {
-        emit(db, p, "recurrence", field(source, "key", 64)?, &text)?;
-    }
-    Ok(key)
 }
 
 // 撤销或过期只移除该目标的待处理来源。主来源失效时保留其他 Bot 的证据。

@@ -327,16 +327,6 @@ body:has(#desk.neural:not([hidden])) > header #versions:hover {
 .neural .top button:hover {
   background-color: rgba(52, 60, 78, 0.6);
 }
-.neural .top #pilot {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: rgba(94, 224, 193, 0.3);
-}
-.neural .top #pilot.danger {
-  background: var(--danger-fill);
-  color: var(--danger);
-  border-color: rgba(255, 105, 97, 0.3);
-}
 .neural #search {
   width: 240px;
   padding-left: 32px;
@@ -351,7 +341,8 @@ body:has(#desk.neural:not([hidden])) > header #versions:hover {
     [data-pane='card'],
     [data-pane='chat'],
     [data-pane='bots'],
-    [data-pane='memory']
+    [data-pane='memory'],
+    [data-pane='inbox']
   )
   .side,
 .neural[data-pane='search'] #searchResults {
@@ -433,11 +424,19 @@ body:has(#desk.neural:not([hidden])) > header #versions:hover {
   font-size: 12.5px;
   padding: 4px 10px;
 }
-.neural:is([data-pane='chat'], [data-pane='bots'], [data-pane='memory']) :is(#feed, #exit) {
+.neural:is([data-pane='chat'], [data-pane='bots'], [data-pane='memory'], [data-pane='inbox'])
+  :is(#feed, #exit) {
   display: none;
 }
-.neural:is([data-pane='chat'], [data-pane='bots'], [data-pane='memory']) #neuralTools {
+.neural:is([data-pane='chat'], [data-pane='bots'], [data-pane='memory'], [data-pane='inbox']) #neuralTools {
   display: none;
+}
+.neural #waitingNet {
+  padding: 16px 18px 20px;
+  overflow: auto;
+}
+.neural #waitingNet button {
+  text-align: left;
 }
 
 /* 动态与任务卡片 */
@@ -1168,15 +1167,6 @@ dialog p {
     transform: translate(-50%, 12px) scale(0.96);
   }
 }
-#progress {
-  background: var(--mat-thick);
-  -webkit-backdrop-filter: var(--blur-lg);
-  backdrop-filter: var(--blur-lg);
-  border: 0.5px solid var(--edge);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-lg);
-  color: var(--label);
-}
 
 /* ───────── 辅助功能 ───────── */
 @media (prefers-reduced-motion: reduce) {
@@ -1203,7 +1193,6 @@ dialog p {
   .neural[data-pane='search'] #searchResults,
   dialog,
   #toast,
-  #progress,
   .neural #composer,
   .neural .top button,
   .neural #search {

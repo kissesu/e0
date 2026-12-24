@@ -1,5 +1,5 @@
-// 真实交付一张卡后强杀服务，在稳定包与试用包之间切换和回退，核对原卡、凭证与神经网络。
-// deliver 决定交付哪种任务，见 ordinary.cjs。
+// 真实任务推进后强杀服务，在稳定包与试用包之间切换和回退，核对原卡、凭证与神经网络。
+// advance 决定任务推进到哪一步，见 ordinary.cjs。
 const assert = require('node:assert/strict')
 const { join } = require('node:path')
 const fs = require('node:fs')
@@ -25,28 +25,30 @@ function checkCanvas(pkg, view, id, delivery) {
   const [row] = rows
   assert.equal(row.id, id)
   assert.equal(row.delivery, delivery)
-  assert.equal(row.done, true)
+  assert.equal(row.done, !!delivery)
   const canvas = project(undefined, join(pkg.app, 'dist/network.js'))
   canvas.render('隔离项目', rows, id, true)
   canvas.locate(380)
   canvas.draw()
+  if (!delivery) return assert.equal(canvas.nearest(180, 275)?.task, id)
   const point = canvas.other(180, 275)
   assert.equal(point?.id, row.number)
   assert.equal(point.status, '已交付')
 }
 
-async function switched(t, deliver) {
+async function switched(t, advance) {
   const { stable, trial, recover, activate } = installation(t)
-  await deliver(
+  await advance(
     t,
     recover(),
-    async ({ c, project: projectId, delivered, approval, request, body, git, root, mock }) => {
+    async ({ c, project: projectId, record, cmd, receipt: saved, request, body, git, root, mock }) => {
       const { id } = body
       const initial = await c.run('read')
       const { instance } = await c.run('projects', {}, undefined, 'global')
-      assert.equal(delivered.effect, '生效版本效果待验证')
-      assert.equal(delivered.candidate, body.candidate)
-      assert.equal(delivered.attempt, body.attempt)
+      const [origin] = initial.tasks
+      const head = git('rev-parse', 'HEAD').toString().trim()
+      if (body.candidate) assert.equal(record.candidate, body.candidate)
+      if (record.merged) assert.equal(head, record.merged)
       async function check(client, pkg) {
         assert.equal(client.hello.build, digest(pkg.file))
         assert.equal((await client.run('projects', {}, undefined, 'global')).instance, instance)
@@ -55,20 +57,21 @@ async function switched(t, deliver) {
         assert.equal(view.project, projectId)
         assert.equal(view.tasks.length, 1)
         const [card] = view.tasks
-        assert.equal(card.n, initial.tasks[0].n)
-        assert.equal(card.stage, 'done')
+        assert.equal(card.n, origin.n)
+        assert.equal(card.stage, record.delivery ? 'done' : 'workspace')
+        assert.equal(card.attempt, origin.attempt)
         assert.equal(card.rev, body.rev)
         assert.equal(card.title, '修改文档')
-        assert.deepEqual(await client.run('evidence', { id }), [delivered])
-        assert.equal(git('rev-parse', 'HEAD').toString().trim(), delivered.merged)
-        checkCanvas(pkg, view, id, delivered.delivery)
+        assert.deepEqual(await client.run('evidence', { id }), [record])
+        assert.equal(git('rev-parse', 'HEAD').toString().trim(), head)
+        checkCanvas(pkg, view, id, record.delivery)
         t.diagnostic(
           JSON.stringify({
             version: pkg.version,
             epoch: client.hello.epoch,
             id,
-            delivery: delivered.delivery,
-            merged: delivered.merged,
+            delivery: record.delivery,
+            merged: record.merged,
           }),
         )
       }
@@ -89,13 +92,10 @@ async function switched(t, deliver) {
         try {
           assert.equal(client.hello.epoch, ++epoch)
           client.choose(projectId)
-          const receipt = await client.preview('approve', body, request)
-          assert.deepEqual(receipt, { cached: approval })
-          await assert.rejects(
-            client.run('approve', { ...body, candidate: 'other' }, request),
-            /同一请求内容已改变/,
-          )
-          assert.deepEqual(await client.run('approve', body, request), receipt.cached)
+          const receipt = await client.preview(cmd, body, request)
+          assert.deepEqual(receipt, { cached: saved })
+          await assert.rejects(client.run(cmd, { ...body, rev: 2 }, request), /同一请求内容已改变/)
+          assert.deepEqual(await client.run(cmd, body, request), receipt.cached)
           await check(client, pkg)
         } finally {
           await client.close()

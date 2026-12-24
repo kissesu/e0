@@ -1,6 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { _electron } = require('playwright-core')
+const { anchors } = require('./canvas.cjs')
 const fs = require('node:fs'),
   path = require('node:path'),
   os = require('node:os')
@@ -29,7 +30,18 @@ test(
   '神经网络主视图：真实建卡、跨任务追溯、缩放、用量、窗口回溯、隔离与重载',
   { timeout: 60000 },
   async (t) => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'e0-net-'))
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'e0-net-')))
+    const repo = path.join(tmp, 'repo')
+    fs.mkdirSync(repo)
+    for (const args of [
+      ['init', '-b', 'main'],
+      ['commit', '--allow-empty', '-m', '隔离基线'],
+    ])
+      require('node:child_process').execFileSync(
+        '/usr/bin/git',
+        ['-c', 'user.name=e0', '-c', 'user.email=test@localhost', ...args],
+        { cwd: repo, env: { HOME: tmp, PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' } },
+      )
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
     const app = await _electron.launch({
       env: { ...process.env, TMPDIR: tmp, HOME: tmp },
@@ -61,7 +73,7 @@ test(
     try {
       await page.getByText('本机服务已连接').waitFor()
       assert.equal(await app.evaluate(({ app }) => app.getName()), 'e0')
-      assert.equal(await page.title(), 'e0 · 开发预览')
+      assert.equal(await page.title(), 'e0')
       assert.equal(await page.evaluate(() => typeof window.e0.create), 'function')
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.locator('#pulseArt img:visible').waitFor()
@@ -97,9 +109,12 @@ test(
       const backdrop = original.split('\n')[302].replace('body.atlas #view', '#neuralViewport')
       assert.ok(fs.readFileSync('dist/network.css', 'utf8').includes(backdrop))
       assert.equal(await page.locator('#searchResults:visible,.side:visible').count(), 0)
+      // 工作树就绪的任务会让画面缓慢转动。原稿坐标按静止画面计算，先暂停动效再核对位置和拾取。
+      await page.click('#hold')
+      await page.locator('#hold[aria-pressed="true"]').waitFor()
+      await page.selectOption('#mode', 'task')
+      await page.getByPlaceholder('输入任务标题').waitFor()
       await page.fill('#text', '恢复离线消息')
-      await page.check('#sample')
-      await page.check('#protected')
       await click('创建任务')
       await page.locator('#neuralViewport[data-outer="1"]').waitFor()
       assert.equal(await page.locator('#neuralBadges .task').count(), 0)
@@ -109,10 +124,15 @@ test(
       await page.mouse.click(...first)
       await page.locator('#outerHint').waitFor({ state: 'hidden' })
       await click('列为待办')
-      await page.locator('#feed button', { hasText: '开始演练' }).waitFor()
+      await page.locator('#feed button', { hasText: '项目仓库' }).waitFor()
       assert.equal(await page.locator('#neuralBadges .task').count(), 0)
-      await click('开始演练')
-      await page.locator('#feed button', { hasText: '仅允许测试' }).waitFor()
+      // 由测试主进程代替系统目录框，准备一个真实工作树，让任务进入主链。
+      await app.evaluate(({ dialog }, repo) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] })
+      }, repo)
+      await page.evaluate(() => window.e0.bindRepository(document.querySelector('#projects').value))
+      await click('准备独占工作树')
+      await page.locator('#feed button', { hasText: '取消本次准备' }).waitFor()
       await click('关闭详情')
       const ids = await page.evaluate(async () => {
         const p = document.querySelector('#projects').value
@@ -175,23 +195,24 @@ test(
         .getByText(/未上报/)
         .first()
         .waitFor()
-      await page.click('#meter')
-      await page.click('#netUsage')
-      await page.selectOption('#usagePeriod', 'range')
-      await page.fill('#usageStart', '2026-01-01')
-      await page.fill('#usageEnd', '2026-01-02')
-      await page.click('#applyDates')
-      await page.selectOption('#usageMetric', 'cost')
-      await page.locator('#usageSummary strong', { hasText: '项目 · 0 回合' }).waitFor()
-      await page.click('#usageCanvas')
+      // 用量模式下点微光点，设置里的项目用量直接定位到这项任务。
       assert.equal(await page.locator('#meter').getAttribute('aria-pressed'), 'true')
-      assert.equal(await page.locator('#usageLabel').textContent(), '2026-01-01 至 2026-01-02')
       await page.mouse.click(...(await pendingPoint(page, 2)))
       await page
         .locator('#usageSummary option:checked', { hasText: '重传失败的附件' })
         .waitFor({ state: 'attached' })
       await page.click('#closePrefs')
       await page.click('#meter')
+      assert.equal(await page.locator('#meter').getAttribute('aria-pressed'), 'false')
+      await page.click('#hold')
+      await page.locator('#hold[aria-pressed="false"]').waitFor()
+      await click('设置')
+      await page.selectOption('#usagePeriod', 'range')
+      await page.fill('#usageStart', '2026-01-01')
+      await page.fill('#usageEnd', '2026-01-02')
+      await page.click('#applyDates')
+      await page.locator('#usageSummary strong', { hasText: '项目 · 0 回合' }).waitFor()
+      await page.click('#closePrefs')
       await page.fill('#search', '重传附件')
       await page.locator('#searchResults .taskResult').click()
       await page.locator('#feed article h3', { hasText: '重传失败的附件' }).waitFor()
@@ -228,10 +249,16 @@ test(
         await window.e0.create(p, { title: '视野外的微光点' })
       })
       await page.locator('#neuralViewport[data-tasks="5"]').waitFor()
+      await page.click('#hold')
+      await page.locator('#hold[aria-pressed="true"]').waitFor()
       await page.click('#resetNet')
       await page.fill('#search', '视野外的微光点')
       await page.press('#search', 'Enter')
       await page.locator('#feed article h3', { hasText: '视野外的微光点' }).waitFor()
+      // 详情滑入到位后再量可见区域。界面按布局位置居中，两者应当一致。
+      await page
+        .locator('#desk .side')
+        .evaluate((side) => Promise.all(side.getAnimations().map((a) => a.finished)))
       const graph = await page.locator('#graph').boundingBox()
       const detail = await page.locator('#desk .side').boundingBox()
       const cx = (graph.x + detail.x) / 2,
@@ -246,6 +273,8 @@ test(
       await page.mouse.click(cx, cy)
       await page.locator('#feed article h3', { hasText: '视野外的微光点' }).waitFor()
       await click('关闭详情')
+      await page.click('#hold')
+      await page.locator('#hold[aria-pressed="false"]').waitFor()
       await page.click('#add')
       await click('返回项目')
       await page.locator('#desk.neural #neuralViewport[data-tasks="5"]').waitFor()
@@ -288,7 +317,7 @@ test(
           '桌面缺少原稿代码 ' + a + '–' + b,
         )
       assert.ok(!runtime.includes('断线后接着读'))
-      const positions = await page.evaluate(async () => {
+      const positions = await page.evaluate(async (input) => {
         const old = document.getElementById('neuralViewport'),
           root = old.cloneNode(true)
         for (const name of ['neuralBadges', 'neuralLines', 'neuralLabels'])
@@ -296,28 +325,6 @@ test(
         old.replaceWith(root)
         document.getElementById('neuralEmpty').hidden = true
         const engine = installNeuralCanvas(root, () => {})
-        const input = Array.from({ length: 190 }, (_, j) => ({
-          id: 'row-' + j,
-          number: j + 1,
-          code: 'E0-' + (j + 1),
-          status: j < 3 ? '执行中' : '已交付',
-          done: j >= 3,
-          busy: j < 3,
-          title: ['恢复离线消息', '重传失败的附件', '清理临时文件'][j] || '外围任务',
-          deps: j === 1 ? ['row-0'] : [],
-          session:
-            j < 3 ? { id: 'test' + j, label: ['Codex 01', 'Claude 01', 'Codex 02'][j] } : undefined,
-          bots: j < 2 ? [{ id: 'helper', name: '工程助手' }] : [],
-          records:
-            j >= 3
-              ? []
-              : Array.from({ length: 12 }, (_, i) => ({
-                  id: 'record-' + j + '-' + i,
-                  text: ['核对重连后的阅读位置', '正在重试上传失败的附件', '检查中断后的文件状态'][j],
-                  time: '14:32:00',
-                  source: '隔离演练',
-                })),
-        }))
         engine.enable(true)
         engine.pause(true)
         engine.render('神经网络实验室', input, 'row-1', false)
@@ -333,20 +340,10 @@ test(
           const r = el.getBoundingClientRect()
           return [(r.x + r.width / 2 - x - w * 0.5) / z, (r.y + r.height / 2 - y - h * 0.456) / z]
         })
-      })
-      const expected = [
-        [-133.24325, -71.60948],
-        [135.39044, -69.02835],
-        [10.19435, 124.91086],
-        [-84.38421, -19.88312],
-        [77.67739, -29.47439],
-        [45.19574, 69.43814],
-        [0, 0],
-        [5.77482, -64.08477],
-      ]
-      assert.equal(positions.length, expected.length)
+      }, anchors.input)
+      assert.equal(positions.length, anchors.expected.length)
       const error = Math.max(
-        ...positions.flatMap((p, i) => p.map((v, k) => Math.abs(v - expected[i][k]))),
+        ...positions.flatMap((p, i) => p.map((v, k) => Math.abs(v - anchors.expected[i][k]))),
       )
       t.diagnostic('原稿与桌面端八个锚点最大坐标偏差（归一化） ' + error)
       assert.ok(error < 0.01)

@@ -19,12 +19,6 @@ function fixture(dir, provider) {
     `#!${python} -I
 import json, os, re, subprocess, sys, time
 def answer(prompt):
-    if model=='e3-direct':
-        assert prompt=='仅回复合成回执，不使用工具。'
-        return '最终回复'
-    if model=='e3-managed':
-        assert prompt.startswith('仅调用一次 layout 工具') and '合成偏好：布局保持紧凑' in prompt and '本次简报' in prompt
-        return '最终回复'
     if not model.startswith('review-'):
         assert prompt=='合成输入'
         return '最终回复'
@@ -35,11 +29,14 @@ def answer(prompt):
     return json.dumps(dict(binding=data['binding'] if verdict!='old' else 'old',verdict=verdict if verdict!='old' else 'pass',evidence='task.txt 追加受管候选'))
 def send(**event):
     print(json.dumps(event),flush=True)
-native='--permission-mode=bypassPermissions' in sys.argv
+native='--permission-mode=bypassPermissions' in sys.argv or 'web_search="live"' in sys.argv
 # 原生执行真实读写文件，两家共用同一组动作，再各自转成官方事件。
 def work(prompt,tree,resumed):
     assert prompt.startswith('任务：') and '范围：' in prompt and ('上次执行中断' in prompt)==resumed
     if model=='order': return
+    if model=='echo':
+        # 记下收到的正文，放在夹具目录之外。
+        with open(os.path.join(os.path.dirname(os.path.dirname(sys.argv[0])),'prompt'),'w',encoding='utf8') as f: f.write(prompt)
     if model=='native':
         yield from boundary(prompt,tree)
         return
@@ -179,42 +176,19 @@ if sys.argv[0].endswith('/claude'):
         sys.stdin.read()
         sys.exit()
     if subscription: open('sent','x').close()
-    assert user['type']=='user' and (not model.startswith('review-') or '--allowedTools=mcp__e0__layout' not in args)
+    # 分析和复核不带任何工具。
+    assert user['type']=='user' and not any(a.startswith('--allowedTools') for a in args)
     reply=answer(user['message']['content'])
     send(type='system',subtype='init',session_id='s',claude_code_version='2.1.353',model='other' if model=='wrong' else model)
     send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id='s',event=dict(type='content_block_delta',delta=dict(type='text_delta',text='片段')))
-    if '--allowedTools=mcp__e0__layout' in args:
-        name='layout'
-        assert '--max-turns=2' in args
-        block=dict(type='tool_use',id='call',name='mcp__e0__layout',input={'lineY':90})
-        if model=='bounds': block['input']['path']='outside'
-        if model=='order':
-            send(type='result',session_id='s',result='提前',subtype='success',is_error=False)
-        send(type='assistant',session_id='s',message=dict(model=model,content=[block]))
-        def mcp(op,params,i):
-            msg=dict(jsonrpc='2.0',method=op,params=params)
-            if i!=2: msg['id']=i
-            send(type='control_request',request_id=str(i),request=dict(subtype='mcp_message',server_name='e0',message=msg))
-            res=json.loads(sys.stdin.readline())['response']
-            assert res['subtype']=='success'
-            return res['response']['mcp_response']['result']
-        mcp('initialize',dict(protocolVersion='2025-06-18',capabilities={},clientInfo=dict(name='fixture',version='1')),1)
-        mcp('notifications/initialized',{},2)
-        assert [tool['name'] for tool in mcp('tools/list',{},3)['tools']]==[name]
-        res=mcp('tools/call',dict(name=name,arguments=block['input']),4)
-        if model=='duplicate': send(type='assistant',session_id='s',message=dict(model=model,content=[block]))
-        assert not res.get('isError') and '宿主' in res['content'][0]['text']
-    else:
-        assert not any(a.startswith('--allowedTools') for a in args)
     if model=='idle': time.sleep(8)
     if model!='missing':
-        block=dict(type='tool_use',id='call',name='mcp__e0__layout',input={'lineY':90}) if model=='tool' else dict(type='text',text=reply)
+        block=dict(type='tool_use',id='call',name='Write',input={'path':'outside'}) if model=='tool' else dict(type='text',text=reply)
         send(type='assistant',session_id='s',message=dict(model='other' if model=='switch' else model,content=[block]))
     send(type='result',usage=dict(input_tokens=5,output_tokens=7,cache_read_input_tokens=11,cache_creation_input_tokens=13),total_cost_usd=0.000042,duration_ms=1,duration_api_ms=1,num_turns=1,session_id='else' if model=='foreign' else 's',result=reply,subtype='success',is_error=False)
     sys.stdin.read()
 else:
     assert 'OPENAI_API_KEY' not in os.environ and 'ANTHROPIC_API_KEY' not in os.environ
-    native='web_search="live"' in args
     if native: assert '/opt/homebrew/bin' in os.environ['PATH'].split(':')
     else: assert os.environ['PATH']=='/usr/bin:/bin'
     assert os.path.realpath(os.environ['CODEX_HOME'])==os.path.join(os.path.dirname(os.getcwd()),'codex-account')
@@ -230,16 +204,17 @@ else:
         if i==1:
             send(id=1,result=dict(userAgent='codex_cli_rs/mock'))
         elif m.get('method')=='account/read':
-            assert (reads,limit_reads) in [(0,0),(1,2)]
+            # 许可晚到时，宿主会完整地再核对一次。
+            assert (reads,limit_reads) in [(0,0),(1,2)]+([(2,2),(3,4)] if model.startswith('slow-') else [])
             reads+=1
             send(method='remoteControl/status/changed',emittedAtMs=123,params=dict(status='disabled'))
             send(method='account/updated',emittedAtMs=124,params=dict(authMode='chatgpt'))
             if model.startswith('weekly-native'): account.pop('accountId',None)
             if model=='api-key': account=dict(type='apiKey')
-            if model=='drift' and reads>1: account['accountId']='other'
+            if model=='drift' and reads>1 or model=='slow-drift' and reads>2: account['accountId']='other'
             send(id=i,result=dict(account=account))
         elif m.get('method')=='account/rateLimits/read':
-            assert reads==1
+            assert reads in [1,3]
             limit_reads+=1
             w=dict(usedPercent=100 if model=='empty-quota' or (model=='resume' and not os.path.exists('../restored')) else 20,windowDurationMins=300,resetsAt=reset)
             limits=dict(limitId='codex',planType='plus',primary=w,secondary=dict(w,windowDurationMins=10080))
@@ -291,9 +266,7 @@ else:
                 if resume: send(method='thread/status/changed',params=dict(threadId=tid,status=dict(type='idle')))
                 continue
             assert p['ephemeral'] and p['sandbox']=='read-only'
-            managed='dynamicTools' in p
-            name='layout'
-            if managed: assert [x['name'] for x in p['dynamicTools']]==[name]
+            assert 'dynamicTools' not in p
             model=p['model']
             thread=dict(id='t',modelProvider='other' if model=='foreign-thread' else 'openai')
             result=dict(thread=thread,model='other' if model=='wrong' else model)
@@ -306,7 +279,7 @@ else:
                 if model=='weekly-native-forged': notice['id']=7
                 send(**notice)
         elif i==3:
-            assert limit_reads==reads==2 and m['method']=='turn/start'
+            assert limit_reads==reads and reads==(4 if model.startswith('slow-') else 2) and m['method']=='turn/start'
             with open('sent','a') as marker: marker.write('1')
             if model=='disconnect': break
             if native:
@@ -325,27 +298,10 @@ else:
                 if model!='order': item('completed',type='agentMessage',id='m',text='最终回复')
                 send(method='turn/completed',params=dict(p,turn=dict(id='r',status='completed')))
                 break
-            assert not managed or not model.startswith('review-')
             reply=answer(m['params']['input'][0]['text'])
             send(id=3,result=dict(turn=dict(id='r')))
-            if managed:
-                p=dict(threadId='t',turnId='r')
-                send(method='item/agentMessage/delta',params=dict(p,delta='片段'))
-                args={'lineY':90}
-                if model=='bounds': args['path']='outside'
-                if model=='order': send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text='提前')))
-                tool=dict(p,callId='call',tool=name,arguments=args)
-                send(id=7,method='item/tool/call',params=tool)
-                continue
             for j,name in enumerate(['fileChange','commandExecution']):
                 send(id=j+4,method='item/'+name+'/requestApproval',params={})
-        elif i==7:
-            assert m['result']['success']
-            if model=='duplicate': send(id=8,method='item/tool/call',params=tool)
-            if model=='idle': time.sleep(15)
-            send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text=reply)))
-            send(method='turn/completed',params=dict(p,turn=dict(id='r',status='completed')))
-            break
         elif i in [4,5]:
             assert 'error' in m
             if i!=5: continue

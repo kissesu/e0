@@ -22,7 +22,7 @@ const turns = [
 ]
 // 正式服务程序，见 service.cjs。
 const services = [
-  'W4 服务从原卡唤醒只读复核并结算文本测试',
+  'W4 服务从原卡唤醒只读复核，通过后自动合入并交付',
   'J2b 普通任务真实执行并交付后，切换与回退仍能核对原卡和凭证',
 ]
 const hint = '请在普通终端的仓库根目录运行 pnpm test:native'

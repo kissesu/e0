@@ -60,7 +60,7 @@ function project(onChoose, installed) {
   const install = vm.runInNewContext(
     script.replace(
       '    render,',
-      '    taskPoint:()=>tasks[0].p, links:()=>[...wires.values()],trace:()=>trace,pickNode:(kind,j)=>chooseNode(nodes.find(n=>n.kind===kind && n.j===j)), draw, other, nearest, paintOuter, points:()=>outskirts, render,',
+      '    taskPoint:()=>tasks[0].p, anchors:()=>labelRoots.map((n,i)=>({x:n.p.x,y:n.p.y,style:medals[i].style.transform})), links:()=>[...wires.values()],trace:()=>trace,pickNode:(kind,j)=>chooseNode(nodes.find(n=>n.kind===kind && n.j===j)), draw, other, nearest, paintOuter, points:()=>outskirts, render,',
     ) + ';installNeuralCanvas',
     {
       document: {
@@ -114,4 +114,37 @@ function project(onChoose, installed) {
     },
   })
 }
-module.exports = { project }
+// 原稿八个锚点的归一化坐标。t=0，视角为零，窗口与无窗口用例共用。
+const input = Array.from({ length: 190 }, (_, j) => ({
+  id: 'row-' + j,
+  number: j + 1,
+  code: 'E0-' + (j + 1),
+  status: j < 3 ? '执行中' : '已交付',
+  done: j >= 3,
+  busy: j < 3,
+  title: ['恢复离线消息', '重传失败的附件', '清理临时文件'][j] || '外围任务',
+  deps: j === 1 ? ['row-0'] : [],
+  session: j < 3 ? { id: 'test' + j, label: ['Codex 01', 'Claude 01', 'Codex 02'][j] } : undefined,
+  bots: j < 2 ? [{ id: 'helper', name: '工程助手' }] : [],
+  records:
+    j >= 3
+      ? []
+      : Array.from({ length: 12 }, (_, i) => ({
+          id: 'record-' + j + '-' + i,
+          text: ['核对重连后的阅读位置', '正在重试上传失败的附件', '检查中断后的文件状态'][j],
+          time: '14:32:00',
+          source: '测试记录',
+        })),
+}))
+const expected = [
+  [-133.24325, -71.60948],
+  [135.39044, -69.02835],
+  [10.19435, 124.91086],
+  [-84.38421, -19.88312],
+  [77.67739, -29.47439],
+  [45.19574, 69.43814],
+  [0, 0],
+  [5.77482, -64.08477],
+]
+const anchors = { input, expected }
+module.exports = { project, anchors }

@@ -105,6 +105,16 @@ test('讨论只读取服务保存的仓库，换绑和解绑后重开会话', as
   await assert.rejects(call('folder'), /未知操作/)
 })
 
+test('首次启动读取用量不在空数据目录里抢先建文件', async (t) => {
+  const { root, call, reply } = harness(t)
+  // 服务首次启动要求数据目录为空，这里只有夹具自带的客户端文件。
+  assert.equal((await call('usage')).all.turns, 0)
+  assert.deepEqual(fs.readdirSync(root), ['claude'])
+  await call('send', { text: '一' })
+  await reply('首个会话')
+  assert.equal((await call('usage')).all.turns, 1)
+})
+
 test('旧版另存的文件夹不再使用，绑定同一目录时延续原会话', async (t) => {
   for (const folder of [undefined, '/旧目录']) {
     const { state, spawned, call, reply, saved } = harness(t)

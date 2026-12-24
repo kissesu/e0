@@ -3,14 +3,18 @@ const { test } = require('node:test'),
   fs = require('node:fs')
 const { temp, start } = require('./client.cjs')
 const { fixture } = require('./provider.cjs')
-test('应用与项目设置按范围继承、封顶、幂等，重启后演练不派发', async (t) => {
+test('应用与项目设置按范围继承、封顶、幂等，重启后保持，不产生执行或用量', async (t) => {
   const dir = temp()
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const c = await start(t, dir)
   const p = await c.project()
   const read = () => c.run('settings')
   const item = async (key) => (await read()).items.find((i) => i.key === key)
-  a.equal((await read()).preview.status, '已关闭')
+  a.deepEqual(
+    (await read()).items.map((i) => i.key),
+    ['reduceMotion', 'studyLimit', 'studyInterval'],
+  )
+  a.equal((await read()).preview, undefined)
   const set = (key, value, scope = 'project') =>
     read().then((v) => c.run('setPreference', { key, value, scope, revision: v.revision }))
   const body = { key: 'studyLimit', value: 10, scope: 'local', revision: 0 }
@@ -21,9 +25,9 @@ test('应用与项目设置按范围继承、封顶、幂等，重启后演练�
   for (const [key, value] of [
     ['pilot', 1],
     ['studyLimit', 17],
-    ['warmMinutes', 17],
-    ['warmEnabled', true],
-    ['warmTokens', -1],
+    ['studyLimit', true],
+    ['studyInterval', -1],
+    ['warmEnabled', 1],
   ])
     await a.rejects(set(key, value))
   await set('studyLimit', 13)
@@ -32,16 +36,15 @@ test('应用与项目设置按范围继承、封顶、幂等，重启后演练�
   a.equal((await item('studyLimit')).value, 0)
   await set('studyLimit', null)
   a.equal((await item('studyLimit')).value, 10)
-  await set('warmEnabled', 1)
-  await set('warmTokens', 150)
-  a.equal((await read()).preview.tokens, 100)
+  await set('studyInterval', 120)
+  a.equal((await item('studyInterval')).value, 120)
   await c.project('二')
   a.equal((await item('studyLimit')).value, 10)
-  a.equal((await read()).preview.status, '已关闭')
+  a.equal((await item('studyInterval')).value, 60)
   await c.close()
   const d = await start(t, dir)
   d.choose(p)
-  a.equal((await d.run('settings')).preview.tokens, 100)
+  a.equal((await d.run('settings')).items.find((i) => i.key === 'studyInterval').value, 120)
   a.deepEqual((await d.run('read')).tasks, [])
   a.deepEqual((await d.run('settings')).usage, [])
   await d.close()

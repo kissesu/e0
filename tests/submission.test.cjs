@@ -13,6 +13,9 @@ function page(e0, kind, project) {
     (nodes[id] ??= { value: '', checked: false, selectedOptions: [], options: [], focus() {} })
   const ctx = vm.createContext({
     installWorkspace: () => ({ start() {}, reset() {}, update() {}, close() {} }),
+    // 由讨论脚本提供，这里不验证附件和多轮对话。
+    paintFiles() {},
+    talk: undefined,
     window: { e0, addEventListener() {}, setTimeout() {} },
     document: {
       body: { dataset: {} },
@@ -232,15 +235,16 @@ test('保存已落库但回执未到时重载保留后续输入，较新修订�
   assert.equal(cache.size, 0)
 })
 
-test('停派先显示等待，回执到达即提示，不等待整板刷新', async () => {
+test('暂停先显示等待，回执到达即提示，不等待整板刷新', async () => {
   const stop = Promise.withResolvers(),
     paint = Promise.withResolvers()
   const view = page(
     {
       onChange() {},
       projects: () => new Promise(() => {}),
-      pilot: (_, body) => {
-        assert.equal(body.enabled, false)
+      pause: (_, body) => {
+        assert.equal(body.enabled, true)
+        assert.equal(body.rev, 5)
         return stop.promise
       },
       paint: () => paint.promise,
@@ -248,11 +252,11 @@ test('停派先显示等待，回执到达即提示，不等待整板刷新', as
     'task',
     '甲',
   )
-  const action = view.run("data={pilot:true,rev:5};refresh=bridge.paint;el('pilot').onclick()")
-  assert.equal(view.run("el('toast').textContent"), '正在确认停派')
+  const action = view.run("data={paused:false,rev:5};refresh=bridge.paint;el('pause').onclick()")
+  assert.equal(view.run("el('toast').textContent"), '正在确认暂停')
   stop.resolve()
   await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(view.run("el('toast').textContent"), '已停止派发')
+  assert.equal(view.run("el('toast').textContent"), '项目已暂停 · 不再派发')
   paint.resolve()
   await action
 })

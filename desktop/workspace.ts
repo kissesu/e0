@@ -64,9 +64,7 @@ function neuralProjection(view: View, list: Task[]): NeuralRow[] {
     const source =
       t.executor ??
       (!t.attempt
-        ? recent.find(
-            (x) => x.source && !x.source.attempt && ['analysis', 'simulation'].includes(x.source.role),
-          )?.source
+        ? recent.find((x) => x.source && !x.source.attempt && x.source.role === 'analysis')?.source
         : undefined)
     const state = phase(t)
     const busy = state === 'active' || state === 'review'
@@ -96,13 +94,11 @@ function neuralProjection(view: View, list: Task[]): NeuralRow[] {
         ? {
             id: source.session,
             label:
-              ('role' in source && source.role === 'simulation'
-                ? '消息演练'
-                : source.provider === 'claude'
-                  ? 'Claude'
-                  : source.provider === 'codex'
-                    ? 'Codex'
-                    : source.provider) +
+              (source.provider === 'claude'
+                ? 'Claude'
+                : source.provider === 'codex'
+                  ? 'Codex'
+                  : source.provider) +
               ' · ' +
               source.session.slice(-5),
           }
@@ -228,7 +224,7 @@ function installWorkspace() {
       attempt: false,
       failed,
       busy: ['running', 'merging'].includes(r.status),
-      alert: failed || ['permit', 'tested', 'approve', 'accept'].includes(r.stage),
+      alert: failed,
       more: amountLabel,
       amountLabel,
       meter: true,
@@ -430,7 +426,12 @@ function installWorkspace() {
     if (name !== 'inbox') el('waitingNet').replaceChildren()
     if (name !== 'search') el('searchResults').replaceChildren()
     desk.dataset.pane = name
-    const titles: Record<string, string> = { chat: '项目讨论', bots: '领域 Bot', memory: '项目记忆' }
+    const titles: Record<string, string> = {
+      chat: '项目讨论',
+      bots: '领域 Bot',
+      memory: '项目记忆',
+      inbox: '待我处理',
+    }
     if (titles[name]) el('sideTitle').textContent = titles[name]
     desk.classList.toggle('leftPane', name === 'card' && engine.onRight(selected))
     if (name !== 'bots') {
@@ -768,7 +769,8 @@ function installWorkspace() {
           search.value = ''
         }
         desk.classList.remove('leftPane')
-        engine.locate(desk.querySelector<HTMLElement>('.side')!.getBoundingClientRect().left)
+        // 详情面板从右侧滑入，动画期间的屏幕坐标偏右。按布局位置居中，目标才会停在可见区域正中。
+        engine.locate(desk.getBoundingClientRect().left + desk.querySelector<HTMLElement>('.side')!.offsetLeft)
       }
     },
     close() {

@@ -10,7 +10,8 @@ test('空库、请求防重、任务修订、跨项目隔离、重启和草稿',
   a.deepEqual((await c.run('projects')).projects, [])
   const p = await c.project()
   const first = await c.run('read')
-  a.equal(first.pilot, false)
+  a.equal(first.paused, false)
+  a.equal('pilot' in first, false)
   a.deepEqual(first.tasks, [])
   const make = () => c.run('create', { title: '卡片文字换行' }, 'req')
   const [one, two] = await Promise.all([make(), make()])
@@ -87,7 +88,6 @@ test('20 条讨论只增量读取动态，不触发调度查询或创建任务',
   a.equal(d.partial, true)
   a.equal(d.feed.length, 20)
   a.equal(d.tasks, undefined)
-  a.equal(d.pilot, undefined)
   a.equal(new Set(d.feed.map((x) => x.id)).size, 20)
   a.equal((await c.run('read')).tasks.length, 0)
   await c.close()
@@ -175,9 +175,9 @@ test('本地对照仅出提案，重启后撤销目标阻止旧提案采用', as
   const c = await start(t, folder)
   const project = await c.project()
   await c.run('bot', { enabled: true })
-  const { id } = await c.run('goal', { text: '复查布局', layout: true })
+  const { id } = await c.run('goal', { text: '复查布局' })
   const first = await c.until((s) => s.proposals.length === 1)
-  a.match(first.proposals[0].reason, /放弃原线位.*90/)
+  a.match(first.proposals[0].reason, /还没有关联任务.*暂缓执行/)
   a.equal(first.tasks.length, 0)
   await c.close()
   const next = await start(t, folder)
@@ -202,9 +202,7 @@ test('P3 两个领域并发报告、拆开重合并和并发采用只产生一�
   const bots = await Promise.all(
     ['视觉', '交互'].map((name) => c.run('domain', { name, purpose: '核对布局' })),
   )
-  await Promise.all(
-    bots.map(({ id }, i) => c.run('goal', { bot: id, text: '遮挡检查' + i, layout: true })),
-  )
+  await Promise.all(bots.map(({ id }, i) => c.run('goal', { bot: id, text: '遮挡检查' })))
   const state = await c.until((v) => v.proposals.some((x) => x.sources.length === 1))
   a.equal(state.proposals.length, 1)
   const [main] = state.proposals

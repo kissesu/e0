@@ -2,9 +2,13 @@ use super::*;
 use workspace::git;
 use workspace::managed::Stopped;
 
-pub const RULE: &str = "执行器在独占工作树内完成任务，只禁止改动 macOS 系统级文件和配置，其余操作不逐项询问。e0 归集候选，执行器不合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收";
-// 旧版内置规则只允许追加一段文字。打开旧实例时换成现行规则。
-pub const PRIOR: &str = "仅在独占临时工作树向确认的根目录普通文本追加一次，执行器禁止合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收";
+pub const RULE: &str = "执行器在独占工作树内完成任务，只禁止改动 macOS 系统级文件和配置，其余操作不逐项询问。e0 归集候选，执行器不合入。独立复核和文本检查都通过后自动快进 main、登记交付并回收工作树";
+// 以往版本的内置规则。打开旧实例时换成现行规则。
+pub const PRIOR: [&str; 3] = [
+    "执行器在独占工作树内完成任务，只禁止改动 macOS 系统级文件和配置，其余操作不逐项询问。e0 归集候选，执行器不合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收",
+    "仅在独占临时工作树向确认的根目录普通文本追加一次，执行器禁止合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收",
+    "仅在独占临时工作树向确认的根目录普通文本追加一次，禁止合入",
+];
 // 单次执行的最长时间，按完整的安装、构建和测试预留。到期后可在原工作树继续。
 const RUN: i64 = 4 * 3_600_000;
 
@@ -43,52 +47,13 @@ pub(super) fn brief(db: &Db, p: &str, t: &str, rev: i64, cite: &V) -> Result<Str
     ))
 }
 
-pub(crate) fn inputs(db: &Db, root: &Path, p: &str, b: &V, mut base: String) -> Result<Vec<V>> {
-    base.push_str(&brief(
-        db,
-        p,
-        field(b, "id", 64)?,
-        b["rev"].as_i64().ok_or("缺修订")?,
-        &b["citation"],
-    )?);
-    let mut parts = vec![];
-    if let Some(source) = b.get("source") {
-        let s = field(source, "session", 64)?;
-        let m = field(source, "id", 64)?;
-        let rev = source["revision"].as_i64().ok_or("缺消息修订")?;
-        let target = format!(
-            "fixture:{}:{}",
-            field(b, "id", 64)?,
-            b["rev"].as_i64().ok_or("缺任务修订")?
-        );
-        if !db.prepare("select 1 from message m join session s on s.session_id=m.target_id and s.project_id=m.project_id where m.project_id=? and m.target_id=? and m.message_id=? and m.revision=? and m.delivery_state='queued' and s.controller=? and s.attempt_id is null")?.exists(params![p,s,m,rev,target])?{
-            return Err("排队消息已变化或不属于当前任务".into())
-        }
-        parts = session::load_parts(db, root, p, s, m, rev)?;
-        base.push_str("\n补充要求：");
-    } else if b.get("supplement").is_some() {
-        base.push_str("\n补充要求：");
-        base.push_str(field(b, "supplement", 4800)?);
-    }
-    if parts.first().is_some_and(|v| v["kind"] == "text") {
-        base.push_str(parts[0]["data"].as_str().ok_or("缺正文")?);
-        parts.remove(0);
-    }
-    if parts.len() >= 32 {
-        return Err("请为任务正文预留一个片段".into());
-    }
-    parts.insert(0, json!({"kind":"text","data":base}));
-    Ok(parts)
-}
-
 // 范围是说明文字，可以留空，长度只在建卡时限制。执行、登记候选和复核都原样使用，不另设上限。
 pub(super) fn scope(v: &V) -> Result<&str> {
     Ok(v["scope"].as_str().ok_or("缺范围")?)
 }
 
-pub fn plan(db: &Db, root: &Path, p: &str, b: &V) -> Result<V> {
+pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
     policy::require(db)?;
-    if !db.prepare("select 1 from policy where policy_id='ordinary' and revision=1 and enabled=1 and integrity=?")?.exists([hash(RULE)])? {return Err("缺少普通任务执行策略，请核对策略或使用新建隔离实例".into())}
     let t = field(b, "id", 64)?;
     let a = field(b, "attempt", 64)?;
     let (title,scope,acceptance,base):(String,String,String,String)=db.query_row("select title,r.scope,acceptance,w.base_ref from operation o join attempt a using(attempt_id) join revision r using(project_id,task_id,revision) join workspace w using(project_id,attempt_id) where o.project=? and o.task=? and o.attempt_id=? and a.revision=? and o.stage='workspace' and w.state='active'",params![p,t,a,b["rev"].as_i64()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
@@ -109,10 +74,22 @@ pub fn plan(db: &Db, root: &Path, p: &str, b: &V) -> Result<V> {
     if accepted(db, a)?.is_some() {
         prompt.push_str("\n上次执行中断，工作树保留了当时的改动。先核对现状，再继续完成。");
     }
-    let pieces = inputs(db, root, p, b, prompt)?;
-    let prompt = session::prompt(&pieces)?;
+    prompt.push_str(&brief(
+        db,
+        p,
+        t,
+        b["rev"].as_i64().ok_or("缺修订")?,
+        &b["citation"],
+    )?);
+    if b.get("supplement").is_some() {
+        prompt.push_str("\n补充要求：");
+        prompt.push_str(field(b, "supplement", 4800)?);
+    }
+    if prompt.len() > session::LIMIT {
+        return Err("正文过长，请缩短任务说明或补充要求".into());
+    }
     Ok(
-        json!({"pieces":pieces,"id":t,"rev":b["rev"],"provider":provider,"model":model,"prompt":prompt,"scope":scope,"base":base}),
+        json!({"id":t,"rev":b["rev"],"provider":provider,"model":model,"prompt":prompt,"scope":scope,"base":base}),
     )
 }
 
@@ -152,10 +129,10 @@ fn renew(db: &Db, j: &Job) -> Result<()> {
 }
 
 pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str) -> Result<V> {
-    let plan = plan(db, root, p, b)?;
+    let plan = plan(db, p, b)?;
     let mut j = jobs(db)?
         .into_iter()
-        .find(|j| j.p == p && j.a == b["attempt"] && j.repository.is_some())
+        .find(|j| j.p == p && j.a == b["attempt"])
         .ok_or("缺普通任务")?;
     if root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
         || !idle(db, &j)?
@@ -165,45 +142,17 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
     // 系统保护不可用时留在原处，修复后重新执行。没有放行入口。
     guard::ready(&[&root.join(&j.a).join("worker")])?;
     renew(db, &j)?;
-    if let Some(reason) = e3::blocked(
+    let turn = session::open(
         db,
         root,
-        field(&plan, "provider", 20)?,
-        field(&plan, "model", 120)?,
-        receipt,
-    )? {
-        board::emit_turn(db, p, "analysis", &j.t, &reason, None)?;
-        return Ok(
-            json!({"receipt":receipt,"provider":plan["provider"],"blocked":true,"reason":reason}),
-        );
-    }
-    let send = |cmd, body: V| session::write(db, root, p, cmd, &body, receipt, request);
-    let s = send("openSession", plan.clone())?["session"].clone();
-    let mut ids = vec![];
-    for piece in plan["pieces"].as_array().ok_or("缺少输入")? {
-        ids.push(
-            send(
-                "stagePart",
-                json!({"session":s,"kind":piece["kind"],"data":piece["data"]}),
-            )?["id"]
-                .clone(),
-        );
-    }
-    let m = send("queueMessage", json!({"session":s,"parts":ids}))?;
-    if let Some(source) = b.get("source") {
-        send("cancelMessage", source.clone())?;
-    }
-    let handoff = send(
-        "dispatchMessage",
-        json!({"session":s,"id":m["id"],"revision":1}),
+        (p, &j.t, b["rev"].as_i64().ok_or("缺修订")?),
+        &j.a,
+        (field(&plan, "provider", 20)?, field(&plan, "model", 120)?),
+        plan["prompt"].as_str().ok_or("缺正文")?,
+        (receipt, request),
     )?;
-    let key = s.as_str().ok_or("缺会话")?;
-    db.execute(
-        "update session set attempt_id=?,controller='managed:'||substr(controller,9) where session_id=?",
-        params![j.a, key],
-    )?;
-    settings::capture_bots(db, p, field(&m, "id", 64)?)?;
-    db.execute("update model set role='executor' where binding_id=?", [key])?;
+    let key = turn.session.as_str();
+    settings::capture_bots(db, p, &turn.message)?;
     db.execute(
         "update attempt set binding_id=? where attempt_id=?",
         params![key, j.a],
@@ -219,7 +168,7 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
                     plan["provider"],
                     plan["model"],
                     plan["scope"],
-                    handoff["intent"],
+                    turn.intent,
                     context
                 ])
                 .to_string()
@@ -230,10 +179,10 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
     next(db, &j, "executing", "已确认受管执行，等待写者")?;
     j.stage = "executing".into();
     j.base = field(&plan, "base", 64)?.to_owned();
-    if !permits_effect(db, &j, "executing")? {
+    if !permits_effect(db, &j)? {
         return Err("策略、写者、控制代次或租约失效，可取消后重开".into());
     }
-    Ok(json!({"session":s,"message":m["id"]}))
+    Ok(json!({"session":turn.session,"message":turn.message}))
 }
 
 pub(super) fn binding(db: &Db, j: &Job) -> Result<V> {
@@ -243,7 +192,7 @@ pub(super) fn binding(db: &Db, j: &Job) -> Result<V> {
  join intent i on i.target=t.turn_id join revision r using(project_id,task_id,revision)
  join lease l using(project_id,attempt_id,writer_epoch) join reservation v using(project_id,attempt_id)
  where a.attempt_id=? and b.role='executor' and s.session_id=b.binding_id and s.recipient=b.provider
- and s.controller='managed:'||a.task_id||':'||a.revision and t.ordinal=1 and i.action in ('sendFixture','sendManaged')
+ and s.controller='managed:'||a.task_id||':'||a.revision and t.ordinal=1 and i.action in ('handoff','sendManaged')
  and v.expires_at>? and not exists(select 1 from policy where policy_id='ordinary' and revision<>1) and exists(select 1 from policy where policy_id='ordinary' and revision=1 and enabled=1 and source='built-in' and protected_scope='临时文本' and integrity=?)",
  params![j.a,now(),hash(RULE)],|r|Ok(json!({"session":r.get::<_,String>(0)?,"provider":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"scope":r.get::<_,String>(3)?,"intent":r.get::<_,String>(4)?,"message":r.get::<_,String>(5)?,"expires":r.get::<_,i64>(6)?,"control":r.get::<_,i64>(7)?,"digest":r.get::<_,String>(8)?,"state":r.get::<_,String>(9)?,"actual":r.get::<_,Option<String>>(10)?})))?)
 }
@@ -284,14 +233,16 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     storage::configure(&db)?;
+    // 主线程持有写锁时可能正在运行 Git 核对候选。执行线程多等一会，不因此中断整个回合。
+    db.busy_timeout(Duration::from_secs(30))?;
     db.execute_batch(include_str!("../../schema/delivery.sql"))?;
     let v = binding(&db, j)?;
     let owned = root.join(&j.a);
     let worker = owned.join("worker");
-    let repo = j.repository.as_ref().ok_or("缺仓库")?;
+    let repo = &j.repository;
     let check = |db: &Db| -> Result<()> {
         j.ensure_active()?;
-        if !permits_effect(db, j, "executing")?
+        if !permits_effect(db, j)?
             || binding(db, j)?["digest"] != v["digest"]
             || workspace::free(root)? < FLOOR + COST
             || workspace::creation_for(&owned, &["", "owner", "worker", "worker/.git"])?
@@ -330,7 +281,6 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
         .and_then(|v| v.2);
     let turn = ManagedTurn {
         root,
-        native: true,
         resume: resume.as_deref(),
         project: &j.p,
         session: field(&v, "session", 64)?,

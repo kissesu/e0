@@ -5,34 +5,37 @@ const path = require('node:path')
 const { start, temp } = require('./client.cjs')
 const { fixture } = require('./provider.cjs')
 
-test('无独立 Node 服务仍能执行受管样例，独占写者和测试授权在重启后有效', async (t) => {
-  const folder = temp()
-  t.after(() => fs.rmSync(folder, { recursive: true }))
+test('无独立 Node 的服务可准备真实工作树，重启后保留现场，已移除的命令一律拒绝', async (t) => {
+  const { prepared } = require('./ordinary.cjs')
   const runtime = { env: { ...process.env, PATH: '/usr/bin:/bin' } }
-  const c = await start(t, folder, undefined, runtime)
-  const project = await c.project()
-  const { id } = await c.run('create', { title: '仅限内置样例', exercise: true, protected: true })
-  await c.run('ready', { id, rev: 1 })
-  await c.run('run', { id })
-  const state = await c.until((s) => s.tasks.some((x) => x.id === id && x.stage === 'permit'))
-  const item = state.tasks.find((x) => x.id === id)
-  const dir = path.join(folder, item.attempt)
-  const writer = () => fs.readFileSync(path.join(dir, 'managed-writer'), 'utf8')
-  const layout = (name) => JSON.parse(fs.readFileSync(path.join(dir, name, 'layout.json'), 'utf8')).lineY
-  const original = writer()
-  assert.ok(original.length > 0)
-  assert.equal(layout('worker'), 90)
-  assert.equal(layout('sample'), 40)
-  await c.close()
-  const d = await start(t, folder, undefined, runtime)
-  d.choose(project)
-  await assert.rejects(d.run('run', { id }))
-  await assert.rejects(d.run('approve', item))
-  await d.run('permit', item)
-  await d.until((s) => s.tasks.some((x) => x.id === id && x.stage === 'approve'))
-  assert.equal(writer(), original)
-  assert.equal(layout('sample'), 40)
-  await d.close()
+  await prepared(t, runtime, async ({ c, project, record, body, root, git }) => {
+    const file = path.join(root, record.attempt, 'worker/task.txt')
+    const head = git('rev-parse', 'HEAD').toString()
+    assert.equal(fs.readFileSync(file, 'utf8'), '普通文件')
+    await c.close()
+    const d = await start(t, root, undefined, runtime)
+    d.choose(project)
+    const before = await d.run('read')
+    const [card] = before.tasks
+    assert.equal(card.stage, 'workspace')
+    assert.equal(card.attempt, record.attempt)
+    assert.deepEqual(await d.run('evidence', { id: body.id }), [record])
+    // 旧流水线、手工会话和画面演示的命令不再存在，重复准备也不会另建工作树。
+    const target = { id: body.id, rev: 1, attempt: record.attempt, candidate: null }
+    for (const cmd of [
+      ...['run', 'permit', 'approve', 'mergeOnly', 'accept', 'reject', 'pilot'],
+      ...['vision', 'visionFrame', 'recurrence', 'sessions', 'openSession', 'stagePart'],
+      ...['queueMessage', 'dispatchMessage', 'sessionEvent', 'messageReceipt'],
+    ])
+      await assert.rejects(d.run(cmd, target), cmd)
+    await assert.rejects(d.run('prepareTask', body))
+    const after = await d.run('read')
+    assert.deepEqual(after.tasks, before.tasks)
+    assert.deepEqual(after.feed, before.feed)
+    assert.equal(fs.readFileSync(file, 'utf8'), '普通文件')
+    assert.equal(git('rev-parse', 'HEAD').toString(), head)
+    await d.close()
+  })
 })
 for (const provider of ['codex', 'claude']) {
   test(provider + ' 已交接后取消，迟到终稿无法交付，下一轮可重试', async (t) => {
@@ -60,53 +63,24 @@ for (const provider of ['codex', 'claude']) {
   })
 }
 
-test('官方 Claude Agent SDK 在隔离环境通过受管工具向宿主申请写入', { timeout: 20000 }, async (t) => {
-  const { spawn } = require('node:child_process')
-  const { createInterface } = require('node:readline')
-  const { once } = require('node:events')
-  const dir = temp(),
-    home = temp()
-  fixture(dir, 'claude')
-  const bridge = path.join(home, 'claude.mjs')
-  fs.copyFileSync('dist/claude.mjs', bridge)
-  const child = spawn(require('electron'), [bridge, path.join(dir, 'claude'), 'fixture', 'managed'], {
-    cwd: home,
-    env: {
-      ELECTRON_RUN_AS_NODE: '1',
-      HOME: home,
-      PATH: dir,
-      CLAUDE_CONFIG_DIR: home,
-      ANTHROPIC_API_KEY: 'fixture-not-a-credential',
-    },
-    stdio: ['pipe', 'pipe', 'inherit'],
-  })
-  t.after(() => {
-    child.kill()
-    for (const d of [dir, home]) fs.rmSync(d, { recursive: true, force: true })
-  })
-  const exit = once(child, 'exit')
-  const events = []
-  for await (const line of createInterface({ input: child.stdout })) {
-    const e = JSON.parse(line)
-    events.push(e.kind)
-    if (e.kind === 'ready') child.stdin.write(JSON.stringify({ prompt: '合成输入' }) + '\n')
-    if (e.kind === 'invoke') {
-      assert.deepEqual(e, {
-        kind: 'invoke',
-        turn: 's',
-        call: 'call',
-        tool: 'layout',
-        args: { lineY: 90 },
-      })
-      child.stdin.write(JSON.stringify({ call: e.call, ok: true }) + '\n')
-    }
-  }
-  assert.deepEqual(await exit, [0, null])
-  assert.deepEqual(events, ['ready', 'accepted', 'delta', 'invoke', 'proof', 'final'])
+test('Claude Agent SDK 桥不再接受受管工具模式，不启动供应商程序', { timeout: 20000 }, (t) => {
+  const { spawnSync } = require('node:child_process')
+  const dir = temp()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const mark = path.join(dir, 'started')
+  const cli = path.join(dir, 'claude')
+  fs.writeFileSync(cli, `#!/bin/sh\n: > '${mark}'\n`, { mode: 0o700 })
+  const result = spawnSync(
+    require('electron'),
+    [path.resolve('dist/claude.mjs'), cli, 'fixture', 'managed'],
+    { cwd: dir, env: { ELECTRON_RUN_AS_NODE: '1', HOME: dir, PATH: dir }, encoding: 'utf8' },
+  )
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.stdout.trim().split('\n').map(JSON.parse), [{ kind: 'invalid' }])
+  assert.equal(fs.existsSync(mark), false)
 })
 
 const managedCases = [
-  'session_tests::managed_roundtrip',
   'flow::confirmation_tests::w1_tests::w2_managed_roundtrip',
   'flow::confirmation_tests::w1_tests::w4_managed_roundtrip',
   'flow::confirmation_tests::w1_tests::w9_managed_roundtrip',
@@ -124,8 +98,8 @@ test('W9 受管结果拒绝空跑、漏测、重复计数和其他模块同名�
   for (const output of [
     '',
     partial,
-    partial + line(managedCases[2]),
-    partial + line('sample::w9_managed_roundtrip'),
+    partial + line(managedCases[1]),
+    partial + line('other::w9_managed_roundtrip'),
   ]) {
     assert.throws(() => checkManagedResults(output), assert.AssertionError)
   }

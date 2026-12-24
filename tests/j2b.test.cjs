@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { join } = require('node:path')
 const fs = require('node:fs')
 const { spawnSync } = require('node:child_process')
-const { sample } = require('./ordinary.cjs')
+const { prepared } = require('./ordinary.cjs')
 const { checkCanvas, switched } = require('./j2b-switch.cjs')
 const { installation, publish } = require('./j2b-install.cjs')
 
@@ -65,5 +65,6 @@ test('J2b 整包切换中断、提交、资源损坏和稳定包失效', async (
   assert.throws(recover, /稳定包校验失败/)
 })
 
-// 常规回归交付内置样例。普通任务的同一流程需要真实系统保护，由 tests/native 验收。
-test('J2b 临时 Git 交付后强杀服务，切换与回退后核对原卡、凭证和神经网络', (t) => switched(t, sample))
+// 常规回归停在工作树就绪。真实执行并交付后的同一流程需要系统保护，由 tests/native 验收。
+test('J2b 临时 Git 准备工作树后强杀服务，切换与回退后核对原卡、现场和神经网络', (t) =>
+  switched(t, prepared))

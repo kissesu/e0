@@ -1,18 +1,5 @@
 use super::*;
 
-fn repository() -> Result<Temp> {
-    let dir = Temp(
-        env::temp_dir()
-            .canonicalize()?
-            .join(format!("e0-w1-{}", id())),
-    );
-    fs::create_dir(&dir.0)?;
-    workspace::git(&dir.0, &["init", "-b", "main"])?;
-    fs::write(dir.0.join("task.txt"), "普通文件")?;
-    workspace::git(&dir.0, &["add", "task.txt"])?;
-    workspace::git(&dir.0, &["commit", "-m", "测试基线"])?;
-    Ok(dir)
-}
 #[test]
 fn w1_boards() -> Result<()> {
     let root = Temp(env::temp_dir().canonicalize()?.join(id()));
@@ -30,15 +17,14 @@ fn w1_boards() -> Result<()> {
     for (project, dir) in [(p, &first), (q.as_str(), &second)] {
         let body = json!({"path":dir.0});
         assert!(call(app, project, "bindRepository", body.clone()).is_err());
-        f1_confirm(app, project, "bindRepository", body)?;
+        confirm(app, project, "bindRepository", body)?;
     }
     let mut cards = Vec::new();
     for project in [p, &q] {
         let body = ordinary(app, project)?;
-        assert!(call(app, project, "run", body.clone()).is_err());
         assert!(call(app, project, "prepareTask", body.clone()).is_err());
-        f1_confirm(app, project, "prepareTask", body.clone())?;
-        assert!(f1_confirm(app, project, "prepareTask", body.clone()).is_err());
+        confirm(app, project, "prepareTask", body.clone())?;
+        assert!(confirm(app, project, "prepareTask", body.clone()).is_err());
         cards.push(body);
     }
     app.tick()?;
@@ -58,7 +44,6 @@ fn w1_boards() -> Result<()> {
         assert_eq!(task["stage"], "workspace", "{task}");
         let worker = app.root.join(field(task, "attempt", 64)?).join("worker");
         assert_eq!(fs::read_to_string(worker.join("task.txt"))?, "普通文件");
-        assert!(!worker.join("layout.json").exists());
         assert_eq!(
             workspace::git(&worker, &["rev-parse", "--git-common-dir"])?,
             dir.0.join(".git").to_str().unwrap()
@@ -100,7 +85,7 @@ fn ordinary(app: &mut App, p: &str) -> Result<V> {
 
 #[test]
 fn w1_refusal() -> Result<()> {
-    dependency_scenario(|app, p| {
+    scenario(|app, p| {
         let dir = repository()?;
         let second = repository()?;
         let q = call(app, "global", "project", json!({"name":"同名隔离"}))?["id"]
@@ -111,23 +96,23 @@ fn w1_refusal() -> Result<()> {
         fs::create_dir(&links.0)?;
         let link = links.0.join("link");
         std::os::unix::fs::symlink(&second.0, &link)?;
-        assert!(f1_confirm(app, p, "bindRepository", json!({"path":link})).is_err());
+        assert!(confirm(app, p, "bindRepository", json!({"path":link})).is_err());
         fs::remove_file(link)?;
         let traversal = links.0.join("..").join(second.0.file_name().unwrap());
-        assert!(f1_confirm(app, p, "bindRepository", json!({"path":traversal})).is_err());
+        assert!(confirm(app, p, "bindRepository", json!({"path":traversal})).is_err());
         let binding = json!({"path":dir.0});
-        f1_confirm(app, p, "bindRepository", binding.clone())?;
-        assert!(f1_confirm(app, &q, "bindRepository", binding.clone()).is_err());
-        f1_confirm(app, p, "bindRepository", json!({"path":second.0}))?;
-        assert!(f1_confirm(app, &q, "bindRepository", json!({"path":second.0})).is_err());
-        f1_confirm(app, p, "bindRepository", binding)?;
-        f1_confirm(app, &q, "bindRepository", json!({"path":second.0}))?;
+        confirm(app, p, "bindRepository", binding.clone())?;
+        assert!(confirm(app, &q, "bindRepository", binding.clone()).is_err());
+        confirm(app, p, "bindRepository", json!({"path":second.0}))?;
+        assert!(confirm(app, &q, "bindRepository", json!({"path":second.0})).is_err());
+        confirm(app, p, "bindRepository", binding)?;
+        confirm(app, &q, "bindRepository", json!({"path":second.0}))?;
         let body = ordinary(app, p)?;
-        assert!(f1_confirm(app, &q, "prepareTask", body.clone()).is_err());
+        assert!(confirm(app, &q, "prepareTask", body.clone()).is_err());
         let task = field(&body, "id", 64)?;
-        assert!(claim_kind(&app.db, Some((p, task)), FLOOR + COST - 1, true).is_err());
+        assert!(claim(&app.db, p, task, FLOOR + COST - 1).is_err());
         assert_eq!(count(&app.db, "select count(*) from attempt"), 0);
-        f1_confirm(app, p, "prepareTask", body.clone())?;
+        confirm(app, p, "prepareTask", body.clone())?;
         let j = dispatch(app)?;
         fs::write(dir.0.join("task.txt"), "未提交")?;
         assert!(workspace::run(&app.root, &j, false).is_err());
@@ -142,14 +127,9 @@ fn w1_refusal() -> Result<()> {
         assert!(!app.root.join(&j.a).exists());
         let other = ordinary(app, &q)?;
         call(app, &q, "pause", json!({"enabled":true,"rev":1}))?;
-        assert!(f1_confirm(app, &q, "prepareTask", other.clone()).is_err());
+        assert!(confirm(app, &q, "prepareTask", other.clone()).is_err());
         assert!(
-            claim_kind(
-                &app.db,
-                Some((&q, field(&other, "id", 64)?)),
-                GLOBAL + FLOOR,
-                true
-            )
+            claim(&app.db, &q, field(&other, "id", 64)?, GLOBAL + FLOOR)
             .is_err()
         );
         assert_eq!(count(&app.db, "select count(*) from reservation"), 1);
@@ -162,7 +142,7 @@ fn w1_refusal() -> Result<()> {
 
 #[test]
 fn w1_confirmation_and_pause() -> Result<()> {
-    dependency_scenario(|app, p| {
+    scenario(|app, p| {
         let dir = repository()?;
         let mut request = json!({"project":p,"cmd":"bindRepository","body":{"path":dir.0},"request":id(),"preview":app.owner});
         let preview = app.call(&request)?;
@@ -172,7 +152,7 @@ fn w1_confirmation_and_pause() -> Result<()> {
         assert!(app.call(&request).is_err());
         assert!(app.call(&request).is_err());
         assert!(workspace::repository::binding(&app.db, p)?.is_none());
-        f1_confirm(app, p, "bindRepository", json!({"path":dir.0}))?;
+        confirm(app, p, "bindRepository", json!({"path":dir.0}))?;
         let body = ordinary(app, p)?;
         let blocked = call(
             app,
@@ -182,8 +162,8 @@ fn w1_confirmation_and_pause() -> Result<()> {
         )?;
         let dependent = json!({"id":blocked["id"],"rev":1});
         call(app, p, "ready", dependent.clone())?;
-        assert!(f1_confirm(app, p, "prepareTask", dependent).is_err());
-        f1_confirm(app, p, "prepareTask", body)?;
+        assert!(confirm(app, p, "prepareTask", dependent).is_err());
+        confirm(app, p, "prepareTask", body)?;
         let job = dispatch(app)?;
         call(app, p, "pause", json!({"enabled":true,"rev":1}))?;
         assert!(workspace::run(&app.root, &job, false).is_err());
@@ -195,7 +175,7 @@ fn w1_confirmation_and_pause() -> Result<()> {
 
 #[test]
 fn w1_checkout_limits() -> Result<()> {
-    dependency_scenario(|app, p| {
+    scenario(|app, p| {
         let large = repository()?;
         let links = repository()?;
         fs::File::create_new(large.0.join("large"))?.set_len(COST as u64)?;
@@ -205,9 +185,9 @@ fn w1_checkout_limits() -> Result<()> {
         for (project, dir, reason) in [(p, &large, "预留额度"), (q, &links, "禁止链接")] {
             workspace::git(&dir.0, &["add", "."])?;
             workspace::git(&dir.0, &["commit", "-m", "禁止检出"])?;
-            f1_confirm(app, project, "bindRepository", json!({"path":dir.0}))?;
+            confirm(app, project, "bindRepository", json!({"path":dir.0}))?;
             let body = ordinary(app, project)?;
-            f1_confirm(app, project, "prepareTask", body)?;
+            confirm(app, project, "prepareTask", body)?;
             let j = dispatch(app)?;
             let error = workspace::run(&app.root, &j, false).unwrap_err();
             assert!(
@@ -232,13 +212,13 @@ fn w1_checkout_limits() -> Result<()> {
 fn j2_waiting_stages_can_be_cancelled_and_reopened() -> Result<()> {
     for with_candidate in [false, true] {
         for cause in ["expired", "paused", "writer"] {
-            dependency_scenario(|app, p| {
+            scenario(|app, p| {
                 let dir = repository()?;
-                f1_confirm(app, p, "bindRepository", json!({"path":dir.0}))?;
+                confirm(app, p, "bindRepository", json!({"path":dir.0}))?;
                 let mut b = ordinary(app, p)?;
-                f1_confirm(app, p, "prepareTask", b.clone())?;
+                confirm(app, p, "prepareTask", b.clone())?;
                 let preparing = jobs(&app.db)?.remove(0);
-                let repo = preparing.repository.clone().ok_or("缺仓库")?;
+                let repo = preparing.repository.clone();
                 // 只登记合成回执，不创建工作树，也不连接供应商。
                 apply(
                     &app.db,
@@ -259,7 +239,7 @@ fn j2_waiting_stages_can_be_cancelled_and_reopened() -> Result<()> {
                     )?;
                     next(&app.db, &j, "candidate", "合成候选，等待独立复核")?;
                     j = jobs(&app.db)?.remove(0);
-                    assert!(permits_effect(&app.db, &j, "candidate")?);
+                    assert!(permits_effect(&app.db, &j)?);
                     b["candidate"] = json!(j.c);
                 }
                 b["attempt"] = json!(j.a);
@@ -282,7 +262,7 @@ fn j2_waiting_stages_can_be_cancelled_and_reopened() -> Result<()> {
                     }
                 }
                 if with_candidate {
-                    assert!(!permits_effect(&app.db, &j, "candidate")?);
+                    assert!(!permits_effect(&app.db, &j)?);
                 }
                 call(app, p, "cancel", b.clone())?;
                 assert!(jobs(&app.db)?.is_empty());
@@ -294,7 +274,7 @@ fn j2_waiting_stages_can_be_cancelled_and_reopened() -> Result<()> {
                     // 写者退出未确认，仍须隔离并占住预留，禁止重开。
                     assert_eq!(stage, "isolated");
                     assert_eq!(reserved(&app.db, p)?.1, COST);
-                    assert!(f1_confirm(app, p, "reopen", json!({"id":b["id"],"rev":1})).is_err());
+                    assert!(confirm(app, p, "reopen", json!({"id":b["id"],"rev":1})).is_err());
                     return Ok(());
                 }
                 assert_eq!(stage, "failed");
@@ -314,10 +294,10 @@ fn j2_waiting_stages_can_be_cancelled_and_reopened() -> Result<()> {
                     1
                 );
                 if cause == "paused" {
-                    f1_confirm(app, p, "pause", json!({"enabled":false,"rev":2}))?;
+                    confirm(app, p, "pause", json!({"enabled":false,"rev":2}))?;
                 }
-                f1_confirm(app, p, "reopen", json!({"id":b["id"],"rev":1}))?;
-                f1_confirm(app, p, "prepareTask", json!({"id":b["id"],"rev":2}))?;
+                confirm(app, p, "reopen", json!({"id":b["id"],"rev":1}))?;
+                confirm(app, p, "prepareTask", json!({"id":b["id"],"rev":2}))?;
                 let fresh = jobs(&app.db)?.remove(0);
                 assert_eq!(fresh.stage, "prepare");
                 assert_ne!(fresh.a, j.a);
@@ -328,62 +308,6 @@ fn j2_waiting_stages_can_be_cancelled_and_reopened() -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[test]
-fn j2_expired_acceptance_can_still_be_signed() -> Result<()> {
-    fn unexpected(_: PathBuf, _: Job) -> Output {
-        Err(Failure::Unknown("待签收阶段不应派发".into()))
-    }
-    dependency_scenario(|app, p| {
-        let task = f1_candidate(app, p)?;
-        let child = ready(app, p, json!([task]))?;
-        let advance = |app: &App| -> Result<()> {
-            apply(
-                &app.db,
-                &jobs(&app.db)?[0],
-                &json!({"base":"base","head":"head","files":1,"verdict":"owner","before":true,"after":false}),
-                &app.build,
-            )
-        };
-        let j = jobs(&app.db)?.remove(0);
-        let b = json!({"id":task,"attempt":j.a,"candidate":j.c,"rev":1});
-        advance(app)?;
-        f1_confirm(app, p, "permit", b.clone())?;
-        advance(app)?;
-        // 尚无合入事实，不能续期。
-        assert!(renew_acceptance(&app.db, &jobs(&app.db)?[0]).is_err());
-        f1_confirm(app, p, "mergeOnly", b.clone())?;
-        advance(app)?;
-        assert_eq!(jobs(&app.db)?[0].stage, "accept");
-        app.db.execute_batch(
-            "update lease set expires_at=0; update reservation set expires_at=0;",
-        )?;
-        call(app, p, "pause", json!({"enabled":true,"rev":1}))?;
-        app.tick_with(unexpected)?;
-        assert!(f1_confirm(app, p, "accept", b.clone()).is_err());
-        f1_confirm(app, p, "pause", json!({"enabled":false,"rev":2}))?;
-        app.tick_with(unexpected)?;
-        assert!(app.workers.is_empty());
-        let waiting = jobs(&app.db)?.remove(0);
-        assert_eq!(waiting.stage, "accept");
-        assert!(call(app, p, "run", json!({"id":child})).is_err());
-        {
-            let tx = app.db.transaction()?;
-            tx.execute("update lease set revoked_at=1", [])?;
-            assert!(renew_acceptance(&tx, &waiting).is_err());
-            tx.rollback()?;
-        }
-        f1_confirm(app, p, "accept", b)?;
-        let verifying = jobs(&app.db)?.remove(0);
-        assert_eq!(verifying.stage, "verify");
-        assert!(permits_effect(&app.db, &verifying, "verify")?);
-        advance(app)?;
-        assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
-        assert_eq!(count(&app.db, "select count(*) from merge_fact"), 1);
-        call(app, p, "run", json!({"id":child}))?;
-        Ok(())
-    })
 }
 
 fn drain_workers(app: &mut App) -> Result<()> {
@@ -444,13 +368,13 @@ fn w2_managed_roundtrip() -> Result<()> {
         let mut app = App::open(tmp.0.clone())?;
         let project = call(&mut app, "global", "project", json!({"name":"临时"}))?;
         let p = field(&project, "id", 64)?;
-        f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+        confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
         let mut b = ordinary(&mut app, p)?;
-        f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+        confirm(&mut app, p, "prepareTask", b.clone())?;
         drain_workers(&mut app)?;
         let view = call(&mut app, p, "read", json!({}))?;
         b["attempt"] = view["tasks"][0]["attempt"].clone();
-        assert!(f1_confirm(&mut app, p, "executeTask", b.clone()).is_err());
+        assert!(confirm(&mut app, p, "executeTask", b.clone()).is_err());
         call(
             &mut app,
             p,
@@ -462,45 +386,15 @@ fn w2_managed_roundtrip() -> Result<()> {
             b["provider"] = json!(provider);
         }
         if case == "override" {
-            let s = call(
-                &mut app,
-                p,
-                "openSession",
-                json!({"id":b["id"],"rev":b["rev"],"provider":"codex","model":"fixture"}),
-            )?["session"]
-                .clone();
-            let mut parts = vec![];
-            for (kind, data) in [
-                ("text", "补充"),
-                ("image", "ff01"),
-                ("audio", "0011"),
-                ("video", "0022"),
-            ] {
-                parts.push(
-                    call(
-                        &mut app,
-                        p,
-                        "stagePart",
-                        json!({"session":s,"kind":kind,"data":data}),
-                    )?["id"]
-                        .clone(),
-                );
-            }
-            let msg = call(
-                &mut app,
-                p,
-                "queueMessage",
-                json!({"session":s,"parts":parts}),
-            )?;
-            b["source"] = json!({"session":s,"id":msg["id"],"revision":1});
+            b["supplement"] = json!("补充");
         }
         assert!(call(&mut app, p, "executeTask", b.clone()).is_err());
-        f1_confirm(&mut app, p, "executeTask", b.clone())?;
-        assert!(f1_confirm(&mut app, p, "executeTask", b.clone()).is_err());
+        confirm(&mut app, p, "executeTask", b.clone())?;
+        assert!(confirm(&mut app, p, "executeTask", b.clone()).is_err());
         if case == "override" {
             let view = call(&mut app, p, "read", json!({}))?;
             let target = &view["tasks"][0]["managed"];
-            let pieces = session::load_parts(
+            let text = session::prompt(
                 &app.db,
                 &tmp.0,
                 p,
@@ -508,9 +402,7 @@ fn w2_managed_roundtrip() -> Result<()> {
                 field(target, "id", 64)?,
                 1,
             )?;
-            assert_eq!(pieces.len(), 4);
-            assert_eq!(pieces[3]["data"], "0022");
-            assert!(session::prompt(&pieces)?.contains("补充【image 仅本地保留】"));
+            assert!(text.ends_with("\n补充要求：补充"), "{text}");
         }
         let owned = tmp.0.join(field(&b, "attempt", 64)?);
         if case == "before" {
@@ -564,7 +456,6 @@ fn w2_managed_roundtrip() -> Result<()> {
         let evidence = app.inspect_evidence(p, field(&b, "id", 64)?)?;
         let proof = &evidence[0]["execution"];
         assert_eq!(proof["provider"], provider);
-        assert!(evidence[0]["layout"].is_null());
         assert_eq!(
             proof["writer"].is_null(),
             matches!(case, "before" | "restart")
@@ -662,7 +553,7 @@ fn w2_managed_roundtrip() -> Result<()> {
 
 // 在原卡再执行一次，供应商须收到原会话号。启动参数由夹具在首次和续接时用同一组断言核对。
 fn resumes_same_session(app: &mut App, p: &str, b: &V) -> Result<()> {
-    f1_confirm(app, p, "executeTask", b.clone())?;
+    confirm(app, p, "executeTask", b.clone())?;
     drain_workers(app)?;
     assert_eq!(jobs(&app.db)?[0].stage, "workspace");
     let (rounds, sessions): (i64, i64) = app.db.query_row(
@@ -691,9 +582,9 @@ fn protection_failure_stops_before_dispatch() -> Result<()> {
     let mut app = App::open(tmp.0.clone())?;
     let project = call(&mut app, "global", "project", json!({"name":"保护不可用"}))?;
     let p = field(&project, "id", 64)?;
-    f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
     let mut b = ordinary(&mut app, p)?;
-    f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+    confirm(&mut app, p, "prepareTask", b.clone())?;
     drain_workers(&mut app)?;
     b["attempt"] = json!(jobs(&app.db)?[0].a);
     b["provider"] = json!("codex");
@@ -701,7 +592,7 @@ fn protection_failure_stops_before_dispatch() -> Result<()> {
     let head = workspace::git(&repo.0, &["rev-parse", "HEAD"])?;
     let before = call(&mut app, p, "read", json!({}))?;
     for _ in 0..2 {
-        let error = f1_confirm(&mut app, p, "executeTask", b.clone())
+        let error = confirm(&mut app, p, "executeTask", b.clone())
             .unwrap_err()
             .to_string();
         assert!(error.starts_with(guard::FAULT), "{error}");
@@ -748,7 +639,7 @@ fn native_rules_survive_resume_and_restart() -> Result<()> {
     let mut app = App::open(tmp.0.clone())?;
     let project = call(&mut app, "global", "project", json!({"name":"原生执行"}))?;
     let p = field(&project, "id", 64)?;
-    f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
     let title = format!(
         "普通目录={} 系统目标={} 完成",
         outside.0.display(),
@@ -762,7 +653,7 @@ fn native_rules_survive_resume_and_restart() -> Result<()> {
     )?;
     let mut b = json!({"id":task["id"],"rev":1});
     call(&mut app, p, "ready", b.clone())?;
-    f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+    confirm(&mut app, p, "prepareTask", b.clone())?;
     drain_workers(&mut app)?;
     b["attempt"] = json!(jobs(&app.db)?[0].a);
     b["provider"] = json!(provider);
@@ -779,7 +670,7 @@ fn native_rules_survive_resume_and_restart() -> Result<()> {
     };
     for round in 1..=3 {
         eprintln!("原生执行 {provider} 第 {round} 轮");
-        f1_confirm(&mut app, p, "executeTask", b.clone())?;
+        confirm(&mut app, p, "executeTask", b.clone())?;
         app.tick()?;
         if round == 3 {
             break;
@@ -797,7 +688,7 @@ fn native_rules_survive_resume_and_restart() -> Result<()> {
             let rev = control(&app.db, p)?.0;
             call(&mut app, p, "pause", json!({"enabled":true,"rev":rev}))?;
             drain_workers(&mut app)?;
-            f1_confirm(&mut app, p, "pause", json!({"enabled":false,"rev":rev + 1}))?;
+            confirm(&mut app, p, "pause", json!({"enabled":false,"rev":rev + 1}))?;
         } else {
             // 服务先失联，执行进程仍在。新服务按尝试标记结束它们。
             let workers = std::mem::take(&mut app.workers);
@@ -922,20 +813,21 @@ fn w4_managed_roundtrip() -> Result<()> {
         Path::new(&env::var("PATH")?).canonicalize()?.parent(),
         Some(env::temp_dir().canonicalize()?.as_path())
     );
-    for cases in [["reject", "owner", "pass"], ["empty", "old", "badtext"]] {
+    let rounds: [&[&str]; 2] = [&["reject", "pass"], &["empty", "old", "badtext"]];
+    for cases in rounds {
         let tmp = Temp(test_dir().join(id()));
         fs::create_dir(&tmp.0)?;
         let repo = repository()?;
         let mut app = App::open(tmp.0.clone())?;
         let project = call(&mut app, "global", "project", json!({"name":"临时复核"}))?;
         let p = field(&project, "id", 64)?;
-        f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+        confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
         let mut b = ordinary(&mut app, p)?;
         let mut old = V::Null;
-        for (index, case) in cases.into_iter().enumerate() {
+        for (index, &case) in cases.iter().enumerate() {
             eprintln!("普通复核 {case}");
             if index > 0 {
-                f1_confirm(&mut app, p, "reopen", b.clone())?;
+                confirm(&mut app, p, "reopen", b.clone())?;
                 b["rev"] = json!(index + 1);
             }
             if case == "pass" {
@@ -957,7 +849,7 @@ fn w4_managed_roundtrip() -> Result<()> {
                 b["citation"] =
                     call(&mut app, p, "memorySearch", json!({"kind":"manual"}))?[0].clone();
             }
-            f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+            confirm(&mut app, p, "prepareTask", b.clone())?;
             drain_workers(&mut app)?;
             b["attempt"] = call(&mut app, p, "read", json!({}))?["tasks"][0]["attempt"].clone();
             b["provider"] = json!(provider);
@@ -966,7 +858,7 @@ fn w4_managed_roundtrip() -> Result<()> {
             } else {
                 "fixture"
             });
-            f1_confirm(&mut app, p, "executeTask", b.clone())?;
+            confirm(&mut app, p, "executeTask", b.clone())?;
             if case == "pass" {
                 let job = jobs(&app.db)?.remove(0);
                 assert!(execution::authorized(&app.db, &job)?);
@@ -980,25 +872,24 @@ fn w4_managed_roundtrip() -> Result<()> {
             drain_workers(&mut app)?;
             b["candidate"] = call(&mut app, p, "read", json!({}))?["tasks"][0]["candidate"].clone();
             assert!(!b["candidate"].is_null());
-            assert!(f1_confirm(&mut app, p, "reviewTask", b.clone()).is_err());
+            assert!(confirm(&mut app, p, "reviewTask", b.clone()).is_err());
             b["model"] = json!(format!(
                 "review-{}",
                 if case == "badtext" { "pass" } else { case }
             ));
             if index > 0 {
-                assert!(f1_confirm(&mut app, p, "reviewTask", old.clone()).is_err());
-                assert!(f1_confirm(&mut app, p, "permit", old.clone()).is_err());
+                assert!(confirm(&mut app, p, "reviewTask", old.clone()).is_err());
             }
             assert!(call(&mut app, p, "reviewTask", b.clone()).is_err());
             if case == "reject" {
                 fs::write(repo.0.join("task.txt"), "基线漂移")?;
-                assert!(f1_confirm(&mut app, p, "reviewTask", b.clone()).is_err());
+                assert!(confirm(&mut app, p, "reviewTask", b.clone()).is_err());
                 fs::write(repo.0.join("task.txt"), "普通文件")?;
             }
-            let sent = f1_confirm(&mut app, p, "reviewTask", b.clone())?;
+            let sent = confirm(&mut app, p, "reviewTask", b.clone())?;
             if case == "reject" {
                 assert!(
-                    f1_confirm(
+                    confirm(
                         &mut app,
                         p,
                         "reviseQuestion",
@@ -1007,15 +898,23 @@ fn w4_managed_roundtrip() -> Result<()> {
                     .is_err()
                 );
             }
-            assert!(f1_confirm(&mut app, p, "reviewTask", b.clone()).is_err());
+            assert!(confirm(&mut app, p, "reviewTask", b.clone()).is_err());
             assert!(
                 app.db
                     .prepare("select 1 from review where binding_id=?")?
                     .exists([field(&sent, "id", 64)?])?
             );
+            // 通过的一轮停在合入意图，留给下面的重启核对。其余由调度器登记结果。
             for _ in 0..600 {
                 app.pump()?;
-                app.tick()?;
+                if case == "pass" {
+                    let job = jobs(&app.db)?.remove(0);
+                    if job.stage == "checking" {
+                        review::advance(&app.db, &app.root, &job)?;
+                    }
+                } else {
+                    app.tick()?;
+                }
                 if count(
                     &app.db,
                     "select count(*) from operation where stage='checking'",
@@ -1046,30 +945,17 @@ fn w4_managed_roundtrip() -> Result<()> {
                     "empty" | "old" => "incomplete",
                     "badtext" => "pass",
                     _ => case,
-                }
+                },
+                "{}",
+                call(&mut app, p, "read", json!({}))?["feed"]
             );
-            if case == "owner" {
-                assert!(row["tested"].is_null());
-                let preview =
-                    json!({"project":p,"cmd":"permit","body":b,"request":id(),"preview":app.owner});
-                assert_eq!(
-                    app.call(&preview)?["permitMessage"],
-                    "仅允许测试当前候选，不授权合入"
-                );
-                assert!(f1_confirm(&mut app, p, "approve", b.clone()).is_err());
-                f1_confirm(&mut app, p, "permit", b.clone())?;
-                assert!(f1_confirm(&mut app, p, "permit", b.clone()).is_err());
-                app.tick()?;
-                let proof = app.inspect_evidence(p, field(&b, "id", 64)?)?;
-                assert_eq!(proof[0]["tested"], "pass");
-                assert_eq!(proof[0]["actions"], json!(["test"]));
-                call(&mut app, p, "reject", b.clone())?;
-            } else if case == "pass" {
-                assert_eq!(row["tested"], "pass")
+            if case == "pass" {
+                assert_eq!(row["tested"], "pass");
+                assert_eq!(jobs(&app.db)?[0].stage, "merge");
             } else if case == "badtext" {
-                assert_eq!(row["tested"], "fail")
+                assert_eq!(row["tested"], "fail");
             } else {
-                assert!(row["tested"].is_null())
+                assert!(row["tested"].is_null());
             }
             old = b.clone();
             assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, "普通文件");
@@ -1082,23 +968,13 @@ fn w4_managed_roundtrip() -> Result<()> {
                     ),
                     1
                 );
-                let view = call(&mut app, p, "read", json!({}))?;
-                let card = view["tasks"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|t| t["id"] == b["id"])
-                    .unwrap();
-                let recur = json!({"id":b["id"],"delivery":card["delivery"],"proposal":card["discoveries"][0]["id"],"version":"模拟版本"});
-                let first = call(&mut app, p, "recurrence", recur.clone())?;
-                assert_eq!(first["id"], call(&mut app, p, "recurrence", recur)?["id"]);
             }
         }
     }
     w4_scopes(&provider)
 }
 
-// 范围是说明文字，建卡允许留空，最长 4096 字节。各种长度都要能走完候选、复核、测试和交付。
+// 范围是说明文字，建卡允许留空，最长 4096 字节。各种长度都要能走完候选、复核、文本检查和交付。
 fn w4_scopes(provider: &str) -> Result<()> {
     let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
@@ -1106,7 +982,7 @@ fn w4_scopes(provider: &str) -> Result<()> {
     let mut app = App::open(tmp.0.clone())?;
     let project = call(&mut app, "global", "project", json!({"name":"范围"}))?;
     let p = field(&project, "id", 64)?;
-    f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
     let long = json!({"title":"过长","scope":"说".repeat(1366)});
     assert!(call(&mut app, p, "create", long).is_err());
     for size in [0, 300, 600, 4095] {
@@ -1122,18 +998,18 @@ fn w4_scopes(provider: &str) -> Result<()> {
         let key = json!({"id":task["id"]});
         let mut b = json!({"id":task["id"],"rev":1});
         call(&mut app, p, "ready", b.clone())?;
-        f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+        confirm(&mut app, p, "prepareTask", b.clone())?;
         drain_workers(&mut app)?;
         b["attempt"] = call(&mut app, p, "evidence", key.clone())?[0]["attempt"].clone();
         b["provider"] = json!(provider);
         b["model"] = json!("fixture");
-        f1_confirm(&mut app, p, "executeTask", b.clone())?;
+        confirm(&mut app, p, "executeTask", b.clone())?;
         drain_workers(&mut app)?;
         assert!(app.unsettled.is_none());
         b["candidate"] = call(&mut app, p, "evidence", key.clone())?[0]["candidate"].clone();
         assert!(b["candidate"].is_string());
         b["model"] = json!("review-pass");
-        f1_confirm(&mut app, p, "reviewTask", b.clone())?;
+        confirm(&mut app, p, "reviewTask", b.clone())?;
         for _ in 0..600 {
             app.pump()?;
             app.tick()?;
@@ -1146,7 +1022,8 @@ fn w4_scopes(provider: &str) -> Result<()> {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        let proof = call(&mut app, p, "evidence", key.clone())?;
+        drain_workers(&mut app)?;
+        let proof = call(&mut app, p, "evidence", key)?;
         assert_eq!(proof[0]["scope"], scope);
         assert_eq!(proof[0]["review"], "pass");
         assert_eq!(proof[0]["tested"], "pass");
@@ -1158,11 +1035,6 @@ fn w4_scopes(provider: &str) -> Result<()> {
         let covered: V = serde_json::from_str(&covered)?;
         assert_eq!(covered["file"], scope);
         assert_eq!(covered["files"], json!(["task.txt"]));
-        let body =
-            json!({"id":b["id"],"rev":1,"attempt":b["attempt"],"candidate":b["candidate"]});
-        f1_confirm(&mut app, p, "approve", body)?;
-        drain_workers(&mut app)?;
-        let proof = call(&mut app, p, "evidence", key)?;
         assert_eq!(proof[0]["delivery"], b["attempt"]);
         assert_eq!(
             proof[0]["merged"],
@@ -1184,15 +1056,13 @@ fn w5_delivery(mut instance: App, p: &str, b: &V, repo: &Path) -> Result<App> {
     )?;
     let task = json!({"id":next["id"],"rev":1});
     call(app, p, "ready", task.clone())?;
-    assert!(f1_confirm(app, p, "prepareTask", task.clone()).is_err());
-    assert!(call(app, p, "mergeOnly", b.clone()).is_err());
-    f1_confirm(app, p, "mergeOnly", b.clone())?;
+    assert!(confirm(app, p, "prepareTask", task.clone()).is_err());
     let job = dispatch(app)?;
     assert_eq!(job.stage, "merge");
     app.db.execute_batch(
         "savepoint evidence; update operation set result='{}' where stage='merge'",
     )?;
-    assert!(!permits_effect(&app.db, &job, "merge")?);
+    assert!(!permits_effect(&app.db, &job)?);
     app.db
         .execute_batch("rollback to evidence; release evidence")?;
     // 摘要与篡改后的结果一致，仍须按当前候选重建测试证据。
@@ -1209,9 +1079,9 @@ fn w5_delivery(mut instance: App, p: &str, b: &V, repo: &Path) -> Result<App> {
         )?,
         1
     );
-    assert!(!permits_effect(&app.db, &job, "merge")?);
+    assert!(!permits_effect(&app.db, &job)?);
     app.db.execute_batch("rollback to forged; release forged")?;
-    assert!(permits_effect(&app.db, &job, "merge")?);
+    assert!(permits_effect(&app.db, &job)?);
     let marker = repo.join(".git/MERGE_HEAD");
     fs::write(&marker, &job.head)?;
     assert!(workspace::run(&app.root, &job, false).is_err());
@@ -1225,28 +1095,18 @@ fn w5_delivery(mut instance: App, p: &str, b: &V, repo: &Path) -> Result<App> {
     let app = &mut instance;
     app.recover_jobs()?;
     app.recover_jobs()?;
-    assert!(f1_confirm(app, p, "prepareTask", task.clone()).is_err());
     assert_eq!(count(&app.db, "select count(*) from merge_fact"), 1);
-    assert_eq!(count(&app.db, "select count(*) from delivery"), 0);
+    assert_eq!(count(&app.db, "select count(*) from delivery"), 1);
     let owned = app.root.join(field(b, "attempt", 64)?);
     let worker = owned.join("worker");
     assert_eq!(
         workspace::git(repo, &["rev-parse", "HEAD"])?,
         workspace::git(&worker, &["rev-parse", "HEAD"])?
     );
-    // 主线已前移。等待签收期间租约到期且项目曾暂停，仍须能补签收。
-    app.db.execute_batch(
-        "update lease set expires_at=0 where revoked_at is null; update reservation set expires_at=0;",
-    )?;
-    let rev = control(&app.db, p)?.0;
-    call(app, p, "pause", json!({"enabled":true,"rev":rev}))?;
-    app.tick()?;
-    f1_confirm(app, p, "pause", json!({"enabled":false,"rev":rev + 1}))?;
-    app.tick()?;
-    assert!(app.workers.is_empty());
-    assert_eq!(jobs(&app.db)?[0].stage, "accept");
+    // 重启后的回收须由本人重新触发，本人持有的目录不回收。
     fs::write(owned.join("hold"), "保留")?;
-    f1_confirm(app, p, "accept", b.clone())?;
+    app.recover_jobs()?;
+    confirm(app, p, "retryCleanup", b.clone())?;
     drain_workers(app)?;
     assert_eq!(count(&app.db, "select count(*) from current_delivery"), 1);
     assert!(worker.exists());
@@ -1258,21 +1118,21 @@ fn w5_delivery(mut instance: App, p: &str, b: &V, repo: &Path) -> Result<App> {
     workspace::git(repo, &["switch", "main"])?;
     assert!(workspace::git(&worker, &["merge", "--no-commit", "conflicting"]).is_err());
     assert!(!workspace::git(&worker, &["ls-files", "-u"])?.is_empty());
-    f1_confirm(app, p, "retryCleanup", b.clone())?;
+    confirm(app, p, "retryCleanup", b.clone())?;
     drain_workers(app)?;
     assert!(!workspace::git(&worker, &["ls-files", "-u"])?.is_empty());
     workspace::git(&worker, &["merge", "--abort"])?;
     fs::write(worker.join("extra"), "独有")?;
-    f1_confirm(app, p, "retryCleanup", b.clone())?;
+    confirm(app, p, "retryCleanup", b.clone())?;
     drain_workers(app)?;
     assert_eq!(fs::read_to_string(worker.join("extra"))?, "独有");
     fs::remove_file(worker.join("extra"))?;
-    f1_confirm(app, p, "retryCleanup", b.clone())?;
+    confirm(app, p, "retryCleanup", b.clone())?;
     drain_workers(app)?;
     assert!(!worker.exists());
     assert_eq!(count(&app.db, "select count(*) from reservation"), 0);
     assert_eq!(call(app, p, "history", json!({"id":b["id"]}))?, history);
-    f1_confirm(app, p, "prepareTask", task)?;
+    confirm(app, p, "prepareTask", task)?;
     drain_workers(app)?;
     let next = jobs(&app.db)?.remove(0);
     assert_eq!(next.stage, "workspace");
@@ -1288,12 +1148,13 @@ fn w5_delivery(mut instance: App, p: &str, b: &V, repo: &Path) -> Result<App> {
 
 #[test]
 fn w6_sources() -> Result<()> {
-    dependency_scenario(|app, p| {
+    scenario(|app, p| {
         let manual = ordinary(app, p)?;
         let prompt = |app: &App, p: &str, b: &V| -> Result<String> {
-            session::prompt(&execution::inputs(&app.db, &app.root, p, b, "正文".into())?)
+            let rev = b["rev"].as_i64().ok_or("缺修订")?;
+            execution::brief(&app.db, p, field(b, "id", 64)?, rev, &b["citation"])
         };
-        assert_eq!(prompt(app, p, &manual)?, "正文");
+        assert_eq!(prompt(app, p, &manual)?, "");
         call(app, p, "remember", json!({"text":"本轮偏好"}))?;
         let mut cited = manual.clone();
         cited["citation"] = call(app, p, "memorySearch", json!({"kind":"manual"}))?[0].clone();
@@ -1302,14 +1163,14 @@ fn w6_sources() -> Result<()> {
         assert!(text.contains("本轮偏好") && !text.contains("伪造"));
         let q = call(app, "global", "project", json!({"name":"隔离图"}))?;
         assert!(prompt(app, field(&q, "id", 64)?, &cited).is_err());
-        f1_confirm(
+        confirm(
             app,
             p,
             "forget",
             json!({"id":cited["citation"]["id"],"kind":"manual"}),
         )?;
         assert!(prompt(app, p, &cited).is_err());
-        assert_eq!(prompt(app, p, &manual)?, "正文");
+        assert_eq!(prompt(app, p, &manual)?, "");
         call(app, p, "bot", json!({"enabled":true}))?;
         let goal = call(app, p, "goal", json!({"text":"普通缺口"}))?;
         research::observe(&app.db, now())?;
@@ -1321,7 +1182,7 @@ fn w6_sources() -> Result<()> {
         assert!(text.contains("普通缺口") && text.contains(key.as_str().unwrap()));
         call(app, p, "bot", json!({"enabled":false}))?;
         assert!(prompt(app, p, &b).is_err());
-        assert_eq!(prompt(app, p, &manual)?, "正文");
+        assert_eq!(prompt(app, p, &manual)?, "");
         call(app, p, "bot", json!({"enabled":true}))?;
         assert_ne!(prompt(app, p, &b)?, text);
         call(app, p, "revokeGoal", json!({"id":goal["id"]}))?;
@@ -1332,15 +1193,15 @@ fn w6_sources() -> Result<()> {
 
 #[test]
 fn w6_queued_citation() -> Result<()> {
-    dependency_scenario(|app, p| {
-        // 只借演练尝试验证派发前重读，不启动写者。
+    bound(|app, p| {
+        // 只核对派发前重读，不启动写者。
         let t = ready(app, p, json!([]))?;
-        call(app, p, "run", json!({"id":t}))?;
+        prepare(app, p, &t)?;
         let j = jobs(&app.db)?.remove(0);
         call(app, p, "remember", json!({"text":"派发前核对"}))?;
         let item = call(app, p, "memorySearch", json!({"kind":"manual"}))?[0].clone();
         let receipt: String = app.db.query_row(
-            "select receipt_id from request where target='run' and scope=?",
+            "select receipt_id from request where target='prepareTask' and scope=?",
             [p],
             |r| r.get(0),
         )?;
@@ -1354,7 +1215,7 @@ fn w6_queued_citation() -> Result<()> {
         app.db
             .execute("insert into board_grant(project,allowed) values(?,1)", [p])?;
         assert_ne!(execution::live_context(&app.db, &j, &key)?, before);
-        f1_confirm(app, p, "forget", json!({"id":item["id"],"kind":"manual"}))?;
+        confirm(app, p, "forget", json!({"id":item["id"],"kind":"manual"}))?;
         assert!(execution::live_context(&app.db, &j, &key).is_err());
         Ok(())
     })
@@ -1372,11 +1233,10 @@ fn w9_card_detail(app: &mut App, p: &str, task: &V) -> Result<String> {
     Ok(field(card, "detail", 512)?.to_owned())
 }
 
-fn w9_valid_cleanup(detail: &str, result: &str, head: &str) -> bool {
+fn w9_valid_cleanup(detail: &str, head: &str) -> bool {
     let short: String = head.chars().take(10).collect();
-    let prefix = format!("{result} · 已回收工作树 · 卷可用变化 ");
     let Some(delta) = detail
-        .strip_prefix(&prefix)
+        .strip_prefix("任务已交付 · 已回收工作树 · 卷可用变化 ")
         .and_then(|s| s.strip_suffix(&format!(" · {short}")))
     else {
         return false;
@@ -1392,8 +1252,7 @@ fn w9_valid_cleanup(detail: &str, result: &str, head: &str) -> bool {
 fn w9_cleanup_format() {
     let check = |delta| {
         w9_valid_cleanup(
-            &format!("文本任务交付通过 · 已回收工作树 · 卷可用变化 {delta} · head"),
-            "文本任务交付通过",
+            &format!("任务已交付 · 已回收工作树 · 卷可用变化 {delta} · head"),
             "head",
         )
     };
@@ -1413,7 +1272,7 @@ fn w9_cleanup_format() {
     }
 }
 
-// 样例与双端普通任务共用同一组重放断言，拒绝后仍须能读回原回执。
+// 各条交付路径共用同一组重放断言，拒绝后仍须能读回原回执。
 fn w9_check_replay(app: &mut App, records: &[(V, V, V, V, String)]) -> Result<()> {
     for (index, (_, _, original, result, _)) in records.iter().enumerate() {
         let mut replay = original.clone();
@@ -1455,48 +1314,43 @@ fn w9_check_replay(app: &mut App, records: &[(V, V, V, V, String)]) -> Result<()
 }
 
 #[test]
-fn w9_sample_approval_replay() -> Result<()> {
+fn w9_delivery_replay() -> Result<()> {
     let root = Temp(env::temp_dir().canonicalize()?.join(id()));
     fs::create_dir(&root.0)?;
+    let repo = repository()?;
     let mut app = App::open(root.0.clone())?;
-    let project = call(&mut app, "global", "project", json!({"name":"签收重放"}))?;
+    let project = call(&mut app, "global", "project", json!({"name":"交付重放"}))?;
     let p = field(&project, "id", 64)?;
+    confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
     let mut records = Vec::new();
-    // 只模拟工作线程回执，不启动供应商或创建工作树。
     // 用相反的卷变化和不同长度的提交号识别跨卡串值。
     for (head, delta) in [("head", 32), ("0123456789abcdef", -64)] {
-        let advance = |app: &App, stage: &str| -> Result<()> {
-            let jobs = jobs(&app.db)?;
-            assert_eq!(jobs.len(), 1);
-            assert_eq!(jobs[0].stage, stage);
-            let mut receipt = json!({"base":"base","head":jobs[0].head,"files":1,"verdict":"owner","before":true,"after":false});
-            if stage == "cleanup" {
-                receipt["delta"] = json!(delta);
-            }
-            apply(&app.db, &jobs[0], &receipt, &app.build)
-        };
-        let task = candidate_with_head(&mut app, p, head)?;
-        advance(&app, "review")?;
-        let job = jobs(&app.db)?.remove(0);
-        let body = json!({"id":task,"attempt":job.a,"candidate":job.c,"rev":1});
-        f1_confirm(&mut app, p, "permit", body.clone())?;
-        advance(&app, "test")?;
+        let body = ordinary(&mut app, p)?;
         let request = id();
         let preview =
-            json!({"project":p,"cmd":"approve","body":body,"request":request,"preview":app.owner});
+            json!({"project":p,"cmd":"prepareTask","body":body,"request":request,"preview":app.owner});
         let ticket = app.call(&preview)?["ticket"].clone();
         let reply = app.call(
-            &json!({"project":p,"cmd":"approve","body":body,"request":request,"ticket":ticket}),
+            &json!({"project":p,"cmd":"prepareTask","body":body,"request":request,"ticket":ticket}),
         )?;
-        advance(&app, "merge")?;
-        advance(&app, "cleanup")?;
-        let task = json!({"id":task});
+        let a = jobs(&app.db)?.remove(0).a;
+        step(&app, &a, "prepare")?;
+        candidate(&app, &a, head)?;
+        reviewed(&app, &a, "pass", GOOD)?;
+        step(&app, &a, "merge")?;
+        apply(
+            &app.db,
+            &job(&app, &a)?,
+            &json!({"head":head,"delta":delta}),
+            &app.build,
+        )?;
+        let task = json!({"id":body["id"]});
         let proof = call(&mut app, p, "evidence", task.clone())?;
-        assert_eq!(proof[0]["delivery"], job.a);
+        assert_eq!(proof[0]["delivery"], a);
         assert_eq!(proof[0]["released"], 1);
         assert_eq!(proof[0]["merged"], head);
         let detail = w9_card_detail(&mut app, p, &task)?;
-        assert!(w9_valid_cleanup(&detail, "布局演练通过", head), "{detail}");
+        assert!(w9_valid_cleanup(&detail, head), "{detail}");
         assert!(
             detail.contains(&format!(" · 卷可用变化 {delta:+} 字节 · ")),
             "{detail}"
@@ -1534,9 +1388,9 @@ fn w9_managed_roundtrip() -> Result<()> {
     let repo = repository()?;
     let mut app = App::open(tmp.0.clone())?;
     assert_eq!(count(&app.db, "select count(*) from task"), 0);
-    let project = call(&mut app, "global", "project", json!({"name":"双路径"}))?;
+    let project = call(&mut app, "global", "project", json!({"name":"两种来源"}))?;
     let p = field(&project, "id", 64)?;
-    f1_confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    confirm(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
     let mut records = Vec::new();
     let mut main = workspace::git(&repo.0, &["rev-parse", "HEAD"])?;
     let mut content = String::from("普通文件");
@@ -1562,19 +1416,33 @@ fn w9_managed_roundtrip() -> Result<()> {
             ordinary(&mut app, p)?
         };
         let task = json!({"id":b["id"]});
-        f1_confirm(&mut app, p, "prepareTask", b.clone())?;
+        confirm(&mut app, p, "prepareTask", b.clone())?;
         drain_workers(&mut app)?;
         let job = jobs(&app.db)?.remove(0);
         assert_eq!(job.stage, "workspace");
         b["attempt"] = json!(job.a);
         b["provider"] = json!(provider);
         b["model"] = json!("fixture");
-        f1_confirm(&mut app, p, "executeTask", b.clone())?;
+        confirm(&mut app, p, "executeTask", b.clone())?;
         drain_workers(&mut app)?;
         b["candidate"] = call(&mut app, p, "evidence", task.clone())?[0]["candidate"].clone();
         assert!(b["candidate"].is_string());
         b["model"] = json!("review-pass");
-        f1_confirm(&mut app, p, "reviewTask", b.clone())?;
+        // 候选形成后主线和项目目录保持原样。
+        assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, main);
+        assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, content);
+        let owned = tmp.0.join(&job.a);
+        let hold = owned.join("hold");
+        if bot {
+            fs::write(&hold, "保留")?;
+        }
+        let request = id();
+        let mut preview =
+            json!({"project":p,"cmd":"reviewTask","body":b,"request":request,"preview":app.owner});
+        let ticket = app.call(&preview)?["ticket"].clone();
+        let reply = app.call(
+            &json!({"project":p,"cmd":"reviewTask","body":b,"request":request,"ticket":ticket}),
+        )?;
         for _ in 0..600 {
             app.pump()?;
             app.tick()?;
@@ -1587,12 +1455,12 @@ fn w9_managed_roundtrip() -> Result<()> {
             }
             thread::sleep(Duration::from_millis(20));
         }
+        // 复核和文本检查通过后没有别的确认，自动合入、登记并回收。
+        drain_workers(&mut app)?;
         let proof = call(&mut app, p, "evidence", task.clone())?;
         assert_eq!(proof[0]["base"], main);
         assert_eq!(proof[0]["textEvidence"]["base"], main);
         assert_eq!(proof[0]["textEvidence"]["head"], proof[0]["head"]);
-        assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, main);
-        assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, content);
         assert_eq!(proof[0]["tested"], "pass");
         assert_eq!(proof[0]["reviewProof"]["provider"], provider);
         assert_eq!(
@@ -1603,21 +1471,6 @@ fn w9_managed_roundtrip() -> Result<()> {
         assert_eq!(proof[0]["execution"]["actual"], "fixture");
         assert_eq!(proof[0]["reviewProof"]["model"], "review-pass");
         assert!(proof[0]["reviewProof"]["binding"].is_string());
-        let b =
-            json!({"id":b["id"],"rev":b["rev"],"attempt":b["attempt"],"candidate":b["candidate"]});
-        let request = id();
-        let mut preview =
-            json!({"project":p,"cmd":"approve","body":b,"request":request,"preview":app.owner});
-        let ticket = app.call(&preview)?["ticket"].clone();
-        let owned = tmp.0.join(&job.a);
-        let hold = owned.join("hold");
-        if bot {
-            fs::write(&hold, "保留")?;
-        }
-        let reply = app.call(
-            &json!({"project":p,"cmd":"approve","body":b,"request":request,"ticket":ticket}),
-        )?;
-        drain_workers(&mut app)?;
         if bot {
             let held = call(&mut app, p, "evidence", task.clone())?;
             assert_eq!(held[0]["released"], 0);
@@ -1632,11 +1485,11 @@ fn w9_managed_roundtrip() -> Result<()> {
             assert!(owned.join("worker").is_dir());
             fs::remove_file(hold)?;
             assert!(call(&mut app, p, "retryCleanup", b.clone()).is_err());
-            f1_confirm(&mut app, p, "retryCleanup", b.clone())?;
+            confirm(&mut app, p, "retryCleanup", b.clone())?;
             drain_workers(&mut app)?;
             let released = call(&mut app, p, "evidence", task.clone())?;
             assert_eq!(released[0]["delivery"], held[0]["delivery"]);
-            assert!(f1_confirm(&mut app, p, "retryCleanup", b.clone()).is_err());
+            assert!(confirm(&mut app, p, "retryCleanup", b.clone()).is_err());
         }
         assert!(!owned.join("worker").exists());
         let delivered = call(&mut app, p, "evidence", task.clone())?;
@@ -1651,7 +1504,6 @@ fn w9_managed_roundtrip() -> Result<()> {
         main = field(&delivered[0], "merged", 64)?.to_owned();
         content.push_str("\n受管候选\n");
         assert_eq!(fs::read_to_string(repo.0.join("task.txt"))?, content);
-        assert_eq!(delivered[0]["effect"], "生效版本效果待验证");
         assert_eq!(delivered[0]["verification"].is_string(), bot);
         eprintln!(
             "W9 {provider} 任务 {} 尝试 {} 候选 {} 交付 {}",
@@ -1659,7 +1511,7 @@ fn w9_managed_roundtrip() -> Result<()> {
         );
         let detail = w9_card_detail(&mut app, p, &task)?;
         assert!(
-            w9_valid_cleanup(&detail, "文本任务交付通过", &main),
+            w9_valid_cleanup(&detail, &main),
             "{detail}"
         );
         records.push((task, delivered, preview, reply, detail));
@@ -1672,10 +1524,6 @@ fn w9_managed_roundtrip() -> Result<()> {
         assert_eq!(
             count(&app.db, "select count(*) from task") as usize,
             records.len()
-        );
-        assert_eq!(
-            count(&app.db, "select count(*) from control where pilot_enabled"),
-            0
         );
         assert_eq!(
             count(&app.db, "select count(*) from delivery") as usize,
@@ -1780,7 +1628,7 @@ fn binding_keeps_source_untouched() -> Result<()> {
     let p = field(&project, "id", 64)?;
     assert_eq!(call(&mut app, p, "read", json!({}))?["repository"], V::Null);
     assert_eq!(call(&mut app, p, "repository", json!({}))?, V::Null);
-    f1_confirm(&mut app, p, "bindRepository", json!({"path":dir}))?;
+    confirm(&mut app, p, "bindRepository", json!({"path":dir}))?;
     untouched()?;
     let view = call(&mut app, p, "read", json!({}))?["repository"].clone();
     assert_eq!(view["path"], json!(dir));
@@ -1815,28 +1663,28 @@ fn binding_keeps_source_untouched() -> Result<()> {
 
     // 普通窗口可以绑定，尚不能写入工作树。
     let body = ordinary(&mut app, p)?;
-    let refused = f1_confirm(&mut app, p, "prepareTask", body).unwrap_err();
+    let refused = confirm(&mut app, p, "prepareTask", body).unwrap_err();
     assert!(refused.to_string().contains("尚不能准备工作树"));
     assert_eq!(count(&app.db, "select count(*) from attempt"), 0);
 
-    f1_confirm(&mut app, p, "bindRepository", json!({"path":second.0}))?;
+    confirm(&mut app, p, "bindRepository", json!({"path":second.0}))?;
     let moved = call(&mut app, p, "read", json!({}))?["repository"].clone();
     assert_eq!(moved["path"], json!(second.0));
     assert_eq!((&moved["changes"], &moved["ignored"]), (&json!(0), &json!(0)));
     untouched()?;
     assert!(call(&mut app, p, "unbindRepository", json!({})).is_err());
-    f1_confirm(&mut app, p, "unbindRepository", json!({}))?;
+    confirm(&mut app, p, "unbindRepository", json!({}))?;
     assert_eq!(call(&mut app, p, "read", json!({}))?["repository"], V::Null);
     assert_eq!(call(&mut app, p, "repository", json!({}))?, V::Null);
-    assert!(f1_confirm(&mut app, p, "unbindRepository", json!({})).is_err());
+    assert!(confirm(&mut app, p, "unbindRepository", json!({})).is_err());
     untouched()?;
     // 解除后其他项目可以使用，同一项目也能重新绑定。
     let other = call(&mut app, "global", "project", json!({"name":"另一项目"}))?;
     let q = field(&other, "id", 64)?;
-    f1_confirm(&mut app, q, "bindRepository", json!({"path":second.0}))?;
-    let taken = f1_confirm(&mut app, p, "bindRepository", json!({"path":second.0})).unwrap_err();
+    confirm(&mut app, q, "bindRepository", json!({"path":second.0}))?;
+    let taken = confirm(&mut app, p, "bindRepository", json!({"path":second.0})).unwrap_err();
     assert!(taken.to_string().contains("另一项目"), "{taken}");
-    f1_confirm(&mut app, p, "bindRepository", json!({"path":dir}))?;
+    confirm(&mut app, p, "bindRepository", json!({"path":dir}))?;
     untouched()?;
     assert_eq!(
         count(&app.db, "select count(*) from intent where action='bindRepository'"),
@@ -1852,7 +1700,7 @@ fn binding_refusals_explain_reason() -> Result<()> {
     let project = call(&mut app, "global", "project", json!({"name":"拒绝"}))?;
     let p = field(&project, "id", 64)?;
     let mut refuse = |path: &Path, reason: &str| {
-        let error = f1_confirm(&mut app, p, "bindRepository", json!({"path":path}))
+        let error = confirm(&mut app, p, "bindRepository", json!({"path":path}))
             .unwrap_err()
             .to_string();
         assert!(error.contains(reason), "{} · {error}", path.display());
@@ -1926,7 +1774,7 @@ fn binding_refusals_explain_reason() -> Result<()> {
     std::os::unix::fs::symlink(home.0.join("admin"), dir.0.join(".git"))?;
     refuse(&dir.0, ".git 是符号链接");
     // 主仓库带有关联工作树时仍可绑定，且不清理它。
-    let bound = f1_confirm(&mut app, p, "bindRepository", json!({"path":source.0}))?;
+    let bound = confirm(&mut app, p, "bindRepository", json!({"path":source.0}))?;
     assert_eq!(bound["repository"]["notes"][0]["item"], "已有工作树");
     assert!(tree.join(".git").is_file());
     Ok(())
@@ -1934,31 +1782,25 @@ fn binding_refusals_explain_reason() -> Result<()> {
 
 #[test]
 fn binding_changes_wait_for_execution() -> Result<()> {
-    dependency_scenario(|app, p| {
+    scenario(|app, p| {
         let first = repository()?;
         let second = repository()?;
-        f1_confirm(app, p, "bindRepository", json!({"path":first.0}))?;
+        confirm(app, p, "bindRepository", json!({"path":first.0}))?;
         let locked = |app: &mut App| {
             for (cmd, body) in [
                 ("bindRepository", json!({"path":second.0})),
                 ("unbindRepository", json!({})),
             ] {
-                let error = f1_confirm(app, p, cmd, body).unwrap_err().to_string();
+                let error = confirm(app, p, cmd, body).unwrap_err().to_string();
                 assert!(error.contains("执行尚未结束"), "{error}");
             }
         };
         let mut body = ordinary(app, p)?;
-        f1_confirm(app, p, "prepareTask", body.clone())?;
+        confirm(app, p, "prepareTask", body.clone())?;
         locked(app);
         body["attempt"] = json!(jobs(&app.db)?[0].a);
         call(app, p, "cancel", body)?;
-        // 样例演练同样算在途执行。
-        let sample = ready(app, p, json!([]))?;
-        call(app, p, "run", json!({"id":sample}))?;
-        locked(app);
-        let attempt = jobs(&app.db)?[0].a.clone();
-        call(app, p, "cancel", json!({"id":sample,"rev":1,"attempt":attempt}))?;
-        f1_confirm(app, p, "bindRepository", json!({"path":second.0}))?;
+        confirm(app, p, "bindRepository", json!({"path":second.0}))?;
 
         // 确认前后各核对一次。目录被替换后，讨论不再沿用原路径。
         let aside = Temp(second.0.with_extension("aside"));
@@ -1967,7 +1809,7 @@ fn binding_changes_wait_for_execution() -> Result<()> {
         fs::create_dir_all(second.0.join(".git"))?;
         let replaced = call(app, p, "repository", json!({})).unwrap_err();
         assert!(replaced.to_string().contains("已被替换"), "{replaced}");
-        f1_confirm(app, p, "unbindRepository", json!({}))?;
+        confirm(app, p, "unbindRepository", json!({}))?;
         assert_eq!(call(app, p, "repository", json!({}))?, V::Null);
         Ok(())
     })

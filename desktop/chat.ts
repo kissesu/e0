@@ -148,8 +148,8 @@ export function installChat(
           }
         } catch {}
       }
-      await mkdir(root, { recursive: true })
-      await writeFile(ledger, list.map((e) => JSON.stringify(e) + '\n').join(''))
+      // 没有旧记录时不建目录：服务首次启动要求数据目录为空，抢先写入会被当成损坏的旧库。
+      if (list.length) await writeFile(ledger, list.map((e) => JSON.stringify(e) + '\n').join(''))
       return list
     }
   }
@@ -158,6 +158,7 @@ export function installChat(
     if (!e) return
     const list = await (entries ??= loadLedger())
     list.push(e)
+    await mkdir(root, { recursive: true })
     await appendFile(ledger, JSON.stringify(e) + '\n')
     emit(p, { kind: 'usage' })
   }

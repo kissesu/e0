@@ -1,6 +1,5 @@
 import {
   app,
-  systemPreferences,
   dialog,
   BrowserWindow,
   ipcMain,
@@ -70,12 +69,10 @@ function flush() {
   arm()
   port.postMessage({ project: selected })
 }
-let stopVision: (() => void) | undefined
 let discussion: ReturnType<typeof installChat> | undefined
 let loginAttempt: { project: string; ticket: string; cancel: () => void } | undefined
 function closeStream() {
   loginAttempt?.cancel()
-  stopVision?.()
   clearTimeout(deadline)
   deadline = undefined
   pending = undefined
@@ -212,7 +209,7 @@ function call(
   project: string,
   body: unknown,
   request: string,
-  proof: { loginOwner?: string; preview?: string; ticket?: string; window?: number } = {},
+  proof: { loginOwner?: string; preview?: string; ticket?: string } = {},
 ): Promise<unknown> {
   const credentials = auth
   if (!credentials) throw Error('服务正在连接，请稍后重试')
@@ -266,20 +263,7 @@ const commands = new Set([
   'skill',
   'checkAcceptance',
   'botModel',
-  ...(isolated
-    ? [
-        'sessions',
-        'openSession',
-        'stagePart',
-        'queueMessage',
-        'turnEvents',
-        'sessionHistory',
-        'messageReceipt',
-        'readPart',
-        'editMessage',
-        'cancelMessage',
-      ]
-    : []),
+  ...(isolated ? ['turnEvents'] : []),
   'history',
   'ask',
   'checkQuota',
@@ -306,11 +290,8 @@ const commands = new Set([
   'correct',
   'forget',
   'finding',
-  'vision',
-  'recurrence',
   'adopt',
   'dismiss',
-  'pilot',
   'pause',
   'bot',
   'bindRepository',
@@ -318,11 +299,6 @@ const commands = new Set([
   'prepareTask',
   'reviewTask',
   'executeTask',
-  'run',
-  'permit',
-  'approve',
-  'mergeOnly',
-  'accept',
   'retryCleanup',
   'evidence',
   'settings',
@@ -331,34 +307,26 @@ const commands = new Set([
   'loginCodex',
   'rewind',
   'setPreference',
-  'macStatus',
   'profile',
   'reviseQuestion',
-  'reject',
   'cancel',
   'draft',
   'saveDraft',
 ])
 const effects = new Map([
-  ['vision', '允许一次隔离样例画面验证并回写原卡、关联发现和候选？'],
   ['bindRepository', '将项目绑定到所选仓库、当前分支与提交'],
   ['unbindRepository', '解除项目与仓库的绑定，不改动仓库'],
-  ['reviewTask', '发送候选差异至独立模型，只读复核，通过后进行文本测试'],
-  ['executeTask', '发送任务至所选模型，在独占工作树内执行并生成候选，不合入'],
-  ['prepareTask', '在临时仓库登记独占工作树，保留现场和预留额度，不启动模型'],
-  ['permit', '仅允许测试当前候选，不授权合入'],
-  ['approve', '批准当前样例快进合入与签收，随后检查回收'],
-  ['mergeOnly', '仅快进合入样例，后继仍需等待签收'],
-  ['accept', '核对样例主线并签收，解除后继等待并检查回收'],
-  ['retryCleanup', '重新检查并回收样例工作树'],
+  ['reviewTask', '发送候选差异至独立模型，只读复核，通过后自动合入、登记交付并回收'],
+  ['executeTask', '发送任务至所选模型，在独占工作树内执行并生成候选'],
+  ['prepareTask', '为绑定仓库登记独占工作树，保留现场和预留额度，不启动模型'],
+  ['retryCleanup', '重新检查并回收工作树'],
   ['reopen', '重新打开任务，后继可能停止或需要重新验证'],
   ['lesson', '确认项目经验操作'],
   ['forget', '遗忘此项目记忆来源'],
   ['correct', '撤回原偏好并保存纠正内容'],
   ['ask', '发送问题给外部模型，可能产生费用'],
   ['reviseQuestion', '替换待发送给外部模型的问题，可能产生费用'],
-  ['pilot', '开启自主运行，自动推进本项目的隔离演练待办'],
-  ['pause', '恢复项目，待处理的演练和模型请求可能继续执行'],
+  ['pause', '恢复项目，待处理的任务和模型请求可能继续执行'],
 ])
 let confirming = false
 
@@ -475,13 +443,6 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
       loginAttempt = undefined
     }
   }
-  if (cmd === 'macStatus') {
-    if (process.platform !== 'darwin') return null
-    return {
-      screen: systemPreferences.getMediaAccessStatus('screen'),
-      trusted: systemPreferences.isTrustedAccessibilityClient(false),
-    }
-  }
   if (cmd === 'nextBatch') {
     if (body.after != null && (typeof body.after !== 'string' || body.after.length > 128))
       throw Error('游标无效')
@@ -547,31 +508,23 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
       body = { path: pick.filePaths[0] }
     }
   }
-  if (cmd === 'vision' && !isolated) throw Error('仅限隔离测试窗口')
-  if (cmd === 'pause' && body.enabled === true) stopVision?.()
   const effect = effects.get(cmd)
   let proof = {}
-  if (
-    effect &&
-    !(cmd === 'pilot' && body.enabled === false) &&
-    !(cmd === 'pause' && body.enabled === true)
-  ) {
+  if (effect && !(cmd === 'pause' && body.enabled === true)) {
     const owner = win,
       credentials = auth,
       frame = e.senderFrame
     if (!credentials?.owner || confirming) throw Error('服务未连接或已有待确认操作')
     const allowed =
-      cmd === 'vision'
-        ? ['id', 'rev', 'attempt', 'candidate', 'delivery']
-        : ['bindRepository', 'unbindRepository'].includes(cmd)
-          ? ['path']
-          : cmd === 'reviewTask'
+      ['bindRepository', 'unbindRepository'].includes(cmd)
+        ? ['path']
+        : cmd === 'reviewTask'
             ? ['id', 'rev', 'attempt', 'candidate', 'provider', 'model']
             : cmd === 'executeTask'
-              ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'source', 'citation']
+              ? ['id', 'rev', 'attempt', 'provider', 'model', 'supplement', 'citation']
               : cmd === 'prepareTask'
                 ? ['id', 'rev']
-                : ['pilot', 'pause'].includes(cmd)
+                : cmd === 'pause'
                   ? ['enabled', 'rev']
                   : cmd === 'ask'
                     ? ['id', 'rev', 'provider', 'model', 'question']
@@ -608,42 +561,6 @@ ipcMain.handle('e0', async (e, cmd, project, body, request) => {
       if (!preview.ticket) throw Error('缺少确认目标')
       // 用户在界面上的点击即为同意，不再逐次弹系统确认框。
       proof = { ticket: preview.ticket }
-      if (cmd === 'vision') {
-        const { openExercise } = await import('./vision')
-        checkWindow()
-        const test = await openExercise()
-        let grant: string | undefined
-        const stop = () => {
-          test.revoke()
-          if (!test.win.isDestroyed()) test.win.destroy()
-        }
-        stopVision = stop
-        const timeout = setTimeout(stop, 10000)
-        try {
-          checkWindow()
-          const result = (await call(cmd, project, body, request, {
-            ...proof,
-            window: test.win.id,
-          })) as { grant: string }
-          grant = result.grant
-          if (!grant) throw Error('没有画面授权')
-          checkWindow()
-          const token = await test.grant(true)
-          checkWindow()
-          const frame = await test.capture(token)
-          checkWindow()
-          const receipt = await call('visionFrame', project, { grant, ...frame }, randomUUID())
-          grant = undefined
-          checkWindow()
-          return receipt
-        } finally {
-          clearTimeout(timeout)
-          stopVision = undefined
-          stop()
-          if (grant && auth === credentials)
-            await call('visionStop', project, { grant }, randomUUID()).catch(() => {})
-        }
-      }
     } finally {
       confirming = false
     }

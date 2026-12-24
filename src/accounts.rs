@@ -152,10 +152,7 @@ fn program(name: &str) -> Result<Command> {
         c
     };
     let home = PathBuf::from(env::var_os("HOME").ok_or("缺少用户目录")?).canonicalize()?;
-    if cfg!(test)
-        || (env::args().nth(2).as_deref() != Some("--preview")
-            && !env::args().skip(1).eq(["--e3-login"]))
-    {
+    if cfg!(test) || env::args().nth(2).as_deref() != Some("--preview") {
         let tmp = env::temp_dir().canonicalize()?;
         let path = Path::new(cmd.get_program());
         let mut magic = [0; 2];
@@ -172,34 +169,6 @@ fn program(name: &str) -> Result<Command> {
         cmd.env("USER", username()?);
     }
     Ok(cmd)
-}
-
-// 仅显式账号查询使用。不给 SDK 启动权限，也不创建登录目录。
-pub fn e3_login() -> V {
-    let read = |name| {
-        let (_cancel, stop) = mpsc::channel();
-        query(name, stop, Instant::now() + Duration::from_secs(6))
-    };
-    let terminal = read("codex");
-    let claude = read("claude");
-    let app = || -> Result<V> {
-        let root = PathBuf::from(env::var_os("HOME").ok_or("缺少用户目录")?)
-            .join("Library/Application Support/e0-Preview");
-        for dir in [root.clone(), root.join("codex-account")] {
-            let meta = dir.symlink_metadata()?;
-            if !meta.is_dir()
-                || meta.uid() != unsafe { libc::geteuid() }
-                || meta.permissions().mode() & 0o077 != 0
-            {
-                return Err(dispatch::LOGIN.into());
-            }
-        }
-        dispatch::pin(&root).ok_or(dispatch::LOGIN)?;
-        let (_cancel, stop) = mpsc::channel();
-        bound_status(&root, stop, Instant::now() + Duration::from_secs(6))
-    };
-    json!({"终端 Codex":terminal,"e0 Codex":app().unwrap_or_default(),"Claude 原生":claude,
-        "说明":"空值表示未核实。终端登录不授予应用派发权限，原生登录不证明 SDK 资格。"})
 }
 
 // 账号查询在已校验的连接线程执行，避免网络等待占住业务库写者。
@@ -475,7 +444,7 @@ mod tests {
 "#;
 
     #[test]
-    fn e3_codex_identity() {
+    fn codex_identity() {
         let a = json!({"type":"chatgpt","email":"mock@invalid","planType":"prolite"});
         let mut explicit = a.clone();
         explicit["accountId"] = json!("offline");
@@ -496,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn e3_codex_notices() -> Result<()> {
+    fn codex_notices() -> Result<()> {
         let notice = json!({"method":"account/updated","emittedAtMs":124,"params":{"authMode":"chatgpt","planType":"prolite"}});
         let remote = json!({"method":"remoteControl/status/changed","emittedAtMs":123,"params":{"status":"disabled"}});
         let replay = |events: String| {

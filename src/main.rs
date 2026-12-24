@@ -1,4 +1,4 @@
-use rusqlite::{Connection as Db, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection as Db, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,7 +19,6 @@ mod board;
 mod bots;
 mod confirmation;
 mod discovery;
-mod e3;
 mod experience;
 mod flow;
 mod guard;
@@ -33,7 +32,6 @@ mod session;
 mod settings;
 mod storage;
 mod submission;
-mod vision;
 mod workspace;
 pub use workspace::managed::ManagedTurn;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -78,7 +76,6 @@ impl Drop for InstanceLock {
 }
 
 struct App {
-    vision: Option<vision::Grant>,
     pending: confirmation::Pending,
     owner: String,
     runner: Option<analysis::Runner>,
@@ -102,6 +99,9 @@ impl App {
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         };
         let (mut db, privacy, drafts, new) = storage::open(&root)?;
+        // 执行线程用另一条连接写入。先读后写的延迟事务升级时，SQLite 不等待，直接报告数据库已锁定，
+        // 因此写入事务一开始就取得写锁。只读视图另行使用延迟事务。
+        db.set_transaction_behavior(TransactionBehavior::Immediate);
         db.execute_batch(include_str!("../schema/delivery.sql"))?;
         let build = hash(fs::read(env::current_exe()?)?);
         if new {
@@ -120,26 +120,26 @@ impl App {
                 "insert into memory_gate values(?1,?2,0,'isolated')",
                 params![instance, lineage],
             )?;
-            tx.execute("insert into actor values('local',?1,'desktop','owner','preview',?2),('audit',?1,'fixture','review','fixture',?2)",params![instance,now()])?;
+            tx.execute(
+                "insert into actor values('local',?1,'desktop','owner','preview',?2)",
+                params![instance, now()],
+            )?;
             tx.execute(
                 "insert into bot values('general',?1,'general','通用 Bot',1,'enabled',?2)",
                 params![instance, now()],
             )?;
-            tx.execute_batch("insert into bot_revision values('general',1,'跟踪目标并提出建议','仅当前项目',null,'local','初始化');
- insert into model values('fixture','executor','fixture','fixture','本地演练',null),('checks','review','checks','checks','独立规则检查',null);")?;
-            tx.execute(
-                "insert into policy values('preview',1,'built-in','仅演练仓库',?1,1)",
-                [hash(flow::RULES)],
-            )?;
+            tx.execute_batch("insert into bot_revision values('general',1,'跟踪目标并提出建议','仅当前项目',null,'local','初始化')")?;
             tx.execute(
                 "insert into policy values('ordinary',1,'built-in','临时文本',?1,1)",
                 [hash(flow::execution::RULE)],
             )?;
             tx.commit()?;
         }
+        policy::settle(&db)?;
+        // 尝试先于模型选择建立，执行开始前引用这条占位记录。
         db.execute(
-            "update policy set integrity=? where policy_id='ordinary' and revision=1 and source='built-in' and integrity=?",
-            [flow::execution::RULE, flow::execution::PRIOR].map(hash),
+            "insert or ignore into model values('unassigned','executor','unassigned',null,'e0',null)",
+            [],
         )?;
         let instance: String = db.query_row("select instance_id from root", [], |r| r.get(0))?;
         memory::recover(&mut db, &privacy, &instance)?;
@@ -163,7 +163,6 @@ impl App {
         tx.execute_batch("insert into control select project_id,control_rev+1,0,paused,'local' from control c where pilot_enabled=1 and control_rev=(select max(control_rev) from control where project_id=c.project_id)")?;
         tx.commit()?;
         let mut app = Self {
-            vision: None,
             pending: Default::default(),
             owner: id(),
             runner: None,
@@ -199,11 +198,7 @@ impl App {
         }
         let body = &v["body"];
         if cmd == "installation" && p == "global" {
-            return release::inspect(
-                self,
-                body,
-                env::args().nth(2).as_deref() == Some("--isolated"),
-            );
+            return release::inspect(self, body);
         }
         if cmd == "projects" {
             return Ok(
@@ -217,7 +212,7 @@ impl App {
             return Err("请选择项目".into());
         }
         if cmd == "rewind" {
-            let tx = self.db.unchecked_transaction()?;
+            let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Deferred)?;
             return rewind::read(&tx, p, body);
         }
         if matches!(cmd, "accounts" | "cancelAccounts" | "loginCodex") {
@@ -226,13 +221,13 @@ impl App {
             {
                 return Err("查询参数无效".into());
             }
-            if cmd == "loginCodex" && (v["loginOwner"] != self.owner || e3::isolated(&self.root)) {
+            if cmd == "loginCodex" && v["loginOwner"] != self.owner {
                 return Err("必须从本机设置确认登录".into());
             }
             return Ok(V::Null);
         }
         if cmd == "settings" {
-            let tx = self.db.unchecked_transaction()?;
+            let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Deferred)?;
             return settings::read(&tx, p, body);
         }
         if cmd == "repository" {
@@ -248,7 +243,9 @@ impl App {
             return memory::search(&self.db, p, body);
         }
         if cmd == "read" {
-            let tx = self.db.transaction()?;
+            let tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Deferred)?;
             let mut view = board::snapshot(&tx, p, body)?;
             // 动态分片按游标重放，不能混入实时卷读数。
             if view["partial"] != true && view["unchanged"] != true {
@@ -276,39 +273,22 @@ impl App {
             }
             return Ok(draft);
         }
-        let simulated = session::handles(cmd);
-        if simulated {
-            if self.root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
-            {
-                return Err("会话演练仅限临时实例".into());
-            }
-            if let Some(view) = session::read(&self.db, &self.root, p, cmd, body)? {
-                return Ok(view);
-            }
+        if cmd == "turnEvents" {
+            return session::events(&self.db, p, body);
         }
         let request = field(v, "request", 80)?;
         let digest = hash(body.to_string());
-        let direct =
-            cmd == "dispatchMessage" && (v.get("preview").is_some() || v.get("ticket").is_some());
-        let sensitive = direct || confirmation::required(cmd, body);
+        let sensitive = confirmation::required(cmd, body);
         let preview = v.get("preview").is_some();
         if preview && (!sensitive || v["preview"] != self.owner) {
             return Err("无权请求确认".into());
         }
         let selected: Option<String> = match cmd {
-            "dispatchMessage" | "reviseQuestion" => self
+            "reviseQuestion" => self
                 .db
                 .query_row(
                     "select recipient from session where project_id=? and session_id=?",
-                    params![
-                        p,
-                        body[if cmd == "dispatchMessage" {
-                            "session"
-                        } else {
-                            "id"
-                        }]
-                        .as_str()
-                    ],
+                    params![p, body["id"].as_str()],
                     |r| r.get(0),
                 )
                 .optional()?,
@@ -352,48 +332,19 @@ impl App {
             None
         };
         let body = confirmed.as_ref().unwrap_or(body);
-        if matches!(cmd, "vision" | "visionFrame" | "visionStop") {
-            if self.root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
-            {
-                return Err("画面验证仅限隔离实例".into());
-            }
-            if !preview {
-                return self.vision(p, cmd, body, &v["window"]);
-            }
-        }
-        let target = if cmd == "queueMessage" {
-            format!("queueMessage:{}", field(body, "session", 64)?)
-        } else {
-            cmd.to_owned()
-        };
-        let prior:Option<(String,String)>=self.db.query_row("select args_digest,result_ref from request where scope=?1 and target=?2 and request_id=?3 and actor_id='local'",params![p,target,request],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let prior:Option<(String,String)>=self.db.query_row("select args_digest,result_ref from request where scope=?1 and target=?2 and request_id=?3 and actor_id='local'",params![p,cmd,request],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((original, result)) = prior {
             if original != digest {
                 return Err("同一请求内容已改变".into());
             }
-            let mut cached: V = serde_json::from_str(&result)?;
-            if cmd == "dispatchMessage" && cached["blocked"] != true {
-                // 重读交接收据不再次发放发送权。
-                cached = json!({"id":cached["id"],"receipt":cached["receipt"],"duplicate":true});
-            }
+            let cached: V = serde_json::from_str(&result)?;
             return Ok(if preview {
                 json!({"cached":cached})
             } else {
                 cached
             });
         }
-        if self.unsettled.is_some()
-            && matches!(
-                cmd,
-                "run"
-                    | "prepareTask"
-                    | "executeTask"
-                    | "retryCleanup"
-                    | "approve"
-                    | "permit"
-                    | "mergeOnly"
-                    | "accept"
-            )
+        if self.unsettled.is_some() && matches!(cmd, "prepareTask" | "executeTask" | "retryCleanup")
         {
             return Err("执行回执尚未落库，请恢复磁盘空间后重试".into());
         }
@@ -425,19 +376,14 @@ impl App {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "insert into request values(?1,?2,?3,'local',?4,?5,null,?6,null)",
-            params![receipt, self.instance, p, target, request, digest],
+            params![receipt, self.instance, p, cmd, request, digest],
         )?;
-        if cmd == "dispatchMessage" {
-            analysis::direct::check_retry(&tx, p, field(body, "id", 64)?, direct)?;
-        }
         let result = if cmd == "setPreference" {
             settings::write(&tx, p, body, &receipt)?
         } else if cmd == "reviewTask" {
             flow::review::start(&tx, &self.root, p, body, &receipt)?
         } else if cmd == "executeTask" {
             flow::execution::start(&tx, &self.root, p, body, &receipt, request)?
-        } else if simulated {
-            session::write(&tx, &self.root, p, cmd, body, &receipt, request)?
         } else {
             board::command(
                 &tx,
@@ -445,7 +391,7 @@ impl App {
                 cmd,
                 body,
                 &receipt,
-                if matches!(cmd, "run" | "prepareTask") {
+                if cmd == "prepareTask" {
                     workspace::free(&self.root)?
                 } else {
                     0
@@ -466,14 +412,6 @@ impl App {
                 }
             }
         }
-        let launched = if direct && result["blocked"] != true {
-            if self.runner.is_some() {
-                return Err("文字通道忙，请稍后重新确认".into());
-            }
-            analysis::direct::launch(&tx, &self.root, p, body, &result)?
-        } else {
-            None
-        };
         tx.execute(
             "update request set result_ref=?1 where receipt_id=?2",
             params![result.to_string(), receipt],
@@ -487,9 +425,6 @@ impl App {
             }
         }
         tx.commit()?;
-        if launched.is_some() {
-            self.runner = launched;
-        }
         Ok(result)
     }
 }
@@ -508,13 +443,9 @@ fn root_dir() -> Result<PathBuf> {
         .and_then(|s| s.to_str())
         .ok_or("目录无效")?;
     let allowed = match mode.as_deref() {
-        None | Some("--isolated" | "--e3") => {
+        None | Some("--isolated") => {
             parent == temp
-                && if mode.as_deref() == Some("--e3") {
-                    e3::isolated(&path)
-                } else {
-                    name.starts_with("e0-test-")
-                }
+                && name.starts_with("e0-test-")
                 && !temp.ancestors().any(|dir| {
                     matches!(
                         dir.file_name().and_then(|n| n.to_str()),
@@ -553,9 +484,7 @@ fn frame(s: &mut UnixStream) -> Result<V> {
 }
 // 只调整已到达请求的顺序，不打断在途事务，也不等待凑批。
 fn urgent(v: &V) -> bool {
-    v["cmd"] == "visionStop"
-        || v["cmd"] == "pilot" && v["body"]["enabled"] == false
-        || v["cmd"] == "cancel"
+    v["cmd"] == "cancel"
         || v["cmd"] == "interrupt"
         || v["cmd"] == "pause" && v["body"]["enabled"] == true
 }
@@ -597,9 +526,6 @@ fn version(db: &Db) -> Result<i64> {
 fn main() -> Result<()> {
     unsafe {
         libc::umask(0o077);
-    }
-    if env::args().nth(1).is_some_and(|v| v.starts_with("--e3-")) {
-        return e3::command(&env::args().skip(1).collect::<Vec<_>>());
     }
     let root = root_dir()?;
     let mut app = App::open(root)?;
@@ -726,10 +652,8 @@ fn main() -> Result<()> {
                                 | "history" | "evidence" | "installation" | "projects" | "draft"
                                 | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
                                 | "setPreference" | "profile" | "forget" | "memoryPolicy"
-                                | "memorySearch" | "lesson" | "maintenance" | "vision"
-                                | "visionFrame" | "visionStop",
+                                | "memorySearch" | "lesson" | "maintenance" | "turnEvents",
                             ) => {}
-                            Some(cmd) if session::handles(cmd) => {}
                             _ => schedule = true,
                         }
                         json!({"ok":true,"data":r})
@@ -797,6 +721,27 @@ fn test_dir() -> PathBuf {
     env::temp_dir().canonicalize().expect("临时目录不可用")
 }
 
+// 模拟执行线程正在写入：返回时另一条连接已持有写锁，半秒后提交。
+#[cfg(test)]
+fn busy_writer(root: &Path) -> Result<thread::JoinHandle<()>> {
+    let db = Db::open(root.join("business.db"))?;
+    storage::configure(&db)?;
+    let (ready, started) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let tx = Transaction::new_unchecked(&db, TransactionBehavior::Immediate).unwrap();
+        tx.execute(
+            "insert into build values('busy','preview','local','busy','preview','3')",
+            [],
+        )
+        .unwrap();
+        ready.send(()).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        tx.commit().unwrap();
+    });
+    started.recv()?;
+    Ok(handle)
+}
+
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
@@ -816,7 +761,7 @@ mod recovery_tests {
     #[test]
     fn i2_stop_precedes_backlog() {
         let (tx, rx) = mpsc::channel();
-        for (n, cmd) in ["read", "note", "pilot", "draft"].into_iter().enumerate() {
+        for (n, cmd) in ["read", "note", "cancel", "draft"].into_iter().enumerate() {
             tx.send((n, json!({"cmd":cmd,"body":{"enabled":false}})))
                 .unwrap();
         }
@@ -833,7 +778,7 @@ mod recovery_tests {
         let dir = Fixture::new()?;
         let mut app = App::open(dir.0.clone())?;
         let p = app.call(
-            &json!({"cmd":"project","project":"global","request":id(),"body":{"name":"恢复演练"}}),
+            &json!({"cmd":"project","project":"global","request":id(),"body":{"name":"恢复"}}),
         )?["id"]
             .clone();
         let save = json!({"cmd":"saveDraft","project":p,"body":{"mode":"task","text":"重启前输入","rev":0}});
@@ -969,7 +914,7 @@ mod recovery_tests {
         app.pump()?;
         app.tick()?;
         let after = app.call(&read)?;
-        for key in ["cursor", "feed", "tasks", "pilot"] {
+        for key in ["cursor", "feed", "tasks"] {
             assert_eq!(before[key], after[key]);
         }
         assert_eq!(grants(&app)?, created);
@@ -1004,8 +949,131 @@ mod recovery_tests {
             );
             for project in &projects {
                 let state = app.call(&json!({"cmd":"read","project":project,"body":{}}))?;
-                assert_eq!(state["pilot"], false);
                 assert_eq!(state["tasks"], json!([]));
+            }
+        }
+        Ok(())
+    }
+    // 与窗口相同：先取确认票据，再凭票提交。
+    fn ask(app: &mut App, target: &V, p: &V, rev: i64) -> Result<V> {
+        let body = json!({"id":target,"rev":rev,"question":"合成提问","provider":"claude","model":"fixture"});
+        let mut request =
+            json!({"cmd":"ask","project":p,"request":id(),"body":body,"preview":app.owner});
+        request["ticket"] = app.call(&request)?["ticket"].clone();
+        request.as_object_mut().unwrap().remove("preview");
+        app.call(&request)
+    }
+    // 普通任务策略出现之前的实例只有 preview 一行，格式 2 至 5 都可能如此。
+    #[test]
+    fn earlier_library_without_ordinary_policy_stays_usable() -> Result<()> {
+        for version in 2..=5 {
+            let dir = Fixture::new()?;
+            let mut app = App::open(dir.0.clone())?;
+            let p = app.call(
+                &json!({"cmd":"project","project":"global","request":id(),"body":{"name":"早期"}}),
+            )?["id"]
+                .clone();
+            let send = |app: &mut App, cmd: &str, body: V| {
+                app.call(&json!({"cmd":cmd,"project":p,"request":id(),"body":body}))
+            };
+            let first = send(
+                &mut app,
+                "create",
+                json!({"title":"前置","acceptance":"原验收"}),
+            )?;
+            send(
+                &mut app,
+                "create",
+                json!({"title":"后继","scope":"原范围","deps":[first["id"]]}),
+            )?;
+            send(&mut app, "note", json!({"text":"保留的讨论"}))?;
+            let draft = json!({"mode":"note","text":"保留的草稿","rev":0});
+            send(&mut app, "saveDraft", draft)?;
+            let view = |app: &mut App| -> Result<(V, Vec<V>, V)> {
+                let read = send(app, "read", json!({}))?;
+                let notes = read["feed"].as_array().unwrap().iter();
+                Ok((
+                    read["tasks"].clone(),
+                    notes
+                        .filter(|e| e["type"] == "note")
+                        .map(|e| e["text"].clone())
+                        .collect(),
+                    send(app, "draft", json!({"mode":"note"}))?["text"].clone(),
+                ))
+            };
+            let before = view(&mut app)?;
+            assert_eq!(before.0.as_array().unwrap().len(), 2);
+            assert_eq!(before.1, ["保留的讨论"]);
+            assert_eq!(before.2, "保留的草稿");
+            policy::earlier(&app.db)?;
+            storage::fixture(&app.db, version)?;
+            assert!(policy::require(&app.db).is_err());
+            drop(app);
+            for _ in 0..2 {
+                let mut app = App::open(dir.0.clone())?;
+                policy::require(&app.db)?;
+                assert_eq!(view(&mut app)?, before, "格式 {version}");
+                let kept: (i64, i64) = app.db.query_row(
+                    "select count(*),sum(policy_id='preview' and enabled=1) from policy",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                assert_eq!(kept, (2, 1));
+            }
+            let mut app = App::open(dir.0.clone())?;
+            // 任务分析和项目提问都要经过确认票据、策略核对和入队。
+            for (target, rev) in [(&first["id"], 1), (&p, 0)] {
+                let entry = ask(&mut app, target, &p, rev)?;
+                let key = entry["id"].as_str().unwrap();
+                policy::check(&app.db, key, "queued", None)?;
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn altered_policy_is_never_restored() -> Result<()> {
+        let digest = hash(flow::execution::PRIOR[0]);
+        // 标为 true 的从只有 preview 的早期实例开始。
+        for (early, sql) in [
+            (false, "update policy set enabled=0".to_owned()),
+            (
+                false,
+                format!("update policy set enabled=0,integrity='{digest}'"),
+            ),
+            (false, "update policy set source='other'".into()),
+            (false, "update policy set protected_scope='all'".into()),
+            (false, "update policy set integrity='unknown'".into()),
+            (false, "update policy set revision=2".into()),
+            (false, "delete from policy".into()),
+            (true, "update policy set enabled=0".into()),
+            (true, "update policy set source='other'".into()),
+            (true, "update policy set integrity='unknown'".into()),
+        ] {
+            let dir = Fixture::new()?;
+            let mut app = App::open(dir.0.clone())?;
+            let p = app.call(
+                &json!({"cmd":"project","project":"global","request":id(),"body":{"name":"停用"}}),
+            )?["id"]
+                .clone();
+            if early {
+                policy::earlier(&app.db)?;
+            }
+            app.db.execute(&sql, [])?;
+            let rows = |app: &App| {
+                rows(
+                    &app.db,
+                    "select json_array(policy_id,revision,source,protected_scope,integrity,enabled) from policy",
+                    [],
+                )
+            };
+            let before = rows(&app)?;
+            drop(app);
+            for _ in 0..2 {
+                let mut app = App::open(dir.0.clone())?;
+                assert_eq!(rows(&app)?, before, "{sql}");
+                assert!(policy::require(&app.db).is_err(), "{sql}");
+                let refused = ask(&mut app, &p, &p, 0).unwrap_err().to_string();
+                assert!(refused.contains("保护策略"), "{sql} {refused}");
             }
         }
         Ok(())
@@ -1057,64 +1125,16 @@ mod w8_tests {
         Ok(root)
     }
     #[test]
-    fn w8_restart_rejection_and_rollback() -> Result<()> {
+    fn w8_reports_running_service() -> Result<()> {
         let root = fixture()?;
         let mut app = App::open(root.0.clone())?;
-        let view =
-            |app: &App, body: V| release::inspect(app, &body, true).map(|v| v["lab"].clone());
-        let cmd = |action: &str| json!({"action":action});
-        let read = json!({"cmd":"installation","project":"global","body":{}});
-        assert_eq!(app.call(&read)?["build"], app.build);
-        assert!(release::inspect(&app, &cmd("trial2"), false).is_err());
-        assert!(view(&app, cmd("accept2")).is_err());
-        assert!(view(&app, json!({"action":"trial2","spacing":42})).is_err());
-        assert_eq!(
-            view(&app, cmd("trial2"))?["channels"]["trial"]["version"],
-            2
-        );
-        let stable = view(&app, cmd("accept2"))?;
-        assert!(view(&app, cmd("accept2")).is_err());
-        let major = view(&app, cmd("trial3"))?;
-        assert_ne!(
-            major["channels"]["trial"]["actions"],
-            stable["channels"]["stable"]["actions"]
-        );
-        assert!(view(&app, cmd("accept2")).is_err());
-        drop(app);
-        let app = App::open(root.0.clone())?;
-        assert_eq!(view(&app, json!({}))?, major);
-        assert_eq!(view(&app, cmd("reject3"))?["digest"], stable["digest"]);
-        view(&app, cmd("trial4"))?;
-        let result = view(&app, cmd("fail4"))?;
-        assert_eq!(result["channels"], stable["channels"]);
-        assert!(result["next"].is_null());
-        assert!(view(&app, cmd("trial2")).is_err());
-        drop(app);
-        let mut app = App::open(root.0.clone())?;
-        assert!(App::open(root.0.clone()).is_err());
-        assert_eq!(view(&app, json!({}))?, result);
-        assert_eq!(result["history"].as_array().unwrap().len(), 6);
-        assert_eq!(
-            app.call(&json!({"cmd":"projects","project":"global"}))?["projects"],
-            json!([])
-        );
-        Ok(())
-    }
-    #[test]
-    fn w8_damaged_layout_and_link_stop() -> Result<()> {
-        let root = fixture()?;
-        let app = App::open(root.0.clone())?;
-        let file = root.0.join("layout-install.json");
-        release::inspect(&app, &json!({"action":"trial2"}), true)?;
-        let mut state: V = serde_json::from_slice(&fs::read(&file)?)?;
-        state["channels"]["trial"]["spacing"] = json!(999);
-        fs::write(&file, state.to_string())?;
-        let accept = || release::inspect(&app, &json!({"action":"accept2"}), true);
-        assert!(accept().is_err());
-        assert_eq!(fs::read_to_string(&file)?, state.to_string());
-        fs::remove_file(&file)?;
-        std::os::unix::fs::symlink(root.0.join("business.db"), &file)?;
-        assert!(accept().is_err());
+        let mut read = json!({"cmd":"installation","project":"global","body":{}});
+        let view = app.call(&read)?;
+        assert_eq!(view["build"], app.build);
+        assert_eq!(view["schema"], 5);
+        assert_eq!(view.as_object().unwrap().len(), 5);
+        read["body"] = json!({"action":"trial2"});
+        assert!(app.call(&read).is_err());
         Ok(())
     }
 }

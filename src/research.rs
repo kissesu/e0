@@ -10,7 +10,6 @@ struct Plan {
     project: String,
     goal: String,
     title: String,
-    fixture: Option<String>,
     started: i64,
     due: i64,
     deadline: i64,
@@ -49,7 +48,7 @@ pub fn observe(db: &Db, at: i64) -> Result<()> {
         discovery::expire(db, &p, &g, at)?;
         emit(db, &p, "research", &g, "计划或目标已失效，停止复查")?;
     }
-    let mut stmt=db.prepare_cached("select s.plan_id,s.window_id,s.project_id,s.goal_id,x.label,x.fixture,
+    let mut stmt=db.prepare_cached("select s.plan_id,s.window_id,s.project_id,s.goal_id,x.label,
         first.earliest,s.due,s.deadline,s.spent,s.max_count,
         coalesce(json_extract(r.controls,'$.cursor'),0),coalesce(json_extract(r.controls,'$.at'),first.earliest),l.bot_ctl_ref,g.revision,
         json_extract(r.controls,'$.cards')
@@ -74,17 +73,16 @@ pub fn observe(db: &Db, at: i64) -> Result<()> {
             project: r.get(2)?,
             goal: r.get(3)?,
             title: r.get(4)?,
-            fixture: r.get(5)?,
-            started: r.get(6)?,
-            due: r.get(7)?,
-            deadline: r.get(8)?,
-            spent: r.get(9)?,
-            limit: r.get(10)?,
-            cursor: r.get(11)?,
-            last: r.get(12)?,
-            context: r.get(13)?,
-            revision: r.get(14)?,
-            prior_cards: r.get(15)?,
+            started: r.get(5)?,
+            due: r.get(6)?,
+            deadline: r.get(7)?,
+            spent: r.get(8)?,
+            limit: r.get(9)?,
+            cursor: r.get(10)?,
+            last: r.get(11)?,
+            context: r.get(12)?,
+            revision: r.get(13)?,
+            prior_cards: r.get(14)?,
         })
     })?;
     for plan in plans {
@@ -190,20 +188,8 @@ fn check(db: &Db, s: &Plan, at: i64) -> Result<bool> {
     } else {
         "原卡尚未交付，优先核验原卡"
     };
-    let mut controls = json!({"cursor":cursor,"at":at,"cards":cards,"rule":"目标与当前修订 v1"});
-    let advice = if let Some(raw) = &s.fixture {
-        let original: V = serde_json::from_str(raw)?;
-        let mut layout = original.clone();
-        let before = workspace::overlap(raw)?;
-        layout["lineY"] = json!(90);
-        let after = workspace::overlap(&layout.to_string())?;
-        controls["layout"] = json!({"source":"内置布局 v1","original":original,"candidate":layout,"overlap":[before,after]});
-        if before && !after && original["lineY"] == 40 {
-            "内置布局 v1 同卡片对照，40 穿过卡片，放弃原线位，建议试用 90，其他布局仍需复验"
-        } else {
-            "样例未证实改善，暂缓调整"
-        }
-    } else if target.is_none() {
+    let controls = json!({"cursor":cursor,"at":at,"cards":cards,"rule":"目标与当前修订 v1"});
+    let advice = if target.is_none() {
         "建议先建草案核对验收条件，缺少实现证据，暂缓执行"
     } else {
         "建议补充原卡，另建卡有重复风险"
@@ -243,7 +229,7 @@ fn check(db: &Db, s: &Plan, at: i64) -> Result<bool> {
         "research",
         target.unwrap_or(g),
         &format!(
-            "{} · {names} · {verdict}本地演练用量 1，剩余 {left}。{next}，可暂停 Bot。",
+            "{} · {names} · {verdict}本次计 1 次，剩余 {left} 次。{next}，可暂停 Bot。",
             s.title
         ),
     )?;
@@ -258,13 +244,5 @@ fn propose(db: &Db, s: &Plan, impact: &str) -> Result<()> {
     )? {
         return Ok(());
     }
-    discovery::report(
-        db,
-        &s.project,
-        &s.goal,
-        s.revision,
-        &s.title,
-        s.fixture.as_deref(),
-        impact,
-    )
+    discovery::report(db, &s.project, &s.goal, s.revision, &s.title, impact)
 }

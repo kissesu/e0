@@ -4,13 +4,45 @@ pub mod redact;
 
 pub fn intact(db: &Db) -> Result<bool> {
     Ok(db.query_row(
-        "select exists(select 1 from policy where policy_id='preview' and revision=1
-        and source='built-in' and protected_scope='仅演练仓库' and enabled=1 and integrity=?1)
+        "select exists(select 1 from policy where policy_id='ordinary' and revision=1
+        and source='built-in' and protected_scope='临时文本' and enabled=1 and integrity=?1)
         and exists(select 1 from actor where actor_id='local' and channel='desktop' and origin='owner' and verified_at is not null)
-        and not exists(select 1 from policy where policy_id='preview' and revision<>1)",
-        [hash(flow::RULES)],
+        and not exists(select 1 from policy where policy_id='ordinary' and revision<>1)",
+        [hash(flow::execution::RULE)],
         |r| r.get(0),
     )?)
+}
+
+// 只装过演练策略的早期实例沿用的内置规则。这条记录保留，只用来判断能否补写现行策略。
+const EARLIER: &str = "仅新建样例仓库内的 layout.json，禁止任意指令和真实项目写入";
+
+// 打开实例时换成现行内置规则。停用、来源不同或摘要未知的记录保持原样，由 require 拒绝。
+pub fn settle(db: &Db) -> Result<()> {
+    for prior in flow::execution::PRIOR {
+        db.execute(
+            "update policy set integrity=? where policy_id='ordinary' and revision=1 and source='built-in' and enabled=1 and integrity=?",
+            [flow::execution::RULE, prior].map(hash),
+        )?;
+    }
+    db.execute(
+        "insert into policy select 'ordinary',1,'built-in','临时文本',?1,1 where not exists(select 1 from policy where policy_id='ordinary')
+        and exists(select 1 from policy where policy_id='preview' and revision=1 and source='built-in'
+            and protected_scope='仅演练仓库' and enabled=1 and integrity=?2)
+        and not exists(select 1 from policy where policy_id='preview' and revision<>1)",
+        [flow::execution::RULE, EARLIER].map(hash),
+    )?;
+    Ok(())
+}
+// 还原早期实例的策略记录。
+#[cfg(test)]
+pub fn earlier(db: &Db) -> Result<()> {
+    db.execute("delete from policy where policy_id<>'preview'", [])?;
+    db.execute(
+        "insert into policy values('preview',1,'built-in','仅演练仓库',?,1)
+        on conflict do update set integrity=excluded.integrity",
+        [hash(EARLIER)],
+    )?;
+    Ok(())
 }
 
 pub fn require(db: &Db) -> Result<()> {

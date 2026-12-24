@@ -3,6 +3,50 @@ const { test } = require('node:test'),
 const { _electron } = require('playwright-core')
 const path = require('node:path')
 
+// 新建或打开项目后先进入项目讨论，建卡前切到建任务。
+async function taskMode(page) {
+  await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+  await page.selectOption('#mode', 'task')
+  await page.getByPlaceholder('输入任务标题').waitFor()
+}
+// 缩到最小窗口宽度，后续步骤都在这个尺寸下操作。
+async function narrow(app, page) {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 700))
+  await page.waitForFunction(() => innerWidth <= 1024)
+}
+// 面板或对话框停稳后应完整落在窗口内，页面不出现横向滚动。
+async function fits(page, selector) {
+  const panel = page.locator(selector)
+  await panel.waitFor()
+  const box = await panel.evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((a) => a.finished))
+    const { left, top, right, bottom } = el.getBoundingClientRect()
+    return { left, top, right, bottom, W: innerWidth, H: innerHeight, page: document.body.scrollWidth }
+  })
+  const inside = box.left >= 0 && box.top >= 0 && box.right <= box.W && box.bottom <= box.H
+  assert.ok(inside && box.page <= box.W, selector + ' 超出窗口 ' + JSON.stringify(box))
+}
+// 建立临时仓库，并在测试主进程代替系统目录框选定它。
+async function pickRepository(app, repo) {
+  const git = (...args) =>
+    require('node:child_process').execFileSync(
+      '/usr/bin/git',
+      ['-c', 'user.name=e0', '-c', 'user.email=test@localhost', ...args],
+      { cwd: repo, env: { HOME: repo, PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' } },
+    )
+  require('node:fs').mkdirSync(repo)
+  git('init', '-b', 'main')
+  require('node:fs').writeFileSync(path.join(repo, 'task.txt'), '普通文件')
+  git('add', 'task.txt')
+  git('commit', '-m', '隔离基线')
+  await app.evaluate(({ dialog }, repo) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] })
+  }, repo)
+  return git
+}
+// 已移除的演练流水线不应在任何面板留下入口。
+const removed = /演练|样例|模拟|保温|仅允许测试|批准合入|签收|退回|自主运行/
+
 async function findTask(page, query) {
   await page.locator('#desk.neural #neuralViewport').waitFor()
   await page.locator('#send:enabled').waitFor()
@@ -16,216 +60,195 @@ async function openTask(page, query) {
   await (await findTask(page, query)).click()
   await page.locator('#desk.neural[data-pane="card"] #feed > article:first-child > h3').waitFor()
 }
-test('桌面空库启动、建卡、复核、实时事件、草稿、查找与重载', { timeout: 55000 }, async (t) => {
-  const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-e2e-'))
-  const app = await _electron.launch({
-    env: { ...process.env, TMPDIR: tmp },
-    executablePath: require('electron'),
-    args: [path.resolve('.'), '--isolated'],
-    timeout: 14000,
-  })
-  t.after(async () => {
-    await app.close()
-    fs.rmSync(tmp, { recursive: true, force: true })
-  })
-  // 仅在测试主进程模拟系统按钮，页面没有批准入口。
-  await app.evaluate(({ dialog }) => {
-    globalThis.decisions = []
-    dialog.showMessageBox = async (_, options) => {
-      globalThis.decisions.push(options.message)
-      return { response: 2 }
-    }
-  })
-  const page = await app.firstWindow()
-  const errors = []
-  page.setDefaultTimeout(8500)
-  page.on('pageerror', (e) => errors.push(e.message))
-  page.on('console', (e) => {
-    if (e.type() === 'error') console.log(e.text())
-  })
-  const click = (s) => page.getByRole('button', { name: s, exact: true }).click()
-  const shot = (n) =>
-    process.env.E0_SHOTS
-      ? page.screenshot({ path: path.join(process.env.E0_SHOTS, n + '.png'), scale: 'css' })
-      : Promise.resolve()
-  try {
-    await page.getByText('本机服务已连接').waitFor()
-    await shot('welcome')
-    await page.fill('#name', '界面质量')
-    await click('创建项目')
-    await page.locator('#neuralEmpty').waitFor()
-    await click('应用与项目设置')
-    await page.click('#loginCodex')
-    await page.locator('#accountText', { hasText: '已取消登录' }).waitFor()
-    assert.equal(await app.evaluate(() => globalThis.decisions.pop()), '为 e0 登录 ChatGPT？')
-    assert(await page.locator('#queryAccounts').isEnabled())
-    await page.locator('#warmPreview', { hasText: '已关闭' }).waitFor()
-    const row = page.locator('.prefLine', { has: page.locator('#pref-warmEnabled') })
-    await page.selectOption('#pref-warmEnabled', '1')
-    await row.getByText('保存', { exact: true }).click()
-    await page.locator('#warmPreview', { hasText: '300 Token' }).waitFor()
-    await page.selectOption('#warmScenario', 'message')
-    await page.locator('#warmPreview', { hasText: '优先处理用户消息' }).waitFor()
-    await page.selectOption('#warmScenario', 'tool')
-    await page.locator('#warmPreview', { hasText: '拒绝工具请求' }).waitFor()
-    await row.getByText('恢复继承').click()
-    await page.locator('#warmPreview', { hasText: '已关闭' }).waitFor()
-    await app.evaluate(({ systemPreferences }) => {
-      systemPreferences.getMediaAccessStatus = () => 'denied'
-      systemPreferences.isTrustedAccessibilityClient = (prompt) => {
-        if (prompt !== false) throw Error('禁止申请')
-        return false
+test(
+  '桌面空库启动、建卡、准备与取消、Bot 提案、草稿、查找与重载，各面板没有演练入口',
+  { timeout: 90000 },
+  async (t) => {
+    const fs = require('node:fs')
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-e2e-')))
+    const app = await _electron.launch({
+      env: { ...process.env, TMPDIR: tmp },
+      executablePath: require('electron'),
+      args: [path.resolve('.'), '--isolated'],
+      timeout: 14000,
+    })
+    t.after(async () => {
+      await app.close()
+      fs.rmSync(tmp, { recursive: true, force: true })
+    })
+    // 仅在测试主进程代替系统按钮，登录一律取消。
+    await app.evaluate(({ dialog }) => {
+      globalThis.decisions = []
+      dialog.showMessageBox = async (_, options) => {
+        globalThis.decisions.push(options.message)
+        return { response: 0 }
       }
     })
-    await page.click('#checkMac')
-    await page
-      .locator('#macResult', { hasText: process.platform === 'darwin' ? '未信任' : '不适用' })
-      .waitFor()
-    await page.keyboard.press('Escape')
-    await page.fill('#text', '避免任务之间的连线遮挡标题')
-    await page.check('#sample')
-    await page.check('#protected')
-    await click('创建任务')
-    await openTask(page, '避免任务之间的连线遮挡标题')
-    await click('列为待办')
-    await click('开始演练')
-    await page.locator('#feed button', { hasText: '仅允许测试' }).waitFor()
-    await click('关闭详情')
-    const waiting = page.locator('.neuralTag.task', { hasText: '待允许测试' })
-    await waiting.hover()
-    await page.locator('#neuralTip', { hasText: '待允许测试' }).waitFor()
-    await shot('network-waiting')
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.click('#hold')
-    await page.locator('#hold[aria-pressed="true"]').waitFor()
-    await page.click('#hold')
-    await page.locator('#hold[aria-pressed="false"]').waitFor()
-    await page.emulateMedia({ reducedMotion: 'no-preference' })
-    await waiting.click()
-    await page.locator('#feed article h3', { hasText: '避免任务之间的连线遮挡标题' }).waitFor()
-    await click('关闭详情')
-    await page.click('#showInbox')
-    await page.locator('#waitingNet button', { hasText: '待允许测试' }).click()
-    await click('仅允许测试')
-    await click('批准样例合入与签收')
-    await page
-      .getByText(/布局演练通过/)
-      .first()
-      .waitFor()
-    await page.locator('summary').click()
-    await page.getByText(/交付回执 · /).waitFor()
-    const pixels = await page.locator('.compare canvas').evaluateAll((nodes) =>
-      nodes.map((n) => {
-        const ctx = n.getContext('2d')
-        return [40, 90].map((y) => Array.from(ctx.getImageData(100, 2 * y, 1, 1).data.slice(0, 3)))
-      }),
-    )
-    assert.deepEqual(pixels[0][0], [252, 169, 104])
-    assert.deepEqual(pixels[1][0], [201, 216, 206])
-    assert.deepEqual(pixels[1][1], [189, 238, 156])
-    await shot('compare')
-    await click('关闭详情')
-    await click('分析模型设置')
-    await page.selectOption('#modelProvider', 'claude')
-    await page.fill('#modelName', 'fixture')
-    await click('保存模型')
-    await page.waitForFunction(() => window.document.querySelector('#modelDialog').open === false)
-    await page.click('#showBots')
-    await click('启用 Bot')
-    await click('规划模型 · 未设置')
-    await page.fill('#modelName', 'planner-fixture')
-    await click('保存模型')
-    await page.getByText('规划模型 · codex / planner-fixture', { exact: true }).waitFor()
-    await click('授权验收检查 v1（24 小时）')
-    await click('添加目标')
-    await page.fill('#text', '复核卡片长标题在窄屏中的换行')
-    await click('确认目标')
-    const proposalTitle = await page.locator('#feed article.suggest h3').innerText()
-    await page.locator('#send:enabled').waitFor()
-    await page.click('#showInbox')
-    await page.locator('#waitingNet button', { hasText: proposalTitle }).click()
-    await page.locator('#desk[data-pane="log"] #feed article.suggest:focus').waitFor()
-    await click('采用')
-    await page.locator('#feed article.suggest').waitFor({ state: 'hidden' })
-    await page.click('#showBots')
-    await click('查看任务与提案 · 通用 Bot')
-    await page.locator('#botLinks button', { hasText: '提案来源' }).click()
-    await page
-      .locator('#desk[data-pane="card"] #feed article:first-child h3', { hasText: proposalTitle })
-      .waitFor()
-    const suggestions = await findTask(page, '窄屏换行')
-    assert.equal(await suggestions.count(), 1)
-    await suggestions.click()
-    await page.selectOption('#mode', 'task')
-    await page.getByPlaceholder('输入任务标题').waitFor()
-    await click('设为主责')
-    await page.getByText('通用 Bot · 主责', { exact: true }).waitFor()
-    await click('检查验收条件')
-    await page
-      .getByText(/本地检查 v1/)
-      .first()
-      .waitFor()
-    await page.click('#showBots')
-    await click('暂停 Bot')
-    await page.getByText('恢复 Bot', { exact: true }).waitFor()
-    await openTask(page, '窄屏换行')
-    await page.getByText('通用 Bot · 主责 · 已暂停', { exact: true }).waitFor()
-    await click('解除责任')
-    await page.getByRole('button', { name: '解除责任' }).waitFor({ state: 'hidden' })
-    await page.click('#showBots')
-    await click('恢复 Bot')
-    await page.getByText('授权验收检查 v1（24 小时）', { exact: true }).waitFor()
-    await openTask(page, '窄屏换行')
-    await click('分析任务')
-    await page.getByPlaceholder('要发送给模型的内容').waitFor()
-    assert.equal(await page.inputValue('#model'), 'fixture')
-    assert.equal(await page.inputValue('#provider'), 'claude')
-    await click('关闭详情')
-    await page.getByPlaceholder('输入任务标题').waitFor()
-    await page.fill('#text', '未提交的草稿')
-    await page.waitForTimeout(500)
-    await page.reload()
-    await page.waitForFunction(() => document.querySelector('#text').value === '未提交的草稿')
-    await shot('network-draft')
-    await page.click('#showBots')
-    await click('添加目标')
-    await page.check('#goalFixture')
-    await page.fill('#text', '连线不要覆盖卡片文字')
-    await click('确认目标')
-    await page.locator('.suggest canvas').waitFor()
-    await click('采用为布局演练')
-    await openTask(page, '连线不要覆盖卡片文字')
-    await click('列为待办')
-    await click('开启自主运行')
-    await page.locator('#progress').filter({ hasText: '本次观察' }).waitFor()
-    await click('收起')
-    await page.locator('#progress').waitFor({ state: 'hidden' })
-    await page
-      .getByText(/布局演练通过/)
-      .first()
-      .waitFor()
-    await click('停止自主运行')
-    await page.getByRole('button', { name: '开启自主运行', exact: true }).waitFor()
-    await page.getByText('查看演练证据', { exact: true }).click()
-    await page.getByText('布局样例已复验').waitFor()
-    await click('关闭详情')
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 700))
-    await page.waitForTimeout(240)
-    await shot('small')
-    assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true)
-    assert.deepEqual(await app.evaluate(() => globalThis.decisions), [
-      '仅允许测试当前样例候选，不授权合入',
-      '批准当前样例快进合入与签收，随后检查回收',
-      '开启自主运行，自动推进本项目的隔离演练待办',
-    ])
-    assert.deepEqual(errors, [])
-  } catch (err) {
-    console.log(errors, (await page.locator('body').innerText()).slice(-640))
-    await shot('failure')
-    throw err
-  }
-})
+    await pickRepository(app, path.join(tmp, 'repo'))
+    const page = await app.firstWindow()
+    const errors = []
+    page.setDefaultTimeout(8500)
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (e) => {
+      if (e.type() === 'error') console.log(e.text())
+    })
+    const click = (s) => page.getByRole('button', { name: s, exact: true }).click()
+    const shot = (n) =>
+      process.env.E0_SHOTS
+        ? page.screenshot({ path: path.join(process.env.E0_SHOTS, n + '.png'), scale: 'css' })
+        : Promise.resolve()
+    const clean = async (panel) =>
+      assert.doesNotMatch(await page.locator('body').innerText(), removed, panel)
+    try {
+      await page.getByText('本机服务已连接').waitFor()
+      await shot('welcome')
+      await clean('欢迎页')
+      await page.fill('#name', '界面质量')
+      await click('创建项目')
+      await page.locator('#neuralEmpty').waitFor()
+      await clean('空项目')
+
+      await click('设置')
+      await page.locator('#pref-reduceMotion').waitFor()
+      await clean('设置')
+      await page.click('#loginCodex')
+      await page.locator('#accountText', { hasText: '已取消登录' }).waitFor()
+      assert(await page.locator('#queryAccounts').isEnabled())
+      for (const value of ['1', '0']) {
+        await page.selectOption('#pref-reduceMotion', value)
+        await page.waitForFunction(async (value) => {
+          const p = document.querySelector('#projects').value
+          const { items } = await window.e0.settings(p)
+          return items.find((x) => x.key === 'reduceMotion').value === Number(value)
+        }, value)
+      }
+      await page.click('#closePrefs')
+
+      await page.click('#versions')
+      await page.locator('#components', { hasText: 'Rust 服务' }).waitFor()
+      assert.equal(await page.locator('#components button').count(), 0)
+      await clean('版本与更新日志')
+      await page.locator('#installation [data-close]').click()
+
+      await taskMode(page)
+      await clean('建任务')
+      await page.fill('#text', '避免任务之间的连线遮挡标题')
+      await click('创建任务')
+      await openTask(page, '避免任务之间的连线遮挡标题')
+      await clean('待定任务')
+      await click('列为待办')
+      await click('项目仓库')
+      await click('选择仓库')
+      await page.locator('#repositoryInfo', { hasText: '目标分支 · main' }).waitFor()
+      await clean('项目仓库')
+      await page.locator('#repositoryDialog [data-close]').click()
+      await click('准备独占工作树')
+      await page.getByRole('button', { name: '取消本次准备', exact: true }).waitFor()
+      await clean('工作树就绪')
+      await click('关闭详情')
+      const node = page.locator('.neuralTag.task').first()
+      await node.hover()
+      await page.locator('#neuralTip', { hasText: '工作树就绪' }).waitFor()
+      await shot('network-ready')
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.click('#hold')
+      await page.locator('#hold[aria-pressed="true"]').waitFor()
+      await page.click('#hold')
+      await page.locator('#hold[aria-pressed="false"]').waitFor()
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await node.click()
+      await page.locator('#feed article h3', { hasText: '避免任务之间的连线遮挡标题' }).waitFor()
+      await click('取消本次准备')
+      await page.getByRole('button', { name: '重开修订并重新验证', exact: true }).waitFor()
+      await click('关闭详情')
+      await page.click('#showInbox')
+      await page.locator('#sideTitle', { hasText: '待我处理' }).waitFor()
+      await clean('待我处理')
+      await page.locator('#waitingNet button', { hasText: '已中止' }).click()
+      await page.getByText('查看执行证据', { exact: true }).click()
+      await page.getByText(/^尝试号 · /).waitFor()
+      await clean('执行证据')
+      await click('关闭详情')
+
+      await page.click('#showBots')
+      await clean('领域 Bot')
+      const bot = page.locator('.botCard', { hasText: '通用 Bot' })
+      await bot.locator('input[type=checkbox]').check()
+      await bot.getByText('添加目标', { exact: true }).click()
+      await page.getByPlaceholder('输入希望 Bot 跟进的目标').waitFor()
+      await clean('确认目标')
+      await page.fill('#text', '复核卡片长标题在窄屏中的换行')
+      await click('确认目标')
+      const proposalTitle = await page.locator('#feed article.suggest h3').innerText()
+      await clean('提案')
+      await page.locator('#send:enabled').waitFor()
+      await page.click('#showInbox')
+      await page.locator('#waitingNet button', { hasText: proposalTitle }).click()
+      await page.locator('#desk[data-pane="log"] #feed article.suggest:focus').waitFor()
+      await click('采用')
+      await page.locator('#feed article.suggest').waitFor({ state: 'hidden' })
+      await page.click('#showBots')
+      await bot.getByText('查看任务', { exact: true }).click()
+      await page.locator('#botLinks button', { hasText: '提案来源' }).click()
+      await page
+        .locator('#desk[data-pane="card"] #feed article:first-child h3', { hasText: proposalTitle })
+        .waitFor()
+      await page.selectOption('#mode', 'task')
+      await page.getByPlaceholder('输入任务标题').waitFor()
+      await click('设为主责')
+      await page.getByText('通用 Bot · 主责', { exact: true }).waitFor()
+      await click('解除责任')
+      await page.getByRole('button', { name: '解除责任' }).waitFor({ state: 'hidden' })
+      const suggestions = await findTask(page, '窄屏换行')
+      assert.equal(await suggestions.count(), 1)
+      await suggestions.click()
+
+      await click('分析任务')
+      await page.getByPlaceholder('要发送给模型的内容').waitFor()
+      await clean('分析任务')
+      await click('关闭详情')
+      await page.getByPlaceholder('输入任务标题').waitFor()
+      await page.fill('#text', '未提交的草稿')
+      await page.waitForTimeout(500)
+      await page.reload()
+      await taskMode(page)
+      await page.waitForFunction(() => document.querySelector('#text').value === '未提交的草稿')
+      await shot('network-draft')
+      await click('项目记忆')
+      await page.locator('#memoryControls').waitFor()
+      await clean('项目记忆')
+      await narrow(app, page)
+      await fits(page, '#desk[data-pane="memory"] .side')
+      await shot('small')
+      for (const [entry, pane] of [
+        ['#showChat', 'chat'],
+        ['#showInbox', 'inbox'],
+        ['#showBots', 'bots'],
+        ['#showFeed', 'log'],
+      ]) {
+        await page.click(entry)
+        await fits(page, '#desk[data-pane="' + pane + '"] .side')
+        await clean('窄窗口 ' + pane)
+      }
+      await openTask(page, '窄屏换行')
+      await fits(page, '#desk[data-pane="card"] .side')
+      for (const [entry, dialog, close] of [
+        ['#openPrefs', '#preferences', '#closePrefs'],
+        ['#versions', '#installation', '#installation [data-close]'],
+      ]) {
+        await page.click(entry)
+        await fits(page, dialog)
+        await page.click(close)
+      }
+      assert.deepEqual(await app.evaluate(() => globalThis.decisions), ['为 e0 登录 ChatGPT？'])
+      assert.deepEqual(errors, [])
+    } catch (err) {
+      console.log(errors, (await page.locator('body').innerText()).slice(-640))
+      await shot('failure')
+      throw err
+    }
+  },
+)
 
 test('建卡已落库但窗口未确认，重载恢复选项并重试只得到原卡', { timeout: 30000 }, async (t) => {
   const fs = require('node:fs')
@@ -249,7 +272,7 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
   await page.getByText('本机服务已连接').waitFor()
   await page.fill('#name', '未决建卡')
   await page.getByRole('button', { name: '创建项目', exact: true }).click()
-  await page.getByPlaceholder('输入任务标题').waitFor()
+  await taskMode(page)
   const original = await page.evaluate(async () => {
     const p = document.querySelector('#projects').value
     const deps = []
@@ -259,8 +282,6 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
       priority: 3,
       parent: null,
       deps,
-      exercise: true,
-      protected: true,
     }
     const { rev } = await window.e0.draft(p, { mode: 'task' })
     await window.e0.saveDraft(p, { mode: 'task', text: args.title, rev })
@@ -268,14 +289,13 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
     return { id: (await window.e0.create(p, args, request)).id, deps }
   })
   await page.reload()
+  await taskMode(page)
   await page.waitForFunction(() => document.querySelector('#text').value === '未确认的卡')
   assert.deepEqual(
     await page.locator('#depends').evaluate((s) => Array.from(s.selectedOptions, (o) => o.value)),
     original.deps,
   )
   assert.equal(await page.inputValue('#priority'), '3')
-  assert.equal(await page.isChecked('#sample'), true)
-  assert.equal(await page.isChecked('#protected'), true)
   await page.getByRole('button', { name: '创建任务', exact: true }).click()
   await page.waitForFunction(
     () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
@@ -299,6 +319,7 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
   assert.equal(staged, '重载前最后一次输入')
   // 主进程拦截页面主动导航，由测试端触发真实重载。
   await page.reload()
+  await taskMode(page)
   await page.waitForFunction(
     () =>
       document.querySelector('#text')?.value === '重载前最后一次输入' &&
@@ -310,7 +331,9 @@ test('建卡已落库但窗口未确认，重载恢复选项并重试只得到�
   await page.locator('#neuralViewport[data-tasks="3"]').waitFor()
   await page.click('#search')
   await page.locator('.taskResult', { hasText: '未确认的卡' }).waitFor()
+  await taskMode(page)
   await page.waitForFunction(() => document.querySelector('#text').value === '重载前最后一次输入')
+  await page.click('#search')
   assert.equal(await page.locator('.taskResult').count(), 3)
   assert.equal(await page.locator('.taskResult', { hasText: '未确认的卡' }).count(), 1)
 })
@@ -335,9 +358,9 @@ test('实时动态超过百条，正在阅读的条目保留像素位置', { tim
   const page = await app.firstWindow()
   page.setDefaultTimeout(10000)
   await page.getByText('本机服务已连接').waitFor()
-  await page.fill('#name', '阅读演练')
+  await page.fill('#name', '长列表阅读')
   await page.getByRole('button', { name: '创建项目', exact: true }).click()
-  await page.getByPlaceholder('输入任务标题').waitFor()
+  await taskMode(page)
   await page.click('#showFeed')
   const notes = async (start, end) => {
     await page.evaluate(
@@ -378,9 +401,44 @@ test('实时动态超过百条，正在阅读的条目保留像素位置', { tim
   assert.ok(Math.abs((await anchor.evaluate((x) => x.getBoundingClientRect().top)) - position.top) <= 1)
 })
 
-test('项目讨论只引用本次选择，纠正后原引用不可用', { timeout: 35000 }, async (t) => {
+// 用合成的剪贴板事件粘贴，不改动系统剪贴板。
+async function paste(page, name, type, base64) {
+  await page.evaluate(
+    ([name, type, base64]) => {
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+      const clipboardData = new DataTransfer()
+      clipboardData.items.add(new File([bytes], name, { type }))
+      document
+        .querySelector('#text')
+        .dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    },
+    [name, type, base64],
+  )
+}
+const pixel =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+// 项目讨论直接调用本机客户端。替身排在搜索路径最前，只记录收到的内容，不会用到真实模型。
+function discussionTools(tmp, wait = '') {
+  const fs = require('node:fs')
+  const dir = path.join(tmp, 'tools')
+  fs.mkdirSync(dir)
+  const reply = { type: 'result', result: '最终回复', usage: { input_tokens: 5, output_tokens: 7 } }
+  for (const [name, body] of [
+    [
+      'claude',
+      `/usr/bin/printf '%s\\n' "$@" > "\${0%/*}/sent"\n/bin/cat >> "\${0%/*}/sent"\n${wait}\necho '${JSON.stringify(reply)}'`,
+    ],
+    ['codex', `echo '{"models":[{"slug":"gpt-fixture","display_name":"GPT 夹具"}]}'`],
+  ])
+    fs.writeFileSync(path.join(dir, name), '#!/bin/sh\n' + body + '\n', { mode: 0o700 })
+  return dir
+}
+
+test('项目记忆随讨论提供给模型，编辑、删除和关闭检索后不再提供', { timeout: 45000 }, async (t) => {
   const fs = require('node:fs')
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-memory-'))
+  const tools = discussionTools(tmp)
   let app
   t.after(async () => {
     try {
@@ -390,115 +448,362 @@ test('项目讨论只引用本次选择，纠正后原引用不可用', { timeou
     }
   })
   app = await _electron.launch({
-    env: { ...process.env, TMPDIR: tmp },
+    env: { ...process.env, PATH: tools, TMPDIR: tmp },
     executablePath: require('electron'),
     args: [path.resolve('.'), '--isolated'],
     timeout: 14000,
   })
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 2 })
-  })
   const page = await app.firstWindow()
   page.setDefaultTimeout(8500)
+  page.on('dialog', (dialog) => dialog.accept())
   const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  const item = (text) => page.locator('#memoryControls .memItem', { hasText: text })
+  let replies = 0
+  const discuss = async (text) => {
+    await page.click('#showChat')
+    await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+    await page.fill('#text', text)
+    await page.click('#send')
+    await page.locator('.msg.assistant', { hasText: '最终回复' }).nth(replies++).waitFor()
+    const sent = fs.readFileSync(path.join(tools, 'sent'), 'utf8')
+    assert.ok(sent.includes(text))
+    return sent
+  }
   await page.getByText('本机服务已连接').waitFor()
-  await page.fill('#name', '记忆演练')
+  await page.fill('#name', '项目记忆核对')
   await click('创建项目')
+  await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+
   await page.click('#showMemory')
-  await page.locator('#bot').getByText('记住偏好', { exact: true }).click()
-  await page.getByPlaceholder('输入仅本项目使用的偏好').fill('合成偏好甲')
+  await page.getByPlaceholder(/^例如：回答尽量简短/).fill('合成偏好甲')
+  await click('记住')
+  await item('合成偏好甲').waitFor()
+  assert.match(await discuss('讨论一'), /- 合成偏好甲/)
+
+  await page.click('#showMemory')
+  await item('合成偏好甲').getByRole('button', { name: '编辑' }).click()
+  await page.locator('#memoryControls .memText input').fill('合成偏好乙')
+  await click('保存')
+  await item('合成偏好乙').waitFor()
+  assert.equal(await item('合成偏好甲').count(), 0)
+  const corrected = await discuss('讨论二')
+  assert.match(corrected, /- 合成偏好乙/)
+  assert.doesNotMatch(corrected, /合成偏好甲/)
+
+  // 另一条走底部输入框记下，搜索只留下匹配项，删除后讨论不再带上。
+  await page.selectOption('#mode', 'remember')
+  await page.getByPlaceholder('输入仅本项目使用的偏好').waitFor()
+  await page.fill('#text', '临时约定丙')
   await page.click('#send')
   await page.waitForFunction(
     () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
   )
   await page.click('#showMemory')
-  const old = page.locator('#bot summary', { hasText: '合成偏好甲' })
-  await old.click()
-  await click('本轮讨论引用')
-  await click('本次不用')
-  await page.locator('#citation').waitFor({ state: 'hidden' })
-  await click('本轮讨论引用')
-  await page.locator('#citation').waitFor()
-  await page.fill('#text', '合成讨论')
-  await page.click('#send')
-  await page.waitForFunction(
-    () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
-  )
-  await page.locator('#citation').waitFor({ state: 'hidden' })
-  await click('查看本轮引用')
-  await page.locator('#feed small', { hasText: '合成偏好甲' }).waitFor()
+  await item('临时约定丙').waitFor()
+  await page.getByPlaceholder('搜索记忆').fill('临时约定')
+  await item('合成偏好乙').waitFor({ state: 'detached' })
+  await item('临时约定丙').getByRole('button', { name: '删除' }).click()
+  await item('临时约定丙').waitFor({ state: 'detached' })
+  const kept = await discuss('讨论三')
+  assert.match(kept, /- 合成偏好乙/)
+  assert.doesNotMatch(kept, /临时约定丙/)
+
   await page.click('#showMemory')
-  await old.click()
-  await page.getByLabel('纠正偏好').fill('合成偏好乙')
-  await click('纠正')
-  await page.locator('#bot summary', { hasText: '合成偏好乙' }).waitFor()
-  await page.click('#showFeed')
-  await click('查看本轮引用')
-  await page.getByText('无可用引用').waitFor()
-  await page.click('#showMemory')
-  await click('搜原话')
-  await page.locator('#bot summary', { hasText: '合成讨论' }).waitFor()
-  await click('关闭检索')
-  await page.getByText('检索已关闭，讨论不会引用记忆').waitFor()
-  assert.equal(await page.locator('#bot summary').count(), 0)
+  await page.getByLabel('允许检索记忆').uncheck()
+  await page.getByText('记忆检索已关闭。').waitFor()
+  assert.equal(await page.locator('#memoryControls .memItem').count(), 0)
+  assert.doesNotMatch(await discuss('讨论四'), /合成偏好/)
 })
 
-test(
-  '隔离桌面按编号打开原卡，底部粘贴媒体和说明后按序回读、修订与取消',
-  { timeout: 35000 },
-  async (t) => {
-    const fs = require('node:fs')
-    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-h1-'))
-    let app
-    t.after(async () => {
-      try {
-        await app?.close()
-      } finally {
-        fs.rmSync(tmp, { recursive: true, force: true })
+test('窄窗口项目讨论：粘贴图片发送、新对话、选择与解除项目仓库', { timeout: 60000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-chat-')))
+  const tools = discussionTools(tmp, 'while [ ! -e "${0%/*}/go" ]; do /bin/sleep 0.05; done')
+  const go = path.join(tools, 'go')
+  const repo = path.join(tmp, 'repo')
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, PATH: tools, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    timeout: 14000,
+  })
+  const git = await pickRepository(app, repo)
+  const baseline = String(git('rev-parse', 'HEAD'))
+  // 系统目录框先取消，再选非仓库目录，最后选定仓库。
+  await app.evaluate(
+    ({ dialog }, picks) => {
+      dialog.showOpenDialog = async () => {
+        const filePaths = picks.shift()
+        return { canceled: !filePaths.length, filePaths }
       }
-    })
-    app = await _electron.launch({
-      env: { ...process.env, TMPDIR: tmp },
-      executablePath: require('electron'),
-      args: [path.resolve('.'), '--isolated'],
-      timeout: 14000,
-    })
-    const page = await app.firstWindow()
-    page.setDefaultTimeout(8500)
-    const click = (name) => page.getByRole('button', { name, exact: true }).click()
-    await page.getByText('本机服务已连接').waitFor()
-    await page.fill('#name', '混合粘贴')
-    await click('创建项目')
-    await page.getByPlaceholder('输入任务标题').waitFor()
-    await page.fill('#text', '阅读样本')
-    await click('创建任务')
-    await findTask(page, '阅读样本')
-    const number = await page.locator('.taskResult .code').innerText()
-    await page.fill('#search', number)
-    await page.locator('.taskResult').click()
-    await page.getByRole('button', { name: '混合消息演练' }).waitFor()
-    await page.locator('#text').evaluate((box) => {
-      const dt = new DataTransfer()
-      dt.items.add('来自剪贴板', 'text/plain')
-      for (const type of ['image/png', 'audio/wav', 'video/mp4'])
-        dt.items.add(new File([new Uint8Array([0, 255])], type, { type }))
-      box.dispatchEvent(
-        new ClipboardEvent('paste', { clipboardData: dt, cancelable: true, bubbles: true }),
-      )
-    })
-    await click('模拟入队')
-    await click('查看消息')
-    await page.getByText(/来自剪贴板【image】【audio】【video】/).waitFor()
-    await click('编辑片段')
-    await page.locator('#fixture textarea').fill('补充')
-    await click('保存修订')
-    await page.locator('#fixture article').filter({ hasText: '修订 2' }).waitFor()
-    await click('取消排队')
-    await page.locator('#fixture article').filter({ hasText: '已取消' }).waitFor()
-  },
-)
+    },
+    [[], [tools], [repo]],
+  )
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(9000)
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  const toast = (hasText) => page.locator('#toast', { hasText }).waitFor()
+  const answers = page.locator('#chatLog .msg.assistant', { hasText: '最终回复' })
+  const asked = page.locator('#chatLog .msg.user')
+  const pending = page.locator('#attachments .pending')
+  const sent = () => fs.readFileSync(path.join(tools, 'sent'), 'utf8')
+  const say = async (text) => {
+    await page.fill('#text', text)
+    await page.click('#send')
+    await asked.filter({ hasText: text }).waitFor()
+    await page.locator('#send:enabled').waitFor()
+    assert.equal(await page.inputValue('#text'), '')
+  }
+  await page.getByText('本机服务已连接').waitFor()
+  await narrow(app, page)
+  await page.fill('#name', '讨论附件')
+  await click('创建项目')
+  await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+  await page.click('#showChat')
+  await fits(page, '#desk[data-pane="chat"] .side')
 
-test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { timeout: 90000 }, async (t) => {
+  // 图片可在发送前移除，发送后随正文交给模型，重载后仍能查看。
+  await paste(page, 'shot.png', 'image/png', pixel)
+  await pending.locator('img').waitFor()
+  await click('移除 shot.png')
+  await pending.waitFor({ state: 'detached' })
+  await paste(page, 'shot.png', 'image/png', pixel)
+  await pending.locator('img').waitFor()
+  fs.writeFileSync(go, '')
+  await say('看图说明')
+  assert.equal(await pending.count(), 0)
+  await answers.waitFor()
+  assert.ok(sent().includes('"media_type":"image/png"') && sent().includes(pixel))
+  assert.ok(sent().includes('看图说明'))
+  const loaded = () =>
+    page.waitForFunction(() => document.querySelector('#chatLog .msg.user img')?.naturalWidth === 1)
+  await loaded()
+  await page.reload()
+  await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+  await page.click('#showChat')
+  await loaded()
+
+  // 不支持的附件不会发出，正文和附件都留在原处。
+  await paste(page, 'talk.mp3', 'audio/mpeg', pixel)
+  await pending.filter({ hasText: 'talk.mp3' }).waitFor()
+  await page.fill('#text', '听录音')
+  await page.click('#send')
+  await toast('暂不支持音频和视频')
+  assert.equal(await page.inputValue('#text'), '听录音')
+  assert.equal(await pending.count(), 1)
+  assert.equal(await asked.count(), 1)
+  await click('移除 talk.mp3')
+
+  // 回复未结束时不能清空。清空后新一轮不带旧记录，旧对话仍存在本机。
+  fs.unlinkSync(go)
+  await say('还没答完')
+  await click('新对话')
+  await toast('请先停止当前回复')
+  assert.equal(await asked.count(), 2)
+  fs.writeFileSync(go, '')
+  await answers.nth(1).waitFor()
+  assert.ok(sent().includes('此前的对话记录') && sent().includes('看图说明'))
+  await click('新对话')
+  await page.locator('#chatLog .chatEmpty').waitFor()
+  assert.equal(await asked.count(), 0)
+  const [root] = fs.readdirSync(tmp).filter((name) => fs.existsSync(path.join(tmp, name, 'chat')))
+  const archived = fs.readdirSync(path.join(tmp, root, 'chat')).filter((n) => /\.\d+\.json$/.test(n))
+  assert.equal(archived.length, 1)
+  assert.match(fs.readFileSync(path.join(tmp, root, 'chat', archived[0]), 'utf8'), /看图说明/)
+  await say('重新开始')
+  await answers.waitFor()
+  assert.doesNotMatch(sent(), /此前的对话记录|看图说明/)
+  assert.match(sent(), /还没有为这个项目绑定仓库/)
+
+  // 从讨论面板选择仓库。取消和选错都不改变绑定。
+  const entry = page.locator('#openRepository')
+  assert.equal(await entry.innerText(), '绑定项目仓库')
+  await entry.click()
+  await fits(page, '#repositoryDialog')
+  assert.equal(await page.locator('#unbindRepository').isVisible(), false)
+  await click('选择仓库')
+  await page.locator('#bindRepository:enabled').waitFor()
+  assert.equal(await page.locator('#repositoryError').innerText(), '')
+  await click('选择仓库')
+  await page.locator('#repositoryError', { hasText: '不是 Git 仓库' }).waitFor()
+  await click('选择仓库')
+  await page.locator('#repositoryInfo', { hasText: '路径 · ' + repo }).waitFor()
+  await toast('已绑定仓库')
+  await fits(page, '#repositoryDialog')
+  await page.locator('#repositoryDialog [data-close]').click()
+  assert.equal(await entry.innerText(), 'repo · main')
+  fs.unlinkSync(go)
+  await say('读仓库')
+  await entry.click()
+  await click('解除绑定')
+  await page.locator('#repositoryError', { hasText: '项目讨论正在回复' }).waitFor()
+  await page.locator('#repositoryInfo', { hasText: '路径 · ' + repo }).waitFor()
+  fs.writeFileSync(go, '')
+  await answers.nth(1).waitFor()
+  assert.ok(sent().includes('项目仓库是 ' + repo) && sent().includes('Read,Glob,Grep'))
+  await click('解除绑定')
+  await page.locator('#repositoryInfo', { hasText: '选择本机 Git 仓库的根目录' }).waitFor()
+  await toast('已解除绑定，仓库内容未改动')
+  assert.equal(await page.locator('#unbindRepository').isVisible(), false)
+  await page.locator('#repositoryDialog [data-close]').click()
+  assert.equal(await entry.innerText(), '绑定项目仓库')
+  await say('不再读仓库')
+  await answers.nth(2).waitFor()
+  assert.ok(!sent().includes('项目仓库是 '))
+  assert.equal(String(git('status', '--porcelain')), '')
+  assert.equal(String(git('rev-parse', 'HEAD')), baseline)
+})
+
+test('窄窗口任务默认模型、Bot 规划模型、验收条件检查与暂停恢复', { timeout: 60000 }, async (t) => {
+  const fs = require('node:fs')
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-models-')))
+  const tools = discussionTools(tmp)
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, PATH: tools, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    timeout: 14000,
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(9000)
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  const toast = (hasText) => page.locator('#toast', { hasText }).waitFor()
+  const title = (hasText) => page.locator('#modelTitle', { hasText }).waitFor()
+  const failed = (hasText) => page.locator('#modelError', { hasText }).waitFor()
+  const closed = () => page.locator('#modelDialog').waitFor({ state: 'hidden' })
+  // 设置写入动态后，界面才算读到新值。
+  const applied = (text) =>
+    page.locator('#feed article', { hasText: '默认使用 ' + text }).waitFor({ state: 'attached' })
+  // 模型列表异步读取，等本机 Codex 替身的条目出现后再选。
+  const pick = async (value) => {
+    await page.locator('#modelPick option', { hasText: 'GPT 夹具' }).waitFor({ state: 'attached' })
+    if (value) await page.selectOption('#modelPick', value)
+    return page.inputValue('#modelPick')
+  }
+  await page.getByText('本机服务已连接').waitFor()
+  await narrow(app, page)
+  await page.fill('#name', '模型设置')
+  await click('创建项目')
+  await taskMode(page)
+  await page.fill('#text', '核对默认模型')
+  await click('创建任务')
+  await page.locator('#neuralViewport[data-tasks="1"]').waitFor()
+
+  await click('任务默认模型')
+  await title('任务默认模型')
+  await fits(page, '#modelDialog')
+  await pick('codex:gpt-fixture')
+  await click('保存模型')
+  await toast('项目默认模型已更新')
+  await closed()
+  await applied('codex · gpt-fixture')
+  await click('任务默认模型')
+  assert.equal(await pick(), 'codex:gpt-fixture')
+  // 打开期间设置已被改动，旧窗口的保存须被拒绝，不覆盖新值。
+  await page.evaluate(async () => {
+    const p = document.querySelector('#projects').value
+    const { profile } = await window.e0.read(p, {})
+    await window.e0.profile(p, { rev: profile.rev, provider: 'claude', model: 'claude-haiku-5-5' })
+  })
+  await click('保存模型')
+  await failed('项目模型设置已改变，请重新打开')
+  await page.locator('#modelDialog [data-close]').click()
+  await closed()
+  await applied('claude · claude-haiku-5-5')
+  await click('任务默认模型')
+  assert.equal(await pick(), 'claude:claude-haiku-5-5')
+  await page.locator('#modelDialog [data-close]').click()
+
+  // 新的默认模型用于任务分析。分析只收文字，粘贴的图片转到项目讨论，不随分析发送。
+  await openTask(page, '核对默认模型')
+  await click('分析任务')
+  await page.getByPlaceholder('要发送给模型的内容').waitFor()
+  assert.equal(await page.inputValue('#provider'), 'claude')
+  assert.equal(await page.inputValue('#model'), 'claude-haiku-5-5')
+  await paste(page, 'shot.png', 'image/png', pixel)
+  await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+  await page.locator('#attachments .pending img').waitFor()
+  assert.equal(await page.inputValue('#mode'), 'note')
+  assert.equal(await page.locator('#analysis').isVisible(), false)
+  await click('移除 shot.png')
+
+  await page.click('#showBots')
+  const bot = page.locator('.botCard', { hasText: '通用 Bot' })
+  await bot.locator('input[type=checkbox]').check()
+  await bot.getByRole('button', { name: '设置模型' }).click()
+  await title('通用 Bot · 规划模型')
+  await fits(page, '#modelDialog')
+  await pick('codex:gpt-fixture')
+  await click('保存模型')
+  await toast('已保存规划模型，未调用')
+  await closed()
+  await bot.getByRole('button', { name: '模型 · gpt-fixture' }).click()
+  await title('通用 Bot · 规划模型')
+  assert.equal(await pick(), 'codex:gpt-fixture')
+  await page.evaluate(async () => {
+    const p = document.querySelector('#projects').value
+    const { bots } = await window.e0.read(p, {})
+    await window.e0.bot(p, { id: bots.find((b) => b.name === '通用 Bot').id, enabled: false })
+  })
+  await click('保存模型')
+  await failed('Bot 绑定已变化或暂停')
+  await page.locator('#modelDialog [data-close]').click()
+  await page.locator('.botCard.off', { hasText: '通用 Bot' }).waitFor()
+  await bot.locator('input[type=checkbox]').check()
+  await page.locator('.botCard:not(.off)', { hasText: '通用 Bot' }).waitFor()
+
+  // 现界面没有授权入口，由测试授予和撤回，按钮只在授权期内出现。
+  const grant = (enabled) =>
+    page.evaluate(async (enabled) => {
+      const p = document.querySelector('#projects').value
+      const { bots } = await window.e0.read(p, {})
+      const { id, context } = bots.find((b) => b.name === '通用 Bot')
+      await window.e0.skill(p, { bot: id, context, enabled })
+    }, enabled)
+  await openTask(page, '核对默认模型')
+  const check = page.getByRole('button', { name: '检查验收条件', exact: true })
+  assert.equal(await check.count(), 0)
+  await grant(true)
+  await check.click()
+  await page.locator('#feed article', { hasText: '第 1 版验收条件尚未填写' }).first().waitFor()
+  await click('修改任务')
+  await fits(page, '#editor')
+  await page.fill('#editAcceptance', '默认模型显示正确')
+  await click('保存修订')
+  await page.locator('#editor').waitFor({ state: 'hidden' })
+  await check.click()
+  await page
+    .locator('#feed article', { hasText: '第 2 版验收条件已填写，内容待人工核对' })
+    .first()
+    .waitFor()
+  await fits(page, '#desk[data-pane="card"] .side')
+  await grant(false)
+  await check.waitFor({ state: 'detached' })
+
+  await click('暂停项目')
+  await toast('项目已暂停 · 不再派发')
+  await click('恢复项目')
+  await toast('项目已恢复')
+  await page.getByRole('button', { name: '暂停项目', exact: true }).waitFor()
+})
+
+test('I2 窗口重载首屏、并发暂停与讨论、推送绘制分位数', { timeout: 90000 }, async (t) => {
   const fs = require('node:fs')
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-i2-'))
   let app
@@ -520,19 +825,19 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
   await page.getByText('本机服务已连接').waitFor()
   await page.fill('#name', '窗口时延')
   await page.getByRole('button', { name: '创建项目', exact: true }).click()
-  await page.getByPlaceholder('输入任务标题').waitFor()
+  await taskMode(page)
   await page.evaluate(() =>
-    window.e0.create(document.querySelector('#projects').value, { title: '首屏样例' }),
+    window.e0.create(document.querySelector('#projects').value, { title: '首屏任务' }),
   )
   const baseline = {}
   for (const loaded of [false, true]) {
-    const samples = { 首屏: [], 停派: [], 提交: [], 推送: [] }
+    const samples = { 首屏: [], 暂停: [], 提交: [], 推送: [] }
     for (let round = 0; round < 20; round++) {
       await page.reload()
       await page.waitForFunction(
         () =>
           document.querySelector('#neuralViewport[data-outer="1"]')?.checkVisibility() &&
-          document.querySelector('#text').placeholder === '输入任务标题',
+          document.querySelector('#text').placeholder.startsWith('和模型讨论这个项目'),
       )
       const result = await page.evaluate(
         async ({ loaded, round }) => {
@@ -544,6 +849,7 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
           document.querySelector('#showFeed').click()
           if (document.querySelector('#desk').dataset.pane !== 'log') throw Error('动态面板未打开')
           const p = document.querySelector('#projects').value
+          const { rev } = await window.e0.read(p, {})
           const marker = '推送样本-' + Number(loaded) + '-' + round + '-'
           const start = performance.now()
           const elapsed = () => performance.now() - start
@@ -551,7 +857,7 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
             window.e0.note(p, { text: marker + i + '输出'.repeat(loaded ? 500 : 1) }).then(elapsed),
           )
           const [stop, ...submit] = await Promise.all([
-            window.e0.pilot(p, { enabled: false, rev: 1 }).then(elapsed),
+            window.e0.pause(p, { enabled: true, rev }).then(elapsed),
             ...notes,
           ])
           while (
@@ -560,12 +866,14 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
             if (elapsed() > 8000) throw Error('讨论推送未绘制')
             await frame()
           }
-          return { first, stop, submit, push: (await frame()) - start }
+          const push = (await frame()) - start
+          await window.e0.pause(p, { enabled: false, rev: rev + 1 })
+          return { first, stop, submit, push }
         },
         { loaded, round },
       )
       samples.首屏.push(result.first)
-      samples.停派.push(result.stop)
+      samples.暂停.push(result.stop)
       samples.提交.push(...result.submit)
       samples.推送.push(result.push)
     }
@@ -588,230 +896,7 @@ test('I2 窗口重载首屏、并发停派与讨论、推送绘制分位数', { 
   }
 })
 
-// firstWindow 可能早于 openExercise 完成。只在首次授权前激活隔离应用。
-async function focusSample({ app }) {
-  const end = Date.now() + 4000
-  let requested = false
-  while (Date.now() < end) {
-    const win = globalThis.exercise?.win
-    if (win?.isVisible()) {
-      if (win.isFocused()) return
-      if (!requested) {
-        app.focus({ steal: true })
-        win.focus()
-        requested = true
-      }
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-  throw Error(requested ? '样例窗口未获得原生焦点' : '样例窗口未就绪或不可见')
-}
-
-test('W9 样例窗口延迟就绪且没有初始焦点时，激活后仍须核对原生焦点', async () => {
-  const calls = []
-  let now = 0
-  const context = {
-    Date: { now: () => now },
-    app: { focus: (options) => calls.push(options.steal) },
-    setTimeout(resolve, delay) {
-      now += delay
-      context.exercise = { win }
-      resolve()
-    },
-  }
-  const win = {
-    isVisible: () => true,
-    isFocused: () => {
-      calls.push('检查')
-      return calls.includes('聚焦')
-    },
-    focus: () => calls.push('聚焦'),
-  }
-  const run = () => require('node:vm').runInNewContext(`(${focusSample})({ app })`, context)
-  await run()
-  assert.deepEqual(calls, ['检查', true, '聚焦', '检查'])
-  calls.length = 0
-  win.isFocused = () => false
-  await assert.rejects(run(), /未获得原生焦点/)
-  assert.deepEqual(calls, [true, '聚焦'])
-})
-
-test('P4 独立测试窗口合成像素、滚动、缩放、接管与失焦', { timeout: 30000 }, async (t) => {
-  const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-vision-'))
-  let app
-  t.after(async () => {
-    try {
-      await app?.close()
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true })
-    }
-  })
-  app = await _electron.launch({
-    env: { ...process.env, TMPDIR: tmp },
-    executablePath: require('electron'),
-    args: [path.resolve('tests/vision.cjs')],
-    timeout: 10000,
-  })
-  const page = await app.firstWindow({ timeout: 5000 })
-  page.setDefaultTimeout(4000)
-  // Playwright 会模拟页面焦点，授权和失焦都以主进程的原生窗口为准。
-  const waitForFocus = (target) =>
-    app.evaluate(async (_, target) => {
-      const end = Date.now() + 4000
-      while (Date.now() < end) {
-        const win = globalThis.exercise?.win
-        if (win?.isFocused() && target === '样例') return
-        if (win && !win.isFocused() && globalThis.other?.isFocused() && target === '对照') return
-        await new Promise((resolve) => setTimeout(resolve, 25))
-      }
-      throw Error(target + '窗口未获得原生焦点')
-    }, target)
-  await app.evaluate(focusSample)
-  const grant = () => app.evaluate(() => globalThis.exercise.grant())
-  const capture = (token) => app.evaluate((_, token) => globalThis.exercise.capture(token), token)
-  await assert.rejects(capture(0), /未授权/)
-  // 启动时窗口可能只短暂获得焦点。完成未授权反例后，在同一次主进程调用中确认焦点并首次授权。
-  const first = await app.evaluate(async () => {
-    const { win, grant } = globalThis.exercise
-    win.focus()
-    const end = Date.now() + 4000
-    let since = 0
-    while (Date.now() < end) {
-      if (!win.isVisible() || !win.isFocused()) since = 0
-      else if (!since) since = Date.now()
-      else if (Date.now() - since >= 150) return grant()
-      await new Promise((resolve) => setTimeout(resolve, 25))
-    }
-    throw Error('样例窗口未稳定获得原生焦点')
-  })
-  const before = await capture(first)
-  assert.equal(before.upperCovered, true)
-  assert.equal(before.lowerCovered, false)
-  await page.evaluate(() => window.scrollTo(0, 16))
-  await page.waitForFunction(() => window.scrollY === 16)
-  await assert.rejects(capture(first), /改变|失效/)
-  const second = await grant()
-  assert.equal((await capture(second)).lowerCovered, false)
-  await app.evaluate(() => globalThis.exercise.win.webContents.setZoomFactor(1.25))
-  await page.waitForFunction(() => window.innerWidth < 420)
-  await assert.rejects(capture(second), /改变|失效/)
-  // 视口先于原生缩放事件更新，等待缩放和页面版本稳定后再授权一次。
-  await page.evaluate(async () => {
-    const end = performance.now() + 2500
-    let stamp = '',
-      since = performance.now()
-    while (performance.now() < end) {
-      await new Promise((resolve) => requestAnimationFrame(resolve))
-      const current = [window.version, innerWidth, innerHeight, devicePixelRatio, scrollY].join('/')
-      if (stamp !== current) {
-        stamp = current
-        since = performance.now()
-      } else if (performance.now() - since >= 250) return
-    }
-    throw Error('缩放后画面未稳定')
-  })
-  await waitForFocus('样例')
-  const third = await grant()
-  assert.equal((await capture(third)).upperCovered, true)
-  await page.mouse.click(45, 45)
-  await assert.rejects(capture(third), /失效|改变/)
-  await page.evaluate(() => {
-    document.querySelector('article').style.height = '154px'
-    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-  })
-  assert.equal((await capture(await grant())).lowerCovered, true)
-  const last = await grant()
-  await app.evaluate(({ BrowserWindow }) => {
-    globalThis.other = new BrowserWindow({ width: 300, height: 220 })
-    globalThis.other.focus()
-  })
-  await waitForFocus('对照')
-  await assert.rejects(capture(last), /失效/)
-  await app.evaluate(() => globalThis.exercise.win.focus())
-  await waitForFocus('样例')
-  await assert.rejects(capture(last), /失效/)
-  const closing = await grant()
-  await app.evaluate(() => globalThis.exercise.win.destroy())
-  await assert.rejects(capture(closing), /失效/)
-})
-
-test('W7 从隔离原卡授权一次并回看窗口读数', { timeout: 30000 }, async (t) => {
-  const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-w7-'))
-  let app
-  t.after(async () => {
-    try {
-      await app?.close()
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true })
-    }
-  })
-  app = await _electron.launch({
-    env: { ...process.env, TMPDIR: tmp },
-    executablePath: require('electron'),
-    args: [path.resolve('.'), '--isolated'],
-    timeout: 14000,
-  })
-  const page = await app.firstWindow()
-  page.setDefaultTimeout(8500)
-  const click = (name) => page.getByRole('button', { name, exact: true }).click()
-  await page.getByText('本机服务已连接').waitFor()
-  await page.fill('#name', '画面演练')
-  await click('创建项目')
-  await page.getByPlaceholder('输入任务标题').waitFor()
-  await page.fill('#text', '隔离观察')
-  await click('创建任务')
-  const card = await findTask(page, '隔离观察')
-  const task = await card.getAttribute('data-task-ids')
-  assert.ok(task)
-  await card.click()
-  await app.evaluate(({ app, dialog }) => {
-    const trace = (globalThis.w7 = { approvals: 0, windows: [] })
-    app.on('browser-window-created', (_, win) => trace.windows.push(win.id))
-    dialog.showMessageBox = async (_, options) => {
-      if (!options.detail?.includes('连线区域一次')) return { response: 0 }
-      trace.approvals++
-      return { response: trace.approvals === 1 ? 2 : 0 }
-    }
-  })
-  // 模拟确认框不会像系统对话框一样激活所属应用。仅在发起授权前激活原卡。
-  await app.evaluate(async ({ app, BrowserWindow }) => {
-    const [owner] = BrowserWindow.getAllWindows()
-    app.focus({ steal: true })
-    owner.focus()
-    for (let i = 0; i < 80; i++) {
-      if (owner.isFocused()) return
-      await new Promise((resolve) => setTimeout(resolve, 25))
-    }
-    throw Error('原卡窗口未获得原生焦点')
-  })
-  await click('授权验证隔离样例画面')
-  const readings = page.locator('article[data-event] p').filter({ hasText: '隔离样例画面 ·' })
-  try {
-    await readings.first().waitFor()
-  } catch (error) {
-    const hint = await page.locator('#toast').textContent({ timeout: 1000 })
-    const trace = await app.evaluate(() => globalThis.w7)
-    throw Error('原卡读数未出现，最近提示为 ' + (hint || '空') + '，窗口记录 ' + JSON.stringify(trace), {
-      cause: error,
-    })
-  }
-  const { approvals, windows } = await app.evaluate(() => globalThis.w7)
-  assert.equal(approvals, 1)
-  assert.equal(windows.length, 1)
-  assert.equal(await readings.count(), 1)
-  assert.equal(await readings.locator('..').getAttribute('data-task-ids'), task)
-  const text = await readings.innerText()
-  assert.ok(
-    text.startsWith(
-      '隔离样例画面 · 上线遮挡 · 下线正常 · 修订 1 · 候选 无 · 窗口 ' + windows[0] + ' · ',
-    ),
-    text,
-  )
-})
-
-test('W8 从测试安装清单打开空窗口，核对组件、双通道和回退日志', { timeout: 45000 }, async (t) => {
+test('W8 从测试安装清单打开空窗口，只列实际运行的组件', { timeout: 45000 }, async (t) => {
   const fs = require('node:fs')
   const { stage } = require('../desktop/stage.cjs')
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-w8-'))
@@ -851,114 +936,16 @@ test('W8 从测试安装清单打开空窗口，核对组件、双通道和回�
     ),
   )
   assert.ok(text.includes(digest(path.join(entry, 'runtime/claude.mjs'))))
-  await click('试用进化版 2')
-  await click('按模拟授权晋级 2')
-  const stable = panel.getByText('稳定布局 SHA-256')
-  const before = await stable.textContent()
-  await click('试用进化版 3')
-  await panel.getByText(/进化版 3\s+签收\s+查看/).waitFor()
-  await click('拒绝换位')
-  assert.equal(await stable.textContent(), before)
-  await click('试用进化版 4')
-  await click('模拟健康检查失败')
-  await panel.getByText(/已回退至稳定版 2/).waitFor()
+  assert.equal(await panel.locator('button').count(), 0)
+  assert.doesNotMatch(text, /布局|稳定版|进化版|模拟/)
   await page.reload()
   await open()
-  assert.equal(await stable.textContent(), before)
-  assert.equal(await panel.locator('li').count(), 6)
-  assert.match(await panel.innerText(), /本人拒绝[\s\S]*已回退至稳定版 2/)
-  assert.equal(await panel.locator('button').count(), 0)
-})
-
-// 传给 Electron 主进程执行，保持函数自包含。意外弹窗一律中止。
-function installW9Dialogs({ dialog }) {
-  const approve = '快进临时仓库 main 并签收，随后检查回收'
-  const steps = [
-    ['在临时仓库登记独占工作树，保留现场和预留额度，不启动模型', 2],
-    ['发送任务至所选模型，在独占工作树内执行并生成候选，不合入', 2],
-    ['发送候选差异至独立模型，只读复核，通过后进行文本测试', 2],
-    [approve, 0],
-    [approve, 2],
-  ]
-  dialog.decisions = []
-  dialog.showMessageBox = async (_, { message, detail }) => {
-    const step = steps.shift()
-    if (!step || message !== step[0]) {
-      steps.length = 0
-      throw Error('普通卡确认顺序异常 · ' + message)
-    }
-    if (!detail || (step[1] === 2 && message === approve && detail !== dialog.decisions.at(-1))) {
-      steps.length = 0
-      throw Error('普通卡确认详情缺失或已变化')
-    }
-    dialog.decisions.push(detail)
-    return { response: step[1] }
-  }
-}
-
-test('W9 模拟确认拒绝错序、额外授权和失败后续跑', async () => {
-  const dialog = {}
-  const execute = '发送任务至所选模型，在独占工作树内执行并生成候选，不合入'
-  const setup = [
-    '在临时仓库登记独占工作树，保留现场和预留额度，不启动模型',
-    execute,
-    '发送候选差异至独立模型，只读复核，通过后进行文本测试',
-  ]
-  const approve = { message: '快进临时仓库 main 并签收，随后检查回收', detail: '临时基线' }
-  const prepare = async () => {
-    installW9Dialogs({ dialog })
-    for (const message of setup)
-      assert.deepEqual(await dialog.showMessageBox(null, { message, detail: '详情' }), { response: 2 })
-  }
-  await prepare()
-  assert.deepEqual(await dialog.showMessageBox(null, approve), { response: 0 })
-  assert.deepEqual(await dialog.showMessageBox(null, approve), { response: 2 })
-  await assert.rejects(dialog.showMessageBox(null, approve), /确认顺序异常/)
-  await assert.rejects(dialog.showMessageBox(null, { message: execute }), /确认顺序异常/)
-  assert.equal(dialog.decisions.length, 5)
-  await prepare()
-  await dialog.showMessageBox(null, approve)
-  await assert.rejects(
-    dialog.showMessageBox(null, { ...approve, detail: '另一基线' }),
-    /详情缺失或已变化/,
-  )
-  assert.equal(dialog.decisions.length, 4)
-})
-
-function digest(value) {
-  return require('node:crypto').createHash('sha256').update(value).digest('hex')
-}
-
-function verifyReview(detail, binding, expected) {
-  const { proof, changes, binding: sent } = JSON.parse(detail.split('\n').at(-1))
-  assert.equal(sent, binding)
-  assert.equal(digest(JSON.stringify(proof)), binding)
-  assert.ok(changes.startsWith('diff --git a/task.txt b/task.txt\n'))
-  const added = changes.split('\n').filter((line) => /^\+(?!\+\+ )/.test(line))
-  assert.deepEqual(added, ['+普通文件', '+受管候选'])
-  assert.equal(proof.diff, digest(changes))
-  assert.deepEqual(proof.files, ['task.txt'])
-  for (const [key, value] of Object.entries(expected)) assert.deepEqual(proof[key], value, key)
-}
-
-test('W9 模拟确认拒绝摘要相同但候选错配或差异内容被替换', () => {
-  const changes =
-    'diff --git a/task.txt b/task.txt\n--- a/task.txt\n+++ b/task.txt\n@@ -1 +1,2 @@\n-普通文件\n+普通文件\n+受管候选\n'
-  const proof = { candidate: '甲', diff: digest(changes), files: ['task.txt'] }
-  const binding = digest(JSON.stringify(proof))
-  const detail = JSON.stringify({ proof, changes, binding })
-  verifyReview(detail, binding, { candidate: '甲' })
-  assert.throws(() => verifyReview(detail, binding, { candidate: '乙' }), assert.AssertionError)
-  assert.throws(
-    () => verifyReview(detail.replace('受管候选', '其他'), binding, {}),
-    assert.AssertionError,
-  )
-  assert.throws(() => verifyReview(detail.replace('甲', '乙'), binding, {}), assert.AssertionError)
+  assert.equal(await panel.innerText(), text)
 })
 
 function verifyDelivery(lines, head, attempt, detail) {
   const [result, state, delta, commit, ...extra] = detail.split(' · ')
-  assert.equal(result, '文本任务交付通过')
+  assert.equal(result, '任务已交付')
   assert.equal(state, '已回收工作树')
   if (delta !== '卷可用变化 未知') {
     const match = /^卷可用变化 (\+0|[+-][1-9]\d{0,18}) 字节$/.exec(delta)
@@ -969,19 +956,19 @@ function verifyDelivery(lines, head, attempt, detail) {
   assert.equal(commit, head.slice(0, 10))
   assert.deepEqual(extra, [])
   assert.deepEqual(
-    lines.filter((line) => /^(临时主线|交付回执) · /.test(line)),
-    ['临时主线 · ' + head, '交付回执 · ' + attempt],
+    lines.filter((line) => /^(主线|交付回执) · /.test(line)),
+    ['主线 · ' + head, '交付回执 · ' + attempt],
   )
 }
 
 test('W9 交付证据拒绝用候选补主线、错配回执和重复主线', () => {
-  const main = '临时主线 · abc'
+  const main = '主线 · abc'
   const receipt = '交付回执 · a'
-  const detail = '文本任务交付通过 · 已回收工作树 · 卷可用变化 未知 · abc'
+  const detail = '任务已交付 · 已回收工作树 · 卷可用变化 未知 · abc'
   verifyDelivery([main, receipt], 'abc', 'a', detail)
   for (const lines of [
     ['候选 · abc', receipt],
-    ['临时主线 · def', receipt],
+    ['主线 · def', receipt],
     [main, '交付回执 · b'],
     [main, main, receipt],
   ])
@@ -990,8 +977,8 @@ test('W9 交付证据拒绝用候选补主线、错配回执和重复主线', ()
 
 test('W9 原卡回收提示拒绝其他提交号和保留状态', () => {
   const head = '0123456789abcdef'
-  const check = (detail) => verifyDelivery(['临时主线 · ' + head, '交付回执 · a'], head, 'a', detail)
-  const detail = '文本任务交付通过 · 已回收工作树 · 卷可用变化 +32 字节 · 0123456789'
+  const check = (detail) => verifyDelivery(['主线 · ' + head, '交付回执 · a'], head, 'a', detail)
+  const detail = '任务已交付 · 已回收工作树 · 卷可用变化 +32 字节 · 0123456789'
   check(detail)
   check(detail.replace('+32', '-32'))
   check(detail.replace('+32', '+0'))
@@ -1007,67 +994,71 @@ test('W9 原卡回收提示拒绝其他提交号和保留状态', () => {
   assert.throws(() => check(detail.replace('已回收工作树', '工作树已保留')), assert.AssertionError)
 })
 
+// 从组装版启动，模型程序只有一家的协议替身，仓库是临时的。执行须启用系统保护，只能在普通终端运行。
+async function deliveryWindow(t, provider) {
+  const fs = require('node:fs')
+  const tmp = fs.realpathSync(require('./client.cjs').temp())
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  const resources = path.join(tmp, 'Resources')
+  const mock = path.join(tmp, 'mock')
+  const repo = path.join(tmp, 'repo')
+  for (const dir of [resources, mock]) fs.mkdirSync(dir)
+  const executablePath = require('electron')
+  fs.symlinkSync(path.dirname(executablePath), path.join(tmp, 'MacOS'), 'dir')
+  require('../desktop/stage.cjs').stage(
+    resources,
+    path.resolve('target/debug/e0d'),
+    path.resolve('dist'),
+  )
+  require('./provider.cjs').fixture(mock, provider)
+  app = await _electron.launch({
+    executablePath,
+    cwd: tmp,
+    args: [path.join(resources, 'app'), '--isolated'],
+    env: {
+      HOME: tmp,
+      TMPDIR: tmp,
+      PATH: mock,
+      [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']: 'fixture-not-a-credential',
+    },
+    timeout: 14000,
+  })
+  const run = await pickRepository(app, repo)
+  const git = (...args) => String(run(...args)).trim()
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(20000)
+  return {
+    tmp,
+    mock,
+    repo,
+    git,
+    app,
+    page,
+    baseline: git('rev-parse', 'HEAD'),
+    readMain: () => fs.readFileSync(path.join(repo, 'task.txt'), 'utf8'),
+    click: (name) => page.getByRole('button', { name, exact: true }).click(),
+    // 供应商选择框紧挨在模型输入框前面。
+    choose: async (hint, model) => {
+      const input = page.getByPlaceholder(hint)
+      await input.locator('xpath=preceding-sibling::select[1]').selectOption(provider)
+      await input.fill(model)
+    },
+  }
+}
+
 for (const provider of ['codex', 'claude']) {
   test('W9 组装版普通任务交付与重载 · ' + provider, { timeout: 90000 }, async (t) => {
-    const fs = require('node:fs')
-    const tmp = fs.realpathSync(require('./client.cjs').temp())
-    let app
-    t.after(async () => {
-      try {
-        await app?.close()
-      } finally {
-        fs.rmSync(tmp, { recursive: true, force: true })
-      }
-    })
-    const resources = path.join(tmp, 'Resources')
-    const mock = path.join(tmp, 'mock')
-    const repo = path.join(tmp, 'repo')
-    for (const dir of [resources, mock, repo]) fs.mkdirSync(dir)
-    const executablePath = require('electron')
-    fs.symlinkSync(path.dirname(executablePath), path.join(tmp, 'MacOS'), 'dir')
-    require('../desktop/stage.cjs').stage(
-      resources,
-      path.resolve('target/debug/e0d'),
-      path.resolve('dist'),
+    const { app, page, mock, repo, git, baseline, readMain, click, choose } = await deliveryWindow(
+      t,
+      provider,
     )
-    require('./provider.cjs').fixture(mock, provider)
-    const git = (...args) =>
-      require('node:child_process')
-        .execFileSync(
-          '/usr/bin/git',
-          [
-            '-c',
-            'user.name=e0',
-            '-c',
-            'user.email=test@localhost',
-            '-c',
-            'core.hooksPath=/dev/null',
-            ...args,
-          ],
-          {
-            cwd: repo,
-            env: { HOME: tmp, PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' },
-            encoding: 'utf8',
-          },
-        )
-        .trim()
-    git('init', '-b', 'main')
-    fs.writeFileSync(path.join(repo, 'task.txt'), '普通文件')
-    git('add', 'task.txt')
-    git('commit', '-m', '隔离基线')
-    app = await _electron.launch({
-      executablePath,
-      cwd: tmp,
-      args: [path.join(resources, 'app'), '--isolated'],
-      env: {
-        HOME: tmp,
-        TMPDIR: tmp,
-        PATH: mock,
-        [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']: 'fixture-not-a-credential',
-      },
-      timeout: 14000,
-    })
-    await app.evaluate(installW9Dialogs)
     // 系统目录框先取消，再选非仓库目录，最后选定仓库。
     await app.evaluate(
       ({ dialog }, picks) => {
@@ -1078,11 +1069,6 @@ for (const provider of ['codex', 'claude']) {
       },
       [[], [mock], [repo]],
     )
-    const decisions = () => app.evaluate(({ dialog }) => dialog.decisions)
-    const baseline = git('rev-parse', 'HEAD')
-    const page = await app.firstWindow()
-    page.setDefaultTimeout(20000)
-    const click = (name) => page.getByRole('button', { name, exact: true }).click()
     await page.getByText('本机服务已连接').waitFor()
     await page.fill('#name', '普通交付')
     await click('创建项目')
@@ -1090,9 +1076,11 @@ for (const provider of ['codex', 'claude']) {
     const bot = provider === 'claude'
     if (bot) {
       await page.click('#showBots')
-      await click('启用 Bot')
-      await click('添加目标')
-    }
+      const card = page.locator('.botCard', { hasText: '通用 Bot' })
+      await card.locator('input[type=checkbox]').check()
+      await card.getByText('添加目标', { exact: true }).click()
+      await page.getByPlaceholder('输入希望 Bot 跟进的目标').waitFor()
+    } else await taskMode(page)
     await page.fill('#text', '补充操作说明')
     await click(bot ? '确认目标' : '创建任务')
     if (bot) await click('采用')
@@ -1118,25 +1106,18 @@ for (const provider of ['codex', 'claude']) {
       await bound.getByText(line, { exact: true }).waitFor()
     await page.locator('#repositoryDialog [data-close]').click()
     await click('准备独占工作树')
-    const choose = async (hint, model) => {
-      const input = page.getByPlaceholder(hint)
-      await input.locator('xpath=preceding-sibling::select[1]').selectOption(provider)
-      await input.fill(model)
-    }
     await choose(/单卡执行模型/, 'fixture')
     // 等待本人操作的两个阶段都要有取消入口，避免租约到期后无法离开。
     await page.getByRole('button', { name: '取消本次准备', exact: true }).waitFor()
     await click('确认受管执行')
     await choose(/独立复核模型/, 'review-pass')
     await page.getByRole('button', { name: '取消此候选', exact: true }).waitFor()
-    await click('确认独立复核')
-    const approve = page.getByRole('button', { name: '批准合入与签收', exact: true })
-    await approve.waitFor()
-    await page.locator('#toast').waitFor({ state: 'hidden' })
-    const initial = await decisions()
-    assert.equal(initial.length, 3)
-    assert.ok(initial[0].endsWith('仓库 "' + repo + '"\n基线 ' + baseline))
-    const summary = page.getByText('查看受管执行证据', { exact: true })
+    assert.equal(readMain(), '普通文件')
+    assert.equal(git('rev-parse', 'HEAD'), baseline)
+    const trees = git('worktree', 'list', '--porcelain').split('\n\n')
+    assert.equal(trees.length, 2)
+    const candidateHead = trees[1].match(/^HEAD ([a-f0-9]+)$/m)?.[1]
+    assert.ok(candidateHead && candidateHead !== baseline)
     const evidence = page.locator('#feed details').filter({ hasText: '尝试号 · ' })
     const snapshot = async () => ({
       execution: await evidence.getByText(/ · 请求 fixture · 实报 /).innerText(),
@@ -1146,69 +1127,28 @@ for (const provider of ['codex', 'claude']) {
       check: await evidence.getByText(/^文本差异 v2/).innerText(),
       passed: await evidence.getByText('文本测试通过', { exact: true }).innerText(),
     })
-    const pending = async () => {
-      await summary.click()
-      const proof = await snapshot()
-      assert.equal(await evidence.getByText(/^(交付回执|临时主线) · /).count(), 0)
-      return proof
-    }
-    const before = await pending()
-    const binding = before.review.split(' · ').at(-1)
-    assert.match(binding, /^[a-f0-9]{64}$/)
-    assert.equal(before.review, provider + ' / review-pass · ' + binding)
-    assert.ok(before.check.endsWith(' · ' + binding))
-    assert.match(before.ids, /^尝试号 · \S+ · 候选号 · \S+$/)
-    const [, attempt, , candidate] = before.ids.split(' · ')
-    await summary.click()
-    assert.equal(before.execution, provider + ' · 请求 fixture · 实报 fixture')
-    assert.ok(initial[1].includes('执行尝试 "' + attempt + '" · "' + provider + '" / "fixture"'))
-    assert.ok(initial[2].includes('独立复核 · "' + provider + '" / "review-pass"'))
-    assert.ok(initial[2].includes(binding))
-    await approve.click()
-    await page.locator('#toast', { hasText: '已拒绝操作' }).waitFor()
-    assert.equal(git('rev-parse', 'HEAD'), baseline)
-    const trees = git('worktree', 'list', '--porcelain').split('\n\n')
-    assert.equal(trees.length, 2)
-    const candidateHead = trees[1].match(/^HEAD ([a-f0-9]+)$/m)?.[1]
-    assert.ok(candidateHead && candidateHead !== baseline)
-    const readMain = () => fs.readFileSync(path.join(repo, 'task.txt'), 'utf8')
-    assert.equal(readMain(), '普通文件')
-    verifyReview(initial[2], binding, {
-      attempt,
-      candidate,
-      base: baseline,
-      head: candidateHead,
-      tree: git('rev-parse', candidateHead + '^{tree}'),
-      file: 'task.txt',
-      reviewer: [provider, 'review-pass'],
-      test: before.check.split(' · ')[0],
-    })
-    // 重载清除已展开过的证据缓存，重新向服务读取拒绝后的状态。
-    const [detail] = (await decisions()).slice(initial.length)
-    assert.ok(detail.includes('执行 ' + attempt + '\n候选 ' + candidate + '\n'))
-    assert.ok(detail.includes(baseline + ' → ' + candidateHead))
-    await page.reload()
-    await page.locator('.neuralTag.task').click()
-    await approve.waitFor()
-    assert.ok(detail.includes('task.txt 追加受管候选'))
-    assert.deepEqual(await pending(), before)
-    assert.equal(readMain(), '普通文件')
-    assert.equal(git('rev-parse', 'HEAD'), baseline)
-    await approve.click()
+    // 只确认一次复核。通过后自动合入、登记和回收，不再出现许可或批准按钮。
+    await click('确认独立复核并交付')
     await page.locator('#ratio', { hasText: '1 / 1' }).waitFor()
+    assert.doesNotMatch(await page.locator('body').innerText(), removed)
     await page.locator('#neuralViewport[data-outer="1"]').waitFor()
     assert.equal(await page.locator('#neuralBadges .task').count(), 0)
     await click('关闭详情')
     const delivered = await findTask(page, '已交付')
     assert.equal(await delivered.count(), 1)
     await delivered.filter({ hasText: '已交付' }).click()
-    await page.getByText('查看受管执行证据', { exact: true }).click()
+    await page.getByText('查看执行证据', { exact: true }).click()
     await page.getByText('已回收工作树', { exact: true }).waitFor()
     const receipt = await page.getByText(/^交付回执 · /).innerText()
     const ids = await page.getByText(/^尝试号 · /).innerText()
-    assert.deepEqual(await decisions(), [...initial, detail, detail])
-    assert.deepEqual(await snapshot(), before)
+    const before = await snapshot()
+    const binding = before.review.split(' · ').at(-1)
+    assert.match(binding, /^[a-f0-9]{64}$/)
+    assert.equal(before.review, provider + ' / review-pass · ' + binding)
+    assert.ok(before.check.endsWith(' · ' + binding))
+    assert.equal(before.execution, provider + ' · 请求 fixture · 实报 fixture')
     assert.equal(ids, before.ids)
+    const [, attempt] = ids.split(' · ')
     assert.equal(git('rev-parse', 'HEAD'), candidateHead)
     assert.equal(readMain(), '普通文件\n受管候选\n')
     const cardDetail = page.locator('#feed > article:first-child > p:first-of-type')
@@ -1217,15 +1157,14 @@ for (const provider of ['codex', 'claude']) {
     assert.match(ids, /^尝试号 · \S+ · 候选号 · \S+$/)
     await page.reload()
     await openTask(page, '已交付')
-    await page.getByText('查看受管执行证据', { exact: true }).click()
+    await page.getByText('查看执行证据', { exact: true }).click()
     const proof = page.locator('#feed details').filter({ hasText: receipt })
     await proof.getByText('已回收工作树', { exact: true }).waitFor()
     assert.deepEqual(await snapshot(), before)
     assert.equal(
-      await proof.getByText('普通文本已交付，生效版本效果待验证', { exact: true }).count(),
+      await proof.getByText('已交付，生效版本效果待验证', { exact: true }).count(),
       Number(bot),
     )
-    await proof.getByText('生效版本效果待验证', { exact: true }).waitFor()
     await proof.getByText('task.txt 追加受管候选', { exact: true }).waitFor()
     const restored = await cardDetail.innerText()
     assert.equal(restored, cleanup)
@@ -1239,12 +1178,228 @@ for (const provider of ['codex', 'claude']) {
       provider + ' / review-pass · ' + binding,
       '文本测试通过',
       git('rev-parse', 'HEAD'),
-      '生效版本效果待验证',
     ])
       assert.ok(text.includes(value), value)
     assert.equal(git('rev-list', '--count', 'HEAD'), '2')
     assert.equal(git('worktree', 'list', '--porcelain').split('worktree ').length, 2)
   })
+}
+
+// 建好任务、绑定仓库并准备工作树，全程在最小窗口宽度下操作。
+async function preparedWindow(t, provider, title) {
+  const view = await deliveryWindow(t, provider)
+  const { app, page, repo, click } = view
+  await page.getByText('本机服务已连接').waitFor()
+  await narrow(app, page)
+  await page.fill('#name', '窄窗核对')
+  await click('创建项目')
+  await taskMode(page)
+  await page.fill('#text', title)
+  await click('创建任务')
+  await openTask(page, title)
+  await click('列为待办')
+  await click('项目仓库')
+  await click('选择仓库')
+  await page
+    .locator('#repositoryInfo')
+    .getByText('路径 · ' + repo, { exact: true })
+    .waitFor()
+  await page.locator('#repositoryDialog [data-close]').click()
+  await click('准备独占工作树')
+  await page.getByRole('button', { name: '取消本次准备', exact: true }).waitFor()
+  return view
+}
+
+for (const provider of ['codex', 'claude']) {
+  test('窄窗口独立复核失败不合入，可重开返工直至交付 · ' + provider, { timeout: 150000 }, async (t) => {
+    const title = '补充操作说明'
+    const view = await preparedWindow(t, provider, title)
+    const { page, git, baseline, readMain, click, choose } = view
+    const card = page.locator('#feed > article:first-child')
+    const stage = (hasText) => card.locator(':scope > .tag', { hasText }).waitFor()
+    const untouched = async () => {
+      assert.equal(git('rev-parse', 'main'), baseline)
+      assert.equal(git('rev-parse', 'HEAD'), baseline)
+      assert.equal(git('status', '--porcelain'), '')
+      assert.equal(readMain(), '普通文件')
+      assert.equal(await page.locator('#ratio').innerText(), '0 / 1')
+    }
+    const execute = async (model) => {
+      await choose(/单卡执行模型/, model)
+      await click('确认受管执行')
+      await page.getByRole('button', { name: '取消此候选', exact: true }).waitFor()
+      await stage('候选待复核')
+    }
+    const review = async (model) => {
+      await choose(/独立复核模型/, model)
+      await click('确认独立复核并交付')
+    }
+    // 失败后只能重开、分析或只读补读回执，整个窗口都没有继续合入的按钮。
+    const failed = async (detail, records) => {
+      await card.locator(':scope > p', { hasText: detail }).waitFor()
+      await stage('已中止')
+      await untouched()
+      assert.deepEqual(await card.getByRole('button').allInnerTexts(), [
+        '重开修订并重新验证',
+        '分析任务',
+        '补读回执',
+      ])
+      // 画布的记录标签也是按钮元素，会写出失败原因，点击只定位记录。只排除这些标签，其余逐一核对。
+      const operations = await page
+        .locator('button:visible')
+        .evaluateAll((list) =>
+          list.filter((b) => !b.closest('#neuralLabels [data-node]')).map((b) => b.innerText),
+        )
+      assert.ok(operations.includes('重开修订并重新验证'))
+      assert.deepEqual(
+        operations.filter((name) => /复核|合入|交付|批准|签收|允许|受管执行/.test(name)),
+        [],
+      )
+      await fits(page, '#desk[data-pane="card"] .side')
+      await click('关闭详情')
+      await openTask(page, title)
+      await page.getByText('查看执行证据', { exact: true }).click()
+      const latest = card.locator('details section').first()
+      for (const text of records) await latest.getByText(text, { exact: true }).waitFor()
+      assert.equal(await card.getByText(/^(主线|交付回执) · |^文本测试通过$/).count(), 0)
+    }
+    const reopen = async () => {
+      await click('重开修订并重新验证')
+      await card.locator(':scope > p', { hasText: '返工待发送' }).waitFor()
+      await click('准备独占工作树')
+      await page.getByRole('button', { name: '取消本次准备', exact: true }).waitFor()
+    }
+
+    // 复核模型未填写或与执行模型相同时不派发，候选留在原处，换模型后可继续。
+    await execute('fixture')
+    await fits(page, '#desk[data-pane="card"] .side')
+    for (const [model, reason] of [
+      ['', '内容为空、过长或编码无效'],
+      ['fixture', '复核模型不能与执行模型相同，请更换后重试'],
+    ]) {
+      await review(model)
+      await page.locator('#toast', { hasText: reason }).waitFor()
+      await stage('候选待复核')
+      await page.getByRole('button', { name: '确认独立复核并交付', exact: true }).waitFor()
+      await untouched()
+    }
+
+    await review('review-reject')
+    await failed('独立复核拒绝，请重开返工 · task.txt 追加受管候选', [
+      '独立复核 · 拒绝',
+      'task.txt 追加受管候选',
+    ])
+
+    // 复核通过但文本检查失败，同样停止。
+    await reopen()
+    await execute('badtext')
+    await review('review-pass')
+    await failed('文本测试失败，检查行尾空白或冲突标记后返工', [
+      '独立复核 · 通过',
+      '文本测试失败 · 检查行尾空白或冲突标记',
+    ])
+
+    await reopen()
+    await execute('fixture')
+    await untouched()
+    await review('review-pass')
+    await page.locator('#ratio', { hasText: '1 / 1' }).waitFor()
+    await stage('已交付')
+    assert.equal(readMain(), '普通文件\n受管候选\n')
+    assert.equal(git('rev-parse', 'HEAD^'), baseline)
+  })
+
+  test(
+    '窄窗口在底部补充执行要求：草稿按尝试保存，附件转到讨论，正文随任务送达 · ' + provider,
+    { timeout: 120000 },
+    async (t) => {
+      const title = '核对补充要求'
+      const view = await preparedWindow(t, provider, title)
+      const { tmp, page, git, baseline, readMain, click } = view
+      const pending = page.locator('#attachments .pending img')
+      const ready = () => page.getByRole('button', { name: '取消本次准备', exact: true }).waitFor()
+      const discussing = () => page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+      const attempt = () =>
+        page.evaluate(async () => {
+          const { tasks } = await window.e0.read(document.querySelector('#projects').value, {})
+          return tasks[0].attempt
+        })
+      // 草稿延迟保存，轮询本机服务直到读到预期内容。
+      const saved = async (id, text) => {
+        const read = () =>
+          page.evaluate(
+            async (mode) =>
+              (await window.e0.draft(document.querySelector('#projects').value, { mode })).text,
+            'run-' + id,
+          )
+        for (let n = 0; n < 50 && (await read()) !== text; n++) await page.waitForTimeout(100)
+        assert.equal(await read(), text)
+      }
+      const supplement = async (text) => {
+        await click('在底部补充执行要求')
+        await page.getByPlaceholder('输入补充要求，确认后随任务正文发送').waitFor()
+        await page.locator('#text:not([readonly])').waitFor()
+        assert.equal(await page.inputValue('#mode'), 'executeTask')
+        assert.equal(await page.locator('#analysisTarget').innerText(), 'E0-001')
+        assert.equal(await page.inputValue('#text'), text)
+        assert.equal(await page.locator('#send').innerText(), '确认受管执行')
+      }
+
+      const first = await attempt()
+      await supplement('')
+      for (const part of ['#analysis', '#composer', '#desk[data-pane="card"] .side'])
+        await fits(page, part)
+      await page.fill('#text', '首次尝试的要求')
+      await saved(first, '首次尝试的要求')
+      assert.equal(await page.inputValue('#model'), '')
+      await page.click('#send')
+      await page.locator('#toast', { hasText: '请核对目标任务并填写模型 ID' }).waitFor()
+      assert.equal(await page.inputValue('#text'), '首次尝试的要求')
+      await ready()
+
+      // 执行只收文字。图片转到项目讨论并留在那里，执行要求的草稿不变。
+      await paste(page, 'shot.png', 'image/png', pixel)
+      await discussing()
+      await pending.waitFor()
+      assert.equal(await page.inputValue('#mode'), 'note')
+      assert.equal(await page.inputValue('#text'), '')
+      assert.equal(await page.locator('#analysis').isVisible(), false)
+      await fits(page, '#attachments')
+      await supplement('首次尝试的要求')
+      assert.equal(await pending.isVisible(), false)
+      await page.selectOption('#mode', 'note')
+      await discussing()
+      await pending.waitFor()
+      await page.reload()
+      await discussing()
+      await openTask(page, title)
+      await supplement('首次尝试的要求')
+
+      // 新的尝试从空白开始，不带上次的要求。
+      await click('取消本次准备')
+      await click('重开修订并重新验证')
+      await click('准备独占工作树')
+      await ready()
+      const second = await attempt()
+      assert.notEqual(second, first)
+      await supplement('')
+      await saved(first, '首次尝试的要求')
+      await page.fill('#text', '末尾另起一行')
+      await page.selectOption('#provider', provider)
+      await page.fill('#model', 'echo')
+      await page.click('#send')
+      await page.getByRole('button', { name: '取消此候选', exact: true }).waitFor()
+      await page.locator('#feed > article:first-child > .tag', { hasText: '候选待复核' }).waitFor()
+      const prompt = require('node:fs').readFileSync(path.join(tmp, 'prompt'), 'utf8')
+      assert.ok(prompt.startsWith('任务：' + title + '\n'), prompt)
+      assert.ok(prompt.endsWith('\n补充要求：末尾另起一行'), prompt)
+      assert.doesNotMatch(prompt, /首次尝试的要求|shot\.png/)
+      await page.getByPlaceholder('输入任务标题').waitFor()
+      await saved(second, '')
+      assert.equal(git('rev-parse', 'HEAD'), baseline)
+      assert.equal(readMain(), '普通文件')
+    },
+  )
 }
 
 // 神经网络使用真实 Electron 窗口，交给桌面验收进程串行运行。
@@ -1274,6 +1429,7 @@ test('J2b 整包窗口核对运行版本、服务、桥、样式及新卡重载'
       await page.fill('#name', '隔离安装')
       await page.getByRole('button', { name: '创建项目', exact: true }).click()
       await page.locator('#neuralEmpty').waitFor()
+      await taskMode(page)
       await page.fill('#text', '核对切换')
       await page.getByRole('button', { name: '创建任务', exact: true }).click()
       const point = page.locator('#neuralViewport[data-outer="1"][data-tasks="1"]')
@@ -1318,7 +1474,7 @@ test('J2b 整包窗口核对运行版本、服务、桥、样式及新卡重载'
   await open(recover())
 })
 
-test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 60000 }, async (t) => {
+test('R7 神经网络设置换号、两端直接发送与实际交接', { timeout: 60000 }, async (t) => {
   const fs = require('node:fs')
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-r7-'))
   let app
@@ -1350,7 +1506,7 @@ test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 600
   await app.evaluate(({ dialog }) => {
     globalThis.approvals = []
     dialog.showMessageBox = async (_, options) => {
-      globalThis.approvals.push(options.detail)
+      globalThis.approvals.push([options.message, options.detail])
       return { response: options.buttons.indexOf('继续登录') >= 0 ? 1 : 2 }
     }
   })
@@ -1359,10 +1515,10 @@ test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 600
   const click = (name) => page.getByRole('button', { name, exact: true }).click()
   const status = (hasText) => page.locator('#accountText', { hasText }).waitFor()
   await page.getByText('本机服务已连接').waitFor()
-  await page.fill('#name', '订阅演练')
+  await page.fill('#name', '订阅核对')
   await click('创建项目')
   await page.locator('#neuralEmpty').waitFor()
-  await click('应用与项目设置')
+  await click('设置')
   await page.click('#loginCodex')
   await status(/ChatGPT 已登录.*plus/)
   const roots = fs
@@ -1409,6 +1565,7 @@ test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 600
   assert.doesNotMatch(await page.innerText('#accountText'), /mock@|synthetic/)
   assert.equal(sent().length, 0)
   await page.click('#closePrefs')
+  await taskMode(page)
   await page.fill('#text', '离线派发核对')
   await click('创建任务')
   await openTask(page, '离线派发核对')
@@ -1429,56 +1586,77 @@ test('R7 神经网络设置换号、双端审批与实际交接', { timeout: 600
     await receipt.first().waitFor()
     assert.match(await receipt.first().innerText(), /入队收据/)
     assert.equal(sent().length, count)
+    if (!count) {
+      await receipt.getByRole('button', { name: '取回问题' }).click()
+      await page.waitForFunction(() => document.querySelector('#text').value === '合成输入')
+      assert.equal(await page.inputValue('#model'), model)
+    }
   }
   const approvals = await app.evaluate(() => globalThis.approvals)
-  assert.equal(approvals.length, 5)
+  // 只有登录需要确认，提交分析即发送，不再弹窗。
+  assert.deepEqual(
+    approvals.map(([message]) => message),
+    ['为 e0 登录 ChatGPT？', '为 e0 登录 ChatGPT？'],
+  )
   assert.doesNotMatch(JSON.stringify(approvals), /mock@|synthetic/)
 })
 
-test('神经网络空项目底栏直接问模型，拒绝不丢稿，确认后显示完整回复', { timeout: 30000 }, async (t) => {
-  const fs = require('node:fs')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-model-'))
-  const tools = fs.mkdtempSync(path.join(tmp, 'provider-'))
-  require('./provider.cjs').fixture(tools, 'codex')
-  const app = await _electron.launch({
-    env: { ...process.env, PATH: tools, TMPDIR: tmp },
-    executablePath: require('electron'),
-    args: [path.resolve('.'), '--isolated'],
-  })
-  t.after(async () => {
-    await app.close()
-    fs.rmSync(tmp, { recursive: true, force: true })
-  })
-  await app.evaluate(({ dialog }) => {
-    let first = true
-    dialog.showMessageBox = async (_, options) => {
-      if (!options.detail.includes('项目提问') || !options.detail.includes('合成输入'))
-        throw Error('确认内容缺失')
-      if (first) {
-        first = false
-        return { response: 0 }
+test(
+  '空项目底栏直接问模型，回复未结束时不丢稿，完整回复和停止结果重载后仍在',
+  { timeout: 40000 },
+  async (t) => {
+    const fs = require('node:fs')
+    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-model-'))
+    const tools = discussionTools(tmp, 'while [ ! -e "${0%/*}/go" ]; do /bin/sleep 0.05; done')
+    const go = path.join(tools, 'go')
+    let app
+    t.after(async () => {
+      try {
+        await app?.close()
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true })
       }
-      return { response: 2 }
-    }
-  })
-  const page = await app.firstWindow()
-  page.setDefaultTimeout(9000)
-  await page.fill('#name', '直接提问')
-  await page.getByRole('button', { name: '创建项目' }).click()
-  await page.locator('#neuralEmpty').waitFor()
-  await page.click('#quickAsk')
-  await page.locator('#desk[data-pane=log] #analysis').waitFor()
-  await page.fill('#model', 'fixture')
-  await page.fill('#text', '合成输入')
-  await page.click('#send')
-  await page.locator('#toast', { hasText: '已拒绝' }).waitFor()
-  assert.equal(await page.inputValue('#text'), '合成输入')
-  await page.click('#send')
-  await page.locator('#feed .thread .answer', { hasText: '最终回复' }).waitFor()
-  assert.equal(await page.locator('#feed .thread .answer').count(), 1)
-  assert.equal(await page.inputValue('#text'), '')
-  await page.selectOption('#mode', 'note')
-  await page.locator('#analysis').waitFor({ state: 'hidden' })
-  await page.click('#quickAsk')
-  await page.locator('#feed .thread .answer', { hasText: '最终回复' }).waitFor()
-})
+    })
+    app = await _electron.launch({
+      env: { ...process.env, PATH: tools, TMPDIR: tmp },
+      executablePath: require('electron'),
+      args: [path.resolve('.'), '--isolated'],
+      timeout: 14000,
+    })
+    const page = await app.firstWindow()
+    page.setDefaultTimeout(9000)
+    await page.getByText('本机服务已连接').waitFor()
+    await page.fill('#name', '直接提问')
+    await page.getByRole('button', { name: '创建项目' }).click()
+    await page.locator('#neuralEmpty').waitFor()
+    await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+    const answers = page.locator('#chatLog .msg.assistant', { hasText: '最终回复' })
+    await page.fill('#text', '合成输入')
+    await page.click('#send')
+    await page.locator('#desk[data-pane=chat] #chatLog .msg.user', { hasText: '合成输入' }).waitFor()
+    await page.locator('#chatLog .thinking').waitFor()
+    await page.locator('#send:enabled').waitFor()
+    await page.fill('#text', '接着问')
+    await page.click('#send')
+    await page.locator('#toast', { hasText: '上一条回复还没结束' }).waitFor()
+    assert.equal(await page.inputValue('#text'), '接着问')
+    assert.equal(await page.locator('#chatLog .msg.user').count(), 1)
+    fs.writeFileSync(go, '')
+    await answers.waitFor()
+    await page.locator('#usageBox .usageRow.main strong', { hasText: '12' }).waitFor()
+    fs.unlinkSync(go)
+    await page.click('#send')
+    await page.locator('#chatLog .thinking').waitFor()
+    await page.waitForFunction(() => !document.querySelector('#text').value)
+    await page.getByRole('button', { name: '停止', exact: true }).click()
+    await page.locator('#chatLog .msgMeta', { hasText: '已停止' }).waitFor()
+    await page.locator('#chatStop').waitFor({ state: 'hidden' })
+    await page.reload()
+    await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+    await page.click('#showChat')
+    await answers.waitFor()
+    await page.locator('#chatLog .msgMeta', { hasText: '已停止' }).waitFor()
+    assert.equal(await answers.count(), 1)
+    assert.equal(await page.locator('#chatLog .msg.user').count(), 2)
+  },
+)

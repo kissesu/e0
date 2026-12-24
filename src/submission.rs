@@ -48,8 +48,7 @@ impl App {
             "create" => (
                 json!(["task", args["title"]]),
                 json!({
-                    "priority":args["priority"],"parent":args["parent"],"deps":args["deps"],
-                    "exercise":args["exercise"],"protected":args["protected"]
+                    "priority":args["priority"],"parent":args["parent"],"deps":args["deps"]
                 }),
             ),
             "executeTask" => (

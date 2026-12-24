@@ -39,33 +39,35 @@ test('非预览根、链接、重复写者均拒绝，模拟旧库字节及时�
   assert.deepEqual(fs.readdirSync(folder), ['legacy.db'])
 })
 
-test('隔离负载下测量读写和停派确认，停止后不新增执行', async (t) => {
+test('隔离负载下测量读写和暂停确认，暂停后不新增执行', async (t) => {
   const dir = temp()
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const c = await start(t, dir)
   await c.project()
-  const readings = { 快照: [], 提交: [], 停派: [] }
+  const readings = { 快照: [], 提交: [], 暂停: [] }
   async function bench(k, cmd, params) {
     const before = performance.now()
     const res = await c.run(cmd, params)
     readings[k].push(performance.now() - before)
     return res
   }
-  for (let i = 0; i < 100; i++) await c.run('create', { title: '验收样例 ' + i })
+  for (let i = 0; i < 100; i++) await c.run('create', { title: '验收任务 ' + i })
   let rev = 1
   for (let i = 0; i < 25; i++) {
-    await c.run('pilot', { enabled: true, rev: rev++ })
     await Promise.all([
       bench('快照', 'read', {}),
-      bench('停派', 'pilot', { enabled: false, rev: rev++ }),
+      bench('暂停', 'pause', { enabled: true, rev: rev++ }),
       ...Array.from({ length: 4 }, (_, n) => bench('提交', 'note', { text: '讨论 ' + i + '-' + n })),
     ])
+    if (i < 24) await c.run('pause', { enabled: false, rev: rev++ })
   }
-  const { id } = await c.run('create', { title: '不可派发', exercise: true })
+  const { id } = await c.run('create', { title: '不可派发' })
   await c.run('ready', { id, rev: 1 })
+  await assert.rejects(c.run('prepareTask', { id, rev: 1 }))
   await new Promise((resolve) => setTimeout(resolve, 540))
   const state = await c.run('read')
-  assert.equal(state.pilot, false)
+  assert.equal(state.paused, true)
+  assert.equal(state.tasks.find((x) => x.id === id).attempt, null)
   assert.equal(state.tasks.find((x) => x.id === id).stage, 'ready')
   for (const [key, values] of Object.entries(readings)) {
     values.sort((a, b) => a - b)
@@ -103,7 +105,7 @@ test('两个项目共用写者，异常退出后仅新代次可写，项目和�
   await assert.rejects(next.raw('create', { title: '过期' }, 'stale', q, { epoch: first.hello.epoch }))
   next.choose(q)
   const state = await next.run('read')
-  assert.equal(state.pilot, false)
+  assert.equal(state.paused, false)
   assert.equal(state.tasks.length, 1)
   next.choose(p)
   assert.equal((await next.run('read')).tasks.length, 0)

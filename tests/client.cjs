@@ -50,17 +50,16 @@ async function start(t, folder = temp(), fakeDir, runtime) {
   async function run(cmd, body = {}, request = randomUUID(), p = project) {
     if (
       [
-        'permit',
-        'approve',
-        'mergeOnly',
-        'accept',
+        'bindRepository',
+        'prepareTask',
+        'executeTask',
+        'reviewTask',
         'retryCleanup',
         'reopen',
         'forget',
         'ask',
         'reviseQuestion',
       ].includes(cmd) ||
-      (cmd === 'pilot' && body.enabled) ||
       (cmd === 'pause' && body.enabled === false)
     ) {
       const result = await preview(cmd, body, request, p)

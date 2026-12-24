@@ -1,13 +1,11 @@
 // 一轮任务分析只收到用户核对过的文字，不授予任务修改权。
 use super::*;
-pub mod direct;
 use std::{
     os::unix::process::CommandExt,
     process::{Child, Stdio},
     time::Instant,
 };
 pub struct Runner {
-    direct: Option<direct::Direct>,
     key: String,
     digest: String,
     handed: bool,
@@ -42,7 +40,7 @@ pub(super) fn enqueue_text(db: &Db, p: &str, b: &V, r: &str, limit: usize) -> Re
             params![p, t, rev],
             |r| r.get::<_, bool>(0),
         )?)
-        || board::control(db, p)?.2
+        || board::control(db, p)?.1
     {
         return Err("任务已改变或项目已暂停".into());
     }
@@ -228,9 +226,6 @@ pub(crate) fn spawn(
     mode: provider::Mode<'_>,
     check: impl Fn() -> Result<()>,
 ) -> Result<(Child, Option<accounts::dispatch::Dispatch>)> {
-    if e3::isolated(dir.parent().ok_or("缺少运行目录")?) {
-        return Err("E3 离线实例禁止启动模型，未发送".into());
-    }
     if let Some(reason) = accounts::subscription_block(provider) {
         return Err(reason.into());
     }
@@ -410,7 +405,6 @@ fn connect(
         }
     });
     Ok(Runner {
-        direct: None,
         digest,
         handed: false,
         grant,
@@ -420,7 +414,7 @@ fn connect(
         start: Instant::now(),
     })
 }
-fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
+pub(crate) fn ingest(db: &Db, key: &str, msg: &V) -> Result<bool> {
     let (stage,model,p,t):(String,String,String,String)=db.query_row("select status,requested,project,coalesce(task_id,project) from analysis_run join model on id=binding_id where id=?",[key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     match msg["kind"].as_str() {
         Some("accepted") if stage == "sending" && msg["model"] == model => {
@@ -501,15 +495,6 @@ impl App {
     // 时间参数只决定是否到期，授权和费用始终读取当前时钟。
     fn pump_at(&mut self, wake: i64) -> Result<()> {
         if let Some(r) = &mut self.runner {
-            if r.direct.is_some() {
-                let tx = self.db.transaction()?;
-                let finished = direct::poll(r, &tx, &self.root)?;
-                tx.commit()?;
-                if finished {
-                    self.runner = None;
-                }
-                return Ok(());
-            }
             let status: String = self.db.query_row(
                 "select status from analysis_run where id=?",
                 [&r.key],
@@ -527,6 +512,8 @@ impl App {
                 tx.commit()?;
                 return Ok(());
             }
+            // 先取得写锁再取事件。反过来时，一旦写入失败，已取出的正文和终稿就丢了。
+            let tx = self.db.transaction()?;
             let mut events = Vec::new();
             for _ in 0..48 {
                 match r.stream.try_recv() {
@@ -541,7 +528,6 @@ impl App {
             if r.start.elapsed() > Duration::from_secs(150) {
                 events.push(V::Null)
             }
-            let tx = self.db.transaction()?;
             let mut finished = false;
             for msg in events {
                 if msg["kind"] == "blocked" {
@@ -630,8 +616,8 @@ impl App {
                     tx.commit()?;
                     return Ok(());
                 }
-                if let Some(reason) = e3::blocked(&tx, &self.root, &provider, &model, &key)? {
-                    mark(&tx, &key, "cancelled", &reason)?;
+                if let Some(reason) = accounts::subscription_block(&provider) {
+                    mark(&tx, &key, "cancelled", reason)?;
                     tx.execute("update message set negative_proof=? where message_id=? and delivery_state='cancelled'",params![reason,key])?;
                     tx.commit()?;
                     return Ok(());
@@ -925,6 +911,7 @@ mod tests {
             ("wrong-notice", "cancelled"),
             ("drift", "cancelled"),
             ("empty-quota", "waiting"),
+            ("weekly-empty", "waiting"),
             ("window-change", "cancelled"),
             ("mixed-limits", "cancelled"),
             ("late-limits", "cancelled"),
@@ -951,6 +938,8 @@ mod tests {
             ("missing-window", "cancelled"),
             ("different-plan", "cancelled"),
             ("disconnect", "interrupted"),
+            ("slow-permit", "completed"),
+            ("slow-drift", "cancelled"),
         ] {
             let mut v = json!({"project":p,"cmd":"ask","body":{"id":task,"rev":1,"question":"合成输入","provider":"codex","model":model},"request":id(),"preview":app.owner});
             let ticket = app.call(&v)?["ticket"].clone();
@@ -960,6 +949,10 @@ mod tests {
             let key = field(&result, "id", 64)?;
             let dir = root.0.join(format!("session-{key}"));
             app.pump()?;
+            if model.starts_with("slow-") {
+                // 宿主核对现场较慢，许可晚于额度核对的 5 秒时限才发出。
+                thread::sleep(Duration::from_secs(6));
+            }
             let start = Instant::now();
             while app.runner.is_some() && start.elapsed() < Duration::from_secs(8) {
                 thread::sleep(Duration::from_millis(15));
@@ -1012,6 +1005,7 @@ mod tests {
                     proof.contains(match model {
                         "no-provider" | "foreign-thread" => "模型供应商",
                         "drift"
+                        | "slow-drift"
                         | "api-key"
                         | "wrong-notice"
                         | "weekly-native-drift"
@@ -1024,75 +1018,6 @@ mod tests {
                 );
             }
         }
-        for (model, state) in [
-            ("fixture", "completed"),
-            ("uncapped", "completed"),
-            ("weekly", "completed"),
-            ("weekly-native", "completed"),
-            ("weekly-native-drift", "cancelled"),
-            ("weekly-native-forged", "cancelled"),
-            ("weekly-empty", "queued"),
-            ("weekly-change", "cancelled"),
-            ("weekly-lost", "cancelled"),
-            ("weekly-forged", "cancelled"),
-            ("resume", "queued"),
-            ("empty-quota", "queued"),
-            ("disconnect", "unknown"),
-        ] {
-            if model == "resume" {
-                fs::remove_file(root.0.join("restored"))?;
-            }
-            let mut call = |cmd: &str, body: V| {
-                app.call(&json!({"project":p,"cmd":cmd,"request":id(),"body":body}))
-            };
-            let session = call(
-                "openSession",
-                json!({"provider":"codex","model":model,"id":task,"rev":1}),
-            )?["session"]
-                .clone();
-            let part = call(
-                "stagePart",
-                json!({"session":session,"kind":"text","data":"合成输入"}),
-            )?;
-            let original = id();
-            let msg=app.call(&json!({"project":p,"cmd":"queueMessage","body":{"session":session,"parts":[part["id"]]},"request":original}))?;
-            let mut v = json!({"project":p,"cmd":"dispatchMessage","request":id(),"preview":app.owner,"body":{"session":session,"id":msg["id"],"revision":1}});
-            let ticket = app.call(&v)?["ticket"].clone();
-            v.as_object_mut().unwrap().remove("preview");
-            v["ticket"] = ticket;
-            app.call(&v)?;
-            let start = Instant::now();
-            while app.runner.is_some() && start.elapsed() < Duration::from_secs(8) {
-                thread::sleep(Duration::from_millis(15));
-                app.pump()?;
-            }
-            let delivery: String = app.db.query_row(
-                "select delivery_state from message where message_id=?",
-                [msg["id"].as_str()],
-                |r| r.get(0),
-            )?;
-            assert_eq!(delivery, state, "{model}");
-            if state == "queued" {
-                let receipt=app.call(&json!({"project":p,"cmd":"messageReceipt","body":{"session":session,"request":original}}))?;
-                assert!(receipt["resetAt"].as_i64().unwrap() > now());
-                assert!(app.call(&json!({"project":p,"cmd":"dispatchMessage","request":id(),"body":v["body"]})).is_err());
-                if model == "resume" {
-                    fs::write(root.0.join("restored"), "")?;
-                    v["request"] = json!(id());
-                    v["preview"] = json!(app.owner);
-                    v["ticket"] = app.call(&v)?["ticket"].clone();
-                    v.as_object_mut().unwrap().remove("preview");
-                    app.call(&v)?;
-                    drain(&mut app)?;
-                    let receipt=app.call(&json!({"project":p,"cmd":"messageReceipt","body":{"session":session,"request":original}}))?;
-                    assert_eq!(receipt["state"], "completed");
-                    continue;
-                }
-                app.call(
-                    &json!({"project":p,"cmd":"cancelMessage","body":v["body"],"request":id()}),
-                )?;
-            }
-        }
         drop(app);
         let mut again = App::open(root.0.clone())?;
         again.pump()?;
@@ -1103,7 +1028,58 @@ mod tests {
                 .filter(|d| d.path().join("sent").exists())
                 .inspect(|d| assert_eq!(fs::read(d.path().join("sent")).unwrap(), b"1"))
                 .count(),
-            14 // 分析七次成功、直发五次成功，两条路径各一次断流。
+            9 // 八次成功，一次断流。
+        );
+        Ok(())
+    }
+    #[test]
+    fn reply_survives_busy_writer() -> Result<()> {
+        let root = Temp(test_dir().join(id()));
+        fs::create_dir(&root.0)?;
+        let mut app = App::open(root.0.clone())?;
+        let p = app.call(
+            &json!({"project":"global","cmd":"project","body":{"name":"并发"},"request":id()}),
+        )?["id"]
+            .clone();
+        let mut v = json!({"project":p,"cmd":"ask","body":{"id":p,"rev":0,"question":"合成","provider":"claude","model":"fixture"},"request":id(),"preview":app.owner});
+        let ticket = app.call(&v)?["ticket"].clone();
+        v.as_object_mut().unwrap().remove("preview");
+        v["ticket"] = ticket;
+        let key = field(&app.call(&v)?, "id", 64)?.to_owned();
+        let digest = policy::check(&app.db, &key, "queued", None)?;
+        mark(&app.db, &key, "sending", "模拟交接")?;
+        let (events, stream) = mpsc::sync_channel(8);
+        for event in [
+            json!({"kind":"accepted","model":"fixture","turn":"r"}),
+            json!({"kind":"delta","text":"片段"}),
+            json!({"kind":"final","text":"最终回复","usage":{}}),
+        ] {
+            events.send(event)?;
+        }
+        app.runner = Some(Runner {
+            digest,
+            handed: true,
+            grant: mpsc::sync_channel(1).0,
+            key: key.clone(),
+            child: std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()?,
+            stream,
+            start: Instant::now(),
+        });
+        let writer = busy_writer(&root.0)?;
+        // 回复已从通道取出，写入时遇到其他写者只能等待，不能失败后丢失正文。
+        app.pump()?;
+        writer.join().unwrap();
+        let (status, answer): (String, String) = app.db.query_row(
+            "select status,answer from analysis_run where id=?",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(
+            (status.as_str(), answer.as_str()),
+            ("completed", "最终回复")
         );
         Ok(())
     }
@@ -1113,7 +1089,7 @@ mod tests {
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
-            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+            &json!({"project":"global","cmd":"project","body":{"name":"策略"},"request":id()}),
         )?["id"]
             .clone();
         let task =
@@ -1138,12 +1114,16 @@ mod tests {
         let other = ask(&mut app, "codex")?;
         assert!(policy::check(&app.db, other["id"].as_str().unwrap(), "queued", None).is_ok());
         app.call(&json!({"project":p,"cmd":"interrupt","request":id(),"body":{"id":other["id"]}}))?;
+        app.db.execute(
+            "insert into actor select 'other',instance_id,'desktop','review','preview',null from root",
+            [],
+        )?;
         for provider in ["claude", "codex"] {
             for change in [
                 "revoked_at=1",
                 "expires_at=0",
                 "scope='write'",
-                "subject_actor='audit'",
+                "subject_actor='other'",
             ] {
                 let entry = ask(&mut app, provider)?;
                 let key = entry["id"].as_str().unwrap();

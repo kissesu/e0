@@ -450,7 +450,7 @@ mod tests {
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
-            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+            &json!({"project":"global","cmd":"project","body":{"name":"记忆"},"request":id()}),
         )?["id"]
             .clone();
         let cmd = |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
@@ -466,7 +466,7 @@ mod tests {
         let citation = app.call(&search)?[0].clone();
         assert_eq!(citation["text"], "合成偏好");
         let other = app.call(
-            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+            &json!({"project":"global","cmd":"project","body":{"name":"记忆"},"request":id()}),
         )?["id"]
             .clone();
         let mut foreign = search.clone();
@@ -552,7 +552,7 @@ mod tests {
         fs::create_dir(&root.0)?;
         let mut app = App::open(root.0.clone())?;
         let p = app.call(
-            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+            &json!({"project":"global","cmd":"project","body":{"name":"记忆"},"request":id()}),
         )?["id"]
             .clone();
         let cmd = |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});
@@ -597,7 +597,7 @@ mod tests {
         let open = || App::open(root.0.clone());
         let mut app = open()?;
         let p = app.call(
-            &json!({"project":"global","cmd":"project","body":{"name":"演练"},"request":id()}),
+            &json!({"project":"global","cmd":"project","body":{"name":"记忆"},"request":id()}),
         )?["id"]
             .clone();
         let cmd = |cmd: &str, body: V| json!({"project":p,"cmd":cmd,"body":body,"request":id()});

@@ -25,7 +25,6 @@ function stage(resources, service, dist) {
     'workspace.js',
     'network.css',
     'app.css',
-    'vision.js',
     'renderer.js',
     'index.html',
     'main.css',

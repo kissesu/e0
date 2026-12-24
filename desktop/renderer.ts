@@ -12,7 +12,6 @@ type Bot = {
 type Source = { botId: string; id: string; title: string; bot: string }
 type Task = {
   discoveries: (Source & {
-    vision?: string
     impact: string
     status: string
     history: string[]
@@ -38,7 +37,6 @@ type Task = {
   executor?: { session: string; provider: string }
   attempt: string | null
   candidate: string | null
-  exercise: number | null
 }
 type Feed = {
   source?: RouteSource
@@ -65,7 +63,6 @@ type View = {
   bots: Bot[]
   proposals: (Source & {
     reason: string
-    sample: Layout | null
     sources: (Source & { reason: string })[]
     task: string | null
     rev: number | null
@@ -78,7 +75,6 @@ type View = {
   rev: number
   repository?: Repository | null
   capacity: string
-  pilot: boolean
   paused: boolean
 }
 // 路径和基线由服务保存，改动数量与处理规则是绑定时的记录。
@@ -107,16 +103,7 @@ type Command =
   | 'skill'
   | 'checkAcceptance'
   | 'botModel'
-  | 'sessions'
-  | 'openSession'
-  | 'stagePart'
-  | 'queueMessage'
   | 'turnEvents'
-  | 'sessionHistory'
-  | 'messageReceipt'
-  | 'readPart'
-  | 'editMessage'
-  | 'cancelMessage'
   | 'history'
   | 'ask'
   | 'checkQuota'
@@ -142,11 +129,8 @@ type Command =
   | 'correct'
   | 'forget'
   | 'finding'
-  | 'vision'
-  | 'recurrence'
   | 'adopt'
   | 'dismiss'
-  | 'pilot'
   | 'pause'
   | 'bot'
   | 'bindRepository'
@@ -154,11 +138,6 @@ type Command =
   | 'prepareTask'
   | 'reviewTask'
   | 'executeTask'
-  | 'run'
-  | 'permit'
-  | 'approve'
-  | 'mergeOnly'
-  | 'accept'
   | 'retryCleanup'
   | 'evidence'
   | 'settings'
@@ -167,10 +146,8 @@ type Command =
   | 'loginCodex'
   | 'rewind'
   | 'setPreference'
-  | 'macStatus'
   | 'profile'
   | 'reviseQuestion'
-  | 'reject'
   | 'cancel'
   | 'draft'
   | 'saveDraft'
@@ -228,15 +205,7 @@ const labels: Record<string, string> = {
   workspace: '工作树就绪',
   executing: '受管执行中',
   checking: '独立复核中',
-  textTest: '文本测试中',
-  tested: '文本测试通过',
   candidate: '候选待复核',
-  review: '独立检查',
-  test: '测试中',
-  permit: '待允许测试',
-  approve: '待批准',
-  accept: '待签收',
-  verify: '核对交付中',
   merge: '正在合入',
   cleanup: '回收中',
   done: '已交付',
@@ -244,13 +213,20 @@ const labels: Record<string, string> = {
   isolated: '已隔离，待人工核对',
   failed: '已中止',
   blocked: '前置已重开',
+  // 以下阶段已移除，仅用于回看旧记录。
+  textTest: '文本测试',
+  tested: '文本测试通过',
+  review: '独立检查',
+  test: '测试',
+  permit: '等待测试许可',
+  approve: '等待批准',
+  accept: '等待签收',
+  verify: '核对交付',
 }
-const needs = (t: Task) =>
-  ['permit', 'tested', 'approve', 'accept', 'failed', 'blocked', 'held', 'isolated'].includes(t.stage)
+const needs = (t: Task) => ['failed', 'blocked', 'held', 'isolated'].includes(t.stage)
 const running = (t: Task) => ['merging', 'running'].includes(t.status)
 const chip = (s: string, tone = '') => make('span', s, 'tag ' + tone)
 const numberOf = (n: number) => 'E0-' + String(n).padStart(3, '0')
-const waitingDecision = (t: Task) => ['permit', 'tested', 'approve', 'accept'].includes(t.stage)
 let readingLog: { generation: number; anchor: ReturnType<typeof feedAnchor> } | undefined
 function returnToFeed() {
   const saved = readingLog
@@ -298,7 +274,6 @@ function searchBoard(list: Task[], q: string) {
         running(t) ? '执行中' : '',
         needs(t) ? '需要处理' : '',
         t.bot ? 'Bot 提案' : '手动建卡',
-        t.exercise === null ? '' : t.exercise ? '保护演练' : '布局演练',
         t.priority === 3 ? '紧急' : t.priority === 2 ? '优先' : '',
         ...(data?.bots.filter((b) => t.roles[b.id]).map((b) => b.name) ?? []),
       ]
@@ -319,9 +294,8 @@ type RouteSource = {
   attempt?: string
 }
 function phase(t: Task) {
-  if (['blocked', 'failed', 'held', 'isolated'].includes(t.stage)) return 'blocked'
-  if (waitingDecision(t)) return 'waiting'
-  if (['review', 'test', 'verify', 'checking', 'textTest'].includes(t.stage)) return 'review'
+  if (needs(t)) return 'blocked'
+  if (t.stage === 'checking') return 'review'
   if (t.stage === 'done') return 'done'
   return running(t) ? 'active' : 'idle'
 }
@@ -346,7 +320,6 @@ function paintSearch(list?: Task[]) {
     )
     const bottom = make('div', '', 'row')
     if (t.bot) bottom.append(chip('Bot 提案', 'green'))
-    if (t.exercise !== null) bottom.append(chip(t.exercise ? '保护演练' : '布局演练'))
     if (t.priority > 1) bottom.append(chip(t.priority === 3 ? '紧急' : '优先', 'amber'))
     const group = t.parent && tasks.get(t.parent)
     if (group) bottom.append(chip('父任务 ' + numberOf(group.n)))
@@ -486,6 +459,7 @@ async function renderHistory(t: QuestionTarget, host: HTMLElement, before?: stri
     if (a.delivery === 'unknown' || (a.delivery === 'accepted' && a.status === 'interrupted'))
       panel.append(make('p', '送达结果未知，请先核对回执，系统不会重发。'))
     if (a.receipt)
+      panel.append(make('small', '入队收据 ' + a.receipt + (a.turn ? ' · 已接收回合 ' + a.turn : '')))
     if (a.messageRev > 1 && a.request) {
       let revision = a.messageRev - 1
       const older = button('查看上一版问题', async () => {
@@ -743,7 +717,7 @@ function paintFeed(reset = false) {
   el('exit').hidden = !t
   el('sideTitle').textContent = t
     ? numberOf(t.n)
-    : ({ chat: '项目讨论', bots: '领域 Bot', memory: '项目记忆' } as Record<string, string>)[
+    : ({ chat: '项目讨论', bots: '领域 Bot', memory: '项目记忆', inbox: '待我处理' } as Record<string, string>)[
         el('desk').dataset.pane ?? ''
       ] ?? '实时动态'
   const existing = !reset ? feed.querySelector<HTMLElement>('.thread') : null
@@ -833,33 +807,12 @@ function paintFeed(reset = false) {
       if (role) row.append(button('解除责任', () => action('role', { ...target, role: 'none' })))
       panel.append(row)
     }
-    if (t.exercise !== null) panel.append(make('p', '演练只检查内置布局样例，不执行标题中的指令。'))
     if (['pending', 'ready'].includes(t.status)) controls.append(button('修改任务', () => edit(t)))
-    if (isolatedWindow && !data.paused)
-      controls.append(
-        button('授权验证隔离样例画面', () => action('vision', { ...body, delivery: t.delivery })),
-      )
     for (const source of t.discoveries ?? []) {
       panel.append(make('p', source.bot + ' · ' + source.title + ' · ' + source.impact))
-      if (source.vision) panel.append(make('small', source.vision))
       for (const record of source.recurrences) panel.append(make('small', record))
-      if (t.delivery && source.status === 'linked') {
-        const version = document.createElement('input')
-        version.placeholder = '模拟复发版本'
-        panel.append(
-          version,
-          button('仅记录模拟复发', () =>
-            action('recurrence', {
-              id: t.id,
-              proposal: source.id,
-              delivery: t.delivery,
-              version: version.value,
-            }),
-          ),
-        )
-      }
     }
-    if (t.exercise === null && data.repository)
+    if (data.repository)
       panel.append(
         make(
           'p',
@@ -872,15 +825,13 @@ function paintFeed(reset = false) {
     if (t.acceptance) panel.append(make('p', '验收条件 · ' + t.acceptance))
     if (t.status === 'pending') controls.append(op('列为待办', 'ready'))
     if (t.status === 'ready') {
-      if (t.exercise !== null) controls.append(op('开始演练', 'run'))
-      else if (isolatedWindow && data.repository) {
+      if (isolatedWindow && data.repository) {
         controls.append(button('准备独占工作树', () => action('prepareTask', { id: t.id, rev: t.rev })))
       } else {
         controls.append(button('项目仓库', openRepository))
         if (!isolatedWindow) panel.append(make('p', '普通任务可规划和跟踪。'))
       }
     }
-    let execute: ((extra: object) => Promise<void>) | undefined
     if (isolatedWindow && t.stage === 'workspace') {
       const provider = document.createElement('select')
       for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
@@ -898,7 +849,7 @@ function paintFeed(reset = false) {
         provider,
         model,
       )
-      execute = async (extra) => {
+      const execute = async () => {
         const chosen =
           mode() === 'executeTask' && selected === t.id && draftKey === 'run-' + t.attempt
             ? citation
@@ -906,13 +857,12 @@ function paintFeed(reset = false) {
         await action('executeTask', {
           ...target,
           ...(chosen ? { citation: chosen } : {}),
-          ...extra,
           ...(model.value.trim() ? { provider: provider.value, model: model.value.trim() } : {}),
         })
         if (chosen && chosen === citation) selectCitation()
       }
       controls.append(
-        button(t.managed ? '继续受管执行' : '确认受管执行', () => execute!({})),
+        button(t.managed ? '继续受管执行' : '确认受管执行', execute),
         button('在底部补充执行要求', () => changeMode('executeTask')),
       )
     }
@@ -921,29 +871,22 @@ function paintFeed(reset = false) {
       for (const value of ['codex', 'claude']) provider.add(new Option(value, value))
       const model = document.createElement('input')
       model.placeholder = '独立复核模型，不能与执行模型相同'
-      panel.append(make('p', '独立复核设置 · 将发送任务和候选差异'), provider, model)
+      panel.append(make('p', '独立复核设置 · 将发送任务和候选差异，通过后自动合入并登记交付'), provider, model)
       controls.append(
-        button('确认独立复核', () =>
+        button('确认独立复核并交付', () =>
           action('reviewTask', { ...body, provider: provider.value, model: model.value.trim() }),
         ),
       )
     }
-    if (t.stage === 'permit') controls.append(op('仅允许测试', 'permit'))
-    if (t.stage === 'tested')
-      controls.append(op('批准合入与签收', 'approve'), op('仅合入', 'mergeOnly', ''))
-    if (t.stage === 'approve')
-      controls.append(op('批准样例合入与签收', 'approve'), op('仅合入', 'mergeOnly', ''))
-    if (t.stage === 'accept') controls.append(op('核对并签收', 'accept'))
     if (t.stage === 'held') controls.append(op('重新检查回收', 'retryCleanup'))
-    if (['permit', 'approve', 'tested'].includes(t.stage)) controls.append(op('退回', 'reject', ''))
-    else if (t.status === 'running') {
+    if (t.status === 'running') {
       if (['workspace', 'candidate'].includes(t.stage))
         panel.append(
           make(
             'p',
             (t.stage === 'workspace'
               ? '每次执行最长 4 小时，停止或到期后可在原工作树继续。'
-              : '候选在执行开始后 4 小时内有效，暂停项目或切换自主运行也会使其失效。') +
+              : '候选在执行开始后 4 小时内有效，暂停项目也会使其失效。') +
               '取消会保留工作树和候选，重开后使用新工作树，并计入返工次数。',
           ),
         )
@@ -951,10 +894,9 @@ function paintFeed(reset = false) {
         workspace: '取消本次准备',
         candidate: '取消此候选',
         checking: '取消复核',
-        textTest: '取消测试',
         executing: '停止执行',
       }
-      const label = cancelLabels[t.stage] ?? (t.exercise === null ? '取消准备' : '取消演练')
+      const label = cancelLabels[t.stage] ?? '取消准备'
       controls.append(op(label, 'cancel', 'danger'))
     }
     if (t.stage === 'failed') controls.append(op('重开修订并重新验证', 'reopen', ''))
@@ -968,31 +910,10 @@ function paintFeed(reset = false) {
         }
       }),
     )
-    if (isolatedWindow) controls.append(button('混合消息演练', () => composeFixture(t, [], execute)))
     const thread = existing ?? make('div', '', 'thread')
     panel.append(controls)
     if (isolatedWindow && t.managed) panel.append(managedReader(t.managed))
-    if (
-      t.exercise === null &&
-      [
-        'executing',
-        'candidate',
-        'isolated',
-        'checking',
-        'permit',
-        'textTest',
-        'tested',
-        'merge',
-        'accept',
-        'verify',
-        'cleanup',
-        'held',
-        'done',
-        'failed',
-      ].includes(t.stage)
-    )
-      panel.append(evidence(t))
-    if (t.exercise !== null && (t.rev > 1 || (t.stage !== 'pending' && t.stage !== 'ready')))
+    if (t.rev > 1 || !['pending', 'ready', 'prepare', 'workspace'].includes(t.stage))
       panel.append(evidence(t))
     feed.append(panel, thread)
     void refreshHistory(t, thread)
@@ -1031,12 +952,6 @@ function paintFeed(reset = false) {
           } else panel.append(make('p', '关联提案已过期，请重新选择原卡'))
         } else {
           buttons.append(button('采用', () => action('adopt', { id: x.id }), 'primary'))
-          if (x.sample) {
-            panel.append(diagram(x.sample, '发现遮挡'))
-            buttons.prepend(
-              button('采用为布局演练', () => action('adopt', { id: x.id, exercise: true })),
-            )
-          }
         }
         if (tasks.size) {
           const picker = document.createElement('select')
@@ -1290,9 +1205,6 @@ function memoryPanel(host: HTMLElement, d: View) {
 function paint() {
   if (!data) return
   const d = data
-  updateProgress()
-  el('pilot').textContent = d.pilot ? '停止自主运行' : '开启自主运行'
-  el('pilot').className = d.pilot ? 'danger' : 'primary'
   el('pause').textContent = d.paused ? '恢复项目' : '暂停项目'
   paintRepository()
   const bot = make('div'),
@@ -1383,7 +1295,6 @@ async function refresh() {
             const task = tasks.get(row.id)
             if (task?.stage === 'executing') Object.assign(task, row)
           }
-          if (res.progress?.length) updateProgress()
           data.feed = res.feed
           data.cursor = res.cursor
           neural.update()
@@ -1525,8 +1436,6 @@ async function restoreMode(kind: string, request: number) {
       priority: number
       parent: string | null
       deps: string[]
-      exercise: boolean
-      protected: boolean
       model: string
       provider: string
     }
@@ -1552,9 +1461,6 @@ async function restoreMode(kind: string, request: number) {
     select('priority').value = String(options.priority ?? 1)
     select('parent').value = options.parent ?? ''
     for (const o of Array.from(select('depends').options)) o.selected = !!options.deps?.includes(o.value)
-    inp('sample').checked = options.exercise
-    inp('protected').checked = options.protected
-    el('risk').hidden = !options.exercise
   }
   if (targeted(kind)) {
     select('provider').value = options?.provider ?? data?.profile.provider ?? 'codex'
@@ -1615,8 +1521,6 @@ async function choose(p: string) {
     chatFor = ''
     pendingFiles = []
     select('owner').replaceChildren()
-    inp('sample').checked = inp('protected').checked = inp('goalFixture').checked = false
-    el('risk').hidden = true
     select('parent').value = select('depends').value = ''
     select('priority').selectedIndex = 0
     el('hint').textContent = '⌘ Enter 提交'
@@ -1733,9 +1637,6 @@ function retry() {
   readingLog = undefined
   neural.reset()
   serial++
-  clearTimeout(progressTimer)
-  el('progress').hidden = true
-  progressStart = undefined
   clearTimeout(reconnect)
   el('desk').style.visibility = 'hidden'
   el('back').hidden = true
@@ -1780,10 +1681,6 @@ el('back').onclick = () => {
 }
 select('projects').onchange = () => choose(select('projects').value).catch(fail)
 select('mode').onchange = () => changeMode(mode()).catch(fail)
-inp('sample').onchange = () => {
-  el('risk').hidden = !inp('sample').checked
-  el('hint').textContent = inp('sample').checked ? '仅运行内置连线布局样例' : '⌘ Enter 提交'
-}
 inp('search').oninput = () => paintSearch()
 el('exit').onclick = () => neural.activity()
 async function closeTask() {
@@ -1794,16 +1691,15 @@ async function closeTask() {
   paintBoard()
   paintFeed(true)
 }
-el('pause').onclick = () => data && action('pause', { enabled: !data.paused, rev: data.rev }).catch(fail)
-el('pilot').onclick = async () => {
+el('pause').onclick = async () => {
   if (!data) return
-  const enabled = !data.pilot
+  const enabled = !data.paused,
+    scope = project
   try {
-    const scope = project
-    if (!enabled) toast('正在确认停派')
-    await bridge.pilot(scope, { enabled, rev: data.rev })
+    if (enabled) toast('正在确认暂停')
+    await bridge.pause(scope, { enabled, rev: data.rev })
     if (scope !== project) return
-    toast(enabled ? '已开启 · 等待可派发的演练任务' : '已停止派发')
+    toast(enabled ? '项目已暂停 · 不再派发' : '项目已恢复')
     await refresh()
   } catch (e) {
     fail(e)
@@ -1885,14 +1781,11 @@ el('send').onclick = async () => {
               priority: Number(select('priority').value),
               parent: select('parent').value || null,
               deps: Array.from(select('depends').selectedOptions, (o) => o.value),
-              exercise: inp('sample').checked,
-              protected: inp('protected').checked,
             }
           : {
               text: value,
               ...(kind === 'note' && citation ? { citation } : {}),
               bot: select('owner').value,
-              layout: kind === 'goal' && inp('goalFixture').checked,
             }
   const target = kind === 'task' ? 'create' : (kind as Command)
   const generation = serial,
@@ -1922,10 +1815,6 @@ el('send').onclick = async () => {
     if (!current()) return
     await bridge.ackSubmission(scope, { target, request })
     if (!current() || textBox.value) return
-    inp('goalFixture').checked = false
-    inp('sample').checked = false
-    inp('protected').checked = false
-    el('risk').hidden = true
     select('depends').value = ''
     select('parent').value = ''
     el('hint').textContent = '⌘ Enter 提交'
@@ -2036,37 +1925,24 @@ type RecordOfRun = {
   base?: string
   head?: string
   issue?: string
-  rejected?: string
   rework?: string
   received?: string
+  legacy?: boolean
   mergeState?: string
   mainline?: string
   proofMatched?: boolean
   attempt: string
-  vision?: string
   candidate?: string
   review?: string
   tested?: string
-  layout?: { before: boolean; after: boolean; original: Layout; fixed: Layout }
-  actions: string[]
   merged?: string
   delivery?: string
   released: number
   verification?: string
-  effect?: string
 }
 function evidence(t: Task) {
   const node = document.createElement('details')
-  node.append(
-    make(
-      'summary',
-      t.exercise === null
-        ? '查看受管执行证据'
-        : t.stage === 'isolated'
-          ? '只读核对现场与演练证据'
-          : '查看演练证据',
-    ),
-  )
+  node.append(make('summary', t.stage === 'isolated' ? '只读核对现场与执行证据' : '查看执行证据'))
   node.ontoggle = async () => {
     if (!node.open) return
     if (t.stage === 'isolated') node.replaceChildren(node.firstElementChild!)
@@ -2074,15 +1950,14 @@ function evidence(t: Task) {
     try {
       const records = (await bridge.evidence(project, { id: t.id })) as RecordOfRun[]
       if (!node.isConnected) return
-      const actions: Record<string, string> = { test: '测试', merge: '合入', accept: '签收' }
+      if (!records.length) node.append(make('p', '还没有执行记录'))
       for (const v of records) {
         const part = make('section')
         part.append(make('h3', '修订 ' + v.revision + ' · ' + labels[v.stage]))
-        if (t.exercise === null)
-          part.append(
-            make('p', '尝试号 · ' + v.attempt + (v.candidate ? ' · 候选号 · ' + v.candidate : '')),
-          )
-        if (v.vision) part.append(make('p', v.vision))
+        part.append(
+          make('p', '尝试号 · ' + v.attempt + (v.candidate ? ' · 候选号 · ' + v.candidate : '')),
+        )
+        if (v.legacy) part.append(make('p', '旧版布局样例的记录。该流程已移除，只保留来源与结果。'))
         if (v.head)
           part.append(make('p', (v.scope || '未填写范围') + ' · ' + v.base?.slice(0, 9) + ' → ' + v.head.slice(0, 9)))
         if (v.execution) {
@@ -2107,7 +1982,7 @@ function evidence(t: Task) {
           running: '未完成',
         }
         if (v.review)
-          part.append(make('p', (v.execution ? '独立复核 · ' : '本地复核 · ') + verdicts[v.review]))
+          part.append(make('p', '独立复核 · ' + verdicts[v.review]))
         if (v.reviewProof)
           part.append(
             make(
@@ -2116,17 +1991,13 @@ function evidence(t: Task) {
             ),
           )
         if (v.textEvidence) part.append(make('p', v.textEvidence.check + ' · ' + v.textEvidence.binding))
-        if (v.execution && v.tested === 'pass') part.append(make('p', '文本测试通过'))
+        if (v.tested === 'pass' && !v.legacy) part.append(make('p', '文本测试通过'))
         if (v.issue) part.append(make('p', v.issue))
-        if (v.rejected) part.append(make('p', '本人退回回执 · ' + v.rejected))
         if (v.rework === 'pending') part.append(make('p', '返工待发送'))
         if (v.received) part.append(make('p', '返工接收回执 · ' + v.received))
         if (v.tested === 'fail')
-          part.append(
-            make('p', v.execution ? '文本测试失败 · 检查行尾空白或冲突标记' : '测试失败 · 候选仍有遮挡'),
-          )
-        if (v.tested === 'blocked')
-          part.append(make('p', v.layout?.before === false ? '基线未复现遮挡' : '测试环境或回执异常'))
+          part.append(make('p', v.legacy ? '测试失败' : '文本测试失败 · 检查行尾空白或冲突标记'))
+        if (v.tested === 'blocked') part.append(make('p', '测试环境或回执异常'))
         if (v.mergeState === 'unknown')
           part.append(
             make(
@@ -2135,37 +2006,21 @@ function evidence(t: Task) {
                 v.attempt +
                 '、候选 ' +
                 v.candidate +
-                (v.execution ? '。临时主线' : '。样例主线') +
+                '。主线' +
                 v.mainline +
                 '，本轮完成凭证' +
                 (v.proofMatched ? '匹配' : '缺失或不符') +
                 '。保留隔离，请人工核对写者，禁止重复快进。',
             ),
           )
-        if (v.mergeState === 'failed') part.append(make('p', '未启动快进，原许可失效'))
-        if (v.tested === 'pass' && v.layout?.before && !v.layout.after)
-          part.append(make('p', '样例坐标检查通过 · 原连线穿过卡片，修正后已绕开。'))
-        if (v.layout?.original && v.layout.fixed) {
-          const change = make('div', '', 'compare')
-          change.append(diagram(v.layout.original, '原始样例'), diagram(v.layout.fixed, '修正样例'))
-          part.append(change)
-        }
-        if (v.actions.length)
-          part.append(
-            make(
-              'p',
-              (v.stage === 'failed' ? '原许可已失效 · ' : '本人已允许 · ') +
-                v.actions.map((x) => actions[x]).join('、'),
-            ),
-          )
-        if (v.merged) part.append(make('p', (v.execution ? '临时主线 · ' : '样例主线 · ') + v.merged))
+        if (v.mergeState === 'failed') part.append(make('p', '未启动快进'))
+        if (v.merged) part.append(make('p', '主线 · ' + v.merged))
         if (v.delivery)
           part.append(
             make('p', '交付回执 · ' + v.delivery),
             chip(v.released ? '已回收工作树' : '工作树已保留', v.released ? 'green' : 'amber'),
           )
         if (v.verification) part.append(make('p', v.verification))
-        if (v.effect) part.append(make('p', v.effect))
         node.append(part)
       }
     } catch (e) {
@@ -2285,432 +2140,18 @@ function editQuestion(t: QuestionTarget, a: Analysis) {
   dlg.showModal()
 }
 
-type Layout = { card: [number, number, number, number]; lineY: number }
-function diagram(layout: Layout, label: string) {
-  const [x, y, w, h] = layout.card
-  const figure = make('figure')
-  const canvas = document.createElement('canvas')
-  canvas.width = 280
-  canvas.height = 212
-  const ctx = canvas.getContext('2d')!
-  ctx.scale(2, 2)
-  ctx.fillStyle = '#111719'
-  ctx.fillRect(0, 0, 140, 106)
-  ctx.fillStyle = '#2e3a3e'
-  ctx.beginPath()
-  ctx.roundRect(x, y, w, h, 6)
-  ctx.fill()
-  ctx.fillStyle = '#c9d8ce'
-  ctx.fillRect(x + 10, y + 16, w - 28, 7)
-  ctx.fillStyle = '#62716a'
-  ctx.fillRect(x + 10, y + 34, w - 50, 4)
-  ctx.fillRect(x + 10, y + 44, w - 60, 4)
-  const bad = layout.lineY >= y && layout.lineY <= y + h
-  ctx.fillStyle = bad ? '#fca968' : '#bdee9c'
-  ctx.fillRect(2, layout.lineY - 1, 136, 2)
-  figure.append(canvas, make('figcaption', label + ' · ' + (bad ? '遮挡' : '已避开')))
-  return figure
-}
 document.body.dataset.ready = 'yes'
 
-let progressStart: number | undefined,
-  progressTimer = 0
 function resetExtras() {
   const settingsPanel = el<HTMLDialogElement>('preferences')
   if (settingsPanel?.open) settingsPanel.close()
   prefsLoad++
   usageFocus = { trace: 'project', target: '' }
   el('usageCanvas').onclick = null
-  for (const key of ['usageSummary', 'prefsItems', 'macResult', 'warmPreview'])
+  for (const key of ['usageSummary', 'prefsItems'])
     el(key)?.replaceChildren?.()
-
-  progressStart = undefined
-  clearTimeout(progressTimer)
-  el('progress').hidden = true
-  const dialog = el<HTMLDialogElement>('fixture')
-  if (dialog.open) dialog.close()
-  dialog.replaceChildren()
-}
-function progressStage(d: View, list: Task[]) {
-  if (d.paused) return '项目已暂停'
-  const current = list.find((t) => waitingDecision(t) || running(t))
-  if (current)
-    return numberOf(current.n) + ' · ' + (labels[current.stage] ?? current.stage) + ' ' + current.detail
-  return list.some((t) => t.exercise !== null && t.stage === 'ready')
-    ? '等待调度'
-    : '没有待执行的任务'
-}
-function updateProgress() {
-  clearTimeout(progressTimer)
-  const box = el('progress')
-  if (!data?.pilot) {
-    progressStart = undefined
-    box.hidden = true
-    return
-  }
-  if (progressStart === undefined) {
-    progressStart = Date.now()
-    box.hidden = false
-  }
-  if (box.hidden) return
-  const elapsed = Math.floor((Date.now() - progressStart) / 1000)
-  el('stage').textContent =
-    '自主运行 · 本次观察 ' + elapsed + ' 秒 · ' + progressStage(data, [...tasks.values()])
-  progressTimer = window.setTimeout(updateProgress, 1000)
-}
-el('dismissProgress').onclick = () => {
-  el('progress').hidden = true
-  clearTimeout(progressTimer)
 }
 
-type Piece = { kind: string; data: string; id?: string }
-async function clipboardParts(clip: DataTransfer): Promise<Piece[]> {
-  const items = Array.from(clip.items)
-  const text = clip.getData('text/plain')
-  const parts: Piece[] = []
-  let added = false
-  // 在粘贴事件返回前取出所有文件，异步阶段不再读取剪贴板。
-  const entries = items.map((item) => ({ item, file: item.kind === 'file' ? item.getAsFile() : null }))
-  for (const { item, file } of entries) {
-    if (item.kind === 'file') {
-      const kind = file?.type.split('/')[0]
-      if (
-        !file ||
-        !kind ||
-        !['image', 'audio', 'video'].includes(kind) ||
-        !file.size ||
-        file.size > 30000
-      )
-        throw Error('只支持 1 至 30000 字节的图片、音频或视频')
-      const bytes = new Uint8Array(await file.arrayBuffer())
-      parts.push({ kind, data: Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') })
-    } else if (item.type === 'text/plain' && text && !added) {
-      parts.push({ kind: 'text', data: text })
-      added = true
-    }
-  }
-  if (text && !added) parts.push({ kind: 'text', data: text })
-  if (parts.length > 32) throw Error('每条最多 32 个片段')
-  return parts
-}
-type Turn = {
-  resetAt?: number
-  id: string
-  request: string
-  state: string
-  revision: number
-  ordinal: number
-}
-textBox.onpaste = (e) => {
-  const clip = e.clipboardData
-  if (!clip || !Array.from(clip.items).some((item) => item.kind === 'file')) return
-  if (mode() === 'note') return
-  e.preventDefault()
-  const t = tasks.get(selected)
-  if (!isolatedWindow || !t) {
-    toast('未粘贴。媒体仅支持隔离窗口，请先选中任务')
-    return
-  }
-  const g = serial,
-    key = draftKey,
-    text = textBox.value,
-    left = text.slice(0, textBox.selectionStart),
-    right = text.slice(textBox.selectionEnd)
-  const managed = mode() === 'executeTask',
-    chosen = citation
-  clipboardParts(clip)
-    .then((parts) => {
-      if (
-        g !== serial ||
-        selected !== t.id ||
-        tasks.get(t.id)?.rev !== t.rev ||
-        (managed &&
-          (draftKey !== key ||
-            textBox.value !== text ||
-            key !== modeKey('executeTask') ||
-            tasks.get(t.id)?.attempt !== t.attempt)) ||
-        document.querySelector('dialog[open]')
-      )
-        throw Error('目标已变化，请重新粘贴')
-      if (managed) {
-        if (left) parts.unshift({ kind: 'text', data: left })
-        if (right) parts.push({ kind: 'text', data: right })
-        if (parts.length > 32) throw Error('每条最多 32 个片段')
-        const model = inp('model').value.trim(),
-          provider = select('provider').value
-        return composeFixture(t, parts, async (extra) => {
-          if (chosen !== citation || draftKey !== key) throw Error('引用已变化，请重新核对')
-          await action('executeTask', {
-            ...(chosen ? { citation: chosen } : {}),
-            id: t.id,
-            rev: t.rev,
-            attempt: t.attempt,
-            ...extra,
-            ...(model ? { model, provider } : {}),
-          })
-          if (chosen && chosen === citation) selectCitation()
-        })
-      }
-      return composeFixture(t, parts)
-    })
-    .catch(fail)
-}
-async function composeFixture(
-  t: Task,
-  initial: Piece[] = [],
-  execute?: (extra: object) => Promise<void>,
-) {
-  const p = project,
-    g = serial,
-    dialog = el<HTMLDialogElement>('fixture')
-  const heading = make('h3', numberOf(t.n) + ' · 混合消息演练')
-  const valid = () =>
-    g === serial && p === project && selected === t.id && heading.isConnected && dialog.open
-  const status = make('p', '正在读取会话'),
-    history = make('div'),
-    preview = make('div')
-  const input = document.createElement('textarea')
-  input.placeholder = '输入文字或粘贴图文、音视频，每个文件最多 30000 字节'
-  input.maxLength = 1200
-  let pieces: Piece[] = initial,
-    editing: Turn | undefined,
-    busy = false,
-    session = ''
-  const close = button('关闭', () => dialog.close())
-  dialog.onclose = () => {
-    if (!dialog.open) dialog.replaceChildren()
-  }
-  const submit = button('模拟入队', () => run(send), 'primary')
-  dialog.replaceChildren(
-    heading,
-    make(
-      'small',
-      t.stage === 'workspace'
-        ? '入队后可单独确认受管执行。仅发送文字与媒体占位，关闭会丢弃未提交片段。'
-        : '仅在临时实例排队，不发送给模型。关闭会丢弃未提交的片段。',
-    ),
-    history,
-    preview,
-    input,
-    status,
-    submit,
-    close,
-  )
-  dialog.showModal()
-  draw()
-  async function run(fn: () => Promise<void>) {
-    if (busy || !valid()) return
-    busy = true
-    input.disabled = submit.disabled = true
-    try {
-      await fn()
-    } catch (e) {
-      status.textContent = String(e)
-    } finally {
-      busy = false
-      input.disabled = submit.disabled = !session
-    }
-  }
-  function draw() {
-    preview.replaceChildren()
-    pieces.forEach((part, i) => {
-      const row = make(
-        'div',
-        part.kind === 'text' ? part.data : part.kind + ' · ' + part.data.length / 2 + ' 字节',
-      )
-      row.append(
-        button('移除', () => {
-          if (!busy) {
-            pieces.splice(i, 1)
-            draw()
-          }
-        }),
-      )
-      preview.append(row)
-    })
-    submit.textContent = editing ? '保存修订' : '模拟入队'
-  }
-  input.onpaste = (e) => {
-    const clip = e.clipboardData
-    if (!clip || !Array.from(clip.items).some((x) => x.kind === 'file')) return
-    e.preventDefault()
-    void run(async () => {
-      const left = input.value.slice(0, input.selectionStart),
-        right = input.value.slice(input.selectionEnd)
-      const incoming = await clipboardParts(clip)
-      if (left) incoming.unshift({ kind: 'text', data: left })
-      if (pieces.length + incoming.length + Number(!!right) > 32) throw Error('每条最多 32 个片段')
-      pieces.push(...incoming)
-      input.value = right
-      input.setSelectionRange(0, 0)
-      draw()
-      status.textContent = '已按粘贴顺序加入，末尾可继续输入'
-    })
-  }
-  async function load(before?: number) {
-    const rows = (await bridge.sessionHistory(p, { session, before })) as Turn[]
-    if (!valid()) return
-    if (!before) history.replaceChildren()
-    for (const row of rows) {
-      const target = { session, id: row.id, revision: row.revision }
-      const card = make(
-        'article',
-        '第 ' +
-          row.ordinal +
-          ' 条 · ' +
-          (phases[row.state] ?? (row.state === 'unknown' ? '结果未知，请先核对' : row.state)) +
-          ' · 修订 ' +
-          row.revision,
-      )
-      if (row.resetAt && row.state === 'queued') {
-        card.append(
-          make(
-            'p',
-            '订阅用量已耗尽，预计恢复 ' + new Date(row.resetAt).toLocaleString() + '。直发须重新确认。',
-          ),
-          button('打开账号与额度设置', () => {
-            if (valid()) el('openPrefs').click()
-          }),
-        )
-      }
-      const content = make('p')
-      async function read(edit = false) {
-        const receipt = (await bridge.messageReceipt(p, {
-          session,
-          request: row.request,
-          revision: row.revision,
-        })) as {
-          parts: string[]
-          answer: string
-          tools: number
-          results: number
-          revision: number
-          state: string
-        }
-        const loaded: Piece[] = []
-        for (const id of receipt.parts) {
-          if (!valid()) return
-          loaded.push((await bridge.readPart(p, { session, id })) as Piece)
-        }
-        content.textContent =
-          loaded.map((x) => (x.kind === 'text' ? x.data : '【' + x.kind + '】')).join('') +
-          ' · 工具 ' +
-          receipt.tools +
-          ' / 结果 ' +
-          receipt.results +
-          ' ' +
-          (receipt.answer ?? '')
-        if (edit && valid()) {
-          if (receipt.revision !== row.revision || receipt.state !== 'queued')
-            throw Error('消息已变化，请重新打开')
-          if (pieces.length || input.value || editing) throw Error('请先处理当前输入')
-          editing = row
-          pieces = loaded
-          draw()
-        }
-      }
-      card.append(
-        button('查看消息', () => run(() => read())),
-        content,
-      )
-      if (row.state === 'queued')
-        card.append(
-          button('编辑片段', () => run(() => read(true))),
-          button('取消排队', () =>
-            run(async () => {
-              await bridge.cancelMessage(p, target)
-              if (editing?.id === row.id) {
-                editing = undefined
-                pieces = []
-                input.value = ''
-                draw()
-              }
-              await load()
-            }),
-          ),
-        )
-      if (row.state === 'queued' && t.stage === 'workspace') {
-        card.append(
-          button('转入受管执行（媒体仅留本机）', () =>
-            run(async () => {
-              if (editing || pieces.length || input.value) throw Error('请先保存当前输入')
-              if (!valid() || tasks.get(t.id)?.rev !== t.rev) return
-              if (execute) await execute({ source: target })
-              else
-                await action('executeTask', { id: t.id, rev: t.rev, attempt: t.attempt, source: target })
-              if (valid()) dialog.close()
-            }),
-          ),
-        )
-      }
-      history.append(card)
-    }
-    if (rows.length === 50) {
-      const more = button('更早消息', () =>
-        run(async () => {
-          await load(rows.at(-1)!.ordinal)
-          more.remove()
-        }),
-      )
-      history.append(more)
-    }
-  }
-  let pending: { key: string; request: string } | undefined
-  async function send() {
-    if (input.value) {
-      pieces.push({ kind: 'text', data: input.value })
-      input.value = ''
-      draw()
-    }
-    if (!pieces.length || pieces.length > 32) throw Error('请保留 1 至 32 个片段')
-    const parts: string[] = []
-    for (const part of pieces) {
-      if (!valid()) return
-      part.id ??= (
-        (await bridge.stagePart(p, { session, kind: part.kind, data: part.data })) as { id: string }
-      ).id
-      parts.push(part.id)
-    }
-    if (!valid()) return
-    const body = editing
-      ? { session, parts, id: editing.id, revision: editing.revision }
-      : { session, parts }
-    const key = JSON.stringify(body)
-    if (!pending || pending.key !== key) pending = { key, request: crypto.randomUUID() }
-    await bridge[editing ? 'editMessage' : 'queueMessage'](p, body, pending.request)
-    pending = undefined
-    editing = undefined
-    pieces = []
-    draw()
-    status.textContent = '已持久入队 · 未投递'
-    if (valid()) await load()
-  }
-  await run(async () => {
-    const list = (await bridge.sessions(p, { target: 'fixture:' + t.id + ':' + t.rev })) as {
-      session: string
-      target: string
-      model: string
-      provider: string
-    }[]
-    if (!valid()) return
-    const found = list.find(
-      (x) =>
-        x.target === 'fixture:' + t.id + ':' + t.rev && x.model === 'fixture' && x.provider === 'codex',
-    )
-    session = (
-      found ??
-      ((await bridge.openSession(p, { id: t.id, rev: t.rev, provider: 'codex', model: 'fixture' })) as {
-        session: string
-      })
-    ).session
-    if (!valid()) return
-    await load()
-    status.textContent =
-      t.stage === 'workspace' ? '选择已入队消息转入受管执行' : '仅演练 · 最多 32 个片段'
-  })
-}
-
-type InstalledLayout = { version: number; spacing: number; actions: string[] }
 type InstallationInfo = {
   desktop: string
   electron: string
@@ -2720,22 +2161,15 @@ type InstallationInfo = {
   schema: number
   sdk: string | null
   sdkVersion: string | null
-  lab: null | {
-    channels: { stable: InstalledLayout; trial: InstalledLayout | null }
-    next: null | { action: string; label: string }
-    digest: string
-    history: { at: number; message: string; stable: number; digest: string }[]
-  }
 }
 let installationRequest = 0
-async function showInstallation(action?: string) {
+async function showInstallation() {
   const request = ++installationRequest
   const panel = el('components')
   panel.replaceChildren(make('p', '正在核对运行组件'))
   try {
-    const info = (await bridge.installation('global', action ? { action } : {})) as InstallationInfo
+    const info = (await bridge.installation('global')) as InstallationInfo
     if (request !== installationRequest) return
-    const { lab } = info
     panel.replaceChildren(
       make('p', `桌面 ${info.desktop} · Electron ${info.electron} · Node ${info.node}`),
       make('p', `Rust 服务 ${info.service} · 业务库格式 ${info.schema}`),
@@ -2748,42 +2182,6 @@ async function showInstallation(action?: string) {
       ),
       make('small', info.sdk ?? ''),
     )
-    if (!lab) {
-      panel.append(make('p', '当前预览未启用布局更新。双通道演练仅限隔离测试安装。'))
-      return
-    }
-    panel.append(
-      make('h3', '布局更新 · 隔离演练'),
-      make('p', '样例卡、授权、复核与健康信号均为模拟，仅切换下方布局。'),
-    )
-    for (const [name, layout] of [
-      ['稳定版', lab.channels.stable],
-      ['进化版', lab.channels.trial],
-    ] as const) {
-      if (layout)
-        panel.append(
-          make(
-            'pre',
-            `${name} ${layout.version}　　${layout.actions.join('　'.repeat(layout.spacing))}`,
-          ),
-        )
-    }
-    panel.append(make('small', `稳定布局 SHA-256　${lab.digest}`))
-    const next = lab.next
-    if (next)
-      panel.append(
-        make('p'),
-        button(next.label, () => showInstallation(next.action), 'primary'),
-      )
-    const log = make('ol')
-    for (const event of lab.history)
-      log.append(
-        make(
-          'li',
-          `${new Date(event.at).toLocaleTimeString()}　${event.message} · 稳定版 ${event.stable} / ${event.digest.slice(0, 12)}`,
-        ),
-      )
-    panel.append(lab.history.length ? log : make('p', '初始安装 · 暂无更新'))
   } catch (error) {
     if (request === installationRequest) panel.replaceChildren(make('p', String(error)))
   }
@@ -2841,7 +2239,6 @@ type Preferences = {
     cost: number | null
     tokens: number | null
   }>
-  preview: { status: string; seconds: number[]; tokens: number; cost: number; provider: string }
 }
 const panel = el<HTMLDialogElement>('preferences')
 type AccountWindow = { used: number | null; minutes: number | null; reset: number | null }
@@ -2978,17 +2375,13 @@ async function showPreferences() {
   const status = el('prefsStatus'),
     container = el('prefsItems'),
     usage = el('usageSummary')
-  if (!panel.open) {
-    el('macResult').textContent = ''
-    panel.showModal()
-  }
+  if (!panel.open) panel.showModal()
   const apply = el<HTMLButtonElement>('usageCanvas')
   apply.disabled = true
   apply.onclick = null
   status.textContent = '正在读取设置'
   container.replaceChildren()
   usage.replaceChildren()
-  el('warmPreview').textContent = ''
   try {
     if (!p || p === 'global') throw Error('请先创建或选择项目')
     const range = {
@@ -3003,7 +2396,6 @@ async function showPreferences() {
       ...filter,
       ...focus,
       meter: true,
-      scenario: select('warmScenario').value,
     })) as Preferences
     if (ticket !== prefsLoad || project !== p || !panel.open) return
     status.textContent = ''
@@ -3013,32 +2405,13 @@ async function showPreferences() {
         description = make('div')
       const id = 'pref-' + s.key
       label.setAttribute('for', id)
-      const names: Record<string, string[]> = {
-        reduceMotion: ['跟随系统', '减少'],
-        warmEnabled: ['关闭', '开启'],
-        warmBattery: ['否', '是'],
-        warmProvider: ['跟随模型', 'Claude', 'Codex'],
-        warmMinutes: ['15', '30', '60', '120'],
-      }
-      const opts = names[s.key]
-      const fmt = (v: number) => (opts && s.key !== 'warmMinutes' ? opts[v] : String(v))
-      void fmt
+      const input = document.createElement('select')
+      for (const [i, name] of ['跟随系统', '减少'].entries()) input.add(new Option(name, String(i)))
       description.append(label)
-      const input = opts ? document.createElement('select') : document.createElement('input')
-      if (input instanceof HTMLSelectElement)
-        opts.forEach((n, i) => input.add(new Option(n, s.key === 'warmMinutes' ? n : String(i))))
-      else {
-        input.type = 'number'
-        input.min = String(s.min)
-        input.max = String(s.max)
-        input.required = true
-        input.step = '1'
-      }
       input.id = id
       input.value = String(s[scope] ?? (scope === 'project' ? s.local : null) ?? s.default)
-      const store = async (next: number | null) => {
+      const store = async (next: number) => {
         if (p !== project || ticket !== prefsLoad || !panel.open) return
-        if (next !== null && !input.reportValidity()) return
         try {
           await bridge.setPreference(p, { revision: view.revision, key: s.key, scope, value: next })
           if (p === project && ticket === prefsLoad && panel.open) {
@@ -3054,18 +2427,6 @@ async function showPreferences() {
       line.append(description, input)
       container.append(line)
     }
-    const sim = view.preview
-    el('warmPreview').textContent =
-      sim.provider +
-      ' · ' +
-      sim.status +
-      ' · 模拟时刻 ' +
-      (sim.seconds.map((t) => t + ' 秒').join('、') || '无') +
-      ' · 共 ' +
-      sim.tokens +
-      ' Token，模拟估价 ' +
-      sim.cost +
-      ' 微美元'
     apply.disabled = false
     apply.onclick = () => {
       if (ticket !== prefsLoad || p !== project || !panel.open) return
@@ -3208,9 +2569,7 @@ async function showPreferences() {
     if (ticket === prefsLoad && project === p && panel.open) status.textContent = String(e)
   }
 }
-select('warmScenario').onchange = showPreferences
 el('openPrefs').onclick = () => {
-  select('warmScenario').value = 'idle'
   prefsScope.value = 'project'
   usageFocus = { trace: 'project', target: project }
   select('usagePeriod').value = 'all'
@@ -3237,25 +2596,3 @@ el('applyDates').onclick = showPreferences
 prefsScope.onchange = showPreferences
 el('reloadPrefs').onclick = showPreferences
 el('closePrefs').onclick = () => panel.close()
-el('checkMac').onclick = async () => {
-  const p = project,
-    result = el('macResult')
-  try {
-    const state = (await bridge.macStatus(p)) as { screen: string; trusted: boolean } | null
-    if (p !== project || !panel.open) return
-    const labels: Record<string, string> = {
-      granted: '已允许',
-      denied: '已拒绝',
-      restricted: '受限',
-      'not-determined': '未决定',
-    }
-    result.textContent = state
-      ? '屏幕录制 · ' +
-        (labels[state.screen] ?? '未知') +
-        '　辅助功能 · ' +
-        (state.trusted ? '已信任' : '未信任')
-      : '当前系统不适用'
-  } catch {
-    result.textContent = '无法读取系统状态，仍可使用神经网络工作区。'
-  }
-}

@@ -12,21 +12,18 @@ pub struct Native<'a> {
 #[derive(Clone, Copy)]
 pub enum Mode<'a> {
     Analysis,
-    // 内置布局样例，唯一的写入由宿主完成。
-    Layout,
     Native(Native<'a>),
 }
 impl<'a> Mode<'a> {
     fn native(self) -> Option<Native<'a>> {
         match self {
             Self::Native(n) => Some(n),
-            _ => None,
+            Self::Analysis => None,
         }
     }
     fn name(self) -> &'static str {
         match self {
             Self::Analysis => "analysis",
-            Self::Layout => "managed",
             Self::Native(_) => "native",
         }
     }
@@ -256,10 +253,6 @@ fn codex_usage(first: &V, now: &V) -> V {
     out
 }
 
-fn schema() -> V {
-    json!({"type":"object","properties":{"lineY":{"type":"integer","enum":[90]}},"required":["lineY"],"additionalProperties":false})
-}
-
 pub fn codex(
     req: Request<'_>,
     mut reader: impl BufRead,
@@ -273,15 +266,13 @@ pub fn codex(
     let mut turn = String::new();
     let mut answer = String::new();
     let mut usage = V::Null;
-    let mut called = false;
     let native = req.mode.native();
-    let managed = matches!(req.mode, Mode::Layout);
     let mut first = V::Null;
     let mut open = std::collections::HashSet::new();
     write_frame(
         &mut input,
         json!({"id":1,"method":"initialize","params":{
-        "capabilities":{"experimentalApi":managed || native.is_some()},"clientInfo":{"name":"e0_preview","title":"e0","version":"2.0.0"}}}),
+        "capabilities":{"experimentalApi":native.is_some()},"clientInfo":{"name":"e0_preview","title":"e0","version":"2.0.0"}}}),
     )?;
     loop {
         let limit = if native.is_some() { WIDE } else { 524288 };
@@ -318,29 +309,6 @@ pub fn codex(
                     json!({"id":m["id"],"error":{"code":-32601,"message":"e0 不支持该请求"}})
                 };
                 write_frame(&mut input, reply)?;
-                continue;
-            }
-            if managed {
-                if method != "item/tool/call"
-                    || turn.is_empty()
-                    || p["threadId"] != thread
-                    || p["turnId"] != turn
-                    || called
-                    || !answer.is_empty()
-                    || !(m["id"].is_i64() || m["id"].as_str().is_some_and(|s| !s.is_empty()))
-                {
-                    return Err("未授权或错序的工具调用".into());
-                }
-                let result = emit(
-                    json!({"kind":"invoke","call":p["callId"],"tool":p["tool"],"args":p["arguments"]}),
-                );
-                let ok = result.is_ok();
-                write_frame(
-                    &mut input,
-                    json!({"id":m["id"],"result":{"success":ok,"contentItems":[{"type":"inputText","text":if ok{"已由宿主核验写入"}else{"工具失败，停止"}}]}}),
-                )?;
-                result?;
-                called = true;
                 continue;
             }
             write_frame(
@@ -430,10 +398,6 @@ pub fn codex(
                         } else {
                             params["ephemeral"] = json!(false);
                         }
-                    } else if managed {
-                        start["params"]["dynamicTools"] = json!([{"name":"layout","description":"修改样例连线","inputSchema":schema()}]);
-                        start["params"]["developerInstructions"] =
-                            json!("仅调用一次 layout 修改样例连线，成功后给出终稿。");
                     }
                     write_frame(&mut input, start)?;
                 }
@@ -467,7 +431,11 @@ pub fn codex(
                         None
                     };
                     permit.take().ok_or("未取得发送许可")?()?;
-                    if let Some((d, deadline)) = verified {
+                    if let Some((d, mut deadline)) = verified {
+                        // 许可前要核对仓库现场，耗时可能超过读数时限。过期就完整重新核对一次，不沿用旧读数。
+                        if now() >= deadline {
+                            deadline = d.verify(&mut reader, &mut input, &thread)?;
+                        }
                         d.current(deadline)?;
                     }
                     let mut start = json!({"id":3,"method":"turn/start","params":{
@@ -491,25 +459,6 @@ pub fn codex(
             }
             stage += 1;
             continue;
-        }
-        if managed
-            && matches!(
-                method,
-                "turn/completed"
-                    | "item/completed"
-                    | "item/agentMessage/delta"
-                    | "error"
-                    | "model/rerouted"
-            )
-            && (turn.is_empty()
-                || p["threadId"] != thread
-                || if method == "turn/completed" {
-                    p["turn"]["id"] != turn
-                } else {
-                    p["turnId"] != turn
-                })
-        {
-            return Err("受管线程或回合错序".into());
         }
         if thread.is_empty() || p["threadId"] != thread {
             continue;
@@ -551,9 +500,6 @@ pub fn codex(
             "item/completed"
                 if p["item"]["type"] == "agentMessage" && p["item"]["phase"] != "commentary" =>
             {
-                if managed && (!called || !answer.is_empty()) {
-                    return Err("终稿顺序错误".into());
-                }
                 answer = field(&p["item"], "text", 120000)?.to_owned();
                 if native.is_some() {
                     emit(json!({"kind":"delta","text":"\n"}))?;
@@ -609,7 +555,7 @@ pub fn codex(
 
 pub const LIMITED: &str = "Codex 自身的受管配置不允许本次执行所需的权限，未发送。限制来自 Codex 或所在组织的 requirements 配置，不是 e0。调整该配置后可在原任务重试";
 
-// SDK 子进程只转换消息。授权与写入由宿主负责，工具成功回执须等实际写入。
+// SDK 子进程只转换消息。授权由宿主负责。
 pub fn claude(
     req: Request<'_>,
     mut reader: impl BufRead,
@@ -645,10 +591,8 @@ pub fn claude(
         e["thread"] = json!(turn);
     }
     emit(e)?;
-    let mut written = false;
     let mut proof = false;
     let native = req.mode.native();
-    let managed = matches!(req.mode, Mode::Layout);
     loop {
         let msg = frame_within(&mut reader, if native.is_some() { WIDE } else { 524288 })?;
         if native.is_some() && msg["kind"] == "invalid" {
@@ -657,7 +601,7 @@ pub fn claude(
         if msg["turn"] != turn {
             return Err("Claude 会话不一致".into());
         }
-        if matches!(msg["kind"].as_str(), Some("invoke" | "final"))
+        if msg["kind"] == "final"
             && let Some(dispatch) = req.dispatch
         {
             dispatch.check_claude_receipt()?;
@@ -682,23 +626,8 @@ pub fn claude(
             Some("failed") if native.is_some() => {
                 return Err(format!("Claude 回合未完成 · {}", text(&msg["text"])).into());
             }
-            Some("invoke")
-                if managed
-                    && !written
-                    && msg["tool"] == "layout"
-                    && msg["args"] == json!({"lineY":90}) =>
-            {
-                let call = field(&msg, "call", 128)?;
-                if msg["call"] != call {
-                    return Err("工具调用标识无效".into());
-                }
-                emit(json!({"kind":"invoke","call":call,"tool":msg["tool"],"args":msg["args"]}))?;
-                write_frame(&mut input, json!({"ok":true,"call":call}))?;
-                written = true;
-                proof = false;
-            }
             Some("proof") if msg["model"] == req.model => proof = true,
-            Some("final") if proof && (!managed || written) => {
+            Some("final") if proof => {
                 return emit(
                     json!({"kind":"final","text":field(&msg,"text",120000)?,"usage":msg["usage"]}),
                 );
@@ -794,7 +723,7 @@ mod tests {
             json!({"id":1,"result":{}}),
             json!({"id":2,"result":{"modelProvider":"openai","thread":{"id":"t"},"model":"fixture"}}),
             json!({"id":3,"result":{"turn":{"id":"r"}}}),
-            json!({"id":7,"method":"item/tool/call","params":{"threadId":"t","turnId":"r","tool":"layout","callId":"c","arguments":{"lineY":90}}}),
+            json!({"id":7,"method":"item/tool/call","params":{"threadId":"t","turnId":"r","tool":"write","callId":"c","arguments":{"text":"内容"}}}),
         ].iter().map(|v|format!("{v}\n")).collect::<String>();
         let mut out = Vec::new();
         assert!(
@@ -815,76 +744,5 @@ mod tests {
         let reply: V = serde_json::from_str(output.lines().last().unwrap()).unwrap();
         assert_eq!(reply["id"], 7);
         assert_eq!(reply["error"]["code"], -32601);
-    }
-
-    #[test]
-    fn claude_tool_is_single_use_and_requires_host_ack() {
-        for case in [
-            "正常",
-            "撤权",
-            "越界",
-            "重复",
-            "错序",
-            "错回合",
-            "只读",
-            "无后续证据",
-        ] {
-            let mut req = request();
-            if case != "只读" {
-                req.mode = Mode::Layout;
-            }
-            let init = json!({"kind":"accepted","model":"fixture","turn":"t"});
-            let invoke = json!({"kind":"invoke","turn":if case=="错回合"{"x"}else{"t"},"tool":"layout","call":"c","args":{"lineY":if case=="越界"{91}else{90}}});
-            let proof = json!({"kind":"proof","model":"fixture","turn":"t"});
-            let mut rows = vec![json!({"kind":"ready"}), init];
-            if case == "错序" {
-                rows.swap(0, 1);
-            }
-            if case == "无后续证据" {
-                rows.push(proof.clone());
-            }
-            rows.push(invoke.clone());
-            if case == "重复" {
-                rows.push(invoke);
-            }
-            if case != "无后续证据" {
-                rows.push(proof);
-            }
-            rows.push(json!({"kind":"final","turn":"t","text":"完成"}));
-            let input = rows.iter().map(|e| format!("{e}\n")).collect::<String>();
-            let mut out = Vec::new();
-            let mut calls = 0;
-            let mut delivered = false;
-            let result = claude(
-                req,
-                input.as_bytes(),
-                &mut out,
-                || Ok(()),
-                |e| {
-                    if e["kind"] == "invoke" {
-                        calls += 1;
-                        if case == "撤权" {
-                            return Err("已撤权".into());
-                        }
-                    }
-                    delivered |= e["kind"] == "final";
-                    Ok(())
-                },
-            );
-            assert_eq!(result.is_ok(), case == "正常", "{case}");
-            assert_eq!(delivered, case == "正常");
-            assert_eq!(
-                calls,
-                usize::from(matches!(case, "正常" | "撤权" | "重复" | "无后续证据"))
-            );
-            assert_eq!(
-                String::from_utf8(out)
-                    .unwrap()
-                    .lines()
-                    .filter(|l| serde_json::from_str::<V>(l).unwrap()["ok"] == true)
-                    .count(),
-                usize::from(matches!(case, "正常" | "重复" | "无后续证据"))
-            );
-        }
     }
 }

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 
-const { project } = require('./canvas.cjs')
+const { project, anchors } = require('./canvas.cjs')
 
 test('隔离项目：搜索初始视野外的微光点，详情旁居中后仍可拾取', () => {
   const engine = project()
@@ -23,6 +23,24 @@ test('隔离项目：搜索初始视野外的微光点，详情旁居中后仍�
   engine.locate(380)
   engine.draw()
   assert.equal(engine.other(180, 275)?.id, 5)
+})
+
+test('构建后的画布按原稿坐标放置八个锚点，图标以锚点为中心', () => {
+  const engine = project()
+  engine.pause(true)
+  engine.render('神经网络实验室', anchors.input, 'row-1', false)
+  engine.draw()
+  engine.focus('')
+  engine.draw()
+  const scale = Math.min(740 / 490, 550 / 373)
+  const points = engine.anchors()
+  assert.equal(points.length, anchors.expected.length)
+  for (const [i, { x, y, style }] of points.entries()) {
+    const [left, top] = anchors.expected[i]
+    assert.ok(Math.abs((x - 740 * 0.5) / scale - left) < 0.01, `${i} 横向 ${x}`)
+    assert.ok(Math.abs((y - 550 * 0.456) / scale - top) < 0.01, `${i} 纵向 ${y}`)
+    assert.equal(style, `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0) translate(-50%,-50%)`)
+  }
 })
 
 test('旋转、平移、缩放后依次定位待定、待办、执行和交付，关闭详情保留视角', () => {
@@ -103,7 +121,7 @@ test('N3 多前置跨主链与外围，分组不入图，交付重开后按当�
   const rows = [[], [], ['0', '1'], ['2'], ['2'], ['3', '4'], []].map((deps, i) => ({
     id: String(i),
     number: i + 1,
-    title: '演练' + i,
+    title: '任务' + i,
     code: String(i),
     bots: [],
     records: [],
@@ -112,7 +130,7 @@ test('N3 多前置跨主链与外围，分组不入图，交付重开后按当�
     unstarted: i >= 3,
     failed: i === 0,
   }))
-  engine.render('演练', rows, '2', true)
+  engine.render('项目', rows, '2', true)
   engine.draw()
   assert.deepEqual([...engine.trace().roots], ['0', '1'])
   assert.deepEqual([...engine.trace().downstream], ['3', '4', '5'])
@@ -126,15 +144,15 @@ test('N3 多前置跨主链与外围，分组不入图，交付重开后按当�
   const delivered = rows.map((r, i) =>
     i < 2 ? { ...r, done: true, delivery: '凭证' + i, failed: false } : r,
   )
-  engine.render('演练', delivered, '3', false)
+  engine.render('项目', delivered, '3', false)
   engine.draw()
   assert.deepEqual([...engine.trace().roots], ['2'])
-  engine.render('演练', rows, '3', true, true)
+  engine.render('项目', rows, '3', true, true)
   engine.draw()
   assert.deepEqual([...engine.trace().roots], ['0', '1'])
-  engine.render('演练', delivered, '3', false)
+  engine.render('项目', delivered, '3', false)
   assert.deepEqual([...engine.trace().roots], ['2'])
-  engine.render('演练', [rows[0], ...delivered.slice(1)], '3', false)
+  engine.render('项目', [rows[0], ...delivered.slice(1)], '3', false)
   assert.deepEqual([...engine.trace().roots], ['0'])
   engine.focus('')
   engine.draw()
@@ -150,21 +168,21 @@ test('N3 当前交付沿前置到下游脉冲一次，回看和返回当前不�
     records: [],
     deps: number === 2 ? ['1'] : [],
     code: String(number),
-    title: '演练',
+    title: '任务',
     unstarted: true,
   }))
   const done = [{ ...rows[0], delivery: '新签收', done: true }, rows[1]]
-  engine.render('演练', rows, '2', false)
+  engine.render('项目', rows, '2', false)
   engine.draw()
-  engine.render('演练', done, '2', false)
+  engine.render('项目', done, '2', false)
   engine.draw()
   engine.draw()
   assert.equal(engine.links()[0]?.dataset.done, 'true')
   assert.equal(engine.animations.length, 1)
-  engine.render('演练', rows, '2', true, true)
+  engine.render('项目', rows, '2', true, true)
   engine.draw()
   assert.equal(engine.links()[0]?.dataset.done, 'false')
-  engine.render('演练', done, '2', false)
+  engine.render('项目', done, '2', false)
   engine.draw()
   assert.equal(engine.animations.length, 1)
 })
@@ -181,8 +199,8 @@ test('N2 原稿会话和进展按各自任务定位，共用 Bot 回传稳定编
     status: '执行中',
     bots: [{ id: 'bot1', name: '审阅' }],
     deps: [],
-    session: { id: '同会话', label: '消息演练' },
-    records: [{ id: '记录' + id, source: '演练', text: '工具回执', time: '12:00' }],
+    session: { id: '同会话', label: 'Codex' },
+    records: [{ id: '记录' + id, source: 'Codex', text: '工具回执', time: '12:00' }],
   }))
   engine.render('隔离项目', rows, '', true)
   engine.pickNode('session', 1)
@@ -307,7 +325,10 @@ async function withWorkspace(check) {
           focus(id) {
             located = id
           },
-          locate() {},
+          locate(left) {
+            fixture.left = left
+          },
+          onRight: () => false,
         }
       },
       needs: () => false,
@@ -373,6 +394,19 @@ async function withWorkspace(check) {
 }
 test('N2 会话只定位同任务同会话的最新回执，Bot 覆盖外围责任与合并提案，撤回后清空', async () => {
   await withWorkspace()
+})
+
+test('从搜索打开任务时按详情面板的布局位置居中，不受滑入动画影响', async () => {
+  await withWorkspace(async (f) => {
+    const desk = f.el('desk')
+    desk.getBoundingClientRect = () => ({ left: 5 })
+    desk.classList.remove = () => {}
+    desk.querySelector = () => ({ offsetLeft: 600, getBoundingClientRect: () => ({ left: 626 }) })
+    desk.dataset.pane = 'search'
+    f.el('search').blur = () => {}
+    f.ui.card()
+    assert.equal(f.left, 605)
+  })
 })
 
 test('N4 同窗主链与外围数值、缺报、零、部分估价及重置后迟到回执', async () => {

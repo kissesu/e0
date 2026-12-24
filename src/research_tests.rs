@@ -51,22 +51,23 @@ fn idle(app: &mut App, at: i64) -> Result<()> {
 #[test]
 fn comparison_restart_and_revoke() -> Result<()> {
     let (dir, mut app, p) = setup()?;
-    let goal = call(
-        &mut app,
-        &p,
-        "goal",
-        json!({"text":"消除遮挡","layout":true}),
-    )?;
+    let goal = call(&mut app, &p, "goal", json!({"text":"补充说明"}))?;
     app.tick()?;
     let view = call(&mut app, &p, "read", json!({}))?;
     let proposal = &view["proposals"][0];
-    assert!(proposal["reason"].as_str().unwrap().contains("放弃原线位"));
+    assert!(
+        proposal["reason"]
+            .as_str()
+            .unwrap()
+            .contains("还没有关联任务")
+    );
     assert_eq!(count(&app, "task"), 0);
     let raw: String = app
         .db
         .query_row("select controls from research", [], |r| r.get(0))?;
     let controls: V = serde_json::from_str(&raw)?;
-    assert_eq!(controls["layout"]["overlap"], json!([true, false]));
+    assert_eq!(controls["cards"], json!([]));
+    assert_eq!(controls["rule"], "目标与当前修订 v1");
     let at = now();
     idle(&mut app, at + DAY)?;
     drop(app);
@@ -190,21 +191,11 @@ fn interrupted_settlement_is_atomic() -> Result<()> {
 }
 
 #[test]
-fn opposite_sample_and_unrelated_events() -> Result<()> {
+fn unrelated_events_do_not_wake() -> Result<()> {
     let (_dir, mut app, p) = setup()?;
-    call(&mut app, &p, "goal", json!({"text":"对照","layout":true}))?;
-    app.db.execute(
-        "update project_goal set fixture=json_set(fixture,'$.card[3]',100)",
-        [],
-    )?;
+    call(&mut app, &p, "goal", json!({"text":"对照"}))?;
     app.tick()?;
-    let view = call(&mut app, &p, "read", json!({}))?;
-    assert!(
-        view["proposals"][0]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("暂缓调整")
-    );
+    assert_eq!(count(&app, "proposal"), 1);
     call(&mut app, &p, "create", json!({"title":"其他"}))?;
     idle(&mut app, now() + DAY)?;
     call(&mut app, &p, "remember", json!({"text":"习惯"}))?;
@@ -327,18 +318,12 @@ fn p3_cross_bot() -> Result<()> {
         &mut app,
         &p,
         "domain",
-        json!({"name":"视觉","purpose":"核对布局"}),
+        json!({"name":"文档","purpose":"核对说明"}),
     )?;
-    for (name, owner) in [
-        ("检查连线", json!("general")),
-        ("复查遮挡", bot["id"].clone()),
-    ] {
-        call(
-            &mut app,
-            &p,
-            "goal",
-            json!({"text":name,"bot":owner,"layout":true}),
-        )?;
+    let mut goals = Vec::new();
+    for owner in [json!("general"), bot["id"].clone()] {
+        let goal = call(&mut app, &p, "goal", json!({"text":"补充说明","bot":owner}))?;
+        goals.push((owner, goal["id"].clone()));
     }
     app.tick()?;
     app.tick()?;
@@ -388,13 +373,8 @@ fn p3_cross_bot() -> Result<()> {
         "finding",
         json!({"id":main["id"],"op":"resume"}),
     )?;
-    let goal = view["goals"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["name"] == main["title"])
-        .unwrap();
-    call(&mut app, &p, "revokeGoal", json!({"id":goal["id"]}))?;
+    let goal = &goals.iter().find(|g| g.0 == main["botId"]).unwrap().1;
+    call(&mut app, &p, "revokeGoal", json!({"id":goal}))?;
     let current = call(&mut app, &p, "read", json!({}))?;
     assert_eq!(current["proposals"][0]["id"], source["id"]);
     call(&mut app, &p, "dismiss", json!({"id":source["id"]}))?;

@@ -32,7 +32,7 @@ fn context(db: &Db, p: &str) -> Result<(String, i64)> {
 
 fn organize(db: &Db, p: &str) -> Result<usize> {
     let (access, policy) = context(db, p)?;
-    if board::control(db, p)?.2 {
+    if board::control(db, p)?.1 {
         return Err("项目已暂停".into());
     }
     // 未索引的增量直接核对实时来源，旧索引不能授予读取权限。
@@ -67,7 +67,7 @@ pub fn tick(db: &Db) -> Result<()> {
     )?;
     for project in projects.as_array().unwrap() {
         let p = project.as_str().unwrap();
-        if !board::control(db, p)?.2 {
+        if !board::control(db, p)?.1 {
             let tx = db.unchecked_transaction()?;
             if organize(&tx, p)? > 0 {
                 board::emit(&tx, p, "lesson", p, "有新的待核实经验")?;

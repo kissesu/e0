@@ -1,17 +1,13 @@
-// 只在 Rust 启动的独立 Electron 子进程内运行。普通任务使用官方工具，整个进程树由 Rust 施加系统保护。
-// 布局样例的写入仍须宿主回执。
+// 只在 Rust 启动的独立 Electron 子进程内运行。执行任务使用官方工具，整个进程树由 Rust 施加系统保护。
+// 分析和复核不提供任何工具。
 import { createInterface } from 'node:readline'
-import { isDeepStrictEqual } from 'node:util'
 import {
-  createSdkMcpServer,
   query,
-  tool,
   type Options,
   type SDKMessage,
   type SDKResultSuccess,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
-import { z } from 'zod'
 
 const send = (kind: string, data: Record<string, unknown> = {}) =>
   process.stdout.write(JSON.stringify({ kind, ...data }) + '\n')
@@ -39,12 +35,9 @@ async function run() {
   if (!process.versions.electron || process.env.ELECTRON_RUN_AS_NODE !== '1') invalid()
   const [, , cli, model, mode, channel = 'key', tree, guide, resume] = process.argv
   if (!['subscription', 'key'].includes(channel)) invalid()
-  if (!cli?.startsWith('/') || !model || !['managed', 'analysis', 'native'].includes(mode)) invalid()
+  if (!cli?.startsWith('/') || !model || !['analysis', 'native'].includes(mode)) invalid()
   const native = mode === 'native'
   if (native && (!tree?.startsWith('/') || !guide)) invalid()
-  const managed = mode === 'managed'
-  const name = 'layout'
-  const qualified = 'mcp__e0__' + name
   const input = createInterface({ input: process.stdin })
   input.on('close', () => controller.abort())
   const lines = input[Symbol.asyncIterator]()
@@ -53,43 +46,7 @@ async function run() {
     if (line.done || Buffer.byteLength(line.value) > 524288) invalid()
     return JSON.parse(line.value)
   }
-  let turn = '',
-    requested = false,
-    done = false
-  let pending: { id: string; input: unknown } | undefined
-  let notify: () => void
-  const available = new Promise<void>((resolve) => {
-    notify = resolve
-  })
-  const server = managed
-    ? createSdkMcpServer({
-        name: 'e0',
-        tools: [
-          tool(name, '调整演练连线位置', { lineY: z.literal(90) }, async (args) => {
-            if (requested) invalid()
-            requested = true
-            // MCP 请求与助手事件由 SDK 分开调度，必须等到这次调用的原始凭据。
-            const timer = setTimeout(() => controller.abort(), 5000)
-            try {
-              await Promise.race([
-                available,
-                new Promise<void>((resolve) =>
-                  controller.signal.addEventListener('abort', () => resolve(), { once: true }),
-                ),
-              ])
-            } finally {
-              clearTimeout(timer)
-            }
-            if (!pending || controller.signal.aborted || !isDeepStrictEqual(pending.input, args))
-              invalid()
-            send('invoke', { turn, call: pending.id, tool: name, args })
-            if (!isDeepStrictEqual(await read(), { ok: true, call: pending.id })) invalid()
-            done = true
-            return { content: [{ type: 'text', text: '已由宿主写入并核验' }] }
-          }),
-        ],
-      })
-    : undefined
+  let turn = ''
   async function* messages(): AsyncGenerator<SDKUserMessage> {
     const { prompt } = await read()
     if (typeof prompt !== 'string' || !prompt.trim()) invalid()
@@ -239,11 +196,10 @@ async function run() {
       : {
           ...common,
           tools: [],
-          maxTurns: managed ? 2 : 1,
+          maxTurns: 1,
           permissionMode: 'dontAsk',
           settings: { disableAllHooks: true },
-          mcpServers: server ? { e0: server } : {},
-          allowedTools: server ? [qualified] : [],
+          mcpServers: {},
           persistSession: false,
         },
   })
@@ -301,30 +257,14 @@ async function run() {
           const e = m.event
           if (e.type === 'content_block_delta' && e.delta.type === 'text_delta')
             send('delta', { turn, text: e.delta.text })
-          if (
-            e.type === 'content_block_start' &&
-            e.content_block.type === 'tool_use' &&
-            (!managed || e.content_block.name !== qualified)
-          )
-            invalid()
+          if (e.type === 'content_block_start' && e.content_block.type === 'tool_use') invalid()
         } else if (m.type === 'assistant') {
           if (m.error || m.message.model !== model) invalid()
-          const calls = m.message.content.filter((b) => b.type === 'tool_use')
-          if (calls.length) {
-            if (
-              !managed ||
-              pending ||
-              calls.length !== 1 ||
-              calls[0].name !== qualified ||
-              !calls[0].id?.trim()
-            )
-              invalid()
-            pending = calls[0]
-            notify!()
-          } else if (m.message.content.some((b) => b.type === 'text' && b.text.trim()))
+          if (m.message.content.some((b) => b.type === 'tool_use')) invalid()
+          if (m.message.content.some((b) => b.type === 'text' && b.text.trim()))
             send('proof', { turn, model: m.message.model })
         } else {
-          if ((managed && !done) || m.is_error || m.subtype !== 'success') invalid()
+          if (m.is_error || m.subtype !== 'success') invalid()
           finish(m)
           return
         }

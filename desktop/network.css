@@ -266,17 +266,7 @@
   color: #c1cfe0;
   border-radius: 10px;
 }
-.neural .top #pilot {
-  color: #5ce5c5;
-  background: #102327ed;
-  border-color: #54ddbd38;
-}
-.neural .top #pilot.danger {
-  color: #ffad99;
-  background: #281a20;
-}
 .neural .top button:hover,
-.neural .top #pilot:hover,
 #symbolKey:hover {
   background: #222f41;
 }

@@ -21,7 +21,8 @@ const PRIVACY: &str = include_str!("../schema/privacy.sql");
 const DRAFTS: &str = include_str!("../schema/drafts.sql");
 
 pub(crate) fn configure(db: &Db) -> Result<()> {
-    db.busy_timeout(Duration::from_millis(200))?;
+    // 磁盘繁忙时一次同步提交可能超过 200 毫秒。等待上限低于窗口请求的 5 秒超时。
+    db.busy_timeout(Duration::from_secs(2))?;
     db.execute_batch("pragma foreign_keys=on;pragma recursive_triggers=on;pragma synchronous=full;pragma trusted_schema=off;")?;
     Ok(())
 }
@@ -245,6 +246,36 @@ pub fn fixture_v3(db: &Db) -> Result<()> {
     fixture_v4(db)?;
     db.execute_batch("drop trigger relation_identity;drop trigger relation_removed;drop trigger relation_added;drop table relation_history;drop table run_settings;drop table model_meter;drop table setting_change;delete from schema_history where version=4;pragma user_version=3")?;
     Ok(())
+}
+// 还原成指定格式的旧库。格式 2 只留初版的表、视图和触发器，并核对结构与初版一致。
+#[cfg(test)]
+pub fn fixture(db: &Db, version: i64) -> Result<()> {
+    match version {
+        5 => return Ok(()),
+        4 => return fixture_v4(db),
+        _ => fixture_v3(db)?,
+    }
+    if version == 3 {
+        return Ok(());
+    }
+    let base = Db::open_in_memory()?;
+    base.execute_batch(BASE)?;
+    let mut added = db.prepare(
+        "select type,name from main.sqlite_schema where name not glob 'sqlite_*' and sql is not null order by type='table'",
+    )?;
+    let added = added
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    for (kind, name) in added {
+        if !base
+            .prepare("select 1 from sqlite_schema where name=?")?
+            .exists([&name])?
+        {
+            db.execute_batch(&format!("drop {kind} main.[{name}]"))?;
+        }
+    }
+    db.execute_batch("pragma user_version=2")?;
+    verify(db, BASE, "")
 }
 #[cfg(test)]
 mod tests {

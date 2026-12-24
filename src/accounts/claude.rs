@@ -98,9 +98,6 @@ pub(super) fn current() -> Result<String> {
 
 pub fn pin(root: &Path) -> String {
     if native() {
-        if e3::isolated(root) {
-            return String::new();
-        }
         return current().unwrap_or_default();
     }
     read(root).and_then(|v| identity(&v)).unwrap_or_default()
@@ -274,7 +271,7 @@ mod tests {
         json!({"provider":"claude","account":{"email":"mock@invalid","organization":"offline","subscriptionType":"max","apiProvider":"firstParty","tokenSource":"claude.ai"},"sdk":true,"model":"fixture","extraUsage":false,"paidFallback":false,"extraCostCeiling":0,"issued":now(),"expires":now()+60000,"remaining":1})
     }
     #[test]
-    fn e3_claude_idle() -> Result<()> {
+    fn claude_idle() -> Result<()> {
         let account = native_identity(
             &json!({"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"mock@invalid","orgName":"offline","subscriptionType":"pro"}),
         )?;
