@@ -171,6 +171,11 @@ fn program(name: &str) -> Result<Command> {
     Ok(cmd)
 }
 
+// 讨论使用 e0 单独登录的 Codex 账号目录。
+pub(crate) fn app_home(command: &mut Command, root: &Path) -> Result<()> {
+    login::configure(command, root)
+}
+
 // 账号查询在已校验的连接线程执行，避免网络等待占住业务库写者。
 pub(crate) fn cli_identity() -> Result<String> {
     let (_cancel, stop) = mpsc::channel();

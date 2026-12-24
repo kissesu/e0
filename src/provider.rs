@@ -1,6 +1,7 @@
 // 仅做供应商协议转换。模型消息不是本机控制帧，发送许可来自数据库写者。
 use super::*;
 use std::process::Command;
+pub mod discussion;
 
 // 受管执行。工具由官方客户端运行，系统保护包住整个进程树，工作树只用来归集代码。
 #[derive(Clone, Copy)]

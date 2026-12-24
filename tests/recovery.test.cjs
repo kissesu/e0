@@ -158,6 +158,22 @@ test('服务退出撤销原会话，错版拒接，重试耗尽可手动恢复�
   assert.equal(timers.size, 0)
 })
 
+test('讨论提示只交给讨论通道，握手后通知重新读取，看板提示照常处理', () => {
+  const { run, children } = harness()
+  run(`
+    seen=[]; launch()
+    discussion={changed:(list)=>seen.push(['讨论',...list]),restarted:()=>seen.push(['重启'])}
+    selected='甲'; port={postMessage:(m)=>seen.push(['看板',m.project]),close(){}}
+  `)
+  const line = (v) => children[0].stdout.emit('line', JSON.stringify(v))
+  // 握手之前的内容不处理。
+  line({ discussion: ['甲'] })
+  line({ version: 1, token: '模拟', build: '样例构建' })
+  line({ discussion: ['甲', '乙'] })
+  line({ committed: ['甲'] })
+  assert.deepEqual(structuredClone(run('seen')), [['重启'], ['讨论', '甲', '乙'], ['看板', '甲']])
+})
+
 test('离线日志限长，不写握手内容，不跟随链接', (t) => {
   const fs = require('node:fs')
   const path = require('node:path')

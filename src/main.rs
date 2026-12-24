@@ -19,6 +19,7 @@ mod board;
 mod bots;
 mod confirmation;
 mod discovery;
+mod discussion;
 mod experience;
 mod flow;
 mod guard;
@@ -81,6 +82,11 @@ struct App {
     runner: Option<analysis::Runner>,
     workers: Vec<flow::Worker>,
     unsettled: Option<(flow::Job, flow::Output)>,
+    talks: Vec<discussion::Run>,
+    // 讨论有变化、尚未通知窗口的项目。
+    told: std::collections::BTreeSet<String>,
+    // 未能导入的旧讨论文件。
+    failed: discussion::Failed,
     db: Db,
     privacy: Db,
     drafts: Db,
@@ -168,6 +174,9 @@ impl App {
             runner: None,
             workers: vec![],
             unsettled: None,
+            talks: vec![],
+            told: Default::default(),
+            failed: Default::default(),
             db,
             privacy,
             drafts,
@@ -180,7 +189,9 @@ impl App {
         let tx = app.db.transaction()?;
         analysis::recover(&tx)?;
         session::recover(&tx)?;
+        discussion::recover(&tx)?;
         tx.commit()?;
+        app.failed = discussion::import(&mut app.db, &app.root);
         app.recover_jobs()?;
         Ok(app)
     }
@@ -208,8 +219,27 @@ impl App {
         if matches!(cmd, "reserveSubmission" | "ackSubmission") {
             return self.submission(p, cmd, body);
         }
+        // 模型列表由连接线程另行读取。
+        if cmd == "discussionModels" && p == "global" {
+            return Ok(V::Null);
+        }
         if p == "global" && cmd != "project" {
             return Err("请选择项目".into());
+        }
+        match cmd {
+            "discussion" => return discussion::view(&self.db, &self.root, &self.failed, p, body),
+            "discussionReply" => return discussion::latest(&self.db, p),
+            "discussionFile" => {
+                return discussion::attachment(&self.db, &self.root, &self.failed, p, body);
+            }
+            "discussionUsage" => {
+                let from = body["from"].as_i64().ok_or("开始时间无效")?;
+                return discussion::usage(&self.db, &self.root, &self.failed, p, from);
+            }
+            "stopDiscussion" => return self.stop_talk(p),
+            // 讨论正在读取仓库，结束前不更换。
+            "bindRepository" | "unbindRepository" => discussion::idle(&self.db, p)?,
+            _ => {}
         }
         if cmd == "rewind" {
             let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Deferred)?;
@@ -378,7 +408,21 @@ impl App {
             "insert into request values(?1,?2,?3,'local',?4,?5,null,?6,null)",
             params![receipt, self.instance, p, cmd, request, digest],
         )?;
-        let result = if cmd == "setPreference" {
+        let mut turn = None;
+        let result = if cmd == "discuss" {
+            let origin = (receipt.as_str(), request);
+            let (sent, next) = discussion::begin(&tx, &self.root, &self.failed, p, body, origin)?;
+            turn = Some(next);
+            sent
+        } else if cmd == "discussionModel" {
+            discussion::choose(&tx, &self.root, &self.failed, p, body)?;
+            V::Null
+        } else if cmd == "resetDiscussion" {
+            discussion::reset(&tx, &self.root, &self.failed, p)?;
+            V::Null
+        } else if cmd == "discussionTask" {
+            discussion::convert(&tx, &self.root, p, body, &receipt)?
+        } else if cmd == "setPreference" {
             settings::write(&tx, p, body, &receipt)?
         } else if cmd == "reviewTask" {
             flow::review::start(&tx, &self.root, p, body, &receipt)?
@@ -425,6 +469,13 @@ impl App {
             }
         }
         tx.commit()?;
+        if let Some(turn) = turn {
+            self.start_talk(turn);
+        }
+        let mut result = result;
+        if cmd == "discussionTask" && result["start"] == true {
+            result["reason"] = json!(self.advance()?);
+        }
         Ok(result)
     }
 }
@@ -476,16 +527,22 @@ fn root_dir() -> Result<PathBuf> {
 }
 fn frame(s: &mut UnixStream) -> Result<V> {
     let mut line = String::new();
-    BufReader::new(s).take(131073).read_line(&mut line)?;
-    if !line.ends_with('\n') || line.len() > 131072 {
+    BufReader::new(s).take(524289).read_line(&mut line)?;
+    if !line.ends_with('\n') || line.len() > 524288 {
         return Err("请求帧无效".into());
     }
-    Ok(serde_json::from_str(&line)?)
+    let v: V = serde_json::from_str(&line)?;
+    // 一条讨论可带 5 万字正文和项目状态，全为汉字时约 180 KB。其他命令仍限 128 KB。
+    if line.len() > 131072 && v["cmd"] != "discuss" {
+        return Err("请求帧无效".into());
+    }
+    Ok(v)
 }
 // 只调整已到达请求的顺序，不打断在途事务，也不等待凑批。
 fn urgent(v: &V) -> bool {
     v["cmd"] == "cancel"
         || v["cmd"] == "interrupt"
+        || v["cmd"] == "stopDiscussion"
         || v["cmd"] == "pause" && v["body"]["enabled"] == true
 }
 fn next_request<T>(
@@ -607,6 +664,7 @@ fn main() -> Result<()> {
         }
     });
     let mut lesson_timer = std::time::Instant::now();
+    let mut talk_timer = std::time::Instant::now();
     loop {
         if lesson_timer.elapsed() >= Duration::from_secs(3600) {
             lesson_timer = std::time::Instant::now();
@@ -621,6 +679,8 @@ fn main() -> Result<()> {
             || analyze
             || (!app.workers.is_empty() && app.unsettled.is_none())
             || app.runner.is_some()
+            || !app.talks.is_empty()
+            || !app.told.is_empty()
             || changes != app.db.total_changes();
         if let Some((s, v)) = next_request(
             &rx,
@@ -632,6 +692,13 @@ fn main() -> Result<()> {
                 accounts.start(s, &v);
             } else if result.is_ok() && v["cmd"] == "loginCodex" {
                 accounts::Login::start(&mut login, &app.root, s, &v, responses.clone());
+            } else if result.is_ok() && v["cmd"] == "discussionModels" {
+                let (root, responses) = (app.root.clone(), responses.clone());
+                thread::spawn(move || {
+                    // 没有安装 Codex 时列表为空，不影响使用 Claude。
+                    let list = provider::discussion::models(&root).unwrap_or_else(|_| json!([]));
+                    let _ = responses.try_send((s, json!({"ok":true,"data":{"codex":list}})));
+                });
             } else {
                 let res = match result {
                     Ok(r) => {
@@ -652,7 +719,10 @@ fn main() -> Result<()> {
                                 | "history" | "evidence" | "installation" | "projects" | "draft"
                                 | "saveDraft" | "reserveSubmission" | "ackSubmission" | "note"
                                 | "setPreference" | "profile" | "forget" | "memoryPolicy"
-                                | "memorySearch" | "lesson" | "maintenance" | "turnEvents",
+                                | "memorySearch" | "lesson" | "maintenance" | "turnEvents"
+                                | "discussion" | "discussionReply" | "discussionFile"
+                                | "discussionUsage" | "discuss" | "stopDiscussion"
+                                | "discussionModel" | "resetDiscussion",
                             ) => {}
                             _ => schedule = true,
                         }
@@ -664,6 +734,14 @@ fn main() -> Result<()> {
                 let _ = if urgent(&v) { &controls } else { &responses }.try_send((s, res));
             }
         }
+        // 正文约每 100 毫秒提交一次，窗口随后读取。
+        if !app.talks.is_empty() && talk_timer.elapsed() >= Duration::from_millis(100) {
+            talk_timer = std::time::Instant::now();
+            if let Err(e) = app.pump_talks() {
+                eprintln!("讨论内容写入失败，稍后重试：{e}");
+            }
+        }
+        app.tell(&updates);
         // 受管执行器使用独立连接，total_changes 只统计本连接。
         let observed = version(&app.db)?;
         if app.db.total_changes() != changes || observed != committed {
@@ -696,7 +774,7 @@ fn main() -> Result<()> {
             }
             if schedule || (!app.workers.is_empty() && app.unsettled.is_none()) || due {
                 let before = app.db.total_changes();
-                schedule = match app.tick() {
+                schedule = match app.tick().and_then(|()| app.advance().map(drop)) {
                     Ok(()) => app.db.total_changes() != before,
                     Err(e) => {
                         // 回滚也会增加 total_changes，等待下一次事件或低频维护。
@@ -945,7 +1023,7 @@ mod recovery_tests {
             assert_eq!(
                 app.db
                     .query_row("pragma user_version", [], |r| r.get::<_, i64>(0))?,
-                5
+                6
             );
             for project in &projects {
                 let state = app.call(&json!({"cmd":"read","project":project,"body":{}}))?;
@@ -963,10 +1041,10 @@ mod recovery_tests {
         request.as_object_mut().unwrap().remove("preview");
         app.call(&request)
     }
-    // 普通任务策略出现之前的实例只有 preview 一行，格式 2 至 5 都可能如此。
+    // 普通任务策略出现之前的实例只有 preview 一行，格式 2 至 6 都可能如此。
     #[test]
     fn earlier_library_without_ordinary_policy_stays_usable() -> Result<()> {
-        for version in 2..=5 {
+        for version in 2..=6 {
             let dir = Fixture::new()?;
             let mut app = App::open(dir.0.clone())?;
             let p = app.call(
@@ -1131,7 +1209,7 @@ mod w8_tests {
         let mut read = json!({"cmd":"installation","project":"global","body":{}});
         let view = app.call(&read)?;
         assert_eq!(view["build"], app.build);
-        assert_eq!(view["schema"], 5);
+        assert_eq!(view["schema"], 6);
         assert_eq!(view.as_object().unwrap().len(), 5);
         read["body"] = json!({"action":"trial2"});
         assert!(app.call(&read).is_err());

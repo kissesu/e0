@@ -57,7 +57,14 @@ pub(crate) fn prompt(db: &Db, root: &Path, p: &str, s: &str, m: &str, rev: i64) 
 // 执行记录按回合分页读取。每条附带对应的工具事件引用。
 pub fn events(db: &Db, p: &str, b: &V) -> Result<V> {
     let s = field(b, "session", 64)?;
-    binding(db, p, s)?;
+    if !db
+        .prepare(
+            "select 1 from session where project_id=? and session_id=? and controller='discussion'",
+        )?
+        .exists([p, s])?
+    {
+        binding(db, p, s)?;
+    }
     rows(
         db,
         "select json_object('seq',seq,'event',json(content_ref),'ref',
@@ -124,7 +131,7 @@ pub fn open(
     })
 }
 
-fn transition(db: &Db, m: &str, state: &str) -> Result<()> {
+pub(crate) fn transition(db: &Db, m: &str, state: &str) -> Result<()> {
     db.execute(
         "update message set delivery_state=?1,negative_proof=case when ?1='sending' then null else negative_proof end where message_id=?2",
         params![state, m],
@@ -194,6 +201,74 @@ pub fn recover(db: &Db) -> Result<()> {
     Ok(())
 }
 
+// 以下四项由受管执行和项目讨论共用，过程、工具和终稿写入同一组表。
+pub(crate) fn next(db: &Db, m: &str) -> Result<i64> {
+    Ok(db.query_row(
+        "select coalesce(max(seq),0)+1 from chunk where turn_id=? and stream_id='facts'",
+        [m],
+        |r| r.get(0),
+    )?)
+}
+pub(crate) fn fact(db: &Db, m: &str, seq: i64, source: &str, raw: &str) -> Result<()> {
+    db.execute(
+        "insert into chunk values(?1,'facts',?2,?3,?4,0,?5)",
+        params![m, seq, source, raw, now()],
+    )?;
+    Ok(())
+}
+pub(crate) fn tool_row(db: &Db, p: &str, m: &str, seq: i64, b: &V, raw: &str) -> Result<()> {
+    let call = field(b, "call", 128)?;
+    let tool = field(b, "tool", 128)?;
+    // 引用指向本事务提交的完整事件，未报告的工具参数或输出不补造。
+    let evidence = id();
+    db.execute(
+        "insert into blob values(?1,?2,?3,?4,?5,'tool-event',1)",
+        params![
+            evidence,
+            p,
+            format!("{m}:facts:{seq}"),
+            hash(raw),
+            raw.len()
+        ],
+    )?;
+    match field(b, "state", 16)? {
+        "started" => {
+            if db.execute(
+                "insert or ignore into tool values(?1,?2,?3,null,?4,?5,null,'started')",
+                params![m, call, p, tool, evidence],
+            )? != 1
+            {
+                return Err("工具调用编号重复".into());
+            }
+        }
+        status @ ("completed" | "failed" | "denied") => {
+            if db.execute(
+                "update tool set status=?1,result_ref=?5
+                 where turn_id=?2 and call_id=?3 and tool_kind=?4 and status='started'",
+                params![status, m, call, tool, evidence],
+            )? != 1
+            {
+                return Err("工具缺开始记录或已有结果".into());
+            }
+        }
+        _ => return Err("无效工具状态".into()),
+    }
+    Ok(())
+}
+pub(crate) fn answer(db: &Db, p: &str, m: &str, text: &str) -> Result<()> {
+    let mid = id();
+    db.execute(
+        "insert into blob values(?1,?2,?3,?4,?5,'answer',1)",
+        params![mid, p, m, hash(text), text.len()],
+    )?;
+    db.execute("insert into message select ?1,project_id,target_id,?1,receipt_id,null,turn_id,1,?1,'completed','skip',context_rev from message where message_id=?2",params![mid,m])?;
+    db.execute(
+        "update turn set final_id=?1 where turn_id=?2",
+        params![mid, m],
+    )?;
+    Ok(())
+}
+
 // 相同调用的开始和终态分别计数，冲突回放不得覆盖。
 pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &V) -> Result<V> {
     let intent = field(b, "intent", 64)?;
@@ -230,11 +305,7 @@ pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &
         }
         return Ok(json!({"duplicate":true}));
     }
-    let seq: i64 = db.query_row(
-        "select coalesce(max(seq),0)+1 from chunk where turn_id=? and stream_id='facts'",
-        [m],
-        |r| r.get(0),
-    )?;
+    let seq = next(db, m)?;
     let mut channel = "analysis";
     let summary = match kind {
         "blocked" if state == "sending" && outcome == "pending" => {
@@ -305,40 +376,7 @@ pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &
             let call = field(b, "call", 128)?;
             let tool = field(b, "tool", 128)?;
             let status = field(b, "state", 16)?;
-            // 引用指向本事务提交的完整事件，未报告的工具参数或输出不补造。
-            let evidence = id();
-            db.execute(
-                "insert into blob values(?1,?2,?3,?4,?5,'tool-event',1)",
-                params![
-                    evidence,
-                    p,
-                    format!("{m}:facts:{seq}"),
-                    hash(&raw),
-                    raw.len()
-                ],
-            )?;
-            match status {
-                "started" => {
-                    if db.execute(
-                        "insert or ignore into tool values(?1,?2,?3,null,?4,?5,null,'started')",
-                        params![m, call, p, tool, evidence],
-                    )? != 1
-                    {
-                        return Err("工具调用编号重复".into());
-                    }
-                }
-                "completed" | "failed" | "denied" => {
-                    if db.execute(
-                        "update tool set status=?1,result_ref=?5
-                         where turn_id=?2 and call_id=?3 and tool_kind=?4 and status='started'",
-                        params![status, m, call, tool, evidence],
-                    )? != 1
-                    {
-                        return Err("工具缺开始记录或已有结果".into());
-                    }
-                }
-                _ => return Err("无效工具状态".into()),
-            }
+            tool_row(db, &p, m, seq, b, &raw)?;
             channel = "tool";
             let target = b["target"].as_str().unwrap_or(call);
             let target: String = target
@@ -372,26 +410,13 @@ pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &
             }
             field(b, "text", 60000)?;
             settings::meter(db, m, &b["usage"])?;
-            let answer = b["text"].as_str().ok_or("缺终稿")?;
-            let mid = id();
-            db.execute(
-                "insert into blob values(?1,?2,?3,?4,?5,'answer',1)",
-                params![mid, p, m, hash(answer), answer.len()],
-            )?;
-            db.execute("insert into message select ?1,project_id,target_id,?1,receipt_id,null,turn_id,1,?1,'completed','skip',context_rev from message where message_id=?2",params![mid,m])?;
-            db.execute(
-                "update turn set final_id=?1 where turn_id=?2",
-                params![mid, m],
-            )?;
+            answer(db, &p, m, b["text"].as_str().ok_or("缺终稿")?)?;
             transition(db, m, "completed")?;
             "终稿已提交".to_owned()
         }
         _ => return Err("不支持的会话事件".into()),
     };
-    db.execute(
-        "insert into chunk values(?1,'facts',?2,?3,?4,0,?5)",
-        params![m, seq, key, raw, now()],
-    )?;
+    fact(db, m, seq, &key, &raw)?;
     db.execute("update progress set detail=?1,changed=?2 where project=?3 and task_id=?4 and stage='executing' and exists(select 1 from operation o join session s using(attempt_id) join turn t using(session_id) where o.task=?4 and o.stage='executing' and t.turn_id=?5)",params![format!("受管执行 · {summary}"),now(),p,task,m])?;
     board::emit_turn(
         db,

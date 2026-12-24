@@ -75,6 +75,8 @@ async function start(t, folder = temp(), fakeDir, runtime) {
     const s = net.createConnection(hello.path)
     s.setTimeout(4000, () => s.destroy(new Error('请求超时')))
     s.write(JSON.stringify({ ...hello, project: p, cmd, body, request, ...proof }) + '\n')
+    // 长响应分多次到达，一个汉字可能跨两段，与主进程一样按 UTF-8 解码后再拼接。
+    s.setEncoding('utf8')
     let data = ''
     for await (const chunk of s) data += chunk
     const r = JSON.parse(data)

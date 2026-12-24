@@ -6,7 +6,8 @@ edition="2024"
 
 [dependencies]
 rusqlite={version="0.37",features=["bundled"]}
-serde_json="1"
+# 费用按原值读取，迁移前后逐位一致。
+serde_json={version="1",features=["float_roundtrip"]}
 sha2="0.10"
 uuid={version="1",features=["v4"]}
 libc="0.2"

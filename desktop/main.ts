@@ -168,9 +168,12 @@ function launch() {
       build = msg.build.slice(0, 12)
       readyAt = Date.now()
       auth = msg
+      discussion?.restarted()
       return
     }
-    if (auth && msg) committed(msg)
+    if (!auth || !msg) return
+    if (msg.discussion) discussion?.changed(msg.discussion)
+    else committed(msg)
   })
   child.once('close', () => {
     if (child !== proc) return
@@ -224,7 +227,8 @@ function call(
       request,
       ...proof,
     }) + '\n'
-  if (Buffer.byteLength(data) > 131072) throw Error('请求过长')
+  // 讨论可带 5 万字正文和项目状态，上限与 e0d 一致。
+  if (Buffer.byteLength(data) > (cmd === 'discuss' ? 524288 : 131072)) throw Error('请求过长')
   return new Promise((resolve, reject) => {
     const s = createConnection(credentials.path, () => s.write(data))
     let raw = ''
@@ -232,9 +236,11 @@ function call(
     s.setTimeout(
       cmd === 'loginCodex'
         ? 140000
-        : ['ask', 'reviseQuestion', 'accounts', 'bindRepository'].includes(cmd)
-          ? 13000
-          : 5000,
+        : cmd === 'discussionModels'
+          ? 20000
+          : ['ask', 'reviseQuestion', 'accounts', 'bindRepository', 'discuss', 'discussionTask'].includes(cmd)
+            ? 13000
+            : 5000,
       () => s.destroy(Error('请求超时，保留原请求号')),
     )
     s.on('data', (chunk) => {
@@ -722,7 +728,7 @@ else {
       () => win,
       root,
       pathToFileURL(file).href,
-      async (p) => ((await call('repository', p, {}, randomUUID())) as { path: string } | null)?.path,
+      async (cmd, project, body) => call(cmd, project, body, randomUUID()),
     )
     windowOpen()
   })

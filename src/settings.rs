@@ -171,6 +171,16 @@ pub fn read(db: &Db, p: &str, body: &V) -> Result<V> {
         }
     }
     view["byTask"] = by_task;
+    // 旧讨论账本没有供应商和模型，单独列出并标明来源文件。
+    let imported = rows(
+        db,
+        "select json_object('source',source,'calls',count(*),'tokens',sum(input+output),'cost',cast(round(sum(cost)*1e6) as integer))
+         from discussion_usage where project=?1 and observed>=?2 and observed<?3 group by source",
+        params![p, from, until],
+    )?;
+    if imported[0].is_object() {
+        view["imported"] = imported;
+    }
     if let Some(trace) = body.get("trace") {
         let condition = match trace.as_str() {
             Some("task") => "task=?4",

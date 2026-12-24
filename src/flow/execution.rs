@@ -81,6 +81,10 @@ pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
         b["rev"].as_i64().ok_or("缺修订")?,
         &b["citation"],
     )?);
+    if let Some(text) = discussion::source(db, p, t, &scope)? {
+        prompt.push_str("\n完整讨论：\n");
+        prompt.push_str(&text);
+    }
     if b.get("supplement").is_some() {
         prompt.push_str("\n补充要求：");
         prompt.push_str(field(b, "supplement", 4800)?);

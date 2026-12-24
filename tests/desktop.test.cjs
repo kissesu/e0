@@ -418,21 +418,28 @@ async function paste(page, name, type, base64) {
 const pixel =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
-// 项目讨论直接调用本机客户端。替身排在搜索路径最前，只记录收到的内容，不会用到真实模型。
-function discussionTools(tmp, wait = '') {
-  const fs = require('node:fs')
-  const dir = path.join(tmp, 'tools')
-  fs.mkdirSync(dir)
-  const reply = { type: 'result', result: '最终回复', usage: { input_tokens: 5, output_tokens: 7 } }
-  for (const [name, body] of [
-    [
-      'claude',
-      `/usr/bin/printf '%s\\n' "$@" > "\${0%/*}/sent"\n/bin/cat >> "\${0%/*}/sent"\n${wait}\necho '${JSON.stringify(reply)}'`,
-    ],
-    ['codex', `echo '{"models":[{"slug":"gpt-fixture","display_name":"GPT 夹具"}]}'`],
-  ])
-    fs.writeFileSync(path.join(dir, name), '#!/bin/sh\n' + body + '\n', { mode: 0o700 })
-  return dir
+// 项目讨论由 e0d 启动本机客户端。替身排在搜索路径最前，记录收到的内容，不会用到真实模型。
+// 临时目录中的 think、hold、loose 等文件控制替身，含义见 discussion.cjs。
+function discussionTools(tmp) {
+  return require('./discussion.cjs').tools(path.join(tmp, 'tools'))
+}
+const lastCall = (tmp) => require('./discussion.cjs').calls(tmp).at(-1)
+// 停止按钮消失后，本轮才算结束，可以继续发送。
+const settled = (page) => page.locator('#chatStop').waitFor({ state: 'hidden' })
+// 强制结束桌面启动的 e0d，由桌面自动重启。
+function killService(app) {
+  const { execFileSync } = require('node:child_process')
+  const pid = execFileSync('/usr/bin/pgrep', ['-P', String(app.process().pid), 'e0d'], {
+    encoding: 'utf8',
+  })
+  process.kill(Number(pid.trim()), 'SIGKILL')
+}
+// 从讨论面板绑定仓库，目录框由 pickRepository 代替。
+async function bindFromChat(page, repo) {
+  await page.click('#openRepository')
+  await page.getByRole('button', { name: '选择仓库', exact: true }).click()
+  await page.locator('#repositoryInfo', { hasText: '路径 · ' + repo }).waitFor()
+  await page.locator('#repositoryDialog [data-close]').click()
 }
 
 test('项目记忆随讨论提供给模型，编辑、删除和关闭检索后不再提供', { timeout: 45000 }, async (t) => {
@@ -465,9 +472,10 @@ test('项目记忆随讨论提供给模型，编辑、删除和关闭检索后�
     await page.fill('#text', text)
     await page.click('#send')
     await page.locator('.msg.assistant', { hasText: '最终回复' }).nth(replies++).waitFor()
-    const sent = fs.readFileSync(path.join(tools, 'sent'), 'utf8')
-    assert.ok(sent.includes(text))
-    return sent
+    await settled(page)
+    const sent = lastCall(tmp)
+    assert.equal(sent.text, text)
+    return sent.system
   }
   await page.getByText('本机服务已连接').waitFor()
   await page.fill('#name', '项目记忆核对')
@@ -518,8 +526,8 @@ test('项目记忆随讨论提供给模型，编辑、删除和关闭检索后�
 test('窄窗口项目讨论：粘贴图片发送、新对话、选择与解除项目仓库', { timeout: 60000 }, async (t) => {
   const fs = require('node:fs')
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-chat-')))
-  const tools = discussionTools(tmp, 'while [ ! -e "${0%/*}/go" ]; do /bin/sleep 0.05; done')
-  const go = path.join(tools, 'go')
+  const tools = discussionTools(tmp)
+  const hold = path.join(tmp, 'hold')
   const repo = path.join(tmp, 'repo')
   let app
   t.after(async () => {
@@ -554,7 +562,6 @@ test('窄窗口项目讨论：粘贴图片发送、新对话、选择与解除�
   const answers = page.locator('#chatLog .msg.assistant', { hasText: '最终回复' })
   const asked = page.locator('#chatLog .msg.user')
   const pending = page.locator('#attachments .pending')
-  const sent = () => fs.readFileSync(path.join(tools, 'sent'), 'utf8')
   const say = async (text) => {
     await page.fill('#text', text)
     await page.click('#send')
@@ -577,12 +584,13 @@ test('窄窗口项目讨论：粘贴图片发送、新对话、选择与解除�
   await pending.waitFor({ state: 'detached' })
   await paste(page, 'shot.png', 'image/png', pixel)
   await pending.locator('img').waitFor()
-  fs.writeFileSync(go, '')
   await say('看图说明')
   assert.equal(await pending.count(), 0)
   await answers.waitFor()
-  assert.ok(sent().includes('"media_type":"image/png"') && sent().includes(pixel))
-  assert.ok(sent().includes('看图说明'))
+  await settled(page)
+  const [picture, words] = lastCall(tmp).content
+  assert.deepEqual(picture.source, { type: 'base64', media_type: 'image/png', data: pixel })
+  assert.equal(words.text, '看图说明')
   const loaded = () =>
     page.waitForFunction(() => document.querySelector('#chatLog .msg.user img')?.naturalWidth === 1)
   await loaded()
@@ -603,25 +611,41 @@ test('窄窗口项目讨论：粘贴图片发送、新对话、选择与解除�
   await click('移除 talk.mp3')
 
   // 回复未结束时不能清空。清空后新一轮不带旧记录，旧对话仍存在本机。
-  fs.unlinkSync(go)
+  fs.writeFileSync(hold, '')
   await say('还没答完')
   await click('新对话')
   await toast('请先停止当前回复')
   assert.equal(await asked.count(), 2)
-  fs.writeFileSync(go, '')
+  fs.unlinkSync(hold)
   await answers.nth(1).waitFor()
-  assert.ok(sent().includes('此前的对话记录') && sent().includes('看图说明'))
+  await settled(page)
+  // 第二轮续接原会话，不必重发旧记录。
+  assert.ok(lastCall(tmp).resume)
+  assert.equal(lastCall(tmp).text, '还没答完')
   await click('新对话')
   await page.locator('#chatLog .chatEmpty').waitFor()
   assert.equal(await asked.count(), 0)
   const [root] = fs.readdirSync(tmp).filter((name) => fs.existsSync(path.join(tmp, name, 'chat')))
-  const archived = fs.readdirSync(path.join(tmp, root, 'chat')).filter((n) => /\.\d+\.json$/.test(n))
-  assert.equal(archived.length, 1)
-  assert.match(fs.readFileSync(path.join(tmp, root, 'chat', archived[0]), 'utf8'), /看图说明/)
+  const { DatabaseSync } = require('node:sqlite')
+  const db = new DatabaseSync(path.join(tmp, root, 'business.db'), { readOnly: true })
+  const archived = db
+    .prepare(
+      `select text from discussion_message m join discussion d on d.id=m.discussion
+       where archived is not null order by seq`,
+    )
+    .all()
+  db.close()
+  assert.deepEqual(
+    archived.map((m) => m.text),
+    ['看图说明', '最终回复', '还没答完', '最终回复'],
+  )
   await say('重新开始')
   await answers.waitFor()
-  assert.doesNotMatch(sent(), /此前的对话记录|看图说明/)
-  assert.match(sent(), /还没有为这个项目绑定仓库/)
+  await settled(page)
+  assert.equal(lastCall(tmp).resume, null)
+  assert.equal(lastCall(tmp).text, '重新开始')
+  assert.match(lastCall(tmp).system, /还没有为这个项目绑定仓库/)
+  assert.deepEqual(lastCall(tmp).tools, [])
 
   // 从讨论面板选择仓库。取消和选错都不改变绑定。
   const entry = page.locator('#openRepository')
@@ -640,15 +664,17 @@ test('窄窗口项目讨论：粘贴图片发送、新对话、选择与解除�
   await fits(page, '#repositoryDialog')
   await page.locator('#repositoryDialog [data-close]').click()
   assert.equal(await entry.innerText(), 'repo · main')
-  fs.unlinkSync(go)
+  fs.writeFileSync(hold, '')
   await say('读仓库')
   await entry.click()
   await click('解除绑定')
   await page.locator('#repositoryError', { hasText: '项目讨论正在回复' }).waitFor()
   await page.locator('#repositoryInfo', { hasText: '路径 · ' + repo }).waitFor()
-  fs.writeFileSync(go, '')
+  fs.unlinkSync(hold)
   await answers.nth(1).waitFor()
-  assert.ok(sent().includes('项目仓库是 ' + repo) && sent().includes('Read,Glob,Grep'))
+  await settled(page)
+  assert.ok(lastCall(tmp).system.includes('项目仓库是 ' + repo))
+  assert.deepEqual(lastCall(tmp).tools, ['Read', 'Glob', 'Grep'])
   await click('解除绑定')
   await page.locator('#repositoryInfo', { hasText: '选择本机 Git 仓库的根目录' }).waitFor()
   await toast('已解除绑定，仓库内容未改动')
@@ -657,10 +683,332 @@ test('窄窗口项目讨论：粘贴图片发送、新对话、选择与解除�
   assert.equal(await entry.innerText(), '绑定项目仓库')
   await say('不再读仓库')
   await answers.nth(2).waitFor()
-  assert.ok(!sent().includes('项目仓库是 '))
+  await settled(page)
+  assert.ok(!lastCall(tmp).system.includes('项目仓库是 '))
+  assert.ok(!lastCall(tmp).resume && lastCall(tmp).text.includes('此前的对话记录'))
   assert.equal(String(git('status', '--porcelain')), '')
   assert.equal(String(git('rev-parse', 'HEAD')), baseline)
 })
+
+// 记下所有系统确认框，讨论和转为任务都不应弹出。
+async function watchDialogs(app) {
+  await app.evaluate(({ dialog }) => {
+    globalThis.decisions = []
+    dialog.showMessageBox = async (_, options) => {
+      globalThis.decisions.push(options.message)
+      return { response: 0 }
+    }
+  })
+  return () => app.evaluate(() => globalThis.decisions)
+}
+async function discussionWindow(t, name) {
+  const fs = require('node:fs')
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-talk-')))
+  const tools = discussionTools(tmp)
+  let app
+  t.after(async () => {
+    try {
+      await app?.close()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  app = await _electron.launch({
+    env: { ...process.env, PATH: tools, TMPDIR: tmp },
+    executablePath: require('electron'),
+    args: [path.resolve('.'), '--isolated'],
+    timeout: 14000,
+  })
+  const decisions = await watchDialogs(app)
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(15000)
+  await page.getByText('本机服务已连接').waitFor()
+  await narrow(app, page)
+  await page.fill('#name', name)
+  await page.getByRole('button', { name: '创建项目', exact: true }).click()
+  await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+  await page.click('#showChat')
+  const send = async (text) => {
+    await page.fill('#text', text)
+    await page.click('#send')
+    await page.locator('#chatLog .msg.user', { hasText: text }).last().waitFor()
+    await page.locator('#send:enabled').waitFor()
+  }
+  return {
+    fs,
+    tmp,
+    app,
+    page,
+    decisions,
+    replies: page.locator('#chatLog .msg.assistant'),
+    click: (name) => page.getByRole('button', { name, exact: true }).click(),
+    toast: (hasText) => page.locator('#toast', { hasText }).waitFor(),
+    send,
+    // 发送并等本轮结束，返回这条回复。
+    say: async (text) => {
+      await send(text)
+      await settled(page)
+      return page.locator('#chatLog .msg.assistant').last()
+    },
+    // 服务被强制结束后由桌面自动重启，再回到讨论面板。
+    restart: async () => {
+      killService(app)
+      await page.getByText('本机服务未连接').waitFor()
+      await page.getByText('本机服务已连接').waitFor()
+      await page.click('#showChat')
+    },
+    flag: (name, value = '') => fs.writeFileSync(path.join(tmp, name), value),
+    clear: (name) => fs.unlinkSync(path.join(tmp, name)),
+  }
+}
+
+test(
+  '窄窗口讨论全程只读：停止后续聊、无法核实时说明原因、服务重启后续看、转为任务',
+  { timeout: 150000 },
+  async (t) => {
+    const view = await discussionWindow(t, '只读讨论')
+    const { fs, tmp, app, page, decisions, replies, click, toast, send, say, restart, flag, clear } =
+      view
+    const repo = path.join(tmp, 'repo')
+    const git = await pickRepository(app, repo)
+    const untouched = () => {
+      assert.equal(String(git('status', '--porcelain')), '')
+      assert.equal(fs.readFileSync(path.join(repo, 'task.txt'), 'utf8'), '普通文件')
+    }
+    await bindFromChat(page, repo)
+    await page.locator('#chatModel option', { hasText: 'GPT 夹具' }).waitFor({ state: 'attached' })
+    await page.selectOption('#chatModel', 'codex:gpt-fixture')
+    await page.waitForFunction(async () => {
+      const p = document.querySelector('#projects').value
+      return (await window.e0chat.call('load', p)).model === 'gpt-fixture'
+    })
+    // 本机配置默认可写，并有规则放行写文件的命令，首轮、续接和重启后续聊仍都是只读。
+    flag('writable')
+    flag('rules')
+    const readOnly = () => {
+      const call = lastCall(tmp)
+      assert.equal(call.provider, 'codex')
+      assert.equal(call.cwd, repo)
+      assert.equal(call.open.sandbox, 'read-only')
+      assert.equal(call.turn.sandboxPolicy.type, 'readOnly')
+      assert.equal(call.commands, false)
+      untouched()
+      return call
+    }
+    let reply = await say('读文件 写文件 第一轮')
+    assert.equal(await reply.locator('.msgBody').innerText(), '文件内容是 普通文件 最终回复')
+    await reply.locator('summary', { hasText: '读取了 1 处项目内容' }).click()
+    await reply.locator('.msgSteps code', { hasText: 'Read task.txt' }).waitFor()
+    await reply.locator('.msgMeta', { hasText: 'GPT 夹具' }).waitFor()
+    assert.equal(readOnly().resume, null)
+
+    // 中途停止保留已收到的内容，下一轮继续同一会话。
+    flag('hold')
+    await send('第二轮')
+    await replies.last().locator('.msgBody', { hasText: '最终' }).waitFor()
+    await click('停止')
+    await replies.last().locator('.msgMeta', { hasText: '已停止' }).waitFor()
+    await settled(page)
+    assert.equal(await replies.last().locator('.msgBody').innerText(), '最终')
+    clear('hold')
+    reply = await say('写文件 第三轮')
+    assert.ok(readOnly().resume)
+    assert.equal(await reply.locator('.msgNotice').count(), 0)
+
+    // 续接的会话报告可写时换成新的只读会话，原记录保留并说明原因。
+    flag('loose')
+    reply = await say('写文件 第四轮')
+    await reply.locator('.msgNotice', { hasText: '已新开只读会话并带上近期记录' }).waitFor()
+    await reply.locator('.msgBody', { hasText: '最终回复' }).waitFor()
+    const fresh = readOnly()
+    assert.equal(fresh.resume, null)
+    assert.ok(fresh.text.includes('用户：写文件 第三轮'))
+    assert.equal(await replies.count(), 4)
+    await fits(page, '#desk[data-pane="chat"] .side')
+    // 新会话也无法核实时不继续，也不能据此转为任务。
+    flag('loose', 'all')
+    reply = await say('写文件 第五轮')
+    await reply.locator('.msgError', { hasText: '无法确认会话只读，已停止' }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '转为任务' }).count(), 0)
+    untouched()
+    clear('loose')
+    // Codex 没有关闭命令工具的开关时，问题不发出并说明原因。
+    flag('switch', 'missing')
+    const sent = require('./discussion.cjs').calls(tmp).length
+    reply = await say('写文件 没有开关')
+    await reply.locator('.msgError', { hasText: '没有 shell_tool 开关' }).waitFor()
+    assert.equal(require('./discussion.cjs').calls(tmp).length, sent)
+    await fits(page, '#desk[data-pane="chat"] .side')
+    untouched()
+    clear('switch')
+
+    // 服务中断时保留已收到的内容，重启后可继续。
+    flag('hold')
+    await send('第六轮')
+    await replies.last().locator('.msgBody', { hasText: '最终' }).waitFor()
+    await restart()
+    await replies.last().locator('.msgError', { hasText: 'e0 服务中断，已保留收到的内容' }).waitFor()
+    assert.equal(await replies.last().locator('.msgBody').innerText(), '最终')
+    clear('hold')
+    reply = await say('写文件 第七轮')
+    await reply.locator('.msgBody', { hasText: '最终回复' }).waitFor()
+    assert.ok(readOnly().resume)
+    assert.equal(await reply.locator('.msgNotice').count(), 0)
+
+    // 转为任务只建卡。未绑定仓库时点开始做，说明原因并留在待办，之后仍可再点。
+    await click('转为任务')
+    await toast('已转为任务 E0-001')
+    await reply.getByRole('button', { name: '查看任务 E0-001' }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '转为任务' }).count(), 0)
+    await page.click('#openRepository')
+    await click('解除绑定')
+    await toast('已解除绑定')
+    await page.locator('#repositoryDialog [data-close]').click()
+    await click('开始做')
+    await toast('E0-001 尚未开始 · 请先绑定仓库')
+    await page.getByRole('button', { name: '开始做', exact: true }).waitFor()
+    await fits(page, '#desk[data-pane="chat"] .side')
+    await page.locator('#neuralViewport[data-tasks="1"]').waitFor()
+    await click('查看任务 E0-001')
+    const card = page.locator('#desk[data-pane="card"] #feed > article:first-child')
+    await card.locator('h3', { hasText: '写文件 第七轮' }).waitFor()
+    await card.locator(':scope > p', { hasText: '未能自动开始执行 · 请先绑定仓库' }).waitFor()
+    await page.reload()
+    await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+    await page.click('#showChat')
+    await page.getByRole('button', { name: '查看任务 E0-001' }).waitFor()
+    assert.equal(await replies.count(), 8)
+    untouched()
+    assert.deepEqual(await decisions(), [])
+  },
+)
+
+test(
+  '窄窗口旧讨论迁移：消息、图片、归档和用量一致，损坏的文件说明原因',
+  { timeout: 90000 },
+  async (t) => {
+    const { fs, tmp, page, decisions, replies, say, restart } = await discussionWindow(t, '旧讨论')
+    const project = await page.inputValue('#projects')
+    const [folder] = fs
+      .readdirSync(tmp)
+      .filter((name) => fs.existsSync(path.join(tmp, name, 'business.db')))
+    const root = path.join(tmp, folder)
+    const chat = path.join(root, 'chat')
+    fs.mkdirSync(path.join(chat, project), { recursive: true })
+    fs.writeFileSync(path.join(chat, project, 'a1-b2.png'), Buffer.from(pixel, 'base64'))
+    const old = JSON.stringify({
+      provider: 'codex',
+      model: 'gpt-fixture',
+      sessions: { codex: '旧线程' },
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          text: '旧问题',
+          time: 1000,
+          attachments: [{ id: 'a1', name: '旧图.png', type: 'image/png', file: 'a1-b2.png', size: 70 }],
+        },
+        {
+          id: 'r1',
+          role: 'assistant',
+          text: '**旧回答**',
+          time: 1001,
+          provider: 'codex',
+          model: 'gpt-fixture',
+          activity: ['cat task.txt'],
+          usage: { input: 100 },
+        },
+        { id: 'u2', role: 'user', text: '停下的问题', time: 1002 },
+        { id: 'r2', role: 'assistant', text: '说到一半', time: 1003, provider: 'codex', stopped: true },
+      ],
+    })
+    const usage = [
+      { project, time: 1001, input: 100, output: 0, cost: 0.25 },
+      { project: 'gone', time: 1002, input: 50, output: 16, cost: 1 },
+      { project, time: Date.now(), input: 1200, output: 34, cost: 0.5 },
+    ]
+    const files = {
+      [project + '.json']: old,
+      [project + '.1700000000000.json']: JSON.stringify({
+        provider: 'claude',
+        model: 'claude-opus-5-5',
+        messages: [{ id: 'o1', role: 'user', text: '归档的问题', time: 1 }],
+      }),
+      [project + '.1600000000000.json']: '{"messages":[半截',
+      'usage.jsonl': usage.map((e) => JSON.stringify(e) + '\n').join(''),
+    }
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(chat, name), text)
+
+    await restart()
+    await page.locator('#chatLog .msg.user', { hasText: '旧问题' }).waitFor()
+    assert.deepEqual(await page.locator('#chatLog .msg .msgBody').allInnerTexts(), [
+      '旧问题',
+      '旧回答',
+      '停下的问题',
+      '说到一半',
+    ])
+    await page.waitForFunction(
+      () => document.querySelector('#chatLog .msg.user img')?.naturalWidth === 1,
+    )
+    await replies.first().locator('strong', { hasText: '旧回答' }).waitFor()
+    await replies.last().locator('.msgMeta', { hasText: '已停止' }).waitFor()
+    await page.waitForFunction(() => document.querySelector('#chatModel').value === 'codex:gpt-fixture')
+    const notice = page.locator('#chatLog > .msgNotice')
+    await notice.filter({ hasText: project + '.1600000000000.json 尚未导入，继续使用原文件' }).waitFor()
+    assert.equal(await notice.count(), 1)
+    await fits(page, '#desk[data-pane="chat"] .side')
+
+    // 侧栏总数与旧账本逐项相等，新一轮在此基础上累加。
+    const totals = async (expected) => {
+      await page.waitForFunction(
+        (text) =>
+          document.querySelector('#usageBox .usageRow.main')?.title.replaceAll(',', '').startsWith(text),
+        expected[0],
+      )
+      const rows = page.locator('#usageBox .usageRow')
+      const titles = await rows.evaluateAll((all) => all.map((row) => row.title.replaceAll(',', '')))
+      assert.deepEqual(titles, expected)
+    }
+    await totals([
+      '1 次回复 · 1234 Token · 约 $0.5000',
+      '2 次回复 · 1334 Token · 约 $0.7500',
+      '3 次回复 · 1400 Token · 约 $1.7500',
+    ])
+    // 旧版 Codex 会话没有只读的读取工具，另开会话，带上旧记录并说明原因。
+    const next = await say('接着旧讨论')
+    await next.locator('.msgNotice', { hasText: '旧版会话没有只读的读取工具' }).waitFor()
+    assert.equal(lastCall(tmp).resume, null)
+    assert.ok(lastCall(tmp).text.includes('用户：旧问题'))
+    assert.equal(await replies.count(), 3)
+    await totals([
+      '2 次回复 · 1246 Token · 约 $0.5000',
+      '3 次回复 · 1346 Token · 约 $0.7500',
+      '4 次回复 · 1412 Token · 约 $1.7500',
+    ])
+    await page.click('#openPrefs')
+    await page
+      .locator('#usageSummary p', { hasText: '旧讨论账本 · usage.jsonl · 2 次回复 · 1334 Token' })
+      .waitFor()
+    await page.click('#closePrefs')
+
+    // 归档逐条入库，旧文件一字未改。
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(path.join(root, 'business.db'), { readOnly: true })
+    const archived = db
+      .prepare(
+        'select text,archived from discussion_message m join discussion d on d.id=m.discussion where archived is not null',
+      )
+      .all()
+    db.close()
+    assert.deepEqual(
+      archived.map((m) => [m.text, m.archived]),
+      [['归档的问题', 1700000000000]],
+    )
+    for (const [name, text] of Object.entries(files))
+      assert.equal(fs.readFileSync(path.join(chat, name), 'utf8'), text)
+    assert.deepEqual(await decisions(), [])
+  },
+)
 
 test('窄窗口任务默认模型、Bot 规划模型、验收条件检查与暂停恢复', { timeout: 60000 }, async (t) => {
   const fs = require('node:fs')
@@ -1185,6 +1533,52 @@ for (const provider of ['codex', 'claude']) {
   })
 }
 
+for (const provider of ['codex', 'claude']) {
+  test('窄窗口讨论中点开始做，直接准备并执行到候选 · ' + provider, { timeout: 90000 }, async (t) => {
+    const { app, page, repo, git, baseline, readMain, click } = await deliveryWindow(t, provider)
+    const decisions = await watchDialogs(app)
+    await page.getByText('本机服务已连接').waitFor()
+    await narrow(app, page)
+    await page.fill('#name', '讨论执行')
+    await click('创建项目')
+    await page.getByPlaceholder(/^和模型讨论这个项目/).waitFor()
+    await page.click('#showChat')
+    await bindFromChat(page, repo)
+    const model = provider === 'codex' ? 'fixture' : 'claude-sonnet-5-5'
+    if (provider === 'codex') {
+      await page.locator('#chatModel option', { hasText: '执行夹具' }).waitFor({ state: 'attached' })
+      await page.selectOption('#chatModel', 'codex:fixture')
+      await page.waitForFunction(async () => {
+        const p = document.querySelector('#projects').value
+        return (await window.e0chat.call('load', p)).model === 'fixture'
+      })
+    }
+    await page.fill('#text', '给说明补充一段')
+    await page.click('#send')
+    await page.locator('#chatLog .msg.assistant', { hasText: '最终回复' }).waitFor()
+    await settled(page)
+    // 点一次即建卡、准备工作树并执行，中间没有确认框，也不用再点其他按钮。
+    await click('开始做')
+    await page.locator('#toast', { hasText: 'E0-001 已开始' }).waitFor()
+    await page.locator('#neuralViewport[data-tasks="1"]').waitFor()
+    await click('查看任务 E0-001')
+    const card = page.locator('#desk[data-pane="card"] #feed > article:first-child')
+    await card.locator('h3', { hasText: '给说明补充一段' }).waitFor()
+    await card.locator(':scope > .tag', { hasText: '候选待复核' }).waitFor()
+    await page.getByText('查看执行证据', { exact: true }).click()
+    await page.getByText(provider + ' · 请求 ' + model + ' · 实报 ' + model, { exact: true }).waitFor()
+    await fits(page, '#desk[data-pane="card"] .side')
+    // 执行只发生在独占工作树，仓库主线不变。
+    assert.equal(readMain(), '普通文件')
+    assert.equal(git('status', '--porcelain'), '')
+    assert.equal(git('rev-parse', 'HEAD'), baseline)
+    await page.click('#showChat')
+    await page.getByRole('button', { name: '查看任务 E0-001' }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '开始做' }).count(), 0)
+    assert.deepEqual(await decisions(), [])
+  })
+}
+
 // 建好任务、绑定仓库并准备工作树，全程在最小窗口宽度下操作。
 async function preparedWindow(t, provider, title) {
   const view = await deliveryWindow(t, provider)
@@ -1607,8 +2001,9 @@ test(
   async (t) => {
     const fs = require('node:fs')
     const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-model-'))
-    const tools = discussionTools(tmp, 'while [ ! -e "${0%/*}/go" ]; do /bin/sleep 0.05; done')
-    const go = path.join(tools, 'go')
+    const tools = discussionTools(tmp)
+    const think = path.join(tmp, 'think')
+    fs.writeFileSync(think, '')
     let app
     t.after(async () => {
       try {
@@ -1641,10 +2036,11 @@ test(
     await page.locator('#toast', { hasText: '上一条回复还没结束' }).waitFor()
     assert.equal(await page.inputValue('#text'), '接着问')
     assert.equal(await page.locator('#chatLog .msg.user').count(), 1)
-    fs.writeFileSync(go, '')
+    fs.unlinkSync(think)
     await answers.waitFor()
     await page.locator('#usageBox .usageRow.main strong', { hasText: '12' }).waitFor()
-    fs.unlinkSync(go)
+    await settled(page)
+    fs.writeFileSync(think, '')
     await page.click('#send')
     await page.locator('#chatLog .thinking').waitFor()
     await page.waitForFunction(() => !document.querySelector('#text').value)

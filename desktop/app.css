@@ -775,6 +775,23 @@ time {
   border-radius: var(--r-md);
   padding: 8px 11px;
 }
+.msgNotice {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--label-2);
+  background: var(--fill);
+  border-radius: var(--r-md);
+  padding: 8px 11px;
+}
+.msgActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.msgActions button {
+  height: 28px;
+  font-size: 12.5px;
+}
 .msgSteps {
   font-size: 12px;
   color: var(--label-3);
