@@ -399,6 +399,13 @@ pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &
             named(db, m, Some(actual))?;
             format!("实际模型 {actual}")
         }
+        "reconciled" => format!(
+            "对账 · {}",
+            field(b, "text", 4000)?
+                .chars()
+                .take(200)
+                .collect::<String>()
+        ),
         "usage" => {
             settings::meter(db, m, &b["usage"])?;
             "回合未完成，已登记本次用量".to_owned()

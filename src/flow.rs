@@ -1191,7 +1191,7 @@ pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
       'tested',x.result,
       'execution',(select json_object('provider',b.provider,'requested',b.requested,'actual',b.actual,'state',u.state,
        'writer',(select process_id from process where attempt_id=a.attempt_id and start_identity like 'executing:%' order by rowid desc limit 1),
-       'session',(select json_extract(k.content_ref,'$.thread') from chunk k where k.turn_id=u.turn_id and k.stream_id='facts' and json_extract(k.content_ref,'$.kind')='accepted'),
+       'session',(select json_extract(k.content_ref,'$.thread') from chunk k where k.turn_id=u.turn_id and k.stream_id='facts' and json_extract(k.content_ref,'$.thread') is not null order by k.seq limit 1),
        'usage',(select json_object('input',input,'cached',cached,'created',created,'output',output,'total',total,'usd',estimate_usd_micro) from model_meter y where y.turn_id=u.turn_id))
        from session s join model b using(binding_id) join turn u using(session_id) where s.attempt_id=a.attempt_id and b.binding_id=a.binding_id and b.role='executor'),'merged',m.actual_ref,'delivery',d.delivery_id,
       'released',w.state='released','verification',v.observation,

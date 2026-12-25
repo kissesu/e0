@@ -241,8 +241,8 @@ function checkRepair({ repo, git, baseline }, head) {
   assert.match(git('show', head + ':lib/double.sh'), /\$1 \* 2/)
 }
 
-// 普通窗口使用的正式服务，在本人的仓库上用本机登录的 Claude 修好测试。执行须启用系统保护，只能在普通终端验收。
-async function repaired(t) {
+// 普通窗口使用的正式服务，在本人的仓库上用本机登录的客户端修好测试。执行须启用系统保护，只能在普通终端验收。
+async function repaired(t, provider) {
   const place = household(t)
   const { root, repo, env } = place
   const c = await start(t, root, undefined, { env, mode: '--preview' })
@@ -252,7 +252,7 @@ async function repaired(t) {
     const task = { id, rev: 1 }
     await c.run('ready', task)
     await c.run('bindRepository', { path: repo })
-    await c.run('prepareTask', { ...task, execute: true, provider: 'claude', model: 'repair' })
+    await c.run('prepareTask', { ...task, execute: true, provider, model: 'repair' })
     const view = await c.until((s) => s.tasks[0]?.stage === 'candidate' || s.tasks[0]?.cause)
     const [card] = view.tasks
     assert.equal(card.stage, 'candidate', card.detail)
@@ -260,8 +260,11 @@ async function repaired(t) {
     checkRepair(place, record.head)
     const { requested, actual, session, usage } = record.execution
     assert.deepEqual([requested, actual], ['repair', 'repair'])
-    assert.match(session, /^s\d+$/)
-    assert.deepEqual([usage.input, usage.output, usage.cached, usage.total], [5, 7, null, null])
+    assert.match(session, provider === 'codex' ? /^t\d+$/ : /^s\d+$/)
+    assert.deepEqual(
+      [usage.input, usage.output, usage.cached, usage.total],
+      provider === 'codex' ? [40, 6, 10, 46] : [5, 7, null, null],
+    )
     // 工具回执按真实顺序登记：测试失败，改两个文件，测试通过。
     const facts = await c.run('turnEvents', { session: card.managed.session, id: card.managed.id })
     const tools = facts.map((x) => x.event).filter((e) => e.kind === 'tool')

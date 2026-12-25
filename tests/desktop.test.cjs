@@ -2335,18 +2335,10 @@ for (const provider of ['codex', 'claude']) {
       await waiting(page, '#showFailures', '技术失败', title)
       await fits(page, '#desk[data-pane="failures"] .side')
       const row = page.locator('#waitingNet .failure', { hasText: title })
-      if (provider === 'codex') {
-        // 断在回执之前没有会话可续，回到原卡换可用模型。
-        await row.getByRole('button').first().click()
-        await tag('技术失败').waitFor()
-        await choose(/单卡执行模型/, 'fixture')
-        await click('重试')
-      } else {
-        // 断在回执之后，从列表续接原会话，双击也只继续一次。
-        await row.getByRole('button', { name: '重试', exact: true }).dblclick()
-        await waiting(page, '#showFailures', '技术失败', '没有技术失败')
-        await openTask(page, title)
-      }
+      // 从列表续接原会话，双击也只继续一次。Codex 断在回执之前，继续时先对账。
+      await row.getByRole('button', { name: '重试', exact: true }).dblclick()
+      await waiting(page, '#showFailures', '技术失败', '没有技术失败')
+      await openTask(page, title)
       await named('取消此候选').waitFor()
       await counted(page, 0, 0)
       assert.equal(await tag('技术失败').count(), 0)
@@ -2396,226 +2388,259 @@ async function runFacts(page, card) {
     range: (await latest.getByText(/ → [a-f0-9]{9}$/).count()) ? await line(/ → [a-f0-9]{9}$/) : '',
   }
 }
-const measured = '用量 · 输入 5 · 缓存读取 未知 · 缓存写入 未知 · 输出 7 · 合计 未知'
+const measured = {
+  claude: '用量 · 输入 5 · 缓存读取 未知 · 缓存写入 未知 · 输出 7 · 合计 未知',
+  codex: '用量 · 输入 40 · 缓存读取 10 · 缓存写入 未知 · 输出 6 · 合计 46',
+}
+const sessions = { claude: /^会话 · s\d+$/, codex: /^会话 · t\d+$/ }
 
-test(
-  '窄窗口 Claude 执行：额度、登录和实际模型不符按原因停下，重试续接原会话，模型、会话和用量可查',
-  { timeout: 150000 },
-  async (t) => {
-    const view = await preparedWindow(t, 'claude', '额度用尽')
-    const { page, git, baseline, readMain, click, choose } = view
-    const card = page.locator('#feed > article:first-child')
-    const tag = (text) => card.locator(':scope > .tag', { hasText: text })
-    const named = (name) => page.getByRole('button', { name, exact: true })
-    let started = false
-    for (const [title, model, cause, reason, actual, needs, failures] of [
-      ['额度用尽', 'quota', '资源不足', /Claude.*额度.*预计恢复时间/, 'quota', 1, 0],
-      ['登录失效', 'expired', '账号登录', /重新登录/, 'expired', 1, 0],
-      [
-        '模型不符',
-        'swapped',
-        '技术失败',
-        /Claude 实际使用了 other，与请求的 swapped 不同/,
-        'other',
-        0,
-        1,
-      ],
-    ]) {
-      if (started) {
-        await click('关闭详情')
+for (const [provider, name] of [
+  ['claude', 'Claude'],
+  ['codex', 'Codex'],
+])
+  test(
+    `窄窗口 ${name} 执行：额度、登录、断流和实际模型不符按原因停下，重试续接原会话，模型、会话和用量可查`,
+    { timeout: 150000 },
+    async (t) => {
+      const view = await preparedWindow(t, provider, '额度用尽')
+      const { page, git, baseline, readMain, click, choose } = view
+      const card = page.locator('#feed > article:first-child')
+      const tag = (text) => card.locator(':scope > .tag', { hasText: text })
+      const named = (text) => page.getByRole('button', { name: text, exact: true })
+      let started = false
+      for (const [title, model, cause, reason, actual, needs, failures] of [
+        ['额度用尽', 'quota', '资源不足', new RegExp(name + '.*额度.*预计恢复时间'), 'quota', 1, 0],
+        ['登录失效', 'expired', '账号登录', /重新登录/, 'expired', 1, 0],
+        // Codex 断流后不自动重发，继续时先对账。Claude 的断线由上一项核对。
+        ...(provider === 'codex'
+          ? [['中途断流', 'cut', '技术失败', /Codex 连接中断.*不会自动重发/, 'cut', 0, 1]]
+          : []),
+        [
+          '模型不符',
+          'swapped',
+          '技术失败',
+          new RegExp(name + ' 实际使用了 other，与请求的 swapped 不同'),
+          'other',
+          0,
+          1,
+        ],
+      ]) {
+        if (started) {
+          await click('关闭详情')
+          await page.fill('#text', title)
+          await click('创建任务')
+          await openTask(page, title)
+          await click('列为待办')
+        }
+        started = true
+        await choose(/单卡执行模型/, model)
+        await click('开始执行')
+        await tag(cause).waitFor()
+        await tag('工作树就绪').waitFor()
+        await card.locator(':scope > p', { hasText: reason }).first().waitFor()
+        await counted(page, needs, failures)
+        assert.equal(await named('打开账号与额度设置').count(), Number(cause === '账号登录'))
+        await fits(page, '#desk[data-pane="card"] .side')
+        const before = await runFacts(page, card)
+        assert.equal(before.model, `${provider} · 请求 ${model} · 实报 ${actual}`)
+        assert.match(before.session, sessions[provider])
+        // Codex 执行中就报告用量，中断后照实登记。Claude 只有登录失效的回合报告过，其余写明未知。
+        const reported = provider === 'codex' || model === 'expired'
+        assert.equal(before.usage, reported ? measured[provider] : '用量 · 未知')
+        assert.equal(before.range, '')
+        if (model === 'swapped') continue
+
+        await click('重试')
+        await named('取消此候选').waitFor()
+        await tag('候选待复核').waitFor()
+        await counted(page, 0, 0)
+        const after = await runFacts(page, card)
+        assert.equal(after.model, before.model)
+        assert.equal(after.session, before.session)
+        assert.equal(after.usage, measured[provider])
+        if (provider === 'codex')
+          await card.getByText(/^对账 · Codex 记录上一轮没有完成（\w+），已续接原会话$/).waitFor()
+        assert.notEqual(after.range, '')
+        // 每个项目最多同时保留两项任务的工作树，先让出一项。
+        await click('取消此候选')
+        await tag('已中止').waitFor()
+      }
+      // 官方客户端自己的限制照实显示，不提供放行按钮，也不妨碍执行。
+      await click('关闭详情')
+      await page.fill('#text', '平台限制')
+      await click('创建任务')
+      await openTask(page, '平台限制')
+      await click('列为待办')
+      await choose(/单卡执行模型/, 'tools')
+      await click('开始执行')
+      await named('取消此候选').waitFor()
+      const limited = {
+        claude: /^平台限制 · Claude · Claude 仍加载了外部工具 组织服务/,
+        codex: /^平台限制 · Codex · Codex 自行拒绝了 commandExecution · 触发规则的命令$/,
+      }
+      await card.getByText(limited[provider]).waitFor()
+      await fits(page, '#desk[data-pane="card"] .side')
+      assert.equal(git('rev-parse', 'HEAD'), baseline)
+      assert.equal(readMain(), '普通文件')
+    },
+  )
+
+for (const [provider, title] of [
+  ['claude', 'Claude'],
+  ['codex', 'Codex'],
+])
+  test(
+    `普通窗口在本人仓库上用本机登录的 ${title} 执行：绑定、修好测试、未登录、断线续接、补充要求和停止`,
+    { timeout: 150000 },
+    async (t) => {
+      const { execFileSync } = require('node:child_process')
+      const fs = require('node:fs')
+      const { household, checkRepair } = require('./ordinary.cjs')
+      let app
+      const place = household(t, () => app?.close())
+      const { home, repo, git } = place
+      const support = path.join(home, 'Library/Application Support')
+      // 普通窗口按系统接口定位数据目录。先用同一接口确认它落在临时目录，不符就不启动，不碰本机真实数据。
+      const env = { ...place.env, CFFIXED_USER_HOME: home }
+      const probe = path.join(home, 'probe')
+      fs.writeFileSync(
+        probe + '.m',
+        '#import <Foundation/Foundation.h>\nint main(void) { puts([NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] fileSystemRepresentation]); }\n',
+      )
+      execFileSync('/usr/bin/cc', ['-framework', 'Foundation', '-o', probe, probe + '.m'])
+      const located = execFileSync(probe, { env, encoding: 'utf8' }).trim()
+      assert.equal(fs.realpathSync(located), support, '临时用户目录未生效，未启动普通窗口')
+
+      app = await _electron.launch({
+        executablePath: require('electron'),
+        args: [path.resolve('.')],
+        env,
+        timeout: 14000,
+      })
+      assert.equal(
+        fs.realpathSync(await app.evaluate(({ app }) => app.getPath('userData'))),
+        path.join(support, 'e0-Window'),
+      )
+      const decisions = await watchDialogs(app)
+      await app.evaluate(({ dialog }, repo) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] })
+      }, repo)
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(20000)
+      const click = (name) => page.getByRole('button', { name, exact: true }).click()
+      const named = (name) => page.getByRole('button', { name, exact: true })
+      const card = page.locator('#feed > article:first-child')
+      const tag = (text) => card.locator(':scope > .tag', { hasText: text })
+      const choose = async (model) => {
+        const input = page.getByPlaceholder(/单卡执行模型/)
+        await input.locator('xpath=preceding-sibling::select[1]').selectOption(provider)
+        await input.fill(model)
+      }
+      const create = async (title) => {
         await page.fill('#text', title)
         await click('创建任务')
         await openTask(page, title)
         await click('列为待办')
       }
-      started = true
-      await choose(/单卡执行模型/, model)
-      await click('开始执行')
-      await tag(cause).waitFor()
-      await tag('工作树就绪').waitFor()
-      await card.locator(':scope > p', { hasText: reason }).first().waitFor()
-      await counted(page, needs, failures)
-      assert.equal(await named('打开账号与额度设置').count(), Number(cause === '账号登录'))
-      await fits(page, '#desk[data-pane="card"] .side')
-      const before = await runFacts(page, card)
-      assert.equal(before.model, `claude · 请求 ${model} · 实报 ${actual}`)
-      assert.match(before.session, /^会话 · s\d+$/)
-      // 中断的回合没有报告用量，写明未知。登录失效的回合报告过，照实登记。
-      assert.equal(before.usage, model === 'expired' ? measured : '用量 · 未知')
-      assert.equal(before.range, '')
-      if (model === 'swapped') continue
+      await page.getByText('本机服务已连接').waitFor()
+      await narrow(app, page)
+      await page.fill('#name', '本人仓库')
+      await click('创建项目')
+      await taskMode(page)
 
-      await click('重试')
+      // 没有绑定仓库时说明下一步，不提供执行。
+      await create('修复失败的测试')
+      await card.getByText('绑定项目仓库后，可以在这里准备工作树并开始执行。', { exact: true }).waitFor()
+      for (const name of ['开始执行', '准备独占工作树']) assert.equal(await named(name).count(), 0)
+      await click('项目仓库')
+      await click('选择仓库')
+      await page
+        .locator('#repositoryInfo')
+        .getByText('路径 · ' + repo, { exact: true })
+        .waitFor()
+      await page.locator('#repositoryDialog [data-close]').click()
+
+      // 一次点击执行到候选，双击也只登记一次。
+      await choose('repair')
+      await fits(page, '#desk[data-pane="card"] .side')
+      await named('开始执行').dblclick()
       await named('取消此候选').waitFor()
       await tag('候选待复核').waitFor()
+      await card.getByText('终稿已提交', { exact: true }).waitFor()
+      for (const text of [/ · \/bin\/sh test\.sh$/, /lib\/add\.sh$/, /lib\/double\.sh$/])
+        await card.locator('section p', { hasText: text }).first().waitFor()
+      await card.getByText(/^候选已保存在独占工作树，项目仓库的分支和文件没有改动。/).waitFor()
+      for (const name of ['开始独立复核', '允许', '批准']) assert.equal(await named(name).count(), 0)
+      await fits(page, '#desk[data-pane="card"] .side')
+      const facts = await runFacts(page, card)
+      assert.equal(facts.model, provider + ' · 请求 repair · 实报 repair')
+      assert.match(facts.session, sessions[provider])
+      assert.equal(facts.usage, measured[provider])
+      checkRepair(place, git('rev-parse', facts.range.split(' → ')[1]))
+
+      // 没有登录时不发送，归账号登录。登录后重试才发出，途中断线归技术失败，再次重试续接原会话。
+      await click('关闭详情')
+      await create('核对断线')
+      await choose('disconnect')
+      fs.writeFileSync(path.join(home, 'revoked'), '')
+      await click('开始执行')
+      await tag('账号登录').waitFor()
+      await card
+        .locator(':scope > p', { hasText: new RegExp(title + ' 未发送。请.*核对') })
+        .first()
+        .waitFor()
+      await counted(page, 1, 0)
+      await fits(page, '#desk[data-pane="card"] .side')
+      fs.rmSync(path.join(home, 'revoked'))
+      await click('重试')
+      await tag('技术失败').waitFor()
+      await counted(page, 0, 1)
+      const { session } = await runFacts(page, card)
+      await click('重试')
+      await named('取消此候选').waitFor()
       await counted(page, 0, 0)
-      const after = await runFacts(page, card)
-      assert.equal(after.model, before.model)
-      assert.equal(after.session, before.session)
-      assert.equal(after.usage, measured)
-      assert.notEqual(after.range, '')
-      // 每个项目最多同时保留两项任务的工作树，先让出一项。
+      assert.equal((await runFacts(page, card)).session, session)
+
+      // 先准备工作树，再从底部补充要求执行。已有两项候选时说明原因，让出一项后继续。
+      await click('关闭详情')
+      await create('补充后停止')
+      await click('准备独占工作树')
+      await page.locator('#toast', { hasText: '保留工作树的任务已满' }).waitFor()
+      await click('关闭详情')
+      await openTask(page, '核对断线')
       await click('取消此候选')
       await tag('已中止').waitFor()
-    }
-    // 官方客户端自己的限制照实显示，不提供放行按钮，也不妨碍执行。
-    await click('关闭详情')
-    await page.fill('#text', '平台限制')
-    await click('创建任务')
-    await openTask(page, '平台限制')
-    await click('列为待办')
-    await choose(/单卡执行模型/, 'tools')
-    await click('开始执行')
-    await named('取消此候选').waitFor()
-    await card.getByText(/^平台限制 · Claude · Claude 仍加载了外部工具 组织服务/).waitFor()
-    await fits(page, '#desk[data-pane="card"] .side')
-    assert.equal(git('rev-parse', 'HEAD'), baseline)
-    assert.equal(readMain(), '普通文件')
-  },
-)
+      await click('关闭详情')
+      await openTask(page, '补充后停止')
+      await click('准备独占工作树')
+      await named('取消本次准备').waitFor()
+      await card.getByText(/^执行时长不限，连续 4 小时没有任何进展才会停止。/).waitFor()
+      await click('在底部补充执行要求')
+      await page.getByPlaceholder('输入补充要求，随任务正文发送').waitFor()
+      await page.locator('#text:not([readonly])').waitFor()
+      await page.fill('#text', '只改文档')
+      await page.selectOption('#provider', provider)
+      await page.fill('#model', 'idle')
+      await page.click('#send')
+      await card.getByText('完成', { exact: true }).first().waitFor()
+      // 停止一次生效，已改内容留在工作树。
+      await click('停止执行')
+      await tag('工作树就绪').waitFor()
+      await named('停止执行').waitFor({ state: 'detached' })
+      await named('继续执行').waitFor()
+      assert.equal(await tag('技术失败').count(), 0)
+      const trees = git('worktree', 'list', '--porcelain').match(/^worktree .+$/gm)
+      const kept = trees
+        .map((line) => path.join(line.slice(9), 'task.txt'))
+        .filter((file) => fs.existsSync(file))
+      // 取消的候选和被停止的任务各自保留改动。
+      assert.equal(kept.length, 2)
+      assert.equal(trees.length, 4)
 
-test(
-  '普通窗口在本人仓库上用本机登录的 Claude 执行：绑定、修好测试、断线续接、补充要求和停止',
-  { timeout: 150000 },
-  async (t) => {
-    const { execFileSync } = require('node:child_process')
-    const fs = require('node:fs')
-    const { household, checkRepair } = require('./ordinary.cjs')
-    let app
-    const place = household(t, () => app?.close())
-    const { home, repo, git } = place
-    const support = path.join(home, 'Library/Application Support')
-    // 普通窗口按系统接口定位数据目录。先用同一接口确认它落在临时目录，不符就不启动，不碰本机真实数据。
-    const env = { ...place.env, CFFIXED_USER_HOME: home }
-    const probe = path.join(home, 'probe')
-    fs.writeFileSync(
-      probe + '.m',
-      '#import <Foundation/Foundation.h>\nint main(void) { puts([NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] fileSystemRepresentation]); }\n',
-    )
-    execFileSync('/usr/bin/cc', ['-framework', 'Foundation', '-o', probe, probe + '.m'])
-    const located = execFileSync(probe, { env, encoding: 'utf8' }).trim()
-    assert.equal(fs.realpathSync(located), support, '临时用户目录未生效，未启动普通窗口')
-
-    app = await _electron.launch({
-      executablePath: require('electron'),
-      args: [path.resolve('.')],
-      env,
-      timeout: 14000,
-    })
-    assert.equal(
-      fs.realpathSync(await app.evaluate(({ app }) => app.getPath('userData'))),
-      path.join(support, 'e0-Window'),
-    )
-    const decisions = await watchDialogs(app)
-    await app.evaluate(({ dialog }, repo) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] })
-    }, repo)
-    const page = await app.firstWindow()
-    page.setDefaultTimeout(20000)
-    const click = (name) => page.getByRole('button', { name, exact: true }).click()
-    const named = (name) => page.getByRole('button', { name, exact: true })
-    const card = page.locator('#feed > article:first-child')
-    const tag = (text) => card.locator(':scope > .tag', { hasText: text })
-    const choose = async (model) => {
-      const input = page.getByPlaceholder(/单卡执行模型/)
-      await input.locator('xpath=preceding-sibling::select[1]').selectOption('claude')
-      await input.fill(model)
-    }
-    const create = async (title) => {
-      await page.fill('#text', title)
-      await click('创建任务')
-      await openTask(page, title)
-      await click('列为待办')
-    }
-    await page.getByText('本机服务已连接').waitFor()
-    await narrow(app, page)
-    await page.fill('#name', '本人仓库')
-    await click('创建项目')
-    await taskMode(page)
-
-    // 没有绑定仓库时说明下一步，不提供执行。
-    await create('修复失败的测试')
-    await card.getByText('绑定项目仓库后，可以在这里准备工作树并开始执行。', { exact: true }).waitFor()
-    for (const name of ['开始执行', '准备独占工作树']) assert.equal(await named(name).count(), 0)
-    await click('项目仓库')
-    await click('选择仓库')
-    await page
-      .locator('#repositoryInfo')
-      .getByText('路径 · ' + repo, { exact: true })
-      .waitFor()
-    await page.locator('#repositoryDialog [data-close]').click()
-
-    // 一次点击执行到候选，双击也只登记一次。
-    await choose('repair')
-    await fits(page, '#desk[data-pane="card"] .side')
-    await named('开始执行').dblclick()
-    await named('取消此候选').waitFor()
-    await tag('候选待复核').waitFor()
-    await card.getByText('终稿已提交', { exact: true }).waitFor()
-    for (const text of [/ · \/bin\/sh test\.sh$/, /lib\/add\.sh$/, /lib\/double\.sh$/])
-      await card.locator('section p', { hasText: text }).first().waitFor()
-    await card.getByText(/^候选已保存在独占工作树，项目仓库的分支和文件没有改动。/).waitFor()
-    for (const name of ['开始独立复核', '允许', '批准']) assert.equal(await named(name).count(), 0)
-    await fits(page, '#desk[data-pane="card"] .side')
-    const facts = await runFacts(page, card)
-    assert.equal(facts.model, 'claude · 请求 repair · 实报 repair')
-    assert.match(facts.session, /^会话 · s\d+$/)
-    assert.equal(facts.usage, measured)
-    checkRepair(place, git('rev-parse', facts.range.split(' → ')[1]))
-
-    // 断线归技术失败，重试续接原会话。
-    await click('关闭详情')
-    await create('核对断线')
-    await choose('disconnect')
-    await click('开始执行')
-    await tag('技术失败').waitFor()
-    await counted(page, 0, 1)
-    const { session } = await runFacts(page, card)
-    await click('重试')
-    await named('取消此候选').waitFor()
-    await counted(page, 0, 0)
-    assert.equal((await runFacts(page, card)).session, session)
-
-    // 先准备工作树，再从底部补充要求执行。已有两项候选时说明原因，让出一项后继续。
-    await click('关闭详情')
-    await create('补充后停止')
-    await click('准备独占工作树')
-    await page.locator('#toast', { hasText: '保留工作树的任务已满' }).waitFor()
-    await click('关闭详情')
-    await openTask(page, '核对断线')
-    await click('取消此候选')
-    await tag('已中止').waitFor()
-    await click('关闭详情')
-    await openTask(page, '补充后停止')
-    await click('准备独占工作树')
-    await named('取消本次准备').waitFor()
-    await card.getByText(/^执行时长不限，连续 4 小时没有任何进展才会停止。/).waitFor()
-    await click('在底部补充执行要求')
-    await page.getByPlaceholder('输入补充要求，随任务正文发送').waitFor()
-    await page.locator('#text:not([readonly])').waitFor()
-    await page.fill('#text', '只改文档')
-    await page.selectOption('#provider', 'claude')
-    await page.fill('#model', 'idle')
-    await page.click('#send')
-    await card.getByText('完成', { exact: true }).first().waitFor()
-    // 停止一次生效，已改内容留在工作树。
-    await click('停止执行')
-    await tag('工作树就绪').waitFor()
-    await named('停止执行').waitFor({ state: 'detached' })
-    await named('继续执行').waitFor()
-    assert.equal(await tag('技术失败').count(), 0)
-    const trees = git('worktree', 'list', '--porcelain').match(/^worktree .+$/gm)
-    const kept = trees
-      .map((line) => path.join(line.slice(9), 'task.txt'))
-      .filter((file) => fs.existsSync(file))
-    // 取消的候选和被停止的任务各自保留改动。
-    assert.equal(kept.length, 2)
-    assert.equal(trees.length, 4)
-
-    assert.deepEqual(await decisions(), [])
-    checkRepair(place, git('rev-parse', facts.range.split(' → ')[1]))
-  },
-)
+      assert.deepEqual(await decisions(), [])
+      checkRepair(place, git('rev-parse', facts.range.split(' → ')[1]))
+    },
+  )
 
 // 神经网络使用真实 Electron 窗口，交给桌面验收进程串行运行。
 require('./network.cjs')

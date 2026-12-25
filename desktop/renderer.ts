@@ -807,6 +807,7 @@ function managedReader(target: NonNullable<Task['managed']>) {
           if (e.kind === 'tool') showTool(e)
           // 供应商或系统自己的限制，单独标明来源，不提供放行按钮。
           if (e.kind === 'limit') tools.append(make('p', '平台限制 · ' + e.source + ' · ' + e.text))
+          if (e.kind === 'reconciled') tools.append(make('p', '对账 · ' + e.text))
           if (e.kind === 'delta') body.textContent += e.text ?? ''
           if (e.kind === 'final') body.textContent = e.text ?? ''
           status.textContent =

@@ -570,13 +570,16 @@ fn w2_managed_roundtrip() -> Result<()> {
                 assert_eq!(card["executor"]["model"], case);
                 // 断线后在原卡再点一次即可继续，原因随之清除。
                 b["provider"] = json!(provider);
-                // 断在回执之前没有会话可续，换可用模型重试。断在之后续接原会话。
-                b["model"] = json!(if provider == "codex" { "fixture" } else { "disconnect" });
+                // 两家都回到原会话。Codex 断在回执之前，也已记下会话号。
+                b["model"] = json!("disconnect");
                 submit(&mut app, p, "executeTask", b.clone())?;
                 drain_workers(&mut app)?;
                 let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
                 assert_eq!(card["stage"], "candidate");
                 assert_eq!(card["cause"], V::Null);
+                let now = app.inspect_evidence(p, field(&b, "id", 64)?)?;
+                assert!(proof["session"].is_string());
+                assert_eq!(now[0]["execution"]["session"], proof["session"]);
             }
         }
     }
@@ -691,20 +694,27 @@ fn one_click_start(provider: &str) -> Result<()> {
     Ok(())
 }
 
-// 直接运行时先准备离线的 Claude 登录，再以只含替身的环境重新运行同一项，由那一次真实执行全部断言。
-fn relaunched(name: &str) -> Result<bool> {
-    if accounts::claude::native() {
+// 直接运行时先准备离线的本机登录，再以只含替身的环境重新运行同一项，由那一次真实执行全部断言。
+fn relaunched(name: &str, provider: &str) -> Result<bool> {
+    let mark = format!("E0_TEST_{}_NATIVE", provider.to_uppercase());
+    if env::var(&mark).as_deref() == Ok("1") {
+        assert_eq!(env::var("E0_TEST_PROVIDER")?, provider);
+        // 环境中没有任何 API 密钥。
+        assert!(!env::vars_os().any(|(k, _)| k.to_string_lossy().contains("API_KEY")));
         return Ok(false);
     }
-    sdk_bridge()?;
+    if provider == "claude" {
+        sdk_bridge()?;
+    }
     let place = Temp(test_dir().join(format!("e0-login-{}", id())));
     let (tools, home) = (place.0.join("tools"), place.0.join("home"));
     fs::create_dir_all(&tools)?;
     fs::create_dir(&home)?;
     node(&[
         "-e",
-        "require('./tests/provider.cjs').fixture(process.argv[1],'claude')",
+        "require('./tests/provider.cjs').fixture(process.argv[1],process.argv[2])",
         tools.to_str().ok_or("临时目录无效")?,
+        provider,
     ])?;
     let exe = env::current_exe()?;
     // 协议回归须在沙箱内运行。不在沙箱内时套一层全放行的沙箱，与 protection_failure_stops_before_dispatch 相同。
@@ -722,8 +732,8 @@ fn relaunched(name: &str) -> Result<bool> {
         .env("PATH", &tools)
         .env("HOME", &home)
         .env("TMPDIR", test_dir())
-        .env("E0_TEST_PROVIDER", "claude")
-        .env("E0_TEST_CLAUDE_NATIVE", "1")
+        .env("E0_TEST_PROVIDER", provider)
+        .env(mark, "1")
         .output()?;
     let output = String::from_utf8_lossy(&run.stdout);
     // 名称写错或没有运行时测试程序也会返回成功，须核对确实通过一项、没有跳过。
@@ -739,12 +749,11 @@ fn relaunched(name: &str) -> Result<bool> {
 // 工作树保留，处理后续接原会话。实际模型、会话号和用量可从任务查到，没有报告的保持空缺。
 #[test]
 fn claude_login_quota_and_model_facts() -> Result<()> {
-    if relaunched("claude_login_quota_and_model_facts")? {
+    if relaunched("claude_login_quota_and_model_facts", "claude")? {
         return Ok(());
     }
     protection()?;
     assert!(accounts::claude::native());
-    assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
     let home = PathBuf::from(env::var_os("HOME").ok_or("缺用户目录")?);
     for case in [
         "logout", "moved", "expired", "quota", "overage", "swapped", "dated", "tools", "quiet",
@@ -834,15 +843,190 @@ fn claude_login_quota_and_model_facts() -> Result<()> {
     Ok(())
 }
 
-// 修好会失败的测试需要改两个文件。工具回执按真实顺序登记，与候选差异一致，全程不等待许可。
+// 使用本机 Codex CLI 的登录，与 Claude 同一标准。用户自己的配置默认只读，不影响执行，也不被改动。
+// 停止、登录、额度、断流和启动失败各有原因。继续时先对账，不自动重发。
 #[test]
-fn claude_repairs_failing_test() -> Result<()> {
-    if relaunched("claude_repairs_failing_test")? {
+fn codex_login_quota_and_disconnect_facts() -> Result<()> {
+    if relaunched("codex_login_quota_and_disconnect_facts", "codex")? {
         return Ok(());
     }
+    use accounts::dispatch;
     protection()?;
-    assert!(accounts::claude::native());
-    assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
+    let home = PathBuf::from(env::var_os("HOME").ok_or("缺用户目录")?);
+    fs::create_dir_all(home.join(".codex"))?;
+    let config = home.join(".codex/config.toml");
+    fs::write(&config, "sandbox_mode = \"read-only\"\n")?;
+    for case in [
+        "dated", "renewed", "tools", "quiet", "retry", "logout", "keyed", "moved", "expired",
+        "quota", "overage", "cut", "stream", "disconnect", "vanish", "startup", "refused", "offline",
+        "swapped",
+    ] {
+        eprintln!("Codex 登录 {case}");
+        let tmp = Temp(test_dir().join(id()));
+        fs::create_dir(&tmp.0)?;
+        assert!(dispatch::uses_cli(&tmp.0));
+        let repo = repository()?;
+        let mut app = App::open(tmp.0.clone())?;
+        let project = call(&mut app, "global", "project", json!({"name":"登录"}))?;
+        let p = field(&project, "id", 64)?;
+        submit(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+        let mut b = ordinary(&mut app, p)?;
+        submit(&mut app, p, "prepareTask", b.clone())?;
+        drain_workers(&mut app)?;
+        b["attempt"] = json!(jobs(&app.db)?[0].a);
+        b["provider"] = json!("codex");
+        b["model"] = json!(case);
+        if case == "refused" {
+            fs::write(home.join("refused"), "")?;
+        }
+        submit(&mut app, p, "executeTask", b.clone())?;
+        drain_workers(&mut app)?;
+        let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+        let detail = field(&card, "detail", 2000)?.to_owned();
+        let proof = app.inspect_evidence(p, field(&b, "id", 64)?)?[0]["execution"].clone();
+        let state = |app: &App| -> Result<String> {
+            Ok(app.db.query_row(
+                "select state from turn order by rowid desc limit 1",
+                [],
+                |r| r.get(0),
+            )?)
+        };
+        let said = |app: &App, text: &str| -> Result<bool> {
+            Ok(app
+                .db
+                .prepare("select 1 from activity where instr(summary,?)>0")?
+                .exists([text])?)
+        };
+        let measured = json!({"input":40,"cached":10,"created":null,"output":6,"total":46,"usd":null});
+        // 全程没有出现等待本人许可的记录。
+        assert_eq!(count(&app.db, "select count(*) from decision"), 0);
+        assert_eq!(count(&app.db, "select count(*) from process where state<>'exited'"), 0);
+        if matches!(case, "dated" | "renewed" | "tools" | "quiet" | "retry") {
+            // 正好用完额度但已经答完，或等到额度窗口重置后继续的一轮，照常得到候选。
+            assert_eq!(card["stage"], "candidate", "{case} {detail}");
+            assert_eq!(proof["actual"], case);
+            if case == "renewed" {
+                assert_eq!(proof["usage"]["total"], 138);
+                assert_eq!(count(&app.db, "select count(*) from turn"), 1);
+            } else {
+                assert_eq!(proof["usage"], measured);
+            }
+            match case {
+                "tools" => assert!(said(&app, "平台限制 · Codex · Codex 自行拒绝了")?),
+                "quiet" => assert!(said(&app, "仍在运行 commandExecution · sleep 5 · 已")?),
+                "retry" => assert!(said(&app, "Codex 连接中断，正在自行重试 · stream disconnected")?),
+                _ => {}
+            }
+            continue;
+        }
+        assert_eq!(card["stage"], "workspace", "{case} {detail}");
+        assert_eq!(count(&app.db, "select count(*) from candidate"), 0);
+        let (reason, kind, turn) = match case {
+            "logout" | "keyed" | "moved" | "expired" => (dispatch::RELOGIN, cause::LOGIN, "reconciling"),
+            "quota" | "overage" => (dispatch::SPENT, cause::RESOURCE, "reconciling"),
+            "cut" | "stream" => (dispatch::CUT, cause::TECHNICAL, "reconciling"),
+            // 发出后没有等到回执，不能确认对方是否收到。
+            "disconnect" | "vanish" => (dispatch::LOST, cause::TECHNICAL, "unknown"),
+            // 正文没有离开本机。
+            "startup" | "refused" => (dispatch::UNSTARTED, cause::TECHNICAL, "cancelled"),
+            "offline" => (dispatch::UNVERIFIED, cause::TECHNICAL, "cancelled"),
+            _ => (
+                "Codex 实际使用了 other，与请求的 swapped 不同",
+                cause::TECHNICAL,
+                "reconciling",
+            ),
+        };
+        assert!(detail.contains(reason), "{case} {detail}");
+        assert_eq!(card["cause"], kind, "{case} {detail}");
+        assert_eq!(state(&app)?, turn, "{case}");
+        assert_eq!(
+            detail.contains("预计恢复时间"),
+            kind == cause::RESOURCE,
+            "{detail}"
+        );
+        assert_eq!(proof["session"].is_null(), turn == "cancelled", "{case} {proof}");
+        // 接收后中断的回合照实登记已用量，付费的一次也计入。
+        if turn == "reconciling" {
+            let mut used = measured.clone();
+            if case == "overage" {
+                used = json!({"input":80,"cached":20,"created":null,"output":12,"total":92,"usd":null});
+            }
+            assert_eq!(proof["usage"], used, "{case}");
+            assert_eq!(proof["actual"], if case == "swapped" { "other" } else { case });
+        } else {
+            assert_eq!(proof["usage"], V::Null, "{case}");
+            assert_eq!(proof["actual"], V::Null, "{case}");
+        }
+        // 不自动重发：服务继续运行也没有新的回合。
+        let turns = count(&app.db, "select count(*) from turn");
+        for _ in 0..5 {
+            app.tick()?;
+        }
+        assert_eq!(count(&app.db, "select count(*) from turn"), turns);
+        if matches!(case, "swapped" | "offline") {
+            continue;
+        }
+        let file = tmp.0.join(field(&b, "attempt", 64)?).join("worker/task.txt");
+        assert_eq!(
+            fs::read_to_string(&file)?.contains("受管候选"),
+            turn == "reconciling",
+            "{case}"
+        );
+        if matches!(case, "logout" | "keyed") {
+            // 退出登录或改用 API Key 登录后不发送，提示登录，也不改用密钥。
+            submit(&mut app, p, "executeTask", b.clone())?;
+            drain_workers(&mut app)?;
+            let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+            assert_eq!(card["cause"], cause::LOGIN, "{case} {card}");
+            assert!(field(&card, "detail", 2000)?.contains(dispatch::CLI_LOGIN), "{card}");
+            assert_eq!(state(&app)?, "cancelled");
+        }
+        for flag in ["revoked", "keyed", "changed", "refused"] {
+            let _ = fs::remove_file(home.join(flag));
+        }
+        submit(&mut app, p, "executeTask", b.clone())?;
+        drain_workers(&mut app)?;
+        let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+        assert_eq!(card["stage"], "candidate", "{case} {card}");
+        let again = app.inspect_evidence(p, field(&b, "id", 64)?)?[0]["execution"].clone();
+        // 续接的用量只算本轮，不重复计入之前的部分。
+        assert_eq!(again["usage"], measured, "{case}");
+        let told = match case {
+            "startup" | "refused" => None,
+            // 对方没有收到过，会话也就不存在，在原工作树新开。
+            "vanish" => Some("对账 · Codex 无法打开原会话，已在原工作树新开会话 · no rollout found"),
+            "expired" | "quota" | "stream" => {
+                Some("对账 · Codex 记录上一轮没有完成（failed），已续接原会话")
+            }
+            _ => Some("对账 · Codex 记录上一轮没有完成（interrupted），已续接原会话"),
+        };
+        assert_eq!(said(&app, "对账 · ")?, told.is_some(), "{case}");
+        if let Some(told) = told {
+            assert!(said(&app, told)?, "{case}");
+            assert_eq!(again["session"] == proof["session"], case != "vanish", "{case}");
+        }
+    }
+    assert_eq!(fs::read_to_string(&config)?, "sandbox_mode = \"read-only\"\n");
+    Ok(())
+}
+
+#[test]
+fn claude_repairs_failing_test() -> Result<()> {
+    if relaunched("claude_repairs_failing_test", "claude")? {
+        return Ok(());
+    }
+    repairs_failing_test("claude")
+}
+#[test]
+fn codex_repairs_failing_test() -> Result<()> {
+    if relaunched("codex_repairs_failing_test", "codex")? {
+        return Ok(());
+    }
+    repairs_failing_test("codex")
+}
+// 两家同一项任务。修好会失败的测试需要改两个文件，工具回执按真实顺序登记，与候选差异一致，全程不等待许可。
+fn repairs_failing_test(provider: &str) -> Result<()> {
+    protection()?;
     let tmp = Temp(test_dir().join(id()));
     fs::create_dir(&tmp.0)?;
     let repo = repository()?;
@@ -865,7 +1049,7 @@ fn claude_repairs_failing_test() -> Result<()> {
     let p = field(&project, "id", 64)?;
     submit(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
     let mut b = ordinary(&mut app, p)?;
-    for (key, value) in [("provider", "claude"), ("model", "repair")] {
+    for (key, value) in [("provider", provider), ("model", "repair")] {
         b[key] = json!(value);
     }
     b["execute"] = json!(true);

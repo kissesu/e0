@@ -388,6 +388,8 @@ impl App {
                         .to_owned(),
                 )
             }
+            // 执行在发送之前由执行线程读取本机登录，见 dispatch::attach。
+            Some("codex") if accounts::dispatch::uses_cli(&self.root) => None,
             Some("codex") => accounts::dispatch::pin(&self.root),
             _ => None,
         };

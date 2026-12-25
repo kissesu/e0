@@ -77,7 +77,7 @@ pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
         &scope
     };
     let mut prompt = format!("任务：{title}\n范围：{shown}\n验收：{acceptance}");
-    if accepted(db, a)?.is_some() {
+    if handed(db, a)?.is_some() {
         prompt.push_str("\n上次执行中断，工作树保留了当时的改动。先核对现状，再继续完成。");
     }
     prompt.push_str(&brief(
@@ -103,17 +103,37 @@ pub fn plan(db: &Db, p: &str, b: &V) -> Result<V> {
     )
 }
 
-// 最近一次被供应商接收的回合。有记录时工作树可能留有改动。
+struct Last {
+    provider: String,
+    model: String,
+    thread: Option<String>,
+    // 最近一次有接收回执的回合。最后一轮没有等到回执时，这里是更早的一轮。
+    turn: Option<String>,
+    lost: bool,
+}
+// 最近一次交给供应商的回合。已接收，或已发往某个会话却没有等到回执，工作树都可能留有改动。
 // 其他流的分片不是 JSON，先按流筛选再取字段。
-fn accepted(db: &Db, attempt: &str) -> Result<Option<(String, String, Option<String>)>> {
+fn handed(db: &Db, attempt: &str) -> Result<Option<Last>> {
     Ok(db
         .query_row(
-            "select b.provider,b.requested,json_extract(c.content_ref,'$.thread')
+            "with sent as (select b.provider,b.requested,c.rowid n,json_extract(c.content_ref,'$.kind') kind,
+              json_extract(c.content_ref,'$.thread') thread,json_extract(c.content_ref,'$.turn') turn
              from session s join model b using(binding_id) join turn t using(session_id) join chunk c using(turn_id)
-             where s.attempt_id=? and case when c.stream_id='facts' then json_extract(c.content_ref,'$.kind') end='accepted'
-             order by c.rowid desc limit 1",
+             where s.attempt_id=? and case when c.stream_id='facts' then json_extract(c.content_ref,'$.kind')='accepted'
+              or json_extract(c.content_ref,'$.kind')='unknown' and json_extract(c.content_ref,'$.thread') is not null end)
+             select provider,requested,thread,
+              (select x.turn from sent x where x.kind='accepted' and x.thread is sent.thread order by x.n desc limit 1),
+              kind='unknown' from sent order by n desc limit 1",
             [attempt],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok(Last {
+                    provider: r.get(0)?,
+                    model: r.get(1)?,
+                    thread: r.get(2)?,
+                    turn: r.get(3)?,
+                    lost: r.get(4)?,
+                })
+            },
         )
         .optional()?)
 }
@@ -287,7 +307,7 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     // 续接时保留上次的改动和提交，首次执行必须从干净基线开始。
     let provider = field(&v, "provider", 20)?;
     let model = field(&v, "model", 120)?;
-    let last = accepted(&db, &j.a)?;
+    let last = handed(&db, &j.a)?;
     if last.is_some() {
         git(&worker, &["merge-base", "--is-ancestor", &j.base, "HEAD"])?;
     } else if git(&worker, &["rev-parse", "HEAD"])? != j.base {
@@ -296,12 +316,14 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
         workspace::repository::Quiet::new(&worker)?.clean()?;
     }
     // 换了供应商或模型时从新会话开始，工作树保持不变。
-    let resume = last
-        .filter(|v| v.0 == provider && v.1 == model)
-        .and_then(|v| v.2);
+    let last = last.filter(|v| v.provider == provider && v.model == model);
     let turn = ManagedTurn {
         root,
-        resume: resume.as_deref(),
+        resume: last.as_ref().and_then(|v| v.thread.as_deref()),
+        prior: provider::Prior {
+            turn: last.as_ref().and_then(|v| v.turn.as_deref()),
+            lost: last.as_ref().is_some_and(|v| v.lost),
+        },
         project: &j.p,
         session: field(&v, "session", 64)?,
         message: field(&v, "message", 64)?,

@@ -17,9 +17,13 @@ pub const LIMIT: &str =
 pub const RELOGIN: &str = "Claude 登录已失效、已退出或已更换账号，本次执行已停止，工作树已保留。请在本机 Claude Code 重新登录，再回到原任务继续。不会改用 API Key";
 pub const SPENT: &str = "Claude 订阅额度已用尽或受到限流，本次执行已停止，工作树已保留。请等额度恢复后回到原任务继续。不会改用 API Key 或额外付费用量";
 pub(crate) fn spent(reset: Option<i64>) -> String {
+    until(SPENT, reset)
+}
+// 两家共用。只写仍在将来的恢复时间。
+pub(super) fn until(text: &str, reset: Option<i64>) -> String {
     match reset.filter(|n| *n > now()) {
-        Some(n) => format!("{SPENT}。预计恢复时间 {}", clock(n)),
-        None => SPENT.into(),
+        Some(n) => format!("{text}。预计恢复时间 {}", clock(n)),
+        None => text.into(),
     }
 }
 // 本机时区的月、日、时、分。
@@ -133,34 +137,43 @@ pub(super) fn standing(account: &str) -> Option<bool> {
     Some(status["login"] == true && status["binding"].as_str() == account.get(..12))
 }
 
-// 执行可能持续数小时。另开线程定期核对登录，不阻塞回合。连续两次都明确不符才算退出或换号。
+// 两家共用。执行可能持续数小时，另开线程定期核对登录，不阻塞回合。连续两次都明确不符才算退出或换号。
 pub struct Watch {
+    reason: &'static str,
     lost: Arc<AtomicBool>,
     _stop: mpsc::Sender<()>,
 }
 impl Watch {
-    pub(super) fn start(account: String) -> Self {
-        let every = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+    pub(super) fn start(
+        seconds: u64,
+        reason: &'static str,
+        standing: impl Fn() -> Option<bool> + Send + 'static,
+    ) -> Self {
+        let every = Duration::from_secs(if cfg!(test) { 1 } else { seconds });
         let lost = Arc::<AtomicBool>::default();
         let (stop, ended) = mpsc::channel::<()>();
         let flag = lost.clone();
         thread::spawn(move || {
             let wait = |time| ended.recv_timeout(time) == Err(mpsc::RecvTimeoutError::Timeout);
             while wait(every) {
-                if standing(&account) == Some(false)
+                if standing() == Some(false)
                     && wait(Duration::from_secs(1))
-                    && standing(&account) == Some(false)
+                    && standing() == Some(false)
                 {
                     flag.store(true, Ordering::Release);
                     return;
                 }
             }
         });
-        Self { lost, _stop: stop }
+        Self {
+            reason,
+            lost,
+            _stop: stop,
+        }
     }
     pub fn check(&self) -> Result<()> {
         if self.lost.load(Ordering::Acquire) {
-            return Err(RELOGIN.into());
+            return Err(self.reason.into());
         }
         Ok(())
     }

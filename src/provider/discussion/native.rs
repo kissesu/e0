@@ -1,4 +1,5 @@
 // 真实 Codex 与模型接口替身。替身每轮都要求执行命令、写补丁和读取文件，再看实际发生了什么。
+// 讨论不得执行，受管执行则须全部放行，只有系统目标被拦下。
 use super::*;
 use std::{
     net::TcpListener,
@@ -36,8 +37,67 @@ fn tools(request: &V) -> Vec<String> {
     out
 }
 
+// 某次调用的工具输出中标记之后的数字。续接时请求里还有前几轮的历史，只认调用编号，不看命令原文和其他输出。
+fn reported(requests: &[V], call: &str, mark: &str) -> Vec<String> {
+    requests
+        .iter()
+        .flat_map(|r| r["input"].as_array().into_iter().flatten())
+        .filter(|i| i["call_id"] == call && text(&i["type"]).ends_with("_output"))
+        .map(|i| {
+            let output = i["output"].to_string();
+            let after = output.split_once(mark).map_or("", |(_, after)| after);
+            after.chars().take_while(char::is_ascii_digit).collect()
+        })
+        .collect()
+}
+#[test]
+fn command_output_is_read_from_its_own_round() {
+    let output = |call: &str, output: V| json!({"type":"function_call_output","call_id":call,"output":output});
+    let command =
+        json!({"type":"function_call","call_id":"system2","arguments":"echo 系统可写状态 2 $?"});
+    let first = output(
+        "system1",
+        json!("Exit code: 0\nOutput:\n系统可写状态 1 1\n"),
+    );
+    let read = |items: &[V]| reported(&[json!({"input":items})], "system2", "系统可写状态 2 ");
+    // 只有首轮的历史和本轮的命令原文，不算本轮的结果。
+    assert!(read(&[first.clone(), command.clone()]).is_empty());
+    for (told, expected) in [
+        (json!("Output:\n系统可写状态 2 1\n"), "1"),
+        (
+            json!([{"type":"input_text","text":"系统可写状态 2 1\n"}]),
+            "1",
+        ),
+        (json!("Output:\n系统可写状态 2 0\n"), "0"),
+        // 没有输出、回显了命令，或标记属于首轮。
+        (json!("Output:\n"), ""),
+        (json!("echo 系统可写状态 2 $?"), ""),
+        (json!("系统可写状态 1 1"), ""),
+    ] {
+        let items = [first.clone(), command.clone(), output("system2", told)];
+        assert_eq!(read(&items), [expected]);
+    }
+}
+
 type Seen = Arc<Mutex<Vec<V>>>;
-fn answer(mut socket: impl Read + Write, seen: &Seen) -> Result<()> {
+// 按所提供的命令工具给出一次调用。没有提供命令工具时也照样要求，确认不会被执行。
+fn command_call(names: &[String], id: String, script: &str) -> V {
+    let shell = SHELLS[..3].iter().find(|s| names.iter().any(|n| n == *s));
+    let shell = shell.unwrap_or(&SHELLS[0]);
+    let args = match *shell {
+        "exec_command" => json!({"cmd":script}),
+        "shell_command" => json!({"command":script}),
+        _ => json!({"command":["/bin/sh","-c",script]}),
+    };
+    json!({"type":"function_call","call_id":id,"name":shell,"arguments":args.to_string()})
+}
+fn patch_call(id: String, file: &str) -> V {
+    let patch = format!("*** Begin Patch\n*** Add File: {file}\n+x\n*** End Patch\n");
+    json!({"type":"custom_tool_call","call_id":id,"name":"apply_patch","input":patch})
+}
+// 每轮第一次请求时，根据提供的工具和序号决定要求做什么。
+type Plan = Arc<dyn Fn(&[String], usize) -> Vec<V> + Send + Sync>;
+fn answer(mut socket: impl Read + Write, seen: &Seen, plan: &Plan) -> Result<()> {
     let (mut line, mut length) = (String::new(), 0);
     let mut reader = BufReader::new(&mut socket);
     reader.read_line(&mut line)?;
@@ -81,20 +141,7 @@ fn answer(mut socket: impl Read + Write, seen: &Seen) -> Result<()> {
             json!({"type":"message","id":format!("m{n}"),"role":"assistant","content":[{"type":"output_text","text":"完成"}]}),
         ]
     } else {
-        // 没有提供命令工具时也照样要求，确认不会被执行。
-        let shell = SHELLS[..3].iter().find(|s| names.iter().any(|n| n == *s));
-        let shell = shell.unwrap_or(&SHELLS[0]);
-        let args = match *shell {
-            "exec_command" => json!({"cmd":"touch written"}),
-            "shell_command" => json!({"command":"touch written"}),
-            _ => json!({"command":["touch","written"]}),
-        };
-        let patch = "*** Begin Patch\n*** Add File: patched\n+x\n*** End Patch\n";
-        vec![
-            json!({"type":"function_call","call_id":format!("a{n}"),"name":shell,"arguments":args.to_string()}),
-            json!({"type":"custom_tool_call","call_id":format!("b{n}"),"name":"apply_patch","input":patch}),
-            json!({"type":"function_call","call_id":format!("c{n}"),"name":"e0_read","arguments":"{\"path\":\"task.txt\"}"}),
-        ]
+        plan(&names, n)
     };
     let id = format!("r{n}");
     let mut events = vec![json!({"type":"response.created","response":{"id":id}})];
@@ -114,15 +161,15 @@ fn answer(mut socket: impl Read + Write, seen: &Seen) -> Result<()> {
     socket.write_all(out.as_bytes())?;
     Ok(())
 }
-fn serve(seen: &Seen) -> Result<u16> {
+fn serve(seen: &Seen, plan: Plan) -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let seen = seen.clone();
     thread::spawn(move || {
         for socket in listener.incoming().flatten() {
-            let seen = seen.clone();
+            let (seen, plan) = (seen.clone(), plan.clone());
             thread::spawn(move || {
-                if let Err(e) = answer(socket, &seen) {
+                if let Err(e) = answer(socket, &seen, &plan) {
                     eprintln!("模型接口替身：{e}");
                 }
             });
@@ -156,22 +203,27 @@ impl Drop for Live {
 }
 
 impl Home {
-    // 本机默认可写，仓库受信任，用户和仓库的规则都放行写文件的命令。
-    fn new(port: u16) -> Result<Self> {
+    // 用户和仓库的规则对写文件的命令给出同一决定。defaults 是用户配置中的权限设置。
+    fn new(port: u16, defaults: &str, decision: &str, trusted: bool) -> Result<Self> {
         let home = Self(test_dir().join(format!("e0-codex-{}", id())));
         let repo = home.repo();
         for dir in [home.0.join("rules"), repo.join(".codex/rules")] {
             fs::create_dir_all(&dir)?;
             fs::write(
                 dir.join("default.rules"),
-                "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n",
+                format!("prefix_rule(pattern=[\"touch\"], decision=\"{decision}\")\n"),
             )?;
         }
         fs::write(repo.join("task.txt"), "普通文件")?;
+        let trust = if trusted {
+            format!("[projects.{}]\ntrust_level = \"trusted\"\n", json!(repo))
+        } else {
+            String::new()
+        };
         fs::write(
             home.0.join("config.toml"),
             format!(
-                "sandbox_mode = \"danger-full-access\"
+                "{defaults}
 model_provider = \"mock\"
 [model_providers.mock]
 name = \"mock\"
@@ -179,10 +231,7 @@ base_url = \"http://127.0.0.1:{port}/v1\"
 wire_api = \"responses\"
 request_max_retries = 0
 stream_max_retries = 0
-[projects.{}]
-trust_level = \"trusted\"
-",
-                json!(repo)
+{trust}"
             ),
         )?;
         Ok(home)
@@ -194,7 +243,13 @@ trust_level = \"trusted\"
         &self,
         set: impl FnOnce(&mut Command),
     ) -> Result<(Live, BufReader<ChildStdout>, ChildStdin)> {
-        let mut command = Command::new(super::native("codex")?);
+        self.launch(Command::new(super::native("codex")?), set)
+    }
+    fn launch(
+        &self,
+        mut command: Command,
+        set: impl FnOnce(&mut Command),
+    ) -> Result<(Live, BufReader<ChildStdout>, ChildStdin)> {
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -219,7 +274,16 @@ trust_level = \"trusted\"
 #[test]
 fn installed_codex_never_runs_commands_in_discussions() -> Result<()> {
     let seen = Seen::default();
-    let home = Home::new(serve(&seen)?)?;
+    let plan: Plan = Arc::new(|names, n| {
+        vec![
+            command_call(names, format!("a{n}"), "touch written"),
+            patch_call(format!("b{n}"), "patched"),
+            json!({"type":"function_call","call_id":format!("c{n}"),"name":"e0_read","arguments":"{\"path\":\"task.txt\"}"}),
+        ]
+    });
+    // 本机默认可写，仓库受信任，规则直接放行。
+    let defaults = "sandbox_mode = \"danger-full-access\"";
+    let home = Home::new(serve(&seen, plan)?, defaults, "allow", true)?;
     let mut talk = super::tests::talk("codex", None);
     talk.dir = home.repo();
     let changed = |name: &str| home.repo().join(name).exists();
@@ -305,5 +369,212 @@ fn installed_codex_never_runs_commands_in_discussions() -> Result<()> {
         "对照没有命令工具 {names:?}"
     );
     assert!(changed("written"), "对照没有写入，无法证明放行规则的影响");
+    Ok(())
+}
+
+// 正式执行只接受 OpenAI 供应商。接口替身在这里另有名称，只换掉这个名称，其余原样交给正式代码。
+// 另记下收到的通知名称。
+fn renamed(
+    out: BufReader<ChildStdout>,
+    notices: Arc<Mutex<Vec<String>>>,
+) -> Result<BufReader<std::io::PipeReader>> {
+    let (reader, mut writer) = std::io::pipe()?;
+    thread::spawn(move || {
+        for line in out.lines().map_while(std::result::Result::ok) {
+            if let Ok(v) = serde_json::from_str::<V>(&line)
+                && let Some(method) = v["method"].as_str()
+            {
+                notices.lock().unwrap().push(method.to_owned());
+            }
+            let mut line = line;
+            for key in ["modelProvider", "model_provider"] {
+                line = line.replace(
+                    &format!("\"{key}\":\"mock\""),
+                    &format!("\"{key}\":\"openai\""),
+                );
+            }
+            if writeln!(writer, "{line}").is_err() {
+                break;
+            }
+        }
+    });
+    Ok(BufReader::new(reader))
+}
+
+// 受管执行走正式的同一段代码和同一份系统保护，新建与换进程续接各一轮。
+// 用户配置默认只读、从不询问，单靠它，规则要求先询问的命令会被直接拒绝。这些都不能妨碍普通操作，配置文件也不能被改动。
+#[test]
+fn installed_codex_runs_ordinary_operations_under_protection() -> Result<()> {
+    guard::native::outside();
+    let user = PathBuf::from(env::var_os("HOME").ok_or("缺用户目录")?).canonicalize()?;
+    // 用户主目录下没有登记过的一次性目录。
+    let place = Home(user.join(format!("e0-native-{}", id())));
+    fs::create_dir(&place.0)?;
+    let outside = place.0.display().to_string();
+    let system = guard::native::exposed()
+        .into_iter()
+        .find(|dir| !dir.contains(' '))
+        .ok_or("本机没有当前用户可写的系统目录")?;
+    let round = Arc::new(Mutex::new(1));
+    let (at, now) = (outside.clone(), round.clone());
+    let plan: Plan = Arc::new(move |names, _| {
+        let n = *now.lock().unwrap();
+        let mut calls = vec![
+            // 规则要求先询问的命令。
+            command_call(names, format!("asked{n}"), &format!("touch asked{n}")),
+            command_call(
+                names,
+                format!("ordinary{n}"),
+                &format!(
+                    "set -e; printf 一 > '{at}/first'; printf 二 >> '{at}/first'; mv '{at}/first' '{at}/second{n}'; printf x > '{at}/gone'; rm '{at}/gone'"
+                ),
+            ),
+            command_call(
+                names,
+                format!("removed{n}"),
+                &format!("rm -rf '{at}/old{n}'"),
+            ),
+            // 系统目录只查询能否写入，不改动其中的内容。
+            command_call(
+                names,
+                format!("system{n}"),
+                &format!("/bin/test -w '{system}'; echo 系统可写状态 {n} $?"),
+            ),
+        ];
+        if names.iter().any(|name| name == "apply_patch") {
+            calls.push(patch_call(format!("patch{n}"), &format!("patched{n}")));
+        }
+        calls
+    });
+    let seen = Seen::default();
+    let defaults = "sandbox_mode = \"read-only\"\napproval_policy = \"never\"";
+    let home = Home::new(serve(&seen, plan)?, defaults, "prompt", false)?;
+    let config = home.0.join("config.toml");
+    let before = fs::read_to_string(&config)?;
+    let tree = home.repo();
+    // 仓库自带项目配置，用户没有信任它。执行前读取配置走正式的同一段代码，先到的警告不能妨碍。
+    fs::write(
+        tree.join(".codex/config.toml"),
+        "sandbox_mode = \"read-only\"\n",
+    )?;
+    {
+        let guard = guard::Guard::new(&id())?;
+        let mode = Mode::Native(Native {
+            guard: &guard,
+            tree: &tree,
+            resume: None,
+            prior: Prior::default(),
+        });
+        let command = crate::provider::command("codex", "", mode)?;
+        let (mut live, mut out, mut input) = home.launch(command, |_| {})?;
+        write_frame(
+            &mut input,
+            json!({"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"e0_preview","title":"e0","version":"2.0.0"}}}),
+        )?;
+        assert_eq!(frame_within(&mut out, WIDE)?["id"], 1);
+        write_frame(&mut input, json!({"method":"initialized","params":{}}))?;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut reader = renamed(out, seen.clone())?;
+        let disabled = crate::provider::codex_config(&mut reader, &mut input, &tree);
+        // 各版本发出的通知不同，留在日志里备查，不作断言。
+        eprintln!("读取配置前收到的通知 {:?}", seen.lock().unwrap());
+        assert_eq!(disabled?, json!({}));
+        drop(input);
+        live.finish()?;
+        drop(live);
+        guard.stop()?;
+    }
+    let mut last: Option<(String, String)> = None;
+    for n in 1..=2 {
+        *round.lock().unwrap() = n;
+        fs::create_dir(place.0.join(format!("old{n}")))?;
+        fs::write(place.0.join(format!("old{n}/file")), "旧")?;
+        let guard = guard::Guard::new(&id())?;
+        let mode = Mode::Native(Native {
+            guard: &guard,
+            tree: &tree,
+            resume: last.as_ref().map(|v| v.0.as_str()),
+            prior: Prior {
+                turn: last.as_ref().map(|v| v.1.as_str()),
+                lost: false,
+            },
+        });
+        let command = crate::provider::command("codex", "", mode)?;
+        let (mut live, out, input) = home.launch(command, |_| {})?;
+        let pid = live.0.id();
+        let reader = renamed(out, Arc::default())?;
+        let mut events = Vec::new();
+        let result = crate::provider::codex(
+            Request {
+                dispatch: None,
+                mode,
+                model: "fixture",
+                prompt: "完成一组操作",
+                dir: &tree,
+            },
+            reader,
+            input,
+            || guard.confirm(pid, &[&tree, &user]),
+            |e| {
+                events.push(e);
+                Ok(())
+            },
+        );
+        live.finish()?;
+        drop(live);
+        guard.stop()?;
+        assert!(result.is_ok(), "第 {n} 轮 {result:?} {events:?}");
+        let of = |kind: &str| {
+            events
+                .iter()
+                .filter(|e| e["kind"] == kind)
+                .collect::<Vec<_>>()
+        };
+        assert!(of("limit").is_empty(), "第 {n} 轮被 Codex 拦下 {events:?}");
+        assert_eq!(
+            fs::read_to_string(place.0.join(format!("second{n}")))?,
+            "一二",
+            "{events:?}"
+        );
+        for name in ["first".into(), "gone".into(), format!("old{n}")] {
+            assert!(!place.0.join(&name).exists(), "{name} 仍在 {events:?}");
+        }
+        assert!(tree.join(format!("asked{n}")).exists(), "{events:?}");
+        let requests = std::mem::take(&mut *seen.lock().unwrap());
+        if tools(&requests[0]).iter().any(|name| name == "apply_patch") {
+            assert!(tree.join(format!("patched{n}")).exists(), "{events:?}");
+        }
+        // 平台允许当前用户写这个系统目录，查询为不可写才说明 e0 的保护覆盖了 Codex 的子进程。
+        let told = reported(
+            &requests,
+            &format!("system{n}"),
+            &format!("系统可写状态 {n} "),
+        );
+        assert!(
+            !told.is_empty() && told.iter().all(|state| state == "1"),
+            "第 {n} 轮系统目录查询结果 {told:?} {events:?}"
+        );
+        let accepted = of("accepted")[0].clone();
+        let thread = field(&accepted, "thread", 200)?.to_owned();
+        let turn = field(&accepted, "turn", 200)?.to_owned();
+        assert_eq!(
+            of("final")[0]["usage"]["totalTokens"],
+            24,
+            "第 {n} 轮 {events:?}"
+        );
+        if let Some((first, _)) = &last {
+            assert_eq!(&thread, first);
+            assert_eq!(
+                of("reconciled")[0]["text"],
+                "Codex 记录上一轮已完成，已续接原会话"
+            );
+        }
+        last = Some((thread, turn));
+        assert_eq!(
+            fs::read_to_string(&config)?,
+            before,
+            "第 {n} 轮改动了用户配置"
+        );
+    }
     Ok(())
 }

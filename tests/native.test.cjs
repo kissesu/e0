@@ -32,11 +32,12 @@ test('原生验收拒绝空跑、漏测、失败、跳过、重复、同名用�
   ])
     assert.throws(() => suite.checkRust(bad, names), assert.AssertionError)
 
+  const n = suite.services.length
   const tap = (results, counts) => ({
     status: 0,
     stdout:
-      results.map((r, n) => r.replace('#', n + 1) + '\n').join('') +
-      Object.entries({ tests: 3, pass: 3, fail: 0, cancelled: 0, skipped: 0, todo: 0, ...counts })
+      results.map((r, i) => r.replace('#', i + 1) + '\n').join('') +
+      Object.entries({ tests: n, pass: n, fail: 0, cancelled: 0, skipped: 0, todo: 0, ...counts })
         .map(([k, v]) => `# ${k} ${v}\n`)
         .join(''),
   })
@@ -45,9 +46,9 @@ test('原生验收拒绝空跑、漏测、失败、跳过、重复、同名用�
   suite.checkTap(tap(every), suite.services)
   for (const bad of [
     tap([], { tests: 0, pass: 0 }),
-    tap(others, { tests: 2, pass: 2 }),
-    tap([first + ' # SKIP', ...others], { pass: 2, skipped: 1 }),
-    tap(['not ' + first, ...others], { pass: 2, fail: 1 }),
+    tap(others, { tests: n - 1, pass: n - 1 }),
+    tap([first + ' # SKIP', ...others], { pass: n - 1, skipped: 1 }),
+    tap(['not ' + first, ...others], { pass: n - 1, fail: 1 }),
     tap(every, { cancelled: 1 }),
     { ...tap(every), status: 1 },
   ])
@@ -63,6 +64,7 @@ test('原生套件可编译且清单完整，在已有沙箱内误启动时逐�
   // 对照组不需要保护，这里真实运行，确认每个样本动作都有效。
   const control = suite.run(file, [suite.control], env, 120000)
   suite.checkRust(control, [suite.control])
+  suite.checkRust(suite.run(file, [suite.parsing], env, 120000), [suite.parsing])
 
   // 逐项单独启动。每项都要给出原因并以失败退出，不能空跑或算作通过。
   for (const name of [...suite.protection, suite.checks[0], suite.rounds]) {

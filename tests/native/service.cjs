@@ -6,4 +6,5 @@ const { services } = require('./suite.cjs')
 
 test(services[0], (t) => ordinary(t))
 test(services[1], (t) => switched(t, ordinary))
-test(services[2], (t) => repaired(t))
+test(services[2], (t) => repaired(t, 'claude'))
+test(services[3], (t) => repaired(t, 'codex'))

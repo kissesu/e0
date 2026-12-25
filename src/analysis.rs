@@ -243,13 +243,14 @@ pub(crate) fn spawn(
         return Err(reason.into());
     }
     let (mut command, dispatch) = if provider == "codex" {
-        let (dispatch, c) = accounts::dispatch::Dispatch::prepare(
-            auth.0,
-            dir.parent().ok_or("缺运行目录")?,
-            auth.1,
-            mode,
-        )
-        .map_err(|_| accounts::dispatch::LOGIN)?;
+        let root = dir.parent().ok_or("缺运行目录")?;
+        let login = if accounts::dispatch::uses_cli(root) {
+            accounts::dispatch::CLI_LOGIN
+        } else {
+            accounts::dispatch::LOGIN
+        };
+        let (dispatch, c) =
+            accounts::dispatch::Dispatch::prepare(auth.0, root, auth.1, mode).map_err(|_| login)?;
         (c, Some(dispatch))
     } else {
         let root = dir.parent().ok_or("缺少运行目录")?;
@@ -319,10 +320,15 @@ pub(crate) fn spawn(
         provider::toolchain(&mut command)?;
     }
     check()?;
+    // Codex 从进程目录得知工作树。在线程参数中写明目录并放开沙箱时，它可能把仓库登记为受信任并写入用户配置。
+    let place = match mode {
+        provider::Mode::Native(n) if provider == "codex" => n.tree,
+        _ => dir,
+    };
     Ok((
         command
             .process_group(0)
-            .current_dir(dir)
+            .current_dir(place)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
