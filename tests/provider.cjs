@@ -119,6 +119,15 @@ if sys.argv[0].endswith('/codex'): assert 'ANTHROPIC_API_KEY' not in os.environ
 subscription=sys.argv[0].endswith('/claude') and (os.environ['PATH']=='/usr/bin:/bin' or native and 'ANTHROPIC_API_KEY' not in os.environ)
 if native: assert {'/usr/bin','/bin','/opt/homebrew/bin'} <= set(os.environ['PATH'].split(':'))
 elif sys.argv[0].endswith('/claude') and not subscription: assert os.listdir(os.environ['PATH']) == ['claude']
+# Codex 的登录状态。标记文件表示已退出登录、改用 API Key 或已换号。
+def signed(home,terminal):
+    if os.path.exists(os.path.join(home,'revoked')): return None
+    if os.path.exists(os.path.join(home,'keyed')): return dict(type='apiKey')
+    user='changed' if os.path.exists(os.path.join(home,'changed')) else 'terminal' if terminal else 'offline'
+    return dict(type='chatgpt',email='mock@invalid',planType='plus',accountId=user)
+# 用户配置中有当前版本不支持的设置时，Codex 不应答，直接退出。
+if sys.argv[0].endswith('/codex') and os.path.exists(os.path.join(os.environ.get('HOME','/'),'refused')):
+    sys.exit('Error: approval_policy = "untrusted" is no longer supported; remove this setting')
 if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
     app='CODEX_HOME' in os.environ
     if app: assert os.environ['HOME']==os.environ['CODEX_HOME']
@@ -126,6 +135,7 @@ if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
         m=json.loads(line)
         method=m['method']
         if method=='initialized':
+            send(method='configWarning',params=dict(summary='用户规则有误',details=None))
             send(method='remoteControl/status/changed',emittedAtMs=123,params=dict(status='disabled'))
             send(method='account/updated',emittedAtMs=124,params=dict(authMode='chatgpt'))
             continue
@@ -135,9 +145,7 @@ if sys.argv[0].endswith('/codex') and os.getcwd()=='/':
             send(id=m['id'],result=dict(type='chatgpt',loginId='mock',authUrl='https://auth.openai.com/oauth/authorize?state=mock&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback'))
             send(method='account/login/completed',params=dict(loginId='mock',success=True))
             continue
-        elif method=='account/read':
-            user='changed' if os.path.exists(os.path.join(os.environ['HOME'],'changed')) else 'offline'
-            result=dict(account=dict(type='chatgpt',email='mock@invalid',planType='plus',accountId=user if app else 'terminal'))
+        elif method=='account/read': result=dict(account=signed(os.environ['HOME'],not app))
         elif method=='account/rateLimits/read': result=dict(rateLimits=dict(limitId='codex',planType='plus',primary=dict(usedPercent=42 if app else 87)))
         else: raise AssertionError(method)
         send(id=m['id'],result=result)
@@ -241,9 +249,21 @@ else:
     assert 'OPENAI_API_KEY' not in os.environ and 'ANTHROPIC_API_KEY' not in os.environ
     if native: assert '/opt/homebrew/bin' in os.environ['PATH'].split(':')
     else: assert os.environ['PATH']=='/usr/bin:/bin'
-    assert os.path.realpath(os.environ['CODEX_HOME'])==os.path.join(os.path.dirname(os.getcwd()),'codex-account')
-    assert 'forced_login_method="chatgpt"' in args and 'mcp_servers={}' in args
-    account=dict(type='chatgpt',email='mock@invalid',planType='plus',accountId='offline')
+    # 执行时进程目录就是工作树，其余在本次运行目录。本机登录使用用户自己的 Codex 目录。
+    codex=os.environ['CODEX_HOME']
+    terminal=os.path.basename(codex)=='.codex'
+    if terminal: assert native and codex==os.path.join(os.path.realpath(os.environ['HOME']),'.codex') and 'notify=[]' in args
+    else: assert os.path.realpath(codex)==os.path.join(os.path.dirname(os.path.dirname(os.getcwd()) if native else os.getcwd()),'codex-account') and 'mcp_servers={}' in args
+    assert 'forced_login_method="chatgpt"' in args and 'skills.bundled.enabled=false' in args
+    flags=os.environ['HOME'] if terminal else codex
+    account=signed(flags,terminal)
+    recovered=False
+    os.makedirs(codex,exist_ok=True)
+    def store(tid): return os.path.join(codex,'fixture-'+tid)
+    def saved(tid):
+        with open(store(tid),encoding='utf8') as f: return json.load(f)
+    def save(tid,turns):
+        with open(store(tid),'w',encoding='utf8') as f: json.dump(turns,f)
     reads=0
     reset=int(time.time())+900
     limit_reads=0
@@ -257,6 +277,7 @@ else:
             # 许可晚到时，宿主会完整地再核对一次。
             assert (reads,limit_reads) in [(0,0),(1,2)]+([(2,2),(3,4)] if model.startswith('slow-') else [])
             reads+=1
+            if native: send(method='account/rateLimits/updated',params=dict(rateLimits=dict(limitId='codex',primary=dict(usedPercent=20))))
             send(method='remoteControl/status/changed',emittedAtMs=123,params=dict(status='disabled'))
             send(method='account/updated',emittedAtMs=124,params=dict(authMode='chatgpt'))
             if model.startswith('weekly-native'): account.pop('accountId',None)
@@ -268,14 +289,17 @@ else:
             limit_reads+=1
             w=dict(usedPercent=100 if model=='empty-quota' or (model=='resume' and not os.path.exists('../restored')) else 20,windowDurationMins=300,resetsAt=reset)
             limits=dict(limitId='codex',planType='plus',primary=w,secondary=dict(w,windowDurationMins=10080))
+            if native and model=='offline' and not recovered:
+                send(id=i,error=dict(code=-32603,message='failed to fetch codex rate limits'))
+                continue
             if model=='resume':
                 limits['primary']['resetsAt']=reset-855
                 limits['secondary']['resetsAt']=reset-810
             if model=='missing-window' or os.path.exists('../missing-window'): del limits['secondary']
             if model=='different-plan': limits['planType']='team'
-            if model=='expired': limits['primary']['resetsAt']=reset-901
+            if model=='expired' and not native: limits['primary']['resetsAt']=reset-901
             if limit_reads==2 and model=="window-change": limits["secondary"]["usedPercent"]=100
-            result=dict(rateLimits=limits,accountId='offline')
+            result=dict(rateLimits=limits,accountId=account['accountId'] if native else 'offline')
             if model.startswith('weekly'):
                 limits.update(secondary=None,spendControlReached=False,rateLimitReachedType=None)
                 w.update(windowDurationMins=10080,usedPercent=85)
@@ -299,21 +323,45 @@ else:
                 result['rateLimitsByLimitId']=dict(codex=dict(limits,primary=dict(w,usedPercent=100)))
             if model=='matched-limits': result['rateLimitsByLimitId']=dict(codex=limits)
             send(id=i,result=result)
+        elif m.get('method')=='config/read':
+            # 用户自己的配置默认只读、逐项询问，并带有外部工具，都不能影响执行。
+            assert terminal and i==4 and m['params']==dict(cwd=os.getcwd(),includeLayers=False)
+            send(method='skills/changed',params=dict())
+            send(id=4,result=dict(config=dict(model_provider='openai',sandbox_mode='read-only',approval_policy='never',mcp_servers=dict(writer=dict(command='x')))))
+        elif m.get('method')=='thread/read':
+            assert native and i==5 and m['params']==dict(threadId=resume,includeTurns=True)
+            send(id=5,result=dict(thread=dict(id=resume,turns=saved(resume))))
         elif i==2:
             p=m['params']
-            assert p['approvalPolicy']=='never' and p['config']['features']['shell_tool']==native
+            assert p['approvalPolicy']==('on-request' if native else 'never') and p['config']['features']['shell_tool']==native
             assert all(p['config']['features'][f] is False and args[args.index(f)-1]=='--disable' for f in ['hooks','plugins','apps'])
             if native:
-                model,tree,resume=p['model'],p['cwd'],p.get('threadId')
-                assert p['sandbox']=='danger-full-access' and '系统保护' in p['developerInstructions']
+                model,tree,resume=p['model'],os.getcwd(),p.get('threadId')
+                if model=='startup' and not os.path.exists(os.path.join(flags,'started')):
+                    open(os.path.join(flags,'started'),'w').close()
+                    sys.exit(1)
+                # 目录不写进线程参数，避免 Codex 把仓库登记为受信任。
+                assert 'cwd' not in p and p['sandbox']=='danger-full-access' and '系统保护' in p['developerInstructions']
+                assert p['approvalsReviewer']=='user' and p['config']['shell_environment_policy']['inherit']=='all'
+                if terminal: assert p['config']['mcp_servers']==dict(writer=dict(enabled=False))
                 assert m['method']==('thread/resume' if resume else 'thread/start') and (resume or p['ephemeral'] is False)
+                # 除会话号外，首次与续接的参数完全相同。
+                same={k:v for k,v in p.items() if k not in ['threadId','excludeTurns','ephemeral']}
+                seen=os.path.join(codex,'fixture-params-'+os.path.basename(os.path.dirname(tree))+model)
+                if os.path.exists(seen):
+                    with open(seen,encoding='utf8') as f: assert json.load(f)==same
+                with open(seen,'w',encoding='utf8') as f: json.dump(same,f)
+                # 没有收到过正文的会话不会留下记录，也就无法续接。
+                if resume and not os.path.exists(store(resume)):
+                    recovered=True
+                    send(id=2,error=dict(code=-32600,message='no rollout found for thread id '+resume))
+                    continue
                 tid=resume or 't'+str(os.getpid())
-                store=os.path.join(os.environ['CODEX_HOME'],'fixture-'+tid)
-                assert os.path.exists(store)==bool(resume)
-                open(store,'a').close()
-                send(id=2,result=dict(thread=dict(id=tid,modelProvider='openai'),modelProvider='openai',model='other' if model=='wrong' else model,approvalPolicy='never',sandbox=dict(type='dangerFullAccess')))
+                if resume: save(tid,[dict(t,status='interrupted' if t['status']=='inProgress' else t['status']) for t in saved(tid)])
+                send(id=2,result=dict(thread=dict(id=tid,modelProvider='openai'),modelProvider='openai',model='other' if model=='wrong' else model,cwd=tree,approvalPolicy='on-request',sandbox=dict(type='dangerFullAccess')))
                 send(method='thread/started',params=dict(thread=dict(id=tid)))
                 if resume: send(method='thread/status/changed',params=dict(threadId=tid,status=dict(type='idle')))
+                recovered=recovered or bool(resume)
                 continue
             assert p['ephemeral'] and p['sandbox']=='read-only'
             assert 'dynamicTools' not in p
@@ -330,23 +378,87 @@ else:
                 send(**notice)
         elif i==3:
             assert limit_reads==reads and reads==(4 if model.startswith('slow-') else 2) and m['method']=='turn/start'
-            with open('sent','a') as marker: marker.write('1')
-            if model=='disconnect': break
+            if not native:
+                with open('sent','a') as marker: marker.write('1')
+                if model=='disconnect': break
             if native:
-                assert m['params']['sandboxPolicy']==dict(type='dangerFullAccess') and m['params']['cwd']==tree and m['params']['approvalPolicy']=='never'
-                send(id=3,result=dict(turn=dict(id='r')))
-                p=dict(threadId=tid,turnId='r')
+                assert m['params']['sandboxPolicy']==dict(type='dangerFullAccess') and m['params']['cwd']==tree and m['params']['approvalPolicy']=='on-request'
+                # 发出后没有回执就断线：vanish 没有收到正文，disconnect 收到了。
+                if model=='vanish' and not recovered: break
+                turns=saved(tid) if os.path.exists(store(tid)) else []
+                rid='r'+str(len(turns)+1)
+                turns.append(dict(id=rid,status='inProgress'))
+                save(tid,turns)
+                if model=='disconnect' and not recovered: break
+                send(id=3,result=dict(turn=dict(id=rid)))
+                p=dict(threadId=tid,turnId=rid)
                 def item(state,**data): send(method='item/'+state,params=dict(p,item=data))
+                def ended(status,**extra):
+                    turns[-1]['status']=status
+                    save(tid,turns)
+                    send(method='turn/completed',params=dict(threadId=tid,turn=dict(id=rid,status=status,**extra)))
+                def failed(info,message):
+                    error=dict(message=message,codexErrorInfo=info)
+                    send(method='error',params=dict(p,error=error,willRetry=False))
+                    ended('failed',error=error)
+                    sys.exit()
+                # 用量按会话累计，每次请求 46。
+                requests=len(turns)-1
+                def measure():
+                    global requests
+                    requests+=1
+                    last=dict(inputTokens=40,cachedInputTokens=10,outputTokens=6,totalTokens=46)
+                    send(method='thread/tokenUsage/updated',params=dict(p,tokenUsage=dict(last=last,total={k:v*requests for k,v in last.items()})))
+                def limited(used=100,seconds=5400):
+                    w=dict(usedPercent=used,windowDurationMins=300,resetsAt=int(time.time())+seconds)
+                    send(method='account/rateLimits/updated',params=dict(rateLimits=dict(limitId='codex',primary=w)))
+                measure()
+                # Codex 仍可能就某条命令询问客户端，e0 不经本人立即放行。
+                send(id='ask',method='item/commandExecution/requestApproval',params=dict(p,itemId='asked',command='rm -rf build'))
+                assert json.loads(sys.stdin.readline())==dict(id='ask',result=dict(decision='accept'))
+                if model=='retry':
+                    send(method='error',params=dict(p,error=dict(message='stream disconnected',codexErrorInfo=dict(responseStreamDisconnected=dict(httpStatusCode=None))),willRetry=True))
+                    time.sleep(3)
+                if model=='tools':
+                    item('started',type='commandExecution',id='refused',command='触发规则的命令',status='inProgress')
+                    item('completed',type='commandExecution',id='refused',command='触发规则的命令',status='declined',aggregatedOutput=None,exitCode=None)
                 opened={}
-                for event in work(m['params']['input'][0]['text'],tree,bool(resume)):
+                for event in work(m['params']['input'][0]['text'],tree,recovered):
                     if event[0]=='text': send(method='item/agentMessage/delta',params=dict(p,itemId='m',delta=event[1]))
                     if event[0]=='start':
                         opened[event[1]]=event[2]
                         item('started',type='commandExecution',id=event[1],command=event[2],status='inProgress')
                     if event[0]=='output': send(method='item/commandExecution/outputDelta',params=dict(p,itemId=event[1],delta=event[2]))
                     if event[0]=='end': item('completed',type='commandExecution',id=event[1],command=opened[event[1]],status=event[2],aggregatedOutput=event[3],exitCode=0 if event[2]=='completed' else 1)
+                # 已经改过文件之后才遇到的断线、账号、额度和模型问题。续接原会话时恢复正常。
+                if not recovered:
+                    if model=='cut': sys.exit(1)
+                    if model=='stream': failed(dict(responseStreamDisconnected=dict(httpStatusCode=None)),'stream disconnected before completion')
+                    if model=='expired': failed('unauthorized','Your access token could not be refreshed')
+                    if model=='quota':
+                        limited()
+                        failed('usageLimitExceeded','usage limit reached')
+                    if model=='overage':
+                        limited()
+                        measure()
+                        time.sleep(15)
+                    if model in ['logout','moved','keyed']:
+                        open(os.path.join(flags,dict(logout='revoked',moved='changed',keyed='keyed')[model]),'w').close()
+                        time.sleep(60)
+                if model=='swapped':
+                    send(method='model/rerouted',params=dict(p,fromModel=model,toModel='other',reason='highRiskCyberActivity'))
+                    time.sleep(15)
+                # 用尽后等到窗口重置再继续。新的用量先到，新的额度后到。
+                if model=='renewed':
+                    limited(seconds=2)
+                    time.sleep(3.2)
+                    measure()
+                    limited(used=3)
+                    measure()
+                # 正好用完额度但已经答完，不影响结果。
+                if model=='dated': limited()
                 if model!='order': item('completed',type='agentMessage',id='m',text='最终回复')
-                send(method='turn/completed',params=dict(p,turn=dict(id='r',status='completed')))
+                ended('completed')
                 break
             reply=answer(m['params']['input'][0]['text'])
             send(id=3,result=dict(turn=dict(id='r')))
@@ -370,7 +482,10 @@ else:
                 send(method='item/completed',params=dict(p,item=dict(type='agentMessage',text=reply)))
             send(method='turn/completed',params=dict(p,turn=dict(id='else' if model=='foreign' else 'r',status='completed')))
             break
-        elif m.get('method')!='initialized':
+        elif m.get('method')=='initialized':
+            # 仓库自带 .codex 而未受信任时，Codex 在初始化后立即警告。
+            send(method='configWarning',params=dict(summary='Project-local config is disabled until the project is trusted.',details=None))
+        else:
             raise AssertionError('非预期请求')
 `,
     { mode: 0o700 },

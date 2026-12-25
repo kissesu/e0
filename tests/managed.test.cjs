@@ -86,10 +86,7 @@ const managedCases = [
   'flow::confirmation_tests::w1_tests::w9_managed_roundtrip',
 ]
 
-const loginCases = [
-  'flow::confirmation_tests::w1_tests::claude_login_quota_and_model_facts',
-  'flow::confirmation_tests::w1_tests::claude_repairs_failing_test',
-]
+const { logins } = require('./native/suite.cjs')
 
 function checkManagedResults(output, names = managedCases) {
   const passed = Array.from(output.matchAll(/^test (\S+) \.\.\. ok$/gm), (m) => m[1])
@@ -117,8 +114,14 @@ for (const [title, provider, names, login] of [
   [
     'claude 用本机登录执行，没有 API 密钥，能修好失败的测试，账号、额度和模型变化按实际原因停止并可续接',
     'claude',
-    loginCases,
+    logins.claude,
     { E0_TEST_CLAUDE_NATIVE: '1' },
+  ],
+  [
+    'codex 用本机登录执行，没有 API 密钥，能修好失败的测试，登录、额度和断流按实际原因停止，对账后续接',
+    'codex',
+    logins.codex,
+    { E0_TEST_CODEX_NATIVE: '1' },
   ],
 ])
   test(title, { timeout: 420000 }, () => {

@@ -21,11 +21,17 @@ const turns = [
   'flow::confirmation_tests::w1_tests::w4_managed_roundtrip',
   'flow::confirmation_tests::w1_tests::w9_managed_roundtrip',
 ]
-// 本机已登录的 Claude：没有 API 密钥，登录失效、换号、额度用尽和实际模型不符时停止，恢复后续接。
-const logins = [
-  'flow::confirmation_tests::w1_tests::claude_login_quota_and_model_facts',
-  'flow::confirmation_tests::w1_tests::claude_repairs_failing_test',
-]
+// 本机已登录的两家：没有 API 密钥，登录失效、换号、额度用尽、断流和实际模型不符时停止，恢复后续接。
+const logins = {
+  claude: [
+    'flow::confirmation_tests::w1_tests::claude_login_quota_and_model_facts',
+    'flow::confirmation_tests::w1_tests::claude_repairs_failing_test',
+  ],
+  codex: [
+    'flow::confirmation_tests::w1_tests::codex_login_quota_and_disconnect_facts',
+    'flow::confirmation_tests::w1_tests::codex_repairs_failing_test',
+  ],
+}
 // 项目验证命令与执行器同用一份保护。首项只在这里编译，其余与常规回归是同一份用例，这里启用真实保护。
 const checks = [
   'flow::check::tests::registered_command_runs_under_system_protection',
@@ -35,12 +41,18 @@ const checks = [
   'flow::check::tests::crash_leaves_no_process_and_no_false_result',
 ]
 // 本机安装的真实 Codex。不登录，模型由本机的替身接口代替。
-const clients = ['provider::discussion::native::installed_codex_never_runs_commands_in_discussions']
+const clients = [
+  'provider::discussion::native::installed_codex_never_runs_commands_in_discussions',
+  'provider::discussion::native::installed_codex_runs_ordinary_operations_under_protection',
+]
+// 上面的核对怎样从请求中取出本轮的命令结果。不启动客户端，由常规回归运行，不计入原生验收。
+const parsing = 'provider::discussion::native::command_output_is_read_from_its_own_round'
 // 正式服务程序，见 service.cjs。
 const services = [
   'W4 服务从原卡唤醒只读复核，通过后自动合入并交付',
   'J2b 普通任务真实执行并交付后，切换与回退仍能核对原卡和凭证',
   '普通窗口的服务用本机登录的 Claude 修好真实仓库的测试，回执与差异一致，来源仓库不变',
+  '普通窗口的服务用本机登录的 Codex 修好真实仓库的测试，回执与差异一致，来源仓库不变',
 ]
 const hint = '请在普通终端的仓库根目录运行 pnpm test:native'
 
@@ -83,7 +95,7 @@ function checkManifest(file) {
     [...protection, control].sort(),
     '系统保护用例与清单不一致',
   )
-  for (const name of [...checks, ...turns, ...logins, ...clients])
+  for (const name of [...checks, ...turns, ...Object.values(logins).flat(), ...clients, parsing])
     assert.ok(names.includes(name), '清单缺少 ' + name)
 }
 
@@ -142,6 +154,7 @@ module.exports = {
   logins,
   checks,
   clients,
+  parsing,
   services,
   hint,
   nested,

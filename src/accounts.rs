@@ -179,15 +179,27 @@ pub(crate) fn app_home(command: &mut Command, root: &Path) -> Result<()> {
 // 账号查询在已校验的连接线程执行，避免网络等待占住业务库写者。
 pub(crate) fn cli_identity() -> Result<String> {
     let (_cancel, stop) = mpsc::channel();
+    Ok(format!("cli:{}", cli_query(stop)?.1))
+}
+// Codex 已明确回答，但登录方式是 API Key 等，不是 ChatGPT。
+const OTHER_LOGIN: &str = "非 ChatGPT 账号";
+// 返回可展示的状态和身份指纹。明确未登录或不是 ChatGPT 登录，与没有得到回答分开说明。
+fn cli_query(stop: mpsc::Receiver<()>) -> Result<(V, String)> {
     let (send, receive) = mpsc::channel();
-    run_query(
-        program("codex")?,
-        true,
-        stop,
-        Instant::now() + Duration::from_secs(10),
-        Some(send),
-    )?;
-    Ok(format!("cli:{}", receive.try_recv()?))
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = run_query(program("codex")?, true, stop, deadline, Some(send)).map_err(|e| {
+        match e.to_string().as_str() {
+            OTHER_LOGIN => dispatch::CLI_LOGIN,
+            // 例如用户配置中有当前版本不再支持的设置，与网络无关。
+            dispatch::UNSTARTED => dispatch::UNSTARTED,
+            _ => dispatch::UNVERIFIED,
+        }
+    })?;
+    if status["login"] != true {
+        return Err(dispatch::CLI_LOGIN.into());
+    }
+    let identity = receive.try_recv().map_err(|_| dispatch::UNVERIFIED)?;
+    Ok((status, identity))
 }
 
 fn query(name: &str, stop: mpsc::Receiver<()>, deadline: Instant) -> V {
@@ -242,13 +254,13 @@ fn run_query(
             drop(input);
             read_claude_bound(output, pin)
         };
-        let _ = tx.send(result.ok());
+        let _ = tx.send(result.map_err(|e| e.to_string()));
     });
     let result = (|| -> Result<V> {
         loop {
             check()?;
             match rx.recv_timeout(Duration::from_millis(30)) {
-                Ok(Some(value)) => {
+                Ok(Ok(value)) => {
                     if !codex {
                         loop {
                             check()?;
@@ -266,6 +278,7 @@ fn run_query(
                     return Ok(value);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Ok(Err(e)) if e == OTHER_LOGIN || e == dispatch::UNSTARTED => return Err(e.into()),
                 _ => return Err("账号响应无效".into()),
             }
         }
@@ -346,15 +359,19 @@ pub(super) fn check_init(init: &V) -> Result<()> {
 fn exchange(input: impl Write, output: impl Read, next_id: impl FnMut() -> V) -> Result<V> {
     exchange_bound(input, output, next_id, None)
 }
-// 只消费已知的异步状态通知。带 id 的请求及异常帧交给原 RPC 校验拒绝。
+// 只消费已知的异步状态通知和配置警告。带 id 的请求及异常帧交给原 RPC 校验拒绝。
 pub fn response(mut next: impl FnMut() -> Result<V>) -> Result<V> {
-    for _ in 0..=8 {
+    let mut states = 0;
+    for _ in 0..=64 {
         let v = next()?;
-        if !matches!(
-            v["method"].as_str(),
-            Some("remoteControl/status/changed" | "account/updated")
-        ) {
-            return Ok(v);
+        match v["method"].as_str() {
+            Some("remoteControl/status/changed" | "account/updated") => states += 1,
+            // 用户或仓库的配置有问题时发出，数量随配置而定，不影响账号和额度。
+            Some("configWarning" | "deprecationNotice") => {}
+            _ => return Ok(v),
+        }
+        if states > 8 {
+            break;
         }
         if !v["params"].is_object()
             || ["id", "result", "error"]
@@ -400,14 +417,24 @@ fn exchange_bound(
         }
         Ok(v["result"].take())
     };
-    check_init(&request("initialize", init_params())?)?;
+    // 还没有应答就退出，是程序没有启动成功，不是没有查到。
+    let init = request("initialize", init_params()).map_err(|e| {
+        if provider::broken(e.as_ref()) {
+            dispatch::UNSTARTED.into()
+        } else {
+            e
+        }
+    })?;
+    check_init(&init)?;
     let account = request("account/read", json!({"refreshToken":false}))?;
     if account.get("account") == Some(&V::Null) {
         return Ok(json!({"login":false}));
     }
     let a = &account["account"];
-    if a["type"] != "chatgpt" {
-        return Err("非 ChatGPT 账号".into());
+    match a["type"].as_str() {
+        Some("chatgpt") => {}
+        Some(_) => return Err(OTHER_LOGIN.into()),
+        None => return Err("账号类型缺失".into()),
     }
     let result = request("account/rateLimits/read", json!({}))?;
     let identity = dispatch::identity(a, &result).ok_or(dispatch::LOGIN)?;
@@ -486,7 +513,10 @@ mod tests {
             );
             read_codex(Vec::new(), data.as_bytes())
         };
-        let status = replay(format!("{remote}\n{notice}\n"))?;
+        let warning =
+            json!({"method":"configWarning","params":{"summary":"配置无效","details":null}});
+        let warnings = format!("{warning}\n").repeat(12);
+        let status = replay(format!("{remote}\n{warnings}{notice}\n"))?;
         assert_eq!(status["plan"], "prolite");
         assert_eq!(status["primary"]["minutes"], 10080);
         for key in ["id", "result", "error"] {
@@ -557,6 +587,22 @@ mod tests {
     #[test]
     fn wrong_identity_replay_and_oversize() {
         assert!(exchange(Vec::new(), FRAMES.as_bytes(), || json!(id())).is_err());
+        // 明确回答了其他登录方式，与回答无效分开。
+        let read = |frames: String| {
+            let result = read_codex(Vec::new(), (frames + LAST).as_bytes());
+            result.unwrap_err().to_string()
+        };
+        assert_eq!(read(FRAMES.replace("chatgpt", "apiKey")), OTHER_LOGIN);
+        assert_ne!(read(FRAMES.replace("\"chatgpt\"", "null")), OTHER_LOGIN);
+        // 没有应答就退出，与应答之后中断分开。
+        let cut = |data: &str| {
+            read_codex(Vec::new(), data.as_bytes())
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(cut(""), dispatch::UNSTARTED);
+        let first = format!("{}\n", FRAMES.lines().next().unwrap());
+        assert_ne!(cut(&first), dispatch::UNSTARTED);
         for bad in [
             FRAMES.replace("chatgpt", "apiKey"),
             FRAMES.replace("codex_cli_rs", "foreign"),

@@ -46,6 +46,7 @@ pub struct ManagedTurn<'a> {
     pub root: &'a Path,
     // 本次尝试上一回合的会话，仅同一供应商和模型可续接。
     pub resume: Option<&'a str>,
+    pub prior: provider::Prior<'a>,
     pub project: &'a str,
     pub session: &'a str,
     pub message: &'a str,
@@ -202,6 +203,8 @@ impl Open {
 #[derive(Default)]
 struct Trace {
     turn: String,
+    // 正文即将交给的会话。收不到接收回执时随中断原因保存，之后可回到同一会话。
+    thread: String,
     text: Lines,
     deltas: u64,
     limits: u64,
@@ -387,7 +390,12 @@ impl ManagedTurn<'_> {
                 guard: &guard,
                 tree: &tree,
                 resume: self.resume,
+                prior: self.prior,
             });
+            if self.provider == "codex" && accounts::dispatch::uses_cli(self.root) {
+                accounts::dispatch::attach(db, self.project, self.message, &check)
+                    .map_err(stopped)?;
+            }
             let (mut child, dispatch) = analysis::spawn(
                 (db, self.message),
                 &dir,
@@ -400,8 +408,7 @@ impl ManagedTurn<'_> {
             let pid = child.id();
             let watch = dispatch
                 .as_ref()
-                .filter(|_| self.provider == "claude")
-                .and_then(accounts::dispatch::Dispatch::watch_claude);
+                .and_then(accounts::dispatch::Dispatch::watch);
             let live = || -> Result<()> {
                 check()?;
                 if let Some(watch) = &watch {
@@ -459,7 +466,10 @@ impl ManagedTurn<'_> {
                         self.fact(&tx, &task, &trace.turn, e)?;
                     }
                 }
-                let event = json!({"kind":kind,"reason":head(&reason, 400)});
+                let mut event = json!({"kind":kind,"reason":head(&reason, 400)});
+                if kind == "unknown" && !trace.thread.is_empty() {
+                    event["thread"] = json!(trace.thread);
+                }
                 self.fact(&tx, &task, &trace.turn, event)?;
             }
             tx.commit()?;
@@ -528,6 +538,10 @@ impl ManagedTurn<'_> {
                 self.expires.set((self.extend)(db)?);
             }
             if kind == "alive" {
+                return Ok(());
+            }
+            if kind == "thread" {
+                trace.thread = field(&e, "thread", 200)?.to_owned();
                 return Ok(());
             }
             if kind == "accepted" && trace.turn.is_empty() {
@@ -618,6 +632,10 @@ impl ManagedTurn<'_> {
                 json!({"kind":"limit","n":trace.limits,"source":field(&e, "source", 20)?,"call":e["call"],
                     "text":head(&redact(e["text"].as_str().ok_or("限制说明无效")?), 1000)})
             }
+            ("reconciled", _) => {
+                let text = redact(e["text"].as_str().ok_or("对账结果无效")?);
+                json!({"kind":"reconciled","text":head(&text, 1000)})
+            }
             // 供应商报告的实际模型和未完成回合的用量，原样登记。
             ("model" | "usage", _) => e,
             ("final", _) => {
@@ -657,6 +675,7 @@ mod tests {
                 guard: &guard,
                 tree: &tree,
                 resume: None,
+                prior: provider::Prior::default(),
             }),
             model: "fixture",
             prompt: "正文",
@@ -665,6 +684,7 @@ mod tests {
         let turn = ManagedTurn {
             root: &tree,
             resume: None,
+            prior: provider::Prior::default(),
             project: "",
             session: "",
             message: "",
@@ -689,7 +709,7 @@ mod tests {
             };
             let codex = [
                 json!({"id":1,"result":{}}),
-                json!({"id":2,"result":{"thread":{"id":"t"},"modelProvider":"openai","model":"fixture","approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"}}}),
+                json!({"id":2,"result":{"thread":{"id":"t"},"modelProvider":"openai","model":"fixture","approvalPolicy":"on-request","sandbox":{"type":"dangerFullAccess"}}}),
                 json!({"id":3,"result":{"turn":{"id":"r"}}}),
                 item("item/started", "inProgress"),
                 item("item/completed", "declined"),
@@ -713,7 +733,7 @@ mod tests {
                 let mut trace = Trace::default();
                 let emit = |e: V| -> Result<()> {
                     let kind = e["kind"].as_str().unwrap_or_default().to_owned();
-                    if kind == "accepted" {
+                    if matches!(kind.as_str(), "accepted" | "thread") {
                         return Ok(());
                     }
                     turn.native_event(&tree, &mut trace, &kind, e, &record)

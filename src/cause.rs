@@ -30,6 +30,7 @@ fn only_fixed_reasons_ask_the_owner() {
     for reason in [
         dispatch::LOGIN,
         dispatch::CLI_LOGIN,
+        dispatch::RELOGIN,
         claude::LOGIN,
         claude::EXTRA,
         claude::COST,
@@ -39,6 +40,7 @@ fn only_fixed_reasons_ask_the_owner() {
         assert_eq!(of(&format!("复核中断 · {reason}")), LOGIN);
     }
     for reason in [
+        dispatch::SPENT,
         claude::EMPTY,
         claude::LIMIT,
         claude::SPENT,
@@ -58,6 +60,10 @@ fn only_fixed_reasons_ask_the_owner() {
         guard::FAULT,
         provider::LIMITED,
         dispatch::PROVIDER,
+        dispatch::UNVERIFIED,
+        dispatch::UNSTARTED,
+        dispatch::CUT,
+        dispatch::LOST,
         claude::RUNTIME,
         claude::SDK,
     ] {

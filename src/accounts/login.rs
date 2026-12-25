@@ -75,6 +75,9 @@ pub(super) fn configure(command: &mut Command, root: &Path) -> Result<()> {
         "cli_auth_credentials_store=\"keyring\"",
         "-c",
         "forced_login_method=\"chatgpt\"",
+        // 不在账号目录里安装 Codex 自带技能，派发前会核对该目录没有多余内容。
+        "-c",
+        "skills.bundled.enabled=false",
     ]);
     Ok(())
 }
