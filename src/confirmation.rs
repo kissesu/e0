@@ -85,15 +85,16 @@ pub fn check(db: &Db, root: &Path, p: &str, cmd: &str, b: &V) -> Result<Option<V
         return Err(STALE.into());
     }
     if cmd == "prepareTask" {
-        if !workspace::repository::isolated(root)? {
-            return Err("普通窗口尚不能准备工作树".into());
-        }
-        workspace::repository::binding(db, p)?.ok_or("请先绑定仓库")?;
+        let bound = workspace::repository::binding(db, p)?.ok_or("请先绑定仓库")?;
         if b["rev"] != head {
             return Err(STALE.into());
         }
         if paused || stage != "ready" {
             return Err("任务未就绪或已暂停".into());
+        }
+        // 本人可能已在真实仓库提交过。登记尝试之前说明，不占用返工次数。
+        if !workspace::repository::isolated(root)? {
+            workspace::repository::latest(root, &bound)?;
         }
     }
     if cmd == "retryCleanup" {

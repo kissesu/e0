@@ -56,6 +56,22 @@ function main() {
     }
   }
 
+  const [dir, home] = [0, 0].map(() => fs.mkdtempSync(path.join(tmp, 'e0-test-')))
+  try {
+    fixture(dir, 'claude')
+    const env = {
+      PATH: dir,
+      HOME: home,
+      TMPDIR: tmp,
+      E0_TEST_PROVIDER: 'claude',
+      E0_TEST_CLAUDE_NATIVE: '1',
+    }
+    const result = suite.run(file, suite.logins, env, 420000)
+    step('claude 本机登录、额度与实际模型', result, suite.checkRust, suite.logins)
+  } finally {
+    for (const place of [dir, home]) fs.rmSync(place, { recursive: true, force: true })
+  }
+
   const args = ['--test', '--test-reporter=tap', 'tests/native/service.cjs']
   const service = spawnSync(process.execPath, args, {
     env: { ...process.env, TMPDIR: tmp },
@@ -67,11 +83,10 @@ function main() {
 
   // 证据须能对应到具体版本。只列摘要，不含本机路径。
   const macos = spawnSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).stdout.trim()
-  const counts = [suite.protection, suite.checks, suite.turns, suite.services, suite.clients].map(
-    (l) => l.length,
-  )
+  const { protection, checks, turns, logins, services, clients } = suite
+  const counts = [protection, checks, turns, logins, services, clients].map((l) => l.length)
   console.log(
-    `\n原生验收通过 · macOS ${macos} · 系统保护 ${counts[0]} 项，项目验证 ${counts[1]} 项，两家各 ${counts[2]} 项，服务 ${counts[3]} 项，本机 Codex ${counts[4]} 项`,
+    `\n原生验收通过 · macOS ${macos} · 系统保护 ${counts[0]} 项，项目验证 ${counts[1]} 项，两家各 ${counts[2]} 项，Claude 登录 ${counts[3]} 项，服务 ${counts[4]} 项，本机 Codex ${counts[5]} 项`,
   )
   for (const source of [
     'src/guard.rs',

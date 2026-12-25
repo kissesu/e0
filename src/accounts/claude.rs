@@ -1,5 +1,7 @@
 // 本人登录和隔离证明分开读取，只有 SDK 初始化与当前登录一致才交接。
 use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const LOGIN: &str = "Claude 未发送。请在本机 Claude Code 核对本人账号与方案，关闭额外用量后回设置重新查询，再重试。已禁止 API Key 回退。";
 pub const RUNTIME: &str = "Claude 未发送。缺少 Claude Agent SDK 或 Electron 运行环境，请恢复完整应用包（含 runtime/claude.mjs）后重试。";
@@ -10,6 +12,33 @@ pub const EMPTY: &str =
     "Claude 未发送。订阅额度已用尽，恢复时间未知（窗口额度缺报）。请在设置重新查询后重试。";
 pub const LIMIT: &str =
     "Claude 未发送。额度缺报或证明已过期，请等待额度恢复，在设置重新查询后重试。";
+
+// 以下两种发生在执行途中。工作树和会话都保留，处理后可在原任务继续。
+pub const RELOGIN: &str = "Claude 登录已失效、已退出或已更换账号，本次执行已停止，工作树已保留。请在本机 Claude Code 重新登录，再回到原任务继续。不会改用 API Key";
+pub const SPENT: &str = "Claude 订阅额度已用尽或受到限流，本次执行已停止，工作树已保留。请等额度恢复后回到原任务继续。不会改用 API Key 或额外付费用量";
+pub(crate) fn spent(reset: Option<i64>) -> String {
+    match reset.filter(|n| *n > now()) {
+        Some(n) => format!("{SPENT}。预计恢复时间 {}", clock(n)),
+        None => SPENT.into(),
+    }
+}
+// 本机时区的月、日、时、分。
+fn clock(ms: i64) -> String {
+    let seconds: libc::time_t = ms / 1000;
+    let mut parts = std::mem::MaybeUninit::<libc::tm>::uninit();
+    let done = unsafe { libc::localtime_r(&seconds, parts.as_mut_ptr()) };
+    if done.is_null() {
+        return "未知".into();
+    }
+    let t = unsafe { parts.assume_init() };
+    format!(
+        "{}月{}日 {:02}:{:02}",
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min
+    )
+}
 
 pub fn native() -> bool {
     match env::args().nth(2).as_deref() {
@@ -94,6 +123,47 @@ pub(super) fn current() -> Result<String> {
         Some(tx),
     )?;
     Ok(rx.try_recv()?)
+}
+
+// 执行途中再次核对。明确退出登录或换号为否，超时等得不到回答的情况不下结论。
+pub(super) fn standing(account: &str) -> Option<bool> {
+    let (_cancel, stop) = mpsc::channel();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = run_query(program("claude").ok()?, false, stop, deadline, None).ok()?;
+    Some(status["login"] == true && status["binding"].as_str() == account.get(..12))
+}
+
+// 执行可能持续数小时。另开线程定期核对登录，不阻塞回合。连续两次都明确不符才算退出或换号。
+pub struct Watch {
+    lost: Arc<AtomicBool>,
+    _stop: mpsc::Sender<()>,
+}
+impl Watch {
+    pub(super) fn start(account: String) -> Self {
+        let every = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+        let lost = Arc::<AtomicBool>::default();
+        let (stop, ended) = mpsc::channel::<()>();
+        let flag = lost.clone();
+        thread::spawn(move || {
+            let wait = |time| ended.recv_timeout(time) == Err(mpsc::RecvTimeoutError::Timeout);
+            while wait(every) {
+                if standing(&account) == Some(false)
+                    && wait(Duration::from_secs(1))
+                    && standing(&account) == Some(false)
+                {
+                    flag.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        });
+        Self { lost, _stop: stop }
+    }
+    pub fn check(&self) -> Result<()> {
+        if self.lost.load(Ordering::Acquire) {
+            return Err(RELOGIN.into());
+        }
+        Ok(())
+    }
 }
 
 pub fn pin(root: &Path) -> String {

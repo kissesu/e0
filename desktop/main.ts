@@ -277,7 +277,7 @@ const commands = new Set([
   'skill',
   'checkAcceptance',
   'botModel',
-  ...(isolated ? ['turnEvents'] : []),
+  'turnEvents',
   'history',
   'ask',
   'checkQuota',

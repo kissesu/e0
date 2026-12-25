@@ -12,10 +12,12 @@ fn snapshot(db: &Db, root: &Path, j: &Job, provider: &str, model: &str, until: i
         return Err("候选、策略或授权失效，可取消后重开".into());
     }
     let v = execution::binding(db, j)?;
-    if v["state"] != "completed" || v["actual"] != v["model"] {
+    if v["state"] != "completed" || !execution::reported(&v) {
         return Err("执行缺少终稿或实报模型，不能复核".into());
     }
-    if field(&v, "model", 120)?.eq_ignore_ascii_case(model) {
+    if provider::same_model(field(&v, "model", 120)?, model)
+        || provider::same_model(model, field(&v, "actual", 120)?)
+    {
         return Err("复核模型不能与执行模型相同，请更换后重试".into());
     }
     let (rev,title,acceptance,writer):(i64,String,String,String)=db.query_row("select a.revision,r.title,r.acceptance,x.process_id

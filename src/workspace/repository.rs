@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-// 绑定只读取来源仓库。工作树写入仍限隔离实例，由 exclusive 另行收紧。
+// 绑定只读取来源仓库。普通窗口在本人的真实仓库上准备和执行，自动复核与合入仍限隔离实例，由 exclusive 收紧。
 const DATA: [&str; 2] = ["e0-Preview", "e0-Window"];
 
 pub fn isolated(root: &Path) -> Result<bool> {
@@ -148,26 +148,103 @@ fn config(repo: &Path) -> Result<Vec<String>> {
     Ok(keys)
 }
 
+// 按名称找出会改变读取范围、或让 e0 无法停用外部程序的配置。
+fn unsafe_config(keys: &[String]) -> Option<&'static str> {
+    keys.iter().find_map(|name| {
+        if name.starts_with("include.") || name.starts_with("includeif.") {
+            Some("仓库配置用 include 或 includeIf 引入外部文件，e0 无法核对其中的程序")
+        } else if name == "core.worktree" {
+            Some("仓库配置 core.worktree 重定向了工作目录")
+        } else if name == "extensions.partialclone" || name.ends_with(".promisor") {
+            Some("这是部分克隆，缺少的对象需要联网获取")
+        } else if name.starts_with("filter.") && name.contains(['=', '\n']) {
+            Some("仓库含名称异常的过滤器，无法停用")
+        } else {
+            None
+        }
+    })
+}
 // 先按名称拒绝会改变读取范围的配置，再运行其他 Git 命令。
 pub fn vet(repo: &Path) -> Result<()> {
-    for name in config(repo)? {
-        if name.starts_with("include.") || name.starts_with("includeif.") {
-            return Err(
-                "仓库配置用 include 或 includeIf 引入外部文件，e0 无法核对其中的程序，不能绑定"
-                    .into(),
-            );
-        }
-        if name == "core.worktree" {
-            return Err("仓库配置 core.worktree 重定向了工作目录，不能绑定".into());
-        }
-        if name == "extensions.partialclone" || name.ends_with(".promisor") {
-            return Err("这是部分克隆，缺少的对象需要联网获取，不能绑定".into());
-        }
-        if name.starts_with("filter.") && name.contains(['=', '\n']) {
-            return Err("仓库含名称异常的过滤器，无法停用，不能绑定".into());
+    match unsafe_config(&config(repo)?) {
+        Some(why) => Err(format!("{why}，不能绑定").into()),
+        None => Ok(()),
+    }
+}
+
+fn filters(keys: &[String]) -> BTreeSet<&str> {
+    keys.iter()
+        .filter_map(|k| k.strip_prefix("filter.")?.rsplit_once('.'))
+        .map(|(name, _)| name)
+        .collect()
+}
+// 内容过滤程序没有总开关，只能逐个停用。
+fn unfiltered(names: &BTreeSet<&str>) -> Vec<String> {
+    let mut args = vec![];
+    for name in names {
+        for value in ["clean=", "smudge=", "process=", "required=false"] {
+            args.extend(["-c".to_owned(), format!("filter.{name}.{value}")]);
         }
     }
-    Ok(())
+    args
+}
+
+// 真实仓库的检出和归集可能较慢。
+const LONG: Duration = Duration::from_secs(300);
+// 在来源仓库及其工作树中运行 Git。每次使用前重读实际生效的配置，执行期间新写入的过滤程序同样停用。
+pub(crate) struct Quiet<'a> {
+    dir: &'a Path,
+    off: Vec<String>,
+}
+impl<'a> Quiet<'a> {
+    pub(crate) fn new(dir: &'a Path) -> Result<Self> {
+        let raw = git(
+            dir,
+            &["config", "--list", "--no-includes", "--name-only", "-z"],
+        )
+        .map_err(|e| explain(e, "Git 无法读取仓库配置，请先修复 .git/config"))?;
+        let keys: Vec<String> = raw.split_terminator('\0').map(str::to_owned).collect();
+        if let Some(why) = unsafe_config(&keys) {
+            return Err(format!("{why}。请还原该配置后重试").into());
+        }
+        let off = unfiltered(&filters(&keys));
+        Ok(Self { dir, off })
+    }
+    pub(crate) fn run(&self, args: &[&str]) -> Result<String> {
+        let all: Vec<&str> = self
+            .off
+            .iter()
+            .map(String::as_str)
+            .chain(args.iter().copied())
+            .collect();
+        git_within(self.dir, &all, LONG)
+    }
+    // 首次执行前工作树须与提交一致，连被忽略的文件也不应存在。子仓库有自己的配置，不进入其中核对。
+    pub(crate) fn clean(&self) -> Result<()> {
+        if self.changed(&["--ignored"])? {
+            return Err(
+                "工作树与基线提交不一致。常见原因是换行规则，或仅大小写不同的文件名".into(),
+            );
+        }
+        Ok(())
+    }
+    // 归集候选之后不应再有改动，依赖目录等被忽略的文件除外。
+    pub(crate) fn settled(&self) -> Result<()> {
+        if self.changed(&[])? {
+            return Err("工作树有尚未归集的改动".into());
+        }
+        Ok(())
+    }
+    fn changed(&self, extra: &[&str]) -> Result<bool> {
+        let mut args = vec![
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ];
+        args.extend(extra);
+        Ok(self.dir.is_symlink() || !self.run(&args)?.is_empty())
+    }
 }
 
 pub fn inspect(root: &Path, path: &str) -> Result<V> {
@@ -206,17 +283,8 @@ pub fn survey(path: &str) -> Result<V> {
         keys.iter()
             .any(|k| prefixes.iter().any(|prefix| k.starts_with(prefix)))
     };
-    let filters = keys
-        .iter()
-        .filter_map(|k| k.strip_prefix("filter.")?.rsplit_once('.'))
-        .map(|(name, _)| name)
-        .collect::<BTreeSet<_>>();
-    let mut args = vec![];
-    for name in &filters {
-        for value in ["clean=", "smudge=", "process=", "required=false"] {
-            args.extend(["-c".to_owned(), format!("filter.{name}.{value}")]);
-        }
-    }
+    let filters = filters(&keys);
+    let mut args = unfiltered(&filters);
     args.extend(
         [
             "status",
@@ -305,10 +373,42 @@ pub fn survey(path: &str) -> Result<V> {
     )
 }
 
-// 准备、执行和交付会写入来源仓库，暂只开放给隔离实例中配置简单且干净的临时仓库。
+// 核对来源仓库仍是绑定时的那一个。隔离实例要求独占、干净且停在基线。
+// 普通窗口使用本人的真实仓库，本人可以继续提交和改动，只核对目录身份和基线提交。
+pub(crate) fn source(root: &Path, b: &V) -> Result<()> {
+    let path = field(b, "path", 1024)?;
+    if isolated(root)? {
+        if exclusive(root, path)? != *b {
+            return Err("仓库身份或基线已变化".into());
+        }
+        return Ok(());
+    }
+    let (repo, key) = locate(root, path)?;
+    if b["key"] != key {
+        return Err("绑定的仓库目录已被替换".into());
+    }
+    let base = format!("{}^{{commit}}", field(b, "base", 64)?);
+    if !answers(&repo, &["cat-file", "-e", &base])? {
+        return Err("仓库中已找不到基线提交".into());
+    }
+    Ok(())
+}
+// 工作树从绑定时的基线建立。仓库已前进时请本人更新基线，不在旧代码上执行。
+pub(crate) fn latest(root: &Path, b: &V) -> Result<()> {
+    let live = inspect(root, field(b, "path", 1024)?)?;
+    if live["key"] != b["key"] {
+        return Err("绑定的仓库目录已被替换，请重新绑定或解除绑定".into());
+    }
+    if live["base"] != b["base"] {
+        return Err("仓库已有新提交。请在「项目仓库」中重新选择同一目录，更新基线后再准备".into());
+    }
+    Ok(())
+}
+
+// 自动复核、合入和回收会改动来源仓库的主线，暂只开放给隔离实例中配置简单且干净的临时仓库。
 pub fn exclusive(root: &Path, path: &str) -> Result<V> {
     if !isolated(root)? {
-        return Err("工作树写入仅限隔离实例".into());
+        return Err("普通窗口暂不支持自动复核与合入，候选保留在独占工作树".into());
     }
     let mut live = inspect(root, path)?;
     let repo = Path::new(path);
@@ -466,34 +566,45 @@ pub(super) fn prepare(root: &Path, j: &flow::Job, check: impl Fn() -> Result<()>
     let base = field(b, "base", 64)?;
     let owned = root.join(&j.a);
     let worker = owned.join("worker");
+    let sample = isolated(root)?;
     let verify = || -> Result<()> {
-        if exclusive(root, path)? != *b {
-            return Err("仓库身份或基线已变化".into());
-        }
+        source(root, b)?;
         check()
     };
-    verify().map_err(|e| Prerequisite(e.to_string()))?;
-    // 按提交里的对象大小核对预留，拒绝链接和需要另行授权的子模块。
-    let entries = git(
-        repo,
-        &[
-            "ls-tree",
-            "-r",
-            "--format=%(objectmode) %(objectsize)",
-            base,
-        ],
-    )?;
-    let mut available = flow::COST;
+    let first = || -> Result<Quiet<'_>> {
+        if !sample {
+            latest(root, b)?;
+        }
+        verify()?;
+        Quiet::new(repo)
+    };
+    let quiet = first().map_err(|e| Prerequisite(e.to_string()))?;
+    // 按提交里的对象大小核对空间。隔离实例只接受预留额度内的普通文件。
+    // 真实仓库的链接照常检出，子模块留空目录，不联网获取。
+    let entries = quiet.run(&[
+        "ls-tree",
+        "-r",
+        "--format=%(objectmode) %(objectsize)",
+        base,
+    ])?;
+    let mut size = 0_i64;
     for entry in entries.lines() {
         let mut fields = entry.split_whitespace();
-        if !matches!(fields.next(), Some("100644" | "100755")) {
+        let mode = fields.next().unwrap_or_default();
+        if sample && !matches!(mode, "100644" | "100755") {
             return Err(Prerequisite("仅可准备普通文件，禁止链接和子模块".into()).into());
         }
-        let size = fields.next().ok_or("缺少文件大小")?.parse::<i64>()?;
-        available = available.saturating_sub(size.max(4096));
-        if available < 0 {
-            return Err(Prerequisite("工作树超出预留额度".into()).into());
-        }
+        let bytes = match fields.next().ok_or("缺少文件大小")? {
+            "-" => 0,
+            n => n.parse::<i64>()?,
+        };
+        size = size.saturating_add(bytes.max(4096));
+    }
+    if sample && size > flow::COST {
+        return Err(Prerequisite("工作树超出预留额度".into()).into());
+    }
+    if free(root)?.saturating_sub(size) < flow::FLOOR {
+        return Err(Prerequisite(SPACE.into()).into());
     }
     check()?;
     fs::create_dir(&owned)?;
@@ -522,18 +633,15 @@ pub(super) fn prepare(root: &Path, j: &flow::Job, check: impl Fn() -> Result<()>
     if worker.try_exists()? || worker.is_symlink() {
         return Err("工作树路径已占用".into());
     }
-    git(
-        repo,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            worker.to_str().ok_or("目录无效")?,
-            base,
-        ],
-    )?;
+    quiet.run(&[
+        "worktree",
+        "add",
+        "--detach",
+        worker.to_str().ok_or("目录无效")?,
+        base,
+    ])?;
     verify_owner()?;
-    clean(&worker)?;
+    Quiet::new(&worker)?.clean()?;
     if git(&worker, &["rev-parse", "HEAD"])? != base
         || git(&worker, &["rev-parse", "--git-common-dir"])?
             != repo.join(".git").to_str().ok_or("仓库路径无效")?
@@ -664,6 +772,70 @@ pub(super) fn deliver(
         return Ok(json!({"head":j.head,"delta":free(root).ok().map(|after|after-before)}));
     }
     Ok(json!({"head":j.head,"recovered":recovery}))
+}
+
+// 把修改时间设到将来。索引早于文件时，Git 重写索引会重新读取内容，包括 write-tree 这类看似不读工作树的命令。
+#[cfg(test)]
+pub(crate) fn unsettle(file: &Path) -> Result<()> {
+    let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(file)?
+        .set_modified(later)?;
+    Ok(())
+}
+// 归集发生在系统保护之外。仓库、工作树和其中嵌套仓库配置的过滤程序都不能借此运行，
+// 包括执行期间才写入的。对照命令证明这些程序本来会运行。
+#[test]
+fn collecting_runs_no_repository_programs() -> Result<()> {
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let base = Dir(test_dir().join(format!("e0-test-{}", id())));
+    let (repo, mark) = (base.0.join("repo"), base.0.join("ran"));
+    let nested = repo.join("nested");
+    fs::create_dir_all(&nested)?;
+    let ran = || {
+        let ran = mark.exists();
+        let _ = fs::remove_file(&mark);
+        ran
+    };
+    let clean = format!("/bin/sh -c '/usr/bin/touch {}; /bin/cat'", mark.display());
+    for (dir, file, name) in [(&repo, "a.txt", "outer"), (&nested, "b.txt", "inner")] {
+        git(dir, &["init", "--quiet", "-b", "main"])?;
+        fs::write(dir.join(".gitattributes"), format!("*.txt filter={name}\n"))?;
+        fs::write(dir.join(file), "一\n")?;
+        git(dir, &["add", ".gitattributes", file])?;
+        git(dir, &["commit", "--quiet", "-m", "基线"])?;
+        // 基线之后才写入，相当于执行期间改了配置。
+        git(dir, &["config", &format!("filter.{name}.clean"), &clean])?;
+        fs::write(dir.join(file), "一\n二\n")?;
+    }
+    unsettle(&repo.join("a.txt"))?;
+    git(&repo, &["add", "-A"])?;
+    assert!(ran(), "对照命令没有运行过滤程序");
+    git(&repo, &["write-tree"])?;
+    assert!(ran(), "对照的 write-tree 没有运行过滤程序");
+    fs::write(repo.join("a.txt"), "一\n二\n三\n")?;
+    unsettle(&repo.join("a.txt"))?;
+    fs::write(nested.join("b.txt"), "一\n二\n三\n")?;
+    let quiet = Quiet::new(&repo)?;
+    quiet.run(&["add", "-A"])?;
+    assert!(!ran(), "归集运行了过滤程序");
+    quiet.run(&["write-tree"])?;
+    assert!(!ran(), "生成目录树运行了过滤程序");
+    quiet.run(&["commit", "--quiet", "-m", "归集"])?;
+    assert!(!ran(), "提交运行了过滤程序");
+    quiet.settled()?;
+    assert!(!ran(), "核对运行了过滤程序");
+    // 引入外部文件的配置无法逐项停用，直接拒绝。
+    git(&repo, &["config", "include.path", "../other"])?;
+    let error = Quiet::new(&repo).err().ok_or("应当拒绝")?.to_string();
+    assert!(error.contains("include"), "{error}");
+    Ok(())
 }
 
 // Git 没有给出回答时，不能写成仓库的问题。逐个让读取命令落空，核对错误的类型和文字都不变。

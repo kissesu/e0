@@ -452,7 +452,9 @@ pub fn codex(
                     turn = field(&r["turn"], "id", 200)?.to_owned();
                     let mut e = json!({"kind":"accepted","model":req.model,"turn":turn});
                     if native.is_some() {
+                        // 线程启动回执中的模型已核对，由 Codex 报告。
                         e["thread"] = json!(thread);
+                        e["actual"] = json!(req.model);
                     }
                     emit(e)?;
                 }
@@ -549,12 +551,44 @@ pub fn codex(
             {
                 emit(json!({"kind":"output","call":p["itemId"],"text":p["delta"]}))?
             }
+            // 推理等过程不登记内容，只说明回合仍在进行。
+            _ if native.is_some() => emit(json!({"kind":"alive"}))?,
             _ => {}
         }
     }
 }
 
+// 供应商可能在模型名后加发布日期或上下文标记，也可能把简称换成完整名称。
+pub fn same_model(requested: &str, actual: &str) -> bool {
+    let plain = |name: &str| {
+        let name = name.split('[').next().unwrap_or_default();
+        let base = name.rsplit_once('-').filter(|(_, date)| {
+            date.len() == 8 && date.starts_with("20") && date.bytes().all(|c| c.is_ascii_digit())
+        });
+        base.map_or(name, |(base, _)| base).to_ascii_lowercase()
+    };
+    let (requested, actual) = (plain(requested), plain(actual));
+    !requested.is_empty()
+        && (requested == actual
+            || matches!(requested.as_str(), "opus" | "sonnet" | "haiku" | "fable")
+                && actual
+                    .strip_prefix("claude-")
+                    .is_some_and(|v| v.split('-').any(|p| p == requested)))
+}
+
 pub const LIMITED: &str = "Codex 自身的受管配置不允许本次执行所需的权限，未发送。限制来自 Codex 或所在组织的 requirements 配置，不是 e0。调整该配置后可在原任务重试";
+
+// 不属于某个回合步骤的通知。额度用尽或开始使用付费用量时停止，其余只说明仍在进行。
+fn claude_notice(msg: &V, emit: &mut impl FnMut(V) -> Result<()>) -> Result<bool> {
+    match msg["kind"].as_str() {
+        Some("quota") => Err(accounts::claude::spent(msg["reset"].as_i64()).into()),
+        Some("alive") => {
+            emit(json!({"kind":"alive","text":msg["text"]}))?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
 
 // SDK 子进程只转换消息。授权由宿主负责。
 pub fn claude(
@@ -578,8 +612,22 @@ pub fn claude(
     handoff()?;
     check()?;
     write_frame(&mut input, json!({"prompt":req.prompt}))?;
-    let init = frame(&mut reader)?;
-    if init["kind"] != "accepted" || init["model"] != req.model {
+    let init = loop {
+        let v = frame(&mut reader)?;
+        // 接收之前也可能遇到接口重试、额度或登录问题。
+        if req.mode.native().is_some() && claude_notice(&v, &mut emit)? {
+            continue;
+        }
+        break v;
+    };
+    let named = |v: &V| match req.mode {
+        Mode::Native(_) => same_model(req.model, text(&v["model"])),
+        Mode::Analysis => v["model"] == req.model,
+    };
+    if init["kind"] == "invalid" && !text(&init["text"]).is_empty() {
+        return Err(format!("Claude 会话没有开始 · {}", text(&init["text"])).into());
+    }
+    if init["kind"] != "accepted" || !named(&init) {
         return Err("Claude 模型凭据不符".into());
     }
     let turn = field(&init, "turn", 200)?;
@@ -593,11 +641,17 @@ pub fn claude(
     }
     emit(e)?;
     let mut proof = false;
+    let mut actual = String::new();
     let native = req.mode.native();
     loop {
         let msg = frame_within(&mut reader, if native.is_some() { WIDE } else { 524288 })?;
         if native.is_some() && msg["kind"] == "invalid" {
-            return Err("Claude 会话中断或回执不完整".into());
+            let why = text(&msg["text"]);
+            let gap = if why.is_empty() { "" } else { " · " };
+            return Err(format!("Claude 会话中断或回执不完整{gap}{why}").into());
+        }
+        if native.is_some() && claude_notice(&msg, &mut emit)? {
+            continue;
         }
         if msg["turn"] != turn {
             return Err("Claude 会话不一致".into());
@@ -605,7 +659,11 @@ pub fn claude(
         if msg["kind"] == "final"
             && let Some(dispatch) = req.dispatch
         {
-            dispatch.check_claude_receipt()?;
+            if native.is_none() {
+                dispatch.check_claude_receipt()?;
+            } else if dispatch.standing() == Some(false) {
+                return Err(accounts::claude::RELOGIN.into());
+            }
         }
         match msg["kind"].as_str() {
             Some("delta") if msg["text"].is_string() => {
@@ -625,9 +683,42 @@ pub fn claude(
                 emit(e)?
             }
             Some("failed") if native.is_some() => {
-                return Err(format!("Claude 回合未完成 · {}", text(&msg["text"])).into());
+                // 没有完成的回合同样耗用额度，有用量就登记。
+                if msg["usage"]["output_tokens"].is_number() {
+                    emit(json!({"kind":"usage","usage":msg["usage"]}))?;
+                }
+                let why = text(&msg["text"]);
+                return Err(match text(&msg["error"]) {
+                    "authentication_failed"
+                    | "oauth_org_not_allowed"
+                    | "account_on_hold"
+                    | "verification_required" => {
+                        format!("{} · {why}", accounts::claude::RELOGIN)
+                    }
+                    "billing_error" | "rate_limit" => {
+                        format!("{} · {why}", accounts::claude::SPENT)
+                    }
+                    _ => format!("Claude 回合未完成 · {why}"),
+                }
+                .into());
             }
-            Some("proof") if msg["model"] == req.model => proof = true,
+            // 实际模型以 Claude 每次回应中的名称为准，不用请求的名称代替。
+            Some("proof") if native.is_some() => {
+                let name = field(&msg, "model", 120)?;
+                if name != actual {
+                    actual = name.to_owned();
+                    emit(json!({"kind":"model","actual":name}))?;
+                }
+                if !named(&msg) {
+                    return Err(format!(
+                        "Claude 实际使用了 {name}，与请求的 {} 不同，已停止",
+                        req.model
+                    )
+                    .into());
+                }
+                proof = true;
+            }
+            Some("proof") if named(&msg) => proof = true,
             Some("final") if proof => {
                 return emit(
                     json!({"kind":"final","text":field(&msg,"text",120000)?,"usage":msg["usage"]}),

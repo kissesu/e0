@@ -175,4 +175,116 @@ async function refused(t) {
     await c.close()
   }
 }
-module.exports = { prepare, ordinary, prepared, refused }
+
+// 普通窗口用的用户目录：数据根、登录和仓库都在一次性临时目录里，与本机账号和真实数据无关。
+// 普通窗口只接受原生程序，因此把夹具脚本包成一个小的可执行文件，放在 PATH 最前面。
+function household(t, close) {
+  const home = fs.realpathSync(temp())
+  t.after(async () => {
+    try {
+      await close?.()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+  const [bin, scripts, repo] = ['bin', 'scripts', 'repo'].map((name) => path.join(home, name))
+  const root = path.join(home, 'Library/Application Support/e0-Preview')
+  for (const dir of [bin, scripts, repo, path.dirname(root)]) fs.mkdirSync(dir, { recursive: true })
+  for (const name of ['claude', 'codex']) {
+    fixture(scripts, name)
+    const source = path.join(scripts, name + '.c')
+    const script = JSON.stringify(path.join(scripts, name))
+    fs.writeFileSync(
+      source,
+      `#include <unistd.h>\nint main(int n, char **v) { v[0] = ${script}; execv(v[0], v); return 127; }\n`,
+    )
+    execFileSync('/usr/bin/cc', ['-o', path.join(bin, name), source])
+  }
+  const git = (...args) =>
+    execFileSync('/usr/bin/git', ['-c', 'user.name=e0', '-c', 'user.email=test@localhost', ...args], {
+      cwd: repo,
+      env: { PATH: '/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1' },
+      encoding: 'utf8',
+    }).trim()
+  // 会失败的测试，修好需要改两个文件。
+  const files = {
+    'lib/add.sh': 'add() { echo $(($1 - $2)); }\n',
+    'lib/double.sh': 'double() { echo $(($1 * 3)); }\n',
+    'test.sh':
+      '. ./lib/add.sh\n. ./lib/double.sh\n[ "$(add 2 3)" = 5 ] && [ "$(double 4)" = 8 ] && echo 测试通过 || { echo 测试失败; exit 1; }\n',
+  }
+  fs.mkdirSync(path.join(repo, 'lib'))
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(repo, name), text)
+  git('init', '-b', 'main')
+  git('add', '--all')
+  git('commit', '-m', '会失败的测试')
+  // 来源仓库带有本人尚未提交的内容，执行不能碰它。
+  fs.writeFileSync(path.join(repo, '草稿.txt'), '未提交')
+  const env = { ...process.env, HOME: home, PATH: bin + ':/usr/bin:/bin', TMPDIR: process.env.TMPDIR }
+  for (const name of Object.keys(env)) if (/API_KEY|AUTH_TOKEN|^E0_/.test(name)) delete env[name]
+  const baseline = git('rev-parse', 'HEAD')
+  return { home, root, repo, git, env, baseline }
+}
+
+// 候选与工具回执一致，本人的仓库保持原样。
+function checkRepair({ repo, git, baseline }, head) {
+  assert.equal(git('rev-parse', 'main'), baseline)
+  assert.equal(git('rev-parse', 'HEAD'), baseline)
+  assert.equal(git('status', '--porcelain', '-z'), '?? 草稿.txt\0')
+  assert.match(fs.readFileSync(path.join(repo, 'lib/add.sh'), 'utf8'), /\$1 - \$2/)
+  assert.equal(git('rev-parse', head + '^'), baseline)
+  assert.deepEqual(git('diff', '--name-only', baseline, head).split('\n'), [
+    'lib/add.sh',
+    'lib/double.sh',
+  ])
+  assert.match(git('show', head + ':lib/add.sh'), /\$1 \+ \$2/)
+  assert.match(git('show', head + ':lib/double.sh'), /\$1 \* 2/)
+}
+
+// 普通窗口使用的正式服务，在本人的仓库上用本机登录的 Claude 修好测试。执行须启用系统保护，只能在普通终端验收。
+async function repaired(t) {
+  const place = household(t)
+  const { root, repo, env } = place
+  const c = await start(t, root, undefined, { env, mode: '--preview' })
+  try {
+    await c.project()
+    const { id } = await c.run('create', { title: '修复失败的测试', scope: 'lib' })
+    const task = { id, rev: 1 }
+    await c.run('ready', task)
+    await c.run('bindRepository', { path: repo })
+    await c.run('prepareTask', { ...task, execute: true, provider: 'claude', model: 'repair' })
+    const view = await c.until((s) => s.tasks[0]?.stage === 'candidate' || s.tasks[0]?.cause)
+    const [card] = view.tasks
+    assert.equal(card.stage, 'candidate', card.detail)
+    const [record] = await c.run('evidence', { id })
+    checkRepair(place, record.head)
+    const { requested, actual, session, usage } = record.execution
+    assert.deepEqual([requested, actual], ['repair', 'repair'])
+    assert.match(session, /^s\d+$/)
+    assert.deepEqual([usage.input, usage.output, usage.cached, usage.total], [5, 7, null, null])
+    // 工具回执按真实顺序登记：测试失败，改两个文件，测试通过。
+    const facts = await c.run('turnEvents', { session: card.managed.session, id: card.managed.id })
+    const tools = facts.map((x) => x.event).filter((e) => e.kind === 'tool')
+    assert.deepEqual(
+      tools.filter((e) => e.state !== 'started').map((e) => [e.call, e.state]),
+      [
+        ['before', 'failed'],
+        ['first', 'completed'],
+        ['second', 'completed'],
+        ['after', 'completed'],
+      ],
+    )
+    assert.match(tools.find((e) => e.call === 'before' && e.state === 'failed').output, /测试失败/)
+    assert.match(tools.find((e) => e.call === 'after' && e.state === 'completed').output, /测试通过/)
+    // 自动复核与合入尚未开放给普通窗口，候选保留。
+    const review = { ...task, attempt: card.attempt, candidate: card.candidate }
+    await assert.rejects(
+      c.run('reviewTask', { ...review, provider: 'claude', model: 'review-pass' }),
+      /普通窗口暂不支持自动复核与合入，候选保留在独占工作树/,
+    )
+    checkRepair(place, record.head)
+  } finally {
+    await c.close()
+  }
+}
+module.exports = { prepare, ordinary, prepared, refused, household, checkRepair, repaired }

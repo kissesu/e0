@@ -29,13 +29,19 @@ pub fn reset_at(reason: &str) -> Option<i64> {
 }
 // 需要本人在官方客户端或设置中处理账号。前面可能带有所在步骤的说明。
 pub fn signed_out(reason: &str) -> bool {
-    [LOGIN, CLI_LOGIN, claude::LOGIN, claude::EXTRA, claude::COST]
-        .iter()
-        .any(|text| reason.contains(text))
+    let fixed = [
+        LOGIN,
+        CLI_LOGIN,
+        claude::LOGIN,
+        claude::EXTRA,
+        claude::COST,
+        claude::RELOGIN,
+    ];
+    fixed.iter().any(|text| reason.contains(text))
 }
 // 账号正常，订阅额度不足或无法核实。
 pub fn used_up(reason: &str) -> bool {
-    [FULL, LIMIT, claude::EMPTY, claude::LIMIT]
+    [FULL, LIMIT, claude::EMPTY, claude::LIMIT, claude::SPENT]
         .iter()
         .any(|text| reason.contains(text))
 }
@@ -164,6 +170,17 @@ impl Dispatch {
             root: root.into(),
             account,
         }
+    }
+    // 仍是发出本次执行的那个 Claude 登录。只核对本机订阅登录。
+    pub fn standing(&self) -> Option<bool> {
+        if claude::native() {
+            claude::standing(&self.account)
+        } else {
+            Some(true)
+        }
+    }
+    pub fn watch_claude(&self) -> Option<claude::Watch> {
+        claude::native().then(|| claude::Watch::start(self.account.clone()))
     }
     pub fn check_claude_receipt(&self) -> Result<()> {
         if claude::native() && claude::current().ok().as_ref() != Some(&self.account) {

@@ -441,8 +441,14 @@ pub(super) fn shortage(db: &Db, free: Option<i64>) -> Result<bool> {
 fn claim(db: &Db, p: &str, b: &V, free: i64) -> Result<()> {
     let t = field(b, "id", 60)?;
     let (all, local) = reserved(db, p)?;
-    if free.saturating_sub(all) < FLOOR + COST || all > GLOBAL - COST || local > PROJECT - COST {
-        return Err("可用磁盘或预留额度不足，核对占用后重试".into());
+    if free.saturating_sub(all) < FLOOR + COST {
+        return Err("可用磁盘空间不足，请清理后重试".into());
+    }
+    if all > GLOBAL - COST || local > PROJECT - COST {
+        return Err(
+            "保留工作树的任务已满（每个项目 2 项，全部项目 4 项）。请先完成或取消其中一项，再重试"
+                .into(),
+        );
     }
     if repair_exhausted(db, p, t)? {
         return Err(REPAIR_STOP.into());
@@ -1167,7 +1173,9 @@ pub fn evidence(db: &Db, p: &str, t: &str) -> Result<V> {
       'attempt',a.attempt_id,'candidate',c.candidate_id,
       'tested',x.result,
       'execution',(select json_object('provider',b.provider,'requested',b.requested,'actual',b.actual,'state',u.state,
-       'writer',(select process_id from process where attempt_id=a.attempt_id and start_identity like 'executing:%' order by rowid desc limit 1))
+       'writer',(select process_id from process where attempt_id=a.attempt_id and start_identity like 'executing:%' order by rowid desc limit 1),
+       'session',(select json_extract(k.content_ref,'$.thread') from chunk k where k.turn_id=u.turn_id and k.stream_id='facts' and json_extract(k.content_ref,'$.kind')='accepted'),
+       'usage',(select json_object('input',input,'cached',cached,'created',created,'output',output,'total',total,'usd',estimate_usd_micro) from model_meter y where y.turn_id=u.turn_id))
        from session s join model b using(binding_id) join turn u using(session_id) where s.attempt_id=a.attempt_id and b.binding_id=a.binding_id and b.role='executor'),'merged',m.actual_ref,'delivery',d.delivery_id,
       'released',w.state='released','verification',v.observation,
       -- 旧版布局样例只标明来源，不再展示测试与签收明细。

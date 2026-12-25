@@ -36,20 +36,20 @@ test('原生验收拒绝空跑、漏测、失败、跳过、重复、同名用�
     status: 0,
     stdout:
       results.map((r, n) => r.replace('#', n + 1) + '\n').join('') +
-      Object.entries({ tests: 2, pass: 2, fail: 0, cancelled: 0, skipped: 0, todo: 0, ...counts })
+      Object.entries({ tests: 3, pass: 3, fail: 0, cancelled: 0, skipped: 0, todo: 0, ...counts })
         .map(([k, v]) => `# ${k} ${v}\n`)
         .join(''),
   })
-  const [first, second] = suite.services
-  const both = [`ok # - ${first}`, `ok # - ${second}`]
-  suite.checkTap(tap(both), suite.services)
+  const [first, ...others] = suite.services.map((name) => `ok # - ${name}`)
+  const every = [first, ...others]
+  suite.checkTap(tap(every), suite.services)
   for (const bad of [
     tap([], { tests: 0, pass: 0 }),
-    tap([both[0]], { tests: 1, pass: 1 }),
-    tap([both[0], both[1] + ' # SKIP'], { pass: 1, skipped: 1 }),
-    tap([both[0], 'not ' + both[1]], { pass: 1, fail: 1 }),
-    tap(both, { cancelled: 1 }),
-    { ...tap(both), status: 1 },
+    tap(others, { tests: 2, pass: 2 }),
+    tap([first + ' # SKIP', ...others], { pass: 2, skipped: 1 }),
+    tap(['not ' + first, ...others], { pass: 2, fail: 1 }),
+    tap(every, { cancelled: 1 }),
+    { ...tap(every), status: 1 },
   ])
     assert.throws(() => suite.checkTap(bad, suite.services), assert.AssertionError)
 })

@@ -824,6 +824,27 @@ fn main() -> Result<()> {
 fn test_dir() -> PathBuf {
     env::temp_dir().canonicalize().expect("临时目录不可用")
 }
+// 用例准备夹具时使用的开发工具，不进入被测服务。
+#[cfg(test)]
+fn node(args: &[&str]) -> Result<String> {
+    let made = std::process::Command::new("node").args(args).output()?;
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    Ok(String::from_utf8(made.stdout)?)
+}
+// 全新检出中没有 SDK 桥。多个用例同时运行时只构建一次，避免读到写了一半的文件。
+#[cfg(test)]
+fn sdk_bridge() -> Result<()> {
+    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    if !Path::new("dist/claude.mjs").exists() {
+        node(&["desktop/build-claude.cjs"])?;
+    }
+    Ok(())
+}
 
 // 模拟执行线程正在写入：返回时另一条连接已持有写锁，半秒后提交。
 #[cfg(test)]

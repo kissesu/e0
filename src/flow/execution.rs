@@ -1,6 +1,6 @@
 use super::*;
-use workspace::git;
 use workspace::managed::Stopped;
+use workspace::{Uncertain, git};
 
 pub const RULE: &str = "执行器在独占工作树内完成任务，只禁止改动 macOS 系统级文件和配置，其余操作不逐项询问。e0 归集候选，执行器不合入。独立复核和文本检查都通过后自动快进 main、登记交付并回收工作树";
 // 以往版本的内置规则。打开旧实例时换成现行规则。
@@ -9,7 +9,7 @@ pub const PRIOR: [&str; 3] = [
     "仅在独占临时工作树向确认的根目录普通文本追加一次，执行器禁止合入。独立复核和文本测试通过后，仅本人另行批准可快进 main，签收后检查回收",
     "仅在独占临时工作树向确认的根目录普通文本追加一次，禁止合入",
 ];
-// 单次执行的最长时间，按完整的安装、构建和测试预留。到期后可在原工作树继续。
+// 供应商连续没有任何进展的最长时间，按一次安静的安装、构建或测试预留。有进展就重新计算，总时长不限。
 const RUN: i64 = 4 * 3_600_000;
 
 // 从当前授权视图重建，确认后每次派发及写入都比对来源与控制代次。
@@ -117,8 +117,8 @@ fn accepted(db: &Db, attempt: &str) -> Result<Option<(String, String, Option<Str
         )
         .optional()?)
 }
-// 本人这次启动执行，把未撤销的租约和预留续到当前控制代次。
-fn renew(db: &Db, j: &Job) -> Result<()> {
+// 延长仍有效的租约和预留，返回新的到期时间。
+fn extend(db: &Db, j: &Job) -> Result<i64> {
     let until = now() + RUN;
     let lease = db.execute(
         "update lease set expires_at=max(expires_at,?1) where attempt_id=?2 and project_id=?3 and revoked_at is null",
@@ -131,6 +131,11 @@ fn renew(db: &Db, j: &Job) -> Result<()> {
     if (lease, reservation) != (1, 1) {
         return Err("租约或预留已失效，可取消后重开".into());
     }
+    Ok(until)
+}
+// 本人这次启动执行，把未撤销的租约和预留续到当前控制代次。
+fn renew(db: &Db, j: &Job) -> Result<()> {
+    extend(db, j)?;
     db.execute(
         "update attempt set control_rev=? where attempt_id=? and state='running'",
         params![control(db, &j.p)?.0, j.a],
@@ -144,10 +149,8 @@ pub fn start(db: &Db, root: &Path, p: &str, b: &V, receipt: &str, request: &str)
         .into_iter()
         .find(|j| j.p == p && j.a == b["attempt"])
         .ok_or("缺普通任务")?;
-    if root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
-        || !idle(db, &j)?
-    {
-        return Err("缺隔离工作树或已有写者".into());
+    if !idle(db, &j)? {
+        return Err("已有写者，请等待结束后重试".into());
     }
     // 系统保护不可用时留在原处，修复后重新执行。没有放行入口。
     guard::ready(&[&root.join(&j.a).join("worker")])?;
@@ -272,11 +275,11 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     };
     let verify = || -> Result<()> {
         check(&db)?;
-        if workspace::repository::exclusive(root, field(repo, "path", 1024)?)? != *repo
-            || git(&worker, &["rev-parse", "--git-common-dir"])?
-                != format!("{}/.git", field(repo, "path", 1024)?)
+        workspace::repository::source(root, repo)?;
+        if git(&worker, &["rev-parse", "--git-common-dir"])?
+            != format!("{}/.git", field(repo, "path", 1024)?)
         {
-            return Err("基线变化".into());
+            return Err("工作树不属于绑定的仓库".into());
         }
         check(&db)
     };
@@ -290,7 +293,7 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
     } else if git(&worker, &["rev-parse", "HEAD"])? != j.base {
         return Err("基线变化".into());
     } else {
-        workspace::clean(&worker)?;
+        workspace::repository::Quiet::new(&worker)?.clean()?;
     }
     // 换了供应商或模型时从新会话开始，工作树保持不变。
     let resume = last
@@ -309,49 +312,61 @@ pub(super) fn run(root: &Path, j: &Job) -> Result<V> {
         attempt: &j.a,
         writer: &j.writer,
         control: v["control"].as_i64().ok_or("缺控制代次")?,
-        expires: v["expires"].as_i64().ok_or("缺租约")?,
+        expires: v["expires"].as_i64().ok_or("缺租约")?.into(),
+        extend: &|db| extend(db, j),
         authorize: &|db, _| check(db),
     };
     turn.run(&db)?;
     verify()?;
     let writer = || workspace::managed::verify_writer(&owned, &j.a, &j.writer);
     writer()?;
-    // 执行进程已全部退出，从工作树归集一份以原基线为父提交的候选。
-    let current = git(&worker, &["rev-parse", "HEAD"])?;
-    git(&worker, &["merge-base", "--is-ancestor", &j.base, &current])?;
-    workspace::git_within(&worker, &["add", "-A"], Duration::from_secs(60))?;
-    check(&db)?;
-    let tree = git(&worker, &["write-tree"])?;
-    let entries = git(
-        &worker,
-        &["ls-tree", "-r", "--format=%(objectmode) %(path)", &tree],
-    )?;
-    if let Some(other) = entries
-        .lines()
-        .find(|l| !l.starts_with("100644 ") && !l.starts_with("100755 "))
-    {
-        return Err(Stopped(format!("候选含链接或子仓库，暂不能归集 · {other}")).into());
-    }
-    if tree == git(&worker, &["rev-parse", &format!("{}^{{tree}}", j.base)])? {
-        return Err(Stopped("回合已结束，工作树没有可提交的改动".into()).into());
-    }
-    let head = git(
-        &worker,
-        &["commit-tree", &tree, "-p", &j.base, "-m", "受管候选"],
-    )?;
-    verify()?;
-    // 只移动本次工作树的分离 HEAD，保留候选可达性。
-    git(
-        &worker,
-        &["update-ref", "--no-deref", "HEAD", &head, &current],
-    )?;
-    workspace::settled(&worker)?;
+    let head = collect(j, &worker, &verify)?;
     writer()?;
     Ok(json!({"head":head,"writer":j.writer}))
 }
+// 执行进程已全部退出，从工作树归集一份以原基线为父提交的候选。来源仓库的分支和文件都不改动。
+pub(super) fn collect(j: &Job, worker: &Path, verify: &dyn Fn() -> Result<()>) -> Result<String> {
+    let current = git(worker, &["rev-parse", "HEAD"])?;
+    git(worker, &["merge-base", "--is-ancestor", &j.base, &current])?;
+    // 执行期间仓库配置可能改变，归集前重读。含有 e0 无法停用的程序时不归集，还原后可继续。
+    let quiet = workspace::repository::Quiet::new(worker).map_err(|e| {
+        if e.is::<Uncertain>() {
+            e
+        } else {
+            Stopped(e.to_string()).into()
+        }
+    })?;
+    // 从这里起每条命令都停用过滤程序。write-tree 会重写索引，也可能重新读取文件内容并经过过滤程序。
+    quiet.run(&["add", "-A"])?;
+    verify()?;
+    let tree = quiet.run(&["write-tree"])?;
+    // 只看相对基线的改动。仓库里原有的链接和子模块没有变化时不影响归集。
+    let changes = quiet.run(&["diff-tree", "-r", "-z", "--no-renames", &j.base, &tree])?;
+    let mut changes = changes.split_terminator('\0');
+    while let (Some(info), Some(name)) = (changes.next(), changes.next()) {
+        let mode = info.split(' ').nth(1).unwrap_or_default();
+        if !matches!(mode, "100644" | "100755" | "000000") {
+            return Err(Stopped(format!("候选含链接或子仓库，暂不能归集 · {name}")).into());
+        }
+    }
+    if tree == quiet.run(&["rev-parse", &format!("{}^{{tree}}", j.base)])? {
+        return Err(Stopped("回合已结束，工作树没有可提交的改动".into()).into());
+    }
+    let head = quiet.run(&["commit-tree", &tree, "-p", &j.base, "-m", "受管候选"])?;
+    verify()?;
+    // 只移动本次工作树的分离 HEAD，保留候选可达性。
+    quiet.run(&["update-ref", "--no-deref", "HEAD", &head, &current])?;
+    quiet.settled()?;
+    Ok(head)
+}
+// 供应商报告过实际模型，且就是请求的那一个。
+pub(super) fn reported(v: &V) -> bool {
+    let name = |key: &str| v[key].as_str().unwrap_or_default();
+    provider::same_model(name("model"), name("actual"))
+}
 pub(super) fn complete(db: &Db, j: &Job, r: &V) -> Result<()> {
     let v = binding(db, j)?;
-    if v["state"]!="completed" || v["actual"]!=v["model"] || !db.prepare("select 1 from chunk where turn_id=? and json_extract(content_ref,'$.kind')='final' and json_extract(content_ref,'$.writer')=?")?.exists(params![field(&v,"message",64)?,field(r,"writer",64)?])?{return isolate(db,j,"缺本轮终稿与实报模型")}
+    if v["state"]!="completed" || !reported(&v) || !db.prepare("select 1 from chunk where turn_id=? and json_extract(content_ref,'$.kind')='final' and json_extract(content_ref,'$.writer')=?")?.exists(params![field(&v,"message",64)?,field(r,"writer",64)?])?{return isolate(db,j,"缺本轮终稿与实报模型")}
     let c = id();
     db.execute(
         "insert into candidate values(?1,?2,?3,1,?4,?5,'ordinary',1,?6,0)",

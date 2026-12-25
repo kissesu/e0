@@ -1,6 +1,8 @@
 // 受管回合。普通任务由两家官方客户端在独占工作树内执行，整个进程树受系统保护约束。
 use super::*;
+use std::cell::{Cell, RefCell};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::time::Instant;
 
 fn verify(file: &fs::File, path: &Path, expected: &str) -> Result<()> {
     let open = file.metadata()?;
@@ -54,8 +56,77 @@ pub struct ManagedTurn<'a> {
     pub attempt: &'a str,
     pub writer: &'a str,
     pub control: i64,
-    pub expires: i64,
+    // 租约到期时间。供应商仍有进展时由 extend 延长，长任务不会因总时长被中断。
+    pub expires: Cell<i64>,
+    pub extend: &'a dyn Fn(&Db) -> Result<i64>,
     pub authorize: &'a dyn Fn(&Db, &ManagedTurn<'_>) -> Result<()>,
+}
+
+// 长时间没有新记录时写一次心跳，说明正在进行哪一步。
+const BEAT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+struct Pulse {
+    start: Instant,
+    // 上次写入记录、收到供应商消息和延长租约的时间。
+    shown: Cell<Instant>,
+    heard: Cell<Instant>,
+    renewed: Cell<Instant>,
+    note: RefCell<String>,
+    doing: RefCell<Vec<(String, String, Instant)>>,
+}
+fn span(time: Duration) -> String {
+    match time.as_secs() {
+        n @ 0..60 => format!("{n} 秒"),
+        n => format!("{} 分钟", n / 60),
+    }
+}
+impl Pulse {
+    fn new() -> Self {
+        let start = Instant::now();
+        Self {
+            start,
+            shown: start.into(),
+            heard: start.into(),
+            renewed: start.into(),
+            note: RefCell::default(),
+            doing: RefCell::default(),
+        }
+    }
+    // 收到供应商的任何消息都算进展。
+    fn hear(&self, note: &str) {
+        self.heard.set(Instant::now());
+        *self.note.borrow_mut() = note.to_owned();
+    }
+    fn step(&self, e: &V) {
+        let call = e["call"].as_str().unwrap_or_default();
+        let mut doing = self.doing.borrow_mut();
+        if e["state"] == "started" {
+            let target = policy::redact::redact(e["target"].as_str().unwrap_or_default());
+            let target = head(target.lines().next().unwrap_or_default(), 80);
+            let name = format!("{} · {target}", e["tool"].as_str().unwrap_or_default());
+            doing.push((call.into(), name, Instant::now()));
+        } else {
+            doing.retain(|v| v.0 != call);
+        }
+    }
+    fn text(&self, provider: &str) -> String {
+        let note = self.note.borrow();
+        let now = if !note.is_empty() {
+            head(&policy::redact::redact(&note), 200)
+        } else if let Some((_, name, since)) = self.doing.borrow().last() {
+            format!("仍在运行 {name} · 已 {}", span(since.elapsed()))
+        } else {
+            let who = if provider == "codex" {
+                "Codex"
+            } else {
+                "Claude"
+            };
+            format!(
+                "正在等待 {who} 回应 · 已 {}",
+                span(self.heard.get().elapsed())
+            )
+        };
+        format!("{now} · 本次执行共 {}", span(self.start.elapsed()))
+    }
 }
 
 // 回合没有完成，但本次执行的进程已确认全部退出，工作树可以继续使用。
@@ -218,7 +289,7 @@ impl ManagedTurn<'_> {
         let (rev, paused) = board::control(db, self.project)?;
         if paused
             || rev != self.control
-            || self.expires <= now()
+            || self.expires.get() <= now()
             || !session::binding(db, self.project, self.session)?.2
         {
             return Err("回合或许可已失效".into());
@@ -270,11 +341,11 @@ impl ManagedTurn<'_> {
         verify_writer(owned, self.attempt, self.writer)
     }
     fn claim(&self, db: &Db) -> Result<(String, String)> {
-        if self.root.canonicalize()?.parent() != Some(env::temp_dir().canonicalize()?.as_path())
-            || self.writer.trim().is_empty()
+        // 数据目录在服务启动时已核对，普通窗口和隔离实例走同一条路径。
+        if self.writer.trim().is_empty()
             || uuid::Uuid::parse_str(self.attempt)?.to_string() != self.attempt
         {
-            return Err("缺少隔离尝试或写者".into());
+            return Err("缺少尝试或写者".into());
         }
         analysis::selection(&json!({"model":self.model,"provider":self.provider}))?;
         let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
@@ -305,8 +376,9 @@ impl ManagedTurn<'_> {
         let dir = self.root.join(format!("managed-{}", id()));
         let owned = self.root.join(self.attempt);
         let tree = owned.join("worker");
-        // 时长以租约为限，本人可随时停止。
+        // 只要仍有进展就不限总时长，本人可随时停止。
         let check = || self.check(db);
+        let pulse = Pulse::new();
         let mut trace = Trace::default();
         let mut run = || -> Result<()> {
             let guard = guard::Guard::new(self.attempt).map_err(stopped)?;
@@ -326,10 +398,26 @@ impl ManagedTurn<'_> {
             )
             .map_err(stopped)?;
             let pid = child.id();
+            let watch = dispatch
+                .as_ref()
+                .filter(|_| self.provider == "claude")
+                .and_then(accounts::dispatch::Dispatch::watch_claude);
+            let live = || -> Result<()> {
+                check()?;
+                if let Some(watch) = &watch {
+                    watch.check()?;
+                }
+                if pulse.shown.get().elapsed() >= BEAT {
+                    pulse.shown.set(Instant::now());
+                    let text = pulse.text(self.provider);
+                    session::beat(db, self.project, &task, self.message, &text)?;
+                }
+                Ok(())
+            };
             let result = (|| {
                 let reader =
-                    BufReader::new(Pipe::new(child.stdout.take().ok_or("缺输出")?, &check)?);
-                let input = Pipe::new(child.stdin.take().ok_or("缺输入")?, &check)?;
+                    BufReader::new(Pipe::new(child.stdout.take().ok_or("缺输出")?, &live)?);
+                let input = Pipe::new(child.stdin.take().ok_or("缺输入")?, &live)?;
                 let request = provider::Request {
                     dispatch: dispatch.as_ref(),
                     mode,
@@ -337,7 +425,7 @@ impl ManagedTurn<'_> {
                     prompt: &prompt,
                     dir: &dir,
                 };
-                self.exchange(db, &task, request, pid, &mut trace, reader, input)
+                self.exchange(db, &task, request, pid, (&mut trace, &pulse), reader, input)
             })();
             // 先终止独立进程组，再收割组长，避免遗漏仍持有管道的后代。
             unsafe {
@@ -408,7 +496,7 @@ impl ManagedTurn<'_> {
         task: &str,
         req: provider::Request<'_>,
         pid: u32,
-        trace: &mut Trace,
+        (trace, pulse): (&mut Trace, &Pulse),
         reader: impl BufRead,
         input: impl Write,
     ) -> Result<()> {
@@ -420,6 +508,7 @@ impl ManagedTurn<'_> {
             }
             let accepted = e["kind"] == "accepted";
             self.fact(&tx, task, turn, e)?;
+            pulse.shown.set(Instant::now());
             if accepted {
                 tx.execute("insert into intent select ?1,i.receipt_id,'reworkReceived',r.expected_state,?2,'done'
                  from intent r join intent i on i.intent_id=?3 where r.action='rework' and r.target=?4 and r.outcome='pending'",
@@ -433,12 +522,23 @@ impl ManagedTurn<'_> {
         let emit = |e: V| -> Result<()> {
             check()?;
             let kind = e["kind"].as_str().unwrap_or_default().to_owned();
+            pulse.hear(e["text"].as_str().filter(|_| kind == "alive").unwrap_or(""));
+            if pulse.renewed.get().elapsed() >= BEAT {
+                pulse.renewed.set(Instant::now());
+                self.expires.set((self.extend)(db)?);
+            }
+            if kind == "alive" {
+                return Ok(());
+            }
             if kind == "accepted" && trace.turn.is_empty() {
                 trace.turn = field(&e, "turn", 200)?.to_owned();
                 return record(e, &trace.turn);
             }
             if trace.turn.is_empty() {
                 return Err("缺少接收回执".into());
+            }
+            if kind == "tool" {
+                pulse.step(&e);
             }
             self.native_event(&owned, trace, &kind, e, &record)
         };
@@ -518,6 +618,8 @@ impl ManagedTurn<'_> {
                 json!({"kind":"limit","n":trace.limits,"source":field(&e, "source", 20)?,"call":e["call"],
                     "text":head(&redact(e["text"].as_str().ok_or("限制说明无效")?), 1000)})
             }
+            // 供应商报告的实际模型和未完成回合的用量，原样登记。
+            ("model" | "usage", _) => e,
             ("final", _) => {
                 for part in trace.unfinished() {
                     record(part, &trace.turn)?;
@@ -573,7 +675,8 @@ mod tests {
             attempt: "",
             writer: "",
             control: 0,
-            expires: 0,
+            expires: 0.into(),
+            extend: &|_| Ok(0),
             authorize: &|_, _| Ok(()),
         };
         for cut in [400, 600, 1000, 2000, SHOWN] {

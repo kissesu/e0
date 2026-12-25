@@ -169,6 +169,13 @@ pub(crate) fn withdraw(db: &Db, attempt: &str, reason: &str) -> Result<()> {
     }
     Ok(())
 }
+fn named(db: &Db, m: &str, actual: Option<&str>) -> Result<()> {
+    db.execute(
+        "update model set actual=?1 where binding_id=(select session_id from turn where turn_id=?2)",
+        params![actual, m],
+    )?;
+    Ok(())
+}
 pub(crate) fn unknown(db: &Db, m: &str) -> Result<()> {
     transition(db, m, "unknown")?;
     // 旧版曾用 sendFixture 和 sendDirect 登记交接，升级后的首次对账仍须封存。
@@ -269,6 +276,19 @@ pub(crate) fn answer(db: &Db, p: &str, m: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+// 长任务的心跳只更新原卡和动态，不写入回合记录。
+pub(crate) fn beat(db: &Db, p: &str, task: &str, m: &str, text: &str) -> Result<()> {
+    let text = format!("受管执行 · {text}");
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    tx.execute(
+        "update progress set detail=?1,changed=?2 where project=?3 and task_id=?4 and stage='executing'",
+        params![text, now(), p, task],
+    )?;
+    board::emit_turn(&tx, p, "analysis", task, &text, Some(m))?;
+    tx.commit()?;
+    Ok(())
+}
+
 // 相同调用的开始和终态分别计数，冲突回放不得覆盖。
 pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &V) -> Result<V> {
     let intent = field(b, "intent", 64)?;
@@ -285,6 +305,7 @@ pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &
         "tool" => json!([intent, kind, field(b, "call", 128)?, field(b, "state", 16)?]),
         "delta" => json!([intent, kind, b["seq"].as_u64().ok_or("缺分片序号")?]),
         "limit" => json!([intent, kind, b["n"].as_u64().ok_or("缺限制序号")?]),
+        "model" => json!([intent, kind, field(b, "actual", 120)?]),
         _ => json!([intent, kind]),
     }
     .to_string();
@@ -339,7 +360,8 @@ pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &
                 "update turn set provider_turn=?1 where turn_id=?2",
                 params![provider_turn, m],
             )?;
-            db.execute("update model set actual=?1 where binding_id=(select session_id from turn where turn_id=?2)",params![model,m])?;
+            // 接收回执只说明按哪个模型发出。供应商报告实际模型之前保持未知。
+            named(db, m, b["actual"].as_str())?;
             db.execute(
                 "update intent set outcome='done' where intent_id=?",
                 [intent],
@@ -371,6 +393,15 @@ pub(crate) fn event(db: &Db, task: &str, model: &str, m: &str, state: &str, b: &
                     .take(200)
                     .collect::<String>()
             )
+        }
+        "model" => {
+            let actual = field(b, "actual", 120)?;
+            named(db, m, Some(actual))?;
+            format!("实际模型 {actual}")
+        }
+        "usage" => {
+            settings::meter(db, m, &b["usage"])?;
+            "回合未完成，已登记本次用量".to_owned()
         }
         "tool" => {
             let call = field(b, "call", 128)?;

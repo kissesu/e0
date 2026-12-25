@@ -932,17 +932,8 @@ fn isolated(provider: &str) -> Result<()> {
     if env::var("E0_TEST_PROVIDER").as_deref() == Ok(provider) {
         return rounds(provider, &PathBuf::from(env::var("E0_TEST_STATE")?));
     }
-    let node = |args: &[&str]| -> Result<String> {
-        let made = std::process::Command::new("node").args(args).output()?;
-        assert!(
-            made.status.success(),
-            "{}",
-            String::from_utf8_lossy(&made.stderr)
-        );
-        Ok(String::from_utf8(made.stdout)?)
-    };
-    if provider == "claude" && !Path::new("dist/claude.mjs").exists() {
-        node(&["desktop/build-claude.cjs"])?;
+    if provider == "claude" {
+        sdk_bridge()?;
     }
     let state = Temp::new()?;
     let tools = state.0.join("tools");

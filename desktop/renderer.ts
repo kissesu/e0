@@ -462,8 +462,7 @@ async function retryTask(t: Task, choice?: object) {
 // 供原卡和技术失败列表共用。隔离中的现场归属不明，只能核对。前置未交付时重开也不能执行。
 const retryable = (t: Task) =>
   t.stage === 'held' ||
-  (isolatedWindow &&
-    !!data?.repository &&
+  (!!data?.repository &&
     (halted(t) ||
       (['failed', 'blocked'].includes(t.stage) && t.deps.every((id) => tasks.get(id)?.delivery))))
 type Analysis = {
@@ -877,7 +876,7 @@ function paintFeed(reset = false) {
     anchor = feedAnchor(),
     refocus = reset ? () => {} : feedFocus(feed)
   const t = tasks.get(selected)
-  el('executeOption').hidden = !isolatedWindow || t?.stage !== 'workspace'
+  el('executeOption').hidden = t?.stage !== 'workspace'
   el('exit').hidden = !t
   el('sideTitle').textContent =
     paneTitles[el('desk').dataset.pane ?? ''] ?? (t ? numberOf(t.n) : '实时动态')
@@ -992,7 +991,7 @@ function paintFeed(reset = false) {
     if (t.acceptance) panel.append(make('p', '验收条件 · ' + t.acceptance))
     if (t.status === 'pending') controls.append(op('列为待办', 'ready'))
     if (t.status === 'ready') {
-      if (isolatedWindow && data.repository) {
+      if (data.repository) {
         const target = { id: t.id, rev: t.rev }
         const model = modelPicker(t.id + ':' + t.rev, '单卡执行模型，留空采用项目设置', {
           provider: data.profile.provider ?? 'codex',
@@ -1009,10 +1008,10 @@ function paintFeed(reset = false) {
         )
       } else {
         controls.append(button('项目仓库', openRepository))
-        if (!isolatedWindow) panel.append(make('p', '普通任务可规划和跟踪。'))
+        panel.append(make('p', '绑定项目仓库后，可以在这里准备工作树并开始执行。'))
       }
     }
-    if (isolatedWindow && t.stage === 'workspace') {
+    if (t.stage === 'workspace') {
       const model = modelPicker(t.id + ':' + t.attempt, '单卡执行模型，留空采用项目设置', {
         provider: t.executor?.provider ?? data.profile.provider ?? 'codex',
         model: t.executor?.model ?? '',
@@ -1036,6 +1035,13 @@ function paintFeed(reset = false) {
         button('在底部补充执行要求', () => changeMode('executeTask')),
       )
     }
+    if (!isolatedWindow && t.stage === 'candidate')
+      panel.append(
+        make(
+          'p',
+          '候选已保存在独占工作树，项目仓库的分支和文件没有改动。普通窗口暂不支持自动复核与合入，可按执行证据中的提交号在项目仓库中查看差异。',
+        ),
+      )
     if (isolatedWindow && t.stage === 'candidate') {
       const model = modelPicker(t.id + ':' + t.candidate, '独立复核模型，不能与执行模型相同')
       panel.append(
@@ -1053,8 +1059,8 @@ function paintFeed(reset = false) {
           make(
             'p',
             (t.stage === 'workspace'
-              ? '每次执行最长 4 小时，停止或到期后可在原工作树继续。'
-              : '候选在执行开始后 4 小时内有效，暂停项目也会使其失效。') +
+              ? '执行时长不限，连续 4 小时没有任何进展才会停止。停止后可在原工作树继续。'
+              : '候选在最后一次执行进展后 4 小时内有效，暂停项目也会使其失效。') +
               '取消会保留工作树和候选，重开后使用新工作树，并计入返工次数。',
           ),
         )
@@ -1082,8 +1088,13 @@ function paintFeed(reset = false) {
     )
     const thread = existing ?? make('div', '', 'thread')
     panel.append(controls)
-    if (isolatedWindow && t.managed) panel.append(managedReader(t.managed))
-    if (t.rev > 1 || issue || !['pending', 'ready', 'prepare', 'workspace'].includes(t.stage))
+    if (t.managed) panel.append(managedReader(t.managed))
+    if (
+      t.rev > 1 ||
+      issue ||
+      t.managed ||
+      !['pending', 'ready', 'prepare', 'workspace'].includes(t.stage)
+    )
       panel.append(evidence(t))
     feed.append(panel, thread)
     void refreshHistory(t, thread)
@@ -1615,7 +1626,7 @@ async function restoreMode(kind: string, request: number) {
     return false
   if (
     kind === 'executeTask' &&
-    (!isolatedWindow || tasks.get(selected)?.stage !== 'workspace' || !tasks.get(selected)?.attempt)
+    (tasks.get(selected)?.stage !== 'workspace' || !tasks.get(selected)?.attempt)
   )
     throw Error('请先选择工作树已就绪的普通任务')
   const storage = modeKey(kind)
@@ -1944,7 +1955,7 @@ el('send').onclick = async () => {
   if (
     targeted(kind) &&
     ((!task && (kind !== 'ask' || !!selected)) ||
-      (kind === 'executeTask' && (!isolatedWindow || task?.stage !== 'workspace' || !task.attempt)) ||
+      (kind === 'executeTask' && (task?.stage !== 'workspace' || !task.attempt)) ||
       draftKey !== modeKey(kind) ||
       !inp('model').value.trim())
   ) {
@@ -2114,6 +2125,8 @@ type RecordOfRun = {
     actual: string | null
     state: string
     writer: string | null
+    session?: string | null
+    usage?: Record<'input' | 'cached' | 'created' | 'output' | 'total', number | null> | null
   }
   revision: number
   stage: string
@@ -2135,6 +2148,18 @@ type RecordOfRun = {
   delivery?: string
   released: number
   verification?: string
+}
+// 供应商没有报告的数字写明未知，不推算。
+function usageText(u: NonNullable<RecordOfRun['execution']>['usage']) {
+  if (!u) return '未知'
+  const item = (name: string, n: number | null) => name + ' ' + (n == null ? '未知' : n.toLocaleString())
+  return [
+    item('输入', u.input),
+    item('缓存读取', u.cached),
+    item('缓存写入', u.created),
+    item('输出', u.output),
+    item('合计', u.total),
+  ].join(' · ')
 }
 function evidence(t: Task) {
   const node = document.createElement('details')
@@ -2166,7 +2191,9 @@ function evidence(t: Task) {
             reconciling: '已中断，等待核对',
           }
           part.append(
-            make('p', x.provider + ' · 请求 ' + x.requested + ' · 实报 ' + (x.actual ?? '未核实')),
+            make('p', x.provider + ' · 请求 ' + x.requested + ' · 实报 ' + (x.actual ?? '未知')),
+            make('p', '会话 · ' + (x.session ?? '未知')),
+            make('p', '用量 · ' + usageText(x.usage)),
             make('p', '写者 ' + (x.writer ?? '未派发') + ' · ' + (states[x.state] ?? '等待核对')),
           )
         }

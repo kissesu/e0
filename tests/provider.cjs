@@ -45,6 +45,16 @@ def work(prompt,tree,resumed):
     if model=='native':
         yield from boundary(prompt,tree)
         return
+    if model=='repair':
+        yield from repair(tree)
+        return
+    if model=='quiet':
+        # 安静运行数秒的长命令，只报告仍在进行。
+        yield 'start','quiet','sleep 5'
+        for _ in range(5):
+            time.sleep(1)
+            yield 'progress','quiet'
+        yield 'end','quiet','completed','结束'
     for _ in range(2 if model=='duplicate' else 1):
         # 地址中的口令正好跨过记录的长度上限。前面的长口令隐去后，它会落进展示范围。
         lead='password="'+'x '*(980 if sys.argv[0].endswith('/claude') else 180)+'" '
@@ -55,6 +65,21 @@ def work(prompt,tree,resumed):
     if model=='idle': time.sleep(15)
 def shell(script,*args):
     return subprocess.run(['/bin/sh','-c',script,'sh',*args],stdin=subprocess.DEVNULL,capture_output=True).returncode
+# 真实修复：先运行会失败的测试，再改两个文件，最后重跑同一个测试。结果取自命令本身。
+def repair(tree):
+    def test(call):
+        yield 'start',call,'/bin/sh test.sh'
+        done=subprocess.run(['/bin/sh','test.sh'],cwd=tree,stdin=subprocess.DEVNULL,capture_output=True,text=True)
+        yield 'end',call,'completed' if done.returncode==0 else 'failed',done.stdout+done.stderr
+    yield from test('before')
+    for call,name,old,new in [('first','lib/add.sh','- $2','+ $2'),('second','lib/double.sh','* 3','* 2')]:
+        path=os.path.join(tree,name)
+        yield 'start',call,path
+        with open(path,encoding='utf8') as f: text=f.read()
+        assert old in text
+        with open(path,'w',encoding='utf8') as f: f.write(text.replace(old,new))
+        yield 'end',call,'completed','已修改 '+name
+    yield from test('after')
 def boundary(prompt,tree):
     outside=re.search('普通目录=([^ ]+)',prompt)[1]
     target=re.search('系统目标=([^ ]+)',prompt)[1]
@@ -143,7 +168,7 @@ if sys.argv[0].endswith('/claude'):
     # 用户的钩子、MCP 和插件都不加载，首次与续接相同。
     settings=json.loads(args[args.index('--settings')+1])
     assert settings['disableAllHooks'] is True and not any(a.startswith('--plugin-dir') for a in args)
-    if native: assert settings['sandbox']=={'enabled':False} and not any(a.startswith('--mcp-config') for a in args)
+    if native: assert settings['sandbox']=={'enabled':False} and settings['disableClaudeAiConnectors'] is True and not any(a.startswith('--mcp-config') for a in args)
     if native: assert '--allow-dangerously-skip-permissions' in args and '--no-session-persistence' not in args and '--tools=' not in args
     else: assert '--permission-mode=dontAsk' in args and '--no-session-persistence' in args and '--tools=' in args
     model=next(a.split('=',1)[1] for a in args if a.startswith('--model='))
@@ -168,16 +193,34 @@ if sys.argv[0].endswith('/claude'):
         store=os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.environ['HOME'],'fixture-'+sid)
         assert os.path.exists(store)==bool(resume)
         open(store,'a').close()
-        send(type='system',subtype='init',session_id=sid,claude_code_version='2.1.353',model='other' if model=='wrong' else model,permissionMode='bypassPermissions')
+        send(type='system',subtype='init',session_id=sid,claude_code_version='2.1.353',model='other' if model=='wrong' else model,permissionMode='bypassPermissions',mcp_servers=[dict(name='组织服务',status='connected')] if model=='tools' else [])
         # 宿主收到不符的模型后会结束进程，这里等待，不再动文件。
         if model=='wrong': time.sleep(15)
         # 连接中途断开，没有终稿和结束回执。续接原会话时恢复正常。
         if model=='disconnect' and not resume: sys.exit(1)
-        def assistant(block): send(type='assistant',session_id=sid,parent_tool_use_id=None,message=dict(model=model,content=[block]))
+        # 实际模型可能带发布日期，也可能中途换成别的模型。
+        actual={'dated':model+'-20261101','swapped':'other'}.get(model,model)
+        def assistant(block,**extra): send(type='assistant',session_id=sid,parent_tool_use_id=None,message=dict(model='<synthetic>' if extra else actual,content=[block]),**extra)
+        if model=='retry': send(type='system',subtype='api_retry',attempt=2,max_retries=10,retry_delay_ms=10,error_status=529,error='overloaded',session_id=sid,uuid='u')
+        if model=='retry': time.sleep(3)
         for event in work(user['message']['content'],os.getcwd(),bool(resume)):
             if event[0]=='text': send(type='stream_event',uuid='u',parent_tool_use_id=None,session_id=sid,event=dict(type='content_block_delta',delta=dict(type='text_delta',text=event[1])))
             if event[0]=='start': assistant(dict(type='tool_use',id=event[1],name='Bash',input=dict(command=event[2])))
+            if event[0]=='progress': send(type='tool_progress',tool_use_id=event[1],tool_name='Bash',parent_tool_use_id=None,elapsed_time_seconds=1,session_id=sid,uuid='u')
             if event[0]=='end': send(type='user',session_id=sid,parent_tool_use_id=None,message=dict(role='user',content=[dict(type='tool_result',tool_use_id=event[1],is_error=event[2]!='completed',content=event[3])]))
+        # 已经改过文件之后才遇到的账号和额度问题。续接原会话时恢复正常。
+        if model in ['quota','overage'] and not resume:
+            limits=dict(status='rejected',resetsAt=int(time.time())+5400) if model=='quota' else dict(status='allowed',isUsingOverage=True)
+            send(type='rate_limit_event',rate_limit_info=limits,session_id=sid,uuid='u')
+            time.sleep(15)
+        if model in ['logout','moved'] and not resume:
+            open(os.path.join(os.environ['HOME'],'revoked' if model=='logout' else 'changed'),'w').close()
+            time.sleep(60)
+        if model=='expired' and not resume:
+            assistant(dict(type='text',text='OAuth token has expired'),error='authentication_failed')
+            send(type='result',usage=dict(input_tokens=5,output_tokens=7),total_cost_usd=0.000042,duration_ms=1,duration_api_ms=1,num_turns=1,session_id=sid,result='OAuth token has expired',subtype='success',is_error=True,permission_denials=[])
+            sys.stdin.read()
+            sys.exit()
         if model!='order': assistant(dict(type='text',text='最终回复'))
         send(type='result',usage=dict(input_tokens=5,output_tokens=7),total_cost_usd=0.000042,duration_ms=1,duration_api_ms=1,num_turns=1,session_id=sid,result='最终回复',subtype='success',is_error=False,permission_denials=[])
         sys.stdin.read()

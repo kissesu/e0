@@ -114,7 +114,9 @@ pub(crate) fn git_raw(dir: &Path, args: &[&str], limit: Duration) -> Result<Stri
     confirm_group_exit(GROUP_EXIT, || probe_group(group))?;
     let raw = output.join().map_err(|_| "读取 Git 输出失败")??;
     if !status.success() {
-        return Err(Refused(args[0].to_owned()).into());
+        // 前面可能带有停用外部程序的 -c 参数。
+        let name = args.chunks(2).find(|v| v[0] != "-c").map_or("", |v| v[0]);
+        return Err(Refused(name.to_owned()).into());
     }
     Ok(String::from_utf8(raw)?)
 }

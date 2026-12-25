@@ -691,6 +691,223 @@ fn one_click_start(provider: &str) -> Result<()> {
     Ok(())
 }
 
+// 直接运行时先准备离线的 Claude 登录，再以只含替身的环境重新运行同一项，由那一次真实执行全部断言。
+fn relaunched(name: &str) -> Result<bool> {
+    if accounts::claude::native() {
+        return Ok(false);
+    }
+    sdk_bridge()?;
+    let place = Temp(test_dir().join(format!("e0-login-{}", id())));
+    let (tools, home) = (place.0.join("tools"), place.0.join("home"));
+    fs::create_dir_all(&tools)?;
+    fs::create_dir(&home)?;
+    node(&[
+        "-e",
+        "require('./tests/provider.cjs').fixture(process.argv[1],'claude')",
+        tools.to_str().ok_or("临时目录无效")?,
+    ])?;
+    let exe = env::current_exe()?;
+    // 协议回归须在沙箱内运行。不在沙箱内时套一层全放行的沙箱，与 protection_failure_stops_before_dispatch 相同。
+    let mut command = if cfg!(feature = "native-acceptance") || guard::nested() {
+        std::process::Command::new(exe)
+    } else {
+        let mut outer = std::process::Command::new("/usr/bin/sandbox-exec");
+        outer.args(["-p", "(version 1)(allow default)"]).arg(exe);
+        outer
+    };
+    let run = command
+        .args(["--exact", &format!("flow::confirmation_tests::w1_tests::{name}")])
+        .arg("--nocapture")
+        .env_clear()
+        .env("PATH", &tools)
+        .env("HOME", &home)
+        .env("TMPDIR", test_dir())
+        .env("E0_TEST_PROVIDER", "claude")
+        .env("E0_TEST_CLAUDE_NATIVE", "1")
+        .output()?;
+    let output = String::from_utf8_lossy(&run.stdout);
+    // 名称写错或没有运行时测试程序也会返回成功，须核对确实通过一项、没有跳过。
+    assert!(
+        run.status.success() && output.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+        "{output}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Ok(true)
+}
+
+// 使用本机 Claude 登录，环境中没有 API 密钥。执行途中的账号、额度和模型变化都按实际原因停止，
+// 工作树保留，处理后续接原会话。实际模型、会话号和用量可从任务查到，没有报告的保持空缺。
+#[test]
+fn claude_login_quota_and_model_facts() -> Result<()> {
+    if relaunched("claude_login_quota_and_model_facts")? {
+        return Ok(());
+    }
+    protection()?;
+    assert!(accounts::claude::native());
+    assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
+    let home = PathBuf::from(env::var_os("HOME").ok_or("缺用户目录")?);
+    for case in [
+        "logout", "moved", "expired", "quota", "overage", "swapped", "dated", "tools", "quiet",
+        "retry",
+    ] {
+        eprintln!("Claude 登录 {case}");
+        let tmp = Temp(test_dir().join(id()));
+        fs::create_dir(&tmp.0)?;
+        let repo = repository()?;
+        let mut app = App::open(tmp.0.clone())?;
+        let project = call(&mut app, "global", "project", json!({"name":"登录"}))?;
+        let p = field(&project, "id", 64)?;
+        submit(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+        let mut b = ordinary(&mut app, p)?;
+        submit(&mut app, p, "prepareTask", b.clone())?;
+        drain_workers(&mut app)?;
+        b["attempt"] = json!(jobs(&app.db)?[0].a);
+        b["provider"] = json!("claude");
+        b["model"] = json!(case);
+        submit(&mut app, p, "executeTask", b.clone())?;
+        drain_workers(&mut app)?;
+        let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+        let detail = field(&card, "detail", 2000)?.to_owned();
+        let proof = app.inspect_evidence(p, field(&b, "id", 64)?)?[0]["execution"].clone();
+        assert_eq!(proof["requested"], case);
+        assert!(proof["session"].as_str().is_some_and(|s| s.starts_with('s')), "{detail} {proof}");
+        let said = |text: &str| -> Result<bool> {
+            Ok(app
+                .db
+                .prepare("select 1 from activity where instr(summary,?)>0")?
+                .exists([text])?)
+        };
+        if matches!(case, "dated" | "tools" | "quiet" | "retry") {
+            assert_eq!(card["stage"], "candidate", "{case} {detail}");
+            let actual = if case == "dated" { "dated-20261101" } else { case };
+            assert_eq!(proof["actual"], actual);
+            assert_eq!(proof["usage"]["input"], 5);
+            assert_eq!(proof["usage"]["output"], 7);
+            // 没有报告缓存用量，合计也不推算。
+            assert_eq!(proof["usage"]["cached"], V::Null);
+            assert_eq!(proof["usage"]["total"], V::Null);
+            match case {
+                "tools" => assert!(said("平台限制 · Claude · Claude 仍加载了外部工具 组织服务")?),
+                "quiet" => assert!(said("仍在运行 Bash · sleep 5 · 已")?),
+                "retry" => assert!(said("Claude 接口暂不可用（overloaded），正在第 2 次重试")?),
+                _ => {}
+            }
+            continue;
+        }
+        assert_eq!(card["stage"], "workspace", "{case} {detail}");
+        let (reason, kind) = match case {
+            "quota" | "overage" => (accounts::claude::SPENT, cause::RESOURCE),
+            "swapped" => ("Claude 实际使用了 other，与请求的 swapped 不同", cause::TECHNICAL),
+            _ => (accounts::claude::RELOGIN, cause::LOGIN),
+        };
+        assert!(detail.contains(reason), "{case} {detail}");
+        assert_eq!(card["cause"], kind, "{case} {detail}");
+        assert_eq!(detail.contains("预计恢复时间"), case == "quota", "{detail}");
+        assert_eq!(proof["actual"], if case == "swapped" { "other" } else { case });
+        assert_eq!(proof["usage"].is_null(), case != "expired", "{case} {proof}");
+        assert_eq!(count(&app.db, "select count(*) from candidate"), 0);
+        assert_eq!(count(&app.db, "select count(*) from process where state<>'exited'"), 0);
+        if case == "swapped" {
+            continue;
+        }
+        let file = tmp.0.join(field(&b, "attempt", 64)?).join("worker/task.txt");
+        assert!(fs::read_to_string(&file)?.contains("受管候选"), "{case} 丢了改动");
+        if case == "logout" {
+            // 退出登录后不能发送，提示登录，也不改用密钥。
+            submit(&mut app, p, "executeTask", b.clone())?;
+            drain_workers(&mut app)?;
+            let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+            assert_eq!(card["cause"], cause::LOGIN);
+            assert!(field(&card, "detail", 2000)?.contains(accounts::claude::LOGIN), "{card}");
+        }
+        for flag in ["revoked", "changed"] {
+            let _ = fs::remove_file(home.join(flag));
+        }
+        submit(&mut app, p, "executeTask", b.clone())?;
+        drain_workers(&mut app)?;
+        let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+        assert_eq!(card["stage"], "candidate", "{case} {card}");
+        let again = app.inspect_evidence(p, field(&b, "id", 64)?)?[0]["execution"].clone();
+        assert_eq!(again["session"], proof["session"], "{case} 没有续接原会话");
+        assert_eq!(again["usage"]["output"], 7);
+    }
+    Ok(())
+}
+
+// 修好会失败的测试需要改两个文件。工具回执按真实顺序登记，与候选差异一致，全程不等待许可。
+#[test]
+fn claude_repairs_failing_test() -> Result<()> {
+    if relaunched("claude_repairs_failing_test")? {
+        return Ok(());
+    }
+    protection()?;
+    assert!(accounts::claude::native());
+    assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
+    let tmp = Temp(test_dir().join(id()));
+    fs::create_dir(&tmp.0)?;
+    let repo = repository()?;
+    fs::create_dir(repo.0.join("lib"))?;
+    for (name, text) in [
+        ("lib/add.sh", "add() { echo $(($1 - $2)); }\n"),
+        ("lib/double.sh", "double() { echo $(($1 * 3)); }\n"),
+        (
+            "test.sh",
+            ". ./lib/add.sh\n. ./lib/double.sh\n[ \"$(add 2 3)\" = 5 ] && [ \"$(double 4)\" = 8 ] && echo 测试通过 || { echo 测试失败; exit 1; }\n",
+        ),
+    ] {
+        fs::write(repo.0.join(name), text)?;
+    }
+    workspace::git(&repo.0, &["add", "-A"])?;
+    workspace::git(&repo.0, &["commit", "-m", "会失败的测试"])?;
+    let base = workspace::git(&repo.0, &["rev-parse", "HEAD"])?;
+    let mut app = App::open(tmp.0.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"修复"}))?;
+    let p = field(&project, "id", 64)?;
+    submit(&mut app, p, "bindRepository", json!({"path":repo.0}))?;
+    let mut b = ordinary(&mut app, p)?;
+    for (key, value) in [("provider", "claude"), ("model", "repair")] {
+        b[key] = json!(value);
+    }
+    b["execute"] = json!(true);
+    submit(&mut app, p, "prepareTask", b.clone())?;
+    drain_workers(&mut app)?;
+    let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+    assert_eq!(card["stage"], "candidate", "{card}");
+
+    let target = json!({"session":card["managed"]["session"],"id":card["managed"]["id"]});
+    let facts = call(&mut app, p, "turnEvents", target)?;
+    let ended: Vec<_> = facts
+        .as_array()
+        .ok_or("缺回合记录")?
+        .iter()
+        .map(|v| &v["event"])
+        .filter(|e| e["kind"] == "tool" && e["state"] != "started")
+        .collect();
+    let states: Vec<_> = ended.iter().map(|e| json!([e["call"], e["state"]])).collect();
+    assert_eq!(
+        json!(states),
+        json!([
+            ["before", "failed"],
+            ["first", "completed"],
+            ["second", "completed"],
+            ["after", "completed"]
+        ])
+    );
+    for (event, text) in [(ended[0], "测试失败"), (ended[3], "测试通过")] {
+        assert!(event["output"].as_str().is_some_and(|v| v.contains(text)), "{event}");
+    }
+    let record = app.inspect_evidence(p, field(&b, "id", 64)?)?[0].clone();
+    let head = field(&record, "head", 64)?;
+    assert_eq!(
+        workspace::git(&repo.0, &["diff", "--name-only", &base, head])?,
+        "lib/add.sh\nlib/double.sh"
+    );
+    assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, base);
+    assert!(workspace::git(&repo.0, &["status", "--porcelain"])?.is_empty());
+    assert_eq!(count(&app.db, "select count(*) from process where state<>'exited'"), 0);
+    Ok(())
+}
+
 // 在原卡再执行一次，供应商须收到原会话号。启动参数由夹具在首次和续接时用同一组断言核对。
 fn resumes_same_session(app: &mut App, p: &str, b: &V) -> Result<()> {
     submit(app, p, "executeTask", b.clone())?;
@@ -1860,12 +2077,6 @@ fn binding_keeps_source_untouched() -> Result<()> {
     assert_eq!(call(&mut app, p, "repository", json!({}))?["path"], json!(dir));
     untouched()?;
 
-    // 普通窗口可以绑定，尚不能写入工作树。
-    let body = ordinary(&mut app, p)?;
-    let refused = submit(&mut app, p, "prepareTask", body).unwrap_err();
-    assert!(refused.to_string().contains("尚不能准备工作树"));
-    assert_eq!(count(&app.db, "select count(*) from attempt"), 0);
-
     submit(&mut app, p, "bindRepository", json!({"path":second.0}))?;
     let moved = call(&mut app, p, "read", json!({}))?["repository"].clone();
     assert_eq!(moved["path"], json!(second.0));
@@ -1889,6 +2100,114 @@ fn binding_keeps_source_untouched() -> Result<()> {
         count(&app.db, "select count(*) from intent where action='bindRepository'"),
         4
     );
+    Ok(())
+}
+
+// 普通窗口在本人的真实仓库上准备和归集。仓库可以有远端、过滤器、链接、子模块、大文件和未提交的改动。
+// 本人的分支、文件和改动始终不变，仓库里的程序不运行。
+#[test]
+fn ordinary_repository_prepares_and_collects() -> Result<()> {
+    let (home, root) = preview()?;
+    let marker = home.0.join("ran");
+    let source = repository()?;
+    let dir = &source.0;
+    let git = |args: &[&str]| workspace::git(dir, args);
+    let head = git(&["rev-parse", "HEAD"])?;
+    fs::write(dir.join(".gitignore"), "node_modules/\n")?;
+    fs::write(dir.join(".gitattributes"), "*.txt filter=mark\n")?;
+    fs::write(dir.join("old.md"), "旧\n")?;
+    fs::File::create_new(dir.join("large.bin"))?.set_len(COST as u64 + 1)?;
+    std::os::unix::fs::symlink("task.txt", dir.join("link"))?;
+    git(&["add", "."])?;
+    git(&["update-index", "--add", "--cacheinfo", &format!("160000,{head},lib")])?;
+    git(&["commit", "-m", "真实仓库"])?;
+    let tool = format!("/bin/sh -c '/usr/bin/touch {}; /bin/cat'", marker.display());
+    for (key, value) in [
+        ("remote.origin.url", "https://example.invalid/a.git"),
+        ("filter.mark.clean", tool.as_str()),
+        ("filter.mark.smudge", tool.as_str()),
+        ("filter.mark.required", "true"),
+    ] {
+        git(&["config", key, value])?;
+    }
+    for hook in ["pre-commit", "post-checkout", "post-index-change"] {
+        let file = dir.join(".git/hooks").join(hook);
+        fs::write(&file, format!("#!/bin/sh\n/usr/bin/touch '{}'\n", marker.display()))?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
+    }
+    fs::create_dir(dir.join("node_modules"))?;
+    fs::write(dir.join("node_modules/a.js"), "依赖")?;
+    fs::write(dir.join("task.txt"), "本人尚未提交")?;
+    let base = git(&["rev-parse", "HEAD"])?;
+
+    let mut app = App::open(root.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"真实仓库"}))?;
+    let p = field(&project, "id", 64)?;
+    submit(&mut app, p, "bindRepository", json!({"path":dir}))?;
+    let mut b = ordinary(&mut app, p)?;
+    submit(&mut app, p, "prepareTask", b.clone())?;
+    drain_workers(&mut app)?;
+    let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+    assert_eq!(card["stage"], "workspace", "{card}");
+    b["attempt"] = card["attempt"].clone();
+    let worker = root.join(field(&card, "attempt", 64)?).join("worker");
+    assert_eq!(fs::read_to_string(worker.join("task.txt"))?, "普通文件");
+    assert_eq!(fs::read_link(worker.join("link"))?, Path::new("task.txt"));
+    assert_eq!(worker.join("large.bin").metadata()?.len(), COST as u64 + 1);
+    assert!(!worker.join("node_modules").exists());
+
+    // 相当于执行器改两个文件、删一个、自己提交过一次，并写入新的过滤程序。本人同时继续提交。
+    fs::write(worker.join("task.txt"), "已修改\n")?;
+    fs::write(worker.join("new.txt"), "新文件\n")?;
+    // 用例自己提交时同样停用过滤程序，标记只反映 e0 的命令。
+    let quiet = |dir: &Path, args: &[&str]| workspace::repository::Quiet::new(dir)?.run(args);
+    quiet(&worker, &["add", "-A"])?;
+    quiet(&worker, &["commit", "-m", "执行器自己的提交"])?;
+    fs::remove_file(worker.join("old.md"))?;
+    fs::write(worker.join(".gitattributes"), "*.txt filter=late\n")?;
+    git(&["config", "filter.late.clean", &tool])?;
+    // 修改时间不早于索引时，Git 每次重写索引都要重新核对内容。设到将来，每条命令都会经过这一步。
+    for file in [worker.join("task.txt"), worker.join("new.txt"), dir.join("task.txt")] {
+        workspace::repository::unsettle(&file)?;
+    }
+    quiet(dir, &["commit", "--allow-empty", "-m", "本人继续提交"])?;
+    let live = git(&["rev-parse", "HEAD"])?;
+    let j = jobs(&app.db)?.remove(0);
+    let mut run = j.clone();
+    run.base = base.clone();
+    let bound = j.repository.clone();
+    let verify = || workspace::repository::source(&root, &bound);
+    let candidate = execution::collect(&run, &worker, &verify)?;
+    assert_eq!(git(&["rev-parse", &format!("{candidate}^")])?, base);
+    assert_eq!(
+        git(&["diff", "--name-status", "--no-renames", &base, &candidate])?,
+        "M\t.gitattributes\nA\tnew.txt\nD\told.md\nM\ttask.txt"
+    );
+    // 新增或改动的链接仍不能归集，说明具体文件，工作树保留。
+    std::os::unix::fs::symlink("task.txt", worker.join("other"))?;
+    let refused = execution::collect(&run, &worker, &verify).unwrap_err();
+    assert!(refused.is::<workspace::managed::Stopped>());
+    assert!(refused.to_string().contains("链接") && refused.to_string().ends_with("other"));
+    // 自动复核与合入仍只在隔离实例进行。
+    let review = workspace::repository::exclusive(&root, dir.to_str().unwrap()).unwrap_err();
+    assert!(review.to_string().contains("普通窗口暂不支持自动复核与合入"));
+
+    assert_eq!(git(&["rev-parse", "HEAD"])?, live);
+    assert_eq!(git(&["symbolic-ref", "HEAD"])?, "refs/heads/main");
+    assert_eq!(fs::read_to_string(dir.join("task.txt"))?, "本人尚未提交");
+    assert!(!marker.exists(), "运行了仓库里的程序");
+
+    // 仓库已前进时先说明，不登记尝试，也不占用返工次数。更新基线后即可准备。
+    call(&mut app, p, "cancel", b)?;
+    let next = ordinary(&mut app, p)?;
+    let stale = submit(&mut app, p, "prepareTask", next.clone()).unwrap_err();
+    assert!(stale.to_string().contains("仓库已有新提交"), "{stale}");
+    assert_eq!(count(&app.db, "select count(*) from attempt"), 1);
+    submit(&mut app, p, "bindRepository", json!({"path":dir}))?;
+    submit(&mut app, p, "prepareTask", next)?;
+    drain_workers(&mut app)?;
+    assert_eq!(jobs(&app.db)?[0].stage, "workspace");
+    assert!(!marker.exists(), "运行了仓库里的程序");
     Ok(())
 }
 

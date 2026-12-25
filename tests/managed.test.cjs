@@ -86,9 +86,14 @@ const managedCases = [
   'flow::confirmation_tests::w1_tests::w9_managed_roundtrip',
 ]
 
-function checkManagedResults(output) {
+const loginCases = [
+  'flow::confirmation_tests::w1_tests::claude_login_quota_and_model_facts',
+  'flow::confirmation_tests::w1_tests::claude_repairs_failing_test',
+]
+
+function checkManagedResults(output, names = managedCases) {
   const passed = Array.from(output.matchAll(/^test (\S+) \.\.\. ok$/gm), (m) => m[1])
-  assert.deepEqual(passed.sort(), [...managedCases].sort())
+  assert.deepEqual(passed.sort(), [...names].sort())
 }
 
 test('W9 受管结果拒绝空跑、漏测、重复计数和其他模块同名用例', () => {
@@ -105,8 +110,18 @@ test('W9 受管结果拒绝空跑、漏测、重复计数和其他模块同名�
   }
 })
 
-for (const provider of ['codex', 'claude'])
-  test(provider + ' Rust 受管回合与临时库闭环', { timeout: 420000 }, () => {
+const key = 'fixture-not-a-credential'
+for (const [title, provider, names, login] of [
+  ['codex Rust 受管回合与临时库闭环', 'codex', managedCases, { OPENAI_API_KEY: key }],
+  ['claude Rust 受管回合与临时库闭环', 'claude', managedCases, { ANTHROPIC_API_KEY: key }],
+  [
+    'claude 用本机登录执行，没有 API 密钥，能修好失败的测试，账号、额度和模型变化按实际原因停止并可续接',
+    'claude',
+    loginCases,
+    { E0_TEST_CLAUDE_NATIVE: '1' },
+  ],
+])
+  test(title, { timeout: 420000 }, () => {
     const { execFileSync } = require('node:child_process')
     const output = execFileSync(
       'cargo',
@@ -126,7 +141,7 @@ for (const provider of ['codex', 'claude'])
         fixture(dir, provider)
         const results = execFileSync(
           binary,
-          ['--ignored', '--exact', ...managedCases, '--nocapture', '--test-threads=1'],
+          ['--include-ignored', '--exact', ...names, '--nocapture', '--test-threads=1'],
           {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'inherit'],
@@ -135,13 +150,12 @@ for (const provider of ['codex', 'claude'])
               HOME: home,
               TMPDIR: require('node:os').tmpdir(),
               E0_TEST_PROVIDER: provider,
-              [provider === 'codex' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY']:
-                'fixture-not-a-credential',
+              ...login,
             },
           },
         )
         process.stdout.write(results)
-        checkManagedResults(results)
+        checkManagedResults(results, names)
       } finally {
         for (const f of [dir, home]) fs.rmSync(f, { recursive: true, force: true })
       }

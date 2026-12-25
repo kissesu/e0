@@ -33,11 +33,17 @@ fn only_fixed_reasons_ask_the_owner() {
         claude::LOGIN,
         claude::EXTRA,
         claude::COST,
+        claude::RELOGIN,
     ] {
         assert_eq!(of(reason), LOGIN, "{reason}");
         assert_eq!(of(&format!("复核中断 · {reason}")), LOGIN);
     }
-    for reason in [claude::EMPTY, claude::LIMIT, workspace::SPACE] {
+    for reason in [
+        claude::EMPTY,
+        claude::LIMIT,
+        claude::SPENT,
+        workspace::SPACE,
+    ] {
         assert_eq!(of(reason), RESOURCE, "{reason}");
     }
     assert_eq!(of(&dispatch::exhausted(1).to_string()), RESOURCE);

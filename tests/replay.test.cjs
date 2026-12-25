@@ -304,7 +304,7 @@ test('一次重试：中断续用原工作树，已结束的修订重开后再�
     ['prepareTask', { id: 't', rev: 3, execute: true, ...last }],
     ['retryCleanup', target],
   ])
-  // 普通窗口、归属不明的现场和前置未交付的任务不提供重试。
+  // 归属不明的现场、前置未交付和没有绑定仓库的任务不提供重试。
   run("data={repository:{path:'/仓库'}};isolatedWindow=true")
   const allowed = (task) => run(`retryable(${JSON.stringify({ deps: [], ...task })})`)
   assert.equal(allowed({ stage: 'failed' }), true)
@@ -315,7 +315,11 @@ test('一次重试：中断续用原工作树，已结束的修订重开后再�
   assert.equal(allowed({ stage: 'blocked', deps: ['t'] }), false)
   run("tasks.get('t').delivery='d'")
   assert.equal(allowed({ stage: 'blocked', deps: ['t'] }), true)
+  // 普通窗口同样在真实仓库上执行。
   run('isolatedWindow=false')
+  assert.equal(allowed({ stage: 'failed' }), true)
+  assert.equal(allowed({ stage: 'workspace', cause: 'login' }), true)
+  run('data={}')
   assert.equal(allowed({ stage: 'failed' }), false)
 })
 test('按住按钮时推迟重绘，松开后补画，打开原卡不受影响', () => {

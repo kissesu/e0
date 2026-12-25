@@ -6,6 +6,7 @@ import {
   query,
   type Options,
   type SDKMessage,
+  type SDKResultMessage,
   type SDKResultSuccess,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
@@ -28,9 +29,10 @@ function target(input: unknown) {
   ].find((k) => typeof v[k] === 'string')
   return key ? String(v[key]) : ''
 }
-function invalid(): never {
+// 说明会随中断原因显示在原卡，由宿主先脱敏。
+function invalid(text = ''): never {
   controller.abort()
-  throw Error('回合证据不完整')
+  throw Error(text)
 }
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -192,21 +194,16 @@ async function run() {
       parent_tool_use_id: null,
     }
   }
-  function finish(m: SDKResultSuccess) {
-    send('final', {
-      turn,
-      text: m.result,
-      usage: {
-        input_tokens: m.usage?.input_tokens,
-        output_tokens: m.usage?.output_tokens,
-        cache_read_input_tokens: m.usage?.cache_read_input_tokens,
-        cache_creation_input_tokens: m.usage?.cache_creation_input_tokens,
-        // 续接会话上报的费用含以前的回合，无法拆出本轮。
-        usdMicro:
-          !resume && Number.isFinite(m.total_cost_usd) ? Math.round(m.total_cost_usd * 1e6) : undefined,
-      },
-    })
-  }
+  const spent = (m: SDKResultMessage) => ({
+    input_tokens: m.usage?.input_tokens,
+    output_tokens: m.usage?.output_tokens,
+    cache_read_input_tokens: m.usage?.cache_read_input_tokens,
+    cache_creation_input_tokens: m.usage?.cache_creation_input_tokens,
+    // 续接会话上报的费用含以前的回合，无法拆出本轮。
+    usdMicro:
+      !resume && Number.isFinite(m.total_cost_usd) ? Math.round(m.total_cost_usd * 1e6) : undefined,
+  })
+  const finish = (m: SDKResultSuccess) => send('final', { turn, text: m.result, usage: spent(m) })
   const open = new Map<string, string>()
   const denied = new Set<string>()
   function refuse(id: string, tool: string, reason: string) {
@@ -214,16 +211,43 @@ async function run() {
     denied.add(id)
     send('limit', { turn, call: id, text: `Claude 自行拒绝了 ${tool} · ${reason}` })
   }
-  // 官方工具的开始、结束和拒绝。返回真时回合已经结束。
+  // 没有可登记的内容时也定期说明回合仍在进行，宿主据此续租和显示心跳。
+  let told = 0
+  function alive(text = '') {
+    if (!text && Date.now() - told < 10000) return
+    told = Date.now()
+    send('alive', { turn: turn || undefined, text })
+  }
+  let trouble = ''
+  // 官方工具的开始、结束和拒绝。返回真时回合已经结束。请求与实际模型是否相符由宿主核对。
   function report(m: SDKMessage): boolean {
+    if (m.type === 'rate_limit_event') {
+      // 订阅额度用尽，或开始使用额外付费用量，都由宿主停止。恢复时间原为秒。
+      const { status, isUsingOverage, overageInUse, resetsAt } = m.rate_limit_info
+      if (status === 'rejected' || isUsingOverage || overageInUse)
+        send('quota', { reset: resetsAt && resetsAt * 1000 })
+      return false
+    }
+    if (m.type === 'system' && m.subtype === 'api_retry') {
+      if (m.usage_limit) send('quota', { reset: m.usage_limit.resets_at * 1000 })
+      else
+        alive(`Claude 接口暂不可用（${m.error}），正在第 ${m.attempt} 次重试，最多 ${m.max_retries} 次`)
+      return false
+    }
     if (m.type === 'system' && m.subtype === 'init') {
       if (turn) {
-        if (m.session_id !== turn || m.model !== model) invalid()
+        if (m.session_id !== turn) invalid('Claude 中途换了会话')
         return false
       }
-      if (!m.session_id?.trim() || m.model !== model) invalid()
+      if (!m.session_id?.trim()) invalid('Claude 没有给出会话号')
       turn = m.session_id
       send('accepted', { turn, model: m.model })
+      // 已要求不加载外部工具。仍然出现的只能来自受管设置，如实登记。
+      if (m.mcp_servers?.length)
+        send('limit', {
+          turn,
+          text: `Claude 仍加载了外部工具 ${m.mcp_servers.map((v) => v.name).join('、')}，可能来自所在组织的受管设置`,
+        })
       if (m.permissionMode !== 'bypassPermissions')
         send('limit', {
           turn,
@@ -235,19 +259,32 @@ async function run() {
       refuse(m.tool_use_id, m.tool_name, m.decision_reason ?? m.message)
       return false
     }
-    if (m.type !== 'assistant' && m.type !== 'user' && m.type !== 'stream_event' && m.type !== 'result')
+    if (
+      m.type !== 'assistant' &&
+      m.type !== 'user' &&
+      m.type !== 'stream_event' &&
+      m.type !== 'result'
+    ) {
+      alive()
       return false
-    if (!turn) invalid()
+    }
+    if (!turn) invalid('Claude 在接收之前就有输出')
     // 子代理的工具照常登记，文字只属于内部过程。
     const child = 'parent_tool_use_id' in m && m.parent_tool_use_id != null
     if (m.type === 'stream_event') {
       const e = m.event
       if (!child && e.type === 'content_block_delta' && e.delta.type === 'text_delta')
         send('delta', { turn, text: e.delta.text })
+      else alive()
     } else if (m.type === 'assistant') {
       // 接口错误以合成消息出现，随后由结果说明。
+      if (m.error) trouble = m.error
       if (m.error || m.message.model === '<synthetic>') return false
-      if (!child && (m.session_id !== turn || m.message.model !== model)) invalid()
+      trouble = ''
+      if (!child) {
+        if (m.session_id !== turn) invalid('Claude 中途换了会话')
+        send('proof', { turn, model: m.message.model })
+      }
       for (const b of m.message.content) {
         if (b.type === 'tool_use' && !open.has(b.id)) {
           open.set(b.id, b.name.slice(0, 128))
@@ -258,10 +295,7 @@ async function run() {
             target: target(b.input),
             state: 'started',
           })
-        } else if (!child && b.type === 'text' && b.text.trim()) {
-          send('delta', { turn, text: '\n' })
-          send('proof', { turn, model: m.message.model })
-        }
+        } else if (!child && b.type === 'text' && b.text.trim()) send('delta', { turn, text: '\n' })
       }
     } else if (m.type === 'user') {
       if (!Array.isArray(m.message.content)) return false
@@ -282,12 +316,14 @@ async function run() {
         })
       }
     } else {
-      if (m.session_id !== turn) invalid()
+      if (m.session_id !== turn) invalid('Claude 中途换了会话')
       for (const d of m.permission_denials ?? []) refuse(d.tool_use_id, d.tool_name, '未经询问直接拒绝')
       if (m.subtype === 'success' && !m.is_error) finish(m)
       else
         send('failed', {
           turn,
+          error: trouble,
+          usage: spent(m),
           text: m.subtype === 'success' ? m.result : m.errors.join('\n') || m.subtype,
         })
       return true
@@ -325,7 +361,12 @@ async function run() {
           // Claude 对个别目录仍会询问宿主。e0 不增加许可步骤，边界由系统保护执行。
           canUseTool: async (_tool, args) => ({ behavior: 'allow', updatedInput: args }),
           systemPrompt: { type: 'preset', preset: 'claude_code', append: guide },
-          settings: { disableAllHooks: true, sandbox: { enabled: false } },
+          settings: {
+            disableAllHooks: true,
+            // 订阅账号在 claude.ai 上连接的外部服务与任务无关。
+            disableClaudeAiConnectors: true,
+            sandbox: { enabled: false },
+          },
           mcpServers: {},
           persistSession: true,
         }
@@ -412,8 +453,9 @@ async function run() {
     stream.close()
   }
 }
-run().catch(() => {
-  send('invalid')
+run().catch((e) => {
+  const text = reason(e)
+  send('invalid', text ? { text } : {})
   process.exitCode = 1
   process.stdin.destroy()
   controller.abort()
