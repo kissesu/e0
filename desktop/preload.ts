@@ -103,6 +103,9 @@ contextBridge.exposeInMainWorld('e0chat', {
     chatListener = fn
   },
 })
+contextBridge.exposeInMainWorld('e0backup', {
+  call: (op: string, name?: string) => ipcRenderer.invoke('backup', op, name),
+})
 contextBridge.exposeInMainWorld('e0', {
   ...api,
   onChange: (fn: typeof notify) => {

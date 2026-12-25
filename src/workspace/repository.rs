@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 // 绑定只读取来源仓库。普通窗口在本人的真实仓库上准备和执行，自动复核与合入仍限隔离实例，由 exclusive 收紧。
-const DATA: [&str; 2] = ["e0-Preview", "e0-Window"];
+const DATA: [&str; 3] = ["e0-Preview", "e0-Preview-Backups", "e0-Window"];
 
 pub fn isolated(root: &Path) -> Result<bool> {
     Ok(root.canonicalize()?.parent() == Some(env::temp_dir().canonicalize()?.as_path()))
@@ -45,7 +45,7 @@ fn locate(root: &Path, path: &str) -> Result<(PathBuf, String)> {
         return Err("所选项不是目录".into());
     }
     let support = env::var_os("HOME").map(|v| Path::new(&v).join("Library/Application Support"));
-    let mut data = vec![root.clone()];
+    let mut data = vec![root.clone(), backup::store(&root)];
     for parent in root.parent().into_iter().chain(support.as_deref()) {
         data.extend(
             DATA.iter()

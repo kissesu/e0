@@ -39,6 +39,7 @@
             </button>
           </form>
           <button id="back" hidden>返回项目</button>
+          <button id="openRestore">备份与恢复</button>
         </div>
       </div>
     </main>
@@ -454,6 +455,13 @@
       <div class="row">
         <button id="openChecks">测试与构建命令、运行记录</button>
       </div>
+      <h3>数据备份</h3>
+      <p id="backupLast" role="status"></p>
+      <div class="row">
+        <button id="createBackup" data-backup="save">立即备份</button
+        ><button id="exportBackup" data-backup="save">导出备份</button
+        ><button id="openBackups">备份与恢复</button>
+      </div>
       <h3>外观</h3>
       <div id="prefsItems"></div>
       <div class="row">
@@ -610,6 +618,26 @@
       <h4>运行记录</h4>
       <div id="checkRuns"></div>
     </dialog>
+    <dialog id="backupDialog" aria-label="备份与恢复">
+      <div class="row">
+        <h3>备份与恢复</h3>
+        <div class="spacer"></div>
+        <button type="button" id="createBackupHere" data-backup="save">立即备份</button
+        ><button type="button" id="restoreFolder" data-backup="restore">从文件夹恢复</button
+        ><button type="button" data-close>关闭</button>
+      </div>
+      <p id="backupState" role="status"></p>
+      <div id="backupList"></div>
+      <div id="backupKept"></div>
+      <p id="backupLimit"></p>
+      <p>
+        备份包含任务、讨论、附件、草稿和记忆的原文，没有加密，只有本人可以读取。不包含模型登录凭据、代码仓库和工作树。
+      </p>
+      <p>
+        恢复较早的备份时，之后的遗忘和撤权仍然有效。如果整台电脑连同遗忘记录一起被静默还原，e0
+        无法自行检测，此前遗忘的内容可能再次出现。
+      </p>
+    </dialog>
     <dialog id="queueDialog">
       <h3>修改排队问题</h3>
       <form class="form" id="queueForm">
@@ -700,6 +728,7 @@
     <script src="network.js"></script>
     <script src="workspace.js"></script>
     <script src="renderer.js"></script>
+    <script src="vault.js"></script>
     <script src="discussion.js"></script>
     <script src="pulse.js"></script>
   </body>

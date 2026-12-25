@@ -25,6 +25,7 @@ import {
   constants,
 } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
+import { installBackup } from './backup'
 import { installChat } from './chat'
 const file = join(__dirname, 'index.html')
 const isolated = process.argv.includes('--isolated')
@@ -32,7 +33,7 @@ if (
   isolated &&
   realpathSync(tmpdir())
     .split('/')
-    .some((part) => ['e0-Preview', 'e0-Window'].includes(part))
+    .some((part) => ['e0-Preview', 'e0-Preview-Backups', 'e0-Window'].includes(part))
 ) {
   throw Error('拒绝在预览数据目录内启动隔离测试')
 }
@@ -53,6 +54,11 @@ let quitting = false,
   retries = 0
 let build = '服务未就绪'
 let restart: ReturnType<typeof setTimeout> | undefined
+// 数据打不开时由本人选择从备份恢复。服务仍先尝试正常打开，打不开才只提供备份与恢复。
+let recovering = false
+// 切换数据时服务自行退出，不算故障。新服务就绪后重新载入窗口，页面不沿用切换前的内容。
+let switching = false,
+  arrived = false
 // 端口只传合并后的可见变更提示。每个窗口最多保留一个未确认批次。
 let dirty = false,
   waiting = false,
@@ -139,7 +145,8 @@ function launch() {
     : staged
       ? join(__dirname, '../runtime/bin/e0d')
       : join(__dirname, '../target/debug/e0d')
-  const child = spawn(service, [root, isolated ? '--isolated' : '--preview'], { stdio: 'pipe' })
+  const extra = recovering ? ['--recover'] : []
+  const child = spawn(service, [root, isolated ? '--isolated' : '--preview', ...extra], { stdio: 'pipe' })
   proc = child
   child.stderr.on('data', (data) => process.stderr.write(data))
   child.on('error', () => diagnose('服务启动失败', retries))
@@ -169,6 +176,11 @@ function launch() {
       readyAt = Date.now()
       auth = msg
       discussion?.restarted()
+      if (switching) {
+        switching = false
+        arrived = true
+        win?.webContents.reload()
+      }
       return
     }
     if (!auth || !msg) return
@@ -181,6 +193,7 @@ function launch() {
     proc = undefined
     if (quitting) return
     disconnect('offline')
+    if (switching && readyAt) return launch()
     diagnose(readyAt ? '本机服务退出' : '服务就绪前退出', retries)
     console.error('本机服务退出', build)
     if (readyAt && Date.now() - readyAt >= 30000) retries = 0
@@ -193,15 +206,16 @@ function launch() {
         type: 'error',
         message: '本机服务连续退出，已停止自动启动',
         detail:
-          '窗口数据目录下可查看 recovery.log。请核对预览版与数据版本、可用空间及其他写者。保留原数据目录，排除故障后重试。构建 ' +
+          '窗口数据目录下可查看 recovery.log。请核对预览版与数据版本、可用空间及其他写者。保留原数据目录，排除故障后重试。数据无法打开时，可以从备份恢复到新目录，原目录不会改动。构建 ' +
           build,
-        buttons: ['退出', '重新连接'],
+        buttons: ['退出', '重新连接', '从备份恢复'],
         defaultId: 0,
         cancelId: 0,
       })
       .then(({ response }) => {
         if (quitting) return
-        if (response !== 1) return app.quit()
+        if (response !== 1 && response !== 2) return app.quit()
+        if (response === 2) recovering = true
         retries = 0
         launch()
       })
@@ -215,7 +229,8 @@ function call(
   proof: { owner?: string } = {},
 ): Promise<unknown> {
   const credentials = auth
-  if (!credentials) throw Error('服务正在连接，请稍后重试')
+  if (!credentials)
+    throw Error(switching ? '正在切换数据，完成后自动连接' : '服务正在连接，请稍后重试')
   const data =
     JSON.stringify({
       token: credentials.token,
@@ -684,6 +699,21 @@ else {
       pathToFileURL(file).href,
       // 发送讨论和转为任务同样要求来源凭证，窗口已由讨论通道核对。
       async (cmd, project, body) => call(cmd, project, body, randomUUID(), { owner: auth?.owner }),
+    )
+    installBackup(
+      () => win,
+      pathToFileURL(file).href,
+      async (cmd, body) => call(cmd, 'global', body, randomUUID(), { owner: auth?.owner }),
+      () => {
+        switching = true
+        auth = undefined
+        disconnect('offline')
+      },
+      () => {
+        const first = arrived
+        arrived = false
+        return first
+      },
     )
     windowOpen()
   })

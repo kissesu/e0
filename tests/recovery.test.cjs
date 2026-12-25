@@ -84,6 +84,7 @@ function harness(folder, staged = false) {
         'node:os': staged ? { tmpdir: () => folder } : require('node:os'),
         'node:child_process': childProcess,
         'node:readline': { createInterface: ({ input }) => input },
+        './backup': { installBackup() {} },
         './chat': { installChat() {} },
       })[k] ?? require(k),
     setTimeout(fn, ms) {
@@ -156,6 +157,44 @@ test('服务退出撤销原会话，错版拒接，重试耗尽可手动恢复�
   assert.equal(timers.size, 1)
   app.emit('before-quit')
   assert.equal(timers.size, 0)
+})
+
+test('数据打不开时由本人选择从备份恢复，切换数据的退出不算故障，新服务就绪后重新载入', async () => {
+  const { run, children, timers, tick, dialogs, owner, events } = harness()
+  let reloads = 0
+  owner.webContents.reload = () => reloads++
+  run('launch()')
+  for (let i = 0; i <= 3; i++) {
+    children[i].emit('close')
+    if (i < 3) await tick()
+  }
+  assert.ok(children.every((child) => child.args.length === 2))
+  assert.deepEqual([...dialogs[0].options.buttons], ['退出', '重新连接', '从备份恢复'])
+  assert.match(dialogs[0].options.detail, /恢复到新目录，原目录不会改动/)
+  dialogs[0].resolve({ response: 2 })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(children[4].args[2], '--recover')
+  const hello = () =>
+    children.at(-1).stdout.emit('line', JSON.stringify({ version: 1, token: '模拟', build: '样例构建' }))
+  hello()
+  assert.equal(reloads, 0)
+
+  // 服务答应切换后自行退出，立即重新启动，不提示故障也不占用重试次数。
+  const before = events.length
+  run('switching=true;auth=undefined')
+  assert.throws(() => run("call('projects','global',{},'请求')"), /正在切换数据/)
+  children[4].emit('close')
+  assert.equal(children.length, 6)
+  assert.equal(timers.size, 0)
+  assert.equal(events.length, before)
+  assert.equal(reloads, 0)
+  hello()
+  assert.equal(reloads, 1)
+  assert.equal(run('arrived'), true)
+  // 之后的意外退出仍按故障处理。
+  children[5].emit('close')
+  assert.equal(timers.size, 1)
+  assert.ok(events.length > before)
 })
 
 test('讨论提示只交给讨论通道，握手后通知重新读取，看板提示照常处理', () => {

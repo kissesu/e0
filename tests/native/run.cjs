@@ -34,6 +34,13 @@ function main() {
 
   step('项目验证命令', suite.run(file, suite.checks, base, 600000), suite.checkRust, suite.checks)
 
+  // 原数据只读取。没有日常数据的电脑无从验收，照实说明，不计作通过。
+  const place = 'Library/Application Support/e0-Preview/business.db'
+  const daily = fs.existsSync(path.join(os.homedir(), place)) ? suite.daily : []
+  if (daily.length)
+    step('日常数据备份与恢复', suite.run(file, daily, base, 600000), suite.checkRust, daily)
+  else console.log('\n日常数据备份与恢复没有执行：本机没有日常数据')
+
   const installed = ['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local/bin')]
   const real = { ...base, PATH: [...installed, base.PATH].join(':') }
   step('本机 Codex', suite.run(file, suite.clients, real, 240000), suite.checkRust, suite.clients)
@@ -84,11 +91,14 @@ function main() {
   // 证据须能对应到具体版本。只列摘要，不含本机路径。
   const macos = spawnSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).stdout.trim()
   const { protection, checks, turns, logins, services, clients } = suite
-  const counts = [protection, checks, turns, logins, services, clients].map((l) => l.length)
+  const counts = [protection, checks, turns, logins, services, clients, daily].map((l) => l.length)
   console.log(
-    `\n原生验收通过 · macOS ${macos} · 系统保护 ${counts[0]} 项，项目验证 ${counts[1]} 项，两家各 ${counts[2]} 项，Claude 登录 ${counts[3]} 项，服务 ${counts[4]} 项，本机 Codex ${counts[5]} 项`,
+    `\n原生验收通过 · macOS ${macos} · 系统保护 ${counts[0]} 项，项目验证 ${counts[1]} 项，两家各 ${counts[2]} 项，Claude 登录 ${counts[3]} 项，服务 ${counts[4]} 项，本机 Codex ${counts[5]} 项，日常数据 ${counts[6]} 项`,
   )
   for (const source of [
+    'src/backup.rs',
+    'src/backup/native.rs',
+    'src/backup/tests.rs',
     'src/guard.rs',
     'src/guard/native.rs',
     'src/flow/check.rs',

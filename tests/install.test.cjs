@@ -38,6 +38,7 @@ test('A1 应用层只含运行入口、页面、桌面清单、Rust 服务与 Cl
     .filter((name) => fs.statSync(join(app, name)).isFile())
   assert.deepEqual(files.sort(), [
     'dist/app.css',
+    'dist/backup.js',
     'dist/chat.js',
     'dist/discussion.js',
     'dist/e0.png',
@@ -51,6 +52,7 @@ test('A1 应用层只含运行入口、页面、桌面清单、Rust 服务与 Cl
     'dist/pulse.js',
     'dist/pulse.png',
     'dist/renderer.js',
+    'dist/vault.js',
     'dist/workspace.js',
     'package.json',
     'runtime/bin/e0d',

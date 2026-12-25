@@ -570,6 +570,231 @@ test('项目记忆随讨论提供给模型，编辑、删除和关闭检索后�
   assert.doesNotMatch(await discuss('讨论四'), /合成偏好/)
 })
 
+test(
+  '窄窗口备份、导出、恢复与切换，失败时说明原因且数据不变，数据打不开后可从备份恢复',
+  { timeout: 210000 },
+  async (t) => {
+    const fs = require('node:fs')
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-backup-')))
+    let app
+    t.after(async () => {
+      try {
+        await app?.close()
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+    app = await _electron.launch({
+      env: { ...process.env, PATH: '/usr/bin:/bin', TMPDIR: tmp },
+      executablePath: require('electron'),
+      args: [path.resolve('.'), '--isolated'],
+      timeout: 14000,
+    })
+    const page = await app.firstWindow()
+    const errors = []
+    page.setDefaultTimeout(12000)
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('dialog', (dialog) => dialog.accept())
+    const pick = (dir) =>
+      app.evaluate(({ dialog }, dir) => {
+        dialog.showOpenDialog = async () => ({ canceled: !dir, filePaths: dir ? [dir] : [] })
+      }, dir)
+    const box = page.locator('#backupDialog')
+    const said = (text) => page.locator('#backupState', { hasText: text }).waitFor()
+    const inside = (name) => box.getByRole('button', { name, exact: true })
+    const create = async (title) => {
+      await taskMode(page)
+      await page.fill('#text', title)
+      await page.click('#send')
+      await page.waitForFunction(
+        () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
+      )
+    }
+    const titles = async () => {
+      await page.locator('#desk').waitFor()
+      return page.evaluate(async () => {
+        const { tasks } = await window.e0.read(document.querySelector('#projects').value)
+        return tasks.map((task) => task.title).sort()
+      })
+    }
+    // 左栏按钮再点一次会收起面板，已打开时不点。
+    const memories = async (text) => {
+      if (!(await page.locator('#desk[data-pane="memory"]').count())) await page.click('#showMemory')
+      await page.locator('#memoryControls', { hasText: text }).waitFor()
+    }
+    // 数据目录旁只有一份备份目录，窗口自己的目录不在其中。
+    const root = path.join(
+      tmp,
+      fs.readdirSync(tmp).find((name) => /^e0-test-[^-]+$/.test(name)),
+    )
+    const store = root + '-Backups'
+    const prepared = () =>
+      path.join(
+        store,
+        fs.readdirSync(store).find((name) => name.startsWith('data-')),
+      )
+
+    // 空数据时，欢迎页也能打开备份列表。
+    await page.getByText('本机服务已连接').waitFor()
+    await narrow(app, page)
+    await page.click('#openRestore')
+    await page.locator('#backupList', { hasText: '还没有备份' }).waitFor()
+    await fits(page, '#backupDialog')
+    await inside('关闭').click()
+    await page.fill('#name', '备份核对')
+    await page.getByRole('button', { name: '创建项目', exact: true }).click()
+    await create('备份前的任务')
+    await page.selectOption('#mode', 'remember')
+    await page.getByPlaceholder('输入仅本项目使用的偏好').waitFor()
+    await page.fill('#text', '之后会遗忘的偏好')
+    await page.click('#send')
+    await memories('之后会遗忘的偏好')
+
+    // 设置页：上次备份、立即备份、导出、取消导出，以及不能导出到数据目录。
+    const last = (text) => page.locator('#backupLast', { hasText: text }).waitFor()
+    await page.click('#openPrefs')
+    await last('还没有备份')
+    await page.click('#createBackup')
+    await last('备份完成 · 项目 1 · 任务 1')
+    await fits(page, '#preferences')
+    await page.click('#closePrefs')
+    await page.click('#openPrefs')
+    await last('上次备份')
+    await pick('')
+    await page.click('#exportBackup')
+    await page.locator('#exportBackup:enabled').waitFor()
+    await last('上次备份')
+    await pick(root)
+    await page.click('#exportBackup')
+    await last('请选择 e0 数据目录以外的位置')
+    const out = path.join(tmp, '导出位置')
+    fs.mkdirSync(out)
+    await pick(out)
+    await page.click('#exportBackup')
+    await last('已导出到 ' + out)
+    const [name] = fs.readdirSync(out)
+    const exported = path.join(out, name)
+    assert.equal(fs.statSync(exported).mode & 0o777, 0o700)
+    await page.click('#closePrefs')
+
+    // 备份之后遗忘记忆、新建任务，再从对话框另存一份。
+    await memories('之后会遗忘的偏好')
+    await page.locator('#memoryControls .memItem').getByRole('button', { name: '删除' }).click()
+    await memories('还没有记忆')
+    await page.click('#showChat')
+    await create('备份后的任务')
+    await page.click('#openPrefs')
+    await page.click('#openBackups')
+    await fits(page, '#backupDialog')
+    await page.click('#createBackupHere')
+    await said('备份完成 · 项目 1 · 任务 2')
+    assert.equal(await box.locator('.backupItem').count(), 2)
+
+    // 不是备份、内容损坏、来自更新版本：各自说明原因，当前数据不变。
+    await pick(out)
+    await page.click('#restoreFolder')
+    await said('所选目录不是 e0 备份')
+    const spoiled = path.join(tmp, '损坏的备份')
+    fs.cpSync(exported, spoiled, { recursive: true })
+    fs.truncateSync(path.join(spoiled, 'business.db'), 4096)
+    await pick(spoiled)
+    await page.click('#restoreFolder')
+    await said('备份已损坏或不完整，原数据不变')
+    const manifest = path.join(spoiled, 'manifest.json')
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, 'utf8')), format: 99 }),
+    )
+    await page.click('#restoreFolder')
+    await said('备份来自更新版本的 e0')
+    assert.equal(await page.locator('#backupPrepared').count(), 0)
+    assert.deepEqual(await titles(), ['备份前的任务', '备份后的任务'].sort())
+
+    // 从列表恢复后放弃，再从导出的文件夹恢复。
+    await box.locator('.backupItem').last().getByRole('button', { name: '恢复' }).click()
+    await said('已恢复到新目录并通过校验')
+    await page.locator('#backupPrepared', { hasText: '项目 1 · 任务 1' }).waitFor()
+    await inside('放弃').click()
+    await said('已放弃')
+    assert.equal(await page.locator('#backupPrepared').count(), 0)
+    await pick(exported)
+    await page.click('#restoreFolder')
+    await said('已恢复到新目录并通过校验')
+    await page.locator('#backupPrepared', { hasText: '切换前自动备份当前数据' }).waitFor()
+    await fits(page, '#backupDialog')
+
+    // 目录写不进去时没有切换，服务重新启动后说明原因，恢复出的数据仍可再次切换。
+    fs.chmodSync(prepared(), 0o500)
+    await inside('切换到这份数据').click()
+    await said('没有切换数据，原数据不变')
+    assert.deepEqual(await titles(), ['备份前的任务', '备份后的任务'].sort())
+    fs.chmodSync(prepared(), 0o700)
+    await inside('切换到这份数据').click()
+    await said('已切换到')
+    await page.locator('#backupKept', { hasText: store }).waitFor()
+    await fits(page, '#backupDialog')
+    await page.locator('#backupList', { hasText: '切换数据前自动备份' }).waitFor()
+    await inside('关闭').click()
+    await page.locator('#desk').waitFor()
+    assert.deepEqual(await titles(), ['备份前的任务'])
+    await memories('还没有记忆')
+
+    // 业务库损坏后服务打不开。自动重试用尽时选择从备份恢复，只能打开备份列表。
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async (options) => {
+        globalThis.offered = options.buttons
+        return { response: 2 }
+      }
+    })
+    const ruin = async (name) => {
+      for (const suffix of ['-wal', '-shm']) fs.rmSync(path.join(root, name + suffix), { force: true })
+      fs.writeFileSync(path.join(root, name), '损坏的数据库')
+      killService(app)
+      await page
+        .locator('#online', { hasText: '本机数据无法打开，可从备份恢复' })
+        .waitFor({ timeout: 40000 })
+      await said('本机数据无法打开，原文件没有改动')
+      await fits(page, '#backupDialog')
+      assert.ok(await page.locator('#createBackupHere').isDisabled())
+    }
+    // 恢复最早的一份。此时不会另存备份，界面如实说明，切换后备份数量不变。
+    const kept = () => fs.readdirSync(store).filter((name) => name.startsWith('backup-')).length
+    const rescue = async (text) => {
+      const count = kept()
+      await box.locator('.backupItem').last().getByRole('button', { name: '恢复' }).click()
+      const waiting = page.locator('#backupPrepared', { hasText: text })
+      await waiting.waitFor()
+      const told = await waiting.innerText()
+      assert.match(told, /切换前不会另存备份，原数据目录整个保留/)
+      assert.doesNotMatch(told, /自动备份/)
+      await fits(page, '#backupDialog')
+      await inside('切换到这份数据').click()
+      await said('已切换到')
+      assert.equal(kept(), count)
+      await inside('关闭').click()
+      await page.locator('#desk').waitFor()
+    }
+    await ruin('business.db')
+    assert.deepEqual(await app.evaluate(() => globalThis.offered), ['退出', '重新连接', '从备份恢复'])
+    await inside('关闭').click()
+    await page.click('#openRestore')
+    await said('本机数据无法打开')
+    // 隐私库还在，遗忘的内容不复现，同时说明少核对了一项。
+    await rescue('当前业务库无法读取，遗忘记录少核对了一项')
+    assert.deepEqual(await titles(), ['备份前的任务'])
+    await memories('还没有记忆')
+
+    // 遗忘记录随隐私库一起丢失，切换后任务照常，项目记忆保持隔离。
+    await ruin('privacy.db')
+    await rescue('切换后项目记忆保持隔离')
+    assert.deepEqual(await titles(), ['备份前的任务'])
+    await memories('记忆已隔离')
+    assert.equal(await page.locator('#memoryControls input').count(), 0)
+    await fits(page, '#desk .side')
+    assert.deepEqual(errors, [])
+  },
+)
+
 test('窄窗口项目讨论：粘贴图片发送、新对话、选择与解除项目仓库', { timeout: 60000 }, async (t) => {
   const fs = require('node:fs')
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'e0-chat-')))

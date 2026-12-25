@@ -10,7 +10,7 @@ use std::{
 };
 mod legacy;
 mod task;
-pub use legacy::import;
+pub use legacy::{import, total};
 pub use task::{convert, source};
 
 const DEFAULT: (&str, &str) = ("claude", "claude-sonnet-5-5");

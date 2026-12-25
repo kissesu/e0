@@ -15,6 +15,7 @@ use std::{
 };
 mod accounts;
 mod analysis;
+mod backup;
 mod board;
 mod bots;
 mod cause;
@@ -77,8 +78,20 @@ impl Drop for InstanceLock {
     }
 }
 
+fn lock(root: &Path) -> Result<InstanceLock> {
+    let lock = fs::File::open(root)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(InstanceLock(lock)),
+        Err(fs::TryLockError::WouldBlock) => Err("该实例已在使用".into()),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
 struct App {
     owner: String,
+    vault: backup::Vault,
+    // 本人选定要切换的恢复目录，服务退出前执行。
+    leaving: Option<String>,
     runner: Option<analysis::Runner>,
     workers: Vec<flow::Worker>,
     checks: Vec<flow::check::Runner>,
@@ -99,12 +112,7 @@ struct App {
 }
 impl App {
     fn open(root: PathBuf) -> Result<Self> {
-        let lock = fs::File::open(&root)?;
-        let lock = match lock.try_lock() {
-            Ok(()) => InstanceLock(lock),
-            Err(fs::TryLockError::WouldBlock) => return Err("该实例已在使用".into()),
-            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
-        };
+        let lock = lock(&root)?;
         let (mut db, privacy, drafts, new) = storage::open(&root)?;
         // 执行线程用另一条连接写入。先读后写的延迟事务升级时，SQLite 不等待，直接报告数据库已锁定，
         // 因此写入事务一开始就取得写锁。只读视图另行使用延迟事务。
@@ -171,6 +179,8 @@ impl App {
         tx.commit()?;
         let mut app = Self {
             owner: id(),
+            vault: backup::Vault::new(&root, None),
+            leaving: None,
             runner: None,
             workers: vec![],
             checks: vec![],
@@ -220,6 +230,19 @@ impl App {
         }
         if matches!(cmd, "reserveSubmission" | "ackSubmission") {
             return self.submission(p, cmd, body);
+        }
+        if backup::COMMANDS.contains(&cmd) && p == "global" {
+            if v["owner"] != self.owner {
+                return Err(confirmation::SOURCE.into());
+            }
+            if cmd == "switchRestore" {
+                self.settled()?;
+            }
+            let (view, leave) = self.vault.call(cmd, body)?;
+            if leave {
+                self.leaving = Some(field(body, "name", 64)?.to_owned());
+            }
+            return Ok(view);
         }
         // 模型列表由连接线程另行读取。
         if cmd == "discussionModels" && p == "global" {
@@ -499,12 +522,42 @@ impl App {
         }
         Ok(result)
     }
+    // 切换数据会结束服务，先确认没有正在进行的工作。
+    fn settled(&self) -> Result<()> {
+        if self.runner.is_some()
+            || self.unsettled.is_some()
+            || !self.workers.is_empty()
+            || !self.checks.is_empty()
+            || !self.talks.is_empty()
+        {
+            return Err("还有任务、讨论、分析或验证正在运行，请等待结束或停止后再切换".into());
+        }
+        Ok(())
+    }
+    // 切换前另存一份当前数据，之后可以从备份回到这里。锁一直持有到切换结束。
+    fn leave(self, name: &str) -> Result<()> {
+        let Self {
+            root,
+            db,
+            privacy,
+            drafts,
+            _lock,
+            ..
+        } = self;
+        backup::keep(&backup::Source::pin(&root)?, "switch")?;
+        for db in [db, privacy, drafts] {
+            db.close().map_err(|(_, e)| e)?;
+        }
+        backup::switch(&root, name)
+    }
 }
-fn root_dir() -> Result<PathBuf> {
+// 第二项表示数据打不开时，只提供备份与恢复。
+fn root_dir() -> Result<(PathBuf, bool)> {
     let mut args = env::args().skip(1);
     let path = PathBuf::from(args.next().ok_or("缺少预览目录")?);
     let mode = args.next();
-    if args.next().is_some() {
+    let recover = args.next();
+    if args.next().is_some() || recover.as_deref().is_some_and(|v| v != "--recover") {
         return Err("启动参数无效".into());
     }
     let home = PathBuf::from(env::var("HOME")?).join("Library/Application Support");
@@ -521,7 +574,7 @@ fn root_dir() -> Result<PathBuf> {
                 && !temp.ancestors().any(|dir| {
                     matches!(
                         dir.file_name().and_then(|n| n.to_str()),
-                        Some("e0-Preview" | "e0-Window")
+                        Some("e0-Preview" | "e0-Preview-Backups" | "e0-Window")
                     )
                 })
         }
@@ -544,7 +597,7 @@ fn root_dir() -> Result<PathBuf> {
     {
         return Err("预览数据根必须为本人独占目录".into());
     }
-    Ok(root)
+    Ok((root, recover.is_some()))
 }
 fn frame(s: &mut UnixStream) -> Result<V> {
     let mut line = String::new();
@@ -606,8 +659,11 @@ fn main() -> Result<()> {
     unsafe {
         libc::umask(0o077);
     }
-    let root = root_dir()?;
-    let mut app = App::open(root)?;
+    let (root, recover) = root_dir()?;
+    let mut app = match App::open(root.clone()) {
+        Err(e) if recover => return backup::serve(root, e.to_string()),
+        app => app?,
+    };
     let socket = PathBuf::from(format!("/tmp/e0-{}.sock", id()));
     let listener = UnixListener::bind(&socket)?;
     let token = id() + &id();
@@ -711,6 +767,12 @@ fn main() -> Result<()> {
             Duration::from_millis(if busy { 40 } else { 400 }),
         ) {
             let result = app.call(&v);
+            if app.leaving.is_some() {
+                // 服务随后退出，在这里直接答复。
+                let mut s = s;
+                let _ = writeln!(s, "{}", json!({"ok":true,"data":null}));
+                break;
+            }
             if result.is_ok() && v["cmd"] == "accounts" {
                 accounts.start(s, &v);
             } else if result.is_ok() && v["cmd"] == "loginCodex" {
@@ -746,7 +808,9 @@ fn main() -> Result<()> {
                                 | "discussion" | "discussionReply" | "discussionFile"
                                 | "discussionUsage" | "discuss" | "stopDiscussion"
                                 | "discussionModel" | "resetDiscussion" | "checks" | "saveCheck"
-                                | "removeCheck" | "runCheck" | "cancelCheck",
+                                | "removeCheck" | "runCheck" | "cancelCheck" | "backupStatus"
+                                | "backupProgress" | "createBackup" | "exportBackup"
+                                | "prepareRestore" | "discardRestore",
                             ) => {}
                             _ => schedule = true,
                         }
@@ -815,6 +879,10 @@ fn main() -> Result<()> {
         job.shutdown()
     }
     accounts.shutdown();
+    if let Some(name) = app.leaving.take() {
+        let root = app.root.clone();
+        backup::settle(&root, app.leave(&name));
+    }
     fs::remove_file(socket)?;
     Ok(())
 }
@@ -880,7 +948,9 @@ mod recovery_tests {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            for dir in [&self.0, &backup::store(&self.0)] {
+                let _ = fs::remove_dir_all(dir);
+            }
         }
     }
     #[test]

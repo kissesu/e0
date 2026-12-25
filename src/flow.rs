@@ -300,6 +300,8 @@ fn stop(db: &Db, j: &Job, why: &str) -> Result<()> {
     }
     retire(db, j, why)
 }
+const RESTORED: &str =
+    "数据已从备份恢复，备份不含工作树。原工作树留在原数据目录，请重开修订后重新执行";
 // 仅用于写者已退出的尝试。撤销许可和租约并释放预留，工作树与候选留存，可重开。
 fn retire(db: &Db, j: &Job, why: &str) -> Result<()> {
     db.execute(
@@ -856,6 +858,8 @@ impl App {
         Ok(records)
     }
     pub fn recover_jobs(&mut self) -> Result<()> {
+        // 当前数据来自备份时，未完成的尝试没有工作树可用。
+        let restored = backup::relink(&self.root)?;
         let tx = self.db.transaction()?;
         retire_legacy(&tx)?;
         // 服务重启后不自动开始执行，工作树留在原卡，由本人继续。
@@ -918,6 +922,19 @@ impl App {
                 let tx = self.db.transaction()?;
                 stop(&tx, &j, "服务已重启，保留未交付工作区，可重开")?;
                 tx.commit()?;
+            }
+        }
+        if restored {
+            for j in jobs(&self.db)? {
+                let worker = self.root.join(&j.a).join("worker");
+                let tx = self.db.transaction()?;
+                if matches!(j.stage.as_str(), "workspace" | "candidate")
+                    && !worker.is_dir()
+                    && idle(&tx, &j)?
+                {
+                    retire(&tx, &j, RESTORED)?;
+                    tx.commit()?;
+                }
             }
         }
         Ok(())

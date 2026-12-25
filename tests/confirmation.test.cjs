@@ -55,6 +55,7 @@ function harness() {
     }).outputText
     vm.runInNewContext(js + extra, {
       require: (k) => {
+        if (k === './backup') return { installBackup() {} }
         if (k === './chat') return { installChat() {} }
         return k === 'electron' ? electron : require(k)
       },

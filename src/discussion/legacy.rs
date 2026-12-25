@@ -47,6 +47,25 @@ fn list(chat: &V) -> Result<&[V]> {
         _ => Err("消息列表格式不符".into()),
     }
 }
+// 讨论条数。还没有导入的旧文件按原文件计。
+pub fn total(db: &Db, root: &Path) -> Result<i64> {
+    let saved = db.table_exists(None, "discussion_message")?;
+    let mut total = if saved {
+        db.query_row("select count(*) from discussion_message", [], |r| r.get(0))?
+    } else {
+        0
+    };
+    for file in sources(root)? {
+        let done = saved
+            && db
+                .prepare("select 1 from discussion_import where source=?")?
+                .exists([&file])?;
+        if !done && let Ok((chat, _)) = load(root, &file) {
+            total += list(&chat).map_or(0, |list| list.len() as i64);
+        }
+    }
+    Ok(total)
+}
 pub fn messages(root: &Path, file: &str) -> Result<Vec<V>> {
     let (chat, _) = load(root, file)?;
     Ok(list(&chat)?

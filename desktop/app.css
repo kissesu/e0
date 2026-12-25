@@ -1156,6 +1156,62 @@ dialog {
 #checksDialog .checkToggle input {
   width: auto;
 }
+#backupDialog {
+  width: min(640px, 92vw);
+  max-height: 84vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#backupDialog h3,
+#backupDialog p {
+  margin: 0;
+  max-height: none;
+}
+#backupDialog > p,
+#backupKept > * {
+  margin-top: 12px;
+}
+#backupDialog p:empty {
+  display: none;
+}
+#backupLast.bad,
+#backupDialog .bad {
+  color: var(--danger);
+}
+#backupDialog .backupItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 0.5px solid var(--sep);
+  border-radius: var(--r-lg);
+  padding: 10px 12px;
+  margin-top: 8px;
+}
+#backupDialog .backupItem > button {
+  flex: none;
+}
+#backupDialog .backupItem p {
+  margin-top: 6px;
+}
+#backupDialog .backupItem small {
+  margin-left: 8px;
+  color: var(--label-2);
+}
+#backupPrepared.backupItem {
+  display: block;
+  border-color: var(--accent);
+}
+#backupPrepared .row {
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+#backupKept code {
+  display: block;
+  font: 12px/1.6 var(--mono);
+  user-select: text;
+}
 dialog[open] {
   animation: sheetIn 340ms var(--ease) both;
 }

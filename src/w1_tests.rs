@@ -2211,6 +2211,67 @@ fn ordinary_repository_prepares_and_collects() -> Result<()> {
     Ok(())
 }
 
+// 备份不含工作树。恢复后未完成的尝试如实结束并可重开，原目录中的工作树、内容和仓库登记都还在。
+#[test]
+fn restored_attempt_reopens_and_the_old_worktree_stays() -> Result<()> {
+    let (home, root) = preview()?;
+    let source = repository()?;
+    let mut app = App::open(root.clone())?;
+    let project = call(&mut app, "global", "project", json!({"name":"执行中恢复"}))?;
+    let p = field(&project, "id", 64)?;
+    submit(&mut app, p, "bindRepository", json!({"path":source.0}))?;
+    let b = ordinary(&mut app, p)?;
+    submit(&mut app, p, "prepareTask", b.clone())?;
+    let switch = |app: &mut App, name: &V| {
+        submit(app, "global", "switchRestore", json!({"name":name}))
+    };
+    app.tick()?;
+    assert!(!app.workers.is_empty());
+    let busy = switch(&mut app, &json!("data-任意")).unwrap_err();
+    assert!(busy.to_string().contains("正在运行"), "{busy}");
+    drain_workers(&mut app)?;
+    let attempt = field(&call(&mut app, p, "read", json!({}))?["tasks"][0], "attempt", 64)?.to_owned();
+    let change = root.join(&attempt).join("worker/new.txt");
+    fs::write(change, "还没有归集的修改")?;
+
+    let finished = |app: &mut App, cmd: &str, body: V| -> Result<V> {
+        submit(app, "global", cmd, body)?;
+        for _ in 0..500 {
+            let view = submit(app, "global", "backupProgress", json!({}))?;
+            if view["running"].is_null() {
+                assert!(view["last"]["error"].is_null(), "{view}");
+                return Ok(view["last"]["data"].clone());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Err("备份没有结束".into())
+    };
+    let saved = finished(&mut app, "createBackup", json!({}))?;
+    let next = finished(&mut app, "prepareRestore", json!({"name":saved["name"]}))?;
+    switch(&mut app, &next["name"])?;
+    let name = app.leaving.take().ok_or("没有登记切换")?;
+    app.leave(&name)?;
+
+    let mut app = App::open(root.clone())?;
+    let card = call(&mut app, p, "read", json!({}))?["tasks"][0].clone();
+    assert_eq!(card["status"], "failed", "{card}");
+    assert!(card.to_string().contains("备份不含工作树"), "{card}");
+    let kept = home.0.join("e0-Preview-Backups").join(name).join(&attempt);
+    let text = fs::read_to_string(kept.join("worker/new.txt"))?;
+    assert_eq!(text, "还没有归集的修改");
+    let status = workspace::git(&kept.join("worker"), &["status", "--porcelain"])?;
+    assert_eq!(status, "?? new.txt");
+    let list = workspace::git(&source.0, &["worktree", "list", "--porcelain"])?;
+    assert!(list.contains(kept.to_str().unwrap()), "{list}");
+    assert!(!list.contains("prunable"), "{list}");
+
+    submit(&mut app, p, "reopen", b.clone())?;
+    submit(&mut app, p, "prepareTask", json!({"id":b["id"],"rev":2}))?;
+    drain_workers(&mut app)?;
+    assert_eq!(jobs(&app.db)?[0].stage, "workspace");
+    Ok(())
+}
+
 #[test]
 fn binding_refusals_explain_reason() -> Result<()> {
     let (home, root) = preview()?;

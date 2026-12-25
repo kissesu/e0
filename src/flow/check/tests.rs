@@ -17,7 +17,9 @@ impl Temp {
 }
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        for dir in [&self.0, &backup::store(&self.0)] {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }
 fn commit(repo: &Path, files: &[(&str, &str)]) -> Result<String> {

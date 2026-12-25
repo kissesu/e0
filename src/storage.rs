@@ -1,6 +1,9 @@
 use super::*;
 use rusqlite::{OpenFlags, ffi};
 
+// 业务库的当前格式。隐私库和草稿库仍是格式 1。
+pub const VERSION: i64 = 7;
+
 const BASE: &str = concat!(
     include_str!("../schema/main.sql"),
     include_str!("../schema/runtime.sql")
@@ -39,7 +42,7 @@ fn file(path: &Path, sql: &str, new: bool, versions: &[i64]) -> Result<Db> {
     if new {
         db.execute_batch(sql)?;
     }
-    let version: i64 = db.query_row("pragma user_version", [], |r| r.get(0))?;
+    let version = version(&db)?;
     let journal: String = db.query_row("pragma journal_mode", [], |r| r.get(0))?;
     if !versions.contains(&version) || journal != "wal" {
         return Err("数据库版本或日志模式不匹配，请核对预览版".into());
@@ -48,11 +51,37 @@ fn file(path: &Path, sql: &str, new: bool, versions: &[i64]) -> Result<Db> {
     Ok(db)
 }
 
-fn check(db: &Db) -> Result<()> {
+pub(crate) fn check(db: &Db) -> Result<()> {
     let status: String = db.query_row("pragma integrity_check", [], |r| r.get(0))?;
     if status != "ok" || db.prepare("pragma foreign_key_check")?.exists([])? {
         return Err("数据库完整性或外键检查失败".into());
     }
+    Ok(())
+}
+
+pub fn version(db: &Db) -> Result<i64> {
+    Ok(db.query_row("pragma user_version", [], |r| r.get(0))?)
+}
+pub fn size(db: &Db) -> Result<i64> {
+    Ok(db.query_row(
+        "select page_count*page_size from pragma_page_count,pragma_page_size",
+        [],
+        |r| r.get(0),
+    )?)
+}
+// 核对一份隐私库的结构和完整性。
+pub fn ledger(db: &Db) -> Result<()> {
+    verify(db, PRIVACY, "")?;
+    check(db)
+}
+// 没有可信遗忘记录时的占位隐私库。世代与业务库不同，不能冒充原记录，记忆因此一直隔离。
+pub fn hold(path: &Path, instance: &str) -> Result<()> {
+    let db = file(path, PRIVACY, true, &[1])?;
+    db.execute(
+        "insert into privacy_root values(?1,1,?2)",
+        params![instance, format!("{}{}", memory::HELD, id())],
+    )?;
+    db.close().map_err(|(_, e)| e)?;
     Ok(())
 }
 
@@ -139,7 +168,7 @@ fn previous_digest(db: &Db) -> Result<()> {
 
 fn upgrade(db: &mut Db) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version: i64 = tx.query_row("pragma user_version", [], |r| r.get(0))?;
+    let version = version(&tx)?;
     if version == 6 {
         verify(
             &tx,
@@ -193,17 +222,37 @@ fn upgrade(db: &mut Db) -> Result<()> {
     tx.execute_batch("pragma user_version=7")?;
     current(&tx)?;
     check(&tx)?;
+    backup::halt("upgrade");
     tx.commit()?;
+    backup::halt("upgraded");
     Ok(())
 }
 
-// 通过 SQLite 快照包含未检查点的 WAL，内存副本随连接释放，不落地第二份隐私数据。
+// 整库复制，包含尚未写回主文件的 WAL 内容。
+pub fn duplicate(from: &Db, to: &mut Db) -> Result<()> {
+    // 两个独立连接在复制结束前保持存活，成功初始化后恰好释放一次。
+    unsafe {
+        let copy = ffi::sqlite3_backup_init(
+            to.handle(),
+            c"main".as_ptr(),
+            from.handle(),
+            c"main".as_ptr(),
+        );
+        if copy.is_null() {
+            return Err("无法创建数据库副本".into());
+        }
+        let step = ffi::sqlite3_backup_step(copy, -1);
+        let finish = ffi::sqlite3_backup_finish(copy);
+        if step != ffi::SQLITE_DONE || finish != ffi::SQLITE_OK {
+            return Err("数据库副本不完整".into());
+        }
+    }
+    Ok(())
+}
+
+// 先在内存副本中完整走一遍升级和遗忘重放，不成功就不碰原库。
 fn rehearse(db: &Db, root: &Path, privacy: &Db, instance: &str) -> Result<()> {
-    let size: i64 = db.query_row(
-        "select page_count*page_size from pragma_page_count,pragma_page_size",
-        [],
-        |r| r.get(0),
-    )?;
+    let size = size(db)?;
     if size > 256 * 1024 * 1024 {
         return Err("业务库超出 256 MiB 预览升级预算".into());
     }
@@ -211,23 +260,7 @@ fn rehearse(db: &Db, root: &Path, privacy: &Db, instance: &str) -> Result<()> {
         return Err("磁盘可用空间不足，无法安全升级".into());
     }
     let mut copy = Db::open_in_memory()?;
-    // 两个独立连接在备份结束前保持存活，成功初始化后恰好释放一次。
-    unsafe {
-        let backup = ffi::sqlite3_backup_init(
-            copy.handle(),
-            c"main".as_ptr(),
-            db.handle(),
-            c"main".as_ptr(),
-        );
-        if backup.is_null() {
-            return Err("无法创建升级副本".into());
-        }
-        let step = ffi::sqlite3_backup_step(backup, -1);
-        let finish = ffi::sqlite3_backup_finish(backup);
-        if step != ffi::SQLITE_DONE || finish != ffi::SQLITE_OK {
-            return Err("升级副本不完整".into());
-        }
-    }
+    duplicate(db, &mut copy)?;
     configure(&copy)?;
     upgrade(&mut copy)?;
     memory::recover(&mut copy, privacy, instance)?;
@@ -235,6 +268,39 @@ fn rehearse(db: &Db, root: &Path, privacy: &Db, instance: &str) -> Result<()> {
 }
 
 pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
+    opened(root, true)
+}
+// 在恢复目录中完成升级和遗忘重放。来源备份仍在，不再另存恢复点。
+pub fn restore(dir: &Path) -> Result<()> {
+    for name in ["business.db", "privacy.db", "drafts.db"] {
+        let db = Db::open_with_flags(
+            dir.join(name),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        let mode: String = db.query_row("pragma journal_mode=wal", [], |r| r.get(0))?;
+        if mode != "wal" {
+            return Err("无法设置数据库日志模式".into());
+        }
+    }
+    let (mut db, privacy, drafts, _) = opened(dir, false)?;
+    let instance: String = db.query_row("select instance_id from root", [], |r| r.get(0))?;
+    memory::recover(&mut db, &privacy, &instance)?;
+    let tx = db.transaction()?;
+    // 技能授权的撤销不进隐私库，备份之后可能已撤销，一律收回，需要时重新授权。
+    tx.execute(
+        "update [grant] set revoked_at=? where revoked_at is null",
+        [now()],
+    )?;
+    // 供应商会话可能已经走到备份之后，下一条消息另开会话并带上备份中的记录。
+    tx.execute("delete from discussion_thread", [])?;
+    tx.commit()?;
+    check(&db)?;
+    for db in [db, privacy, drafts] {
+        db.close().map_err(|(_, e)| e)?;
+    }
+    Ok(())
+}
+fn opened(root: &Path, recoverable: bool) -> Result<(Db, Db, Db, bool)> {
     let new = fs::read_dir(root)?.next().is_none();
     if !new {
         for name in ["business.db", "privacy.db", "drafts.db"] {
@@ -255,7 +321,7 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
     let drafts = file(&root.join("drafts.db"), DRAFTS, new, &[1])?;
     verify(&privacy, PRIVACY, "")?;
     verify(&drafts, DRAFTS, "")?;
-    let version: i64 = db.query_row("pragma user_version", [], |r| r.get(0))?;
+    let version = version(&db)?;
     if new {
         upgrade(&mut db)?;
     } else {
@@ -266,11 +332,16 @@ pub fn open(root: &Path) -> Result<(Db, Db, Db, bool)> {
         if !privacy
             .prepare("select 1 from privacy_root where instance_id=? and lineage=?")?
             .exists(params![instance, lineage])?
+            && !memory::held(&privacy, &instance)?
         {
             return Err("隐私记录世代不匹配".into());
         }
-        if version < 7 {
+        if version < VERSION {
             rehearse(&db, root, &privacy, &instance)?;
+            if recoverable {
+                backup::before_upgrade(root)?;
+                backup::halt("recoverable");
+            }
             upgrade(&mut db)?;
         } else {
             current(&db)?;
@@ -349,7 +420,9 @@ mod tests {
         struct Fixture(PathBuf);
         impl Drop for Fixture {
             fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
+                for dir in [&self.0, &backup::store(&self.0)] {
+                    let _ = fs::remove_dir_all(dir);
+                }
             }
         }
         let root = Fixture(test_dir().join(format!("e0-upgrade-{}", id())));

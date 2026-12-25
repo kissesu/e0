@@ -36,6 +36,8 @@ const checks = [
 ]
 // 本机安装的真实 Codex。不登录，模型由本机的替身接口代替。
 const clients = ['provider::discussion::native::installed_codex_never_runs_commands_in_discussions']
+// 日常数据的只读副本：备份、恢复、切换后逐项一致，只比较数量和摘要。需要能读取本机数据目录，常规回归只编译。
+const daily = ['backup::native::daily_data_survives_backup_and_restore']
 // 正式服务程序，见 service.cjs。
 const services = [
   'W4 服务从原卡唤醒只读复核，通过后自动合入并交付',
@@ -83,7 +85,7 @@ function checkManifest(file) {
     [...protection, control].sort(),
     '系统保护用例与清单不一致',
   )
-  for (const name of [...checks, ...turns, ...logins, ...clients])
+  for (const name of [...checks, ...turns, ...logins, ...clients, ...daily])
     assert.ok(names.includes(name), '清单缺少 ' + name)
 }
 
@@ -142,6 +144,7 @@ module.exports = {
   logins,
   checks,
   clients,
+  daily,
   services,
   hint,
   nested,

@@ -76,7 +76,8 @@ type View = {
   goals: { id: string; name: string; status: string }[]
   bot: boolean
   memories: MemoryItem[]
-  memoryPolicy: { rev: number; capture: number; recall: number }
+  // 数据恢复自备份但缺少遗忘记录时，记忆保持隔离。
+  memoryPolicy: { rev: number; capture: number; recall: number; isolated?: boolean }
   rev: number
   repository?: Repository | null
   capacity: string
@@ -1295,6 +1296,17 @@ function memoryPanel(host: HTMLElement, d: View) {
       d.feed.some((x) => x.type === 'forget' && x.target === citation?.id))
   )
     selectCitation()
+  if (settings.isolated) {
+    host.append(
+      make('h3', '项目记忆'),
+      make(
+        'p',
+        '记忆已隔离。当前数据恢复自备份，但缺少备份之后的遗忘记录，为避免已遗忘的内容重新出现，不提供检索、收录和引用。任务、讨论和草稿不受影响。',
+        'hint',
+      ),
+    )
+    return
+  }
   host.append(
     make('h3', '项目记忆'),
     make('p', '记下的偏好会在项目讨论中提供给模型，只在本项目使用。', 'hint'),
@@ -1773,6 +1785,7 @@ async function connect(prefer = '') {
   isolatedWindow = !!s.isolated
   if (project && !s.projects.some((x) => x.id === project)) clearProjection()
   document.body.classList.add('connected')
+  delete document.body.dataset.broken
   el('online').textContent = '本机服务已连接'
   select('projects').replaceChildren(...s.projects.map((p) => new Option(p.name, p.id)))
   if (!prefer && data && s.projects.some((x) => x.id === project)) {
@@ -1835,7 +1848,15 @@ function clearProjection() {
   el('back').hidden = true
 }
 let reconnect = 0
-function retry() {
+// 数据打不开时重试没有用，停在欢迎页并打开备份列表。
+function broken() {
+  document.body.dataset.broken = 'yes'
+  el('online').textContent = '本机数据无法打开，可从备份恢复'
+  el('desk').hidden = true
+  el('welcome').hidden = false
+  el('openRestore').click()
+}
+function retry(why?: unknown) {
   clearAccounts()
   readingLog = undefined
   neural.reset()
@@ -1845,7 +1866,10 @@ function retry() {
   el('back').hidden = true
   document.querySelectorAll('dialog[open]').forEach((x) => (x as HTMLDialogElement).close())
   document.body.classList.remove('connected')
-  el('online').textContent = '本机服务未连接 · 正在重试'
+  if (String(why).includes('只能从备份恢复')) return broken()
+  el('online').textContent = String(why).includes('正在切换数据')
+    ? '正在切换数据，完成后自动连接'
+    : '本机服务未连接 · 正在重试'
   reconnect = window.setTimeout(() => connect().catch(retry), 900)
 }
 bridge.onChange((msg) => {

@@ -93,7 +93,12 @@ test('桌面主进程不直接启动供应商程序', () => {
   assert.deepEqual(spawning, ['main.ts'])
   const calls = read('main.ts').match(/\b(spawn|spawnSync|exec|execFile|execFileSync|fork)\(.*/g)
   assert.deepEqual(calls, [
-    "spawn(service, [root, isolated ? '--isolated' : '--preview'], { stdio: 'pipe' })",
+    "spawn(service, [root, isolated ? '--isolated' : '--preview', ...extra], { stdio: 'pipe' })",
+  ])
+  // 除数据目录和模式外，只会多带一个从备份恢复的参数。
+  assert.deepEqual(read('main.ts').match(/\bextra\b.*/g), [
+    "extra = recovering ? ['--recover'] : []",
+    "extra], { stdio: 'pipe' })",
   ])
   for (const name of main)
     assert.doesNotMatch(

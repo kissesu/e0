@@ -18,6 +18,7 @@ function stage(resources, service, dist) {
     'pulse.js',
     'pulse.png',
     'main.js',
+    'backup.js',
     'chat.js',
     'discussion.js',
     'preload.js',
@@ -26,6 +27,7 @@ function stage(resources, service, dist) {
     'network.css',
     'app.css',
     'renderer.js',
+    'vault.js',
     'index.html',
     'main.css',
   ]) {

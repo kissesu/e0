@@ -1,4 +1,19 @@
 use super::*;
+
+// 恢复时缺少可信的遗忘记录，隐私库用这个前缀的世代占位。记忆一直隔离，不开放检索、收录和注入。
+pub const HELD: &str = "isolated-";
+const HOLDING: &str = "这份数据恢复时缺少遗忘记录，项目记忆保持隔离。任务、讨论和草稿不受影响";
+pub fn held(privacy: &Db, instance: &str) -> Result<bool> {
+    let lineage: Option<String> = privacy
+        .query_row(
+            "select lineage from privacy_root where instance_id=?",
+            [instance],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(lineage.is_some_and(|v| v.starts_with(HELD)))
+}
+
 pub fn initialize(db: &Db, p: &str) -> Result<()> {
     db.execute(
         "insert into memory_partition select ?1,instance_id,?1,null,null,null from root",
@@ -42,8 +57,14 @@ pub fn validate(text: &str) -> Result<()> {
 }
 
 pub fn policy(db: &Db, p: &str) -> Result<V> {
-    let raw:String=db.query_row("select json_object('rev',policy_rev,'capture',capture,'recall',recall) from readable_partition where scope=?1 and project_id=?1",[p],|r|r.get(0))?;
-    Ok(serde_json::from_str(&raw)?)
+    let raw:Option<String>=db.query_row("select json_object('rev',policy_rev,'capture',capture,'recall',recall) from readable_partition where scope=?1 and project_id=?1",[p],|r|r.get(0)).optional()?;
+    if let Some(raw) = raw {
+        return Ok(serde_json::from_str(&raw)?);
+    }
+    if db.query_row("select state='ready' from memory_gate", [], |r| r.get(0))? {
+        return Err("项目记忆不可用".into());
+    }
+    Ok(json!({"rev":0,"capture":0,"recall":0,"isolated":true}))
 }
 
 fn capture(db: &Db, p: &str, key: &str, kind: &str, text: &str) -> Result<()> {
@@ -61,6 +82,9 @@ fn capture(db: &Db, p: &str, key: &str, kind: &str, text: &str) -> Result<()> {
 
 pub fn remember(db: &Db, p: &str, text: &str) -> Result<()> {
     let settings = policy(db, p)?;
+    if settings["isolated"] == true {
+        return Err(HOLDING.into());
+    }
     if settings["capture"] != 1 || settings["recall"] != 1 {
         return Err("请先开启收录与检索再记住偏好".into());
     }
@@ -99,6 +123,9 @@ pub fn recover(db: &mut Db, privacy: &Db, instance: &str) -> Result<()> {
         |r| r.get(0),
     )?;
     if independent != lineage {
+        if held(privacy, instance)? {
+            return Ok(());
+        }
         return Err("隐私记录世代不匹配".into());
     }
     let tx = db.transaction()?;
@@ -214,6 +241,9 @@ pub fn protect(
     } else if disable {
         let setting = field(b, "setting", 16)?;
         let state = policy(db, p)?;
+        if state["isolated"] == true {
+            return Err(HOLDING.into());
+        }
         let enabled = b["enabled"].as_bool().ok_or("开关无效")?;
         if !matches!(setting, "capture" | "recall")
             || b["rev"] != state["rev"]

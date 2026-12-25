@@ -25,7 +25,8 @@ async function start(t, folder = temp(), fakeDir, runtime) {
       if (fs.existsSync(path.join(fakeDir, provider))) env[key] = 'fixture-not-a-credential'
     }
   }
-  const child = spawn(runtime?.file ?? 'target/debug/e0d', [folder, runtime?.mode ?? '--isolated'], {
+  const args = [folder, runtime?.mode ?? '--isolated', ...(runtime?.recover ? ['--recover'] : [])]
+  const child = spawn(runtime?.file ?? 'target/debug/e0d', args, {
     env,
     cwd: runtime?.cwd,
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -65,6 +66,7 @@ async function start(t, folder = temp(), fakeDir, runtime) {
         'discuss',
         'discussionTask',
       ].includes(cmd) ||
+      /backup|restore/i.test(cmd) ||
       (cmd === 'pause' && body.enabled === false)
     ) {
       return raw(cmd, body, request, p, { owner })
