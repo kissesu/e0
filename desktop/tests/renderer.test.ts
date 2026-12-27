@@ -74,7 +74,8 @@ async function start(t: TestContext, state = initial()) {
         const task_id = 'job-' + seq
         const msg: Message = {
           seq, id: 'msg-' + seq, text: body.text, author: 'human', created_at: at, project_id: body.project_id,
-          reply_to: body.reply_to, task_id, media: staged.filter(f => body.media.includes(f.id)),
+          reply_to: body.reply_to, reference: body.reference, references: body.references,
+          task_id, media: staged.filter(f => body.media.includes(f.id)),
         }
         state.messages.push(msg)
         state.tasks.push({
@@ -154,7 +155,7 @@ async function start(t: TestContext, state = initial()) {
         bytes: Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVQYV2NgYAAAAAMAASsJTYQAAAAASUVORK5CYII='), b=>b.charCodeAt(0)).buffer
       }),
     }
-    for(const op of ['control','download','discard','send','chooseDirectory','config','saveConfig','models','setModel','openArtifact'])
+    for(const op of ['control','download','discard','send','chooseDirectory','config','saveConfig','models','setModel','openArtifact','openMonitor'])
       window.e0[op] = value => window.host(op,value)
   ` })
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
@@ -173,7 +174,7 @@ test('空工作区与窄窗口沿用画板尺寸，未接入的模式不可见',
   assert.equal(await page.locator('.tb').evaluate(n => n.clientHeight), 55)
   assert.equal(await page.locator('.sb').evaluate(n => n.getBoundingClientRect().width), 216)
   assert.equal(await page.locator('.ctx').evaluate(n => n.getBoundingClientRect().width), 336)
-  assert.equal(await page.locator('.modes').textContent(), '工作')
+  assert.equal(await page.locator('.modes').textContent(), '工作观测')
   await page.getByText('暂无消息', { exact: true }).waitFor()
   assert.equal(await page.locator('.msg').count(), 0)
   await button(page, '全部项目').click()
@@ -775,4 +776,29 @@ test('起点用原消息时间，未变更的授权逐项保留提议和总对�
   await button(page, '在目标与授权中查看').click()
   await rows.filter({ hasText: '付费超额' }).getByRole('button').click()
   await page.locator('#msg-first.located').waitFor()
+})
+
+test('观测讨论转到工作区保留已有草稿与引用，兼容旧版单条引用', async t => {
+  const state = initial()
+  const original = { seq: 1, id: 'old', text: '旧记录', author: 'human' as const, created_at: at, project_id: '' }
+  state.messages = [
+    { ...original, reference: 'previous' },
+    { ...original, id: 'new', seq: 2, reference: 'secondary', references: ['first','second'] },
+  ]
+  const { page, calls, log } = await start(t, state)
+  assert.deepEqual(await page.locator('.msg-ref .id').allTextContents(), ['previous','first','second'])
+  const composer = page.getByLabel('和核心团队沟通')
+  await composer.fill('此前草稿')
+  await button(page,'观测').click()
+  assert.ok(log.some(c => c.method === 'openMonitor'))
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav', {
+    detail: { project_id: '', draft: '继续核对', references: ['task','action'] },
+  })))
+  await page.locator('.quote-bar .id').nth(1).waitFor()
+  assert.equal(await composer.inputValue(), '此前草稿\n继续核对')
+  assert.deepEqual(await page.locator('.quote-bar .id').allTextContents(), ['task','action'])
+  await button(page, '发送').click()
+  await page.locator('.msg-ref .id').nth(4).waitFor()
+  assert.deepEqual(calls.sends[0].references, ['task','action'])
+  assert.equal(calls.sends[0].task_id, undefined)
 })

@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS messages(
 );
 CREATE INDEX IF NOT EXISTS conversation ON messages(project_id,seq);
 CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id);
+CREATE TABLE IF NOT EXISTS message_links(
+ message_id TEXT NOT NULL REFERENCES messages(id),position INTEGER NOT NULL,
+ object_id TEXT NOT NULL,kind TEXT NOT NULL,details TEXT NOT NULL,
+ PRIMARY KEY(message_id,position),UNIQUE(message_id,object_id)
+);
+CREATE INDEX IF NOT EXISTS event_links ON message_links(object_id,message_id);
 CREATE TABLE IF NOT EXISTS media(
  id TEXT PRIMARY KEY,name TEXT NOT NULL,type TEXT NOT NULL,size INTEGER NOT NULL,hash TEXT NOT NULL,
  data BLOB NOT NULL,message_id TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,position INTEGER NOT NULL DEFAULT 0,
@@ -93,6 +99,8 @@ CREATE TABLE IF NOT EXISTS events(
 );
 CREATE INDEX IF NOT EXISTS event_task ON events(task_id,seq);
 CREATE INDEX IF NOT EXISTS event_group ON events(group_id,seq);
+CREATE INDEX IF NOT EXISTS event_action ON events(action_id,seq) WHERE action_id<>'';
+CREATE INDEX IF NOT EXISTS task_flow ON tasks(flow_id);
 CREATE INDEX IF NOT EXISTS event_attempt ON events(attempt_id,seq);
 CREATE TRIGGER IF NOT EXISTS immutable_event BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'记录只允许追加'); END;
 CREATE TRIGGER IF NOT EXISTS permanent_event BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'记录只允许追加'); END;

@@ -1,3 +1,5 @@
+import type { MonitorNavigate } from './monitor-api'
+
 // 工作区只接收宿主提供的投影。时间统一为 Unix 毫秒，空项目标识指总对话。
 export type Provider = 'codex' | 'claude'
 export type Intent = 'idea' | 'question' | 'work'
@@ -99,6 +101,7 @@ export interface Message {
   task_id?: string
   reply_to?: string
   reference?: string
+  references?: string[]
   status?: string
   media?: Media[]
   receipts?: string[]
@@ -283,6 +286,7 @@ export interface Send {
   reply_to?: string
   task_id?: string
   reference?: string
+  references?: string[]
 }
 
 export type Control = { request_id: string; id: string; rev?: number } & (
@@ -305,9 +309,12 @@ export interface Navigate {
   message_id?: string
   task_id?: string
   reference?: string
+  draft?: string
+  references?: string[]
 }
 
 export interface WorkspaceAPI {
+  openMonitor(to?: MonitorNavigate): Promise<void>
   read(params: {
     project_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
   }): Promise<View>

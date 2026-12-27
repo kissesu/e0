@@ -7,8 +7,11 @@ import { Chat } from './chat'
 import { Goals, Projects } from './projects'
 import { Artifacts, Decisions, Follows, Notices, Search } from './records'
 import { Members } from './members'
+import { Discussion } from './discussion'
+import { Monitor } from './monitor'
 import './design.css'
 import './workspace.css'
+import './monitor.css'
 
 const navigation: [Page, IconName, string][] = [
   ['chat', 'chat', '沟通'],
@@ -20,7 +23,7 @@ const navigation: [Page, IconName, string][] = [
 ]
 
 function Header({ search, notices }: { search: () => void; notices: () => void }) {
-  const { project, route, go, view } = useWorkspace()
+  const { project, route, go, view, report } = useWorkspace()
   const home = route.page === 'projects'
   return <header className="tb">
     <div className="tb-l">
@@ -35,6 +38,9 @@ function Header({ search, notices }: { search: () => void; notices: () => void }
     </div>
     <nav className="modes" aria-label="模式">
       <button className="on" onClick={() => go('chat')}><Icon name="chat" size={15}/>工作</button>
+      <button onClick={() => window.e0.openMonitor(project ? { project_id: project.id } : {}).catch(report)}>
+        <Icon name="eye" size={15}/>观测
+      </button>
     </nav>
     <div className="tb-r">
       <button className="search" onClick={search} aria-label="搜索对象、ID 或消息">
@@ -234,4 +240,7 @@ function App() {
   </Store.Provider>
 }
 
-createRoot(document.getElementById('root')!).render(<App/>)
+if (window.discussion) document.body.classList.add('discussion')
+createRoot(document.getElementById('root')!).render(
+  window.discussion ? <Discussion/> : window.monitor ? <Monitor/> : <App/>,
+)

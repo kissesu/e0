@@ -14,7 +14,7 @@ const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQU
 test('Electron 双窗口、附件、同源保护、回到原会话及无窗口提醒',{timeout:100_000},async t=>{
   const root=await mkdtemp('/tmp/e0-app-')
   const service=new Service(root,host)
-  const env={...process.env,HOME:root,CODEX_HOME:join(root,'codex'),E0_DATA_DIR:root,E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_FIXTURE_MODULE:join(fixtures,'team.cjs')}
+  const env={...process.env,HOME:root,CODEX_HOME:join(root,'codex'),E0_BACKGROUND_TEST:'1',E0_DATA_DIR:root,E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_FIXTURE_MODULE:join(fixtures,'team.cjs')}
   const launch=()=>_electron.launch({args:['.'],env,timeout:20_000})
   let client:ElectronApplication|undefined
   const calls:string[]=[]
@@ -35,6 +35,8 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   page.on('pageerror',e=>calls.push(e.message))
   page.setDefaultTimeout(9_000)
   await page.waitForSelector('.app')
+  const background=()=>client!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().every(w=>w.isVisible()&&!w.isFocused()))
+  assert(await background(),'测试窗口应在后台显示')
   const base=await page.evaluate(async()=>({
     props:Object.keys(window.e0),api:typeof (window as unknown as {require:unknown}).require,
     view:await window.e0.read({project_id:''})
@@ -67,6 +69,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   await client.evaluate(({Menu})=>Menu.getApplicationMenu()!.items[1].submenu!.items[0].click())
   const other=await newPage
   await other.waitForSelector('.app')
+  assert(await background(),'新开测试窗口不抢焦点')
   assert.equal((await other.evaluate(()=>window.e0.read({project_id:''}))).dataset,row.dataset)
   const edited=await page.evaluate(async()=>{
     const a=await window.e0.config('en-1')

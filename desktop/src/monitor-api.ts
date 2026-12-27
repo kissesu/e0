@@ -1,0 +1,200 @@
+// 监控窗口只拿到监控查询、游标、注释及返回工作区的能力。F1 是单独的工作区视图。
+export type LogType = 'flow' | 'task' | 'group' | 'action'
+export type Category = '组织' | '计划' | '能力' | '纠错' | '成果'
+export interface MonitorNavigate {
+  project_id?: string
+  task_id?: string
+  event_id?: string
+  group_id?: string
+}
+export interface CoreNavigate {
+  project_id: string
+  message_id?: string
+  references?: string[]
+  discuss?: boolean
+}
+export interface MonitorCursor {
+  dataset: string
+  cursor: number
+  note_cursor?: number
+  disconnected_since?: number
+}
+export interface Gap {
+  from_seq: number
+  to_seq: number
+  from_at?: number
+  to_at?: number
+  recovered?: number
+  unknown?: number
+}
+export interface MonitorHead extends MonitorCursor {
+  synced_at: number
+  backlog: number
+  gaps: Gap[]
+}
+export type MonitorUpdate = MonitorHead | { disconnected_since: number; error?: string }
+export interface Annotation {
+  request_id: string
+  event_id: string
+  kind: 'note' | 'correction'
+  text: string
+}
+export interface Note extends Omit<Annotation, 'request_id'> {
+  id: string
+  at: number
+  author: string
+}
+export interface NetProject {
+  id: string
+  name: string
+  status: string
+  member_count: number
+  group_count: number
+  active_count: number
+}
+export interface NetGroup {
+  id: string
+  project_id: string
+  project_ids?: string[]
+  name: string
+  status: string
+  member_count: number
+  task_count: number
+  members?: { id: string; role: string; name: string; status: string }[]
+}
+export interface NetEdge { source: string; target: string; count: number }
+export interface Network {
+  projects: NetProject[]
+  groups: NetGroup[]
+  edges: NetEdge[]
+  task_count: number
+}
+export interface MonitorEvent {
+  id: string
+  seq: number
+  at: number
+  kind: string
+  project_id: string
+  flow_id: string
+  task_id: string
+  group_id: string
+  member_id: string
+  action_id: string
+  attempt_id: string
+  hash: string
+  cause: string
+  corrects: string
+  title: string
+  summary?: string
+  category?: Category
+  source?: string
+  status?: string
+}
+export interface MonitorMessage {
+  id: string
+  text: string
+  role: string
+  at: number
+  project_id: string
+}
+export interface EventDetail {
+  event: MonitorEvent
+  raw: unknown
+  independent_hash?: string
+  annotations?: Note[]
+  related?: MonitorEvent[]
+  message?: MonitorMessage
+}
+export interface MonitorTask {
+  id: string
+  project_id: string
+  title: string
+  group_id: string
+  member_id: string
+  parent_id: string
+  flow_id: string
+  status: string
+  created_at: number
+  updated_at: number
+  rev: number
+  goal_rev: number
+  source: string
+  build?: string
+  action_count?: number
+  receipt_count?: number
+  unknown_count?: number
+}
+export interface EventList {
+  events: MonitorEvent[]
+  total: number
+  has_more: boolean
+  annotations?: Note[]
+}
+export interface TaskList {
+  tasks: MonitorTask[]
+  total: number
+  has_more: boolean
+  next?: number
+  participants?: { id: string; role: string; name: string; status: string }[]
+  source_message?: MonitorMessage
+  original_message?: MonitorMessage
+  children?: MonitorTask[]
+  attempts?: { id: string; member_id: string; created_at: number; completed_at?: number; state: string; build?: string;
+    provider?: string; model?: string; effort?: string; rev?: number }[]
+  recurrences?: number
+  artifacts?: { id: string; name: string; hash: string; status: string; message_id?: string }[]
+  usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number }
+}
+export interface Verification {
+  checked_at: number
+  matched: number
+  different: number
+  missing: number
+  unverified: number
+}
+export interface Projections {
+  network: Network
+  notices: { notices: import('./api').Notice[] }
+  tasks: TaskList
+  events: EventList
+  detail: EventDetail
+  verify: Verification
+}
+export type QueryKind = keyof Projections
+export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNavigate {
+  kind: K
+  object_type?: LogType
+  object_id?: string
+  attempt_id?: string
+  category?: Category
+  from?: number
+  to?: number
+  after?: number
+  before?: number
+  limit?: number
+  query?: string
+  recent?: boolean
+  communication?: boolean
+  visible_projects?: string[]
+}
+export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & Projections[K]
+export interface MonitorAPI {
+  query<K extends QueryKind>(params: MonitorQuery<K>): Promise<MonitorResult<K>>
+  subscribe(cursor: MonitorCursor, listener: (event: MonitorUpdate) => void): () => void
+  annotate(params: Annotation): Promise<Note>
+  toCore(to: CoreNavigate): Promise<void>
+  onNavigate(listener: (to: MonitorNavigate) => void): () => void
+}
+export interface DiscussionDraft { text: string; references: string[] }
+export interface DiscussionAPI {
+  init(): Promise<{ project_id: string; references: string[] }>
+  send(params: DiscussionDraft & { request_id: string }): Promise<{ message_id: string; task_id: string }>
+  continue(params: DiscussionDraft): Promise<void>
+  close(): Promise<void>
+}
+declare global {
+  interface Window {
+    monitor: MonitorAPI
+    discussion: DiscussionAPI
+  }
+}

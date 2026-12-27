@@ -69,7 +69,8 @@ export function Search({ local, close }: { local: boolean; close: () => void }) 
     for (const m of (remote ?? view).messages.toReversed()) {
       if (local && m.project_id !== view.project_id) continue
       const names = m.media?.map(file => file.name) ?? []
-      add('消息', m.id, [m.text, ...names, m.reference, ...m.receipts ?? []].filter(Boolean).join(' · '),
+      add('消息', m.id, [m.text, ...names, ...m.references?.length ? m.references : [m.reference],
+        ...m.receipts ?? []].filter(Boolean).join(' · '),
         () => chat({ project_id: m.project_id, message_id: m.id }))
     }
   }

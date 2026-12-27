@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright-core'
@@ -40,7 +40,7 @@ async function launch(t: TestContext) {
     '集成测试需要同时启用两种替身入口的调试构建')
   app = await _electron.launch({ args: ['.'], timeout: 25_000, env: {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
-    HOME: scratch, CODEX_HOME: account, E0_DATA_DIR: root,
+    HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,
     E0_CODEX_BIN: resolve('../e0d/tests/fixtures/codex.cjs'),
     E0_CLAUDE_BRIDGE: resolve('../e0d/tests/fixtures/claude.cjs'), E0_CLAUDE_LOG: claude,
     E0_FIXTURE_MODULE: resolve('tests/fixtures/workspace.cjs'), E0_FIXTURE_LOG: transcript,
@@ -70,7 +70,7 @@ async function launch(t: TestContext) {
     assert.fail('未等到提交结果 ' + JSON.stringify(info) + '，' + latest.messages.at(-1)?.text)
   }
 
-  return { app, page, side, dialog, chat, read, send, settled, transcript, claude }
+  return { app, page, side, dialog, chat, read, send, settled, transcript, claude, service, root, errors }
 }
 
 test('离线工作区通过原生工具建项、答疑、决定、调整授权、暂停和恢复', { timeout: 90_000 }, async t => {
@@ -389,4 +389,152 @@ test('Electron 选择 Claude 后使用该模型与档位执行，原生默认和
   const after = await settled('')
   assert.equal(after.messages.at(-1)?.author, 'core')
   assert.notEqual(after.messages.at(-1)?.text, 'Claude 已接手')
+})
+
+test('监控只读、标注隔离、真实断线补读与工作区讨论弹层', {timeout:100_000}, async t => {
+  const {app,page,chat,root,service,transcript,send,settled,errors} = await launch(t)
+  const buttonNames = (p: Page) => p.evaluate(() => ({
+    workspace:!!window.e0, monitor:!!window.monitor, discussion:!!window.discussion,
+    api:Object.keys(window.monitor ?? {}).sort(),
+    node:typeof window.require, ipc:'ipcRenderer' in window,
+  }))
+  const status = () => service.request<{cursor:number; running:number; queued:number}>('status')
+  const stable = async () => {
+    for(let i=0;i<100;i++) {
+      const previous=await status()
+      await delay(180)
+      const current=await status()
+      if(!current.running&&!current.queued&&previous.cursor===current.cursor)return current.cursor
+    }
+    assert.fail('业务未稳定')
+  }
+  await send('整理一批长期材料')
+  const initial=await settled('',v=>v.projects.length===1)
+  const project_id=initial.projects[0].id
+  const source=await service.request<{task_id:string;receipt:string}>('message.send',{
+    project_id,request_id:crypto.randomUUID(),media:[],text:'说明现有判断',
+  })
+  await settled(project_id, view=>view.tasks.some(task=>task.id===source.task_id))
+  const before=await stable()
+  const toolLog=await readFile(transcript,'utf8')
+  const windowPromise=app.waitForEvent('window')
+  await button(page,'观测').click()
+  const monitor=await windowPromise
+  monitor.on('pageerror', e => errors.push(e.message))
+  monitor.setDefaultTimeout(15_000)
+  await monitor.waitForFunction(()=>!!window.monitor)
+  await monitor.locator('.monitor-app').waitFor()
+  const inBackground=()=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().every(w=>w.isVisible()&&!w.isFocused()))
+  assert(await inBackground(),'观测验收不抢焦点')
+  assert.deepEqual(await buttonNames(monitor),{
+    workspace:false,monitor:true,discussion:false,node:'undefined',ipc:false,
+    api:['annotate','onNavigate','query','subscribe','toCore']
+  })
+  assert.equal((await buttonNames(page)).monitor,false)
+  const head=await monitor.evaluate(()=>window.monitor.query({kind:'network'}))
+  assert.equal(head.groups.filter(x=>x.id==='core').length,1)
+  assert.equal(head.cursor,before)
+  const note={request_id:crypto.randomUUID(),event_id:source.receipt,kind:'correction' as const,text:'只保存在观察侧的补充-327'}
+  const saved=await monitor.evaluate(note=>window.monitor.annotate(note),note)
+  assert.deepEqual(await monitor.evaluate(note=>window.monitor.annotate(note),note),saved)
+  await assert.rejects(()=>monitor.evaluate(note=>window.monitor.annotate({...note,text:'替代正文'}),note))
+  await assert.rejects(()=>monitor.evaluate(({source,project_id,note})=>window.monitor.toCore({
+    project_id,discuss:true,references:[source.task_id,note],
+  }),{source,project_id,note:saved.id}))
+  await assert.rejects(()=>monitor.evaluate(()=>window.monitor.query({kind:'message.send' as never})))
+  const original=await monitor.evaluate(event_id=>window.monitor.query({kind:'detail',event_id}),source.receipt)
+  assert.equal(original.annotations?.[0].text,note.text)
+  assert.equal(before,await stable())
+  assert.equal(await readFile(transcript,'utf8'),toolLog)
+  // 只让独立监控索引暂时不可用。业务主库、所有者和套接字均保持原样。
+  await page.evaluate(id=>window.e0.openMonitor({project_id:id}),project_id)
+  await monitor.locator('.prj').filter({hasText:'材料核对'}).waitFor()
+  const index=join(root,'observer')
+  const mode=(await stat(index)).mode & 0o777
+  await monitor.evaluate(head=>{
+    const seen = (window as unknown as {heard:unknown[]}).heard = [] as unknown[]
+    window.monitor.subscribe(head, update=>seen.push(update))
+  },{dataset:head.dataset,cursor:head.cursor,note_cursor:original.note_cursor})
+  await delay(450)
+  await chmod(index,0)
+  try {
+    await monitor.waitForFunction(()=> (window as unknown as {heard:{disconnected_since?:number}[]}).heard.some(h=>!!h.disconnected_since))
+    await monitor.locator('.mon.off').waitFor()
+    await button(monitor,'去沟通').click()
+    await page.locator('.prj').filter({hasText:'材料核对'}).waitFor()
+    await send('独立核对恢复行为')
+    const during=await settled(project_id,v=>v.messages.some(m=>m.text==='独立核对恢复行为'))
+    assert(during.messages.some(m=>m.author==='core'&&m.text==='处理完成'))
+    assert(await stable()>before)
+  } finally {
+    await chmod(index,mode)
+  }
+  const recovered=await stable()
+  await monitor.waitForFunction(cursor=>
+    (window as unknown as {heard:{cursor:number;gaps?:{recovered:number}[]}[]}).heard
+      .some(h=>h.cursor===cursor&&h.gaps?.some(g=>g.recovered>0)),recovered)
+  await monitor.locator('.mon:not(.off)').waitFor()
+  await monitor.locator('.monitor-app[data-cursor="'+recovered+'"]').waitFor()
+  assert.equal((await monitor.evaluate(()=>window.monitor.query({kind:'network'}))).cursor,recovered)
+
+  // 从窗口读取经主进程创建的独立讨论视图。测试不向监控页面注入任何工作区接口。
+  const view = async (script:string): Promise<unknown> => app.evaluate(async ({webContents},script)=>{
+    for(const wc of webContents.getAllWebContents()){
+      if(wc.isDestroyed())continue
+      try {
+        if(await wc.executeJavaScript('Boolean(window.discussion && document.querySelector(".f1-ta"))'))
+          return await wc.executeJavaScript(script)
+      } catch(e) {
+        if(!wc.isDestroyed()) throw e
+      }
+    }
+    return null
+  },script)
+  const open=async()=>{
+    await monitor.evaluate(({project_id,source})=>window.monitor.toCore({
+      project_id,discuss:true,references:[source.task_id,source.receipt],
+    }),{project_id,source})
+    for(let i=0;i<70;i++){
+      const n=await view('document.querySelectorAll(".pop-ref .id").length')
+      if(n===2)return
+      await delay(100)
+    }
+    assert.fail('未找到独立工作区弹层')
+  }
+  await open()
+  assert.deepEqual(await view('[typeof window.e0,typeof window.monitor,Object.keys(window.discussion).sort()]'),
+    ['undefined','undefined',['close','continue','init','send']])
+  assert.equal(await view('window.discussion.send({request_id:"错误引用",references:["core"],text:"拒绝"}).then(()=>false,()=>true)'),true)
+  assert.equal(await view('window.discussion.send({request_id:"错误引用",references:[],text:""}).then(()=>false,()=>true)'),true)
+  const input = async (text:string) => {
+    assert.equal(await view(`(() => {
+      const field=document.querySelector('.f1-ta')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)})
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+      return field.value
+    })()`),text)
+  }
+  await input('继续编辑内容')
+  assert(await inBackground(),'讨论视图不抢焦点')
+  await view('document.querySelector("button[aria-label=移除引用]").click()')
+  assert.equal(await view('document.querySelectorAll(".pop-ref .id").length'),0)
+  await view('document.querySelector(".pop-f button.lnk").click()')
+  await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>('.cmp-in')?.value==='继续编辑内容')
+  assert.equal(await chat.inputValue(),'继续编辑内容')
+  assert.equal(await stable(),recovered)
+  await open()
+  await input('从观测讨论')
+  assert.equal(await view('document.querySelector(".pop-f button.pri").disabled'),false)
+  await view('document.querySelector(".pop-f button.pri").click()')
+  const v=await settled(project_id,v=>v.messages.some(m=>m.text==='从观测讨论'))
+  const m=v.messages.find(m=>m.text==='从观测讨论')!
+  assert.deepEqual(m.references,[source.task_id,source.receipt])
+  assert.notEqual(m.task_id,source.task_id)
+  assert.equal(v.tasks.find(t=>t.id===source.task_id)?.rev,1)
+  const raw=await readFile(transcript,'utf8')
+  assert(raw.includes(source.receipt))
+  assert(!raw.includes(note.text))
+  assert(!JSON.stringify(v).includes(note.text))
+  await monitor.close()
+  assert.equal(await chat.inputValue(),'继续编辑内容')
 })

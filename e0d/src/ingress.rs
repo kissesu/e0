@@ -163,13 +163,14 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         VALUES(?,?,?,?,'human',?,'human',?,?,?)",
         params![msg, at, project, task, text, reply, reference, intent],
     )?;
+    let references = crate::references::attach(db, &msg, p)?;
     let accepted = event(
         db,
         "message.received",
         &task,
         "human",
         json!({"message_id":msg,"sha256":sha(text),"media":attachments,
-        "reference":reference,"reply_to":reply,"task_ref":task_ref,"intent":intent,"request_id":field(p,"request_id")}),
+        "reference":reference,"references":references,"reply_to":reply,"task_ref":task_ref,"intent":intent,"request_id":field(p,"request_id")}),
     )?;
     if !reply.is_empty() {
         let n=db.execute("UPDATE decisions SET answer=?,rev=rev+1,state='answered' WHERE message_id=? AND kind='question' AND state='pending'",params![redact(text),reply])?;

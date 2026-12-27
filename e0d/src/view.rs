@@ -217,6 +217,8 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
         format!(
             "(instr(lower(m.text),lower(?3))>0 OR instr(lower(m.id),lower(?3))>0
          OR instr(lower(m.reference),lower(?3))>0 OR EXISTS (
+           SELECT 1 FROM message_links l WHERE l.message_id=m.id AND instr(lower(l.object_id),lower(?3))>0)
+         OR EXISTS (
            SELECT 1 FROM media b WHERE b.message_id=m.id AND instr(lower(b.name),lower(?3))>0)
          OR (m.kind='answer' AND m.role='core' AND EXISTS (
            SELECT 1 FROM events d JOIN events e ON e.task_id=d.task_id
@@ -248,6 +250,21 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
 
     if !rows.is_empty() {
         let ids = json!(rows.iter().map(|r| field(r, "id")).collect::<Vec<_>>()).to_string();
+        for link in query(
+            db,
+            "SELECT i.key AS pos,l.object_id FROM json_each(?) i JOIN message_links l ON l.message_id=i.value ORDER BY i.key,l.position",
+            [&ids],
+        )? {
+            let pos = link["pos"].as_u64().context("找不到引用所属消息")? as usize;
+            let row = &mut rows[pos];
+            if !row["references"].is_array() {
+                row["references"] = json!([])
+            }
+            row["references"]
+                .as_array_mut()
+                .unwrap()
+                .push(link["object_id"].clone());
+        }
         // 媒体只交付元数据。原件另经具名操作按需读取。
         for mut file in query(
             db,

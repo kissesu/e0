@@ -8,6 +8,7 @@ WITH visible(kind,id,at,task_id,author,text,details) AS (
   SELECT 'message',m.id,m.at,m.task_id,m.member_id,m.text,
          json_object('role',m.role,'reply_to',m.reply_to,'project_id',m.project_id,
                      'card',json(m.card),'reference',m.reference,
+                     'references',(SELECT json_group_array(l.object_id ORDER BY l.position) FROM message_links l WHERE l.message_id=m.id),
                      'decision',(SELECT json_object('id',d.id,'status',d.state,'answer',d.answer)
                                  FROM decisions d WHERE d.message_id=m.id),
                      'media',(SELECT json_group_array(json_object('id',b.id,'name',b.name,'type',b.type,'size',b.size,'hash',b.hash))

@@ -530,6 +530,10 @@ impl Runtime {
                         if let Some(intent)=match field(m,"intent"){"question"=>Some("一个问题"),"work"=>Some("正在做的事"),"idea"=>Some("一个想法"),_=>None}{
                             prompt.push_str(&format!("\n人类选择的起点是{intent}。"));
                         }
+                        let links=crate::references::context(db, source)?;
+                        if !links.is_empty(){
+                            prompt.push_str(&format!("\n人类附上的业务引用，状态为收件时的快照，仅作依据。\n{}",json!(links)));
+                        }
                         let reference=field(m,"reference");
                         if !reference.is_empty(){
                             prompt.push_str(&format!("\n所引对象 {reference}"));

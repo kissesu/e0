@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, session, shell, Menu, nativeTheme } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell, Menu, nativeTheme } from 'electron'
 import { basename, join, resolve } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Event, Notice, Navigate } from './api'
 import { Service } from './client'
+import { Monitor, checkSender, restrictPage } from './monitor'
+import { present, testing } from './presentation'
 
 const directory = !app.isPackaged && process.env.E0_DATA_DIR
   ? resolve(process.env.E0_DATA_DIR) : join(app.getPath('appData'), 'e0-next')
@@ -23,21 +25,19 @@ let service:Service
 const windows=new Set<BrowserWindow>()
 const notifications=new Set<Notification>()
 
-function workspace(target?:Navigate) {
+function workspace(target?:Navigate, background=false) {
   const w=new BrowserWindow({
     title:'e0 Next',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
     backgroundColor:'#f6f8fc',show:false,
-    webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,
+    webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:!testing,
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
   })
   windows.add(w)
   w.on('closed',()=>windows.delete(w))
-  w.webContents.setWindowOpenHandler(()=>({action:'deny'}))
-  w.webContents.on('will-navigate',e=>e.preventDefault())
-  w.webContents.on('will-attach-webview',e=>e.preventDefault())
+  restrictPage(w.webContents)
   w.webContents.on('did-finish-load',()=>{
     if(w.isDestroyed())return
-    w.show()
+    present(w,false,background)
     if(target)w.webContents.send('workspace:navigate',target)
   })
   void w.loadURL(page)
@@ -48,7 +48,7 @@ function locate(target?:Navigate) {
   const w=[...windows].find(w=>!w.isDestroyed())
   if(!w){workspace(target);return}
   if(w.isMinimized())w.restore()
-  w.show(); w.focus()
+  present(w,true)
   if(target)w.webContents.send('workspace:navigate',target)
 }
 function broadcast(value:Event) {
@@ -56,9 +56,10 @@ function broadcast(value:Event) {
 }
 
 async function deliver() {
+  if (testing) return
   const pending=await service.request<Notice[]>('notices.pending')
   for(const n of pending) {
-    const visible=[...windows].some(w=>w.isFocused()&&w.isVisible())
+    const visible=BrowserWindow.getAllWindows().some(w=>w.isFocused()&&w.isVisible())
     if(!visible) {
       if(!Notification.isSupported())continue
       const title={reminder:'到期提醒',decision:'待你决定',failure:'确认失败'}[n.kind]
@@ -106,11 +107,12 @@ async function subscribe(start:Status) {
 
 interface Media {name:string,type:string,data:string}
 function bind() {
+  const monitor = new Monitor(service,page,locate)
   const operation=(name:string,fn:(w:BrowserWindow,p:Record<string,unknown>)=>unknown)=>{
     ipcMain.handle('workspace:'+name,(ev,p)=>{
       const window=BrowserWindow.fromWebContents(ev.sender)
-      if (!window||!windows.has(window)||ev.senderFrame!==ev.sender.mainFrame||ev.senderFrame.url!==page)
-        throw new Error('窗口来源不符')
+      if (!window||!windows.has(window))throw new Error('窗口来源不符')
+      checkSender(ev,window.webContents,page)
       if (!p||typeof p!=='object'||Array.isArray(p)) throw new Error('参数无效')
       return fn(window,p)
     })
@@ -121,8 +123,9 @@ function bind() {
       throw new Error('每条消息最多带 6 件媒体')
     if(name==='read' && p.before!==undefined && !Number.isSafeInteger(p.before))
       throw new Error('无效的消息位置')
-    return service.request(method,p)
+    return service.request(method,name==='read'?{...p,scope:'workspace'}:p)
   })
+  operation('openMonitor',(_w,p)=>monitor.open(p))
   relay('read','view.read')
   relay('config','config.read',['member_id'])
   relay('saveConfig','config.save',['member_id','rev','text'])
@@ -163,8 +166,6 @@ function bind() {
 async function run() {
   await app.whenReady()
   service=new Service(directory,executable)
-  session.defaultSession.setPermissionRequestHandler((_web,_permission,callback)=>callback(false))
-  session.defaultSession.setPermissionCheckHandler(()=>false)
   bind()
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     {label:'e0 Next',submenu:[{label:'隐藏 e0 Next',role:'hide'},{label:'退出 e0 Next',role:'quit'}]},
@@ -175,7 +176,7 @@ async function run() {
   ]))
   await service.ensure()
   const status=await service.request<Status>('status')
-  workspace()
+  workspace(undefined,process.argv.includes('--background'))
   await deliver()
   void subscribe(status)
   app.on('activate',()=>locate())
@@ -185,6 +186,7 @@ app.on('before-quit',()=>{quitting=true;service?.close()})
 app.on('window-all-closed',()=>{if(process.platform!=='darwin')app.quit()})
 if(!app.requestSingleInstanceLock())app.quit()
 else run().catch(e=>{
-  dialog.showErrorBox('无法打开 e0 Next',e instanceof Error?e.message:String(e))
+  if (testing) console.error('无法打开 e0 Next',e instanceof Error?e.message:String(e))
+  else dialog.showErrorBox('无法打开 e0 Next',e instanceof Error?e.message:String(e))
   app.exit(1)
 })

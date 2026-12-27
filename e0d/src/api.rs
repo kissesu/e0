@@ -58,6 +58,10 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
     match method{
         "status"=>return s.read(|db|one(db,"SELECT dataset,provider,model,effort,(SELECT count(*) FROM jobs WHERE state IN ('claimed','running')) running,(SELECT count(*) FROM jobs WHERE state='queued') queued,(SELECT coalesce(max(seq),0) FROM events) cursor FROM settings",[])),
         "shutdown"=>{rt.shutdown();return Ok(json!({"stopping":true}));}
+        "view.read" if p["scope"]=="monitor"=>return crate::observer::query(s,p),
+        "events.subscribe" if p["scope"]=="monitor"=>return crate::observer::subscribe(s,p),
+        "monitor.annotate"=>return crate::observer::annotate(s,p),
+        "view.read" if p["scope"]=="discussion"=>return s.read(|db|crate::references::discussion(db,p)),
         "view.read"=>return s.read(|db|crate::view::read(db,p)),
         "notices.pending"=>return s.read(|db|Ok(json!(query(db,"SELECT o.message_id,m.project_id,m.text,o.kind FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.state='local' AND o.receiver='human' AND m.group_id='core' AND m.role IN ('host','core')
             AND (o.kind IN ('reminder','failure') OR (o.kind='decision' AND EXISTS(SELECT 1 FROM decisions d

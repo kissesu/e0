@@ -15,6 +15,7 @@ interface Draft {
   media: Media[]
   reply_to?: string
   reference?: string
+  references?: string[]
   task_id?: string
 }
 const fresh = (): Draft => ({ text: '', media: [], request_id: crypto.randomUUID() })
@@ -40,20 +41,26 @@ function useComposer() {
   const reply = (message: Message) => {
     const task = view.tasks.find(t => t.id === message.task_id)
     // 回复已交付的工作也保留关联。由宿主按受理时的状态决定续接还是另开一项工作。
-    change({ reply_to: message.id, reference: undefined,
+    change({ reply_to: message.id, reference: undefined, references: undefined,
       task_id: task?.project_id === view.project_id ? task.id : undefined })
     input.current?.focus()
   }
   function join(task: Task) {
     const original = locate(task)
-    change({ task_id: task.id,
+    change({ task_id: task.id, references: undefined,
       reply_to: original.project_id === view.project_id ? original.message_id : undefined,
       reference: original.project_id === view.project_id ? undefined : original.message_id })
     input.current?.focus()
   }
   useEffect(() => {
-    if (route.reference || route.task_id) {
-      change({ reference: route.reference, task_id: route.task_id, reply_to: undefined })
+    if (route.draft != null || route.references?.length) {
+      const references = [...new Set([...(draft.references ?? (draft.reference ? [draft.reference] : [])),
+        ...route.references ?? []])]
+      change({ text: [draft.text, route.draft].filter(Boolean).join('\n'), references,
+        reference: undefined, task_id: undefined, reply_to: undefined })
+      input.current?.focus()
+    } else if (route.reference || route.task_id) {
+      change({ reference: route.reference, references: undefined, task_id: route.task_id, reply_to: undefined })
       input.current?.focus()
     }
   }, [route])
@@ -77,15 +84,16 @@ function useComposer() {
   })
   const field = <div className="cmp">
     <div className={'cmp-box' + (drag ? ' dragging' : '')}>
-      {(draft.reply_to || draft.task_id || draft.reference) && <div className="quote-bar">
+      {(draft.reply_to || draft.task_id || draft.reference || !!draft.references?.length) && <div className="quote-bar">
         <Icon name={draft.reply_to ? 'back' : 'link'} size={14}/>
         {draft.task_id && <Id>{draft.task_id}</Id>}
         {draft.reply_to && <span className="ellipsis">
           {view.messages.find(m => m.id === draft.reply_to)?.text || '回复原消息'}
         </span>}
-        {draft.reference && <Id>{draft.reference}</Id>}
+        {draft.references?.length ? draft.references.map(id => <Id key={id}>{id}</Id>) :
+          draft.reference && <Id>{draft.reference}</Id>}
         <button className="icb" aria-label="移除引用" disabled={busy}
-          onClick={() => change({ reply_to: undefined, reference: undefined, task_id: undefined })}>
+          onClick={() => change({ reply_to: undefined, reference: undefined, references: undefined, task_id: undefined })}>
           <Icon name="x" size={13}/>
         </button>
       </div>}
@@ -119,7 +127,8 @@ function useComposer() {
         <button className="btn sm pri" disabled={busy || !ready} onClick={send}>
           <Icon name="send" size={14}/>发送</button>
       </div>
-      {picker && <LinkPicker close={() => setPicker(false)} choose={link => change({ reference: link.id })}/>}
+      {picker && <LinkPicker close={() => setPicker(false)} choose={link => change(draft.references?.length
+        ? { references: [...new Set([...draft.references, link.id])] } : { reference: link.id })}/>}
     </div>
   </div>
   return { field, sent, upload, depth, setDrag, join, reply }
@@ -248,7 +257,9 @@ function Entry({ message: msg, reply, task, decision }: {
         chat({ project_id: view.project_id, message_id: msg.reply_to })}>
         <Icon name="back" size={13}/><span className="ellipsis">{origin && origin.text || '查看原消息'}</span>
       </button>}
-      {msg.reference && <div className="msg-ref"><Icon name="link" size={13}/><Id>{msg.reference}</Id></div>}
+      {(!!msg.references?.length || msg.reference) && <div className="msg-ref"><Icon name="link" size={13}/>
+        {(msg.references?.length ? msg.references : [msg.reference]).map(id => <Id key={id}>{id}</Id>)}
+      </div>}
       {decision?.kind === 'idea' && <Chip state="新想法"/>}
       {msg.text && decision?.kind !== 'proposal' && !(decision?.kind === 'question' && msg.text === decision.title) &&
         <div className="msg-t">{core ? <Body text={msg.text}/> : msg.text}</div>}

@@ -1,15 +1,29 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { WorkspaceAPI } from './api'
+import type { WorkspaceAPI, Navigate } from './api'
 
 const listen = <T>(channel: string, fn: (data: T) => void) => {
   const handler = (_event: Electron.IpcRendererEvent, value: T) => fn(value)
   ipcRenderer.on(channel, handler)
   return () => { ipcRenderer.removeListener(channel, handler) }
 }
+let pending: Navigate | undefined
+let navigate: ((to: Navigate) => void) | undefined
+listen<Navigate>('workspace:navigate', to => {
+  if (navigate) navigate(to)
+  else pending = to
+})
 const api: WorkspaceAPI = {
+  openMonitor: (to = {}) => ipcRenderer.invoke('workspace:openMonitor',to),
   read: p => ipcRenderer.invoke('workspace:read',p),
   subscribe: fn => listen('workspace:event',fn),
-  onNavigate: fn => listen('workspace:navigate',fn),
+  onNavigate: fn => {
+    navigate = fn
+    if (pending) {
+      fn(pending)
+      pending = undefined
+    }
+    return () => { if (navigate === fn) navigate = undefined }
+  },
   send: p => ipcRenderer.invoke('workspace:send',p),
   control: p => ipcRenderer.invoke('workspace:control',p),
   config: member_id => ipcRenderer.invoke('workspace:config',{member_id}),
