@@ -1,4 +1,5 @@
 //! 领取、发出、收到原生结果、业务交付分别提交。进程退出不等于外部操作未发生。
+pub(crate) mod retry;
 use crate::{db::*, ensemble};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
@@ -54,7 +55,7 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
         member,
         json!({"job_id":job,"attempt_id":attempt,"action_id":attempt,"prior":prior,"rev":row["rev"],"origin":row["origin"],"ephemeral":ephemeral,"version":version,"snapshot":row["snapshot"],"running_build":build()}),
     )?;
-    one(db,"SELECT j.id job_id,t.*,j.kind AS job_kind,j.prompt,j.member_id worker,j.attempt_id,j.grants,a.ephemeral
+    one(db,"SELECT j.id job_id,t.*,j.kind AS job_kind,j.prompt,j.member_id worker,j.attempt_id,j.grants,a.ephemeral,a.prior
         FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN attempts a ON j.attempt_id=a.id WHERE j.id=?",[job])
 }
 
@@ -218,6 +219,7 @@ pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
         min(CASE WHEN state='queued' THEN retry_at END) retry_at,
         count(*) FILTER(WHERE state='queued' AND retry_at IS NULL) runnable,
         count(*) FILTER(WHERE state='waiting' AND kind='group_result') awaiting_group,
+        count(*) FILTER(WHERE state='waiting' AND EXISTS(SELECT 1 FROM attempts a WHERE a.id=jobs.attempt_id AND a.state='answered')) held_reply,
         max(CASE WHEN state='failed' THEN result END) error
         FROM jobs WHERE task_id=?1 AND rev=(SELECT rev FROM tasks WHERE id=?1)",
         [task],
@@ -238,6 +240,10 @@ pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
     }
     if let Some(retry_at) = status["retry_at"].as_i64() {
         db.execute("UPDATE tasks SET state='waiting',progress=(SELECT result FROM jobs WHERE task_id=?1 AND state='queued' AND retry_at=?2 ORDER BY rowid LIMIT 1),resume_at=?2,updated_at=?3 WHERE id=?1 AND state='running'",params![task,retry_at,now()])?;
+        return Ok(true);
+    }
+    if status["held_reply"] != 0 {
+        db.execute("UPDATE tasks SET state='waiting',progress='成员已暂停，答复待交付',resume_at=NULL,updated_at=? WHERE id=? AND state='running'",params![now(),task])?;
         return Ok(true);
     }
     if status["awaiting_group"] != 0 {
@@ -341,4 +347,45 @@ pub fn recover(db: &Connection) -> Result<Vec<Value>> {
         }
     }
     Ok(replies)
+}
+
+pub(crate) fn hold_reply(
+    db: &Connection,
+    job: &str,
+    task: &str,
+    member: &str,
+    attempt: &str,
+) -> Result<bool> {
+    let held = db.execute(
+        "UPDATE jobs SET state='waiting' WHERE id=? AND attempt_id=?
+        AND EXISTS(SELECT 1 FROM members m WHERE m.id=jobs.member_id AND m.status='paused')
+        AND EXISTS(SELECT 1 FROM attempts a WHERE a.id=jobs.attempt_id AND a.state='answered')",
+        params![job, attempt],
+    )?;
+    if held == 0 {
+        return Ok(false);
+    }
+    event(
+        db,
+        "turn.held",
+        task,
+        member,
+        json!({"attempt_id":attempt,"job_id":job,"reason":"成员已暂停"}),
+    )?;
+    settle_blocked(db, task)?;
+    Ok(true)
+}
+
+pub(crate) fn resume_reply(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
+    let resumed=db.execute("UPDATE jobs SET state='running' WHERE id=? AND attempt_id=? AND state='waiting'
+        AND EXISTS(SELECT 1 FROM attempts a WHERE a.id=jobs.attempt_id AND a.state='answered')
+        AND EXISTS(SELECT 1 FROM tasks t JOIN members m ON m.group_id=t.group_id
+          JOIN groups g ON g.id=t.group_id WHERE t.id=jobs.task_id AND t.rev=jobs.rev
+          AND t.state IN ('running','waiting','queued') AND m.id=jobs.member_id AND m.status='active' AND g.status='active')",
+        params![job,attempt])?;
+    if resumed == 0 {
+        return Ok(false);
+    }
+    db.execute("UPDATE tasks SET state='running',resume_at=NULL WHERE id=(SELECT task_id FROM jobs WHERE id=?)",[job])?;
+    Ok(true)
 }

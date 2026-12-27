@@ -1257,3 +1257,227 @@ fn queued_watch_does_not_send_a_replaced_snapshot() -> Result<()> {
     assert_eq!(watch(&s)?["baseline"], "最新输入");
     s.stop()
 }
+
+#[test]
+fn quota_with_unconfirmed_action_is_not_replayed_after_restart() -> Result<()> {
+    for text in [
+        "等待工具时限额",
+        "后台命令未结束时限额",
+        "命令结果缺失时限额",
+    ] {
+        let mut s = Service::start()?;
+        let task = s.send("", text)?;
+        let blocked = s.wait(&task, "unknown")?;
+        assert!(field(&blocked, "progress").contains("结果未知"));
+        s.stop()?;
+        s.launch()?;
+        s.wait(&task, "unknown")?;
+        assert_eq!(s.calls("turn/start")?.len(), 1);
+        assert_eq!(
+            fs::read_to_string(s.root.join("work/core/次数.txt"))?,
+            "执行\n"
+        );
+        assert_eq!(
+            one(
+                &s.db()?,
+                "SELECT count(*) n FROM jobs WHERE task_id=? AND state='queued'",
+                [&task]
+            )?["n"],
+            0
+        );
+        s.stop()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn quota_after_confirmed_work_continues_from_receipts_without_reissuing_input() -> Result<()> {
+    for (text, event_kind) in [
+        ("执行后限额", "receipt"),
+        ("新建子任务后限额", "member.operation"),
+    ] {
+        let mut s = Service::start()?;
+        let task = s.send("", text)?;
+        let blocked = s.wait(&task, "waiting")?;
+        assert!(blocked["resume_at"].as_i64().is_some_and(|at| at > now()));
+        s.stop()?;
+        // 只在持有独占锁的隔离服务里模拟额度已经恢复，保留所有原始回执。
+        let receipt = {
+            let _owner = ipc::Owner::acquire(&s.root)?;
+            let store = e0d::db::Store::create(&s.root)?;
+            store.write(|db| {
+                let receipt = one(
+                    db,
+                    "SELECT id FROM events WHERE task_id=? AND kind=? ORDER BY seq DESC LIMIT 1",
+                    params![task, event_kind],
+                )?;
+                assert_eq!(
+                    db.execute(
+                        "UPDATE jobs SET retry_at=0 WHERE task_id=? AND state='queued'",
+                        [&task]
+                    )?,
+                    1
+                );
+                Ok(required(&receipt, "id")?.to_owned())
+            })?
+        };
+        s.launch()?;
+        let db = s.db()?;
+        until("额度恢复并重新领取同一工作", || {
+            Ok(one(
+                &db,
+                "SELECT count(*) n FROM attempts WHERE task_id=?",
+                [&task],
+            )?["n"]
+                == 2)
+        })?;
+        s.wait(&task, "done")?;
+        let calls = s.calls("turn/start")?;
+        let prompts = calls
+            .iter()
+            .map(|c| field(&c["input"][0], "text"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            prompts
+                .iter()
+                .filter(|p| p.ends_with(&format!("\n本次输入\n{text}")))
+                .count(),
+            1
+        );
+        assert!(
+            prompts
+                .iter()
+                .any(|p| p.contains(&receipt) && p.contains("不重复"))
+        );
+        if event_kind == "receipt" {
+            assert_eq!(
+                fs::read_to_string(s.root.join("work/core/次数.txt"))?,
+                "执行\n"
+            );
+        } else {
+            assert_eq!(
+                one(
+                    &s.db()?,
+                    "SELECT count(*) n FROM tasks WHERE parent_id=?",
+                    [&task]
+                )?["n"],
+                1
+            );
+        }
+        s.stop()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn paused_member_reply_survives_recovery_and_resumes_once() -> Result<()> {
+    let mut s = Service::start()?;
+    let task = s.send("", "交研究者处理")?;
+    s.wait_for_receipts(&task, 1)?;
+    s.crash()?;
+    {
+        let _owner = ipc::Owner::acquire(&s.root)?;
+        let store = e0d::db::Store::create(&s.root)?;
+        store.write(|db|{
+            let a=one(db,"SELECT id,job_id FROM attempts WHERE member_id='re-1' AND task_id=? AND state='accepted'",[&task])?;
+            assert!(e0d::queue::returned(db,required(&a,"job_id")?,required(&a,"id")?,"研究者已经核验")?);
+            db.execute("UPDATE members SET status='paused' WHERE id='re-1'",[])?;
+            Ok(())
+        })?;
+    }
+    for _ in 0..2 {
+        s.launch()?;
+        s.wait(&task, "waiting")?;
+        assert_eq!(
+            one(
+                &s.db()?,
+                "SELECT count(*) n FROM messages WHERE task_id=? AND member_id='re-1'",
+                [&task]
+            )?["n"],
+            0
+        );
+        s.stop()?;
+    }
+    s.launch()?;
+    let resume = s.send("", "恢复研究者")?;
+    s.wait(&resume, "done")?;
+    let db = s.db()?;
+    until("仅发布已经取得的成员答复", || {
+        Ok(one(&db, "SELECT state FROM tasks WHERE id=?", [&task])?["state"] == "done")
+    })?;
+    s.stop()?;
+    s.launch()?;
+    s.wait(&task, "done")?;
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM messages WHERE task_id=? AND member_id='re-1' AND text='研究者已经核验'",
+            [&task]
+        )?["n"],
+        1
+    );
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM attempts WHERE task_id=? AND member_id='re-1'",
+            [&task]
+        )?["n"],
+        1
+    );
+    s.stop()
+}
+
+#[test]
+fn quota_reset_and_explicit_overage_apply_only_to_the_blocked_grant() -> Result<()> {
+    let mut s = Service::start()?;
+    let project = s.project()?;
+    let check = |task: &str| -> Result<i64> {
+        let t = s.wait(task, "waiting")?;
+        let data = one(
+            &s.db()?,
+            "SELECT json_extract(data,'$.limits.primary.resetsAt') AS reset FROM events WHERE task_id=? AND kind='limits' ORDER BY seq DESC LIMIT 1",
+            [task],
+        )?;
+        let reset = data["reset"]
+            .as_i64()
+            .context("缺少实际短窗额度的重置时间")?
+            * 1000;
+        assert!(reset > now() + 3_500_000);
+        assert_eq!(t["resume_at"], reset);
+        Ok(reset)
+    };
+    let first = s.send(&project, "核对用量恢复时间")?;
+    let project_reset = check(&first)?;
+    let next = s.send("", "核对用量恢复时间")?;
+    check(&next)?;
+    fs::write(s.home.join("已允许超额"), "")?;
+    let enable = |key: &str| {
+        s.rpc(
+            "work.control",
+            json!({"request_id":id("Q"),"action":"grant","id":key,
+        "rev":1,"grant":{"network":false,"overage":true,"roots":[]}}),
+        )
+    };
+    enable("")?;
+    let db = s.db()?;
+    let finished = |task: &str| -> Result<bool> {
+        let row = one(
+            &db,
+            "SELECT t.state, j.retry_at, json_extract(j.grants,'$.overage') overage FROM tasks t
+              JOIN jobs j ON t.id=j.task_id WHERE t.id=?",
+            [task],
+        )?;
+        ensure!(row["retry_at"].is_null(), "扩权后仍在等待原来的重置时间");
+        Ok(row["state"] == "done" && row["overage"] == 1)
+    };
+    until("仅续接总对话中获准付费超额的回合", || {
+        finished(&next)
+    })?;
+    assert_eq!(s.wait(&first, "waiting")?["resume_at"], project_reset);
+    enable(&project)?;
+    until("只在获准付费超额后续接项目回合", || {
+        finished(&first)
+    })?;
+    assert_eq!(s.calls("turn/start")?.len(), 5);
+    s.stop()
+}

@@ -1,21 +1,35 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { _electron, type ElectronApplication } from 'playwright-core'
-import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, mkdtemp, rm, readFile } from 'node:fs/promises'
 import { join,resolve } from 'node:path'
 import { Service } from '../src/client'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { WorkspaceAPI } from '../src/api'
 
-const host=resolve('../e0d/target/debug/e0d')
+const source=resolve('../e0d/target/debug/e0d')
 const fixtures=resolve('../e0d/tests/fixtures')
 const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 test('Electron 双窗口、附件、同源保护、回到原会话及无窗口提醒',{timeout:100_000},async t=>{
-  const root=await mkdtemp('/tmp/e0-app-')
+  // 并行 Cargo 构建会重新链接调试程序。两次打开桌面使用同一份独立的程序和资源。
+  const sandbox=await mkdtemp('/tmp/e0-app-')
+  const root=join(sandbox,'data')
+  const desktop=join(sandbox,'desktop')
+  const backend=join(sandbox,'e0d/target/debug')
+  const host=join(backend,'e0d')
+  try {
+    await mkdir(backend,{recursive:true})
+    await cp('dist',join(desktop,'dist'),{recursive:true})
+    await copyFile('package.json',join(desktop,'package.json'))
+    await copyFile(source,host)
+  } catch (error) {
+    await rm(sandbox,{recursive:true,force:true})
+    throw error
+  }
   const service=new Service(root,host)
   const env={...process.env,HOME:root,CODEX_HOME:join(root,'codex'),E0_BACKGROUND_TEST:'1',E0_DATA_DIR:root,E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_FIXTURE_MODULE:join(fixtures,'team.cjs')}
-  const launch=()=>_electron.launch({args:['.'],env,timeout:20_000})
+  const launch=()=>_electron.launch({args:[desktop],env,timeout:20_000})
   let client:ElectronApplication|undefined
   const calls:string[]=[]
   t.after(async()=>{
@@ -27,7 +41,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
       await sleep(60)
     }
     assert(!await readFile(join(root,'instance.json')).then(()=>true,()=>false))
-    await rm(root,{recursive:true})
+    await rm(sandbox,{recursive:true})
     assert.deepEqual(calls,[])
   })
   client=await launch()
@@ -127,7 +141,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
     await outsider.loadURL(main.webContents.getURL())
     try{return await outsider.webContents.executeJavaScript("window.e0.read({}).then(()=>false,e=>e.message.includes('窗口来源不符'))")}
     finally{outsider.destroy()}
-  },resolve('dist/preload.cjs'))
+  },join(desktop,'dist/preload.cjs'))
   assert.equal(rejectedSource,true)
   // 只中断本次隔离运行的服务，验证异常退出与主动停止不会混同。
   assert.equal(identity.directory,await import('node:fs/promises').then(f=>f.realpath(root)))

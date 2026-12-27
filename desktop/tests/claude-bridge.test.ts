@@ -231,6 +231,30 @@ test('Claude 未确认模型和回合、停止或额度不足时不交付，保�
   assert.equal(allowed.last.kind,'result')
 })
 
+test('Claude 中途额度不足时保留原生操作、未决命令与对应的恢复时间',async t=>{
+  const {invoke}=fixture(t)
+  for(const mode of ['midQuota','midOverage']){
+    const {events,last}=await invoke(mode,{ephemeral:true,allow_overage:mode==='midOverage'})
+    assert.equal(last.code,'quota',mode)
+    const accepted=events.findIndex(e=>e.kind==='accepted')
+    const limit=events.findIndex(e=>e.kind==='limits'&&e.limits?.primary?.rateLimitType==='five_hour')
+    assert(accepted>=0&&limit>accepted)
+    const receipts=events.slice(accepted+1,limit).filter(e=>e.kind==='receipt')
+    assert.deepEqual(receipts.map(e=>[e.action,e.stage,e.item.status]),[
+      ['done','started','inProgress'],['done','completed','completed'],['pending','started','inProgress']
+    ])
+    assert(receipts.every(e=>e.item.tool_use_id===e.action&&e.turn===events[accepted].turn&&e.session===events[accepted].session))
+    assert.equal(receipts[1].item.exitCode,0)
+    assert(!events.some(e=>e.kind==='result'||e.action==='pending'&&e.stage==='completed'))
+    assert(!JSON.stringify(events).includes('不应记录额外字段'))
+    assert.equal(events[limit].limits.primary.resetsAt,1900001234)
+    if(mode==='midOverage')assert.deepEqual(events[limit].limits.secondary,
+      {status:'rejected',rateLimitType:'overage',resetsAt:1900002345})
+  }
+  const regular=await invoke('unusedOverage',{ephemeral:true})
+  assert.equal(regular.last.kind,'result','未使用付费超额时正常订阅仍可继续')
+})
+
 test('签名包使用的独立桥可由 Electron 内置 Node 加载，不附带原生客户端',async t=>{
   const {root,home,invoke}=fixture(t)
   const dir=join(root,'runtime')

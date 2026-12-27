@@ -22,7 +22,7 @@ mod verification;
 pub(crate) use ability::freeze_abilities;
 pub use ability::{ability_paths, ability_receipt, active_abilities, bind_abilities};
 pub use board::check_transfer;
-pub(crate) use board::reply_materials;
+pub(crate) use board::{refresh_claims, reply_materials};
 pub(crate) use config::release_revisions;
 pub use config::{capture, migrate_config, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};

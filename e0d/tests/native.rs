@@ -74,6 +74,86 @@ fn codex_fixture() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn quota_after_tool_keeps_the_reset_and_unfinished_actions() -> Result<()> {
+    let Some(dir) = env::var_os("E0_NATIVE_TEST_ROOT") else {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        prepare(&root)?;
+        let script = root.join("limit.cjs");
+        fs::write(
+            &script,
+            r#"exports.turn=({event,item,turn})=>{
+                const first={id:'first',type:'commandExecution',command:'echo first',exitCode:0,status:'completed'}
+                item('commandExecution',{...first,exitCode:null,status:'inProgress'},'started')
+                item('commandExecution',first)
+                const pending={id:'next',type:'commandExecution',command:'echo next',status:'inProgress'}
+                item('commandExecution',pending,'started')
+                const limit=(limitId,resetsAt)=>event('account/rateLimits/updated',{rateLimits:{limitId,
+                    primary:{usedPercent:100,resetsAt,windowDurationMins:300},credits:{balance:'不得写入'}}})
+                limit('codex',1900001234)
+                limit('other',1900005555)
+                event('turn/completed',{turn:{id:turn,status:'failed',error:{codexErrorInfo:'usageLimitExceeded',message:'额度不足'},
+                    items:[first,pending,{id:'last',type:'mcpToolCall',status:'inProgress',server:'test',tool:'probe'}]}})
+                return true
+            }"#,
+        )?;
+        let output = isolated(
+            &root,
+            "quota_after_tool_keeps_the_reset_and_unfinished_actions",
+        )?
+        .env("E0_FIXTURE_MODULE", script)
+        .output()?;
+        ensure!(
+            output.status.success(),
+            "受理后耗尽额度测试失败\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    };
+    let mut events = vec![];
+    let req = Request {
+        ephemeral: true,
+        ..request(Path::new(&dir), "额度回执测试")
+    };
+    let result = native::run(
+        req,
+        Arc::default(),
+        |v| {
+            events.push(v);
+            Ok(())
+        },
+        |_, _, _| bail!("测试不应实际执行工具"),
+    );
+    assert!(result.is_err());
+    let accepted = events.iter().position(|e| e["kind"] == "accepted").unwrap();
+    assert_eq!(events.last().unwrap()["code"], "usageLimitExceeded");
+    let limits: Vec<_> = events.iter().filter(|e| e["kind"] == "limits").collect();
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0]["limits"]["primary"]["resetsAt"], 1900001234);
+    assert_eq!(limits[0]["limits"]["primary"]["usedPercent"], 100);
+    assert!(!serde_json::to_string(&events)?.contains("不得写入"));
+    let receipts: Vec<_> = events[accepted + 1..]
+        .iter()
+        .filter(|e| e["kind"] == "receipt")
+        .map(|e| {
+            assert_eq!(e["session"], events[accepted]["session"]);
+            assert_eq!(e["turn"], events[accepted]["turn"]);
+            json!([e["action"], e["stage"], e["item"]["status"]])
+        })
+        .collect();
+    assert_eq!(
+        json!(receipts),
+        json!([
+            ["first", "started", "inProgress"],
+            ["first", "completed", "completed"],
+            ["next", "started", "inProgress"],
+            ["last", "started", "inProgress"]
+        ])
+    );
+    Ok(())
+}
+
 fn fixture(root: &Path) -> Result<()> {
     let catalog = native::catalog()?;
     assert_eq!(catalog["account"]["logged_in"], true);

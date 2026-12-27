@@ -461,6 +461,7 @@ fn project_control(
                     invalidate(db, field(&row, "id"), &format!("目标已修订为 {text}"), "")?;
                 }
             }
+            crate::ensemble::refresh_claims(db, key)?;
             record["goal_rev"] = json!(goal_rev);
             record["text"] = json!(text);
         }
@@ -528,6 +529,9 @@ fn project_control(
                         invalidate(db, field(t, "id"), "授权已收窄，按当前范围接续", "")?;
                     }
                 }
+            }
+            if old["overage"] != true && new["overage"] == true {
+                crate::queue::retry::overage_granted(db, key)?;
             }
             record["grant"] = new;
         }

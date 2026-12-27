@@ -7,7 +7,7 @@ import {
 import { Chip, Icon } from './icons'
 import { Body } from './body'
 import { accept, Files, stage } from './media'
-import { LinkPicker, ScopeEditor } from './projects'
+import { LinkPicker, linkTargets, ScopeEditor } from './projects'
 
 interface Draft {
   text: string
@@ -91,12 +91,16 @@ function useComposer() {
   }
   useEffect(() => {
     if (route.draft != null || route.references?.length) {
-      change(previous => ({
-        text: [previous.text, route.draft].filter(Boolean).join('\n'),
-        references: [...new Set([...(previous.references ?? (previous.reference ? [previous.reference] : [])),
-          ...route.references ?? []])],
-        reference: undefined, task_id: undefined, reply_to: undefined,
-      }))
+      change(previous => {
+        const edit = { text: [previous.text, route.draft].filter(Boolean).join('\n'),
+          task_id: undefined, reply_to: undefined }
+        if (!route.references?.length) return edit
+        // 普通单引用可以来自其他项目。观测讨论的引用由宿主逐项核对所属项目。
+        const prior = previous.reference && !linkTargets(view).some(link =>
+          link.id === previous.reference && link.project_id !== view.project_id) ? [previous.reference] : []
+        return { ...edit, reference: undefined,
+          references: [...new Set([...(previous.references ?? prior), ...route.references])] }
+      })
       input.current?.focus()
     } else if (route.reference || route.task_id) {
       change({ reference: route.reference, references: undefined, task_id: route.task_id, reply_to: undefined })
@@ -173,8 +177,9 @@ function useComposer() {
         <button className="btn sm pri" disabled={busy || !ready} onClick={send}>
           <Icon name="send" size={14}/>发送</button>
       </div>
-      {picker && <LinkPicker close={() => setPicker(false)} choose={link => change(previous => previous.references?.length
-        ? { references: [...new Set([...previous.references, link.id])] } : { reference: link.id })}/>}
+      {picker && <LinkPicker scoped={!!draft.references?.length} close={() => setPicker(false)}
+        choose={link => change(previous => previous.references?.length
+          ? { references: [...new Set([...previous.references, link.id])] } : { reference: link.id })}/>}
     </div>
   </div>
   return { field, sent, upload, depth, setDrag, join, reply }

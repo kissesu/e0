@@ -257,6 +257,13 @@ impl Runtime {
                 }
             }
             let mut claim=queue::claim(db,job,self.study.is_some()||busy||item["kind"]=="watch"||item["project_state"]=="paused")?;
+            if !field(&claim,"prior").is_empty() {
+                let Some(steps)=queue::retry::steps(db,task,job)? else {
+                    queue::unknown(db, job, "早先发出的工具操作结果未知，待核对实际效果。")?;
+                    return Ok(None)
+                };
+                if !steps.is_empty(){claim["confirmed"]=json!(steps);}
+            }
             claim["role"]=item["role"].clone();
             claim["discussion"]=json!(item["project_state"]=="paused");
             if private_workspace(&claim) {
@@ -376,6 +383,17 @@ impl Runtime {
 
     fn maintain(self: &Arc<Self>) -> Result<()> {
         self.maintain_groups()?;
+        let replies=self.store.read(|db|query(db,"SELECT j.id,a.id attempt_id,a.output FROM jobs j
+            JOIN attempts a ON a.id=j.attempt_id JOIN members m ON m.id=j.member_id
+            JOIN tasks t ON t.id=j.task_id AND t.rev=j.rev
+            WHERE j.state='waiting' AND a.state='answered' AND m.status='active' AND t.state IN ('running','waiting','queued') ORDER BY j.rowid",[]))?;
+        for reply in replies {
+            self.publish(
+                field(&reply, "id"),
+                field(&reply, "attempt_id"),
+                field(&reply, "output"),
+            )?;
+        }
         let ready=self.store.read(|db|query(db,"SELECT id,group_id,worktree,state,rev FROM tasks WHERE cleaned=0 AND state IN('done','stopped','failed','unknown') ORDER BY updated_at",[]))?;
         let mut seen = false;
         for t in ready {
@@ -650,7 +668,11 @@ impl Runtime {
                 }
             }
             if !media.is_empty(){prompt.push_str(&format!("\n媒体原件已保存。仅支持的图片随输入提交，音视频只提供元数据。\n{}",json!(media)));}
-            prompt.push_str(&format!("\n本次输入\n{}",field(j,"prompt")));
+            if let Some(steps)=j.get("confirmed") {
+                prompt.push_str(&format!("\n先前委托（仅作依据）\n{}\n已收到的操作回执\n{steps}\n本次输入\n从已确认的进度接续，只处理剩余工作。先用原回执核对实际效果，不重复已发出的操作。需要工具原文时用 e0_record_read 读取。",field(j,"prompt")));
+            } else {
+                prompt.push_str(&format!("\n本次输入\n{}",field(j,"prompt")));
+            }
             Ok((prompt,tools,session,media,signature,transition))
         })?;
         let mut images = vec![];
@@ -855,7 +877,8 @@ impl Runtime {
             .recent
             .retain(|e| e["attempt_id"] != attempt);
         self.store.write(|db|{
-            if !queue::current(db,job,attempt)?{return Ok(())}
+            // 暂停时已经收到的答复只待交付。恢复时按原领取号接手，不再请求模型。
+            if !queue::current(db,job,attempt)? && !queue::resume_reply(db,job,attempt)? {return Ok(())}
             let j=one(db,"SELECT j.member_id,j.kind,j.rev,t.id,t.origin,t.source,t.project_id,t.group_id,t.goal_rev,
                 coalesce(p.goal_rev,t.goal_rev) current_rev,coalesce(p.state,'active') project_state
                 FROM jobs j JOIN tasks t ON j.task_id=t.id LEFT JOIN projects p ON t.project_id=p.id WHERE j.id=?",[job])?;
@@ -866,6 +889,7 @@ impl Runtime {
                 control::invalidate_by(db,task,"关注依据已改变，未交付旧结果","","host")?;
                 return Ok(())
             }
+            if queue::hold_reply(db,job,task,member,attempt)? {return Ok(())}
             let valid=j["kind"]!="watch"||follow::settle(db,task)?;
             let human=if valid{ensemble::finish(db,&self.store.root,job,text)?}else{false};
             if j["kind"]=="reconsider"{
@@ -920,8 +944,10 @@ impl Runtime {
                 return queue::unknown(db,job,&format!("回合失联，结果未知。{reason}"))
             }
             if matches!(code.as_str(),"quota"|"usageLimitExceeded"|"not_logged_in"|"account_changed"|"rateLimitExceeded"|"model_unavailable"|"resume_failed"|"server_overloaded") {
-                let reset:Option<i64>=db.query_row("SELECT json_extract(data,'$.limits.primary.resetsAt') FROM events WHERE attempt_id=? AND kind='identity' ORDER BY seq DESC LIMIT 1",[attempt],|r|r.get(0)).optional()?.flatten();
-                let retry_at=if matches!(code.as_str(),"quota"|"usageLimitExceeded"){reset.map(|s|s*1000).filter(|t|*t>now()).unwrap_or(now()+60000)}else{now()+60000};
+                if queue::retry::steps(db,task,job)?.is_none() {
+                    return queue::unknown(db,job,&format!("工具已经发出，结果未知。{reason}"))
+                }
+                let retry_at=queue::retry::resume_at(db,attempt,&code)?;
                 db.execute("UPDATE jobs SET state='queued',retry_at=?,result=? WHERE id=?",params![retry_at,reason,job])?;
                 queue::settle_blocked(db,task)?;
                 db.execute("UPDATE attempts SET ended_at=?,state='waiting' WHERE id=?",params![now(),attempt])?;

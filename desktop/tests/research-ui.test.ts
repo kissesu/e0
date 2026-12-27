@@ -87,7 +87,7 @@ async function isolated(t: TestContext) {
   return page
 }
 const url = new URL('../dist/index.html', import.meta.url).href
-async function start(t: TestContext, data = study()) {
+async function start(t: TestContext, data = study(), entry?: ResearchNavigate) {
   const page = await isolated(t)
   const calls: { kind:string; target:ResearchNavigate }[] = []
   await page.exposeFunction('rpc', (kind:string, target:ResearchNavigate) => {
@@ -100,6 +100,8 @@ async function start(t: TestContext, data = study()) {
     window.research = {
       query: q => window.rpc('query',q),
       onNavigate: fn => {
+        const initial = ${JSON.stringify(entry ?? null)}
+        if (initial) fn(initial)
         const receive = event => fn(event.detail)
         window.addEventListener('nav',receive)
         return () => window.removeEventListener('nav',receive)
@@ -109,7 +111,8 @@ async function start(t: TestContext, data = study()) {
     }
   ` })
   await page.goto(url)
-  await page.locator('.research .tb .prj .id').waitFor()
+  if (data.study_id) await page.locator('.research .tb .prj .id').waitFor()
+  else await page.getByText('暂无实验记录').waitFor()
   const navigate = (detail: ResearchNavigate) => page.evaluate(to =>
     window.dispatchEvent(new CustomEvent('nav',{ detail:to })), detail)
   return { page,calls,navigate }
@@ -304,6 +307,36 @@ test('长编号、缺失分组、单轮与窄窗保持可读，切换筛选后�
       assert.match(await page.locator('.tv2 tbody').innerText(), /未知/)
     }
   }
+})
+
+for (const entry of [{}, { study_id:'' }]) {
+  test('空库首次公布后沿用当前页面，入口' + ('study_id' in entry ? '传入空编号' : '未指定编号'), async t => {
+    const data: ResearchView = { studies:[], study_id:'', domains:[], experiments:[] }
+    const { page } = await start(t,data,entry)
+    await button(page,'跨轮评价').click()
+    await page.getByRole('heading',{ name:'跨轮评价', level:1 }).waitFor()
+    Object.assign(data,study())
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.locator('.sm4').waitFor()
+    assert.equal(await page.locator('.prj .id').textContent(),'研究一')
+    assert.equal(await button(page,'跨轮评价').getAttribute('aria-current'),'page')
+  })
+}
+
+test('已有选择时重新进入研究区不切换到最新研究', async t => {
+  const { page, navigate, calls } = await start(t)
+  await page.locator('.prj').click()
+  await page.getByText('第二个研究').click()
+  await page.getByText('暂无实验记录').waitFor()
+  for (const target of [{page:'domains'}, {page:'rounds',study_id:''}] as ResearchNavigate[]) {
+    await navigate(target)
+    await page.getByRole('heading',{name:target.page === 'domains' ? '领域迁移' : '跨轮评价',level:1}).waitFor()
+    assert.equal(calls.at(-1)?.target.study_id,'研究二')
+    assert.equal(await page.locator('.prj .id').innerText(),'研究二')
+  }
+  await navigate({ study_id:'研究一', experiment_id:'实验-对照' })
+  await page.locator('.mx').waitFor()
+  assert.equal(await page.locator('.prj .id').innerText(),'研究一')
 })
 
 test('切回已缓存的研究时忽略迟到的查询，页面切换和重新查看回执不重读报告', async t => {

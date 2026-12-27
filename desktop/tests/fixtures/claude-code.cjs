@@ -100,6 +100,20 @@ async function run(user){
     skills:['原生技能'],plugins:[{name:'原生插件',path:'不记录插件私有位置'}],mcp_servers:[{name:'本机服务',source:'user',status:'connected'}],
     agents:['general-purpose'],claude_code_version:'2.1.352',cwd:process.cwd(),permissionMode:'default'})
   if(mode==='wait')return
+  if(mode==='unusedOverage')frame({type:'rate_limit_event',rate_limit_info:{status:'allowed',
+    rateLimitType:'five_hour',isUsingOverage:false,overageStatus:'rejected',overageResetsAt:1900002345}})
+  if(mode==='midQuota'||mode==='midOverage'){
+    const cmd={tool_use_id:'done',tool_name:'Bash',tool_input:{command:'echo first'}}
+    await hook('PreToolUse',cmd)
+    await hook('PostToolUse',{...cmd,tool_response:{exitCode:0,stdout:'first',stderr:''}})
+    await hook('PreToolUse',{...cmd,tool_use_id:'pending',tool_input:{command:'echo next'}})
+    const extra=mode==='midOverage'
+    frame({type:'rate_limit_event',rate_limit_info:{status:extra?'allowed':'rejected',
+      rateLimitType:'five_hour',resetsAt:1900001234,utilization:1,
+      ...(extra?{isUsingOverage:true,overageStatus:'rejected',overageResetsAt:1900002345}:{}),
+      details:'不应记录额外字段'}})
+    if(!extra)return
+  }
   if(mode==='quota'||mode==='overage'){
     frame({type:'rate_limit_event',rate_limit_info:{status:mode==='quota'?'rejected':'allowed',
       rateLimitType:'five_hour',resetsAt:1000000,isUsingOverage:mode==='overage'}})

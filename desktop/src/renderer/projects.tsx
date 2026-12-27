@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Decision, Grant, Intent, Project, Revision } from '../api'
+import type { Decision, Grant, Intent, Project, Revision, View } from '../api'
 import {
   ActionButton, Avatar, date, day, Dialog, Empty, Feedback, Heading, Id, locate,
   newest, Panel, pending, stamp, time, useSubmit, useWorkspace, when,
@@ -71,12 +71,8 @@ export interface LinkTarget {
   kind: string
 }
 
-export function LinkPicker({ all, choose, close }: {
-  all?: boolean; choose: (link: LinkTarget) => void; close: () => void
-}) {
-  const { view } = useWorkspace()
-  const [query, setQuery] = useState('')
-  const links: LinkTarget[] = [
+export function linkTargets(view: View, all = false): LinkTarget[] {
+  return [
     ...view.projects.map(p => ({ id: p.id, project_id: p.id, title: p.name, kind: '项目' })),
     ...view.tasks.map(t => ({ ...t, kind: '任务' })),
     ...all ? [] : [
@@ -87,7 +83,15 @@ export function LinkPicker({ all, choose, close }: {
       })) ?? []),
     ],
   ]
-  const results = links.filter(link => (link.id + link.title + link.kind).toLowerCase().includes(query.trim().toLowerCase()))
+}
+
+export function LinkPicker({ all, scoped, choose, close }: {
+  all?: boolean; scoped?: boolean; choose: (link: LinkTarget) => void; close: () => void
+}) {
+  const { view } = useWorkspace()
+  const [query, setQuery] = useState('')
+  const results = linkTargets(view, all).filter(link => (!scoped || link.project_id === view.project_id) &&
+    (link.id + link.title + link.kind).toLowerCase().includes(query.trim().toLowerCase()))
   return <Dialog icon="link" title={all ? '关联项目或任务' : '引用对象'} onClose={close} className="picker">
     <input className="input" data-focus value={query} onChange={e => setQuery(e.target.value)}
       aria-label="搜索对象" placeholder="搜索对象或 ID"/>

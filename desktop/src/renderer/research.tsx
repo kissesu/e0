@@ -68,6 +68,7 @@ export function Research() {
   const [popup, setPopup] = useState<Popup>()
   const request = useRef(0)
   const pending = useRef(false)
+  const currentStudy = useRef<string | undefined>(undefined)
   const report = useCallback((reason: unknown) => setError(explain(reason)), [])
   const read = useCallback(async (target: ResearchNavigate) => {
     const query = ++request.current
@@ -87,7 +88,8 @@ export function Research() {
     setError('')
   }, [])
   const close = () => setPopup(undefined)
-  const studyId = to.study_id ?? view?.study_id
+  // 空库返回空串。首份报告公布后，空串不能覆盖宿主选中的真实编号。
+  const studyId = to.study_id || view?.study_id
   const go = (target: ResearchNavigate) => {
     const next = { study_id: studyId, ...target }
     navigate(next)
@@ -101,11 +103,16 @@ export function Research() {
   }
   const inspect = (id = '') => setPopup({ record: id })
   useEffect(() => {
-    const off = window.research.onNavigate(target => { navigate(target); void read(target) })
+    const off = window.research.onNavigate(target => {
+      const next = { ...target, study_id: target.study_id || currentStudy.current }
+      navigate(next)
+      void read(next)
+    })
     if (!request.current) void read({})
     return () => { request.current++; off() }
   }, [read,navigate])
   useEffect(() => {
+    currentStudy.current = studyId
     const focus = () => { if (!pending.current) void read({ study_id:studyId }) }
     const shortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {

@@ -25,7 +25,8 @@ pub(super) struct Stream<'a> {
 
 #[derive(Default)]
 struct Frame {
-    seen: HashSet<(String, String)>,
+    started: HashSet<(String, String, String)>,
+    seen: HashSet<(String, String, String)>,
     output: HashMap<String, String>,
     summaries: HashMap<String, String>,
     answer: String,
@@ -125,9 +126,23 @@ impl<'a> Stream<'a> {
     ) -> Result<()> {
         let kind = item["type"].as_str().unwrap_or("");
         let id = bound(item, "id");
+        // 失败回合的最终列表也会带上尚未结束的工具，不能补造终态回执。
+        let stage = if item["status"] == "inProgress" {
+            "started"
+        } else {
+            stage
+        };
         let done = stage == "completed";
-        if done && !id.is_empty() && !frame.seen.insert((thread.into(), id.clone())) {
-            return Ok(());
+        if !id.is_empty() {
+            let key = (thread.into(), turn.into(), id.clone());
+            if frame.seen.contains(&key) {
+                return Ok(());
+            }
+            if done {
+                frame.seen.insert(key);
+            } else if !frame.started.insert(key) {
+                return Ok(());
+            }
         }
         let body = match kind {
             "agentMessage" => {
@@ -260,14 +275,14 @@ impl<'a> Stream<'a> {
                 continue;
             }
             if method == "account/rateLimits/updated" {
-                // 账号通知不带线程号。只记主额度的完整周读数，不复制余额和账户资料。
+                // 账号通知不带线程号。保留主额度受限信号和各窗口的恢复时间，不复制余额和账户资料。
                 let limits = catalog::snapshot(p);
                 if limits["limitId"].as_str().is_none_or(|id| id == "codex")
-                    && ["primary", "secondary"].iter().any(|k| {
-                        limits[k]["windowDurationMins"] == 10080
-                            && limits[k]["usedPercent"].is_number()
-                            && limits[k]["resetsAt"].is_number()
-                    })
+                    && (catalog::exhausted(&limits)
+                        || ["primary", "secondary"].iter().any(|k| {
+                            limits[k]["usedPercent"].is_number()
+                                && limits[k]["resetsAt"].is_number()
+                        }))
                 {
                     self.publish(json!({"kind":"limits","limits":limits}))?;
                 }

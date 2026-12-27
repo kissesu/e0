@@ -438,6 +438,101 @@ impl Lab {
 }
 
 #[test]
+fn finished_group_can_claim_the_revised_goal_without_repeating_an_unsettled_effect() -> Result<()> {
+    let lab = Lab::new()?;
+    let group = lab.group("复测群")?;
+    let work = lab.work(&[&group])?;
+    let public = field(&work, "public_task");
+    let first = lab.accept(&work, &group)?;
+    let job = field(&first, "job");
+    let action = json!({"public_task":public,"purpose":"发出结果通知"});
+    let pending = lab.call(job, "e0_effect_claim", action.clone())?;
+    assert_eq!(pending["execute"], true);
+    lab.finish(job)?;
+    let observer = lab.contact(&group)?;
+    let task = lab
+        .store
+        .read(|db| one(db, "SELECT task_id FROM jobs WHERE id=?", [&observer]))?;
+    let old = json!({"public_task":public,"rev":first["rev"]});
+    let same = lab.call(&observer, "e0_task_claim", old.clone())?;
+    assert_eq!(same["task"], first["task"]);
+    let updated = lab.change_goal(public)?;
+    let reconsider = lab.next_job(field(&task, "task_id"))?;
+    lab.start(&reconsider)?;
+    assert!(lab.call(&reconsider, "e0_task_claim", old).is_err());
+    let args = json!({"public_task":public,"rev":updated["rev"]});
+    let fresh = lab.call(&reconsider, "e0_task_claim", args.clone())?;
+    assert_ne!(fresh["task"], first["task"], "新目标复用了已经结束的旧任务");
+    assert_eq!(fresh["claims"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        lab.call(&reconsider, "e0_task_claim", args)?["id"],
+        fresh["id"]
+    );
+    assert_eq!(lab.count("board.claimed")?, 2);
+    assert_eq!(lab.count("board.withdrawn")?, 1);
+    let jobs = lab.store.read(|db| {
+        query(
+            db,
+            "SELECT t.goal_rev,t.state,c.active
+        FROM board_claims c JOIN tasks t ON t.id=c.task_id WHERE c.public_task=? ORDER BY c.rowid",
+            [public],
+        )
+    })?;
+    assert_eq!(
+        jobs,
+        vec![
+            json!({"goal_rev":1,"state":"done","active":0}),
+            json!({"goal_rev":2,"state":"queued","active":1})
+        ]
+    );
+    lab.finish(&reconsider)?;
+    let next = field(&fresh, "job");
+    lab.start(next)?;
+    let inherited = lab.call(next, "e0_effect_claim", action)?;
+    assert_eq!(inherited["intent"], pending["intent"]);
+    assert_eq!(inherited["execute"], false);
+    Ok(())
+}
+
+#[test]
+fn startup_expires_only_outdated_claims_once_and_keeps_read_receipts() -> Result<()> {
+    let lab = Lab::new()?;
+    let group = lab.group("旧库核查")?;
+    let work = lab.work(&[&group])?;
+    let old = lab.accept(&work, &group)?;
+    let job = field(&old, "job");
+    lab.call(job, "e0_board_read", json!({"post":work["id"]}))?;
+    lab.finish(job)?;
+    let public = field(&work, "public_task");
+    // 旧库现场：公开任务的目标已更新，早先完成的接手记录仍标为有效。
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE projects SET goal_rev=2 WHERE id=(SELECT project_id FROM tasks WHERE id=?)",
+            [public],
+        )?;
+        db.execute("UPDATE tasks SET goal_rev=2 WHERE id=?", [public])?;
+        Ok(())
+    })?;
+    for _ in 0..2 {
+        lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
+    }
+    let saved = lab.store.read(|db| {
+        one(
+            db,
+            "SELECT b.state,c.active,t.goal_rev
+        FROM board_public b JOIN board_claims c USING(public_task) JOIN tasks t ON t.id=c.task_id
+        WHERE c.id=?",
+            [field(&old, "id")],
+        )
+    })?;
+    assert_eq!(saved, json!({"state":"pending","active":0,"goal_rev":1}));
+    assert_eq!(lab.count("board.withdrawn")?, 1);
+    assert_eq!(lab.count("board.claimed")?, 1);
+    assert_eq!(lab.count("board.read")?, 1);
+    Ok(())
+}
+
+#[test]
 fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_evidence() -> Result<()> {
     let lab = Lab::new()?;
     let a = lab.group("独立复测")?;
@@ -577,7 +672,21 @@ fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_eviden
         "e0_task_claim",
         json!({"public_task":public,"rev":update["rev"]}),
     )?;
-    assert_eq!(fresh["claims"].as_array().unwrap().len(), 3);
+    assert_eq!(fresh["claims"].as_array().unwrap().len(), 2);
+    assert!(
+        fresh["claims"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["task_id"] == first["task"])
+    );
+    assert!(
+        fresh["claims"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["task_id"] != second["task"])
+    );
     Ok(())
 }
 
@@ -1153,6 +1262,112 @@ impl Lab {
         )?;
         Ok(job.to_owned())
     }
+}
+
+#[test]
+fn unread_assignment_cannot_be_retrieved_from_a_different_job_after_access_is_revoked() -> Result<()>
+{
+    let lab = Lab::new()?;
+    let owner = lab.group("接手群")?;
+    let receiver = lab.group("待收件群")?;
+    let work = lab.work(&[&owner, &receiver])?;
+    let claim = lab.accept(&work, &owner)?;
+    let sender = field(&claim, "job");
+    let send = |text: &str| {
+        lab.call(
+            sender,
+            "e0_task_delegate",
+            json!({"group":receiver,"rev":1,"text":text}),
+        )
+    };
+    let earlier = send("已接收的历史条件")?;
+    let prior_job = lab.receive(&earlier)?;
+    lab.finish(&prior_job)?;
+    let secret = "尚未交付的限阅条件";
+    let pending = send(secret)?;
+    let grant = |enabled: bool| {
+        lab.store.write(|db| {
+            db.execute(
+                "UPDATE groups SET scope=json_set(scope,'$.board_read',json(?)) WHERE id=?",
+                params![enabled.to_string(), receiver],
+            )?;
+            Ok(())
+        })
+    };
+    grant(false)?;
+    let pending_job = field(&pending, "job_id");
+    let rejected = lab.start(pending_job).unwrap_err();
+    assert!(rejected.to_string().contains("可见范围"));
+    let other = lab.contact(&receiver)?;
+    let lookup = json!({"kind":"handoff","id":pending["message_id"]});
+    let search = json!({"kind":"handoff","query":secret});
+    let hits = lab.call(&other, "e0_record_search", search.clone())?;
+    assert_eq!(
+        hits["records"].as_array().unwrap().len(),
+        0,
+        "独立回合检索到未获准收取的原文"
+    );
+    assert!(lab.call(&other, "e0_record_read", lookup.clone()).is_err());
+    assert!(field(&lab.call(sender, "e0_record_read", lookup.clone())?, "text").contains(secret));
+    lab.finish(&other)?;
+    grant(true)?;
+    assert!(lab.start(pending_job)?.contains(secret));
+    let restored = lab.call(pending_job, "e0_record_read", lookup)?;
+    assert!(field(&restored, "text").contains(secret));
+    assert_eq!(
+        lab.call(pending_job, "e0_record_search", search)?["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let history = lab.call(
+        pending_job,
+        "e0_record_read",
+        json!({"kind":"handoff","id":earlier["message_id"]}),
+    )?;
+    assert!(field(&history, "text").contains("已接收的历史条件"));
+    Ok(())
+}
+
+#[test]
+fn managing_a_group_does_not_grant_read_access_to_restricted_delegations() -> Result<()> {
+    let lab = Lab::new()?;
+    let origin = lab.group("任务发起者")?;
+    let steward = lab.group("仅能管理该群")?;
+    let manager = lab.contact(&steward)?;
+    let worker = lab.create(&manager, "执行群", json!({}))?;
+    let next = lab.group("获准的接收群")?;
+    let work = lab.work(&[&origin, &worker, &next])?;
+    let source = lab.accept(&work, &origin)?;
+    let asset = lab.submit(&origin, field(&source, "job"))?;
+    let instruction = "按仅向指定群提供的清单逐行复核";
+    let request = lab.call(
+        field(&source, "job"),
+        "e0_task_delegate",
+        json!({"group":worker,"text":instruction,"rev":1,"materials":[asset]}),
+    )?;
+    let owner = lab.receive(&request)?;
+    let args = json!({"task":request["target_task"],"group":next,"mode":"transfer","reason":"移交复测","rev":1});
+    let count = lab.count("group.message")?;
+    assert!(
+        lab.call(&manager, "e0_group_handoff", args.clone())
+            .is_err()
+    );
+    assert_eq!(lab.count("group.message")?, count);
+    let outgoing = lab.call(&owner, "e0_group_handoff", args)?;
+    let context = lab.start(field(&outgoing, "job_id"))?;
+    assert!(context.contains(instruction));
+    assert!(context.contains(&asset));
+    assert!(
+        lab.call(
+            &manager,
+            "e0_record_read",
+            json!({"kind":"handoff","id":outgoing["message_id"]})
+        )
+        .is_err()
+    );
+    Ok(())
 }
 
 #[test]

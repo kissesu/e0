@@ -24,7 +24,8 @@ WITH visible(kind,id,at,task_id,author,text,details) AS (
   UNION ALL
   SELECT 'handoff',h.id,h.created_at,h.task_id,h.sender,h.text,
          json_object('recipient',h.recipient,'kind',h.kind)
-  FROM handoffs h WHERE (h.sender=?2 OR h.recipient=?2)
+  -- 跨群委派入队不等于收件。目标回合核对当前权限并登记读取后才可从历史检索。
+  FROM handoffs h WHERE (h.sender=?2 OR (h.recipient=?2 AND (h.kind<>'request' OR h.read_by<>'')))
       AND (?3='' OR ?3='handoff') AND (?4='' OR h.id=?4)
       AND (h.kind<>'group_retention' OR (h.project_id=?5 AND EXISTS(
           SELECT 1 FROM group_lifecycle l WHERE l.group_id=h.sender AND l.steward=?1 AND l.stage='released')))

@@ -195,10 +195,13 @@ async function main(req){
       if(msg.error==='rate_limit')interrupt(new Failure('quota','Claude 额度不足，请等待恢复'))
       if(msg.error==='authentication_failed')interrupt(new Failure('not_logged_in','Claude 登录已失效'))
     }else if(msg.type==='rate_limit_event'){
-      const {status,resetsAt,rateLimitType,utilization,isUsingOverage,overageInUse}=msg.rate_limit_info
+      const {status,resetsAt,rateLimitType,utilization,isUsingOverage,overageInUse,overageStatus,overageResetsAt}=msg.rate_limit_info
       const overage=isUsingOverage===true||overageInUse===true
-      frame('limits',{limits:{primary:{status,resetsAt,rateLimitType,utilization},overage}})
-      if(status==='rejected'||(overage&&!req.allow_overage))interrupt(new Failure('quota','Claude 订阅额度不足，等待恢复或由人类决定是否使用付费超额'))
+      // 订阅和付费超额可以有不同的恢复时间。未使用超额时，不因其单独受限而停下。
+      const secondary=overageStatus?{status:overageStatus,rateLimitType:'overage',resetsAt:overageResetsAt}:undefined
+      frame('limits',{limits:{primary:{status,resetsAt,rateLimitType,utilization},secondary,overage}})
+      if(status==='rejected'||(overage&&(!req.allow_overage||overageStatus==='rejected')))
+        interrupt(new Failure('quota','Claude 订阅额度不足，等待恢复或由人类决定是否使用付费超额'))
     }else if(msg.type==='result'){
       const usage=usageOf(msg)
       if(usage)frame('usage',{usage})

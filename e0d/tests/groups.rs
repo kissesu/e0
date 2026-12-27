@@ -441,6 +441,11 @@ fn handoff_keeps_the_author_pending_actions_and_original_return_path() -> Result
     let owner = field(&initial, "worker");
     let transfer=t.invoke(&core,"e0_group_handoff",json!({"task":initial["id"],"rev":1,"mode":"merge","reason":"将核验并入第二组","group":next}))?;
     assert_eq!(t.task(&initial)?["state"], "running");
+    let reassign = json!({"task":transfer["target_task"],"rev":1,"mode":"split","reason":"尝试再次拆分","group":first});
+    assert!(
+        t.invoke(&core, "e0_group_handoff", reassign).is_err(),
+        "接收方尚未接手，不能再次移交"
+    );
     let before = t.invoke(
         &initial,
         "e0_task_progress",
@@ -769,12 +774,14 @@ fn split_transfer_and_merge_follow_the_same_evidence_and_keep_unresolved_actions
         "e0_result_submit",
         json!({"text":"准备材料","path":"原始.txt","evidence":"快照"}),
     )?;
+    let request = "交付对账差异清单，金额按分换算，附来源行号";
     let d = t.invoke(
         &core,
         "e0_task_delegate",
-        json!({"group":first,"rev":1,"text":"继续验证","materials":[asset["artifact"]]}),
+        json!({"group":first,"rev":1,"text":request,"materials":[asset["artifact"]]}),
     )?;
     let mut owner = t.receive(&d)?;
+    let mut unresolved = Vec::new();
     for mode in ["split", "transfer", "merge"] {
         let next = t.group(&core, "承接", false)?;
         t.prepare(&next)?;
@@ -787,12 +794,25 @@ fn split_transfer_and_merge_follow_the_same_evidence_and_keep_unresolved_actions
             db::event(db,"receipt",field(&owner,"id"),field(&owner,"worker"),data)?;
             Ok(id)
         })?;
-        let assignment=t.invoke(&core,"e0_group_handoff",json!({"group":next,"task":owner["id"],"mode":mode,"reason":"保留材料交叉核对","rev":1}))?;
+        let reason = format!("按 {mode} 重组，保留材料交叉核对");
+        let assignment = t.invoke(
+            &core,
+            "e0_group_handoff",
+            json!({"group":next,"task":owner["id"],"mode":mode,"reason":reason,"rev":1}),
+        )?;
         owner = t.receive(&assignment)?;
+        let context = field(&owner, "context");
+        assert_eq!(context.matches(request).count(), 1, "{mode} 未交付委派原文");
+        assert!(context.contains(&reason));
+        assert!(!context.contains(&format!("核对委派 {}", field(&d, "id"))));
+        assert!(!context.contains("仅核心群可见的私人委托"));
         assert!(field(&owner, "context").contains(field(&asset, "artifact")));
+        unresolved.push(pending);
         let actions = owner["accept"]["pending_actions"].as_array().unwrap();
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0]["id"], pending);
+        assert_eq!(actions.len(), unresolved.len());
+        for (action, expected) in actions.iter().zip(&unresolved) {
+            assert_eq!(action["id"], *expected);
+        }
         assert_eq!(owner["accept"]["continuing"][0]["id"], d["id"]);
         t.store.read(|db|{
             let current=one(db,"SELECT materials FROM group_delegations WHERE id=?",[field(&assignment,"id")])?;
@@ -804,6 +824,53 @@ fn split_transfer_and_merge_follow_the_same_evidence_and_keep_unresolved_actions
             Ok(())
         })?;
     }
+    Ok(())
+}
+
+#[test]
+fn revised_goal_rejects_old_handoff_without_revoking_current_owner() -> Result<()> {
+    let t = Team::new()?;
+    let core = t.project()?;
+    let first = t.group(&core, "原执行群", false)?;
+    let next = t.group(&core, "接收群", false)?;
+    t.prepare(&first)?;
+    t.prepare(&next)?;
+    let owner = t.receive(&t.assign(&core, &first)?)?;
+    let input =
+        json!({"task":owner["id"],"rev":1,"mode":"transfer","reason":"复测差异","group":next});
+    let outgoing = t.invoke(&core, "e0_group_handoff", input.clone())?;
+    let prior = t.start(field(&outgoing, "target_task"), "group_handoff")?;
+    t.store.write(|db| {
+        control::apply(
+            db,
+            &t.store.root,
+            &json!({"id":core["project_id"],"action":"goal","text":"仅核对原始行号","rev":1}),
+        )?;
+        Ok(())
+    })?;
+    let claim = json!({"delegation":outgoing["id"],"rev":outgoing["rev"]});
+    assert!(t.invoke(&prior, "e0_task_claim", claim.clone()).is_err());
+    let receiving = t.start(field(&outgoing, "target_task"), "reconsider")?;
+    assert!(t.invoke(&receiving, "e0_task_claim", claim).is_err());
+    let current = t.start(field(&core, "id"), "reconsider")?;
+    assert!(t.invoke(&current, "e0_group_handoff", input).is_err());
+    assert_eq!(t.task(&owner)?["state"], "queued");
+    assert_eq!(t.task(&owner)?["goal_rev"], 2);
+    assert!(!t.finish(&receiving, "旧交接依据已变更")?);
+    t.settle()?;
+    let fresh = t.invoke(
+        &current,
+        "e0_group_handoff",
+        json!({"task":owner["id"],"rev":2,
+        "mode":"transfer","reason":"按当前目标复核原始行号","group":next}),
+    )?;
+    let recipient = t.receive(&fresh)?;
+    let context = field(&recipient, "context");
+    assert!(context.contains("按当前目标复核原始行号"));
+    assert!(context.contains("历史委派"));
+    assert!(!context.contains("仅核心群可见的私人委托"));
+    assert_eq!(t.task(&recipient)?["goal_rev"], 2);
+    assert_eq!(t.task(&owner)?["state"], "stopped");
     Ok(())
 }
 

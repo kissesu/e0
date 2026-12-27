@@ -336,3 +336,19 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 - 在 `e0d/` 执行 `cargo fmt --all -- --check && cargo clippy --all-targets --locked --offline -- -D warnings && cargo test --locked --offline --quiet`。格式、静态检查通过。Rust 174 项通过、0 失败，另有 7 项手工入口涉及实机客户端、独立导出和负载，未计入自动通过数。
 - 在 `desktop/` 执行 `npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。类型检查及构建通过，97 项通过、0 失败、0 跳过。桌面联调使用替身和临时库，未向个人会话发起回合。
 - `git diff --check`、`shasum -a 256 -c .git/read-only.sha` 通过。三份只读原稿内容不变。验收与架构文档中的本地链接逐一检查存在。
+
+#### 安装前的交叉复核
+
+`e70ba28` 的签名候选通过空库启动、跨版接续、同卷交接、中断恢复、损坏回退。用 `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+ff20fde73ce4` 从该提交独立离线重建，服务摘要前后均为 `16faf482cabec4f9…`。此包只在隔离库验证，未换入个人应用。以下反例在安装前另行复现和修复。
+
+| 命令 | 复现和复测 |
+|---|---|
+| `cd e0d && cargo test --offline --locked --test board --test groups --test ensemble --test kernel` | 首次拆分时原委托正文出现 0 次，接收前可再次转交，完成群按新目标接手返回旧任务号，撤权后未读正文可从其他任务搜到 1 条。修复后 22、11、16、9 项分别通过。核对连续拆分、转交、合并，中途改目标，旧库补清失效登记，未决外部意图与已读历史保留，未获授权的管理方不能经交接取得受限材料 |
+| `cd e0d && cargo test --locked --offline --test native -- --skip codex_live` · `cd desktop && node --import tsx --test tests/claude-bridge.test.ts` | Codex 短窗事件此前缺失，Claude 正在使用的超额窗口被拒绝后此前仍可交付。修复后原生替身 3 项、Claude 桥接 8 项通过。正常订阅不会因未使用的超额窗口受限而停下 |
+| `cd e0d && cargo test --locked --offline --test recovery -- quota_ paused_member_reply exhausted_` · `cargo test --locked --offline --lib queue::retry` | 三个新反例初次均失败。补测还发现待用量恢复时扩大授权不能唤醒、只有结束帧却无命令结果会被排队。6 项联调和 1 项窗口选择单测通过。命令未结束、后台命令和缺失结果在重启后均保留未知，仅有一次模型请求和一行文件内容。已取得回执的命令和已建立的子任务按回执接续，文件一行、子任务一个。暂停成员收到的答复跨两次重启后恢复并仅交付一次。总对话获准超额不改变项目等待时间，项目另获授权后才接续。用替身验证，无真实超额操作 |
+| `cd desktop && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/research-ui.test.ts` | 空库、空编号和研究选择 3 项反例由失败转通过，共 12 项通过。空库首次公布可显示，返回已选研究时保留选择，明确指定另一研究时正常切换 |
+| `cd desktop && ./node_modules/.bin/tsx --test --test-concurrency=1 --test-name-pattern='F1 \|观测讨论转到工作区\|发送等待收件\|附件上传期间切页\|发送失败时保留\|项目入口关联\|建项后保留总对话\|W1 从真实群数' tests/renderer.test.ts` | 2 个跨项目引用反例先失败，修复后 9 项通过。讨论草稿限定同一项目的引用。总对话已有的正文、附件和合法引用保留，普通项目入口不受影响 |
+
+首次并行运行整套用例时桌面 102 项通过、1 项失败，失败点为模拟异常退出后未自动重启。核对两套并发构建的调试程序，再用 `node`、`fs.linkSync` 和 `fs.unlinkSync` 在独立普通文件上复现。守护者确认的内容摘要、inode、mtime 相同，ctime 改变后拒绝重新拉起并退出 1。桌面测试改为复制同一提交的调试程序与桌面资源到普通临时目录，保留生产校验和原有重启断言。再次并行全测时该项通过，耗时 14.01 秒。确认故障模拟进程已退出且套接字、锁、数据库均无人持有后清理了临时目录。
+
+**交叉复核后的全量结果。** 使用独立暂存树 `2877fe77808e11fac2e67ae5105c88503a972eff`，在 `e0d/` 运行 `cargo fmt --all -- --check`、`cargo build --locked --offline --bin e0d`、`cargo clippy --all-targets --locked --offline -- -D warnings` 和 `cargo test --locked --offline --quiet`。185 项通过、0 失败，另有 7 项手动入口。桌面复跑树 `e3ca8d9f89d41aa617113e9fb151188c5721c222` 相对前者仅修改 `desktop/tests/app.test.ts`。在 `desktop/` 运行 `E0_BACKGROUND_TEST=1` 下的 `npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`，103 项通过、0 失败、0 跳过。应用运行代码一致。此次全量复核使用临时数据，没有发出真实模型请求。

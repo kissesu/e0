@@ -66,7 +66,27 @@ module.exports = {
           arguments:{title:'已失效的追加任务',reason:'迟到的工具调用'}}})
       mark()
     }
-    if (text === '已发出后失联' || text === '独立长任务' || text === '核对原件') {
+    const exhausted = () => complete(null, 'failed', {codexErrorInfo:'usageLimitExceeded', message:'订阅额度已用尽'})
+    if (text === '执行后限额' || text === '等待工具时限额' || text === '后台命令未结束时限额' || text === '命令结果缺失时限额') {
+      // 仅在临时共享工作环境内写入。按命令执行次数计数，不用模型的自述判断是否重放。
+      const data = {id:'实际追加',command:'追加一行',cwd:p.cwd}
+      item('commandExecution', {...data,status:'inProgress'}, 'started')
+      fs.appendFileSync(path.join(p.cwd, '次数.txt'), '执行\n')
+      if (text === '命令结果缺失时限额') item('commandExecution',data)
+      if (text === '执行后限额') item('commandExecution',{...data,status:'completed',exitCode:0,aggregatedOutput:'已追加'})
+      if (text === '后台命令未结束时限额') item('commandExecution',{...data,status:'inProgress',backgroundTaskId:'进行中'})
+      exhausted()
+    } else if (text === '核对用量恢复时间' && !gate('已允许超额')) {
+      const reset = Math.ceil(Date.now()/1000)+3600
+      send({method:'account/rateLimits/updated',params:{rateLimits:{limitId:'codex',
+        primary:{usedPercent:100,resetsAt:reset,windowDurationMins:300},
+        secondary:{usedPercent:2,resetsAt:reset+86400,windowDurationMins:10080}}}})
+      exhausted()
+    } else if (text === '新建子任务后限额') {
+      call('e0_task_create', {title:'恢复前创建的子任务',reason:'检查重复创建'},exhausted)
+    } else if (text === '恢复研究者') {
+      call('e0_member_state', {member:'re-1',status:'active',reason:'恢复接手'}, () => complete('已恢复成员'))
+    } else if (text === '已发出后失联' || text === '独立长任务' || text === '核对原件') {
       late = text === '核对原件'
       mark()
     } else if (text === '开始项目') {
