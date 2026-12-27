@@ -1,0 +1,11 @@
+/output/
+/personal/
+/.venv/
+.DS_Store
+**/target/
+**/node_modules/
+**/dist/
+**/release/
+**/coverage/
+**/test-results/
+*.tsbuildinfo

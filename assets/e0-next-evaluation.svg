@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="442" viewBox="0 0 1100 442" role="img" aria-labelledby="e0-evaluation-title e0-evaluation-desc" style="font-family:PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif"><title id="e0-evaluation-title">怎样验证新增能力的贡献</title><desc id="e0-evaluation-desc">相同未见任务，使用改进前、改进后和仅移除新增能力的三个版本分别运行。独立评价整体变化和能力贡献，再跨批次与跨领域复验。</desc><defs><marker id="e0-evaluation-blue" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L9 4.5L0 9Z" fill="#2056dc"/></marker><marker id="e0-evaluation-teal" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L9 4.5L0 9Z" fill="#007b74"/></marker><marker id="e0-evaluation-ink" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L9 4.5L0 9Z" fill="#142b47"/></marker><marker id="e0-evaluation-rule" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L9 4.5L0 9Z" fill="#889fbb"/></marker><marker id="e0-evaluation-gray" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L9 4.5L0 9Z" fill="#526882"/></marker><marker id="e0-evaluation-amber" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L9 4.5L0 9Z" fill="#965018"/></marker><pattern id="e0-evaluation-grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="0.95" fill="#dce5f2"/></pattern></defs>
+<rect x="0" y="0" width="1100" height="442" rx="15" fill="#f6f9fd" stroke="none" stroke-width="1.4" />
+<rect x="0" y="0" width="1100" height="442" rx="15" fill="url(#e0-evaluation-grid)" stroke="none" stroke-width="1.4" />
+<g data-jump="研究与日常协作分开">
+<rect x="26" y="26" width="225" height="295" rx="12" fill="#ffffff" stroke="#cbd8e8" stroke-width="1.4" />
+<g transform="translate(117,53) scale(1.7083333333333333)" stroke="#2056dc" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></g>
+<text x="138" y="129" text-anchor="middle" font-size="21" fill="#142b47" font-weight="650" >同一未见任务</text>
+<text x="138" y="163" text-anchor="middle" font-size="16" fill="#526882" font-weight="500" >独立环境 · 干净会话</text>
+<path d="M57 184H220" fill="none" stroke="#dbe6f4" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
+<text x="138" y="218" text-anchor="middle" font-size="16" fill="#526882" font-weight="500" >输入条件可比</text>
+<text x="138" y="251" text-anchor="middle" font-size="16" fill="#526882" font-weight="500" >成功标准预先约定</text>
+<text x="138" y="284" text-anchor="middle" font-size="16" fill="#526882" font-weight="500" >记录资源和人工介入</text>
+</g>
+<g data-jump="研究与日常协作分开">
+<rect x="316" y="26" width="425" height="85" rx="12" fill="#ffffff" stroke="#cbd8e8" stroke-width="1.4" />
+<circle cx="360" cy="68.5" r="21" fill="#eaf1ff" stroke="none" stroke-width="1.4"/>
+<text x="360" y="75" text-anchor="middle" font-size="17" fill="#2056dc" font-weight="650" >甲</text>
+<text x="405" y="62" text-anchor="start" font-size="20" fill="#142b47" font-weight="650" >改进前的版本</text>
+<text x="405" y="88" text-anchor="start" font-size="16" fill="#526882" font-weight="450" >确定初始表现</text>
+</g>
+<path d="M254 69 H311" fill="none" stroke="#2056dc" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#e0-evaluation-blue)" />
+<path d="M745 69 H801" fill="none" stroke="#007b74" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#e0-evaluation-teal)" />
+<g data-jump="e0-如何改进自身">
+<rect x="316" y="131" width="425" height="85" rx="12" fill="#2056dc" stroke="none" stroke-width="1.4" />
+<circle cx="360" cy="173.5" r="21" fill="#ffffff" stroke="none" stroke-width="1.4"/>
+<text x="360" y="180" text-anchor="middle" font-size="17" fill="#2056dc" font-weight="650" >乙</text>
+<text x="405" y="167" text-anchor="start" font-size="20" fill="#ffffff" font-weight="650" >改进后的版本</text>
+<text x="405" y="193" text-anchor="start" font-size="16" fill="#ffffff" font-weight="450" >观察完整改进效果</text>
+</g>
+<path d="M254 174 H311" fill="none" stroke="#2056dc" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#e0-evaluation-blue)" />
+<path d="M745 174 H801" fill="none" stroke="#007b74" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#e0-evaluation-teal)" />
+<g data-jump="研究与日常协作分开">
+<rect x="316" y="236" width="425" height="85" rx="12" fill="#ffffff" stroke="#cbd8e8" stroke-width="1.4" />
+<circle cx="360" cy="278.5" r="21" fill="#eaf1ff" stroke="none" stroke-width="1.4"/>
+<text x="360" y="285" text-anchor="middle" font-size="17" fill="#2056dc" font-weight="650" >丙</text>
+<text x="405" y="272" text-anchor="start" font-size="20" fill="#142b47" font-weight="650" >新版暂时移除新增能力</text>
+<text x="405" y="298" text-anchor="start" font-size="16" fill="#526882" font-weight="450" >其他改动保持一致</text>
+</g>
+<path d="M254 279 H311" fill="none" stroke="#2056dc" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#e0-evaluation-blue)" />
+<path d="M745 279 H801" fill="none" stroke="#007b74" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#e0-evaluation-teal)" />
+<g data-jump="怎样计算结果">
+<rect x="806" y="26" width="268" height="295" rx="12" fill="#eff9f7" stroke="#acdad2" stroke-width="1.4" />
+<g transform="translate(919,49) scale(1.6666666666666667)" stroke="#007b74" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l4 4L20 5"/><path d="M21 12a9 9 0 1 1-9-9"/></g>
+<text x="940" y="121" text-anchor="middle" font-size="20" fill="#007b74" font-weight="650" >独立核对真实成果</text>
+<text x="940" y="153" text-anchor="middle" font-size="16" fill="#526882" font-weight="500" >逐题保留误报与未决</text>
+<path d="M834 178H1047" fill="none" stroke="#bcddd8" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
+<text x="940" y="217" text-anchor="middle" font-size="16.5" fill="#142b47" font-weight="550" >甲与乙 · 整体有无改善</text>
+<text x="940" y="251" text-anchor="middle" font-size="16.5" fill="#142b47" font-weight="550" >乙与丙 · 新能力的贡献</text>
+<text x="940" y="286" text-anchor="middle" font-size="16" fill="#526882" font-weight="500" >无差异时保留未知</text>
+</g>
+<path d="M940 324V352" fill="none" stroke="#007b74" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#e0-evaluation-teal)" />
+<g data-jump="研究与日常协作分开">
+<rect x="26" y="357" width="1048" height="61" rx="12" fill="#e4f6f3" stroke="none" stroke-width="1.4" />
+<g transform="translate(51,374) scale(1.1666666666666667)" stroke="#007b74" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8M10 3v6l-6.5 10c-1 1.3 0 2 1.5 2h14c1.5 0 2.5-1 1.6-2L14 9V3M8 14h8"/></g>
+<text x="93" y="395" text-anchor="start" font-size="18" fill="#007b74" font-weight="650" >跨轮与跨领域复验</text>
+<text x="290" y="395" text-anchor="start" font-size="16.5" fill="#142b47" font-weight="450" >持续改进组与固定初版组处理多批新问题，另留一个未参与设计的领域。</text>
+</g>
+</svg>
