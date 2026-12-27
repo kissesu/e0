@@ -349,9 +349,16 @@ pub fn prepare(root: &Path, t: &Value, member: &str) -> Result<(PathBuf, PathBuf
                     &folder,
                     &["apply", "--3way", "--whitespace=nowarn", text(&patch)?],
                 )?;
-                if !applied.status.success() && git(&folder, &["ls-files", "-u"])?.is_empty() {
+                if !applied.status.success()
+                    && (git(&folder, &["ls-files", "-u"])?.is_empty()
+                        || fs::read(&patch)?
+                            .windows(b"GIT binary patch".len())
+                            .any(|p| p == b"GIT binary patch"))
+                {
                     // 二进制冲突等无法自动定位时交给产出者，在重新复核前必须处理掉这份差异。
-                    fs::copy(&patch, folder.join(format!("待整合-{key}.patch")))?;
+                    let mut out = File::create_new(folder.join(format!("待整合-{key}.patch")))?;
+                    std::io::copy(&mut regular(&patch)?, &mut out)?;
+                    out.sync_all()?;
                 }
             }
             fs::remove_file(&patch)?;
@@ -459,7 +466,7 @@ fn retire_tree(
         let base = existing_ref(repo, &basis)?.context("缺少工作树基线")?;
         let hash = tree_hash(folder)?;
         let author = store.read(|db| approval(db, root, t, &hash))?;
-        let eligible = t["state"] == "done"
+        let mut eligible = t["state"] == "done"
             && t["goal_rev"] == t["current_goal"]
             && t["project_state"] != "terminated"
             && author.is_some()
@@ -471,6 +478,13 @@ fn retire_tree(
             return Ok(false)
         }
         git(folder, &["add", "-A"])?;
+        if eligible {
+            let result=git_command(folder,&["diff","--cached","--check",&base])?;
+            // 即使验证者支持，也不能把带冲突标志的文件合入。
+            if result.stdout.windows(b"leftover conflict marker".len()).any(|p|p==b"leftover conflict marker"){
+                eligible=false;
+            }
+        }
         let patch = git_bytes(
             folder,
             &[
@@ -487,7 +501,13 @@ fn retire_tree(
         let mut merged = false;
         if !patch.is_empty() && eligible && t["project_state"] == "active" {
             let applied = commit(folder, &format!("复核通过的并行工作 {key}"))?;
-            let head = git(repo, &["rev-parse", "HEAD"])?;
+            // 共同环境里的人类修改同样是新基线，先留存再让产出者重新整合。
+            // 若不留存，下一棵工作树仍从旧 HEAD 开始，会反复遇到同一处差异。
+            let head = if !git(repo,&["status","--porcelain"])?.is_empty(){
+                let saved=commit(repo,"保留整合前共同环境中的修改")?;
+                store.write(|db|event(db,"worktree.checkpoint",key,"host",json!({"rev":rev,"commit":saved})))?;
+                saved
+            }else{git(repo,&["rev-parse","HEAD"])?};
             ensure!(tree_hash(folder)? == hash, "提交过程中候选已改变");
             let approved = store.read(|db| {
                 Ok(current(db, t)?.is_some_and(|row| {
@@ -513,7 +533,13 @@ fn retire_tree(
                 merged = true
             }
             if merged {
-                record["commit"] = json!(applied)
+                record["commit"] = json!(applied);
+                store.write(|db|{
+                    if !db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE task_id=? AND kind='worktree.merged' AND json_extract(data,'$.commit')=?)",params![key,applied],|r|r.get::<_,bool>(0))?{
+                        event(db,"worktree.merged",key,"host",json!({"rev":rev,"tree_hash":hash,"base":base,"commit":applied}))?;
+                    }
+                    Ok(())
+                })?;
             }
         }
         if !patch.is_empty() && !merged {
@@ -535,6 +561,7 @@ fn retire_tree(
             let raw = std::str::from_utf8(&patch).unwrap_or("差异含非文本内容");
             store.write(|db|{
                 ensure!(current(db,t)?.is_some(),"任务修订已变更");
+                if db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE task_id=? AND kind='worktree.diff' AND json_extract(data,'$.rev')=? AND json_extract(data,'$.sha256')=?)",params![key,rev,sha(&patch)],|r|r.get::<_,bool>(0))?{return Ok(())}
                 event(db,"worktree.diff",key,"host",json!({"diff":raw,"sha256":sha(&patch),"bytes":patch.len(),
                   "reason":reason,"rev":rev,"tree_hash":hash,"base":base,"integration":eligible,"producer":author}))?;
                 Ok(())
@@ -548,6 +575,14 @@ fn retire_tree(
         record["tree"] = json!(folder);
         record["merged"] = json!(merged);
         record["base"] = json!(base);
+    } else if let Some(marker)=store.read(|db|Ok(db.query_row(
+        "SELECT data FROM events WHERE task_id=? AND kind='worktree.merged' AND json_extract(data,'$.rev')=? ORDER BY seq DESC LIMIT 1",
+        params![key,rev],|r|r.get::<_,String>(0)).optional()?))?{
+        let data=parsed(&marker);
+        record["merged"]=json!(true);
+        record["tree"]=json!(folder);
+        record["base"]=data["base"].clone();
+        record["commit"]=data["commit"].clone();
     }
     if existing_ref(repo, &format!("refs/heads/{branch}"))?.is_some() {
         git(repo, &["branch", "-D", &branch])?;
