@@ -243,3 +243,7 @@
 - [W1 已接入版本](evidence/compare/W1-versions.png) 顶部当前默认和项目上一次实际接收任务的版本分别显示。新构建还未接收该项目回合时，两者确实不同。
 
 **第 10 节最终回归。** `git checkout-index --all` 单独导出选中的代码。`cargo fmt --all -- --check`、`cargo clippy --all-targets --locked --offline -- -D warnings` 和 `cargo test --locked --offline --quiet` 通过，Rust 141 项通过，另有 5 项需真实账号的用例未自动执行。`npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts` 通过 58 项。`npm run package && node --no-warnings scripts/verify-upgrade.mjs` 核对旧包、候选包与重启后的独立库，同号收件、到期提醒各 1 次，模型受理 0 次。
+
+**按原提交重建与本机核对。** 在 `b1fcd54` 的签名包空库中运行 `e0d serve --data "$state"`，确认八份修订和已采用的 `v0.1.0+6a6b768016aa`，明确停机后在仓库运行 `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+6a6b768016aa`。独立目录核对提交、文件、依赖、数据格式、Electron 内容和桥接程序通过，签名有效，两次服务摘要同为 `5c4bc2087fa9d2589175919a62b25dede30f68bef6b4a0caf1ee0687acf8fa4c`。这份独立核对包及空库已经清理。
+
+同期另一个工作会话在此提交之上加入用量页并更新了本机应用。用 `git merge-base --is-ancestor b1fcd54 309beb7`、`git rev-parse '309beb7^{tree}'`、`codesign --verify --strict --deep "$HOME/Applications/e0 Next.app"` 和包内 `e0d build`、`e0d status` 核对本机现有应用，保留较新的安装。实际服务 `e5c60ff6cd46b093`，原资料库的第 46 条摘要仍为 `836f5013d9f4…`。SQLite 只读核对 `events`、`config_revisions` 与 `release_loads`，四份配置除能力段外均相同，出现 started 与 desktop 两份装载回执。原 10 条消息、7 名成员和 gpt-6.3-astra / ultra 保留。两种宿主都已登录，Claude 目录 6 项。没有为测试向正式对话发消息。
