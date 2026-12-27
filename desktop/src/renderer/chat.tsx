@@ -39,8 +39,9 @@ function useComposer() {
   }
   const reply = (message: Message) => {
     const task = view.tasks.find(t => t.id === message.task_id)
-    const ongoing = task?.project_id === view.project_id && actions.has(task.status)
-    change({ reply_to: message.id, task_id: ongoing ? task.id : undefined })
+    // 回复已交付的工作也保留关联。由宿主按受理时的状态决定续接还是另开一项工作。
+    change({ reply_to: message.id, reference: undefined,
+      task_id: task?.project_id === view.project_id ? task.id : undefined })
     input.current?.focus()
   }
   function join(task: Task) {

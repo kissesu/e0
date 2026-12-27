@@ -298,6 +298,169 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
     Ok((rows, more))
 }
 
+fn evidence_text(value: &Value) -> String {
+    if value["truncated"] == true {
+        return format!(
+            "{}\n[已截断，原文 {} 字节，SHA-256 {}]\n{}",
+            field(value, "head"),
+            value["bytes"],
+            field(value, "sha256"),
+            field(value, "tail")
+        );
+    }
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        _ => value.to_string(),
+    }
+}
+
+// 只读与本次尝试相关、在提交前已写入的原生动作。协作工具和推理不会成为复测回执。
+fn action_evidence(db: &Connection, task: &str, entry: &Value) -> Result<Vec<Value>> {
+    let rows = query(db,
+        "SELECT e.id,nullif(e.action_id,'') AS action_id,e.data,
+                e.id IN (SELECT value FROM json_each(s.data,'$.failure_receipts')) AS failure_case,
+                e.id IN (SELECT value FROM json_each(s.data,'$.regression_receipts')) AS regression_case,
+                e.id IN (SELECT json_extract(value,'$.id') FROM json_each(s.data,'$.rejected_receipts')
+                         WHERE type='object') AS rejected
+         FROM events s JOIN events e ON e.task_id=s.task_id AND e.member_id=s.member_id
+              AND e.attempt_id=s.attempt_id AND e.attempt_id<>'' AND e.seq<s.seq
+         WHERE s.id=? AND s.task_id=? AND e.kind='receipt'
+           AND json_extract(e.data,'$.stage')='completed' AND json_extract(e.data,'$.late') IS NOT 1
+           AND json_extract(e.data,'$.item.type') IN ('commandExecution','webSearch','fileChange','mcpToolCall')
+           AND ((s.kind='result.submitted' AND json_type(s.data,'$.receipts') IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM events prior WHERE prior.task_id=s.task_id
+                    AND prior.attempt_id=s.attempt_id AND prior.kind='result.submitted'
+                    AND prior.seq>e.seq AND prior.seq<s.seq)) OR e.id IN (
+               SELECT json_extract(value,'$.id') FROM json_each(s.data,'$.receipts') WHERE type='object'
+               UNION ALL
+               SELECT json_extract(value,'$.id') FROM json_each(s.data,'$.rejected_receipts') WHERE type='object'
+           ))
+         ORDER BY e.seq", params![field(entry,"id"),task])?;
+    let mut receipts = Vec::new();
+    for mut row in rows {
+        let data = parsed(field(&row, "data"));
+        row.as_object_mut().unwrap().remove("data");
+        for key in ["failure_case", "regression_case", "rejected"] {
+            row[key] = json!(row[key] == 1);
+        }
+        let item = &data["item"];
+        row["kind"] = item["type"].clone();
+        let result = ["result", "results", "error"]
+            .iter()
+            .map(|k| &item[*k])
+            .find(|v| !v.is_null())
+            .unwrap_or(&Value::Null);
+        let (input, output) = match field(item, "type") {
+            "commandExecution" => {
+                if let Some(code) = item["exitCode"].as_i64() {
+                    row["exit_code"] = json!(code);
+                }
+                if item["cwd"].is_string() {
+                    row["directory"] = item["cwd"].clone();
+                }
+                (
+                    evidence_text(&item["command"]),
+                    evidence_text(&item["aggregatedOutput"]),
+                )
+            }
+            "webSearch" => (evidence_text(&item["query"]), evidence_text(result)),
+            "fileChange" => (String::new(), evidence_text(&item["changes"])),
+            "mcpToolCall" => {
+                let server = field(item, "server");
+                let tool = field(item, "tool");
+                if [server, tool].iter().any(|s| {
+                    let name = s.to_lowercase();
+                    name.starts_with("e0") || name.starts_with("mcp__e0")
+                }) {
+                    continue;
+                }
+                let call = [server, tool]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                (
+                    format!("{call}\n{}", evidence_text(&item["arguments"])),
+                    evidence_text(result),
+                )
+            }
+            _ => continue,
+        };
+        if !input.is_empty() {
+            row["input"] = json!(input);
+        }
+        if !output.is_empty() {
+            row["output"] = json!(output);
+        }
+        receipts.push(row);
+    }
+    Ok(receipts)
+}
+
+// 列表只取摘要。点开某份成果时再沿该版本及其明确引用的更正取证据。
+fn artifact_trace(db: &Connection, task: &str, artifact: &str) -> Result<Vec<Value>> {
+    let mut rows = query(db,
+        "WITH direct AS (
+            SELECT id,json_extract(data,'$.correction') AS correction
+            FROM events WHERE task_id=?1 AND kind IN
+              ('result.submitted','result.correction','repair.submitted','verification.submitted','verification.unavailable')
+              AND (kind<>'result.submitted' OR json_type(data,'$.repair') IS NOT 'object')
+              AND coalesce(nullif(json_extract(data,'$.artifact'),''),json_extract(data,'$.candidate.id'))=?2
+         )
+         SELECT e.id,e.kind,e.at AS created_at,e.member_id,nullif(e.attempt_id,'') AS attempt_id,
+                e.data,m.id AS trigger,m.project_id AS trigger_project_id
+         FROM events e LEFT JOIN messages m ON m.id=json_extract(e.data,'$.trigger')
+             AND m.group_id='core' AND m.role='human'
+         WHERE e.task_id=?1 AND (e.id IN (SELECT id FROM direct)
+            OR (e.kind='result.correction' AND e.id IN (SELECT correction FROM direct)))
+         ORDER BY e.seq", params![task,artifact])?;
+    for row in &mut rows {
+        let data = parsed(field(row, "data"));
+        row.as_object_mut().unwrap().remove("data");
+        let fields: &[&str] = match field(row, "kind") {
+            "result.submitted" => &["text", "evidence"],
+            "result.correction" => &["category", "text", "evidence", "corrects"],
+            "repair.submitted" => &[
+                "correction",
+                "text",
+                "evidence",
+                "previous_artifact",
+                "result",
+                "cause_type",
+                "diagnosis",
+                "failure_case",
+                "regression_case",
+            ],
+            "verification.unavailable" => &["reason"],
+            "verification.submitted" => &[
+                "correction",
+                "method",
+                "expected",
+                "observed",
+                "scope",
+                "gaps",
+                "failure_observed",
+                "regression_observed",
+                "verdict",
+            ],
+            _ => &[],
+        };
+        for key in fields {
+            if data[*key].is_string() || data[*key]["truncated"] == true {
+                row[*key] = json!(evidence_text(&data[*key]));
+            }
+        }
+        for key in ["rev", "goal_rev", "stale"] {
+            if data[key].is_boolean() || data[key].is_u64() {
+                row[key] = data[key].clone();
+            }
+        }
+        row["receipts"] = json!(action_evidence(db, task, row)?);
+    }
+    Ok(rows)
+}
+
 pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     let project = field(input, "project_id");
     if !project.is_empty() {
@@ -335,7 +498,8 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     }
     let mut artifacts = query(
         db,
-        "SELECT a.id,a.project_id,a.task_id,a.name,a.status,a.created_at,a.hash,
+        "SELECT a.id,a.project_id,a.task_id,a.name,a.status,a.created_at,a.hash,a.member_id,
+                nullif(a.supersedes,'') AS supersedes,
                 nullif(a.evidence,'') AS evidence,nullif(a.message_id,'') AS message_id,
                 m.project_id AS conversation_id,(a.path<>'') AS file
          FROM artifacts a LEFT JOIN messages m ON m.id=a.message_id
@@ -344,6 +508,14 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     )?;
     for a in &mut artifacts {
         a["file"] = json!(a["file"] == 1);
+    }
+    let artifact = field(input, "artifact_id");
+    if !artifact.is_empty() {
+        let row = artifacts
+            .iter_mut()
+            .find(|a| a["id"] == artifact && a["project_id"] == project)
+            .context("这份成果不在当前对话中")?;
+        row["trace"] = json!(artifact_trace(db, field(row, "task_id"), artifact)?);
     }
     let handoffs=query(db,
         "SELECT h.id,h.task_id,h.project_id,h.sender,h.recipient,substr(h.text,1,300) AS text,h.created_at

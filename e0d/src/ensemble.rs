@@ -11,12 +11,15 @@ mod catalog;
 mod config;
 mod delivery;
 mod records;
+mod repair;
 mod roster;
 mod verification;
 
 pub use config::{capture, migrate_config, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
+pub use repair::human_input;
 pub use roster::init;
+pub use verification::receipt_success;
 
 const CORE: &str = "core";
 
@@ -150,11 +153,18 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
                 "只能由协调者向其他成员派发任务"
             );
             roster::available(db, a, owner, &["co", "re", "en"])?;
+            let dependencies = repair::related(db, a, &args["dependencies"])?;
             let key = child(db, &a.task, &a.group, owner, field(args, "title"))?;
+            if !dependencies.is_empty() {
+                db.execute(
+                    "UPDATE tasks SET dependencies=? WHERE id=?",
+                    params![json!(dependencies).to_string(), key],
+                )?;
+            }
             a.record(
                 db,
                 "task.opened",
-                json!({"id":key,"owner":owner,"reason":args["reason"]}),
+                json!({"id":key,"owner":owner,"reason":args["reason"],"dependencies":dependencies}),
             )?;
             Ok(json!({"id":key,"member":owner}))
         }

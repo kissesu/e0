@@ -295,6 +295,15 @@ pub fn reopen(db: &Connection, task: &str, member: &str, reason: &str) -> Result
 
 // 修订使旧交付失效。保留旧动作和未知效果，新尝试从核对开始。
 pub fn invalidate(db: &Connection, task: &str, reason: &str, source: &str) -> Result<()> {
+    invalidate_by(db, task, reason, source, "human")
+}
+pub fn invalidate_by(
+    db: &Connection,
+    task: &str,
+    reason: &str,
+    source: &str,
+    actor: &str,
+) -> Result<()> {
     let t = one(
         db,
         "SELECT state,member_id,rev,group_id FROM tasks WHERE id=?",
@@ -325,7 +334,7 @@ pub fn invalidate(db: &Connection, task: &str, reason: &str, source: &str) -> Re
         db,
         "basis.invalidated",
         task,
-        "human",
+        actor,
         json!({"corrects":last,"reason":reason,"message_id":source}),
     )?;
     let member = if field(&t, "group_id") == "core" {

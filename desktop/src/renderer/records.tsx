@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import type { Follow, View } from '../api'
+import type { Artifact, ArtifactEntry, Follow, View } from '../api'
 import {
   ActionButton, Dialog, Empty, explain, Feedback, Heading, Id, locate, memberName,
-  newest, Panel, stamp, useWorkspace,
+  newest, Panel, stamp, useSubmit, useWorkspace,
 } from './common'
 import { Chip, Icon, type IconName } from './icons'
 
@@ -126,10 +126,113 @@ function useFocusItem() {
   return route.item
 }
 
+const entries = {
+  'result.submitted': '提交成果', 'result.correction': '纠正判断',
+  'repair.submitted': '提交修复', 'verification.submitted': '独立复核', 'verification.unavailable': '复核未开始',
+}
+const cause: Record<string, string> = {
+  understanding: '理解偏差', plan: '计划不当', implementation: '执行缺陷',
+  environment: '环境差异', evaluation: '评价方法有误',
+}
+const category: Record<string, string> = {
+  team_error: '团队误判', clarification: '需求澄清', new_requirement: '新需求',
+}
+const receiptKinds = {
+  commandExecution: '运行命令', fileChange: '文件差异', webSearch: '网络搜索', mcpToolCall: 'MCP 调用',
+}
+
+function Evidence({ entry: e }: { entry: ArtifactEntry }) {
+  const { view, chat } = useWorkspace()
+  const label = e.kind === 'verification.submitted' && e.correction ? '独立复测' : entries[e.kind]
+  const status = e.kind === 'verification.unavailable' ? '证据不足'
+    : e.stale ? '旧版本' : e.verdict === 'supported' ? '已验证'
+    : e.verdict === 'contradicted' ? '需要修正' : e.verdict ? '证据不足' : ''
+  const fields = [
+    ['分类', category[e.category ?? '']], ['原结论', e.corrects], ['判断', e.text], ['依据', e.evidence],
+    ['原因', e.reason || cause[e.cause_type ?? '']], ['定位', e.diagnosis], ['原失败条件', e.failure_case],
+    ['回归条件', e.regression_case], ['方法', e.method], ['预期', e.expected], ['实测', e.observed],
+    ['原例复测', e.failure_observed], ['回归复测', e.regression_observed], ['范围', e.scope], ['缺口', e.gaps],
+  ]
+  return <section className="artifact-event">
+    <div className="artifact-line">
+      <b>{label}</b>{status && <Chip state={status} small/>}
+      <span>{memberName(view.members, e.member_id)}</span>
+      <time>{stamp(e.created_at)}</time>
+    </div>
+    <div className="artifact-line">
+      <Id>{e.id}</Id>{e.result && <Id>{e.result}</Id>}
+      {e.attempt_id && <Id>{e.attempt_id}</Id>}
+      {!!e.goal_rev && <span>目标第 {e.goal_rev} 版</span>}
+      {!!e.rev && <span>任务第 {e.rev} 版</span>}
+      {e.trigger && e.trigger_project_id != null &&
+        <button className="lnk" onClick={() => chat({ project_id: e.trigger_project_id!, message_id: e.trigger })}>
+          在沟通中查看<Icon name="right" size={12}/>
+        </button>}
+    </div>
+    {fields.map(([key, value]) => value && <div key={key} className="artifact-field">
+      <span>{key}</span><p>{value}</p>
+    </div>)}
+    {e.receipts?.map(receipt => <details key={receipt.id} className="artifact-action">
+      <summary>{receiptKinds[receipt.kind]} <Id>{receipt.id}</Id>
+        {[receipt.rejected && '确认失败', receipt.failure_case && '原例复测', receipt.regression_case && '回归复测',
+          receipt.exit_code != null && '退出码 ' + receipt.exit_code].filter(Boolean).join(' · ')}
+      </summary>
+      {receipt.action_id && <div className="artifact-field"><span>动作</span><p>{receipt.action_id}</p></div>}
+      {receipt.directory && <div className="artifact-field"><span>目录</span><p>{receipt.directory}</p></div>}
+      {receipt.input && <pre>{receipt.input}</pre>}
+      {receipt.output && <pre>{receipt.output}</pre>}
+    </details>)}
+  </section>
+}
+
+function ArtifactDetails({ artifact: a, select }: {
+  artifact: Artifact; select: (id?: string) => void
+}) {
+  const { view, chat } = useWorkspace()
+  const [trace, setTrace] = useState<ArtifactEntry[]>()
+  const [error, setError] = useState('')
+  const open = useSubmit()
+  const task = view.tasks.find(t => t.id === a.task_id)
+  const previous = trace?.find(e => e.previous_artifact)?.previous_artifact || a.supersedes
+  const prior = view.artifacts.find(artifact => artifact.id === previous && artifact.project_id === a.project_id)
+  const next = view.artifacts.filter(artifact => artifact.supersedes === a.id && artifact.project_id === a.project_id)
+  useEffect(() => {
+    let live = true
+    window.e0.read({ project_id: a.project_id, artifact_id: a.id }).then(snapshot => {
+      if (!live || snapshot.dataset !== view.dataset) return
+      setTrace(snapshot.artifacts.find(item => item.id === a.id)?.trace ?? [])
+      setError('')
+    }).catch(err => { if (live) setError(explain(err)) })
+    return () => { live = false }
+  }, [a.id, a.project_id, a.status, a.evidence, view.dataset, task?.updated_at])
+  return <Dialog title={a.name} icon="box" className="artifact-details" onClose={() => select()}>
+    <div className="artifact-line">
+      <Id>{a.id}</Id><Chip state={a.status} small/>
+      {a.member_id && <span>{memberName(view.members, a.member_id)}</span>}
+      {task?.message_id && <button className="lnk" onClick={() => chat(locate(task))}>查看原消息</button>}
+      {a.file && <button className="lnk" disabled={open.busy} onClick={() => open.run(() => window.e0.openArtifact(a.id))}>
+        打开原件<Icon name="ext" size={12}/></button>}
+    </div>
+    <Feedback error={open.error}/>
+    {a.hash && <div className="artifact-hash mono"><Icon name="hash" size={12}/>{a.hash}</div>}
+    {(prior || !!next.length) && <div className="artifact-line">
+      {prior && <button className="lnk" onClick={() => select(prior.id)}>上一版 <Id>{prior.id}</Id></button>}
+      {next.map(item => <button key={item.id} className="lnk" onClick={() => select(item.id)}>
+        下一版 <Id>{item.id}</Id>
+      </button>)}
+    </div>}
+    {trace?.map(entry => <Evidence key={entry.id} entry={entry}/>)}
+    {trace && !trace.length && (a.evidence ? <p>{a.evidence}</p> : <Empty>暂无核对记录</Empty>)}
+    <Feedback error={error}/>
+  </Dialog>
+}
+
 export function Artifacts() {
   const { view, chat } = useWorkspace()
   const records = newest(view.artifacts.filter(a => a.project_id === view.project_id))
   const selected = useFocusItem()
+  const [detail, setDetail] = useState<string>()
+  const artifact = records.find(a => a.id === detail)
   return <>
     <Heading title="交付成果"/>
     <div className="page-scroll">
@@ -140,7 +243,11 @@ export function Artifacts() {
             const origin = locate(a.message_id ? a : view.tasks.find(t => t.id === a.task_id) ?? a)
             return <tr key={a.id} id={'item-' + a.id} className={a.id === selected ? 'selected' : ''}>
               <td>
-                <div className="caption"><Id>{a.id}</Id><b>{a.name}</b></div>
+                <div className="caption"><Id>{a.id}</Id>
+                  <button className="lnk" aria-label={'查看' + a.name + '的证据'} onClick={() => setDetail(a.id)}>
+                    <b>{a.name}</b><Icon name="right" size={12}/>
+                  </button>
+                </div>
                 {a.hash && <span className="hash" title={a.hash}><Icon name="hash" size={12}/>
                   {a.hash.length > 13 ? a.hash.slice(0, 6) + '…' + a.hash.slice(-6) : a.hash}
                 </span>}
@@ -163,6 +270,7 @@ export function Artifacts() {
         </table>
       </div>
     </div>
+    {artifact && <ArtifactDetails key={artifact.id} artifact={artifact} select={setDetail}/>}
   </>
 }
 

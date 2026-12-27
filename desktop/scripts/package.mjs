@@ -120,6 +120,8 @@ function assemble(executable) {
   }))
   cpSync(join(stage,'dist'), join(app,'dist'), {recursive:true})
   copyFileSync(executable, join(resources,'e0d'))
+  tool(process.execPath,[join(project,'scripts/bridge.mjs'),join(resources,'runtime')],{cwd:project,stdio:'inherit'})
+  if(!lstatSync(join(resources,'runtime','claude.mjs')).isFile())throw new Error('缺少 Claude 桥接程序')
   signFrameworks()
   sign(join(resources,'e0d'))
   sign(bundle)

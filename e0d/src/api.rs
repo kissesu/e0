@@ -5,22 +5,49 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::atomic::Ordering};
 
 pub fn catalog(provider: &str) -> Result<Value> {
-    ensure!(provider == "codex", "该宿主尚未接入");
-    let native = native::catalog()?;
+    let native = match provider {
+        "codex" => native::catalog(),
+        "claude" => crate::claude::catalog(),
+        _ => bail!("未识别的宿主"),
+    };
+    let native = match native {
+        Ok(value) => value,
+        Err(error) => {
+            return Ok(
+                json!({"provider":provider,"models":[],"account":"无法读取","available":false,"error":redact(&error.to_string())}),
+            );
+        }
+    };
     let account = &native["account"];
     let label = if account["logged_in"] == true {
-        format!("已登录 · ChatGPT {}", field(account, "plan"))
+        format!(
+            "已登录 · {} {}",
+            if provider == "codex" {
+                "ChatGPT"
+            } else {
+                "Claude"
+            },
+            redact(field(account, "plan"))
+        )
+        .trim()
+        .to_owned()
     } else {
         "未登录".into()
     };
-    let mut models = native["models"].as_array().cloned().unwrap_or_default();
+    let mut models:Vec<Value>=native["models"].as_array().into_iter().flatten().filter_map(|m|{
+        if !m["id"].is_string()||!m["name"].is_string(){return None}
+        let efforts=m["efforts"].as_array()?.iter().map(|e|json!({"id":field(e,"id"),"label":field(e,"label"),"description":field(e,"description")})).collect::<Vec<_>>();
+        Some(clean(json!({"id":m["id"],"name":m["name"],"inputs":m["inputs"],"default":m["default"]==true,"default_effort":m["default_effort"],"efforts":efforts})))
+    }).collect();
     if let Some(mut auto) = models.iter().find(|m| m["default"] == true).cloned() {
         auto["name"] = json!("自动选型");
         auto["id"] = json!("");
         auto["default"] = json!(false);
         models.insert(0, auto);
     }
-    Ok(json!({"provider":provider,"models":models,"account":label,"available":native["available"]}))
+    Ok(
+        json!({"provider":provider,"models":models,"account":label,"available":native["available"]==true,"error":native["error"].as_str().map(redact)}),
+    )
 }
 pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
     let s = &rt.store;

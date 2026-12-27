@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+// 离线协议替身。使用真实文件记录会话标识与回合效果，不访问官方客户端。
+const {createInterface}=require('node:readline')
+const {randomUUID,createHash}=require('node:crypto')
+const {join}=require('node:path')
+const fs=require('node:fs')
+const assert=require('node:assert/strict')
+const send=value=>process.stdout.write(JSON.stringify(value)+'\n')
+const emit=(kind,fields={})=>send({kind,...fields})
+const identity=createHash('sha256').update(process.env.E0_CLAUDE_USER||'离线用户').digest('hex')
+const models=[
+  {id:'claude-fixture',name:'Claude 测试模型',default:true,default_effort:'low',inputs:['text','image'],
+    efforts:['低','中','高'].map((label,i)=>({id:['low','medium','high'][i],label,description:label+'推理强度'}))},
+  {id:'claude-unlisted',name:'原生默认模型',default:false,default_effort:'default',inputs:['text'],
+    efforts:[{id:'default',label:'原生默认',description:'由官方客户端选择'}]}
+]
+let req,session,turn,text
+const record=p=>{
+  if(process.env.E0_CLAUDE_LOG)fs.appendFileSync(process.env.E0_CLAUDE_LOG,JSON.stringify(p)+'\n')
+}
+function complete(answer) {
+  const usage={delta:{totalTokens:42,cachedInputTokens:5}}
+  emit('delta',{text:answer+'\n',session,turn})
+  emit('usage',{usage,session,turn})
+  emit('result',{session,turn,text:answer,usage,identity})
+}
+function fail(code,message){emit('failed',{code,message})}
+function sessionFile(home,id){
+  assert.match(id,/^[0-9a-f-]{36}$/)
+  return join(home,id+'.jsonl')
+}
+createInterface({input:process.stdin}).on('line',line=>{
+  const p=JSON.parse(line)
+  record(p)
+  assert.equal(process.env.ANTHROPIC_API_KEY,undefined)
+  assert(!p.cli)
+  switch(p.op) {
+    case 'catalog':return emit('catalog',{available:true,account:{logged_in:true,plan:'测试订阅',identity},models})
+    case 'delete':{
+      const file=sessionFile(p.home,p.session)
+      if(fs.existsSync(file))fs.unlinkSync(file)
+      return emit('deleted',{session:p.session})
+    }
+    case 'run':{
+      req=p
+      assert(p.tools&&p.deny_roots)
+      text=p.prompt.split('\n本次输入\n').at(-1)
+      emit('identity',{identity})
+      if(p.identity&&p.identity!==identity)return fail('account_changed','身份已变更')
+      if(!models.some(m=>(m.id===p.model||(!p.model&&m.default))&&m.efforts.some(e=>e.id===p.effort)))return fail('model_unavailable','模型不可用')
+      if(text==='额度不足'&&!p.allow_overage)return fail('quota','等待可用额度')
+      session=p.session||randomUUID()
+      if(p.session&&!fs.existsSync(sessionFile(p.home,p.session)))return fail('session_missing','会话文件缺失')
+      emit('session',{session,model:p.model,effort:p.effort,ephemeral:p.ephemeral,resumed:!!p.session})
+      return
+    }
+    case 'dispatch':{
+      assert(req&&!turn)
+      turn=randomUUID()
+      if(!req.ephemeral)fs.appendFileSync(sessionFile(req.home,session),JSON.stringify({turn,text})+'\n')
+      emit('accepted',{session,turn,images:req.images.length,model:req.model,effort:req.effort})
+      if(text==='等待中断')return
+      if(text==='已发出后断开')process.exit(3)
+      if(text==='协作委派')return emit('call',{id:'h1',name:'e0_task_delegate',args:{member:'re-1',text:'核实原始答复'}})
+      if(text==='停用研究者')return emit('call',{id:'disable',name:'e0_member_state',args:{member:'re-1',status:'disabled',reason:'工作已完成'}})
+      if(text==='真实落盘'){
+        fs.writeFileSync(join(req.cwd,'result.txt'),'核对通过')
+        emit('receipt',{session,turn,stage:'completed',action:'command',item:{type:'commandExecution',command:'写入并回读 result.txt',cwd:req.cwd,exitCode:0,aggregatedOutput:fs.readFileSync(join(req.cwd,'result.txt'),'utf8')}})
+        return emit('call',{id:'submit',name:'e0_result_submit',args:{name:'核对结果',path:'result.txt',text:'已保存',evidence:'command'}})
+      }
+      if(text==='跨片段脱敏'){
+        emit('delta',{text:'sk-ant-',session,turn})
+        emit('delta',{text:'abcdefghijklmno\n',session,turn})
+        return setTimeout(()=>complete('sk-ant-abcdefghijklmno'),300)
+      }
+      return complete(text.startsWith('接手所委派')?'研究者已复核':'Claude 已接手')
+    }
+    case 'reply':
+      return p.ok?complete(p.id==='disable'?'已停用':'成员已收到结果'):fail('invalid_operation',p.error)
+    case 'interrupt':return fail('interrupted','回合已中断')
+    default:throw Error('收到未知操作')
+  }
+})

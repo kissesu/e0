@@ -213,38 +213,41 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         drop(self.input.take());
-        let group = self.child.id() as libc::pid_t;
-        // 等官方客户端落盘。组长退出时保留其进程号，直到同组的工具也已收到清理信号。
-        // 直接 try_wait 会回收组长，导致遗漏后代或误伤复用该进程号的其他任务。
-        let mut finished = false;
-        for _ in 0..50 {
-            // SAFETY: 只查询自己尚未回收的子进程，零初始化使未返回状态时的 si_pid 为 0。
-            unsafe {
-                let mut state: libc::siginfo_t = std::mem::zeroed();
-                if libc::waitid(
-                    libc::P_PID,
-                    group as libc::id_t,
-                    &mut state,
-                    libc::WNOHANG | libc::WEXITED | libc::WNOWAIT,
-                ) == 0
-                {
-                    if state.si_pid() == group {
-                        finished = true;
-                        break;
-                    }
-                } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
-                    return;
-                }
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        // SAFETY: process_group(0) 为本次客户端创建独立组，组长仍归当前 Child 所有。
-        if unsafe { libc::killpg(group, libc::SIGTERM) } == 0 {
-            thread::sleep(Duration::from_millis(if finished { 50 } else { 500 }));
-            unsafe {
-                libc::killpg(group, libc::SIGKILL);
-            }
-        }
-        let _ = self.child.wait();
+        reap(&mut self.child);
     }
+}
+pub(crate) fn reap(child: &mut Child) {
+    let group = child.id() as libc::pid_t;
+    // 等官方客户端落盘。组长退出时保留其进程号，直到同组的工具也已收到清理信号。
+    // 直接 try_wait 会回收组长，导致遗漏后代或误伤复用该进程号的其他任务。
+    let mut finished = false;
+    for _ in 0..50 {
+        // SAFETY: 只查询自己尚未回收的子进程，零初始化使未返回状态时的 si_pid 为 0。
+        unsafe {
+            let mut state: libc::siginfo_t = std::mem::zeroed();
+            if libc::waitid(
+                libc::P_PID,
+                group as libc::id_t,
+                &mut state,
+                libc::WNOHANG | libc::WEXITED | libc::WNOWAIT,
+            ) == 0
+            {
+                if state.si_pid() == group {
+                    finished = true;
+                    break;
+                }
+            } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                return;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: process_group(0) 为本次客户端创建独立组，组长仍归当前 Child 所有。
+    if unsafe { libc::killpg(group, libc::SIGTERM) } == 0 {
+        thread::sleep(Duration::from_millis(if finished { 50 } else { 500 }));
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
+    let _ = child.wait();
 }

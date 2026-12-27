@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -12,11 +12,12 @@ function button(page: Page | Locator, name: string) {
   return page.getByRole('button', { name, exact: true })
 }
 
-test('离线工作区通过原生工具建项、答疑、决定、调整授权、暂停和恢复', { timeout: 90_000 }, async t => {
+async function launch(t: TestContext) {
   const scratch = await mkdtemp('/tmp/e0-workspace-')
   const root = join(scratch, 'data')
   const account = join(scratch, 'empty-account')
   const transcript = join(scratch, 'fixture.jsonl')
+  const claude = join(scratch, 'claude.jsonl')
   // 沿用本次启动时的构建标识。并行编译替换文件后仍能按原握手停止本测试实例。
   const service = new Service(root, host)
   let app: ElectronApplication | undefined
@@ -34,11 +35,14 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     assert.deepEqual(errors, [])
   })
   await mkdir(account)
-  assert.ok((await readFile(host)).includes('E0_CODEX_BIN'), '集成测试需要启用替身入口的调试构建')
+  const binary = await readFile(host)
+  assert.ok(binary.includes('E0_CODEX_BIN') && binary.includes('E0_CLAUDE_BRIDGE'),
+    '集成测试需要同时启用两种替身入口的调试构建')
   app = await _electron.launch({ args: ['.'], timeout: 25_000, env: {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: scratch, CODEX_HOME: account, E0_DATA_DIR: root,
     E0_CODEX_BIN: resolve('../e0d/tests/fixtures/codex.cjs'),
+    E0_CLAUDE_BRIDGE: resolve('../e0d/tests/fixtures/claude.cjs'), E0_CLAUDE_LOG: claude,
     E0_FIXTURE_MODULE: resolve('tests/fixtures/workspace.cjs'), E0_FIXTURE_LOG: transcript,
   } })
   const page = await app.firstWindow()
@@ -66,6 +70,11 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     assert.fail('未等到提交结果 ' + JSON.stringify(info) + '，' + latest.messages.at(-1)?.text)
   }
 
+  return { app, page, side, dialog, chat, read, send, settled, transcript, claude }
+}
+
+test('离线工作区通过原生工具建项、答疑、决定、调整授权、暂停和恢复', { timeout: 90_000 }, async t => {
+  const { app, page, side, dialog, chat, read, send, settled, transcript } = await launch(t)
   await button(side, '成员与配置').click()
   assert.equal(await page.locator('.member-list .member').count(), 8)
   await page.locator('.member').filter({ hasText: '工程师' }).first().click()
@@ -295,4 +304,89 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(network[0], false)
   assert.ok(network.includes(true), '扩大授权后的下一回合须使用新权限')
   assert.equal(network.at(-1), false)
+})
+
+test('Electron 选择 Claude 后使用该模型与档位执行，原生默认和切回 Codex 不串用', { timeout: 60_000 }, async t => {
+  const { page, side, dialog, read, send, settled, claude } = await launch(t)
+  const model = dialog.getByLabel('模型', { exact: true })
+  const effort = dialog.getByLabel('思考深度', { exact: true })
+  const save = async () => {
+    await button(dialog, '保存').click()
+    await dialog.waitFor({ state: 'hidden' })
+    await button(side, '沟通').click()
+    return (await read()).model
+  }
+  const settings = async () => {
+    await button(side, '成员与配置').click()
+    await button(page, '模型与思考深度').click()
+  }
+  await settings()
+  await button(dialog, 'Claude').click()
+  await dialog.getByText(/已登录 · Claude/).waitFor()
+  assert.deepEqual(await model.locator('option').allTextContents(), [
+    '自动选型', 'Claude 测试模型 · claude-fixture', '原生默认模型 · claude-unlisted',
+  ])
+  await model.selectOption('claude-fixture')
+  assert.deepEqual(await effort.locator('option').allTextContents(), ['低 · low', '中 · medium', '高 · high'])
+  await effort.selectOption('medium')
+  assert.deepEqual(await save(), { provider: 'claude', model: 'claude-fixture', effort: 'medium', rev: 2 })
+  await send('核对模型切换')
+  const first = await settled('')
+  assert.equal(first.messages.at(-1)?.text, 'Claude 已接手')
+  assert.equal(first.messages.at(-1)?.member_id, 'co-1')
+
+  await settings()
+  await model.selectOption('claude-unlisted')
+  await dialog.getByText('由官方客户端选择').waitFor()
+  assert.deepEqual(await effort.locator('option').allTextContents(), ['原生默认 · default'])
+  assert.deepEqual(await save(), { provider: 'claude', model: 'claude-unlisted', effort: 'default', rev: 3 })
+  await send('核对原生默认')
+  assert.equal((await settled('')).messages.at(-1)?.text, 'Claude 已接手')
+  const runs = (await readFile(claude, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    .filter(r => r.op === 'run')
+  assert.deepEqual(runs.map(r => [r.model, r.effort]), [
+    ['claude-fixture', 'medium'], ['claude-unlisted', 'default'],
+  ])
+  assert.ok(runs.every(r => r.tools.length > 0), '两个档位均提供协作工具')
+
+  await send('真实落盘')
+  const delivery = await settled('', snapshot => snapshot.artifacts.length > 0)
+  const artifact = delivery.artifacts[0]
+  assert.equal(artifact.name, '核对结果')
+  assert.ok(artifact.file && artifact.hash)
+  assert.equal(artifact.trace, undefined)
+  assert.equal('path' in artifact, false)
+  await button(side, '交付成果').click()
+  await button(page, '查看核对结果的证据').click()
+  await dialog.getByText(artifact.hash).waitFor()
+  await dialog.getByText('提交成果').waitFor()
+  await dialog.locator('.artifact-action summary').filter({ hasText: '退出码 0' }).click()
+  await dialog.getByText('写入并回读 result.txt').waitFor()
+  await dialog.getByText('核对通过', { exact: true }).waitFor()
+  await button(dialog, '查看原消息').click()
+  const origin = page.locator('.msg.located').filter({ hasText: '真实落盘' })
+  await origin.waitFor()
+  await button(origin, '回复').click()
+  await page.locator('.quote-bar').getByText(artifact.task_id).waitFor()
+  await send('补充核对原条件')
+  const result = await settled('')
+  const extra = result.messages.find(m => m.text === '补充核对原条件')!
+  assert.equal(extra.reply_to, delivery.tasks.find(t => t.id === artifact.task_id)?.message_id)
+  assert.notEqual(extra.task_id, artifact.task_id)
+  const old = result.tasks.find(t => t.id === artifact.task_id)!
+  assert.equal(old.status, '已完成')
+  assert.equal(old.rev, delivery.tasks.find(t => t.id === artifact.task_id)?.rev)
+  const last = (await readFile(claude, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    .filter(r => r.op === 'run').at(-1)
+  assert.ok(last.prompt.includes('关联工作 ' + artifact.task_id))
+
+  await settings()
+  await button(dialog, 'Codex').click()
+  await model.selectOption('test')
+  await effort.selectOption('low')
+  assert.deepEqual(await save(), { provider: 'codex', model: 'test', effort: 'low', rev: 4 })
+  await send('检查切回后的答复')
+  const after = await settled('')
+  assert.equal(after.messages.at(-1)?.author, 'core')
+  assert.notEqual(after.messages.at(-1)?.text, 'Claude 已接手')
 })

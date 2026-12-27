@@ -103,6 +103,7 @@ const symbols: Record<string, IconName> = {
 const tones = new Map<string, string>([
   ['已收件', 'act'], ['有结果', 'act'], ['已验证', 'ok'], ['已保存', 'ok'],
   ['已交给模型', 'act'], ['已有分析结果', 'ok'], ['已撤销', 'end'],
+  ['形成候选', 'act'], ['旧版本', 'end'],
 ])
 for (const [name, list] of Object.entries(TONES)) {
   list.split(' ').forEach(state => tones.set(state, name))

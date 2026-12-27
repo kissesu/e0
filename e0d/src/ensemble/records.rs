@@ -29,6 +29,7 @@ WITH visible(kind,id,at,task_id,author,text,details) AS (
       AND json_extract(e.data,'$.item.type') IN ('commandExecution','fileChange','mcpToolCall','webSearch','dynamicToolCall','tool_use','tool_result')
       AND (e.member_id=?2 OR (instr(lower(e.data),'notes.md')=0 AND instr(e.data,'/drafts/')=0))
       AND lower(coalesce(json_extract(e.data,'$.item.tool'),json_extract(e.data,'$.item.name'),'')) NOT LIKE 'e0%'
+      AND lower(coalesce(json_extract(e.data,'$.item.tool'),json_extract(e.data,'$.item.name'),'')) NOT GLOB 'mcp__e0*'
       AND lower(coalesce(json_extract(e.data,'$.item.server'),'')) NOT LIKE 'e0%'
 )";
 

@@ -118,12 +118,34 @@ pub fn digest(path: &Path) -> Result<String> {
 }
 
 pub fn artifact(db: &Connection, root: &Path, job: &str, path: &str, name: &str) -> Result<String> {
+    artifact_replacing(db, root, job, path, name, "")
+}
+
+pub fn artifact_replacing(
+    db: &Connection,
+    root: &Path,
+    job: &str,
+    path: &str,
+    name: &str,
+    previous: &str,
+) -> Result<String> {
     let t = one(
         db,
         "SELECT t.id,t.group_id,t.project_id,t.worktree,j.member_id FROM jobs j JOIN tasks t ON t.id=j.task_id WHERE j.id=?",
         [job],
     )?;
     check(root, &t)?;
+    let task = field(&t, "id");
+    let prior: String = if previous.is_empty() {
+        db.query_row("SELECT coalesce((SELECT id FROM artifacts WHERE task_id=? AND name=? ORDER BY created_at DESC,rowid DESC LIMIT 1),'')",params![task,name],|r|r.get(0))?
+    } else {
+        db.query_row(
+            "SELECT id FROM artifacts WHERE task_id=? AND id=?",
+            params![task, previous],
+            |r| r.get(0),
+        )
+        .context("被替代的成果不属于本任务")?
+    };
     let dir = candidate(root, &t).canonicalize()?;
     let file = dir.join(path);
     managed(&dir, &file)?;
@@ -149,9 +171,7 @@ pub fn artifact(db: &Connection, root: &Path, job: &str, path: &str, name: &str)
     fs::create_dir(&dest)?;
     let saved = dest.join(file.file_name().context("缺少成果名称")?);
     temp.persist_noclobber(&saved)?;
-    let task = field(&t, "id");
     let member = field(&t, "member_id");
-    let prior:String=db.query_row("SELECT coalesce((SELECT id FROM artifacts WHERE task_id=? AND name=? ORDER BY created_at DESC,rowid DESC LIMIT 1),'')",params![task,name],|r|r.get(0))?;
     db.execute("INSERT INTO artifacts(id,project_id,task_id,member_id,name,path,hash,created_at,status,supersedes)
         VALUES(?,?,?,?,?,?,?,?,'形成候选',?)",params![key,field(&t,"project_id"),task,member,name,saved.to_string_lossy(),hash,now(),prior])?;
     event(
@@ -455,17 +475,19 @@ fn approval(db: &Connection, root: &Path, t: &Value, hash: &str) -> Result<Optio
             return Ok(None);
         }
     }
-    let mut receipts=db.prepare(
-        "SELECT EXISTS(SELECT 1 FROM events WHERE id=?1 AND task_id=?2 AND member_id=?3 AND attempt_id=?4
-        AND kind='receipt' AND seq>?5 AND seq<?6 AND json_extract(data,'$.stage')='completed'
-        AND ((json_extract(data,'$.item.type')='commandExecution' AND json_extract(data,'$.item.exitCode')=0)
-        OR (json_extract(data,'$.item.type') IN ('webSearch','mcpToolCall')
-            AND json_extract(data,'$.item.status')='completed' AND json_extract(data,'$.item.error') IS NULL)))")?;
+    let mut receipts = db.prepare(
+        "SELECT data FROM events WHERE id=?1 AND task_id=?2 AND member_id=?3 AND attempt_id=?4
+        AND kind='receipt' AND seq>?5 AND seq<?6",
+    )?;
     for item in report["receipts"].as_array().into_iter().flatten() {
         let id = item.as_str().unwrap_or_else(|| field(item, "id"));
-        if receipts.query_row(params![id, key, verifier, attempt, start, seq], |r| {
-            r.get::<_, bool>(0)
-        })? {
+        if let Some(data) = receipts
+            .query_row(params![id, key, verifier, attempt, start, seq], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            && crate::ensemble::receipt_success(&parsed(&data))
+        {
             return Ok(Some(author));
         }
     }

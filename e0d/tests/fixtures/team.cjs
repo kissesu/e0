@@ -40,7 +40,7 @@ module.exports = {
     }
     if(input.includes('E0_SILENT')){complete('E0_SILENT');return true}
     if(input.startsWith('接手所委派')){
-      if(fs.existsSync(path.join(draft,'NOTES.md')))throw Error('研究者读到了其他成员笔记')
+      if(fs.existsSync(path.join(draft,'NOTES.md')) && fs.readFileSync(path.join(draft,'NOTES.md'),'utf8')!=='独立研究笔记')throw Error('研究者读到了其他成员笔记')
       fs.writeFileSync(path.join(draft,'NOTES.md'),'独立研究笔记')
       complete('研究者独立答复');return true
     }

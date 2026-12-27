@@ -341,7 +341,9 @@ impl Runtime {
     pub fn remove_member(&self, group: &str, member: &str) -> Result<()> {
         let sessions = self
             .store
-            .read(|db| query(db, "SELECT * FROM sessions WHERE member_id=?", [member]))?;
+            .read(|db| query(db, "SELECT provider,session_id FROM sessions WHERE member_id=?1
+                UNION SELECT provider,session_id FROM attempts WHERE member_id=?1 AND ephemeral=0 AND session_id<>'' AND
+                    EXISTS(SELECT 1 FROM events WHERE attempt_id=attempts.id AND kind='session')", [member]))?;
         for s in &sessions {
             let home = self
                 .store
@@ -351,7 +353,11 @@ impl Runtime {
                 .join(group)
                 .join(member);
             if home.exists() {
-                native::delete(&home, field(s, "session_id"))?;
+                match field(s, "provider") {
+                    "claude" => crate::claude::delete(&home, field(s, "session_id"))?,
+                    "codex" => native::delete(&home, field(s, "session_id"))?,
+                    _ => anyhow::bail!("未识别的会话宿主"),
+                }
             }
         }
         let mut removed = vec![];
@@ -359,6 +365,11 @@ impl Runtime {
             self.store
                 .root
                 .join("native/codex")
+                .join(group)
+                .join(member),
+            self.store
+                .root
+                .join("native/claude")
                 .join(group)
                 .join(member),
             self.store.root.join("notes").join(group).join(member),
@@ -452,13 +463,28 @@ impl Runtime {
                     .map(PathBuf::from),
             );
         }
-        let (prompt,tools,session,media)=self.store.write(|db|{
+        let (prompt,tools,session,media,signature,transition)=self.store.write(|db|{
             ensure!(queue::current(db,job,attempt)?,"任务已变更");
             let mut tools=ensemble::tools(db,member)?;
             if j["discussion"]==true||kind=="watch"{
                 tools.retain(|op|matches!(field(op,"name"),"e0_record_search"|"e0_record_read"));
             }
-            let session=if ephemeral{None}else{query(db,"SELECT * FROM sessions WHERE member_id=? AND provider=?",params![member,provider])?.pop()};
+            let signature=sha(serde_json::to_vec(&tools.iter().map(|op|(&op["name"],&op["inputSchema"])).collect::<Vec<_>>())?);
+            let mut session=query(db,"SELECT s.*,
+                (SELECT json_extract(e.data,'$.tool_schema') FROM events e WHERE e.kind='session' AND e.member_id=s.member_id AND json_extract(e.data,'$.session')=s.session_id ORDER BY e.seq DESC LIMIT 1) AS tool_schema,
+                EXISTS(SELECT 1 FROM events e WHERE e.kind='session.missing' AND e.member_id=s.member_id AND json_extract(e.data,'$.session')=s.session_id) AS missing
+                FROM sessions s WHERE s.member_id=? AND s.provider=?",params![member,provider])?.pop();
+            let mut transition=Value::Null;
+            if let Some(ref mut s)=session{
+                if ephemeral{
+                    s["session_id"]=Value::Null;s["compact"]=json!(0)
+                }else if s["missing"]==1||(provider=="codex"&&s["tool_schema"]!=signature){
+                    let reason=if s["missing"]==1{"原生会话已不存在"}else{"新版协作工具接口需要重新注册"};
+                    transition=json!({"previous":s["session_id"],"reason":reason});
+                    s["session_id"]=Value::Null;
+                    s["compact"]=json!(0)
+                }
+            }
             let config=ensemble::context(db,job)?;
             let materials=if kind=="delegate"{
                 let raw:String=db.query_row("SELECT materials FROM handoffs WHERE target_job=? LIMIT 1",[job],|r|r.get(0)).optional()?.unwrap_or_default();
@@ -471,6 +497,12 @@ impl Runtime {
                 }
             }
             let mut prompt=format!("{config}\n\n当前任务 {task}（修订 {}）。你处理的工作目录是 {}，本人草稿区为 {}。",j["rev"],folder.display(),draft.display());
+            if !transition.is_null(){
+                let prior=query(db,"SELECT id,source,goal_rev,progress FROM tasks WHERE group_id=? AND project_id=? AND provider=?
+                  AND EXISTS(SELECT 1 FROM attempts WHERE task_id=tasks.id AND member_id=? AND state='delivered') ORDER BY updated_at DESC LIMIT 12",
+                  params![group,field(j,"project_id"),provider,member])?;
+                prompt.push_str(&format!("\n已由同一身份接续，{}。以下仅为已交付工作的索引，先查原记录再判断。\n{}",field(&transition,"reason"),json!(prior)));
+            }
             if !ephemeral {prompt.push_str("草稿区中的 NOTES.md 供本人跨任务保留工作笔记，其他草稿在任务结束时清空。");}
             if kind=="human" && !self.plan.as_os_str().is_empty() && field(j,"prompt").contains("方案"){
                 prompt.push_str(&format!("\n人类原方案位于 {}，仅在相关委托范围内读取。",self.plan.display()));
@@ -509,14 +541,14 @@ impl Runtime {
                         if kind!="human"&&kind!="delegate"{prompt.push_str(&format!("\n人类原话\n{}",field(m,"text")));}
                     }
                 }
-                if (session.is_none()||ephemeral)&&kind=="human"{
-                    let history=query(db,"SELECT id,role,member_id,text FROM messages WHERE project_id=? AND seq<(SELECT seq FROM messages WHERE id=?) ORDER BY seq DESC LIMIT 12",params![field(j,"project_id"),source])?;
+                if (session.is_none()||ephemeral||!transition.is_null())&&kind=="human"{
+                    let history=query(db,"SELECT m.id,m.role,m.member_id,m.text FROM messages m JOIN tasks t ON t.id=m.task_id WHERE m.project_id=? AND m.seq<(SELECT seq FROM messages WHERE id=?) AND t.provider=? ORDER BY m.seq DESC LIMIT 12",params![field(j,"project_id"),source,provider])?;
                     if !history.is_empty(){prompt.push_str(&format!("\n需要时用 e0_record_read 核对。近期已提交消息，从新到旧\n{}",json!(history)));}
                 }
             }
             if !media.is_empty(){prompt.push_str(&format!("\n媒体原件已保存。仅支持的图片随输入提交，音视频只提供元数据。\n{}",json!(media)));}
             prompt.push_str(&format!("\n本次输入\n{}",field(j,"prompt")));
-            Ok((prompt,tools,session,media))
+            Ok((prompt,tools,session,media,signature,transition))
         })?;
         let mut images = vec![];
         let mut ids = vec![];
@@ -560,6 +592,10 @@ impl Runtime {
         // 原生增量可能恰在凭据中间断开，先拼出完整段落再脱敏。尾段随提交后的正式答复送达。
         let mut line = String::new();
         let emit = |mut data: Value| {
+            if data["kind"] == "session" {
+                data["tool_schema"] = json!(signature);
+                data["transition"] = transition.clone();
+            }
             if data["kind"] == "delta" {
                 if cancel.load(Ordering::Acquire) {
                     return Ok(());
@@ -594,7 +630,11 @@ impl Runtime {
             self.notify();
             Ok(answer)
         };
-        let outcome = native::run(req, cancel.clone(), emit, call)?;
+        let outcome = match provider {
+            "codex" => native::run(req, cancel.clone(), emit, call)?,
+            "claude" => crate::claude::run(req, cancel.clone(), emit, call)?,
+            _ => anyhow::bail!("宿主不可用"),
+        };
         let ready = self.store.write(|db| {
             let current = queue::returned(db, job, attempt, &outcome.text)?;
             if current
@@ -629,6 +669,7 @@ impl Runtime {
             }
             return Ok(());
         }
+        data["provider"] = json!(provider);
         data["job_id"] = json!(job);
         data["attempt_id"] = json!(attempt);
         let ephemeral = j["ephemeral"] == 1;
@@ -644,9 +685,12 @@ impl Runtime {
                     let session=required(&data,"session")?;
                     db.execute("UPDATE attempts SET session_id=? WHERE id=?",params![session,attempt])?;
                     if !ephemeral{
+                        if data["transition"].is_object(){
+                            event(db,"session.rebuilt",task,member,json!({"provider":provider,"attempt_id":attempt,"session":session,"previous":data["transition"]["previous"],"reason":data["transition"]["reason"]}))?;
+                        }
                         db.execute("INSERT INTO sessions(member_id,provider,session_id,identity,updated_at)
                             SELECT member_id,provider,session_id,identity,? FROM attempts WHERE id=?
-                            ON CONFLICT(member_id,provider) DO UPDATE SET session_id=excluded.session_id,identity=excluded.identity,updated_at=excluded.updated_at",
+                            ON CONFLICT(member_id,provider) DO UPDATE SET compact=CASE WHEN sessions.session_id<>excluded.session_id THEN 0 ELSE sessions.compact END,session_id=excluded.session_id,identity=excluded.identity,updated_at=excluded.updated_at",
                             params![now(),attempt])?;
                     }
                 }
@@ -741,6 +785,17 @@ impl Runtime {
             }
             let state:String=db.query_row("SELECT state FROM attempts WHERE id=?",[attempt],|r|r.get(0))?;
             let code:String=db.query_row("SELECT json_extract(data,'$.code') FROM events WHERE attempt_id=? AND kind='failed' ORDER BY seq DESC LIMIT 1",[attempt],|r|r.get(0)).optional()?.unwrap_or_default();
+            if code=="session_missing"&&state=="prepared"&&j["ephemeral"]==0{
+                let provider=field(j,"provider");
+                let missing:String=db.query_row("SELECT session_id FROM sessions WHERE member_id=? AND provider=?",params![member,provider],|r|r.get(0))?;
+                let first:bool=db.query_row("SELECT NOT EXISTS(SELECT 1 FROM events WHERE kind='session.missing' AND member_id=? AND json_extract(data,'$.session')=?)",params![member,missing],|r|r.get(0))?;
+                if first{
+                    db.execute("UPDATE attempts SET state='unissued',ended_at=? WHERE id=?",params![now(),attempt])?;
+                    db.execute("UPDATE jobs SET state='queued',retry_at=NULL WHERE id=?",[job])?;
+                    event(db,"session.missing",task,member,json!({"provider":provider,"attempt_id":attempt,"session":missing,"reason":reason}))?;
+                    return Ok(())
+                }
+            }
             if matches!(code.as_str(),"turn_unknown"|"dispatch_unknown")||code.is_empty()&&matches!(state.as_str(),"accepted"|"sent"){
                 return queue::unknown(db,job,&format!("回合失联，结果未知。{reason}"))
             }

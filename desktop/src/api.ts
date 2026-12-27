@@ -153,6 +153,54 @@ export interface Artifact {
   evidence?: string
   message_id?: string
   file?: boolean
+  member_id?: string
+  supersedes?: string
+  trace?: ArtifactEntry[]
+}
+
+export interface ArtifactEntry {
+  id: string
+  kind: 'result.submitted' | 'result.correction' | 'repair.submitted' | 'verification.submitted' | 'verification.unavailable'
+  created_at: number
+  member_id: string
+  attempt_id?: string
+  rev?: number
+  goal_rev?: number
+  text?: string
+  evidence?: string
+  category?: string
+  corrects?: string
+  correction?: string
+  previous_artifact?: string
+  result?: string
+  reason?: string
+  trigger?: string
+  trigger_project_id?: string
+  cause_type?: string
+  diagnosis?: string
+  failure_case?: string
+  regression_case?: string
+  method?: string
+  expected?: string
+  observed?: string
+  failure_observed?: string
+  regression_observed?: string
+  scope?: string
+  gaps?: string
+  stale?: boolean
+  verdict?: string
+  receipts?: {
+    id: string
+    action_id?: string
+    kind: 'commandExecution' | 'mcpToolCall' | 'webSearch' | 'fileChange'
+    input?: string
+    output?: string
+    directory?: string
+    exit_code?: number
+    rejected?: boolean
+    failure_case?: boolean
+    regression_case?: boolean
+  }[]
 }
 
 export interface Notice {
@@ -173,12 +221,14 @@ export interface ModelChoice {
 export interface Catalogue {
   provider: Provider
   account: string
-  error?: string
+  available?: boolean
+  error?: string | null
   models: {
     id: string
     name: string
+    default?: boolean
     efforts: { id: string; label: string; description: string }[]
-    default_effort?: string
+    default_effort?: string | null
   }[]
 }
 
@@ -258,7 +308,9 @@ export interface Navigate {
 }
 
 export interface WorkspaceAPI {
-  read(params: { project_id?: string; before?: number; query?: string; message_id?: string }): Promise<View>
+  read(params: {
+    project_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
+  }): Promise<View>
   subscribe(listener: (event: Event) => void): () => void
   onNavigate(listener: (to: Navigate) => void): () => void
   stage(file: Attachment): Promise<Media>

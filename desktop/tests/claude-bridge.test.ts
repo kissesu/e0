@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { test, type TestContext } from 'node:test'
+
+type Row=Record<string,any>
+const cli=resolve('tests/fixtures/claude-code.cjs')
+const bridge=resolve('runtime/claude.mjs')
+const electron=resolve('node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
+const tools=[{name:'e0_record_read',description:'查阅记录原文',inputSchema:{type:'object',properties:{record:{type:'string'}},required:['record'],additionalProperties:false}}]
+
+function fixture(t:TestContext){
+  const root=realpathSync(mkdtempSync('/tmp/e0-claude-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const db=join(root,'db'),home=join(db,'core','co-1'),cwd=join(db,'work'),review=join(db,'review')
+  for(const p of [home,cwd,review])mkdirSync(p,{recursive:true})
+  writeFileSync(join(root,'.fixture'),'')
+  symlinkSync(home,join(cwd,'link'))
+  const log=join(root,'requests.jsonl')
+  const req={op:'run',home,cli,cwd,tools,network:false,allow_overage:false,
+    writable_roots:[],readable_roots:[review],deny_roots:[db],ephemeral:false,
+    model:'opus',effort:'low',prompt:'读取记录',images:[],identity:null,session:null,compact:false}
+  async function invoke(mode='normal',overrides:Row={},entry=bridge){
+    writeFileSync(log,'')
+    const events:Row[]=[]
+    const records=():Row[]=>readFileSync(log,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line))
+    const host=entry===bridge||!existsSync(electron)?process.execPath:electron
+    const child=spawn(host,[entry],{cwd:home,env:{
+      HOME:root,PATH:process.env.PATH,E0_CLAUDE_TEST_HOME:root,E0_CLAUDE_CASE:mode,
+      ELECTRON_RUN_AS_NODE:'1',ANTHROPIC_API_KEY:'fixture-key',CLAUDE_CODE_OAUTH_TOKEN:'fixture-login'
+    }})
+    const timer=setTimeout(()=>child.kill('SIGKILL'),12000)
+    const send=(row:Row)=>child.stdin.write(JSON.stringify(row)+'\n')
+    let err='',earlyInput=false
+    child.stderr.on('data',c=>{err+=c.toString()})
+    const done=new Promise(resolve=>child.once('close',resolve))
+    const stream=createInterface({input:child.stdout})
+    send({...req,...overrides})
+    for await(const line of stream){
+      const event=JSON.parse(line)
+      events.push(event)
+      if(event.kind==='session'){
+        earlyInput=records().some(row=>row.input)
+        send({op:mode==='before'?'interrupt':'dispatch'})
+      }
+      if(event.kind==='accepted'&&mode==='wait')send({op:'interrupt'})
+      if(event.kind==='call')send({op:'reply',id:event.id,ok:true,value:{text:'已取回'}})
+    }
+    const code=await done
+    clearTimeout(timer)
+    assert.equal(code,0,'桥接进程未正常退出')
+    assert.equal(err,'','桥接程序不得把原生错误输出到管道外')
+    assert.equal(earlyInput,false,'派发前已向模型发出输入')
+    assert.doesNotMatch(JSON.stringify(events),/account@fixture|org-fixture|独立测试组织|fixture-key|fixture-login|不记录插件私有位置/)
+    const rows=records()
+    const last=events.at(-1)!
+    return {events,last,rows,argv:rows.find(r=>r.argv)?.argv as string[],init:rows.find(r=>r.initialize)?.initialize}
+  }
+  return {root,db,home,cwd,review,invoke}
+}
+
+test('Claude 目录核对登录方式，保留模型原值和原生思考档位',async t=>{
+  const {invoke}=fixture(t)
+  const {last,rows}=await invoke('normal',{op:'catalog'})
+  assert.equal(last.kind,'catalog')
+  assert.equal(last.account.logged_in,true)
+  assert.match(last.account.identity,/^[0-9a-f]{64}$/)
+  assert.equal(last.account.plan,'team')
+  assert.deepEqual(last.models.map((m:Row)=>[m.id,m.default]),[['default',true],['opus',false]])
+  assert.deepEqual(last.models[0].efforts.map((e:Row)=>e.id),['default'])
+  assert.deepEqual(last.models[1].efforts.map((e:Row)=>e.id),['default','low','medium','high','xhigh','max'])
+  assert(!rows.some(r=>r.input))
+  for(const mode of ['offline','api']){
+    const response=await invoke(mode,{op:'catalog'})
+    assert.equal(response.last.account.logged_in,false)
+    assert.deepEqual(response.last.models,[])
+    assert.equal(response.rows.length,0)
+  }
+})
+
+test('未核对身份、模型、权限或协作来源前，Claude 不能触达模型输入',async t=>{
+  const {invoke,home}=fixture(t)
+  const cases:[string,Row,string][]=[
+    ['wrongIdentity',{},'account_changed'],['wrongBilling',{},'account_changed'],
+    ['normal',{identity:'过期身份'},'account_changed'],['offline',{},'not_logged_in'],
+    ['noDefault',{model:''},'model_unavailable'],['normal',{effort:''},'model_unavailable'],
+    ['normal',{effort:'ultra'},'model_unavailable'],['wrongToolSource',{},'sandbox'],['deferred',{},'sandbox'],
+    ['normal',{writable_roots:[home]},'sandbox'],['before',{},'interrupted']
+  ]
+  for(const [mode,options,code] of cases){
+    const {last,rows}=await invoke(mode,options)
+    assert.equal(last.code,code,mode)
+    assert(!rows.some(r=>r.input),mode)
+  }
+  const failed=await invoke('badSettings')
+  assert.equal(failed.last.kind,'failed')
+  assert(!failed.rows.some(r=>r.input))
+})
+
+test('Claude 真实 SDK 往返协作工具，核对只读共享区、沙箱、原生回执和用量',async t=>{
+  const {invoke,cwd,db,home,review}=fixture(t)
+  const file=join(cwd,'a.png')
+  writeFileSync(file,Buffer.from('89504e470d0a1a0a','hex'))
+  const {events,last,argv,rows,init}=await invoke('tools',{images:[file]})
+  assert.equal(last.kind,'result')
+  assert.deepEqual(events.slice(0,3).map(row=>row.kind),['identity','session','accepted'])
+  assert.equal(events[2].images,1)
+  assert.deepEqual(events[2].tools,['Bash','Edit','Agent','WebSearch'])
+  assert.deepEqual(events[2].agents,['general-purpose'])
+  assert.deepEqual(events[2].skills,['原生技能'])
+  assert.deepEqual(events[2].plugins,['原生插件'])
+  assert.equal(events[2].mcp_servers[0].name,'本机服务')
+  assert.equal(rows.find(r=>r.argv)?.projectRules,undefined)
+  assert(argv.includes('--model=opus')&&argv.includes('--effort=low')&&argv.includes('--permission-prompts=none'))
+  assert(argv.includes('--add-dir='+cwd)&&!argv.includes('--add-dir='+review))
+  assert(!argv.some(arg=>/^--(?:tools|allowedTools|disallowedTools|max-turns|strict-mcp-config|setting-sources|project-config-root)/.test(arg)))
+  assert.equal(init.skills,undefined)
+  assert.equal(init.hooks.PreToolUse[0].onFailure,'block')
+  assert.equal(init.settings.autoMemoryDirectory,join(home,'memory'))
+  const {sandbox,permissions}=init.settings
+  assert.equal(sandbox.enabled,true)
+  assert.equal(sandbox.failIfUnavailable,true)
+  assert.equal(sandbox.allowUnsandboxedCommands,false)
+  assert.equal(permissions.blockReadsOutsideWorkingDirectories,true)
+  assert.equal(permissions.blockWritesOutsideWorkingDirectories,true)
+  assert(sandbox.filesystem.denyRead.includes(db))
+  assert(sandbox.filesystem.denyWrite.includes(review))
+  assert.deepEqual(sandbox.filesystem.allowWrite,[cwd])
+  assert.deepEqual(sandbox.network.deniedDomains,['*'])
+  assert.deepEqual(rows.find(r=>r.tools)?.tools,['e0_record_read'])
+  assert.equal(rows.find(r=>r.input)?.input.message.content[1].source.media_type,'image/png')
+  assert.deepEqual(events.filter(r=>r.kind==='call'),[{kind:'call',id:'e0-op',name:'e0_record_read',args:{record:'one'}}])
+  assert.equal(rows.find(r=>r.operation)?.operation.content[0].text,JSON.stringify({text:'已取回'}))
+  const decision=(id:string)=>rows.find(r=>r.id===id)?.response.hookSpecificOutput.permissionDecision
+  for(const id of ['web','readonly','linked','unsandboxed','rejected'])assert.equal(decision(id),'deny',id)
+  assert.equal(decision('read'),'allow')
+  const completed=(id:string)=>events.filter(e=>e.action===id&&e.stage==='completed')
+  assert.equal(completed('cmd-1').length,1)
+  const item=completed('cmd-1')[0].item
+  assert.equal(item.type,'commandExecution')
+  assert.equal(item.cwd,cwd)
+  assert(item.executedCommand.startsWith("cd -- '"+cwd+"'"))
+  assert.equal(item.tool_use_id,'cmd-1')
+  assert.equal(item.parent_tool_use_id,'agent-one')
+  assert.equal(item.status,'completed')
+  assert.equal(item.isError,false)
+  assert.equal(item.success,true)
+  assert.equal(item.exitCode,null)
+  assert.equal(item.aggregatedOutput,'示例输出')
+  for(const id of ['cmd-2','empty','running','cmd-failed','readonly'])assert.equal(completed(id)[0].item.success,false,id)
+  assert.equal(completed('edit')[0].item.changes[0].diff,'+ 一行')
+  assert.equal(events.filter(e=>e.kind==='compacted').length,1)
+  assert.equal(events.filter(e=>e.kind==='usage').length,1)
+  assert.equal(last.usage.delta.totalTokens,34)
+  assert.equal(last.usage.delta.cachedInputTokens,5)
+  assert(events.every(e=>!e.session||e.session===last.session))
+})
+
+test('Claude 用相同目录续接，只删除该成员登记的会话和对应子代理',async t=>{
+  const {root,home,invoke}=fixture(t)
+  const {session,identity}= (await invoke()).last
+  const ledger=join(home,session+'.json')
+  const transcript=JSON.parse(readFileSync(ledger,'utf8')).transcript
+  const children=transcript.slice(0,-6)
+  assert(existsSync(transcript)&&existsSync(children))
+  const second=await invoke('normal',{session,identity})
+  assert(second.argv.includes('--resume='+session))
+  assert.equal(second.last.session,session)
+  assert.equal(second.last.text,'续接成功')
+  const other=await invoke()
+  const separate=JSON.parse(readFileSync(join(home,other.last.session+'.json'),'utf8')).transcript
+  for(const op of ['delete','run']){
+    const wrong=await invoke('normal',{op,session,home:join(root,'other')})
+    assert.equal(wrong.last.code,'resume_failed')
+    assert(existsSync(transcript))
+  }
+  const deleted=await invoke('normal',{op:'delete',session})
+  assert.deepEqual(deleted.last,{kind:'deleted',session})
+  assert(!existsSync(ledger)&&!existsSync(transcript)&&!existsSync(children))
+  const retry=await invoke('normal',{op:'delete',session})
+  assert.deepEqual(retry.last,deleted.last)
+  assert(existsSync(separate))
+})
+
+test('启动钩子缺席也能按本成员定位，只有身份与会话缺失均确认才可重建',async t=>{
+  const {home,invoke}=fixture(t)
+  const {session,identity}=(await invoke('noSessionHook')).last
+  const ledger=join(home,session+'.json')
+  const state=JSON.parse(readFileSync(ledger,'utf8'))
+  const {transcript}=state
+  assert(existsSync(transcript))
+  delete state.transcript
+  writeFileSync(ledger,JSON.stringify(state))
+  const resumed=await invoke('noSessionHook',{session,identity})
+  assert.equal(resumed.last.session,session)
+  assert.equal(resumed.last.text,'续接成功')
+  rmSync(transcript)
+  const incomplete=await invoke('normal',{session,identity})
+  assert.equal(incomplete.last.code,'resume_failed')
+  assert(!incomplete.rows.some(r=>r.input))
+  rmSync(transcript.slice(0,-6),{recursive:true})
+  const wrong=await invoke('wrongIdentity',{session,identity})
+  assert.equal(wrong.last.code,'account_changed')
+  const missing=await invoke('normal',{session,identity})
+  assert.equal(missing.last.code,'session_missing')
+  assert(!missing.events.some(r=>r.kind==='session'))
+  assert(!missing.rows.some(r=>r.input))
+  const stale=await invoke('normal',{op:'delete',session})
+  assert.equal(stale.last.kind,'deleted')
+})
+
+test('Claude 未确认模型和回合、停止或额度不足时不交付，保留已发生的用量',async t=>{
+  const {invoke}=fixture(t)
+  for(const [mode,code] of [['wait','interrupted'],['quota','quota'],['overage','quota'],
+    ['wrongModel','model_unavailable'],['wrongEffort','model_unavailable'],['failure','native_error']]){
+    const {last,events,rows}=await invoke(mode,{ephemeral:true})
+    assert.equal(last.code,code,mode)
+    assert(!events.some(e=>e.kind==='result'))
+    if(mode==='wait'){
+      assert(rows.some(r=>r.interrupt))
+      assert(events.some(e=>e.kind==='usage'))
+    }
+  }
+  const allowed=await invoke('overage',{allow_overage:true,ephemeral:true})
+  assert.equal(allowed.last.kind,'result')
+})
+
+test('签名包使用的独立桥可由 Electron 内置 Node 加载，不附带原生客户端',async t=>{
+  const {root,home,invoke}=fixture(t)
+  const dir=join(root,'runtime')
+  execFileSync(process.execPath,['scripts/bridge.mjs',dir],{stdio:'pipe'})
+  assert.deepEqual(readdirSync(dir).sort(),['LICENSES','claude.mjs'])
+  const run=await invoke('tools',{ephemeral:true,model:'',effort:'default'},join(dir,'claude.mjs'))
+  assert.equal(run.last.kind,'result')
+  assert(run.argv.includes('--model=default'))
+  assert(!run.argv.some(x=>x.startsWith('--effort')))
+  assert(run.argv.includes('--no-session-persistence'))
+  assert(run.events.some(e=>e.kind==='call'))
+  assert(!existsSync(join(home,run.last.session+'.json')))
+  assert(!existsSync(join(root,'.claude','projects')))
+})

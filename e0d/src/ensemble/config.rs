@@ -159,6 +159,13 @@ pub(super) fn ensure_default(
 ) -> Result<()> {
     let p = path(root, group, member)?;
     if p.symlink_metadata().is_ok() {
+        if group == CORE
+            && !member.is_empty()
+            && let Ok(Some(text)) = read_file(&p)
+            && verify(&text).is_ok()
+        {
+            refresh_abilities(db, root, member, &text)?;
+        }
         return Ok(());
     }
     let text = default_text(db, group, member)?;
@@ -166,6 +173,51 @@ pub(super) fn ensure_default(
     file.write_all(text.as_bytes())?;
     file.as_file().sync_all()?;
     file.persist_noclobber(&p)?;
+    Ok(())
+}
+
+// 更新能力时只动旧版自动生成的行。人工修改、其他三段和已冻结的任务均保留原文。
+fn refresh_abilities(db: &Connection, root: &Path, member: &str, text: &str) -> Result<()> {
+    const RETIRED: [&str; 4] = [
+        "- 为目标范围内的新发现另开可独立推进的下游任务。说明期望结果与理由。",
+        "- 提交完成声明和可核对依据，自动送交检查。文件成果同时提供相对路径与名称。",
+        "- 指出影响当前结论的反例，请原成员按证据继续处理。",
+        "- 按当前被复核的候选提交独立复测记录，标明支持、矛盾或未知。",
+    ];
+    let section = |heading: &str| {
+        text.split_inclusive('\n')
+            .take_while(|line| line.trim() != heading)
+            .map(str::len)
+            .sum::<usize>()
+    };
+    let start = section("## 能力");
+    let end = section("## 职责");
+    let lines = &text[start..end];
+    if !lines.lines().any(|line| RETIRED.contains(&line.trim())) {
+        return Ok(());
+    }
+    let role: String = db.query_row("SELECT role FROM members WHERE id=?", [member], |r| {
+        r.get(0)
+    })?;
+    let generated = catalog::capabilities(CORE, &role);
+    let mut updated = text[..start].to_owned();
+    let mut inserted = false;
+    for line in lines.split_inclusive('\n') {
+        if RETIRED.contains(&line.trim()) || generated.lines().any(|current| current == line.trim())
+        {
+            if !inserted {
+                updated.push_str(&generated);
+                updated.push('\n');
+                inserted = true;
+            }
+        } else {
+            updated.push_str(line);
+        }
+    }
+    updated.push_str(&text[end..]);
+    if verify(&updated).is_ok() {
+        persist_config(db, root, member, &hash(text), &updated, "host", "")?;
+    }
     Ok(())
 }
 

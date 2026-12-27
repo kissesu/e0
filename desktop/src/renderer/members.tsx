@@ -6,40 +6,67 @@ import {
 } from './common'
 import { Chip, Icon } from './icons'
 
-const providers: Record<string, string> = { codex: 'Codex' }
+const providers: Record<Provider, string> = { codex: 'Codex', claude: 'Claude' }
+
+function nativeEffort(model: Catalogue['models'][number], preferred?: string) {
+  return model.efforts.find(e => e.id === preferred)?.id
+    ?? model.efforts.find(e => e.id === model.default_effort)?.id
+    ?? (model.efforts.length === 1 ? model.efforts[0].id : '')
+}
+
+function defaults(source: Catalogue, rev: number): ModelChoice | undefined {
+  const model = source.models.find(m => m.id === '') ?? source.models.find(m => m.default)
+    ?? (source.models.length === 1 ? source.models[0] : undefined)
+  if (!model) return
+  const effort = nativeEffort(model, source.provider === 'codex' && !model.id ? 'low' : undefined)
+  return { provider: source.provider, model: model.id, effort, rev }
+}
 
 function ModelSettings({ initial, close }: { initial: ModelChoice; close: () => void }) {
   const { refresh, report } = useWorkspace()
-  const [choice, setChoice] = useState(initial)
+  const [provider, setProvider] = useState(initial.provider)
+  const [choices, setChoices] = useState<Partial<Record<Provider, ModelChoice>>>({ [initial.provider]: initial })
   const [catalogue, setCatalogue] = useState<Catalogue>()
   const [fetchId, setFetchId] = useState(0)
   const [issue, setIssue] = useState('')
-  const { busy, run, error } = useSubmit()
+  const { busy, run, error, setError } = useSubmit()
   useEffect(() => {
     let live = true
     setCatalogue(undefined)
     setIssue('')
-    window.e0.models(choice.provider)
-      .then(c => { if (live) { setCatalogue(c); setIssue(c.error || '') } })
+    window.e0.models(provider)
+      .then(c => {
+        if (!live) return
+        if (c.provider !== provider) throw new Error('模型目录与所选宿主不一致')
+        setCatalogue(c)
+        setIssue(c.error || (c.available === false ? providers[provider] + ' 当前不可用'
+          : !c.models.length ? '当前宿主没有返回可用模型' : ''))
+      })
       .catch(err => { if (live) setIssue(explain(err)) })
     return () => { live = false }
-  }, [choice.provider, fetchId])
+  }, [provider, fetchId])
 
-  const source = catalogue?.provider === choice.provider ? catalogue : undefined
-  const model = source?.models.find(m => m.id === choice.model)
-  const effort = model?.efforts.find(level => level.id === choice.effort)
+  const source = catalogue?.provider === provider ? catalogue : undefined
+  const preset = source && defaults(source, initial.rev)
+  const choice = choices[provider] ?? preset
+  const model = source?.models.find(m => m.id === choice?.model)
+  const effort = model?.efforts.find(level => level.id === choice?.effort)
   const modelLabel = (id: string, name?: string) =>
     !id ? '自动选型' : !name || id === name ? id : name + ' · ' + id
-  const mismatch = source && !issue && (!model || !effort)
-    ? model ? '当前模型不再支持已选思考选项' : '已选模型当前不可用' : ''
+  const mismatch = source && choice && (!model || !effort)
+    ? !model ? '已选模型当前不可用' : !model.efforts.length ? '当前模型没有返回可用的思考选项'
+      : choice.effort ? '当前模型不再支持已选思考选项' : '' : ''
+  const setChoice = (next: ModelChoice) => {
+    setError('')
+    setChoices(current => ({ ...current, [provider]: next }))
+  }
   const setModel = (value: string) => {
     const next = source?.models.find(m => m.id === value)
     if (!next) return
-    const kept = next.efforts.some(level => level.id === choice.effort)
-    setChoice({ ...choice, model: value, effort: kept ? choice.effort :
-      next.default_effort ?? next.efforts[0]?.id ?? '' })
+    setChoice({ provider, model: value, effort: nativeEffort(next, choice?.effort), rev: initial.rev })
   }
   const save = () => run(async () => {
+    if (!choice || !model || !effort || issue) return
     await window.e0.setModel(choice)
     close()
     refresh().catch(report)
@@ -48,35 +75,39 @@ function ModelSettings({ initial, close }: { initial: ModelChoice; close: () => 
   return <Dialog title="模型与思考深度" icon="layers" className="model-settings" onClose={close}
     hint="核心群成员共用此设置，下一项工作生效。"
     footer={<>
-      {source?.models.some(m => !m.id && m.efforts.some(e => e.id === 'low')) &&
-        <button className="lnk left" onClick={() => setChoice({ ...choice, model: '', effort: 'low' })}>恢复默认</button>}
+      {preset && preset.effort && !issue &&
+        <button className="lnk left" disabled={busy} onClick={() => setChoice(preset)}>恢复默认</button>}
       <button className="btn" onClick={close}>取消</button>
-      <button className="btn pri" disabled={busy || !model || !effort} onClick={save}>保存</button>
+      <button className="btn pri" disabled={busy || !model || !effort || !!issue} onClick={save}>保存</button>
     </>}>
     <div className="provider">
-      <div className="seg2">{available.map(provider =>
-        <button key={provider} className={choice.provider === provider ? 'on' : ''}
+      <div className="seg2">{available.map(id =>
+        <button key={id} className={provider === id ? 'on' : ''} aria-pressed={provider === id} disabled={busy}
           onClick={() => {
-            if (choice.provider === provider) return
-            setChoice(provider === initial.provider ? initial : { ...choice, provider, model: '', effort: 'low' })
-          }}>{providers[provider]}</button>)}
+            setError('')
+            setProvider(id)
+          }}>{providers[id]}</button>)}
       </div>
-      <span>{source?.account}</span>
-      <button className="icb" aria-label="刷新模型目录" onClick={() => setFetchId(fetchId + 1)}>
+      <span role="status">{source?.account ?? (issue ? '' : '正在查询')}</span>
+      <button className="icb" aria-label="刷新模型目录" disabled={busy}
+        onClick={() => { setError(''); setFetchId(fetchId + 1) }}>
         <Icon name="refresh" size={15}/></button>
     </div>
     <label className="field">模型
-      <select className="input" aria-label="模型" value={choice.model} onChange={e => setModel(e.target.value)}
-        disabled={!source?.models.length}>
-        {!model && <option value={choice.model} disabled>{modelLabel(choice.model)}</option>}
+      <select className="input" aria-label="模型" value={choice?.model ?? ''} onChange={e => setModel(e.target.value)}
+        disabled={busy || !!issue || !source?.models.length}>
+        {!model && <option value={choice?.model ?? ''} disabled>{choice ? modelLabel(choice.model) : '选择模型'}</option>}
         {source?.models.map(m => <option key={m.id} value={m.id}>{modelLabel(m.id, m.name)}</option>)}
       </select>
     </label>
     <label className="field">思考深度
-      <select className="input" aria-label="思考深度" value={choice.effort} disabled={!model?.efforts.length}
-        onChange={e => setChoice({ ...choice, effort: e.target.value })}>
-        {!effort && <option value={choice.effort} disabled>{choice.effort}</option>}
-        {model?.efforts.map(e => <option key={e.id} value={e.id}>{e.label} · {e.id}</option>)}
+      <select className="input" aria-label="思考深度" value={choice?.effort ?? ''}
+        disabled={busy || !!issue || !model?.efforts.length}
+        onChange={e => choice && setChoice({ ...choice, effort: e.target.value })}>
+        {!effort && <option value={choice?.effort || ''} disabled>{choice?.effort || '选择思考深度'}</option>}
+        {model?.efforts.map(e => <option key={e.id} value={e.id}>
+          {e.label && e.label !== e.id ? e.label : '原生选项'} · {e.id}
+        </option>)}
       </select>
     </label>
     {effort?.description && <p className="effort-desc">{effort.description}</p>}
@@ -171,7 +202,7 @@ function Editor({ id, name, edits, update }: {
 export function Members() {
   const { view, route, chat } = useWorkspace()
   const [id, setId] = useState(route.item ?? '')
-  const [settings, setSettings] = useState(false)
+  const [settings, setSettings] = useState<ModelChoice>()
   const [edits, setEdits] = useState(new Map<string, Edit>())
   const member = view.members.find(m => m.id === id)
   const work = view.tasks.filter(t => actions.has(t.status) && (!id || t.member_id === id))
@@ -184,14 +215,14 @@ export function Members() {
       核心群<span className="sep"/>{view.members.filter(m => m.status !== '已停用').length} 名成员
       <span className="sep"/>{assigned.length} 名工作中
     </>}>
-      <button className="btn" onClick={() => setSettings(true)} title="模型与思考深度">
+      <button className="btn" onClick={() => setSettings(view.model)} title="模型与思考深度">
         <Icon name="layers" size={15}/><span>{providers[view.model.provider]} · {view.model.model || '自动选型'} · {view.model.effort}</span>
         <Icon name="down" size={13}/>
       </button>
     </Heading>
     <div className="page-scroll member-grid">
       <div className="col">
-        <Panel title="核心群" icon="users" extra={<button className="lnk" onClick={() => setSettings(true)}>
+        <Panel title="核心群" icon="users" extra={<button className="lnk" onClick={() => setSettings(view.model)}>
           模型与思考深度<Icon name="right" size={12}/></button>}>
           <div className="member-list">
             <button className={'member' + (!id ? ' selected' : '')} onClick={() => setId('')} aria-pressed={!id}>
@@ -227,6 +258,6 @@ export function Members() {
         </Panel>
       </div>
     </div>
-    {settings && <ModelSettings initial={view.model} close={() => setSettings(false)}/>}
+    {settings && <ModelSettings initial={settings} close={() => setSettings(undefined)}/>}
   </>
 }

@@ -337,3 +337,112 @@ fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
     assert_eq!(v["notices"], json!([]));
     Ok(())
 }
+
+#[test]
+fn artifact_history_is_scoped_and_only_requested_native_evidence_is_projected() -> Result<()> {
+    let (_tmp, store) = setup()?;
+    let (message, correction, result, output_hash) = store.write(|db| {
+        let sent = ingress::send(db, &json!({"text":"按原条件验收","request_id":"origin"}))?;
+        let task = field(&sent,"task_id");
+        for (id, prior, at, status) in [("old","",1,"需要修正"), ("new","old",2,"已验证")] {
+            db.execute("INSERT INTO artifacts(id,project_id,task_id,member_id,name,path,hash,created_at,status,supersedes)
+                VALUES(?,'',?,'en-1','验收记录','不应发送的绝对路径',?,?,?,?)",params![id,task,sha(id),at,status,prior])?;
+        }
+        event(db,"receipt",task,"en-1",json!({"stage":"completed","attempt_id":"producer",
+            "item":{"type":"commandExecution","command":"不应发送的另一份成果命令"}}))?;
+        event(db,"result.submitted",task,"en-1",json!({"text":"另一份声明","attempt_id":"producer"}))?;
+        event(db,"receipt",task,"en-1",json!({"stage":"completed","attempt_id":"producer",
+            "item":{"type":"mcpToolCall","server":"materials","tool":"filter",
+            "arguments":{"apiKey":"不应发送的密钥","filter":"筛选材料"},"result":{"answer":"找到反例"}}}))?;
+        let issue = event(db,"result.submitted",task,"en-1",json!({"text":"原声明","artifact":"old","attempt_id":"producer"}))?;
+        let rejected=event(db,"receipt",task,"ve-1",json!({"attempt_id":"first","stage":"completed",
+            "item":{"type":"commandExecution","command":"run-tests","exitCode":1,"aggregatedOutput":"缺少条件"}}))?;
+        event(db,"verification.submitted",task,"ve-1",json!({
+            "candidate":{"id":"old"},"stale":true,"method":"过时的方法","verdict":"unknown",
+            "attempt_id":"first","rejected_receipts":[{"id":rejected}]
+        }))?;
+        let correction = event(db,"result.correction",task,"ch-3",json!({
+            "text":"原条件缺失","artifact":"old","corrects":issue,"trigger":sent["message_id"],
+            "category":"team_error","evidence":"反例仍失败","private":"不应发送的私有上下文"
+        }))?;
+        let result = event(db,"result.submitted",task,"en-1",json!({"artifact":"new","repair":{"correction":correction}}))?;
+        event(db,"repair.submitted",task,"en-1",json!({
+            "text":"修复声明","artifact":"new","result":result,"previous_artifact":"old",
+            "correction":correction,"cause_type":"implementation","failure_case":"空值","regression_case":"非空值",
+            "diagnosis":"处理空值时提前退出","rev":3,"goal_rev":2
+        }))?;
+        let mut refs=Vec::new();
+        for (attempt,member,kind,late,stage) in [
+            ("other","ve-1","commandExecution",false,"completed"),
+            ("verify","co-1","commandExecution",false,"completed"),
+            ("verify","ve-1","reasoning",false,"completed"),
+            ("verify","ve-1","commandExecution",true,"completed"),
+            ("verify","ve-1","commandExecution",false,"started"),
+            ("verify","ve-1","mcpToolCall",false,"completed"),
+        ] {
+            let id=event(db,"receipt",task,member,json!({"stage":stage,"attempt_id":attempt,
+                "late":late,"item":{"type":kind,"tool":"mcp__e0_record_read","result":"不应发送的调用",
+                "command":"不应发送的命令"}}))?;
+            refs.push(json!({"id":id}));
+        }
+        let output = format!("原例通过\n{}\n回归通过","测试样本".repeat(7000));
+        let id=event(db,"receipt",task,"ve-1",json!({
+            "attempt_id":"verify","action":"run","stage":"completed","session":"不应发送的会话",
+            "item":{"type":"commandExecution","command":"run-tests","exitCode":0,
+                "cwd":"本次复测","aggregatedOutput":output}
+        }))?;
+        refs.push(json!({"id":id}));
+        event(db,"receipt",task,"ve-1",json!({
+            "attempt_id":"verify","stage":"completed","item":{"type":"commandExecution","command":"不应发送的未关联命令"}
+        }))?;
+        event(db,"verification.submitted",task,"ve-1",json!({
+            "attempt_id":"verify","artifact":"new","correction":correction,"failure_observed":"原例通过",
+            "regression_observed":"回归通过","method":"重跑","expected":"成功","observed":"成功",
+            "scope":"本机","gaps":"尚无其他平台","verdict":"supported","stale":false,"receipts":refs,
+            "failure_receipts":[id],"regression_receipts":[id]
+        }))?;
+        Ok((sent["message_id"].clone(),correction,result,sha(&output)))
+    })?;
+    let summary = inspect(&store, json!({}))?;
+    assert!(summary["artifacts"][0]["trace"].is_null());
+    assert_eq!(summary["artifacts"][0]["supersedes"], "old");
+    let detail = inspect(&store, json!({"artifact_id":"new"}))?;
+    assert!(detail["artifacts"][1]["trace"].is_null());
+    assert!(!detail.to_string().contains("不应发送"));
+    let trace = &detail["artifacts"][0]["trace"];
+    assert_eq!(trace.as_array().unwrap().len(), 3);
+    assert_eq!(trace[0]["id"], correction);
+    assert_eq!(trace[0]["trigger"], message);
+    assert_eq!(trace[0]["trigger_project_id"], "");
+    assert_eq!(trace[1]["result"], result);
+    assert_eq!(trace[1]["goal_rev"], 2);
+    assert_eq!(trace[2]["verdict"], "supported");
+    assert_eq!(trace[2]["regression_observed"], "回归通过");
+    assert_eq!(trace[2]["receipts"].as_array().unwrap().len(), 1);
+    let receipt = &trace[2]["receipts"][0];
+    assert_eq!(receipt["exit_code"], 0);
+    assert_eq!(receipt["input"], "run-tests");
+    assert_eq!(receipt["failure_case"], true);
+    assert_eq!(receipt["regression_case"], true);
+    assert!(field(receipt, "output").contains(&output_hash));
+    assert!(field(receipt, "output").starts_with("原例通过"));
+    assert!(field(receipt, "output").ends_with("回归通过"));
+    let old = inspect(&store, json!({"artifact_id":"old"}))?;
+    let source = &old["artifacts"][1]["trace"][0]["receipts"];
+    assert_eq!(source.as_array().unwrap().len(), 1);
+    assert!(field(&source[0], "input").contains("筛选材料"));
+    assert!(field(&source[0], "output").contains("找到反例"));
+    assert!(!old.to_string().contains("不应发送"));
+    assert_eq!(old["artifacts"][1]["trace"][1]["stale"], true);
+    assert_eq!(
+        old["artifacts"][1]["trace"][1]["receipts"][0]["rejected"],
+        true
+    );
+    assert_eq!(
+        old["artifacts"][1]["trace"][1]["receipts"][0]["exit_code"],
+        1
+    );
+    assert!(!old.to_string().contains("修复声明"));
+    assert!(inspect(&store, json!({"artifact_id":"missing"})).is_err());
+    Ok(())
+}

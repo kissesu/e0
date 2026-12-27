@@ -21,6 +21,23 @@ const item = /^\s*(?:[-+*]|(\d{1,9})[.)])\s+(.+)$/
 const heading = /^#{1,6}\s+(.+)$/
 const fence = /^\s*\x60{3}/
 
+function cells(line: string) {
+  const parts = line.trim().split(/(?<!\\)\|/)
+  if (!parts[0]) parts.shift()
+  if (!parts.at(-1)) parts.pop()
+  return parts.map(part => part.trim().replace(/\\\|/g, '|'))
+}
+
+function tableHeader(line: string, separator?: string) {
+  if (!separator?.includes('|') || !line.includes('|')) return
+  const markers = cells(separator)
+  if (!markers.length || !markers.every(value => /^:?-+:?$/.test(value))) return
+  const header = cells(line)
+  if (header.length !== markers.length) return
+  const align = markers.map(value => !value.endsWith(':') ? 'left' : value.startsWith(':') ? 'center' : 'right')
+  return { header, align }
+}
+
 export const Body = memo(function Body({ text, understanding }: { text: string; understanding?: boolean }) {
   const lines = text.split(/\r?\n/)
   const blocks: ReactNode[] = []
@@ -42,6 +59,26 @@ export const Body = memo(function Body({ text, understanding }: { text: string; 
       blocks.push(<strong className="body-heading" key={start}>{inline(label)}</strong>)
       continue
     }
+    const table = tableHeader(line, lines[i])
+    if (table) {
+      i++
+      const rows = []
+      while (i < lines.length && lines[i].includes('|') && !fence.test(lines[i]) && !title(lines[i])) {
+        const values = cells(lines[i])
+        if (!values.length || values.length > table.header.length) break
+        rows.push(<tr key={i}>{values.map((value, j) =>
+          <td key={j} className={table.align[j]}>{inline(value)}</td>)}</tr>)
+        i++
+      }
+      blocks.push(<div key={start} className="body-table">
+        <table className="tbl">
+          <thead><tr>{table.header.map((value, j) =>
+            <th key={j} scope="col" className={table.align[j]}>{inline(value)}</th>)}</tr></thead>
+          <tbody>{rows}</tbody>
+        </table>
+      </div>)
+      continue
+    }
     const first = line.match(item)
     if (first) {
       const numbered = first[1] != null
@@ -57,7 +94,8 @@ export const Body = memo(function Body({ text, understanding }: { text: string; 
         : <ul key={start}>{entries}</ul>)
       continue
     }
-    while (i < lines.length && lines[i].trim() && !title(lines[i]) && !item.test(lines[i]) && !fence.test(lines[i])) i++
+    while (i < lines.length && lines[i].trim() && !title(lines[i]) && !item.test(lines[i])
+      && !fence.test(lines[i]) && !tableHeader(lines[i], lines[i + 1])) i++
     blocks.push(<div key={start}>{inline(lines.slice(start, i).join('\n'))}</div>)
   }
   return <div className="body-text">{blocks}</div>

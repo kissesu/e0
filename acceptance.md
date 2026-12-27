@@ -93,3 +93,27 @@
 | 持续跟进 | 第 1、5、6 项。真实前台关闭，休眠按跨期模拟。个人原库为空的分支用隔离库验证 |
 | 故障恢复 | 第 1、5 项。事务边界和代理进程故障分别测，已发送未确认的操作保留未知 |
 | 资源释放 | 第 2 至 5 项。真实 Git 工作树、草稿、会话清理。临时群在第三步核对 |
+
+## 第二步　完成一项真实交付
+
+### 7　Claude、真实执行与纠错
+
+在独立数据目录运行签名包内的 `Contents/Resources/e0d serve --data "$root"`。下文的 RPC 通过 `"$bin" rpc 方法名 --data "$root"`，标准输入为 JSON。实际交付使用 Codex 0.180.0、Claude Code 2.1.352、官方 Agent SDK 0.3.352，全程选择 low，未扩充写入范围、联网或付费超额。原生测试会话已删除。隔离业务记录继续用于第三步按原事件观测。
+
+| 核对项 | 命令和结果 |
+|---|---|
+| 真实执行 | `models.list`、`model.set`、`message.send`。真实起点 M-e92c2492e68c4528，任务 T-d9c77144f8554462。从新库用 `SELECT seq,hash,prev_hash FROM events ORDER BY seq LIMIT 8` 取得建群和七次入群事件，另存一份去掉第 4 条。协调者建项目 PRJ-5ecd18d11d0c41e6，Codex 执行工具并提交 A-48ee8b25375544a5，检查者从独立会话核对。宿主记录 MCP 请求和输出，首次 Node 运行失败和后来实跑均可查 |
+| 跨宿主复核 | 切到 Sonnet 后，第一次并行核对处于较早基线，命令报缺文件，未记成成功。合入后 `shutdown` 再 `serve`，Claude 续用同一会话 fbe9dcec 开头，正确回答了上一轮随机校验词。回执 106 的 Bash 输出为“连续 8 / 正常码=0 / 缺口 4 / 缺口码=1”。SDK 在该命令的原生退出码字段返回空，保留空，码值来自命令自报并经下述独立复跑交叉核对 |
+| 定向停止 | 两端收到 `accepted` 后各对目标运行 `work.control` 的 stop。T-6bd17f0c82c94e85 和 T-e03e82b4b25b4839 均收到中断，状态 stopped，尝试 interrupted，旧成果未改变 |
+| 换号和删除 | `cd e0d && cargo test --test host --locked --offline live_different_identity_blocks_new_turn -- --ignored --exact --nocapture` 通过。在临时库模拟不符的历史身份，对比两个真实登录，两边均返回 account_changed，模型派发为 0。未真的退出或改用另一个账号。Codex 三个持久线程各用 `thread/delete` 删除，Claude 已有会话经同包 Electron 启动桥接程序，以派发前中断核对续用，再用 SDK `deleteSession` 删除。核对登记 UUID，Claude 文件 1 → 0，Codex 文件残留 0 |
+| 真实权限 | 通过包内桥接程序临时会话运行一次 Bash，合成候选文件读取成功，草稿文件落盘，写共享目录和读拒绝目录均报 Operation not permitted。未用任何个人文件测试拒绝 |
+| 纠错修复 | 把第 3 条的 hash 和第 4 条的 prev_hash 同时移除，旧版误判“连续 8”。M-3fbe1064a7a94ae0 触发纠正 EV-842c6eab488a4159。原任务修订 2 交付 A-42bc69afb02e4d60，指出缺失字段互相相等造成误判，旧版保留“需要修正”。验证者首次摘录无法对上回执，事件 232 保持未知。再次提交时逐字匹配真实输出，事件 247、248 记录通过和关闭。原失败例、正常例和旧缺口例分别得到“缺口 4”退出 1、“连续 8”退出 0、“缺口 4”退出 1 |
+| 独立复跑 | 通过 `artifact.open` 核对原件，用 `node --permission --allow-fs-read="$file" --allow-fs-read="$input" "$file" "$input"` 分别复跑两版各三次。仅双字段缺失的原失败例由 0 变 1。已检查并留存交付的[离线核对工具](desktop/scripts/audit.mjs)，`shasum -a 256 desktop/scripts/audit.mjs` 为 18d2866d484c211aefd03feb999ec711ca661b8aeca0705611f220e9d43609f7。只检查相邻序号和摘要衔接，不判断来源真伪 |
+| 影响与复发 | `cargo test --test repair --test ensemble --offline` 另用替身验证传播、相同内容的后继候选、改名、旧证明、后续复发。真实本机 awk 的错误版恢复 1 新增 0，修复版恢复 1 新增 1，涉及的两个下游任务重开，无关任务保持原修订。真实双宿主交付时还没有引用旧成果的下游，传播属于隔离测试证据 |
+| 思考与工具 | 真实目录返回 Codex 默认模型 7 档、Claude 原生默认和 5 档，实际派发选低档。Claude init 报告模型 claude-sonnet-5-5，本次实际 effort 未返回。离线逐档核对请求、工具、MCP、定向中断和缺失会话。新增原生协作工具需要在新建 Codex 线程时注册，仅接口变化的成员建立有记录的接续，原生账号身份保持核对 |
+
+用量按 `events.kind='usage'` 的 `usage.delta.totalTokens` 求和。Codex 7 次完成，共 936,513，其中缓存读取 844,935。中断的第 8 次无用量回执。Claude 两次完成共 164,037，缓存读取 124,599，中断的第 3 次回报 0。另一次临时沙箱授权测试 44,859，缓存读取 21,059。均为客户端统计，不能据此推算订阅账单。未用付费超额做实测。
+
+**构建与安装。** 暂存树单独导出后 `cargo clippy --all-targets --locked --offline -- -D warnings` 无警告，`cargo test --locked --offline --quiet` 75 项通过，3 项真实测试默认跳过。首次桌面回归暴露窄窗表格测试未触发滚动，修正列宽后重新导出，`npm run check && npm run build && npm test` 共 28 项通过。 [真实答复与画板并排](evidence/compare/W2-delivery.png) · [选择 Claude](evidence/workspace/claude.png) · [交付列表](evidence/workspace/verified.png) · [修复证据](evidence/workspace/repair.png)。
+
+`cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs` 通过。旧版创建到期提醒后关闭，新版跨期续接，重放同号请求并二次启动，收件和提醒均为 1，模型受理 0。实际升级前正常退出前台，旧版 `e0d shutdown` 后等待套接字和实例文件退出，安装并核对签名，通过 `/usr/bin/open` 重新启动。原库前 35 条提交的末尾摘要不变，10 条消息和 7 名成员在，原模型保持，双宿主登录可用。实际换版时在途和排队均为零。

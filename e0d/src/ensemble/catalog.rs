@@ -6,7 +6,6 @@ pub(super) enum Audience {
     Everyone,
     Producers,
     Coordinator,
-    Reviewers,
     Verifier,
 }
 
@@ -16,7 +15,6 @@ impl Audience {
             Self::Everyone => matches!(role, "co" | "re" | "en" | "ch" | "ve"),
             Self::Producers => matches!(role, "co" | "re" | "en"),
             Self::Coordinator => role == "co",
-            Self::Reviewers => matches!(role, "ve" | "ch"),
             Self::Verifier => role == "ve",
         }
     }
@@ -116,21 +114,26 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"member":text,"status":{"type":"string","enum":["paused","active","disabled"]},"reason":text}));
         op(Coordinator,false,"e0_task_delegate","把本项工作交给本群研究者或工程师。说明预期结果与依据。由接手者直接答复，你无需复述。",&["member","text"],
             json!({"member":text,"text":text,"materials":strings}));
-        op(Producers,false,"e0_task_create","为目标范围内的新发现另开可独立推进的下游任务。说明期望结果与理由。",&["title","reason"],
-            json!({"title":text,"reason":text,"member":text}));
+        op(Producers,false,"e0_task_create","为新发现另开任务。若使用上游结论，dependencies 填所依赖的任务号。",&["title","reason"],
+            json!({"title":text,"reason":text,"member":text,"dependencies":strings}));
         op(Producers,false,"e0_task_reopen","用反例或纠正重开本群同项目中已结束的任务。",&["task","reason"],
             json!({"task":text,"reason":text}));
         op(Producers,false,"e0_plan_submit","提交行动计划或修订及其依据，自动送给对应检查者。",&["text"],
             json!({"text":text,"reason":text}));
-        op(Producers,false,"e0_result_submit","提交完成声明和可核对依据，自动送交检查。文件成果同时提供相对路径与名称。",&["text","evidence"],
-            json!({"text":text,"evidence":text,"path":text,"name":text,"unresolved":text}));
+        let repair = fields(&["correction","cause_type","diagnosis","failure_case","regression_case"],json!({
+            "correction":text,"cause_type":{"type":"string","enum":["understanding","plan","implementation","environment","evaluation"]},
+            "diagnosis":text,"failure_case":text,"regression_case":text
+        }));
+        op(Producers,false,"e0_result_submit","提交完成声明与依据，文件成果提供相对路径和名称。修复时用 repair 指明纠正号、根因、原失败条件和应保持的反向用例，自动交给检查者和独立验证者。",&["text","evidence"],
+            json!({"text":text,"evidence":text,"path":text,"name":text,"unresolved":text,"repair":repair}));
         op(Producers,false,"e0_check_request","将中途判断或草案送给本人的检查者，收到反馈后继续。",&["text"],json!({"text":text}));
         op(Producers,false,"e0_verify_request","请求独立复核具体候选及预期，收到复核反馈后继续。",&["text"],
             json!({"text":text,"member":text,"artifact":text}));
-        op(Reviewers,false,"e0_correction","指出影响当前结论的反例，请原成员按证据继续处理。",&["text","evidence"],
-            json!({"text":text,"evidence":text}));
-        op(Verifier,false,"e0_verification_submit","按当前被复核的候选提交独立复测记录，标明支持、矛盾或未知。",&["method","expected","observed","scope","gaps","verdict"],
-            json!({"method":text,"expected":text,"observed":text,"scope":text,"gaps":text,"verdict":{"type":"string","enum":["supported","contradicted","unknown"]}}));
+        op(Everyone,false,"e0_correction","指出原结论与反例。区分团队误判、澄清和新需求。可指定原任务、结论记录、成果、触发消息、受影响任务和同类前次纠正号。已交付的误判会重开原任务。",&["text","evidence"],
+            json!({"text":text,"evidence":text,"task":text,"artifact":text,"corrects":text,"trigger":text,
+                "category":{"type":"string","enum":["team_error","clarification","new_requirement"]},"previous":text,"affected_tasks":strings}));
+        op(Verifier,false,"e0_verification_submit","提交独立复测，区分支持、矛盾和未知。修复复测需分别摘录原失败条件和反向用例的真实输出，填入 failure_observed 和 regression_observed。",&["method","expected","observed","scope","gaps","verdict"],
+            json!({"method":text,"expected":text,"observed":text,"scope":text,"gaps":text,"failure_observed":text,"regression_observed":text,"verdict":{"type":"string","enum":["supported","contradicted","unknown"]}}));
         op(Coordinator,true,"e0_project_create","人类提出长期工作时建立项目。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],
             json!({"name":text,"goal":text}));
         op(Producers,false,"e0_project_understanding","记录对当前项目目标的理解，区分事实、假设与待确认问题。",&["text"],
@@ -151,12 +154,10 @@ pub(super) fn catalog() -> &'static [Operation] {
 pub(super) fn capabilities(group: &str, role: &str) -> String {
     let mut lines = Vec::new();
     for operation in catalog() {
-        if role.is_empty() {
-            if !matches!(operation.audience, Audience::Everyone) || !operation.allows(group, "co") {
-                continue;
-            }
-        } else if matches!(operation.audience, Audience::Everyone) || !operation.allows(group, role)
-        {
+        // 各角色独立提出纠正，即使只承担检查工作的成员也保留其纠正能力说明。
+        let shared =
+            matches!(operation.audience, Audience::Everyone) && operation.name != "e0_correction";
+        if shared != role.is_empty() || !operation.allows(group, if shared { "co" } else { role }) {
             continue;
         }
         lines.push(format!("- {}", operation.description));

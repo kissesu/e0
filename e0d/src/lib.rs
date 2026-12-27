@@ -5,6 +5,7 @@ pub mod db;
 pub mod follow;
 pub mod ingress;
 pub mod native;
+pub mod claude;
 pub mod environment;
 pub mod ensemble;
 pub mod ipc;

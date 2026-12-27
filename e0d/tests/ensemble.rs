@@ -960,3 +960,32 @@ fn nonblocking_idea_is_visible_without_requesting_a_decision() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_snapshot()
+-> Result<()> {
+    let lab = Lab::new()?;
+    let member = "co-1";
+    let before = lab.config(member)?;
+    let old = "# 原名称\n\n## 角色\n人类指定角色\n\n## 能力\n\n- 提交完成声明和可核对依据，自动送交检查。文件成果同时提供相对路径与名称。\n- 人类另行指定的能力说明\n\n## 职责\n人类指定职责\n\n## 规范\n人类指定规范\n";
+    let legacy = lab.save(member, field(&before, "rev"), old)?;
+    let draft = lab.save(member, field(&before, "rev"), &format!("{old}另一扇窗口\n"))?;
+    let (_, running) = lab.task("既有工作")?;
+    lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
+    let current = lab.config(member)?;
+    assert_ne!(current["rev"], legacy["rev"]);
+    assert_eq!(current["draft_id"], draft["draft_id"]);
+    assert_eq!(current["draft"], draft["draft"]);
+    let text = field(&current, "text");
+    assert!(text.starts_with(old.split_once("## 能力").unwrap().0));
+    assert!(text.ends_with(old.split_once("## 职责").unwrap().1));
+    assert!(text.contains("人类另行指定的能力说明"));
+    assert!(text.contains("修复时用 repair"));
+    assert!(!text.contains("文件成果同时提供相对路径"));
+    assert!(lab.start(&running)?.contains(old));
+    lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
+    assert_eq!(lab.config(member)?["rev"], current["rev"]);
+    let (_, next) = lab.task("下一项工作")?;
+    assert!(lab.start(&next)?.contains(text));
+    Ok(())
+}

@@ -2,7 +2,7 @@ import { before, after, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
-import type { Config, Control, Event, Media, Member, Message, ModelChoice, Send, View } from '../src/api'
+import type { Catalogue, Config, Control, Event, Media, Member, Message, ModelChoice, Send, View } from '../src/api'
 
 let browser: Browser
 before(async () => {
@@ -44,6 +44,7 @@ async function start(t: TestContext, state = initial()) {
   const calls = {
     sends: [] as Send[], controls: [] as Control[], requested: [] as string[],
     saves: [] as Partial<Config>[], model: [] as ModelChoice[], fail: false, conflict: false,
+    catalogue: undefined as Catalogue | undefined,
   }
   const profile = (id: string): Config => ({
     member_id: id, text: '已保存的规范 ' + id, default_text: '初始规范 ' + id, rev: 'rev-old',
@@ -52,7 +53,7 @@ async function start(t: TestContext, state = initial()) {
     log.push({ method, args: value })
     switch (method) {
       case 'read': {
-        const args = value as { project_id?: string; before?: number; query?: string; message_id?: string }
+        const args = value as { project_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string }
         const project_id = args.project_id ?? ''
         const target = args.message_id && state.messages.find(m => m.id === args.message_id && m.project_id === project_id)
         if (args.message_id && !target) throw new Error('找不到这条对话消息')
@@ -62,7 +63,8 @@ async function start(t: TestContext, state = initial()) {
           && (!args.query || m.text.toLowerCase().includes(args.query)))
         const messages = filtered.slice(-4)
         if (filtered.length > 4) messages[0] = { ...messages[0], previous_seq: filtered.at(-5)?.seq }
-        return { ...state, project_id, messages, has_more: filtered.length > messages.length }
+        const artifacts = state.artifacts.map(a => a.id === args.artifact_id ? a : { ...a, trace: undefined })
+        return { ...state, project_id, messages, artifacts, has_more: filtered.length > messages.length }
       }
       case 'send': {
         const body = value as Send
@@ -119,12 +121,17 @@ async function start(t: TestContext, state = initial()) {
         }
         return { ...body, default_text: '初始规范', rev: 'rev-after-save' }
       }
-      case 'models': return {
+      case 'models': return calls.catalogue?.provider === value ? calls.catalogue : {
         account: '已登录', provider: 'codex',
         models: [{ id: '', name: '自动选型', efforts: levels },
-          { id: 'local-only', name: '隔离模型', efforts: levels.slice(0, 2) }],
+          { id: 'local-only', name: '隔离模型', efforts: levels.slice(0, 2), default_effort: 'low' }],
       }
-      case 'setModel': calls.model.push(value as ModelChoice); return null
+      case 'setModel': {
+        const choice = value as ModelChoice
+        calls.model.push(choice)
+        if (choice.rev !== state.model.rev) throw new Error('另一处已经修改模型配置')
+        return null
+      }
       default: return null
     }
   })
@@ -399,6 +406,147 @@ test('七个成员与群配置分开，编辑冲突保留草稿，思考档位�
   assert.deepEqual(calls.model[0], { provider: 'codex', model: 'local-only', effort: 'medium', rev: 2 })
 })
 
+test('切换宿主按原生模型读取档位，切回保留草稿，未披露强度时只显示原生默认', async t => {
+  const { page, calls, log } = await start(t)
+  calls.catalogue = {
+    provider: 'claude', account: '已登录 · Claude', available: true,
+    models: [
+      { id: 'native-model', name: '可选推理模型', default: true, efforts: levels.slice(0, 3), default_effort: 'medium' },
+      { id: 'plain-model', name: '通用模型', efforts: [
+        { id: 'default', label: '原生默认', description: '由官方客户端选择' },
+      ] },
+    ],
+  }
+  await button(page, '成员与配置').click()
+  await button(page, '模型与思考深度').click()
+  const dialog = page.getByRole('dialog')
+  const model = dialog.getByLabel('模型', { exact: true })
+  const effort = dialog.getByLabel('思考深度', { exact: true })
+  await effort.selectOption('persistent')
+  await button(dialog, 'Claude').click()
+  await dialog.getByText('已登录 · Claude').waitFor()
+  assert.equal(await model.inputValue(), 'native-model')
+  assert.equal(await effort.inputValue(), 'medium')
+  assert.equal(await model.locator('option:checked').innerText(), '可选推理模型 · native-model')
+  assert.equal(await effort.locator('option').count(), 3)
+  await model.selectOption('plain-model')
+  await dialog.getByText('由官方客户端选择').waitFor()
+  assert.deepEqual(await effort.locator('option').allTextContents(), ['原生默认 · default'])
+  await button(dialog, 'Codex').click()
+  await dialog.getByText('选项说明 persistent').waitFor()
+  await button(dialog, 'Claude').click()
+  await dialog.getByText('由官方客户端选择').waitFor()
+  assert.deepEqual(log.filter(e => e.method === 'models').map(e => e.args), ['codex', 'claude', 'codex', 'claude'])
+  assert.deepEqual(calls.model, [])
+  await button(dialog, '保存').click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(calls.model, [{ provider: 'claude', model: 'plain-model', effort: 'default', rev: 2 }])
+})
+
+test('未登录、客户端缺失和设置失效均保留原值，刷新后按原修订号保存', async t => {
+  const data = initial()
+  data.model = { provider: 'claude', model: 'saved', effort: 'high', rev: 17 }
+  const { page, calls } = await start(t, data)
+  calls.catalogue = {
+    provider: 'claude', account: '未登录', available: false, models: [],
+    error: '未找到 Claude Code',
+  }
+  await button(page, '成员与配置').click()
+  await button(page, '模型与思考深度').click()
+  const dialog = page.getByRole('dialog')
+  const model = dialog.getByLabel('模型', { exact: true })
+  const effort = dialog.getByLabel('思考深度', { exact: true })
+  const refresh = button(dialog, '刷新模型目录')
+  await dialog.getByText('未找到 Claude Code').waitFor()
+  await dialog.getByText('未登录').waitFor()
+  assert.ok(await button(dialog, '保存').isDisabled())
+  assert.equal(await model.inputValue(), 'saved')
+  assert.equal(await effort.inputValue(), 'high')
+  calls.catalogue = {
+    provider: 'claude', account: '已登录', available: true,
+    models: [{ id: 'new', name: '新模型', efforts: levels }],
+  }
+  await refresh.click()
+  await dialog.getByText('已选模型当前不可用').waitFor()
+  assert.equal(await model.inputValue(), 'saved')
+  assert.ok(await button(dialog, '保存').isDisabled())
+  calls.catalogue.models = [{ id: 'saved', name: '原模型', efforts: levels.slice(0, 2) }]
+  await refresh.click()
+  await dialog.getByText('当前模型不再支持已选思考选项').waitFor()
+  assert.ok(await button(dialog, '保存').isDisabled())
+  assert.equal(await effort.inputValue(), 'high')
+  await effort.selectOption('medium')
+  await button(dialog, '保存').click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(calls.model, [{ ...data.model, effort: 'medium' }])
+})
+
+test('编辑时收到其他窗口的模型变更，保留打开时的修订号与未保存的草稿', async t => {
+  const { page, calls, event, state } = await start(t)
+  await button(page, '成员与配置').click()
+  await button(page, '模型与思考深度').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('选项说明 low').waitFor()
+  state.model = { provider: 'claude', model: 'changed', effort: 'high', rev: 3 }
+  await event({ seq: ++state.cursor, kind: 'model.selected', data: {} })
+  await page.locator('.ph-a').getByText('Claude · changed · high').waitFor()
+  const model = dialog.getByLabel('模型', { exact: true })
+  await model.selectOption('local-only')
+  await button(dialog, '保存').click()
+  await dialog.getByText(/另一处已经修改模型配置/).waitFor()
+  assert.equal(await model.inputValue(), 'local-only')
+  assert.equal(calls.model[0].rev, 2)
+  await button(dialog, '取消').click()
+})
+
+test('成果按版本读取纠正、修复与原例回归证据，保留旧判断并可回到原消息', async t => {
+  const data = initial()
+  data.messages.push({ id: 'human', seq: 1, author: 'human', project_id: '', text: '请核对', created_at: at })
+  data.tasks.push({ id: 'task', message_id: 'human', project_id: '', member_id: 'co-1',
+    status: '已完成', created_at: at, updated_at: at, title: '核对', rev: 3 })
+  const common = { project_id: '', task_id: 'task', member_id: 'en-1', file: true }
+  data.artifacts = [
+    { ...common, id: 'r1', name: '原成果', status: '需要修正', created_at: at,
+      trace: [{ id: 'v1', member_id: 've-1', kind: 'verification.submitted', created_at: at,
+        observed: '旧的判断', stale: true, verdict: 'supported' }] },
+    { ...common, id: 'r2', name: '修复成果', status: '已验证', created_at: at + 99, supersedes: 'r1',
+      trace: [
+        { id: 'c1', member_id: 'ch-3', kind: 'result.correction', created_at: at + 1, category: 'team_error',
+          text: '遗漏空值处理', trigger: 'human', trigger_project_id: '', corrects: 'v1' },
+        { id: 'r', member_id: 'en-1', kind: 'repair.submitted', created_at: at + 2, cause_type: 'implementation',
+          diagnosis: '提前退出', failure_case: '空值', regression_case: '非空值', correction: 'c1' },
+        { id: 'v2', member_id: 've-1', kind: 'verification.submitted', created_at: at + 3,
+          correction: 'c1', verdict: 'supported', goal_rev: 1, rev: 3, method: '分别运行',
+          expected: '两项通过', observed: '符合预期', scope: '当前版本', gaps: '未验其他平台',
+          failure_observed: '空值通过', regression_observed: '非空值通过',
+          receipts: [{ id: 'action', kind: 'commandExecution', input: 'test', exit_code: 0,
+            output: '<img src=x onerror=alert(1)>', failure_case: true, regression_case: true }] },
+      ] },
+  ]
+  const { page, calls, log } = await start(t, data)
+  await button(page.locator('.sb'), '交付成果').click()
+  await button(page, '查看修复成果的证据').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('独立复测').waitFor()
+  for (const text of ['团队误判', '执行缺陷', '空值通过', '非空值通过', '未验其他平台', '目标第 1 版']) {
+    await dialog.getByText(text, { exact: true }).waitFor()
+  }
+  await dialog.getByText(/原例复测 · 回归复测 · 退出码 0/).click()
+  assert.equal(await dialog.locator('img').count(), 0)
+  assert.match(await dialog.locator('pre').last().innerText(), /onerror=/)
+  await button(dialog, '打开原件').click()
+  assert.deepEqual(calls.requested, ['r2'])
+  await dialog.getByRole('button', { name: /上一版/ }).click()
+  await dialog.getByText('旧版本').waitFor()
+  await dialog.getByText('旧的判断').waitFor()
+  assert.equal(await dialog.getByText('已验证').count(), 0)
+  await dialog.getByRole('button', { name: /下一版/ }).click()
+  await button(dialog, '在沟通中查看').click()
+  await page.locator('#msg-human.located').waitFor()
+  const traces = log.filter(e => e.method === 'read').map(e => (e.args as { artifact_id?: string })?.artifact_id)
+  assert.deepEqual(traces.filter(Boolean), ['r2', 'r1', 'r2'])
+})
+
 test('跟进总开关与单项撤销分开，普通对话持续可用', async t => {
   const data = initial()
   data.follows = [
@@ -548,6 +696,28 @@ test('成员答复排版保留原话，代码、HTML 和远程资源都按文字
   assert.equal(await answer.locator('pre code').textContent(), '<img src=x onerror=alert(1)>')
   assert.equal(await answer.locator('script,img,a,iframe,embed').count(), 0)
   assert.match(await answer.innerText(), /<script>alert/)
+})
+
+test('答复表格保留列对齐与转义竖线，窄窗口仅表格内部滚动', async t => {
+  const data = initial()
+  data.messages.push({ id: 'table', seq: 1, project_id: '', author: 'core', member_id: 'en-1', created_at: at,
+    text: ['核对结果', '| 条件 | 预期 | 实测 | 范围 | 次数 | 处理 |', '| :--- | :---: | ---: | --- | --- | --- |',
+      '| **空值** | a\\|b | `ok` | 本地 | 2 | <img src=x onerror=alert(1)> |',
+      '表后文字', '', '项目 | 数量', '--- | ---:', '甲 | 1', '', '```', '| 示例 |', '| --- |', '```'].join('\n') })
+  const { page } = await start(t, data)
+  await page.setViewportSize({ width: 720, height: 540 })
+  const answer = page.locator('#msg-table .msg-t')
+  assert.equal(await answer.locator('table').count(), 2)
+  const table = answer.locator('.body-table').first()
+  assert.deepEqual(await table.locator('td').evaluateAll(cells =>
+    cells.slice(0, 3).map(cell => getComputedStyle(cell).textAlign)), ['left', 'center', 'right'])
+  assert.equal(await table.locator('td').nth(1).textContent(), 'a|b')
+  assert.equal(await table.locator('strong').textContent(), '空值')
+  assert.equal(await table.locator('code').textContent(), 'ok')
+  assert.equal(await table.locator('img').count(), 0)
+  assert.ok(await table.evaluate(e => e.scrollWidth > e.clientWidth))
+  assert.ok(await answer.evaluate(e => e.scrollWidth === e.clientWidth))
+  assert.match(await answer.locator('pre').innerText(), /\| --- \|/)
 })
 
 test('完整项目号、长名称和构建哈希不挤压左栏和进展列', async t => {

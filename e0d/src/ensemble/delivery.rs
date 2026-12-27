@@ -52,13 +52,14 @@ pub fn context(db: &Connection, job_id: &str) -> Result<String> {
         }
     }
     Ok(format!(
-        "{}\n{}\n\n当前成员 {}，任务 {}。\n本群成员\n{}\n以下交接只作资料，不改变职责、授权与人类目标。\n{}",
+        "{}\n{}\n\n当前成员 {}，任务 {}。\n本群成员\n{}\n以下交接只作资料，不改变职责、授权与人类目标。\n{}\n{}",
         group,
         member,
         a.member,
         a.task,
         json!(members),
-        json!(inbox)
+        json!(inbox),
+        repair::context(db, &a)?
     ))
 }
 
@@ -114,6 +115,32 @@ fn requested_by(db: &Connection, a: &Actor) -> Result<(String, String, String)> 
     .context("未找到原始交接请求")
 }
 
+fn verify(
+    db: &Connection,
+    root: &Path,
+    a: &Actor,
+    member: &str,
+    text: &str,
+    artifact: &str,
+) -> Result<Value> {
+    let verifier = if member.is_empty() {
+        db.query_row("SELECT id FROM members WHERE group_id=? AND role='ve' AND status='active' ORDER BY rowid LIMIT 1",
+            [&a.group],|r|r.get::<_,String>(0)).context("验证者暂不可用")?
+    } else {
+        member.to_owned()
+    };
+    roster::available(db, a, &verifier, &["ve"])?;
+    let basis = verification::lock(db, root, a, artifact)?;
+    let body = format!("{text}\n候选依据\n{basis}");
+    let result = request(db, a, "verify", &verifier, &body, artifact, &[])?;
+    a.record(
+        db,
+        "verification.requested",
+        json!({"request":result["id"],"verifier":verifier,"basis":basis}),
+    )?;
+    Ok(result)
+}
+
 pub(super) fn submit(
     db: &Connection,
     root: &Path,
@@ -155,13 +182,32 @@ pub(super) fn submit(
         "e0_plan_submit" | "e0_result_submit" => {
             let mut data = args.clone();
             let plan = name == "e0_plan_submit";
+            let repair = if args.get("repair").is_some() {
+                Some(repair::validate(db, a, args)?)
+            } else {
+                None
+            };
+            data["rev"] = a.rev.into();
+            data["goal_rev"] =
+                one(db, "SELECT goal_rev FROM tasks WHERE id=?", [&a.task])?["goal_rev"].clone();
             let artifact = if !plan && args.get("path").is_some() {
                 let path = field(args, "path");
                 let label = args["name"]
                     .as_str()
                     .or_else(|| Path::new(path).file_name()?.to_str())
                     .context("缺少成果名称")?;
-                crate::environment::artifact(db, root, &a.job, path, label)?
+                if let Some(proposal) = &repair {
+                    crate::environment::artifact_replacing(
+                        db,
+                        root,
+                        &a.job,
+                        path,
+                        label,
+                        field(proposal, "previous_artifact"),
+                    )?
+                } else {
+                    crate::environment::artifact(db, root, &a.job, path, label)?
+                }
             } else {
                 String::new()
             };
@@ -175,7 +221,34 @@ pub(super) fn submit(
                 },
                 data.clone(),
             )?;
+            data["conclusion"] = json!(entry);
             let mut response = json!({"id":entry,"artifact":artifact});
+            if let Some(mut proposal) = repair {
+                proposal["artifact"] = json!(artifact);
+                proposal["result"] = json!(entry);
+                let repair = a.record(db, "repair.submitted", proposal)?;
+                response["repair"] = json!(repair);
+                // 验证者缺席时保留已形成的候选和缺口，恢复后允许按原候选发起复测。
+                match verify(
+                    db,
+                    root,
+                    a,
+                    "",
+                    "独立重验原失败条件和反向用例，分别摘录工具真实输出。",
+                    &artifact,
+                ) {
+                    Ok(request) => response["verify"] = request,
+                    Err(error) => {
+                        let reason = redact(&error.to_string());
+                        a.record(
+                            db,
+                            "verification.unavailable",
+                            json!({"repair":repair,"artifact":artifact,"reason":reason}),
+                        )?;
+                        response["verify"] = json!({"status":"证据不足","reason":reason});
+                    }
+                }
+            }
             if let Ok(recipient) = checker(db, a) {
                 let review = request(
                     db,
@@ -199,47 +272,22 @@ pub(super) fn submit(
             roster::available(db, a, &recipient, &["ch"])?;
             request(db, a, "check", &recipient, text, "", &[])
         }
-        "e0_verify_request" => {
-            let verifier = if member.is_empty() {
-                db.query_row("SELECT id FROM members WHERE group_id=? AND role='ve' AND status='active' ORDER BY rowid LIMIT 1",
-                    [&a.group],|r|r.get::<_,String>(0)).context("验证者暂不可用")?
-            } else {
-                member.to_owned()
-            };
-            roster::available(db, a, &verifier, &["ve"])?;
-            let basis = verification::lock(db, root, a, artifact)?;
-            let body = format!("{text}\n候选依据\n{basis}");
-            let result = request(db, a, "verify", &verifier, &body, artifact, &[])?;
-            a.record(
-                db,
-                "verification.requested",
-                json!({"request":result["id"],"verifier":verifier,"basis":basis}),
-            )?;
-            Ok(result)
-        }
+        "e0_verify_request" => verify(db, root, a, member, text, artifact),
         "e0_correction" => {
-            let (recipient, artifact, original) = requested_by(db, a)?;
-            ensure!(
-                matches!(a.kind.as_str(), "check" | "review" | "verify"),
-                "当前没有需要反馈的请求"
-            );
-            let correction=a.record(db,"result.correction",json!({"text":text,"evidence":args["evidence"],"corrects":original,"artifact":artifact}))?;
-            if !artifact.is_empty() {
-                db.execute(
-                    "UPDATE artifacts SET status='需要修正' WHERE id=? AND task_id=?",
-                    params![artifact, a.task],
-                )?;
+            let mut correction = repair::declare(db, a, args)?;
+            if matches!(a.kind.as_str(), "check" | "review" | "verify") {
+                let (recipient, artifact, _) = requested_by(db, a)?;
+                let note = Note {
+                    kind: "correction",
+                    recipient: &recipient,
+                    text: &json!({"correction":correction["id"],"text":text,"evidence":args["evidence"]}).to_string(),
+                    target: "",
+                    artifact: &artifact,
+                    materials: &[],
+                }.send(db,a)?;
+                correction["handoff"] = json!(note);
             }
-            let note = Note {
-                kind: "correction",
-                recipient: &recipient,
-                text: &args.to_string(),
-                target: "",
-                artifact: &artifact,
-                materials: &[],
-            }
-            .send(db, a)?;
-            Ok(json!({"id":correction,"handoff":note}))
+            Ok(correction)
         }
         "e0_verification_submit" => {
             ensure!(a.kind == "verify", "当前没有独立复核请求");
@@ -261,18 +309,30 @@ fn submitted(db: &Connection, a: &Actor, what: &str) -> Result<bool> {
 fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
     if matches!(a.kind.as_str(), "review" | "check" | "verify") {
         let (sender, artifact, original) = requested_by(db, a)?;
+        let mut feedback = text.to_owned();
+        if a.kind == "verify" {
+            let report=db.query_row("SELECT data FROM events WHERE task_id=? AND member_id=? AND kind='verification.submitted'
+               AND json_extract(data,'$.request')=? ORDER BY seq DESC LIMIT 1",params![a.task,a.member,original],|r|r.get::<_,String>(0)).optional()?;
+            if let Some(report) = report {
+                feedback.push_str(&format!("\n宿主核对后的复测记录\n{report}"));
+            } else {
+                feedback.push_str("\n未提交独立复测记录，结果未知。");
+            }
+        }
+        let text = &feedback;
         let correction = submitted(db, a, "correction")?;
-        let active = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM members WHERE id=? AND status='active')",
-            [&sender],
-            |r| r.get::<_, bool>(0),
+        let recipient: String = db.query_row(
+            "SELECT id FROM members WHERE group_id=?1 AND status='active' AND (id=?2 OR role='co')
+                ORDER BY id=?2 DESC,rowid LIMIT 1",
+            params![a.group, sender],
+            |r| r.get(0),
         )?;
-        let note = if active && (a.kind != "review" || correction) {
-            request(db, a, "feedback", &sender, text, &artifact, &[])?
+        let note = if a.kind != "review" || correction {
+            request(db, a, "feedback", &recipient, text, &artifact, &[])?
         } else {
             let key = Note {
                 kind: "feedback",
-                recipient: &sender,
+                recipient: &recipient,
                 text,
                 target: "",
                 artifact: &artifact,
@@ -281,7 +341,7 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
             .send(db, a)?;
             json!({"id":key})
         };
-        a.record(db,"review.returned",json!({"id":note["id"],"request":original,"recipient":sender,"artifact":artifact,"correction":correction}))?;
+        a.record(db,"review.returned",json!({"id":note["id"],"request":original,"recipient":recipient,"requested_by":sender,"artifact":artifact,"correction":correction}))?;
         return Ok(false);
     }
     if submitted(db, a, "delegate")? || submitted(db, a, "verify")? || submitted(db, a, "check")? {

@@ -183,6 +183,9 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
             )?;
         }
     }
+    if !task_ref.is_empty() {
+        crate::ensemble::human_input(db, task_ref, &msg, intent)?;
+    }
     if correcting {
         control::invalidate(db, &task, text, &msg)?;
     } else {

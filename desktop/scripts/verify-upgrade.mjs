@@ -1,0 +1,79 @@
+// 在独立目录中让两次安装包的后台先后接手同一项工作，不启动个人服务。
+import { strict as assert } from 'node:assert'
+import { randomUUID } from 'node:crypto'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as wait } from 'node:timers/promises'
+
+const old = join(homedir(), 'Applications/e0 Next.app')
+const next = resolve(import.meta.dirname, '../release/e0 Next.app')
+for (const app of [old, next]) execFileSync('/usr/bin/codesign',['--verify','--strict','--deep',app])
+const sandbox = realpathSync(mkdtempSync('/tmp/e0-upgrade-'))
+const root = join(sandbox, 'state')
+let child, executable, db
+function request(method, fields = {}) {
+  return JSON.parse(execFileSync(executable,['rpc',method,'--data',root],{
+    input:JSON.stringify(fields),encoding:'utf8',stdio:['pipe','pipe','pipe'],timeout:10000
+  }))
+}
+async function until(test) {
+  const deadline = Date.now() + 30000
+  while (!test()) {
+    assert(Date.now()<deadline,'等待升级核对超时')
+    await wait(60)
+  }
+}
+async function boot(app) {
+  executable = join(app,'Contents/Resources/e0d')
+  child = spawn(executable,['serve','--data',root],{
+    env:{HOME:sandbox,PATH:'/usr/bin:/bin'},stdio:['ignore','ignore','inherit']
+  })
+  await until(()=>{
+    assert.equal(child.exitCode,null)
+    try { return !!request('status').dataset } catch { return false }
+  })
+  db = new DatabaseSync(join(root,'e0.sqlite'),{readOnly:true})
+  db.exec('PRAGMA busy_timeout=3000')
+  const {dataset} = request('status')
+  const id = execFileSync(executable,['build'],{encoding:'utf8'}).trim()
+  console.log('握手成功',id.slice(0,16),dataset)
+  return dataset
+}
+async function stop() {
+  db?.close()
+  db = null
+  if (child?.exitCode === null) {
+    assert(request('shutdown').stopping)
+    await until(()=>child.exitCode !== null)
+    assert.equal(child.exitCode,0)
+  }
+  assert(!existsSync(join(root,'instance.json'))&&!existsSync(join(root,'e0.sock')))
+}
+try {
+  const dataset = await boot(old)
+  const message = {request_id:randomUUID(),text:'3 秒后提醒我核对升级记录',project_id:'',media:[]}
+  const reply = request('message.send',message)
+  await until(()=>db.prepare('SELECT count(*) n FROM follows WHERE state=?').get('active').n===1)
+  const {due_at:due} = db.prepare('SELECT due_at FROM follows').get()
+  assert(due>Date.now())
+  await stop()
+  await wait(Math.max(0,due-Date.now()+50))
+  assert.equal(await boot(next),dataset)
+  assert.deepEqual(request('message.send',message),reply)
+  await until(()=>db.prepare("SELECT count(*) n FROM messages WHERE kind='reminder'").get().n>0)
+  await stop()
+  assert.equal(await boot(next),dataset)
+  const count=kind=>db.prepare('SELECT count(*) n FROM events WHERE kind=?').get(kind).n
+  assert.equal(count('message.received'),1)
+  assert.equal(count('timer.due'),1)
+  assert.equal(count('accepted'),0)
+  assert.equal(db.prepare("SELECT count(*) n FROM messages WHERE kind='reminder'").get().n,1)
+  console.log('跨版续接与重启核对通过，同号收件、到期提醒各 1 次，模型受理 0 次')
+} finally {
+  await stop()
+  if (sandbox.startsWith('/private/tmp/e0-upgrade-')||sandbox.startsWith('/tmp/e0-upgrade-'))
+    rmSync(sandbox,{recursive:true})
+}

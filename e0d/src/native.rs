@@ -20,8 +20,9 @@ use std::{
     },
 };
 use transport::Server;
+pub(crate) use transport::reap;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize)]
 pub struct Request {
     pub home: PathBuf,
     pub cwd: PathBuf,
@@ -58,8 +59,19 @@ pub fn catalog() -> Result<Value> {
 pub fn delete(home: &Path, session: &str) -> Result<()> {
     ensure!(!session.is_empty(), "缺少要删除的原生会话编号");
     let mut server = Server::connect(Some(home))?;
-    server.rpc("thread/delete", json!({"threadId":session}))?;
+    if let Err(err) = server.rpc("thread/delete", json!({"threadId":session}))
+        && !missing(&err)
+    {
+        return Err(err);
+    }
     Ok(())
+}
+
+fn missing(error: &anyhow::Error) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("thread not found")
+        || text.contains("no rollout found for thread id")
+        || text.contains("thread does not exist")
 }
 
 fn image_input(path: &Path) -> Result<Value> {
@@ -149,14 +161,20 @@ pub fn run(
         }
         .into();
         let params = scope.thread_params(&req, model, effort)?;
-        let thread = server.rpc(
-            if resumed {
-                "thread/resume"
-            } else {
-                "thread/start"
-            },
-            params,
-        )?;
+        let thread = server
+            .rpc(
+                if resumed {
+                    "thread/resume"
+                } else {
+                    "thread/start"
+                },
+                params,
+            )
+            .inspect_err(|err| {
+                if resumed && missing(err) {
+                    code = "session_missing".into()
+                }
+            })?;
         let session = thread["thread"]["id"]
             .as_str()
             .context("Codex 未返回会话号")?

@@ -47,10 +47,20 @@ impl Host {
                 .env("HOME", self.dir.path())
                 .env("CODEX_HOME", self.dir.path().join("codex"))
                 .env("E0_CODEX_BIN", fixtures.join("codex.cjs"))
+                .env("E0_CLAUDE_BRIDGE", fixtures.join("claude.cjs"))
+                .env("E0_CLAUDE_LOG", self.dir.path().join("claude.jsonl"))
+                .env(
+                    "E0_CLAUDE_USER",
+                    fs::read_to_string(self.dir.path().join("account"))
+                        .unwrap_or_else(|_| "身份一".into()),
+                )
+                .env("ANTHROPIC_API_KEY", "测试不应继承")
                 .env("E0_FIXTURE_MODULE", fixtures.join("team.cjs"))
                 .env("E0_FIXTURE_LOG", self.dir.path().join("requests.jsonl"));
         } else {
-            command.env_remove("E0_CODEX_BIN");
+            command
+                .env_remove("E0_CODEX_BIN")
+                .env_remove("E0_CLAUDE_BRIDGE");
         }
         self.child = Some(command.spawn()?);
         let until = Instant::now() + Duration::from_secs(15);
@@ -421,4 +431,361 @@ fn live_restart_compact_and_read() -> Result<()> {
     assert_eq!(reads["n"], 1);
     assert!(memory && answer);
     Ok(())
+}
+
+impl Host {
+    fn select(&self, provider: &str, model: &str, effort: &str) -> Result<()> {
+        let v = self.rpc("view.read", json!({}))?;
+        self.rpc(
+            "model.set",
+            json!({"provider":provider,"model":model,"effort":effort,"rev":v["model"]["rev"]}),
+        )?;
+        Ok(())
+    }
+    fn claude_requests(&self) -> Result<Vec<Value>> {
+        let text = fs::read_to_string(self.dir.path().join("claude.jsonl"))?;
+        Ok(text
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<Vec<_>>>()?)
+    }
+}
+#[test]
+fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let cat = host.rpc("models.list", json!({"provider":"claude"}))?;
+    assert!(cat["account"].as_str().unwrap().starts_with("已登录"));
+    assert_eq!(cat["models"][1]["efforts"].as_array().unwrap().len(), 3);
+    assert!(!cat.to_string().contains("identity"));
+    assert!(host.select("claude", "claude-fixture", "ultra").is_err());
+    host.done("不可自动传给另一宿主")?;
+    host.select("claude", "claude-fixture", "low")?;
+    host.done("交付准备")?;
+    let select_session = || {
+        host.db().and_then(|db| {
+            one(
+                &db,
+                "SELECT session_id FROM sessions WHERE provider='claude' AND member_id='co-1'",
+                [],
+            )
+        })
+    };
+    let prior = select_session()?;
+    host.stop()?;
+    host.start()?;
+    let delegated = host.done("协作委派")?;
+    let db = host.db()?;
+    assert_eq!(
+        one(
+            &db,
+            "SELECT session_id FROM sessions WHERE provider='claude' AND member_id='co-1'",
+            []
+        )?,
+        prior
+    );
+    let result = one(
+        &db,
+        "SELECT text,member_id FROM messages WHERE task_id=? AND kind='answer'",
+        [&delegated],
+    )?;
+    assert_eq!(result, json!({"text":"研究者已复核","member_id":"re-1"}));
+    let frames = host.claude_requests()?;
+    let starts: Vec<_> = frames.iter().filter(|f| f["op"] == "run").collect();
+    assert_eq!(starts.len(), 3);
+    assert!(starts[0]["session"].is_null());
+    assert!(
+        !starts[0]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("不可自动传给另一宿主")
+    );
+    assert_eq!(starts[1]["session"], prior["session_id"]);
+    assert!(starts[2]["session"].is_null());
+    assert!(
+        starts
+            .iter()
+            .all(|s| s["network"] == false && s["allow_overage"] == false)
+    );
+    assert_eq!(frames.iter().filter(|f| f["op"] == "dispatch").count(), 3);
+    assert!(frames.iter().any(|f| f["op"] == "reply" && f["ok"] == true));
+    let file = host.done("真实落盘")?;
+    let asset = one(
+        &db,
+        "SELECT id,path FROM artifacts WHERE task_id=?",
+        [&file],
+    )?;
+    assert_eq!(fs::read_to_string(field(&asset, "path"))?, "核对通过");
+    let trace = one(
+        &db,
+        "SELECT e.flow_id,e.group_id,e.action_id,e.member_id,e.data,a.provider,a.effort FROM events e JOIN attempts a ON e.attempt_id=a.id WHERE e.task_id=? AND e.kind='receipt'",
+        [&file],
+    )?;
+    assert_eq!(trace["provider"], "claude");
+    assert_eq!(trace["group_id"], "core");
+    assert_eq!(trace["effort"], "low");
+    assert_eq!(trace["member_id"], "co-1");
+    assert_eq!(trace["action_id"], "command");
+    assert_eq!(parsed(field(&trace, "data"))["item"]["exitCode"], 0);
+    let frames = host.claude_requests()?;
+    let reviewer = frames
+        .iter()
+        .find(|f| field(f, "home").ends_with("ch-1"))
+        .unwrap();
+    assert!(field(reviewer, "cwd").contains("/drafts/"));
+    assert_eq!(reviewer["writable_roots"], json!([]));
+    assert!(
+        reviewer["readable_roots"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("work/core")
+    );
+    host.done("停用研究者")?;
+    assert!(host.claude_requests()?.iter().any(|f| f["op"] == "delete"));
+    assert!(!host.root.join("native/claude/core/re-1").exists());
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM sessions WHERE member_id='co-1'",
+            []
+        )?["n"],
+        2
+    );
+    host.stop()
+}
+#[test]
+fn claude_interrupt_and_identity_guard_before_dispatch() -> Result<()> {
+    let mut host = Host::new(false)?;
+    host.select("claude", "claude-fixture", "medium")?;
+    let task = host.send("等待中断")?;
+    let db = host.db()?;
+    let start = Instant::now();
+    while !one(&db, "SELECT turn_id FROM attempts WHERE task_id=?", [&task])
+        .is_ok_and(|v| !field(&v, "turn_id").is_empty())
+    {
+        ensure!(start.elapsed() < Duration::from_secs(15), "未收到原生受理");
+        thread::sleep(Duration::from_millis(60));
+    }
+    host.select("codex", "test", "low")?;
+    host.done("独立问题")?;
+    host.rpc(
+        "work.control",
+        json!({"request_id":id("C"),"id":task,"action":"stop","rev":1}),
+    )?;
+    host.stop()?;
+    let frames = host.claude_requests()?;
+    assert_eq!(frames.iter().filter(|f| f["op"] == "interrupt").count(), 1);
+    assert_eq!(
+        one(
+            &db,
+            "SELECT state,provider,effort FROM attempts WHERE task_id=?",
+            [&task]
+        )?,
+        json!({"state":"interrupted","provider":"claude","effort":"medium"})
+    );
+    fs::write(host.dir.path().join("account"), "身份二")?;
+    host.start()?;
+    host.select("claude", "claude-fixture", "low")?;
+    let changed = host.send("不能发给身份二")?;
+    host.wait(&changed, "waiting")?;
+    assert_eq!(
+        host.claude_requests()?
+            .iter()
+            .filter(|f| f["op"] == "dispatch")
+            .count(),
+        1
+    );
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM events WHERE task_id=? AND kind='failed' AND json_extract(data,'$.code')='account_changed'",
+            [&changed]
+        )?["n"],
+        1
+    );
+    host.stop()
+}
+
+#[test]
+fn claude_post_dispatch_disconnection_quota_and_secrets() -> Result<()> {
+    let mut host = Host::new(false)?;
+    host.select("claude", "claude-fixture", "high")?;
+    let quota = host.send("额度不足")?;
+    host.wait(&quota, "waiting")?;
+    assert!(
+        !host
+            .claude_requests()?
+            .iter()
+            .any(|f| f["op"] == "dispatch")
+    );
+    host.done("跨片段脱敏")?;
+    let v = host.rpc("view.read", json!({}))?;
+    assert!(!v.to_string().contains("abcdefghijklmno"));
+    let task = host.send("已发出后断开")?;
+    host.wait(&task, "unknown")?;
+    host.stop()?;
+    host.start()?;
+    host.wait(&task, "unknown")?;
+    assert_eq!(
+        host.claude_requests()?
+            .iter()
+            .filter(|f| f["op"] == "dispatch")
+            .count(),
+        2
+    );
+    let db = host.db()?;
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM events WHERE instr(data,'abcdefghijklmno')>0",
+            []
+        )?["n"],
+        0
+    );
+    host.stop()
+}
+
+#[test]
+fn absent_session_rebuilds_once_after_identity_check() -> Result<()> {
+    let mut host = Host::new(false)?;
+    for (provider, model) in [("codex", "test"), ("claude", "claude-fixture")] {
+        host.select(provider, model, "low")?;
+        let source = host.done("核对原始材料")?;
+        let db = host.db()?;
+        let current = || -> Result<String> {
+            Ok(db.query_row(
+                "SELECT session_id FROM sessions WHERE provider=? AND member_id='co-1'",
+                [provider],
+                |r| r.get(0),
+            )?)
+        };
+        let before = current()?;
+        host.stop()?;
+        let ext = if provider == "codex" { "json" } else { "jsonl" };
+        let file = host
+            .root
+            .join("native")
+            .join(provider)
+            .join("core/co-1")
+            .join(format!("{before}.{ext}"));
+        fs::remove_file(file)?;
+        host.start()?;
+        let id = host.done("按原决定继续")?;
+        assert_ne!(before, current()?);
+        let rows = query(
+            &db,
+            "SELECT state FROM attempts WHERE task_id=? ORDER BY rowid",
+            [&id],
+        )?;
+        assert_eq!(
+            json!(rows),
+            json!([{"state":"unissued"},{"state":"delivered"}])
+        );
+        let log = one(
+            &db,
+            "SELECT data FROM events WHERE kind='session.rebuilt' AND task_id=?",
+            [&id],
+        )?;
+        assert_eq!(parsed(field(&log, "data"))["previous"], before);
+        assert_eq!(
+            one(
+                &db,
+                "SELECT count(*) n FROM messages WHERE task_id=? AND kind='answer'",
+                [source]
+            )?["n"],
+            1
+        );
+    }
+    host.stop()
+}
+
+#[test]
+fn changed_codex_tools_have_one_successor_and_do_not_change_identity() -> Result<()> {
+    let mut host = Host::new(false)?;
+    host.done("交接")?;
+    host.stop()?;
+    let db = open(&host.root)?;
+    let old = one(
+        &db,
+        "SELECT session_id,identity FROM sessions WHERE member_id='re-1'",
+        [],
+    )?;
+    event(
+        &db,
+        "session",
+        "",
+        "re-1",
+        json!({"session":old["session_id"],"tool_schema":"旧工具结构","provider":"codex"}),
+    )?;
+    host.start()?;
+    host.done("交接")?;
+    let updated = one(
+        &db,
+        "SELECT session_id,identity FROM sessions WHERE member_id='re-1'",
+        [],
+    )?;
+    assert_ne!(old["session_id"], updated["session_id"]);
+    assert_eq!(old["identity"], updated["identity"]);
+    host.done("交接")?;
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM events WHERE kind='session.rebuilt' AND member_id='re-1'",
+            []
+        )?["n"],
+        1
+    );
+    host.done("停用研究成员")?;
+    assert!(!host.root.join("native/codex/core/re-1").exists());
+    let log = fs::read_to_string(host.dir.path().join("requests.jsonl"))?;
+    let deletes = log
+        .lines()
+        .filter(|s| s.contains("\"thread/delete\""))
+        .count();
+    assert_eq!(deletes, 2);
+    host.stop()
+}
+
+#[test]
+#[ignore = "在独立数据中模拟旧身份摘要，与两个官方客户端实际登录比对，不切换本机账号"]
+fn live_different_identity_blocks_new_turn() -> Result<()> {
+    let mut host = Host::new(true)?;
+    host.stop()?;
+    let providers = [("codex", ""), ("claude", "sonnet")];
+    // 只在停服的临时目录设置旧会话定位。不得查取、复制或改写账户凭据。
+    {
+        let db = open(&host.root)?;
+        for (provider, _) in providers {
+            db.execute(
+                "INSERT INTO sessions(member_id,provider,session_id,identity,updated_at)
+              VALUES('co-1',?,?,?,?)",
+                params![
+                    provider,
+                    uuid::Uuid::new_v4().to_string(),
+                    sha(id("旧身份")),
+                    now()
+                ],
+            )?;
+        }
+    }
+    host.start()?;
+    let db = host.db()?;
+    for (provider, model) in providers {
+        host.select(provider, model, "low")?;
+        let id = host.send("核对当前身份")?;
+        host.wait(&id, "waiting")?;
+        let code = one(
+            &db,
+            "SELECT json_extract(data,'$.code') code FROM events WHERE task_id=? AND kind='failed'",
+            [&id],
+        )?;
+        assert_eq!(code["code"], "account_changed");
+        let actions = one(
+            &db,
+            "SELECT count(*) n FROM events WHERE task_id=? AND kind IN('turn.intent','session','accepted','usage')",
+            [&id],
+        )?;
+        assert_eq!(actions["n"], 0);
+        println!("{provider} 登录与旧身份不符，未向模型派发");
+    }
+    host.stop()
 }
