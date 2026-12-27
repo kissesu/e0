@@ -2,7 +2,8 @@
 export type LogType = 'flow' | 'task' | 'group' | 'action'
 export type Category = '组织' | '计划' | '能力' | '纠错' | '成果'
 export interface MonitorNavigate {
-  page?: 'groups' | 'board'
+  page?: 'groups' | 'board' | 'abilities' | 'versions'
+  ability_id?: string
   project_id?: string
   task_id?: string
   event_id?: string
@@ -229,11 +230,96 @@ export interface Verification {
   missing: number
   unverified: number
 }
+export interface Claim {
+  title: string
+  status: string
+  text: string
+  event_id?: string
+}
+export interface AbilityStep {
+  kind: 'gap' | 'proposal' | 'build' | 'verify' | 'adopt' | 'share' | 'read' | 'call'
+    | 'disable' | 'retire' | 'restore' | 'effect'
+  at: number
+  event_id: string
+  text: string
+  project_id?: string
+  group_id?: string
+  member_id?: string
+  task_id?: string
+  post_id?: string
+  status?: string
+  version?: string
+  autonomous?: boolean
+}
+export interface Ability {
+  id: string
+  name: string
+  status: string
+  summary?: string
+  project_id: string
+  task_id?: string
+  events: AbilityStep[]
+  claims?: Claim[]
+  human_calls?: number
+}
+export interface Build {
+  id: string
+  status: string
+  text: string
+  group_id?: string
+  source?: string
+  verification?: string
+  event_id?: string
+  from?: number
+  to?: number
+  build?: string
+}
+export interface Call {
+  id: string
+  kind: 'ability' | 'version'
+  count: number
+  groups: number
+  projects: number
+  event_id?: string
+  human_calls?: number
+}
+export interface Gain {
+  task_id: string
+  project_id: string
+  title: string
+  contribution?: 'e0 独立完成' | '与人类共同完成' | '人工接管' | '未知'
+}
+export interface Delivery {
+  kind: string
+  id: string
+  name: string
+  text: string
+  ability_id?: string
+  event_id?: string
+}
+export interface Usage {
+  at: number
+  tokens?: number | null
+  reported?: number
+  missing?: number
+}
+export interface Versions {
+  version?: import('./api').Version
+  versions: Build[]
+  calls: Call[]
+  gains: Gain[]
+  deliveries: Delivery[]
+  usage: Usage[]
+  waits?: number
+  comparisons?: Claim[]
+}
 export interface Projections {
   network: Network
   group: GroupDetail
   edge: EdgeDetail
   board: BoardDetail
+  abilities: { abilities: Ability[] }
+  versions: Versions
   notices: { notices: import('./api').Notice[] }
   tasks: TaskList
   events: EventList

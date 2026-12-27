@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell, Menu, nativeTheme } from 'electron'
 import { basename, join, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -25,6 +26,23 @@ let service:Service
 const windows=new Set<BrowserWindow>()
 const notifications=new Set<Notification>()
 
+// 暂存归属只由主进程生成。窗口关闭时等待本窗口已发出的上传和收件事务。
+const uploads=new WeakMap<BrowserWindow,{id:string;pending:Set<Promise<unknown>>}>()
+function track(w:BrowserWindow, work:Promise<unknown>) {
+  const state=uploads.get(w)
+  if (!state) return work
+  state.pending.add(work)
+  return work.finally(()=>state.pending.delete(work))
+}
+function releaseUploads(w:BrowserWindow) {
+  const state=uploads.get(w)
+  if (!state) return
+  uploads.delete(w)
+  void Promise.allSettled(state.pending)
+    .then(()=>service.request('media.release',{window_id:state.id}))
+    .catch(()=>{ /* 应用退出或服务失联时，由下一次独占启动回收。 */ })
+}
+
 function workspace(target?:Navigate, background=false) {
   const w=new BrowserWindow({
     title:'e0 Next',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
@@ -33,7 +51,9 @@ function workspace(target?:Navigate, background=false) {
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
   })
   windows.add(w)
-  w.on('closed',()=>windows.delete(w))
+  w.on('closed',()=>{windows.delete(w);releaseUploads(w)})
+  w.webContents.on('did-navigate',()=>releaseUploads(w))
+  w.webContents.on('render-process-gone',()=>releaseUploads(w))
   restrictPage(w.webContents)
   w.webContents.on('did-finish-load',()=>{
     if(w.isDestroyed())return
@@ -117,13 +137,14 @@ function bind() {
       return fn(window,p)
     })
   }
-  const relay=(name:string,method:string,required:string[]=[])=>operation(name,(_w,p)=>{
+  const relay=(name:string,method:string,required:string[]=[])=>operation(name,(w,p)=>{
     if(required.some(k=>typeof p[k]!=='string'))throw new Error('参数类型不符')
     if(name==='send'&&(!Array.isArray(p.media)||p.media.length>6||p.media.some(id=>typeof id!=='string')))
       throw new Error('每条消息最多带 6 件媒体')
     if(name==='read' && p.before!==undefined && !Number.isSafeInteger(p.before))
       throw new Error('无效的消息位置')
-    return service.request(method,name==='read'?{...p,scope:'workspace'}:p)
+    const work=service.request(method,name==='read'?{...p,scope:'workspace'}:p)
+    return name==='send' ? track(w,work) : work
   })
   operation('openMonitor',(_w,p)=>monitor.open(p))
   relay('read','view.read')
@@ -138,10 +159,12 @@ function bind() {
     const result=await dialog.showOpenDialog(w,{properties:['openDirectory']})
     return result.canceled?null:result.filePaths[0]
   })
-  operation('stage',(_w,p)=>{
+  operation('stage',(w,p)=>{
     if(typeof p.name!=='string'||typeof p.type!=='string'||!(p.bytes instanceof ArrayBuffer)||
       p.bytes.byteLength>32*1024*1024)throw new Error('媒体无效或大于 32 MiB')
-    return service.request('media.stage',{name:p.name,type:p.type,data:Buffer.from(p.bytes).toString('base64')})
+    const state=uploads.get(w)??{id:randomUUID(),pending:new Set<Promise<unknown>>()}
+    uploads.set(w,state)
+    return track(w,service.request('media.stage',{window_id:state.id,name:p.name,type:p.type,data:Buffer.from(p.bytes).toString('base64')}))
   })
   operation('media',async (_w,p)=>{
     const {name,type,data}=await service.request<Media>('media.read',{id:p.id})
@@ -175,6 +198,7 @@ async function run() {
     {label:'窗口',submenu:[{label:'最小化',role:'minimize'},{label:'缩放',role:'zoom'},{label:'切换全屏',role:'togglefullscreen'}]}
   ]))
   await service.ensure()
+  await service.request('media.release',{startup:true})
   const status=await service.request<Status>('status')
   workspace(undefined,process.argv.includes('--background'))
   await deliver()

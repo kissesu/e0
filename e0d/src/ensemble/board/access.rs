@@ -170,18 +170,26 @@ pub(super) fn references(
     };
     for r in refs {
         let key = field(r, "id");
-        let sql=match field(r,"kind") {
-            "task"=>"SELECT id task_id,post_id FROM tasks WHERE id=? AND project_id=? AND group_id=?",
-            "artifact"=>"SELECT t.id task_id,t.post_id FROM artifacts v JOIN tasks t ON t.id=v.task_id
-                WHERE v.id=? AND t.project_id=? AND t.group_id=?",
-            "event"=>"SELECT task_id,post_id FROM events WHERE id=? AND project_id=? AND group_id=?",
-            "capability"=>"SELECT task_id,post_id FROM events WHERE json_extract(data,'$.id')=? AND project_id=?
-                AND group_id=? AND kind IN ('capability.registered','capability.version') LIMIT 1",
-            "memory"=>{
-                subset(&entity(db,a,false,key)?,groups)?;
-                continue
+        let sql = match field(r, "kind") {
+            "task" => {
+                "SELECT id task_id,post_id FROM tasks WHERE id=? AND project_id=? AND group_id=?"
             }
-            _=>bail!("未知的引用类型")
+            "artifact" => {
+                "SELECT t.id task_id,t.post_id FROM artifacts v JOIN tasks t ON t.id=v.task_id
+                WHERE v.id=? AND t.project_id=? AND t.group_id=?"
+            }
+            "event" => {
+                "SELECT task_id,post_id FROM events WHERE id=? AND project_id=? AND group_id=?"
+            }
+            "capability" => {
+                ability::reference(db, a, key, groups)?;
+                continue;
+            }
+            "memory" => {
+                subset(&entity(db, a, false, key)?, groups)?;
+                continue;
+            }
+            _ => bail!("未知的引用类型"),
         };
         let source = one(db, sql, params![key, a.project, a.group])
             .context("引用不存在或不属于当前群的项目材料")?;

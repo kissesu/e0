@@ -170,6 +170,7 @@ pub(super) fn catalog() -> &'static [Operation] {
         op(Coordinator,true,"e0_preference_save","记录人类明确要求记住的偏好。",&["text"],
             json!({"text":text}));
         ops.extend(board::catalog());
+        ops.extend(ability::catalog());
         ops
     })
 }

@@ -18,18 +18,19 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
     let grant = ensemble::effective_grant(db, field(&row, "project_id"), field(&row, "group_id"))?;
     db.execute("UPDATE tasks SET provider=(SELECT provider FROM settings),model=(SELECT model FROM settings),effort=(SELECT effort FROM settings),
         model_rev=(SELECT model_rev FROM settings),build=? WHERE id=? AND provider=''",params![build(),task])?;
+    let version = crate::versions::bind(db, task)?;
     let affected=db.execute("UPDATE jobs SET state='claimed',attempt_id=?,grants=?,retry_at=NULL WHERE id=? AND state='queued'",params![attempt,grant.to_string(),job])?;
     ensure!(affected == 1, "工作已被领取");
     db.execute("UPDATE tasks SET state='running',member_id=?,updated_at=?,progress='已接手',resume_at=NULL WHERE id=?",params![member,at,task])?;
     db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,state,provider,model,effort,build,prior,ephemeral)
-        SELECT ?,?,id,?,rev,?,'prepared',provider,model,effort,build,?,? FROM tasks WHERE id=?",
-        params![attempt,job,member,at,prior,ephemeral,task])?;
+        SELECT ?,?,id,?,rev,?,'prepared',provider,model,effort,?,?,? FROM tasks WHERE id=?",
+        params![attempt,job,member,at,build(),prior,ephemeral,task])?;
     event(
         db,
         "task.claimed",
         task,
         member,
-        json!({"job_id":job,"attempt_id":attempt,"action_id":attempt,"prior":prior,"rev":row["rev"],"origin":row["origin"],"ephemeral":ephemeral}),
+        json!({"job_id":job,"attempt_id":attempt,"action_id":attempt,"prior":prior,"rev":row["rev"],"origin":row["origin"],"ephemeral":ephemeral,"version":version,"snapshot":row["snapshot"],"running_build":build()}),
     )?;
     one(db,"SELECT j.id job_id,t.*,j.kind AS job_kind,j.prompt,j.member_id worker,j.attempt_id,j.grants,a.ephemeral
         FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN attempts a ON j.attempt_id=a.id WHERE j.id=?",[job])

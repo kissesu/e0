@@ -25,6 +25,43 @@ const contents = join(bundle, 'Contents')
 const resources = join(contents, 'Resources')
 const frameworks = join(contents, 'Frameworks')
 
+const sha = bytes => createHash('sha256').update(bytes).digest('hex')
+function treeHash(base, paths = ['']) {
+  const files = []
+  function visit(path) {
+    const full=join(base,path)
+    const stat=lstatSync(full)
+    if (stat.isDirectory()) {
+      for(const item of readdirSync(full)) visit(join(path,item))
+    } else if (stat.isFile()) {
+      files.push([path,sha(readFileSync(full))])
+    } else throw new Error('构建输入含非普通文件 ' + path)
+  }
+  paths.forEach(visit)
+  files.sort(([a],[b])=>Buffer.compare(Buffer.from(a),Buffer.from(b)))
+  return sha(JSON.stringify(files))
+}
+
+function source() {
+  const root=resolve(project,'..')
+  function gitId(field,ref) {
+    const id=existsSync(join(root,'.git'))
+      ? tool('git',['rev-parse','--verify',ref],{cwd:root}).trim()
+      : process.env[field] || ''
+    if (id && !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) throw new Error('源码标识无效')
+    return id
+  }
+  const locks=['desktop/package-lock.json','e0d/Cargo.lock']
+  return {
+    version:pkg.version, protocol:1, data_format:1,
+    commit:gitId('E0_SOURCE_COMMIT','HEAD'), tree:gitId('E0_SOURCE_TREE','HEAD^{tree}'),
+    lock_hash:treeHash(root,locks),
+    source_hash:treeHash(root,[...locks,'e0d/Cargo.toml','e0d/src','desktop/package.json',
+      'desktop/src','desktop/runtime','desktop/index.html','desktop/tsconfig.json',
+      ...['build','package','icon','bridge'].map(name=>'desktop/scripts/'+name+'.mjs')])
+  }
+}
+
 function tool(binary, args, options = {}) {
   return execFileSync(binary, args, {encoding:'utf8', maxBuffer:32 * 1024 * 1024, ...options})
 }
@@ -107,7 +144,7 @@ function compile() {
   return target.executable
 }
 
-function assemble(executable) {
+function assemble(executable, revision) {
   tool('/usr/bin/ditto', ['--norsrc','--noextattr','--noqtn',join(electron, 'Electron.app'), bundle])
   rebrand(contents, 'Electron', name, appId)
   for (const file of ['electron.icns','default_app.asar']) rmSync(join(resources, file))
@@ -124,6 +161,14 @@ function assemble(executable) {
   if(!lstatSync(join(resources,'runtime','claude.mjs')).isFile())throw new Error('缺少 Claude 桥接程序')
   signFrameworks()
   sign(join(resources,'e0d'))
+  if (JSON.stringify(source())!==JSON.stringify(revision)) throw new Error('构建期间源码或依赖已改变')
+  const manifest={ ...revision,
+    build:sha(readFileSync(join(resources,'e0d'))),
+    main_hash:sha(readFileSync(join(app,pkg.main))),
+    desktop_hash:treeHash(app),
+    bridge_hash:treeHash(join(resources,'runtime'))
+  }
+  writeFileSync(join(resources,'release.json'),JSON.stringify(manifest)+'\n')
   sign(bundle)
 }
 
@@ -144,8 +189,9 @@ function verify() {
 }
 
 try {
+  const revision = source()
   const executable = compile()
-  assemble(executable)
+  assemble(executable,revision)
   verify()
   if (existsSync(output)) {
     if (!lstatSync(output).isDirectory() || readPlist(join(output,'Contents/Info.plist')).CFBundleIdentifier !== appId) {

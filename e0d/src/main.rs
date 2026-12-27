@@ -1,12 +1,11 @@
 use anyhow::{Context, Result, bail, ensure};
 use e0d::{
-    api,
     db::{Store, redact},
-    ipc::{self, Owner, Server},
-    runtime::Runtime,
+    ipc::{self, Owner},
+    supervise,
 };
 use serde_json::{Value, json};
-use std::{env, io::Read, path::PathBuf, sync::Arc, thread};
+use std::{env, io::Read, path::PathBuf};
 
 fn execute() -> Result<()> {
     unsafe {
@@ -38,30 +37,8 @@ fn execute() -> Result<()> {
             println!("{}", serde_json::to_string(&report)?);
             Ok(())
         }
-        "serve" => {
-            let owner = Owner::acquire(&root)?;
-            let store = Store::create(&owner.root)?;
-            let plan=match plan {
-                Some(path)=>path,
-                None=>store.read(|db|{
-                    let path:String=db.query_row("SELECT coalesce(json_extract(nullif(imported,''),'$.plan'),'') FROM settings",[],|row|row.get(0))?;
-                    Ok(PathBuf::from(path))
-                })?,
-            };
-            let rt = Runtime::new(store, plan)?;
-            let server = Server::bind(owner, &rt.store)?;
-            let scheduler = rt.clone();
-            let worker = thread::spawn(move || scheduler.drive());
-            let dispatch = rt.clone();
-            let result = server.serve(
-                rt.stopping.clone(),
-                Arc::new(move |method, p| api::handle(&dispatch, method, p)),
-            );
-            rt.shutdown();
-            worker
-                .join()
-                .map_err(|_| anyhow::anyhow!("调度服务异常结束"))?;
-            result
+        "serve" | "guard" | "upgrade" | "recover-upgrade" | "probe" => {
+            supervise::execute(cmd, &root, &args)
         }
         "status" | "shutdown" | "rpc" => {
             let (method, input) = if cmd == "rpc" {

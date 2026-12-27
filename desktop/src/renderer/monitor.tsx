@@ -8,6 +8,8 @@ import { NetworkPage } from './network'
 import { LogPage, TaskPage, TaskPicker } from './timeline'
 import { Groups } from './groups'
 import { Board } from './board'
+import { Abilities } from './abilities'
+import { Versions } from './versions'
 
 function Search({ close }: { close: () => void }) {
   const { go, network } = useObserver()
@@ -47,11 +49,12 @@ function Chrome() {
   const { network, location, go, disconnected, head, report } = useObserver()
   const [now, setNow] = useState(Date.now)
   const [search, setSearch] = useState(false)
-  const [picker, setPicker] = useState<false | 'network' | 'groups' | 'board'>(false)
+  const [picker, setPicker] = useState<false | 'network' | 'groups' | 'board' | 'abilities' | 'versions'>(false)
   const [notifications, setNotifications] = useState(false)
   const notices = useQuery({ kind: 'notices' })
   const project = network.projects.find(p => p.id === location.project_id)
-  const scoped = location.page === 'groups' || location.page === 'board' ? location.page : 'network'
+  const globalPage = location.page === 'abilities' || location.page === 'versions' ? location.page : 'network'
+  const scoped = location.page === 'groups' || location.page === 'board' ? location.page : globalPage
   function chooseProject(page: 'groups' | 'board') {
     if (!project && network.projects.length > 1) setPicker(page)
     else go({ page, project_id: project?.id ?? network.projects[0]?.id })
@@ -128,6 +131,14 @@ function Chrome() {
           onClick={() => chooseProject('board')}>
           <Icon name="grid" size={17}/><span>消息板</span>
         </button>
+        <button className={'sb-i' + (location.page === 'abilities' ? ' on' : '')} title="能力演化" aria-label="能力演化"
+          onClick={() => go({ page:'abilities', project_id:location.project_id })}>
+          <Icon name="zap" size={17}/><span>能力演化</span>
+        </button>
+        <button className={'sb-i' + (location.page === 'versions' ? ' on' : '')} title="版本与成果" aria-label="版本与成果"
+          onClick={() => go({ page:'versions', project_id:location.project_id })}>
+          <Icon name="box" size={17}/><span>版本与成果</span>
+        </button>
         <button className={'sb-i' + (location.page === 'log' ? ' on' : '')} title="变更日志" aria-label="变更日志" onClick={showLog}>
           <Icon name="log" size={17}/><span>变更日志</span>
         </button>
@@ -140,6 +151,8 @@ function Chrome() {
         {location.page === 'network' && <NetworkPage duration={duration || ''} toWork={toWork}/>}
         {location.page === 'groups' && <Groups key={JSON.stringify(location)}/>}
         {location.page === 'board' && <Board key={location.project_id}/>}
+        {location.page === 'abilities' && <Abilities key={location.project_id}/>}
+        {location.page === 'versions' && <Versions key={location.project_id}/>}
         {location.page === 'tasks' && <TaskPicker/>}
         {location.page === 'task' && <TaskPage key={location.task_id}/>}
         {location.page === 'log' && <LogPage key={[location.object_id,location.attempt_id,location.event_id].join('/')}/>}
@@ -159,8 +172,8 @@ function Chrome() {
     </Dialog>}
     {picker && <Dialog title="项目" icon="layers" className="picker" onClose={() => setPicker(false)}>
       <div className="result-list">
-        <button className="result-row" onClick={() => go({ page: 'network' })}>全部项目</button>
-        <button className="result-row" onClick={() => go({ page: 'network', project_id: '' })}>总对话</button>
+        <button className="result-row" onClick={() => go({ page: globalPage })}>全部项目</button>
+        <button className="result-row" onClick={() => go({ page: globalPage, project_id: '' })}>总对话</button>
         {network.projects.map(p => <button className="result-row" key={p.id}
           onClick={() => go({ page: picker, project_id: p.id })}>
           <Id>{p.id}</Id><b className="ellipsis">{p.name}</b><Chip state={p.status} small/>

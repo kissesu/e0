@@ -115,7 +115,6 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
         "watch" => {
             let file = watch_path(required(spec, "path")?, db)?;
             path = file.to_string_lossy().into_owned();
-            let _ = contents(&path)?;
             if !spec["approved"].as_bool().unwrap_or(false) {
                 return propose(
                     db,
@@ -126,6 +125,11 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
                     "watch":{"kind":"watch","text":text,"path":path,"approved":true}}),
                 );
             }
+            ensure!(
+                file == Path::new(required(spec, "path")?),
+                "关注对象已变更，请重新授权"
+            );
+            contents(&path)?;
         }
         _ => bail!("未知的跟进类型"),
     }

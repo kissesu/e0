@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod ability;
 mod board;
 mod catalog;
 mod config;
@@ -18,7 +19,9 @@ mod repair;
 mod roster;
 mod verification;
 
+pub use ability::{ability_paths, ability_receipt, active_abilities, bind_abilities};
 pub use board::check_transfer;
+pub(crate) use config::release_revisions;
 pub use config::{capture, migrate_config, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
 pub use organization::{effective_grant, prepared, scope};
@@ -155,6 +158,9 @@ pub fn call(
                 return board::recover_effect(db, &actor, &serde_json::from_str(&result)?);
             }
             "e0_board_read" | "e0_board_search" => board::check_read(db, &actor)?,
+            "e0_ability_search" | "e0_ability_use" => {
+                ability::replay(db, root, &actor, name, &serde_json::from_str(&result)?)?;
+            }
             _ => {}
         }
         return Ok(serde_json::from_str(&result)?);
@@ -191,6 +197,7 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
             [&a.task],|r|r.get::<_,bool>(0))?, "请先确认接手当前委派及其修订");
     }
     match name {
+        name if name.starts_with("e0_ability_") => ability::execute(db, root, a, name, args),
         "e0_group_create" => organization::create(db, root, a, args),
         "e0_group_config" => organization::configure(db, root, a, args),
         "e0_group_release" => organization::release(db, a, args),
@@ -280,6 +287,14 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
             Ok(json!({"id":a.project}))
         }
         "e0_human_request" => {
+            ensure!(
+                args.get("share_ability").is_none(),
+                "只能通过能力共享操作提出公开授权"
+            );
+            ensure!(
+                args.get("watch").is_none(),
+                "只能通过关注操作提出持续读取授权"
+            );
             if args["kind"] == "proposal" {
                 ensure!(
                     args.get("goal").is_some() || args.get("grant").is_some(),

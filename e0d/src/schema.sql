@@ -46,6 +46,12 @@ CREATE TABLE IF NOT EXISTS media(
  status TEXT NOT NULL DEFAULT '已保存'
 );
 CREATE INDEX IF NOT EXISTS attachments ON media(message_id,position);
+-- 只有桌面上传、尚未随消息提交的原件才有窗口归属。
+CREATE TABLE IF NOT EXISTS media_uploads(
+ id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, window_id TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS media_attached AFTER UPDATE OF message_id ON media
+ WHEN new.message_id<>'' BEGIN DELETE FROM media_uploads WHERE id=new.id; END;
 CREATE TABLE IF NOT EXISTS tasks(
  id TEXT PRIMARY KEY,flow_id TEXT NOT NULL,project_id TEXT NOT NULL,group_id TEXT NOT NULL,
  member_id TEXT NOT NULL,source TEXT NOT NULL,parent_id TEXT NOT NULL DEFAULT '',title TEXT NOT NULL,

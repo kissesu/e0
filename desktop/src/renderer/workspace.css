@@ -98,6 +98,15 @@ dialog.modal.picker { width: 580px; }
 
 /* W1 */
 .w1-in { width: min(1180px, calc(100% - 48px)); padding-bottom: 28px; }
+.w1-top { flex-wrap: wrap; gap: 12px; }
+.w1-top .ver { max-width: 100%; white-space: nowrap; }
+.w1-top .ver:hover { border-color: var(--blue); }
+.w1-top .ver > .ellipsis { min-width: 0; max-width: 30ch; }
+.w1-top .ver > span.ellipsis { max-width: 39ch; }
+.w1-top .ver > .dotsep, .w1-top .ver > svg { flex: none; }
+@media (max-width: 840px) {
+  .w1-top .ver { flex-wrap: wrap; white-space: normal; padding-block: 8px; height: auto; }
+}
 .intent:focus-within, .cmp-box:focus-within, .cmp-box.dragging {
   border-color: var(--blue-300); box-shadow: 0 0 0 3px rgba(35,90,233,.07),var(--sh2);
 }
@@ -112,8 +121,9 @@ dialog.modal.picker { width: 580px; }
 .prj-t col.name { width: 32.25%; }
 .prj-t col.state { width: 121px; }
 .prj-t col.teams { width: 109px; }
-.prj-t col.build { width: 98px; }
-.prj-t col.open { width: 103px; }
+.prj-t col.build { width: 120px; }
+.prj-t col.open { width: 81px; }
+.prj-t .r:has(.rsm) { padding-inline: 5px; }
 .prj-t tbody tr:has(.pn) { cursor: pointer; }
 .prj-t td { text-align: left; }
 .prj-t td > .id { max-width: 100%; }

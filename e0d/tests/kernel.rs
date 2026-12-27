@@ -282,3 +282,67 @@ fn pause_preserves_pending_proposals_until_goal_or_grant_changes() -> Result<()>
         Ok(())
     })
 }
+
+#[test]
+fn an_unapproved_watch_only_inspects_the_file_name_and_metadata() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let file = tempfile::NamedTempFile::new()?;
+    fs::write(file.path(), [0xff, 0x80])?;
+    let p = send_text(&s, "关注该文件")?;
+    let spec = json!({"kind":"watch","text":"检查指定变化","path":file.path().canonicalize()?});
+    let request = s.write(|db| follow::create(db, field(&p, "task_id"), "co-1", &spec))?;
+    let approve = || {
+        s.write(|db| {
+            control::apply(
+                db,
+                &s.root,
+                &json!({"action":"approve","id":request,"rev":1}),
+            )
+        })
+    };
+    assert!(approve().is_err());
+    assert_eq!(
+        s.read(|db| one(db, "SELECT count(*) n FROM follows", []))?["n"],
+        0
+    );
+    fs::write(file.path(), "可读取的内容")?;
+    approve()?;
+    assert_eq!(
+        s.read(|db| one(db, "SELECT count(*) n FROM follows", []))?["n"],
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn a_closed_editor_only_releases_its_own_unattached_media() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let stage = |window: &str| {
+        s.write(|db| {
+            ingress::stage(
+                db,
+                &json!({
+                    "type":"audio/mp3","data":"SUQzAA==","name":"录音.mp3","window_id":window
+                }),
+            )
+        })
+    };
+    let committed = stage("1")?;
+    let draft = stage("1")?;
+    let other = stage("2")?;
+    let external = stage("")?;
+    s.write(|db| ingress::send(db, &json!({"text":"保留","media":[committed["id"]]})))?;
+    let read = |v: &Value| s.read(|db| ingress::media(db, field(v, "id")));
+    assert_eq!(s.write(|db| ingress::release_uploads(db, Some("1")))?, 1);
+    assert!(read(&draft).is_err());
+    read(&other)?;
+    assert_eq!(s.write(|db| ingress::release_uploads(db, None))?, 1);
+    assert!(read(&other).is_err());
+    assert_eq!(read(&committed)?["data"], "SUQzAA==");
+    read(&external)?;
+    assert_eq!(
+        s.read(|db| one(db, "SELECT count(*) n FROM media_uploads", []))?["n"],
+        0
+    );
+    Ok(())
+}

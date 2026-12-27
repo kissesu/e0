@@ -246,6 +246,11 @@ export interface Config {
   error?: string
 }
 
+export interface Version {
+  current: string
+  retained: string[]
+}
+
 // 状态由宿主按 D1 提供中文名称。消息按顺序升序，before 排除自身。
 export interface View {
   dataset: string
@@ -266,6 +271,7 @@ export interface View {
   default_grant: Grant
   default_rev: number
   model: ModelChoice
+  version?: Version
 }
 
 export interface Event {

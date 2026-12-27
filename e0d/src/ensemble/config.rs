@@ -547,13 +547,12 @@ pub fn migrate_config(db: &Connection, root: &Path, member: &str, old: &str) -> 
     Ok(())
 }
 
-fn lock_one(
+fn selected_revision(
     db: &Connection,
     root: &Path,
-    snapshot: &str,
     group: &str,
     member: &str,
-) -> Result<Value> {
+) -> Result<(String, String)> {
     // 核心群允许人类直接编辑文件。项目群只执行创建团队经宿主签发的修订。
     let (rev, error) = if group == CORE {
         let raw = path(root, group, member)
@@ -573,6 +572,39 @@ fn lock_one(
             String::new(),
         )
     };
+    Ok((rev, error))
+}
+
+pub(crate) fn release_revisions(db: &Connection) -> Result<Vec<Value>> {
+    let root = Path::new(db.path().context("找不到配置所在目录")?)
+        .parent()
+        .context("缺少群配置根目录")?;
+    let mut rows = query(
+        db,
+        "SELECT id group_id,'' member_id FROM groups WHERE status<>'released'
+        UNION ALL SELECT m.group_id,m.id FROM members m JOIN groups g ON g.id=m.group_id
+        WHERE g.status<>'released' AND m.status<>'disabled' ORDER BY 1,2",
+        [],
+    )?;
+    for row in &mut rows {
+        let (rev, error) =
+            selected_revision(db, root, field(row, "group_id"), field(row, "member_id"))?;
+        row["rev"] = json!(rev);
+        if !error.is_empty() {
+            row["error"] = json!(redact(&error))
+        }
+    }
+    Ok(rows)
+}
+
+fn lock_one(
+    db: &Connection,
+    root: &Path,
+    snapshot: &str,
+    group: &str,
+    member: &str,
+) -> Result<Value> {
+    let (rev, error) = selected_revision(db, root, group, member)?;
     db.execute("INSERT OR IGNORE INTO config_snapshots(snapshot,group_id,member_id,rev,error) VALUES(?,?,?,?,?)",params![snapshot,group,member,rev,error])?;
     Ok(json!({"member_id":member,"rev":rev,"error":error}))
 }

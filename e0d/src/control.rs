@@ -141,9 +141,16 @@ pub fn propose(db: &Connection, task: &str, member: &str, mut card: Value) -> Re
         ensure!(
             card["grant"].is_object()
                 || !field(&card, "goal").is_empty()
-                || card["watch"].is_object(),
+                || card["watch"].is_object()
+                || card["share_ability"].is_object(),
             "请写明变更范围"
         );
+        if card["share_ability"].is_object() {
+            ensure!(
+                card["grant"].is_null() && card["goal"].is_null() && card["watch"].is_null(),
+                "跨项目分享须指明单独的能力修订"
+            );
+        }
         let mut changes = vec![];
         if let Some(goal) = card["goal"].as_str() {
             ensure!(!project.is_empty(), "尚无项目目标");
@@ -555,6 +562,12 @@ pub fn apply(db: &Connection, root: &Path, input: &Value) -> Result<Value> {
                     request["project_rev"] == rev,
                     "提议依据已变更，请让核心群重新核对"
                 );
+                if card["share_ability"].is_object() {
+                    ensure!(
+                        input["goal"].is_null() && input["grant"].is_null(),
+                        "不能同时变更其他目标或授权"
+                    );
+                }
                 if input["goal"].is_string() {
                     card["goal"] = input["goal"].clone();
                 }

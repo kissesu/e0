@@ -8,9 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod abilities;
 mod index;
 mod network;
 mod proof;
+mod releases;
 mod social;
 mod tasks;
 mod timeline;
@@ -43,6 +45,8 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
     snapshot(store, input, |db, head| {
         let data = match required(input, "kind")? {
             "network" => network::read(db, input)?,
+            "abilities" => abilities::read(db, input)?,
+            "versions" => releases::versions(db, input)?,
             "group" => social::group(db, input)?,
             "edge" => social::edge(db, input)?,
             "board" => social::board(db, input)?,

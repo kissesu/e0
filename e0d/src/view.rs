@@ -53,9 +53,11 @@ fn projects(db: &Connection) -> Result<Vec<Value>> {
                (SELECT count(*) FROM members a JOIN groups g ON g.id=a.group_id
                  WHERE (g.id='core' OR g.project_id=p.id) AND g.status<>'released'
                    AND a.status<>'disabled') AS member_count,
-               (SELECT a.build FROM attempts a JOIN tasks t ON t.id=a.task_id
-                 WHERE t.project_id=p.id AND a.build<>'' AND a.state NOT IN ('prepared','unissued')
-                 ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1) AS build
+               (SELECT coalesce(v.release_id,a.build) FROM attempts a JOIN tasks t ON t.id=a.task_id
+                 LEFT JOIN task_releases v ON v.task_id=t.id
+                 JOIN events e ON e.attempt_id=a.id AND e.task_id=a.task_id AND e.kind='accepted'
+                 WHERE t.project_id=p.id AND a.build<>''
+                 ORDER BY e.seq DESC LIMIT 1) AS build
         FROM projects p LEFT JOIN messages m ON m.id=p.origin_id AND m.role='human'
           LEFT JOIN work w ON w.project_id=p.id ORDER BY updated_at DESC,p.rowid DESC",
         [],
@@ -111,6 +113,7 @@ fn decisions(db: &Connection) -> Result<Vec<Value>> {
              CASE WHEN d.kind='idea' THEN '新想法'
                WHEN d.state='pending' THEN '待人类决定' WHEN d.state='approved' THEN '已批准'
                WHEN d.state='rejected' THEN '已拒绝' WHEN d.state='answered' THEN '已完成'
+               WHEN d.state='withdrawn' THEN '已撤回'
                ELSE '未知' END AS status
          FROM decisions d JOIN messages m ON m.id=d.message_id AND m.group_id='core'
          LEFT JOIN revisions g ON d.state='approved' AND g.kind='goal'
@@ -543,7 +546,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
          WHERE t.group_id='core' AND t.origin NOT IN ('group','board')
          ORDER BY h.created_at DESC,h.rowid DESC LIMIT 60",[])?;
     let mut view = json!({
-      "dataset":s["dataset"],"cursor":s["cursor"],"project_id":project,
+      "dataset":s["dataset"],"cursor":s["cursor"],"project_id":project,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
       "messages":messages,"has_more":more,"projects":projects(db)?,"members":members(db)?,

@@ -206,3 +206,40 @@
 **第三步最终核对。** 用 `git checkout-index --all` 在独立目录导出本步变更，分离同一工作区中另一项尚未提交的周用量工作。执行 `cd e0d && cargo fmt --all -- --check --config reorder_modules=false && cargo clippy --all-targets --locked --offline -- -D warnings && cargo test --locked --offline --quiet`，119 项通过，5 项真实账号测试忽略。格式检查保留原模块顺序。执行 `cd desktop && npm run check && npm run build && npm test`，46 项通过。桌面端测试窗口显示时不占用前台、鼠标事件穿透，页面操作直接发给测试页面。
 
 **本机更新。** `cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs`。旧版、新版和重启后的新版在同一临时数据集握手，同号消息和到期提醒各一次，模型受理 0 次。正式包经 `codesign --verify --strict --deep` 核对。确认窗口无待发输入、无在途和排队任务后，关闭前台，执行旧版 `e0d shutdown`，等待实例和套接字释放，替换程序包并用 `/usr/bin/open -g "$HOME/Applications/e0 Next.app" --args --background` 启动。服务摘要从 `905942f31185366d` 切到 `ce9947de25a63b1e`。前 42 条记录的末条摘要保持原值，新增 4 次能力段同步。用 `sqlite3 -readonly` 按前后修订号比对，四份配置的角色、职责和规范原文均未改动。通过 `e0d status`、`e0d rpc view.read`、`e0d rpc models.list` 核对 10 条消息、七名成员、原模型与思考档位、两家登录信息和零在途。只读设计源三项摘要均一致。
+
+## 第四步　让改进进入下一轮
+
+### 10　版本与能力
+
+**真实任务与采用。** 数据来自第二步交付和第三步协作沿用的隔离库。用本机已登录的 Codex App Server 和低档推理，依次执行 `e0d serve --data "$state"`、`e0d rpc message.send --data "$state"`、`e0d rpc view.read --data "$state"`。用 `sqlite3 -readonly "$state/e0.sqlite"` 联查 tasks、task_releases、attempts、events、ability_calls 和 release_choices。下列编号只用于追溯本次验收。
+
+| 操作 | 原记录与核对结果 |
+|---|---|
+| 登记已验证的能力 | 人类指定“记录连续性核对”。实际任务 `T-b0526dffa6484b76` 的 `e0_ability_register` 采用成果 `A-42bc69afb02e4d60`。验证者的原例和正常样本回执为 `EV-b4d0671c74864218`、`EV-220a2d1559b544b1`，复核 `EV-aa939ecf59574313`。协调者登记 `EV-6e15f961469c4aef`，选用 `EV-83751b38fed14ac3` |
+| 默认版本与在途版本 | 记录 393 把新能力 `AB-f6667a12d9c74180` 纳入 `v0.1.0+426a8b2a4c28`。同一构建 `5be49d954f956127` 下，登记工作仍绑定 `v0.1.0+18bc0e94b75d`，随后领取的 `T-340bd6f8ef90457d` 使用新版 |
+| 第一次调用 | 导出 `SELECT seq,prev_hash,hash FROM events WHERE seq BETWEEN 375 AND 401 ORDER BY seq` 为 recent-ledger.json。检索、选用后原生命令回执 `EV-a7b39d1f2c544f90` 退出 1。Node.js 25.8.2 在解析入口父路径时收到 EPERM，保留失败记录。未扩大可读目录 |
+| 修复与受理 | 正常停止后台，换用开发构建 `d20dca7a727ee304`。回复原失败消息产生的 `T-cb5bb34ed4b042c3` 采用 `v0.1.0+5c6854588692`。使用同一成员会话复跑 `node --preserve-symlinks-main "$artifact/audit.mjs" recent-ledger.json`，回执 `EV-40c4392b63934398` 退出 0，输出“连续 27”。两次 shell 均有启动解析提示，未改用户 shell |
+| 独立核对 | `node --permission --allow-fs-read="$ledger" --allow-fs-read="$PWD/desktop/scripts/audit.mjs" desktop/scripts/audit.mjs "$ledger"` 同样输出“连续 27”。只核对相邻序号和摘要引用，不证明内容真实性。一次失败、一次成功和两个仅阅读成果说明的群分别显示。本次明确指定方法，不足以认定自主复用 |
+
+**用量。** 按 `SELECT task_id,sum(json_extract(data,'$.usage.delta.totalTokens')),sum(json_extract(data,'$.usage.delta.cachedInputTokens')) FROM events WHERE kind='usage' AND seq>374 GROUP BY task_id` 核对。三回合分别为 51,509、118,899、136,540 Token，共 306,948，含缓存 271,370。调用原生 `thread/delete` 后同号会话文件为零。截图中跨步骤用量有一个早先的中断回合缺报，已记录 1,653,088 Token，合计显示未知。
+
+**新版采用与恢复。**
+
+| 实际命令 | 证据 |
+|---|---|
+| `cd e0d && cargo test --locked --offline --test capabilities --test versions` | 6 项能力、5 项版本通过。原件变化、错误调用者、其他尝试、晚到回执、未获准跨项目读取均不能冒充真实使用。授权收窄使在途选择失效。测试逐一核对禁用、弃用、恢复、版本按适用范围回落、早期默认时段保留、手工配置的八份修订、两个项目的计数和排空中的收件、停止与续接 |
+| `cargo test --locked --offline --lib an_unavailable_ability_index` | 人为使能力表不可查，原命令输出仍保留，另记未核对原因。候选失败与原版回退在同一事务。注入中断后原游标不变，重试两次只写一组失败与恢复 |
+| `cargo test --locked --offline --test supervise --test upgrade_recovery` | 真实签名临时包和 Unix 套接字，故障在隔离库构造。守护重启、明确停机、准备中断后的冷启、升级器退出后试运行副本清理、确认已写入但调度器未启动时按确认版本重新接手、恢复后不重复发出未知动作均通过。交接摘要不符时保留现场 |
+| 两次 `cd desktop && CARGO_BUILD_JOBS=1 CARGO_NET_OFFLINE=true node scripts/package.mjs`，随后 `node --no-warnings desktop/scripts/upgrade-check.mjs "$first" "$second" "$debug"` | 两份独立临时签名包的服务摘要前缀为 `a87fcbdda21e8ccf`、`e8e44aae1d518a5f`，交接位置 21。实测拒绝占用中的目标包、拒绝不兼容数据格式、同卷采用、交换后杀掉升级器再恢复、破坏桥后回退、排空期间又开旧程序时恢复原调度。原长回合和新任务由各自版本的替身客户端分别受理一次。占用用同包 Electron 的 Node 模式验证，没有操作用户窗口 |
+| `cd desktop && ./node_modules/.bin/tsx --test tests/rebuild.test.ts` | 拒绝未采用、无可核实提交和清单被改写的版本。拒绝时不创建重建目录，不回显清单正文 |
+| `cd e0d && cargo test --locked --offline --test kernel --test ensemble --test view`，以及 `cd desktop && ./node_modules/.bin/tsx --test tests/app.test.ts tests/renderer.test.ts` | 关注授权前仅核对路径，获批后才读正文。关闭第二窗只释放其未提交的媒体，另一窗的已收附件重启后原文可读。渲染测试核对草稿归属、迟到回执与切页后新输入并存 |
+
+占用检查初版单测把 sleep 放入临时应用目录，macOS 弹出“隔离包.app”损坏提示。已移除该做法，改为核对测试进程自身和另一目录的同名普通文件。`cargo test --locked --offline --lib supervise::desktop` 通过。原临时目录已释放，正式应用 `codesign --verify --strict --deep` 通过，未修改系统安全设置。
+
+**画面。** 用 Playwright 通过 Electron 页面协议取真实窗口，`cd desktop && node scripts/compare.mjs "$raw" "$pairs" O5 O6 W1` 生成并排图。观测前后业务游标同为 464。原图与实机各为 1440×900，左为设计稿，右为实机。窗口可见、未取得焦点。
+
+- [O5 能力演化](evidence/compare/O5.png) 按登记、复核、分享、阅读和命令的实际时间及引用连线。没有早期独立提议凭据时标登记成员。未验证改善时保留未知。
+- [O6 版本与成果](evidence/compare/O6.png) 和[资源表格](evidence/monitor/O6Table.png) 展示宿主回执中的 Token。没有 GPU 小时记录。日常工作不推测人类贡献。画板高 1,000，按 900 高窗口滚动。没有架构依据的导出未加入。
+- [W1 已接入版本](evidence/compare/W1-versions.png) 顶部当前默认和项目上一次实际接收任务的版本分别显示。新构建还未接收该项目回合时，两者确实不同。
+
+**第 10 节最终回归。** `git checkout-index --all` 单独导出选中的代码。`cargo fmt --all -- --check`、`cargo clippy --all-targets --locked --offline -- -D warnings` 和 `cargo test --locked --offline --quiet` 通过，Rust 141 项通过，另有 5 项需真实账号的用例未自动执行。`npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts` 通过 58 项。`npm run package && node --no-warnings scripts/verify-upgrade.mjs` 核对旧包、候选包与重启后的独立库，同号收件、到期提醒各 1 次，模型受理 0 次。

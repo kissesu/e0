@@ -6,7 +6,7 @@ import type {
 import type { IconName } from './icons'
 
 export interface Location extends Omit<MonitorNavigate, 'page'> {
-  page: 'network' | 'groups' | 'board' | 'tasks' | 'task' | 'log'
+  page: 'network' | 'groups' | 'board' | 'tasks' | 'task' | 'log' | 'abilities' | 'versions'
   source?: string
   target?: string
   post_id?: string

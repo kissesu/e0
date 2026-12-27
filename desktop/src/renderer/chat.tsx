@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Decision, Media, Message, Task } from '../api'
 import {
-  actions, ActionButton, Avatar, currentTasks, day, Empty, Feedback, Id, locate, memberName,
+  actions, ActionButton, Avatar, currentTasks, day, Empty, explain, Feedback, Id, locate, memberName,
   pending, sameDay, Stop, time, useSubmit, useWorkspace,
 } from './common'
 import { Chip, Icon } from './icons'
@@ -19,24 +19,61 @@ interface Draft {
   task_id?: string
 }
 const fresh = (): Draft => ({ text: '', media: [], request_id: crypto.randomUUID() })
-// 切换页面保留未发出的输入，不在浏览器存储中复制消息或媒体。
-const drafts = new Map<string, Draft>()
+type EditDraft = Partial<Draft> | ((previous: Draft) => Partial<Draft>)
+function patchDraft(previous: Draft, edit: EditDraft): Draft {
+  const patch = typeof edit === 'function' ? edit(previous) : edit
+  return { ...previous, ...patch, request_id: crypto.randomUUID() }
+}
+// 在途操作和输入都归当前对话。切页只更换接收更新的组件。
+interface Composer {
+  draft: Draft
+  busy: boolean
+  error: string
+  afterSend?: EditDraft[]
+  notify?: () => void
+}
+const drafts = new Map<string, Composer>()
 function useComposer() {
   const { view, route, refresh, report } = useWorkspace()
   const key = JSON.stringify([view.dataset, view.project_id])
-  const [draft, setDraft] = useState<Draft>(() => drafts.get(key) ?? fresh())
+  const state = useMemo<Composer>(() => drafts.get(key) ?? { draft: fresh(), busy: false, error: '' }, [key])
+  const { draft, busy, error } = state
+  const [, redraw] = useState(0)
+  useLayoutEffect(() => {
+    state.notify = () => redraw(n => n + 1)
+    return () => { delete state.notify }
+  }, [state])
   const [picker, setPicker] = useState(false)
   const [drag, setDrag] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const sent = useRef(false)
   const depth = useRef(0)
-  const { run, error, setError, busy } = useSubmit()
-  function change(patch: Partial<Draft>) {
-    const next = { ...draft, ...patch, request_id: crypto.randomUUID() }
-    drafts.set(key, next)
-    setDraft(next)
-    setError('')
+  function publish() {
+    const d = state.draft
+    if (state.busy || state.error || d.text || d.media.length || d.reply_to || d.task_id || d.reference || d.references?.length)
+      drafts.set(key, state)
+    else drafts.delete(key)
+    state.notify?.()
+  }
+  async function run(action: () => Promise<void>) {
+    if (state.busy) return
+    state.busy = true
+    state.error = ''
+    publish()
+    try { await action() }
+    catch (reason) { state.error = explain(reason) }
+    finally { state.busy = false; publish() }
+  }
+  function change(edit: EditDraft) {
+    if (state.afterSend) {
+      // 收件前到达的回复、引用和讨论属于下一条消息。失败时在原稿上重新应用。
+      if (!state.afterSend.length) state.draft = fresh()
+      state.afterSend.push(edit)
+    }
+    state.draft = patchDraft(state.draft, edit)
+    state.error = ''
+    publish()
   }
   const reply = (message: Message) => {
     const task = view.tasks.find(t => t.id === message.task_id)
@@ -54,10 +91,12 @@ function useComposer() {
   }
   useEffect(() => {
     if (route.draft != null || route.references?.length) {
-      const references = [...new Set([...(draft.references ?? (draft.reference ? [draft.reference] : [])),
-        ...route.references ?? []])]
-      change({ text: [draft.text, route.draft].filter(Boolean).join('\n'), references,
-        reference: undefined, task_id: undefined, reply_to: undefined })
+      change(previous => ({
+        text: [previous.text, route.draft].filter(Boolean).join('\n'),
+        references: [...new Set([...(previous.references ?? (previous.reference ? [previous.reference] : [])),
+          ...route.references ?? []])],
+        reference: undefined, task_id: undefined, reply_to: undefined,
+      }))
       input.current?.focus()
     } else if (route.reference || route.task_id) {
       change({ reference: route.reference, references: undefined, task_id: route.task_id, reply_to: undefined })
@@ -69,17 +108,24 @@ function useComposer() {
     if (!list.length) return
     const files = Array.from(list)
     run(async () => {
-      const added = await stage(files, draft.media)
-      change({ media: [...draft.media, ...added] })
+      const added = await stage(files, state.draft.media)
+      change(previous => ({ media: [...previous.media, ...added] }))
     })
   }
   const ready = draft.text.trim().length > 0 || draft.media.length > 0
   const send = () => ready && run(async () => {
-    await window.e0.send({ ...draft, project_id: view.project_id, media: draft.media.map(f => f.id) })
+    const outgoing = state.draft
+    const edits: EditDraft[] = []
+    state.afterSend = edits
+    try {
+      await window.e0.send({ ...outgoing, project_id: view.project_id, media: outgoing.media.map(f => f.id) })
+      if (!edits.length) state.draft = fresh()
+    } catch (reason) {
+      state.draft = edits.reduce(patchDraft, outgoing)
+      throw reason
+    } finally { delete state.afterSend }
     sent.current = true
-    drafts.delete(key)
-    setDraft(fresh())
-    await refresh().catch(report)
+    refresh().catch(report)
     requestAnimationFrame(() => input.current?.focus())
   })
   const field = <div className="cmp">
@@ -99,11 +145,11 @@ function useComposer() {
       </div>}
       {!!draft.media.length && <Files files={draft.media} busy={busy} remove={id => run(async () => {
         await window.e0.discard(id)
-        change({ media: draft.media.filter(f => f.id !== id) })
+        change(previous => ({ media: previous.media.filter(f => f.id !== id) }))
       })}/>}
       <textarea ref={input} aria-label="和核心团队沟通" className="cmp-in"
         placeholder="和核心团队讨论，或说说你的想法…" rows={1}
-        value={draft.text} readOnly={busy} onChange={e => change({ text: e.target.value })}
+        value={draft.text} readOnly={!!state.afterSend} onChange={e => change({ text: e.target.value })}
         onPaste={e => {
           if (!e.clipboardData.files.length) return
           e.preventDefault()
@@ -127,8 +173,8 @@ function useComposer() {
         <button className="btn sm pri" disabled={busy || !ready} onClick={send}>
           <Icon name="send" size={14}/>发送</button>
       </div>
-      {picker && <LinkPicker close={() => setPicker(false)} choose={link => change(draft.references?.length
-        ? { references: [...new Set([...draft.references, link.id])] } : { reference: link.id })}/>}
+      {picker && <LinkPicker close={() => setPicker(false)} choose={link => change(previous => previous.references?.length
+        ? { references: [...new Set([...previous.references, link.id])] } : { reference: link.id })}/>}
     </div>
   </div>
   return { field, sent, upload, depth, setDrag, join, reply }
@@ -208,7 +254,7 @@ function Proposal({ decision: d }: { decision: Decision }) {
     {d.text && <p>{d.text}</p>}
     {!!changes.length && <table className="diff">
       <thead><tr><th/><th>{pending(d.status) ? '现在' : '原范围'}</th>
-        <th>{pending(d.status) ? '批准后' : modified || d.status === '已拒绝' ? '提议' : '已批准'}</th>
+        <th>{pending(d.status) ? '批准后' : modified || d.status !== '已批准' ? '提议' : '已批准'}</th>
         {modified && <th>已批准</th>}</tr></thead>
       <tbody>{changes.map((row, i) => <tr key={i}>
         <th>{row.label}</th><td className="was">{row.before}</td>

@@ -97,6 +97,8 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
         "message.send"=>once(db,method,p,||ingress::send(db,p)),
         "work.control"=>once(db,method,p,||control::apply(db,root,p)),
         "media.stage"=>ingress::stage(db,p),
+        "media.release"=>{let owner=if p["startup"]==true {None} else {Some(required(p,"window_id")?)};
+            Ok(json!({"released":ingress::release_uploads(db,owner)?}))}
         "media.discard"=>{db.execute("DELETE FROM media WHERE id=? AND message_id=''",[required(p,"id")?])?;Ok(Value::Null)}
         "config.save"=>ensemble::save_config_with_draft(db,root,field(p,"member_id"),required(p,"rev")?,required(p,"text")?,field(p,"draft_id")),
         "notice.receipt"=>{

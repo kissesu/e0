@@ -83,6 +83,17 @@ pub(super) fn release(db: &Connection, group: &str) -> Result<()> {
 pub fn check_transfer(db: &Connection, task: &str, from: &str, to: &str) -> Result<()> {
     claims::check_transfer(db, task, from, to)
 }
+pub(super) fn source_restricted(db: &Connection, task: &str, project: &str) -> Result<bool> {
+    Ok(origins(db, task, project)?
+        .iter()
+        .any(|row| !row["groups"].as_array().is_some_and(Vec::is_empty)))
+}
+pub(super) fn check_share(db: &Connection, a: &Actor, task: &str, groups: &Value) -> Result<()> {
+    if let Some(source) = task_scope(db, a, task)? {
+        subset(&source, groups)?;
+    }
+    Ok(())
+}
 pub(super) fn transfer(
     db: &Connection,
     task: &str,

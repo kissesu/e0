@@ -41,16 +41,24 @@ async function start(t: TestContext, state = initial()) {
   page.setDefaultTimeout(3500)
   const log: { method: string; args: unknown }[] = []
   const staged: Media[] = []
+  const blocked = new Map<string, Promise<void>>()
+  function hold(method: 'stage' | 'discard' | 'send') {
+    let release!: () => void
+    blocked.set(method, new Promise<void>(resolve => { release = resolve }))
+    return () => { blocked.delete(method); release() }
+  }
   const calls = {
     sends: [] as Send[], controls: [] as Control[], requested: [] as string[],
     saves: [] as Partial<Config>[], model: [] as ModelChoice[], fail: false, conflict: false,
     catalogue: undefined as Catalogue | undefined,
+    config: undefined as Partial<Config> | undefined,
   }
   const profile = (id: string): Config => ({
     member_id: id, text: '已保存的规范 ' + id, default_text: '初始规范 ' + id, rev: 'rev-old',
   })
-  await page.exposeFunction('host', (method: string, value: unknown) => {
+  await page.exposeFunction('host', async (method: string, value: unknown) => {
     log.push({ method, args: value })
+    if (blocked.has(method)) await blocked.get(method)
     switch (method) {
       case 'read': {
         const args = value as { project_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string }
@@ -111,7 +119,7 @@ async function start(t: TestContext, state = initial()) {
         return null
       }
       case 'chooseDirectory': return '/tmp/只读验证'
-      case 'config': return profile(String(value))
+      case 'config': return { ...profile(String(value)), ...(calls.config?.member_id === value ? calls.config : {}) }
       case 'saveConfig': {
         const body = value as Config
         calls.saves.push(body)
@@ -162,7 +170,7 @@ async function start(t: TestContext, state = initial()) {
   await page.locator('.cv').waitFor()
   const event = async (detail: Event) => page.evaluate(payload =>
     window.dispatchEvent(new CustomEvent('receive', { detail: payload })), detail)
-  return { page, state, log, calls, staged, event }
+  return { page, state, log, calls, staged, event, hold }
 }
 
 function button(node: Page | Locator, name: string) {
@@ -265,6 +273,95 @@ test('粘贴、拖放、上限、纯附件、下载及切换对话', async t => 
   await button(page, '下载原件').click()
   await button(page, '关闭').click()
   assert.deepEqual(calls.requested, ['attachment-0'])
+})
+
+test('附件上传期间切页后继续编辑并回复，移除时收到观测引用，回执只改对应附件', async t => {
+  const { page, calls, hold } = await start(t)
+  const composer = page.getByLabel('和核心团队沟通')
+  await composer.fill('任务原话')
+  await button(page, '发送').click()
+  await page.locator('.accepted').waitFor()
+  await composer.fill('早先输入')
+  const upload = hold('stage')
+  await page.locator('input[type=file]').setInputFiles({ name:'资料.png', mimeType:'image/png', buffer:Buffer.alloc(22) })
+  await button(page, '跟进').click()
+  await button(page, '沟通').click()
+  await composer.fill('新的核对问题')
+  await button(page.locator('.msg').first(), '回复').click()
+  assert.equal(await button(page,'发送').isDisabled(),true)
+  upload()
+  await button(page,'移除 资料.png').waitFor()
+  assert.equal(await composer.inputValue(),'新的核对问题')
+  assert.equal(await page.locator('.quote-bar .id').innerText(),'job-2')
+  const discard = hold('discard')
+  await button(page,'移除 资料.png').click()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav', {
+    detail: { project_id:'', draft:'观测补充', references:['新增引用'] },
+  })))
+  await page.locator('.quote-bar').getByText('新增引用').waitFor()
+  discard()
+  await page.locator('.cmp .media-tile').waitFor({state:'detached'})
+  assert.equal(await composer.inputValue(),'新的核对问题\n观测补充')
+  await button(page,'发送').click()
+  await page.locator('.accepted').nth(1).waitFor()
+  assert.deepEqual(calls.sends[1].references,['新增引用'])
+  assert.deepEqual(calls.sends[1].media,[])
+  assert.equal(calls.sends[1].task_id,undefined)
+})
+
+test('发送等待收件时切页，新的讨论输入和引用不能被旧回执清掉或重复发送', async t => {
+  const { page, calls, hold } = await start(t)
+  const composer = page.getByLabel('和核心团队沟通')
+  await composer.fill('第一条')
+  await page.locator('input[type=file]').setInputFiles({ name:'原件.png', mimeType:'image/png', buffer:Buffer.alloc(22) })
+  await button(page, '移除 原件.png').waitFor()
+  const sent = hold('send')
+  await button(page, '发送').click()
+  await button(page, '跟进').click()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav', {
+    detail: { project_id:'', draft:'第二条', references:['第二条引用'] },
+  })))
+  await page.locator('.quote-bar').getByText('第二条引用').waitFor()
+  assert.equal(await button(page,'发送').isDisabled(),true)
+  sent()
+  await page.locator('.accepted').waitFor()
+  assert.equal(await composer.inputValue(),'第二条')
+  assert.equal(await page.locator('.cmp .media-tile').count(),0)
+  await button(page, '跟进').click()
+  await button(page, '沟通').click()
+  await button(page, '发送').click()
+  await page.locator('.accepted').nth(1).waitFor()
+  assert.deepEqual(calls.sends.map(item => item.text),['第一条','第二条'])
+  assert.deepEqual(calls.sends[0].media,['attachment-0'])
+  assert.deepEqual(calls.sends[1].media,[])
+  assert.deepEqual(calls.sends[1].references,['第二条引用'])
+  assert.notEqual(calls.sends[0].request_id,calls.sends[1].request_id)
+})
+
+test('发送失败时保留原文和附件，等待期间追加的讨论与引用只合并一次', async t => {
+  const { page, calls, hold } = await start(t)
+  const composer = page.getByLabel('和核心团队沟通')
+  const discuss = (draft: string, references: string[]) => page.evaluate(detail =>
+    window.dispatchEvent(new CustomEvent('nav', { detail })), { project_id: '', draft, references })
+  await discuss('原始问题', ['旧引用'])
+  await page.locator('.quote-bar').getByText('旧引用').waitFor()
+  await page.locator('input[type=file]').setInputFiles({ name: '原件.png', mimeType: 'image/png', buffer: Buffer.alloc(22) })
+  await button(page, '移除 原件.png').waitFor()
+  calls.fail = true
+  const sent = hold('send')
+  await button(page, '发送').click()
+  await discuss('补充证据', ['新引用', '旧引用'])
+  await page.locator('.quote-bar').getByText('新引用').waitFor()
+  sent()
+  await page.getByRole('alert').waitFor()
+  assert.equal(await composer.inputValue(), '原始问题\n补充证据')
+  assert.equal(await page.locator('.cmp .media-tile').count(), 1)
+  await button(page, '发送').click()
+  await page.locator('.accepted').waitFor()
+  assert.deepEqual(calls.sends[1].references, ['旧引用', '新引用'])
+  assert.deepEqual(calls.sends[1].media, ['attachment-0'])
+  assert.equal(calls.sends[1].text, '原始问题\n补充证据')
+  assert.notEqual(calls.sends[1].request_id, calls.sends[0].request_id)
 })
 
 function projectData() {
@@ -405,6 +502,51 @@ test('七个成员与群配置分开，编辑冲突保留草稿，思考档位�
   await button(dialog, '保存').click()
   await dialog.waitFor({ state: 'hidden' })
   assert.deepEqual(calls.model[0], { provider: 'codex', model: 'local-only', effort: 'medium', rev: 2 })
+})
+
+test('编辑冲突后切换成员，合并或撤销只能处理本次编辑区展示的草稿', async t => {
+  const { page, calls } = await start(t)
+  await button(page, '成员与配置').click()
+  const editor = page.getByLabel('配置内容')
+  const select = async (id: string) => {
+    await page.locator('.member').filter({ hasText:id }).first().click()
+    await page.getByText('members/' + id + '/AGENT.md',{ exact:true }).waitFor()
+    await page.locator('.editor textarea:not([readonly])').waitFor()
+  }
+  await select('en-1')
+  calls.conflict = true
+  await editor.fill('本窗口自己的编辑')
+  await button(page,'保存').click()
+  await page.locator('.conflict').waitFor()
+  await select('re-1')
+  calls.config = { member_id:'en-1', rev:'updated', text:'再次更新的规范', draft:'另一窗口的输入', draft_id:'foreign' }
+  await select('en-1')
+  assert.equal(await editor.inputValue(),'本窗口自己的编辑')
+  await button(page,'保存').click()
+  await page.locator('.conflict').waitFor({state:'hidden'})
+  assert.equal(calls.saves[1].rev,'updated')
+  assert.equal(calls.saves[1].draft_id,'draft-local')
+  calls.config = { member_id:'co-1', rev:'v1', text:'生效版本', draft:'恢复的草稿', draft_id:'visible' }
+  await select('co-1')
+  assert.equal(await editor.inputValue(),'恢复的草稿')
+  await select('re-1')
+  calls.config = { member_id:'co-1', rev:'v2', text:'新版本', draft:'未显示的新草稿', draft_id:'unseen' }
+  await select('co-1')
+  await button(page,'取消').click()
+  await page.locator('.conflict').waitFor({state:'hidden'})
+  assert.equal(calls.saves[2].draft_id,'visible')
+  assert.equal(calls.saves[2].rev,'v2')
+  assert.equal(calls.saves[2].text,'新版本')
+  await select('ve-1')
+  await editor.fill('只在本窗口编辑，尚未保存')
+  await select('re-1')
+  calls.config = { member_id:'ve-1', rev:'v3', text:'外部改动', draft:'未显示的草稿', draft_id:'other' }
+  await select('ve-1')
+  assert.equal(await editor.inputValue(),'只在本窗口编辑，尚未保存')
+  await button(page,'取消').click()
+  await page.locator('.conflict').waitFor({state:'hidden'})
+  assert.equal(await editor.inputValue(),'外部改动')
+  assert.equal(calls.saves.length,3)
 })
 
 test('切换宿主按原生模型读取档位，切回保留草稿，未披露强度时只显示原生默认', async t => {
@@ -812,4 +954,20 @@ test('W1 从真实群数进入对应项目的观测窗口，不误进沟通', as
   await button(page, '3 群 · 12 人').click()
   assert.ok(await page.locator('.w1').isVisible())
   assert.deepEqual(log.find(c => c.method === 'openMonitor')?.args, { page: 'groups', project_id: 'project-a' })
+})
+
+test('W1 默认与保留版本来自宿主，与项目上一次实际运行的版本分开', async t => {
+  const state = projectData()
+  state.version = { current:'v1+'+'c'.repeat(64), retained:['v1+'+'a'.repeat(64),'v1+'+'b'.repeat(64)] }
+  state.projects[0].build = state.version.retained[0]
+  const { page, log, calls } = await start(t,state)
+  await button(page,'全部项目').click()
+  assert.equal(await page.locator('.w1-top .ver b').getAttribute('title'), state.version.current)
+  assert.equal(await page.locator('.w1-top .ver span[title]').getAttribute('title'), state.version.retained.join('、'))
+  assert.equal(await page.locator('.prj-t td > .id').first().getAttribute('title'),state.version.retained[0])
+  await page.setViewportSize({ width:780, height:580 })
+  assert.ok(await page.locator('.w1-top').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await page.locator('.w1-top .ver').click()
+  assert.deepEqual(log.find(c => c.method === 'openMonitor')?.args,{ page:'versions' })
+  assert.deepEqual(calls.sends,[])
 })

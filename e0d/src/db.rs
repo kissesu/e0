@@ -114,6 +114,7 @@ impl Store {
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(version <= 1, "当前数据格式高于运行版本");
         db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(include_str!("versions.sql"))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT OR IGNORE INTO settings(id,dataset) VALUES(1,?)",

@@ -76,7 +76,15 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
     return window.e0.saveConfig({member_id:'en-1',text:a.text+'\n先记录回执。',rev:a.rev})
   })
   assert.equal((await other.evaluate(()=>window.e0.config('en-1'))).rev,edited.rev)
+  const unused=await other.evaluate(async base64=>window.e0.stage({
+    name:'未发送.png',type:'image/png',bytes:Uint8Array.from(atob(base64),c=>c.charCodeAt(0)).buffer
+  }),image)
   await other.close()
+  for (let i=0;i<80;i++) {
+    if (!await service.request('media.read',{id:unused.id}).then(()=>true,()=>false)) break
+    await sleep(30)
+  }
+  await assert.rejects(service.request('media.read',{id:unused.id}))
   const before=await page.evaluate(()=>window.e0.read({project_id:''}))
   await page.locator('input[type=file]').setInputFiles({name:'一张图.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')})
   await page.locator('.cmp .btn.pri:enabled').click()

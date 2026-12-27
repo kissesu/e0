@@ -48,7 +48,22 @@ pub fn stage(db: &Connection, p: &Value) -> Result<Value> {
         "INSERT INTO media(id,name,type,size,hash,data,created_at) VALUES(?,?,?,?,?,?,?)",
         params![key, name, media_type, size, sha(&data), data, now()],
     )?;
+    if let Some(owner) = p["window_id"].as_str().filter(|s| !s.is_empty()) {
+        db.execute(
+            "INSERT INTO media_uploads(id,window_id) VALUES(?,?)",
+            params![key, owner],
+        )?;
+    }
     Ok(json!({"id":key,"name":name,"type":media_type,"size":size,"status":"已保存"}))
+}
+
+// 窗口销毁时只回收它的暂存。桌面独占启动、还未创建新窗口时回收上次异常退出的暂存。
+pub fn release_uploads(db: &Connection, owner: Option<&str>) -> Result<usize> {
+    Ok(db.execute(
+        "DELETE FROM media WHERE message_id='' AND id IN
+        (SELECT id FROM media_uploads WHERE ?1 IS NULL OR window_id=?1)",
+        [owner],
+    )?)
 }
 
 pub fn media(db: &Connection, key: &str) -> Result<Value> {

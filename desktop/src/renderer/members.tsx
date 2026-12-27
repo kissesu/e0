@@ -119,6 +119,8 @@ interface Edit {
   base: Config
   text: string
   conflict?: Config
+  // 只关联实际载入编辑区或本次保存产生的草稿。后续查询可能返回另一个窗口的草稿。
+  draftId?: string
 }
 
 function Editor({ id, name, edits, update }: {
@@ -135,9 +137,10 @@ function Editor({ id, name, edits, update }: {
       if (!live) return
       const saved = edits.get(id)
       if (saved && (saved.text !== saved.base.text || saved.conflict)) {
-        if (saved.base.rev !== current.rev) update({ ...saved, conflict: current })
+        if ((saved.conflict ?? saved.base).rev !== current.rev) update({ ...saved, conflict: current })
       } else {
-        update({ base: current, text: current.draft ?? current.text, conflict: current.draft != null ? current : undefined })
+        const conflict = current.draft != null ? current : undefined
+        update({ base: current, text: current.draft ?? current.text, conflict, draftId: conflict?.draft_id })
       }
     }).catch(err => { if (live) setLoadError(explain(err)) })
       .finally(() => { if (live) setLoading(false) })
@@ -150,14 +153,14 @@ function Editor({ id, name, edits, update }: {
     run(async () => {
       let next: Config
       try {
-        next = await window.e0.saveConfig({ member_id: id, text, rev, draft_id: edit.conflict?.draft_id })
+        next = await window.e0.saveConfig({ member_id: id, text, rev, draft_id: edit.draftId })
       } catch (err) {
         const current = await window.e0.config(id).catch(() => null)
         if (current && current.rev !== rev) update({ ...edit, conflict: current })
         throw err
       }
       if (next.conflict || next.error) {
-        if (next.conflict) update({ ...edit, conflict: next })
+        if (next.conflict) update({ ...edit, conflict: next, draftId: next.draft_id })
         else setError(next.error ?? '')
         return
       }
@@ -165,7 +168,7 @@ function Editor({ id, name, edits, update }: {
     })
   }
   const current = edit?.conflict ?? edit?.base
-  const changed = edit?.text !== current?.text || !!edit?.conflict?.draft_id
+  const changed = edit?.text !== current?.text || !!edit?.draftId
   return <Panel title={name} icon="book" cls="editor" extra={<small>下一项工作生效</small>}>
     <div className="card-b">
       {edit && current && <>
@@ -187,7 +190,7 @@ function Editor({ id, name, edits, update }: {
             update({ ...edit, text: current.default_text })}>恢复默认</button>
           <button className="btn sm" disabled={busy || loading || !changed} onClick={() => {
             setError('')
-            if (edit.conflict?.draft_id) return save(current.text)
+            if (edit.draftId) return save(current.text)
             update({ base: current, text: current.text })
           }}>取消</button>
           <button className="btn sm pri" disabled={busy || loading || !changed || !edit.text.trim()}

@@ -13,6 +13,7 @@ import './design.css'
 import './workspace.css'
 import './monitor.css'
 import './groups.css'
+import './evolution.css'
 
 const navigation: [Page, IconName, string][] = [
   ['chat', 'chat', '沟通'],

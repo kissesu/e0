@@ -2,8 +2,8 @@ import { before, after, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { chromium, type Browser, type Page } from 'playwright-core'
-import type { Annotation, BoardPost, CoreNavigate, EdgeMessage, MonitorEvent, MonitorHead, MonitorQuery, MonitorTask,
-  MonitorUpdate, Network, Note } from '../src/monitor-api'
+import type { Ability, AbilityStep, Annotation, BoardPost, CoreNavigate, EdgeMessage, MonitorEvent, MonitorHead, MonitorQuery,
+  MonitorTask, MonitorUpdate, Network, Note, Versions } from '../src/monitor-api'
 
 let browser: Browser
 before(async () => {
@@ -54,6 +54,8 @@ async function start(t: TestContext, multi = false) {
   const calls: MonitorQuery[] = []
   const core: CoreNavigate[] = []
   const notes: Note[] = []
+  const abilities: Ability[] = []
+  const versions: Versions = { versions:[], calls:[], usage:[], gains:[], deliveries:[] }
   const head: MonitorHead = { dataset: 'isolated', cursor: 180, synced_at: Date.now(), backlog: 0, note_cursor: 0, gaps: [] }
   const network: Network = {
     projects: [{ id: project, name: '验收组', status: '推进中', group_count: 0, member_count: 0, active_count: 0 }],
@@ -94,6 +96,8 @@ async function start(t: TestContext, multi = false) {
   await page.exposeFunction('query', (q: MonitorQuery) => {
     calls.push(q)
     switch (q.kind) {
+      case 'abilities': return { ...head, abilities }
+      case 'versions': return { ...head, ...versions }
       case 'group': return { ...head, group:network.groups.find(g => g.id === q.group_id),
         workspace:'/private/tmp/隔离测试', events:['创建新群','委派复核任务','移交任务','解散旧群'].map((title,i) =>
           ({ ...events[i], title, category:'组织' })) }
@@ -146,7 +150,7 @@ async function start(t: TestContext, multi = false) {
   await page.goto(url)
   const canvas = page.locator('canvas[data-network][data-ready=true]')
   await canvas.waitFor()
-  return { page, core, notes, calls, update, head, network, canvas, edgeRows }
+  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, versions }
 }
 
 test('单一核心群用 WebGL2 展示，命中成员和真实通信，缩放后可复位', async t => {
@@ -518,4 +522,201 @@ test('切换项目时清除消息板选择，不向新项目发送旧帖编号',
   assert.equal(await page.locator('.board-card').count(),0)
   assert.ok(!calls.some(q => q.kind === 'board' && q.project_id === 'another' && q.post_id))
   assert.deepEqual(core,[])
+})
+
+const release = 'v1+'+'c'.repeat(62)
+const previous = 'v1+'+'a'.repeat(62)
+const revision = 'ability-'+'f'.repeat(32)
+function capability(): Ability {
+  const record = (kind:AbilityStep['kind'], seq:number, text:string, extra:Partial<AbilityStep> = {}): AbilityStep =>
+    ({ kind, at:at+seq*1000, event_id:'event-'+seq, task_id:task.id, text, project_id:project,
+      group_id:'core', member_id:'co-1', ...extra })
+  return { id:revision, project_id:project, name:'核对历史记录', summary:'比对交接前后的记录摘要', status:'贡献未明',
+    task_id:task.id, events:[
+      record('gap',1,'无法核对早期交接前后的记录'),
+      record('build',2,'构建核对工具并生成版本快照',{ member_id:'en-1' }),
+      record('verify',3,'原始反例及相近样例均通过复测',{ status:'验证通过', member_id:'ve-1' }),
+      record('share',4,'通过消息板分享原成果',{ post_id:thread.id }),
+      record('proposal',5,'登记可复用的成果',{ member_id:'re-1' }),
+      record('adopt',6,'成为后续默认能力',{ version:release, status:'后续默认使用' }),
+      record('read',7,'已读',{ post_id:thread.id, group_id:other }),
+      record('read',8,'已读',{ post_id:thread.id, group_id:'只读未调用群' }),
+      record('call',128,'经当前任务绑定版本调用',{ version:release, group_id:other }),
+    ] }
+}
+
+function results(): Versions {
+  return {
+    version:{ current:release, retained:[previous] },
+    versions:[
+      { id:'candidate', text:'隔离测试候选', group_id:other, verification:'未通过反例检验', status:'验证失败', event_id:'event-6' },
+      { id:release, text:'接入核对工具', status:'后续默认使用', from:at, group_id:'core', build:'c'.repeat(64),
+        event_id:'event-128', verification:'原例与相近样例通过复测' },
+      { id:previous, text:'第一版核对工具', status:'保留对照', from:at-86_400_000, to:at, source:'初始版本' },
+    ],
+    deliveries:[{ kind:'能力', id:revision, name:'核对历史记录', text:'已调用', ability_id:revision }],
+    calls:[{ kind:'ability', id:revision, count:1, groups:1, projects:1, event_id:'event-128' },
+      { kind:'version', id:release, count:3, groups:2, projects:1 }],
+    gains:[{ task_id:task.id, project_id:project, title:task.title }],
+    usage:[{ at:at-86_400_000, tokens:15802 },{ at, tokens:null }],
+  }
+}
+
+test('能力演化严格区分分享、读取和调用，晚登记不向更早的构建画线，回执可追到日志', async t => {
+  const { page, abilities, calls, core, notes } = await start(t, true)
+  abilities.push(capability())
+  await button(page,'能力演化').click()
+  await page.locator('.o5 .lin').waitFor()
+  assert.equal(await page.locator('.ability-head h1 .id').getAttribute('title'),revision)
+  assert.equal(await page.locator('.ln[data-stage=gap] .id[title=core]').innerText(),'核心群')
+  assert.match(await page.locator('.ability-head .meta').innerText(),/调用 1 次 · 1 个群 · 1 个项目/)
+  assert.doesNotMatch(await page.locator('.o5').innerText(), /人类指定|由团队提出/)
+  assert.equal(await page.locator('.o5 .cst .cur b').innerText(),'贡献未明')
+  assert.equal(await page.locator('.o5 .cst .todo').filter({hasText:'自主复用'}).count(),1)
+  assert.equal(await page.locator('.o5 .cst .todo').filter({hasText:'自主复用'}).locator('small').innerText(),'未知')
+  assert.ok(await page.locator('.claims li').filter({hasText:'只有已读记录'}).getByText('未知').isVisible())
+  const arrows = await page.locator('.lin-inner > svg > path, .lin-inner > svg > g > path').evaluateAll(
+    lines => lines.map(p => p.getAttribute('d')))
+  assert.ok(!arrows.some(path => path?.startsWith('M170') || path?.startsWith('M467')))
+  assert.ok(arrows.some(path => path?.startsWith('M87')), '独立的缺口记录可以关联后续登记')
+  assert.ok(arrows.some(path => path?.startsWith('M550 84')), '调用从版本接入连线')
+  assert.equal(await page.locator('.lin-inner > svg > g path[stroke-dasharray]').count(),1)
+  await page.locator('.lin-inner .ln').filter({ hasText:'1 条回执' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('经当前任务绑定版本调用').waitFor()
+  await dialog.locator('.event-link').filter({hasText:'event-128'}).click()
+  await page.locator('.lgt').waitFor()
+  assert.ok(calls.some(q => q.kind === 'detail' && q.event_id === 'event-128'))
+  assert.deepEqual(core,[])
+  assert.deepEqual(notes,[])
+})
+
+test('能力演化同一记录的缺口和登记不画虚假因果，保留旧修订来源', async t => {
+  const { page, abilities, calls } = await start(t)
+  const row = capability()
+  const entry = row.events.find(e => e.kind === 'proposal')!
+  const call = row.events.find(e => e.kind === 'call')!
+  row.events[0] = { ...entry, kind:'gap', text:row.events[0].text }
+  row.events.push({ ...call, event_id:'event-129', project_id:'', at:call.at+1000 })
+  row.status = '保留对照'
+  row.claims = [{ title:'登记来源', status:'部分支持', text:'登记时注明由人类指定', event_id:entry.event_id }]
+  abilities.push(row)
+  await button(page,'能力演化').click()
+  await page.locator('.o5 .lin').waitFor()
+  await page.locator('.ability-head h1').getByText('保留对照').waitFor()
+  const meta = page.locator('.ability-head .meta')
+  assert.match(await meta.innerText(),/登记成员 re-1/)
+  assert.doesNotMatch(await meta.innerText(),/最早提议|提出者/)
+  assert.match(await meta.innerText(),/调用 2 次 · 1 个群 · 1 个项目/)
+  assert.match(await page.locator('.ln[data-stage=proposal] .k').innerText(),/^登记 · /)
+  assert.equal(await page.locator('.lin-inner > svg > path[d^=M87]').count(),0)
+  assert.match(await page.locator('.cst .s').first().innerText(),/登记于/)
+  assert.equal(await page.locator('.o5 .cst .s').filter({hasText:'接入工作'}).locator('svg').count(),1)
+  assert.equal(await page.locator('.ln[data-stage=adopt] .chip').innerText(),'曾为默认')
+  assert.equal(await page.locator('.o5 .cst .s').filter({hasText:'贡献未明'}).locator('small').innerText(),'待对照')
+  await meta.locator('.event-link').click()
+  await page.locator('.lgt').waitFor()
+  assert.ok(calls.some(q => q.kind === 'detail' && q.event_id === entry.event_id))
+})
+
+test('能力禁用和恢复均可追查，只在有选择记录时标明自主复用', async t => {
+  const { page, abilities, update, head } = await start(t)
+  const row = capability()
+  const use = row.events.at(-1)!
+  use.group_id = 'core'
+  use.autonomous = true
+  row.status = '已暂停'
+  row.events.push({ kind:'disable', at:at+148000, event_id:'event-148', text:'临时暂停使用', status:'已暂停' })
+  abilities.push(row)
+  await button(page,'能力演化').click()
+  await page.locator('.ln[data-stage=disable]').waitFor()
+  assert.equal(await page.locator('.lin-inner .ln b[title=core]').innerText(),'核心群')
+  assert.match(await page.locator('.claims .q b[title=core]').innerText(),/^核心群 使用过 /)
+  assert.equal(await page.locator('.o5 .cst .s').filter({hasText:'自主复用'}).locator('svg').count(),1)
+  row.status = '贡献未明'
+  row.events.push({ kind:'restore', at:at+149000, event_id:'event-149', text:'复核后恢复', status:'后续默认使用' })
+  head.cursor++
+  await update(head)
+  await page.locator('.ln[data-stage=restore]').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('临时暂停使用').waitFor()
+  await dialog.getByText('复核后恢复').waitFor()
+})
+
+test('版本表保留失败候选与旧版，完成但未归因的任务和缺失 Token 均显示未知', async t => {
+  const { page, versions, abilities, calls, core } = await start(t)
+  Object.assign(versions,results())
+  versions.versions.push({ id:release, text:'首次采用', status:'保留对照', from:at-172_800_000, to:at-86_400_000 })
+  abilities.push(capability())
+  await button(page,'版本与成果').click()
+  await page.locator('.vt tr.cur').waitFor()
+  assert.equal(await page.locator('.vt tbody tr').count(),4)
+  assert.equal(await page.locator('.vt tr.cur').count(),1)
+  assert.equal(await page.locator('.vt .vv .id.b').count(),1)
+  assert.equal(await page.locator('.vt tbody tr').last().locator('.vv .id').getAttribute('title'),release)
+  assert.equal(await page.locator('.vt tr.cur .vv .id').getAttribute('title'),release)
+  assert.equal(await page.locator('.vt tr.cur .src [title=core]').innerText(),'核心群')
+  assert.equal(await page.locator('.vt tr.cur .hash').getAttribute('title'),'c'.repeat(64))
+  assert.equal(await page.locator('.vt tr.cur .hash').innerText(),'ccccc…ccccc')
+  await page.locator('.vt').getByText('验证失败').waitFor()
+  assert.equal(await page.locator('.vt').getByText('保留对照').count(),2)
+  assert.equal(await page.locator('.glg li').count(),1)
+  await page.locator('.glg').getByText('未知').waitFor()
+  assert.equal(await page.locator('.rs6 b').first().innerText(),'未知')
+  assert.equal(await page.locator('.rs6 b').last().innerText(),'未知')
+  assert.doesNotMatch(await page.locator('.o6').innerText(), /GPU|人类指定/)
+  assert.equal(await page.locator('.v-chart .bar').count(),2)
+  assert.equal(await page.locator('.v-chart .bar path').count(),1)
+  assert.match(await page.locator('.v-chart .bar').last().getAttribute('aria-label') ?? '',/未知$/)
+  assert.equal(await page.locator('.v-chart .bar').last().getByText('?').count(),1)
+  await button(page,'表格').click()
+  await page.locator('.tview').getByText('15,802').waitFor()
+  await page.locator('.tview').getByText('未知').waitFor()
+  await button(page,'图表').click()
+  await button(page,'查看任务').click()
+  await page.getByRole('dialog').getByText('未知').waitFor()
+  await button(page,'关闭').click()
+  await page.setViewportSize({ width:800, height:620 })
+  assert.ok(await page.locator('.o6').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await page.locator('.dlv .lnk').click()
+  await page.locator('.o5 .lin-inner').waitFor()
+  assert.ok(await page.locator('.o5').evaluate(el => el.scrollWidth <= el.clientWidth))
+  assert.ok(calls.some(q => q.kind === 'abilities'))
+  assert.deepEqual(core,[])
+})
+
+test('用量有缺报时保留核实的数字，合计只标未知', async t => {
+  const { page, versions } = await start(t)
+  Object.assign(versions,results(),{usage:[{at,reported:28750,missing:1}]})
+  await button(page,'版本与成果').click()
+  await page.locator('.v-chart').waitFor()
+  assert.equal(await page.locator('.rs6 b').first().innerText(),'未知')
+  assert.equal(await page.locator('.v-chart .bar path').count(),1)
+  assert.match(await page.locator('.v-chart .bar').getAttribute('aria-label') ?? '',/已记录 28,750 Token · 缺报 1 条 · 未知/)
+  await button(page,'表格').click()
+  assert.deepEqual((await page.locator('.tview tbody td').allInnerTexts()).slice(1),['未知','28,750','1'])
+})
+
+test('空版本和能力如实显示，可从项目切回全部项目并选择能力修订', async t => {
+  const { page, versions, abilities, calls } = await start(t)
+  versions.waits = 0
+  await page.locator('.tb .prj').click()
+  await page.getByRole('dialog').getByText('验收组',{exact:true}).click()
+  await button(page,'能力演化').click()
+  await page.getByText('暂无能力记录').waitFor()
+  await button(page,'版本与成果').click()
+  await page.getByText('暂无版本记录').waitFor()
+  await page.getByText('暂无资源记录').waitFor()
+  assert.ok(calls.filter(q => q.kind === 'versions' || q.kind === 'abilities').every(q => q.project_id === project))
+  Object.assign(versions,{ ...results(), waits:0, usage:[{ at, tokens:0 }] })
+  await page.locator('.tb .prj').click()
+  await button(page,'全部项目').click()
+  await page.locator('.rs6').waitFor()
+  assert.deepEqual(await page.locator('.rs6 b').allTextContents(),['0','1','0'])
+  abilities.push(capability(),{ ...capability(), id:'alternative', name:'另一修订', status:'已弃用' })
+  await page.locator('.sb').getByRole('button',{ name:'能力演化', exact:true }).click()
+  await button(page,'能力 2').click()
+  await page.getByRole('dialog').getByText('另一修订').click()
+  await page.locator('.ability-head').getByText('已弃用').waitFor()
+  assert.equal(await page.locator('.ability-head h1 .id').innerText(),'alternative')
 })

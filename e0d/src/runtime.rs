@@ -19,6 +19,7 @@ mod lifecycle;
 
 pub struct Runtime {
     group_io: AtomicBool,
+    draining: AtomicBool,
     pub store: Store,
     pub stopping: Arc<AtomicBool>,
     pub plan: PathBuf,
@@ -49,14 +50,39 @@ fn log_error(label: &str, e: &anyhow::Error) {
 
 impl Runtime {
     pub fn new(store: Store, plan: PathBuf) -> Result<Arc<Self>> {
+        Self::start(store, plan, None)
+    }
+
+    pub(crate) fn start_verified(
+        store: Store,
+        plan: PathBuf,
+        manifest: &Value,
+        evidence: &Value,
+    ) -> Result<Arc<Self>> {
+        Self::start(store, plan, Some((manifest, evidence)))
+    }
+
+    fn start(
+        store: Store,
+        plan: PathBuf,
+        confirmation: Option<(&Value, &Value)>,
+    ) -> Result<Arc<Self>> {
         native::recover(&store.root)?;
-        store.write(|db| ensemble::init(db, &store.root))?;
         environment::init(&environment::work(&store.root, "core"))?;
+        // 接手时初始化也会追加配置记录。先将它与交接回执一起提交，再恢复中断工作。
+        store.write(|db| {
+            ensemble::init(db, &store.root)?;
+            if let Some((manifest, evidence)) = confirmation {
+                crate::versions::confirm_in(db, &store, manifest, evidence)?;
+            }
+            Ok(())
+        })?;
         let service = Arc::new(Self {
             store,
             plan,
             stopping: Arc::new(AtomicBool::new(false)),
             group_io: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
             active: Mutex::default(),
             signal: Condvar::new(),
             updates: Mutex::default(),
@@ -75,6 +101,22 @@ impl Runtime {
         self.updates.lock().unwrap().revision += 1;
         self.signal.notify_all();
     }
+    // 升级与领取在同一把锁里排序。长回合继续提交回执，套接字仍接受收件和控制。
+    pub fn set_draining(&self, draining: bool) {
+        {
+            let _active = self.active.lock().unwrap();
+            self.draining.store(draining, Ordering::Release);
+        }
+        self.notify();
+    }
+
+    pub fn drained(&self) -> bool {
+        let active = self.active.lock().unwrap();
+        self.draining.load(Ordering::Acquire)
+            && active.is_empty()
+            && !self.group_io.load(Ordering::Acquire)
+    }
+
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::Release);
         self.notify();
@@ -163,7 +205,10 @@ impl Runtime {
     }
     fn launch(self: &Arc<Self>, job: &str) -> Result<bool> {
         let mut running = self.active.lock().unwrap();
-        if running.contains_key(job) {
+        if self.draining.load(Ordering::Acquire)
+            || self.stopping.load(Ordering::Acquire)
+            || running.contains_key(job)
+        {
             return Ok(false);
         }
         let claimed=self.store.write(|db|{
@@ -261,6 +306,10 @@ impl Runtime {
                 if self.active.lock().unwrap().is_empty() && !self.group_io.load(Ordering::Acquire)
                 {
                     break;
+                }
+            } else if self.draining.load(Ordering::Acquire) {
+                if let Err(e) = self.cancel_invalid() {
+                    log_error("核对移交前的控制状态失败", &e)
                 }
             } else {
                 let due=self.store.read(|db|Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM follows f CROSS JOIN settings s
@@ -483,6 +532,12 @@ impl Runtime {
             );
         }
         let shared = lifecycle::materials(&self.store, j, &mut readable)?;
+        if j["discussion"] != true && kind != "watch" {
+            readable.extend(
+                self.store
+                    .read(|db| ensemble::ability_paths(db, root, job))?,
+            );
+        }
         let (prompt,tools,session,media,signature,transition)=self.store.write(|db|{
             ensure!(queue::current(db,job,attempt)?,"任务已变更");
             let mut tools=ensemble::tools(db,member)?;
@@ -758,7 +813,15 @@ impl Runtime {
                 }
                 _=>{}
             }
-            event(db,&kind,task,member,data)?;
+            let receipt=event(db,&kind,task,member,data)?;
+            if kind=="receipt" && current {
+                db.execute_batch("SAVEPOINT recognize_ability")?;
+                if let Err(failure)=ensemble::ability_receipt(db,&self.store.root,&receipt) {
+                    db.execute_batch("ROLLBACK TO recognize_ability")?;
+                    event(db,"capability.unconfirmed",task,member,json!({"attempt_id":attempt,"receipt_id":receipt,"reason":redact(&failure.to_string())}))?;
+                }
+                db.execute_batch("RELEASE recognize_ability")?;
+            }
             if kind=="session"&&current{queue::begin(db,job,attempt)?;}
             Ok(())
         })?;

@@ -452,3 +452,25 @@ fn unclaimed_work_is_not_reported_as_a_resource_shortage() -> Result<()> {
     assert_eq!(lab.view(query)?["tasks"][0]["status"], "已接手");
     Ok(())
 }
+
+#[test]
+fn an_unavailable_ability_index_never_discards_native_receipts() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.host.store.write(|db| {
+        db.execute_batch("ALTER TABLE ability_calls RENAME TO temporarily_unavailable")?;
+        Ok(())
+    })?;
+    lab.host.record(&lab.core, &[], json!({
+        "kind":"receipt","action_id":"cmd-1","stage":"completed",
+        "item":{"type":"commandExecution","command":"printf 20","exitCode":0,"aggregatedOutput":"20"}
+    }))?;
+    lab.host.store.read(|db| {
+        let proof = one(db, "SELECT e.id, json_extract(e.data,'$.item.aggregatedOutput') output,
+             json_extract(n.data,'$.receipt_id') retained
+          FROM events e JOIN events n ON n.task_id=e.task_id AND n.attempt_id=e.attempt_id AND n.seq>e.seq
+          WHERE e.kind='receipt' AND e.action_id='cmd-1' AND n.kind='capability.unconfirmed'", [])?;
+        assert_eq!(proof["output"], "20");
+        assert_eq!(proof["retained"], proof["id"]);
+        Ok(())
+    })
+}

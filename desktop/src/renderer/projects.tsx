@@ -165,6 +165,7 @@ export function Projects() {
   const [query, setQuery] = useState('')
   const all = view.projects
   const version = all.some(p => p.build)
+  const { current, retained = [] } = view.version ?? {}
   const finished = (p: Project) => ['已终止', '已完成'].includes(p.status)
   const sets = [all, all.filter(p => !finished(p)), all.filter(finished)]
   const filtered = sets[filter].filter(p => (p.id + p.name + p.goal).toLowerCase().includes(query.trim().toLowerCase()))
@@ -175,7 +176,14 @@ export function Projects() {
     <div className="w1-top"><div>
       <h1>{hour < 6 ? '凌晨好' : hour < 12 ? '上午好' : hour < 18 ? '下午好' : '晚上好'}</h1>
       <p>{day(Date.now())} · {all.length} 个项目{waiting > 0 && ' · ' + waiting + ' 项需要你决定'}</p>
-    </div></div>
+    </div>
+      {current && <button className="ver" onClick={() => window.e0.openMonitor({ page:'versions' }).catch(report)}>
+        <Icon name="box" size={15}/>当前默认版本 <b className="ellipsis" title={current}>e0 Next {current}</b>
+        <span className="dotsep"/>后续任务自动使用
+        {!!retained.length && <><span className="dotsep"/>
+          <span className="ellipsis" title={retained.join('、')}>{retained.join('、')}</span>保留对照</>}
+      </button>}
+    </div>
     <Start/>
     <div className="sec-h"><h2>来自核心团队<span className="cnt">{cards.length}</span></h2></div>
     {cards.length ? <div className="dec-grid">
