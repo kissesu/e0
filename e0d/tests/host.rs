@@ -1,0 +1,414 @@
+use anyhow::{Context, Result, bail, ensure};
+use e0d::{db::*, ipc};
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::BufReader,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Host {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    child: Option<Child>,
+    live: bool,
+}
+impl Host {
+    fn new(live: bool) -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("e0-host-")
+            .tempdir_in("/tmp")?;
+        let root = dir.path().canonicalize()?.join("state");
+        let mut host = Self {
+            dir,
+            root,
+            child: None,
+            live,
+        };
+        host.start()?;
+        Ok(host)
+    }
+    fn start(&mut self) -> Result<()> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_e0d"));
+        command
+            .arg("serve")
+            .arg("--data")
+            .arg(&self.root)
+            .stdin(Stdio::null());
+        if !self.live {
+            let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            command
+                .env("E0_CODEX_BIN", fixtures.join("codex.cjs"))
+                .env("E0_FIXTURE_MODULE", fixtures.join("team.cjs"))
+                .env("E0_FIXTURE_LOG", self.dir.path().join("requests.jsonl"));
+        } else {
+            command.env_remove("E0_CODEX_BIN");
+        }
+        self.child = Some(command.spawn()?);
+        let until = Instant::now() + Duration::from_secs(15);
+        while self.rpc("status", json!({})).is_err() {
+            ensure!(
+                Instant::now() < until && self.child.as_mut().unwrap().try_wait()?.is_none(),
+                "后台未启动"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+    fn db(&self) -> Result<Connection> {
+        Ok(Connection::open_with_flags(
+            self.root.join("e0.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?)
+    }
+    fn rpc(&self, method: &str, p: Value) -> Result<Value> {
+        let info: Value = serde_json::from_slice(&fs::read(self.root.join("instance.json"))?)?;
+        let mut socket = UnixStream::connect(self.root.join("e0.sock"))?;
+        socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let mut reader = BufReader::new(socket.try_clone()?);
+        ipc::send(&mut socket, &json!({"method":"hello","params":info,"id":1}))?;
+        ensure!(
+            ipc::receive(&mut reader)?.unwrap()["result"] == info,
+            "握手不符"
+        );
+        ipc::send(&mut socket, &json!({"method":method,"params":p,"id":2}))?;
+        let result = ipc::receive(&mut reader)?.context("没有 UI 响应")?;
+        if let Some(err) = result["error"].as_str() {
+            bail!("{err}")
+        }
+        Ok(result["result"].clone())
+    }
+    fn send(&self, text: &str) -> Result<String> {
+        let r = self.rpc(
+            "message.send",
+            json!({"request_id":id("q"),"media":[],"text":text,"project_id":""}),
+        )?;
+        Ok(required(&r, "task_id")?.to_owned())
+    }
+    fn wait(&self, task: &str, state: &str) -> Result<Value> {
+        let limit = Instant::now() + Duration::from_secs(if self.live { 360 } else { 18 });
+        let db = self.db()?;
+        loop {
+            let t = one(&db, "SELECT * FROM tasks WHERE id=?", [task])?;
+            if t["state"] == state && (state != "done" || t["cleaned"] == 1) {
+                return Ok(t);
+            }
+            if Instant::now() > limit
+                || matches!(field(&t, "state"), "failed" | "unknown" | "waiting")
+                    && t["state"] != state
+            {
+                bail!(
+                    "等待{state}，实际 {}。{}。派发记录 {}",
+                    t["state"],
+                    t["progress"],
+                    json!(query(
+                        &db,
+                        "SELECT kind,state,result FROM jobs WHERE task_id=?",
+                        [task]
+                    )?)
+                )
+            }
+            thread::sleep(Duration::from_millis(60));
+        }
+    }
+    fn done(&self, text: &str) -> Result<String> {
+        let id = self.send(text)?;
+        self.wait(&id, "done")?;
+        Ok(id)
+    }
+    fn stop(&mut self) -> Result<()> {
+        self.rpc("shutdown", json!({}))?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.child.as_mut().unwrap().try_wait()?.is_none() {
+            ensure!(Instant::now() < deadline, "后台未停止");
+            thread::sleep(Duration::from_millis(50));
+        }
+        self.child = None;
+        Ok(())
+    }
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = self.rpc("shutdown", json!({}));
+            for _ in 0..40 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+fn handoffs_compaction_restart_release() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let db = host.db()?;
+    let first = host.done("写入原文")?;
+    let session = one(
+        &db,
+        "SELECT session_id,compact FROM sessions WHERE member_id='co-1'",
+        [],
+    )?;
+    assert_eq!(session["compact"], 1);
+    host.stop()?;
+    drop(db);
+    host.start()?;
+    let db = host.db()?;
+    host.done("核对同一会话")?;
+    assert_eq!(
+        one(
+            &db,
+            "SELECT session_id FROM sessions WHERE member_id='co-1'",
+            []
+        )?["session_id"],
+        session["session_id"]
+    );
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM events WHERE kind='compacted'",
+            []
+        )?["n"],
+        1
+    );
+    let delegated = host.done("交接")?;
+    let reply = one(
+        &db,
+        "SELECT member_id,text FROM messages WHERE role='core' AND task_id=?",
+        [&delegated],
+    )?;
+    assert_eq!(reply["member_id"], "re-1");
+    assert_eq!(reply["text"], "研究者独立答复");
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM handoffs WHERE recipient='co-1' AND task_id=?",
+            [&delegated]
+        )?["n"],
+        1
+    );
+    host.done("停用研究成员")?;
+    assert!(!host.root.join("native/codex/core/re-1").exists());
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM sessions WHERE member_id='re-1'",
+            []
+        )?["n"],
+        0
+    );
+    assert!(
+        one(
+            &db,
+            "SELECT count(*) n FROM events WHERE task_id=? AND kind='receipt'",
+            [first]
+        )?["n"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    let file = host.done("真实文件操作")?;
+    let a = one(&db, "SELECT id FROM artifacts WHERE task_id=?", [&file])?;
+    let opened = host.rpc("artifact.open", a)?;
+    assert_eq!(fs::read_to_string(field(&opened, "path"))?, "资料");
+    assert!(!host.root.join("drafts").join(&file).exists());
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM jobs WHERE member_id='ch-1' AND task_id=?",
+            [file]
+        )?["n"],
+        1
+    );
+    let v = host.done("复核")?;
+    assert_eq!(
+        one(&db, "SELECT count(*) n FROM jobs WHERE task_id=?", [v])?["n"],
+        3
+    );
+    host.stop()
+}
+
+#[test]
+fn independent_chat_and_timed_delivery_without_window() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let t = host.send("挂起长任务")?;
+    host.wait(&t, "running")?;
+    host.done("进展")?;
+    host.done("另一个问题")?;
+    let db = host.db()?;
+    assert!(
+        one(&db, "SELECT count(*) n FROM attempts WHERE ephemeral=1", [])?["n"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    host.done("1 秒后提醒我核对恢复")?;
+    thread::sleep(Duration::from_millis(1800));
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM messages WHERE kind='reminder'",
+            []
+        )?["n"],
+        1
+    );
+    host.rpc(
+        "work.control",
+        json!({"request_id":id("Q"),"id":t,"rev":1,"action":"stop"}),
+    )?;
+    host.wait(&t, "stopped")?;
+    let started = Instant::now();
+    while !fs::read_to_string(host.dir.path().join("requests.jsonl"))?.contains("turn/interrupt") {
+        ensure!(started.elapsed() < Duration::from_secs(4), "未发出定向中断");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM messages WHERE task_id=? AND role='core'",
+            [t]
+        )?["n"],
+        0
+    );
+    let lost = host.send("制造原生断线")?;
+    host.wait(&lost, "unknown")?;
+    let project = host.done("长期工作")?;
+    let row = one(
+        &db,
+        "SELECT id FROM projects WHERE origin_id=(SELECT source FROM tasks WHERE id=?)",
+        [&project],
+    )?;
+    host.rpc(
+        "work.control",
+        json!({"request_id":id("R"),"action":"pause","id":row["id"],"rev":1}),
+    )?;
+    assert_eq!(
+        one(
+            &db,
+            "SELECT state FROM projects WHERE id=? ",
+            params![field(&row, "id")]
+        )?["state"],
+        "paused"
+    );
+    host.stop()
+}
+
+#[test]
+#[ignore = "真实 Codex 低档两轮和一次原生压缩，仅限本机验收"]
+fn live_restart_compact_and_read() -> Result<()> {
+    let mut host = Host::new(true)?;
+    let stamp = id("原话");
+    let needle = format!(
+        "给下一轮的决定是先取原文再核对，校验词为{stamp}。本轮只回复「已记录」，不调用工具。"
+    );
+    let first = host.done(&needle)?;
+    let db = host.db()?;
+    let before = one(&db, "SELECT source FROM tasks WHERE id=?", [&first])?;
+    let session = one(
+        &db,
+        "SELECT session_id FROM sessions WHERE member_id='co-1'",
+        [],
+    )?;
+    let sid = field(&session, "session_id");
+    println!(
+        "第一回合完成。{}",
+        json!(query(
+            &db,
+            "SELECT json_extract(data,'$.usage.delta.totalTokens') token FROM events WHERE kind='usage'",
+            []
+        )?)
+    );
+    host.stop()?;
+    drop(db);
+    // 仅在完全停止的隔离数据集内，触发已由协议替身验证过的自动压缩条件。
+    {
+        let _lock = ipc::Owner::acquire(&host.root)?;
+        let db = open(&host.root)?;
+        assert_eq!(
+            db.execute("UPDATE sessions SET compact=1 WHERE member_id='co-1'", [])?,
+            1
+        );
+    }
+    host.start()?;
+    let message = field(&before, "source");
+    let question = format!(
+        "请先凭你的记忆说出上轮校验词，再调用 e0_record_read 工具一次，kind 为 message，id 为 {message}。回答上轮的决定原话和校验词即可，不要做其他操作。"
+    );
+    let second = host.done(&question)?;
+    let db = host.db()?;
+    let after = one(
+        &db,
+        "SELECT session_id FROM sessions WHERE member_id='co-1'",
+        [],
+    )?;
+    let response = one(
+        &db,
+        "SELECT text FROM messages WHERE task_id=? AND role='core'",
+        [&second],
+    )?;
+    let compact = one(
+        &db,
+        "SELECT count(*) n FROM events WHERE kind='compacted'",
+        [],
+    )?;
+    let reads = one(
+        &db,
+        "SELECT count(*) n FROM events WHERE kind='record.read' AND read_of=?",
+        [message],
+    )?;
+    let usage = query(
+        &db,
+        "SELECT json_extract(data,'$.usage.delta') delta,json_extract(data,'$.usage.total.totalTokens') cumulative FROM events WHERE kind='usage'",
+        [],
+    )?;
+    let usage = json!(usage);
+    let memory = field(&response, "text").contains(&stamp);
+    let answer = field(&response, "text").contains("先取原文再核对");
+    println!(
+        "同一会话={}，压缩={}，原文读取={}，校验词={}，原决定={}，用量={usage}",
+        after == session,
+        compact["n"],
+        reads["n"],
+        memory,
+        answer
+    );
+    host.stop()?;
+    let home = host.root.join("native/codex/core/co-1");
+    e0d::native::delete(&home, sid)?;
+    fn files(dir: &std::path::Path, sid: &str) -> Result<usize> {
+        let mut n = 0;
+        for entry in fs::read_dir(dir)? {
+            let f = entry?;
+            if f.file_type()?.is_dir() {
+                n += files(&f.path(), sid)?
+            } else if f.file_name().to_string_lossy().contains(sid) {
+                n += 1
+            }
+        }
+        Ok(n)
+    }
+    let left = files(&home, sid)?;
+    println!(
+        "删除后同号会话文件 {left}，历史回执 {}",
+        one(
+            &db,
+            "SELECT count(*) n FROM events WHERE kind='receipt'",
+            []
+        )?["n"]
+    );
+    assert_eq!(left, 0);
+    assert_eq!(after, session);
+    assert_eq!(compact["n"], 1);
+    assert_eq!(reads["n"], 1);
+    assert!(memory && answer);
+    Ok(())
+}

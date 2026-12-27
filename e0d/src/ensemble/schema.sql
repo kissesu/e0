@@ -1,0 +1,82 @@
+CREATE TABLE IF NOT EXISTS groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    creator TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('active','paused','released')),
+    temporary INTEGER NOT NULL DEFAULT 0,
+    mission TEXT NOT NULL,
+    exit_when TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT '{}',
+    workspace TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    CHECK (id <> 'core' OR (creator='human' AND project_id='' AND temporary=0))
+);
+CREATE TABLE IF NOT EXISTS members (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES groups(id),
+    role TEXT NOT NULL CHECK(role IN ('co','re','en','ve','ch')),
+    name TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('active','paused','disabled')),
+    checks TEXT NOT NULL DEFAULT '',
+    rev INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    CHECK ((role='ch') = (checks<>''))
+);
+CREATE INDEX IF NOT EXISTS group_members ON members(group_id,role,status);
+CREATE UNIQUE INDEX IF NOT EXISTS checker_of ON members(group_id,checks)
+    WHERE role='ch' AND status<>'disabled';
+
+-- 配置按内容复用。任务只持有群级和成员级的修订引用，模型不能按任意修订号取正文。
+CREATE TABLE IF NOT EXISTS config_revisions (
+    rev TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS config_drafts (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    base_rev TEXT NOT NULL,
+    actual_rev TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS config_snapshots (
+    snapshot TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    rev TEXT NOT NULL,
+    error TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(snapshot,group_id,member_id)
+);
+CREATE TABLE IF NOT EXISTS handoffs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    source_job TEXT NOT NULL,
+    target_job TEXT NOT NULL DEFAULT '',
+    materials TEXT NOT NULL DEFAULT '[]',
+    artifact TEXT NOT NULL DEFAULT '',
+    read_by TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS handoff_inbox ON handoffs(recipient,read_by,created_at);
+CREATE INDEX IF NOT EXISTS handoff_target ON handoffs(target_job) WHERE target_job<>'';
+CREATE INDEX IF NOT EXISTS handoff_source ON handoffs(source_job,kind);
+CREATE TABLE IF NOT EXISTS member_calls (
+    job_id TEXT NOT NULL,
+    call_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    response TEXT NOT NULL,
+    PRIMARY KEY(job_id,call_id)
+);
+CREATE TABLE IF NOT EXISTS member_receipts (
+    job_id TEXT PRIMARY KEY,
+    publish INTEGER NOT NULL
+);

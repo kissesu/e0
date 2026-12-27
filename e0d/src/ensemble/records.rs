@@ -1,0 +1,81 @@
+//! 与作用域无关的原生会话、笔记、草稿和推理摘要从不进入可检索关系。
+use super::*;
+
+// 搜索与读取共用授权边界。原生工具回执只返回允许的工具条目，
+// 排除协作工具本身，以免经另一成员的检索结果再次取得私信。
+const VISIBLE: &str = "
+WITH visible(kind,id,at,task_id,author,text,details) AS (
+  SELECT 'message',m.id,m.at,m.task_id,m.member_id,m.text,
+         json_object('role',m.role,'reply_to',m.reply_to,'project_id',m.project_id,
+                     'card',json(m.card),'reference',m.reference,
+                     'decision',(SELECT json_object('id',d.id,'status',d.state,'answer',d.answer)
+                                 FROM decisions d WHERE d.message_id=m.id),
+                     'media',(SELECT json_group_array(json_object('id',b.id,'name',b.name,'type',b.type,'size',b.size,'hash',b.hash))
+                              FROM media b WHERE b.message_id=m.id))
+  FROM messages m WHERE m.group_id=?1 AND m.role IN ('core','human','host')
+      AND (?3='' OR ?3='message') AND (?4='' OR m.id=?4)
+  UNION ALL
+  SELECT 'handoff',h.id,h.created_at,h.task_id,h.sender,h.text,
+         json_object('recipient',h.recipient,'kind',h.kind)
+  FROM handoffs h WHERE (h.sender=?2 OR h.recipient=?2)
+      AND (?3='' OR ?3='handoff') AND (?4='' OR h.id=?4)
+  UNION ALL
+  SELECT 'receipt',e.id,e.at,e.task_id,e.member_id,json_extract(e.data,'$.item'),
+         json_object('stage',json_extract(e.data,'$.stage'),'action_id',e.action_id,'attempt_id',e.attempt_id)
+  FROM events e WHERE e.kind='receipt'
+      AND (?3='' OR ?3='receipt') AND (?4='' OR e.id=?4)
+      AND EXISTS(SELECT 1 FROM jobs j WHERE j.task_id=e.task_id AND j.member_id=?2
+                 AND (j.attempt_id<>'' OR j.state IN ('claimed','running','done')))
+      AND json_extract(e.data,'$.item.type') IN ('commandExecution','fileChange','mcpToolCall','webSearch','dynamicToolCall','tool_use','tool_result')
+      AND lower(coalesce(json_extract(e.data,'$.item.tool'),json_extract(e.data,'$.item.name'),'')) NOT LIKE 'e0%'
+      AND lower(coalesce(json_extract(e.data,'$.item.server'),'')) NOT LIKE 'e0%'
+)";
+
+pub(super) fn search(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
+    let offset = args["before"].as_i64().unwrap_or(0);
+    let mut records = query(
+        db,
+        &format!(
+            "{VISIBLE}
+        SELECT kind,id,at,task_id,author,substr(text,1,180) AS snippet FROM visible
+        WHERE instr(lower(text),lower(?5))>0 OR instr(lower(details),lower(?5))>0
+        ORDER BY at DESC,id DESC LIMIT 26 OFFSET ?6"
+        ),
+        params![
+            a.group,
+            a.member,
+            field(args, "kind"),
+            "",
+            field(args, "query"),
+            offset
+        ],
+    )?;
+    let mut result = json!({});
+    if records.len() > 25 {
+        records.truncate(25);
+        result["before"] = (offset + 25).into();
+    }
+    result["records"] = records.into();
+    Ok(result)
+}
+
+pub(super) fn read(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
+    let key = field(args, "id");
+    let kind = field(args, "kind");
+    let mut record = one(
+        db,
+        &format!("{VISIBLE} SELECT * FROM visible"),
+        params![a.group, a.member, kind, key],
+    )
+    .context("记录不存在或超出当前成员的读取范围")?;
+    record["details"] = parsed(field(&record, "details"));
+    if kind == "receipt" {
+        record["item"] = parsed(field(&record, "text"));
+        record
+            .as_object_mut()
+            .context("无效的工具回执")?
+            .remove("text");
+    }
+    a.record(db, "record.read", json!({"read_of":key,"kind":kind}))?;
+    Ok(record)
+}

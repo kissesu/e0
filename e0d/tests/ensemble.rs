@@ -1,0 +1,794 @@
+//! 用独立用户目录和真实 SQLite 事务校验群内接口，不连接供应商或正式数据。
+use anyhow::Result;
+use e0d::{
+    control,
+    db::{Store, event, field, now, one, query, sha},
+    ensemble, environment, ingress,
+};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    sync::{Arc, Barrier},
+    thread,
+};
+use tempfile::TempDir;
+
+struct Lab {
+    _dir: TempDir,
+    store: Store,
+}
+
+impl Lab {
+    fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::create(dir.path())?;
+        store.write(|db| ensemble::init(db, &store.root))?;
+        Ok(Self { _dir: dir, store })
+    }
+    fn task(&self, text: &str) -> Result<(String, String)> {
+        self.store.write(|db| {
+            let receipt = ingress::send(db, &json!({"text":text}))?;
+            let task = field(&receipt, "task_id");
+            let job: String =
+                db.query_row("SELECT id FROM jobs WHERE task_id=?", [task], |r| r.get(0))?;
+            db.execute("UPDATE tasks SET state='running' WHERE id=?", [task])?;
+            db.execute("UPDATE jobs SET state='running' WHERE id=?", [&job])?;
+            ensemble::capture(db, &self.store.root, task)?;
+            Ok((task.to_owned(), job))
+        })
+    }
+    fn start(&self, job: &str) -> Result<String> {
+        self.store.write(|db| {
+            db.execute(
+                "UPDATE jobs SET state='running' WHERE id=? AND state='queued'",
+                [job],
+            )?;
+            ensemble::context(db, job)
+        })
+    }
+    fn finish(&self, job: &str, text: &str) -> Result<bool> {
+        self.store.write(|db| {
+            let visible = ensemble::finish(db, &self.store.root, job, text)?;
+            db.execute(
+                "UPDATE jobs SET state='done',result=? WHERE id=?",
+                params![text, job],
+            )?;
+            Ok(visible)
+        })
+    }
+    fn invoke(&self, job: &str, id: &str, tool: &str, args: Value) -> Result<Value> {
+        self.store
+            .write(|db| ensemble::call(db, &self.store.root, job, id, tool, &args))
+    }
+    fn config(&self, member: &str) -> Result<Value> {
+        self.store
+            .write(|db| ensemble::read_config(db, &self.store.root, member))
+    }
+    fn save(&self, member: &str, rev: &str, text: &str) -> Result<Value> {
+        self.store
+            .write(|db| ensemble::save_config(db, &self.store.root, member, rev, text))
+    }
+    fn append(&self, member: &str, added: &str) -> Result<Value> {
+        let base = self.config(member)?;
+        self.save(
+            member,
+            field(&base, "rev"),
+            &format!("{}\n{added}\n", base["text"].as_str().unwrap()),
+        )
+    }
+}
+
+#[test]
+fn identities_capabilities_and_role_checks_share_one_definition() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
+    let members = lab.store.read(|db| {
+        query(
+            db,
+            "SELECT id,role,name,checks FROM members WHERE group_id='core' ORDER BY rowid",
+            [],
+        )
+    })?;
+    assert_eq!(
+        members.iter().map(|m| field(m, "id")).collect::<Vec<_>>(),
+        ["co-1", "re-1", "en-1", "ve-1", "ch-1", "ch-2", "ch-3"]
+    );
+    assert_eq!(
+        members
+            .iter()
+            .filter(|m| m["role"] == "ch")
+            .map(|m| field(m, "checks"))
+            .collect::<Vec<_>>(),
+        ["co-1", "re-1", "en-1"]
+    );
+    let shared = lab.config("")?;
+    for member in members {
+        let key = field(&member, "id");
+        let config = lab.config(key)?;
+        let text = field(&config, "text");
+        assert_eq!(
+            text.lines()
+                .filter(|l| l.starts_with("## "))
+                .collect::<Vec<_>>(),
+            ["## 角色", "## 能力", "## 职责", "## 规范"]
+        );
+        let specs = lab.store.read(|db| ensemble::tools(db, key))?;
+        assert!(!specs.is_empty());
+        for t in specs {
+            let desc = field(&t, "description");
+            assert!(text.contains(desc) || field(&shared, "text").contains(desc));
+            assert_eq!(t["inputSchema"]["additionalProperties"], false);
+            if member["role"] != "co" {
+                assert_ne!(t["name"], "e0_member_add");
+            }
+            if matches!(field(&member, "role"), "ch" | "ve") {
+                assert_ne!(t["name"], "e0_result_submit");
+            }
+        }
+    }
+    let (_, job) = lab.task("核对本群角色")?;
+    assert!(
+        lab.invoke(&job, "01", "e0_member_add", json!({"role":"co"}))
+            .is_err()
+    );
+    assert!(
+        lab.invoke(
+            &job,
+            "02",
+            "e0_task_delegate",
+            json!({"member":"en-1","text":"指派","actor":"co-1"})
+        )
+        .is_err()
+    );
+    assert!(
+        lab.invoke(
+            &job,
+            "03",
+            "e0_task_delegate",
+            json!({"member":"ve-1","text":"实现"})
+        )
+        .is_err()
+    );
+    assert!(
+        lab.invoke(
+            &job,
+            "04",
+            "e0_member_state",
+            json!({"member":"co-1","status":"disabled","reason":"替换"})
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn concurrent_editors_keep_the_losing_draft_and_the_disk_revision() -> Result<()> {
+    let lab = Lab::new()?;
+    let config = lab.config("re-1")?;
+    let barrier = Arc::new(Barrier::new(2));
+    let writes = ["先核对来源", "先核对时间"].map(|marker| {
+        let store = lab.store.clone();
+        let body = format!("{}\n{marker}", field(&config, "text"));
+        let rev = field(&config, "rev").to_owned();
+        let barrier = barrier.clone();
+        thread::spawn(move || {
+            barrier.wait();
+            store.write(|db| ensemble::save_config(db, &store.root, "re-1", &rev, &body))
+        })
+    });
+    let results = writes
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(results.iter().filter(|r| r["conflict"] == true).count(), 1);
+    let current = lab.config("re-1")?;
+    assert_ne!(current["text"], current["draft"]);
+    assert_eq!(current["base_rev"], config["rev"]);
+    let path = lab.store.root.join("groups/core/members/re-1/AGENT.md");
+    let external = format!("{}\n外部修订", field(&current, "text"));
+    fs::write(&path, &external)?;
+    let stale = lab.save("re-1", field(&current, "rev"), field(&current, "draft"))?;
+    assert_eq!(stale["conflict"], true);
+    assert_eq!(stale["text"], external);
+    assert_eq!(fs::read_to_string(&path)?, external);
+    assert!(lab.save("re-1", field(&stale, "rev"), " ").is_err());
+    assert!(
+        lab.save(
+            "re-1",
+            field(&stale, "rev"),
+            &format!("{external}\napi_key=never-store-this")
+        )
+        .is_err()
+    );
+    assert!(lab.config("../re-1").is_err());
+    Ok(())
+}
+
+#[test]
+fn config_migration_preserves_personal_edits_and_rejects_indirection() -> Result<()> {
+    let lab = Lab::new()?;
+    let old = "# 核心群\n\n## 角色\n核心群是 e0 核心团队中直接与人类协作的 Agent 群。\n## 能力\n- 自定义资料检查\n## 职责\n持续沟通。\n## 规范\n按原话核对。\n";
+    lab.store
+        .write(|db| ensemble::migrate_config(db, &lab.store.root, "", old))?;
+    let migrated = lab.config("")?;
+    let text = field(&migrated, "text");
+    assert!(text.contains("核心群就是 e0 的核心团队，也是唯一直接与人类协作的 Agent 群"));
+    assert!(text.contains("持续沟通。"));
+    assert!(text.contains("按原话核对。"));
+    assert!(
+        text.split_once("## 规范")
+            .unwrap()
+            .1
+            .contains("自定义资料检查")
+    );
+    assert!(text.contains("检索") || text.contains("查找"));
+    let file = lab.store.root.join("groups/core/GROUP.md");
+    fs::remove_file(&file)?;
+    let missing = lab.config("")?;
+    assert!(missing["error"].is_string());
+    lab.save("", field(&missing, "rev"), field(&missing, "default_text"))?;
+    fs::remove_file(&file)?;
+    let other = lab.store.root.join("外部文件");
+    fs::write(&other, "保持原样")?;
+    std::os::unix::fs::symlink(&other, &file)?;
+    assert!(lab.config("")?["error"].is_string());
+    assert!(lab.save("", field(&migrated, "rev"), text).is_err());
+    assert_eq!(fs::read_to_string(&other)?, "保持原样");
+    Ok(())
+}
+
+#[test]
+fn snapshots_are_per_work_and_context_is_private() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.append("", "共同规范甲")?;
+    lab.append("co-1", "协调者私有甲")?;
+    lab.append("re-1", "研究者私有甲")?;
+    lab.append("en-1", "工程师私有甲")?;
+    let (task, co) = lab.task("核对快照")?;
+    lab.append("", "共同规范乙")?;
+    lab.append("re-1", "研究者私有乙")?;
+    lab.store
+        .write(|db| ensemble::capture(db, &lab.store.root, &task))?;
+    let context = lab.start(&co)?;
+    assert!(context.contains("共同规范甲") && context.contains("协调者私有甲"));
+    assert!(!context.contains("共同规范乙") && !context.contains("研究者私有甲"));
+    let delegated = lab.invoke(
+        &co,
+        "d",
+        "e0_task_delegate",
+        json!({"member":"re-1","text":"独立调研"}),
+    )?;
+    let re = field(&delegated, "job_id");
+    let ctx = lab.start(re)?;
+    assert!(ctx.contains("研究者私有甲") && ctx.contains("共同规范甲") && ctx.contains("独立调研"));
+    assert!(
+        !ctx.contains("协调者私有甲")
+            && !ctx.contains("研究者私有乙")
+            && !ctx.contains("工程师私有甲")
+    );
+    assert!(
+        lab.invoke(re, "wrong", "e0_member_add", json!({"role":"en"}))
+            .is_err()
+    );
+    assert!(!lab.finish(&co, "内部委派")?);
+    assert!(lab.finish(re, "这是研究结果")?);
+    let (_, next) = lab.task("继续")?;
+    let next_context = lab.start(&next)?;
+    assert!(next_context.contains("共同规范乙") && next_context.contains("这是研究结果"));
+    let again = lab.invoke(
+        &next,
+        "d",
+        "e0_task_delegate",
+        json!({"member":"re-1","text":"继续调研"}),
+    )?;
+    assert!(lab.start(field(&again, "job_id"))?.contains("研究者私有乙"));
+    Ok(())
+}
+
+#[test]
+fn new_member_uses_creation_revision_and_never_inherits_a_session() -> Result<()> {
+    let lab = Lab::new()?;
+    let (_, co) = lab.task("需要并行实现")?;
+    let (_, other) = lab.task("另一项工作")?;
+    let add = json!({"role":"en","name":"图形工程师"});
+    let new = lab.invoke(&co, "n", "e0_member_add", add.clone())?;
+    assert_eq!(lab.invoke(&co, "n", "e0_member_add", add)?, new);
+    assert!(
+        lab.invoke(&co, "n", "e0_member_add", json!({"role":"ve"}))
+            .is_err()
+    );
+    assert_eq!(new["id"], "en-2");
+    assert_eq!(new["checker"], "ch-4");
+    lab.append("en-2", "创建后才加入的规则")?;
+    for sender in [&co, &other] {
+        let d = lab.invoke(
+            sender,
+            "d",
+            "e0_task_delegate",
+            json!({"member":"en-2","text":"查找复现条件"}),
+        )?;
+        let ctx = lab.start(field(&d, "job_id"))?;
+        assert!(ctx.contains("图形工程师") && !ctx.contains("创建后才加入的规则"));
+    }
+    for state in ["paused", "active", "disabled"] {
+        lab.invoke(
+            &co,
+            state,
+            "e0_member_state",
+            json!({"member":"en-2","status":state,"reason":"按工作调整"}),
+        )?;
+        assert_eq!(
+            lab.store.read(|db| ensemble::tools(db, "en-2")).is_ok(),
+            state == "active"
+        );
+    }
+    assert!(lab.store.read(|db| ensemble::tools(db, "ch-4")).is_err());
+    assert!(
+        lab.invoke(
+            &co,
+            "reactivate",
+            "e0_member_state",
+            json!({"member":"en-2","status":"active","reason":"不应复活"})
+        )
+        .is_err()
+    );
+    let next = lab.invoke(&co, "replace", "e0_member_add", json!({"role":"en"}))?;
+    assert_eq!(next["id"], "en-3");
+    assert_eq!(
+        lab.store.read(|db| one(
+            db,
+            "SELECT COUNT(*) AS n FROM sessions WHERE member_id='en-3'",
+            []
+        ))?["n"],
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn only_the_paired_checker_gets_submissions_and_explicit_review_returns_to_sender() -> Result<()> {
+    let lab = Lab::new()?;
+    for (member, checker) in [("co-1", "ch-1"), ("re-1", "ch-2"), ("en-1", "ch-3")] {
+        let (task, co) = lab.task("核对计划")?;
+        let sender = if member == "co-1" {
+            co.clone()
+        } else {
+            let d = lab.invoke(
+                &co,
+                "dispatch",
+                "e0_task_delegate",
+                json!({"member":member,"text":"提出计划"}),
+            )?;
+            let job = field(&d, "job_id");
+            lab.start(job)?;
+            job.to_owned()
+        };
+        let plan = lab.invoke(
+            &sender,
+            "plan",
+            "e0_plan_submit",
+            json!({"text":"先重现实验"}),
+        )?;
+        assert_eq!(plan["review"]["recipient"], checker);
+        let review = field(&plan["review"], "job_id");
+        assert!(lab.start(review)?.contains("先重现实验"));
+        assert!(
+            lab.invoke(
+                review,
+                "wrong",
+                "e0_result_submit",
+                json!({"text":"伪造结论","evidence":"无"})
+            )
+            .is_err()
+        );
+        assert!(!lab.finish(review, "计划未发现矛盾")?);
+        let explicit = lab.invoke(
+            &sender,
+            "draft",
+            "e0_check_request",
+            json!({"text":"草案交接"}),
+        )?;
+        let check = field(&explicit, "job_id");
+        lab.start(check)?;
+        assert!(!lab.finish(&sender, "请先检查")?);
+        assert!(!lab.finish(check, "补充反向用例")?);
+        let feedback = lab.store.read(|db| {
+            one(
+                db,
+                "SELECT id,member_id FROM jobs WHERE task_id=? AND kind='feedback'",
+                [&task],
+            )
+        })?;
+        assert_eq!(feedback["member_id"], member);
+        let next = field(&feedback, "id");
+        let context = lab.start(next)?;
+        assert!(context.contains("补充反向用例") && context.contains("计划未发现矛盾"));
+        let declared = lab.invoke(
+            next,
+            "complete",
+            "e0_result_submit",
+            json!({"text":"已执行","evidence":"命令已退出"}),
+        )?;
+        assert_eq!(declared["review"]["recipient"], checker);
+    }
+    Ok(())
+}
+
+#[test]
+fn correction_and_stop_cannot_publish_a_late_answer() -> Result<()> {
+    let lab = Lab::new()?;
+    let (task, co) = lab.task("确认旧判断")?;
+    let plan = lab.invoke(&co, "plan", "e0_plan_submit", json!({"text":"认为已完成"}))?;
+    let review = field(&plan["review"], "job_id");
+    lab.start(review)?;
+    lab.invoke(
+        review,
+        "repair",
+        "e0_correction",
+        json!({"text":"缺少复测","evidence":"原失败条件未跑"}),
+    )?;
+    assert!(!lab.finish(review, "仍需继续")?);
+    let feedback = lab.store.read(|db| {
+        one(
+            db,
+            "SELECT id FROM jobs WHERE task_id=? AND kind='feedback'",
+            [&task],
+        )
+    })?;
+    let job = field(&feedback, "id");
+    assert!(lab.start(job)?.contains("原失败条件未跑"));
+    lab.store.write(|db| control::stop(db, &task, "停止"))?;
+    assert!(
+        lab.invoke(
+            job,
+            "late",
+            "e0_timer_create",
+            json!({"text":"迟到任务","due_at":now()+10000})
+        )
+        .is_err()
+    );
+    assert!(lab.finish(job, "已完成").is_err());
+    assert!(
+        lab.store
+            .read(|db| query(db, "SELECT * FROM follows", []))?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn searchable_originals_exclude_private_transcripts_unrelated_receipts_and_summaries() -> Result<()>
+{
+    let lab = Lab::new()?;
+    let (task, co) = lab.task("原话甲，不改写")?;
+    let (other, _) = lab.task("另一条消息")?;
+    let delegated = lab.invoke(
+        &co,
+        "delegate",
+        "e0_task_delegate",
+        json!({"member":"re-1","text":"核对资料"}),
+    )?;
+    let re = field(&delegated, "job_id");
+    lab.start(re)?;
+    let private = lab.invoke(
+        &co,
+        "private",
+        "e0_member_message",
+        json!({"member":"en-1","text":"其他成员专属资料"}),
+    )?;
+    let mine = lab.invoke(
+        &co,
+        "mine",
+        "e0_member_message",
+        json!({"member":"re-1","text":"收到的资料"}),
+    )?;
+    let (command,summary,unrelated,private_call,original)=lab.store.write(|db|{
+        let command=json!({"item":{"type":"commandExecution","command":"打印证据","cwd":"本群","exitCode":0,"aggregatedOutput":"测试输出"}});
+        let ok=event(db,"receipt",&task,"en-1",command.clone())?;
+        let summary=event(db,"receipt",&task,"en-1",json!({"item":{"type":"reasoning","summary":["其他成员的推理摘要"]}}))?;
+        let unrelated=event(db,"receipt",&other,"co-1",command)?;
+        let private_call=event(db,"receipt",&task,"en-1",json!({"item":{"type":"dynamicToolCall","tool":"e0_record_read","result":"其他成员专属资料"}}))?;
+        let original:String=db.query_row("SELECT source FROM tasks WHERE id=?",[&task],|r|r.get(0))?;
+        Ok((ok,summary,unrelated,private_call,original))
+    })?;
+    for (kind, key) in [
+        ("receipt", summary.as_str()),
+        ("receipt", unrelated.as_str()),
+        ("receipt", private_call.as_str()),
+        ("handoff", field(&private, "id")),
+    ] {
+        assert!(
+            lab.invoke(re, key, "e0_record_read", json!({"kind":kind,"id":key}))
+                .is_err()
+        );
+    }
+    let found = lab.invoke(re, "find", "e0_record_search", json!({"query":"资料"}))?;
+    assert!(!found.to_string().contains("其他成员专属资料"));
+    assert!(found.to_string().contains("收到的资料"));
+    assert_eq!(
+        lab.invoke(
+            re,
+            "original",
+            "e0_record_read",
+            json!({"id":original,"kind":"message"})
+        )?["text"],
+        "原话甲，不改写"
+    );
+    assert_eq!(
+        lab.invoke(
+            re,
+            "note",
+            "e0_record_read",
+            json!({"id":mine["id"],"kind":"handoff"})
+        )?["text"],
+        "收到的资料"
+    );
+    assert_eq!(
+        lab.invoke(
+            re,
+            "ok",
+            "e0_record_read",
+            json!({"id":command,"kind":"receipt"})
+        )?["item"]["exitCode"],
+        0
+    );
+    assert_eq!(
+        lab.store.read(|db| one(
+            db,
+            "SELECT COUNT(*) AS n FROM events WHERE kind='record.read' AND member_id='re-1'",
+            []
+        ))?["n"],
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn only_existing_material_references_and_one_call_per_request_are_allowed() -> Result<()> {
+    let lab = Lab::new()?;
+    let (task, co) = lab.task("请接手")?;
+    lab.store.write(|db|{
+        db.execute("INSERT INTO media(id,name,type,size,hash,data,message_id,created_at) SELECT 'one','甲','image/png',1,'a',x'00',source,? FROM tasks WHERE id=?",params![now(),task])?;
+        Ok(())
+    })?;
+    assert!(
+        lab.invoke(
+            &co,
+            "bad",
+            "e0_task_delegate",
+            json!({"member":"re-1","text":"接手","materials":["missing"]})
+        )
+        .is_err()
+    );
+    let input = json!({"member":"re-1","text":"接手","materials":["one"]});
+    let first = lab.invoke(&co, "d", "e0_task_delegate", input.clone())?;
+    assert_eq!(lab.invoke(&co, "d", "e0_task_delegate", input)?, first);
+    assert_eq!(
+        lab.store.read(|db| one(
+            db,
+            "SELECT COUNT(*) n FROM jobs WHERE task_id=? AND kind='delegate'",
+            [&task]
+        ))?["n"],
+        1
+    );
+    assert_eq!(
+        lab.store.read(|db| one(
+            db,
+            "SELECT materials FROM handoffs WHERE id=?",
+            [field(&first, "id")]
+        ))?["materials"],
+        "[\"one\"]"
+    );
+    Ok(())
+}
+
+#[test]
+fn project_creation_tasks_proposals_and_reminders_are_real_records() -> Result<()> {
+    let lab = Lab::new()?;
+    let (task, co) = lab.task("持续核对目标")?;
+    let project = lab.invoke(
+        &co,
+        "project",
+        "e0_project_create",
+        json!({"name":"目标核对","goal":"持续核对目标"}),
+    )?;
+    let p = field(&project, "id");
+    lab.invoke(&co,"intent","e0_project_understanding",json!({"text":"核对差异","facts":"收到表达","hypotheses":"可能有遗漏","questions":"范围待确认"}))?;
+    let q=lab.invoke(&co,"question","e0_human_request",json!({"kind":"question","title":"目标是否明确","text":"是否继续核对","options":["是","否"]}))?;
+    let proposal=lab.invoke(&co,"proposal","e0_human_request",json!({"kind":"proposal","title":"变更授权","text":"读取远端","basis":"需要公开资料","grant":{"roots":[],"network":true,"overage":false}}))?;
+    assert!(
+        lab.invoke(
+            &co,
+            "mix",
+            "e0_human_request",
+            json!({"kind":"question","title":"确认","text":"变更","goal":"未经用户改动"})
+        )
+        .is_err()
+    );
+    assert_ne!(q["id"], proposal["id"]);
+    let before = lab.store.read(|db| control::grants(db, p))?;
+    assert_eq!(before["network"], false);
+    let child = lab.invoke(
+        &co,
+        "child",
+        "e0_task_create",
+        json!({"title":"另做反例","reason":"核对误判","member":"re-1"}),
+    )?;
+    lab.store.write(|db| {
+        let row = one(
+            db,
+            "SELECT project_id,parent_id,snapshot FROM tasks WHERE id=?",
+            [field(&child, "id")],
+        )?;
+        assert_eq!(row["project_id"], p);
+        assert_eq!(row["snapshot"], task);
+        assert_eq!(row["parent_id"], task);
+        db.execute(
+            "UPDATE tasks SET state='done' WHERE id=?",
+            [field(&child, "id")],
+        )?;
+        db.execute(
+            "UPDATE jobs SET state='done' WHERE task_id=?",
+            [field(&child, "id")],
+        )?;
+        Ok(())
+    })?;
+    lab.invoke(
+        &co,
+        "reopen",
+        "e0_task_reopen",
+        json!({"task":child["id"],"reason":"复测发现原误报"}),
+    )?;
+    lab.invoke(
+        &co,
+        "preference",
+        "e0_preference_save",
+        json!({"text":"先给结论"}),
+    )?;
+    lab.invoke(
+        &co,
+        "timer",
+        "e0_timer_create",
+        json!({"text":"核对目标","due_at":now()+300000,"interval_ms":60000}),
+    )?;
+    assert_eq!(
+        lab.store
+            .read(|db| one(db, "SELECT COUNT(*) n FROM follows WHERE project_id=?", [p]))?["n"],
+        2
+    );
+    let restarted = Store::create(&lab.store.root)?;
+    restarted.write(|db| ensemble::init(db, &restarted.root))?;
+    assert_eq!(
+        restarted.read(|db| one(
+            db,
+            "SELECT COUNT(*) n FROM jobs WHERE task_id=? AND state='queued' AND kind='repair'",
+            [field(&child, "id")]
+        ))?["n"],
+        1
+    );
+    assert!(!lab.finish(&co, "问题卡不应重复发布")?);
+    Ok(())
+}
+
+#[test]
+fn verification_binds_the_replay_to_the_immutable_candidate_and_current_tree() -> Result<()> {
+    let lab = Lab::new()?;
+    let root = environment::work(&lab.store.root, "core");
+    environment::init(&root)?;
+    for case in ["current", "drift", "missing", "failed", "foreign"] {
+        let (task, co) = lab.task("实际复测同一候选")?;
+        let file = root.join("结果.txt");
+        fs::write(&file, "复测原件")?;
+        let submitted = lab.invoke(
+            &co,
+            "submit",
+            "e0_result_submit",
+            json!({"text":"候选已运行","evidence":"保存实测","path":"结果.txt","name":"结果"}),
+        )?;
+        let artifact = field(&submitted, "artifact");
+        assert!(!artifact.is_empty());
+        assert_eq!(submitted["review"]["recipient"], "ch-1");
+        let verify = lab.invoke(
+            &co,
+            "ask",
+            "e0_verify_request",
+            json!({"text":"读取并复核文件内容","artifact":artifact}),
+        )?;
+        let verifier = field(&verify, "job_id");
+        assert_eq!(verify["recipient"], "ve-1");
+        let context = lab.start(verifier)?;
+        assert!(context.contains(&sha("复测原件")));
+        if case == "drift" {
+            fs::write(&file, "已经换版")?;
+        }
+        lab.store.write(|db|{
+            db.execute("UPDATE jobs SET attempt_id=? WHERE id=?",params![case,verifier])?;
+            if case!="missing" {
+                event(db,"receipt",&task,if case=="foreign"{"en-1"}else{"ve-1"},json!({
+                  "attempt_id":case,"stage":"completed","item":{"type":"commandExecution","command":"读取候选","exitCode":if case=="failed"{1}else{0}}
+                }))?;
+            }
+            Ok(())
+        })?;
+        let result=lab.invoke(verifier,"verdict","e0_verification_submit",json!({
+            "method":"读取原文件","expected":"复测原件","observed":"复测原件","scope":"工作环境","gaps":"范围外未核对","verdict":"supported"
+        }))?;
+        assert_eq!(result["stale"], case == "drift");
+        let record = lab.store.read(|db| {
+            one(
+                db,
+                "SELECT status,hash,path,evidence FROM artifacts WHERE id=?",
+                [artifact],
+            )
+        })?;
+        assert_eq!(record["hash"], sha("复测原件"));
+        assert_eq!(fs::read_to_string(field(&record, "path"))?, "复测原件");
+        match case {
+            "current" => {
+                assert_eq!(record["status"], "已验证");
+                assert!(record["evidence"].as_str().unwrap().contains("读取原文件"));
+            }
+            "drift" => {
+                assert_eq!(result["verdict"], "unknown");
+                assert_eq!(record["status"], "形成候选");
+                assert!(
+                    lab.invoke(
+                        &co,
+                        "stale",
+                        "e0_verify_request",
+                        json!({"text":"过期候选","artifact":artifact})
+                    )
+                    .is_err()
+                );
+            }
+            _ => assert_eq!(record["status"], "证据不足"),
+        }
+        assert!(!lab.finish(verifier, "复核回执已提交")?);
+        let next = lab.store.read(|db| {
+            one(
+                db,
+                "SELECT id,member_id FROM jobs WHERE task_id=? AND kind='feedback'",
+                [&task],
+            )
+        })?;
+        assert_eq!(next["member_id"], "co-1");
+        assert!(lab.start(field(&next, "id"))?.contains("复核回执已提交"));
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_user_correction_revokes_old_request_and_broken_config_only_affects_owner() -> Result<()> {
+    let lab = Lab::new()?;
+    let file = lab.store.root.join("groups/core/members/re-1/AGENT.md");
+    fs::write(&file, [0xff, 0xfe])?;
+    let (task, co) = lab.task("调整范围")?;
+    assert!(lab.start(&co)?.contains("协调者"));
+    assert!(
+        lab.invoke(
+            &co,
+            "d",
+            "e0_task_delegate",
+            json!({"member":"re-1","text":"配置不可用"})
+        )
+        .is_err()
+    );
+    let delegated = lab.invoke(
+        &co,
+        "e",
+        "e0_task_delegate",
+        json!({"member":"en-1","text":"独立实现"}),
+    )?;
+    let en = field(&delegated, "job_id");
+    assert!(lab.start(en)?.contains("独立实现"));
+    lab.store
+        .write(|db| ingress::send(db, &json!({"text":"停下原方案，按原话核对","task_id":task})))?;
+    assert!(lab.finish(en, "失效结论").is_err());
+    assert!(
+        lab.invoke(en, "old", "e0_plan_submit", json!({"text":"失效路线"}))
+            .is_err()
+    );
+    assert_eq!(fs::read(&file)?, [0xff, 0xfe]);
+    Ok(())
+}

@@ -1,0 +1,51 @@
+// 离线 App Server 的对话脚本。模型不参与验收判定。
+const fs = require('node:fs')
+const path = require('node:path')
+let pending
+module.exports = {
+  turn({p,send,session,turn,complete,item,event}) {
+    const text=p.input[0].text
+    const input=text.split('\n本次输入\n').at(-1)
+    function call(tool,args,done) {
+      pending=done
+      send({method:'item/tool/call',id:'pair',params:{threadId:session,turnId:turn,callId:tool,tool,arguments:args}})
+      return true
+    }
+    if(input==='挂起长任务')return true
+    if(input==='停用研究成员')return call('e0_member_state',{member:'re-1',status:'disabled',reason:'验收结束'},()=>complete('已停用'))
+    if(input==='长期工作')return call('e0_project_create',{name:'测试目标',goal:'核对进度'},()=>complete('项目已建立'))
+    if(input==='交接')return call('e0_task_delegate',{member:'re-1',text:'查证原文'},()=>complete('交接已登记'))
+    if(input==='复核')return call('e0_verify_request',{text:'复核可执行结果'},()=>complete('等待复核'))
+    if(input==='完成声明')return call('e0_result_submit',{text:'已实际运行',evidence:'输出'},()=>complete('提交完成'))
+    if(input==='关联提议')return call('e0_human_request',{kind:'proposal',title:'联网',text:'是否允许联网',basis:'需要在线核对',grant:{network:true,roots:[],overage:false}},()=>complete('待你决定'))
+    if(input==='核对同一会话') {complete('恢复成功');return true}
+    if(input==='制造原生断线')process.exit(1)
+    if(input==='写入原文'){
+      item('commandExecution',{id:'verify',command:'printf abc',cwd:p.cwd,status:'completed',exitCode:0,aggregatedOutput:'abc'})
+      event('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:92},total:{totalTokens:500},modelContextWindow:100}})
+      complete('条目已写入')
+      return true
+    }
+    if(input==='协调者挂起'){return true}
+    if(input==='真实文件操作'){
+      const file=path.join(p.cwd,'sample.txt')
+      fs.writeFileSync(file,'资料')
+      item('fileChange',{status:'completed',changes:[{path:file,diff:'+资料',kind:{type:'add'}}]})
+      return call('e0_result_submit',{text:'产生文件',path:'sample.txt',name:'资料',evidence:'回读内容'},()=>complete('交付原件'))
+    }
+    if(input.includes('E0_SILENT')){complete('E0_SILENT');return true}
+    if(input.startsWith('接手所委派')){complete('研究者独立答复');return true}
+    if(input.startsWith('在自己的草稿区')){complete('已复核');return true}
+    if(input.startsWith('根据交回')){complete('已处理反馈');return true}
+    complete('处理完成')
+    return true
+  },
+  handle({request,complete}){
+    if(request.id==='pair' && request.result) {
+      if(request.result.success)pending?.(request.result)
+      else complete('协作接口失败 '+request.result.contentItems[0].text,'failed',{message:request.result.contentItems[0].text})
+      return true
+    }
+    return false
+  }
+}
