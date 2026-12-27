@@ -1,0 +1,197 @@
+use crate::{control, db::*};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+
+const MEDIA_LIMIT: usize = 32 * 1024 * 1024;
+pub fn stage(db: &Connection, p: &Value) -> Result<Value> {
+    let name = required(p, "name")?;
+    ensure!(
+        name.chars().count() <= 255 && !name.contains(['/', '\\', '\0']),
+        "媒体名称无效"
+    );
+    let media_type = required(p, "type")?;
+    let data = STANDARD
+        .decode(required(p, "data")?)
+        .context("无法读取媒体原件")?;
+    ensure!(
+        !data.is_empty() && data.len() <= MEDIA_LIMIT,
+        "每条消息的媒体总计不得超过 32 MiB"
+    );
+    let size = data.len();
+    let supported = match media_type {
+        "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => data.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"),
+        "audio/mpeg" | "audio/mp3" => {
+            data.starts_with(b"ID3")
+                || data
+                    .get(0..2)
+                    .is_some_and(|s| s[0] == 0xff && s[1] & 0xe0 == 0xe0)
+        }
+        "audio/wav" | "audio/x-wav" => {
+            data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE")
+        }
+        "audio/flac" => data.starts_with(b"fLaC"),
+        "audio/ogg" => data.starts_with(b"OggS"),
+        "video/webm" | "audio/webm" => data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+        "video/quicktime" | "video/mp4" | "audio/mp4" | "audio/x-m4a" => {
+            matches!(data.get(4..8), Some(b"ftyp" | b"moov" | b"mdat" | b"wide"))
+        }
+        _ => false,
+    };
+    ensure!(supported, "媒体格式与原件不符或暂不支持");
+    let key = id("ATT");
+    db.execute(
+        "INSERT INTO media(id,name,type,size,hash,data,created_at) VALUES(?,?,?,?,?,?,?)",
+        params![key, name, media_type, size, sha(&data), data, now()],
+    )?;
+    Ok(json!({"id":key,"name":name,"type":media_type,"size":size,"status":"已保存"}))
+}
+
+pub fn media(db: &Connection, key: &str) -> Result<Value> {
+    let (name, ty, bytes, hash): (String, String, Vec<u8>, String) = db.query_row(
+        "SELECT name,type,data,hash FROM media WHERE id=?",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    ensure!(sha(&bytes) == hash, "媒体原件与摘要不符");
+    Ok(json!({"name":name,"type":ty,"data":STANDARD.encode(bytes)}))
+}
+
+pub fn new_task(
+    db: &Connection,
+    project: &str,
+    origin: &str,
+    source: &str,
+    title: &str,
+) -> Result<String> {
+    let at = now();
+    let key = id("T");
+    let goal_rev: i64 = if project.is_empty() {
+        0
+    } else {
+        db.query_row(
+            "SELECT goal_rev FROM projects WHERE id=? AND state!='terminated'",
+            [project],
+            |r| r.get(0),
+        )
+        .context("项目已终止或不存在")?
+    };
+    let title = title.chars().take(120).collect::<String>();
+    db.execute("INSERT INTO tasks(id,flow_id,project_id,group_id,member_id,source,title,goal_rev,created_at,updated_at,origin,snapshot)
+        VALUES(?,?,?,'core','co-1',?,?,?,?,?,?,?)",params![key,id("FL"),project,source,title,goal_rev,at,at,origin,key])?;
+    Ok(key)
+}
+
+pub fn send(db: &Connection, p: &Value) -> Result<Value> {
+    let project = field(p, "project_id");
+    let text = field(p, "text");
+    let items = p["media"].as_array().cloned().unwrap_or_default();
+    ensure!(
+        !text.trim().is_empty() || !items.is_empty(),
+        "请填写消息或添加媒体"
+    );
+    ensure!(items.len() <= 6, "每条消息最多 6 件媒体");
+    let reply = field(p, "reply_to");
+    let task_ref = field(p, "task_id");
+    if !reply.is_empty() {
+        ensure!(
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND project_id=?)",
+                params![reply, project],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "找不到原消息"
+        );
+    }
+    let msg = id("M");
+    let mut bytes = 0usize;
+    let mut attachments = Vec::new();
+    for (pos, item) in items.iter().enumerate() {
+        let media = item.as_str().context("附件引用无效")?;
+        let a = one(
+            db,
+            "SELECT id,size,name,type,hash FROM media WHERE id=? AND message_id=''",
+            [media],
+        )?;
+        bytes += a["size"].as_u64().unwrap_or_default() as usize;
+        ensure!(bytes <= MEDIA_LIMIT, "每条消息的媒体总计不得超过 32 MiB");
+        db.execute(
+            "UPDATE media SET message_id=?,position=? WHERE id=?",
+            params![msg, pos, media],
+        )?;
+        attachments.push(a)
+    }
+    let intent = field(p, "intent");
+    let reference = field(p, "reference");
+    let mut correcting = false;
+    if !task_ref.is_empty() {
+        let t = one(
+            db,
+            "SELECT state,project_id FROM tasks WHERE id=?",
+            [task_ref],
+        )?;
+        ensure!(
+            field(&t, "project_id") == project,
+            "任务和当前对话不属于同一项目"
+        );
+        correcting = matches!(
+            field(&t, "state"),
+            "queued" | "claimed" | "running" | "waiting"
+        );
+    }
+    let title = if text.trim().is_empty() {
+        attachments
+            .iter()
+            .map(|a| field(a, "name"))
+            .collect::<Vec<_>>()
+            .join("、")
+    } else {
+        text.into()
+    };
+    let task = if correcting {
+        task_ref.to_string()
+    } else {
+        new_task(db, project, "human", &msg, &title)?
+    };
+    let at = now();
+    db.execute(
+        "INSERT INTO messages(id,at,project_id,task_id,role,text,kind,reply_to,reference,intent)
+        VALUES(?,?,?,?,'human',?,'human',?,?,?)",
+        params![msg, at, project, task, text, reply, reference, intent],
+    )?;
+    let accepted = event(
+        db,
+        "message.received",
+        &task,
+        "human",
+        json!({"message_id":msg,"sha256":sha(text),"media":attachments,
+        "reference":reference,"reply_to":reply,"task_ref":task_ref,"intent":intent,"request_id":field(p,"request_id")}),
+    )?;
+    if !reply.is_empty() {
+        let n=db.execute("UPDATE decisions SET answer=?,rev=rev+1,state='answered' WHERE message_id=? AND kind='question' AND state='pending'",params![redact(text),reply])?;
+        if n > 0 {
+            event(
+                db,
+                "decision.answered",
+                &task,
+                "human",
+                json!({"message_id":msg,"reply_to":reply}),
+            )?;
+        }
+    }
+    if correcting {
+        control::invalidate(db, &task, text, &msg)?;
+    } else {
+        let prompt = if task_ref.is_empty() {
+            text.to_string()
+        } else {
+            format!("关联工作 {task_ref}\n{text}")
+        };
+        enqueue(db, &task, "co-1", "human", &prompt)?;
+    }
+    Ok(json!({"message_id":msg,"task_id":task,"receipt":accepted,"status":"已收件"}))
+}

@@ -1,0 +1,559 @@
+use crate::db::*;
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub fn grants(db: &Connection, project: &str) -> Result<Value> {
+    let text: String = if project.is_empty() {
+        db.query_row("SELECT default_grant FROM settings", [], |r| r.get(0))?
+    } else {
+        db.query_row(
+            "SELECT grant_json FROM projects WHERE id=?",
+            [project],
+            |r| r.get(0),
+        )?
+    };
+    Ok(serde_json::from_str(&text)?)
+}
+
+pub fn check_scope(root: &Path, grant: &Value) -> Result<Value> {
+    let mut paths = Vec::new();
+    let root = root.canonicalize()?;
+    let current = std::env::current_exe()?.canonicalize()?;
+    let program = current
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|x| x == "app"))
+        .unwrap_or(current.as_path());
+    for entry in grant["roots"].as_array().context("缺少可写目录")? {
+        let path = Path::new(entry.as_str().context("无效目录")?);
+        ensure!(path.is_absolute() && path.is_dir(), "找不到授权目录");
+        let canonical = path.canonicalize()?;
+        ensure!(
+            ![root.as_path(), program]
+                .iter()
+                .any(|protected| canonical.starts_with(protected)
+                    || protected.starts_with(&canonical)),
+            "授权不能覆盖宿主数据或当前运行版本"
+        );
+        if !paths.contains(&canonical) {
+            paths.push(canonical)
+        }
+    }
+    let network = grant["network"].as_bool().context("缺少联网选项")?;
+    let overage = grant["overage"].as_bool().unwrap_or(false);
+    Ok(json!({"roots":paths,"network":network,"overage":overage}))
+}
+
+fn revision(
+    db: &Connection,
+    project: &str,
+    kind: &str,
+    rev: i64,
+    text: &str,
+    message: &str,
+    member: &str,
+) -> Result<()> {
+    db.execute("INSERT INTO revisions(project_id,kind,rev,text,created_at,message_id,member_id,previous)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,(SELECT max(seq) FROM revisions WHERE project_id=?1 AND kind=?2))",
+        params![project,kind,rev,text,now(),message,member])?;
+    Ok(())
+}
+
+pub fn create_project(
+    db: &Connection,
+    task: &str,
+    member: &str,
+    name: &str,
+    goal: &str,
+) -> Result<String> {
+    let source = one(
+        db,
+        "SELECT t.source,t.group_id,t.project_id,m.role,m.text,m.intent FROM tasks t JOIN messages m ON m.id=t.source WHERE t.id=?",
+        [task],
+    )?;
+    ensure!(
+        field(&source, "group_id") == "core" && field(&source, "role") == "human",
+        "需要人类发起的工作"
+    );
+    ensure!(field(&source, "project_id").is_empty(), "该工作已有项目");
+    ensure!(
+        !goal.trim().is_empty() && !name.trim().is_empty(),
+        "项目名称与目标不能为空"
+    );
+    let key = id("PRJ");
+    let at = now();
+    let grant = grants(db, "")?.to_string();
+    let start = field(&source, "source");
+    db.execute(
+        "INSERT INTO projects(id,name,goal,grant_json,origin_id,intent,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?)",
+        params![
+            key,
+            name,
+            goal,
+            grant,
+            start,
+            field(&source, "intent"),
+            at,
+            at
+        ],
+    )?;
+    db.execute("UPDATE tasks SET project_id=?,goal_rev=1 WHERE snapshot=(SELECT snapshot FROM tasks WHERE id=?) AND project_id=''",params![key,task])?;
+    revision(db, &key, "goal", 1, goal, start, "")?;
+    revision(db, &key, "grant", 1, &grant, start, "")?;
+    event(
+        db,
+        "project.created",
+        task,
+        member,
+        json!({"project_id":key,"name":name,"goal_rev":1,"origin_id":start,"grant":parsed(&grant)}),
+    )?;
+    Ok(key)
+}
+pub fn understand(db: &Connection, task: &str, member: &str, text: &str) -> Result<()> {
+    let (p, r, src): (String, i64, String) = db.query_row(
+        "SELECT project_id,goal_rev,source FROM tasks WHERE id=?",
+        [task],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    ensure!(!p.is_empty(), "工作尚未关联项目");
+    revision(db, &p, "understanding", r, &redact(text), &src, member)?;
+    event(
+        db,
+        "project.understood",
+        task,
+        member,
+        json!({"goal_rev":r,"message_id":src,"text":text}),
+    )?;
+    Ok(())
+}
+
+pub fn propose(db: &Connection, task: &str, member: &str, mut card: Value) -> Result<String> {
+    let (project,rev):(String,i64)=db.query_row("SELECT t.project_id,coalesce(p.rev,s.default_rev) FROM tasks t LEFT JOIN projects p ON p.id=t.project_id CROSS JOIN settings s WHERE t.id=?",[task],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let key = id("DR");
+    let kind = required(&card, "kind")?.to_owned();
+    ensure!(
+        matches!(kind.as_str(), "question" | "proposal" | "idea"),
+        "未知决定类型"
+    );
+    if kind == "proposal" {
+        ensure!(
+            card["grant"].is_object()
+                || !field(&card, "goal").is_empty()
+                || card["watch"].is_object(),
+            "请写明变更范围"
+        );
+        let mut changes = vec![];
+        if let Some(goal) = card["goal"].as_str() {
+            ensure!(!project.is_empty(), "尚无项目目标");
+            let old: String =
+                db.query_row("SELECT goal FROM projects WHERE id=?", [&project], |r| {
+                    r.get(0)
+                })?;
+            changes.push(json!({"label":"目标","before":old,"after":goal}));
+        }
+        if card["grant"].is_object() {
+            let before = grants(db, &project)?;
+            for (key, name) in [
+                ("roots", "可写目录"),
+                ("network", "联网"),
+                ("overage", "付费超额"),
+            ] {
+                let after = &card["grant"][key];
+                if &before[key] != after {
+                    let label = |v: &Value| {
+                        if let Some(b) = v.as_bool() {
+                            if b {
+                                "允许".to_string()
+                            } else {
+                                "不允许".to_string()
+                            }
+                        } else {
+                            let paths = v
+                                .as_array()
+                                .map(|list| {
+                                    list.iter()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join("、")
+                                })
+                                .unwrap_or_default();
+                            if paths.is_empty() {
+                                "无".into()
+                            } else {
+                                paths
+                            }
+                        }
+                    };
+                    changes.push(
+                        json!({"label":name,"before":label(&before[key]),"after":label(after)}),
+                    );
+                }
+            }
+        }
+        if !changes.is_empty() {
+            card["changes"] = json!(changes);
+        }
+    }
+    card["id"] = json!(key);
+    let msg = message(
+        db,
+        task,
+        member,
+        "decision",
+        required(&card, "text")?,
+        card.clone(),
+    )?;
+    db.execute("INSERT INTO decisions(id,project_id,task_id,message_id,kind,card,created_at,project_rev) VALUES(?,?,?,?,?,?,?,?)",
+        params![key,project,task,msg,kind,clean(card).to_string(),now(),rev])?;
+    event(
+        db,
+        "decision.requested",
+        task,
+        member,
+        json!({"decision_id":key,"message_id":msg,"kind":kind}),
+    )?;
+    Ok(key)
+}
+
+pub fn check_rev(input: &Value, rev: i64) -> Result<()> {
+    ensure!(
+        input["rev"].as_i64() == Some(rev),
+        "内容已变更，当前修订为 {rev}，请核对后再提交"
+    );
+    Ok(())
+}
+
+pub fn stop(db: &Connection, task: &str, why: &str) -> Result<()> {
+    let affected=query(db,"WITH RECURSIVE tree(id) AS (SELECT id FROM tasks WHERE id=? UNION SELECT t.id FROM tasks t JOIN tree ON t.parent_id=tree.id)
+        SELECT id FROM tasks WHERE id IN tree AND state IN ('queued','running','waiting','claimed')",[task])?;
+    for t in affected {
+        let key = field(&t, "id");
+        db.execute(
+            "UPDATE tasks SET state='stopped',rev=rev+1,updated_at=?,progress=? WHERE id=?",
+            params![now(), why, key],
+        )?;
+        db.execute("UPDATE jobs SET state='stopped' WHERE task_id=? AND state IN ('running','queued','claimed','waiting')",[key])?;
+        db.execute("UPDATE follows SET state='paused',rev=rev+1,pending='',observed='',error='复核已停止' WHERE pending=? AND state='active'",[key])?;
+        event(
+            db,
+            "task.stopped",
+            key,
+            "human",
+            json!({"why":why,"root":task}),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn reopen(db: &Connection, task: &str, member: &str, reason: &str) -> Result<()> {
+    let row = one(
+        db,
+        "SELECT t.*,p.state project_state FROM tasks t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?",
+        [task],
+    )?;
+    ensure!(field(&row, "project_state") != "terminated", "项目已终止");
+    ensure!(
+        matches!(field(&row, "state"), "done" | "failed"),
+        "只能重新打开已完成或已确认失败的任务"
+    );
+    let corrects: String = db.query_row(
+        "SELECT id FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1",
+        [task],
+        |r| r.get(0),
+    )?;
+    db.execute("UPDATE tasks SET state='queued',rev=rev+1,updated_at=?,progress=?,cleaned=0,worktree='',goal_rev=coalesce((SELECT goal_rev FROM projects WHERE projects.id=tasks.project_id),goal_rev) WHERE id=?",
+        params![now(),reason,task])?;
+    db.execute(
+        "UPDATE artifacts SET status='需要修正' WHERE task_id=?",
+        [task],
+    )?;
+    event(
+        db,
+        "task.reopened",
+        task,
+        member,
+        json!({"reason":reason,"corrects":corrects}),
+    )?;
+    enqueue(
+        db,
+        task,
+        field(&row, "member_id"),
+        "repair",
+        &format!("根据反例重开。核实根因、受影响成果与反向用例，在原条件下重验。\n{reason}"),
+    )?;
+    Ok(())
+}
+
+// 修订使旧交付失效。保留旧动作和未知效果，新尝试从核对开始。
+pub fn invalidate(db: &Connection, task: &str, reason: &str, source: &str) -> Result<()> {
+    let t = one(
+        db,
+        "SELECT state,member_id,rev,group_id FROM tasks WHERE id=?",
+        [task],
+    )?;
+    if !matches!(
+        field(&t, "state"),
+        "running" | "queued" | "waiting" | "claimed"
+    ) {
+        return Ok(());
+    }
+    let last: String = db
+        .query_row(
+            "SELECT id FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1",
+            [task],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    db.execute("UPDATE jobs SET state='stopped' WHERE task_id=? AND state IN ('running','queued','claimed','waiting')",[task])?;
+    db.execute("UPDATE tasks SET rev=rev+1,updated_at=?,state='queued',goal_rev=coalesce((SELECT goal_rev FROM projects WHERE projects.id=tasks.project_id),goal_rev),
+        progress='待重新判断',source=CASE WHEN ?='' THEN source ELSE ? END WHERE id=?",params![now(),source,source,task])?;
+    db.execute(
+        "UPDATE artifacts SET status='需要修正' WHERE task_id=?",
+        [task],
+    )?;
+    event(
+        db,
+        "basis.invalidated",
+        task,
+        "human",
+        json!({"corrects":last,"reason":reason,"message_id":source}),
+    )?;
+    let member = if field(&t, "group_id") == "core" {
+        "co-1"
+    } else {
+        field(&t, "member_id")
+    };
+    enqueue(
+        db,
+        task,
+        member,
+        "reconsider",
+        &format!(
+            "先核对已有回执和未确认的效果，不重复已发出的操作。根据最新材料重新判断并重验。\n{reason}"
+        ),
+    )?;
+    Ok(())
+}
+
+fn project_control(
+    db: &Connection,
+    root: &Path,
+    key: &str,
+    action: &str,
+    input: &Value,
+    source: &str,
+) -> Result<()> {
+    let p = if key.is_empty() {
+        one(
+            db,
+            "SELECT default_rev AS rev,'active' AS state FROM settings",
+            [],
+        )?
+    } else {
+        one(db, "SELECT * FROM projects WHERE id=?", [key])?
+    };
+    let rev = p["rev"].as_i64().unwrap() + 1;
+    ensure!(field(&p, "state") != "terminated", "项目已终止");
+    ensure!(!key.is_empty() || action == "grant", "请选择项目");
+    let active = || {
+        query(
+            db,
+            "SELECT id FROM tasks WHERE project_id=? AND state IN('queued','running','waiting','claimed')",
+            [key],
+        )
+    };
+    let mut record = json!({"project_id":key,"rev":rev,"message_id":source});
+    match action {
+        "pause" | "resume" | "terminate" => {
+            let state = match action {
+                "pause" => {
+                    ensure!(field(&p, "state") == "active", "项目未在推进");
+                    "paused"
+                }
+                "resume" => {
+                    ensure!(field(&p, "state") == "paused", "项目未暂停");
+                    "active"
+                }
+                _ => "terminated",
+            };
+            db.execute(
+                "UPDATE projects SET state=?,rev=?,updated_at=? WHERE id=?",
+                params![state, rev, now(), key],
+            )?;
+            if state == "terminated" {
+                for row in active()? {
+                    stop(db, field(&row, "id"), "项目已终止")?;
+                }
+                db.execute("UPDATE follows SET state='revoked',rev=rev+1,baseline='',observed='',pending='' WHERE project_id=?",[key])?;
+            }
+            record["reason"] = input["reason"].clone();
+        }
+        "goal" | "withdraw" => {
+            let text = if action == "goal" {
+                required(input, "text")?.to_owned()
+            } else {
+                db.query_row("SELECT text FROM revisions WHERE project_id=? AND kind='goal' AND withdrawn=0 ORDER BY seq DESC LIMIT 1 OFFSET 1",[key],|r|r.get::<_,String>(0)).context("没有可恢复的上一版目标")?
+            };
+            let goal_rev = p["goal_rev"].as_i64().unwrap() + 1;
+            db.execute(
+                "UPDATE projects SET goal=?,goal_rev=?,rev=?,updated_at=? WHERE id=?",
+                params![text, goal_rev, rev, now(), key],
+            )?;
+            if action == "withdraw" {
+                db.execute(
+                    "UPDATE revisions SET withdrawn=1 WHERE project_id=? AND kind='goal' AND rev=?",
+                    params![key, goal_rev - 1],
+                )?;
+            }
+            revision(db, key, "goal", goal_rev, &text, source, "")?;
+            for row in active()? {
+                invalidate(db, field(&row, "id"), &format!("目标已修订为 {text}"), "")?;
+            }
+            record["goal_rev"] = json!(goal_rev);
+            record["text"] = json!(text);
+        }
+        "grant" => {
+            let old = grants(db, key)?;
+            let new = check_scope(root, &input["grant"])?;
+            let body = new.to_string();
+            if key.is_empty() {
+                db.execute(
+                    "UPDATE settings SET default_grant=?,default_rev=?",
+                    params![body, rev],
+                )?;
+            } else {
+                db.execute(
+                    "UPDATE projects SET grant_json=?,rev=?,updated_at=? WHERE id=?",
+                    params![body, rev, now(), key],
+                )?;
+            }
+            revision(db, key, "grant", rev, &body, source, "")?;
+            let narrowed = ["network", "overage"]
+                .iter()
+                .any(|k| old[k] == true && new[k] != true)
+                || old["roots"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| !new["roots"].as_array().unwrap().contains(p));
+            if narrowed {
+                let jobs = query(
+                    db,
+                    "SELECT DISTINCT t.id FROM jobs j JOIN tasks t ON t.id=j.task_id
+                    WHERE t.project_id=? AND j.state IN ('claimed','running')",
+                    [key],
+                )?;
+                for t in jobs {
+                    invalidate(db, field(&t, "id"), "授权已收窄，按当前范围接续", "")?;
+                }
+            }
+            record["grant"] = new;
+        }
+        _ => bail!("不支持的项目操作"),
+    }
+    event(db, &format!("project.{action}"), "", "human", record)?;
+    Ok(())
+}
+
+pub fn apply(db: &Connection, root: &Path, input: &Value) -> Result<Value> {
+    let action = required(input, "action")?;
+    let key = field(input, "id");
+    match action {
+        "stop" => {
+            let t = one(db, "SELECT state,rev FROM tasks WHERE id=?", [key])?;
+            check_rev(input, t["rev"].as_i64().unwrap())?;
+            stop(db, key, "由你停止")?;
+            return one(db, "SELECT id,state,rev FROM tasks WHERE id=?", [key]);
+        }
+        "approve" | "reject" => {
+            let request = one(db, "SELECT * FROM decisions WHERE id=?", [key])?;
+            check_rev(input, request["rev"].as_i64().unwrap())?;
+            ensure!(
+                field(&request, "state") == "pending" && field(&request, "kind") == "proposal",
+                "此项决定已处理"
+            );
+            let project = field(&request, "project_id");
+            let task = field(&request, "task_id");
+            let message_id = field(&request, "message_id");
+            let mut card = parsed(field(&request, "card"));
+            if action == "approve" {
+                let rev: i64 = if project.is_empty() {
+                    db.query_row("SELECT default_rev FROM settings", [], |r| r.get(0))?
+                } else {
+                    db.query_row("SELECT rev FROM projects WHERE id=?", [project], |r| {
+                        r.get(0)
+                    })?
+                };
+                ensure!(
+                    request["project_rev"] == rev,
+                    "提议依据已变更，请让核心群重新核对"
+                );
+                if input["goal"].is_string() {
+                    card["goal"] = input["goal"].clone();
+                }
+                if input["grant"].is_object() {
+                    card["grant"] = input["grant"].clone();
+                }
+                if let Some(goal) = card["goal"].as_str() {
+                    project_control(db, root, project, "goal", &json!({"text":goal}), message_id)?;
+                }
+                if card["grant"].is_object() {
+                    project_control(db, root, project, "grant", &card, message_id)?;
+                }
+                if card["watch"].is_object() {
+                    crate::follow::create(db, task, "co-1", &card["watch"])?;
+                }
+            }
+            let state = if action == "approve" {
+                "approved"
+            } else {
+                "rejected"
+            };
+            db.execute(
+                "UPDATE decisions SET state=?,rev=rev+1,answer=? WHERE id=?",
+                params![
+                    state,
+                    if action == "approve" {
+                        "已批准"
+                    } else {
+                        "已拒绝"
+                    },
+                    key
+                ],
+            )?;
+            event(
+                db,
+                "decision.resolved",
+                task,
+                "human",
+                json!({"decision_id":key,"state":state,"message_id":message_id}),
+            )?;
+            if card["watch"].is_null() && action == "approve" {
+                let done: bool =
+                    db.query_row("SELECT state='done' FROM tasks WHERE id=?", [task], |r| {
+                        r.get(0)
+                    })?;
+                if done {
+                    reopen(db, task, "human", "人类已批准提议，请核对最新范围后继续")?;
+                }
+            }
+        }
+        "follow.pause" | "follow.resume" | "follow.revoke" => crate::follow::control(db, input)?,
+        "grant" | "pause" | "resume" | "terminate" | "goal" | "withdraw" => {
+            let rev: i64 = if key.is_empty() {
+                db.query_row("SELECT default_rev FROM settings", [], |r| r.get(0))?
+            } else {
+                db.query_row("SELECT rev FROM projects WHERE id=?", [key], |r| r.get(0))?
+            };
+            check_rev(input, rev)?;
+            project_control(db, root, key, action, input, "")?;
+            let revision = rev + 1;
+            return Ok(json!({"id":key,"rev":revision}));
+        }
+        _ => bail!("未知的控制操作"),
+    }
+    Ok(json!({"id":key,"action":action}))
+}

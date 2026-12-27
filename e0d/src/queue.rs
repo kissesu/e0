@@ -1,0 +1,182 @@
+//! 领取、发出、收到原生结果、业务交付分别提交。进程退出不等于外部操作未发生。
+use crate::{control::grants, db::*};
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+
+pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
+    let row=one(db,"SELECT j.*,t.project_id,t.group_id,t.snapshot,t.provider,t.title,t.source,t.origin,t.worktree,t.flow_id,t.rev task_rev
+        FROM jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN projects p ON p.id=t.project_id
+        WHERE j.id=? AND j.state='queued' AND t.rev=j.rev AND t.state IN('queued','running','waiting')
+        AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))",[job])?;
+    let task = field(&row, "task_id");
+    let member = field(&row, "member_id");
+    let prior = field(&row, "attempt_id");
+    let attempt = id("AT");
+    let at = now();
+    let grant = grants(db, field(&row, "project_id"))?;
+    db.execute("UPDATE tasks SET provider=(SELECT provider FROM settings),model=(SELECT model FROM settings),effort=(SELECT effort FROM settings),
+        model_rev=(SELECT model_rev FROM settings),build=? WHERE id=? AND provider=''",params![build(),task])?;
+    let affected=db.execute("UPDATE jobs SET state='claimed',attempt_id=?,grants=?,retry_at=NULL WHERE id=? AND state='queued'",params![attempt,grant.to_string(),job])?;
+    ensure!(affected == 1, "工作已被领取");
+    db.execute("UPDATE tasks SET state='running',member_id=?,updated_at=?,progress='已接手',resume_at=NULL WHERE id=?",params![member,at,task])?;
+    db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,state,provider,model,effort,build,prior,ephemeral)
+        SELECT ?,?,id,?,rev,?,'prepared',provider,model,effort,build,?,? FROM tasks WHERE id=?",
+        params![attempt,job,member,at,prior,ephemeral,task])?;
+    event(
+        db,
+        "task.claimed",
+        task,
+        member,
+        json!({"job_id":job,"attempt_id":attempt,"action_id":attempt,"prior":prior,"rev":row["rev"],"origin":row["origin"],"ephemeral":ephemeral}),
+    )?;
+    one(db,"SELECT j.id job_id,t.*,j.kind AS job_kind,j.prompt,j.member_id worker,j.attempt_id,j.grants,a.ephemeral
+        FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN attempts a ON j.attempt_id=a.id WHERE j.id=?",[job])
+}
+
+pub fn current(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM jobs j JOIN tasks t ON j.task_id=t.id WHERE j.id=? AND j.attempt_id=? AND j.rev=t.rev
+        AND j.state IN ('claimed','running') AND t.state='running')",params![job,attempt],|r|r.get(0))?)
+}
+pub fn begin(db: &Connection, job: &str, attempt: &str) -> Result<()> {
+    ensure!(current(db, job, attempt)?, "工作已停止或依据已变更");
+    let j = one(db, "SELECT * FROM jobs WHERE id=?", [job])?;
+    let done = db.execute(
+        "UPDATE attempts SET state='sent' WHERE id=? AND state='prepared'",
+        [attempt],
+    )?;
+    ensure!(done == 1, "不重复发送同一次尝试");
+    db.execute("UPDATE jobs SET state='running' WHERE id=?", [job])?;
+    event(
+        db,
+        "turn.intent",
+        field(&j, "task_id"),
+        field(&j, "member_id"),
+        json!({"job_id":job,"attempt_id":attempt,"action_id":attempt,"grant":parsed(field(&j,"grants"))}),
+    )?;
+    Ok(())
+}
+
+pub fn returned(db: &Connection, job: &str, attempt: &str, text: &str) -> Result<bool> {
+    let a = one(
+        db,
+        "SELECT task_id,member_id,state FROM attempts WHERE id=? AND job_id=?",
+        params![attempt, job],
+    )?;
+    let task = field(&a, "task_id");
+    if !current(db, job, attempt)? {
+        event(
+            db,
+            "turn.late",
+            task,
+            field(&a, "member_id"),
+            json!({"attempt_id":attempt,"text":text}),
+        )?;
+        return Ok(false);
+    }
+    let n=db.execute("UPDATE attempts SET state='answered',output=?,ended_at=? WHERE id=? AND state IN ('sent','accepted','prepared')",params![redact(text),now(),attempt])?;
+    if n != 1 {
+        return Ok(false);
+    }
+    event(
+        db,
+        "turn.returned",
+        task,
+        field(&a, "member_id"),
+        json!({"attempt_id":attempt,"sha256":sha(text)}),
+    )?;
+    Ok(true)
+}
+pub fn delivered(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
+    if !current(db, job, attempt)? {
+        return Ok(false);
+    }
+    let task: String = db.query_row("SELECT task_id FROM jobs WHERE id=?", [job], |r| r.get(0))?;
+    let n = db.execute(
+        "UPDATE attempts SET state='delivered' WHERE id=? AND state='answered'",
+        [attempt],
+    )?;
+    ensure!(n == 1, "没有待交付的结果");
+    db.execute(
+        "UPDATE jobs SET state='done',result=(SELECT output FROM attempts WHERE id=?) WHERE id=?",
+        params![attempt, job],
+    )?;
+    let final_state=db.execute("UPDATE tasks SET state='done',updated_at=?,progress='已完成' WHERE id=? AND state='running'
+        AND NOT EXISTS(SELECT 1 FROM jobs WHERE task_id=tasks.id AND state IN('running','queued','claimed','waiting'))",
+        params![now(),task])?;
+    if final_state == 1 {
+        event(
+            db,
+            "task.completed",
+            &task,
+            "host",
+            json!({"attempt_id":attempt}),
+        )?;
+    }
+    Ok(true)
+}
+
+pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
+    let j = one(db, "SELECT * FROM jobs WHERE id=?", [job])?;
+    let task = field(&j, "task_id");
+    let attempt = field(&j, "attempt_id");
+    if !current(db, job, attempt)? {
+        return Ok(());
+    }
+    db.execute(
+        "UPDATE attempts SET state='unknown',ended_at=? WHERE id=?",
+        params![now(), attempt],
+    )?;
+    db.execute("UPDATE jobs SET state='unknown' WHERE id=?", [job])?;
+    db.execute(
+        "UPDATE tasks SET state='unknown',progress=?,updated_at=? WHERE id=?",
+        params![reason, now(), task],
+    )?;
+    event(
+        db,
+        "turn.unknown",
+        task,
+        field(&j, "member_id"),
+        json!({"attempt_id":attempt,"reason":reason}),
+    )?;
+    crate::follow::fail(db, task, reason)?;
+    message(db, task, "", "failure", reason, json!({}))?;
+    Ok(())
+}
+
+pub fn recover(db: &Connection) -> Result<Vec<Value>> {
+    let rows=query(db,"SELECT j.id,j.task_id,j.member_id,a.id attempt_id,a.state,a.output,a.session_id,a.turn_id
+        FROM jobs j JOIN attempts a ON a.id=j.attempt_id WHERE j.state IN ('claimed','running') ORDER BY j.rowid",[])?;
+    let mut replies = vec![];
+    for j in rows {
+        let job = field(&j, "id");
+        let attempt = field(&j, "attempt_id");
+        if !current(db, job, attempt)? {
+            db.execute("UPDATE jobs SET state='stopped' WHERE id=?", [job])?;
+            continue;
+        }
+        match field(&j, "state") {
+            "answered" => replies.push(j),
+            "prepared" => {
+                db.execute("UPDATE jobs SET state='queued' WHERE id=?", [job])?;
+                db.execute(
+                    "UPDATE attempts SET state='unissued',ended_at=? WHERE id=?",
+                    params![now(), attempt],
+                )?;
+                event(
+                    db,
+                    "job.recovered",
+                    field(&j, "task_id"),
+                    field(&j, "member_id"),
+                    json!({"attempt_id":attempt,"job_id":job,"reason":"尚未发出"}),
+                )?;
+            }
+            _ => unknown(
+                db,
+                job,
+                "上次回合发出后失联，结果未知。保留原回执，待核对实际效果。",
+            )?,
+        }
+    }
+    Ok(replies)
+}

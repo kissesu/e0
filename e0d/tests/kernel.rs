@@ -1,0 +1,261 @@
+use anyhow::Result;
+use e0d::{control, db::*, follow, ingress, ipc::*};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::BufReader,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
+fn setup() -> Result<(tempfile::TempDir, Store)> {
+    let tmp = tempfile::Builder::new()
+        .prefix("e0-kernel-")
+        .tempdir_in("/tmp")?;
+    let store = Store::create(tmp.path())?;
+    Ok((tmp, store))
+}
+fn send_text(s: &Store, text: &str) -> Result<Value> {
+    let p = json!({"request_id":id("req"),"text":text,"media":[],"project_id":""});
+    s.write(|db| once(db, "message.send", &p, || ingress::send(db, &p)))
+}
+#[test]
+fn handshake_and_single_writer() -> Result<()> {
+    let (tmp, s) = setup()?;
+    let owner = Owner::acquire(tmp.path())?;
+    assert!(Owner::acquire(tmp.path()).is_err());
+    let server = Server::bind(owner, &s)?;
+    let info: Value = serde_json::from_slice(&fs::read(tmp.path().join("instance.json"))?)?;
+    assert_eq!(
+        tmp.path().join("e0.sock").metadata()?.permissions().mode() & 0o777,
+        0o600
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = stop.clone();
+    let worker = thread::spawn(move || server.serve(signal, Arc::new(|_, p| Ok(p.clone()))));
+    for k in ["directory", "dataset", "version", "instance", "build"] {
+        let mut wrong = info.clone();
+        wrong[k] = json!("不匹配");
+        let mut stream = UnixStream::connect(tmp.path().join("e0.sock"))?;
+        send(
+            &mut stream,
+            &json!({"id":1,"method":"hello","params":wrong}),
+        )?;
+        assert!(receive(&mut BufReader::new(stream))?.unwrap()["error"].is_string());
+    }
+    assert_eq!(request(tmp.path(), "ping", &json!({"n":9}))?["n"], 9);
+    stop.store(true, Ordering::Release);
+    worker.join().unwrap()?;
+    assert!(!tmp.path().join("e0.sock").exists());
+    let _released = Owner::acquire(tmp.path())?;
+    assert_eq!(Store::create(tmp.path())?.dataset, s.dataset);
+    Ok(())
+}
+#[test]
+fn atomic_inbox_media_and_log() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let a=s.write(|db|ingress::stage(db,&json!({"type":"image/png","name":"图.png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})))?;
+    let p = json!({"request_id":"a","media":[a["id"]],"text":"消息","project_id":""});
+    let bad = json!({"request_id":"a","media":[a["id"],a["id"]]});
+    assert!(
+        s.write(|db| once(db, "message.send", &bad, || ingress::send(db, &bad)))
+            .is_err()
+    );
+    let mut threads = Vec::new();
+    for _ in 0..8 {
+        let s = s.clone();
+        let p = p.clone();
+        threads.push(thread::spawn(move || {
+            s.write(|db| once(db, "message.send", &p, || ingress::send(db, &p)))
+        }));
+    }
+    let first = threads.pop().unwrap().join().unwrap()?;
+    for h in threads {
+        assert_eq!(h.join().unwrap()?, first);
+    }
+    assert!(
+        s.write(|db| once(db, "message.send", &bad, || Ok(json!(null))))
+            .is_err()
+    );
+    s.write(|db|{
+        assert_eq!(one(db,"SELECT count(*) n FROM messages",[])?["n"],1);
+        assert_eq!(one(db,"SELECT count(*) n FROM jobs",[])?["n"],1);
+        assert_eq!(one(db,"SELECT message_id FROM media",[])?["message_id"],first["message_id"]);
+        assert!(db.execute("UPDATE events SET data='2'",[]).is_err());
+        assert!(db.execute("DELETE FROM events",[]).is_err());
+        event(db,"correction",field(&first,"task_id"),"human",json!({"corrects":first["receipt"],"api_key":"no-secret","text":"Authorization: Bearer secret321"}))?;
+        let log=query(db,"SELECT * FROM events ORDER BY seq",[])?;
+        for pair in log.windows(2){assert_eq!(pair[0]["hash"],pair[1]["prev_hash"]);}
+        let last=log.last().unwrap();assert_eq!(last["corrects"],first["receipt"]);
+        assert!(!last.to_string().contains("secret"));
+        Ok(())
+    })?;
+    assert!(clean(json!("长".repeat(30000)))["sha256"].is_string());
+    Ok(())
+}
+#[test]
+fn control_versions_and_downstream() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let first = send_text(&s, "长期工作")?;
+    let t = field(&first, "task_id");
+    s.write(|db| {
+        let key = control::create_project(db, t, "co-1", "项目", "目标一")?;
+        control::understand(db, t, "co-1", "第一版理解")?;
+        let sub = child(db, t, "core", "re-1", "找依据")?;
+        let grand = child(db, &sub, "core", "en-1", "实现")?;
+        let change = |p| control::apply(db, &s.root, &p);
+        change(json!({"id":key,"action":"goal","rev":1,"text":"新目标"}))?;
+        assert!(change(json!({"id":key,"action":"pause","rev":1})).is_err());
+        change(json!({"id":key,"action":"pause","rev":2}))?;
+        change(json!({"id":key,"action":"resume","rev":3}))?;
+        change(json!({"id":key,"action":"grant","rev":4,"grant":{"roots":[],"network":true}}))?;
+        db.execute(
+            "UPDATE jobs SET state='running' WHERE task_id=? AND state='queued'",
+            [t],
+        )?;
+        change(json!({"id":key,"action":"grant","rev":5,"grant":{"roots":[],"network":false}}))?;
+        assert_eq!(one(db, "SELECT rev FROM tasks WHERE id=?", [t])?["rev"], 3);
+        assert_eq!(
+            one(db, "SELECT count(*) n FROM jobs WHERE state='running'", [])?["n"],
+            0
+        );
+        assert!(
+            control::check_scope(&s.root, &json!({"network":false,"roots":[s.root.parent()]}))
+                .is_err()
+        );
+        change(json!({"id":t,"action":"stop","rev":3}))?;
+        assert_eq!(
+            one(db, "SELECT state FROM tasks WHERE id=?", [grand])?["state"],
+            "stopped"
+        );
+        change(json!({"id":key,"action":"terminate","rev":6}))?;
+        assert!(change(json!({"id":key,"action":"resume","rev":7})).is_err());
+        assert!(control::reopen(db, t, "co-1", "失效版本").is_err());
+        assert_eq!(
+            query(db, "SELECT * FROM revisions WHERE kind='goal'", [])?.len(),
+            2
+        );
+        Ok(())
+    })
+}
+#[test]
+fn timer_sleep_duplicate_and_explicit_memory() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let p = send_text(&s, "提醒")?;
+    let t = field(&p, "task_id");
+    s.write(|db| {
+        follow::local(db, t, "记住：先说结论", &s.root)?;
+        assert!(follow::local(db, t, "每 2 分钟提醒我核对", &s.root)?.is_some());
+        follow::control(db, &json!({"action":"follow.pause","id":""}))?;
+        let at = now() + 900_000;
+        assert_eq!(follow::timers(db, at)?, 0);
+        follow::control(db, &json!({"action":"follow.resume","id":""}))?;
+        assert_eq!(follow::timers(db, at)?, 1);
+        assert_eq!(follow::timers(db, at)?, 0);
+        let next = one(db, "SELECT due_at FROM follows WHERE kind='reminder'", [])?;
+        assert!(next["due_at"].as_i64().unwrap() > at);
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM messages WHERE kind='reminder'",
+                []
+            )?["n"],
+            1
+        );
+        Ok(())
+    })
+}
+#[test]
+fn watch_keeps_evidence_and_rejects_stale_results() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let file = tempfile::NamedTempFile::new()?;
+    fs::write(file.path(), "初版")?;
+    let p = send_text(&s, "关注计划")?;
+    let key=s.write(|db|follow::create(db,field(&p,"task_id"),"co-1",&json!({"kind":"watch","text":"有什么变动","path":file.path().canonicalize()?,"approved":true})))?;
+    follow::scan(&s)?;
+    let get = || s.read(|db| one(db, "SELECT * FROM follows WHERE id=?", [&key]));
+    let f = get()?;
+    assert!(s.write(|db| follow::settle(db, field(&f, "pending")))?);
+    follow::scan(&s)?;
+    assert_eq!(get()?["pending"], "");
+    fs::write(file.path(), "变动一")?;
+    follow::scan(&s)?;
+    let f = get()?;
+    fs::write(file.path(), "变动二")?;
+    assert!(!s.write(|db| follow::settle(db, field(&f, "pending")))?);
+    assert_eq!(get()?["baseline"], "初版");
+    follow::scan(&s)?;
+    let f = get()?;
+    s.write(|db| {
+        follow::control(
+            db,
+            &json!({"action":"follow.revoke","id":key,"rev":f["rev"]}),
+        )
+    })?;
+    assert!(!s.write(|db| follow::settle(db, field(&f, "pending")))?);
+    assert_eq!(get()?["state"], "revoked");
+    Ok(())
+}
+
+#[test]
+fn restart_at_each_boundary_without_replay() -> Result<()> {
+    use e0d::queue::*;
+    let (tmp, s) = setup()?;
+    let mut work = vec![];
+    for n in 0..5 {
+        let m = send_text(&s, &format!("请求{n}"))?;
+        let task = field(&m, "task_id").to_owned();
+        s.write(|db| {
+            let job = one(db, "SELECT id FROM jobs WHERE task_id=?", [&task])?;
+            let job = field(&job, "id");
+            if n == 0 {
+                return Ok(());
+            }
+            let claim = claim(db, job, false)?;
+            let attempt = field(&claim, "attempt_id");
+            if n >= 2 {
+                begin(db, job, attempt)?;
+                assert!(begin(db, job, attempt).is_err());
+            }
+            if n >= 3 {
+                assert!(returned(db, job, attempt, "结果")?);
+            }
+            if n == 4 {
+                message(db, &task, "co-1", "answer", "结果", json!({}))?;
+                delivered(db, job, attempt)?;
+            }
+            Ok(())
+        })?;
+        work.push(task);
+    }
+    let reopened = Store::create(tmp.path())?;
+    let pending = reopened.write(recover)?;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(field(&pending[0], "task_id"), work[3]);
+    reopened.write(|db| {
+        let status = |t: &String| one(db, "SELECT state FROM jobs WHERE task_id=?", [t]);
+        assert_eq!(status(&work[0])?["state"], "queued");
+        assert_eq!(status(&work[1])?["state"], "queued");
+        assert_eq!(status(&work[2])?["state"], "unknown");
+        assert_eq!(status(&work[4])?["state"], "done");
+        let j = &pending[0];
+        control::stop(db, &work[3], "不再继续")?;
+        assert!(!returned(
+            db,
+            field(j, "id"),
+            field(j, "attempt_id"),
+            "来迟的答复"
+        )?);
+        assert!(!delivered(db, field(j, "id"), field(j, "attempt_id"))?);
+        assert_eq!(
+            one(db, "SELECT count(*) n FROM messages WHERE role='core'", [])?["n"],
+            1
+        );
+        Ok(())
+    })?;
+    assert!(reopened.write(recover)?.is_empty());
+    Ok(())
+}
