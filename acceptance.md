@@ -15,3 +15,10 @@
 | 持续跟进 | 同上，timer_sleep_duplicate_and_explicit_memory 与 watch_keeps_evidence_and_rejects_stale_results | 在隔离时钟推进 15 分钟后合并周期提醒。关注无变化时不派发，复核期间内容再次变化或撤销时不能提交旧结果 |
 
 对暂存文件单独执行 `cargo test --locked --offline --quiet`，6 项通过。此处只证明内核的写入及恢复条件，进程中断和桌面重开在后续联调核对。
+
+### 2　Codex 接入
+
+- `codex --version` 返回 0.180.0。按本机 `codex app-server generate-ts --experimental` 生成定义，临时定义不随应用分发。
+- `cd e0d && cargo test --test native --quiet` 通过离线协议用例，1 个真实用例默认跳过。已核对七档原值、工具不随档位减少、续接、压缩、删除、中断、身份变化、断线及回执。按本次暂存树复跑 `cargo test --locked --offline --quiet`，内核 6 项和协议 1 项通过。
+- `cd e0d && cargo test --test native codex_live -- --ignored --nocapture` 首次实测仅完成第一轮和第二进程压缩。原生命令退出 0，能写自己的草稿、能读共享候选、不能写共享候选、不能读别人的私有文件。压缩前补发的旧用量事件被错误地当成新回合，已停止该测试并删除临时会话，磁盘残留 0。修复后用本机 CLI 和本地响应替身复验旧用量先于压缩开始的顺序。完整真机续接在后台集成时复核。
+- 真实首轮累计 36,610 Token，含缓存 18,164。压缩后 19,422 是上下文估算，未作为增量消耗。压缩费用未获确认。

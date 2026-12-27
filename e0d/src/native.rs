@@ -1,0 +1,218 @@
+//! 官方 Codex App Server 0.180.0，协议依据本机 generate-ts --experimental。
+//! 持久的是成员会话，进程可随回合退出。所有外部效果只看原生回执。
+mod catalog;
+mod events;
+mod policy;
+mod transport;
+
+use crate::db::{clean, redact};
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use transport::Server;
+
+#[derive(Default, Clone)]
+pub struct Request {
+    pub home: PathBuf,
+    pub cwd: PathBuf,
+    pub writable_roots: Vec<PathBuf>,
+    pub readable_roots: Vec<PathBuf>,
+    pub deny_roots: Vec<PathBuf>,
+    pub network: bool,
+    pub allow_overage: bool,
+    pub session: Option<String>,
+    pub identity: Option<String>,
+    pub model: String,
+    pub effort: String,
+    pub prompt: String,
+    pub images: Vec<PathBuf>,
+    pub tools: Vec<Value>,
+    pub ephemeral: bool,
+    pub compact: bool,
+}
+
+#[derive(Debug)]
+pub struct Outcome {
+    pub session: String,
+    pub turn: String,
+    pub text: String,
+    pub usage: Value,
+    pub identity: String,
+}
+
+pub fn catalog() -> Result<Value> {
+    let mut server = Server::connect(None)?;
+    catalog::catalog(&mut server)
+}
+
+pub fn delete(home: &Path, session: &str) -> Result<()> {
+    ensure!(!session.is_empty(), "缺少要删除的原生会话编号");
+    let mut server = Server::connect(Some(home))?;
+    server.rpc("thread/delete", json!({"threadId":session}))?;
+    Ok(())
+}
+
+fn image_input(path: &Path) -> Result<Value> {
+    let bytes = fs::read(path).context("读取图片原件失败")?;
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        bail!("未识别的图片，不能交给模型")
+    };
+    // 只提交本条消息实际选中的图片，不向模型开放媒体库。
+    Ok(json!({"type":"image","url":format!("data:{mime};base64,{}",STANDARD.encode(bytes))}))
+}
+
+pub fn run(
+    req: Request,
+    cancel: Arc<AtomicBool>,
+    mut emit: impl FnMut(Value) -> Result<()>,
+    mut call: impl FnMut(&str, &str, Value) -> Result<Value>,
+) -> Result<Outcome> {
+    let mut code = String::from("native_error");
+    let result = (|| -> Result<Outcome> {
+        ensure!(!cancel.load(Ordering::Acquire), "工作已停止");
+        let temp = if req.ephemeral {
+            Some(tempfile::Builder::new().prefix("e0-codex-").tempdir()?)
+        } else {
+            None
+        };
+        let mut req = req;
+        if let Some(dir) = &temp {
+            req.home = dir.path().to_owned()
+        }
+        let mut server = Server::connect(Some(&req.home))?;
+        let scope = policy::Policy::new(&req)?;
+        let info = catalog::catalog(&mut server)?;
+        code = "not_logged_in".into();
+        let identity = info["account"]["identity"]
+            .as_str()
+            .context("请先在本机 Codex 登录 ChatGPT 账号")?
+            .to_owned();
+        code = "account_changed".into();
+        ensure!(
+            req.identity.as_ref().is_none_or(|prior| prior == &identity),
+            "登录身份已变化，已保留原会话，待核对后继续"
+        );
+        emit(json!({"kind":"identity","identity":identity,"limits":info["limits"]}))?;
+        code = "quota".into();
+        ensure!(
+            req.allow_overage || !catalog::exhausted(&info["limits"]),
+            "订阅额度不足，等待恢复或由人类决定是否使用付费超额"
+        );
+        code = "model_unavailable".into();
+        let selected = catalog::select(&info, &req.model, &req.effort)?;
+        let model = selected["id"].as_str().context("模型缺少原生标识")?;
+        let effort = if req.effort.is_empty() {
+            selected["default_effort"]
+                .as_str()
+                .context("模型缺少默认思考档位")?
+        } else {
+            &req.effort
+        };
+        let supports_images = selected["inputs"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|m| m == "image"));
+        let mut input = vec![json!({"type":"text","text":req.prompt,"text_elements":[]})];
+        if supports_images {
+            for path in &req.images {
+                input.push(image_input(path)?)
+            }
+        } else if !req.images.is_empty() {
+            input[0]["text"] = json!(format!(
+                "{}\n当前模型不支持图片，图片仅已保存，未交给模型。",
+                req.prompt
+            ))
+        }
+        ensure!(!cancel.load(Ordering::Acquire), "工作已停止");
+        let resumed = req.session.is_some();
+        code = if resumed {
+            "resume_failed"
+        } else {
+            "start_failed"
+        }
+        .into();
+        let params = scope.thread_params(&req, model, effort)?;
+        let thread = server.rpc(
+            if resumed {
+                "thread/resume"
+            } else {
+                "thread/start"
+            },
+            params,
+        )?;
+        let session = thread["thread"]["id"]
+            .as_str()
+            .context("Codex 未返回会话号")?
+            .to_owned();
+        ensure!(
+            req.session.as_ref().is_none_or(|s| s == &session),
+            "原生客户端续接到了其他会话"
+        );
+        ensure!(
+            thread["thread"]["ephemeral"] == req.ephemeral,
+            "原生会话持久化设置不符"
+        );
+        code = "sandbox".into();
+        scope.verify(&thread, model)?;
+        emit(
+            json!({"kind":"session","session":session,"model":thread["model"],"effort":thread["reasoningEffort"],
+                    "ephemeral":req.ephemeral,"resumed":resumed,"sandbox":thread["sandbox"],
+                    "profile":scope.id,"cwd":scope.cwd,"requested_model":req.model,"requested_effort":req.effort}),
+        )?;
+        let mut stream = events::Stream::new(
+            &session, &identity, &req.tools, &cancel, &mut emit, &mut call, &mut code,
+        );
+        if req.compact && resumed {
+            server.rpc("thread/compact/start", json!({"threadId":session}))?;
+            stream.collect(&mut server, None)?;
+        }
+        ensure!(!cancel.load(Ordering::Acquire), "工作已停止");
+        stream.set_code("dispatch_unknown");
+        let accepted = server.rpc(
+            "turn/start",
+            json!({
+                "threadId":session,"input":input,"approvalPolicy":"never","model":model,
+                "cwd":scope.cwd,"runtimeWorkspaceRoots":[scope.cwd],"permissions":scope.id,
+                "effort":effort,"summary":"auto"
+            }),
+        )?;
+        let turn = accepted["turn"]["id"]
+            .as_str()
+            .context("Codex 未确认回合标识")?
+            .to_owned();
+        stream.publish(json!({"kind":"accepted","session":session,"turn":turn,
+            "images":if supports_images{req.images.len()}else{0},"model":model,"effort":effort}))?;
+        let (text, usage) = stream.collect(&mut server, Some(&turn))?;
+        Ok(Outcome {
+            session,
+            turn,
+            text,
+            usage,
+            identity,
+        })
+    })();
+    if let Err(error) = &result {
+        if cancel.load(Ordering::Acquire) {
+            code = "interrupted".into()
+        }
+        emit(clean(
+            json!({"kind":"failed","code":code,"message":redact(&error.to_string())}),
+        ))?;
+    }
+    result
+}

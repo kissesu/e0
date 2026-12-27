@@ -4,5 +4,6 @@ pub mod control;
 pub mod db;
 pub mod follow;
 pub mod ingress;
+pub mod native;
 pub mod ipc;
 pub mod queue;
