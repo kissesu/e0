@@ -352,3 +352,20 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 首次并行运行整套用例时桌面 102 项通过、1 项失败，失败点为模拟异常退出后未自动重启。核对两套并发构建的调试程序，再用 `node`、`fs.linkSync` 和 `fs.unlinkSync` 在独立普通文件上复现。守护者确认的内容摘要、inode、mtime 相同，ctime 改变后拒绝重新拉起并退出 1。桌面测试改为复制同一提交的调试程序与桌面资源到普通临时目录，保留生产校验和原有重启断言。再次并行全测时该项通过，耗时 14.01 秒。确认故障模拟进程已退出且套接字、锁、数据库均无人持有后清理了临时目录。
 
 **交叉复核后的全量结果。** 使用独立暂存树 `2877fe77808e11fac2e67ae5105c88503a972eff`，在 `e0d/` 运行 `cargo fmt --all -- --check`、`cargo build --locked --offline --bin e0d`、`cargo clippy --all-targets --locked --offline -- -D warnings` 和 `cargo test --locked --offline --quiet`。185 项通过、0 失败，另有 7 项手动入口。桌面复跑树 `e3ca8d9f89d41aa617113e9fb151188c5721c222` 相对前者仅修改 `desktop/tests/app.test.ts`。在 `desktop/` 运行 `E0_BACKGROUND_TEST=1` 下的 `npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`，103 项通过、0 失败、0 跳过。应用运行代码一致。此次全量复核使用临时数据，没有发出真实模型请求。
+
+#### 最终签名包与个人库交接
+
+2026 年 12 月 27 日，本机 macOS arm64 已加载 `v0.1.0+ef1e4ff3d627`。程序来自提交 `c097e00f47f0ff43836a52698db5d989ea38ae49`，源码树 `965b9c51387405a407816afcf840379212c68324`。以下核对沿用原有登录，未向个人库发送测试消息，也未重复消耗订阅运行第 11 项的真实预试。
+
+| 核对 | 实际命令和结果 |
+|---|---|
+| 候选包 | 用独立索引执行 `git checkout-index --all --prefix="$dir/"`。在导出的 `desktop/` 执行 `npm run package && node --no-warnings scripts/verify-upgrade.mjs`。Electron 45.6.1，随包 Git 2.56.1。限制系统开发工具后空库建仓成功，七名成员齐全，准确报告两种客户端缺失。跨版再重启，同号收件和到期提醒各 1 次，模型受理 0 次 |
+| 离线重建 | `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+ef1e4ff3d627`。独立 Git 存档重建，提交、源码、依赖、数据格式、桌面和桥接内容均通过核对。两次 e0d 的 SHA-256 同为 `003e85d725d7cbd1c7a8a805b73e04cabb656cb0077625b285650f541055aa84` |
+| 隔离换版 | `node --no-warnings desktop/scripts/upgrade-check.mjs "$app" "$candidate"`。桌面占用时拒绝替换，不兼容时旧实例继续收件。正常交接从 `d43777e62cd8505d` 到 `003e85d725d7cbd1`，位置 21。交换后中断能续接，损坏桥接时回退，原任务、提醒和同号响应完整 |
+| 正式换版 | 对正式包及候选包执行 `/usr/bin/codesign --verify --strict --deep`。核实旧桌面进程路径后发 SIGTERM 并等待退出。再次核对个人库与进程状态，执行旧包的 `"$bin" upgrade --data "$data" --app "$app" --candidate "$candidate"`。移交流程显式停止旧后台，在原位置 56 核对末条摘要，返回 `confirmed`、`reverted=false`。当时在途和排队均为 0，有在途工作的恢复证据来自隔离演练 |
+| 正式启动 | `/usr/bin/open -g "$app" --args --background`。同一新版实例先后写入 `confirmed`、`desktop` 两条加载回执。进程路径、握手、数据集、程序清单及签名均匹配。系统登记 `local.e0.next`，签名为本机临时签名。安装后 `"$bin" status --data "$data"` 返回位置 59，在途和排队均为 0 |
+| 个人数据 | 用 `node --no-warnings` 和 `node:sqlite` 只读事务比较换版前后的同一份库。前 56 条记录的顺序与摘要、10 条消息全文与次序、附件、7 名成员、授权和模型设置一致。执行 `PRAGMA quick_check` 和 `PRAGMA foreign_key_check` 通过。按落盘原文重算全部 59 条记录摘要，链条连续。8 份配置原文与当前修订一致，32 份历史修订摘要一致 |
+| 登录及界面数据 | 以 `"$bin" rpc models.list --data "$data"` 分别查询 Codex 和 Claude，均已登录。保留的 `gpt-6.3-astra` 和 `ultra` 组合在当前目录可用。用 `"$bin" rpc view.read --data "$data"` 核对工作区、研究区和观测区。个人库有一个核心群、零项目、零研究，未带入测试内容。缺少项目编号的消息板查询按约定被拒绝，无项目时页面显示“暂无项目”。网络、能力、版本、用量、事件、任务、通知均读至 59，积压和缺口均为 0，查询前后业务位置相同 |
+| 收尾 | 用 `lsof`、`ps`、`find` 确认独立目录没有在用进程、套接字和移交文件，清除临时包、验证库与临时索引。复查原型四处路径和原进程均不存在，未安装启动项。正式应用和后台正常运行，未安装测试服务 |
+
+表中 `app="$HOME/Applications/e0 Next.app"`，`bin="$app/Contents/Resources/e0d"`，`data="$HOME/Library/Application Support/e0-next"`。`dir`、`candidate` 和 `state` 分别指独立导出目录、候选包与隔离验证库。上述运行结果只覆盖本机，另一台没有开发环境的 Mac 尚未验证。
