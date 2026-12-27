@@ -5,7 +5,12 @@ import { Icon } from './icons'
 import { clock, useObserver, useQuery } from './observation'
 import './weekly.css'
 
-const count = (n: number | null) => n == null ? '—' : Math.round(n).toLocaleString('zh-CN')
+const compact = new Intl.NumberFormat('en-US', { notation:'compact', maximumFractionDigits:2 })
+const exact = (n: number | null) => n == null ? '—' : Math.round(n).toLocaleString('zh-CN')
+function count(n: number | null) {
+  if (n == null || n < 1000) return exact(n)
+  return <span title={exact(n) + ' Token'}>{compact.format(Math.round(n))}</span>
+}
 const percent = (n: number) => Math.round(n * 100) / 100 + '%'
 
 function Account({ row }: { row: WeekAccount }) {
@@ -127,10 +132,9 @@ function SpendTable({rows,period}:{rows:Point[];period:'每日'|'每周'|'每月
     })}</tbody></table>
 }
 
-const compact = new Intl.NumberFormat('en', { notation:'compact', maximumFractionDigits:1 })
 function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean; live?: boolean }) {
   const rows = points.map(p=>cost?p.usd:p.tokens)
-  const value = (n: Amount, i: number) => cost ? money(n,points[i].tokens.total) : count(n) + ' Token'
+  const value = (n: Amount, i: number) => cost ? money(n,points[i].tokens.total) : exact(n) + ' Token'
   const unit = cost ? '花费' : 'Token 用量'
   const unpriced = cost && points.some(p=>p.tokens.total != null && p.usd.total == null)
   const [inspect, setInspect] = useState<number>()
@@ -150,6 +154,7 @@ function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean;
       <div className={live ? 'usage-bars live' : 'usage-bars'} onMouseLeave={() => setInspect(undefined)}
         onBlur={() => setInspect(undefined)}>
         {rows.map((r,i) => <button key={r.at} type="button"
+          title={points[i].tokens.total == null ? undefined : exact(points[i].tokens.total) + ' Token'}
           aria-label={label(r.at) + ' · ' + (points[i].tokens.total == null ? '无回执' : value(r.total,i))}
           onMouseEnter={() => setInspect(r.at)} onFocus={() => setInspect(r.at)} onClick={() => setInspect(r.at)}
           className={point.at === r.at && !empty ? 'active' : ''}>
@@ -164,7 +169,7 @@ function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean;
       {empty && <span className="usage-empty">{unpriced ? '缺少计价信息' : live ? '最近 60 分钟暂无用量回执' : '所选日期暂无用量回执'}</span>}
     </div>
     <div className="usage-legend">
-      <time>{label(point.at)}</time><strong>{value(point.total,index)}</strong>
+      <time>{label(point.at)}</time><strong>{cost ? value(point.total,index) : <>{count(point.total)} Token</>}</strong>
       <span><i className="u-codex"/>Codex {part('codex')}</span>
       <span><i className="u-claude"/>Claude Code {part('claude')}</span>
     </div>
