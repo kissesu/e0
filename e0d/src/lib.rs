@@ -9,7 +9,6 @@ pub mod environment;
 pub mod follow;
 pub mod ingress;
 pub mod ipc;
-pub mod migration;
 pub mod native;
 pub mod observer;
 pub mod queue;

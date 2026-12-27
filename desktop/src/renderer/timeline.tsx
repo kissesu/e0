@@ -302,7 +302,7 @@ function AnnotationForm({ event, refresh }: { event: MonitorEvent; refresh: () =
     <textarea className="ta" aria-label="监控标注" value={text} readOnly={busy}
       onChange={e => setText(e.target.value)} placeholder={kind === 'note' ? '写下说明…' : '写下更正和理由…'}/>
     <Feedback error={error}/>
-    <div className="ft"><Icon name="note" size={14}/>说明与更正只保存在监控侧。
+    <div className="ft">
       <button className="btn sm" disabled={busy || !text.trim()} onClick={() => run(async () => {
         await window.monitor.annotate({ event_id: event.id, request_id: request, kind, text })
         setText('')
@@ -374,7 +374,7 @@ export function LogPage() {
                       <tr key={note.id} className="nt"><td colSpan={6}><div className="note">
                         <div className="nh"><Icon name={note.kind === 'correction' ? 'pen' : 'note'} size={13}/>
                           监控侧{note.kind === 'correction' ? '更正' : '说明'} · {note.author}
-                          <span>{stamp(note.at)} · 仅存于监控侧</span>
+                          <span>{stamp(note.at)}</span>
                         </div>{note.text}</div></td></tr>)}
                   </Fragment>
                 })}

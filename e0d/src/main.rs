@@ -1,9 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use e0d::{
-    db::{Store, redact},
-    ipc::{self, Owner},
-    supervise,
-};
+use e0d::{db::redact, ipc, supervise};
 use serde_json::{Value, json};
 use std::{env, io::Read, path::PathBuf};
 
@@ -25,7 +21,6 @@ fn execute() -> Result<()> {
         })
         .context("找不到用户目录")?;
     ensure!(root.is_absolute(), "数据目录必须是绝对路径");
-    let plan = param("--plan");
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
     match cmd {
         "study" => {
@@ -34,15 +29,6 @@ fn execute() -> Result<()> {
             let input = serde_json::from_reader(std::io::stdin().lock())?;
             let result = e0d::study::execute(mode, &root, &input)?;
             println!("{}", serde_json::to_string(&result)?);
-            Ok(())
-        }
-        "import" => {
-            let source = param("--source").context("缺少原型数据目录")?;
-            let owner = Owner::acquire(&root)?;
-            let store = Store::create(&owner.root)?;
-            store.write(|db| e0d::ensemble::init(db, &store.root))?;
-            let report = e0d::migration::import(&store, &source, &plan.context("缺少原方案路径")?)?;
-            println!("{}", serde_json::to_string(&report)?);
             Ok(())
         }
         "serve" | "guard" | "upgrade" | "recover-upgrade" | "probe" => {

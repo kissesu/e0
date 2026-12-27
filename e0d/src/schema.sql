@@ -114,9 +114,6 @@ CREATE TABLE IF NOT EXISTS outbox(
  id TEXT PRIMARY KEY,at INTEGER NOT NULL,message_id TEXT NOT NULL,kind TEXT NOT NULL,receiver TEXT NOT NULL,
  intent TEXT NOT NULL UNIQUE,state TEXT NOT NULL,receipt TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS legacy_map(
- entity TEXT NOT NULL,original INTEGER NOT NULL,current TEXT NOT NULL,details TEXT NOT NULL,PRIMARY KEY(entity,original)
-);
 PRAGMA user_version=1;
 
 -- 已完成盲评的独立报告。实验材料、未公开题库及账号不进入业务数据库。

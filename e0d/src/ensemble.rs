@@ -24,7 +24,7 @@ pub use ability::{ability_paths, ability_receipt, active_abilities, bind_abiliti
 pub use board::check_transfer;
 pub(crate) use board::{refresh_claims, reply_materials};
 pub(crate) use config::release_revisions;
-pub use config::{capture, migrate_config, read_config, save_config, save_config_with_draft};
+pub use config::{capture, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
 pub use organization::{effective_grant, prepared, scope};
 pub use repair::human_input;

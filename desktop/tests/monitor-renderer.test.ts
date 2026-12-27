@@ -296,6 +296,10 @@ test('长标题、长原文和长列表保留选中行，讨论只转交引用�
   await button(page,'追加到监控侧').click()
   await page.locator('.lgt .note').nth(1).waitFor()
   assert.deepEqual(notes.map(n => n.kind), ['note','correction'])
+  assert.equal(await page.locator('.lgc .ft').innerText(), '追加到监控侧')
+  const stamps = await page.locator('.lgt .note .nh span').allInnerTexts()
+  assert.equal(stamps.length, 2)
+  for (const stamp of stamps) assert.match(stamp, /^\d{2}-\d{2} \d{2}:\d{2}$/)
   assert.ok(calls.filter(c => c.kind === 'verify').length >= 2)
   assert.ok(calls.every(c => !JSON.stringify(c).includes('补充原因')))
   await page.locator('.objl button').last().click()
@@ -752,6 +756,8 @@ test('Token 用量随回执更新，跨供应商合计、空白时段和窄窗�
   const {page, accounts, head, update} = await start(t)
   await button(page,'Token 用量').click()
   await page.getByText('等待首次用量回执').waitFor()
+  assert.deepEqual(await page.locator('.ph .meta .chip').allInnerTexts(), ['估算'])
+  assert.equal(await page.locator('.week-note').count(), 0)
   assert.deepEqual(await page.locator('.usage-summary dd').allTextContents(), ['—','—','—','—'])
   for (const provider of ['codex','claude'] as const) {
     const n = provider === 'codex' ? 100 : 60

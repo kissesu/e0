@@ -1,10 +1,10 @@
 .week-list{flex:1;min-height:0;overflow:auto;padding:20px 28px;font-variant-numeric:tabular-nums;container-type:inline-size}
 .week-account{padding:20px 22px;margin-bottom:16px;box-shadow:var(--sh1)}
-.week-account header,.week-account h2,.week-summary,.week-note{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.week-account header,.week-account h2,.week-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .week-account header{justify-content:space-between}
 .week-account h2{font-size:17px;font-weight:600}
 .week-account code{font:12px var(--mono);color:var(--ink-3);background:var(--plane);padding:3px 6px;border-radius:5px}
-.week-account header span,.week-summary time,.week-account dt,.week-account p,.week-note{font-size:12.5px;color:var(--muted)}
+.week-account header span,.week-summary time,.week-account dt,.week-account p{font-size:12.5px;color:var(--muted)}
 .week-summary{margin-top:16px;font-size:13px;color:var(--ink-3)}
 .week-summary b{color:var(--ink-2);font-size:13px}
 .week-summary time{margin-left:auto}
@@ -17,8 +17,6 @@
 .week-account th,.week-account td{padding:9px 0;border-top:1px solid var(--line-2)}
 .week-account th{font-size:12px;font-weight:500;color:var(--muted)}
 .week-account :is(th,td):first-child{text-align:left}
-.week-note{align-items:flex-start;flex-wrap:nowrap;line-height:1.75}
-.week-note svg{margin-top:3px}
 @container (max-width:820px){.week-account dl{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @container (max-width:520px){.week-account dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .usage-status,.usage-caption,.usage-summary dt,.usage-days summary span{color:var(--muted);font-size:12.5px;font-weight:400}

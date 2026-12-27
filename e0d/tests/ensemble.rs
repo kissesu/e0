@@ -206,34 +206,23 @@ fn concurrent_editors_keep_the_losing_draft_and_the_disk_revision() -> Result<()
 }
 
 #[test]
-fn config_migration_preserves_personal_edits_and_rejects_indirection() -> Result<()> {
+fn missing_group_config_recovers_and_rejects_indirection() -> Result<()> {
     let lab = Lab::new()?;
-    let old = "# 核心群\n\n## 角色\n核心群是 e0 核心团队中直接与人类协作的 Agent 群。\n## 能力\n- 自定义资料检查\n## 职责\n持续沟通。\n## 规范\n按原话核对。\n";
-    lab.store
-        .write(|db| ensemble::migrate_config(db, &lab.store.root, "", old))?;
-    let migrated = lab.config("")?;
-    let text = field(&migrated, "text");
-    assert!(text.contains("核心群就是 e0 的核心团队，也是唯一直接与人类协作的 Agent 群"));
-    assert!(text.contains("持续沟通。"));
-    assert!(text.contains("按原话核对。"));
-    assert!(
-        text.split_once("## 规范")
-            .unwrap()
-            .1
-            .contains("自定义资料检查")
-    );
-    assert!(text.contains("检索") || text.contains("查找"));
     let file = lab.store.root.join("groups/core/GROUP.md");
     fs::remove_file(&file)?;
     let missing = lab.config("")?;
     assert!(missing["error"].is_string());
-    lab.save("", field(&missing, "rev"), field(&missing, "default_text"))?;
+    let restored = lab.save("", field(&missing, "rev"), field(&missing, "default_text"))?;
+    assert_eq!(restored["text"], missing["default_text"]);
     fs::remove_file(&file)?;
     let other = lab.store.root.join("外部文件");
     fs::write(&other, "保持原样")?;
     std::os::unix::fs::symlink(&other, &file)?;
     assert!(lab.config("")?["error"].is_string());
-    assert!(lab.save("", field(&migrated, "rev"), text).is_err());
+    assert!(
+        lab.save("", field(&restored, "rev"), field(&restored, "text"))
+            .is_err()
+    );
     assert_eq!(fs::read_to_string(&other)?, "保持原样");
     Ok(())
 }

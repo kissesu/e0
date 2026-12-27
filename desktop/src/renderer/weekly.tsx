@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { WeekAccount } from '../monitor-api'
 import { date, Empty, stamp, time } from './common'
-import { Icon } from './icons'
 import { clock, useObserver, useQuery } from './observation'
 import './weekly.css'
 
@@ -201,7 +200,7 @@ export function Weekly({ now }: { now: number }) {
   const historyRows = period==='每周' ? history.weeks : period==='每月' ? history.months : history.days
   return <>
     <header className="ph"><div><h1>Token 用量</h1>
-      <div className="meta">全部项目 · 本地时间 · 预估花费（美元）</div>
+      <div className="meta">全部项目 · 本地时间 · 花费（美元）<span className="chip sm">估算</span></div>
     </div><div className="usage-status">{data && (last ? '最近回执 ' + stamp(last) : '等待首次用量回执')}</div></header>
     <section className="week-list">
       {!data ? <Empty>正在核对用量回执</Empty> : <>
@@ -244,11 +243,6 @@ export function Weekly({ now }: { now: number }) {
         <h2 className="quota-heading">周额度花费 <span>按各账号的订阅重置时间统计</span></h2>
         {!accounts.length && <div className="card quota-empty">等待账号上报周额度周期和用量回执</div>}
         {accounts.map(row => <Account key={row.provider + row.account} row={row}/>)}
-        <div className="week-note"><Icon name="info" size={15}/>
-          <div>花费为本机 e0 用量折合的美元估值，不代表实际扣款。Codex 按所选模型的标准短上下文单价计算输入、缓存读取和输出，未加计写入或加速等附加费。Claude Code 采用 SDK 回执估值。
-            <br/>新回执到达时自动更新。「—」表示没有回执，「未计全」表示缺少价格或用量明细。历史仅列出有回执的日期。
-            <br/>周额度百分比来自账号。模型、缓存及其他设备的使用会影响百分比与本机花费的对应关系。</div>
-        </div>
       </>}
     </section>
   </>
