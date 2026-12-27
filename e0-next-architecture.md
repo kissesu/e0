@@ -104,6 +104,8 @@ Codex 通过回合级沙箱传入可写根与网络开关。本机 0.180.0 的�
 - **压缩与不继承。** 会话接近模型上下文上限时压缩。Codex 用最新一次原生用量和模型上下文窗口计算占比，达到 90% 后登记，在下次续接、提交新输入前调用 thread/compact/start。保留余量给下一次输入与工具返回。只认本次压缩回合的开始与完成，不把续接补送的旧用量算成新回合或新消耗。缺少窗口数据时沿用客户端压缩机制。压缩后可经协作工具按原消息号取回原话和决定。消息和回执已在宿主记录里，压缩不丢证据。新成员和替代者都从空白上下文开始，从共享环境、项目记忆和记录接手，不接手前任的会话。研究对照中各版本的成员也从空白上下文开始。
 - **会话的实现。** Codex 成员使用持久会话，按会话 ID 续用（`thread/resume`），接近上限时压缩（`thread/compact/start`），停用时删除（`thread/delete`）。只用一次的会话设为临时会话（`ephemeral`），不写入磁盘。只有一轮对话的会话文件就有约 153 KB，停用时必须删除。
 
+本机 Codex 0.180.0 只在 thread/start 接受动态工具注册，thread/resume 不接受新定义。宿主在会话登记时保存工具名称和参数结构的摘要。即使更新应用，只要工具仍兼容就续用原会话。工具接口发生不兼容变化时，以同一身份建立唯一的后继会话，注入经过核对的任务、交接和原文引用，记录旧号、原因与新号。旧号停止接收新输入，成员停用时一并清理。只有明确确认原会话不存在时才按丢失处理，登录失败、暂时失联不代表会话丢失。
+
 ### 群定义
 
 宿主按结构化的群定义运行每个群。群配置和成员配置只是给成员看的说明，见下一节。
@@ -440,6 +442,8 @@ Codex 通过回合级沙箱传入可写根与网络开关。本机 0.180.0 的�
 ### 本机接入与对外分发
 
 本机技术路径可以验证登录和调用。对外发行还需分别核实使用方式、账号资格和分发条件。
+
+2026 年 12 月 27 日核实了[官方 Codex 代码许可](https://github.com/openai/codex/blob/main/LICENSE)、[账号认证路径](https://developers.openai.com/codex/auth)和 [Claude Code 使用条件](https://code.claude.com/docs/en/legal-and-compliance)。Codex 源码采用 Apache 2.0，托管服务的账号与额度条件需另行核实。Claude Code 对产品集成另列商业条款、官方二进制、认证方式、商标与用户直接计费要求。本机安装包只附 SDK 桥，使用本机另行安装的官方客户端，保留 RunAsNode，临时签名只用于本机。e0 自身许可、正式发行资格、各账户类型及自带密钥的分别验收均未确定。
 
 - OpenAI 对符合条件的开源、本地运行应用提供 [ChatGPT 方案授权路径](https://developers.openai.com/siwc/token-sharing-open-source)。付费、私有或远程托管产品要按[对应接入条件](https://developers.openai.com/siwc/quickstart)核对资格。
 - Anthropic 区分在未修改的官方 Claude Code 内由用户自行登录，以及第三方通过 Agent SDK 向用户提供 Claude 订阅用量。后者需要事先获准。单纯的身份登录不授予推理或计费能力。依据见 [Claude Code 商业与认证条件](https://code.claude.com/docs/en/legal-and-compliance)、[Agent SDK 接入条款](https://code.claude.com/docs/en/agent-sdk/overview)与[登录能力边界](https://platform.claude.com/docs/en/manage-claude/oauth-apps/sign-in-with-claude)。
