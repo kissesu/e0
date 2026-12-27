@@ -1541,7 +1541,22 @@ let draftRev = 0,
 function cacheKey(p: string, kind: string) {
   return JSON.stringify(['e0-draft', 'local', p, kind])
 }
-let writing: { key: string; text: string } | undefined
+function taskOptions() {
+  return {
+    priority: Number(select('priority').value) || 1,
+    parent: select('parent').value || null,
+    deps: Array.from(select('depends').selectedOptions, (o) => o.value),
+  }
+}
+type TaskOptions = ReturnType<typeof taskOptions>
+function sameOptions(a?: TaskOptions, b?: TaskOptions) {
+  return (
+    a?.priority === b?.priority &&
+    a?.parent === b?.parent &&
+    JSON.stringify(a?.deps) === JSON.stringify(b?.deps)
+  )
+}
+let writing: { key: string; text: string; options?: TaskOptions } | undefined
 function sensitiveDraft(text: string) {
   return (
     /ghp_|github_pat_|akia|bearer|privatekey|password|token[=:]|api[_-]?key|secret|密码|密钥/i.test(
@@ -1558,9 +1573,16 @@ function checkpoint() {
       window.localStorage?.removeItem(key)
       return
     }
+    const active = writing?.key === key ? writing : undefined
     window.localStorage?.setItem(
       key,
-      JSON.stringify({ text, rev: draftRev, writing: writing?.key === key ? writing.text : undefined }),
+      JSON.stringify({
+        text,
+        rev: draftRev,
+        options: draftKey === 'task' ? taskOptions() : undefined,
+        writing: active?.text,
+        writingOptions: active?.options,
+      }),
     )
   } catch {
     el('hint').textContent = '窗口草稿暂存失败，请等待本机保存'
@@ -1584,21 +1606,23 @@ function save() {
     kind = draftKey,
     value = textBox.value
   if (!kind || !p) return pendingSave
+  const options = kind === 'task' ? taskOptions() : undefined
+  const changed = () => textBox.value !== value || (options && !sameOptions(options, taskOptions()))
   pendingSave = pendingSave
     .catch(() => {})
     .then(async () => {
       const key = cacheKey(p, kind)
-      writing = sensitiveDraft(value) ? undefined : { key, text: value }
+      writing = sensitiveDraft(value) ? undefined : { key, text: value, options }
       try {
         // 排队期间可能已有更新的输入，重载时需要识别本次已落库但尚未回执的写入。
-        if (project === p && draftKey === kind && textBox.value !== value) checkpoint()
-        const r = (await bridge.saveDraft(p, { mode: kind, text: value, rev: draftRev })) as {
+        if (project === p && draftKey === kind && changed()) checkpoint()
+        const r = (await bridge.saveDraft(p, { mode: kind, text: value, rev: draftRev, options })) as {
           rev: number
         }
         if (project !== p || draftKey !== kind) return
         draftRev = r.rev
         writing = undefined
-        if (textBox.value !== value) checkpoint()
+        if (changed()) checkpoint()
         else if (cached(p, kind)?.text === value) window.localStorage.removeItem(key)
       } finally {
         writing = undefined
@@ -1669,13 +1693,21 @@ async function restoreMode(kind: string, request: number) {
   const pending = cached(p, storage)
   const restore =
     pending &&
-    (pending.rev === saved.rev || (pending.rev + 1 === saved.rev && pending.writing === saved.text))
+    (pending.rev === saved.rev ||
+      (pending.rev + 1 === saved.rev &&
+        pending.writing === saved.text &&
+        (kind !== 'task' || !saved.options || sameOptions(pending.writingOptions, saved.options))))
   textBox.value = restore ? pending.text : saved.text
   const options = textBox.value === saved.text ? saved.options : undefined
-  if (kind === 'task' && options) {
-    select('priority').value = String(options.priority ?? 1)
-    select('parent').value = options.parent ?? ''
-    for (const o of Array.from(select('depends').options)) o.selected = !!options.deps?.includes(o.value)
+  if (kind === 'task') {
+    const choice: TaskOptions | undefined = (restore && pending.options) || options
+    const parent = choice?.parent
+    const deps = new Set(Array.isArray(choice?.deps) ? choice.deps : [])
+    select('priority').value = String(choice?.priority || 1)
+    select('parent').value = parent && tasks.has(parent) ? parent : ''
+    for (const o of Array.from(select('depends').options)) o.selected = deps.has(o.value)
+    if ((parent && !tasks.has(parent)) || Array.from(deps).some((id) => !tasks.has(id)))
+      toast('部分关联任务已不可用，提交前请重新核对父任务和前置任务')
   }
   if (targeted(kind)) {
     select('provider').value = options?.provider ?? data?.profile.provider ?? 'codex'
@@ -1723,8 +1755,27 @@ select('provider').onchange = () => {
 }
 el('modelAccounts').onclick = () => el('openPrefs').click()
 async function choose(p: string) {
+  const picker = select('projects')
+  const before = serial
+  // 下拉框先于 change 事件改变。保存成功前始终显示实际项目，禁止提交和修改选项。
+  picker.value = project
+  picker.disabled = true
+  select('mode').disabled = true
+  el('options').inert = true
+  textBox.readOnly = true
+  try {
+    await save()
+    if (before === serial) await openProject(p)
+  } finally {
+    picker.value = project
+    picker.disabled = false
+    select('mode').disabled = false
+    el('options').inert = false
+    if (before === serial) textBox.readOnly = false
+  }
+}
+async function openProject(p: string) {
   clearAccounts()
-  await save()
   // 切换项目时订阅可能慢于界面显示，草稿到达前沿用切换模式的只读保护。
   ++modeRequest
   textBox.readOnly = true
@@ -1937,11 +1988,13 @@ el('pause').onclick = async (event?: MouseEvent) => {
     if (pausing === scope) pausing = ''
   }
 }
-textBox.oninput = () => {
+function scheduleDraft() {
   checkpoint()
   clearTimeout(draftTimer)
   draftTimer = window.setTimeout(() => save().catch(fail), 200)
 }
+textBox.oninput = scheduleDraft
+for (const field of ['priority', 'parent', 'depends']) select(field).onchange = scheduleDraft
 async function reserve(scope: string, target: Command, args: object) {
   const request = await bridge.reserveSubmission(scope, { target, args })
   if (typeof request !== 'string' || !request) throw Error('未能保存请求号')
@@ -1952,11 +2005,15 @@ el('send').onclick = async () => {
   const kind = mode(),
     value = textBox.value,
     scope = project
+  const picker = select('projects')
+  if (!scope || picker.disabled || picker.value !== scope || draftKey !== modeKey(kind)) return
+  const generation = serial
   if (kind === 'note') {
     if (btn.disabled || textBox.readOnly) return
     btn.disabled = true
     try {
       if (!(await sendChat(value))) return
+      if (serial !== generation || project !== scope || draftKey !== kind) return
       if (textBox.value === value) {
         textBox.value = ''
         checkpoint()
@@ -1988,6 +2045,7 @@ el('send').onclick = async () => {
     return
   }
   const chosen = citation
+  const options = kind === 'task' ? taskOptions() : undefined
   const body =
     kind === 'executeTask'
       ? {
@@ -2008,21 +2066,14 @@ el('send').onclick = async () => {
             model: inp('model').value.trim(),
           }
         : kind === 'task'
-          ? {
-              title: value,
-              priority: Number(select('priority').value),
-              parent: select('parent').value || null,
-              deps: Array.from(select('depends').selectedOptions, (o) => o.value),
-            }
+          ? { title: value, ...options }
           : {
               text: value,
               ...(kind === 'note' && citation ? { citation } : {}),
               bot: select('owner').value,
             }
   const target = kind === 'task' ? 'create' : (kind as Command)
-  const generation = serial,
-    key = draftKey
-  if (!key || key !== modeKey(kind)) return
+  const key = draftKey
   const current = () =>
     serial === generation &&
     project === scope &&
@@ -2039,16 +2090,18 @@ el('send').onclick = async () => {
     await bridge[target](scope, body, request)
     if (!current()) return
     if (chosen && chosen === citation) selectCitation()
-    if (textBox.value === value) {
+    if (textBox.value === value && (!options || sameOptions(options, taskOptions()))) {
       textBox.value = ''
+      if (kind === 'task') {
+        select('depends').value = ''
+        select('parent').value = ''
+      }
       checkpoint()
       await save()
     }
     if (!current()) return
     await bridge.ackSubmission(scope, { target, request })
     if (!current() || textBox.value) return
-    select('depends').value = ''
-    select('parent').value = ''
     el('hint').textContent = '⌘ Enter 提交'
     if (kind === 'executeTask') await changeMode('task')
     if (kind === 'ask' && !selected) {

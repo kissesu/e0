@@ -31,7 +31,7 @@ function page(e0, kind, project) {
   vm.runInContext(
     js +
       `
- project=scope; selected='t'; tasks.set(selected,{rev:1})
+ project=scope; select('projects').value=scope; selected='t'; tasks.set(selected,{rev:1})
  if(kind==='executeTask'){isolatedWindow=true;tasks.set(selected,{rev:1,stage:'workspace',attempt:'a'})}
  draftKey=kind==='ask'?'ask-t':kind==='executeTask'?'run-a':kind
  select('mode').value=kind; inp('model').value='fixture';select('provider').value='codex'
@@ -331,4 +331,111 @@ test('添加目标读取期间不接受串到旧草稿的输入，成功和失�
     }
     assert.equal(view.text.readOnly, false)
   }
+})
+
+test('切项目等待保存时禁止提交，保存被拒后仍显示原项目并保留输入', async () => {
+  const pending = Promise.withResolvers()
+  const writes = []
+  const view = page(
+    {
+      projects: () => new Promise(() => {}),
+      onChange() {},
+      saveDraft: () => pending.promise,
+      reserveSubmission: async (p) => writes.push(p),
+    },
+    'task',
+    '甲',
+  )
+  const changing = view.run("select('projects').value='乙';select('projects').onchange()")
+  assert.equal(view.run("select('projects').value"), '甲')
+  await view.send()
+  pending.reject(Error('未能保存草稿'))
+  await changing
+  assert.equal(view.run("select('projects').value"), '甲')
+  assert.equal(view.run('project'), '甲')
+  assert.equal(view.run("select('projects').disabled"), false)
+  assert.equal(view.text.readOnly, false)
+  assert.equal(view.text.value, '相同内容')
+  assert.equal(view.run("el('toast').textContent"), '未能保存草稿')
+  assert.deepEqual(writes, [])
+})
+
+test('只改建卡选项，早于保存回执的重载也能恢复最新关联', async () => {
+  const cache = new Map()
+  const pending = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const load = () => {
+    const view = page(
+      {
+        projects: () => new Promise(() => {}),
+        onChange() {},
+        storage: {
+          getItem: (key) => cache.get(key),
+          setItem: (key, value) => cache.set(key, value),
+          removeItem: (key) => cache.delete(key),
+        },
+        saveDraft: (_, body) => {
+          started.resolve(body)
+          return pending.promise
+        },
+        draft: async () => ({
+          rev: 1,
+          text: '相同内容',
+          options: { priority: 2, parent: null, deps: [] },
+        }),
+      },
+      'task',
+      '甲',
+    )
+    view.run(`
+      window.localStorage=bridge.storage;el('citation').replaceChildren=()=>{}
+      select('priority').value='2'
+      select('depends').options=[{value:'t',selected:false}]
+      Object.defineProperty(select('depends'),'selectedOptions',{get(){return this.options.filter(x=>x.selected)}})
+    `)
+    return view
+  }
+  const view = load()
+  const saving = view.run('save()')
+  const body = await started.promise
+  assert.equal(body.options.priority, 2)
+  view.run(`
+    select('priority').value='3';select('parent').value='t'
+    select('depends').options[0].selected=true;select('depends').onchange()
+  `)
+  const before = load()
+  await before.run("draftKey='';changeMode('task')")
+  pending.resolve({ rev: 1 })
+  await saving
+  const after = load()
+  await after.run("draftKey='';changeMode('task')")
+  for (const restored of [before, after]) {
+    assert.equal(restored.run("select('priority').value"), '3')
+    assert.equal(restored.run("select('parent').value"), 't')
+    assert.equal(restored.run("select('depends').options[0].selected"), true)
+  }
+})
+
+test('同名未决请求不覆盖较新的草稿选项，越项目关联整次拒绝', async (t) => {
+  const { start, temp } = require('./client.cjs')
+  const dir = temp()
+  t.after(() => require('node:fs').rmSync(dir, { recursive: true, force: true }))
+  const c = await start(t, dir)
+  const p = await c.project('甲')
+  const { id } = await c.run('create', { title: '前置' })
+  const text = '同名任务'
+  const options = { priority: 3, parent: id, deps: [id] }
+  await c.run('reserveSubmission', {
+    target: 'create',
+    args: { title: text, priority: 1, parent: null, deps: [] },
+  })
+  const draft = { mode: 'task', text, options }
+  await c.run('saveDraft', { ...draft, rev: 0 })
+  await c.project('乙')
+  await assert.rejects(c.run('saveDraft', { ...draft, rev: 0 }), /前置任务/)
+  assert.deepEqual(await c.run('draft', { mode: 'task' }), { text: '', rev: 0 })
+  c.choose(p)
+  await assert.rejects(c.run('saveDraft', { ...draft, text: '冲突', rev: 0 }), /另一窗口/)
+  assert.deepEqual(await c.run('draft', { mode: 'task' }), { text, options, rev: 1 })
+  await c.close()
 })

@@ -128,8 +128,13 @@ test('服务备份、导出、恢复并切换，退出后重新启动得到备�
   const target = place(t)
   let e = await start(t, folder)
   const p = await e.project('正式服务')
-  await e.run('create', { title: '备份前的任务', scope: '范围原文', acceptance: '验收原文' })
-  await e.run('saveDraft', { mode: 'task', text: '没写完的草稿', rev: 0 })
+  const { id } = await e.run('create', {
+    title: '备份前的任务',
+    scope: '范围原文',
+    acceptance: '验收原文',
+  })
+  const options = { priority: 3, parent: id, deps: [id] }
+  await e.run('saveDraft', { mode: 'task', text: '没写完的草稿', rev: 0, options })
   await e.run('remember', { text: '之后会遗忘的偏好' })
   await e.run('remember', { text: '保留的偏好' })
   await assert.rejects(e.raw('createBackup', {}, 'x', 'global'), /来源窗口无效/)
@@ -156,7 +161,7 @@ test('服务备份、导出、恢复并切换，退出后重新启动得到备�
     view.tasks.map((v) => [v.title, v.scope, v.acceptance]),
     [['备份前的任务', '范围原文', '验收原文']],
   )
-  assert.equal((await e.run('draft', { mode: 'task' })).text, '没写完的草稿')
+  assert.deepEqual(await e.run('draft', { mode: 'task' }), { text: '没写完的草稿', rev: 1, options })
   assert.deepEqual(await memories(), ['保留的偏好'])
   const status = await e.run('backupStatus', {}, undefined, 'global')
   assert.equal(status.backups[0].reason, 'switch')

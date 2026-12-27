@@ -359,7 +359,7 @@ function projectContext() {
 async function sendChat(text: string) {
   const p = project
   if (!talk || chatFor !== p) await loadChat()
-  if (!talk) return false
+  if (p !== project || !talk || chatFor !== p) return false
   if (talk.running) {
     toast('上一条回复还没结束')
     return false

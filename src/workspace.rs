@@ -271,6 +271,15 @@ impl std::fmt::Display for Prerequisite {
 }
 impl std::error::Error for Prerequisite {}
 
+// 只有确定的前置失败才可回收预留。未确认退出和主动停止各自沿用原来的处理。
+fn prerequisite_error(e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    if e.is::<Uncertain>() || e.is::<managed::Stopped>() {
+        e
+    } else {
+        Prerequisite(e.to_string()).into()
+    }
+}
+
 // 逐项核对前置任务的交付仍在当前主线上。
 fn recheck(root: &Path, db: &Db, j: &flow::Job) -> Result<()> {
     for (attempt, target) in flow::prerequisites(db, j)? {
@@ -326,7 +335,7 @@ pub fn run(root: &Path, j: &flow::Job, recovery: bool) -> Result<V> {
     db.busy_timeout(Duration::from_millis(200))?;
     db.execute_batch(include_str!("../schema/delivery.sql"))?;
     if matches!(j.stage.as_str(), "prepare" | "merge") {
-        recheck(root, &db, j).map_err(|e| Prerequisite(e.to_string()))?;
+        recheck(root, &db, j).map_err(prerequisite_error)?;
     }
     let check = || -> Result<()> {
         if !recovery && free(root)? < flow::FLOOR + flow::COST {

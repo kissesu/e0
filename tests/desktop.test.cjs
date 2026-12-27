@@ -2944,3 +2944,65 @@ test(
     await waiting(page, '#showInbox', '需要你', '没有需要你处理的事项')
   },
 )
+
+test('保存被拒时留在原项目，建卡草稿切回后保留选项，提交后不沿用关联', { timeout: 45000 }, async (t) => {
+  const { page, click, toast } = await discussionWindow(t, '项目甲')
+  const ready = async (id) => {
+    await page.waitForFunction((id) => {
+      const picker = document.querySelector('#projects')
+      return picker.value === id && !picker.disabled && !document.querySelector('#text').readOnly
+    }, id)
+  }
+  const change = async (id) => {
+    await page.selectOption('#projects', id)
+    await ready(id)
+  }
+  const a = await page.inputValue('#projects')
+  await page.click('#add')
+  await page.fill('#name', '项目乙')
+  await click('创建项目')
+  await page.waitForFunction(
+    () => document.querySelector('#projects').selectedOptions[0]?.textContent === '项目乙',
+  )
+  const b = await page.inputValue('#projects')
+  await change(a)
+  await page.fill('#text', '如何修改密码界面')
+  await page.selectOption('#projects', b)
+  await toast('疑似凭据')
+  await ready(a)
+  assert.equal(await page.inputValue('#text'), '如何修改密码界面')
+  await page.fill('#text', '如何修改登录界面')
+  await change(b)
+  await taskMode(page)
+  await page.fill('#text', '前置')
+  await click('创建任务')
+  await page.waitForFunction(() => document.querySelector('#depends').options.length === 1)
+  const parent = await page.locator('#depends option').first().getAttribute('value')
+  await page.fill('#text', '后继')
+  await page.selectOption('#parent', parent)
+  await page.selectOption('#depends', parent)
+  await page.selectOption('#priority', '3')
+  await change(a)
+  assert.equal(await page.inputValue('#text'), '如何修改登录界面')
+  const board = () =>
+    page.evaluate(async () => (await window.e0.read(document.querySelector('#projects').value)).tasks)
+  assert.equal((await board()).length, 0)
+  await change(b)
+  await taskMode(page)
+  assert.equal(await page.inputValue('#text'), '后继')
+  assert.equal(await page.inputValue('#priority'), '3')
+  assert.equal(await page.inputValue('#parent'), parent)
+  assert.equal(await page.inputValue('#depends'), parent)
+  await click('创建任务')
+  await page.waitForFunction(
+    () => !document.querySelector('#send').disabled && !document.querySelector('#text').value,
+  )
+  const card = (await board()).find((task) => task.title === '后继')
+  assert.equal(card.priority, 3)
+  assert.equal(card.parent, parent)
+  assert.deepEqual(card.deps, [parent])
+  await change(a)
+  await change(b)
+  await taskMode(page)
+  for (const field of ['#text', '#parent', '#depends']) assert.equal(await page.inputValue(field), '')
+})

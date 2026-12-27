@@ -133,6 +133,31 @@ test('旧 Bot 提案在暂停或人工已建同名卡时禁止重复建卡', asy
   a.equal((await c.run('read')).tasks.length, 1)
   await c.close()
 })
+test('Bot 采用时只与当前修订判重，允许用已改掉的旧标题建卡', async (t) => {
+  const folder = temp()
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  const c = await start(t, folder)
+  await c.project()
+  await c.run('bot', { enabled: true })
+  const original = await c.run('create', { title: '验证退款' })
+  await c.run('edit', { id: original.id, rev: 1, title: '验证结算' })
+  await c.run('goal', { text: '验证退款' })
+  const [proposal] = (await c.until((s) => s.proposals.length === 1)).proposals
+  a.equal(proposal.title, '验证退款')
+  const adopted = await c.run('adopt', { id: proposal.id })
+  a.notEqual(adopted.id, original.id)
+  await a.rejects(c.run('adopt', { id: proposal.id }), /已处理/)
+  const { tasks, proposals } = await c.run('read')
+  a.deepEqual(proposals, [])
+  a.deepEqual(
+    tasks.map((card) => [card.id, card.title, card.rev, card.discoveries.length]),
+    [
+      [original.id, '验证结算', 2, 0],
+      [adopted.id, '验证退款', 1, 1],
+    ],
+  )
+  await c.close()
+})
 test('拒绝错误凭证、过时代次、错版本与超长帧，旧连接不能写入新实例', async (t) => {
   const folder = temp()
   t.after(() => fs.rmSync(folder, { recursive: true }))

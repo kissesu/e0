@@ -268,7 +268,7 @@ fn counts(business: &Db, drafts: &Db, root: &Path) -> Result<V> {
         "projects": count(business, "select count(*) from project")?,
         "tasks": count(business, "select count(*) from task")?,
         "dependencies": count(business, "select count(*) from dependency")?,
-        "drafts": count(drafts, "select count(*) from draft where text<>''")?,
+        "drafts": count(drafts, "select count(*) from draft where text<>'' and not (mode='task' and target_id='options')")?,
         "messages": discussion::total(business, root)?,
     }))
 }

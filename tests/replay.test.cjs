@@ -454,7 +454,7 @@ test('执行引用只交定位信息，取消后不提交，成功后清空', as
     executeTask: async (_, body) => sent.push(JSON.parse(JSON.stringify(body))),
   })
   run(`
-    project='甲'; isolatedWindow=true;selected='t'
+    project=select('projects').value='甲'; isolatedWindow=true;selected='t'
     tasks.set('t',{id:'t',rev:1,stage:'workspace',attempt:'a'})
     select('mode').value='executeTask'; draftKey='run-a'; inp('model').value='fixture';select('provider').value='codex'
     textBox.focus=()=>{};document.createElement=()=>({});el('citation').append=()=>{}

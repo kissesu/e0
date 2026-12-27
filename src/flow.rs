@@ -32,6 +32,9 @@ impl Job {
     }
     pub fn ensure_active(&self) -> Result<()> {
         if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            if self.stage == "prepare" {
+                return Err(workspace::managed::Stopped("准备已停止，未开始检出".into()).into());
+            }
             return Err("本次操作已被暂停，未继续写入".into());
         }
         Ok(())
@@ -247,6 +250,7 @@ fn finish(db: &Db, j: &Job, result: Output, build: &str) -> Result<()> {
         Ok(v) => apply(db, j, &v, build),
         Err(Failure::Prerequisite(e)) => stop(db, j, &e),
         Err(Failure::Unknown(e)) => isolate(db, j, &e),
+        Err(Failure::Stopped(e)) if j.stage == "prepare" => stop(db, j, &e),
         Err(Failure::Stopped(e)) => resumable(db, j, &e),
         Err(Failure::Known(e)) if matches!(j.stage.as_str(), "merge" | "prepare") => {
             isolate(db, j, &e)
@@ -540,7 +544,11 @@ pub(super) fn prerequisites(db: &Db, j: &Job) -> Result<Vec<(String, String)>> {
 }
 
 fn permits_effect(db: &Db, j: &Job) -> Result<bool> {
-    if !policy::intact(db)? || control(db, &j.p)?.1 {
+    permitted(db, j, false)
+}
+// 已停止的准备只能登记检出回执，不能用旧的控制代次继续写入或启动模型。
+fn permitted(db: &Db, j: &Job, settling_prepare: bool) -> Result<bool> {
+    if !policy::intact(db)? || (!settling_prepare && control(db, &j.p)?.1) {
         return Ok(false);
     }
     let b = &j.repository;
@@ -571,11 +579,11 @@ fn permits_effect(db: &Db, j: &Job) -> Result<bool> {
         join project p using(project_id) join intent i on i.intent_id='repo-'||p.project_id
         where o.attempt_id=?1 and o.project=?2 and o.task=?3 and o.stage=?10 and ((?10 in ('prepare','executing') and o.candidate is null) or (?10 in ('candidate','checking') and o.candidate=?11))
         and a.project_id=?2 and a.task_id=?3 and t.head_rev=a.revision and t.status='running'
-        and a.state='running' and a.mode='manual' and a.control_rev=?4 and a.writer_epoch=1
+        and a.state='running' and a.mode='manual' and (a.control_rev=?4 or (?12 and ?10='prepare')) and a.writer_epoch=1
         and l.lease_id=?1 and l.holder='repository' and l.scope=?9 and p.repo_key=?5
         and i.action='bindRepository' and i.target=?6 and i.expected_state=?7 and i.outcome='done'
         and l.revoked_at is null and l.expires_at>?8)",
-        params![j.a,j.p,j.t,control(db,&j.p)?.0,field(b,"key",64)?,field(b,"path",1024)?,field(b,"base",64)?,now(),hash(b.to_string()),j.stage,j.c],|r|r.get(0))?)
+        params![j.a,j.p,j.t,control(db,&j.p)?.0,field(b,"key",64)?,field(b,"path",1024)?,field(b,"base",64)?,now(),hash(b.to_string()),j.stage,j.c,settling_prepare],|r|r.get(0))?)
 }
 fn cleanup_allowed(db: &Db, j: &Job) -> Result<bool> {
     Ok(db.query_row("select exists(select 1 from decision d join decision_use u using(decision_id)
@@ -589,6 +597,7 @@ impl Job {
         self.ensure_active()?;
         let tx = db.unchecked_transaction()?;
         if !permits_effect(&tx, self)? {
+            self.ensure_active()?;
             return Err("保护策略、候选、授权或租约已失效，保留现场".into());
         }
         tx.commit()?;
@@ -632,6 +641,15 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
     // 之后登记的停止原因都是本人取消。
     j.pause(p, None);
     match j.stage.as_str() {
+        // git worktree add 可能还在运行。保留写者、意图和预留，待原线程退出并核实回执。
+        "prepare" if db.query_row(
+            "select exists(select 1 from process where attempt_id=? and state='running' and start_identity like 'prepare:%')",
+            [&j.a],
+            |r| r.get::<_, bool>(0),
+        )? => {
+            mark(db, &j, cause::OWNER)?;
+            state(db, p, t, "prepare", "正在取消准备，等待工作树写入结束")
+        }
         // 这两个阶段没有在途写者。租约到期或控制代次变化后不能继续，须能结束并重开。
         "workspace" | "candidate" => {
             if b["candidate"].as_str().unwrap_or("") != j.c {
@@ -661,7 +679,9 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
     if matches!(j.stage.as_str(), "cleanup" | "merge") && r["head"] != j.head {
         return isolate(db, j, "主线回执不符");
     }
-    if j.ensure_active().is_err() || !permits_effect(db, j)? {
+    let stopped = j.ensure_active().is_err();
+    let settling_prepare = stopped && j.stage == "prepare";
+    if (stopped && !settling_prepare) || !permitted(db, j, settling_prepare)? {
         if j.stage == "executing" {
             return resumable(db, j, "回合已结束，登记候选前停止或许可失效");
         }
@@ -688,6 +708,23 @@ fn apply(db: &Db, j: &Job, r: &V, build: &str) -> Result<()> {
                     field(r, "creation", 64)?
                 ],
             )?;
+            if settling_prepare {
+                let cancelled: bool = db.query_row(
+                    "select json_extract(result,'$.cause') is ? from operation where attempt_id=?",
+                    params![cause::OWNER, a],
+                    |r| r.get(0),
+                )?;
+                if cancelled {
+                    return retire(db, j, "已取消本次准备，工作树已保留，可重开修订");
+                }
+                db.execute("update operation set result=null where attempt_id=?", [a])?;
+                return next(
+                    db,
+                    j,
+                    "workspace",
+                    "准备期间项目曾暂停，工作树已就绪，可手动执行或取消",
+                );
+            }
             next(
                 db,
                 j,
@@ -945,6 +982,13 @@ impl App {
             let tx = self.db.transaction()?;
             // 线程返回和登记之间可能发生接管。每次重试登记都重新核对本轮写者。
             let result = match result {
+                Ok(v)
+                    if j.stage == "prepare"
+                        && j.ensure_active().is_err()
+                        && !workspace::repository::prepared(&self.root, j, v) =>
+                {
+                    Err(Failure::Unknown("准备停止后工作树归属已变化".into()))
+                }
                 Ok(_)
                     if j.stage == "merge"
                         && (!merge_writer(&tx, j)?
@@ -1028,7 +1072,9 @@ impl App {
                 });
             }
             workspace::run(&root, &run, false).map_err(|e| {
-                if e.is::<workspace::Prerequisite>() {
+                if e.is::<workspace::managed::Stopped>() {
+                    Failure::Stopped(e.to_string())
+                } else if e.is::<workspace::Prerequisite>() {
                     Failure::Prerequisite(e.to_string())
                 } else if e.is::<workspace::Uncertain>() {
                     Failure::Unknown(e.to_string())
@@ -1039,16 +1085,56 @@ impl App {
         })
     }
 
+    fn join_worker(&mut self, index: usize) -> Result<()> {
+        let (j, h) = self.workers.swap_remove(index);
+        self.unsettled = Some((
+            j,
+            h.join()
+                .unwrap_or_else(|_| Err(Failure::Unknown("执行线程退出".into()))),
+        ));
+        self.settle()
+    }
+    // 窗口退出时只收尾已派发的准备，不触发新派发。到期仍无回执则留给重启隔离。
+    pub fn settle_preparations(&mut self) -> Result<()> {
+        if let Some((j, _)) = &self.unsettled {
+            if j.stage != "prepare" {
+                return Ok(());
+            }
+            self.settle()?;
+        }
+        if !self.workers.iter().any(|(j, _)| j.stage == "prepare") {
+            return Ok(());
+        }
+        // 先结束分析和讨论，通知并行执行停止，不让它们在等待 Git 时继续派发。
+        self.runner = None;
+        self.talks.clear();
+        for (j, _) in &self.workers {
+            if j.stage != "prepare" {
+                j.pause(&j.p, None);
+            }
+        }
+        let deadline =
+            std::time::Instant::now() + workspace::repository::LONG + workspace::GROUP_EXIT;
+        while self.workers.iter().any(|(j, _)| j.stage == "prepare") {
+            if let Some(i) = self
+                .workers
+                .iter()
+                .position(|(j, h)| j.stage == "prepare" && h.is_finished())
+            {
+                self.join_worker(i)?;
+            } else if std::time::Instant::now() >= deadline {
+                return Err("等待准备写者退出超时，保留现场".into());
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(())
+    }
+
     fn tick_with(&mut self, execute: fn(PathBuf, Job) -> Output) -> Result<()> {
         self.settle()?;
         while let Some(i) = self.workers.iter().position(|(_, h)| h.is_finished()) {
-            let (j, h) = self.workers.swap_remove(i);
-            self.unsettled = Some((
-                j,
-                h.join()
-                    .unwrap_or_else(|_| Err(Failure::Unknown("执行线程退出".into()))),
-            ));
-            self.settle()?;
+            self.join_worker(i)?;
         }
         let free = workspace::free(&self.root)?;
         if free < FLOOR {
@@ -1526,6 +1612,139 @@ mod confirmation_tests {
         );
         assert_eq!(count(&app.db, "select count(*) from reservation"), 1);
         assert!(current.check(&app.db).is_err());
+        Ok(())
+    }
+
+    fn cancel_preparation(app: &mut App, j: &Job) -> Result<()> {
+        call(
+            app,
+            &j.p,
+            "cancel",
+            json!({"id":j.t,"rev":1,"attempt":j.a,"candidate":null}),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_cancel_releases_only_after_writer_exit() -> Result<()> {
+        let (root, repo, mut app, first) = fixture()?;
+        let p = &first.p;
+        let head = workspace::git(&repo.0, &["rev-parse", "HEAD"])?;
+        for checkout in [false, true] {
+            if checkout {
+                let t = ready(&mut app, p, json!([]))?;
+                prepare(&mut app, p, &t)?;
+            }
+            app.tick()?;
+            let j = app.workers[0].0.clone();
+            let worker = root.0.join(&j.a).join("worker");
+            if checkout {
+                // 控制服务登记回执的时机，无需猜测 git worktree add 的耗时。
+                while !worker.exists() && !app.workers[0].1.is_finished() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert!(worker.is_dir());
+            }
+            cancel_preparation(&mut app, &j)?;
+            assert_eq!(reserved(&app.db, p)?.1, COST);
+            assert_eq!(job(&app, &j.a)?.stage, "prepare");
+            while !app.workers[0].1.is_finished() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            app.tick()?;
+            assert_eq!(reserved(&app.db, p)?.1, 0);
+            assert!(jobs(&app.db)?.is_empty());
+            if checkout {
+                assert_eq!(fs::read_to_string(worker.join("task.txt"))?, "普通文件");
+            }
+        }
+        assert_eq!(
+            count(&app.db, "select count(*) from attempt where state='closed'"),
+            2
+        );
+        assert_eq!(
+            count(&app.db, "select count(*) from process where state='exited'"),
+            2
+        );
+        let third = ready(&mut app, p, json!([]))?;
+        prepare(&mut app, p, &third)?;
+        app.tick()?;
+        let j = app.workers[0].0.clone();
+        app.settle_preparations()?;
+        drop(app);
+        let mut app = App::open(root.0.clone())?;
+        assert_eq!(job(&app, &j.a)?.stage, "workspace");
+        cancel_preparation(&mut app, &j)?;
+        assert_eq!(reserved(&app.db, p)?.1, 0);
+        assert_eq!(workspace::git(&repo.0, &["rev-parse", "HEAD"])?, head);
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_cancel_waits_for_slow_receipt_on_exit() -> Result<()> {
+        let (root, _repo, mut app, _) = fixture()?;
+        let j = dispatch(&app)?;
+        let receipt = workspace::run(&root.0, &j, false)?;
+        let (send, receive) = std::sync::mpsc::channel();
+        let writer = thread::spawn(move || {
+            receive.recv().unwrap();
+            // 模拟较慢的检出，退出后两秒内没有回执，不代表写者已失联。
+            thread::sleep(Duration::from_millis(2150));
+            Ok(receipt)
+        });
+        app.workers.push((j.clone(), writer));
+        cancel_preparation(&mut app, &j)?;
+        send.send(())?;
+        app.settle_preparations()?;
+        assert!(app.workers.is_empty());
+        drop(app);
+        let app = App::open(root.0.clone())?;
+        assert_eq!(reserved(&app.db, &j.p)?.1, 0);
+        assert_eq!(
+            count(&app.db, "select count(*) from process where state='exited'"),
+            1
+        );
+        assert!(root.0.join(&j.a).join("worker/task.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_pause_preserves_verified_workspace_without_launch() -> Result<()> {
+        let (_root, _repo, mut app, _) = fixture()?;
+        let j = dispatch(&app)?;
+        app.db.execute("update operation set result=json_object('start',json_object('provider','codex','model','fixture'))", [])?;
+        let v = workspace::run(&app.root, &j, false)?;
+        app.unsettled = Some((j.clone(), Ok(v)));
+        call(&mut app, &j.p, "pause", json!({"rev":1,"enabled":true}))?;
+        submit(&mut app, &j.p, "pause", json!({"rev":2,"enabled":false}))?;
+        app.settle()?;
+        assert_eq!(job(&app, &j.a)?.stage, "workspace");
+        assert!(!starting(&app.db, &j.a)?);
+        assert_eq!(reserved(&app.db, &j.p)?.1, COST);
+        cancel_preparation(&mut app, &j)?;
+        assert_eq!(reserved(&app.db, &j.p)?.1, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_cancel_keeps_unknown_workspace_isolated() -> Result<()> {
+        let (root, _repo, mut app, _) = fixture()?;
+        let j = dispatch(&app)?;
+        let v = workspace::run(&app.root, &j, false)?;
+        app.unsettled = Some((j.clone(), Ok(v)));
+        cancel_preparation(&mut app, &j)?;
+        fs::write(root.0.join(&j.a).join("owner"), "其他尝试")?;
+        app.settle()?;
+        drop(app);
+        let app = App::open(root.0.clone())?;
+        assert_eq!(
+            count(
+                &app.db,
+                "select count(*) from attempt where state='isolated'"
+            ),
+            1
+        );
+        assert_eq!(reserved(&app.db, &j.p)?.1, COST);
         Ok(())
     }
 

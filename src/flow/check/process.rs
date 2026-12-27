@@ -646,6 +646,27 @@ fn failure(line: &str) -> Option<String> {
 }
 
 pub const NAMES: usize = 300;
+
+// Node 的定位是 文件:行:列。各次检出目录不同，行列也会随编辑漂移，只保留仓库内相对路径。
+fn test_file<'a>(raw: &'a str, tree: &Path) -> Option<&'a str> {
+    let mut parts = raw.trim().trim_matches(['\'', '"']).rsplitn(3, ':');
+    parts.next()?.parse::<usize>().ok()?;
+    parts.next()?.parse::<usize>().ok()?;
+    let path = Path::new(parts.next()?);
+    let path = if path.is_absolute() {
+        path.strip_prefix(tree).ok()?
+    } else {
+        path.strip_prefix(".").unwrap_or(path)
+    };
+    if path
+        .components()
+        .any(|p| p == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    path.to_str().filter(|s| !s.is_empty())
+}
+
 // 流式接收全部输出。内存只留首尾两段，摘要、长度和失败名称按完整输出计算。
 pub struct Capture {
     limit: usize,
@@ -655,7 +676,10 @@ pub struct Capture {
     line: Vec<u8>,
     digest: Sha256,
     total: usize,
-    failures: std::collections::BTreeSet<String>,
+    failures: Vec<String>,
+    tree: PathBuf,
+    tap_indent: Option<usize>,
+    spec_file: Option<String>,
 }
 pub struct Captured {
     pub text: String,
@@ -681,14 +705,54 @@ impl Capture {
             line: vec![],
             digest: Sha256::new(),
             total: 0,
-            failures: Default::default(),
+            failures: vec![],
+            tree: PathBuf::new(),
+            tap_indent: None,
+            spec_file: None,
         }
+    }
+    pub fn in_tree(mut self, tree: &Path) -> Self {
+        self.tree = tree.to_owned();
+        self
     }
     fn finish_line(&mut self) {
         let line = plain(&String::from_utf8_lossy(&self.line));
         self.line.clear();
-        if self.failures.len() < NAMES {
-            self.failures.extend(line.lines().filter_map(failure));
+        for raw in line.lines() {
+            let text = raw.trim_start();
+            let indent = raw.len() - text.len();
+            // TAP 的 location 位于 not ok 之后的诊断块，不能拿堆栈或断言正文中的位置。
+            if let Some(field) = self.tap_indent {
+                if indent < field || text == "..." {
+                    self.tap_indent = None;
+                } else if indent == field
+                    && let Some(location) = text.strip_prefix("location:")
+                    && let Some(file) = test_file(location, &self.tree)
+                    && let Some(name) = self.failures.last_mut()
+                {
+                    *name = format!("{file} · {name}");
+                    self.tap_indent = None;
+                    continue;
+                }
+            }
+            let location = self.spec_file.take();
+            if let Some(file) = text
+                .strip_prefix("test at ")
+                .and_then(|v| test_file(v, &self.tree))
+            {
+                self.spec_file = Some(file.to_owned());
+                continue;
+            }
+            let Some(name) = failure(text) else { continue };
+            // Node spec 在末尾逐项重印失败，这里只补文件信息，避免把摘要再计一次。
+            if let Some(file) = location
+                && let Some(entry) = self.failures.iter_mut().find(|v| **v == name)
+            {
+                *entry = format!("{file} · {name}");
+            } else if self.failures.len() < NAMES {
+                self.tap_indent = text.starts_with("not ok ").then_some(indent + 2);
+                self.failures.push(name);
+            }
         }
     }
     pub fn push(&mut self, data: &[u8]) {
@@ -738,15 +802,17 @@ impl Capture {
                 text
             }
         };
+        let mut failures: Vec<_> = std::mem::take(&mut self.failures)
+            .into_iter()
+            .map(|name| clean(name.as_bytes()).chars().take(300).collect::<String>())
+            .collect();
+        failures.sort();
         Captured {
             text,
             bytes: self.total,
             digest: format!("{:x}", std::mem::take(&mut self.digest).finalize()),
             truncated,
-            failures: std::mem::take(&mut self.failures)
-                .into_iter()
-                .map(|name| clean(name.as_bytes()))
-                .collect(),
+            failures,
         }
     }
 }

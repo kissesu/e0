@@ -282,6 +282,38 @@ fn baseline_separates_new_and_existing_failures() -> Result<()> {
 }
 
 #[test]
+fn tap_failures_are_relative_to_the_checkout_and_reach_review() -> Result<()> {
+    // 各步骤的检出目录、用例序号及源码行号都可能变化。
+    let script = r#"while read -r number file line; do
+  echo "not ok $number - 检查总额"
+  echo "  ---"
+  echo "  location: '$PWD/$file:$line:21'"
+  echo "  ..."
+done < cases
+exit 1
+"#;
+    let mut b = Bench::new(&[("t.sh", script), ("cases", "1 a.test.cjs 5\n")])?;
+    let check = b.save("sh t.sh", json!({}))?;
+    let head = commit(&b.repo.0, &[("cases", "1 b.test.cjs 5\n2 a.test.cjs 10\n")])?;
+    let run = b.verify(&check, json!({}))?;
+    assert_eq!(run["result"], "new", "{run}");
+    assert_eq!(run["detail"]["existing"], json!(["a.test.cjs · 检查总额"]));
+    assert_eq!(run["detail"]["new"], json!(["b.test.cjs · 检查总额"]));
+    let found = evidence(&b.app.db, &b.p, &b.base, &head, now(), HANDOFF)?;
+    let sent = &found["runs"][0];
+    assert_eq!(sent["newCount"], 1);
+    assert_eq!(sent["steps"][1]["failureCount"], 2);
+    assert_eq!(sent["steps"][1]["failures"][0], "b.test.cjs · 检查总额");
+
+    // 即使用例名和失败总数都没有变，另一个文件失败也要归入新增。
+    commit(&b.repo.0, &[("cases", "1 b.test.cjs 5\n")])?;
+    let run = b.verify(&check, json!({}))?;
+    assert_eq!(run["result"], "new");
+    assert_eq!(run["detail"]["existing"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn comparison_never_hides_a_new_failure() {
     let mark = |status, exit, names: &[&str]| Mark {
         status,
@@ -301,6 +333,7 @@ fn comparison_never_hides_a_new_failure() {
         (&plain, Some(&named), "new"),
         (&named, Some(&plain), "new"),
         (&named, Some(&named), "existing"),
+        (&mark("fail", Some(1), &["a", "a"]), Some(&named), "new"),
         (&late, Some(&pass), "new"),
         (&late, Some(&named), "new"),
         (&late, Some(&late), "existing"),
@@ -630,7 +663,22 @@ fn original_configuration_is_always_compared() {
             "existing",
             json!([[], ["a"], []]),
         ),
+        // 同名的新增失败被候选配置跳过，仍需单列并送交复核。
+        (
+            Some(fail(&["a"])),
+            fail(&["a"]),
+            fail(&["a", "a"]),
+            "review",
+            json!([["a"], ["a"], ["a"]]),
+        ),
         // 候选自身已有新增失败，原配置多出的一并单列。
+        (
+            Some(fail(&["a"])),
+            fail(&["a", "a"]),
+            fail(&["a", "a", "a"]),
+            "new",
+            json!([["a", "a"], ["a"], ["a"]]),
+        ),
         (
             Some(fail(&["a"])),
             fail(&["a", "c"]),
@@ -846,6 +894,27 @@ fn output_is_capped_and_scrubbed() {
     ] {
         assert_eq!(scrub(text), text);
     }
+}
+
+#[test]
+fn repeated_failures_keep_their_count_without_recounting_the_node_summary() {
+    let mut capture = Capture::new(400, &[]);
+    let raw = "not ok 1 - 重名\nnot ok 2 - 重名\n";
+    for b in raw.as_bytes().chunks(3) {
+        capture.push(b);
+    }
+    assert_eq!(capture.take(&[]).failures, ["重名", "重名"]);
+    let mut capture = Capture::new(400, &[]);
+    let spec = concat!(
+        "\u{2716} 重名 (1ms)\n\u{2716} 重名 (2ms)\n\u{2716} failing tests:\n\n",
+        "test at a.cjs:2:5\n\u{2716} 重名 (1ms)\n",
+        "test at b.cjs:2:9\n\u{2716} 重名 (2ms)\n",
+    );
+    capture.push(spec.as_bytes());
+    assert_eq!(capture.take(&[]).failures, ["a.cjs · 重名", "b.cjs · 重名"]);
+    let mut capture = Capture::new(400, &[]);
+    capture.push("not ok 1 - 重名\r".repeat(NAMES + 1).as_bytes());
+    assert_eq!(capture.take(&[]).failures.len(), NAMES);
 }
 
 #[test]
@@ -1208,7 +1277,7 @@ fn own_repository_matches_terminal() -> Result<()> {
         .env_remove("CARGO_TARGET_DIR")
         .current_dir(&tree)
         .output()?;
-    let mut direct = Capture::new(1024 * 1024, &[]);
+    let mut direct = Capture::new(1024 * 1024, &[]).in_tree(&tree);
     direct.push(&out.stdout);
     direct.push(&out.stderr);
     let direct = direct.take(&[]);

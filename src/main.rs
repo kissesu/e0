@@ -326,8 +326,9 @@ impl App {
             return board::ack(&self.db, p, field(body, "cursor", 128)?);
         }
         if cmd == "draft" || cmd == "saveDraft" {
-            let mut draft = board::draft(&self.drafts, p, cmd, body)?;
-            if cmd == "draft" && draft["text"] != "" {
+            let mut draft = board::draft(&self.drafts, &self.db, p, cmd, body)?;
+            // 旧草稿没有选项，仍可从未确认的提交恢复。显式保存的修改优先。
+            if cmd == "draft" && draft["text"] != "" && draft.get("options").is_none() {
                 self.restore_options(p, body, &mut draft)?;
             }
             return Ok(draft);
@@ -496,7 +497,13 @@ impl App {
             "update request set result_ref=?1 where receipt_id=?2",
             params![result.to_string(), receipt],
         )?;
-        for (job, _) in &self.workers {
+        let preparing = self.unsettled.iter().filter(|(j, _)| j.stage == "prepare");
+        for job in self
+            .workers
+            .iter()
+            .map(|(j, _)| j)
+            .chain(preparing.map(|(j, _)| j))
+        {
             if cmd == "pause" && body["enabled"] == true {
                 job.pause(p, None);
             }
@@ -881,6 +888,9 @@ fn main() -> Result<()> {
         job.shutdown()
     }
     accounts.shutdown();
+    if let Err(e) = app.settle_preparations() {
+        eprintln!("退出时准备回执未登记，重启后核对：{e}");
+    }
     if let Some(name) = app.leaving.take() {
         let root = app.root.clone();
         backup::settle(&root, app.leave(&name));

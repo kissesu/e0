@@ -336,7 +336,9 @@ impl Context<'_> {
             .args(["-E", "-c"])
             .arg(format!("trap 'exit $?' ERR\n{}", plan.command))
             .current_dir(&tree);
-        let capture = Arc::new(Mutex::new(Capture::new(plan.output, &env.hidden)));
+        let capture = Arc::new(Mutex::new(
+            Capture::new(plan.output, &env.hidden).in_tree(&tree),
+        ));
         let sink = capture.clone();
         let exit = supervise(
             command,
@@ -410,6 +412,22 @@ struct Verdict {
     new: Vec<String>,
     existing: Vec<String>,
 }
+// 同名用例没有文件信息时也要逐一配对。每条基线失败最多抵消一次，保留本次的顺序。
+fn compare_names(found: &[String], known: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut left = std::collections::BTreeMap::new();
+    for name in known {
+        *left.entry(name).or_insert(0) += 1;
+    }
+    found.iter().cloned().partition(|name| {
+        if let Some(n) = left.get_mut(name)
+            && *n > 0
+        {
+            *n -= 1;
+            return true;
+        }
+        false
+    })
+}
 // 只按真实退出码和测试工具列出的失败名称比较。无法逐项识别时说明精度，不猜测。
 fn classify(head: &Mark, base: Option<&Mark>, same: bool) -> Verdict {
     let make = |result, reason: String| Verdict {
@@ -458,11 +476,7 @@ fn classify(head: &Mark, base: Option<&Mark>, same: bool) -> Verdict {
         ("missing", "missing") => make("environment", format!("基线和本次都是{state}")),
         ("timeout", "timeout") => make("existing", "基线和本次都超时".into()),
         ("fail", "fail") => {
-            let (existing, new): (Vec<_>, Vec<_>) = head
-                .failures
-                .iter()
-                .cloned()
-                .partition(|name| base.failures.contains(name));
+            let (existing, new) = compare_names(&head.failures, &base.failures);
             if head.failures.is_empty() && base.failures.is_empty() {
                 if head.exit == base.exit {
                     make(
@@ -531,23 +545,19 @@ fn judge(plan: &Plan, steps: &[Step], config: &[String]) -> Finish {
             verdict.reason += "。候选改动了测试配置，用原配置再验通过";
         } else {
             let checked = classify(&original, base.as_ref(), false);
-            hidden = original.failures;
-            hidden.retain(|name| !head.failures.contains(name));
+            hidden = compare_names(&original.failures, &head.failures).1;
             // 没有逐项名称时，两种配置结论不同同样说明候选配置下的结果不完整。
             let revealed = !hidden.is_empty()
                 || checked.result != verdict.result
                     && !matches!(checked.result, "existing" | "environment");
-            for name in checked.new {
-                if !verdict.new.contains(&name) {
-                    verdict.new.push(name);
-                }
-            }
-            for name in checked.existing {
-                if !verdict.existing.contains(&name) && !verdict.new.contains(&name) {
-                    verdict.existing.push(name);
-                }
-            }
-            let fresh = hidden.iter().filter(|v| verdict.new.contains(v)).count();
+            // 两种配置重复列出的同一次失败只保留一次，多出来的同名失败仍需交给复核。
+            let fresh = compare_names(&hidden, &checked.new).0.len();
+            verdict
+                .new
+                .extend(compare_names(&checked.new, &verdict.new).1);
+            verdict
+                .existing
+                .extend(compare_names(&checked.existing, &verdict.existing).1);
             let extra = if fresh > 0 {
                 format!("，其中 {fresh} 项新增失败只在原配置下出现")
             } else {

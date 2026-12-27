@@ -190,7 +190,7 @@ fn unfiltered(names: &BTreeSet<&str>) -> Vec<String> {
 }
 
 // 真实仓库的检出和归集可能较慢。
-const LONG: Duration = Duration::from_secs(300);
+pub(crate) const LONG: Duration = Duration::from_secs(300);
 // 在来源仓库及其工作树中运行 Git。每次使用前重读实际生效的配置，执行期间新写入的过滤程序同样停用。
 pub(crate) struct Quiet<'a> {
     dir: &'a Path,
@@ -578,7 +578,7 @@ pub(super) fn prepare(root: &Path, j: &flow::Job, check: impl Fn() -> Result<()>
         verify()?;
         Quiet::new(repo)
     };
-    let quiet = first().map_err(|e| Prerequisite(e.to_string()))?;
+    let quiet = first().map_err(prerequisite_error)?;
     // 按提交里的对象大小核对空间。隔离实例只接受预留额度内的普通文件。
     // 真实仓库的链接照常检出，子模块留空目录，不联网获取。
     let entries = quiet.run(&[
@@ -626,13 +626,14 @@ pub(super) fn prepare(root: &Path, j: &flow::Job, check: impl Fn() -> Result<()>
         if fs::read_to_string(&owner)? != j.a {
             return Err("归属凭证不符".into());
         }
-        check()
+        Ok(())
     };
     verify()?;
     verify_owner()?;
     if worker.try_exists()? || worker.is_symlink() {
         return Err("工作树路径已占用".into());
     }
+    check()?;
     quiet.run(&[
         "worktree",
         "add",
@@ -640,6 +641,7 @@ pub(super) fn prepare(root: &Path, j: &flow::Job, check: impl Fn() -> Result<()>
         worker.to_str().ok_or("目录无效")?,
         base,
     ])?;
+    // 检出已结束。即使期间收到停止信号，也要完成只读核对，把可验证的回执交回调度器。
     verify_owner()?;
     Quiet::new(&worker)?.clean()?;
     if git(&worker, &["rev-parse", "HEAD"])? != base
@@ -648,7 +650,7 @@ pub(super) fn prepare(root: &Path, j: &flow::Job, check: impl Fn() -> Result<()>
     {
         return Err("工作树归属或基线不符".into());
     }
-    verify()?;
+    source(root, b)?;
     verify_owner()?;
     Ok(
         json!({"base":base,"repo":b["key"],"creation":creation_for(&owned,&["","owner","worker","worker/.git"])?}),
@@ -657,6 +659,13 @@ pub(super) fn prepare(root: &Path, j: &flow::Job, check: impl Fn() -> Result<()>
 
 pub(super) fn identity(owned: &Path) -> Result<String> {
     creation_for(owned, &["", "owner", "worker", "worker/.git"])
+}
+
+pub(crate) fn prepared(root: &Path, j: &flow::Job, receipt: &V) -> bool {
+    let owned = root.join(&j.a);
+    uuid::Uuid::parse_str(&j.a).is_ok()
+        && identity(&owned).is_ok_and(|v| receipt["creation"] == v)
+        && fs::read_to_string(owned.join("owner")).is_ok_and(|v| v == j.a)
 }
 
 // Git 状态会隐藏空目录、assume-unchanged 和 skip-worktree。回收前按提交逐项核对。
@@ -869,6 +878,7 @@ fn uncertain_reads_are_not_repository_faults() -> Result<()> {
         GIT_UNSURE.set(name);
         let error = inspect(&root, path).unwrap_err();
         assert!(error.is::<Uncertain>(), "{name} {error}");
+        assert!(prerequisite_error(error).is::<Uncertain>());
         assert!(answers(&repo, &[name]).unwrap_err().is::<Uncertain>());
     }
     GIT_UNSURE.set("");

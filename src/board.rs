@@ -249,7 +249,28 @@ pub fn snapshot(db: &Db, p: &str, b: &V) -> Result<V> {
         json!({"repository":workspace::repository::view(db,p)?,"profile":profile,"project":p,"reset":start==0,"previous":previous,"more":more,"cursor":cursor,"feed":feed,"tasks":tasks,"proposals":proposals,"goals":goals,"bot":bot,"bots":bots,"memoryPolicy":settings,"memories":memories,"rev":rev,"paused":paused}),
     )
 }
-pub fn draft(db: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
+fn task_options(business: &Db, p: &str, options: &V) -> Result<V> {
+    let priority = options["priority"]
+        .as_i64()
+        .filter(|n| (1..=3).contains(n))
+        .ok_or("草稿优先级无效")?;
+    let parent = &options["parent"];
+    let deps = options["deps"].as_array().ok_or("草稿前置任务无效")?;
+    let mut seen = std::collections::HashSet::new();
+    let mut lookup =
+        business.prepare_cached("select 1 from task where project_id=? and task_id=?")?;
+    for dep in deps {
+        let id = dep.as_str().ok_or("草稿前置任务无效")?;
+        if !seen.insert(id) || !lookup.exists(params![p, id])? {
+            return Err("请重新核对当前项目的前置任务".into());
+        }
+    }
+    if !parent.is_null() && !lookup.exists(params![p, field(options, "parent", 64)?])? {
+        return Err("请重新核对当前项目的父任务".into());
+    }
+    Ok(json!({"priority":priority,"parent":parent,"deps":deps}))
+}
+pub fn draft(db: &Db, business: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
     let mode = field(b, "mode", 48)?;
     if !["task", "note", "goal", "remember"].contains(&mode)
         && mode
@@ -261,7 +282,20 @@ pub fn draft(db: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
     }
     let (text,rev)=db.query_row("select text,revision from draft where project_id=?1 and mode=?2 and owner_id='local' and target_id='board'",params![p,mode],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).optional()?.unwrap_or_default();
     if cmd == "draft" {
-        return Ok(json!({"text":text,"rev":rev}));
+        let mut draft = json!({"text":text,"rev":rev});
+        if mode == "task"
+            && let Some(options) = db
+                .query_row(
+                    "select text from draft where owner_id='local' and project_id=? and mode='task'
+                 and target_id='options' and revision=?",
+                    params![p, rev],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+        {
+            draft["options"] = serde_json::from_str(&options)?;
+        }
+        return Ok(draft);
     }
     if b["rev"] != rev {
         return Err("另一窗口已更改草稿".into());
@@ -273,7 +307,24 @@ pub fn draft(db: &Db, p: &str, cmd: &str, b: &V) -> Result<V> {
     if matches!(mode, "note" | "remember") {
         memory::validate(s)?
     }
-    db.execute("insert into draft values('local',?1,?2,'board',?3,'[]',?4,?5) on conflict do update set text=excluded.text,revision=excluded.revision,updated_at=excluded.updated_at",params![p,mode,s,rev+1,now()])?;
+    let tx = db.unchecked_transaction()?;
+    let time = now();
+    tx.execute("insert into draft values('local',?1,?2,'board',?3,'[]',?4,?5) on conflict do update set text=excluded.text,revision=excluded.revision,updated_at=excluded.updated_at",params![p,mode,s,rev+1,time])?;
+    if mode == "task" {
+        // 正文和选项共用一个修订，旧客户端只保存正文时不能残留之前的关联。
+        tx.execute(
+            "delete from draft where owner_id='local' and project_id=? and mode='task' and target_id='options'",
+            [p],
+        )?;
+        if let Some(options) = b.get("options") {
+            let options = task_options(business, p, options)?;
+            tx.execute(
+                "insert into draft values('local',?,'task','options',?,'[]',?,?)",
+                params![p, options.to_string(), rev + 1, time],
+            )?;
+        }
+    }
+    tx.commit()?;
     Ok(json!({"rev":rev+1}))
 }
 fn optional<'a>(v: &'a V, k: &str) -> Result<&'a str> {
@@ -521,8 +572,19 @@ pub fn command(db: &Db, p: &str, cmd: &str, b: &V, receipt: &str, free: i64) -> 
                     if !db.query_row("select exists(select 1 from proposal join task using(project_id,task_id) where project_id=?1 and proposal_id=?2 and head_rev=expected_rev)",params![p,key],|r|r.get::<_,bool>(0))?{
                         return Err("关联提案过期，请重新核对原卡修订".into());
                     }
-                }else if db.query_row("select exists(select 1 from revision r join proposal q on q.project_id=r.project_id join finding f using(finding_id)
-                join proposal_state s using(proposal_id) where r.project_id=?1 and (f.finding_id=?2 or (f.fingerprint=?2 and f.status='merged')) and s.state='open' and (r.title=s.title or r.goal_id=q.goal_id))",params![p,finding],|r|r.get::<_,bool>(0))?{
+                } else if db.query_row(
+                    // 和发现目标缺口时一样，按当前修订核对主提案及每个归并来源。
+                    "select exists(
+                        select 1 from task t join revision r using(project_id,task_id)
+                        join proposal q using(project_id) join finding f using(project_id,finding_id)
+                        join proposal_state s using(proposal_id)
+                        where t.project_id=?1 and t.head_rev=r.revision
+                        and (f.finding_id=?2 or (f.fingerprint=?2 and f.status='merged'))
+                        and s.state='open' and (r.title=s.title or r.goal_id=q.goal_id)
+                    )",
+                    params![p, finding],
+                    |r| r.get::<_, bool>(0),
+                )? {
                     return Err("已有同名任务或关联任务，请核对原卡".into());
                 }
                 let d = id();
