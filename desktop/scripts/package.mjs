@@ -1,0 +1,160 @@
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
+  readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createIcon } from './icon.mjs'
+
+if (process.platform !== 'darwin') throw new Error('此打包命令需要 macOS')
+const project = fileURLToPath(new URL('..', import.meta.url))
+const backend = resolve(project, '../e0d')
+const electron = join(project, 'node_modules/electron/dist')
+const pkg = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8'))
+const version = readFileSync(join(electron, 'version'), 'utf8').trim()
+if (version !== pkg.devDependencies.electron) throw new Error('Electron 版本与锁定版本不一致')
+const appId = 'local.e0.next'
+const name = pkg.productName
+const release = join(project, 'release')
+mkdirSync(release, {recursive:true})
+const stage = mkdtempSync(join(release, '.package-'))
+const output = join(release, name + '.app')
+const bundle = join(stage, name + '.app')
+const contents = join(bundle, 'Contents')
+const resources = join(contents, 'Resources')
+const frameworks = join(contents, 'Frameworks')
+
+function tool(binary, args, options = {}) {
+  return execFileSync(binary, args, {encoding:'utf8', maxBuffer:32 * 1024 * 1024, ...options})
+}
+
+function readPlist(path) {
+  return JSON.parse(tool('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path]))
+}
+
+function rebrand(dir, oldName, newName, identifier) {
+  const plist = join(dir, 'Info.plist')
+  const info = readPlist(plist)
+  Object.assign(info, {
+    CFBundleDisplayName:newName, CFBundleName:newName,
+    CFBundleExecutable:newName, CFBundleIdentifier:identifier,
+    CFBundleShortVersionString:pkg.version, CFBundleVersion:pkg.version,
+  })
+  if (dir === contents) {
+    info.CFBundleIconFile = 'e0.icns'
+    info.CFBundleDevelopmentRegion = 'zh_CN'
+    delete info.ElectronAsarIntegrity
+    // 未启用媒体采集，这些默认的英文用途声明不属于当前应用。
+    for (const key of Object.keys(info)) if (key.endsWith('UsageDescription')) delete info[key]
+  }
+  tool('/usr/bin/plutil', ['-convert', 'xml1', '-o', plist, '-'], {input:JSON.stringify(info)})
+  tool('/usr/bin/plutil', ['-lint', plist])
+  renameSync(join(dir, 'MacOS', oldName), join(dir, 'MacOS', newName))
+}
+
+function sign(target) {
+  tool('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', target])
+}
+
+// 先签框架中的嵌套可执行文件和动态库，再签框架、辅助应用、宿主及最外层应用。
+function signFrameworks() {
+  for (const entry of readdirSync(frameworks)) {
+    const dir = join(frameworks, entry)
+    if (entry.endsWith('.framework')) {
+      const active = join(dir, 'Versions/Current')
+      for (const sub of ['Libraries', 'Helpers', 'Resources']) {
+        const folder = join(active, sub)
+        if (!existsSync(folder)) continue
+        for (const file of readdirSync(folder)) {
+          const path = join(folder, file)
+          const stat = lstatSync(path)
+          if (stat.isFile() && (file.endsWith('.dylib') || stat.mode & 0o111)) sign(path)
+        }
+      }
+      sign(dir)
+    }
+  }
+  for (const entry of readdirSync(frameworks)) {
+    if (!entry.startsWith('Electron Helper') || !entry.endsWith('.app')) continue
+    const oldName = entry.slice(0, -4)
+    const newName = oldName.replace('Electron', name)
+    const kind = oldName.match(/\((\w+)\)/)?.[1]
+    const original = join(frameworks, entry)
+    rebrand(join(original, 'Contents'), oldName, newName, appId + '.helper' + (kind ? '.' + kind : ''))
+    const helper = join(frameworks, newName + '.app')
+    renameSync(original, helper)
+    sign(helper)
+  }
+}
+
+function compile() {
+  // 从空目录构建，避免把开发时残留文件或正在验收的 dist 带入应用。
+  symlinkSync(join(project, 'src'), join(stage, 'src'))
+  symlinkSync(join(project, 'index.html'), join(stage, 'index.html'))
+  tool(process.execPath, [join(project, 'scripts/build.mjs')], {cwd:stage, stdio:'inherit'})
+  for (const file of ['index.html','main.cjs','preload.cjs','renderer.js','renderer.css']) {
+    if (!lstatSync(join(stage, 'dist', file)).isFile()) throw new Error('缺少桌面资源 ' + file)
+  }
+  // Rust 的错误位置会内嵌源文件名，打包时移除本机用户目录前缀。
+  const flags = ['--remap-path-prefix=' + homedir() + '=.', '--remap-path-prefix=' + backend + '=e0d']
+  const lines = tool('cargo', ['build','--locked','--release','--bin','e0d',
+    '--config','build.rustflags=' + JSON.stringify(flags),'--message-format=json-render-diagnostics'],
+    {cwd:backend, stdio:['ignore','pipe','inherit']})
+  const target = lines.trim().split('\n').map(line => JSON.parse(line))
+    .find(row => row.reason === 'compiler-artifact' && row.target.name === 'e0d' && row.executable)
+  if (!target) throw new Error('没有得到 e0d 正式构建')
+  return target.executable
+}
+
+function assemble(executable) {
+  tool('/usr/bin/ditto', ['--norsrc','--noextattr','--noqtn',join(electron, 'Electron.app'), bundle])
+  rebrand(contents, 'Electron', name, appId)
+  for (const file of ['electron.icns','default_app.asar']) rmSync(join(resources, file))
+  createIcon(project, stage, join(resources, 'e0.icns'))
+  for (const file of ['LICENSE','LICENSES.chromium.html']) copyFileSync(join(electron, file), join(resources,file))
+  const app = join(resources, 'app')
+  mkdirSync(app)
+  writeFileSync(join(app,'package.json'), JSON.stringify({
+    name:pkg.name, productName:name, version:pkg.version, main:pkg.main,
+  }))
+  cpSync(join(stage,'dist'), join(app,'dist'), {recursive:true})
+  copyFileSync(executable, join(resources,'e0d'))
+  signFrameworks()
+  sign(join(resources,'e0d'))
+  sign(bundle)
+}
+
+function verify() {
+  tool('/usr/bin/codesign', ['--verify','--strict','--deep',bundle])
+  tool('/usr/bin/codesign', ['--verify','--strict',join(resources,'e0d')])
+  const info = readPlist(join(contents,'Info.plist'))
+  if (info.CFBundleIdentifier !== appId || info.CFBundleExecutable !== name || !existsSync(join(resources,'app',pkg.main))) {
+    throw new Error('应用入口或身份不一致')
+  }
+  // 仅读取 Electron 的首个 V1 开关。Claude 桥需要 RunAsNode，不在构建时启动应用。
+  const framework = readFileSync(join(frameworks, 'Electron Framework.framework/Electron Framework'))
+  const tag = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX')
+  const pos = framework.indexOf(tag)
+  if (pos < 0 || framework[pos + tag.length] !== 1 || framework[pos + tag.length + 2] !== 49) {
+    throw new Error('Electron 未提供预期的 RunAsNode 支持')
+  }
+}
+
+try {
+  const executable = compile()
+  assemble(executable)
+  verify()
+  if (existsSync(output)) {
+    if (!lstatSync(output).isDirectory() || readPlist(join(output,'Contents/Info.plist')).CFBundleIdentifier !== appId) {
+      throw new Error('目标位置有其他应用，保留原文件')
+    }
+    rmSync(output, {recursive:true})
+  }
+  renameSync(bundle, output)
+  const sha = createHash('sha256').update(readFileSync(join(output,'Contents/Resources/e0d'))).digest('hex')
+  console.log('已构建并核对临时签名', output)
+  console.log('Electron', version, 'e0d SHA-256', sha)
+} finally {
+  rmSync(stage, {recursive:true,force:true})
+}

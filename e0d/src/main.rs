@@ -26,17 +26,28 @@ fn execute() -> Result<()> {
         })
         .context("找不到用户目录")?;
     ensure!(root.is_absolute(), "数据目录必须是绝对路径");
-    let plan = param("--plan").unwrap_or_else(|| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("e0-next.md")
-    });
+    let plan = param("--plan");
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
     match cmd {
+        "import" => {
+            let source = param("--source").context("缺少原型数据目录")?;
+            let owner = Owner::acquire(&root)?;
+            let store = Store::create(&owner.root)?;
+            store.write(|db| e0d::ensemble::init(db, &store.root))?;
+            let report = e0d::migration::import(&store, &source, &plan.context("缺少原方案路径")?)?;
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(())
+        }
         "serve" => {
             let owner = Owner::acquire(&root)?;
             let store = Store::create(&owner.root)?;
+            let plan=match plan {
+                Some(path)=>path,
+                None=>store.read(|db|{
+                    let path:String=db.query_row("SELECT coalesce(json_extract(nullif(imported,''),'$.plan'),'') FROM settings",[],|row|row.get(0))?;
+                    Ok(PathBuf::from(path))
+                })?,
+            };
             let rt = Runtime::new(store, plan)?;
             let server = Server::bind(owner, &rt.store)?;
             let scheduler = rt.clone();

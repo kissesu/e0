@@ -67,3 +67,29 @@
 补充画面有[成员与配置](evidence/workspace/members.png)、[跟进](evidence/workspace/follow.png)、[决策记录](evidence/workspace/decisions.png)、[交付成果](evidence/workspace/artifacts.png)。本次项目没有决策与成果时显示空列表。
 
 从暂存树单独导出后执行 `cargo clippy --all-targets --locked --offline -- -D warnings`、`cargo test --locked --offline --quiet`，54 项通过，2 项订阅测试默认跳过。导出时的桌面套件 14 项通过。随后仅补充测试，在工作树重新执行 `npm run check && npm run build && npm test`，15 项全部通过。新增核对覆盖非阻塞想法卡、从其他对话搜索回执号、起点原话时间、提议授权的来源定位、暂停原因送达成员、暂停期间处理原提议。选择引用只带入依据，不打断在途任务。直接回复该项工作或选“一起处理”才使它重新判断。
+
+### 6　导入与安装
+
+| 核对点 | 命令和实际输出摘要 |
+|---|---|
+| 导入分支 | `cd e0d && cargo test --test migration --locked --offline --quiet`，7 项通过，覆盖原型持锁、WAL 一致性、未决动作、过期关注、配置和失败回滚。独立脚本核对 6 套临时源成功，逐项改坏 9 张表及配置共 10 次均拒绝 |
+| 打包 | `cd desktop && npm run package` 生成 macOS arm64 自签名应用。`codesign --verify --strict --deep` 通过，首装 e0d 构建摘要以 `7d417d1413d638d2` 开头。用精简 PATH 的安装包服务在独立目录发“进展”，两条消息、协调者答复、任务已完成 |
+| 切换 | `pgrep -f '^[.]venv/bin/python -B personal/server[.]py$'` 与 `lsof -a -p 87379 -d cwd,1 -Fn` 核对本项目及原日志。7 项收件全部完成，发 SIGTERM 正常退出，确认旧锁不再持有。正式目录原先不存在 |
+| 备份与导入 | 应用包的 `Contents/Resources/e0d import --source "$src" --data "$dst" --plan "$PWD/e0-next.md"` 经 SQLite backup 取得一致副本。输出 verified 为真，队列和未知各 0，复用会话数 0，临时副本清除 |
+| 逐项复核 | `node --no-warnings desktop/scripts/verify-import.mjs "$src" "$dst"` 在首次启动前、清除旧数据前各成功一次。inbox 7，messages 10，inference 与 settings 各 1，media、notes、runs、timers、watch 各 0。5 项历史对话请求，暂停为否。8 份配置的能力段按工具更新，群角色仅替换指定原句。原库没有附件、偏好、提醒时间和关注基线可作非空真实样本，相关验收依据是隔离库 |
+| 从访达启动 | 将已核对的包移动到 `~/Applications/e0 Next.app`，执行 `/usr/bin/open "$HOME/Applications/e0 Next.app"`。系统注册的标识为 local.e0.next。核对真实安装窗口的可访问性树及本机 RPC，7 位成员、10 条原始消息、输入框和附件入口均在。原设置 gpt-6.3-astra 和 ultra 在登录目录中可用。在独立目录完成真实问答，未向个人历史插入验收消息 |
+| 原型退役 | 对账后用 Node 文件系统接口仅删除根目录下 personal、.venv、原型数据目录和 /tmp/e0fix/server.log。四处路径均不存在，进程查询为 0。未设置自启动 |
+
+以上命令中，`src="$HOME/Library/Application Support/e0-next-personal"`，`dst="$HOME/Library/Application Support/e0-next"`。旧路径已退役，不再需要重复运行导入命令。
+
+#### 第一步按行核对
+
+| 架构验收项 | 证据与适用范围 |
+|---|---|
+| 人类介入 | 第 3、5 项。真实后台下的替身延迟、独立新消息、图文纠正、停止、旧答复和旧工具失效 |
+| 成员与配置 | 第 3、5、6 项。实际窗口并发冲突、按版本保留旧任务与本人配置、个人原稿迁移 |
+| 成员上下文 | 第 2、3、5 项。隔离、重启、压缩取回、原生删除、停用清理及回执保留分别验证 |
+| 思考与工具 | 登录后的真实目录返回 7 档，低档实际执行，全部档位的参数及工具无裁剪由协议替身逐项核对 |
+| 持续跟进 | 第 1、5、6 项。真实前台关闭，休眠按跨期模拟。个人原库为空的分支用隔离库验证 |
+| 故障恢复 | 第 1、5 项。事务边界和代理进程故障分别测，已发送未确认的操作保留未知 |
+| 资源释放 | 第 2 至 5 项。真实 Git 工作树、草稿、会话清理。临时群在第三步核对 |
