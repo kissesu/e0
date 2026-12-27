@@ -32,9 +32,21 @@ fn default_text(db: &Connection, group: &str, member: &str) -> Result<String> {
             "人类可以随时加入。按原始要求和已有授权推进，只有改变目标或扩大授权时才等待人类决定。及时指出未知、纠正误判，在原条件下复测。",
         ),
         "" => (
-            format!("{name}是项目内的协作群。"),
+            {
+                let mission: String =
+                    db.query_row("SELECT mission FROM groups WHERE id=?", [group], |r| {
+                        r.get(0)
+                    })?;
+                let brief = mission.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("{name}是项目内的协作群。使命是{brief}")
+            },
             "围绕群的使命与其他团队交换证据和结果。",
             "在项目授权内工作，通过核心群联系需要人类决定的事项。",
+        ),
+        "co" if group != CORE => (
+            "我是项目群协调者，负责接手和分配本群的工作。".into(),
+            "根据任务、成果要求与实际证据组织成员，沿委派编号回传进展、阻塞和结果。",
+            "核对项目目标与本群工作范围。需要人类决定的事项由核心群办理。",
         ),
         "co" => (
             "我是协调者，负责接收本群的工作。".into(),
@@ -63,7 +75,7 @@ fn default_text(db: &Connection, group: &str, member: &str) -> Result<String> {
         ),
         _ => bail!("未知的成员角色"),
     };
-    let abilities = catalog::capabilities(group, &role);
+    let abilities = catalog::capabilities(db, group, &role)?;
     Ok(format!(
         "# {name}\n\n## 角色\n\n{identity}\n\n## 能力\n\n{abilities}\n\n## 职责\n\n{duties}\n\n## 规范\n\n{rules}\n"
     ))
@@ -160,7 +172,6 @@ pub(super) fn ensure_default(
     let p = path(root, group, member)?;
     if p.symlink_metadata().is_ok() {
         if group == CORE
-            && !member.is_empty()
             && let Ok(Some(text)) = read_file(&p)
             && verify(&text).is_ok()
         {
@@ -176,13 +187,44 @@ pub(super) fn ensure_default(
     Ok(())
 }
 
+fn signed(db: &Connection, group: &str, member: &str) -> Result<Option<String>> {
+    Ok(db.query_row("SELECT json_extract(data,'$.rev') FROM events
+        WHERE group_id=? AND kind='config.saved' AND json_extract(data,'$.member_id')=? ORDER BY seq DESC LIMIT 1",
+        params![group,member], |r|r.get(0)).optional()?)
+}
+
+pub(super) fn establish(
+    db: &Connection,
+    root: &Path,
+    a: &Actor,
+    group: &str,
+    member: &str,
+) -> Result<()> {
+    ensure_default(db, root, group, member)?;
+    if group != CORE {
+        let text = read_file(&path(root, group, member)?)?.context("新增配置缺失")?;
+        ensure!(
+            text == default_text(db, group, member)?,
+            "新配置与群定义不一致"
+        );
+        let rev = remember(db, &text)?;
+        a.record(
+            db,
+            "config.saved",
+            json!({"group_id":group,"member_id":member,"rev":rev,"by":a.member,"generated":true}),
+        )?;
+    }
+    Ok(())
+}
+
 // 更新能力时只动旧版自动生成的行。人工修改、其他三段和已冻结的任务均保留原文。
 fn refresh_abilities(db: &Connection, root: &Path, member: &str, text: &str) -> Result<()> {
-    const RETIRED: [&str; 4] = [
+    const RETIRED: [&str; 5] = [
         "- 为目标范围内的新发现另开可独立推进的下游任务。说明期望结果与理由。",
         "- 提交完成声明和可核对依据，自动送交检查。文件成果同时提供相对路径与名称。",
         "- 指出影响当前结论的反例，请原成员按证据继续处理。",
         "- 按当前被复核的候选提交独立复测记录，标明支持、矛盾或未知。",
+        "- 把本项工作交给本群研究者或工程师。说明预期结果与依据。由接手者直接答复，你无需复述。",
     ];
     let section = |heading: &str| {
         text.split_inclusive('\n')
@@ -193,13 +235,21 @@ fn refresh_abilities(db: &Connection, root: &Path, member: &str, text: &str) -> 
     let start = section("## 能力");
     let end = section("## 职责");
     let lines = &text[start..end];
-    if !lines.lines().any(|line| RETIRED.contains(&line.trim())) {
+    let role: String = if member.is_empty() {
+        String::new()
+    } else {
+        db.query_row("SELECT role FROM members WHERE id=?", [member], |r| {
+            r.get(0)
+        })?
+    };
+    let generated = catalog::capabilities(db, CORE, &role)?;
+    if !lines.lines().any(|line| RETIRED.contains(&line.trim()))
+        && generated
+            .lines()
+            .all(|line| lines.lines().any(|old| old.trim() == line))
+    {
         return Ok(());
     }
-    let role: String = db.query_row("SELECT role FROM members WHERE id=?", [member], |r| {
-        r.get(0)
-    })?;
-    let generated = catalog::capabilities(CORE, &role);
     let mut updated = text[..start].to_owned();
     let mut inserted = false;
     for line in lines.split_inclusive('\n') {
@@ -236,8 +286,12 @@ fn core_member(db: &Connection, member: &str) -> Result<()> {
 
 pub fn read_config(db: &Connection, root: &Path, member: &str) -> Result<Value> {
     core_member(db, member)?;
-    let default = default_text(db, CORE, member)?;
-    let file = path(root, CORE, member)?;
+    read(db, root, CORE, member)
+}
+
+fn read(db: &Connection, root: &Path, group: &str, member: &str) -> Result<Value> {
+    let default = default_text(db, group, member)?;
+    let file = path(root, group, member)?;
     let (text, error) = match read_file(&file) {
         Ok(Some(t)) => {
             let issue = verify(&t).err().map(|e| e.to_string());
@@ -252,12 +306,19 @@ pub fn read_config(db: &Connection, root: &Path, member: &str) -> Result<Value> 
     };
     let rev = remember(db, &text)?;
     let mut data = json!({"member_id":member,"text":text,"rev":rev,"default_text":default});
+    if group != CORE
+        && let Some(active) = signed(db, group, member)?
+        && active != rev
+    {
+        data["signed_rev"] = active.into();
+        data["error"] = "外部改稿尚未经创建团队署名，工作仍沿用已署名的版本。".into();
+    }
     if let Some(s) = error {
         data["error"] = s.into();
     }
     if let Some((draft,saved,base))=db.query_row(
-        "SELECT id,text,base_rev FROM config_drafts WHERE group_id='core' AND member_id=? ORDER BY rowid DESC LIMIT 1",
-        [member],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()? {
+        "SELECT id,text,base_rev FROM config_drafts WHERE group_id=? AND member_id=? ORDER BY rowid DESC LIMIT 1",
+        params![group,member],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()? {
         data["draft_id"]=draft.into();
         data["draft"]=saved.into();
         data["base_rev"]=base.into();
@@ -296,8 +357,82 @@ fn persist_config(
     draft_id: &str,
 ) -> Result<Value> {
     core_member(db, member)?;
+    save(
+        db,
+        root,
+        &Target {
+            group: CORE,
+            member,
+            author,
+            actor: None,
+        },
+        rev,
+        text,
+        draft_id,
+    )
+}
+
+struct Target<'a> {
+    group: &'a str,
+    member: &'a str,
+    author: &'a str,
+    actor: Option<&'a Actor>,
+}
+
+pub(super) fn team_config(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
+    let group = field(args, "group");
+    let member = field(args, "member");
+    let Some(text) = args["text"].as_str() else {
+        return read(db, root, group, member);
+    };
+    let rev = args["rev"].as_str().context("请先读取当前配置修订")?;
     verify(text)?;
-    let file = path(root, CORE, member)?;
+    // 角色、职责与规范由创建者署名。可用能力始终从实际角色生成。
+    let offset = |heading: &str| {
+        text.split_inclusive('\n')
+            .take_while(|l| l.trim() != heading)
+            .map(str::len)
+            .sum::<usize>()
+    };
+    let mut body = text.to_owned();
+    let generated = default_text(db, group, member)?;
+    let abilities = generated
+        .split_once("## 能力")
+        .context("缺少能力")?
+        .1
+        .split_once("## 职责")
+        .context("缺少职责")?
+        .0;
+    body.replace_range(
+        offset("## 能力")..offset("## 职责"),
+        &format!("## 能力{abilities}"),
+    );
+    save(
+        db,
+        root,
+        &Target {
+            group,
+            member,
+            author: &a.member,
+            actor: Some(a),
+        },
+        rev,
+        &body,
+        field(args, "draft_id"),
+    )
+}
+
+fn save(
+    db: &Connection,
+    root: &Path,
+    target: &Target<'_>,
+    rev: &str,
+    text: &str,
+    draft_id: &str,
+) -> Result<Value> {
+    let (group, member, author) = (target.group, target.member, target.author);
+    verify(text)?;
+    let file = path(root, group, member)?;
     let mut tmp = NamedTempFile::new_in(file.parent().context("缺少配置目录")?)?;
     tmp.write_all(text.as_bytes())?;
     tmp.as_file().sync_all()?;
@@ -307,29 +442,31 @@ fn persist_config(
     // 人工合并后文字和修订都会改变。只替换本次处理的草稿，保留其他窗口的并发输入。
     if !draft_id.is_empty() {
         db.execute(
-            "DELETE FROM config_drafts WHERE group_id='core' AND member_id=? AND id=?",
-            params![member, draft_id],
+            "DELETE FROM config_drafts WHERE group_id=? AND member_id=? AND id=?",
+            params![group, member, draft_id],
         )?;
     }
     if current != rev {
-        db.execute("INSERT INTO config_drafts(id,group_id,member_id,base_rev,actual_rev,text,created_at) VALUES(?,'core',?,?,?,?,?)",
-            params![id("draft"),member,rev,current,text,now()])?;
-        let mut data = read_config(db, root, member)?;
+        db.execute("INSERT INTO config_drafts(id,group_id,member_id,base_rev,actual_rev,text,created_at) VALUES(?,?,?,?,?,?,?)",
+            params![id("draft"),group,member,rev,current,text,now()])?;
+        let mut data = read(db, root, group, member)?;
         data["conflict"] = true.into();
         return Ok(data);
     }
     let new_rev = remember(db, text)?;
-    if current != new_rev {
-        event(
-            db,
-            "config.saved",
-            "",
-            member,
-            json!({"member_id":member,"previous":current,"rev":new_rev,"by":author}),
-        )?;
+    if current != new_rev
+        || (group != CORE && signed(db, group, member)?.as_deref() != Some(&new_rev))
+    {
+        let data = json!({"group_id":group,"member_id":member,"previous":current,"rev":new_rev,"by":author});
+        if let Some(actor) = target.actor {
+            actor.record(db, "config.saved", data)?;
+            db.execute("UPDATE groups SET rev=rev+1 WHERE id=?", [group])?;
+        } else {
+            event(db, "config.saved", "", member, data)?;
+        }
         tmp.persist(&file)?;
     }
-    read_config(db, root, member)
+    read(db, root, group, member)
 }
 
 pub fn migrate_config(db: &Connection, root: &Path, member: &str, old: &str) -> Result<()> {
@@ -417,16 +554,24 @@ fn lock_one(
     group: &str,
     member: &str,
 ) -> Result<Value> {
-    let raw = path(root, group, member)
-        .and_then(|p| read_file(&p))
-        .and_then(|v| v.context("缺少配置文件"))
-        .and_then(|s| {
-            verify(&s)?;
-            Ok(s)
-        });
-    let (rev, error) = match raw {
-        Ok(text) => (remember(db, &text)?, String::new()),
-        Err(e) => (String::new(), e.to_string()),
+    // 核心群允许人类直接编辑文件。项目群只执行创建团队经宿主签发的修订。
+    let (rev, error) = if group == CORE {
+        let raw = path(root, group, member)
+            .and_then(|p| read_file(&p))
+            .and_then(|v| v.context("缺少配置文件"))
+            .and_then(|s| {
+                verify(&s)?;
+                Ok(s)
+            });
+        match raw {
+            Ok(text) => (remember(db, &text)?, String::new()),
+            Err(e) => (String::new(), e.to_string()),
+        }
+    } else {
+        (
+            signed(db, group, member)?.context("缺少创建团队的配置修订")?,
+            String::new(),
+        )
     };
     db.execute("INSERT OR IGNORE INTO config_snapshots(snapshot,group_id,member_id,rev,error) VALUES(?,?,?,?,?)",params![snapshot,group,member,rev,error])?;
     Ok(json!({"member_id":member,"rev":rev,"error":error}))

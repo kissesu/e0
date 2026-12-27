@@ -162,7 +162,8 @@ fn copy_batch(db: &Connection, after: i64, end: i64) -> Result<()> {
     let count=db.execute("INSERT INTO timeline
       SELECT seq,id,at,kind,project_id,flow_id,task_id,group_id,member_id,action_id,attempt_id,
         CASE
-          WHEN kind IN ('member.added','member.state','group.created','group.released','group.merged','group.handoff','group.reorganized') THEN '组织'
+          WHEN kind IN ('member.added','member.state','group.created','group.prepared','group.released','group.retained','group.delivered','group.closing',
+          'group.releasing','group.io_failed','group.merged','group.handoff','group.reorganized','task.delegated','task.accepted','task.handoff','task.transferred','task.returned') THEN '组织'
           WHEN kind IN ('task.created','plan.submitted','project.created','project.understood','decision.requested','decision.resolved','human.requested','task.reopened') OR kind LIKE 'project.%' THEN '计划'
           WHEN kind LIKE 'capability.%' THEN '能力'
           WHEN kind IN ('result.correction','repair.submitted','correction.propagated','correction.verified','basis.invalidated','verification.unavailable')

@@ -28,8 +28,8 @@ fn projects(db: &Connection) -> Result<Vec<Value>> {
         db,
         "WITH work AS (
             SELECT project_id, max(updated_at) AS updated_at,
-                   min(updated_at) FILTER (WHERE state='waiting') AS waiting_since,
-                   min(resume_at) FILTER (WHERE state='waiting') AS resume_at,
+                   min(updated_at) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') AS waiting_since,
+                   min(resume_at) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') AS resume_at,
                    count(*) FILTER (WHERE state IN ('queued','running','claimed')) AS live,
                    count(*) FILTER (WHERE progress='复核中' AND state='running') AS reviewing
             FROM tasks WHERE project_id<>'' GROUP BY project_id
@@ -46,7 +46,7 @@ fn projects(db: &Connection) -> Result<Vec<Value>> {
                  ELSE '未知' END AS status,
                w.waiting_since,w.resume_at,
                coalesce((SELECT substr(progress,1,180) FROM tasks
-                 WHERE project_id=p.id AND progress<>'' AND updated_at>=p.updated_at
+                 WHERE project_id=p.id AND public=0 AND progress<>'' AND updated_at>=p.updated_at
                  ORDER BY updated_at DESC,rowid DESC LIMIT 1),substr(p.progress,1,180)) AS progress,
                (SELECT count(*) FROM groups g
                  WHERE (g.id='core' OR g.project_id=p.id) AND g.status<>'released') AS group_count,
@@ -78,11 +78,12 @@ fn tasks(db: &Connection) -> Result<Vec<Value>> {
               WHEN 'running' THEN CASE
                 WHEN t.progress='已接手' THEN '已接手'
                 WHEN a.role IN ('ch','ve') THEN '复核中' ELSE '执行中' END
-              WHEN 'waiting' THEN '等待资源' WHEN 'stopped' THEN '已取消'
+              WHEN 'waiting' THEN CASE WHEN t.progress='等待委派结果' THEN '执行中' ELSE '等待资源' END WHEN 'stopped' THEN '已取消'
               WHEN 'done' THEN '已完成' WHEN 'failed' THEN '确认失败'
               ELSE '结果未知' END AS status
          FROM tasks t LEFT JOIN messages m ON m.id=t.source AND m.group_id='core'
            LEFT JOIN members a ON a.id=t.member_id
+         WHERE t.group_id='core' AND t.public=0 AND t.origin NOT IN ('group','board')
          ORDER BY t.updated_at DESC,t.rowid DESC", [])
 }
 
@@ -536,7 +537,10 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     }
     let handoffs=query(db,
         "SELECT h.id,h.task_id,h.project_id,h.sender,h.recipient,substr(h.text,1,300) AS text,h.created_at
-         FROM handoffs h JOIN tasks t ON t.id=h.task_id WHERE t.group_id='core'
+         FROM handoffs h JOIN tasks t ON t.id=h.task_id
+         JOIN members s ON s.id=h.sender AND s.group_id='core'
+         JOIN members r ON r.id=h.recipient AND r.group_id='core'
+         WHERE t.group_id='core' AND t.origin NOT IN ('group','board')
          ORDER BY h.created_at DESC,h.rowid DESC LIMIT 60",[])?;
     let mut view = json!({
       "dataset":s["dataset"],"cursor":s["cursor"],"project_id":project,

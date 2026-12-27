@@ -11,6 +11,7 @@ use std::{
 mod index;
 mod network;
 mod proof;
+mod social;
 mod tasks;
 mod timeline;
 
@@ -42,6 +43,9 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
     snapshot(store, input, |db, head| {
         let data = match required(input, "kind")? {
             "network" => network::read(db, input)?,
+            "group" => social::group(db, input)?,
+            "edge" => social::edge(db, input)?,
+            "board" => social::board(db, input)?,
             "events" => timeline::events(db, input)?,
             "tasks" => tasks::read(db, input)?,
             "detail" => timeline::detail(db, input)?,

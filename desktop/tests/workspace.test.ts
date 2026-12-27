@@ -12,7 +12,7 @@ function button(page: Page | Locator, name: string) {
   return page.getByRole('button', { name, exact: true })
 }
 
-async function launch(t: TestContext) {
+async function launch(t: TestContext, fixture = 'workspace.cjs') {
   const scratch = await mkdtemp('/tmp/e0-workspace-')
   const root = join(scratch, 'data')
   const account = join(scratch, 'empty-account')
@@ -43,7 +43,7 @@ async function launch(t: TestContext) {
     HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,
     E0_CODEX_BIN: resolve('../e0d/tests/fixtures/codex.cjs'),
     E0_CLAUDE_BRIDGE: resolve('../e0d/tests/fixtures/claude.cjs'), E0_CLAUDE_LOG: claude,
-    E0_FIXTURE_MODULE: resolve('tests/fixtures/workspace.cjs'), E0_FIXTURE_LOG: transcript,
+    E0_FIXTURE_MODULE: resolve('tests/fixtures', fixture), E0_FIXTURE_LOG: transcript,
   } })
   const page = await app.firstWindow()
   page.setDefaultTimeout(9_000)
@@ -391,6 +391,22 @@ test('Electron 选择 Claude 后使用该模型与档位执行，原生默认和
   assert.notEqual(after.messages.at(-1)?.text, 'Claude 已接手')
 })
 
+// 从主进程创建的独立讨论视图读取，不向监控页面注入任何工作区接口。
+function discussionSurface(app: ElectronApplication) {
+  return async (script:string): Promise<unknown> => app.evaluate(async ({webContents},script)=>{
+    for(const wc of webContents.getAllWebContents()){
+      if(wc.isDestroyed())continue
+      try {
+        if(await wc.executeJavaScript('Boolean(window.discussion && document.querySelector(".f1-ta"))'))
+          return await wc.executeJavaScript(script)
+      } catch(e) {
+        if(!wc.isDestroyed()) throw e
+      }
+    }
+    return null
+  },script)
+}
+
 test('监控只读、标注隔离、真实断线补读与工作区讨论弹层', {timeout:100_000}, async t => {
   const {app,page,chat,root,service,transcript,send,settled,errors} = await launch(t)
   const buttonNames = (p: Page) => p.evaluate(() => ({
@@ -477,19 +493,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   await monitor.locator('.monitor-app[data-cursor="'+recovered+'"]').waitFor()
   assert.equal((await monitor.evaluate(()=>window.monitor.query({kind:'network'}))).cursor,recovered)
 
-  // 从窗口读取经主进程创建的独立讨论视图。测试不向监控页面注入任何工作区接口。
-  const view = async (script:string): Promise<unknown> => app.evaluate(async ({webContents},script)=>{
-    for(const wc of webContents.getAllWebContents()){
-      if(wc.isDestroyed())continue
-      try {
-        if(await wc.executeJavaScript('Boolean(window.discussion && document.querySelector(".f1-ta"))'))
-          return await wc.executeJavaScript(script)
-      } catch(e) {
-        if(!wc.isDestroyed()) throw e
-      }
-    }
-    return null
-  },script)
+  const view = discussionSurface(app)
   const open=async()=>{
     await monitor.evaluate(({project_id,source})=>window.monitor.toCore({
       project_id,discuss:true,references:[source.task_id,source.receipt],
@@ -537,4 +541,116 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   assert(!JSON.stringify(v).includes(note.text))
   await monitor.close()
   assert.equal(await chat.inputValue(),'继续编辑内容')
+})
+
+test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入人类对话', {timeout:90_000}, async t => {
+  const {app,page,side,read,send,service,settled,transcript,errors} = await launch(t, 'social.cjs')
+  const inBackground = () => app.evaluate(({BrowserWindow}) =>
+    BrowserWindow.getAllWindows().every(w => w.isVisible() && !w.isFocused()))
+  assert.ok(await inBackground())
+  await send('持续整理复核材料')
+  const original = await settled('', v => v.projects.length === 1 && v.messages.some(m => m.text === '已建立材料复核项目'))
+  const project_id = original.projects[0].id
+  const status = () => service.request<{cursor:number; running:number; queued:number}>('status')
+  for (let i=0; i<160; ++i) {
+    const row = await status()
+    if (!row.running && !row.queued) {
+      await delay(160)
+      const next = await status()
+      if (!next.running && !next.queued && next.cursor === row.cursor) break
+    }
+    await delay(80)
+  }
+  const stable = await status()
+  assert.equal(stable.running + stable.queued,0)
+  const before = await read(project_id)
+  const project = before.projects.find(p => p.id === project_id)!
+  assert.equal(project.group_count,2)
+  assert.ok(project.member_count > 7)
+  assert.deepEqual((await read()).messages.map(m => m.text), ['持续整理复核材料','已建立材料复核项目'])
+  assert.deepEqual(before.messages,[])
+  const journal = await readFile(transcript, 'utf8')
+  assert.doesNotMatch(journal, /"success":false/)
+  assert.ok(journal.includes('收到项目消息板通知') && journal.includes('内部核对已接收'))
+  await button(side, '全部项目').click()
+  const open = app.waitForEvent('window')
+  await button(page, project.group_count + ' 群 · ' + project.member_count + ' 人').click()
+  const monitor = await open
+  monitor.setDefaultTimeout(12_000)
+  monitor.on('pageerror', err => errors.push(err.message))
+  await monitor.locator('.o2 .gx').filter({hasText:'材料调查群'}).waitFor()
+  assert.ok(await inBackground())
+  const graph = await monitor.evaluate(project_id => window.monitor.query({kind:'network',project_id}),project_id)
+  const team = graph.groups.find(g => g.name === '材料调查群')!
+  assert.ok(team.id && graph.groups.filter(g => g.id === 'core').length === 1)
+  assert.equal(team.member_count + graph.groups.find(g => g.id === 'core')!.member_count,project.member_count)
+  assert.equal(await monitor.locator('.gx-m li').count(),team.member_count)
+  const link = graph.edges.find(e => e.source === team.id || e.target === team.id)!
+  assert.deepEqual([link.source,link.target].sort(),[team.id,'core'].sort())
+  assert.equal(link.count,3)
+  const {source,target} = link
+  await monitor.locator('.elab[data-source="'+source+'"][data-target="'+target+'"]').click()
+  const edge = await monitor.evaluate(p => window.monitor.query({kind:'edge',...p}),{source,target,project_id})
+  assert.equal(edge.messages.length,3)
+  const first = edge.messages.find(m => m.text === '仅交给项目群的核对请求')!
+  const reply = edge.messages.find(m => m.reply_to === first.id)!
+  assert.equal(reply.source,team.id)
+  assert.equal(reply.text,'内部核对已接收')
+  await monitor.locator('.eml .lnk').filter({hasText:'回复'}).click()
+  await monitor.locator('.eml .highlight').filter({hasText:first.text}).waitFor()
+  await monitor.locator('.eml .lnk').filter({hasText:'帖子'}).click()
+  const detail = monitor.locator('.post-detail')
+  await detail.getByText('内部原件标记为静态记录',{exact:true}).waitFor()
+  const post = edge.messages.find(m => m.post_id)!.post_id!
+  const thread = await monitor.evaluate(p => window.monitor.query({kind:'board',...p}),{project_id,post_id:post})
+  assert.deepEqual(thread.post?.audience?.toSorted(),[team.id,'core'].sort(),'可见范围包含原作者与定向接收群')
+  assert.equal(thread.reads?.length,1)
+  assert.equal(thread.reads![0].group_id,team.id)
+  await detail.locator('.tabs button').filter({hasText:'读取'}).click()
+  await detail.locator('.post-actions').getByText('已读取').waitFor()
+  assert.equal((await status()).cursor,stable.cursor)
+  assert.equal(await readFile(transcript,'utf8'),journal,'人类查看原帖不产生模型回合')
+  const surface = discussionSurface(app)
+  async function discuss(id: string, text: string) {
+    await button(monitor,'与核心团队讨论').click()
+    let refs: unknown
+    for (let i=0; i<80; ++i) {
+      refs = await surface('Array.from(document.querySelectorAll(".pop-ref .id"),n=>n.title)')
+      if (Array.isArray(refs) && refs.length) break
+      await delay(70)
+    }
+    assert.deepEqual(refs,[id])
+    assert.equal(await surface('document.querySelector(".f1-ta").value'),'')
+    assert.ok(await inBackground())
+    await surface(`(() => {
+      const field = document.querySelector('.f1-ta')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)})
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    })()`)
+    await surface('document.querySelector(".pop-f button.pri").click()')
+  }
+  await discuss(post,'请说明本次引用')
+  const after = await settled(project_id,v => v.messages.some(m => m.text === '已收到讨论引用'))
+  assert.deepEqual(after.messages.map(m => m.text), ['请说明本次引用','已收到讨论引用'])
+  assert.deepEqual(after.messages[0].references,[post])
+  await button(monitor,'群与连线').click()
+  await monitor.locator('.eml .edge-message').filter({hasText:reply.text}).click()
+  await discuss(reply.id,'请核实这条回复')
+  const last = await settled(project_id,v => v.messages.some(m => m.text === '已核对回复编号'))
+  assert.deepEqual(last.messages.map(m => m.text), ['请说明本次引用','已收到讨论引用','请核实这条回复','已核对回复编号'])
+  assert.deepEqual(last.messages[2].references,[reply.id])
+  const log = (await readFile(transcript,'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  const prompts = log.filter(r => r.method === 'turn/start').map(r => r.params.input[0].text) as string[]
+  for (const [text,id] of [['请说明本次引用',post], ['请核实这条回复',reply.id]]) {
+    const prompt = prompts.find(s => s.endsWith('\n本次输入\n' + text))
+    assert.ok(prompt && prompt.includes(id))
+    assert.doesNotMatch(prompt, /内部原件标记|内部核对已接收|仅交给项目群的核对请求/)
+  }
+  assert.equal((await monitor.evaluate(p => window.monitor.query({kind:'board',...p}),
+    {project_id,post_id:post})).reads?.length,1)
+  await monitor.close()
+  await page.locator('.pn').filter({hasText:'材料复核'}).click()
+  await page.locator('.msg-ref .id').filter({hasText:post}).waitFor()
+  await page.locator('.msg-ref .id').filter({hasText:reply.id}).waitFor()
+  assert.doesNotMatch(await page.locator('.cv').innerText(), /内部原件|内部回信|内部核对/)
 })

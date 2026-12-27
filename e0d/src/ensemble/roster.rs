@@ -12,6 +12,7 @@ const SEED: [(&str, &str, &str, &str); 7] = [
 
 pub fn init(db: &Connection, root: &Path) -> Result<()> {
     db.execute_batch(include_str!("schema.sql"))?;
+    board::init(db)?;
     let workspace = root.join("work").join(CORE);
     std::fs::create_dir_all(&workspace)?;
     let created=db.execute(
@@ -42,6 +43,22 @@ pub fn init(db: &Connection, root: &Path) -> Result<()> {
         db.prepare("SELECT id FROM members WHERE group_id='core' AND status!='disabled'")?;
     for m in stmt.query_map([], |r| r.get::<_, String>(0))? {
         config::ensure_default(db, root, CORE, &m?)?;
+    }
+    Ok(())
+}
+
+pub(super) fn seed_group(db: &Connection, root: &Path, group: &str, a: &Actor) -> Result<()> {
+    config::establish(db, root, a, group, "")?;
+    for (key, role, name, checks) in SEED {
+        let member = format!("{group}-{key}");
+        let checks = if checks.is_empty() {
+            String::new()
+        } else {
+            format!("{group}-{checks}")
+        };
+        insert(db, group, &member, role, name, &checks)?;
+        config::establish(db, root, a, group, &member)?;
+        a.record(db,"member.added",json!({"group_id":group,"id":member,"name":name,"role":role,"checks":checks,"by":a.member}))?;
     }
     Ok(())
 }
@@ -96,7 +113,7 @@ fn create(
         "成员名称只能包含单行文字"
     );
     insert(db, &a.group, &member, role, name, checks)?;
-    config::ensure_default(db, root, &a.group, &member)?;
+    config::establish(db, root, a, &a.group, &member)?;
     config::capture_created(db, root, a, &member)?;
     a.record(
         db,

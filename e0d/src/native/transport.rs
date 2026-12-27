@@ -1,5 +1,5 @@
 //! 每个活动回合使用独立的 stdio 通道。只向拥有该回合的进程发中断。
-use super::home::Home;
+use super::{Client, home::Home};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +8,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
@@ -40,8 +40,7 @@ fn locate() -> Result<PathBuf> {
 }
 
 pub(super) struct Server {
-    child: Child,
-    input: Option<ChildStdin>,
+    client: Client,
     output: Receiver<Result<Value>>,
     backlog: VecDeque<Value>,
     id: u64,
@@ -103,9 +102,8 @@ impl Server {
         }
         // 不让项目里的相对路径影响客户端发现、认证或目录读取。
         cmd.current_dir("/");
-        let mut child = cmd.spawn().context("无法启动 Codex App Server")?;
-        let input = child.stdin.take();
-        let pipe = child.stdout.take().context("无法读取 Codex 输出")?;
+        let (client, pipe) =
+            Client::spawn(&mut cmd, root, "codex").context("无法启动 Codex App Server")?;
         let (tx, rx) = mpsc::sync_channel(64);
         thread::spawn(move || {
             for line in BufReader::new(pipe).lines() {
@@ -119,8 +117,7 @@ impl Server {
             }
         });
         let mut this = Self {
-            child,
-            input,
+            client,
             output: rx,
             backlog: VecDeque::new(),
             id: 0,
@@ -132,7 +129,7 @@ impl Server {
     }
 
     pub fn send(&mut self, payload: Value) -> Result<()> {
-        let input = self.input.as_mut().context("Codex 通道已关闭")?;
+        let input = self.client.input.as_mut().context("Codex 通道已关闭")?;
         serde_json::to_writer(&mut *input, &payload)?;
         input.write_all(b"\n")?;
         input.flush()?;
@@ -210,13 +207,8 @@ impl Server {
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        drop(self.input.take());
-        reap(&mut self.child);
-    }
-}
-pub(crate) fn reap(child: &mut Child) {
+#[cfg(not(target_os = "macos"))]
+pub(super) fn reap(child: &mut std::process::Child) {
     let group = child.id() as libc::pid_t;
     // 等官方客户端落盘。组长退出时保留其进程号，直到同组的工具也已收到清理信号。
     // 直接 try_wait 会回收组长，导致遗漏后代或误伤复用该进程号的其他任务。

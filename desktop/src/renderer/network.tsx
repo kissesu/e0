@@ -130,7 +130,7 @@ function Graph({ project, group, from, to, network, setVisibleGroups }: {
   const { location, go, report, disconnected } = useObserver()
   const ref = useRef<HTMLCanvasElement>(null)
   const renderer = useRef<ReturnType<typeof graphRenderer> | undefined>(undefined)
-  const drag = useRef<{ x: number; y: number; prev: Camera } | undefined>(undefined)
+  const drag = useRef<{ x: number; y: number; prev: Camera; moved: boolean } | undefined>(undefined)
   const [size, setSize] = useState<Size>({ width: 0, height: 0 })
   const [camera, setCamera] = useState(home)
   const [restores, setRestores] = useState(0)
@@ -216,9 +216,13 @@ function Graph({ project, group, from, to, network, setVisibleGroups }: {
     setTip(undefined)
     if (!item) return
     if ('frame' in item) {
-      const p = item.frame.project
-      if (project === p.id) go({ page: 'tasks', project_id: p.id, from, to })
-      else go({ page: 'network', project_id: p.id })
+      go({ page: 'groups', project_id: item.frame.project.id, from, to })
+    } else if ('point' in item && item.point.group && (item.point.id !== 'core' || input.groups.length > 1)) {
+      go({ page: 'groups', project_id: item.point.group.project_id || project, group_id: item.point.id, from, to })
+    } else if ('line' in item && item.line.source.group && item.line.target.group) {
+      const { source, target } = item.line
+      go({ page: 'groups', project_id: project ?? (source.group!.project_id || target.group!.project_id),
+        source: source.id, target: target.id, from, to })
     } else if ('point' in item && !item.point.group) {
       return
     } else select(item)
@@ -232,8 +236,9 @@ function Graph({ project, group, from, to, network, setVisibleGroups }: {
         <b className="ellipsis" title={f.project.id + ' ' + f.project.name}>
           {short(f.project.id)} {f.project.name}
         </b>
-        <small>{f.project.status}{f.project.member_count > 0 && ' · ' + f.project.member_count + ' 人'}</small>
-        <em>{project === f.project.id ? '查看任务' : '放大查看'} ›</em>
+        <small>{f.project.status}{f.project.group_count > 0 &&
+          ' · ' + f.project.group_count + ' 群 · ' + f.project.member_count + ' 人'}</small>
+        <em>放大查看 ›</em>
       </button>
     </div>)}
     <canvas ref={ref} data-network="" aria-label="协作网络" role="img" data-ready={ready && !lost}
@@ -241,12 +246,13 @@ function Graph({ project, group, from, to, network, setVisibleGroups }: {
       onPointerDown={e => {
         if (e.button !== 0) return
         e.currentTarget.setPointerCapture(e.pointerId)
-        drag.current = { x: e.clientX, y: e.clientY, prev: camera }
+        drag.current = { x: e.clientX, y: e.clientY, prev: camera, moved: false }
         setTip(undefined)
       }}
       onPointerMove={e => {
         const start = drag.current
         if (start) {
+          if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= 4) start.moved = true
           setCamera({ zoom: start.prev.zoom, x: start.prev.x + e.clientX - start.x, y: start.prev.y + e.clientY - start.y })
           return
         }
@@ -266,7 +272,7 @@ function Graph({ project, group, from, to, network, setVisibleGroups }: {
       onPointerUp={e => {
         const start = drag.current
         drag.current = undefined
-        if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) {
+        if (start && !start.moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) {
           activate(hit(scene, frames, camera, e.nativeEvent.offsetX, e.nativeEvent.offsetY))
         }
       }}
@@ -346,7 +352,8 @@ function Recent({ project, group, from, to }: { project?: string; group?: string
     <ul className="feed">
       {page.events.map(e => <li key={e.id}>
         <span className={'fi ' + tone(e)}><Icon name={symbol(e)}/></span>
-        <button onClick={() => go(openEvent(e))}>
+        <button onClick={() => go(e.category === '组织' && e.project_id ?
+          { page: 'groups', project_id: e.project_id, group_id: e.group_id, from, to } : openEvent(e))}>
           <small className="fc">{[e.category, short(e.project_id)].filter(Boolean).join(' · ')}</small>
           <b>{e.title}</b>
           {(e.summary || e.status) && <p>
@@ -380,6 +387,7 @@ export function NetworkPage({ duration, toWork }: { duration: string; toWork: ()
   const [filter, setFilter] = useState<'project' | 'group' | 'time'>()
   const project = location.project_id
   const group = location.group_id
+  const options = useQuery(filter === 'group' ? { kind: 'network', project_id: project, ...range } : undefined)
   const scoped = useQuery(range.to || project != null ?
     { kind: 'network', project_id: project, ...range, visible_projects: [] } : undefined)
   const source = scoped ?? network
@@ -432,7 +440,7 @@ export function NetworkPage({ duration, toWork }: { duration: string; toWork: ()
       className="picker" onClose={() => setFilter(undefined)}>
       <div className="result-list">
         <button className="result-row" onClick={() => update(filter === 'project' ? undefined : project)}>全部</button>
-        {filter === 'group' ? groups.map(g => <button className="result-row" key={g.id} onClick={() => update(project, g.id)}>
+        {filter === 'group' ? (options?.groups ?? groups).map(g => <button className="result-row" key={g.id} onClick={() => update(project, g.id)}>
           <Id>{g.id}</Id>{g.name}<Chip state={g.status} small/></button>)
           : network.projects.map(p => <button className="result-row" key={p.id} onClick={() => update(p.id)}>
             <Id>{p.id}</Id>{p.name}<Chip state={p.status} small/></button>)}

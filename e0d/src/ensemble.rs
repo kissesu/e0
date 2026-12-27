@@ -1,4 +1,4 @@
-//! 群内协作。调用者持有宿主的短事务，任何成员操作都从本次派发反查身份。
+//! 群内及群间协作。调用者持有宿主的短事务，任何成员操作都从本次派发反查身份。
 use crate::db::{
     child, clean, enqueue, event, field, id, now, one, parsed, query, redact, sha as hash,
 };
@@ -7,21 +7,56 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod board;
 mod catalog;
 mod config;
+mod delegation;
 mod delivery;
+mod organization;
 mod records;
 mod repair;
 mod roster;
 mod verification;
 
+pub use board::check_transfer;
 pub use config::{capture, migrate_config, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
+pub use organization::{effective_grant, prepared, scope};
 pub use repair::human_input;
 pub use roster::init;
 pub use verification::receipt_success;
 
 const CORE: &str = "core";
+
+pub fn settle(db: &Connection) -> Result<()> {
+    delegation::settle(db)?;
+    organization::settle(db)
+}
+
+// 所有跨群通知、委派和接手共享同一条入队路径。任务继承流程与快照，
+// 接收方只能看到转交的材料，不继承原话和原附件。
+fn route(
+    db: &Connection,
+    root: &Path,
+    parent: &str,
+    group: &str,
+    kind: &str,
+    title: &str,
+) -> Result<(String, String)> {
+    let project: String =
+        db.query_row("SELECT project_id FROM tasks WHERE id=?", [parent], |r| {
+            r.get(0)
+        })?;
+    let member = organization::recipient(db, &project, group)?;
+    let task = crate::db::child_as(db, parent, group, &member, title, kind)?;
+    let job = db.query_row(
+        "SELECT id FROM jobs WHERE task_id=? AND kind=?",
+        params![task, kind],
+        |r| r.get::<_, String>(0),
+    )?;
+    capture(db, root, &task)?;
+    Ok((task, job))
+}
 
 struct Actor {
     job: String,
@@ -45,6 +80,7 @@ impl Actor {
              JOIN groups g ON g.id=m.group_id LEFT JOIN projects p ON p.id=t.project_id
              WHERE j.id=? AND j.state IN ('claimed','running') AND t.state IN ('queued','claimed','running')
                AND m.status='active' AND g.status='active' AND j.rev=t.rev
+               AND (g.id='core' OR (t.project_id<>'' AND g.project_id=t.project_id))
                AND (t.project_id='' OR (p.state<>'terminated' AND p.goal_rev=t.goal_rev))",
             [job],
             |r| {
@@ -80,9 +116,10 @@ pub fn tools(db: &Connection, member: &str) -> Result<Vec<Value>> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .context("该成员当前不可用")?;
+    let grant = catalog::permissions(db, &group)?;
     Ok(catalog::catalog()
         .iter()
-        .filter(|op| op.allows(&group, &role))
+        .filter(|op| op.allows(&group, &role, &grant))
         .map(|op| op.spec())
         .collect())
 }
@@ -97,9 +134,10 @@ pub fn call(
 ) -> Result<Value> {
     ensure!(!call_id.trim().is_empty(), "工具调用缺少请求号");
     let actor = Actor::resolve(db, job_id)?;
+    let grant = catalog::permissions(db, &actor.group)?;
     let op = catalog::catalog()
         .iter()
-        .find(|op| op.name == name && op.allows(&actor.group, &actor.role))
+        .find(|op| op.name == name && op.allows(&actor.group, &actor.role, &grant))
         .context("该角色无权执行这项操作")?;
     op.validate(args)?;
     let fingerprint = hash(serde_json::to_vec(&(name, args))?);
@@ -112,6 +150,13 @@ pub fn call(
         .optional()?
     {
         ensure!(fingerprint == saved, "同一工具请求号不能用于不同内容");
+        match name {
+            "e0_effect_claim" => {
+                return board::recover_effect(db, &actor, &serde_json::from_str(&result)?);
+            }
+            "e0_board_read" | "e0_board_search" => board::check_read(db, &actor)?,
+            _ => {}
+        }
         return Ok(serde_json::from_str(&result)?);
     }
     // 复核之后再取用参数，调用者不能借请求参数覆盖真实身份、任务或授权。
@@ -133,7 +178,38 @@ pub fn call(
 fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) -> Result<Value> {
     let text = field(args, "text");
     let member = field(args, "member");
+    if matches!(
+        name,
+        "e0_task_delegate"
+            | "e0_group_handoff"
+            | "e0_result_submit"
+            | "e0_plan_submit"
+            | "e0_task_create"
+    ) {
+        ensure!(!db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM group_delegations WHERE target_task=? AND state='pending' AND returned_at IS NULL)",
+            [&a.task],|r|r.get::<_,bool>(0))?, "请先确认接手当前委派及其修订");
+    }
     match name {
+        "e0_group_create" => organization::create(db, root, a, args),
+        "e0_group_config" => organization::configure(db, root, a, args),
+        "e0_group_release" => organization::release(db, a, args),
+        "e0_task_delegate" if args.get("group").is_some() => {
+            delegation::send(db, root, a, args, false)
+        }
+        "e0_group_handoff" => delegation::send(db, root, a, args, true),
+        "e0_task_claim" => {
+            ensure!(
+                args.get("public_task").is_some() != args.get("delegation").is_some(),
+                "请选择一项委派或公开任务"
+            );
+            if args.get("public_task").is_some() {
+                board::execute(db, root, a, name, args)
+            } else {
+                delegation::claim(db, a, args)
+            }
+        }
+        "e0_task_progress" => delegation::progress(db, a, args),
         "e0_member_add" => roster::add(db, root, a, args),
         "e0_member_state" => roster::change(db, a, args),
         "e0_member_message"
@@ -246,6 +322,6 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
             }
             Ok(json!({"id":key}))
         }
-        _ => bail!("未找到该协作操作"),
+        _ => board::execute(db, root, a, name, args),
     }
 }

@@ -5,8 +5,11 @@ import type {
 } from '../monitor-api'
 import type { IconName } from './icons'
 
-export interface Location extends MonitorNavigate {
-  page: 'network' | 'tasks' | 'task' | 'log'
+export interface Location extends Omit<MonitorNavigate, 'page'> {
+  page: 'network' | 'groups' | 'board' | 'tasks' | 'task' | 'log'
+  source?: string
+  target?: string
+  post_id?: string
   from?: number
   to?: number
   object_type?: LogType

@@ -802,3 +802,14 @@ test('观测讨论转到工作区保留已有草稿与引用，兼容旧版单�
   assert.deepEqual(calls.sends[0].references, ['task','action'])
   assert.equal(calls.sends[0].task_id, undefined)
 })
+
+test('W1 从真实群数进入对应项目的观测窗口，不误进沟通', async t => {
+  const data = projectData()
+  data.projects[0].group_count = 3
+  data.projects[0].member_count = 12
+  const { page, log } = await start(t, data)
+  await button(page, '全部项目').click()
+  await button(page, '3 群 · 12 人').click()
+  assert.ok(await page.locator('.w1').isVisible())
+  assert.deepEqual(log.find(c => c.method === 'openMonitor')?.args, { page: 'groups', project_id: 'project-a' })
+})

@@ -4,7 +4,7 @@ use rusqlite::{params_from_iter, types::Value as Arg};
 use std::collections::HashMap;
 
 pub(super) fn members(db: &Connection, group: &str, task: Option<&str>) -> Result<Vec<Value>> {
-    rows(db,"SELECT m.id,m.name,m.role,nullif(m.checks,'') checks,
+    rows(db,"SELECT m.id,m.name,m.role,nullif(m.checks,'') checks,nullif(m.checks,'') target,
        CASE m.status WHEN 'paused' THEN '已暂停' WHEN 'disabled' THEN '已停用'
        ELSE CASE WHEN EXISTS(SELECT 1 FROM host.jobs j JOIN host.tasks t ON t.id=j.task_id
              WHERE j.member_id=m.id AND j.state IN ('claimed','running') AND t.rev=j.rev AND t.state='running')
@@ -15,13 +15,25 @@ pub(super) fn members(db: &Connection, group: &str, task: Option<&str>) -> Resul
        ORDER BY m.rowid",params![group,task])
 }
 
-const TASKS:&str="SELECT t.rowid position,t.id,t.project_id,t.title,t.group_id,t.member_id,t.parent_id,t.flow_id,
+const TASKS:&str="SELECT t.rowid position,t.id,t.project_id,
+   CASE WHEN t.origin='group' THEN coalesce((SELECT CASE j.kind
+         WHEN 'group_message' THEN '处理来自'||g.name||'的直接消息'
+         WHEN 'board' THEN '查看'||g.name||'的消息板通知'
+         WHEN 'board_claim' THEN '接手'||g.name||'发布的工作' END
+       FROM host.jobs j JOIN host.tasks orig ON orig.id=t.parent_id JOIN host.groups g ON g.id=orig.group_id
+       WHERE j.task_id=t.id ORDER BY j.rowid LIMIT 1),t.title) ELSE t.title END title,
+   t.group_id,t.member_id,t.parent_id,t.flow_id,
    t.created_at,t.updated_at,t.rev,t.goal_rev,t.source,t.origin,nullif(t.build,'') build,
-   CASE t.state WHEN 'queued' THEN '待接手' WHEN 'claimed' THEN '已接手'
+   CASE WHEN t.public=1 AND t.state<>'stopped' THEN
+     CASE bp.state WHEN 'pending' THEN '待接手' WHEN 'claimed' THEN '已接手' WHEN 'result' THEN '有结果'
+         WHEN 'verified' THEN '已验证' ELSE '结果未知' END
+     WHEN t.state='waiting' AND t.progress='等待委派结果' THEN '执行中'
+     ELSE CASE t.state WHEN 'queued' THEN '待接手' WHEN 'claimed' THEN '已接手'
      WHEN 'running' THEN CASE WHEN t.progress='已接手' THEN '已接手' WHEN m.role IN ('ve','ch') THEN '复核中' ELSE '执行中' END
      WHEN 'waiting' THEN '等待资源' WHEN 'stopped' THEN '已取消' WHEN 'done' THEN '已完成'
-     WHEN 'failed' THEN '确认失败' ELSE '结果未知' END status
-    FROM host.tasks t LEFT JOIN host.members m ON m.id=t.member_id";
+     WHEN 'failed' THEN '确认失败' ELSE '结果未知' END END status
+    FROM host.tasks t LEFT JOIN host.members m ON m.id=t.member_id
+    LEFT JOIN host.board_public bp ON bp.public_task=t.id";
 
 fn counts(db: &Connection, tasks: &mut [Value]) -> Result<()> {
     let ids = tasks.iter().map(|t| field(t, "id")).collect::<Vec<_>>();

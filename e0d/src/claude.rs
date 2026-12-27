@@ -11,7 +11,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -76,8 +76,7 @@ fn program(input: &mut Value) -> Result<Command> {
 }
 
 struct Bridge {
-    child: Child,
-    input: Option<ChildStdin>,
+    client: native::Client,
     output: Receiver<Result<Value>>,
 }
 
@@ -124,17 +123,14 @@ impl Bridge {
         ] {
             cmd.env_remove(k);
         }
-        let mut child = cmd
-            .env("PATH", env::join_paths(dirs)?)
+        cmd.env("PATH", env::join_paths(dirs)?)
             .current_dir(home)
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        let (client, stream) = native::Client::spawn(&mut cmd, Some(home), "claude")
             .context("无法启动 Claude 桥接程序")?;
-        let stream = child.stdout.take().context("桥接输出未连接")?;
-        let pipe = child.stdin.take();
         let (tx, output) = sync_channel(64);
         thread::spawn(move || {
             for line in BufReader::new(stream).lines() {
@@ -146,16 +142,12 @@ impl Bridge {
                 }
             }
         });
-        let mut this = Self {
-            child,
-            input: pipe,
-            output,
-        };
+        let mut this = Self { client, output };
         this.send(&input)?;
         Ok(this)
     }
     fn send(&mut self, op: &Value) -> Result<()> {
-        let pipe = self.input.as_mut().context("Claude 输入已关闭")?;
+        let pipe = self.client.input.as_mut().context("Claude 输入已关闭")?;
         serde_json::to_writer(&mut *pipe, op)?;
         pipe.write_all(b"\n")?;
         pipe.flush()?;
@@ -181,12 +173,6 @@ impl Bridge {
                 return Ok(v);
             }
         }
-    }
-}
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        self.input.take();
-        native::reap(&mut self.child);
     }
 }
 pub fn catalog() -> Result<Value> {

@@ -37,6 +37,9 @@ impl Filter {
         if input["recent"] == true {
             terms.push("t.category IS NOT NULL");
         }
+        if input["group_changes"] == true {
+            terms.push("t.kind IN ('group.created','group.released','group.merged','group.handoff','group.reorganized','task.delegated','task.accepted','task.handoff','task.transferred','task.returned')");
+        }
         let mut joins = "";
         if input["communication"] == true {
             terms.push("t.message_id IN (SELECT id FROM host.messages WHERE group_id='core' AND role IN ('human','core'))
@@ -50,9 +53,13 @@ impl Filter {
         }
         if let Some(term) = optional(input, "query") {
             joins = " LEFT JOIN host.events h ON h.seq=t.seq AND h.id=t.id
-                LEFT JOIN host.messages m ON m.id=t.message_id AND m.group_id='core'";
+                LEFT JOIN host.messages m ON m.id=t.message_id AND m.group_id='core'
+                LEFT JOIN host.group_messages gm ON h.kind='group.message' AND gm.id=json_extract(h.data,'$.message_id') AND gm.project_id=t.project_id
+                LEFT JOIN host.handoffs ht ON h.kind='group.message' AND ht.id=json_extract(h.data,'$.message_id') AND ht.project_id=t.project_id
+                LEFT JOIN host.board_posts bp ON h.kind='board.posted' AND bp.id=h.post_id AND bp.project_id=t.project_id";
             terms.push("instr(lower(t.id||' '||t.kind||' '||t.action_id||' '||t.group_id||' '||t.task_id||' '||t.flow_id||' '||
-                t.member_id||' '||coalesce(t.category,'')||' '||coalesce(m.text,'')||' '||
+                t.member_id||' '||coalesce(t.category,'')||' '||coalesce(m.text,'')||' '||coalesce(gm.text,'')||' '||coalesce(bp.text,'')||' '||
+                CASE WHEN json_valid(ht.text) THEN coalesce(json_extract(ht.text,'$.text'),'') ELSE '' END||' '||
                 CASE WHEN h.kind IN ('plan.submitted','result.submitted','result.correction','repair.submitted','verification.submitted','group.message')
                      THEN h.data WHEN h.kind='receipt' AND json_extract(h.data,'$.item.type') IN ('commandExecution','webSearch','fileChange','mcpToolCall')
                        AND instr(lower(h.data),'notes.md')=0 AND instr(lower(h.data),'mcp__e0')=0 THEN h.data ELSE '' END
@@ -182,6 +189,26 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         ),
         "group.created" => ("建立协作群", host, ""),
         "group.message" => ("群间消息", host, ""),
+        "group.prepared" => ("工作环境已就绪", host, ""),
+        "group.closing" => ("安排解散", host, ""),
+        "group.delivered" => ("交还成果", host, ""),
+        "group.retained" => ("留存成果与依据", host, ""),
+        "group.releasing" | "group.cleanup_started" => ("回收群资源", host, ""),
+        "group.released" => ("解散群并核对清理", host, ""),
+        "group.failure" | "group.io_failed" => ("群内工作受阻", host, "确认失败"),
+        "task.handoff" => ("提出任务交接", host, ""),
+        "task.transferred" => ("完成任务交接", host, ""),
+        "task.delegated" => ("跨群委派", host, ""),
+        "task.progress" => ("同步进展", host, ""),
+        "task.accepted" => ("接手委派", host, ""),
+        "task.returned" => ("回传委派结果", host, ""),
+        "board.posted" => ("发布帖子", host, ""),
+        "board.claimed" => ("接手公开工作", host, ""),
+        "board.read" => ("读取帖子", host, ""),
+        "board.result" => ("回复结果", host, ""),
+        "board.withdrawn" => ("撤销接手登记", host, ""),
+        "memory.written" => ("写入项目记忆", host, ""),
+        "memory.read" => ("读取项目记忆", host, ""),
         "project.created" => ("建立项目", host, ""),
         "project.understood" => ("记录目标理解", host, ""),
         "decision.requested" | "human.requested" => ("提出问题或提议", host, ""),

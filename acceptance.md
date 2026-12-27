@@ -161,3 +161,48 @@
 **并发、回归与安装。** `cargo test --lib --offline --locked` 在前 2,049 条的第一批提交后并发新增一条，最终对象、事件和游标都截止于第 2,050 条。修订后再跑发布版五种重放，业务摘要不变。暂存树的 `cargo clippy --all-targets --locked --offline -- -D warnings`、`cargo test --locked --offline --quiet` 通过 83 项，默认跳过 3 项真实与 2 项测量。另从最终桌面暂存树运行 `npm run check && npm run build && npm test`，36 项通过。隔离 Electron 验收启用 `E0_BACKGROUND_TEST=1`，窗口显示时不激活，系统指针事件穿透，测试交互在页面内完成，工作窗、第二窗口、监控和独立讨论均核对没有焦点。无头浏览器覆盖 720×540、长原文、筛选、时间范围、冻结数据和同号重试。
 
 `cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs` 通过。先停止旧桌面进程，再显式 `e0d shutdown`，核对目录锁释放，替换后 `codesign --verify --strict --deep` 和 `/usr/bin/open -g "$HOME/Applications/e0 Next.app" --args --background`。正式后台从 b955d4f82a29052f 切换为 905942f31185366d，历史第 42 条摘要一致，前后在途和排队均为零。隔离库跨期提醒、同号收件各一次，无模型派发。
+
+### 9　多群协作
+
+**真实交接。** 在第二步的隔离项目里用 `e0d serve --data "$data"` 连接本机 Codex，`e0d rpc message.send --data "$data"` 发出一条关于双字段缺失的交接请求，沿用低档。任务 `T-d4fc154b2eaf460b` 产生收件记录 `EV-02756ba2b03a41c0`，核心群建立记录复核群和回归维护群，共三群 21 名成员。唯一核心群发出全项目发现 `P-a04459b754da4146`，引用 `A-42bc69afb02e4d60`。全项目发现没有唤醒其他群。随后两次定向投递依次连接核心群、记录复核群和回归维护群。
+
+| 实际核对 | 输出摘要 |
+|---|---|
+| `SELECT kind,count(*) FROM events WHERE seq BETWEEN 273 AND 374 GROUP BY kind` | 群间直接消息 2 条，两个接收群分别读取原帖 1 次，核心群答复 1 条。群间消息没有抄入人类对话。核心群答复时区分了发出和已读 |
+| `SELECT sum(json_extract(data,'$.usage.delta.totalTokens')),sum(json_extract(data,'$.usage.delta.cachedInputTokens')) FROM events WHERE seq BETWEEN 273 AND 374 AND kind='usage'` | 3 个实际回合，245,590 个 Token，含缓存输入 170,480。逐条累加增量，未将最后一次增量当作全回合 |
+| `codex app-server --listen stdio:// --forced-login-method chatgpt` 的 `thread/delete` 后按原生号查文件 | 3 个隔离会话分别删除，同号文件 0。未改正式会话 |
+
+这次真实交接由人类指定了组织分工，证明消息送达、读取以及观测投影。没有把读取当作工具复跑，也没有把该分工计为团队自主发现。
+
+**画面对照。** `npm run check && npm run build` 后通过 Playwright 连接隔离数据的实际 Electron。在 W1 点击群数、展开记录复核群、打开群间连线、查看原帖的读取页，再回到 O1。用 `node scripts/compare.mjs "$root/raw" "$root/pairs" O1 O2 W1` 并排。两个窗口都可见、未取得键盘焦点，系统鼠标穿透测试窗口，业务游标从头到尾保持 374。
+
+- [W1 多群项目](evidence/compare/W1-groups.png) · [O1 协作网络](evidence/compare/O1-groups.png) · [O2 群与连线](evidence/compare/O2.png)
+- [群及成员](evidence/monitor/Groups.png) · [消息板读取回执](evidence/monitor/Board.png)
+
+应用使用实际的一个核心群、两个项目群和两条群间消息。长群号在图上缩写，群内显示可区分的成员后缀和检查对象，悬停保留完整编号。群间消息、创建关系分别来自通信记录和组织事件。消息板按 D1 补齐，未给没有文档依据的导出按钮增加操作。
+
+#### 第三步按行核对
+
+| 核对项 | 实际命令与结果 |
+|---|---|
+| 零侵入监控 | 第 8 节的五种重放、断线补读和标注隔离均通过。另用 `cd desktop && ./node_modules/.bin/tsx --test --test-name-pattern='群间通信和定向' tests/workspace.test.ts`。真实 e0d 和替身 App Server 中，W1 打开 O2、按连线查消息和看帖子均不增加业务事件或调用。分别从回信和帖子发起讨论，两次都只提交人类输入和所选原号，不转交内部原文 |
+| 自主组织 | `cd e0d && cargo test --locked --offline --test groups --test board`。递归建群、署名配置、拆分、合并、移交、原作者、原委派和未决动作均可查。两群接手同一公开工作得到独立任务，争取同一外部操作仅一个取得执行权。用临时目录执行一次实际写入，失联、重开库、换请求、移交后由接手方读取对账，计数保持 1。确认未生效后才允许重新争取。此项保证覆盖使用操作意图协议的动作，不能推断第三方服务或任意原生命令天然幂等 |
+| 消息板 | 同上。范围外读取、转发和移交受限材料被拒绝。登记、获取原文、执行命令、提交成果、独立复核分别留痕。首次返回结果和随后验证均通知发帖方与另一接手群。目标改变后旧登记和旧依据失效。项目记忆保留相反证据与修订，重读有回执 |
+| 资源释放 | `cargo test --locked --offline --lib runtime::lifecycle` 及 `cargo test --locked --offline --test groups`。真实临时文件被替换后拒绝继续读取。用目录权限制造清理中断，重开后继续，开始和核对完成各 1 次，清理成员 7 次，接收工具与稳定原件摘要一致，外部链接目标仍在。另用实际套接字与替身客户端完成委派和交付，清空工作环境、工作树、草稿、会话和登记，写入目录和逻辑字节数 |
+| 大规模网络 | 第 8 节按三档重放，记录首屏、帧间隔、输入、内存、图形恢复、断线补读、写入耗时与监控额外存储。大规模取合成的业务记录，实际群间通信单独核对 |
+
+**多群加入后复测。** 再次执行 `cd desktop && npm run build && node scripts/measure-network.mjs`。第一次平移回到起点时误入群详情，图形恢复探针找不到网络画布。修改为一旦越过拖动阈值，本次释放不再视为点击。加入回归用例后，16、128、1,007 群三档首屏分别为 428.35、346.21、1,028.73 毫秒，帧间隔 P95 为 18.8、19.3、18.1 毫秒，图形重建为 45.18、41.74、54.01 毫秒。下表列出最大一档的输入延迟、内存和断线恢复实测。
+
+| 滚轮 P95 | 平移 P95 | 渲染进程工作集 | 共享 GPU 进程 | 宿主首屏前后 | 断开到提示 | 重启到补读 | 最终积压 / 缺失 |
+|---|---|---|---|---|---|---|---|
+| 2.8 ms | 2.1 ms | 148,432 KiB | 87,472 KiB | 31,744 → 44,384 KiB | 843.84 ms | 4,109.86 ms | 0 / 0 |
+
+**控制和可见性。** `cd e0d && cargo test --locked --offline --lib --test kernel --test discussion --test view --test ensemble` 与 `cargo test --locked --offline --test board`。隔离测试中模拟人类收窄授权，按在途回合已取得的目录、网络和超额范围判断，未取得联网权的同项目群继续运行。旧回合缺授权快照时用调整前的实际最大范围核对。对已收和未收的两条直信连续修改目标，两轮都取到原文，收件总数仍为 2。工作区不再把项目群的任务列为可直接接续的人类工作，伪造 task_id 在宿主被拒绝。引用三条内部记录发起讨论只新建核心群任务，原回合不变。公开工作待接手、等待委派结果和资源不足分开显示。
+
+**多次交接。** `cd e0d && cargo test --locked --offline --test board --test groups`。受限工作经两次委派再转发、重组、引用成果或保留资料时，逐一核对原工作、依赖、材料与接收者的可见范围。模拟原群已释放后权限仍然生效。独立任务照常完成，解散时的实际目录回收另由生命周期测试覆盖。
+
+**原生进程。** `cd e0d && cargo test --offline --locked --test process --test native --test host --test groups --test recovery` 共 39 项通过，3 项真实宿主测试忽略。进程专项有 6 项。macOS 上两组替身客户端各自派生两层脱离原进程组的工具，关停其中一组时另一组仍正常工作。故意让客户端挂起、忽略终止并替换登记文件，已核实的工具回收，身份不符的替换件保留且释放结果待核对。仅处理能从本次派生关系、进程创建时间和用户身份核实的工具。首次观测前已脱离且无法核对来源的进程、外部代理代为启动的进程不能据此确认归属。
+
+**第三步最终核对。** 用 `git checkout-index --all` 在独立目录导出本步变更，分离同一工作区中另一项尚未提交的周用量工作。执行 `cd e0d && cargo fmt --all -- --check --config reorder_modules=false && cargo clippy --all-targets --locked --offline -- -D warnings && cargo test --locked --offline --quiet`，119 项通过，5 项真实账号测试忽略。格式检查保留原模块顺序。执行 `cd desktop && npm run check && npm run build && npm test`，46 项通过。桌面端测试窗口显示时不占用前台、鼠标事件穿透，页面操作直接发给测试页面。
+
+**本机更新。** `cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs`。旧版、新版和重启后的新版在同一临时数据集握手，同号消息和到期提醒各一次，模型受理 0 次。正式包经 `codesign --verify --strict --deep` 核对。确认窗口无待发输入、无在途和排队任务后，关闭前台，执行旧版 `e0d shutdown`，等待实例和套接字释放，替换程序包并用 `/usr/bin/open -g "$HOME/Applications/e0 Next.app" --args --background` 启动。服务摘要从 `905942f31185366d` 切到 `ce9947de25a63b1e`。前 42 条记录的末条摘要保持原值，新增 4 次能力段同步。用 `sqlite3 -readonly` 按前后修订号比对，四份配置的角色、职责和规范原文均未改动。通过 `e0d status`、`e0d rpc view.read`、`e0d rpc models.list` 核对 10 条消息、七名成员、原模型与思考档位、两家登录信息和零在途。只读设计源三项摘要均一致。

@@ -13,13 +13,21 @@ WITH visible(kind,id,at,task_id,author,text,details) AS (
                                  FROM decisions d WHERE d.message_id=m.id),
                      'media',(SELECT json_group_array(json_object('id',b.id,'name',b.name,'type',b.type,'size',b.size,'hash',b.hash))
                               FROM media b WHERE b.message_id=m.id))
-  FROM messages m WHERE m.group_id=?1 AND m.role IN ('core','human','host')
+  FROM messages m WHERE ?1='core' AND m.group_id=?1 AND m.role IN ('core','human','host')
       AND (?3='' OR ?3='message') AND (?4='' OR m.id=?4)
+  UNION ALL
+  SELECT 'message',m.id,m.created_at,m.task_id,m.member_id,m.text,
+         json_object('from_group',m.from_group,'to_group',m.to_group,'reply_to',m.reply_to,'project_id',m.project_id)
+  FROM group_messages m WHERE m.kind='direct' AND (m.member_id=?2 OR EXISTS(
+     SELECT 1 FROM jobs j WHERE j.id=m.read_by AND j.member_id=?2))
+     AND (?3='' OR ?3='message') AND (?4='' OR m.id=?4)
   UNION ALL
   SELECT 'handoff',h.id,h.created_at,h.task_id,h.sender,h.text,
          json_object('recipient',h.recipient,'kind',h.kind)
   FROM handoffs h WHERE (h.sender=?2 OR h.recipient=?2)
       AND (?3='' OR ?3='handoff') AND (?4='' OR h.id=?4)
+      AND (h.kind<>'group_retention' OR (h.project_id=?5 AND EXISTS(
+          SELECT 1 FROM group_lifecycle l WHERE l.group_id=h.sender AND l.steward=?1 AND l.stage='released')))
   UNION ALL
   SELECT 'receipt',e.id,e.at,e.task_id,e.member_id,json_extract(e.data,'$.item'),
          json_object('stage',json_extract(e.data,'$.stage'),'action_id',e.action_id,'attempt_id',e.attempt_id)
@@ -41,14 +49,15 @@ pub(super) fn search(db: &Connection, a: &Actor, args: &Value) -> Result<Value> 
         &format!(
             "{VISIBLE}
         SELECT kind,id,at,task_id,author,substr(text,1,180) AS snippet FROM visible
-        WHERE instr(lower(text),lower(?5))>0 OR instr(lower(details),lower(?5))>0
-        ORDER BY at DESC,id DESC LIMIT 26 OFFSET ?6"
+        WHERE instr(lower(text),lower(?6))>0 OR instr(lower(details),lower(?6))>0
+        ORDER BY at DESC,id DESC LIMIT 26 OFFSET ?7"
         ),
         params![
             a.group,
             a.member,
             field(args, "kind"),
             "",
+            a.project,
             field(args, "query"),
             offset
         ],
@@ -68,7 +77,7 @@ pub(super) fn read(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
     let mut record = one(
         db,
         &format!("{VISIBLE} SELECT * FROM visible"),
-        params![a.group, a.member, kind, key],
+        params![a.group, a.member, kind, key, a.project],
     )
     .context("记录不存在或超出当前成员的读取范围")?;
     record["details"] = parsed(field(&record, "details"));

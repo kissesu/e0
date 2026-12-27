@@ -100,7 +100,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
     if !reply.is_empty() {
         ensure!(
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND project_id=?)",
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND project_id=? AND group_id='core')",
                 params![reply, project],
                 |r| r.get::<_, bool>(0)
             )?,
@@ -131,9 +131,11 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
     if !task_ref.is_empty() {
         let t = one(
             db,
-            "SELECT state,project_id FROM tasks WHERE id=?",
+            "SELECT state,project_id FROM tasks WHERE id=? AND group_id='core'
+                AND public=0 AND origin NOT IN ('group','board')",
             [task_ref],
-        )?;
+        )
+        .context("只能接续核心群与人类的工作")?;
         ensure!(
             field(&t, "project_id") == project,
             "任务和当前对话不属于同一项目"

@@ -377,7 +377,7 @@ fn project_control(
     let active = || {
         query(
             db,
-            "SELECT id FROM tasks WHERE project_id=? AND state IN('queued','running','waiting','claimed')",
+            "SELECT id,public FROM tasks WHERE project_id=? AND state IN('queued','running','waiting','claimed')",
             [key],
         )
     };
@@ -431,7 +431,20 @@ fn project_control(
             }
             revision(db, key, "goal", goal_rev, &text, source, "")?;
             for row in active()? {
-                invalidate(db, field(&row, "id"), &format!("目标已修订为 {text}"), "")?;
+                if row["public"] == 1 {
+                    let public = field(&row, "id");
+                    db.execute("UPDATE tasks SET goal_rev=?,rev=rev+1,updated_at=?,progress='目标已变更，待重新核对' WHERE id=?",
+                        params![goal_rev,now(),public])?;
+                    event(
+                        db,
+                        "basis.invalidated",
+                        public,
+                        "human",
+                        json!({"goal_rev":goal_rev,"reason":"公开工作的目标已修订"}),
+                    )?;
+                } else {
+                    invalidate(db, field(&row, "id"), &format!("目标已修订为 {text}"), "")?;
+                }
             }
             record["goal_rev"] = json!(goal_rev);
             record["text"] = json!(text);
@@ -463,12 +476,42 @@ fn project_control(
             if narrowed {
                 let jobs = query(
                     db,
-                    "SELECT DISTINCT t.id FROM jobs j JOIN tasks t ON t.id=j.task_id
+                    "SELECT t.id,t.group_id,j.grants FROM jobs j JOIN tasks t ON t.id=j.task_id
                     WHERE t.project_id=? AND j.state IN ('claimed','running')",
                     [key],
                 )?;
-                for t in jobs {
-                    invalidate(db, field(&t, "id"), "授权已收窄，按当前范围接续", "")?;
+                let mut interrupted = std::collections::HashSet::new();
+                for t in &jobs {
+                    let snapshot = parsed(field(t, "grants"));
+                    // 缺少完整回合快照时，以调整前已允许的最大范围核对旧回合。
+                    let held = if snapshot["network"].is_boolean()
+                        && snapshot["roots"].is_array()
+                        && snapshot["overage"].is_boolean()
+                    {
+                        &snapshot
+                    } else {
+                        &old
+                    };
+                    let current = crate::ensemble::effective_grant(db, key, field(t, "group_id"))?;
+                    let changed = ["network", "overage"]
+                        .iter()
+                        .any(|k| held[k] == true && current[k] != true)
+                        || held["roots"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .any(|root| {
+                                !current["roots"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .any(|cap| Path::new(root).starts_with(cap))
+                            });
+                    if changed && interrupted.insert(field(t, "id")) {
+                        invalidate(db, field(t, "id"), "授权已收窄，按当前范围接续", "")?;
+                    }
                 }
             }
             record["grant"] = new;

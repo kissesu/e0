@@ -26,7 +26,7 @@ pub fn candidate(root: &Path, t: &Value) -> PathBuf {
     }
 }
 
-fn managed(root: &Path, dir: &Path) -> Result<()> {
+pub(crate) fn managed(root: &Path, dir: &Path) -> Result<()> {
     let mut path = root.to_path_buf();
     let relative = dir.strip_prefix(root)?;
     for part in relative.components() {
@@ -51,7 +51,7 @@ fn check(root: &Path, t: &Value) -> Result<()> {
     managed(root, &root.join("drafts").join(field(t, "id")))
 }
 
-fn regular(path: &Path) -> Result<File> {
+pub(crate) fn regular(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

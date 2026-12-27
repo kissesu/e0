@@ -43,6 +43,7 @@ function list(input: unknown): string[] {
 }
 function navigation(p: Params): MonitorNavigate {
   const to: MonitorNavigate = {}
+  if (p.page === 'groups' || p.page === 'board') to.page = p.page
   for (const key of ['project_id','task_id','event_id','group_id'] as const) {
     if (p[key] !== undefined) to[key] = id(p[key])
   }

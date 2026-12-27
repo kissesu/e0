@@ -1,0 +1,1336 @@
+//! 仅使用临时用户目录、真实协调队列和本机离线命令。原生回执按适配器协议喂给宿主。
+use anyhow::{Context, Result};
+use e0d::{
+    db::{Store, event, field, id, one, query},
+    ensemble, ingress, queue,
+};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+use tempfile::TempDir;
+
+struct Lab {
+    _dir: TempDir,
+    store: Store,
+    core: String,
+}
+
+impl Lab {
+    fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::create(dir.path())?;
+        store.write(|db| ensemble::init(db, &store.root))?;
+        let mut lab = Self {
+            _dir: dir,
+            store,
+            core: String::new(),
+        };
+        lab.core = lab.project()?;
+        Ok(lab)
+    }
+
+    fn project(&self) -> Result<String> {
+        let job = self.store.write(|db| {
+            let sent = ingress::send(db, &json!({"text":"独立项目原始要求，不复制给新群"}))?;
+            let task = field(&sent, "task_id");
+            ensemble::capture(db, &self.store.root, task)?;
+            Ok(
+                db.query_row("SELECT id FROM jobs WHERE task_id=?", [task], |r| {
+                    r.get::<_, String>(0)
+                })?,
+            )
+        })?;
+        self.start(&job)?;
+        self.call(
+            &job,
+            "e0_project_create",
+            json!({"name":"跨群复现","goal":"核对独立证据"}),
+        )?;
+        Ok(job)
+    }
+
+    fn call(&self, job: &str, tool: &str, args: Value) -> Result<Value> {
+        self.request(job, &id("CALL"), tool, args)
+    }
+
+    fn request(&self, job: &str, call: &str, tool: &str, args: Value) -> Result<Value> {
+        self.store
+            .write(|db| ensemble::call(db, &self.store.root, job, call, tool, &args))
+    }
+
+    fn group(&self, name: &str) -> Result<String> {
+        self.create(&self.core, name, json!({}))
+    }
+
+    fn create(&self, job: &str, name: &str, scope: Value) -> Result<String> {
+        let group = self.call(
+            job,
+            "e0_group_create",
+            json!({"name":name,"mission":"完成独立复现",
+            "reason":"核查结果","work_scope":"当前项目","scope":scope}),
+        )?;
+        let key = field(&group, "id");
+        fs::create_dir_all(self.store.root.join("work").join(key))?;
+        self.store
+            .write(|db| ensemble::prepared(db, &self.store.root, key))?;
+        Ok(key.into())
+    }
+
+    fn start(&self, job: &str) -> Result<String> {
+        self.store.write(|db| {
+            let claimed = queue::claim(db, job, false)?;
+            let prompt = ensemble::context(db, job)?;
+            queue::begin(db, job, field(&claimed, "attempt_id"))?;
+            Ok(prompt)
+        })
+    }
+
+    fn finish(&self, job: &str) -> Result<()> {
+        self.store.write(|db| {
+            let attempt: String =
+                db.query_row("SELECT attempt_id FROM jobs WHERE id=?", [job], |r| {
+                    r.get(0)
+                })?;
+            assert!(queue::returned(db, job, &attempt, "已处理")?);
+            assert!(!ensemble::finish(db, &self.store.root, job, "已处理")?);
+            assert!(queue::delivered(db, job, &attempt)?);
+            Ok(())
+        })
+    }
+
+    fn contact(&self, group: &str) -> Result<String> {
+        let direct = self.call(
+            &self.core,
+            "e0_group_message",
+            json!({"group":group,"text":"核对项目"}),
+        )?;
+        let key = field(&direct, "target_job");
+        self.start(key)?;
+        Ok(key.into())
+    }
+
+    fn count(&self, kind: &str) -> Result<i64> {
+        self.store.read(|db| {
+            Ok(
+                db.query_row("SELECT count(*) FROM events WHERE kind=?", [kind], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+    }
+}
+
+fn notice(post: &Value, group: &str) -> String {
+    post["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["group"] == group)
+        .unwrap()["target_job"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+#[test]
+fn direct_inbox_respects_project_and_original_correspondents() -> Result<()> {
+    let lab = Lab::new()?;
+    let first = lab.group("发起群")?;
+    let second = lab.group("接收群")?;
+    let third = lab.group("其他群")?;
+    let project = lab.project()?;
+    let different = lab.create(&project, "其他项目群", json!({}))?;
+    let sender = lab.contact(&first)?;
+    let outsider = lab.contact(&third)?;
+    let args = json!({"group":second,"text":"优先核查误差区间"});
+    let msg = lab.request(&sender, "direct", "e0_group_message", args.clone())?;
+    assert_eq!(
+        msg,
+        lab.request(&sender, "direct", "e0_group_message", args)?
+    );
+    assert!(
+        lab.request(
+            &sender,
+            "direct",
+            "e0_group_message",
+            json!({"group":second,"text":"另一次"})
+        )
+        .is_err()
+    );
+    assert!(
+        lab.call(
+            &sender,
+            "e0_group_message",
+            json!({"group":different,"text":"不能跨项目"})
+        )
+        .is_err()
+    );
+    let recipient = field(&msg, "target_job");
+    let context = lab.start(recipient)?;
+    assert!(context.contains("优先核查误差区间"));
+    assert!(!context.contains("独立项目原始要求"));
+    let read = json!({"kind":"message","id":msg["id"]});
+    for job in [&sender[..], recipient] {
+        let raw = lab.call(job, "e0_record_read", read.clone())?;
+        assert_eq!(raw["text"], "优先核查误差区间");
+    }
+    assert!(lab.call(&outsider, "e0_record_read", read).is_err());
+    let reply = json!({"group":first,"text":"已核对","reply_to":msg["id"]});
+    assert!(
+        lab.call(&outsider, "e0_group_message", reply.clone())
+            .is_err()
+    );
+    let ack = lab.call(recipient, "e0_group_message", reply)?;
+    lab.finish(&sender)?;
+    assert!(lab.start(field(&ack, "target_job"))?.contains("已核对"));
+    assert_eq!(lab.count("group.message")?, 4);
+    assert_eq!(lab.count("group.received")?, 4);
+    Ok(())
+}
+
+#[test]
+fn targeted_visibility_forwarding_and_read_receipts_are_distinct() -> Result<()> {
+    let lab = Lab::new()?;
+    let first = lab.group("复现群")?;
+    let second = lab.group("审阅群")?;
+    let third = lab.group("未指定群")?;
+    let other = lab.contact(&third)?;
+    let disabled = lab.create(&lab.core, "不读消息板", json!({"board_read":false}))?;
+    let disabled_job = lab.contact(&disabled)?;
+    let readonly = lab.create(&lab.core, "只读消息板", json!({"board_write":false}))?;
+    let readonly_job = lab.contact(&readonly)?;
+    for kind in ["discovery", "result"] {
+        let entry = lab.call(
+            &lab.core,
+            "e0_board_post",
+            json!({"type":kind,"text":"不主动打扰"}),
+        )?;
+        assert_eq!(entry["deliveries"], json!([]));
+    }
+    assert!(
+        lab.call(&disabled_job, "e0_board_search", json!({}))
+            .is_err()
+    );
+    assert!(
+        lab.call(
+            &readonly_job,
+            "e0_board_post",
+            json!({"type":"discovery","text":"不能发布"})
+        )
+        .is_err()
+    );
+    assert!(
+        lab.call(
+            &lab.core,
+            "e0_board_post",
+            json!({"type":"help","text":"不可见","groups":[disabled]})
+        )
+        .is_err()
+    );
+    let discovery = json!({"type":"discovery","text":"仅私下复现下列步骤","groups":[first,second]});
+    let post = lab.request(&lab.core, "publish", "e0_board_post", discovery.clone())?;
+    assert_eq!(
+        lab.request(&lab.core, "publish", "e0_board_post", discovery)?,
+        post
+    );
+    assert_eq!(post["deliveries"].as_array().unwrap().len(), 2);
+    let one_job = notice(&post, &first);
+    let two_job = notice(&post, &second);
+    assert!(lab.start(&one_job)?.contains("仅私下复现"));
+    let query = json!({"type":"discovery","query":"私下复现"});
+    assert_eq!(
+        lab.call(&one_job, "e0_board_search", query.clone())?["posts"][0]["id"],
+        post["id"]
+    );
+    assert_eq!(
+        lab.call(&other, "e0_board_search", query)?["posts"],
+        json!([])
+    );
+    let read = json!({"post":post["id"]});
+    assert!(lab.call(&other, "e0_board_read", read.clone()).is_err());
+    assert_eq!(lab.count("board.read")?, 0);
+    let body = lab.request(&one_job, "read", "e0_board_read", read.clone())?;
+    assert_eq!(
+        lab.request(&one_job, "read", "e0_board_read", read.clone())?,
+        body
+    );
+    assert_eq!(body["text"], "仅私下复现下列步骤");
+    assert_eq!(lab.count("board.read")?, 1);
+    assert_eq!(lab.count("receipt")?, 0);
+    for groups in [json!([]), json!([third])] {
+        assert!(
+            lab.call(
+                &one_job,
+                "e0_board_post",
+                json!({"source_id":post["id"],"groups":groups})
+            )
+            .is_err()
+        );
+    }
+    let forward = lab.call(
+        &one_job,
+        "e0_board_post",
+        json!({"source_id":post["id"],"groups":[second]}),
+    )?;
+    assert_eq!(forward["source_id"], post["id"]);
+    let correction = lab.call(
+        &one_job,
+        "e0_board_reply",
+        json!({"post":post["id"],"text":"第一步需更正","corrects":true}),
+    )?;
+    assert!(!notice(&correction, "core").is_empty());
+    let body = lab.call(&lab.core, "e0_board_read", read)?;
+    assert_eq!(body["text"], "仅私下复现下列步骤");
+    assert_eq!(body["replies"][0]["corrects"], post["id"]);
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE groups SET scope=? WHERE id=?",
+            params![json!({"board_read":false}).to_string(), second],
+        )?;
+        Ok(())
+    })?;
+    assert!(!lab.start(&two_job)?.contains("仅私下复现"));
+    let help = lab.call(
+        &lab.core,
+        "e0_board_post",
+        json!({"type":"help","text":"谁能独立验证？"}),
+    )?;
+    let targets = help["deliveries"].as_array().unwrap();
+    assert_eq!(targets.len(), 3);
+    assert!(
+        targets
+            .iter()
+            .all(|d| d["group"] != second && d["group"] != disabled)
+    );
+    Ok(())
+}
+impl Lab {
+    fn work(&self, groups: &[&str]) -> Result<Value> {
+        self.call(
+            &self.core,
+            "e0_board_post",
+            json!({"type":"work","text":"独立复现材料，给出实际输出","groups":groups}),
+        )
+    }
+
+    fn accept(&self, post: &Value, group: &str) -> Result<Value> {
+        let job = notice(post, group);
+        let context = self.start(&job)?;
+        assert!(context.contains(field(post, "public_task")));
+        let key = json!({"public_task":post["public_task"],"rev":post["rev"]});
+        let claim = self.call(&job, "e0_task_claim", key.clone())?;
+        assert_eq!(self.call(&job, "e0_task_claim", key)?["id"], claim["id"]);
+        self.finish(&job)?;
+        assert!(self.start(field(&claim, "job"))?.contains("接手的公开任务"));
+        Ok(claim)
+    }
+
+    fn command(&self, job: &str, program: &str, arg: &str) -> Result<String> {
+        let info = self.store.read(|db| {
+            one(
+                db,
+                "SELECT j.member_id,j.attempt_id,j.task_id,t.group_id FROM jobs j
+            JOIN tasks t ON t.id=j.task_id WHERE j.id=?",
+                [job],
+            )
+        })?;
+        let cwd = self.store.root.join("work").join(field(&info, "group_id"));
+        let output = Command::new("/bin/sh")
+            .args(["-c", program, "--", arg])
+            .current_dir(&cwd)
+            .env_clear()
+            .env("PATH", "/bin:/usr/bin")
+            .output()?;
+        let stdout = String::from_utf8(output.stdout)?;
+        self.store.write(|db|{
+            event(db,"receipt",field(&info,"task_id"),field(&info,"member_id"),json!({
+                "stage":"completed","attempt_id":info["attempt_id"],"action_id":id("CMD"),
+                "item":{"type":"commandExecution","status":"completed","command":program,"cwd":cwd,
+                    "exitCode":output.status.code(),"aggregatedOutput":stdout}
+            }))
+        })
+    }
+
+    fn change_goal(&self, public: &str) -> Result<Value> {
+        self.store.write(|db|{
+            let project:String=db.query_row("SELECT project_id FROM tasks WHERE id=?",[public],|r|r.get(0))?;
+            e0d::control::apply(db,&self.store.root,&json!({"id":project,"action":"goal","text":"重新评估材料","rev":1}))?;
+            one(db,"SELECT b.*,t.rev task_rev,t.goal_rev,(SELECT count(*) FROM jobs WHERE task_id=t.id) AS jobs FROM board_public b
+                JOIN tasks t ON t.id=b.public_task WHERE b.public_task=?",[public])
+        })
+    }
+
+    fn next_job(&self, task: &str) -> Result<String> {
+        self.store.read(|db| {
+            Ok(db.query_row(
+                "SELECT id FROM jobs WHERE task_id=? AND state='queued' AND kind='reconsider'",
+                [task],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    fn submit(&self, group: &str, job: &str) -> Result<String> {
+        let path = self.store.root.join("work").join(group).join("proof.txt");
+        fs::write(path, "复现通过")?;
+        let result = self.call(
+            job,
+            "e0_result_submit",
+            json!({"text":"可复核结果","evidence":"已输出本次结果","path":"proof.txt"}),
+        )?;
+        Ok(field(&result, "artifact").to_string())
+    }
+
+    fn verify(&self, job: &str, artifact: &str, verdict: &str) -> Result<Value> {
+        let request = self.call(
+            job,
+            "e0_verify_request",
+            json!({"text":"核查材料","artifact":artifact}),
+        )?;
+        let verifier = field(&request, "job_id");
+        self.start(verifier)?;
+        let receipt = self.command(verifier, "cat proof.txt", "")?;
+        let result = self.call(
+            verifier,
+            "e0_verification_submit",
+            json!({"method":"重新读取","expected":"复现通过",
+            "observed":"复现通过","scope":"本次候选","gaps":"无","verdict":verdict}),
+        )?;
+        assert_eq!(result["receipts"][0]["id"], receipt);
+        assert_eq!(result["verdict"], verdict);
+        self.finish(verifier)?;
+        Ok(result)
+    }
+}
+
+#[test]
+fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_evidence() -> Result<()> {
+    let lab = Lab::new()?;
+    let a = lab.group("独立复测")?;
+    let b = lab.group("并行复测")?;
+    let c = lab.group("尚未接手")?;
+    let work = lab.work(&[&a, &b, &c])?;
+    let public = field(&work, "public_task");
+    let first = lab.accept(&work, &a)?;
+    let second = lab.accept(&work, &b)?;
+    assert_ne!(first["task"], second["task"]);
+    assert_eq!(second["claims"].as_array().unwrap().len(), 2);
+    assert_eq!(lab.count("board.claimed")?, 2);
+    let job = field(&first, "job");
+    let post = json!({"post":work["id"]});
+    assert_eq!(
+        lab.call(job, "e0_board_read", post.clone())?["state"],
+        "claimed"
+    );
+    let receipt = lab.command(job, "printf '%s' '实际运行复现步骤'", "")?;
+    let artifact = lab.submit(&a, job)?;
+    let result = lab.call(
+        job,
+        "e0_board_reply",
+        json!({"post":work["id"],"text":"已复现，等待复核",
+        "artifact":artifact,"refs":[{"kind":"event","id":receipt}]}),
+    )?;
+    assert_eq!(result["state"], "result");
+    assert_eq!(result["deliveries"].as_array().unwrap().len(), 2);
+    assert!(!notice(&result, "core").is_empty());
+    assert!(!notice(&result, &b).is_empty());
+    let v = lab.verify(job, &artifact, "supported")?;
+    let args =
+        json!({"post":work["id"],"text":"独立验证通过","artifact":artifact,"verification":v["id"]});
+    let verified = lab.call(job, "e0_board_reply", args.clone())?;
+    assert_eq!(verified["state"], "verified");
+    assert_eq!(lab.count("board.result")?, 2);
+    let pending=lab.store.read(|db|query(db,"SELECT m.post_id,m.read_by,j.state FROM group_messages m JOIN jobs j ON j.id=m.target_job
+        WHERE m.to_group=? AND m.kind='reply'",[&b]))?;
+    assert_eq!(pending.len(), 2);
+    assert!(
+        pending
+            .iter()
+            .all(|v| v["read_by"] == "" && v["state"] == "queued")
+    );
+    lab.finish(field(&second, "job"))?;
+    assert!(lab.start(&notice(&result, &b))?.contains("独立验证通过"));
+    let update = lab.change_goal(public)?;
+    assert_eq!(update["state"], "claimed");
+    assert_eq!(update["min_rev"], update["rev"]);
+    assert_eq!(update["goal_rev"], 2);
+    assert_eq!(update["jobs"], 0);
+    let task = field(&first, "task");
+    let retry = lab.next_job(task)?;
+    lab.start(&retry)?;
+    assert!(lab.call(&retry, "e0_board_reply", args.clone()).is_err());
+    assert!(
+        lab.call(
+            &retry,
+            "e0_board_reply",
+            json!({"post":work["id"],"text":"旧候选","artifact":artifact})
+        )
+        .is_err()
+    );
+    assert!(
+        lab.call(
+            &retry,
+            "e0_memory_write",
+            json!({"topic":"旧的证据","scope":"本项目","text":"不再适用","verification":v["id"]})
+        )
+        .is_err()
+    );
+    assert_eq!(lab.call(&retry, "e0_board_read", post)?["state"], "claimed");
+    let old_job = notice(&work, &c);
+    let old_task: String = lab.store.read(|db| {
+        Ok(
+            db.query_row("SELECT task_id FROM jobs WHERE id=?", [old_job], |r| {
+                r.get(0)
+            })?,
+        )
+    })?;
+    let new_claim = lab.next_job(&old_task)?;
+    assert!(lab.start(&new_claim)?.contains(public));
+    assert!(
+        lab.call(
+            &new_claim,
+            "e0_task_claim",
+            json!({"public_task":public,"rev":verified["rev"]})
+        )
+        .is_err()
+    );
+    let fresh = lab.call(
+        &new_claim,
+        "e0_task_claim",
+        json!({"public_task":public,"rev":update["rev"]}),
+    )?;
+    assert_eq!(fresh["claims"].as_array().unwrap().len(), 3);
+    Ok(())
+}
+
+#[test]
+fn verified_project_memory_keeps_conflicting_versions_and_read_boundaries() -> Result<()> {
+    let lab = Lab::new()?;
+    let a = lab.group("复核群")?;
+    let b = lab.group("共享群")?;
+    let c = lab.group("其他群")?;
+    let work = lab.work(&[&a, &b])?;
+    let first = lab.accept(&work, &a)?;
+    let job = field(&first, "job");
+    let second = lab.accept(&work, &b)?;
+    let other = lab.contact(&c)?;
+    let artifact = lab.submit(&a, job)?;
+    let mut write = json!({"topic":"重跑方法","scope":"同一输入","text":"运行产生相同输出","groups":[b],"verification":"不存在的复核"});
+    assert!(lab.call(job, "e0_memory_write", write.clone()).is_err());
+    let proof = lab.verify(job, &artifact, "supported")?;
+    write["verification"] = proof["id"].clone();
+    for wider in [json!([]), json!([c])] {
+        let mut attempted = write.clone();
+        attempted["groups"] = wider.clone();
+        assert!(lab.call(job, "e0_memory_write", attempted).is_err());
+        assert!(
+            lab.call(
+                job,
+                "e0_board_post",
+                json!({"type":"result","text":"扩大原任务范围",
+            "groups":wider,"refs":[{"kind":"artifact","id":artifact}]})
+            )
+            .is_err()
+        );
+    }
+    let entry = lab.call(job, "e0_memory_write", write.clone())?;
+    let read = json!({"id":entry["id"]});
+    assert!(lab.call(&other, "e0_memory_read", read.clone()).is_err());
+    assert_eq!(
+        lab.call(&other, "e0_memory_search", json!({}))?["memories"],
+        json!([])
+    );
+    assert_eq!(
+        lab.call(
+            field(&second, "job"),
+            "e0_memory_search",
+            json!({"query":"重跑"})
+        )?["memories"][0]["id"],
+        entry["id"]
+    );
+    assert_eq!(lab.count("memory.read")?, 0);
+    let view = lab.call(field(&second, "job"), "e0_memory_read", read.clone())?;
+    assert_eq!(view["evidence"]["receipts"][0], proof["receipts"][0]["id"]);
+    assert_eq!(lab.count("memory.read")?, 1);
+    let reference = json!({"kind":"memory","id":entry["id"]});
+    assert!(
+        lab.call(
+            job,
+            "e0_board_post",
+            json!({"type":"discovery","text":"不可公开","refs":[reference]})
+        )
+        .is_err()
+    );
+    let share = lab.call(
+        job,
+        "e0_board_post",
+        json!({"type":"discovery","text":"指向已核对的记录","groups":[b],"refs":[reference]}),
+    )?;
+    assert_eq!(
+        lab.call(
+            field(&second, "job"),
+            "e0_board_search",
+            json!({"ref":reference})
+        )?["posts"][0]["id"],
+        share["id"]
+    );
+    write["supersedes"] = entry["id"].clone();
+    write["groups"] = json!([c]);
+    assert!(lab.call(job, "e0_memory_write", write.clone()).is_err());
+    let contrary = lab.verify(job, &artifact, "contradicted")?;
+    write["verification"] = contrary["id"].clone();
+    write["groups"] = json!([b]);
+    write["text"] = json!("另一种输入出现相反证据");
+    let correction = lab.call(job, "e0_memory_write", write)?;
+    let old = lab.call(job, "e0_memory_read", read)?;
+    assert_eq!(old["text"], "运行产生相同输出");
+    assert_eq!(old["related"][0]["id"], correction["id"]);
+    assert_eq!(old["related"][0]["verdict"], "contradicted");
+    Ok(())
+}
+#[test]
+fn unresolved_external_action_survives_handoff_and_only_happens_once() -> Result<()> {
+    let lab = Lab::new()?;
+    let external = tempfile::tempdir()?;
+    let counter = external.path().join("counter");
+    let path = counter.to_str().context("测试路径无效")?;
+    let first = lab.group("先行方")?;
+    let second = lab.group("并行方")?;
+    let next = lab.group("接管方")?;
+    let work = lab.work(&[&first, &second, &next])?;
+    let a = lab.accept(&work, &first)?;
+    let b = lab.accept(&work, &second)?;
+    let active = field(&a, "job");
+    let other = field(&b, "job");
+    let input = json!({"public_task":work["public_task"],"purpose":"通知   Test "});
+    let claim = lab.request(active, "external", "e0_effect_claim", input.clone())?;
+    let intent = field(&claim, "intent");
+    assert_eq!(claim["execute"], true);
+    let append = format!(
+        r#"printf '%s\n' '{{"intent":"{intent}","applied":true}}' >> "$1" && tail -n 1 "$1""#
+    );
+    let receipt = lab.command(active, &append, path)?;
+    // 外部写入已完成，发起方在确认前失联。重开数据库并以同一请求号重取不会再授执行权。
+    let store = Store::create(&lab.store.root)?;
+    let retry = store.write(|db| {
+        ensemble::call(
+            db,
+            &store.root,
+            active,
+            "external",
+            "e0_effect_claim",
+            &input,
+        )
+    })?;
+    assert_eq!(retry["intent"], intent);
+    assert_eq!(retry["state"], "unknown");
+    assert_eq!(retry["execute"], false);
+    let equivalent = json!({"public_task":work["public_task"],"purpose":" 通知 test"});
+    let again = lab.call(other, "e0_effect_claim", equivalent.clone())?;
+    assert_eq!(again["intent"], intent);
+    assert_eq!(again["execute"], false);
+    assert!(
+        lab.call(
+            other,
+            "e0_effect_resolve",
+            json!({"intent":intent,"receipt":receipt})
+        )
+        .is_err()
+    );
+    let handoff = lab.call(
+        &lab.core,
+        "e0_group_handoff",
+        json!({"task":a["task"],"group":next,
+        "rev":1,"reason":"转给接管方核对未决动作","mode":"transfer"}),
+    )?;
+    let successor = field(&handoff, "job_id");
+    lab.start(successor)?;
+    let transferred = lab.call(
+        successor,
+        "e0_task_claim",
+        json!({"delegation":handoff["id"],"rev":handoff["rev"]}),
+    )?;
+    assert_eq!(transferred["effects"][0]["intent"], intent);
+    assert!(lab.call(active, "e0_effect_claim", input.clone()).is_err());
+    let pending = lab.call(successor, "e0_effect_claim", input.clone())?;
+    assert_eq!(pending["intent"], intent);
+    assert_eq!(pending["execute"], false);
+    assert_eq!(pending["state"], "unknown");
+    let context = lab.store.write(|db| ensemble::context(db, successor))?;
+    assert!(context.contains(intent));
+    let misleading = lab.command(
+        successor,
+        &format!(r#": '{{"intent":"{intent}","applied":true}}'; printf '查无结果'"#),
+        "",
+    )?;
+    assert!(
+        lab.call(
+            successor,
+            "e0_effect_resolve",
+            json!({"intent":intent,"receipt":misleading})
+        )
+        .is_err()
+    );
+    let failed = lab.command(successor, "cat \"$1\"; exit 1", path)?;
+    assert!(
+        lab.call(
+            successor,
+            "e0_effect_resolve",
+            json!({"intent":intent,"receipt":failed})
+        )
+        .is_err()
+    );
+    let mixed = lab.command(
+        successor,
+        &format!(r#"cat "$1"; printf '%s\n' '{{"intent":"{intent}","applied":false}}'"#),
+        path,
+    )?;
+    assert!(
+        lab.call(
+            successor,
+            "e0_effect_resolve",
+            json!({"intent":intent,"receipt":mixed})
+        )
+        .is_err()
+    );
+    let confirmed = lab.command(successor, "cat \"$1\"", path)?;
+    let settled = lab.call(
+        successor,
+        "e0_effect_resolve",
+        json!({"intent":intent,"receipt":confirmed}),
+    )?;
+    assert_eq!(settled["state"], "applied");
+    assert_eq!(settled["receipt"], confirmed);
+    for job in [successor, other] {
+        let request = lab.call(job, "e0_effect_claim", equivalent.clone())?;
+        if request["execute"] == true {
+            lab.command(job, &append, path)?;
+        }
+        assert_eq!(request["intent"], intent);
+        assert_eq!(request["state"], "applied");
+    }
+    let count = fs::read_to_string(counter)?.lines().count();
+    assert_eq!(count, 1);
+    assert_eq!(lab.count("effect.claimed")?, 1);
+    assert_eq!(lab.count("effect.resolved")?, 1);
+    assert_eq!(lab.count("board.withdrawn")?, 1);
+    assert_eq!(lab.count("task.transferred")?, 1);
+    println!("并行尝试与换人对账完成，实际外部计数为 {count}");
+    Ok(())
+}
+
+#[test]
+fn simultaneous_attempts_only_retry_on_evidence_of_no_effect() -> Result<()> {
+    use std::{sync::Barrier, thread};
+    let lab = Lab::new()?;
+    let a = lab.group("尝试一")?;
+    let b = lab.group("尝试二")?;
+    let work = lab.work(&[&a, &b])?;
+    let first = lab.accept(&work, &a)?;
+    let second = lab.accept(&work, &b)?;
+    let left = field(&first, "job");
+    let right = field(&second, "job");
+    let args = json!({"public_task":work["public_task"],"purpose":"只向指定目标提交一次"});
+    let race = || -> Result<(_, _)> {
+        let gate = Barrier::new(2);
+        let run = |job: &str| {
+            gate.wait();
+            lab.call(job, "e0_effect_claim", args.clone())
+        };
+        thread::scope(|s| {
+            let x = s.spawn(|| run(left));
+            let y = s.spawn(|| run(right));
+            Ok((x.join().unwrap()?, y.join().unwrap()?))
+        })
+    };
+    let (one, two) = race()?;
+    assert_eq!(one["intent"], two["intent"]);
+    assert_ne!(one["execute"], two["execute"]);
+    let (holder, other) = if one["execute"] == true {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let intent = field(&one, "intent");
+    let absent =
+        format!(r#"test ! -e missing && printf '%s\n' '{{"intent":"{intent}","applied":false}}'"#);
+    let too_early = lab.command(other, &absent, "")?;
+    assert!(
+        lab.call(
+            other,
+            "e0_effect_resolve",
+            json!({"intent":intent,"receipt":too_early})
+        )
+        .is_err()
+    );
+    let checked = lab.command(holder, &absent, "")?;
+    let confirmed = lab.call(
+        holder,
+        "e0_effect_resolve",
+        json!({"intent":intent,"receipt":checked}),
+    )?;
+    assert_eq!(confirmed["state"], "not_applied");
+    let (three, four) = race()?;
+    assert_eq!(three["intent"], intent);
+    assert_eq!(four["intent"], intent);
+    assert_ne!(three["execute"], four["execute"]);
+    assert!(
+        lab.call(
+            holder,
+            "e0_effect_resolve",
+            json!({"intent":intent,"receipt":checked})
+        )
+        .is_err()
+    );
+    assert_eq!(lab.count("effect.claimed")?, 2);
+    Ok(())
+}
+#[test]
+fn narrowing_parent_scope_applies_to_unread_summaries_and_replayed_requests() -> Result<()> {
+    let lab = Lab::new()?;
+    let parent = lab.group("上级群")?;
+    let parent_job = lab.contact(&parent)?;
+    let child = lab.create(&parent_job, "接收群", json!({}))?;
+    let post = lab.call(
+        &lab.core,
+        "e0_board_post",
+        json!({"type":"discovery","groups":[child],"text":"限接收群的核查条件"}),
+    )?;
+    let reader = notice(&post, &child);
+    lab.start(&reader)?;
+    let read = json!({"post":post["id"]});
+    let search = json!({"query":"核查条件"});
+    lab.request(&reader, "read", "e0_board_read", read.clone())?;
+    lab.request(&reader, "search", "e0_board_search", search.clone())?;
+    lab.store.write(|db| {
+        db.execute("UPDATE groups SET scope=json_set(scope,'$.board_read',json('false'),'$.board_write',json('false')) WHERE id=?",[&parent])?;
+        Ok(())
+    })?;
+    assert!(lab.request(&reader, "read", "e0_board_read", read).is_err());
+    assert!(
+        lab.request(&reader, "search", "e0_board_search", search)
+            .is_err()
+    );
+    assert!(
+        lab.call(
+            &reader,
+            "e0_board_post",
+            json!({"type":"result","text":"不应发布"})
+        )
+        .is_err()
+    );
+    let refreshed = lab.store.write(|db| ensemble::context(db, &reader))?;
+    assert!(!refreshed.contains("限接收群的核查条件"));
+    assert_eq!(lab.count("board.read")?, 1);
+    let help = lab.call(
+        &lab.core,
+        "e0_board_post",
+        json!({"type":"help","text":"授权变更后重算接收方"}),
+    )?;
+    assert_eq!(help["deliveries"], json!([]));
+    assert!(
+        lab.call(
+            &reader,
+            "e0_group_message",
+            json!({"group":"core","text":"保留直接沟通"})
+        )
+        .is_ok()
+    );
+    Ok(())
+}
+
+#[test]
+fn releasing_claimant_reopens_registration_and_preserves_undecided_effect() -> Result<()> {
+    let lab = Lab::new()?;
+    let group = lab.call(
+        &lab.core,
+        "e0_group_create",
+        json!({"name":"临时协作群","mission":"复测一次",
+        "work_scope":"本项目","reason":"补充结果","temporary":true,"exit_when":"留存证据"}),
+    )?;
+    let g = field(&group, "id");
+    fs::create_dir_all(lab.store.root.join("work").join(g))?;
+    lab.store
+        .write(|db| ensemble::prepared(db, &lab.store.root, g))?;
+    let next = lab.group("后续群")?;
+    let work = lab.work(&[g, &next])?;
+    let claim = lab.accept(&work, g)?;
+    let job = field(&claim, "job");
+    let op = json!({"public_task":work["public_task"],"purpose":"通知指定接收方"});
+    let intent = lab.call(job, "e0_effect_claim", op.clone())?;
+    lab.finish(job)?;
+    lab.call(
+        &lab.core,
+        "e0_group_release",
+        json!({"group":g,"reason":"本轮已结束"}),
+    )?;
+    let tasks = lab
+        .store
+        .read(|db| query(db, "SELECT * FROM tasks WHERE group_id=? AND public=0", [g]))?;
+    for t in tasks {
+        e0d::environment::cleanup(&lab.store, &t)?;
+    }
+    lab.store.write(ensemble::settle)?;
+    let post = lab.call(&lab.core, "e0_board_read", json!({"post":work["id"]}))?;
+    assert_eq!(post["claims"], json!([]));
+    assert_eq!(post["state"], "pending");
+    assert_eq!(lab.count("board.withdrawn")?, 1);
+    let later = lab.accept(&work, &next)?;
+    let inherited = lab.call(field(&later, "job"), "e0_effect_claim", op)?;
+    assert_eq!(inherited["intent"], intent["intent"]);
+    assert_eq!(inherited["execute"], false);
+    assert_eq!(inherited["state"], "unknown");
+    Ok(())
+}
+#[test]
+fn handoff_cannot_expose_a_private_assignment_or_its_materials() -> Result<()> {
+    let lab = Lab::new()?;
+    let a = lab.group("受限接手方")?;
+    let b = lab.group("获准继任方")?;
+    let other = lab.group("无查看权限")?;
+    let work = lab.work(&[&a, &b])?;
+    let claim = lab.accept(&work, &a)?;
+    let job = field(&claim, "job");
+    let artifact = lab.submit(&a, job)?;
+    let outgoing = lab.count("group.message")?;
+    let transfer =
+        json!({"task":claim["task"],"group":other,"mode":"transfer","reason":"试图转交","rev":1});
+    assert!(lab.call(&lab.core, "e0_group_handoff", transfer).is_err());
+    assert!(
+        lab.call(
+            job,
+            "e0_task_delegate",
+            json!({"group":other,"text":"请复测","rev":1})
+        )
+        .is_err()
+    );
+    assert_eq!(lab.count("group.message")?, outgoing);
+    let independent = lab.contact(&a)?;
+    assert!(
+        lab.call(
+            &independent,
+            "e0_task_delegate",
+            json!({"group":other,"text":"附带原成果","materials":[artifact],"rev":1})
+        )
+        .is_err()
+    );
+    let accepted = lab.call(
+        &lab.core,
+        "e0_group_handoff",
+        json!({"task":claim["task"],"group":b,"mode":"transfer",
+        "reason":"交给原帖指定的群","rev":1}),
+    )?;
+    let next = field(&accepted, "job_id");
+    lab.start(next)?;
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE groups SET scope=json_set(scope,'$.board_read',json('false')) WHERE id=?",
+            [&b],
+        )?;
+        Ok(())
+    })?;
+    assert!(
+        lab.call(
+            next,
+            "e0_task_claim",
+            json!({"delegation":accepted["id"],"rev":accepted["rev"]})
+        )
+        .is_err()
+    );
+    assert_eq!(lab.count("task.transferred")?, 0);
+    assert_eq!(lab.count("board.withdrawn")?, 0);
+    assert!(
+        lab.call(job, "e0_board_read", json!({"post":work["id"]}))
+            .is_ok()
+    );
+    Ok(())
+}
+#[test]
+fn observation_uses_source_bodies_without_creating_reads_or_wakeups() -> Result<()> {
+    let lab = Lab::new()?;
+    let group = lab.group("接收群")?;
+    let body = "原件由业务表保存";
+    let post = lab.call(
+        &lab.core,
+        "e0_board_post",
+        json!({"type":"work","text":body,"groups":[group]}),
+    )?;
+    let claim = lab.accept(&post, &group)?;
+    let direct = lab.call(
+        &lab.core,
+        "e0_group_message",
+        json!({"group":group,"text":"请对比原件"}),
+    )?;
+    let job = field(&claim, "job");
+    let read = lab.call(job, "e0_board_read", json!({"post":post["id"]}))?;
+    let answer = lab.call(
+        job,
+        "e0_board_reply",
+        json!({"post":post["id"],"text":"已收到复测材料"}),
+    )?;
+    let prior = || {
+        lab.store.read(|db|one(db,"SELECT (SELECT count(*) FROM events) events,
+        (SELECT count(*) FROM jobs) jobs,(SELECT count(*) FROM events WHERE kind='board.read') board_reads,
+        (SELECT count(*) FROM group_messages WHERE read_by<>'') inbox",[]))
+    };
+    let before = prior()?;
+    let projection = |args: &Value| e0d::observer::query(&lab.store, args);
+    let thread =
+        projection(&json!({"kind":"board","project_id":read["project_id"],"post_id":post["id"]}))?;
+    assert_eq!(thread["post"]["text"], body);
+    assert_eq!(thread["post"]["status"], "已接手");
+    assert_eq!(thread["replies"][0]["id"], answer["id"]);
+    assert_eq!(thread["claims"][0]["task_id"], claim["task"]);
+    assert_eq!(thread["reads"].as_array().unwrap().len(), 1);
+    let edge = projection(
+        &json!({"kind":"edge","project_id":read["project_id"],"source":"core","target":group}),
+    )?;
+    assert_eq!(edge["total"], 3);
+    let messages = edge["messages"].as_array().unwrap();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["id"] == direct["id"] && m["text"] == "请对比原件")
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["post_id"] == post["id"] && m["text"] == body)
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["post_id"] == answer["id"] && m["text"] == "已收到复测材料")
+    );
+    let duplicate=lab.store.read(|db|one(db,"SELECT count(*) n FROM events
+        WHERE kind IN ('group.message','board.posted') AND (json_extract(data,'$.text') IS NOT NULL OR length(json_extract(data,'$.sha256'))<>64)",[]))?;
+    assert_eq!(duplicate["n"], 0);
+    assert_eq!(before, prior()?);
+    Ok(())
+}
+#[test]
+fn reconsider_restores_read_and_pending_direct_messages_without_double_receipt() -> Result<()> {
+    let lab = Lab::new()?;
+    let prior = lab.group("已收件群")?;
+    let waiting = lab.group("待收件群")?;
+    let direct = |recipient: &str, text: &str| {
+        lab.call(
+            &lab.core,
+            "e0_group_message",
+            json!({"group":recipient,"text":text}),
+        )
+    };
+    let first = direct(&prior, "原始复现条件甲")?;
+    let second = direct(&waiting, "原始复现条件乙")?;
+    let original = field(&first, "target_job");
+    assert!(lab.start(original)?.contains("原始复现条件甲"));
+    assert_eq!(lab.count("group.received")?, 1);
+    let locate = |msg: &Value| {
+        lab.store.read(|db| {
+            one(
+                db,
+                "SELECT j.task_id,m.project_id,m.read_by FROM group_messages m
+        JOIN jobs j ON j.id=m.target_job WHERE m.id=?",
+                [field(msg, "id")],
+            )
+        })
+    };
+    let a = locate(&first)?;
+    let b = locate(&second)?;
+    assert_eq!(a["read_by"], original);
+    assert_eq!(b["read_by"], "");
+    for rev in 1..=2 {
+        lab.store.write(|db| {
+            e0d::control::apply(
+                db,
+                &lab.store.root,
+                &json!({"id":a["project_id"],"action":"goal",
+            "rev":rev,"text":format!("第{rev}次重判")}),
+            )
+        })?;
+        let successor = lab.next_job(field(&a, "task_id"))?;
+        let pending = lab.next_job(field(&b, "task_id"))?;
+        let recovered = lab.start(&successor)?;
+        assert!(recovered.contains("原始复现条件甲"));
+        assert!(!recovered.contains("原始复现条件乙"));
+        assert!(lab.start(&pending)?.contains("原始复现条件乙"));
+        assert_eq!(locate(&first)?["read_by"], original);
+        if rev == 1 {
+            assert_eq!(locate(&second)?["read_by"], pending);
+        }
+        assert_eq!(lab.count("group.received")?, 2);
+        assert_eq!(lab.count("group.message")?, 2);
+        assert_eq!(lab.count("board.read")?, 0);
+    }
+    Ok(())
+}
+impl Lab {
+    fn receive(&self, request: &Value) -> Result<String> {
+        let job = field(request, "job_id");
+        self.start(job)?;
+        self.call(
+            job,
+            "e0_task_claim",
+            json!({"delegation":request["id"],"rev":request["rev"]}),
+        )?;
+        Ok(job.to_owned())
+    }
+}
+
+#[test]
+fn delegated_work_preserves_the_original_audience_across_groups() -> Result<()> {
+    let lab = Lab::new()?;
+    let a = lab.group("接手方")?;
+    let b = lab.group("派生任务执行方")?;
+    let c = lab.group("未获准群")?;
+    let d = lab.group("获准接收群")?;
+    let work = lab.work(&[&a, &b, &d])?;
+    let claim = lab.accept(&work, &a)?;
+    let delegated = lab.call(
+        field(&claim, "job"),
+        "e0_task_delegate",
+        json!({"group":b,"rev":1,"text":"单独复测"}),
+    )?;
+    let job = lab.receive(&delegated)?;
+    let before = lab.count("group.message")?;
+    assert!(
+        lab.call(
+            &job,
+            "e0_task_delegate",
+            json!({"group":c,"rev":1,"text":"再委派"})
+        )
+        .is_err()
+    );
+    assert!(lab.call(&lab.core,"e0_group_handoff",json!({"task":delegated["target_task"],"group":c,"rev":1,"mode":"transfer","reason":"交接前核对"})).is_err());
+    assert_eq!(before, lab.count("group.message")?);
+    let onward = lab.call(
+        &job,
+        "e0_task_delegate",
+        json!({"group":d,"rev":1,"text":"在原范围内协作"}),
+    )?;
+    let final_job = lab.receive(&onward)?;
+    assert!(
+        lab.call(
+            &final_job,
+            "e0_task_delegate",
+            json!({"group":c,"rev":1,"text":"再次尝试"})
+        )
+        .is_err()
+    );
+    Ok(())
+}
+#[test]
+fn mixed_sources_constrain_references_messages_and_materials_after_handoff() -> Result<()> {
+    let lab = Lab::new()?;
+    let a = lab.group("接手两份材料")?;
+    let b = lab.group("交叉核查")?;
+    let c = lab.group("只读第一份")?;
+    let d = lab.group("两份均获准")?;
+    let e = lab.group("只读第二份")?;
+    let first = lab.work(&[&a, &b, &c, &d])?;
+    let x = lab.accept(&first, &a)?;
+    let second = lab.work(&[&a, &b, &d, &e])?;
+    let y = lab.accept(&second, &a)?;
+    let input = lab.submit(&a, field(&y, "job"))?;
+    let request = lab.call(
+        field(&x, "job"),
+        "e0_task_delegate",
+        json!({"group":b,"rev":1,"text":"同时核查第二份成果","materials":[input]}),
+    )?;
+    let job = lab.receive(&request)?;
+    let independent = lab.contact(&b)?;
+    let output = lab.submit(&b, &job)?;
+    let proof = lab.verify(&job, &output, "supported")?;
+    let memory =
+        json!({"topic":"交叉核查","scope":"两份材料","text":"复现通过","verification":proof["id"]});
+    let dependent = lab.call(
+        &independent,
+        "e0_task_create",
+        json!({"title":"依赖原结果","reason":"后续采用","dependencies":[request["target_task"]]}),
+    )?;
+    let references = json!([
+        {"kind":"event","id":proof["id"]},
+        {"kind":"task","id":request["target_task"]},
+        {"kind":"artifact","id":output},
+        {"kind":"task","id":dependent["id"]}
+    ]);
+    let outgoing = lab.count("group.message")?;
+    for group in [&c, &e] {
+        assert!(
+            lab.call(
+                &job,
+                "e0_task_delegate",
+                json!({"group":group,"rev":1,"text":"越过来源范围"})
+            )
+            .is_err()
+        );
+        assert!(
+            lab.call(
+                &job,
+                "e0_group_message",
+                json!({"group":group,"text":"转达结果"})
+            )
+            .is_err()
+        );
+        assert!(
+            lab.call(
+                &job,
+                "e0_board_post",
+                json!({"type":"help","text":"扩大范围","groups":[group]})
+            )
+            .is_err()
+        );
+        assert!(
+            lab.call(
+                &independent,
+                "e0_task_delegate",
+                json!({"group":group,"rev":1,"text":"转交材料","materials":[output]})
+            )
+            .is_err()
+        );
+        let delegate = json!({"group":group,"rev":1,"text":"依赖该任务","dependencies":[request["target_task"]]});
+        assert!(
+            lab.call(&independent, "e0_task_delegate", delegate)
+                .is_err()
+        );
+        for reference in references.as_array().unwrap() {
+            assert!(
+                lab.call(
+                    &independent,
+                    "e0_board_post",
+                    json!({"type":"result","text":"引用结果","refs":[reference],"groups":[group]})
+                )
+                .is_err()
+            );
+        }
+        let mut widened = memory.clone();
+        widened["groups"] = json!([group]);
+        assert!(lab.call(&independent, "e0_memory_write", widened).is_err());
+    }
+    assert_eq!(outgoing, lab.count("group.message")?);
+    // 同群同项目的独立任务没有引用这一工作时，仍然可以正常交流。
+    lab.call(
+        &independent,
+        "e0_group_message",
+        json!({"group":c,"text":"无关事项"}),
+    )?;
+    let report = lab.call(
+        &job,
+        "e0_board_post",
+        json!({"type":"discovery","text":"交集内的结论","refs":references}),
+    )?;
+    let entry = lab.call(&independent, "e0_memory_write", memory)?;
+    let reader = lab.contact(&d)?;
+    lab.call(&reader, "e0_board_read", json!({"post":report["id"]}))?;
+    lab.call(&reader, "e0_memory_read", json!({"id":entry["id"]}))?;
+    for group in [&c, &e] {
+        let outsider = lab.contact(group)?;
+        assert!(
+            lab.call(&outsider, "e0_board_read", json!({"post":report["id"]}))
+                .is_err()
+        );
+        assert!(
+            lab.call(&outsider, "e0_memory_read", json!({"id":entry["id"]}))
+                .is_err()
+        );
+        assert!(
+            lab.call(
+                &reader,
+                "e0_board_post",
+                json!({"source_id":report["id"],"groups":[group]})
+            )
+            .is_err()
+        );
+    }
+    lab.call(
+        &reader,
+        "e0_board_post",
+        json!({"source_id":report["id"],"groups":[a]}),
+    )?;
+    let accepted = lab.call(&lab.core,"e0_group_handoff",json!({"task":request["target_task"],"group":d,"rev":1,"mode":"transfer","reason":"获准的交接"}))?;
+    let successor = lab.receive(&accepted)?;
+    // 普通委派已改指新群。旧成果仍受最初传入的第二份材料约束，接手后的新工作也一样。
+    for group in [&c, &e] {
+        for reference in references.as_array().unwrap() {
+            let post =
+                json!({"type":"result","text":"交接前的材料","refs":[reference],"groups":[group]});
+            assert!(lab.call(&independent, "e0_board_post", post).is_err());
+        }
+        assert!(
+            lab.call(
+                &successor,
+                "e0_task_delegate",
+                json!({"group":group,"rev":1,"text":"交接后继续转交"})
+            )
+            .is_err()
+        );
+    }
+    let post = json!({"type":"result","text":"保留有权的引用","refs":references,"groups":[d]});
+    lab.call(&independent, "e0_board_post", post)?;
+    Ok(())
+}
+#[test]
+fn releasing_a_delegate_keeps_unrelated_files_and_checks_the_released_source() -> Result<()> {
+    let lab = Lab::new()?;
+    let steward = lab.group("托管群")?;
+    let parent = lab.contact(&steward)?;
+    let contributor = lab.create(&parent, "协作群", json!({}))?;
+    let owner = lab.group("受限接手群")?;
+    let work = lab.work(&[&owner, &contributor])?;
+    let claim = lab.accept(&work, &owner)?;
+    // 处理通知，不接手。该群随后仅以普通委派参与。
+    let inbox = notice(&work, &contributor);
+    lab.start(&inbox)?;
+    lab.finish(&inbox)?;
+    let request = lab.call(
+        field(&claim, "job"),
+        "e0_task_delegate",
+        json!({"group":contributor,"rev":1,"text":"给出复测结果"}),
+    )?;
+    let restricted = lab.receive(&request)?;
+    let independent = lab.contact(&contributor)?;
+    let mut outputs = Vec::new();
+    for job in [&restricted, &independent] {
+        outputs.push(lab.submit(&contributor, job)?);
+        lab.finish(job)?;
+        let review=lab.store.read(|db|one(db,"SELECT id FROM jobs WHERE kind='review' AND task_id=(SELECT task_id FROM jobs WHERE id=?)",[job]))?;
+        lab.start(field(&review, "id"))?;
+        lab.finish(field(&review, "id"))?;
+    }
+    lab.call(
+        &parent,
+        "e0_group_release",
+        json!({"group":contributor,"reason":"协作结束","tools":outputs}),
+    )?;
+    let tasks = lab.store.read(|db| {
+        query(
+            db,
+            "SELECT * FROM tasks WHERE group_id=? AND public=0",
+            [&contributor],
+        )
+    })?;
+    for task in tasks {
+        e0d::environment::cleanup(&lab.store, &task)?;
+    }
+    lab.store.write(ensemble::settle)?;
+    lab.store.write(|db| {
+        let note=one(db,"SELECT text FROM handoffs WHERE sender=? AND kind='group_retention'", [&contributor])?;
+        let body:Value=serde_json::from_str(field(&note,"text"))?;
+        assert_eq!(body["artifacts"].as_array().unwrap().len(),1);
+        assert_eq!(body["artifacts"][0]["artifact"], outputs[1]);
+        assert_eq!(body["artifacts"][0]["tool"], true);
+        assert!(!field(&note,"text").contains(&outputs[0]));
+        let release=one(db,"SELECT data FROM events WHERE group_id=? AND kind='group.retained'", [&contributor])?;
+        let data:Value=serde_json::from_str(field(&release,"data"))?;
+        assert_eq!(data["restricted"][0]["artifact"],outputs[0]);
+        // 物理释放由运行时测试覆盖。这里切换到释放后，按原群身份重新核查只读挂载。
+        assert_eq!(db.execute("UPDATE group_lifecycle SET stage='released' WHERE group_id=? AND stage='releasing'",[&contributor])?,1);
+        db.execute("UPDATE groups SET status='released' WHERE id=?",[&contributor])?;
+        let task=field(&request,"target_task");
+        assert!(ensemble::check_transfer(db, task, &contributor, &steward).is_err());
+        ensemble::check_transfer(db, task, &contributor, &owner)?;
+        let unrelated=one(db,"SELECT task_id FROM artifacts WHERE id=?",[&outputs[1]])?;
+        ensemble::check_transfer(db,field(&unrelated,"task_id"),&contributor,&steward)?;
+        Ok(())
+    })
+}

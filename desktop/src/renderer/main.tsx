@@ -12,6 +12,7 @@ import { Monitor } from './monitor'
 import './design.css'
 import './workspace.css'
 import './monitor.css'
+import './groups.css'
 
 const navigation: [Page, IconName, string][] = [
   ['chat', 'chat', '沟通'],

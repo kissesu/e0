@@ -4,12 +4,14 @@ mod catalog;
 mod events;
 mod home;
 mod policy;
+mod process;
 mod transport;
 
 use crate::db::{clean, redact};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub use home::recover;
+pub(crate) use process::Client;
+pub use process::verify_released;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -20,7 +22,11 @@ use std::{
     },
 };
 use transport::Server;
-pub(crate) use transport::reap;
+
+pub fn recover(data: &Path) -> Result<()> {
+    process::recover(data)?;
+    home::recover(data)
+}
 
 #[derive(Default, Clone, serde::Serialize)]
 pub struct Request {

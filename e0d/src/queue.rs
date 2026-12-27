@@ -1,5 +1,5 @@
 //! 领取、发出、收到原生结果、业务交付分别提交。进程退出不等于外部操作未发生。
-use crate::{control::grants, db::*};
+use crate::{db::*, ensemble};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
     let prior = field(&row, "attempt_id");
     let attempt = id("AT");
     let at = now();
-    let grant = grants(db, field(&row, "project_id"))?;
+    let grant = ensemble::effective_grant(db, field(&row, "project_id"), field(&row, "group_id"))?;
     db.execute("UPDATE tasks SET provider=(SELECT provider FROM settings),model=(SELECT model FROM settings),effort=(SELECT effort FROM settings),
         model_rev=(SELECT model_rev FROM settings),build=? WHERE id=? AND provider=''",params![build(),task])?;
     let affected=db.execute("UPDATE jobs SET state='claimed',attempt_id=?,grants=?,retry_at=NULL WHERE id=? AND state='queued'",params![attempt,grant.to_string(),job])?;
@@ -129,6 +129,7 @@ pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
         max(CASE WHEN state='unknown' THEN result END) lost,
         min(CASE WHEN state='queued' THEN retry_at END) retry_at,
         count(*) FILTER(WHERE state='queued' AND retry_at IS NULL) runnable,
+        count(*) FILTER(WHERE state='waiting' AND kind='group_result') awaiting_group,
         max(CASE WHEN state='failed' THEN result END) error
         FROM jobs WHERE task_id=?1 AND rev=(SELECT rev FROM tasks WHERE id=?1)",
         [task],
@@ -152,6 +153,10 @@ pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
     }
     if let Some(reason) = status["error"].as_str() {
         db.execute("UPDATE tasks SET state='failed',progress=?,updated_at=? WHERE id=? AND state='running'",params![reason,now(),task])?;
+        return Ok(true);
+    }
+    if status["awaiting_group"] != 0 {
+        db.execute("UPDATE tasks SET state='waiting',progress='等待委派结果',updated_at=? WHERE id=? AND state='running'",params![now(),task])?;
         return Ok(true);
     }
     Ok(false)

@@ -2,6 +2,7 @@
 export type LogType = 'flow' | 'task' | 'group' | 'action'
 export type Category = '组织' | '计划' | '能力' | '纠错' | '成果'
 export interface MonitorNavigate {
+  page?: 'groups' | 'board'
   project_id?: string
   task_id?: string
   event_id?: string
@@ -60,7 +61,9 @@ export interface NetGroup {
   status: string
   member_count: number
   task_count: number
-  members?: { id: string; role: string; name: string; status: string }[]
+  members?: { id: string; role: string; name: string; status: string; target?: string }[]
+  roles?: string[]
+  merged_into?: string
 }
 export interface NetEdge { source: string; target: string; count: number }
 export interface Network {
@@ -104,6 +107,80 @@ export interface EventDetail {
   annotations?: Note[]
   related?: MonitorEvent[]
   message?: MonitorMessage
+}
+export interface GroupDetail {
+  group?: NetGroup
+  workspace?: string
+  mission?: string
+  creator?: string
+  condition?: string
+  events: MonitorEvent[]
+  has_more?: boolean
+}
+export interface EdgeMessage {
+  id: string
+  seq: number
+  at: number
+  project_id: string
+  source: string
+  target: string
+  kind: string
+  text: string
+  task_id?: string
+  event_id?: string
+  reply_to?: string
+  post_id?: string
+  references?: string[]
+}
+export interface EdgeDetail {
+  messages: EdgeMessage[]
+  total: number
+  has_more: boolean
+}
+export type BoardStatus = '待接手' | '已接手' | '有结果' | '已验证'
+export interface BoardPost {
+  id: string
+  project_id: string
+  group_id: string
+  member_id: string
+  at: number
+  kind: '发现' | '求助' | '待接手的工作' | '成果分享'
+  text: string
+  status?: BoardStatus
+  audience?: string[]
+  task_id?: string
+  public_task_id?: string
+  event_id?: string
+  reply_to?: string
+  corrects?: string
+  origin?: string
+  references?: string[]
+  reply_count?: number
+  read_count?: number
+}
+export interface BoardAction {
+  id: string
+  at: number
+  group_id: string
+  member_id: string
+  event_id?: string
+  task_id?: string
+  attempt_id?: string
+  post_id?: string
+  status?: string
+  text?: string
+  references?: string[]
+}
+export interface BoardDetail {
+  posts: BoardPost[]
+  total: number
+  has_more: boolean
+  next?: number
+  post?: BoardPost
+  replies?: BoardPost[]
+  claims?: BoardAction[]
+  reads?: BoardAction[]
+  verifications?: BoardAction[]
 }
 export interface MonitorTask {
   id: string
@@ -154,6 +231,9 @@ export interface Verification {
 }
 export interface Projections {
   network: Network
+  group: GroupDetail
+  edge: EdgeDetail
+  board: BoardDetail
   notices: { notices: import('./api').Notice[] }
   tasks: TaskList
   events: EventList
@@ -175,6 +255,9 @@ export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNa
   query?: string
   recent?: boolean
   communication?: boolean
+  source?: string
+  target?: string
+  post_id?: string
   visible_projects?: string[]
 }
 export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & Projections[K]

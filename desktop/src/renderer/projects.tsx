@@ -160,7 +160,7 @@ function Progress({ project: p }: { project: Project }) {
 }
 
 export function Projects() {
-  const { view, chat, control } = useWorkspace()
+  const { view, chat, control, report } = useWorkspace()
   const [filter, setFilter] = useState(0)
   const [query, setQuery] = useState('')
   const all = view.projects
@@ -216,7 +216,10 @@ export function Projects() {
             <b><Id>{p.id}</Id><span className="ellipsis">{p.name}</span></b><small>{p.goal}</small>
           </button></td>
           <td><Chip state={p.status}/></td>
-          <td className="lt">{p.group_count} 群 · {p.member_count} 人</td>
+          <td className="lt"><button className="team-count" onClick={event => {
+            event.stopPropagation()
+            window.e0.openMonitor({ page: 'groups', project_id: p.id }).catch(report)
+          }}>{p.group_count} 群 · {p.member_count} 人</button></td>
           <td className="lt"><div className="ellipsis" title={p.progress}>
             <time>{when(p.updated_at)}</time><Progress project={p}/></div></td>
           {version && <td>{p.build && <Id>{p.build}</Id>}</td>}

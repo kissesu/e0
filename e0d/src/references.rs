@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 // 只交给核心群定位所需的字段。记录正文仍通过原有的成员可见性核对。
 const OBJECT: &str = "
-SELECT '任务' kind, json_object('名称',title,'修订',rev,'目标版本',goal_rev,'状态',state,'群',group_id,'起点',source) summary
+SELECT '任务' kind, json_object('名称',CASE WHEN group_id='core' AND public=0 AND origin NOT IN ('group','board') THEN title END,'修订',rev,'目标版本',goal_rev,'状态',state,'群',group_id,'起点',source) summary
  FROM tasks WHERE id=?1 AND project_id=?2
 UNION ALL SELECT '流程', json_object('任务',id,'群',group_id) FROM tasks WHERE flow_id=?1 AND project_id=?2
 UNION ALL SELECT '成果', json_object('名称',name,'摘要',hash,'任务',task_id,'状态',status)
@@ -21,6 +21,12 @@ UNION ALL SELECT '决定',json_object('任务',task_id,'消息',message_id,'状�
 UNION ALL SELECT '群',json_object('名称',name,'状态',status) FROM groups WHERE id=?1 AND (project_id=?2 OR id='core')
 UNION ALL SELECT '成员',json_object('群',g.id,'成员',m.name) FROM members m JOIN groups g ON g.id=m.group_id
  WHERE m.id=?1 AND (g.project_id=?2 OR g.id='core')
+UNION ALL SELECT '帖子',json_object('类型',type,'发帖群',group_id,'根帖',root_post)
+ FROM board_posts WHERE id=?1 AND project_id=?2
+UNION ALL SELECT '群间消息',json_object('发送群',from_group,'接收群',to_group,'帖子',post_id)
+ FROM group_messages WHERE id=?1 AND project_id=?2
+UNION ALL SELECT '群间消息',json_object('发送群',json_extract(data,'$.from_group'),'接收群',json_extract(data,'$.to_group'))
+ FROM events WHERE kind='group.message' AND json_extract(data,'$.message_id')=?1 AND project_id=?2
 UNION ALL SELECT '尝试',json_object('任务',t.id,'状态',a.state,'成员',a.member_id)
  FROM attempts a JOIN tasks t ON t.id=a.task_id WHERE a.id=?1 AND t.project_id=?2
 UNION ALL SELECT '事件',json_object('任务',e.task_id,'类别',e.kind,'动作',e.action_id,'成员',e.member_id,'序号',e.seq)

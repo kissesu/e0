@@ -271,11 +271,45 @@ pub fn child(
     member: &str,
     title: &str,
 ) -> Result<String> {
+    child_as(db, parent, group, member, title, "autonomous")
+}
+
+pub fn child_as(
+    db: &Connection,
+    parent: &str,
+    group: &str,
+    member: &str,
+    title: &str,
+    kind: &str,
+) -> Result<String> {
     let key = id("T");
     let at = now();
+    // 任务标题供人类辨认，成员的操作说明只交给实际执行这一回合的成员。
+    let prompt = title;
+    let display = match kind {
+        "group_message" | "board" | "board_claim" | "group_delegate" | "group_handoff" => {
+            let by: String = db.query_row(
+                "SELECT g.name FROM tasks t JOIN groups g ON g.id=t.group_id WHERE t.id=?",
+                [parent],
+                |r| r.get(0),
+            )?;
+            match kind {
+                "group_message" => format!("处理来自{by}的直接消息"),
+                "group_delegate" => format!("接手{by}委派的工作"),
+                "group_handoff" => format!("接手{by}移交的工作"),
+                "board_claim" => format!("接手{by}发布的工作"),
+                _ => format!("查看{by}的消息板通知"),
+            }
+        }
+        _ => title.to_owned(),
+    };
+    let title = display.as_str();
     let changed=db.execute("INSERT INTO tasks(id,flow_id,project_id,group_id,member_id,source,parent_id,title,goal_rev,created_at,updated_at,origin,snapshot,build,provider,model,effort,model_rev)
-        SELECT ?,flow_id,project_id,?,?,source,id,?,goal_rev,?,?,'team',snapshot,build,provider,model,effort,model_rev FROM tasks WHERE id=? AND state NOT IN('stopped','unknown')",
-        params![key,group,member,title,at,at,parent])?;
+        SELECT ?1,flow_id,project_id,?2,?3,
+          CASE WHEN ?8='autonomous' AND group_id=?2 AND origin NOT IN ('group','board') THEN source ELSE '' END,
+          id,?4,goal_rev,?5,?6,CASE WHEN ?8='autonomous' AND group_id=?2 AND origin NOT IN ('group','board') THEN 'team' ELSE 'group' END,
+          snapshot,build,provider,model,effort,model_rev FROM tasks WHERE id=?7 AND state NOT IN('stopped','unknown')",
+        params![key,group,member,title,at,at,parent,kind])?;
     ensure!(changed == 1, "未找到可继续的上游任务");
     event(
         db,
@@ -284,7 +318,7 @@ pub fn child(
         member,
         json!({"parent_id":parent,"title":title}),
     )?;
-    enqueue(db, &key, member, "autonomous", title)?;
+    enqueue(db, &key, member, kind, prompt)?;
     Ok(key)
 }
 
@@ -305,10 +339,24 @@ pub fn message(
     } else {
         db.query_row("SELECT COALESCE(m.project_id,t.project_id),t.source,t.group_id FROM tasks t LEFT JOIN messages m ON t.source=m.id WHERE t.id=?",[task],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
     };
-    ensure!(
-        group == "core" || member.is_empty(),
-        "只有核心群能直接答复人类"
-    );
+    let internal = group != "core"
+        || !task.is_empty()
+            && db.query_row(
+                "SELECT origin IN ('group','board') FROM tasks WHERE id=?",
+                [task],
+                |row| row.get::<_, bool>(0),
+            )?;
+    if internal && member.is_empty() && kind == "failure" {
+        // 下游故障保留在原任务，由委派方接收。内部成员没有人类对话通道。
+        return event(
+            db,
+            "group.failure",
+            task,
+            "host",
+            json!({"reason":redact(text)}),
+        );
+    }
+    ensure!(!internal, "只有核心群能直接答复人类");
     let key = id("M");
     let at = now();
     let role = if member.is_empty() { "host" } else { "core" };

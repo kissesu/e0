@@ -29,8 +29,17 @@ pub(super) struct Operation {
 }
 
 impl Operation {
-    pub fn allows(&self, group: &str, role: &str) -> bool {
-        (!self.core_only || group == CORE) && self.audience.includes(role)
+    pub fn allows(&self, group: &str, role: &str, grant: &Value) -> bool {
+        (!self.core_only || group == CORE)
+            && self.audience.includes(role)
+            && match self.name {
+                "e0_board_search" | "e0_board_read" | "e0_effect_claim" | "e0_effect_resolve" => {
+                    grant["board_read"] == true
+                }
+                "e0_board_post" => grant["board_write"] == true,
+                "e0_board_reply" => grant["board_read"] == true && grant["board_write"] == true,
+                _ => true,
+            }
     }
 
     pub fn spec(&self) -> Value {
@@ -85,7 +94,7 @@ fn validate(schema: &Value, arg: &Value, field: &str) -> Result<()> {
     Ok(())
 }
 
-fn fields(required: &[&str], properties: Value) -> Value {
+pub(super) fn fields(required: &[&str], properties: Value) -> Value {
     json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false})
 }
 
@@ -112,8 +121,21 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"role":{"type":"string","enum":["re","en","ve","ch"]},"name":text,"checks":text}));
         op(Coordinator,false,"e0_member_state","暂停、恢复或停用本群成员。停用会删除其会话与笔记。",&["member","status","reason"],
             json!({"member":text,"status":{"type":"string","enum":["paused","active","disabled"]},"reason":text}));
-        op(Coordinator,false,"e0_task_delegate","把本项工作交给本群研究者或工程师。说明预期结果与依据。由接手者直接答复，你无需复述。",&["member","text"],
-            json!({"member":text,"text":text,"materials":strings}));
+        let scope = fields(&[],json!({"roots":strings,"network":boolean,"overage":boolean,"board_read":boolean,"board_write":boolean}));
+        op(Coordinator,false,"e0_group_create","在当前项目建群。说明使命、工作范围与原因。临时群须写明完成条件，授权只能缩小。",&["name","mission","reason","work_scope"],
+            json!({"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
+        op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。",&["group"],
+            json!({"group":text,"member":text,"rev":text,"text":text,"draft_id":text}));
+        op(Coordinator,false,"e0_task_delegate","按预期结果与依据委派本项工作。member 指本群研究者或工程师，跨群改用 group 和当前任务修订 rev，可附成果和依赖。",&["text"],
+            json!({"member":text,"group":text,"rev":integer,"text":text,"materials":strings,"dependencies":strings}));
+        op(Coordinator,false,"e0_task_claim","按已知修订 rev 接手指定委派 delegation 或公开任务 public_task。公开任务可并行接手。",&["rev"],
+            json!({"delegation":text,"public_task":text,"rev":integer}));
+        op(Coordinator,false,"e0_task_progress","按委派号和委派修订回传进展或阻塞。完成声明、验证与成果沿原委派号回传。",&["delegation","rev","state","text"],
+            json!({"delegation":text,"rev":integer,"state":{"type":"string","enum":["progress","blocked"]},"text":text}));
+        op(Coordinator,false,"e0_group_handoff","将本群或所组织的群的任务移交给同项目其他群。给出任务修订 rev、接收群、依据和重组方式。交接完成才撤回原执行权。",&["task","group","rev","reason","mode"],
+            json!({"task":text,"group":text,"rev":integer,"reason":text,"mode":{"type":"string","enum":["transfer","split","merge"]},"materials":strings}));
+        op(Coordinator,false,"e0_group_release","使命完成后解散本群或所组织的项目群。列出移交给创建者复用的工具成果号，余下成果保留来源。",&["group","reason"],
+            json!({"group":text,"reason":text,"tools":strings}));
         op(Producers,false,"e0_task_create","为新发现另开任务。若使用上游结论，dependencies 填所依赖的任务号。",&["title","reason"],
             json!({"title":text,"reason":text,"member":text,"dependencies":strings}));
         op(Producers,false,"e0_task_reopen","用反例或纠正重开本群同项目中已结束的任务。",&["task","reason"],
@@ -147,20 +169,35 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"text":text,"path":text}));
         op(Coordinator,true,"e0_preference_save","记录人类明确要求记住的偏好。",&["text"],
             json!({"text":text}));
+        ops.extend(board::catalog());
         ops
     })
 }
 
-pub(super) fn capabilities(group: &str, role: &str) -> String {
+pub(super) fn permissions(db: &Connection, group: &str) -> Result<Value> {
+    if group == CORE {
+        return Ok(json!({"board_read":true,"board_write":true}));
+    }
+    let project: String =
+        db.query_row("SELECT project_id FROM groups WHERE id=?", [group], |r| {
+            r.get(0)
+        })?;
+    organization::scope(db, &project, group)
+}
+
+pub(super) fn capabilities(db: &Connection, group: &str, role: &str) -> Result<String> {
+    let grant = permissions(db, group)?;
     let mut lines = Vec::new();
     for operation in catalog() {
         // 各角色独立提出纠正，即使只承担检查工作的成员也保留其纠正能力说明。
         let shared =
             matches!(operation.audience, Audience::Everyone) && operation.name != "e0_correction";
-        if shared != role.is_empty() || !operation.allows(group, if shared { "co" } else { role }) {
+        if shared != role.is_empty()
+            || !operation.allows(group, if shared { "co" } else { role }, &grant)
+        {
             continue;
         }
         lines.push(format!("- {}", operation.description));
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }

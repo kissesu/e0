@@ -80,3 +80,47 @@ CREATE TABLE IF NOT EXISTS member_receipts (
     job_id TEXT PRIMARY KEY,
     publish INTEGER NOT NULL
 );
+
+-- 创建关系永久保留。长期群的托管方可在创建群解散后改变。
+CREATE TABLE IF NOT EXISTS group_lifecycle (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id),
+    stage TEXT NOT NULL CHECK(stage IN ('preparing','ready','closing','releasing','released')),
+    task_id TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    work_scope TEXT NOT NULL,
+    steward TEXT NOT NULL,
+    retention TEXT NOT NULL DEFAULT '[]',
+    close_requested INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lifecycle_stage ON group_lifecycle(stage,steward);
+
+-- 委派收件与真正接手分开。回传复用根任务上的等待项，不占用模型回合。
+CREATE TABLE IF NOT EXISTS group_delegations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    source_task TEXT NOT NULL REFERENCES tasks(id),
+    target_task TEXT NOT NULL REFERENCES tasks(id),
+    from_group TEXT NOT NULL,
+    to_group TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('delegate','transfer','split','merge')),
+    state TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1,
+    source_rev INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    materials TEXT NOT NULL DEFAULT '[]',
+    dependencies TEXT NOT NULL DEFAULT '[]',
+    artifacts TEXT NOT NULL DEFAULT '[]',
+    source_job TEXT NOT NULL,
+    target_job TEXT NOT NULL,
+    return_job TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    returned_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS delegation_inbox ON group_delegations(target_task,to_group);
+CREATE INDEX IF NOT EXISTS delegation_outbox ON group_delegations(source_task,from_group);
+CREATE INDEX IF NOT EXISTS delegation_pending ON group_delegations(target_task) WHERE returned_at IS NULL;

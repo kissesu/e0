@@ -16,14 +16,14 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
     });
     let filtered = from.is_some() || to.is_some();
     let info="WITH counters AS (
-      SELECT group_id,count(*) members FROM host.members WHERE status<>'disabled' AND (?3 IS NULL OR created_at<=?3) GROUP BY group_id
+      SELECT group_id,count(*) members,json_group_array(DISTINCT role) roles FROM host.members WHERE status<>'disabled' AND (?3 IS NULL OR created_at<=?3) GROUP BY group_id
     ), activity AS (
       SELECT group_id,count(*) total,count(*) FILTER (WHERE state IN ('running','claimed')) active,
-         count(*) FILTER (WHERE state='waiting') waiting
+         count(*) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') waiting
       FROM host.tasks WHERE (?1 IS NULL OR project_id=?1) AND (?2 IS NULL OR updated_at>=?2)
          AND (?3 IS NULL OR created_at<=?3) GROUP BY group_id
     ), groups_view AS (
-      SELECT g.id,g.name,g.project_id,coalesce(c.members,0) member_count,coalesce(a.total,0) task_count,
+      SELECT g.id,g.name,g.project_id,coalesce(c.members,0) member_count,coalesce(a.total,0) task_count,c.roles,
          coalesce(a.waiting,0) waiting,
          CASE WHEN g.status='released' THEN '已解散'
            WHEN g.status<>'active' OR p.state IN ('paused','terminated') THEN '暂时空闲'
@@ -46,7 +46,10 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
     let groups = rows(
         db,
         &format!(
-            "{info} SELECT id,name,project_id,status,member_count,task_count FROM groups_view
+            "{info} SELECT id,name,project_id,status,member_count,task_count,roles,
+          CASE WHEN status='已解散' THEN (SELECT d.to_group FROM host.group_delegations d
+            WHERE d.from_group=groups_view.id AND d.mode='merge' AND d.returned_at IS NOT NULL
+            ORDER BY d.updated_at DESC LIMIT 1) END merged_into FROM groups_view
         ORDER BY id<>'core',id"
         ),
         params![project, from, to],
@@ -83,7 +86,18 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
         if after > 0 && !changed.contains(id) {
             continue;
         }
-        if id == "core" {
+        if (project.is_some() && visibility.is_none()) || group.is_some() {
+            g["roles"] = match g["roles"].as_str() {
+                Some(text) => parsed(text),
+                None => json!([]),
+            };
+        } else {
+            g.as_object_mut().unwrap().remove("roles");
+        }
+        if g["merged_into"].is_null() {
+            g.as_object_mut().unwrap().remove("merged_into");
+        }
+        if g["id"] == "core" {
             let projects=rows(db,"SELECT DISTINCT project_id FROM host.tasks WHERE group_id='core' AND project_id<>''
                AND (?1 IS NULL OR project_id=?1) AND (?2 IS NULL OR updated_at>=?2) AND (?3 IS NULL OR created_at<=?3)
                ORDER BY project_id",params![project,from,to])?;
