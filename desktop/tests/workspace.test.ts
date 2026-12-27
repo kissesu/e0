@@ -459,7 +459,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   assert.equal(weekly.accounts[0].current.samples,2)
   assert.equal(weekly.cursor,before)
   assert.equal(await monitor.locator('.usage-summary dd').first().textContent(),'未计全')
-  assert.match(await monitor.locator('.quota-spend').innerText(),/周额度花费.*未计全/)
+  assert.match(await monitor.locator('.quota-spend').innerText(),/周额度花费\s*未计全/)
   assert.equal(await monitor.locator('.usage-bars.live button').count(),60)
   assert.equal(await monitor.locator('.usage-chart').first().locator('.usage-caption b').textContent(),'12K')
   await button(monitor,'30 天').click()
