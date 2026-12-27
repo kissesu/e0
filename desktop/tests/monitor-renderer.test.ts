@@ -54,6 +54,7 @@ async function start(t: TestContext, multi = false) {
   const calls: MonitorQuery[] = []
   const core: CoreNavigate[] = []
   const notes: Note[] = []
+  const accounts: import('../src/monitor-api').WeekAccount[] = []
   const abilities: Ability[] = []
   const versions: Versions = { versions:[], calls:[], usage:[], gains:[], deliveries:[] }
   const head: MonitorHead = { dataset: 'isolated', cursor: 180, synced_at: Date.now(), backlog: 0, note_cursor: 0, gaps: [] }
@@ -115,6 +116,7 @@ async function start(t: TestContext, multi = false) {
           claims:[{ ...action, status:'已接手' }], reads:[{ ...action, status:'已读取', post_id:thread.id }],
           verifications:[{ ...action, status:'已验证', references:['receipt-4'] }] }
       }
+      case 'weekly': return { ...head, as_of:head.synced_at, accounts }
       case 'network': return { ...head, ...network, groups: q.to ?
         network.groups.map(g => ({ ...g, status: '未知', task_count: 1 })) : network.groups }
       case 'notices': return { ...head, notices: [
@@ -150,7 +152,7 @@ async function start(t: TestContext, multi = false) {
   await page.goto(url)
   const canvas = page.locator('canvas[data-network][data-ready=true]')
   await canvas.waitFor()
-  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, versions }
+  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, versions, accounts }
 }
 
 test('单一核心群用 WebGL2 展示，命中成员和真实通信，缩放后可复位', async t => {
@@ -719,4 +721,40 @@ test('空版本和能力如实显示，可从项目切回全部项目并选择�
   await page.getByRole('dialog').getByText('另一修订').click()
   await page.locator('.ability-head').getByText('已弃用').waitFor()
   assert.equal(await page.locator('.ability-head h1 .id').innerText(),'alternative')
+})
+
+test('Token 用量随回执更新，跨供应商合计、空白时段和窄窗明细均可核对', async t => {
+  const {page, accounts, head, update} = await start(t)
+  await button(page,'Token 用量').click()
+  await page.getByText('等待首次用量回执').waitFor()
+  assert.deepEqual(await page.locator('.usage-summary dd').allTextContents(), ['—','—','—','—'])
+  for (const provider of ['codex','claude'] as const) {
+    const n = provider === 'codex' ? 100 : 60
+    accounts.push({ provider, account:provider, history:[], last_at:head.synced_at,
+      current:{ start:at, reset:null, used:null, samples:0, sample_at:null, tokens:n, cached:null,
+        points:null, remaining:null, per_point:null, capacity:null, unreliable:false },
+      minutes:[...Array(58).fill(null), 0, n], daily:[...Array(22).fill(null), 400, ...Array(5).fill(null), 2, n] })
+  }
+  head.cursor++
+  await update(head)
+  await page.locator('.usage-summary').getByText('160',{exact:true}).waitFor()
+  assert.deepEqual(await page.locator('.usage-summary dd').allTextContents(), ['160','4','164','964'])
+  const live = page.locator('.usage-chart').first()
+  assert.equal(await live.locator('.u-codex').count(),3)
+  assert.equal(await live.locator('.u-claude').count(),3)
+  await live.locator('.usage-bars button').nth(58).focus()
+  assert.equal(await live.locator('.usage-legend strong').textContent(),'0 Token')
+  await live.locator('.usage-bars button').nth(57).focus()
+  assert.equal(await live.locator('.usage-legend strong').textContent(),'— Token')
+  await page.setViewportSize({width:720,height:540})
+  await button(page,'14 天').click()
+  await page.locator('.usage-days summary').click()
+  assert.equal(await page.locator('.usage-days tbody tr').count(),14)
+  assert.equal(await page.locator('.week-list').evaluate(n=>n.scrollWidth<=n.clientWidth),true)
+  accounts[0].minutes[59]=200
+  accounts[0].daily[29]=200
+  head.cursor++
+  await update(head)
+  await page.locator('.usage-summary').getByText('260',{exact:true}).waitFor()
+  assert.equal(await live.locator('.usage-caption b').textContent(),'260')
 })

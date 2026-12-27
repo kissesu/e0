@@ -19,6 +19,7 @@ CREATE INDEX IF NOT EXISTS by_project ON timeline(project_id,seq);
 CREATE INDEX IF NOT EXISTS by_action ON timeline(action_id,attempt_id,seq) WHERE action_id<>'';
 CREATE INDEX IF NOT EXISTS by_category ON timeline(category,seq) WHERE category IS NOT NULL;
 CREATE INDEX IF NOT EXISTS by_time ON timeline(at);
+CREATE INDEX IF NOT EXISTS by_usage_time ON timeline(at,seq) WHERE kind IN ('identity','limits','usage');
 CREATE TABLE IF NOT EXISTS links(project_id TEXT,source TEXT,target TEXT,count INTEGER,last_seq INTEGER,
     PRIMARY KEY(project_id,source,target)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS gaps(from_seq INTEGER,to_seq INTEGER,from_at INTEGER,to_at INTEGER,

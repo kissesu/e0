@@ -259,6 +259,20 @@ impl<'a> Stream<'a> {
                 }
                 continue;
             }
+            if method == "account/rateLimits/updated" {
+                // 账号通知不带线程号。只记主额度的完整周读数，不复制余额和账户资料。
+                let limits = catalog::snapshot(p);
+                if limits["limitId"].as_str().is_none_or(|id| id == "codex")
+                    && ["primary", "secondary"].iter().any(|k| {
+                        limits[k]["windowDurationMins"] == 10080
+                            && limits[k]["usedPercent"].is_number()
+                            && limits[k]["resetsAt"].is_number()
+                    })
+                {
+                    self.publish(json!({"kind":"limits","limits":limits}))?;
+                }
+                continue;
+            }
             if method == "account/updated" {
                 let account = catalog::account(server)?;
                 if account["identity"] != self.identity {

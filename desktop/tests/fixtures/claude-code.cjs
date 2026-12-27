@@ -63,6 +63,12 @@ async function control({request_id,request}){
     const list=await mcp('tools/list',{})
     log({tools:list?.tools?.map(t=>t.name)})
     reply({mcpServers:[{name:'e0',source:mode==='wrongToolSource'?'user':'sdk',status:'connected',tools:list?.tools??[]}]})
+  }else if(request.subtype==='get_usage'){
+    log({skip:request.skip_behaviors})
+    if(mode==='tools')reply({rate_limits_available:true,rate_limits:{
+      seven_day:{utilization:29,utilization_precise:28.6,resets_at:'2030-01-01T00:00:00Z'},
+      seven_day_opus:{utilization:75},five_hour:{utilization:10}},behaviors:'不得传递'})
+    else if(mode!=='wait')reply({rate_limits_available:false})
   }else if(request.subtype==='interrupt'){
     log({interrupt:true})
     reply({still_queued:[]})

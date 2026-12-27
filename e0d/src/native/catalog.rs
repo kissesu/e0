@@ -49,6 +49,10 @@ pub(super) fn account(server: &mut Server) -> Result<Value> {
 
 fn quota(server: &mut Server) -> Result<Value> {
     let data = server.rpc("account/rateLimits/read", json!({}))?;
+    Ok(snapshot(&data))
+}
+
+pub(super) fn snapshot(data: &Value) -> Value {
     let lim = &data["rateLimits"];
     let mut limits =
         json!({"ordinary":data["ordinaryUsageAllowed"],"spend_control":lim["spendControlReached"]});
@@ -58,7 +62,10 @@ fn quota(server: &mut Server) -> Result<Value> {
             limits[key] = json!({"usedPercent":part["usedPercent"],"resetsAt":part["resetsAt"],"windowDurationMins":part["windowDurationMins"]});
         }
     }
-    Ok(limits)
+    if let Some(id) = lim["limitId"].as_str() {
+        limits["limitId"] = json!(id);
+    }
+    limits
 }
 
 pub(super) fn catalog(server: &mut Server) -> Result<Value> {

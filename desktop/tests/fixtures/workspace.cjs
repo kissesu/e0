@@ -21,11 +21,27 @@ module.exports = {
         return call('e0_project_create', {
           name: '材料核对', goal: '比对原文',
         }, '**已建立项目**')
-      case '说明现有判断':
+      case '说明现有判断': {
+        const resetsAt = Math.floor(Date.now() / 1000) + 3600
+        const reading = (usedPercent, limitId = 'codex') => send({
+          method:'account/rateLimits/updated', params:{rateLimits:{
+            limitId, secondary:{windowDurationMins:10080, usedPercent, resetsAt},
+            credits:{balance:'不应进入记录'},
+          }},
+        })
+        reading(25)
+        // 续接时替身会补发旧累计 999，本次新增 12000。重复通知不能二次计入。
+        const last = { totalTokens:12000, cachedInputTokens:3000 }
+        const total = { ...last, totalTokens:12999 }
+        context.event('thread/tokenUsage/updated',{tokenUsage:{last,total}})
+        context.event('thread/tokenUsage/updated',{tokenUsage:{last,total}})
+        reading(29)
+        reading(99, 'other')
         return call('e0_project_understanding', {
           text: '保留每次核对的出处。', facts: '已有两份材料。', hypotheses: '格式可能不同。',
           questions: '按哪一版核对？',
         }, '理解已记录')
+      }
       case '询问材料版本':
         return call('e0_human_request', {
           kind: 'question', title: '选用哪一版？', text: '收到两份原文。', options: ['第一版', '第二版'],

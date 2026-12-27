@@ -16,6 +16,7 @@ mod releases;
 mod social;
 mod tasks;
 mod timeline;
+mod weekly;
 
 // 只有观测请求参与这把锁。订阅等待、执行调度和业务提交均不获取它。
 static READER: Mutex<()> = Mutex::new(());
@@ -47,6 +48,7 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
             "network" => network::read(db, input)?,
             "abilities" => abilities::read(db, input)?,
             "versions" => releases::versions(db, input)?,
+            "weekly" => weekly::read(db, now())?,
             "group" => social::group(db, input)?,
             "edge" => social::edge(db, input)?,
             "board" => social::board(db, input)?,

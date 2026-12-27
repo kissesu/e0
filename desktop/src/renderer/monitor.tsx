@@ -10,6 +10,7 @@ import { Groups } from './groups'
 import { Board } from './board'
 import { Abilities } from './abilities'
 import { Versions } from './versions'
+import { Weekly } from './weekly'
 
 function Search({ close }: { close: () => void }) {
   const { go, network } = useObserver()
@@ -118,6 +119,8 @@ function Chrome() {
         <div className="sb-h">观测</div>
         <button className={'sb-i' + (location.page === 'network' ? ' on' : '')} aria-label="协作网络" title="协作网络"
           onClick={() => go({ page: 'network' })}><Icon name="network" size={17}/><span>协作网络</span></button>
+        <button className={'sb-i' + (location.page === 'weekly' ? ' on' : '')} aria-label="Token 用量" title="Token 用量"
+          onClick={() => go({ page: 'weekly' })}><Icon name="activity" size={17}/><span>Token 用量</span></button>
         <div className="sb-h"><span className="ellipsis">{project ? project.id + ' ' + project.name :
           location.project_id === '' ? '总对话' : '全部项目'}</span></div>
         <button className={'sb-i' + (location.page === 'groups' ? ' on' : '')} title="群与连线" aria-label="群与连线"
@@ -149,6 +152,7 @@ function Chrome() {
           <button className="btn sm" onClick={toWork}><Icon name="chat" size={13}/>去沟通</button>
         </div>}
         {location.page === 'network' && <NetworkPage duration={duration || ''} toWork={toWork}/>}
+        {location.page === 'weekly' && <Weekly now={now}/>}
         {location.page === 'groups' && <Groups key={JSON.stringify(location)}/>}
         {location.page === 'board' && <Board key={location.project_id}/>}
         {location.page === 'abilities' && <Abilities key={location.project_id}/>}

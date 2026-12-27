@@ -313,7 +313,31 @@ export interface Versions {
   waits?: number
   comparisons?: Claim[]
 }
+export interface WeekUsage {
+  start: number
+  reset: number | null
+  sample_at: number | null
+  used: number | null
+  samples: number
+  points: number | null
+  tokens: number | null
+  cached: number | null
+  per_point: number | null
+  capacity: number | null
+  remaining: number | null
+  unreliable: boolean
+}
+export interface WeekAccount {
+  provider: 'codex' | 'claude'
+  account: string
+  current: WeekUsage
+  history: WeekUsage[]
+  daily: (number | null)[]
+  minutes: (number | null)[]
+  last_at: number | null
+}
 export interface Projections {
+  weekly: { as_of: number; accounts: WeekAccount[] }
   network: Network
   group: GroupDetail
   edge: EdgeDetail
