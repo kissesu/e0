@@ -57,7 +57,8 @@ pub(super) fn submit(
                OR (json_extract(data,'$.item.type') IN ('webSearch','mcpToolCall')
                     AND json_extract(data,'$.item.status')='completed' AND json_extract(data,'$.item.error') IS NULL) )
          ORDER BY seq",params![a.task,a.member,a.attempt])?;
-    let verdict = if stale {
+    // 自报支持和已经复现分开记录。无独立成功回执时不能给出支持结论。
+    let verdict = if stale || (args["verdict"] == "supported" && tools.is_empty()) {
         "unknown"
     } else {
         field(args, "verdict")
@@ -83,7 +84,7 @@ pub(super) fn submit(
     let entry = a.record(db, "verification.submitted", result)?;
     if !artifact.is_empty() && !stale {
         let state = match verdict {
-            "supported" if !tools.is_empty() => "已验证",
+            "supported" => "已验证",
             "contradicted" => "需要修正",
             _ => "证据不足",
         };

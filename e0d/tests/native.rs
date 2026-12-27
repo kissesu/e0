@@ -1,3 +1,4 @@
+#![cfg(debug_assertions)]
 use anyhow::{Result, bail, ensure};
 use e0d::native::{self, Request};
 use serde_json::{Value, json};
@@ -36,6 +37,24 @@ fn prepare(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn isolated(root: &Path, name: &str) -> Result<Command> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex.cjs");
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .args(["--exact", name, "--nocapture"])
+        .env("E0_NATIVE_TEST_ROOT", root)
+        .env("E0_CODEX_BIN", fixture)
+        .env("HOME", root.join("home"))
+        .env("CODEX_HOME", root.join("source"))
+        .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+        .env("E0_FIXTURE_LOG", root.join("calls.jsonl"))
+        .env_remove("E0_FIXTURE_MODEL")
+        .env_remove("E0_FIXTURE_MODULE")
+        .env_remove("E0_FIXTURE_QUOTA")
+        .env_remove("E0_FIXTURE_TEXT");
+    Ok(command)
+}
+
 /// 在子进程指定替身，绝不把测试环境写进开发进程或本机 Codex 配置。
 #[test]
 fn codex_fixture() -> Result<()> {
@@ -45,18 +64,7 @@ fn codex_fixture() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     prepare(&root)?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex.cjs");
-    let output = Command::new(env::current_exe()?)
-        .args(["--exact", "codex_fixture", "--nocapture"])
-        .env("E0_NATIVE_TEST_ROOT", &root)
-        .env("E0_CODEX_BIN", fixture)
-        .env("CODEX_HOME", root.join("source"))
-        .env("E0_FIXTURE_LOG", root.join("calls.jsonl"))
-        .env_remove("E0_FIXTURE_MODEL")
-        .env_remove("E0_FIXTURE_MODULE")
-        .env_remove("E0_FIXTURE_QUOTA")
-        .env_remove("E0_FIXTURE_TEXT")
-        .output()?;
+    let output = isolated(&root, "codex_fixture")?.output()?;
     ensure!(
         output.status.success(),
         "测试失败\n{}\n{}",
@@ -279,6 +287,171 @@ fn fixture(root: &Path) -> Result<()> {
                 .any(|p| p["effort"] == effort && p["input"][0]["text"] == "不同档位")
         );
     }
+    Ok(())
+}
+
+#[test]
+fn codex_lifecycle() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    if let Some(path) = env::var_os("E0_NATIVE_TEST_ROOT") {
+        return lifecycle(Path::new(&path), &env::var("E0_CASE")?);
+    }
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    prepare(&root)?;
+    for name in [
+        "home/.codex",
+        "home/.claude",
+        "claude",
+        "source/agents",
+        "source/skills",
+        "source/plugins",
+    ] {
+        fs::create_dir_all(root.join(name))?;
+    }
+    fs::write(root.join("source/config.toml"), "# 测试配置")?;
+    fs::write(root.join("source/auth.json"), "模拟登录")?;
+    fs::write(root.join("backing"), "模拟独立身份文件")?;
+    symlink(root.join("backing"), root.join("claude/.credentials.json"))?;
+    let group = root.join("data/native/codex/core");
+    fs::create_dir_all(group.join("unmanaged"))?;
+    fs::write(group.join("unmanaged/auth.json"), "未托管")?;
+    symlink(root.join("source"), group.join("external"))?;
+    for (phase, status) in [("persistent", 61), ("ephemeral", 61), ("recover", 0)] {
+        let result = isolated(&root, "codex_lifecycle")?
+            .env("E0_CASE", phase)
+            .output()?;
+        ensure!(
+            result.status.code() == Some(status),
+            "{phase} 退出状态不符。{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("source/auth.json"))?,
+        "模拟登录"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("source/config.toml"))?,
+        "# 测试配置"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("backing"))?,
+        "模拟独立身份文件"
+    );
+    assert_eq!(
+        fs::read_to_string(group.join("unmanaged/auth.json"))?,
+        "未托管"
+    );
+    assert!(group.join("external").is_symlink());
+    Ok(())
+}
+
+fn lifecycle(root: &Path, phase: &str) -> Result<()> {
+    let data = root.join("data");
+    let req = request(root, "等待定向停止");
+    let home = req.home.clone();
+    let group = home.parent().unwrap();
+    let temporary = || -> Result<Vec<_>> {
+        Ok(fs::read_dir(group)?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|e| e.file_name().as_encoded_bytes().starts_with(b".e0-codex-"))
+            .map(|e| e.path())
+            .collect())
+    };
+    if phase != "recover" {
+        let ephemeral = phase == "ephemeral";
+        native::run(
+            Request { ephemeral, ..req },
+            Arc::default(),
+            |v| {
+                if v["kind"] == "accepted" {
+                    let dir = if ephemeral {
+                        temporary()?.pop().expect("临时会话必须在同一拒读根下")
+                    } else {
+                        fs::write(root.join("session"), v["session"].as_str().unwrap())?;
+                        home.clone()
+                    };
+                    assert!(dir.join("auth.json").is_symlink());
+                    assert!(dir.join("skills").is_symlink());
+                    // 持有者自己不能清理在途目录。再模拟客户端刷新和后台非正常退出。
+                    native::recover(&data)?;
+                    assert!(dir.join("config.toml").is_symlink());
+                    fs::write(dir.join("refresh"), "模拟刷新")?;
+                    fs::rename(dir.join("refresh"), dir.join("auth.json"))?;
+                    std::process::exit(61);
+                }
+                Ok(())
+            },
+            |_, _, _| unreachable!(),
+        )?;
+        bail!("未模拟到宿主中断")
+    }
+    assert_eq!(temporary()?.len(), 1);
+    native::recover(&data)?;
+    native::recover(&data)?;
+    assert!(temporary()?.is_empty());
+    for name in ["config.toml", "auth.json", "skills", "plugins", "agents"] {
+        assert!(!home.join(name).exists() && !home.join(name).is_symlink());
+    }
+    let id = fs::read_to_string(root.join("session"))?;
+    assert!(home.join(format!("{id}.json")).is_file());
+    let reply = native::run(
+        Request {
+            session: Some(id.clone()),
+            ..request(root, "模拟遗留工具进程")
+        },
+        Arc::default(),
+        |_| Ok(()),
+        |_, _, _| unreachable!(),
+    )?;
+    assert_eq!(reply.session, id);
+    let pid = reply.text.parse::<libc::pid_t>()?;
+    assert!(pid > 1);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    // SAFETY: 信号 0 只检查替身工具是否仍存活，不会向该进程发送信号。
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        ensure!(std::time::Instant::now() < until, "组长退出后仍有工具进程");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+    native::delete(&home, &id)?;
+    for line in fs::read_to_string(root.join("calls.jsonl"))?.lines() {
+        let message: Value = serde_json::from_str(line)?;
+        if !matches!(
+            message["method"].as_str(),
+            Some("thread/start" | "thread/resume")
+        ) {
+            continue;
+        }
+        let params = &message["params"];
+        let fs =
+            &params["config"]["permissions"][params["permissions"].as_str().unwrap()]["filesystem"];
+        for name in [
+            "data",
+            "source",
+            "home/.codex",
+            "home/.claude",
+            "claude",
+            "backing",
+        ] {
+            assert_eq!(fs[root.join(name).to_str().unwrap()], "deny");
+        }
+        for name in ["skills", "agents", "plugins"] {
+            assert_eq!(fs[root.join("source").join(name).to_str().unwrap()], "read");
+        }
+    }
+    let denied = Request {
+        writable_roots: vec![root.join("source/skills")],
+        ..request(root, "不应送达")
+    };
+    assert!(native::run(denied, Arc::default(), |_| Ok(()), |_, _, _| unreachable!()).is_err());
+    assert!(!home.join("auth.json").exists());
     Ok(())
 }
 

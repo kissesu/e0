@@ -82,6 +82,18 @@ function respond(request) {
       if(dynamic?.turn?.({p,send,event,item,complete,session,turn,tools}))return
       const prompt=p.input[0].text
       if(prompt.includes('等待定向停止')) return
+      if(prompt==='模拟遗留工具进程') {
+        // 工具就绪后回传 pid。App Server 可先正常退出，工具忽略温和停止，最多自行存活五秒。
+        const child=require('node:child_process').spawn(process.execPath,['-e',
+          "process.on('SIGTERM',()=>{});console.log(process.pid);setTimeout(()=>process.exit(0),5000)"],
+          {stdio:['ignore','pipe','ignore']})
+        child.stdout.once('data',pid=>{
+          child.stdout.destroy()
+          child.unref()
+          complete(pid.toString().trim())
+        })
+        return
+      }
       if(prompt.includes('模拟断线'))return process.exit(1)
       if(prompt.includes('模拟失败'))return complete(null,'failed',{codexErrorInfo:'usageLimitExceeded',message:'额度已用尽'})
       if(prompt.includes('验证回执')){

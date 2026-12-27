@@ -18,9 +18,14 @@ module.exports = {
     if(input==='复核')return call('e0_verify_request',{text:'复核可执行结果'},()=>complete('等待复核'))
     if(input==='完成声明')return call('e0_result_submit',{text:'已实际运行',evidence:'输出'},()=>complete('提交完成'))
     if(input==='关联提议')return call('e0_human_request',{kind:'proposal',title:'联网',text:'是否允许联网',basis:'需要在线核对',grant:{network:true,roots:[],overage:false}},()=>complete('待你决定'))
-    if(input==='核对同一会话') {complete('恢复成功');return true}
+    if(input==='核对同一会话') {
+      if(fs.readFileSync(path.join(text.match(/本人草稿区为 (.*?)。/)[1],'NOTES.md'),'utf8')!=='协调者本人记录')throw Error('笔记未恢复')
+      complete('恢复成功');return true
+    }
     if(input==='制造原生断线')process.exit(1)
+    const draft=text.match(/本人草稿区为 (.*?)。/)?.[1]
     if(input==='写入原文'){
+      fs.writeFileSync(path.join(draft,'NOTES.md'),'协调者本人记录')
       item('commandExecution',{id:'verify',command:'printf abc',cwd:p.cwd,status:'completed',exitCode:0,aggregatedOutput:'abc'})
       event('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:92},total:{totalTokens:500},modelContextWindow:100}})
       complete('条目已写入')
@@ -34,7 +39,11 @@ module.exports = {
       return call('e0_result_submit',{text:'产生文件',path:'sample.txt',name:'资料',evidence:'回读内容'},()=>complete('交付原件'))
     }
     if(input.includes('E0_SILENT')){complete('E0_SILENT');return true}
-    if(input.startsWith('接手所委派')){complete('研究者独立答复');return true}
+    if(input.startsWith('接手所委派')){
+      if(fs.existsSync(path.join(draft,'NOTES.md')))throw Error('研究者读到了其他成员笔记')
+      fs.writeFileSync(path.join(draft,'NOTES.md'),'独立研究笔记')
+      complete('研究者独立答复');return true
+    }
     if(input.startsWith('在自己的草稿区')){complete('已复核');return true}
     if(input.startsWith('根据交回')){complete('已处理反馈');return true}
     complete('处理完成')

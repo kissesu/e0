@@ -1,0 +1,362 @@
+//! 工作区的只读投影。调用方持有一个读事务，游标和页面看到的是同一版数据。
+use crate::db::{field, one, parsed, query, redact};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+
+const PAGE: usize = 60;
+
+// 保留人类原话的长度。动作输出有独立的截断策略，不把消息改写为回执结构。
+fn scrub(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = redact(text),
+        Value::Array(items) => items.iter_mut().for_each(scrub),
+        Value::Object(fields) => fields.values_mut().for_each(scrub),
+        _ => (),
+    }
+}
+
+fn grant(data: &Value) -> Result<Value> {
+    let roots = data["roots"].as_array().context("授权缺少可写目录")?;
+    ensure!(roots.iter().all(Value::is_string), "授权目录无效");
+    let network = data["network"].as_bool().context("授权缺少联网范围")?;
+    Ok(json!({"roots": roots, "network": network, "overage": data["overage"] == true}))
+}
+
+fn projects(db: &Connection) -> Result<Vec<Value>> {
+    let mut rows = query(
+        db,
+        "WITH work AS (
+            SELECT project_id, max(updated_at) AS updated_at,
+                   min(updated_at) FILTER (WHERE state='waiting') AS waiting_since,
+                   min(resume_at) FILTER (WHERE state='waiting') AS resume_at,
+                   count(*) FILTER (WHERE state IN ('queued','running','claimed')) AS live,
+                   count(*) FILTER (WHERE progress='复核中' AND state='running') AS reviewing
+            FROM tasks WHERE project_id<>'' GROUP BY project_id
+        )
+        SELECT p.id,p.name,p.rev,p.goal,p.goal_rev,p.grant_json,p.origin_id,m.text AS origin,m.at AS origin_at,
+               (SELECT group_concat(name,'、' ORDER BY position) FROM media b
+                 WHERE b.message_id=m.id) AS origin_media,
+               nullif(p.intent,'') AS intent,p.created_at,
+               max(p.updated_at,coalesce(w.updated_at,0)) AS updated_at,
+               CASE p.state WHEN 'terminated' THEN '已终止' WHEN 'paused' THEN '人工暂停'
+                 WHEN 'done' THEN '已完成' WHEN 'active' THEN
+                   CASE WHEN w.live=0 AND w.waiting_since IS NOT NULL THEN '等待资源'
+                     WHEN w.live=w.reviewing AND w.live>0 THEN '核对成果' ELSE '推进中' END
+                 ELSE '未知' END AS status,
+               w.waiting_since,w.resume_at,
+               coalesce((SELECT substr(progress,1,180) FROM tasks
+                 WHERE project_id=p.id AND progress<>'' AND updated_at>=p.updated_at
+                 ORDER BY updated_at DESC,rowid DESC LIMIT 1),substr(p.progress,1,180)) AS progress,
+               (SELECT count(*) FROM groups g
+                 WHERE (g.id='core' OR g.project_id=p.id) AND g.status<>'released') AS group_count,
+               (SELECT count(*) FROM members a JOIN groups g ON g.id=a.group_id
+                 WHERE (g.id='core' OR g.project_id=p.id) AND g.status<>'released'
+                   AND a.status<>'disabled') AS member_count,
+               (SELECT a.build FROM attempts a JOIN tasks t ON t.id=a.task_id
+                 WHERE t.project_id=p.id AND a.build<>'' AND a.state NOT IN ('prepared','unissued')
+                 ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1) AS build
+        FROM projects p LEFT JOIN messages m ON m.id=p.origin_id AND m.role='human'
+          LEFT JOIN work w ON w.project_id=p.id ORDER BY updated_at DESC,p.rowid DESC",
+        [],
+    )?;
+    for row in &mut rows {
+        row["grant"] = grant(&parsed(field(row, "grant_json")))?;
+        row.as_object_mut().unwrap().remove("grant_json");
+    }
+    Ok(rows)
+}
+
+fn tasks(db: &Connection) -> Result<Vec<Value>> {
+    query(db,
+        "SELECT t.id,t.project_id,t.group_id,coalesce(m.id,'') AS message_id,m.project_id AS conversation_id,
+            CASE WHEN t.state='queued' THEN '' ELSE t.member_id END AS member_id,
+            t.rev,t.title,substr(t.progress,1,480) AS progress,t.created_at,t.updated_at,t.resume_at,
+            CASE t.state
+              WHEN 'queued' THEN CASE WHEN t.origin='human' THEN '已收件' ELSE '待接手' END
+              WHEN 'claimed' THEN '已接手'
+              WHEN 'running' THEN CASE
+                WHEN t.progress='已接手' THEN '已接手'
+                WHEN a.role IN ('ch','ve') THEN '复核中' ELSE '执行中' END
+              WHEN 'waiting' THEN '等待资源' WHEN 'stopped' THEN '已取消'
+              WHEN 'done' THEN '已完成' WHEN 'failed' THEN '确认失败'
+              ELSE '结果未知' END AS status
+         FROM tasks t LEFT JOIN messages m ON m.id=t.source AND m.group_id='core'
+           LEFT JOIN members a ON a.id=t.member_id
+         ORDER BY t.updated_at DESC,t.rowid DESC", [])
+}
+
+fn members(db: &Connection) -> Result<Vec<Value>> {
+    query(
+        db,
+        "SELECT m.id,m.role,m.name,nullif(m.checks,'') AS target,
+             CASE m.status WHEN 'disabled' THEN '已停用' WHEN 'paused' THEN '已暂停'
+             ELSE CASE WHEN EXISTS (
+               SELECT 1 FROM jobs j JOIN tasks t ON t.id=j.task_id
+               WHERE j.member_id=m.id AND t.rev=j.rev AND t.state='running'
+                 AND j.state IN ('running','claimed')) THEN '工作中'
+               ELSE '可接手' END END AS status
+         FROM members m WHERE m.group_id='core' ORDER BY m.rowid",
+        [],
+    )
+}
+
+fn decisions(db: &Connection) -> Result<Vec<Value>> {
+    let mut rows = query(
+        db,
+        "SELECT d.id,d.project_id,d.message_id,m.project_id AS conversation_id,
+             d.kind,d.rev,d.created_at,d.card,nullif(d.answer,'') AS answer,
+             g.text AS approved_goal,a.text AS approved_grant,
+             CASE WHEN d.kind='idea' THEN '新想法'
+               WHEN d.state='pending' THEN '待人类决定' WHEN d.state='approved' THEN '已批准'
+               WHEN d.state='rejected' THEN '已拒绝' WHEN d.state='answered' THEN '已完成'
+               ELSE '未知' END AS status
+         FROM decisions d JOIN messages m ON m.id=d.message_id AND m.group_id='core'
+         LEFT JOIN revisions g ON d.state='approved' AND g.kind='goal'
+            AND g.message_id=d.message_id AND g.project_id=d.project_id
+         LEFT JOIN revisions a ON d.state='approved' AND a.kind='grant'
+            AND a.message_id=d.message_id AND a.project_id=d.project_id
+         ORDER BY d.created_at DESC,d.rowid DESC",
+        [],
+    )?;
+    for row in &mut rows {
+        // 卡片正文来自模型，不能用它覆盖宿主登记的决定号、状态、归属或修订。
+        let card = parsed(field(row, "card"));
+        row.as_object_mut().unwrap().remove("card");
+        for key in ["title", "text"] {
+            row[key] = json!(field(&card, key));
+        }
+        for key in ["basis", "goal"] {
+            if card[key].is_string() {
+                row[key] = card[key].clone();
+            }
+        }
+        if let Some(options) = card["options"].as_array() {
+            row["options"] = json!(options.iter().filter_map(Value::as_str).collect::<Vec<_>>());
+        }
+        if let Some(changes) = card["changes"].as_array() {
+            row["changes"] = Value::Array(changes.iter().filter(|r|r["label"].is_string()).map(|r| {
+                json!({"label":field(r,"label"),"before":field(r,"before"),"after":field(r,"after")})
+            }).collect());
+        }
+        if let Ok(scope) = grant(&card["grant"]) {
+            row["grant"] = scope;
+        }
+        // 修改范围后批准时，原提议来自卡片，实际通过的范围来自对应修订。
+        if row["approved_grant"].is_string() {
+            row["approved_grant"] = grant(&parsed(field(row, "approved_grant")))?;
+        }
+    }
+    Ok(rows)
+}
+
+fn follows(db: &Connection) -> Result<Vec<Value>> {
+    query(
+        db,
+        "SELECT id,project_id,kind,text,rev,due_at,nullif(path,'') AS path,
+          checked_at,nullif(error,'') AS error,
+          CASE state WHEN 'paused' THEN '已暂停' WHEN 'active' THEN '有效'
+            WHEN 'failed' THEN '确认失败' ELSE '未知' END AS status,
+          CASE WHEN clock<>'' THEN '每天 '||clock
+               WHEN period>0 AND period%86400000=0 THEN '每 '||(period/86400000)||' 天'
+               WHEN period>0 AND period%3600000=0 THEN '每 '||(period/3600000)||' 小时'
+               WHEN period>0 AND period%60000=0 THEN '每 '||(period/60000)||' 分钟'
+               WHEN period>0 THEN '每 '||(period/1000.0)||' 秒' END AS repeat
+         FROM follows WHERE state NOT IN ('revoked','done')
+         ORDER BY due_at ASC,created_at DESC,rowid DESC",
+        [],
+    )
+}
+
+fn notices(db: &Connection) -> Result<Vec<Value>> {
+    query(
+        db,
+        "SELECT m.id AS message_id,m.project_id,m.at AS created_at,m.kind,
+            substr(m.text,1,180) AS text
+         FROM messages m WHERE m.group_id='core' AND m.role IN ('host','core') AND (
+            m.kind IN ('failure','reminder') OR (m.kind='decision' AND EXISTS (
+              SELECT 1 FROM decisions d WHERE d.message_id=m.id AND d.state='pending'
+                AND d.kind IN ('proposal','question'))))
+         ORDER BY m.seq DESC",
+        [],
+    )
+}
+
+// 搜索与消息下方的回执必须遵循相同归属条件，排除其他成员、迟到回执和推理摘要。
+const ANSWER_ATTEMPT: &str = "(SELECT r.attempt_id FROM events r
+    WHERE r.task_id=d.task_id AND r.member_id=d.member_id
+      AND r.kind='turn.returned' AND r.seq<d.seq AND r.attempt_id<>''
+    ORDER BY r.seq DESC LIMIT 1)";
+const COMPLETED_RECEIPT: &str = "e.kind='receipt' AND json_extract(e.data,'$.stage')='completed'
+    AND json_extract(e.data,'$.late') IS NOT 1
+    AND json_extract(e.data,'$.item.type') IN ('commandExecution','fileChange','mcpToolCall',
+       'webSearch','dynamicToolCall','tool_result')";
+
+fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
+    let project = field(input, "project_id");
+    let needle = field(input, "query").trim();
+    let global = !needle.is_empty() && input["project_id"].is_null();
+    let target = field(input, "message_id");
+    let mut before = input["before"].as_i64().unwrap_or(i64::MAX);
+    ensure!(before > 0, "消息位置无效");
+    if !target.is_empty() && input["before"].is_null() && needle.is_empty() {
+        before = db
+            .query_row(
+                "SELECT seq+1 FROM messages WHERE id=? AND project_id=? AND group_id='core'
+             AND role IN ('human','core','host')",
+                params![target, project],
+                |r| r.get(0),
+            )
+            .context("找不到这条对话消息")?;
+    }
+    // 搜索关键词按字面匹配。没有 query 时由项目和 seq 索引直取单页。
+    let scope = if global { "1" } else { "m.project_id=?1" };
+    let filter = if needle.is_empty() {
+        "1".to_owned()
+    } else {
+        format!(
+            "(instr(lower(m.text),lower(?3))>0 OR instr(lower(m.id),lower(?3))>0
+         OR instr(lower(m.reference),lower(?3))>0 OR EXISTS (
+           SELECT 1 FROM media b WHERE b.message_id=m.id AND instr(lower(b.name),lower(?3))>0)
+         OR (m.kind='answer' AND m.role='core' AND EXISTS (
+           SELECT 1 FROM events d JOIN events e ON e.task_id=d.task_id
+             AND e.member_id=d.member_id AND e.seq<d.seq AND e.attempt_id={ANSWER_ATTEMPT}
+           WHERE d.task_id=m.task_id AND d.member_id=m.member_id
+             AND d.kind='message.delivered' AND json_extract(d.data,'$.message_id')=m.id
+             AND instr(lower(e.id),lower(?3))>0 AND {COMPLETED_RECEIPT})))"
+        )
+    };
+    let sql = format!(
+        "SELECT m.id,m.seq,m.project_id,m.role AS author,m.text,m.at AS created_at,
+                nullif(m.member_id,'') AS member_id,nullif(m.task_id,'') AS task_id,
+                (SELECT original.id FROM messages original WHERE original.id=m.reply_to
+                  AND original.project_id=m.project_id AND original.group_id='core') AS reply_to,
+                nullif(m.reference,'') AS reference,
+                (SELECT id FROM artifacts a WHERE a.message_id=m.id ORDER BY a.rowid DESC LIMIT 1) AS artifact_id
+         FROM messages m WHERE {scope} AND m.seq<?2 AND m.group_id='core'
+            AND m.role IN ('core','human','host') AND {filter}
+         ORDER BY m.seq DESC LIMIT ?4"
+    );
+    let mut rows = query(db, &sql, params![project, before, needle, PAGE + 1])?;
+    let more = rows.len() > PAGE;
+    // 不同对话共用消息序号。页间缺口要依据同一对话的真实上一条判断。
+    if more {
+        let previous = rows.pop().unwrap();
+        rows.last_mut().unwrap()["previous_seq"] = previous["seq"].clone();
+    }
+    rows.reverse();
+
+    if !rows.is_empty() {
+        let ids = json!(rows.iter().map(|r| field(r, "id")).collect::<Vec<_>>()).to_string();
+        // 媒体只交付元数据。原件另经具名操作按需读取。
+        for mut file in query(
+            db,
+            "SELECT i.key AS pos,b.id,b.name,b.type,b.size,b.status
+             FROM json_each(?) i JOIN media b ON b.message_id=i.value
+             ORDER BY i.key,b.position,b.rowid",
+            [&ids],
+        )? {
+            let pos = file["pos"].as_u64().context("找不到媒体所属消息")? as usize;
+            file.as_object_mut().unwrap().remove("pos");
+            let row = &mut rows[pos];
+            if !row["media"].is_array() {
+                row["media"] = json!([]);
+            }
+            row["media"].as_array_mut().unwrap().push(file);
+        }
+        // 同任务可能有多次尝试、多人复核。回执只和实际答复同一成员的本次尝试关联。
+        let sql = format!(
+            "WITH replies AS (
+               SELECT i.key AS pos,m.task_id,m.member_id,d.seq AS delivered,{ANSWER_ATTEMPT} AS attempt
+               FROM json_each(?) i JOIN messages m ON m.id=i.value
+                 JOIN events d ON d.task_id=m.task_id AND d.member_id=m.member_id
+                  AND d.kind='message.delivered' AND json_extract(d.data,'$.message_id')=m.id
+               WHERE m.kind='answer' AND m.role='core'
+             ), numbered AS (
+               SELECT r.pos,e.id,row_number() OVER (PARTITION BY r.pos
+                 ORDER BY (instr(lower(e.id),lower(?2))>0) DESC,e.seq) AS idx,
+                      count(*) OVER (PARTITION BY r.pos) AS count
+               FROM replies r JOIN events e ON e.attempt_id=r.attempt AND e.task_id=r.task_id
+                 AND e.member_id=r.member_id AND e.seq<r.delivered
+               WHERE {COMPLETED_RECEIPT}
+             )
+             SELECT pos,id,count FROM numbered WHERE idx<=3 ORDER BY pos,idx");
+        let receipts = query(db, &sql, params![ids, needle])?;
+        for receipt in receipts {
+            let pos = receipt["pos"].as_u64().context("找不到回执所属消息")? as usize;
+            let row = &mut rows[pos];
+            row["receipt_count"] = receipt["count"].clone();
+            if !row["receipts"].is_array() {
+                row["receipts"] = json!([]);
+            }
+            row["receipts"]
+                .as_array_mut()
+                .unwrap()
+                .push(receipt["id"].clone());
+        }
+    }
+    Ok((rows, more))
+}
+
+pub fn read(db: &Connection, input: &Value) -> Result<Value> {
+    let project = field(input, "project_id");
+    if !project.is_empty() {
+        ensure!(
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)",
+                [project],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "找不到项目"
+        );
+    }
+    let s = one(
+        db,
+        "SELECT dataset,provider,model,effort,model_rev,default_grant,default_rev,follows_paused,
+                (SELECT coalesce(max(seq),0) FROM events) AS cursor
+         FROM settings WHERE id=1",
+        [],
+    )?;
+    let (messages, more) = messages(db, input)?;
+    let mut revisions = query(
+        db,
+        "SELECT r.seq,r.project_id,r.kind,r.rev,r.text,r.created_at,m.id AS message_id,
+                m.project_id AS conversation_id,nullif(r.member_id,'') AS member_id,r.withdrawn
+         FROM revisions r LEFT JOIN messages m ON m.id=r.message_id AND m.group_id='core'
+         WHERE r.project_id=? ORDER BY r.seq DESC",
+        [project],
+    )?;
+    for r in &mut revisions {
+        r["withdrawn"] = json!(r["withdrawn"] == 1);
+        if r["kind"] == "grant" {
+            r["grant"] = grant(&parsed(field(r, "text")))?;
+            r["text"] = json!("");
+        }
+    }
+    let mut artifacts = query(
+        db,
+        "SELECT a.id,a.project_id,a.task_id,a.name,a.status,a.created_at,a.hash,
+                nullif(a.evidence,'') AS evidence,nullif(a.message_id,'') AS message_id,
+                m.project_id AS conversation_id,(a.path<>'') AS file
+         FROM artifacts a LEFT JOIN messages m ON m.id=a.message_id
+         ORDER BY a.created_at DESC,a.rowid DESC",
+        [],
+    )?;
+    for a in &mut artifacts {
+        a["file"] = json!(a["file"] == 1);
+    }
+    let handoffs=query(db,
+        "SELECT h.id,h.task_id,h.project_id,h.sender,h.recipient,substr(h.text,1,300) AS text,h.created_at
+         FROM handoffs h JOIN tasks t ON t.id=h.task_id WHERE t.group_id='core'
+         ORDER BY h.created_at DESC,h.rowid DESC LIMIT 60",[])?;
+    let mut view = json!({
+      "dataset":s["dataset"],"cursor":s["cursor"],"project_id":project,
+      "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
+      "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
+      "messages":messages,"has_more":more,"projects":projects(db)?,"members":members(db)?,
+      "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
+      "revisions":revisions,"handoffs":handoffs,"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
+    });
+    scrub(&mut view);
+    Ok(view)
+}

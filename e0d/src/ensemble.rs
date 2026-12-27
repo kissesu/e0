@@ -14,7 +14,7 @@ mod records;
 mod roster;
 mod verification;
 
-pub use config::{capture, migrate_config, read_config, save_config};
+pub use config::{capture, migrate_config, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
 pub use roster::init;
 

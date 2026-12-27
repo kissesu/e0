@@ -8,6 +8,7 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
     let row=one(db,"SELECT j.*,t.project_id,t.group_id,t.snapshot,t.provider,t.title,t.source,t.origin,t.worktree,t.flow_id,t.rev task_rev
         FROM jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN projects p ON p.id=t.project_id
         WHERE j.id=? AND j.state='queued' AND t.rev=j.rev AND t.state IN('queued','running','waiting')
+        AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
         AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))",[job])?;
     let task = field(&row, "task_id");
     let member = field(&row, "member_id");
@@ -101,6 +102,9 @@ pub fn delivered(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
         "UPDATE jobs SET state='done',result=(SELECT output FROM attempts WHERE id=?) WHERE id=?",
         params![attempt, job],
     )?;
+    if settle_blocked(db, &task)? {
+        return Ok(true);
+    }
     let final_state=db.execute("UPDATE tasks SET state='done',updated_at=?,progress='已完成' WHERE id=? AND state='running'
         AND NOT EXISTS(SELECT 1 FROM jobs WHERE task_id=tasks.id AND state IN('running','queued','claimed','waiting'))",
         params![now(),task])?;
@@ -116,6 +120,43 @@ pub fn delivered(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
     Ok(true)
 }
 
+// 每个发出的回合各自对账。等同一修订的最后一个在途回合落盘，再决定任务的整体状态。
+pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
+    let status = one(
+        db,
+        "SELECT
+        count(*) FILTER (WHERE state IN ('claimed','running')) active,
+        max(CASE WHEN state='unknown' THEN result END) lost,
+        min(CASE WHEN state='queued' THEN retry_at END) retry_at,
+        count(*) FILTER(WHERE state='queued' AND retry_at IS NULL) runnable,
+        max(CASE WHEN state='failed' THEN result END) error
+        FROM jobs WHERE task_id=?1 AND rev=(SELECT rev FROM tasks WHERE id=?1)",
+        [task],
+    )?;
+    if status["active"] != 0 {
+        return Ok(true);
+    }
+    if let Some(reason) = status["lost"].as_str() {
+        if db.execute("UPDATE tasks SET state='unknown',progress=?,updated_at=? WHERE id=? AND state='running'",params![reason,now(),task])?==1{
+            crate::follow::fail(db,task,reason)?;
+            message(db,task,"","failure",reason,json!({}))?;
+        }
+        return Ok(true);
+    }
+    if status["runnable"] != 0 {
+        return Ok(true);
+    }
+    if let Some(retry_at) = status["retry_at"].as_i64() {
+        db.execute("UPDATE tasks SET state='waiting',progress=(SELECT result FROM jobs WHERE task_id=?1 AND state='queued' AND retry_at=?2 ORDER BY rowid LIMIT 1),resume_at=?2,updated_at=?3 WHERE id=?1 AND state='running'",params![task,retry_at,now()])?;
+        return Ok(true);
+    }
+    if let Some(reason) = status["error"].as_str() {
+        db.execute("UPDATE tasks SET state='failed',progress=?,updated_at=? WHERE id=? AND state='running'",params![reason,now(),task])?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
     let j = one(db, "SELECT * FROM jobs WHERE id=?", [job])?;
     let task = field(&j, "task_id");
@@ -127,10 +168,9 @@ pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
         "UPDATE attempts SET state='unknown',ended_at=? WHERE id=?",
         params![now(), attempt],
     )?;
-    db.execute("UPDATE jobs SET state='unknown' WHERE id=?", [job])?;
     db.execute(
-        "UPDATE tasks SET state='unknown',progress=?,updated_at=? WHERE id=?",
-        params![reason, now(), task],
+        "UPDATE jobs SET state='unknown',result=? WHERE id=?",
+        params![reason, job],
     )?;
     event(
         db,
@@ -139,8 +179,7 @@ pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
         field(&j, "member_id"),
         json!({"attempt_id":attempt,"reason":reason}),
     )?;
-    crate::follow::fail(db, task, reason)?;
-    message(db, task, "", "failure", reason, json!({}))?;
+    settle_blocked(db, task)?;
     Ok(())
 }
 
@@ -177,6 +216,13 @@ pub fn recover(db: &Connection) -> Result<Vec<Value>> {
                 "上次回合发出后失联，结果未知。保留原回执，待核对实际效果。",
             )?,
         }
+    }
+    for task in query(
+        db,
+        "SELECT DISTINCT t.id FROM tasks t JOIN jobs j ON t.id=j.task_id AND j.rev=t.rev WHERE j.state='unknown' AND t.state='running'",
+        [],
+    )? {
+        settle_blocked(db, field(&task, "id"))?;
     }
     Ok(replies)
 }

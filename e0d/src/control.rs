@@ -276,10 +276,17 @@ pub fn reopen(db: &Connection, task: &str, member: &str, reason: &str) -> Result
         member,
         json!({"reason":reason,"corrects":corrects}),
     )?;
+    let owner:String=db.query_row("SELECT m.id FROM members m LEFT JOIN jobs j ON j.member_id=m.id AND j.task_id=?1
+        WHERE m.group_id=?2 AND m.status='active' AND m.role IN ('co','re','en') AND (j.id IS NOT NULL OR m.role='co')
+        ORDER BY (j.id IS NOT NULL) DESC,j.rowid DESC LIMIT 1",params![task,field(&row,"group_id")], |r|r.get(0))?;
+    db.execute(
+        "UPDATE tasks SET member_id=? WHERE id=?",
+        params![owner, task],
+    )?;
     enqueue(
         db,
         task,
-        field(&row, "member_id"),
+        &owner,
         "repair",
         &format!("根据反例重开。核实根因、受影响成果与反向用例，在原条件下重验。\n{reason}"),
     )?;
@@ -383,6 +390,11 @@ fn project_control(
                 "UPDATE projects SET state=?,rev=?,updated_at=? WHERE id=?",
                 params![state, rev, now(), key],
             )?;
+            if matches!(action, "pause" | "resume") {
+                // 只改变调度状态，不改变目标或范围。已经失效的提议仍然失效。
+                db.execute("UPDATE decisions SET project_rev=? WHERE project_id=? AND project_rev=? AND state='pending'",
+                    params![rev,key,rev-1])?;
+            }
             if state == "terminated" {
                 for row in active()? {
                     stop(db, field(&row, "id"), "项目已终止")?;

@@ -60,6 +60,49 @@ fn regular(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+// 私有笔记由宿主在已确认回合间传递，模型始终只写获准的草稿区。
+fn notebook(root: &Path, t: &Value, member: &str) -> Result<PathBuf> {
+    check(root, t)?;
+    let path = root
+        .join("notes")
+        .join(required(t, "group_id")?)
+        .join(member)
+        .join(format!("{}.md", required(t, "provider")?));
+    managed(root, &path)?;
+    Ok(path)
+}
+pub fn restore_notes(root: &Path, t: &Value, member: &str, draft: &Path) -> Result<()> {
+    let source = notebook(root, t, member)?;
+    if !source.try_exists()? {
+        return Ok(());
+    }
+    managed(root, draft)?;
+    let mut copy = tempfile::NamedTempFile::new_in(draft)?;
+    std::io::copy(&mut regular(&source)?, &mut copy)?;
+    copy.persist(draft.join("NOTES.md"))?;
+    Ok(())
+}
+
+pub fn retain_notes(root: &Path, t: &Value, member: &str, draft: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let path = draft.join("NOTES.md");
+    managed(root, &path)?;
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let mut source = regular(&path)?;
+    ensure!(source.metadata()?.nlink() == 1, "不保留链接文件");
+    let target = notebook(root, t, member)?;
+    let parent = target.parent().context("缺少笔记目录")?;
+    fs::create_dir_all(parent)?;
+    let mut text = String::new();
+    source.read_to_string(&mut text)?;
+    let mut out = tempfile::NamedTempFile::new_in(parent)?;
+    out.write_all(redact(&text).as_bytes())?;
+    out.persist(target)?;
+    Ok(())
+}
+
 pub fn digest(path: &Path) -> Result<String> {
     let mut file = regular(path)?;
     let mut buf = [0u8; 65536];

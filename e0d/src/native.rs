@@ -2,12 +2,14 @@
 //! 持久的是成员会话，进程可随回合退出。所有外部效果只看原生回执。
 mod catalog;
 mod events;
+mod home;
 mod policy;
 mod transport;
 
 use crate::db::{clean, redact};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub use home::recover;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -87,7 +89,7 @@ pub fn run(
     let result = (|| -> Result<Outcome> {
         ensure!(!cancel.load(Ordering::Acquire), "工作已停止");
         let temp = if req.ephemeral {
-            Some(tempfile::Builder::new().prefix("e0-codex-").tempdir()?)
+            Some(home::temporary(&req.home)?)
         } else {
             None
         };

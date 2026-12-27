@@ -39,3 +39,31 @@
 `cd e0d && cargo test --test environment --quiet` 8 项通过。临时 Git 仓库中核对真实分支、快进、冲突后重整合、未提交共同修改、旧修订清场、目标变化或终止、合并后中断恢复、拒绝继承外部过滤器。验证者必须提供当前修订、相同候选树摘要与可核对的成功操作，过期或属于另一尝试的回执不能用于合并。交付原件在工作树清理后可读取。重复清场不重复合入。
 
 隔离导出暂存树后 `cargo test --locked --offline --quiet` 共 29 项通过，2 个真实调用默认跳过。
+
+### 5　桌面工作区与联调
+
+| 验收操作 | 实际命令与结果 |
+|---|---|
+| 工作区、真实数据 | `cd desktop && npm run check && npm run build && npm test`。真实 Electron 和隔离 e0d，App Server 使用替身。双窗口共用同一数据集，未登记窗口被拒。图片原件重开后逐字节一致，媒体状态随实际接收更新 |
+| 交互与人类介入 | `cd desktop && ./node_modules/.bin/tsx --test tests/workspace.test.ts tests/renderer.test.ts`。从 W1 建项，W2 处理问题、提议和委派，W3 改目标、撤回并收窄授权。三次派发的联网权限依次为关、开、关。720×540 下暂停、恢复、停止、终止可用。通知可定位原消息。配置双窗手动合并后仅消费对应草稿 |
+| 提醒与重连 | `cd desktop && ./node_modules/.bin/tsx --test tests/app.test.ts`。停止整个 Electron 前台，到期提醒一次落盘，前台重开仍是同一后台。强制结束隔离服务后重连到同数据集，显式 shutdown 后不重启。系统横幅是否被 macOS 允许显示不由该测试判定 |
+| 产生故障的边界 | `cd e0d && cargo test --locked --offline --test recovery`。真实独立进程和替身客户端。分别在未发出、命令回执后、回答已提交未发布、已发布时断开并重启。重复请求不增加交付，三人失联各记一次未知，任务不重复提醒。接收回答未发布情形由真实写入函数在隔离库中构造。任一方额度等待不再中断另一方，已失效工具及迟到答复不生效 |
+| 会话、草稿、私有笔记 | `cd e0d && cargo test --test host --test native --test view --offline`。成员笔记只回到本人下次工作，同任务其他成员不能检索，停用后清理。替身进程原子替换临时身份文件后强制退出，重启清除受管残留，同时保留仍有锁和未受管文件。子进程组长退出后回收组内遗留工具 |
+| 持续关注 | 恢复测试核对全局暂停、撤销、材料再次变化、文件消失和恢复，保留最后一次确认的基线。系统睡眠跨周期用隔离时钟模拟，未主动令本机睡眠 |
+
+#### 工作区画板核对
+
+通过 `cd desktop && node "$验收目录/shoot.mjs" --live` 使用 Playwright 驱动本机 Electron。首次在隔离目录由真实 Codex 低档建立“桌面切换验收”项目、记录人类反馈和当前理解，宿主受理一次本地提醒。真实两轮的 usage.delta.totalTokens 分别为 46,914 和 62,890，其中缓存输入 44,228 和 41,381。修正后复拍没有再次调用模型。用 `codex app-server --listen stdio:// --forced-login-method chatgpt` 在该成员独立目录调用 thread/delete，核对同号会话文件为 0。已停止该实例并删除临时数据与截图驱动。
+
+运行 `node desktop/scripts/compare.mjs evidence/workspace evidence/compare W1 W2 W3 F2` 可重建四张并排图。每张左侧是画板首屏，右侧是 1440×900 实机内容区。已按对照图修正长编号、版本列宽和聚焦时的原因框。D0、D1 用作导航与样式规范。
+
+| 画面 | 实机差异及依据 |
+|---|---|
+| [W1 项目入口](evidence/compare/W1.png) | 一项真实项目，待决定数为零。无示例、无临时版本号。第一步仅工作模式，默认版本与保留对照随版本能力接入 |
+| [W2 工作与沟通](evidence/compare/W2.png) | 只有一个核心群，显示真实接手成员、消息引用与进度。会话没有待决定事项，不补假卡片。附加成员、跟进、总对话入口 |
+| [W3 目标与授权](evidence/compare/W3.png) | 授权按群工作区、可写目录、联网、付费超额呈现。没有跨核心群交流行。原始表达、目标版本、理解和依据来自真实记录 |
+| [F2 暂停项目](evidence/compare/F2.png) | 按当前项目名称、真实编号和未决事项渲染，原因留空可填，未用画板示例作占位 |
+
+补充画面有[成员与配置](evidence/workspace/members.png)、[跟进](evidence/workspace/follow.png)、[决策记录](evidence/workspace/decisions.png)、[交付成果](evidence/workspace/artifacts.png)。本次项目没有决策与成果时显示空列表。
+
+从暂存树单独导出后执行 `cargo clippy --all-targets --locked --offline -- -D warnings`、`cargo test --locked --offline --quiet`，54 项通过，2 项订阅测试默认跳过。导出时的桌面套件 14 项通过。随后仅补充测试，在工作树重新执行 `npm run check && npm run build && npm test`，15 项全部通过。新增核对覆盖非阻塞想法卡、从其他对话搜索回执号、起点原话时间、提议授权的来源定位、暂停原因送达成员、暂停期间处理原提议。选择引用只带入依据，不打断在途任务。直接回复该项工作或选“一起处理”才使它重新判断。

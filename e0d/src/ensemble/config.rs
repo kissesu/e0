@@ -203,9 +203,10 @@ pub fn read_config(db: &Connection, root: &Path, member: &str) -> Result<Value> 
     if let Some(s) = error {
         data["error"] = s.into();
     }
-    if let Some((saved,base))=db.query_row(
-        "SELECT text,base_rev FROM config_drafts WHERE group_id='core' AND member_id=? ORDER BY rowid DESC LIMIT 1",
-        [member],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? {
+    if let Some((draft,saved,base))=db.query_row(
+        "SELECT id,text,base_rev FROM config_drafts WHERE group_id='core' AND member_id=? ORDER BY rowid DESC LIMIT 1",
+        [member],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()? {
+        data["draft_id"]=draft.into();
         data["draft"]=saved.into();
         data["base_rev"]=base.into();
     }
@@ -219,7 +220,18 @@ pub fn save_config(
     rev: &str,
     text: &str,
 ) -> Result<Value> {
-    persist_config(db, root, member, rev, text, "human")
+    save_config_with_draft(db, root, member, rev, text, "")
+}
+
+pub fn save_config_with_draft(
+    db: &Connection,
+    root: &Path,
+    member: &str,
+    rev: &str,
+    text: &str,
+    draft_id: &str,
+) -> Result<Value> {
+    persist_config(db, root, member, rev, text, "human", draft_id)
 }
 
 fn persist_config(
@@ -229,6 +241,7 @@ fn persist_config(
     rev: &str,
     text: &str,
     author: &str,
+    draft_id: &str,
 ) -> Result<Value> {
     core_member(db, member)?;
     verify(text)?;
@@ -239,6 +252,13 @@ fn persist_config(
     // 临时文件就绪后再次比较磁盘原文，覆盖外部编辑器保存和另一个窗口提交两种情况。
     let old = read_file(&file)?.unwrap_or_default();
     let current = remember(db, &old)?;
+    // 人工合并后文字和修订都会改变。只替换本次处理的草稿，保留其他窗口的并发输入。
+    if !draft_id.is_empty() {
+        db.execute(
+            "DELETE FROM config_drafts WHERE group_id='core' AND member_id=? AND id=?",
+            params![member, draft_id],
+        )?;
+    }
     if current != rev {
         db.execute("INSERT INTO config_drafts(id,group_id,member_id,base_rev,actual_rev,text,created_at) VALUES(?,'core',?,?,?,?,?)",
             params![id("draft"),member,rev,current,text,now()])?;
@@ -257,25 +277,27 @@ fn persist_config(
         )?;
         tmp.persist(&file)?;
     }
-    db.execute("DELETE FROM config_drafts WHERE group_id='core' AND member_id=? AND (text=? OR base_rev=?)",params![member,text,rev])?;
     read_config(db, root, member)
 }
 
 pub fn migrate_config(db: &Connection, root: &Path, member: &str, old: &str) -> Result<()> {
     core_member(db, member)?;
     verify(old)?;
+    let section = |heading: &str| {
+        old.split_inclusive('\n')
+            .take_while(|line| line.trim() != heading)
+            .map(str::len)
+            .sum::<usize>()
+    };
     let mut body = old.to_owned();
-    if member.is_empty() {
-        body = body.replace(
-            "核心群是 e0 核心团队中直接与人类协作的 Agent 群",
-            "核心群就是 e0 的核心团队，也是唯一直接与人类协作的 Agent 群",
-        );
-    }
     let generated = default_text(db, CORE, member)?;
     let (_, abilities) = generated.split_once("## 能力").context("未生成能力段")?;
     let (abilities, _) = abilities.split_once("## 职责").context("未生成职责段")?;
-    let start = body.find("## 能力").context("原配置缺少能力段")? + "## 能力".len();
-    let end = body[start..].find("## 职责").context("原配置缺少职责段")? + start;
+    let role = section("## 角色");
+    let ability = section("## 能力");
+    let start =
+        ability + old[ability..].find("## 能力").context("原配置缺少能力段")? + "## 能力".len();
+    let end = section("## 职责");
     // 原型出厂能力逐行摘要前缀。只替换确定来自出厂内容的行，手改文字移至规范。
     const FACTORY_LINES: [&str; 14] = [
         "abc93e76d0968feca7ac",
@@ -303,6 +325,13 @@ pub fn migrate_config(db: &Connection, root: &Path, member: &str, old: &str) -> 
         .map(str::to_owned)
         .collect::<Vec<_>>();
     body.replace_range(start..end, abilities);
+    if member.is_empty() {
+        let identity = old[role..ability].replace(
+            "核心群是 e0 核心团队中直接与人类协作的 Agent 群",
+            "核心群就是 e0 的核心团队，也是唯一直接与人类协作的 Agent 群",
+        );
+        body.replace_range(role..ability, &identity);
+    }
     for line in custom {
         if !body.lines().any(|a| a.trim() == line.trim()) {
             if !body.ends_with('\n') {
@@ -320,6 +349,7 @@ pub fn migrate_config(db: &Connection, root: &Path, member: &str, old: &str) -> 
         before["rev"].as_str().context("缺少配置修订")?,
         &body,
         "personal",
+        "",
     )?;
     ensure!(
         result["text"] == body && result.get("conflict").is_none(),

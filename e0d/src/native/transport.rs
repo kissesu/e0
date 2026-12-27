@@ -1,15 +1,12 @@
 //! 每个活动回合使用独立的 stdio 通道。只向拥有该回合的进程发中断。
-use anyhow::{Context, Result, bail, ensure};
+use super::home::Home;
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     env,
-    fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt, symlink},
-        process::CommandExt,
-    },
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
@@ -21,7 +18,7 @@ fn locate() -> Result<PathBuf> {
     #[cfg(debug_assertions)]
     if let Some(path) = env::var_os("E0_CODEX_BIN") {
         let p = PathBuf::from(path);
-        ensure!(
+        anyhow::ensure!(
             p.is_absolute() && p.is_file(),
             "指定的 Codex 测试程序不存在"
         );
@@ -40,87 +37,6 @@ fn locate() -> Result<PathBuf> {
         .map(|p| p.join("codex"))
         .find(|p| p.is_file())
         .context("找不到本机 Codex 客户端")
-}
-
-fn source_home() -> Result<PathBuf> {
-    let path = env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".codex")))
-        .context("找不到 Codex 登录目录")?;
-    Ok(path.canonicalize().unwrap_or(path))
-}
-
-/// 保留成员自己的会话、索引和上下文。仅在原生客户端运行时引用官方文件。
-/// 不复制认证内容，不在用户的 Codex 会话库中创建 e0 线程。
-struct Home {
-    root: PathBuf,
-    links: Vec<PathBuf>,
-    _lock: File,
-}
-
-impl Home {
-    fn attach(root: &Path) -> Result<Self> {
-        let source = source_home()?;
-        ensure!(root.is_absolute(), "原生会话目录必须使用绝对路径");
-        fs::create_dir_all(root)?;
-        ensure!(!root.is_symlink(), "原生会话目录不能是链接");
-        let root = root.canonicalize()?;
-        ensure!(
-            root != source && !source.starts_with(&root) && !root.starts_with(&source),
-            "不能使用官方客户端的原始会话目录"
-        );
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(root.join("e0.lock"))?;
-        lock.try_lock().context("成员会话正在使用中")?;
-        let mut this = Self {
-            root,
-            links: vec![],
-            _lock: lock,
-        };
-        // 独立目录内的钩子没有用户原始路径上的信任记录，不迁移信任。
-        for name in [
-            "config.toml",
-            "AGENTS.override.md",
-            "AGENTS.md",
-            "rules",
-            "agents",
-            "skills",
-            "plugins",
-            "auth.json",
-        ] {
-            let target = source.join(name);
-            let dest = this.root.join(name);
-            if dest.is_symlink() {
-                fs::remove_file(&dest)?;
-            }
-            ensure!(!dest.exists(), "成员运行目录已有非托管的 {name}，请先核对");
-            if target.exists() {
-                symlink(&target, &dest)?;
-                this.links.push(dest);
-            }
-        }
-        Ok(this)
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        for link in self.links.iter().rev() {
-            // 原生客户端若以原子替换刷新凭据，也不能让副本留在成员目录。
-            if link.is_symlink()
-                || (link.file_name().is_some_and(|n| n == "auth.json") && link.is_file())
-            {
-                let _ = fs::remove_file(link);
-            }
-        }
-    }
 }
 
 pub(super) struct Server {
@@ -297,26 +213,37 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         drop(self.input.take());
-        // 先交由官方客户端落盘，再回收该回合专用的进程组。
-        for _ in 0..50 {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
         let group = self.child.id() as libc::pid_t;
-        // SAFETY: process_group(0) 让子进程成为自己的组长；不使用调用者的进程组。
-        unsafe {
-            libc::killpg(group, libc::SIGTERM);
-        }
-        for _ in 0..25 {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
+        // 等官方客户端落盘。组长退出时保留其进程号，直到同组的工具也已收到清理信号。
+        // 直接 try_wait 会回收组长，导致遗漏后代或误伤复用该进程号的其他任务。
+        let mut finished = false;
+        for _ in 0..50 {
+            // SAFETY: 只查询自己尚未回收的子进程，零初始化使未返回状态时的 si_pid 为 0。
+            unsafe {
+                let mut state: libc::siginfo_t = std::mem::zeroed();
+                if libc::waitid(
+                    libc::P_PID,
+                    group as libc::id_t,
+                    &mut state,
+                    libc::WNOHANG | libc::WEXITED | libc::WNOWAIT,
+                ) == 0
+                {
+                    if state.si_pid() == group {
+                        finished = true;
+                        break;
+                    }
+                } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                    return;
+                }
             }
             thread::sleep(Duration::from_millis(20));
         }
-        unsafe {
-            libc::killpg(group, libc::SIGKILL);
+        // SAFETY: process_group(0) 为本次客户端创建独立组，组长仍归当前 Child 所有。
+        if unsafe { libc::killpg(group, libc::SIGTERM) } == 0 {
+            thread::sleep(Duration::from_millis(if finished { 50 } else { 500 }));
+            unsafe {
+                libc::killpg(group, libc::SIGKILL);
+            }
         }
         let _ = self.child.wait();
     }

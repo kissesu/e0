@@ -31,6 +31,10 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
     match method{
         "status"=>return s.read(|db|one(db,"SELECT dataset,provider,model,effort,(SELECT count(*) FROM jobs WHERE state IN ('claimed','running')) running,(SELECT count(*) FROM jobs WHERE state='queued') queued,(SELECT coalesce(max(seq),0) FROM events) cursor FROM settings",[])),
         "shutdown"=>{rt.shutdown();return Ok(json!({"stopping":true}));}
+        "view.read"=>return s.read(|db|crate::view::read(db,p)),
+        "notices.pending"=>return s.read(|db|Ok(json!(query(db,"SELECT o.message_id,m.project_id,m.text,o.kind FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.state='local' AND o.receiver='human' AND m.group_id='core' AND m.role IN ('host','core')
+            AND (o.kind IN ('reminder','failure') OR (o.kind='decision' AND EXISTS(SELECT 1 FROM decisions d
+            WHERE d.message_id=m.id AND d.kind IN ('proposal','question') AND d.state='pending'))) ORDER BY o.rowid",[])?))),
         "events.subscribe"=>return rt.subscribe(p),
         "media.read"=>return s.read(|db|ingress::media(db,required(p,"id")?)),
         "models.list"=>return catalog(required(p,"provider")?),
@@ -63,7 +67,7 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
         "work.control"=>once(db,method,p,||control::apply(db,root,p)),
         "media.stage"=>ingress::stage(db,p),
         "media.discard"=>{db.execute("DELETE FROM media WHERE id=? AND message_id=''",[required(p,"id")?])?;Ok(Value::Null)}
-        "config.save"=>ensemble::save_config(db,root,field(p,"member_id"),required(p,"rev")?,required(p,"text")?),
+        "config.save"=>ensemble::save_config_with_draft(db,root,field(p,"member_id"),required(p,"rev")?,required(p,"text")?,field(p,"draft_id")),
         "notice.receipt"=>{
             let state=field(p,"receipt");
             ensure!(matches!(state,"visible"|"notified"),"通知状态无效");
@@ -72,7 +76,7 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
         }
         _=>bail!("未注册的本机操作")
     })?;
-    if method == "work.control" {
+    if matches!(method, "work.control" | "message.send") {
         rt.cancel_invalid()?;
     }
     rt.notify();

@@ -81,10 +81,10 @@ impl<'a> Stream<'a> {
                 if n >= before {
                     delta[key] = json!(n - before)
                 }
-            } else if let Some(last) = raw["last"][key].as_u64() {
-                if last <= n {
-                    delta[key] = json!(last)
-                }
+            } else if let Some(last) = raw["last"][key].as_u64()
+                && last <= n
+            {
+                delta[key] = json!(last)
             }
         }
         if total.is_object() {

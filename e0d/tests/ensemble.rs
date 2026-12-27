@@ -715,6 +715,15 @@ fn verification_binds_the_replay_to_the_immutable_candidate_and_current_tree() -
             "method":"读取原文件","expected":"复测原件","observed":"复测原件","scope":"工作环境","gaps":"范围外未核对","verdict":"supported"
         }))?;
         assert_eq!(result["stale"], case == "drift");
+        let expected = if case == "current" {
+            "supported"
+        } else {
+            "unknown"
+        };
+        assert_eq!(result["verdict"], expected);
+        let report=lab.store.read(|db|one(db,"SELECT json_extract(data,'$.verdict') verdict,
+            json_extract(data,'$.reported_verdict') reported FROM events WHERE kind='verification.submitted' AND task_id=?",[&task]))?;
+        assert_eq!(report, json!({"verdict":expected,"reported":"supported"}));
         let record = lab.store.read(|db| {
             one(
                 db,
@@ -790,5 +799,164 @@ fn direct_user_correction_revokes_old_request_and_broken_config_only_affects_own
             .is_err()
     );
     assert_eq!(fs::read(&file)?, [0xff, 0xfe]);
+    Ok(())
+}
+
+#[test]
+fn role_and_revision_are_checked_again_when_a_pending_call_arrives() -> Result<()> {
+    for revoke in ["grant", "disabled"] {
+        let lab = Lab::new()?;
+        let grant = |rev, network| {
+            lab.store.write(|db|control::apply(db,&lab.store.root,&json!({
+            "action":"grant","id":"","rev":rev,"grant":{"roots":[],"network":network,"overage":false}
+        })))
+        };
+        grant(1, true)?;
+        let (task, co) = lab.task("委派复核")?;
+        let delegated = lab.invoke(
+            &co,
+            "delegate",
+            "e0_task_delegate",
+            json!({"member":"re-1","text":"核验"}),
+        )?;
+        let job = field(&delegated, "job_id");
+        lab.start(job)?;
+        let submission = lab.invoke(
+            job,
+            "submit",
+            "e0_plan_submit",
+            json!({"text":"核对复验条件"}),
+        )?;
+        let check = field(&submission["review"], "job_id");
+        lab.start(check)?;
+        if revoke == "grant" {
+            grant(2, false)?;
+        } else {
+            lab.invoke(
+                &co,
+                "disable",
+                "e0_member_state",
+                json!({"member":"re-1","status":"disabled","reason":"停止核验"}),
+            )?;
+        }
+        // 直接走宿主端的服务函数。即使客户端缓存了工具定义、沿用旧请求号，也不能再调用。
+        assert!(
+            lab.invoke(
+                job,
+                "submit",
+                "e0_plan_submit",
+                json!({"text":"核对复验条件"})
+            )
+            .is_err()
+        );
+        assert!(
+            lab.invoke(
+                job,
+                "new",
+                "e0_task_create",
+                json!({"title":"追加任务","reason":"过时依据"})
+            )
+            .is_err()
+        );
+        assert!(
+            lab.invoke(
+                check,
+                "late",
+                "e0_correction",
+                json!({"text":"追加检查","evidence":"过时结果"})
+            )
+            .is_err()
+        );
+        assert!(lab.finish(job, "不应再发布").is_err());
+        lab.store.read(|db| {
+            assert_eq!(
+                one(
+                    db,
+                    "SELECT count(*) n FROM tasks WHERE parent_id=?",
+                    [&task]
+                )?["n"],
+                0
+            );
+            assert_eq!(
+                one(
+                    db,
+                    "SELECT count(*) n FROM handoffs WHERE task_id=? AND kind='correction'",
+                    [&task]
+                )?["n"],
+                0
+            );
+            assert_eq!(
+                one(
+                    db,
+                    "SELECT count(*) n FROM member_calls WHERE job_id IN (?,?)",
+                    [job, check]
+                )?["n"],
+                1
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn manual_merge_consumes_only_the_draft_it_reconciled() -> Result<()> {
+    let lab = Lab::new()?;
+    let start = lab.config("en-1")?;
+    let base = field(&start, "rev");
+    let text = field(&start, "text");
+    let first = lab.save("en-1", base, &format!("{text}\n先提交的方向"))?;
+    let left = lab.save("en-1", base, &format!("{text}\n第二个窗口"))?;
+    let right = lab.save("en-1", base, &format!("{text}\n第三个窗口"))?;
+    let left_id = field(&left, "draft_id");
+    let right_id = field(&right, "draft_id");
+    assert!(!left_id.is_empty() && !right_id.is_empty() && left_id != right_id);
+    let resolve = |rev: &str, draft: &str, body: &str| {
+        lab.store.write(|db| {
+            ensemble::save_config_with_draft(db, &lab.store.root, "en-1", rev, body, draft)
+        })
+    };
+    let combined = format!("{}\n合并第二个窗口的修改", field(&first, "text"));
+    let saved = resolve(field(&first, "rev"), left_id, &combined)?;
+    assert_eq!(saved["text"], combined);
+    assert_eq!(saved["draft_id"], right_id);
+    assert_eq!(saved["draft"], right["draft"]);
+    // 再次并发时，用最新草稿替代自己那份，不丢本次输入，也不复活上次草稿。
+    let edited = format!("{combined}\n已合并第三个窗口");
+    let retry = resolve(field(&first, "rev"), right_id, &edited)?;
+    assert_eq!(retry["conflict"], true);
+    assert_eq!(retry["draft"], edited);
+    let merged = format!("{edited}\n人工确认的新内容");
+    let done = resolve(field(&retry, "rev"), field(&retry, "draft_id"), &merged)?;
+    assert_eq!(done["text"], merged);
+    let reopened = lab.config("en-1")?;
+    assert_eq!(reopened["text"], merged);
+    assert!(reopened.get("draft").is_none() && reopened.get("draft_id").is_none());
+    Ok(())
+}
+
+#[test]
+fn nonblocking_idea_is_visible_without_requesting_a_decision() -> Result<()> {
+    let lab = Lab::new()?;
+    let (_, job) = lab.task("有没有值得继续讨论的方向")?;
+    let idea = lab.invoke(
+        &job,
+        "idea",
+        "e0_human_request",
+        json!({"kind":"idea","title":"一个方向","text":"先核对原始材料"}),
+    )?;
+    let view = lab.store.read(|db| e0d::view::read(db, &json!({})))?;
+    assert_eq!(view["decisions"][0]["id"], idea["id"]);
+    assert_eq!(view["decisions"][0]["status"], "新想法");
+    assert_eq!(view["notices"], json!([]));
+    assert!(
+        lab.invoke(
+            &job,
+            "fake",
+            "e0_human_request",
+            json!({"kind":"idea","title":"改目标","text":"不能自动改变","goal":"不同的目标"})
+        )
+        .is_err()
+    );
     Ok(())
 }

@@ -259,3 +259,26 @@ fn restart_at_each_boundary_without_replay() -> Result<()> {
     assert!(reopened.write(recover)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn pause_preserves_pending_proposals_until_goal_or_grant_changes() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let r = send_text(&s, "长期工作")?;
+    let task = field(&r, "task_id");
+    s.write(|db|{
+        let project=control::create_project(db,task,"co-1","项目","目标")?;
+        let change=|p|control::apply(db,&s.root,&p);
+        let propose=||control::propose(db,task,"co-1",json!({"kind":"proposal","title":"核对网页","text":"同意联网","grant":{"roots":[],"network":true,"overage":false}}));
+        let first=propose()?;
+        let other=propose()?;
+        change(json!({"id":project,"action":"pause","rev":1}))?;
+        change(json!({"id":first,"action":"approve","rev":1}))?;
+        assert_eq!(control::grants(db,&project)?["network"],true);
+        assert_eq!(one(db,"SELECT state FROM projects WHERE id=?",[&project])?["state"],"paused");
+        let last=propose()?;
+        change(json!({"id":project,"action":"resume","rev":3}))?;
+        assert!(change(json!({"id":other,"action":"approve","rev":1})).is_err());
+        change(json!({"id":last,"action":"approve","rev":1}))?;
+        Ok(())
+    })
+}

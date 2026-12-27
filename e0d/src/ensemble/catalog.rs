@@ -135,8 +135,8 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"name":text,"goal":text}));
         op(Producers,false,"e0_project_understanding","记录对当前项目目标的理解，区分事实、假设与待确认问题。",&["text"],
             json!({"text":text,"facts":text,"hypotheses":text,"questions":text}));
-        op(Producers,true,"e0_human_request","问题卡收集普通回复。只有变更目标或扩大授权时提交含依据和影响的提议卡。",&["kind","title","text"],
-            json!({"kind":{"type":"string","enum":["question","proposal"]},"title":text,"text":text,"options":strings,"basis":text,
+        op(Producers,true,"e0_human_request","新想法供讨论，问题卡收集普通回复。只有变更目标或扩大授权时提交含依据和影响的提议卡。",&["kind","title","text"],
+            json!({"kind":{"type":"string","enum":["question","proposal","idea"]},"title":text,"text":text,"options":strings,"basis":text,
                    "goal":text,"grant":fields(&["roots","network","overage"],json!({"roots":strings,"network":boolean,"overage":boolean}))}));
         op(Coordinator,true,"e0_timer_create","设置到期提醒。due_at 为 Unix 毫秒。周期重复填 interval_ms 或 daily，二者选一。",&["text","due_at"],
             json!({"text":text,"due_at":integer,"interval_ms":integer,"daily":boolean}));

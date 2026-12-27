@@ -1,0 +1,29 @@
+{
+  "name": "e0-next",
+  "private": true,
+  "version": "0.1.0",
+  "productName": "e0 Next",
+  "main": "dist/main.cjs",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "start": "electron .",
+    "package": "node scripts/package.mjs",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "electron": "45.6.1",
+    "esbuild": "^0.27",
+    "playwright-core": "^1.58",
+    "tsx": "^4",
+    "typescript": "^5.9"
+  }
+}

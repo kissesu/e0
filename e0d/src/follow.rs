@@ -215,9 +215,10 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         )?;
         return Ok(Some("已记住。".into()));
     }
-    if let Some(q) = line
-        .strip_prefix("关注方案：")
-        .or_else(|| line.strip_prefix("关注方案:"))
+    if !plan.as_os_str().is_empty()
+        && let Some(q) = line
+            .strip_prefix("关注方案：")
+            .or_else(|| line.strip_prefix("关注方案:"))
     {
         create(
             db,

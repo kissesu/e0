@@ -1,0 +1,190 @@
+import { app, BrowserWindow, dialog, ipcMain, Notification, session, shell, Menu, nativeTheme } from 'electron'
+import { basename, join, resolve } from 'node:path'
+import { mkdirSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { Event, Notice, Navigate } from './api'
+import { Service } from './client'
+
+const directory = !app.isPackaged && process.env.E0_DATA_DIR
+  ? resolve(process.env.E0_DATA_DIR) : join(app.getPath('appData'), 'e0-next')
+const executable = app.isPackaged
+  ? join(process.resourcesPath,'e0d') : join(__dirname,'../../e0d/target/debug/e0d')
+const page = pathToFileURL(join(__dirname,'index.html')).href
+const profile = join(directory,'desktop')
+mkdirSync(profile,{recursive:true,mode:0o700})
+app.setPath('userData',profile)
+app.setPath('sessionData',profile)
+app.setName('e0 Next')
+nativeTheme.themeSource='light'
+let quitting=false
+let service:Service
+const windows=new Set<BrowserWindow>()
+const notifications=new Set<Notification>()
+
+function workspace(target?:Navigate) {
+  const w=new BrowserWindow({
+    title:'e0 Next',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
+    backgroundColor:'#f6f8fc',show:false,
+    webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,
+      nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
+  })
+  windows.add(w)
+  w.on('closed',()=>windows.delete(w))
+  w.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+  w.webContents.on('will-navigate',e=>e.preventDefault())
+  w.webContents.on('will-attach-webview',e=>e.preventDefault())
+  w.webContents.on('did-finish-load',()=>{
+    if(w.isDestroyed())return
+    w.show()
+    if(target)w.webContents.send('workspace:navigate',target)
+  })
+  void w.loadURL(page)
+  return w
+}
+
+function locate(target?:Navigate) {
+  const w=[...windows].find(w=>!w.isDestroyed())
+  if(!w){workspace(target);return}
+  if(w.isMinimized())w.restore()
+  w.show(); w.focus()
+  if(target)w.webContents.send('workspace:navigate',target)
+}
+function broadcast(value:Event) {
+  for (const w of windows) if(!w.isDestroyed())w.webContents.send('workspace:event',value)
+}
+
+async function deliver() {
+  const pending=await service.request<Notice[]>('notices.pending')
+  for(const n of pending) {
+    const visible=[...windows].some(w=>w.isFocused()&&w.isVisible())
+    if(!visible) {
+      if(!Notification.isSupported())continue
+      const title={reminder:'到期提醒',decision:'待你决定',failure:'确认失败'}[n.kind]
+      const notice=new Notification({title:'e0 Next · '+title,body:n.text.slice(0,130),silent:false})
+      notifications.add(notice)
+      notice.once('click',()=>locate({message_id:n.message_id,project_id:n.project_id}))
+      notice.once('close',()=>notifications.delete(notice))
+      notice.show()
+    }
+    await service.request('notice.receipt',{message_id:n.message_id,receipt:visible?'visible':'notified'})
+  }
+}
+
+type Status={dataset:string,cursor:number}
+type Batch=Status & {events:Event[],offset:number}
+async function subscribe(start:Status) {
+  let {dataset,cursor}=start
+  let offset=0
+  let recovered=false
+  while(!quitting) {
+    try {
+      if(recovered) {
+        await service.reconnect()
+        const next=await service.request<Status>('status')
+        if(next.dataset!==dataset || next.cursor<cursor){dataset=next.dataset;cursor=next.cursor}
+        offset=0
+        broadcast({seq:cursor,kind:'reconnect',data:{}})
+        await deliver()
+        recovered=false
+      }
+      const batch:Batch=await service.request('events.subscribe',{dataset,cursor,offset})
+      if(batch.dataset!==dataset){recovered=true;continue}
+      for(const event of batch.events)broadcast(event)
+      if(batch.events.some(e=>e.kind==='message.delivered'))await deliver()
+      cursor=batch.cursor
+      offset=batch.offset
+    }catch{
+      if(quitting)return
+      recovered=true
+      await delay(850)
+      // 明确停止服务后保留窗口，等待新版本握手，由用户打开应用时按需拉起。
+    }
+  }
+}
+
+interface Media {name:string,type:string,data:string}
+function bind() {
+  const operation=(name:string,fn:(w:BrowserWindow,p:Record<string,unknown>)=>unknown)=>{
+    ipcMain.handle('workspace:'+name,(ev,p)=>{
+      const window=BrowserWindow.fromWebContents(ev.sender)
+      if (!window||!windows.has(window)||ev.senderFrame!==ev.sender.mainFrame||ev.senderFrame.url!==page)
+        throw new Error('窗口来源不符')
+      if (!p||typeof p!=='object'||Array.isArray(p)) throw new Error('参数无效')
+      return fn(window,p)
+    })
+  }
+  const relay=(name:string,method:string,required:string[]=[])=>operation(name,(_w,p)=>{
+    if(required.some(k=>typeof p[k]!=='string'))throw new Error('参数类型不符')
+    if(name==='send'&&(!Array.isArray(p.media)||p.media.length>6||p.media.some(id=>typeof id!=='string')))
+      throw new Error('每条消息最多带 6 件媒体')
+    if(name==='read' && p.before!==undefined && !Number.isSafeInteger(p.before))
+      throw new Error('无效的消息位置')
+    return service.request(method,p)
+  })
+  relay('read','view.read')
+  relay('config','config.read',['member_id'])
+  relay('saveConfig','config.save',['member_id','rev','text'])
+  relay('models','models.list',['provider'])
+  relay('setModel','model.set',['provider','model','effort'])
+  relay('send','message.send',['request_id','text','project_id'])
+  relay('control','work.control',['request_id','action','id'])
+  relay('discard','media.discard',['id'])
+  operation('chooseDirectory',async w=>{
+    const result=await dialog.showOpenDialog(w,{properties:['openDirectory']})
+    return result.canceled?null:result.filePaths[0]
+  })
+  operation('stage',(_w,p)=>{
+    if(typeof p.name!=='string'||typeof p.type!=='string'||!(p.bytes instanceof ArrayBuffer)||
+      p.bytes.byteLength>32*1024*1024)throw new Error('媒体无效或大于 32 MiB')
+    return service.request('media.stage',{name:p.name,type:p.type,data:Buffer.from(p.bytes).toString('base64')})
+  })
+  operation('media',async (_w,p)=>{
+    const {name,type,data}=await service.request<Media>('media.read',{id:p.id})
+    return {name,type,bytes:Uint8Array.from(Buffer.from(data,'base64')).buffer}
+  })
+  operation('download',async(w,p)=>{
+    const {data,name}=await service.request<Media>('media.read',{id:p.id})
+    const file=await dialog.showSaveDialog(w,{defaultPath:join(app.getPath('downloads'),basename(name))})
+    if(!file.canceled&&file.filePath)await writeFile(file.filePath,Buffer.from(data,'base64'))
+  })
+  operation('openArtifact',async (_w,p)=>{
+    const {path}=await service.request<{path:string}>('artifact.open',{id:p.id})
+    if(!/\.(txt|md|png|jpeg|jpg|gif|webp|wav|mp3|mp4|pdf|csv|mov)$/i.test(path)){
+      shell.showItemInFolder(path)
+      return
+    }
+    const error=await shell.openPath(path)
+    if(error)throw new Error(error)
+  })
+}
+
+async function run() {
+  await app.whenReady()
+  service=new Service(directory,executable)
+  session.defaultSession.setPermissionRequestHandler((_web,_permission,callback)=>callback(false))
+  session.defaultSession.setPermissionCheckHandler(()=>false)
+  bind()
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {label:'e0 Next',submenu:[{label:'隐藏 e0 Next',role:'hide'},{label:'退出 e0 Next',role:'quit'}]},
+    {label:'文件',submenu:[{label:'新建窗口',accelerator:'CmdOrCtrl+N',click:()=>workspace()},{label:'关闭窗口',role:'close'}]},
+    {label:'编辑',submenu:[{label:'撤销',role:'undo'},{label:'重做',role:'redo'},{type:'separator'},
+      {label:'剪切',role:'cut'},{label:'复制',role:'copy'},{label:'粘贴',role:'paste'},{label:'全选',role:'selectAll'}]},
+    {label:'窗口',submenu:[{label:'最小化',role:'minimize'},{label:'缩放',role:'zoom'},{label:'切换全屏',role:'togglefullscreen'}]}
+  ]))
+  await service.ensure()
+  const status=await service.request<Status>('status')
+  workspace()
+  await deliver()
+  void subscribe(status)
+  app.on('activate',()=>locate())
+  app.on('second-instance',()=>locate())
+}
+app.on('before-quit',()=>{quitting=true;service?.close()})
+app.on('window-all-closed',()=>{if(process.platform!=='darwin')app.quit()})
+if(!app.requestSingleInstanceLock())app.quit()
+else run().catch(e=>{
+  dialog.showErrorBox('无法打开 e0 Next',e instanceof Error?e.message:String(e))
+  app.exit(1)
+})

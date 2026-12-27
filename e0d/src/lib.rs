@@ -11,3 +11,4 @@ pub mod ipc;
 pub mod queue;
 pub mod runtime;
 pub mod api;
+pub mod view;

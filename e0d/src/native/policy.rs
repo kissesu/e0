@@ -1,4 +1,4 @@
-use super::Request;
+use super::{Request, home};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -36,23 +36,46 @@ impl Policy {
             private.push(absolute(p)?);
         }
         // 客户端自身在沙箱外处理登录。成员的原生命令不得读取其他会话或认证文件。
-        let mut protected = vec![];
-        if let Some(user) = env::var_os("HOME") {
-            let cli = env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(&user).join(".codex"));
-            for name in ["auth.json", "config.toml", "sessions", "archived_sessions"] {
-                let path = cli.join(name);
-                protected.push(path.canonicalize().unwrap_or(path));
-            }
-            let claude = PathBuf::from(user).join(".claude");
-            for name in [".credentials.json", "projects"] {
-                let path = claude.join(name);
-                protected.push(path.canonicalize().unwrap_or(path));
+        // 索引和日志的文件名可能随客户端升级改变。按身份目录隔离，再恢复工具的只读入口。
+        let sources = home::sources()?;
+        let mut protected = sources.clone();
+        for source in &sources {
+            for name in [
+                "auth.json",
+                "config.toml",
+                "sessions",
+                "archived_sessions",
+                "history.jsonl",
+                ".credentials.json",
+                "projects",
+                "log",
+                "logs",
+            ] {
+                let path = source.join(name);
+                if path.is_symlink() {
+                    protected.push(path.canonicalize()?);
+                }
             }
         }
+        if let Some(user) = env::var_os("HOME") {
+            let settings = PathBuf::from(user).join(".claude.json");
+            protected.push(settings.canonicalize().unwrap_or(settings));
+        }
         for path in private.iter().chain(protected.iter()) {
-            fs[path.to_str().context("私有路径编码无效")?] = json!("deny");
+            let name = path.to_str().context("私有路径编码无效")?;
+            ensure!(
+                !name.contains(['*', '?', '[', ']']),
+                "身份目录名称包含原生权限模式字符"
+            );
+            fs[name] = json!("deny");
+        }
+        for source in &sources {
+            for name in home::TOOLS.iter().copied().chain(["commands", "bin"]) {
+                let asset = source.join(name);
+                if asset.try_exists()? && !asset.is_symlink() {
+                    fs[asset.to_str().context("工具路径编码无效")?] = json!("read");
+                }
+            }
         }
         let mut roots = vec![];
         for (path, mode) in req

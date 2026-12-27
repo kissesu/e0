@@ -1,3 +1,4 @@
+#![cfg(debug_assertions)]
 use anyhow::{Context, Result, bail, ensure};
 use e0d::{db::*, ipc};
 use rusqlite::{Connection, OpenFlags, params};
@@ -43,6 +44,8 @@ impl Host {
         if !self.live {
             let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
             command
+                .env("HOME", self.dir.path())
+                .env("CODEX_HOME", self.dir.path().join("codex"))
                 .env("E0_CODEX_BIN", fixtures.join("codex.cjs"))
                 .env("E0_FIXTURE_MODULE", fixtures.join("team.cjs"))
                 .env("E0_FIXTURE_LOG", self.dir.path().join("requests.jsonl"));
@@ -196,7 +199,14 @@ fn handoffs_compaction_restart_release() -> Result<()> {
         )?["n"],
         1
     );
+    let book = host.root.join("notes/core/re-1/codex.md");
+    assert_eq!(fs::read_to_string(&book)?, "独立研究笔记");
     host.done("停用研究成员")?;
+    assert!(!book.exists());
+    assert_eq!(
+        fs::read_to_string(host.root.join("notes/core/co-1/codex.md"))?,
+        "协调者本人记录"
+    );
     assert!(!host.root.join("native/codex/core/re-1").exists());
     assert_eq!(
         one(

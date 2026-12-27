@@ -33,7 +33,7 @@ impl Owner {
         let root = path.canonicalize()?;
         ensure!(
             root.parent().is_some()
-                && std::env::var_os("HOME").is_none_or(|h| PathBuf::from(h) != root),
+                && std::env::var_os("HOME").is_none_or(|h| Path::new(&h) != root),
             "不能把根目录或主目录作为数据目录"
         );
         let lock = OpenOptions::new()
