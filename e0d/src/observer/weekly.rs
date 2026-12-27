@@ -56,7 +56,59 @@ fn reading(provider: &str, limits: &Value, at: i64) -> Option<Reading> {
     None
 }
 
+// 以固定的标准短上下文文本单价比较各周。每百万 Token 的美元价依次为输入、缓存读取、输出。
+// https://developers.openai.com/api/docs/pricing/ 及各模型价格页，2026-12-27。
+// 仅按增量计价。缓存读取已含在 Codex 输入中，推理已含在输出中。
+fn estimate(provider: &str, model: &str, usage: &Value) -> Option<f64> {
+    let delta = &usage["delta"];
+    let tokens = delta["totalTokens"].as_u64()?;
+    if tokens == 0 {
+        return Some(0.0);
+    }
+    if provider == "claude" {
+        return usage["estimatedCostUSD"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.);
+    }
+    let (input, cached, output) = match model {
+        "gpt-6.3-astra" | "gpt-6.2-astra" => (8., 0.40, 40.),
+        "gpt-6.2-sol" | "gpt-6.1-sol" => (2., 0.10, 10.),
+        "gpt-6.1-terra" => (1., 0.05, 5.),
+        "gpt-6-luna" => (0.10, 0.01, 0.50),
+        "gpt-6-astra" => (10., 1., 50.),
+        "gpt-6-sol" => (2., 0.20, 10.),
+        "gpt-5.6-sol" => (5., 0.50, 30.),
+        "gpt-5.6-terra" => (2., 0.20, 12.),
+        "gpt-5.6-luna" => (0.20, 0.02, 1.20),
+        _ => return None,
+    };
+    let i = delta["inputTokens"].as_u64()?;
+    let c = delta["cachedInputTokens"].as_u64()?;
+    let o = delta["outputTokens"].as_u64()?;
+    if i.checked_add(o)? != tokens {
+        return None;
+    }
+    Some((i.checked_sub(c)? as f64 * input + c as f64 * cached + o as f64 * output) / 1_000_000.)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Bucket {
+    tokens: Option<u64>,
+    usd: Option<f64>,
+}
+impl Bucket {
+    fn add(&mut self, n: u64, usd: Option<f64>) {
+        self.usd = if self.tokens.is_none() {
+            usd
+        } else {
+            self.usd.zip(usd).map(|(a, b)| a + b)
+        };
+        self.tokens = Some(self.tokens.unwrap_or_default().saturating_add(n));
+    }
+}
+
 struct Entry {
+    usd: Option<f64>,
     at: i64,
     reading: Option<Reading>,
     tokens: Option<u64>,
@@ -67,7 +119,7 @@ struct Entry {
 fn period(entries: &[Entry], reset: Option<i64>, now: i64) -> Value {
     let end = reset.unwrap_or(now);
     let start = end - WEEK;
-    let mut total = None;
+    let mut total = Bucket::default();
     let mut cache = Some(0_u64);
     let mut first = None;
     let mut latest = None;
@@ -80,13 +132,13 @@ fn period(entries: &[Entry], reset: Option<i64>, now: i64) -> Value {
         }
         suspect |= e.overage;
         if let Some(n) = e.tokens {
-            *total.get_or_insert(0_u64) += n;
+            total.add(n, e.usd);
             if n > 0 {
                 cache = cache.zip(e.cached).map(|(a, b)| a + b);
             }
         }
         if let Some(r) = e.reading.filter(|r| Some(r.reset) == reset) {
-            let tokens = total.unwrap_or_default();
+            let tokens = total.tokens.unwrap_or_default();
             let (base, before) = *first.get_or_insert((r.used, tokens));
             if let Some((last, _)) = latest {
                 // 同一重置周期内回退可能是并发旧读数，保留观测值，停止外推。
@@ -106,8 +158,9 @@ fn period(entries: &[Entry], reset: Option<i64>, now: i64) -> Value {
         .filter(|n| !suspect && *n >= 2.0 && covered > 0)
         .map(|n| covered as f64 / n);
     json!({
+        "usd":total.usd,
         "start":start,"reset":reset,"sample_at":latest.map(|(_,t)|t),"used":used,
-        "samples":samples,"points":points,"tokens":total,"cached":total.and(cache),
+        "samples":samples,"points":points,"tokens":total.tokens,"cached":total.tokens.and(cache),
         "per_point":rate,"capacity":rate.map(|r| r*100.0),
         "remaining":rate.zip(used).map(|(r,p)|r*(100.0-p)),
         "unreliable":suspect
@@ -116,9 +169,17 @@ fn period(entries: &[Entry], reset: Option<i64>, now: i64) -> Value {
 
 // 日期按本地午夜划分，跨夏令时时一天不一定等于 24 小时。分钟按绝对时刻划分。
 // 下标从旧到新，未收到回执保留 null，不能把它当成实际零消耗。
-fn series(entries: &[Entry], now: i64) -> (Vec<Option<u64>>, Vec<Option<u64>>, Option<i64>) {
-    let mut days = vec![None; 30];
-    let mut minutes = vec![None; 60];
+struct Series {
+    daily: Vec<Bucket>,
+    minutes: Vec<Bucket>,
+    older: BTreeMap<chrono::NaiveDate, Bucket>,
+    last_at: Option<i64>,
+}
+
+fn series(entries: &[Entry], now: i64) -> Series {
+    let mut older = BTreeMap::<_, Bucket>::new();
+    let mut days = vec![Bucket::default(); 30];
+    let mut minutes = vec![Bucket::default(); 60];
     let mut last = None;
     let today = Local
         .timestamp_millis_opt(now)
@@ -134,19 +195,27 @@ fn series(entries: &[Entry], now: i64) -> (Vec<Option<u64>>, Vec<Option<u64>>, O
             continue;
         };
         let age = today.signed_duration_since(at.date_naive()).num_days();
+        last = Some(entry.at);
+        if age >= 30 {
+            older.entry(at.date_naive()).or_default().add(n, entry.usd);
+        }
         if !(0..30).contains(&age) {
             continue;
         }
         let day = &mut days[29 - age as usize];
-        *day = Some(day.unwrap_or(0_u64).saturating_add(n));
+        day.add(n, entry.usd);
         let ago = now / 60000 - entry.at / 60000;
         if (0..60).contains(&ago) {
             let minute = &mut minutes[59 - ago as usize];
-            *minute = Some(minute.unwrap_or(0_u64).saturating_add(n));
+            minute.add(n, entry.usd);
         }
-        last = Some(entry.at);
     }
-    (days, minutes, last)
+    Series {
+        daily: days,
+        minutes,
+        older,
+        last_at: last,
+    }
 }
 
 fn report(entries: &[Entry], now: i64) -> Value {
@@ -164,17 +233,29 @@ fn report(entries: &[Entry], now: i64) -> Value {
         .take(3)
         .map(|end| period(entries, Some(end), now))
         .collect();
-    let (daily, minutes, last_at) = series(entries, now);
-    json!({"current":period(entries,current,now),"history":history,
-        "daily":daily,"minutes":minutes,"last_at":last_at})
+    let Series {
+        daily,
+        minutes,
+        older,
+        last_at,
+    } = series(entries, now);
+    let earlier: Vec<_> = older
+        .into_iter()
+        .map(|(day, b)| json!({"date":day.to_string(),"tokens":b.tokens,"usd":b.usd}))
+        .collect();
+    json!({"earlier":earlier,"current":period(entries,current,now),"history":history,
+        "daily":daily.iter().map(|b|b.tokens).collect::<Vec<_>>(),
+        "minutes":minutes.iter().map(|b|b.tokens).collect::<Vec<_>>(),
+        "daily_usd":daily.iter().map(|b|b.usd).collect::<Vec<_>>(),
+        "minutes_usd":minutes.iter().map(|b|b.usd).collect::<Vec<_>>(),"last_at":last_at})
 }
 
 pub(super) fn read(db: &Connection, now: i64) -> Result<Value> {
     let mut stmt = db.prepare(
-        "SELECT t.at,t.kind,a.provider,a.identity,e.data
+        "SELECT t.at,t.kind,a.provider,a.identity,e.data,a.model
          FROM timeline t JOIN host.events e ON e.seq=t.seq AND e.id=t.id
          JOIN host.attempts a ON a.id=t.attempt_id
-         WHERE t.kind IN ('identity','limits','usage') AND t.at BETWEEN ?1 AND ?2
+         WHERE t.kind IN ('identity','limits','usage') AND t.at <= ?2 AND (t.at >= ?1 OR t.kind='usage')
            AND a.identity<>'' AND a.provider IN ('codex','claude') ORDER BY t.seq",
     )?;
     let mut rows = stmt.query(params![now - 31 * 86_400_000, now])?;
@@ -188,6 +269,7 @@ pub(super) fn read(db: &Connection, now: i64) -> Result<Value> {
         let limits = &data["limits"];
         let delta = &data["usage"]["delta"];
         let entry = Entry {
+            usd: estimate(&provider, row.get_ref(5)?.as_str()?, &data["usage"]),
             at,
             reading: reading(&provider, limits, at),
             tokens: if kind == "usage" {
@@ -220,6 +302,7 @@ mod tests {
     fn sample(at: i64, reset: i64, used: f64) -> Entry {
         Entry {
             at,
+            usd: None,
             reading: Some(Reading { reset, used }),
             tokens: None,
             cached: None,
@@ -229,6 +312,7 @@ mod tests {
     fn usage(at: i64, n: u64) -> Entry {
         Entry {
             at,
+            usd: Some(n as f64 / 100.),
             reading: None,
             tokens: Some(n),
             cached: None,
@@ -252,15 +336,28 @@ mod tests {
             usage(now, 8),
             usage(now + 1, 27),
         ];
-        let (days, minutes, last) = series(&entries, now);
+        let Series {
+            daily: days,
+            minutes,
+            last_at: last,
+            ..
+        } = series(&entries, now);
+        assert!((days[29].usd.unwrap() - 0.15).abs() < 1e-10);
+        let days: Vec<_> = days.iter().map(|b| b.tokens).collect();
+        let minutes: Vec<_> = minutes.iter().map(|b| b.tokens).collect();
         assert_eq!(days[27..], [None, Some(19), Some(15)]);
         assert_eq!(minutes[0], Some(3));
         assert_eq!(minutes[1], None);
         assert_eq!(minutes[58..], [Some(4), Some(15)]);
         assert_eq!(last, Some(now));
-        let (days, minutes, last) = series(&[usage(now, 0)], now);
-        assert_eq!(days[29], Some(0));
-        assert_eq!(minutes[59], Some(0));
+        let Series {
+            daily: days,
+            minutes,
+            last_at: last,
+            ..
+        } = series(&[usage(now, 0)], now);
+        assert_eq!(days[29].tokens, Some(0));
+        assert_eq!(minutes[59].tokens, Some(0));
         assert_eq!(last, Some(now));
     }
 
@@ -310,6 +407,45 @@ mod tests {
         let after = report(&entries, end);
         assert!(after["current"]["used"].is_null());
         assert_eq!(after["history"][0]["tokens"], 430);
+    }
+
+    #[test]
+    fn costs_exclude_replayed_tokens_and_do_not_hide_incomplete_prices() {
+        let mut raw = json!({"delta":{"inputTokens":9000,"cachedInputTokens":3000,
+            "outputTokens":3000,"reasoningOutputTokens":1500,"totalTokens":12000},
+            "estimatedCostUSD":0.23});
+        assert_eq!(estimate("codex", "gpt-6.3-astra", &raw), Some(0.1692));
+        assert_eq!(estimate("claude", "default", &raw), Some(0.23));
+        assert_eq!(estimate("codex", "other", &raw), None);
+        raw["delta"]["cachedInputTokens"] = json!(9001);
+        assert_eq!(estimate("codex", "gpt-6.3-astra", &raw), None);
+        raw["delta"] = json!({"totalTokens":0});
+        assert_eq!(estimate("codex", "other", &raw), Some(0.));
+        let reset = NOW + 100;
+        let mut entries = [
+            usage(NOW - 5, 10),
+            sample(NOW - 4, reset, 1.),
+            usage(NOW - 3, 25),
+            usage(NOW - 2, 50),
+            sample(NOW - 1, reset, 6.),
+        ];
+        entries[0].usd = None;
+        let result = report(&entries, NOW);
+        assert!(result["current"]["usd"].is_null());
+        entries[2].usd = None;
+        let result = report(&entries, NOW);
+        assert!(result["minutes_usd"][59].is_null());
+    }
+
+    #[test]
+    fn older_days_remain_in_history_without_entering_this_subscription() {
+        let old = NOW - 60 * 86_400_000;
+        let data = report(&[usage(old, 25), usage(old, 75), usage(NOW, 200)], NOW);
+        assert_eq!(data["earlier"].as_array().unwrap().len(), 1);
+        assert_eq!(data["earlier"][0]["tokens"], 100);
+        assert_eq!(data["earlier"][0]["usd"], 1.);
+        assert_eq!(data["current"]["usd"], 2.);
+        assert_eq!(data["daily_usd"][29], 2.);
     }
 
     #[test]

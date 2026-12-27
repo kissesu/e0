@@ -314,6 +314,7 @@ export interface Versions {
   comparisons?: Claim[]
 }
 export interface WeekUsage {
+  usd: number | null
   start: number
   reset: number | null
   sample_at: number | null
@@ -330,6 +331,9 @@ export interface WeekUsage {
 export interface WeekAccount {
   provider: 'codex' | 'claude'
   account: string
+  daily_usd: (number | null)[]
+  minutes_usd: (number | null)[]
+  earlier: { date: string; tokens: number; usd: number | null }[]
   current: WeekUsage
   history: WeekUsage[]
   daily: (number | null)[]

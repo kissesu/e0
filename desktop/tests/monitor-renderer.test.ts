@@ -731,15 +731,31 @@ test('Token 用量随回执更新，跨供应商合计、空白时段和窄窗�
   for (const provider of ['codex','claude'] as const) {
     const n = provider === 'codex' ? 100 : 60
     accounts.push({ provider, account:provider, history:[], last_at:head.synced_at,
-      current:{ start:at, reset:null, used:null, samples:0, sample_at:null, tokens:n, cached:null,
+      earlier:[{date:'2020-01-01',tokens:450,usd:4.50}],
+      minutes_usd:[...Array(58).fill(null),0,n/1000],
+      daily_usd:[...Array(22).fill(null),4,...Array(5).fill(null),0.02,n/100],
+      current:{ usd:n/100, start:at, reset:null, used:null, samples:0, sample_at:null, tokens:n, cached:null,
         points:null, remaining:null, per_point:null, capacity:null, unreliable:false },
       minutes:[...Array(58).fill(null), 0, n], daily:[...Array(22).fill(null), 400, ...Array(5).fill(null), 2, n] })
   }
   head.cursor++
   await update(head)
-  await page.locator('.usage-summary').getByText('160',{exact:true}).waitFor()
-  assert.deepEqual(await page.locator('.usage-summary dd').allTextContents(), ['160','4','164','964'])
+  await page.locator('.usage-summary dd').filter({hasText:'$0.16'}).first().waitFor()
+  const kpis = await page.locator('.usage-summary dd').allTextContents()
+  assert.deepEqual(kpis,['$0.16','$1.60',new Date(head.synced_at).getDay()===1?'$1.60':'$1.64','$18.64'])
+  const history = page.locator('.spend-history')
+  assert.equal(await button(page,'每周').getAttribute('aria-pressed'),'true')
+  assert.equal(await history.locator('tbody tr').last().locator('td').nth(3).textContent(),'$9.00')
+  await button(page,'每月').click()
+  assert.equal(await history.locator('tbody tr').last().locator('td').first().textContent(),'2020-01')
+  await button(page,'每日').click()
+  assert.equal(await history.locator('tbody tr').count(),4)
+  assert.match(await page.locator('.spend-controls').innerText(),/今日 160 .*昨日 4 .*近 7 天 164 .*近 30 天 964/)
   const live = page.locator('.usage-chart').first()
+  assert.equal(await live.locator('.usage-legend strong').textContent(),'$0.16')
+  assert.ok(await live.locator('.usage-stack').last().evaluate(n=>
+    Math.abs(n.getBoundingClientRect().bottom-n.lastElementChild!.getBoundingClientRect().bottom)<1))
+  await button(page,'Token').click()
   assert.equal(await live.locator('.u-codex').count(),3)
   assert.equal(await live.locator('.u-claude').count(),3)
   await live.locator('.usage-bars button').nth(58).focus()
@@ -749,12 +765,15 @@ test('Token 用量随回执更新，跨供应商合计、空白时段和窄窗�
   await page.setViewportSize({width:720,height:540})
   await button(page,'14 天').click()
   await page.locator('.usage-days summary').click()
-  assert.equal(await page.locator('.usage-days tbody tr').count(),14)
+  assert.equal(await page.locator('details.usage-days tbody tr').count(),14)
   assert.equal(await page.locator('.week-list').evaluate(n=>n.scrollWidth<=n.clientWidth),true)
+  accounts[0].minutes_usd[59]=2
+  accounts[0].daily_usd[29]=null
   accounts[0].minutes[59]=200
   accounts[0].daily[29]=200
   head.cursor++
   await update(head)
-  await page.locator('.usage-summary').getByText('260',{exact:true}).waitFor()
+  await page.locator('.usage-summary').getByText('$2.06',{exact:true}).waitFor()
+  assert.equal(await page.locator('.usage-summary dd').last().textContent(),'未计全')
   assert.equal(await live.locator('.usage-caption b').textContent(),'260')
 })
