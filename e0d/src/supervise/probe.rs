@@ -2,6 +2,7 @@
 use super::{bundle, channel::*};
 use crate::{
     db::Store,
+    environment::{self, git},
     ipc::{Owner, Server},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -69,6 +70,45 @@ pub(super) fn clear(operation: &str, inode: u64) -> Result<()> {
     Ok(())
 }
 
+// 只在副本内新建独立仓库。先走一次实际工作树的提交、快进和回收，成功后才允许握手。
+fn check_worktree(root: &Path, version: &str) -> Result<()> {
+    let trial = tempfile::tempdir_in(root)?;
+    let actual = git(trial.path(), &["--version"])?;
+    ensure!(
+        actual
+            .strip_prefix("git version ")
+            .and_then(|v| v.split_whitespace().next())
+            == Some(version),
+        "同包 Git 的实际版本不符"
+    );
+    let repo = trial.path().join("shared");
+    let work = trial.path().join("复核 工作树");
+    let path = work.to_str().context("试运行工作树路径无效")?;
+    let branch = "trial/probe";
+    environment::init(&repo)?;
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", branch, path, "HEAD"],
+    )?;
+    fs::write(work.join("result"), b"e0")?;
+    git(&work, &["add", "-A"])?;
+    git(&work, &["commit", "-q", "-m", "核对候选工作树"])?;
+    let commit = git(&work, &["rev-parse", "HEAD"])?;
+    git(&repo, &["merge", "-q", "--ff-only", "--no-edit", &commit])?;
+    ensure!(
+        git(&repo, &["rev-parse", "HEAD"])? == commit && fs::read(repo.join("result"))? == b"e0",
+        "候选工作树合并失败"
+    );
+    git(&repo, &["worktree", "remove", path])?;
+    git(&repo, &["branch", "-d", branch])?;
+    ensure!(
+        !work.try_exists()? && git(&repo, &["branch", "--list", branch])?.is_empty(),
+        "候选工作树未完整回收"
+    );
+    trial.close()?;
+    Ok(())
+}
+
 pub(super) fn serve(root: &Path, token: &str) -> Result<()> {
     let marker = read(&root.join("probe.json"))?;
     ensure!(
@@ -89,6 +129,10 @@ pub(super) fn serve(root: &Path, token: &str) -> Result<()> {
     let original = position(&db)?;
     drop(db);
     private(root, inode)?;
+    if let Some(version) = manifest["git_version"].as_str() {
+        check_worktree(root, version).context("候选程序无法使用同包 Git")?;
+        private(root, inode)?;
+    }
     let store = Store::create(root)?;
     let point = store.read(|db| {
         ensure!(
@@ -215,4 +259,22 @@ pub(super) fn check(
     result?;
     clear(operation, inode)?;
     Ok(before)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_probe_uses_an_isolated_worktree_and_removes_it_even_on_error() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let actual = git(&root, &["--version"])?;
+        let version = actual.split_whitespace().nth(2).context("缺少 Git 版本")?;
+        check_worktree(&root, version)?;
+        ensure!(fs::read_dir(&root)?.next().is_none(), "试运行遗留文件");
+        assert!(check_worktree(&root, "错误版本").is_err());
+        ensure!(fs::read_dir(&root)?.next().is_none(), "失败后遗留文件");
+        Ok(())
+    }
 }

@@ -3,7 +3,7 @@ import type { Build, Call, Delivery, Gain, Usage } from '../monitor-api'
 import { date, day, Dialog, Empty, Id, Panel, sameDay, stamp } from './common'
 import { Chip, Icon } from './icons'
 import { logFor, short, useObserver, useQuery } from './observation'
-import { Claims, GroupBadge } from './abilities'
+import { Claims, GroupBadge, useResearchLinks } from './abilities'
 import { EventLink } from './board'
 
 const count = (n: number) => n.toLocaleString('zh-CN')
@@ -170,6 +170,8 @@ export function Versions() {
   const data = useQuery({ kind:'versions', project_id })
   const project = network.projects.find(p => p.id === project_id)
   const current = data?.version?.current
+  const versions = new Set(data?.versions.map(v => v.id))
+  const links = useResearchLinks()?.filter(link => link.versions.some(v => versions.has(v)))
   return <>
     <div className="ph version-head"><div>
       <div className="crumb">观测<Icon name="right" size={12}/>
@@ -186,7 +188,8 @@ export function Versions() {
         <Builds rows={data.versions} current={current}/>
         <div className="o6-b"><Calls rows={data.calls} current={current}/>
           <Panel title="对照结果" icon="scale" extra={<small>结论强度沿用研究空间</small>}>
-            <Claims rows={data.comparisons ?? []} empty="暂无对照结果"/>
+            <Claims rows={[...(data.comparisons ?? []), ...(links ?? []).map(link => ({ ...link, link }))]}
+              empty={links ? '暂无对照结果' : '未知'}/>
           </Panel>
         </div>
       </div>

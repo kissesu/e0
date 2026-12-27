@@ -118,3 +118,11 @@ CREATE TABLE IF NOT EXISTS legacy_map(
  entity TEXT NOT NULL,original INTEGER NOT NULL,current TEXT NOT NULL,details TEXT NOT NULL,PRIMARY KEY(entity,original)
 );
 PRAGMA user_version=1;
+
+-- 已完成盲评的独立报告。实验材料、未公开题库及账号不进入业务数据库。
+CREATE TABLE IF NOT EXISTS research_reports(
+ study_id TEXT PRIMARY KEY, name TEXT NOT NULL, report TEXT NOT NULL, hash TEXT NOT NULL,
+ event_id TEXT NOT NULL UNIQUE REFERENCES events(id), at INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS immutable_research BEFORE UPDATE ON research_reports BEGIN SELECT RAISE(ABORT,'研究结果只允许追加'); END;
+CREATE TRIGGER IF NOT EXISTS permanent_research BEFORE DELETE ON research_reports BEGIN SELECT RAISE(ABORT,'研究结果只允许追加'); END;

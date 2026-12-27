@@ -202,7 +202,7 @@ export function Weekly({ now }: { now: number }) {
   return <>
     <header className="ph"><div><h1>Token 用量</h1>
       <div className="meta">全部项目 · 本地时间 · 预估花费（美元）</div>
-    </div><div className="usage-status">{last ? '最近回执 ' + stamp(last) : '等待首次用量回执'}</div></header>
+    </div><div className="usage-status">{data && (last ? '最近回执 ' + stamp(last) : '等待首次用量回执')}</div></header>
     <section className="week-list">
       {!data ? <Empty>正在核对用量回执</Empty> : <>
         <dl className="card usage-summary spend-summary">

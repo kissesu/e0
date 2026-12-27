@@ -56,8 +56,10 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
         bail!("后台正在停止")
     }
     match method{
+        "study.progress"=>return s.read(crate::queue::progress),
         "status"=>return s.read(|db|one(db,"SELECT dataset,provider,model,effort,(SELECT count(*) FROM jobs WHERE state IN ('claimed','running')) running,(SELECT count(*) FROM jobs WHERE state='queued') queued,(SELECT coalesce(max(seq),0) FROM events) cursor FROM settings",[])),
         "shutdown"=>{rt.shutdown();return Ok(json!({"stopping":true}));}
+        "view.read" if p["scope"]=="research"=>return s.read(|db|crate::research::read(db,p)),
         "view.read" if p["scope"]=="monitor"=>return crate::observer::query(s,p),
         "events.subscribe" if p["scope"]=="monitor"=>return crate::observer::subscribe(s,p),
         "monitor.annotate"=>return crate::observer::annotate(s,p),
@@ -94,6 +96,8 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
         _=>{}
     }
     let result=s.write(|db|match method{
+        "research.lock"=>once(db,method,p,||crate::research::lock(db,p)),
+        "research.publish"=>once(db,method,p,||crate::research::publish(db,p)),
         "message.send"=>once(db,method,p,||ingress::send(db,p)),
         "work.control"=>once(db,method,p,||control::apply(db,root,p)),
         "media.stage"=>ingress::stage(db,p),

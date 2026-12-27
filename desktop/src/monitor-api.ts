@@ -1,4 +1,6 @@
-// 监控窗口只拿到监控查询、游标、注释及返回工作区的能力。F1 是单独的工作区视图。
+import type { ResearchLink, ResearchNavigate } from './research-api'
+
+// 监控窗口只查询记录、追加监控标注和导航。F1 是单独的工作区视图。
 export type LogType = 'flow' | 'task' | 'group' | 'action'
 export type Category = '组织' | '计划' | '能力' | '纠错' | '成果'
 export interface MonitorNavigate {
@@ -376,6 +378,9 @@ export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNa
 }
 export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & Projections[K]
 export interface MonitorAPI {
+  openResearch(to?: ResearchNavigate): Promise<void>
+  researchLinks(): Promise<ResearchLink[]>
+  query(params: { kind: 'business' }): Promise<boolean>
   query<K extends QueryKind>(params: MonitorQuery<K>): Promise<MonitorResult<K>>
   subscribe(cursor: MonitorCursor, listener: (event: MonitorUpdate) => void): () => void
   annotate(params: Annotation): Promise<Note>

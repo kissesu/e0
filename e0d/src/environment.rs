@@ -7,10 +7,19 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::{Command, Output},
 };
+
+// 同一修订一经领取就保持原环境。重开后上一修订的尝试不妨碍并行隔离。
+pub fn isolate_parallel(db: &Connection, task: &str) -> Result<()> {
+    db.execute("UPDATE tasks SET worktree=id WHERE id=? AND worktree='' AND state='queued' AND origin!='timer'
+         AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.task_id=tasks.id AND a.rev=tasks.rev)
+         AND EXISTS(SELECT 1 FROM tasks t WHERE t.id<>tasks.id AND t.group_id=tasks.group_id AND t.worktree=''
+             AND t.cleaned=0 AND (t.state='running' OR (t.state IN ('done','stopped','failed','unknown') AND t.build<>'')))",[task])?;
+    Ok(())
+}
 
 pub fn work(root: &Path, group: &str) -> PathBuf {
     root.join("work").join(group)
@@ -157,6 +166,7 @@ pub fn artifact_replacing(
         "不能把版本库管理文件作为成果"
     );
     let mut source = regular(&file)?;
+    ensure!(source.metadata()?.nlink() == 1, "不能将硬链接作为成果");
     let target = root.join("artifacts");
     managed(root, &target)?;
     fs::create_dir_all(&target)?;
@@ -184,12 +194,43 @@ pub fn artifact_replacing(
     Ok(key)
 }
 
-// 只向系统 Git 传递本次操作的参数，避免继承凭据、外部工具、全局过滤器和其他仓库的索引。
+// 签名包绑定实际运行的 Git。开发目录和系统测试直接使用本机 Git。
+fn git_tool() -> Result<&'static Path> {
+    let Some(expected) = option_env!("E0_GIT_SHA256") else {
+        return Ok(Path::new("/usr/bin/git"));
+    };
+    static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = PROGRAM.get() {
+        return Ok(path);
+    }
+    let path = std::env::current_exe()?
+        .parent()
+        .context("缺少运行目录")?
+        .join("runtime/git/bin/git");
+    ensure!(
+        path.canonicalize()? == path && digest(&path)? == expected,
+        "同包 Git 与构建时的程序不符"
+    );
+    Ok(PROGRAM.get_or_init(|| path))
+}
+
+// 避免继承凭据、外部工具、全局过滤器和其他仓库的索引。
 fn git_command(repo: &Path, args: &[&str]) -> Result<Output> {
-    Ok(Command::new("/usr/bin/git")
-        .current_dir(repo)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+    let program = git_tool()?;
+    let mut cmd = Command::new(program);
+    cmd.current_dir(repo).env_clear();
+    if option_env!("E0_GIT_SHA256").is_some() {
+        let dir = program.parent().context("缺少同包 Git 目录")?;
+        cmd.env("GIT_EXEC_PATH", dir)
+            .env("GIT_TEMPLATE_DIR", "")
+            .env(
+                "PATH",
+                std::env::join_paths([dir, Path::new("/usr/bin"), Path::new("/bin")])?,
+            );
+    } else {
+        cmd.env("PATH", "/usr/bin:/bin");
+    }
+    Ok(cmd
         .env("HOME", "/var/empty")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -226,7 +267,7 @@ fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     );
     Ok(output.stdout)
 }
-fn git(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(git_bytes(repo, args)?)?
         .trim()
         .to_string())

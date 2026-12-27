@@ -100,6 +100,9 @@ function Chrome() {
       <nav className="modes" aria-label="模式">
         <button onClick={toWork}><Icon name="chat" size={15}/>工作</button>
         <button className="on" onClick={() => go({ page: 'network' })}><Icon name="eye" size={15}/>观测</button>
+        {typeof window.monitor.openResearch === 'function' && <button onClick={() => window.monitor.openResearch().catch(report)}>
+          <Icon name="flask" size={15}/>研究
+        </button>}
       </nav>
       <div className="tb-r">
         <button className="search" aria-label="搜索对象、ID 或消息" onClick={() => setSearch(true)}>

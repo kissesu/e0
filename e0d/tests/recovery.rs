@@ -1056,3 +1056,204 @@ fn disabling_member_during_a_turn_declines_its_last_tool_and_erases_the_session(
     );
     s.stop()
 }
+
+#[test]
+fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()> {
+    let mut s = Service::start()?;
+    let project = s.project()?;
+    let plan = s.home.join("plan.md");
+    let update = |rev, network| {
+        s.rpc(
+            "work.control",
+            json!({"request_id":id("G"),"action":"grant","id":project,
+        "rev":rev,"grant":{"network":network,"overage":false,"roots":[]}}),
+        )
+    };
+    update(1, true)?;
+    let source = s.send(&project, "关注方案：复查同一条委托")?;
+    s.wait(&source, "done")?;
+    let db = s.db()?;
+    let card = one(&db, "SELECT id FROM decisions WHERE task_id=?", [source])?;
+    s.control("approve", required(&card, "id")?, 1)?;
+    watched(&s, "初始版本")?;
+
+    let old = waiting_watch(&s, "等待撤销")?;
+    let reference = s.rpc(
+        "message.send",
+        json!({"request_id":id("Q"),"task_id":old,
+        "project_id":project,"text":"说明本次关注范围"}),
+    )?;
+    assert_ne!(reference["task_id"], old);
+    let human = s.wait(required(&reference, "task_id")?, "done")?;
+    assert_eq!(human["origin"], "human");
+    assert_eq!(watch(&s)?["pending"], old);
+    s.control("pause", &project, 2)?;
+    s.rpc("work.control",json!({"request_id":id("G"),"action":"goal","id":project,"rev":3,"text":"核对修改后的范围"}))?;
+    s.wait(&old, "stopped")?;
+    let f = watch(&s)?;
+    assert_eq!(f["baseline"], "初始版本");
+    assert_eq!(f["pending"], "");
+    assert_eq!(f["state"], "active");
+    fs::write(&plan, "目标变化后的材料")?;
+    s.control("resume", &project, 4)?;
+    watched(&s, "目标变化后的材料")?;
+
+    let broad = waiting_watch(&s, "过期版本")?;
+    fs::write(&plan, "收窄范围后的材料")?;
+    update(5, false)?;
+    s.wait(&broad, "stopped")?;
+    watched(&s, "收窄范围后的材料")?;
+    let replies = query(
+        &db,
+        "SELECT m.text FROM messages m JOIN tasks t ON t.id=m.task_id WHERE t.origin='watch' ORDER BY m.seq",
+        [],
+    )?;
+    assert_eq!(
+        json!(replies),
+        json!([{"text":"复核 初始版本"},{"text":"复核 目标变化后的材料"},{"text":"复核 收窄范围后的材料"}])
+    );
+    let attempts = query(
+        &db,
+        "SELECT j.kind,a.ephemeral FROM attempts a JOIN jobs j ON a.job_id=j.id
+        JOIN tasks t ON t.id=j.task_id WHERE t.origin='watch'",
+        [],
+    )?;
+    assert_eq!(attempts.len(), 5);
+    assert!(
+        attempts
+            .iter()
+            .all(|a| a["kind"] == "watch" && a["ephemeral"] == 1)
+    );
+    let threads = s.calls("thread/start")?;
+    for req in s
+        .calls("turn/start")?
+        .iter()
+        .filter(|v| field(&v["input"][0], "text").contains("E0_SILENT"))
+    {
+        let profile = field(req, "permissions");
+        let begin = threads
+            .iter()
+            .find(|v| v["permissions"] == profile)
+            .context("缺少临时会话")?;
+        let scope = &begin["config"]["permissions"][profile];
+        assert_eq!(begin["ephemeral"], true);
+        assert_eq!(
+            scope["filesystem"][s.root.join("work/core").to_str().unwrap()],
+            "read"
+        );
+        assert!(
+            begin["dynamicTools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|op| matches!(field(op, "name"), "e0_record_read" | "e0_record_search"))
+        );
+        let text = field(&req["input"][0], "text");
+        if text.contains("收窄范围后的材料") {
+            assert_eq!(scope["network"]["enabled"], false);
+            assert!(text.contains("\"上次核对\":\"目标变化后的材料\""));
+            assert!(text.contains("核对修改后的范围"));
+        }
+    }
+    let pending = waiting_watch(&s, "等待撤销")?;
+    let f = watch(&s)?;
+    s.control(
+        "follow.revoke",
+        required(&f, "id")?,
+        f["rev"].as_i64().unwrap(),
+    )?;
+    s.wait(&pending, "stopped")?;
+    s.rpc(
+        "work.control",
+        json!({"request_id":id("G"),"action":"goal","id":project,"rev":6,"text":"再次校准目标"}),
+    )?;
+    assert_eq!(watch(&s)?["state"], "revoked");
+    assert_eq!(s.calls("turn/interrupt")?.len(), 3);
+    s.stop()
+}
+
+#[test]
+fn project_preferences_and_progress_keep_their_scope() -> Result<()> {
+    let mut s = Service::start()?;
+    let a = s.project()?;
+    let b = s.project()?;
+    let run = |project: &str, text: &str| -> Result<String> {
+        let task = s.send(project, text)?;
+        s.wait(&task, "done")?;
+        let db = s.db()?;
+        Ok(db.query_row(
+            "SELECT text FROM messages WHERE task_id=? AND kind='answer'",
+            [task],
+            |r| r.get(0),
+        )?)
+    };
+    run(&a, "记住：只列结论")?;
+    run(&b, "记住：只列结论")?;
+    run(&b, "记住：只列结论")?;
+    run(&a, "1小时后提醒我甲组核对")?;
+    run(&b, "1小时后提醒我乙组核对")?;
+    let db = s.db()?;
+    let rows = query(
+        &db,
+        "SELECT project_id,text FROM follows WHERE kind='preference' ORDER BY rowid",
+        [],
+    )?;
+    assert_eq!(
+        json!(rows),
+        json!([{"project_id":a,"text":"只列结论"},{"project_id":b,"text":"只列结论"}])
+    );
+    let report = run(&a, "进度")?;
+    assert!(report.contains("甲组核对") && !report.contains("乙组核对"));
+    let all = run("", "进展")?;
+    assert!(all.contains("甲组核对") && all.contains("乙组核对"));
+    s.stop()
+}
+
+#[test]
+fn follow_cannot_read_a_custom_login_directory_or_private_alias() -> Result<()> {
+    let mut s = Service::start()?;
+    let plan = s.home.join("plan.md");
+    for name in ["codex/auth.json", ".claude.json"] {
+        let target = s.home.join(name);
+        fs::write(&target, "用于权限测试的普通文本")?;
+        fs::remove_file(&plan)?;
+        std::os::unix::fs::symlink(&target, &plan)?;
+        let task = s.send("", "关注方案：核实范围")?;
+        s.wait(&task, "failed")?;
+    }
+    let db = s.db()?;
+    assert!(!db.prepare("SELECT 1 FROM decisions")?.exists([])?);
+    assert!(!db.prepare("SELECT 1 FROM follows")?.exists([])?);
+    assert!(s.calls("turn/start")?.is_empty());
+    s.stop()
+}
+
+#[test]
+fn queued_watch_does_not_send_a_replaced_snapshot() -> Result<()> {
+    let mut s = Service::start()?;
+    start_watch(&s)?;
+    let long = s.send("", "独立长任务")?;
+    s.wait_for_receipts(&long, 1)?;
+    let plan = s.home.join("plan.md");
+    fs::write(&plan, "排队期间将被替换的内容")?;
+    until("关注已排队", || {
+        Ok(watch(&s)?["observed"] == "排队期间将被替换的内容")
+    })?;
+    let old = required(&watch(&s)?, "pending")?.to_owned();
+    fs::write(&plan, "最新输入")?;
+    s.control("stop", &long, 1)?;
+    s.wait(&old, "stopped")?;
+    watched(&s, "最新输入")?;
+    assert!(
+        s.calls("turn/start")?
+            .iter()
+            .all(|v| !v.to_string().contains("排队期间将被替换的内容"))
+    );
+    let other = s.home.join("codex/private-test");
+    fs::hard_link(&plan, &other)?;
+    until("关注对象不再唯一", || {
+        Ok(watch(&s)?["state"] == "failed")
+    })?;
+    assert_eq!(watch(&s)?["baseline"], "最新输入");
+    s.stop()
+}

@@ -1,20 +1,12 @@
 use super::*;
-use crate::environment;
-use std::{fs, os::unix::fs::MetadataExt};
 
-// 目录会整体只读挂载。拒绝旁带的第二份文件、越界路径、链接和变更后的字节。
 pub(super) fn stable(root: &Path, item: &Value) -> Result<PathBuf> {
-    let file = Path::new(field(item, "path"));
-    let folder = root.join("artifacts").join(field(item, "artifact"));
-    environment::managed(root, file)?;
-    ensure!(
-        file.parent() == Some(folder.as_path())
-            && fs::read_dir(&folder)?.count() == 1
-            && file.symlink_metadata()?.nlink() == 1
-            && environment::digest(file)? == item["hash"],
-        "能力成果或所附材料已发生变化"
-    );
-    Ok(file.to_owned())
+    super::super::verification::archive_file(
+        root,
+        Path::new(field(item, "path")),
+        field(item, "artifact"),
+        field(item, "hash"),
+    )
 }
 
 pub(super) fn verification(db: &Connection, key: &str, task: &str) -> Result<Value> {
@@ -45,8 +37,10 @@ pub(super) fn verification(db: &Connection, key: &str, task: &str) -> Result<Val
         ],
     )
     .context("复核请求与实际验证者不匹配")?;
+    let request_data = parsed(field(&request, "data"));
+    let basis = &request_data["basis"];
     ensure!(
-        parsed(field(&request, "data"))["basis"]["candidate"] == data["candidate"],
+        basis["candidate"] == data["candidate"] && basis["archive"] == data["archive"],
         "请求和复核不是同一份成果"
     );
     let mut result = row;
@@ -75,54 +69,57 @@ pub(super) fn command(raw: &str) -> String {
     raw.to_owned()
 }
 
-fn exercised(item: &Value, runner: &str, entries: &[PathBuf]) -> Result<bool> {
-    let matches = |candidate: &str| {
-        let path = Path::new(candidate);
-        if path.is_absolute() {
-            return entries.iter().any(|v| v == path);
-        }
-        let cwd = field(item, "cwd");
-        let path = path.strip_prefix(".").unwrap_or(path);
-        if cwd.is_empty() {
-            entries.iter().any(|v| v == path)
-        } else {
-            entries.contains(&Path::new(cwd).join(path))
-        }
-    };
-    match field(item, "type") {
-        "commandExecution" => {
-            let raw = command(field(item, "command"));
-            let pattern = regex::Regex::new(
-                r#"^(\S+)\s+(?:--preserve-symlinks(?:-main)?\s+)*('[^']+'|"[^"]+"|\S+)(?:\s|$)"#,
-            )?;
-            let Some(input) = pattern.captures(&raw) else {
-                return Ok(false);
-            };
-            let exe = input[1].trim_matches(['\'', '"']);
-            if Path::new(exe).file_name().and_then(|s| s.to_str()) != Some(runner)
-                || raw.contains([';', '|', '&', '\n', '<', '>', '$', '\u{60}'])
-            {
-                return Ok(false);
-            }
-            Ok(matches(input[2].trim_matches(['\'', '"'])))
-        }
-        "mcpToolCall" if field(item, "server") == "node_repl" && field(item, "tool") == "js" => {
-            let args = &item["arguments"];
-            let code = if args.is_string() {
-                args.as_str().unwrap_or_default().to_owned()
-            } else {
-                field(args, "code").to_owned()
-            };
-            let pattern = format!(
-                r#"(?s)\b(?:spawn|execFile)(?:Sync)?\s*\(\s*['"]{}['"]\s*,\s*\[\s*(?:['"]--preserve-symlinks(?:-main)?['"]\s*,\s*)*['"]([^'"]+)['"]\s*[,\]]"#,
-                regex::escape(runner)
-            );
-            Ok(regex::Regex::new(&pattern)?
-                .captures_iter(&code)
-                .any(|v| matches(&v[1])))
-        }
-        _ => Ok(false),
+// 只承认原生客户端返回的实际进程。MCP 中的 JS 源码有可能只是字符串、注释或未进入的分支。
+fn exercised(item: &Value, runner: &str, entry: &Path) -> Result<bool> {
+    if item["type"] != "commandExecution" || !entry.is_absolute() {
+        return Ok(false);
     }
+    let raw = command(field(item, "command"));
+    let pattern = regex::Regex::new(
+        r#"^(\S+)[ \t]+(?:--preserve-symlinks(?:-main)?[ \t]+)*('[^']+'|"[^"]+"|[^\s'"\\]+)(?:[ \t]|$)"#,
+    )?;
+    let Some(input) = pattern.captures(&raw) else {
+        return Ok(false);
+    };
+    let executable = input[1].trim_matches(['\'', '"']);
+    if ![
+        "",
+        "/usr/bin/",
+        "/bin/",
+        "/usr/local/bin/",
+        "/opt/homebrew/bin/",
+    ]
+    .iter()
+    .any(|dir| executable.strip_prefix(dir) == Some(runner))
+        || raw.contains([
+            ';', '|', '&', '\n', '\r', '<', '>', '$', '\u{60}', '\\', '(', ')',
+        ])
+    {
+        return Ok(false);
+    }
+    let name = Path::new(input[2].trim_matches(['\'', '"']));
+    if name.is_absolute() {
+        return Ok(name == entry);
+    }
+    let cwd = Path::new(field(item, "cwd"));
+    Ok(cwd.is_absolute() && cwd.join(name) == entry)
+}
+
+// 诊断工具可用非零退出报告检出的反例，不能据此认定正常样本成功。
+// 仅在验证者明确提交了原例实测摘录时匹配，原始非零回执仍留在 rejected_receipts。
+fn diagnostic(data: &Value) -> bool {
+    let item = &data["item"];
+    data["stage"] == "completed"
+        && data["late"] != true
+        && item["type"] == "commandExecution"
+        && matches!(field(item, "status"), "completed" | "failed")
+        && item["exitCode"]
+            .as_i64()
+            .is_some_and(|code| (1..=125).contains(&code))
+        && item["interrupted"] != true
+        && item["background"] != true
+        && field(item, "backgroundTaskId").is_empty()
+        && item["error"].is_null()
 }
 
 pub(super) fn output(item: &Value) -> String {
@@ -138,12 +135,12 @@ pub(super) fn output(item: &Value) -> String {
         .join("\n")
 }
 
-fn cases(db: &Connection, proof: &Value, args: &Value, entries: &[PathBuf]) -> Result<Value> {
+fn cases(db: &Connection, proof: &Value, args: &Value, entry: &Path) -> Result<Value> {
     let data = &proof["data"];
     let failure = field(args, "failure_observed").trim();
     let regression = field(args, "regression_observed").trim();
     ensure!(
-        failure != regression,
+        !failure.is_empty() && !regression.is_empty() && failure != regression,
         "原失败条件与正常行为需要不同的实测结果"
     );
     let mut examples = json!({});
@@ -153,7 +150,9 @@ fn cases(db: &Connection, proof: &Value, args: &Value, entries: &[PathBuf]) -> R
         if let Some(observed) = data[&declaration].as_str() {
             ensure!(observed.trim() == expected, "实测摘录与独立复核不符");
         }
-        for record in data["receipts"].as_array().into_iter().flatten() {
+        let accepted = data["receipts"].as_array().into_iter().flatten();
+        let rejected = data["rejected_receipts"].as_array().into_iter().flatten();
+        for record in accepted.chain(rejected) {
             let key = field(record, "id");
             if data[&sources]
                 .as_array()
@@ -177,10 +176,12 @@ fn cases(db: &Connection, proof: &Value, args: &Value, entries: &[PathBuf]) -> R
             let raw = parsed(&body);
             let item = &raw["item"];
             let printed = output(item);
-            if receipt_success(&raw)
+            let expected_failure =
+                case == "failure" && data[&declaration].is_string() && diagnostic(&raw);
+            if (receipt_success(&raw) || expected_failure)
                 && (printed.trim() == expected
                     || printed.lines().any(|line| line.trim() == expected))
-                && exercised(item, field(args, "runner"), entries)?
+                && exercised(item, field(args, "runner"), entry)?
             {
                 examples[case] = json!(key);
                 break;
@@ -218,20 +219,12 @@ pub(super) fn certify(db: &Connection, root: &Path, a: &Actor, args: &Value) -> 
             && data["candidate"]["hash"] == row["hash"],
         "复核没有覆盖这份能力成果"
     );
-    // 仅同名不够。原工作目录、独立复核草稿和归档文件都能由这次请求确定。
-    let relative = Path::new(field(data, "path"));
+    // 复核时只读挂载的唯一归档原件，不能用其他工作树、同名草稿或临时副本代替。
     ensure!(
-        !relative.is_absolute() && relative.file_name() == path.file_name(),
-        "原始入口与成果不一致"
+        data["archive"] == json!(path),
+        "缺少本次归档入口的直接复测，请针对稳定原件重新请求复核"
     );
-    let entries = [
-        relative.to_owned(),
-        environment::work(root, &a.group).join(relative),
-        root.join("trees").join(task).join(relative),
-        environment::scratch(root, task, field(&proof, "member_id")).join(relative),
-        path,
-    ];
-    let evidence = cases(db, &proof, args, &entries)?;
+    let evidence = cases(db, &proof, args, &path)?;
     Ok(
         json!({"task":task,"hash":row["hash"],"author":row["member_id"],"verifier":proof["member_id"],
         "receipts":evidence,"rev":row["rev"],"goal_rev":row["goal_rev"]}),
@@ -240,17 +233,37 @@ pub(super) fn certify(db: &Connection, root: &Path, a: &Actor, args: &Value) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_exit_is_never_an_ordinary_success_or_an_interrupted_turn() {
+        let raw = json!({"stage":"completed","item":{"type":"commandExecution","status":"failed","exitCode":1}});
+        assert!(diagnostic(&raw));
+        assert!(!receipt_success(&raw));
+        for (k, v) in [
+            ("exitCode", json!(0)),
+            ("exitCode", json!(137)),
+            ("exitCode", Value::Null),
+            ("interrupted", json!(true)),
+            ("background", json!(true)),
+            ("status", json!("inProgress")),
+        ] {
+            let mut changed = raw.clone();
+            changed["item"][k] = v;
+            assert!(!diagnostic(&changed), "{changed}");
+        }
+        let mut late = raw;
+        late["late"] = json!(true);
+        assert!(!diagnostic(&late));
+    }
+
     #[test]
     fn verification_requires_the_real_entry_in_the_execution_position() -> Result<()> {
-        let paths = [
-            PathBuf::from("audit.mjs"),
-            PathBuf::from("/项目 工作/audit.mjs"),
-        ];
+        let entry = Path::new("/项目 工作/audit.mjs");
         let check = |command: &str| {
             exercised(
                 &json!({"type":"commandExecution","command":command}),
                 "node",
-                &paths,
+                entry,
             )
         };
         assert!(check(
@@ -259,14 +272,28 @@ mod tests {
         assert!(!check("node /其他项目/audit.mjs input")?);
         assert!(!check("node other.mjs audit.mjs")?);
         assert!(!check("node audit.mjs && echo 成功")?);
+        assert!(!check("node audit.mjs input")?);
+        assert!(!check("/草稿/node '/项目 工作/audit.mjs' input")?);
+        assert!(!check("node '/项目 工作/audit.mjs' input; echo 成功")?);
+        for (cwd, expected) in [("/项目 工作", true), ("/草稿", false), ("", false)] {
+            assert_eq!(
+                exercised(
+                    &json!({"type":"commandExecution","cwd":cwd,"command":"node ./audit.mjs input"}),
+                    "node",
+                    entry
+                )?,
+                expected
+            );
+        }
         let mut item = json!({"type":"mcpToolCall","server":"node_repl","tool":"js",
             "arguments":{"code":"cp.spawnSync('node',['other.mjs','audit.mjs',f])"}});
-        assert!(!exercised(&item, "node", &paths)?);
-        item["arguments"]["code"] =
-            json!("cp.spawnSync('node',['--preserve-symlinks-main','audit.mjs',f])");
-        assert!(exercised(&item, "node", &paths)?);
+        assert!(!exercised(&item, "node", entry)?);
+        item["arguments"]["code"] = json!(
+            "if (false) cp.spawnSync('node',['--preserve-symlinks-main','/项目 工作/audit.mjs',f])"
+        );
+        assert!(!exercised(&item, "node", entry)?);
         item["server"] = json!("foreign_node_repl");
-        assert!(!exercised(&item, "node", &paths)?);
+        assert!(!exercised(&item, "node", entry)?);
         Ok(())
     }
 }

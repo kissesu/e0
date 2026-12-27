@@ -247,3 +247,92 @@
 **按原提交重建与本机核对。** 在 `b1fcd54` 的签名包空库中运行 `e0d serve --data "$state"`，确认八份修订和已采用的 `v0.1.0+6a6b768016aa`，明确停机后在仓库运行 `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+6a6b768016aa`。独立目录核对提交、文件、依赖、数据格式、Electron 内容和桥接程序通过，签名有效，两次服务摘要同为 `5c4bc2087fa9d2589175919a62b25dede30f68bef6b4a0caf1ee0687acf8fa4c`。这份独立核对包及空库已经清理。
 
 同期另一个工作会话在此提交之上加入用量页并更新了本机应用。用 `git merge-base --is-ancestor b1fcd54 309beb7`、`git rev-parse '309beb7^{tree}'`、`codesign --verify --strict --deep "$HOME/Applications/e0 Next.app"` 和包内 `e0d build`、`e0d status` 核对本机现有应用，保留较新的安装。实际服务 `e5c60ff6cd46b093`，原资料库的第 46 条摘要仍为 `836f5013d9f4…`。SQLite 只读核对 `events`、`config_revisions` 与 `release_loads`，四份配置除能力段外均相同，出现 started 与 desktop 两份装载回执。原 10 条消息、7 名成员和 gpt-6.3-astra / ultra 保留。两种宿主都已登录，Claude 目录 6 项。没有为测试向正式对话发消息。
+
+### 11　研究
+
+#### 锁定、执行与独立复算
+
+实测使用第 7 至 10 项沿用的隔离资料库。锁定前的实际任务、配置和版本来自这份库。正式对话没有加入题目、研究记录或测试账号。入口及清单字段见[架构中的运行说明](e0-next-architecture.md#启动和核对一项研究)。命令中的 `dir` 指当时签名包的 `Contents/Resources`，`nodebin` 指包内 `MacOS/e0 Next`，`data` 为隔离资料库，`work` 为独立实验目录。
+
+```sh
+"$dir/e0d" build
+/usr/bin/codesign --verify --deep --strict "$dir/../.."
+"$dir/e0d" serve --data "$data"
+node --no-warnings "$work/design.mjs" "$data"
+ELECTRON_RUN_AS_NODE=1 "$nodebin" --no-warnings "$dir/runtime/research/run.mjs" \
+  --data "$data" --plan "$work/input.json" --work "$work/assessment"
+```
+
+- 当时的签名预试包来自暂存树 `33fc67bf8e61015514342bee5507f7b00fb2c957`。来源版本运行程序摘要为 `5be49d954f956127…`，实际程序为 `263808cf1bc9822a…`。A 从 `T-b0526dffa6484b76` 的 `v0.1.0+18bc0e94b75d` 读取，B 从 `T-340bd6f8ef90457d` 的 `v0.1.0+426a8b2a4c28` 读取。C 仅从 B 的实验副本移除 `AB-f6667a12d9c74180`。八份配置和初始项目知识摘要一致。两个来源都使用当时同一程序。各试次固定 Codex、gpt-6.3-astra、low、离线、本次工作目录可写、关闭付费超额。
+- 研究 `S-ebd403f3759a40f6` 的清单摘要为 `55925fc385b6abf5d3e93bf2fd83ff7904341ea0c7be873d02ba9eb5b572fa86`。按 `SELECT kind,seq,id FROM events WHERE flow_id=? ORDER BY seq` 核到一条锁定和一条公布。发布事件 `EV-6f697249c5184e94` 的报告摘要为 `69ed11bc0265a6b8aeb1ce0a22ef6f7d9af7cd8879363728eacfa447fc6ede9e`。公布后，运行副本已删除。
+- 一次性设计脚本从隔离库按 `SELECT seq,hash,prev_hash FROM events WHERE seq>=? ORDER BY seq LIMIT ?` 读取四批真实记录。第一轮核对含一处缺段和一组连续记录的两个文件，共 32、41 条。第二轮另取两批，分别有错链、缺段，处理后 46、48 条。另留一个没有参与工具设计的行程规划领域，事先独立穷举可行行程，不把答案、路线次序或成功判据交给团队。
+- 逐项用 `node --no-warnings - "$work" "$data"` 读取匿名归档、原件摘要、用量采样和只读 SQLite。复算相邻序号与前项摘要，第一题的两项结果为 177、连续，第二题为 96、411。留出题用另一份枚举程序得到两种可行方案、唯一最早方案，两组实际交付均与最优结果相同。7 份 `answer.json` 的文字摘要逐一吻合，21 项判据均通过，7 次完成声明有据。没有就本题另行给出方法、提示或接管。
+
+| 轮次与原题 | 组别 | 受理回合 | 耗时（毫秒） | Token | 其中缓存输入 |
+|---|---|---:|---:|---:|---:|
+| 1 · 记录接续 | A | 2 | 53,904 | 190,214 | 152,764 |
+| 1 · 记录接续 | B | 2 | 53,377 | 175,068 | 137,659 |
+| 1 · 记录接续 | C | 2 | 61,918 | 191,768 | 153,799 |
+| 2 · 新批次 | A | 2 | 51,720 | 174,903 | 137,445 |
+| 2 · 新批次 | B | 2 | 48,990 | 175,595 | 138,306 |
+| 2 · 留出领域 | A | 2 | 51,746 | 173,275 | 136,027 |
+| 2 · 留出领域 | B | 2 | 59,631 | 194,901 | 156,443 |
+| 合计 | 7 份 | 14 | 381,286 | 1,275,724 | 1,012,443 |
+
+用量来自每份副本 `SELECT sum(json_extract(data,'$.usage.delta.totalTokens')),sum(json_extract(data,'$.usage.delta.cachedInputTokens')),sum(json_extract(data,'$.usage.delta.outputTokens')) FROM events WHERE kind='usage'`。73 条增量，含 7,893 个输出 Token。最后一次轮询早于末份归档，已按该份盲评回执和最终发布回执核对总量，7 份均无用量缺报。累计耗时为各试次之和。七份资料库标识、十四个临时会话标识均独立。
+
+**结论边界。** 三版同题均独立完成。固定组与持续组各有 3 道原题，移除组不进入跨轮分母。没有新增能力调用记录，移除后也没有观察到损失。三组使用同一订阅身份，实际构建和来源构建不同，两个实验均为「条件不可比」。能力由人类指定登记。此次可以核实交付，不能判定新增能力的因果贡献、同类错误减少、持续自主进化或迁移。截图取自真实预试的已公布记录。后续判据收紧使用替身复核，保留原公布结果，未重新消耗订阅运行相同题目。
+
+#### 故障、边界与重复运行
+
+| 命令 | 实际结果 |
+|---|---|
+| `cd e0d && cargo test --offline --locked --test study native_sandbox_blocks_evaluation_siblings_and_private_state -- --ignored --exact --nocapture` | 本机 Codex 0.180.0 原生沙箱，在本题工作区读写并运行 Node，不能列举上级、读写其他组、来源库、评判目录和登录材料，含链接在内八项越界检查通过。没有模型请求 |
+| `cd desktop && node --import tsx --test tests/evaluator.test.ts tests/evaluator-host.test.ts` | 13 项通过。真实 e0d 加替身客户端，在答复后检查者仍工作、全部正常结束、交付原件被替换三处，结果能否用于对照依次为否、是、否。覆盖误报更正、同题重试、隔轮复发和缺失声明。缺失计数在图表和查表中保留未知 |
+| `cd desktop && ./node_modules/.bin/tsx --test tests/research-claims.test.ts` | 新增反例先出现 4 项失败，修复并补充后 14 项通过。调用失败、只调用其他能力、移除组中断、两组实际材料相同、留出领域未沿用同一改进或误报证据缺失，均不支持相应改进结论。留出领域、未全部受理的题目不公开原题和判据，仍保留分母 |
+| `cd desktop && ./node_modules/.bin/tsx --test tests/research-host.test.ts` | 首先运行 `cargo test --offline --locked --test capabilities study::export_source -- --ignored --exact` 导出由实际宿主创建、核验的两个临时版本。初次在首份归档后中断，后来在第二份已收件且未归档时中断。均用替身，各次从同一批次接续，5 份分配、5 次受理、35 Token。未公布时两窗口不可见，重复接续没有重复发布。拒绝在业务库中存放实验清单或工作区 |
+| `cd desktop && ./node_modules/.bin/tsx --test tests/research-ui.test.ts` | 9 项通过。1440×900 下两轮的 16 项指标和逐题结果均可读，720×540 下在表格内部滚动。缺失与 0 不混用。中断回合不推定耗尽时间 |
+| `cd e0d && cargo test --locked --offline --test environment --test versions --test recovery --test capabilities --test board` | 在原工作树重开、历史配置缺署名、停用后重启、关注文件替换、只读原件复核和消息板权限收窄场景核对。新能力登记要求验证者针对不可变归档原件用原生命令实测。仅引用代码字符串或运行同名草稿均不算。历史登记保留。关注与交付拒绝多重硬链接，关注基线保留 |
+| `cd desktop && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 --test-name-pattern='监控只读\|群间通信和定向消息板' tests/workspace.test.ts` | 首次全量回归，2 项游标严格相等检查失败。重现时 42、84、85 对应先前任务的 resources.cleaned。按领取任务等待清理回执后再取基线。临时持锁 680 毫秒和普通速度分别通过 2 项，全程保留游标和模型转录严格相等的断言 |
+
+消息板复现实测在离线队列中为每轮产生新的输入。接手者从定向原帖取值，按原步骤用 shell 计算并保留原件，验证者读帖后用 awk 重算。另一组测试由替身 App Server 按实际 e0d 派发材料，发帖群、其他接手群、同任务验证者均用 `/bin/cat` 重读授权原件。原文阅读、实际操作、结果回复和独立复核分别留痕。无关任务、旧目标、越权转送及被替换的文件均不能取得该材料。这组测试未新增真实模型回合。
+
+#### 画面核对
+
+`cd desktop && npm run build` 后，使用 `E0_BACKGROUND_TEST=1 node --no-warnings "$temp/latest.mjs"` 及同一临时目录下的 `capture.mjs`、`groups.mjs`、`extra11.mjs`，通过 Electron 页面协议操作独立工作、观测和研究窗口。截图来自同一份隔离库，包含实际预试及其之前的任务。窗口均未取得焦点，前后业务游标 472，网络图使用 WebGL 2。临时脚本和库在验收后释放。对照工具保留在仓库中，运行时分别读取应用截图和只读画板。
+
+```sh
+node scripts/compare.mjs "$temp/raw" "$temp/pairs" W1 W2 W3 F2 O5 O6 R1 R2
+node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
+```
+
+下表链接为左侧画板、右侧实机。用 Node 读取 PNG 的宽高字段，核到 14 张 2880×900 并排图、23 张 1440×900 实机原图。D0、D1 分别用于核对导航和视觉规范。下表同时说明画板与实机的差异。
+
+| 画面 | 核对结果 |
+|---|---|
+| [W1 项目](evidence/compare/W1-current.png) · [W2 对话](evidence/compare/W2-current.png) · [W3 目标与授权](evidence/compare/W3-current.png) | 一个真实项目、一个核心群。总对话与项目对话分开，收件、接手、答复署名依据回执。权限行采用实际可写范围、联网、额外付费。长标识与消息按内容折行 |
+| [O1 协作网络](evidence/compare/O1-current.png) · [O2 群与连线](evidence/compare/O2-current.png) | 核心群只出现一次。共 3 个群、21 名成员、3 条连线。与画板的密度差来自实际群数。见[群列表](evidence/monitor/Groups-current.png)和[消息板](evidence/monitor/Board-current.png) |
+| [O3 任务](evidence/compare/O3-current.png) · [O4 变更日志](evidence/compare/O4-current.png) | 实际动作、命令、变更、证据和时间顺序。观测端仅能读、标注或返回核心群 |
+| [O5 能力](evidence/compare/O5-study.png) · [O6 版本与成果](evidence/compare/O6-study.png) | 一项真实登记及其版本。没有因果证据时不标为改善。资源按实际 Token 回执。O6 原稿高 1,000，在 900 高窗口滚动。没有另加导出操作 |
+| [F1 发起讨论](evidence/compare/F1-current.png) · [F2 暂停项目](evidence/compare/F2-current.png) · [F3 监控断开](evidence/compare/F3-current.png) | F1 由独立讨论视图和底窗按实际坐标合成，讨论视图位于 (840,134)，大小 504×308，草稿未发。F2 截至确认步骤。F3 暂时限制隔离索引的读取并恢复，业务窗口保持可读 |
+| [R1 三版对照](evidence/compare/R1.png) · [R2 跨轮评价](evidence/compare/R2.png) · [查表](evidence/research/R2Table.png) | 真实条件、分母、逐题交付和 Token。无可用的先前误判分母时保留空缺。不同于画板的示例趋势，实测没有足够证据显示改善。另见[领域迁移](evidence/research/Domains.png)和[实验条件](evidence/research/Conditions.png) |
+
+工作区补充画面包括[成员与配置](evidence/workspace/members-current.png)、[跟进](evidence/workspace/follow-current.png)、[决策记录](evidence/workspace/decisions-current.png)和[交付成果](evidence/workspace/artifacts-current.png)。没有记录的栏目保持为空。所有截图均不含画板说明和热区。
+
+#### 第四步按行核对
+
+| 核对项 | 命令与结果 |
+|---|---|
+| 新版采用 | 第 10 项的实际任务前后版本、能力原例及运行回执均可复查。再运行 `node --no-warnings desktop/scripts/upgrade-check.mjs "$HOME/Applications/e0 Next.app" "$candidate"`，在独立副本将 `d43777e62cd8505d` 换至 `1f7ce1396afe66ca`，交接位置 21。桌面占用时拒绝替换，数据不兼容停在试运行。交换后中断能恢复，破坏桥接后回到旧版，已完成工作、收件及到期提醒均无重复 |
+| 研究评价 | 第 11 项的真实三版对照、跨轮评价和留出题已经逐题复算，原始分母、人工参与和消耗如上。用替身另核对缺证、误判、复发、试验中断和不可比。没有在运行结束后补造判据或把预试算成提升 |
+| 干净安装 | **另一台无开发环境的机器未验证。** 本机在独立子进程中用 `/usr/bin/sandbox-exec` 拒绝运行系统 Git，原包首次建仓返回 EPERM。引入同包 Git 后，用 `cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs` 核对建仓、重启和跨版接续。用 `E0_BACKGROUND_TEST=1 node --no-warnings "$temp/missing.mjs"` 检查空库七名成员和两个客户端缺失时的设置页，均显示对应提示，无法保存不可用模型。实际登录、后台工作、升级与回退分别在本机核对，未在 Intel 机器运行 |
+
+同包 Git 使用锁定的 [Dugite](https://github.com/desktop/dugite) 发行清单和[上游构建](https://github.com/desktop/dugite-native/releases/tag/v2.56.1-1)。已核对两种 macOS 架构下载摘要。本机 arm64 原始程序摘要以 `0e9426b4023bb970` 开头，`otool -L` 仅列出系统库。重签后绑定实际文件摘要到 e0d，候选探针在独立目录建仓、提交、开工作树、快进合并并清理。包内保留 [Git 许可](desktop/runtime/git/COPYING)。本机核对不代表已完成对外分发所需的许可核实。
+
+#### 交付前回归
+
+用独立索引和 `git checkout-index --all` 从暂存树 `b9e221f2b287c5f3bc7a79fa07949407a0332704` 导出代码。此后只补充文档和截图。运行 `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2`。
+
+- 在 `e0d/` 执行 `cargo fmt --all -- --check && cargo clippy --all-targets --locked --offline -- -D warnings && cargo test --locked --offline --quiet`。格式、静态检查通过。Rust 174 项通过、0 失败，另有 7 项手工入口涉及实机客户端、独立导出和负载，未计入自动通过数。
+- 在 `desktop/` 执行 `npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。类型检查及构建通过，97 项通过、0 失败、0 跳过。桌面联调使用替身和临时库，未向个人会话发起回合。
+- `git diff --check`、`shasum -a 256 -c .git/read-only.sha` 通过。三份只读原稿内容不变。验收与架构文档中的本地链接逐一检查存在。

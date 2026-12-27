@@ -567,10 +567,11 @@ fn selected_revision(
             Err(e) => (String::new(), e.to_string()),
         }
     } else {
-        (
-            signed(db, group, member)?.context("缺少创建团队的配置修订")?,
-            String::new(),
-        )
+        // 未署名的项目群只阻止使用这份配置的工作。版本清单仍须能登记其他群。
+        match signed(db, group, member)? {
+            Some(rev) => (rev, String::new()),
+            None => (String::new(), "缺少创建团队的配置修订".into()),
+        }
     };
     Ok((rev, error))
 }

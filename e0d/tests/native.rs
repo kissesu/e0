@@ -252,6 +252,10 @@ fn fixture(root: &Path) -> Result<()> {
         assert_eq!(p["dynamicTools"][0]["name"], "e0_record_read");
         assert_eq!(p["dynamicTools"][0]["type"], "function");
         assert_eq!(p["allowProviderModelFallback"], false);
+        // 档位只传推理强度，不能顺带重写原生搜索、文件工具或子代理配置。
+        assert_eq!(p["config"].as_object().unwrap().len(), 2);
+        assert!(p["config"]["model_reasoning_effort"].is_string());
+        assert!(p.get("tools").is_none());
         let scope = &p["config"]["permissions"][p["permissions"].as_str().unwrap()];
         assert_eq!(scope["network"]["enabled"], false);
         for (name, access) in [

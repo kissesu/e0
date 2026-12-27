@@ -474,3 +474,235 @@ fn an_unavailable_ability_index_never_discards_native_receipts() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn disabled_assignee_and_checker_do_not_strand_the_group() -> Result<()> {
+    let lab = Lab::new()?;
+    let group = lab.setup()?;
+    let store = &lab.host.store;
+    lab.call(
+        &lab.core,
+        "e0_group_message",
+        json!({"group":group,"text":"独立核对"}),
+    )?;
+    let sender = start(store, &group, "group_message")?;
+    let member = format!("{group}-re-1");
+    let delegate = || {
+        lab.call(
+            &sender,
+            "e0_task_delegate",
+            json!({"member":member,"text":"检查交付条件"}),
+        )
+    };
+    delegate()?;
+    let current = start(store, &group, "delegate")?;
+    lab.call(&current, "e0_plan_submit", json!({"text":"复核原件"}))?;
+    store.write(|db| finish(db, &current))?;
+    delegate()?;
+    let change = |state: &str| {
+        lab.call(
+            &sender,
+            "e0_member_state",
+            json!({"member":member,"status":state,"reason":"重新分工"}),
+        )
+    };
+    change("paused")?;
+    let task = field(&sender, "id");
+    let pending = || {
+        store.read(|db| {
+            one(
+                db,
+                "SELECT COUNT(*) n FROM jobs WHERE task_id=? AND state='queued'",
+                [task],
+            )
+        })
+    };
+    assert_eq!(pending()?["n"], 2);
+    change("active")?;
+    change("disabled")?;
+    assert_eq!(pending()?["n"], 0);
+    let t = store.write(|db| {
+        finish(db, &sender)?;
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM events WHERE task_id=? AND kind='job.unassigned'",
+                [task]
+            )?["n"],
+            2
+        );
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM attempts WHERE task_id=? AND state='delivered'",
+                [task]
+            )?["n"],
+            2
+        );
+        one(db, "SELECT * FROM tasks WHERE id=?", [task])
+    })?;
+    assert_eq!(t["state"], "failed");
+    environment::cleanup(store, &t)?;
+    lab.call(
+        &lab.core,
+        "e0_group_release",
+        json!({"group":group,"reason":"完成交接"}),
+    )?;
+    store.write(ensemble::settle)?;
+    assert!(lab.host.release_group(&lab.lifecycle(&group)?)?);
+    assert_eq!(lab.lifecycle(&group)?["stage"], "released");
+    assert!(!work(&store.root, &group).exists());
+    Ok(())
+}
+
+#[test]
+fn unknown_turn_keeps_its_receipt_and_releases_the_unclaimed_tail() -> Result<()> {
+    let lab = Lab::new()?;
+    let group = lab.setup()?;
+    let store = &lab.host.store;
+    lab.call(
+        &lab.core,
+        "e0_group_message",
+        json!({"group":group,"text":"核对生效结果"}),
+    )?;
+    let turn = start(store, &group, "group_message")?;
+    let task = field(&turn, "id");
+    lab.call(&turn, "e0_plan_submit", json!({"text":"核对结果"}))?;
+    let t = store.write(|db| {
+        queue::unknown(db, field(&turn, "job_id"), "效果未知，待核对")?;
+        assert_eq!(
+            one(
+                db,
+                "SELECT state FROM jobs WHERE task_id=? AND kind='review'",
+                [task]
+            )?["state"],
+            "stopped"
+        );
+        one(db, "SELECT * FROM tasks WHERE id=?", [task])
+    })?;
+    assert_eq!(t["state"], "unknown");
+    environment::cleanup(store, &t)?;
+    lab.call(
+        &lab.core,
+        "e0_group_release",
+        json!({"group":group,"reason":"归档失联事实"}),
+    )?;
+    store.write(|db| {
+        finish(db, &lab.core)?;
+        ensemble::settle(db)?;
+        // 模拟上一构建在核对物理释放前中断，未派发的检查仍保留在旧队列。
+        db.execute(
+            "UPDATE jobs SET state='queued' WHERE task_id=? AND kind='review'",
+            [task],
+        )?;
+        assert!(queue::recover(db)?.is_empty());
+        assert!(queue::recover(db)?.is_empty());
+        Ok(())
+    })?;
+    assert!(lab.host.release_group(&lab.lifecycle(&group)?)?);
+    assert_eq!(lab.lifecycle(&group)?["stage"], "released");
+    store.read(|db| {
+        assert_eq!(
+            one(db, "SELECT state FROM tasks WHERE id=?", [task])?["state"],
+            "unknown"
+        );
+        assert_eq!(
+            one(
+                db,
+                "SELECT state FROM attempts WHERE id=?",
+                [field(&turn, "attempt_id")]
+            )?["state"],
+            "unknown"
+        );
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM events WHERE task_id=? AND kind='turn.unknown'",
+                [task]
+            )?["n"],
+            1
+        );
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM attempts WHERE task_id=?",
+                [task]
+            )?["n"],
+            1
+        );
+        assert_eq!(
+            one(
+                db,
+                "SELECT state FROM jobs WHERE task_id=? AND kind='review'",
+                [task]
+            )?["state"],
+            "stopped"
+        );
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn disabled_member_answer_across_restart_is_kept_without_delivery() -> Result<()> {
+    let lab = Lab::new()?;
+    let store = &lab.host.store;
+    let root = store.root.clone();
+    lab.call(
+        &lab.core,
+        "e0_task_delegate",
+        json!({"member":"re-1","text":"核查依据"}),
+    )?;
+    let turn = start(store, "core", "delegate")?;
+    let attempt = field(&turn, "attempt_id");
+    store.write(|db| {
+        finish(db, &lab.core)?;
+        assert!(queue::returned(
+            db,
+            field(&turn, "job_id"),
+            attempt,
+            "停用前收到的答复"
+        )?);
+        // 历史进程的停用和已收原生答复都已落盘，业务交付还没开始。
+        db.execute("UPDATE members SET status='disabled' WHERE id='re-1'", [])?;
+        Ok(())
+    })?;
+    for _ in 0..2 {
+        let restarted = Runtime::new(Store::create(&root)?, PathBuf::new())?;
+        restarted.store.read(|db| {
+            let answer = one(
+                db,
+                "SELECT state,output FROM attempts WHERE id=?",
+                [attempt],
+            )?;
+            assert_eq!(answer["state"], "answered");
+            assert_eq!(answer["output"], "停用前收到的答复");
+            assert_eq!(
+                one(
+                    db,
+                    "SELECT count(*) n FROM messages WHERE task_id=? AND kind='answer'",
+                    [field(&turn, "id")]
+                )?["n"],
+                0
+            );
+            assert_eq!(
+                one(
+                    db,
+                    "SELECT count(*) n FROM events WHERE attempt_id=? AND kind='turn.late'",
+                    [attempt]
+                )?["n"],
+                1
+            );
+            assert_eq!(
+                one(
+                    db,
+                    "SELECT state FROM tasks WHERE id=?",
+                    [field(&turn, "id")]
+                )?["state"],
+                "failed"
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

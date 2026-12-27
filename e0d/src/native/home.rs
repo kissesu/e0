@@ -95,7 +95,7 @@ pub(super) struct Home {
 }
 
 impl Home {
-    pub fn attach(root: &Path) -> Result<Self> {
+    pub fn attach(root: &Path, isolated: bool) -> Result<Self> {
         let source = private_dir(root)?;
         fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
         let lock = lock(root, true)?.context("成员会话正在使用中")?;
@@ -106,6 +106,10 @@ impl Home {
         this.clear()?;
         // 不复制凭据，不迁移用户在其他项目建立的信任记录。
         for name in TOOLS.iter().copied().chain(["config.toml", "auth.json"]) {
+            if isolated && name != "auth.json" {
+                // 试验的账号与工作上下文分开。个人指令、钩子、外部插件可能读取其他组及判据。
+                continue;
+            }
             let target = source.join(name);
             let dest = root.join(name);
             ensure!(

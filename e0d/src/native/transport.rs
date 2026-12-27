@@ -39,6 +39,52 @@ fn locate() -> Result<PathBuf> {
         .context("找不到本机 Codex 客户端")
 }
 
+fn isolated_env(cmd: &mut Command, root: &Path) -> Result<()> {
+    let private = root.join("home");
+    std::fs::create_dir_all(&private)?;
+    cmd.env_clear()
+        .env(
+            "PATH",
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        )
+        .env("HOME", private)
+        .env("LANG", "en_US.UTF-8");
+    #[cfg(debug_assertions)]
+    if env::var_os("E0_CODEX_BIN").is_some() {
+        for (name, value) in env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"E0_FIXTURE_") {
+                cmd.env(name, value);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn version(root: &Path) -> Result<String> {
+    let mut cmd = Command::new(locate()?);
+    isolated_env(&mut cmd, root)?;
+    let out = cmd
+        .arg("--version")
+        .env("CODEX_HOME", root)
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .output()?;
+    let text = std::str::from_utf8(&out.stdout)?;
+    let version = text
+        .trim()
+        .strip_prefix("codex-cli ")
+        .context("客户端没有返回版本号")?;
+    anyhow::ensure!(
+        out.status.success()
+            && !version.is_empty()
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')),
+        "原生客户端版本无效"
+    );
+    Ok(version.to_owned())
+}
+
 pub(super) struct Server {
     client: Client,
     output: Receiver<Result<Value>>,
@@ -49,7 +95,11 @@ pub(super) struct Server {
 
 impl Server {
     pub fn connect(root: Option<&Path>) -> Result<Self> {
-        let home = root.map(Home::attach).transpose()?;
+        Self::connect_mode(root, false)
+    }
+
+    pub fn connect_mode(root: Option<&Path>, isolated: bool) -> Result<Self> {
+        let home = root.map(|path| Home::attach(path, isolated)).transpose()?;
         let mut cmd = Command::new(locate()?);
         cmd.args([
             "app-server",
@@ -97,6 +147,9 @@ impl Server {
             cmd.env_remove(name);
         }
         if let Some(h) = &home {
+            if isolated {
+                isolated_env(&mut cmd, &h.root)?;
+            }
             cmd.env("CODEX_HOME", &h.root)
                 .env("CODEX_SQLITE_HOME", &h.root);
         }

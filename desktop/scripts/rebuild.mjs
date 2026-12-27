@@ -57,7 +57,7 @@ function rebuild() {
     run(process.execPath,['scripts/package.mjs'])
     const candidate=join(desktop,'release/e0 Next.app')
     const actual=JSON.parse(readFileSync(join(candidate,'Contents/Resources/release.json'),'utf8'))
-    for(const key of ['source_hash','lock_hash','desktop_hash','main_hash','bridge_hash','version','protocol','data_format']){
+    for(const key of ['source_hash','lock_hash','desktop_hash','main_hash','bridge_hash','git_version','git_hash','version','protocol','data_format']){
       assert.equal(actual[key],meta[key],'重建后与原记录不符 '+key)
     }
     run('/usr/bin/codesign',['--verify','--strict','--deep',candidate])

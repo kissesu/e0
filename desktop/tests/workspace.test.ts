@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/pr
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright-core'
-import type { View } from '../src/api'
+import type { Event, View } from '../src/api'
 import { Service } from '../src/client'
 
 const host = resolve('../e0d/target/debug/e0d')
@@ -407,6 +407,25 @@ function discussionSurface(app: ElectronApplication) {
   },script)
 }
 
+// 队列归零后宿主还要清理每个任务的工作环境。等到对应回执落盘再记录只读核对的起点。
+async function cleanedCursor(service: Service) {
+  const pending = new Set<string>()
+  let cursor = 0
+  for (let i=0; i<100; i++) {
+    const batch = await service.request<{cursor:number; events:Event[]}>('events.subscribe',{cursor})
+    for (const event of batch.events) {
+      if (!event.task_id) continue
+      if (event.kind === 'task.claimed') pending.add(event.task_id)
+      if (event.kind === 'resources.cleaned' && event.member_id === 'host') pending.delete(event.task_id)
+    }
+    cursor = batch.cursor
+    await delay(180)
+    const current = await service.request<{cursor:number; running:number; queued:number}>('status')
+    if (!pending.size && current.running === 0 && current.queued === 0 && current.cursor === cursor) return cursor
+  }
+  assert.fail('业务未稳定，等待清理的任务 ' + [...pending].join('、'))
+}
+
 test('监控只读、标注隔离、真实断线补读与工作区讨论弹层', {timeout:100_000}, async t => {
   const {app,page,chat,root,service,transcript,send,settled,errors} = await launch(t)
   const buttonNames = (p: Page) => p.evaluate(() => ({
@@ -414,16 +433,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
     api:Object.keys(window.monitor ?? {}).sort(),
     node:typeof window.require, ipc:'ipcRenderer' in window,
   }))
-  const status = () => service.request<{cursor:number; running:number; queued:number}>('status')
-  const stable = async () => {
-    for(let i=0;i<100;i++) {
-      const previous=await status()
-      await delay(180)
-      const current=await status()
-      if(!current.running&&!current.queued&&previous.cursor===current.cursor)return current.cursor
-    }
-    assert.fail('业务未稳定')
-  }
+  const stable = () => cleanedCursor(service)
   await send('整理一批长期材料')
   const initial=await settled('',v=>v.projects.length===1)
   const project_id=initial.projects[0].id
@@ -444,9 +454,27 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   assert(await inBackground(),'观测验收不抢焦点')
   assert.deepEqual(await buttonNames(monitor),{
     workspace:false,monitor:true,discussion:false,node:'undefined',ipc:false,
-    api:['annotate','onNavigate','query','subscribe','toCore']
+    api:['annotate','onNavigate','openResearch','query','researchLinks','subscribe','toCore']
   })
   assert.equal((await buttonNames(page)).monitor,false)
+  const researchWindow=app.waitForEvent('window')
+  await button(monitor,'研究').click()
+  const research=await researchWindow
+  research.on('pageerror',e=>errors.push(e.message))
+  await research.locator('aside[aria-label="研究区"]').waitFor()
+  assert(await inBackground(),'研究区验收不抢焦点')
+  const readOnly=await research.evaluate(async()=>({
+    operations:Object.keys(window.research).sort(),others:!!(window.e0||window.monitor||window.discussion),
+    node:typeof window.require,ipc:'ipcRenderer' in window,studies:(await window.research.query()).studies,
+  }))
+  assert.deepEqual(readOnly,{operations:['onNavigate','openMonitor','query','toCore'],others:false,
+    node:'undefined',ipc:false,studies:[]})
+  assert.deepEqual(await monitor.evaluate(()=>window.monitor.researchLinks()),[])
+  await page.evaluate(()=>window.e0.openResearch({page:'domains'}))
+  await research.getByRole('heading',{name:'领域迁移',level:1}).waitFor()
+  assert.equal(app.windows().length,3,'重复导航复用已打开的研究窗口')
+  assert.equal(await stable(),before,'研究区查询没有写入业务事件')
+  await research.close()
   const head=await monitor.evaluate(()=>window.monitor.query({kind:'network'}))
   assert.equal(head.groups.filter(x=>x.id==='core').length,1)
   assert.equal(head.cursor,before)
@@ -569,18 +597,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   await send('持续整理复核材料')
   const original = await settled('', v => v.projects.length === 1 && v.messages.some(m => m.text === '已建立材料复核项目'))
   const project_id = original.projects[0].id
-  const status = () => service.request<{cursor:number; running:number; queued:number}>('status')
-  for (let i=0; i<160; ++i) {
-    const row = await status()
-    if (!row.running && !row.queued) {
-      await delay(160)
-      const next = await status()
-      if (!next.running && !next.queued && next.cursor === row.cursor) break
-    }
-    await delay(80)
-  }
-  const stable = await status()
-  assert.equal(stable.running + stable.queued,0)
+  const baseline = await cleanedCursor(service)
   const before = await read(project_id)
   const project = before.projects.find(p => p.id === project_id)!
   assert.equal(project.group_count,2)
@@ -626,7 +643,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   assert.equal(thread.reads![0].group_id,team.id)
   await detail.locator('.tabs button').filter({hasText:'读取'}).click()
   await detail.locator('.post-actions').getByText('已读取').waitFor()
-  assert.equal((await status()).cursor,stable.cursor)
+  assert.equal((await service.request<{cursor:number}>('status')).cursor,baseline,'查看群间通信和原帖没有写入业务事件')
   assert.equal(await readFile(transcript,'utf8'),journal,'人类查看原帖不产生模型回合')
   const surface = discussionSurface(app)
   async function discuss(id: string, text: string) {

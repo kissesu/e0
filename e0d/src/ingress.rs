@@ -146,7 +146,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
     if !task_ref.is_empty() {
         let t = one(
             db,
-            "SELECT state,project_id FROM tasks WHERE id=? AND group_id='core'
+            "SELECT state,project_id,origin FROM tasks WHERE id=? AND group_id='core'
                 AND public=0 AND origin NOT IN ('group','board')",
             [task_ref],
         )
@@ -155,10 +155,12 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
             field(&t, "project_id") == project,
             "任务和当前对话不属于同一项目"
         );
-        correcting = matches!(
-            field(&t, "state"),
-            "queued" | "claimed" | "running" | "waiting"
-        );
+        // 引用关注时人类表达独立受理，不能把只读复核改派成普通工作。
+        correcting = t["origin"] != "watch"
+            && matches!(
+                field(&t, "state"),
+                "queued" | "claimed" | "running" | "waiting"
+            );
     }
     let title = if text.trim().is_empty() {
         attachments

@@ -52,6 +52,7 @@ const posts: BoardPost[] = [thread, { ...thread, id:'post-2', status:'已接手'
 async function start(t: TestContext, multi = false) {
   const page = await open(t)
   const calls: MonitorQuery[] = []
+  const business = { online: false, checks: 0 }
   const core: CoreNavigate[] = []
   const notes: Note[] = []
   const accounts: import('../src/monitor-api').WeekAccount[] = []
@@ -94,7 +95,11 @@ async function start(t: TestContext, multi = false) {
     notes.push(note)
     return note
   })
-  await page.exposeFunction('query', (q: MonitorQuery) => {
+  await page.exposeFunction('query', (q: MonitorQuery | { kind: 'business' }) => {
+    if (q.kind === 'business') {
+      business.checks++
+      return business.online
+    }
     calls.push(q)
     switch (q.kind) {
       case 'abilities': return { ...head, abilities }
@@ -152,7 +157,7 @@ async function start(t: TestContext, multi = false) {
   await page.goto(url)
   const canvas = page.locator('canvas[data-network][data-ready=true]')
   await canvas.waitFor()
-  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, versions, accounts }
+  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, versions, accounts, business }
 }
 
 test('单一核心群用 WebGL2 展示，命中成员和真实通信，缩放后可复位', async t => {
@@ -194,6 +199,9 @@ test('监控断开保留上一帧，恢复按游标补读，铃铛和去沟通�
   const { page, update, network, head, calls, core, canvas } = await start(t)
   await update({ disconnected_since: Date.now() - 10_500 })
   await page.locator('.mon.off').waitFor()
+  assert.doesNotMatch(await page.locator('.ofl').innerText(), /照常工作|随时与核心团队沟通/)
+  assert.match(await page.locator('.ofl').innerText(), /补不上的标为未知/)
+  assert.match(await page.locator('.fbar').innerText(), /最后同步/)
   assert.equal(await page.locator('.stale').count(), 2)
   assert.ok(await canvas.isVisible())
   assert.match(await page.locator('.network-label').innerText(), /6 项任务/)
@@ -213,6 +221,23 @@ test('监控断开保留上一帧，恢复按游标补读，铃铛和去沟通�
   await button(page,'通知').click()
   await page.getByText('待处理的提醒').click()
   assert.deepEqual(core.at(-1), { project_id: project, message_id: 'notice' })
+})
+
+test('仅监控中断时确认业务在线，随后后台停机不再声称照常工作', async t => {
+  const { page, update, head, business, core } = await start(t)
+  assert.equal(business.checks, 0)
+  business.online = true
+  await update({ disconnected_since: Date.now() - 800 })
+  const working = page.locator('.ofl').filter({ hasText: '团队照常工作' })
+  await working.waitFor()
+  business.online = false
+  await working.waitFor({ state: 'hidden' })
+  assert.ok(business.checks >= 2)
+  assert.match(await page.locator('.ofl').innerText(), /监控已断开.*恢复后从宿主留存的记录补齐/)
+  assert.equal(await button(page, '去沟通').count(), 1)
+  assert.deepEqual(core, [])
+  await update(head)
+  await page.locator('.ofl').waitFor({ state: 'hidden' })
 })
 
 test('按时间查看会筛选群、消息和任务，无法还原的活动状态显示未知', async t => {

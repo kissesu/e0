@@ -9,7 +9,8 @@ use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
-    fs,
+    io::Read,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -30,24 +31,50 @@ fn daily(clock: &str, after: i64) -> Result<i64> {
         day = day.succ_opt().context("日期无效")?;
     }
 }
-fn watch_path(p: &str, db: &Connection) -> Result<PathBuf> {
+fn root(db: &Connection) -> Result<&Path> {
+    Path::new(db.path().context("没有数据目录")?)
+        .parent()
+        .context("没有数据目录")
+}
+
+fn watch_path(p: &str, data: &Path) -> Result<PathBuf> {
     let path = Path::new(p);
     ensure!(
         path.is_absolute() && path.is_file(),
         "关注对象必须是本机普通文件"
     );
     let actual = path.canonicalize()?;
-    let data = Path::new(db.path().context("没有数据目录")?)
-        .parent()
-        .context("没有数据目录")?;
-    ensure!(!actual.starts_with(data), "不能通过关注读取宿主内部文件");
+    ensure!(
+        !path.starts_with(data) && !actual.starts_with(data),
+        "不能通过关注读取宿主内部文件"
+    );
+    let mut protected: Vec<PathBuf> = ["CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect();
     if let Some(home) = std::env::var_os("HOME") {
-        for private in [".codex", ".claude", ".ssh", ".gnupg", "Library/Keychains"] {
-            ensure!(
-                !actual.starts_with(Path::new(&home).join(private)),
-                "不能关注此私有文件"
-            );
-        }
+        protected.extend(
+            [
+                ".codex",
+                ".claude",
+                ".claude.json",
+                ".ssh",
+                ".gnupg",
+                "Library/Keychains",
+            ]
+            .map(|name| Path::new(&home).join(name)),
+        );
+    }
+    for private in protected {
+        ensure!(
+            !path.starts_with(&private)
+                && !actual.starts_with(&private)
+                && !private
+                    .canonicalize()
+                    .is_ok_and(|path| actual.starts_with(path)),
+            "不能关注此私有文件"
+        );
     }
     ensure!(
         !actual.components().any(|c| c.as_os_str() == ".env"),
@@ -55,14 +82,18 @@ fn watch_path(p: &str, db: &Connection) -> Result<PathBuf> {
     );
     Ok(actual)
 }
-fn contents(p: &str) -> Result<String> {
+fn contents(p: &str, data: &Path) -> Result<String> {
     let file = Path::new(p);
-    let meta = file.symlink_metadata()?;
+    ensure!(watch_path(p, data)? == file, "关注对象已变更，请重新授权");
+    let input = crate::environment::regular(file)?;
+    let meta = input.metadata()?;
     ensure!(
-        meta.is_file() && file.canonicalize()? == file && meta.len() > 0 && meta.len() <= 65536,
+        meta.len() > 0 && meta.len() <= 65536,
         "关注对象应为非空且不超过 64 KiB 的普通文本"
     );
-    let body = fs::read_to_string(file)?;
+    ensure!(meta.nlink() == 1, "不能通过硬链接持续读取文件");
+    let mut body = String::new();
+    input.take(65537).read_to_string(&mut body)?;
     ensure!(
         !body.trim().is_empty() && body.len() <= 65536,
         "关注对象内容无效"
@@ -103,8 +134,8 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
         "preference" => {
             if let Some(old) = db
                 .query_row(
-                    "SELECT id FROM follows WHERE kind='preference' AND text=? AND state='active'",
-                    [text],
+                    "SELECT id FROM follows WHERE kind='preference' AND project_id=? AND text=? AND state='active'",
+                    params![project,text],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()?
@@ -113,7 +144,7 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
             }
         }
         "watch" => {
-            let file = watch_path(required(spec, "path")?, db)?;
+            let file = watch_path(required(spec, "path")?, root(db)?)?;
             path = file.to_string_lossy().into_owned();
             if !spec["approved"].as_bool().unwrap_or(false) {
                 return propose(
@@ -129,7 +160,7 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
                 file == Path::new(required(spec, "path")?),
                 "关注对象已变更，请重新授权"
             );
-            contents(&path)?;
+            contents(&path,root(db)?)?;
         }
         _ => bail!("未知的跟进类型"),
     }
@@ -233,10 +264,15 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         return Ok(Some(String::new()));
     }
     if matches!(line.trim_end_matches(['？', '?', '。']), "进展" | "进度") {
+        let project: String =
+            db.query_row("SELECT project_id FROM tasks WHERE id=?", [task], |r| {
+                r.get(0)
+            })?;
         let f = one(
             db,
-            "SELECT sum(kind='reminder') reminders,sum(kind='watch') watches,sum(kind='preference') notes FROM follows WHERE state IN ('active','paused','failed')",
-            [],
+            "SELECT sum(kind='reminder') reminders,sum(kind='watch') watches,sum(kind='preference') notes FROM follows WHERE state IN ('active','paused','failed')
+                AND (?1='' OR project_id=?1 OR (kind='preference' AND project_id=''))",
+            [&project],
         )?;
         let paused: bool = db.query_row("SELECT follows_paused FROM settings", [], |r| r.get(0))?;
         let n = |k: &str| f[k].as_i64().unwrap_or_default();
@@ -253,8 +289,8 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         );
         for v in query(
             db,
-            "SELECT text,due_at,checked_at,error FROM follows WHERE state IN ('active','paused','failed') AND kind!='preference' ORDER BY due_at",
-            [],
+            "SELECT text,due_at,checked_at,error FROM follows WHERE state IN ('active','paused','failed') AND kind!='preference' AND (?1='' OR project_id=?1) ORDER BY due_at",
+            [&project],
         )? {
             let due = v["due_at"]
                 .as_i64()
@@ -352,7 +388,7 @@ pub fn scan(store: &Store) -> Result<()> {
         WHERE f.state='active' AND f.kind='watch' AND f.pending='' AND NOT s.follows_paused AND coalesce(p.state,'active')='active'",[]))?;
     for f in watches {
         let key = field(&f, "id");
-        let body = contents(field(&f, "path"));
+        let body = contents(field(&f, "path"), &store.root);
         if body.as_ref().is_ok_and(|s| s == field(&f, "baseline")) && f["provider"] == f["selected"]
         {
             continue;
@@ -384,6 +420,27 @@ pub fn scan(store: &Store) -> Result<()> {
     }
     Ok(())
 }
+// 排队、等待额度和重启都可能跨过文件权限或内容的变化。旧正文不可在变化后交给模型。
+pub(crate) fn current_snapshot(db: &Connection, task: &str) -> Result<bool> {
+    let row = one(
+        db,
+        "SELECT path,observed FROM follows WHERE pending=? AND kind='watch'",
+        [task],
+    )?;
+    Ok(contents(field(&row, "path"), root(db)?).is_ok_and(|s| s == field(&row, "observed")))
+}
+
+// 仅收回本次未确认的观察。原来的人类委托、已确认基线与任何暂停或撤销决定均不改变。
+pub(crate) fn invalidate(db: &Connection, task: &str, reason: &str, actor: &str) -> Result<()> {
+    db.execute(
+        "UPDATE follows SET pending='',observed='',rev=rev+1 WHERE kind='watch' AND pending=?",
+        [task],
+    )?;
+    db.execute("UPDATE tasks SET rev=rev+1,state='stopped',updated_at=?,progress=? WHERE id=? AND origin='watch'",
+        params![now(),reason,task])?;
+    event(db, "watch.stale", task, actor, json!({"reason":reason}))?;
+    Ok(())
+}
 pub fn fail(db: &Connection, task: &str, why: &str) -> Result<()> {
     db.execute("UPDATE follows SET state='failed',error=?,pending='',observed='',rev=rev+1 WHERE id=(SELECT follow_id FROM tasks WHERE id=?) AND state='active' AND kind='watch' AND (pending='' OR pending=?)",
         params![redact(why),task,task])?;
@@ -393,7 +450,7 @@ pub fn settle(db: &Connection, task: &str) -> Result<bool> {
     let Some(f)=query(db,"SELECT f.*,s.provider selected,s.follows_paused paused,coalesce(p.state,'active') project_state
         FROM follows f JOIN tasks t ON t.follow_id=f.id AND t.follow_rev=f.rev CROSS JOIN settings s LEFT JOIN projects p ON p.id=f.project_id
         WHERE t.id=? AND f.pending=t.id AND f.state='active'",[task])?.pop() else{return Ok(false)};
-    let content = contents(field(&f, "path"));
+    let content = contents(field(&f, "path"), root(db)?);
     let valid = f["paused"] == 0
         && f["project_state"] == "active"
         && f["selected"] == f["provider"]

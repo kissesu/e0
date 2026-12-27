@@ -28,6 +28,14 @@ fn execute() -> Result<()> {
     let plan = param("--plan");
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
     match cmd {
+        "study" => {
+            ensure!(param("--data").is_some(), "请显式指定本次研究的数据目录");
+            let mode = args.get(1).context("缺少研究操作")?;
+            let input = serde_json::from_reader(std::io::stdin().lock())?;
+            let result = e0d::study::execute(mode, &root, &input)?;
+            println!("{}", serde_json::to_string(&result)?);
+            Ok(())
+        }
         "import" => {
             let source = param("--source").context("缺少原型数据目录")?;
             let owner = Owner::acquire(&root)?;

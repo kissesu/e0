@@ -11,7 +11,7 @@ type Destination = {project_id: string; references: string[]}
 type Discussion = Destination & {view: WebContentsView; sending: boolean}
 type Operation = (params: Params) => unknown
 
-function isolated(name: 'monitor' | 'discussion'): WebPreferences {
+export function isolated(name: 'monitor' | 'discussion' | 'research'): WebPreferences {
   return {
     preload:join(__dirname, name + '-preload.cjs'), partition:'e0-' + name,
     sandbox:true, contextIsolation:true, nodeIntegration:false, webSecurity:true,
@@ -62,7 +62,7 @@ export class Monitor {
   private discussion?: Discussion
   private route: MonitorNavigate = {}
 
-  constructor(private service: Service, private page: string, private locate: (to: Navigate) => void) {
+  constructor(private service: Service, private page: string, private locate: (to: Navigate) => void, openResearch: (p: Params) => void) {
     const bind = (scope:'monitor'|'discussion', name:string, operation:Operation) => {
       ipcMain.handle(scope + ':' + name, (event, params) => {
         const contents = scope === 'monitor' ? this.window?.webContents : this.discussion?.view.webContents
@@ -72,8 +72,14 @@ export class Monitor {
       })
     }
 
+    bind('monitor','openResearch',openResearch)
+    bind('monitor','researchLinks',() => service.request('view.read',{scope:'research',links:true}))
     bind('monitor','query', p => {
       if (typeof p.kind !== 'string') throw new Error('缺少查询类型')
+      // 停机中仍会响应 status。固定查一次无引用的总对话定位，不读正文或拉起后台。
+      if (p.kind === 'business') return service.request<Destination>('view.read',{
+        scope:'discussion',project_id:'',references:[],
+      }).then(answer => answer.project_id === '' && answer.references?.length === 0, () => false)
       return service.request('view.read',{...p,scope:'monitor'})
     })
     bind('monitor','subscribe', p => {

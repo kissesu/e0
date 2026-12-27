@@ -125,26 +125,45 @@ function signFrameworks() {
   }
 }
 
-function compile() {
+// Dugite 的归档按版本和架构锁定。只提取本地提交和工作树使用的主程序。
+function prepareGit() {
+  const expected = {
+    arm64: '0e9426b4023bb970969d731e8d2b14c39bdab366ef257834c86406ab13b1960a',
+    x64: 'de65ca07cc599b8ab2e3a51e088a191fc7f9151e2ffad254e13e5d257f0cdf86',
+  }[process.arch]
+  const dir = join(stage, 'git')
+  const binary = join(dir, 'bin/git')
+  mkdirSync(join(dir, 'bin'), {recursive:true})
+  copyFileSync(join(project, 'node_modules/dugite/git/bin/git'), binary)
+  if (!expected || sha(readFileSync(binary)) !== expected) throw new Error('本地 Git 与锁定的发行文件不同')
+  copyFileSync(join(project, 'runtime/git/COPYING'), join(dir, 'COPYING'))
+  sign(binary)
+  tool('/usr/bin/codesign', ['--verify','--strict',binary])
+  const git_version = '2.56.1'
+  if (tool(binary, ['--version']).trim() !== 'git version ' + git_version) throw new Error('Git 版本不符')
+  return {git_hash:sha(readFileSync(binary)), git_version}
+}
+
+function compile(git) {
   // 从空目录构建，避免把开发时残留文件或正在验收的 dist 带入应用。
   symlinkSync(join(project, 'src'), join(stage, 'src'))
   symlinkSync(join(project, 'index.html'), join(stage, 'index.html'))
   tool(process.execPath, [join(project, 'scripts/build.mjs')], {cwd:stage, stdio:'inherit'})
-  for (const file of ['index.html','main.cjs','preload.cjs','monitor-preload.cjs','discussion-preload.cjs','renderer.js','renderer.css']) {
+  for (const file of ['index.html','main.cjs','preload.cjs','monitor-preload.cjs','discussion-preload.cjs','research-preload.cjs','renderer.js','renderer.css']) {
     if (!lstatSync(join(stage, 'dist', file)).isFile()) throw new Error('缺少桌面资源 ' + file)
   }
   // Rust 的错误位置会内嵌源文件名，打包时移除本机用户目录前缀。
   const flags = ['--remap-path-prefix=' + homedir() + '=.', '--remap-path-prefix=' + backend + '=e0d']
   const lines = tool('cargo', ['build','--locked','--release','--bin','e0d',
     '--config','build.rustflags=' + JSON.stringify(flags),'--message-format=json-render-diagnostics'],
-    {cwd:backend, stdio:['ignore','pipe','inherit']})
+    {cwd:backend, env:{...process.env,E0_GIT_SHA256:git.git_hash}, stdio:['ignore','pipe','inherit']})
   const target = lines.trim().split('\n').map(line => JSON.parse(line))
     .find(row => row.reason === 'compiler-artifact' && row.target.name === 'e0d' && row.executable)
   if (!target) throw new Error('没有得到 e0d 正式构建')
   return target.executable
 }
 
-function assemble(executable, revision) {
+function assemble(executable, revision, git) {
   tool('/usr/bin/ditto', ['--norsrc','--noextattr','--noqtn',join(electron, 'Electron.app'), bundle])
   rebrand(contents, 'Electron', name, appId)
   for (const file of ['electron.icns','default_app.asar']) rmSync(join(resources, file))
@@ -159,10 +178,12 @@ function assemble(executable, revision) {
   copyFileSync(executable, join(resources,'e0d'))
   tool(process.execPath,[join(project,'scripts/bridge.mjs'),join(resources,'runtime')],{cwd:project,stdio:'inherit'})
   if(!lstatSync(join(resources,'runtime','claude.mjs')).isFile())throw new Error('缺少 Claude 桥接程序')
+  cpSync(join(project,'runtime/research'),join(resources,'runtime/research'),{recursive:true})
+  renameSync(join(stage,'git'),join(resources,'runtime/git'))
   signFrameworks()
   sign(join(resources,'e0d'))
   if (JSON.stringify(source())!==JSON.stringify(revision)) throw new Error('构建期间源码或依赖已改变')
-  const manifest={ ...revision,
+  const manifest={ ...revision, ...git,
     build:sha(readFileSync(join(resources,'e0d'))),
     main_hash:sha(readFileSync(join(app,pkg.main))),
     desktop_hash:treeHash(app),
@@ -190,8 +211,9 @@ function verify() {
 
 try {
   const revision = source()
-  const executable = compile()
-  assemble(executable,revision)
+  const git = prepareGit()
+  const executable = compile(git)
+  assemble(executable,revision,git)
   verify()
   if (existsSync(output)) {
     if (!lstatSync(output).isDirectory() || readPlist(join(output,'Contents/Info.plist')).CFBundleIdentifier !== appId) {

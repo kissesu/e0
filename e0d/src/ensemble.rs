@@ -19,14 +19,17 @@ mod repair;
 mod roster;
 mod verification;
 
+pub(crate) use ability::freeze_abilities;
 pub use ability::{ability_paths, ability_receipt, active_abilities, bind_abilities};
 pub use board::check_transfer;
+pub(crate) use board::reply_materials;
 pub(crate) use config::release_revisions;
 pub use config::{capture, migrate_config, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
 pub use organization::{effective_grant, prepared, scope};
 pub use repair::human_input;
 pub use roster::init;
+pub(crate) use verification::archive_for_job;
 pub use verification::receipt_success;
 
 const CORE: &str = "core";

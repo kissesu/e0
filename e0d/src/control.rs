@@ -270,7 +270,10 @@ pub fn reopen(db: &Connection, task: &str, member: &str, reason: &str) -> Result
         [task],
         |r| r.get(0),
     )?;
-    db.execute("UPDATE tasks SET state='queued',rev=rev+1,updated_at=?,progress=?,cleaned=0,worktree='',goal_rev=coalesce((SELECT goal_rev FROM projects WHERE projects.id=tasks.project_id),goal_rev) WHERE id=?",
+    // 在清理前重开时，当前候选、分支和基线由新修订接管。旧修订的清理不能再删除它们。
+    db.execute("UPDATE tasks SET state='queued',rev=rev+1,updated_at=?,progress=?,cleaned=0,
+        worktree=CASE WHEN cleaned=1 THEN '' ELSE worktree END,
+        goal_rev=coalesce((SELECT goal_rev FROM projects WHERE projects.id=tasks.project_id),goal_rev) WHERE id=?",
         params![now(),reason,task])?;
     db.execute(
         "UPDATE artifacts SET status='需要修正' WHERE task_id=?",
@@ -313,7 +316,7 @@ pub fn invalidate_by(
 ) -> Result<()> {
     let t = one(
         db,
-        "SELECT state,member_id,rev,group_id FROM tasks WHERE id=?",
+        "SELECT state,member_id,rev,group_id,origin FROM tasks WHERE id=?",
         [task],
     )?;
     if !matches!(
@@ -331,6 +334,11 @@ pub fn invalidate_by(
         .optional()?
         .unwrap_or_default();
     db.execute("UPDATE jobs SET state='stopped' WHERE task_id=? AND state IN ('running','queued','claimed','waiting')",[task])?;
+    if t["origin"] == "watch" {
+        // 新一轮必须由跟进调度器取得有效对象、最新目标和原有基线。
+        crate::follow::invalidate(db, task, reason, actor)?;
+        return Ok(());
+    }
     db.execute("UPDATE tasks SET rev=rev+1,updated_at=?,state='queued',goal_rev=coalesce((SELECT goal_rev FROM projects WHERE projects.id=tasks.project_id),goal_rev),
         progress='待重新判断',source=CASE WHEN ?='' THEN source ELSE ? END WHERE id=?",params![now(),source,source,task])?;
     db.execute(

@@ -176,6 +176,9 @@ pub(super) fn change(db: &Connection, a: &Actor, args: &Value) -> Result<Value> 
             "member.state",
             json!({"id":member,"previous":prior,"status":next,"reason":args["reason"]}),
         )?;
+        if next == "disabled" {
+            crate::queue::retire_member(db, member)?;
+        }
         if next == "disabled"
             && let Some(checker) = db
                 .query_row(
@@ -194,6 +197,7 @@ pub(super) fn change(db: &Connection, a: &Actor, args: &Value) -> Result<Value> 
                 "member.state",
                 json!({"id":checker,"status":"disabled","reason":"跟进对象已停用","checks":member}),
             )?;
+            crate::queue::retire_member(db, &checker)?;
         }
         db.execute("UPDATE groups SET rev=rev+1 WHERE id=?", [&a.group])?;
     }

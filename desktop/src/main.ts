@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Event, Notice, Navigate } from './api'
 import { Service } from './client'
+import { Research } from './research'
 import { Monitor, checkSender, restrictPage } from './monitor'
 import { present, testing } from './presentation'
 
@@ -127,7 +128,8 @@ async function subscribe(start:Status) {
 
 interface Media {name:string,type:string,data:string}
 function bind() {
-  const monitor = new Monitor(service,page,locate)
+  const research: Research = new Research(service,page,locate,to=>monitor.open(to))
+  const monitor: Monitor = new Monitor(service,page,locate,to=>research.open(to))
   const operation=(name:string,fn:(w:BrowserWindow,p:Record<string,unknown>)=>unknown)=>{
     ipcMain.handle('workspace:'+name,(ev,p)=>{
       const window=BrowserWindow.fromWebContents(ev.sender)
@@ -146,6 +148,7 @@ function bind() {
     const work=service.request(method,name==='read'?{...p,scope:'workspace'}:p)
     return name==='send' ? track(w,work) : work
   })
+  operation('openResearch',(_w,p)=>research.open(p))
   operation('openMonitor',(_w,p)=>monitor.open(p))
   relay('read','view.read')
   relay('config','config.read',['member_id'])

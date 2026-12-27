@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Ability, AbilityStep, Claim } from '../monitor-api'
+import type { ResearchLink } from '../research-api'
 import { date, Dialog, Empty, Id, Panel, stamp } from './common'
 import { Chip, Icon } from './icons'
 import { EventLink, memberSuffix, TaskLink } from './board'
@@ -12,12 +13,43 @@ export function GroupBadge({ id }: { id: string }) {
   return <span className="id" title={id}>{groupName(id)}</span>
 }
 
-type EvidenceClaim = Claim & { group_id?: string }
+type EvidenceClaim = Claim & { group_id?: string; link?: ResearchLink }
+
+export function useResearchLinks() {
+  const { head, disconnected, report } = useObserver()
+  const [results, setResults] = useState<ResearchLink[]>()
+  useEffect(() => {
+    if (typeof window.monitor.researchLinks !== 'function') { setResults([]); return }
+    if (disconnected) return
+    let ticket = 0
+    const read = async () => {
+      const id = ++ticket
+      try {
+        const links = await window.monitor.researchLinks()
+        if (ticket === id) setResults(links)
+      } catch (reason) {
+        if (ticket === id) { setResults(undefined); report(reason) }
+      }
+    }
+    void read()
+    window.addEventListener('focus', read)
+    return () => { ticket++; window.removeEventListener('focus', read) }
+  }, [head.dataset, disconnected, report])
+  return results
+}
+
+function visit({ study_id, experiment_id, page }: ResearchLink) {
+  return window.monitor.openResearch({ study_id, experiment_id, page })
+}
 
 export function Claims({ rows, empty }: { rows: EvidenceClaim[]; empty: string }) {
+  const { report } = useObserver()
   return rows.length ? <ul className="claims">
     {rows.map((c, i) => <li key={i}>
-      <div className="q"><b title={c.group_id}>{c.title}</b><Chip state={c.status}/></div>
+      <div className="q">{c.link ? <button className="study-link" title={c.link.study_id + ' · ' + c.link.experiment_id}
+        onClick={() => visit(c.link!).catch(report)}>
+        <Id>{c.link.experiment_id}</Id><b>{c.link.page === 'rounds' ? '跨轮评价' : '三版对照'} · {c.title}</b>
+      </button> : <b title={c.group_id}>{c.title}</b>}<Chip state={c.status}/></div>
       <p>{c.text}{c.event_id && <EventLink id={c.event_id}/>}</p>
     </li>)}
   </ul> : <Empty>{empty}</Empty>
@@ -28,7 +60,7 @@ const labels: Record<AbilityStep['kind'], string> = {
   read:'读取', call:'调用', disable:'禁用', retire:'弃用', restore:'恢复', effect:'对照实验',
 }
 
-function Stages({ ability, events }: { ability: Ability; events: AbilityStep[] }) {
+function Stages({ ability, events, links }: { ability: Ability; events: AbilityStep[]; links?: ResearchLink[] }) {
   const first = (kind: AbilityStep['kind']) => events.find(e => e.kind === kind)
   const registration = first('proposal'), call = first('call')
   const stages: [string, AbilityStep?][] = [
@@ -42,7 +74,9 @@ function Stages({ ability, events }: { ability: Ability; events: AbilityStep[] }
     const current = ability.status === name
     const cls = current ? 'cur' : !e && name === '已弃用' ? 'alt' : !e ? 'todo' : ''
     const when = e?.kind === 'gap' && e.event_id === registration?.event_id ? '登记于 ' + date(e.at)
-      : e ? date(e.at) : name === '获益有据' || name === '贡献未明' && call ? '待对照'
+      : e ? date(e.at) : links?.length && name === '贡献未明' ? '已对照'
+      : links?.length && name === '获益有据' ? '未知'
+      : name === '获益有据' || name === '贡献未明' && call ? '待对照'
       : name === '自主复用' && events.some(s => s.kind === 'call' && s.autonomous == null) ? '未知' : '未发生'
     return <div className={'s ' + cls} key={name}>
       <i/><b>{!cls && <Icon name="check" size={12} weight={2.4}/>}{name}</b>
@@ -82,7 +116,7 @@ function usageGroups(events: AbilityStep[]) {
   return [...groups.values()].sort((a,b) => Number(!a.calls.length) - Number(!b.calls.length))
 }
 
-function evidence(ability: Ability, groups: UsageGroup[], effects: AbilityStep[]): EvidenceClaim[] {
+function evidence(ability: Ability, groups: UsageGroup[], effects: AbilityStep[], links?: ResearchLink[]): EvidenceClaim[] {
   const rows: EvidenceClaim[] = [...ability.claims ?? []]
   for (const group of groups) {
     if (!group.group) continue
@@ -91,12 +125,14 @@ function evidence(ability: Ability, groups: UsageGroup[], effects: AbilityStep[]
       status:call ? '有据' : '未知', event_id:(call ?? group.events[0]).event_id,
       text:call ? '调用回执' + (call.version ? ' · 经 ' + call.version : '') : '只有已读记录，没有调用回执' })
   }
-  if (!effects.length) rows.push({ title:'改善了新问题上的表现', status:'未知', text:'暂无对照实验' })
+  if (links) rows.push(...links.map(link => ({ ...link, link })))
+  if (!effects.length && links && !links.length) rows.push({ title:'改善了新问题上的表现', status:'未知', text:'暂无对照实验' })
   return rows
 }
 
-function Lineage({ ability, events, groups, effects, summary }: {
+function Lineage({ ability, events, groups, effects, summary, links }: {
   ability: Ability; events: AbilityStep[]; groups: UsageGroup[]; effects: AbilityStep[]; summary: string
+  links?: ResearchLink[]
 }) {
   const [records, setRecords] = useState<AbilityStep[]>()
   const { report, go } = useObserver()
@@ -177,12 +213,18 @@ function Lineage({ ability, events, groups, effects, summary }: {
       </button>
     })}
     <span className="lcol" style={{ left:6,top:end-22 }}>效果 · 只接受对照实验作为证据</span>
-    {effects.length ? <button className="ln eff" style={{ left:4,top:end,width:546,height:104 }}
+    {links?.length ? <button className="ln eff" style={{ left:4,top:end,width:546,height:104 }}
+      onClick={() => visit(links[0]).catch(report)} title={links[0].experiment_id + ' · ' + links[0].text}>
+      <span className="k"><Icon name="scale" size={12}/>{short(links[0].experiment_id)}
+        {' · '}{links[0].page === 'rounds' ? '跨轮评价' : '三版对照'}{links[0].at != null && ' · ' + stamp(links[0].at)}</span>
+      <b>{links[0].title}</b>
+      <span className="row"><Chip state={links[0].status} small/><span>{links[0].text}</span></span>
+    </button> : effects.length ? <button className="ln eff" style={{ left:4,top:end,width:546,height:104 }}
       onClick={() => open(effects)} title={effects[0].text}>
       <span className="k"><Icon name="scale" size={12}/>对照实验 · {stamp(effects[0].at)}</span>
       <b>{effects[0].text}</b><span className="row"><Chip state={effects[0].status || '未知'} small/></span>
     </button> : <div className="ln u" style={{ left:4,top:end,width:546,height:104 }}>
-      <span className="k"><Icon name="scale" size={12}/>对照实验</span><b>暂无对照实验</b>
+      <span className="k"><Icon name="scale" size={12}/>对照实验</span>{links && <b>暂无对照实验</b>}
       <span className="row"><Chip state="未知" small/></span>
     </div>}
     <div className="ln" style={{ left:574,top:end,height:104 }}>
@@ -200,6 +242,8 @@ export function Abilities() {
   const [picker,setPicker] = useState(false)
   const all = data?.abilities ?? []
   const ability = location.ability_id ? all.find(a => a.id === location.ability_id) : all[0]
+  const links = useResearchLinks()?.filter(l => l.ability_id && l.ability_id === ability?.id)
+    .sort((a,b) => Number(a.page === 'rounds') - Number(b.page === 'rounds'))
   const events = ability?.events.toSorted((a,b) => a.at-b.at) ?? []
   const registration = events.find(e => e.kind === 'proposal')
   const groups = usageGroups(events)
@@ -229,13 +273,13 @@ export function Abilities() {
         <Icon name="log" size={15}/>变更日志</button>}
     </div></div>
     {ability ? <div className="o5" key={ability.id}>
-      <Stages ability={ability} events={events}/>
+      <Stages ability={ability} events={events} links={links}/>
       <div className="o5-g">
         <Panel title="来源与传播" icon="lineage" extra={<small>每个节点都对应一条宿主记录或回执</small>}>
-          <Lineage ability={ability} events={events} groups={groups} effects={effects} summary={summary}/>
+          <Lineage ability={ability} events={events} groups={groups} effects={effects} summary={summary} links={links}/>
         </Panel>
         <Panel title="证据核对" icon="scale" extra={<small>结论与证据强度一一对应</small>}>
-          <Claims rows={evidence(ability,groups,effects)} empty="暂无证据"/>
+          <Claims rows={evidence(ability,groups,effects,links)} empty="暂无证据"/>
           <div className="rule"><b>判读规则</b>　消息发布只能证明分享，找到调用回执才能确认使用。是否带来改善，需要对照实验。</div>
         </Panel>
       </div>

@@ -22,6 +22,7 @@
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "dugite": "3.3.4",
     "electron": "45.6.1",
     "esbuild": "^0.27",
     "playwright-core": "^1.58",

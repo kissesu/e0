@@ -1,21 +1,34 @@
 use super::*;
 use crate::environment;
 
+// 成果索引允许更新状态，认定原件时只信创建回执中的编号、摘要和实际提交修订。
+pub(super) fn current_artifact(
+    db: &Connection,
+    project: &str,
+    group: &str,
+    key: &str,
+) -> Result<Option<Value>> {
+    Ok(query(db,"SELECT v.id,v.task_id,v.hash,v.path,v.name,v.status,json_extract(e.data,'$.sha256') expected
+        FROM artifacts v JOIN tasks t ON t.id=v.task_id AND t.project_id=v.project_id
+        JOIN projects p ON p.id=t.project_id AND p.goal_rev=t.goal_rev
+        JOIN events e ON e.task_id=t.id AND e.group_id=t.group_id AND e.project_id=p.id
+          AND e.kind='artifact.created' AND e.member_id=v.member_id AND json_extract(e.data,'$.artifact_id')=v.id
+        JOIN jobs j ON j.id=json_extract(e.data,'$.job_id') AND j.task_id=t.id AND j.member_id=e.member_id AND j.rev=t.rev
+        WHERE v.id=? AND p.id=? AND t.group_id=?
+          AND NOT EXISTS(SELECT 1 FROM artifacts newer WHERE newer.supersedes=v.id)",
+        params![key,project,group])?.pop())
+}
+
 fn artifact(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result<Value> {
-    let item=one(db,"SELECT v.id,v.task_id,v.hash,v.path,v.name,v.status FROM artifacts v JOIN tasks t ON t.id=v.task_id
-        JOIN projects p ON p.id=t.project_id WHERE v.id=? AND p.id=? AND t.group_id=? AND p.goal_rev=t.goal_rev
-          AND NOT EXISTS(SELECT 1 FROM artifacts newer WHERE newer.supersedes=v.id)
-          AND EXISTS(SELECT 1 FROM events e JOIN jobs j ON j.id=json_extract(e.data,'$.job_id')
-             WHERE e.kind='artifact.created' AND e.task_id=v.task_id AND json_extract(e.data,'$.artifact_id')=v.id AND j.rev=t.rev)",
-        params![key,a.project,a.group]).context("成果缺失、已有新版本或超出本群范围")?;
-    let file = Path::new(field(&item, "path"));
-    let dir = root.join("artifacts").join(key);
-    ensure!(
-        file.parent() == Some(dir.as_path())
-            && file.canonicalize()?.starts_with(&dir)
-            && environment::digest(file)? == item["hash"],
-        "成果内容与提交的版本不符"
-    );
+    let item = current_artifact(db, &a.project, &a.group, key)?
+        .context("成果缺失、已有新版本或超出本群范围")?;
+    ensure!(item["hash"] == item["expected"], "成果内容与提交的版本不符");
+    verification::archive_file(
+        root,
+        Path::new(field(&item, "path")),
+        key,
+        field(&item, "hash"),
+    )?;
     Ok(item)
 }
 

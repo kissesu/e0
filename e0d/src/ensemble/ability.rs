@@ -3,12 +3,14 @@ use super::*;
 use std::path::PathBuf;
 
 mod access;
+mod freeze;
 mod proof;
 mod revisions;
 mod tools;
 mod usage;
 
 pub use access::{ability_paths, bind_abilities};
+pub(crate) use freeze::freeze_abilities;
 pub use usage::ability_receipt;
 
 pub fn active_abilities(db: &Connection) -> Result<Vec<String>> {
@@ -25,7 +27,9 @@ pub(super) fn catalog() -> Vec<catalog::Operation> {
 
 pub(super) fn context(db: &Connection, a: &Actor) -> Result<&'static str> {
     let bound = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ability_bindings WHERE task_id=? AND ability_id<>'')",
+        // 对照实验中三组只见同一份工具定义，不能单独提示某组去查新增能力。
+        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='study_policy')
+            AND EXISTS(SELECT 1 FROM ability_bindings WHERE task_id=? AND ability_id<>'')",
         [&a.task],
         |r| r.get::<_, bool>(0),
     )?;

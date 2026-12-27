@@ -18,6 +18,7 @@ use std::{
 mod lifecycle;
 
 pub struct Runtime {
+    study: Option<crate::study::Isolation>,
     group_io: AtomicBool,
     draining: AtomicBool,
     pub store: Store,
@@ -67,6 +68,11 @@ impl Runtime {
         plan: PathBuf,
         confirmation: Option<(&Value, &Value)>,
     ) -> Result<Arc<Self>> {
+        let study = crate::study::Isolation::load(&store)?;
+        ensure!(
+            study.is_none() || plan.as_os_str().is_empty(),
+            "研究副本不接收原方案路径"
+        );
         native::recover(&store.root)?;
         environment::init(&environment::work(&store.root, "core"))?;
         // 接手时初始化也会追加配置记录。先将它与交接回执一起提交，再恢复中断工作。
@@ -75,9 +81,13 @@ impl Runtime {
             if let Some((manifest, evidence)) = confirmation {
                 crate::versions::confirm_in(db, &store, manifest, evidence)?;
             }
+            if let Some(scope) = &study {
+                scope.ready(db)?;
+            }
             Ok(())
         })?;
         let service = Arc::new(Self {
+            study,
             store,
             plan,
             stopping: Arc::new(AtomicBool::new(false)),
@@ -218,17 +228,17 @@ impl Runtime {
                 AND t.group_id=g.id AND m.status='active' AND g.status='active' AND t.rev=j.rev AND t.state IN('queued','running','waiting')",[job])?.pop() else{return Ok(None)};
             let member=field(&item,"member_id");
             let task=field(&item,"task_id");
+            if item["origin"]=="watch" && item["kind"]!="watch" {
+                // 升级前遗留的重判或重开也不能把一次关注提升为普通的可写会话。
+                control::invalidate_by(db,task,"关注依据已改变，按原委托重新核对","","host")?;
+                return Ok(None)
+            }
             let busy=running.values().any(|r|r.member==member);
             let independent=item["kind"]=="human"&&item["origin"]=="human"&&!running.values().any(|r|r.task==task);
             if busy&&!independent{return Ok(None)}
             // 同一任务中的工作只向已交接的成员派发，禁止与同一成员的旧修订争用私有状态。
             if item["project_state"]!="active" && !(item["project_state"]=="paused"&&independent){return Ok(None)}
-            let parallel:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM tasks t WHERE t.id<>?1 AND t.group_id=?2 AND t.worktree=''
-                AND t.cleaned=0 AND (t.state='running' OR (t.state IN ('done','stopped','failed','unknown') AND t.build<>'')))",
-                params![task,field(&item,"group_id")],|r|r.get(0))?;
-            if parallel && field(&item,"worktree").is_empty(){
-                db.execute("UPDATE tasks SET worktree=id WHERE id=? AND state='queued' AND origin!='timer' AND NOT EXISTS(SELECT 1 FROM attempts WHERE task_id=?)",params![task,task])?;
-            }
+            environment::isolate_parallel(db,task)?;
             ensemble::capture(db,&self.store.root,task)?;
             if item["kind"]=="watch"{
                 let allowed:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM follows f JOIN tasks t ON t.follow_id=f.id AND t.follow_rev=f.rev CROSS JOIN settings s WHERE t.id=? AND f.pending=t.id AND f.state='active' AND NOT s.follows_paused AND f.provider=s.provider)",[task],|r|r.get(0))?;
@@ -241,8 +251,12 @@ impl Runtime {
                     message(db,task,"","failure",reason,json!({}))?;
                     return Ok(None)
                 }
+                if !follow::current_snapshot(db,task)? {
+                    control::invalidate_by(db,task,"关注对象已变更，未提交旧内容","","host")?;
+                    return Ok(None)
+                }
             }
-            let mut claim=queue::claim(db,job,busy||item["kind"]=="watch"||item["project_state"]=="paused")?;
+            let mut claim=queue::claim(db,job,self.study.is_some()||busy||item["kind"]=="watch"||item["project_state"]=="paused")?;
             claim["role"]=item["role"].clone();
             claim["discussion"]=json!(item["project_state"]=="paused");
             if private_workspace(&claim) {
@@ -286,13 +300,7 @@ impl Runtime {
 
     fn poll(&self) -> Result<Vec<String>> {
         let at = now();
-        let runnable=self.store.read(|db|query(db,"SELECT j.id FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN members m ON m.id=j.member_id
-            JOIN groups g ON m.group_id=g.id LEFT JOIN projects p ON p.id=t.project_id
-            WHERE j.state='queued' AND t.state IN ('queued','waiting','running') AND j.rev=t.rev AND t.group_id=g.id AND g.status='active' AND m.status='active'
-            AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))
-            AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
-            AND (j.retry_at IS NULL OR j.retry_at<=?) AND NOT EXISTS(SELECT 1 FROM json_each(t.dependencies) d JOIN tasks dep ON dep.id=d.value WHERE dep.state<>'done')
-            ORDER BY (t.group_id='core' AND j.kind IN ('human','reconsider','delegate')) DESC,j.rowid",[at]))?;
+        let runnable = self.store.read(|db| queue::runnable(db, at))?;
         Ok(runnable.iter().map(|j| field(j, "id").to_owned()).collect())
     }
 
@@ -532,6 +540,12 @@ impl Runtime {
             );
         }
         let shared = lifecycle::materials(&self.store, j, &mut readable)?;
+        if kind == "verify" {
+            readable.extend(
+                self.store
+                    .read(|db| ensemble::archive_for_job(db, root, job))?,
+            );
+        }
         if j["discussion"] != true && kind != "watch" {
             readable.extend(
                 self.store
@@ -660,7 +674,7 @@ impl Runtime {
             }
         }
         let previous = session.as_ref().unwrap_or(&Value::Null);
-        let req = native::Request {
+        let mut req = native::Request {
             home,
             cwd: work,
             writable_roots: writable,
@@ -678,6 +692,9 @@ impl Runtime {
             ephemeral,
             compact: previous["compact"] == 1,
         };
+        if let Some(scope) = &self.study {
+            scope.secure(&mut req, provider)?;
+        }
         // 原生增量可能恰在凭据中间断开，先拼出完整段落再脱敏。尾段随提交后的正式答复送达。
         let mut line = String::new();
         let emit = |mut data: Value| {
@@ -703,6 +720,7 @@ impl Runtime {
         let call = |call_id: &str, name: &str, args: Value| {
             let answer = self.store.write(|db| {
                 ensure!(queue::current(db, job, attempt)?, "任务依据已变更");
+                ensure!(self.study.is_none()||name!="e0_watch_create","试验范围不含持续读取外部文件");
                 ensure!(!cancel.load(Ordering::Acquire), "回合已收到中断");
                 if j["discussion"] == true || kind == "watch" {
                     ensure!(
@@ -720,7 +738,7 @@ impl Runtime {
             Ok(answer)
         };
         let outcome = match provider {
-            "codex" => native::run(req, cancel.clone(), emit, call)?,
+            "codex" => native::run_mode(req, cancel.clone(), emit, call, self.study.is_some())?,
             "claude" => crate::claude::run(req, cancel.clone(), emit, call)?,
             _ => anyhow::bail!("宿主不可用"),
         };
@@ -768,6 +786,7 @@ impl Runtime {
             if !current {data["late"]=json!(true);}
             match kind.as_str(){
                 "identity"=>{
+                    if let Some(scope)=&self.study{scope.check_identity(db,required(&data,"identity")?)?;}
                     db.execute("UPDATE attempts SET identity=? WHERE id=?",params![field(&data,"identity"),attempt])?;
                 }
                 "session"=>{
@@ -843,6 +862,10 @@ impl Runtime {
             let task=field(&j,"id");
             let member=field(&j,"member_id");
             ensure!(j["goal_rev"]==j["current_rev"]&&j["project_state"]!="terminated","交付依据已失效");
+            if j["origin"]=="watch" && j["kind"]!="watch" {
+                control::invalidate_by(db,task,"关注依据已改变，未交付旧结果","","host")?;
+                return Ok(())
+            }
             let valid=j["kind"]!="watch"||follow::settle(db,task)?;
             let human=if valid{ensemble::finish(db,&self.store.root,job,text)?}else{false};
             if j["kind"]=="reconsider"{

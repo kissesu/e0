@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::OnceLock,
@@ -43,6 +44,26 @@ fn tree(root: &Path) -> Result<String> {
     visit(root, root, &mut entries)?;
     entries.sort_unstable();
     Ok(sha(serde_json::to_vec(&entries)?))
+}
+
+fn check_git(file: &Path, manifest: &Value) -> Result<()> {
+    // 已安装的早期版本没有随包 Git，仍允许核对它并执行恢复。
+    if manifest.get("git_hash").is_none() && manifest.get("git_version").is_none() {
+        ensure!(!file.try_exists()?, "同包 Git 缺少版本登记");
+        return Ok(());
+    }
+    let hash = required(manifest, "git_hash")?;
+    let version = required(manifest, "git_version")?;
+    let info = file.symlink_metadata().context("缺少同包 Git")?;
+    ensure!(
+        info.is_file() && info.permissions().mode() & 0o111 != 0 && file.canonicalize()? == file,
+        "同包 Git 不是可执行的独立文件"
+    );
+    ensure!(
+        !version.contains(char::is_whitespace) && sha(fs::read(file)?) == hash,
+        "同包 Git 版本或摘要与登记不符"
+    );
+    Ok(())
 }
 
 fn contents(app: &Path) -> Result<Value> {
@@ -88,6 +109,7 @@ fn contents(app: &Path) -> Result<Value> {
             && manifest["bridge_hash"] == tree(&dir.join("runtime"))?,
         "程序、桌面或桥接内容与版本登记不符"
     );
+    check_git(&dir.join("runtime/git/bin/git"), &manifest)?;
     Ok(manifest)
 }
 
@@ -137,10 +159,52 @@ pub fn manifest() -> Result<Value> {
             v["build"] == build() && v["protocol"] == 1 && v["data_format"] == 1,
             "当前程序与登记的构建或格式不符"
         );
+        ensure!(
+            v["git_hash"].as_str() == option_env!("E0_GIT_SHA256"),
+            "当前程序未绑定登记的 Git"
+        );
         v
     } else {
         json!({"build":build(),"version":env!("CARGO_PKG_VERSION"),"protocol":1,"data_format":1,
             "commit":"","tree":"","source_hash":"","lock_hash":"","desktop_hash":"","main_hash":"","bridge_hash":""})
     };
     Ok(LOADED.get_or_init(|| value).clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_entry_requires_complete_metadata_digest_and_executable_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let missing = dir.path().join("missing");
+        check_git(&missing, &json!({}))?;
+        let git = Path::new("/usr/bin/git").canonicalize()?;
+        let hash = sha(fs::read(&git)?);
+        let meta = json!({"git_version":"2.56.1","git_hash":hash});
+        check_git(&git, &meta)?;
+        assert!(check_git(&missing, &meta).is_err());
+        for bad in [
+            json!({}),
+            json!({"git_version":"2.56.1"}),
+            json!({"git_hash":hash}),
+            json!({"git_version":null,"git_hash":hash}),
+            json!({"git_version":"2.56.1","git_hash":sha("其他内容")}),
+        ] {
+            assert!(check_git(&git, &bad).is_err());
+        }
+        let ordinary = tempfile::NamedTempFile::new_in(dir.path())?;
+        assert!(
+            check_git(
+                ordinary.path(),
+                &json!({"git_version":"2.56.1","git_hash":sha("")})
+            )
+            .is_err()
+        );
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&git, &link)?;
+        assert!(check_git(&link, &meta).is_err());
+        Ok(())
+    }
 }

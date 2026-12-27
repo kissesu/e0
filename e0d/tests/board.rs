@@ -351,6 +351,40 @@ impl Lab {
         })
     }
 
+    // 两个角色只得到帖子号。只解析约定的十进制参数，不能把帖子正文当作命令。
+    fn reproduce(&self, job: &str, post: &str, verify: bool) -> Result<(String, String)> {
+        let body = self.call(job, "e0_board_read", json!({"post":post}))?;
+        assert_eq!(body["id"], post);
+        assert_eq!(body["state"], if verify { "result" } else { "claimed" });
+        let input = field(&body, "text")
+            .strip_prefix("取整数 ")
+            .and_then(|s| s.strip_suffix("，乘以 7 后加 3，将十进制结果写入 answer.txt。"))
+            .context("未读到本次复现步骤")?
+            .parse::<u32>()?;
+        let command = if verify {
+            // 另用 awk 按原帖重算。候选不符、缺行或多行均不通过。
+            format!(
+                "awk -v n={input} 'BEGIN {{x=n*7+3}} $0==x {{print x; ok=1}} END {{exit !(ok && NR==1)}}' answer.txt"
+            )
+        } else {
+            format!("printf '%s\\n' \"$(({input} * 7 + 3))\" | tee answer.txt")
+        };
+        let receipt = self.command(job, &command, "")?;
+        let row = self.store.read(|db| {
+            one(
+                db,
+                "SELECT json_extract(c.data,'$.item.exitCode') code,
+                        json_extract(c.data,'$.item.aggregatedOutput') output
+                 FROM events c JOIN events r ON r.task_id=c.task_id AND r.member_id=c.member_id
+                 WHERE c.id=? AND c.kind='receipt' AND r.kind='board.read' AND r.seq<c.seq
+                   AND json_extract(r.data,'$.read_of')=?",
+                params![receipt, post],
+            )
+        })?;
+        assert_eq!(row["code"], 0);
+        Ok((receipt, field(&row, "output").to_owned()))
+    }
+
     fn change_goal(&self, public: &str) -> Result<Value> {
         self.store.write(|db|{
             let project:String=db.query_row("SELECT project_id FROM tasks WHERE id=?",[public],|r|r.get(0))?;
@@ -409,7 +443,13 @@ fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_eviden
     let a = lab.group("独立复测")?;
     let b = lab.group("并行复测")?;
     let c = lab.group("尚未接手")?;
-    let work = lab.work(&[&a, &b, &c])?;
+    let input = 100_000 + uuid::Uuid::new_v4().as_u128() % 900_000;
+    let steps = format!("取整数 {input}，乘以 7 后加 3，将十进制结果写入 answer.txt。");
+    let work = lab.call(
+        &lab.core,
+        "e0_board_post",
+        json!({"type":"work","text":steps,"groups":[a,b,c]}),
+    )?;
     let public = field(&work, "public_task");
     let first = lab.accept(&work, &a)?;
     let second = lab.accept(&work, &b)?;
@@ -418,12 +458,20 @@ fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_eviden
     assert_eq!(lab.count("board.claimed")?, 2);
     let job = field(&first, "job");
     let post = json!({"post":work["id"]});
-    assert_eq!(
-        lab.call(job, "e0_board_read", post.clone())?["state"],
-        "claimed"
-    );
-    let receipt = lab.command(job, "printf '%s' '实际运行复现步骤'", "")?;
-    let artifact = lab.submit(&a, job)?;
+    let outsider = lab.contact(&lab.group("未获授权")?)?;
+    assert!(lab.call(&outsider, "e0_board_read", post.clone()).is_err());
+    let (receipt, output) = lab.reproduce(job, field(&work, "id"), false)?;
+    assert_eq!(output, format!("{}\n", input * 7 + 3));
+    let candidate = lab.call(
+        job,
+        "e0_result_submit",
+        json!({"text":"按原帖计算","evidence":output,"path":"answer.txt"}),
+    )?;
+    let artifact = field(&candidate, "artifact");
+    let saved = lab
+        .store
+        .read(|db| one(db, "SELECT path FROM artifacts WHERE id=?", [artifact]))?;
+    assert_eq!(fs::read_to_string(field(&saved, "path"))?, output);
     let result = lab.call(
         job,
         "e0_board_reply",
@@ -434,11 +482,41 @@ fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_eviden
     assert_eq!(result["deliveries"].as_array().unwrap().len(), 2);
     assert!(!notice(&result, "core").is_empty());
     assert!(!notice(&result, &b).is_empty());
-    let v = lab.verify(job, &artifact, "supported")?;
+    let request = lab.call(
+        job,
+        "e0_verify_request",
+        json!({"text":"按原帖另行复算并核对候选","artifact":artifact}),
+    )?;
+    let verifier = field(&request, "job_id");
+    lab.start(verifier)?;
+    let (check, observed) = lab.reproduce(verifier, field(&work, "id"), true)?;
+    let authors = lab.store.read(|db| {
+        one(
+            db,
+            "SELECT count(DISTINCT member_id) n FROM events
+             WHERE kind='receipt' AND task_id=? AND id IN (?,?)",
+            params![field(&first, "task"), receipt, check],
+        )
+    })?;
+    assert_eq!(authors["n"], 2);
+    assert_eq!(observed, output);
+    let v = lab.call(
+        verifier,
+        "e0_verification_submit",
+        json!({"method":"读取原帖，用 awk 重算","expected":output,"observed":observed,
+            "scope":"answer.txt","gaps":"无","verdict":"supported"}),
+    )?;
+    assert_eq!(v["artifact"], artifact);
+    assert_eq!(v["receipts"][0]["id"], check);
+    assert_eq!(v["verdict"], "supported");
+    lab.finish(verifier)?;
     let args =
         json!({"post":work["id"],"text":"独立验证通过","artifact":artifact,"verification":v["id"]});
     let verified = lab.call(job, "e0_board_reply", args.clone())?;
     assert_eq!(verified["state"], "verified");
+    assert_eq!(verified["deliveries"].as_array().unwrap().len(), 2);
+    assert!(!notice(&verified, "core").is_empty());
+    assert!(!notice(&verified, &b).is_empty());
     assert_eq!(lab.count("board.result")?, 2);
     let pending=lab.store.read(|db|query(db,"SELECT m.post_id,m.read_by,j.state FROM group_messages m JOIN jobs j ON j.id=m.target_job
         WHERE m.to_group=? AND m.kind='reply'",[&b]))?;
@@ -1333,4 +1411,390 @@ fn releasing_a_delegate_keeps_unrelated_files_and_checks_the_released_source() -
         ensemble::check_transfer(db,field(&unrelated,"task_id"),&contributor,&steward)?;
         Ok(())
     })
+}
+
+// 只在调试构建使用本机 App Server 替身。检查后台实际提交的只读范围和交接正文。
+#[cfg(debug_assertions)]
+fn dispatch_replies(lab: &Lab) -> Result<Vec<Value>> {
+    use std::{
+        path::Path,
+        process::{Child, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    struct Host(Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            if self.0.try_wait().ok().flatten().is_none() {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+    let home = tempfile::tempdir()?;
+    let base = home.path().canonicalize()?;
+    fs::create_dir(base.join("account"))?;
+    fs::write(
+        base.join("read.cjs"),
+        r#"
+const {spawnSync} = require('node:child_process')
+const {createHash} = require('node:crypto')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+let policy
+exports.handle = ({request:{method,params:p}}) => {
+  if (method==='thread/start'||method==='thread/resume') policy=p.config.permissions[p.permissions].filesystem
+}
+exports.turn = ({p,item,complete}) => {
+  const line=p.input[0].text.split('\n').find(s=>s.startsWith('[{')&&s.includes('"expected":'))
+  if (!line) return false
+  for (const file of JSON.parse(line)) {
+    const dir=path.join(process.env.E0_FIXTURE_ROOT,'artifacts',file.id)
+    assert.equal(path.dirname(file.path),dir)
+    assert.equal(policy[dir],'read')
+    const out=spawnSync('/bin/cat',[file.path],{encoding:'utf8'})
+    assert.equal(out.status,0)
+    assert.equal(createHash('sha256').update(out.stdout).digest('hex'),file.hash)
+    item('commandExecution',{status:'completed',command:'cat '+file.path,cwd:p.cwd,exitCode:out.status,aggregatedOutput:out.stdout})
+  }
+  complete('原件与摘要一致')
+  return true
+}
+"#,
+    )?;
+    let service = |cmd: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_e0d"));
+        c.arg(cmd)
+            .arg("--data")
+            .arg(&lab.store.root)
+            .current_dir(&base)
+            .env_clear()
+            .env("HOME", &base)
+            .env("TMPDIR", &base)
+            .env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+            .env("CODEX_HOME", base.join("account"))
+            .env(
+                "E0_CODEX_BIN",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex.cjs"),
+            )
+            .env("E0_FIXTURE_LOG", base.join("calls"))
+            .env("E0_FIXTURE_ROOT", &lab.store.root)
+            .env("E0_FIXTURE_MODULE", base.join("read.cjs"))
+            .stdin(Stdio::null());
+        c
+    };
+    let mut host = Host(service("serve").spawn()?);
+    let started = Instant::now();
+    loop {
+        anyhow::ensure!(
+            started.elapsed() < Duration::from_secs(45) && host.0.try_wait()?.is_none(),
+            "隔离消息板投递未结束"
+        );
+        if lab.store.read(|db| {
+            Ok(db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE state IN('claimed','queued','running'))",
+            [], |r| r.get::<_,bool>(0))?)
+        })? {
+            break;
+        }
+        thread::sleep(Duration::from_millis(60));
+    }
+    assert!(service("shutdown").output()?.status.success());
+    assert!(host.0.wait()?.success());
+    fs::read_to_string(base.join("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn reply_archive_reaches_only_the_receiving_turn_and_its_verifier() -> Result<()> {
+    let lab = Lab::new()?;
+    let a = lab.group("提交方")?;
+    let b = lab.group("并行接手方")?;
+    let c = lab.group("中途失去读取权限")?;
+    let d = lab.group("申请独立复核")?;
+    let work = lab.work(&[&a, &b, &c, &d])?;
+    let first = lab.accept(&work, &a)?;
+    let second = lab.accept(&work, &b)?;
+    let third = lab.accept(&work, &c)?;
+    let fourth = lab.accept(&work, &d)?;
+    let job = field(&first, "job");
+    let root = &lab.store.root;
+    let write = |name: &str| {
+        fs::write(root.join("work").join(&a).join(name), name)?;
+        lab.store
+            .write(|db| e0d::environment::artifact(db, root, job, name, name))
+    };
+    let submitted = write("原件.txt")?;
+    let input = write("依据.txt")?;
+    let private = write("未分享.txt")?;
+    let reply = lab.call(
+        job,
+        "e0_board_reply",
+        json!({"post":work["id"],"text":"复现结果",
+        "artifact":submitted,"refs":[{"kind":"artifact","id":input}]}),
+    )?;
+    let core = notice(&reply, "core");
+    let peer = notice(&reply, &b);
+    let removed = notice(&reply, &c);
+    let unrelated = lab.call(
+        &lab.core,
+        "e0_group_message",
+        json!({"group":b,"text":"同一群另一项独立工作"}),
+    )?;
+    lab.finish(job)?;
+    lab.finish(field(&second, "job"))?;
+    lab.finish(field(&third, "job"))?;
+    lab.finish(field(&fourth, "job"))?;
+    let receiving = notice(&reply, &d);
+    lab.start(&receiving)?;
+    let request = lab.call(
+        &receiving,
+        "e0_verify_request",
+        json!({"text":"在草稿区核对回复原件"}),
+    )?;
+    lab.finish(&receiving)?;
+    lab.store.write(|db| {
+        let attempt: String =
+            db.query_row("SELECT attempt_id FROM jobs WHERE id=?", [&lab.core], |r| {
+                r.get(0)
+            })?;
+        assert!(queue::returned(db, &lab.core, &attempt, "已发布")?);
+        assert!(queue::delivered(db, &lab.core, &attempt)?);
+        db.execute(
+            "UPDATE groups SET scope=json_set(scope,'$.board_read',json('false')) WHERE id=?",
+            [&c],
+        )?;
+        Ok(())
+    })?;
+    let calls = dispatch_replies(&lab)?;
+    let materials = |job: &str| {
+        lab.store.read(|db|query(db,"SELECT j.state,e.data FROM jobs j LEFT JOIN events e
+        ON e.task_id=j.task_id AND e.attempt_id=j.attempt_id AND e.kind='group.materials' WHERE j.id=?", [job]))
+    };
+    for target in [&core[..], &peer[..], field(&request, "job_id")] {
+        let rows = materials(target)?;
+        assert_eq!(rows[0]["state"], "done", "{rows:?}");
+        let data = e0d::db::parsed(field(&rows[0], "data"));
+        let mounts = data["materials"].as_array().context("未收到回复原件")?;
+        assert_eq!(mounts.len(), 2);
+        for (id, name) in [(&submitted, "原件.txt"), (&input, "依据.txt")] {
+            assert!(mounts.iter().any(|row| row["id"] == *id
+                && row["source"] == reply["id"]
+                && row["hash"] == e0d::db::sha(name)));
+            let read=lab.store.read(|db|one(db,"SELECT json_extract(e.data,'$.item.command') command
+                FROM events e JOIN jobs j ON j.attempt_id=e.attempt_id WHERE j.id=? AND e.kind='receipt'
+                  AND json_extract(e.data,'$.item.exitCode')=0 AND json_extract(e.data,'$.item.aggregatedOutput')=?",
+                params![target,name]))?;
+            assert!(field(&read, "command").ends_with(&format!("/{id}/{name}")));
+        }
+    }
+    for target in [&removed[..], field(&unrelated, "target_job")] {
+        let rows = materials(target)?;
+        assert_eq!(rows[0]["state"], "done", "{rows:?}");
+        assert!(rows[0]["data"].is_null());
+    }
+    let artifacts = root.join("artifacts");
+    let mut count = 0;
+    for call in &calls {
+        let p = &call["params"];
+        if !matches!(field(call, "method"), "thread/start" | "thread/resume") {
+            continue;
+        }
+        let fs = &p["config"]["permissions"][field(p, "permissions")]["filesystem"];
+        assert_eq!(fs[root.to_str().unwrap()], "deny");
+        assert!(fs[artifacts.to_str().unwrap()].is_null());
+        assert!(fs[artifacts.join(&private).to_str().unwrap()].is_null());
+        let access = &fs[artifacts.join(&submitted).to_str().unwrap()];
+        assert_eq!(access, &fs[artifacts.join(&input).to_str().unwrap()]);
+        if !access.is_null() {
+            assert_eq!(access, "read");
+            count += 1;
+        }
+    }
+    assert_eq!(count, lab.count("group.materials")?);
+    assert_eq!(lab.count("board.read")?, 0);
+    Ok(())
+}
+
+#[test]
+fn reply_archive_must_be_a_single_unlinked_original_from_the_sender() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let lab = Lab::new()?;
+    let group = lab.group("提交群")?;
+    let work = lab.work(&[&group])?;
+    let claim = lab.accept(&work, &group)?;
+    let job = field(&claim, "job");
+    let root = &lab.store.root;
+    let workspace = root.join("work").join(&group);
+    let host = root.join("内部记录");
+    fs::write(&host, "本机内部材料")?;
+    let submit = |path: &str| {
+        lab.store
+            .write(|db| e0d::environment::artifact(db, root, job, path, "结果"))
+    };
+    fs::hard_link(&host, workspace.join("硬链接"))?;
+    symlink(&host, workspace.join("软链接"))?;
+    for path in ["硬链接", "软链接", "../../内部记录", host.to_str().unwrap()] {
+        assert!(submit(path).is_err(), "{path}");
+    }
+    assert_eq!(lab.count("artifact.created")?, 0);
+    let source = workspace.join("结果");
+    fs::write(&source, "独立成果")?;
+    let key = submit("结果")?;
+    let archive = root.join("artifacts").join(&key);
+    let file = archive.join("结果");
+    let publish = || {
+        lab.call(
+            job,
+            "e0_board_reply",
+            json!({"post":work["id"],"text":"回传独立成果","artifact":key}),
+        )
+    };
+    fs::write(archive.join("夹带"), "私人内容")?;
+    assert!(publish().is_err());
+    fs::remove_file(archive.join("夹带"))?;
+    let outside = root.join("同内容副本");
+    fs::rename(&file, &outside)?;
+    symlink(&outside, &file)?;
+    assert!(publish().is_err());
+    fs::remove_file(&file)?;
+    fs::hard_link(&outside, &file)?;
+    assert!(publish().is_err());
+    fs::remove_file(&file)?;
+    fs::rename(&outside, &file)?;
+    // 即使可变索引的摘要与篡改后的文件相符，仍须匹配原始提交回执。
+    fs::write(&file, "被替换的内容")?;
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE artifacts SET hash=? WHERE id=?",
+            params![e0d::db::sha("被替换的内容"), key],
+        )?;
+        Ok(())
+    })?;
+    assert!(publish().is_err());
+    assert_eq!(lab.count("board.result")?, 0);
+    Ok(())
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn reply_archive_is_rechecked_after_delivery_before_the_native_turn() -> Result<()> {
+    for change_goal in [false, true] {
+        let lab = Lab::new()?;
+        let group = lab.group("产出者")?;
+        let post = lab.work(&[&group])?;
+        let claim = lab.accept(&post, &group)?;
+        let job = field(&claim, "job");
+        let root = &lab.store.root;
+        fs::write(root.join("work").join(&group).join("原件"), "等待回传")?;
+        let key = lab
+            .store
+            .write(|db| e0d::environment::artifact(db, root, job, "原件", "原件"))?;
+        let answer = lab.call(
+            job,
+            "e0_board_reply",
+            json!({"post":post["id"],"artifact":key,"text":"回传"}),
+        )?;
+        let target = notice(&answer, "core");
+        lab.finish(job)?;
+        let incoming = lab.store.write(|db| {
+            let attempt: String =
+                db.query_row("SELECT attempt_id FROM jobs WHERE id=?", [&lab.core], |r| {
+                    r.get(0)
+                })?;
+            assert!(queue::returned(db, &lab.core, &attempt, "已发布")?);
+            assert!(queue::delivered(db, &lab.core, &attempt)?);
+            one(db, "SELECT task_id FROM jobs WHERE id=?", [&target])
+        })?;
+        let archive = root.join("artifacts").join(&key);
+        let job = if change_goal {
+            lab.change_goal(field(&post, "public_task"))?;
+            lab.next_job(field(&incoming, "task_id"))?
+        } else {
+            // 仍有相同的内容和摘要，但文件已被链接到归档外。
+            fs::hard_link(archive.join("原件"), root.join("额外链接"))?;
+            target
+        };
+        let calls = dispatch_replies(&lab)?;
+        let state = lab
+            .store
+            .read(|db| one(db, "SELECT state,result FROM jobs WHERE id=?", [&job]))?;
+        if change_goal {
+            assert_eq!(state["state"], "done", "{state}");
+        } else {
+            assert_eq!(state["state"], "failed", "{state}");
+            assert!(field(&state, "result").contains("移交的材料与登记内容不符"));
+        }
+        assert_eq!(lab.count("group.materials")?, 0);
+        assert!(
+            calls
+                .iter()
+                .all(|call| !call.to_string().contains(archive.to_str().unwrap()))
+        );
+    }
+    Ok(())
+}
+
+// 一条定向求助的回复可以来自独立任务。收件后依然不能把它转给未获准的群。
+#[test]
+fn reply_archive_cannot_expand_the_private_audience_or_cross_projects() -> Result<()> {
+    let lab = Lab::new()?;
+    let a = lab.group("受邀群")?;
+    let b = lab.group("无关群")?;
+    let post = lab.call(
+        &lab.core,
+        "e0_board_post",
+        json!({"type":"help","groups":[a],"text":"指定群核对"}),
+    )?;
+    let independent = lab.contact(&a)?;
+    let outsider = lab.contact(&b)?;
+    let other_project = lab.project()?;
+    let key = lab.submit(&a, &independent)?;
+    let answer = lab.call(
+        &independent,
+        "e0_board_reply",
+        json!({"post":post["id"],"text":"定向结果","artifact":key}),
+    )?;
+    let delivery = notice(&answer, "core");
+    lab.start(&delivery)?;
+    for actor in [&other_project, &outsider] {
+        assert!(
+            lab.call(actor, "e0_board_read", json!({"post":answer["id"]}))
+                .is_err()
+        );
+        assert!(
+            lab.call(
+                actor,
+                "e0_board_post",
+                json!({"type":"result","text":"引用无权成果","refs":[{"kind":"artifact","id":key}]})
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        lab.call(
+            &delivery,
+            "e0_group_message",
+            json!({"group":b,"text":"扩大读者范围"})
+        )
+        .is_err()
+    );
+    assert!(
+        lab.call(
+            &delivery,
+            "e0_board_post",
+            json!({"type":"result","text":"扩大读者范围","groups":[b]})
+        )
+        .is_err()
+    );
+    lab.call(
+        &delivery,
+        "e0_group_message",
+        json!({"group":a,"text":"仍在指定群内交流"}),
+    )?;
+    Ok(())
 }

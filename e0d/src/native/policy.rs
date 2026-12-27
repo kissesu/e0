@@ -26,7 +26,7 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 }
 
 impl Policy {
-    pub fn new(req: &Request) -> Result<Self> {
+    pub fn new(req: &Request, isolated: bool) -> Result<Self> {
         let cwd = absolute(&req.cwd)?;
         let home = absolute(&req.home)?;
         ensure!(cwd.is_dir(), "工作环境不存在");
@@ -69,7 +69,7 @@ impl Policy {
             );
             fs[name] = json!("deny");
         }
-        for source in &sources {
+        for source in sources.iter().filter(|_| !isolated) {
             for name in home::TOOLS.iter().copied().chain(["commands", "bin"]) {
                 let asset = source.join(name);
                 if asset.try_exists()? && !asset.is_symlink() {
@@ -108,6 +108,19 @@ impl Policy {
             network: req.network,
             profile: json!({"filesystem":fs,"network":{"enabled":req.network}}),
         })
+    }
+
+    pub fn evidence(&self, req: &Request) -> Value {
+        let digest = |paths: &[PathBuf]| {
+            paths
+                .iter()
+                .map(|p| crate::db::sha(p.as_os_str().as_encoded_bytes()))
+                .collect::<Vec<_>>()
+        };
+        json!({"kind":"study.permission","profile":self.id,"profile_hash":crate::db::sha(self.profile.to_string()),
+            "cwd":self.cwd,"readable_hashes":digest(&req.readable_roots),"protected_hashes":digest(&req.deny_roots),
+            "writable":self.roots,"network":self.network,"overage":req.allow_overage,
+            "ephemeral":req.ephemeral,"approval":"never","user_config":false})
     }
 
     pub fn thread_params(&self, request: &Request, model: &str, effort: &str) -> Result<Value> {

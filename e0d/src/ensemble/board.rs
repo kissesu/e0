@@ -11,6 +11,8 @@ mod memory;
 mod posts;
 mod tools;
 
+pub(crate) use inbox::reply_materials;
+
 pub(super) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("board.sql"))?;
     Ok(())

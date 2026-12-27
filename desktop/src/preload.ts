@@ -13,6 +13,7 @@ listen<Navigate>('workspace:navigate', to => {
   else pending = to
 })
 const api: WorkspaceAPI = {
+  openResearch: (to = {}) => ipcRenderer.invoke('workspace:openResearch',to),
   openMonitor: (to = {}) => ipcRenderer.invoke('workspace:openMonitor',to),
   read: p => ipcRenderer.invoke('workspace:read',p),
   subscribe: fn => listen('workspace:event',fn),

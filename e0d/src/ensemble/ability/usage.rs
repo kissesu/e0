@@ -1,6 +1,6 @@
 use super::*;
 
-fn summary(row: &Value) -> Value {
+pub(super) fn summary(row: &Value) -> Value {
     let details = &row["details"];
     json!({"id":row["id"],"family":row["family"],"name":row["name"],"rev":row["rev"],"kind":details["kind"],
         "input":details["input"],"output":details["output"],"runner":details["runner"],"requirements":details["requirements"],

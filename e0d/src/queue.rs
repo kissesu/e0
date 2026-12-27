@@ -4,6 +4,28 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+// 调度和实验完成判断使用同一套领取条件，避免将失联回合的排队检查误判为在途。
+pub(crate) fn runnable(db: &Connection, at: i64) -> Result<Vec<Value>> {
+    query(db,"SELECT j.id FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN members m ON m.id=j.member_id
+            JOIN groups g ON m.group_id=g.id LEFT JOIN projects p ON p.id=t.project_id
+            WHERE j.state='queued' AND t.state IN ('queued','waiting','running') AND j.rev=t.rev AND t.group_id=g.id AND g.status='active' AND m.status='active'
+            AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))
+            AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
+            AND (j.retry_at IS NULL OR j.retry_at<=?) AND NOT EXISTS(SELECT 1 FROM json_each(t.dependencies) d JOIN tasks dep ON dep.id=d.value WHERE dep.state<>'done')
+            ORDER BY (t.group_id='core' AND j.kind IN ('human','reconsider','delegate')) DESC,j.rowid",[at])
+}
+
+pub(crate) fn progress(db: &Connection) -> Result<Value> {
+    let busy: i64 = db.query_row(
+        "SELECT count(*) FROM jobs WHERE state IN ('claimed','running')",
+        [],
+        |r| r.get(0),
+    )?;
+    let ready = runnable(db, now())?.len();
+    let deferred = runnable(db, i64::MAX)?.len().saturating_sub(ready);
+    Ok(json!({"busy":busy,"ready":ready,"deferred":deferred}))
+}
+
 pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
     let row=one(db,"SELECT j.*,t.project_id,t.group_id,t.snapshot,t.provider,t.title,t.source,t.origin,t.worktree,t.flow_id,t.rev task_rev
         FROM jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN projects p ON p.id=t.project_id
@@ -121,6 +143,71 @@ pub fn delivered(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
     Ok(true)
 }
 
+// 成员永久停用后不再有领取机会。已发出的尝试等原生回执或恢复对账，已收到的答复只归档。
+pub(crate) fn retire_member(db: &Connection, member: &str) -> Result<()> {
+    let pending = query(
+        db,
+        "SELECT j.id,j.task_id,j.rev,j.attempt_id,a.state AS attempt_state FROM jobs j JOIN members m ON m.id=j.member_id
+         LEFT JOIN attempts a ON a.id=j.attempt_id
+         WHERE m.status='disabled' AND m.id=? AND (j.state IN ('queued','waiting')
+            OR (j.state IN ('running','claimed') AND a.state='answered'))",
+        [member],
+    )?;
+    let mut tasks = std::collections::BTreeSet::new();
+    for row in &pending {
+        let task = field(row, "task_id");
+        let received = row["attempt_state"] == "answered";
+        let reason = if received {
+            "成员已停用，收到的答复只保留为记录。"
+        } else {
+            "接手成员已停用，未派发这项工作。"
+        };
+        db.execute(
+            "UPDATE jobs SET state='failed',result=?,retry_at=NULL WHERE id=?",
+            params![reason, field(row, "id")],
+        )?;
+        event(
+            db,
+            if received {
+                "turn.late"
+            } else {
+                "job.unassigned"
+            },
+            task,
+            member,
+            json!({"job_id":row["id"],"attempt_id":row["attempt_id"],"rev":row["rev"],"reason":reason}),
+        )?;
+        if tasks.insert(task) && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND rev=?2 AND state IN ('running','waiting','queued')
+              AND NOT EXISTS(SELECT 1 FROM messages WHERE task_id=?1 AND kind='failure' AND text=?3))",
+            params![task,row["rev"].as_i64(),reason], |r|r.get::<_,bool>(0))? {
+            message(db,task,"","failure",reason,json!({}))?;
+        }
+    }
+    for task in tasks {
+        settle_blocked(db, task)?;
+    }
+    Ok(())
+}
+
+fn stop_pending_after_loss(db: &Connection, task: &str) -> Result<()> {
+    let count = db.execute(
+        "UPDATE jobs SET state='stopped',retry_at=NULL WHERE task_id=?1
+          AND rev=(SELECT rev FROM tasks WHERE id=?1) AND state IN ('queued','waiting')",
+        [task],
+    )?;
+    if count > 0 {
+        event(
+            db,
+            "job.withdrawn",
+            task,
+            "host",
+            json!({"count":count,"reason":"同一修订有已发出的回合失联，未派发的工作不再运行"}),
+        )?;
+    }
+    Ok(())
+}
+
 // 每个发出的回合各自对账。等同一修订的最后一个在途回合落盘，再决定任务的整体状态。
 pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
     let status = one(
@@ -139,6 +226,7 @@ pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
         return Ok(true);
     }
     if let Some(reason) = status["lost"].as_str() {
+        stop_pending_after_loss(db, task)?;
         if db.execute("UPDATE tasks SET state='unknown',progress=?,updated_at=? WHERE id=? AND state='running'",params![reason,now(),task])?==1{
             crate::follow::fail(db,task,reason)?;
             message(db,task,"","failure",reason,json!({}))?;
@@ -152,12 +240,12 @@ pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
         db.execute("UPDATE tasks SET state='waiting',progress=(SELECT result FROM jobs WHERE task_id=?1 AND state='queued' AND retry_at=?2 ORDER BY rowid LIMIT 1),resume_at=?2,updated_at=?3 WHERE id=?1 AND state='running'",params![task,retry_at,now()])?;
         return Ok(true);
     }
-    if let Some(reason) = status["error"].as_str() {
-        db.execute("UPDATE tasks SET state='failed',progress=?,updated_at=? WHERE id=? AND state='running'",params![reason,now(),task])?;
-        return Ok(true);
-    }
     if status["awaiting_group"] != 0 {
         db.execute("UPDATE tasks SET state='waiting',progress='等待委派结果',updated_at=? WHERE id=? AND state='running'",params![now(),task])?;
+        return Ok(true);
+    }
+    if let Some(reason) = status["error"].as_str() {
+        db.execute("UPDATE tasks SET state='failed',progress=?,updated_at=?,resume_at=NULL WHERE id=? AND state IN ('running','waiting','queued')",params![reason,now(),task])?;
         return Ok(true);
     }
     Ok(false)
@@ -229,6 +317,28 @@ pub fn recover(db: &Connection) -> Result<Vec<Value>> {
         [],
     )? {
         settle_blocked(db, field(&task, "id"))?;
+    }
+    // 回收已经在旧版本中停在终态的残留队列，包括已开始释放的临时群。
+    for task in query(
+        db,
+        "SELECT DISTINCT t.id FROM tasks t JOIN jobs j ON j.task_id=t.id AND j.rev=t.rev
+         WHERE t.state='unknown' AND j.state IN ('queued','waiting')",
+        [],
+    )? {
+        stop_pending_after_loss(db, field(&task, "id"))?;
+    }
+    if db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='members'")?
+        .exists([])?
+    {
+        for member in query(
+            db,
+            "SELECT DISTINCT m.id FROM members m JOIN jobs j ON j.member_id=m.id
+             WHERE m.status='disabled' AND j.state IN ('queued','waiting','claimed','running')",
+            [],
+        )? {
+            retire_member(db, field(&member, "id"))?;
+        }
     }
     Ok(replies)
 }

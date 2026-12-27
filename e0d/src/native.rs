@@ -62,6 +62,17 @@ pub fn catalog() -> Result<Value> {
     catalog::catalog(&mut server)
 }
 
+pub(crate) fn isolated_identity(home: &Path) -> Result<Value> {
+    let version = transport::version(home)?;
+    let mut server = Server::connect_mode(Some(home), true)?;
+    let info = catalog::catalog(&mut server)?;
+    let account = &info["account"];
+    Ok(
+        json!({"provider":"codex","logged_in":account["logged_in"],"identity":account["identity"],
+        "plan":account["plan"],"version":version,"limits":info["limits"],"models":info["models"]}),
+    )
+}
+
 pub fn delete(home: &Path, session: &str) -> Result<()> {
     ensure!(!session.is_empty(), "缺少要删除的原生会话编号");
     let mut server = Server::connect(Some(home))?;
@@ -100,8 +111,18 @@ fn image_input(path: &Path) -> Result<Value> {
 pub fn run(
     req: Request,
     cancel: Arc<AtomicBool>,
+    emit: impl FnMut(Value) -> Result<()>,
+    call: impl FnMut(&str, &str, Value) -> Result<Value>,
+) -> Result<Outcome> {
+    run_mode(req, cancel, emit, call, false)
+}
+
+pub(crate) fn run_mode(
+    req: Request,
+    cancel: Arc<AtomicBool>,
     mut emit: impl FnMut(Value) -> Result<()>,
     mut call: impl FnMut(&str, &str, Value) -> Result<Value>,
+    isolated: bool,
 ) -> Result<Outcome> {
     let mut code = String::from("native_error");
     let result = (|| -> Result<Outcome> {
@@ -115,8 +136,8 @@ pub fn run(
         if let Some(dir) = &temp {
             req.home = dir.path().to_owned()
         }
-        let mut server = Server::connect(Some(&req.home))?;
-        let scope = policy::Policy::new(&req)?;
+        let mut server = Server::connect_mode(Some(&req.home), isolated)?;
+        let scope = policy::Policy::new(&req, isolated)?;
         let info = catalog::catalog(&mut server)?;
         code = "not_logged_in".into();
         let identity = info["account"]["identity"]
@@ -195,6 +216,13 @@ pub fn run(
         );
         code = "sandbox".into();
         scope.verify(&thread, model)?;
+        if isolated {
+            ensure!(
+                thread["reasoningEffort"] == effort,
+                "实验实际推理强度与冻结条件不符"
+            );
+            emit(scope.evidence(&req))?;
+        }
         emit(
             json!({"kind":"session","session":session,"model":thread["model"],"effort":thread["reasoningEffort"],
                     "ephemeral":req.ephemeral,"resumed":resumed,"sandbox":thread["sandbox"],

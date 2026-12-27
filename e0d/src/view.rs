@@ -172,7 +172,7 @@ fn follows(db: &Connection) -> Result<Vec<Value>> {
     )
 }
 
-fn notices(db: &Connection) -> Result<Vec<Value>> {
+pub(crate) fn notices(db: &Connection) -> Result<Vec<Value>> {
     query(
         db,
         "SELECT m.id AS message_id,m.project_id,m.at AS created_at,m.kind,

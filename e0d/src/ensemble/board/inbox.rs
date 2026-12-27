@@ -112,6 +112,49 @@ pub(super) fn notify(db: &Connection, root: &Path, a: &Actor, post: &Value) -> R
     Ok(sent)
 }
 
+// 提示里的文本、原任务或复核号都不授予文件读取权。只取实际投递到本任务的回复，
+// 由同一次收件或后续群内复核沿用。旧版本仍可在帖子中追溯，不作为当前候选挂载。
+pub(crate) fn reply_materials(db: &Connection, task: &Value) -> Result<Vec<Value>> {
+    if task["origin"] != "group" {
+        return Ok(vec![]);
+    }
+    let a = Actor::resolve(db, field(task, "job_id"))?;
+    if organization::scope(db, &a.project, &a.group)?["board_read"] != true {
+        return Ok(vec![]);
+    }
+    let posts = query(db,
+        "SELECT p.id,p.group_id,p.groups,p.artifact,p.refs FROM jobs j
+         JOIN group_messages m ON m.target_job=j.id AND m.kind='reply'
+         JOIN board_posts p ON p.id=m.post_id AND p.project_id=m.project_id AND p.group_id=m.from_group
+             AND p.task_id=m.task_id AND p.member_id=m.member_id AND p.reply_to=m.reply_to AND p.reply_to<>''
+         WHERE j.task_id=?1 AND j.kind='board' AND m.project_id=?2 AND m.to_group=?3
+           AND (j.id=?4 OR (j.rev<?5 AND ?6='reconsider') OR (j.rev=?5 AND m.read_by=j.id))
+         ORDER BY m.rowid",
+        params![a.task,a.project,a.group,a.job,a.rev,a.kind])?;
+    let mut files = Vec::new();
+    for mut post in posts {
+        post["groups"] = serde_json::from_str(field(&post, "groups"))?;
+        if !visible(&post, &a.group) {
+            continue;
+        }
+        let refs: Vec<Value> = serde_json::from_str(field(&post, "refs"))?;
+        let ids = std::iter::once(field(&post, "artifact")).chain(
+            refs.iter()
+                .filter(|r| r["kind"] == "artifact")
+                .map(|r| field(r, "id")),
+        );
+        for key in ids.filter(|id| !id.is_empty()) {
+            if let Some(mut item) =
+                memory::current_artifact(db, &a.project, field(&post, "group_id"), key)?
+            {
+                item["source"] = post["id"].clone();
+                files.push(item);
+            }
+        }
+    }
+    Ok(files)
+}
+
 pub(super) fn incoming(db: &Connection, a: &Actor) -> Result<String> {
     if a.project.is_empty() {
         return Ok(String::new());

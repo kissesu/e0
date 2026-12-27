@@ -1,3 +1,4 @@
+import type { ResearchNavigate } from './research-api'
 import type { MonitorNavigate } from './monitor-api'
 
 // 工作区只接收宿主提供的投影。时间统一为 Unix 毫秒，空项目标识指总对话。
@@ -320,6 +321,7 @@ export interface Navigate {
 }
 
 export interface WorkspaceAPI {
+  openResearch(to?: ResearchNavigate): Promise<void>
   openMonitor(to?: MonitorNavigate): Promise<void>
   read(params: {
     project_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string

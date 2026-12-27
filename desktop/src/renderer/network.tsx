@@ -380,6 +380,30 @@ function Legend() {
   </div>
 }
 
+function Offline({ since, duration, toWork }: { since: number; duration: string; toWork: () => void }) {
+  const [online, setOnline] = useState(false)
+  useEffect(() => {
+    let live = true
+    let timer: number
+    async function check() {
+      // 监控先断、工作区稍后停机时，不能沿用上一次成功的判断。
+      timer = window.setTimeout(() => setOnline(false), 1500)
+      const ok = await window.monitor.query({ kind: 'business' }).catch(() => false)
+      if (!live) return
+      clearTimeout(timer)
+      setOnline(ok === true)
+      timer = window.setTimeout(check, 1500)
+    }
+    void check()
+    return () => { live = false; clearTimeout(timer) }
+  }, [])
+  return <div className="ofl">
+    <Icon name="unplug" size={18}/><div><b>监控已断开 {duration}（{time(since)} 起）。</b>
+      {online && '团队照常工作，你仍可随时与核心团队沟通。'}恢复后从宿主留存的记录补齐，补不上的标为未知。</div>
+    <button className="btn sm" onClick={toWork}><Icon name="chat" size={13}/>去沟通</button>
+  </div>
+}
+
 export function NetworkPage({ duration, toWork }: { duration: string; toWork: () => void }) {
   const { location, go, network, head, disconnected } = useObserver()
   const [groups, setGroups] = useState(network.groups)
@@ -408,11 +432,7 @@ export function NetworkPage({ duration, toWork }: { duration: string; toWork: ()
         <span className="sep"/>在岗成员 {totals.members}
       </div></div>
     </div>
-    {disconnected && <div className="ofl">
-      <Icon name="unplug" size={18}/><div><b>监控已断开 {duration}（{time(disconnected)} 起）。</b>
-        团队照常工作，你仍可随时与核心团队沟通。恢复后从宿主留存的记录补齐，补不上的标为未知。</div>
-      <button className="btn sm" onClick={toWork}><Icon name="chat" size={13}/>去沟通</button>
-    </div>}
+    {disconnected && <Offline key={disconnected} since={disconnected} duration={duration} toWork={toWork}/>}
     <div className="o1">
       <div className="fbar">
         <button className="fsel" aria-label="筛选项目" onClick={() => setFilter('project')}><Icon name="layers" size={14}/>

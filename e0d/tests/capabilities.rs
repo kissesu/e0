@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 use tempfile::TempDir;
 
+#[path = "study/ability.rs"]
+mod study;
+
 struct Lab {
     _dir: TempDir,
     store: Store,
@@ -120,40 +123,38 @@ impl Lab {
             field(&verifier, "worker"),
         );
         fs::create_dir_all(&scratch)?;
-        fs::write(scratch.join("audit.mjs"), &script)?;
+        let archive = self
+            .store
+            .root
+            .join("artifacts")
+            .join(artifact.as_str().unwrap())
+            .join("audit.mjs");
+        assert!(field(&verifier, "context").contains(archive.to_str().unwrap()));
         let mut events = (1..=8)
             .map(|n| json!({"seq":n,"hash":format!("r{n}"),"prev_hash":format!("r{}",n-1)}))
             .collect::<Vec<_>>();
         fs::write(scratch.join("events.json"), json!(events).to_string())?;
         events.remove(3);
-        for broken in ["broken.json", "gap.json"] {
-            fs::write(scratch.join(broken), json!(events).to_string())?;
-        }
+        fs::write(scratch.join("broken.json"), json!(events).to_string())?;
         let mut observations = vec![];
-        for files in [json!(["broken.json"]), json!(["events.json", "gap.json"])] {
-            let code = format!(
-                "import cp from 'node:child_process'; console.log(({files}).map(f=>{{const r=cp.spawnSync('node',['--preserve-symlinks-main','audit.mjs',f],{{encoding:'utf8'}});return f+' '+r.stdout.trim()+' 退出 '+r.status}}).join('，'));"
-            );
+        for (file, exit) in [("broken.json", 1), ("events.json", 0)] {
             let result = Command::new("node")
-                .args(["--input-type=module", "--eval", &code])
+                .arg("--preserve-symlinks-main")
+                .arg(&archive)
+                .arg(file)
                 .current_dir(&scratch)
                 .output()?;
-            assert!(result.status.success());
+            assert_eq!(result.status.code(), Some(exit));
             let observed = String::from_utf8(result.stdout)?.trim().to_owned();
             self.emit(
                 &verifier,
-                json!({"type":"mcpToolCall","server":"node_repl","tool":"js","status":"completed",
-                "arguments":{"code":code},"result":{"content":[{"type":"text","text":observed}]}}),
+                json!({"type":"commandExecution","cwd":scratch,
+                "command":format!("node --preserve-symlinks-main '{}' {file}",archive.display()),
+                "status":if exit==0 {"completed"} else {"failed"},"exitCode":exit,"aggregatedOutput":observed}),
             )?;
             observations.push(observed);
         }
-        assert_eq!(
-            observations,
-            [
-                "broken.json 缺口 4 退出 1",
-                "events.json 连续 8 退出 0，gap.json 缺口 4 退出 1"
-            ]
-        );
+        assert_eq!(observations, ["缺口 4", "连续 8"]);
         let checked=self.call(&verifier,"e0_verification_submit",json!({"method":"独立重跑","expected":"检测首个缺口","observed":"定位相符",
             "failure_observed":observations[0],"regression_observed":observations[1],"scope":"事件数组","gaps":"不验签","verdict":"supported"}))?;
         assert_eq!(checked["verdict"], "supported");
@@ -174,6 +175,211 @@ impl Lab {
         assert!(self.paths(&owner)?.is_empty());
         Ok(registered)
     }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn verifier_gets_only_its_requested_archive_read_only() -> Result<()> {
+    use anyhow::ensure;
+    use std::{
+        path::Path,
+        process::{Child, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    struct Host(Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            if self.0.try_wait().ok().flatten().is_none() {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+    for extra in [false, true] {
+        let dir = tempfile::Builder::new()
+            .prefix("e0-archive-")
+            .tempdir_in("/tmp")?;
+        let base = dir.path().canonicalize()?;
+        let store = Store::create(&base.join("state"))?;
+        let root = store.root.clone();
+        store.write(|db| ensemble::init(db, &root))?;
+        let lab = Lab {
+            _dir: dir,
+            store,
+            project: String::new(),
+        };
+        let source = lab.next()?;
+        fs::write(
+            environment::work(&root, "core").join("result.txt"),
+            "交付原件",
+        )?;
+        let artifact = lab.call(
+            &source,
+            "e0_result_submit",
+            json!({"text":"核对归档","path":"result.txt","evidence":"交付原件"}),
+        )?;
+        let archive = root.join("artifacts").join(field(&artifact, "artifact"));
+        let request = lab.call(
+            &source,
+            "e0_verify_request",
+            json!({"text":"核对原件","artifact":artifact["artifact"]}),
+        )?;
+        let scratch =
+            environment::scratch(&root, field(&source, "id"), field(&request, "recipient"));
+        lab.store.write(|db| {
+            let (job, attempt) = (field(&source, "job_id"), field(&source, "attempt_id"));
+            assert!(queue::returned(db, job, attempt, "已交给验证者")?);
+            assert!(queue::delivered(db, job, attempt)?);
+            Ok(())
+        })?;
+        if extra {
+            fs::write(archive.join("未授权文件"), "不能跟随归档读取")?;
+        }
+        fs::create_dir(base.join("account"))?;
+        let service = |cmd: &str| {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_e0d"));
+            c.arg(cmd)
+                .arg("--data")
+                .arg(&root)
+                .current_dir(&base)
+                .env_clear()
+                .env("HOME", &base)
+                .env("TMPDIR", &base)
+                .env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+                .env("CODEX_HOME", base.join("account"))
+                .env(
+                    "E0_CODEX_BIN",
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex.cjs"),
+                )
+                .env("E0_FIXTURE_LOG", base.join("calls"))
+                .stdin(Stdio::null());
+            c
+        };
+        let mut host = Host(service("serve").spawn()?);
+        let started = Instant::now();
+        let state = loop {
+            ensure!(
+                started.elapsed() < Duration::from_secs(30) && host.0.try_wait()?.is_none(),
+                "隔离复核未完成"
+            );
+            let row = lab.store.read(|db| {
+                one(
+                    db,
+                    "SELECT state,result FROM jobs WHERE id=?",
+                    [field(&request, "job_id")],
+                )
+            })?;
+            if matches!(field(&row, "state"), "done" | "failed" | "unknown") {
+                break row;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        assert!(service("shutdown").output()?.status.success());
+        assert!(host.0.wait()?.success());
+        let calls = fs::read_to_string(base.join("calls")).unwrap_or_default();
+        let mut checked = 0;
+        for line in calls.lines() {
+            let call: Value = serde_json::from_str(line)?;
+            if call["method"] != "thread/start" {
+                continue;
+            }
+            let p = &call["params"];
+            let fs = &p["config"]["permissions"][field(p, "permissions")]["filesystem"];
+            if p["cwd"] == json!(scratch) {
+                checked += 1;
+                assert_eq!(fs[archive.to_str().unwrap()], "read");
+                assert_eq!(fs[root.to_str().unwrap()], "deny");
+                assert_eq!(
+                    fs[environment::work(&root, "core").to_str().unwrap()],
+                    "read"
+                );
+                let writable = fs
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, v)| **v == "write")
+                    .map(|(k, _)| k.as_str())
+                    .collect::<Vec<_>>();
+                assert_eq!(writable, [scratch.to_str().unwrap()]);
+            } else {
+                assert!(fs[archive.to_str().unwrap()].is_null());
+            }
+        }
+        assert_eq!(checked, usize::from(!extra), "{state}");
+        if extra {
+            assert_eq!(state["state"], "failed");
+            assert!(
+                field(&state, "result").contains("复核原件已变化"),
+                "{state}"
+            );
+        } else {
+            assert_eq!(state["state"], "done");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scratch_impostor_or_unexecuted_source_is_not_the_archived_candidate() -> Result<()> {
+    let lab = Lab::new()?;
+    let producer = lab.next()?;
+    let mut spec = lab.candidate(&producer, "只认稳定原件")?;
+    let archive = lab
+        .store
+        .root
+        .join("artifacts")
+        .join(field(&spec, "artifact"))
+        .join("audit.mjs");
+    for kind in ["同名草稿", "未提供目录", "未执行分支"] {
+        let request = lab.call(
+            &producer,
+            "e0_verify_request",
+            json!({"text":"再次独立核对","artifact":spec["artifact"]}),
+        )?;
+        let job = lab.start(field(&request, "job_id"))?;
+        let scratch =
+            environment::scratch(&lab.store.root, field(&job, "id"), field(&job, "worker"));
+        fs::write(scratch.join("audit.mjs"), "console.log(process.argv[2])")?;
+        for key in ["failure_observed", "regression_observed"] {
+            let expected = field(&spec, key);
+            let code = format!(
+                "if(false) cp.spawnSync('node',['{}','sample.json']); console.log('{}')",
+                archive.display(),
+                expected
+            );
+            let mut cmd = Command::new("node");
+            cmd.current_dir(&scratch);
+            if kind == "未执行分支" {
+                cmd.args(["--eval", &code]);
+            } else {
+                cmd.args(["audit.mjs", expected]);
+            }
+            let output = cmd.output()?;
+            assert!(output.status.success());
+            let observed = String::from_utf8(output.stdout)?;
+            assert_eq!(observed.trim(), expected);
+            let receipt = if kind == "未执行分支" {
+                json!({"type":"mcpToolCall","status":"completed","server":"node_repl","tool":"js","arguments":{"code":code},
+                    "result":{"content":[{"type":"text","text":observed}]}})
+            } else {
+                json!({"type":"commandExecution","command":format!("node audit.mjs '{expected}'"),
+                    "cwd":if kind=="同名草稿"{json!(scratch)}else{Value::Null},"status":"completed","exitCode":0,"aggregatedOutput":observed})
+            };
+            lab.emit(&job, receipt)?;
+        }
+        let check=lab.call(&job,"e0_verification_submit",json!({"method":"运行样本","expected":"两条输出",
+            "observed":"输出相同","failure_observed":spec["failure_observed"],"regression_observed":spec["regression_observed"],
+            "scope":"序号","gaps":"入口未核对","verdict":"supported"}))?;
+        spec["verification"] = check["id"].clone();
+        assert!(
+            lab.call(&producer, "e0_ability_register", spec.clone())
+                .is_err(),
+            "{kind}"
+        );
+        assert!(lab.active()?.is_empty());
+    }
+    Ok(())
 }
 
 #[test]

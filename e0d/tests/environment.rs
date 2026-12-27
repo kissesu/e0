@@ -411,3 +411,49 @@ fn host_git_ignores_hooks_and_rejects_caller_defined_filters() -> Result<()> {
     cleanup(&lab.store, &end)?;
     Ok(())
 }
+
+#[test]
+fn reopening_an_unretired_branch_preserves_its_candidate_and_releases_the_original_refs()
+-> Result<()> {
+    let lab = Lab::new()?;
+    let t = lab.begin(true)?;
+    let id = field(&t, "id");
+    let file = candidate(&lab.store.root, &t).join("现有候选");
+    fs::write(&file, "保留核对依据")?;
+    let old = lab.terminal(&t, "done")?;
+    lab.store
+        .write(|db| e0d::control::reopen(db, id, "en-1", "原结果有反例"))?;
+    let next = lab.task(id)?;
+    assert_eq!(next["worktree"], id);
+    cleanup(&lab.store, &old)?;
+    prepare(&lab.store.root, &next, "en-1")?;
+    assert_eq!(fs::read_to_string(&file)?, "保留核对依据");
+    let retired = lab.release(&next, "failed")?;
+    assert_eq!(retired["cleaned"], 1);
+    assert_eq!(lab.events(&next, "worktree.diff")?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn parallel_repair_is_isolated_from_shared_writes_despite_previous_attempts() -> Result<()> {
+    let lab = Lab::new()?;
+    let t = lab.begin(false)?;
+    let key = field(&t, "id");
+    lab.release(&t, "failed")?;
+    let other = lab.begin(false)?;
+    lab.store.write(|db|{
+        db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,state,provider,model,effort,build)
+         SELECT 'prior',id,task_id,member_id,rev,created_at,'failed','codex','','low','offline' FROM jobs WHERE task_id=?",[key])?;
+        e0d::control::reopen(db,key,"co-1","重新核对")?;
+        isolate_parallel(db,key)
+    })?;
+    let next = lab.task(key)?;
+    assert_eq!(next["worktree"], key);
+    prepare(&lab.store.root, &next, "en-1")?;
+    let trial = candidate(&lab.store.root, &next);
+    fs::write(trial.join("修订中"), "独立")?;
+    assert!(!lab.repo.join("修订中").exists());
+    lab.release(&next, "failed")?;
+    lab.release(&other, "done")?;
+    Ok(())
+}

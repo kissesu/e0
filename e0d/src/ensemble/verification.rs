@@ -1,6 +1,7 @@
 //! 只把复核结论关联到请求时的实际内容。候选变化时保留原回执，不把它算作新版本的依据。
 use super::*;
 use crate::environment;
+use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
 
 /// 与工作树采用共用同一判断。只看原生工具回执，不把成员自报、协作请求或写文件当作复测成功。
 pub fn receipt_success(data: &Value) -> bool {
@@ -48,11 +49,29 @@ pub fn receipt_success(data: &Value) -> bool {
     }
 }
 
-fn candidate_intact(db: &Connection, root: &Path, task: &str, candidate: &Value) -> Result<bool> {
+// 原生客户端以目录为单位授予只读权限。不得让旁带文件或链接随成果一同进入沙箱。
+pub(super) fn archive_file(root: &Path, file: &Path, id: &str, hash: &str) -> Result<PathBuf> {
+    let folder = root.join("artifacts").join(id);
+    environment::managed(root, file)?;
+    ensure!(
+        !id.is_empty()
+            && folder.parent() == Some(root.join("artifacts").as_path())
+            && file.parent() == Some(folder.as_path())
+            && fs::read_dir(&folder)?.count() == 1
+            && file.symlink_metadata()?.nlink() == 1
+            && environment::digest(file)? == hash,
+        "成果原件或所附材料已发生变化"
+    );
+    Ok(file.to_owned())
+}
+
+fn candidate_path(
+    db: &Connection,
+    root: &Path,
+    task: &str,
+    candidate: &Value,
+) -> Result<Option<PathBuf>> {
     let id = field(candidate, "id");
-    if id.is_empty() {
-        return Ok(true);
-    }
     let Some(path) = db
         .query_row(
             "SELECT path FROM artifacts a WHERE a.task_id=? AND a.id=? AND a.hash=?
@@ -62,14 +81,41 @@ fn candidate_intact(db: &Connection, root: &Path, task: &str, candidate: &Value)
         )
         .optional()?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    let path = Path::new(&path);
-    let saved = root.join("artifacts").join(id);
-    Ok(path.parent() == Some(saved.as_path())
-        && path.symlink_metadata().is_ok_and(|m| m.is_file())
-        && path.canonicalize().is_ok_and(|v| v.starts_with(saved))
-        && environment::digest(path).is_ok_and(|v| candidate["hash"] == v))
+    Ok(archive_file(root, Path::new(&path), id, field(candidate, "hash")).ok())
+}
+
+// 每次派发前从该成员本轮收到的复核请求定位原件，不能由提示词或工具参数指定目录。
+pub(crate) fn archive_for_job(db: &Connection, root: &Path, job: &str) -> Result<Option<PathBuf>> {
+    let a = Actor::resolve(db, job)?;
+    ensure!(
+        a.kind == "verify" && a.role == "ve",
+        "仅验证者可挂载本次复核原件"
+    );
+    let text: String = db
+        .query_row(
+            "SELECT json_extract(e.data,'$.basis') FROM handoffs h JOIN events e
+         ON e.task_id=h.task_id AND e.kind='verification.requested' AND e.member_id=h.sender
+         AND json_extract(e.data,'$.request')=h.id AND json_extract(e.data,'$.verifier')=h.recipient
+         AND json_extract(e.data,'$.basis.artifact')=h.artifact
+         WHERE h.target_job=? AND h.kind='verify' AND h.task_id=? AND h.recipient=?
+           AND json_extract(e.data,'$.basis.rev')=?",
+            params![a.job, a.task, a.member, a.rev],
+            |r| r.get(0),
+        )
+        .context("未找到本次复核的原始请求")?;
+    let basis: Value = serde_json::from_str(&text)?;
+    if field(&basis, "artifact").is_empty() || basis["archive"].is_null() {
+        // 不带成果的复核，以及升级前只绑定工作区的旧请求，不新增读取范围。
+        return Ok(None);
+    }
+    let path = candidate_path(db, root, &a.task, &basis["candidate"])?.context("复核原件已变化")?;
+    ensure!(
+        basis["candidate"]["id"] == basis["artifact"] && basis["archive"] == json!(path),
+        "复核原件与请求记录不符"
+    );
+    Ok(Some(path.parent().context("原件没有归档目录")?.to_owned()))
 }
 
 pub(super) fn lock(db: &Connection, root: &Path, a: &Actor, artifact: &str) -> Result<Value> {
@@ -87,10 +133,8 @@ pub(super) fn lock(db: &Connection, root: &Path, a: &Actor, artifact: &str) -> R
             params![a.task, artifact],
         )
         .context("当前任务没有这份候选成果")?;
-        ensure!(
-            candidate_intact(db, root, &a.task, &candidate)?,
-            "原候选已损坏或已有后续版本"
-        );
+        let archive =
+            candidate_path(db, root, &a.task, &candidate)?.context("原候选已损坏或已有后续版本")?;
         let source=one(db,"SELECT json_extract(e.data,'$.path') path FROM events e JOIN jobs j ON j.id=json_extract(e.data,'$.job_id')
              WHERE e.task_id=? AND e.kind='artifact.created' AND json_extract(e.data,'$.artifact_id')=? AND j.rev=? ORDER BY seq DESC LIMIT 1",
             params![a.task,artifact,a.rev]).context("任务依据已改变，请重新提交候选")?;
@@ -104,6 +148,10 @@ pub(super) fn lock(db: &Connection, root: &Path, a: &Actor, artifact: &str) -> R
         );
         basis["candidate"] = candidate;
         basis["path"] = source["path"].clone();
+        basis["archive"] = json!(archive);
+        basis["instruction"] = json!(
+            "输入和输出放在草稿区。复测可复用工具时，用原生命令分别直接运行 archive 中的只读原件，记录原例和正常样本的实际输出。Node 可用 node --preserve-symlinks-main。"
+        );
     }
     if let Some((id,data))=db.query_row("SELECT id,data FROM events WHERE task_id=? AND kind='repair.submitted'
               AND json_extract(data,'$.artifact')=? AND json_extract(data,'$.rev')=? ORDER BY seq DESC LIMIT 1",
@@ -181,11 +229,17 @@ pub(super) fn submit(
     let changed=db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE task_id=?1 AND seq>?2 AND
             ((kind='result.correction' AND json_extract(data,'$.category')='team_error' AND json_extract(data,'$.artifact')=?3)
              OR (kind='repair.submitted' AND json_extract(data,'$.artifact')=?3)))",params![a.task,seq,artifact],|r|r.get::<_,bool>(0))?;
+    let intact = if artifact.is_empty() {
+        true
+    } else {
+        candidate_path(db, root, &a.task, &result["candidate"])?
+            .is_some_and(|path| result["archive"].is_null() || result["archive"] == json!(path))
+    };
     let stale = changed
         || result["tree_hash"] != current
         || result["rev"] != a.rev
         || result["goal_rev"] != goal_rev
-        || !candidate_intact(db, root, &a.task, &result["candidate"])?;
+        || !intact;
     let failure = field(args, "failure_observed").trim();
     let regression = field(args, "regression_observed").trim();
     let repair = !field(&result, "repair").is_empty();

@@ -309,3 +309,43 @@ fn draining_keeps_receiving_and_human_control_until_handoff() -> Result<()> {
     handle.join().unwrap();
     result
 }
+
+#[test]
+fn missing_project_signature_does_not_block_startup_or_imply_approval() -> Result<()> {
+    let app = Instance::new()?;
+    app.store.write(|db| {
+        db.execute(
+            "INSERT INTO groups(id,name,project_id,creator,status,mission,workspace,created_at)
+         VALUES('unsigned','待核对的项目群','local','core','active','保留旧记录','',0)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    app.start()?;
+    let task = app.send()?;
+    app.store.write(|db| {
+        let config = one(
+            db,
+            "SELECT config FROM release_choices ORDER BY seq DESC LIMIT 1",
+            [],
+        )?;
+        let saved = parsed(field(&config, "config"));
+        let rows = saved["revisions"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r["group_id"] == "core" && !field(r, "rev").is_empty())
+                .count(),
+            8
+        );
+        let missing = rows.iter().find(|r| r["group_id"] == "unsigned").unwrap();
+        assert_eq!(missing["error"], "缺少创建团队的配置修订");
+        assert_eq!(missing["rev"], "");
+        assert!(
+            !db.prepare("SELECT 1 FROM events WHERE group_id='unsigned' AND kind='config.saved'")?
+                .exists([])?
+        );
+        claim(db, &app.store, &task)?;
+        Ok(())
+    })?;
+    Ok(())
+}

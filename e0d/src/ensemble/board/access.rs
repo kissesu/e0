@@ -120,7 +120,10 @@ pub(super) fn origins(db: &Connection, task: &str, project: &str) -> Result<Vec<
             JOIN json_each(h.text,'$.materials') m JOIN artifacts v ON v.id=json_extract(m.value,'$.id')
             WHERE h.project_id=?2 AND v.project_id=?2)
         SELECT DISTINCT p.id,p.group_id,p.groups FROM lineage l JOIN tasks t ON t.id=l.id
-        JOIN board_posts p ON p.id=t.post_id AND p.project_id=t.project_id WHERE t.project_id=?2",
+        JOIN board_posts p ON p.id=t.post_id AND p.project_id=t.project_id WHERE t.project_id=?2
+        UNION SELECT p.id,p.group_id,p.groups FROM lineage l JOIN jobs j ON j.task_id=l.id
+        JOIN group_messages m ON m.target_job=j.id AND m.kind='reply'
+        JOIN board_posts p ON p.id=m.post_id AND p.project_id=m.project_id WHERE p.project_id=?2",
         params![task,project])?;
     for row in &mut rows {
         row["groups"] = serde_json::from_str(field(row, "groups"))?;

@@ -2,6 +2,7 @@
 use super::*;
 use crate::environment::{managed, regular, work};
 use anyhow::Context;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 fn key(id: &str) -> Result<&str> {
@@ -297,6 +298,7 @@ pub(super) fn materials(
                    json_array_length(p.groups)=0 OR ?3 IN (SELECT value FROM json_each(p.groups)))",
                 params![key_id,field(task,"post_id"),group,project])?);
         }
+        inputs.extend(ensemble::reply_materials(db,task)?);
         for record in &inputs {
             let origin=one(db,"SELECT t.id,t.group_id FROM artifacts a JOIN tasks t ON t.id=a.task_id
                 WHERE a.id=? AND t.project_id=?",params![field(record,"id"),project])?;
@@ -312,6 +314,7 @@ pub(super) fn materials(
         ensure!(
             path.parent() == Some(&folder)
                 && fs::read_dir(&folder)?.count() == 1
+                && path.symlink_metadata()?.nlink() == 1
                 && row["hash"] == row["expected"]
                 && environment::digest(path)? == required(row, "hash")?,
             "移交的材料与登记内容不符"

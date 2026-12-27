@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { MonitorAPI, MonitorCursor, MonitorHead, MonitorNavigate } from './monitor-api'
+import type { MonitorAPI, MonitorCursor, MonitorHead, MonitorNavigate, MonitorQuery } from './monitor-api'
 
 // 首屏的定位可以早于 React 订阅。只在当前窗口暂存最后一次未消费的导航。
 let pending: MonitorNavigate | undefined
@@ -10,7 +10,9 @@ ipcRenderer.on('monitor:navigate', (_event, to: MonitorNavigate) => {
 })
 
 const monitor: MonitorAPI = {
-  query: params => ipcRenderer.invoke('monitor:query', params),
+  openResearch: (to = {}) => ipcRenderer.invoke('monitor:openResearch',to),
+  researchLinks: () => ipcRenderer.invoke('monitor:researchLinks',{}),
+  query: (params: MonitorQuery | { kind: 'business' }) => ipcRenderer.invoke('monitor:query', params),
   annotate: params => ipcRenderer.invoke('monitor:annotate', params),
   toCore: params => ipcRenderer.invoke('monitor:toCore', params),
   onNavigate: listener => {

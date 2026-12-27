@@ -12,7 +12,7 @@ const old = join(homedir(), 'Applications/e0 Next.app')
 const next = resolve(import.meta.dirname, '../release/e0 Next.app')
 for (const app of [old, next]) execFileSync('/usr/bin/codesign',['--verify','--strict','--deep',app])
 const sandbox = realpathSync(mkdtempSync('/tmp/e0-upgrade-'))
-const root = join(sandbox, 'state')
+let root = join(sandbox, 'empty')
 let child, executable, db
 function request(method, fields = {}) {
   return JSON.parse(execFileSync(executable,['rpc',method,'--data',root],{
@@ -26,9 +26,16 @@ async function until(test) {
     await wait(60)
   }
 }
-async function boot(app) {
+async function boot(app, restricted=false) {
   executable = join(app,'Contents/Resources/e0d')
-  child = spawn(executable,['serve','--data',root],{
+  const command = [executable,'serve','--data',root]
+  // 只限制这个离线进程。让它看不到开发工具和客户端，验证打包的 Git 真正参与首次启动。
+  if (restricted) command.unshift('/usr/bin/sandbox-exec','-p',[
+    '(version 1)(allow default)',
+    '(deny process-exec (literal "/usr/bin/git") (literal "/usr/bin/xcrun") (literal "/usr/bin/python3"))',
+    '(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))',
+  ].join(''))
+  child = spawn(command[0],command.slice(1),{
     env:{HOME:sandbox,PATH:'/usr/bin:/bin'},stdio:['ignore','ignore','inherit']
   })
   await until(()=>{
@@ -53,6 +60,21 @@ async function stop() {
   assert(!existsSync(join(root,'instance.json'))&&!existsSync(join(root,'e0.sock')))
 }
 try {
+  await boot(next,true)
+  const fresh=request('view.read',{project_id:''})
+  assert.equal(fresh.members.length,7)
+  assert.deepEqual(fresh.messages,[])
+  assert.deepEqual(fresh.projects,[])
+  assert(existsSync(join(root,'work/core/.git/HEAD')))
+  for(const provider of ['codex','claude']){
+    const catalog=request('models.list',{provider})
+    assert.equal(catalog.available,false)
+    assert.deepEqual(catalog.models,[])
+    assert.match(catalog.error,/找不到本机 .*客户端/)
+  }
+  await stop()
+  console.log('独立空库核对通过，系统 Git 不可执行，核心群 7 人，两个客户端均报告缺失')
+  root=join(sandbox,'state')
   const dataset = await boot(old)
   const message = {request_id:randomUUID(),text:'3 秒后提醒我核对升级记录',project_id:'',media:[]}
   const reply = request('message.send',message)
