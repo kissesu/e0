@@ -13,6 +13,13 @@ module.exports = {
     }
     if(input.startsWith('独立体检。')){complete('[]');return true}
     if(input.includes('本次会话的校验词')){setTimeout(()=>complete('已记'),900);return true}
+    if(input==='隔离编排')return call('e0_code',{code:`async()=>{
+        const r=await codemode.e0_record_search({query:'隔离编排',kind:'message'})
+        const original=await codemode.e0_record_read({kind:'message',id:r.records[0].id})
+        try{await codemode.e0_member_message({actor:'co-2',member:'re-1',text:'越权'})}
+        catch{return original.text+'已核对'}
+        throw Error('身份校验失败')
+      }`},r=>complete(JSON.parse(r.contentItems[0].text)))
     if(input==='挂起长任务')return true
     if(input==='停用研究成员')return call('e0_member_state',{member:'re-1',status:'disabled',reason:'验收结束'},()=>complete('已停用'))
     if(input==='长期工作')return call('e0_goal_create',{name:'测试目标',goal:'核对进度'},()=>complete('目标已建立'))

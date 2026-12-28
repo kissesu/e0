@@ -1016,3 +1016,32 @@ fn health_does_not_reply_or_reissue_after_restart() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn both_clients_audit_each_code_mode_step() -> Result<()> {
+    for provider in ["codex", "claude"] {
+        let mut host = Host::new(false)?;
+        if provider == "claude" {
+            host.select("claude", "claude-fixture", "low")?;
+        }
+        let task = host.done("隔离编排")?;
+        let db = host.db()?;
+        let rows=query(&db,"SELECT json_extract(data,'$.item.tool') op,json_extract(data,'$.item.success') ok
+            FROM events WHERE task_id=? AND kind='receipt' AND json_extract(data,'$.item.parent_tool_use_id') IS NOT NULL ORDER BY seq",[&task])?;
+        assert_eq!(
+            json!(rows),
+            json!([{"op":"e0_record_search","ok":1},{"op":"e0_record_read","ok":1},{"op":"e0_member_message","ok":0}])
+        );
+        assert_eq!(
+            one(
+                &db,
+                "SELECT text FROM messages WHERE task_id=? AND role='core'",
+                [&task]
+            )?["text"],
+            "隔离编排已核对"
+        );
+        host.stop()?;
+    }
+    Ok(())
+}

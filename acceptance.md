@@ -531,3 +531,17 @@ E0_SCREENS="$shots/handoff-actual" node --no-warnings desktop/scripts/verify-imp
 | 自我改进 | M6 用实际失败信号、真实 Codex 修复和独立复跑完成换版。M7 用隔离故障和替身修复复验，实际重建和回切，W24 及 O13 可查看现场。目录授权是软件签名，未改个人授权。样本尚不足以判断长期趋势 |
 
 M7 真实订阅调用 0 次。已另列 M3 和 M6 的实际调用、计量和证据限制。包、界面、系统能力和数据库均在这台 Mac 核对，未在另一台无开发环境的 Mac 上实测。
+
+## 2026-12-28　产品更名与本机 Code Mode
+
+程序提交 `9ce587d`。详见[版本、对照数据与证据边界](evidence/code-mode/验收.md)及[逐回合用量](evidence/code-mode/usage.json)。仅保留计量字段、场景序号和成功判定，不附会话号、原始载荷、密钥或个人库。
+
+| 核对 | 实际执行和结果 |
+|---|---|
+| 名称和文档 | 标题、窗口、菜单、通知、首次使用、确认面板、辅助程序、版本行和本机后台改用 e0。包名、程序标识和数据根分别为 e0.app、local.e0 和 Application Support/e0。架构文件及插图改名。方案、设计稿、图谱和 output 未改动。设计稿首页与基线提交完全一致，旧只读摘要中的设计稿校验值早于设计方的同步提交，未自行重写该摘要。 |
+| Rust | 在 e0d 执行 `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 和 `cargo test --offline --no-fail-fast`。全量 204 项通过、1 项时序失败、12 项忽略。停用后等待独立的 member.cleaned 回执再断言会话和笔记已清理，`cargo test --offline --test host -- --test-threads=3` 9 项通过，3 项真实验收忽略。新增端到端 `cargo test --offline --test host both_clients_audit_each_code_mode_step` 通过。合计 206 个不同离线测试通过，格式和 Clippy 复查通过。 |
+| 桌面 | 在 desktop 先 `node scripts/build.mjs`，再 `npm run check`、`npm test`。全量 118 项中 116 通过，包清单断言和一次首窗提前关闭失败。清单加入编排程序和沙箱扩展，补测内存及无限循环。刷新构建后分别 `node_modules/.bin/tsx --test tests/claude-bridge.test.ts`、`node_modules/.bin/tsx --test tests/workspace.test.ts`，两文件各 9 项全部通过。未复现首窗提前关闭。 |
+| 授权和隔离 | `cargo test --offline --test ensemble code_mode_` 在独立 SQLite 库实测原文、留言、伪造身份、递归、越权、重复请求、暂停及取消。双客户端端到端使用协议替身，实际宿主、官方 SDK 和隔离执行器，逐条查到两条成功、一条拒绝。单独验证执行器不可用时保留直调。原生外接工具放行由既有离线测试覆盖，未做真实浏览器操作。 |
+| 安装验收 | `CARGO_NET_OFFLINE=true node scripts/package.mjs`、`codesign --verify --strict --deep`，在隔离用户目录用 `tsx tests/package-screens.ts` 打开首次使用、工作区、观测区、研究区，业务消息为零。关窗时出现一次 Broken pipe 日志，取景和断言已完成。签名包内独立编排进程通过两条各 50 万字符的管道数据，返回和为 3 的汇总，未返回中间正文。 |
+| 迁移 | 旧版只识别原标识。单独从已安装的 2222e81 导出只增加新包名和标识识别的过渡包。两次 `node scripts/upgrade-check.mjs` 用隔离库与软件签名替身验证占用、拒绝无签名和不兼容包、同卷交换、保留数据。第一段还验证中断恢复与损坏回退，第二段验证拒绝旧标识。个人库由本人分别签名，两次用 `e0d upgrade --data … --app … --candidate …` 交接。停服后迁移目录，重定位 12 条群路径及 3 条成果路径，复核文件摘要，未改历史。迁移前后 25 条消息、24 个任务、3 个原生会话、6,432 条事件和事件链尾一致，quick_check 与外键检查通过。 |
+| 运行核实 | 已安装进程出自 ~/Applications/e0.app。正式包 build 前缀 817b414f3610，version.loaded 和 version.desktop 分别为第 6433、6434 条事件。密钥引用核验可用。再次执行 `node scripts/verify-upgrade.mjs` 核对独立空库启动、重启和定时任务只执行一次，此次两端为同一正式构建。 |

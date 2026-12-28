@@ -72,6 +72,13 @@ createInterface({input:process.stdin}).on('line',line=>{
       emit('accepted',{session,turn,images:req.images.length,model:req.model,effort:req.effort})
       if(req.compact)emit('compacted',{session,turn})
       if(text.includes('本次会话的校验词'))return setTimeout(()=>complete('已记'),900)
+      if(text==='隔离编排')return emit('call',{id:'batch',name:'e0_code',args:{code:`async()=>{
+        const r=await codemode.e0_record_search({query:'隔离编排',kind:'message'})
+        const original=await codemode.e0_record_read({kind:'message',id:r.records[0].id})
+        try{await codemode.e0_member_message({actor:'co-2',member:'re-1',text:'越权'})}
+        catch{return original.text+'已核对'}
+        throw Error('身份校验失败')
+      }`}})
       if(text==='等待中断')return
       if(text==='已发出后断开')process.exit(3)
       if(text==='协作委派')return emit('call',{id:'h1',name:'e0_task_delegate',args:{member:'re-1',text:'核实原始答复'}})
@@ -89,6 +96,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       return complete(text.startsWith('接手所委派')?'研究者已复核':'Claude 已接手')
     }
     case 'reply':
+      if(p.id==='batch'&&p.ok)return complete(p.value)
       return p.ok?complete(p.id==='disable'?'已停用':'成员已收到结果'):fail('invalid_operation',p.error)
     case 'interrupt':return fail('interrupted','回合已中断')
     default:throw Error('收到未知操作')
