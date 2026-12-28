@@ -123,7 +123,11 @@ pub struct Outcome {
 }
 
 pub fn catalog() -> Result<Value> {
-    let mut server = Server::connect(None)?;
+    probe_catalog(None)
+}
+
+pub(crate) fn probe_catalog(cancel: Option<Arc<AtomicBool>>) -> Result<Value> {
+    let mut server = Server::connect_probe(cancel)?;
     catalog::catalog(&mut server, false)
 }
 
@@ -140,7 +144,7 @@ pub(crate) fn isolated_identity(home: &Path) -> Result<Value> {
 
 pub fn delete(home: &Path, session: &str) -> Result<()> {
     ensure!(!session.is_empty(), "缺少要删除的原生会话编号");
-    let mut server = Server::connect(Some(home))?;
+    let mut server = Server::connect_mode(Some(home), false)?;
     if let Err(err) = server.rpc("thread/delete", json!({"threadId":session}))
         && !missing(&err)
     {

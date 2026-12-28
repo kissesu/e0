@@ -2,12 +2,22 @@ use crate::{control, db::*, ensemble, environment, ingress, native, runtime::Run
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::atomic::Ordering};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 pub fn catalog(provider: &str) -> Result<Value> {
+    probe_catalog(provider, None)
+}
+
+pub(crate) fn probe_catalog(provider: &str, cancel: Option<Arc<AtomicBool>>) -> Result<Value> {
     let native = match provider {
-        "codex" => native::catalog(),
-        "claude" => crate::claude::catalog(),
+        "codex" => native::probe_catalog(cancel),
+        "claude" => crate::claude::probe_catalog(cancel),
         _ => bail!("未识别的宿主"),
     };
     let native = match native {

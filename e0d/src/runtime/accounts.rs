@@ -1,5 +1,5 @@
 //! 客户端核对与 UI 读取分离。账户摘要单独存放，不成为团队事件或研究输入。
-use super::{Arc, Mutex, Ordering, Runtime, Store, Value, json, thread};
+use super::{Arc, AtomicBool, Mutex, Ordering, Runtime, Store, Value, json, thread};
 use crate::{
     api,
     db::{field, now, query, sha},
@@ -19,6 +19,7 @@ struct State {
     refreshing: bool,
     manual: bool,
     pending: bool,
+    cancel: Arc<AtomicBool>,
     revision: Revision,
     issued: u64,
 }
@@ -129,11 +130,12 @@ impl Runtime {
             .as_i64()
             .is_some_and(|at| (0..60_000).contains(&(now().saturating_sub(at))));
         if state.refreshing {
-            // 首次主动核对碰到自动预热或已过期的查询，串行补查一次。连续点击共用这次结果。
+            // 只撤销本客户端已过时的后台核对。原线程收回子进程后补查，连续点击共用这次结果。
             if reason == Refresh::Changed || (reason == Refresh::Manual && !state.manual) {
                 state.pending = true;
                 state.manual |= reason == Refresh::Manual;
                 state.revision.catalogue = state.begin().catalogue;
+                state.cancel.store(true, Ordering::Release);
             }
             return Ok(record);
         }
@@ -144,7 +146,9 @@ impl Runtime {
             state.refreshing = true;
             state.manual = reason == Refresh::Manual;
             state.pending = false;
-            let revision = state.begin();
+            let mut expected = state.begin();
+            state.cancel = Arc::default();
+            let mut cancel = Arc::clone(&state.cancel);
             let runtime = Arc::clone(self);
             let name = provider.to_owned();
             drop(state);
@@ -153,12 +157,12 @@ impl Runtime {
                 .spawn(move || {
                     let client = runtime.accounts.get(&name).unwrap();
                     let _guard = client.probe.lock().unwrap();
-                    let mut expected = revision;
                     loop {
                         if !runtime.stopping.load(Ordering::Acquire)
                             && client.state.lock().unwrap().revision.catalogue < expected.catalogue
                         {
-                            match api::catalog(&name) {
+                            match api::probe_catalog(&name, Some(Arc::clone(&cancel))) {
+                                _ if cancel.load(Ordering::Acquire) => {}
                                 Ok(record) => {
                                     runtime.remember_models(&name, record, expected);
                                 }
@@ -172,6 +176,8 @@ impl Runtime {
                             break;
                         }
                         expected = state.begin();
+                        state.cancel = Arc::default();
+                        cancel = Arc::clone(&state.cancel);
                         state.pending = false;
                     }
                 });

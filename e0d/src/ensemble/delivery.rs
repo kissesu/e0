@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 // 所有内部交接使用同一任务的收件箱，跨进程恢复后仍能找到请求者、接手者与原材料。
 struct Note<'a> {
@@ -360,6 +361,11 @@ fn submitted(db: &Connection, a: &Actor, what: &str) -> Result<bool> {
     )?)
 }
 
+fn awaiting_member(db: &Connection, job: &str) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM handoffs WHERE source_job=? AND kind IN ('delegate','verify','check'))",
+        [job],|r|r.get(0))?)
+}
+
 fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
     if matches!(a.kind.as_str(), "review" | "check" | "verify") {
         let (sender, artifact, original) = requested_by(db, a)?;
@@ -398,7 +404,7 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
         a.record(db,"review.returned",json!({"id":note["id"],"request":original,"recipient":recipient,"requested_by":sender,"artifact":artifact,"correction":correction}))?;
         return Ok(false);
     }
-    if submitted(db, a, "delegate")? || submitted(db, a, "verify")? || submitted(db, a, "check")? {
+    if awaiting_member(db, &a.job)? {
         return Ok(false);
     }
     if a.role != "co" {
@@ -417,17 +423,21 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
         }
         .send(db, a)?;
     }
-    if a.group != CORE || db.query_row(
+    Ok(a.group == CORE && can_answer(db, &a.task, &a.job)?)
+}
+
+fn can_answer(db: &Connection, task: &str, job: &str) -> Result<bool> {
+    if db.query_row(
         "WITH RECURSIVE ancestors(id,parent_id,origin) AS (
             SELECT id,parent_id,origin FROM tasks WHERE id=?1
             UNION SELECT t.id,t.parent_id,t.origin FROM tasks t JOIN ancestors p ON p.parent_id=t.id)
          SELECT EXISTS(SELECT 1 FROM ancestors WHERE origin='group')
             OR EXISTS(SELECT 1 FROM group_delegations WHERE source_job=?2 AND mode='delegate')",
-        params![a.task,a.job], |r|r.get::<_,bool>(0))? {
+        params![task,job], |r|r.get::<_,bool>(0))? {
         return Ok(false)
     }
     let answered=db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE task_id=? AND kind='human.requested' AND json_extract(data,'$.job_id')=?)",
-        params![a.task,a.job],|r|r.get::<_,bool>(0))?;
+        params![task,job],|r|r.get::<_,bool>(0))?;
     Ok(!answered)
 }
 
@@ -476,15 +486,38 @@ fn missing_understanding(db: &Connection, a: &Actor) -> Result<()> {
 }
 
 pub fn finish(db: &Connection, _root: &Path, job_id: &str, text: &str) -> Result<bool> {
-    if let Some(publish) = db
-        .query_row(
-            "SELECT publish FROM member_receipts WHERE job_id=?",
-            [job_id],
-            |r| r.get::<_, bool>(0),
-        )
-        .optional()?
-    {
-        return Ok(publish);
+    Ok(finish_reply(db, job_id, text)?.is_some())
+}
+
+pub(crate) fn finish_reply<'a>(
+    db: &Connection,
+    job_id: &str,
+    text: &'a str,
+) -> Result<Option<Cow<'a, str>>> {
+    let (kind,receipt):(String,Option<bool>)=db.query_row(
+        "SELECT j.kind,r.publish FROM jobs j LEFT JOIN member_receipts r ON r.job_id=j.id WHERE j.id=?",
+        [job_id], |r| Ok((r.get(0)?,r.get(1)?)))?;
+    // 补交有单独的回执和临时会话。只读取同一成员在本修订中已收妥且未发布的原答复，
+    // 跳过暂停中断的补交，不改写任一次尝试的结果。
+    let original = if kind == "goal_understanding" {
+        db.query_row("SELECT source.id,source.result FROM jobs repair
+            JOIN jobs source ON source.task_id=repair.task_id AND source.rev=repair.rev AND source.member_id=repair.member_id
+            JOIN member_receipts r ON r.job_id=source.id AND r.publish=0
+            WHERE repair.id=? AND source.kind IN ('human','reconsider') AND source.state='done'
+                AND source.rowid<repair.rowid ORDER BY source.rowid DESC LIMIT 1",
+            [job_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?
+    } else {
+        None
+    };
+    let mut answer = Cow::Borrowed(text);
+    let source = original.map(|(job, reply)| {
+        if !reply.trim().is_empty() {
+            answer = Cow::Owned(reply);
+        }
+        job
+    });
+    if let Some(publish) = receipt {
+        return Ok(publish.then_some(answer));
     }
     let a = Actor::resolve(db, job_id)?;
     let visible = if crate::control::initial_goal(db, &a.task, &a.kind, &a.member)?
@@ -492,6 +525,16 @@ pub fn finish(db: &Connection, _root: &Path, job_id: &str, text: &str) -> Result
     {
         missing_understanding(db, &a)?;
         false
+    } else if a.kind == "goal_understanding" {
+        match &source {
+            Some(job) => {
+                a.group == CORE
+                    && a.role == "co"
+                    && !awaiting_member(db, job)?
+                    && can_answer(db, &a.task, job)?
+            }
+            None => false,
+        }
     } else if a.kind == "improve_fix" {
         false
     } else if a.kind == "health" {
@@ -504,5 +547,5 @@ pub fn finish(db: &Connection, _root: &Path, job_id: &str, text: &str) -> Result
         "INSERT INTO member_receipts(job_id,publish) VALUES(?,?)",
         params![job_id, visible],
     )?;
-    Ok(visible)
+    Ok(visible.then_some(answer))
 }

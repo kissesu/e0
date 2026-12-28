@@ -25,6 +25,33 @@ function compare(old,current,folded=0){
   assert.deepEqual(pairs(after),kept)
   return {kept,archived:pairs(archived)}
 }
+// 首个候选与修正版另做一组相同操作，不混入基线的测量值。
+function recheck(first,last,w,h){
+  for(const run of [first,last]){
+    assert(run.frames>0)
+    for(const name of ['pending','switched','priced','priced-model','title','delivery','discuss','decision','returned']){
+      assert.deepEqual(run[name].size,[w,name==='priced-model'?Math.round(h*.78)-20:h])
+    }
+    assert(run.manual.started>0&&run.manual.started<4350)
+    assert.equal(run.manual.count,2)
+    assert.equal(run.manual.blank,false)
+    assert.equal(run.actual.selected,'')
+  }
+  assert(first.manual.ms>2500&&last.manual.ms>0&&last.manual.ms<=2500)
+  assert.equal(first.actual.usd,null)
+  assert.deepEqual(last.actual,{selected:'',model:'gpt-6.3-astra',usd:65.84})
+  assert.match(first.repair.title,/\*\*催款清单\*\*/)
+  assert.match(last.repair.title,/催款清单/)
+  assert.doesNotMatch(last.repair.title,/\*\*|## /)
+  assert.deepEqual(first.repair.visible,['已补交理解。'])
+  assert.deepEqual(last.repair.visible,['第十项缺少日期，其他条目齐全。'])
+  assert.deepEqual(first.transfer,{text:'',files:0,refs:0})
+  assert.deepEqual(last.transfer,{text:'保留附件与原始引用，再核对一次。',files:1,refs:2,sent:true})
+  return {
+    first:first.manual,latest:last.manual,auto:last.actual,
+    delivered:last.repair.visible.length,files:last.transfer.files,refs:last.transfer.refs,sent:last.transfer.sent
+  }
+}
 const checks={}
 for(const data of ['history','empty'])for(const [w,h] of [[1280,800],[1600,1000],[1920,1080]]){
   const id=data+'-'+w
@@ -75,6 +102,7 @@ for(const data of ['history','empty'])for(const [w,h] of [[1280,800],[1600,1000]
     size:[w,h],width,accounts:timings,
     oldAccounts:Object.fromEntries(['entry','personal','core','model'].map(k=>[k,prior['account-'+k].next??null])),
     requestCounts:[accounts.queriesBefore,accounts.queriesAfter,accounts.queriesAfterRecheck],
+    review:recheck(read('rc-recheck'),read('final-recheck'),w,h),
     receipt:live.timings,heights:drawer.heights,templates:drawer.templates,tabs:drawer.boundary.tabs,
     talkHeight:work.talk.box.height,turns:work.turns,coreOverflow:work.coreSummary.overflow,menu:work.coreSummary.menu.length,
     blank:work.searchGroups.total,matches:work.searchGroups.groups.map(g=>[g.name,g.titles.length,g.total||g.titles.length]),

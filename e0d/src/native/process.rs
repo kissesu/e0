@@ -3,6 +3,7 @@ use anyhow::{Context, Result};
 use std::{
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 #[cfg(target_os = "macos")]
@@ -31,6 +32,15 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    // 仅后台账号核对持有此标记。直接子进程尚未交给 Drop 回收，不按进程名或进程组清理。
+    pub(crate) fn check_probe(&mut self, cancel: &AtomicBool) -> Result<()> {
+        if cancel.load(Ordering::Acquire) {
+            self.child.kill()?;
+            anyhow::bail!("后台核对已取消");
+        }
+        Ok(())
+    }
+
     pub(crate) fn spawn(
         command: &mut Command,
         home: Option<&Path>,

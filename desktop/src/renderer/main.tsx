@@ -68,7 +68,7 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
   const wait=view.login_waits?.[0]
   return <>
     <Brand name="工作区">{zoomed?<><button className="bk" onClick={()=>zoom()}><Icon name="left" size={14}/>全部目标</button>
-      <span className="cur">{view.goals.find(g=>g.id===zoomed)?.name}</span></>:
+      <span className="cur">{plainLine(view.goals.find(g=>g.id===zoomed)?.name||'')||'目标'}</span></>:
       <button onClick={()=>pick('goals')} aria-label="全部目标"><span className="cur">全部目标</span><span className="cnt">{view.goals.length}</span></button>}
       <button className="establish-link" onClick={()=>open('establish')}><Icon name="plus" size={14}/>新目标</button></Brand>
     <Command open={()=>open('search')}/>
@@ -212,7 +212,7 @@ function App() {
     openedDuringTransfer.current=true
     if(active.current.page==='now'&&!talking)navigate({page:'build',goal_id:active.current.goal_id},'push')
   },[desktop?.status,view,first,layer,talking,navigate])
-  const chat=useCallback((to:Navigate)=>{
+  const openThread=useCallback((to:Navigate)=>{
     const from=active.current
     const change=to.goal_id!==from.goal_id
     const page=change&&['goal','goalGroups','exchange','grant','task','artifacts','group'].includes(from.page)?(to.goal_id?'goal':'now'):from.page
@@ -221,20 +221,31 @@ function App() {
     talk(true)
     if(change)setZoom(z=>z&&to.goal_id||undefined)
   },[navigate])
+  // 抽屉自己发起讨论时刚写入目标和引用，不能再执行离开讨论的逻辑。
+  const drawer=useDrawer(openThread,talk,report)
+  const canSwitch=(id:string)=>id===active.current.goal_id||!drawer.discuss||drawer.leave()
+  const chat:State['chat']=to=>{if(canSwitch(to.goal_id))openThread(to)}
   const go:State['go']=(page,goal_id=active.current.goal_id,item,section)=>{
-    if(page==='chat')return chat({goal_id})
+    if(!canSwitch(goal_id))return
+    if(page==='chat')return openThread({goal_id})
     navigate({page,goal_id,item,section},'push')
   }
-  const pick:State['pick']=(page,goal_id=active.current.goal_id,item)=>navigate({page,goal_id,item},'root')
-  const zoom=(id?:string)=>{setZoom(id);if(id)pick('goal',id)}
+  const pick:State['pick']=(page,goal_id=active.current.goal_id,item)=>{
+    if(canSwitch(goal_id))navigate({page,goal_id,item},'root')
+  }
+  const zoom=(id?:string)=>{
+    if(id&&!canSwitch(id))return
+    setZoom(id)
+    if(id)navigate({page:'goal',goal_id:id},'root')
+  }
   const back=()=>{
     if(history.length){
       const place=history.at(-1)!
+      if(!canSwitch(place.goal_id))return
       stack(history.slice(0,-1));navigate(place,'pop')
     }else if(zoomed)zoom()
     else pick('now')
   }
-  const drawer=useDrawer(chat,talk,report)
   useKeys(()=>{
     if(drawer.discuss) {
       if(!document.querySelector('#talk[aria-busy=true]'))drawer.discuss.finish()
@@ -330,16 +341,16 @@ function App() {
     })
     const stopNavigate = window.e0.onNavigate(to=>{
       if(document.querySelector('#sheet .lock')){deferred.current=to;return}
-      if(drawer.leave())chat(to)
+      if(drawer.leave())openThread(to)
     })
     return ()=>{mounted=false;unsubscribe();stopNavigate();clearTimeout(timer)}
-  },[chat,read,report,system,connect,drawer.leave])
+  },[openThread,read,report,system,connect,drawer.leave])
   useEffect(()=>{
     if(!layer&&!first&&deferred.current){
       const target=deferred.current;deferred.current=undefined
-      if(drawer.leave())chat(target)
+      if(drawer.leave())openThread(target)
     }
-  },[first,layer,chat,drawer.leave])
+  },[first,layer,openThread,drawer.leave])
   useLayoutSnapshot(!!view&&!talking&&!zoomed)
   if(!view)return <FirstFrame problem={problem} status={desktop?.status==='upgrading'?'正在换版':'正在连接本机后台'}
     retry={()=>window.e0.system().then(s=>s.status==='stopped'||s.status==='disconnected'?window.e0.background('start'):undefined)

@@ -1033,7 +1033,7 @@ test('Token 用量随回执更新，跨供应商合计、空白时段和窄窗�
   assert.deepEqual(await page.locator('.usage-summary dd').allTextContents(), ['—','—','—','—'])
   for (const provider of ['codex','claude'] as const) {
     const n = provider === 'codex' ? 100 : 60
-    accounts.push({ provider, account:provider, history:[], last_at:head.synced_at,
+    accounts.push({ provider, account:provider==='codex'?'cd108887':'acd001ab', history:[], last_at:head.synced_at,
       earlier:[{date:'2020-01-01',tokens:1812500,usd:4.50}],
       minutes_usd:[...Array(58).fill(null),0,n/1000],
       daily_usd:[...Array(22).fill(null),4,...Array(5).fill(null),0.02,n/100],
@@ -1046,6 +1046,10 @@ test('Token 用量随回执更新，跨供应商合计、空白时段和窄窗�
   await page.locator('.usage-summary dd').filter({hasText:'$0.16'}).first().waitFor()
   const kpis = await page.locator('.usage-summary dd').allTextContents()
   assert.deepEqual(kpis,['$0.16','$1.60',new Date(head.synced_at).getDay()===1?'$1.60':'$1.64','$18.64'])
+  const account=page.locator('.week-account').first()
+  assert.doesNotMatch(await account.innerText(),/cd108887/)
+  await account.locator('details summary').click()
+  assert.match(await account.innerText(),/cd108887/)
   const history = page.locator('.spend-history')
   assert.equal(await button(page,'每周').getAttribute('aria-pressed'),'true')
   const older = history.locator('tbody tr').last().locator('td').last()

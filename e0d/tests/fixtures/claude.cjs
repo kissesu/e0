@@ -44,6 +44,9 @@ createInterface({input:process.stdin}).on('line',line=>{
   assert(!p.cli)
   switch(p.op) {
     case 'catalog':
+      if(process.env.E0_CLAUDE_LOG&&fs.existsSync(process.env.E0_CLAUDE_LOG+'.slow')){
+        return setTimeout(()=>emit('catalog',{available:true,account:{logged_in:true,plan:'旧订阅',identity},models}),3650)
+      }
       if(process.env.E0_CLAUDE_LOG&&fs.existsSync(process.env.E0_CLAUDE_LOG+'.expired')){
         return emit('catalog',{available:true,account:{logged_in:false},models:[]})
       }

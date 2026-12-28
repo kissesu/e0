@@ -81,10 +81,19 @@ function readable(text: string, details?: Set<string>) {
   return out.join('').replace(/^[ \t]*(?:#{1,6}|[-+*]|>|\d+[.)])[ \t]*$/gm,'')
 }
 
-export function plainLine(text: string) {
-  return (readable(text).split(/\r?\n/).map(s => s.trim()).find(Boolean) || '')
+function lineText(line: string) {
+  return line.trim()
     .replace(/^(?:#{1,6}|>|[-*+]|\d+[.)])\s+/, '').replace(/\*\*|__|~~|\x60/g, '').replace(/\*([^*]+)\*/g, '$1')
     .replace(/^·\s*|\s*·$/, '').trim()
+}
+
+export function plainLine(text: string) {
+  return lineText(readable(text).split(/\r?\n/).find(s => s.trim()) || '')
+}
+
+// 可换行的摘要保留后续行，正文、命令与原始输入不经此转换。
+export function plainSummary(text: string) {
+  return readable(text).split(/\r?\n/).map(lineText).filter(Boolean).join(' · ')
 }
 
 function inline(line: string, bold = true): ReactNode[] {

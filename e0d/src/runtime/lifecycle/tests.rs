@@ -100,6 +100,132 @@ impl Lab {
     }
 }
 
+fn direct_goal() -> Result<Lab> {
+    let dir = tempfile::tempdir()?;
+    let host = Runtime::new(Store::create(dir.path())?, PathBuf::new())?;
+    let sent = host
+        .store
+        .write(|db| ingress::send(db, &json!({"text":"核对催款清单","new_goal":{}})))?;
+    let core = start(&host.store, "core", "human")?;
+    Ok(Lab {
+        _dir: dir,
+        host,
+        goal: field(&sent, "goal_id").into(),
+        core,
+    })
+}
+
+fn publish_twice(lab: &Lab, turn: &Value, text: &str) -> Result<()> {
+    let job = field(turn, "job_id");
+    let attempt = field(turn, "attempt_id");
+    assert!(
+        lab.host
+            .store
+            .write(|db| queue::returned(db, job, attempt, text))?
+    );
+    lab.host.publish(job, attempt, text)?;
+    lab.host.publish(job, attempt, text)
+}
+
+fn complete_understanding(lab: &Lab, repair: &Value) -> Result<()> {
+    lab.call(repair,"e0_goal_understanding",json!({
+        "text":"核对清单","facts":"收到清单","hypotheses":"暂无","questions":"暂无","name":"催款清单"
+    }))?;
+    publish_twice(lab, repair, "已补交理解。")
+}
+
+#[test]
+fn direct_goal_repair_delivers_the_original_answer_once_even_after_pause() -> Result<()> {
+    for pause in [false, true] {
+        let lab = direct_goal()?;
+        let answer = "首轮核对结果是第十项缺少日期，其他条目齐全。";
+        publish_twice(&lab, &lab.core, answer)?;
+        let answers = || {
+            lab.host.store.read(|db| {
+                query(
+                    db,
+                    "SELECT text FROM messages WHERE goal_id=? AND kind='answer'",
+                    [&lab.goal],
+                )
+            })
+        };
+        assert!(answers()?.is_empty());
+        let mut repair = start(&lab.host.store, "core", "goal_understanding")?;
+        if pause {
+            let change = |action: &str, rev: i64| {
+                lab.host.store.write(|db| {
+                    control::apply(
+                        db,
+                        &lab.host.store.root,
+                        &json!({"action":action,"id":lab.goal,"rev":rev}),
+                    )
+                })
+            };
+            change("pause", 1)?;
+            publish_twice(&lab, &repair, "暂停期间未补交。")?;
+            assert!(answers()?.is_empty());
+            change("resume", 2)?;
+            repair = start(&lab.host.store, "core", "goal_understanding")?;
+        }
+        complete_understanding(&lab, &repair)?;
+        assert_eq!(answers()?, vec![json!({"text":answer})]);
+        let original = lab.host.store.read(|db| {
+            one(
+                db,
+                "SELECT result FROM jobs WHERE id=?",
+                [field(&repair, "job_id")],
+            )
+        })?;
+        assert_eq!(original["result"], "已补交理解。");
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_goal_repair_respects_delegation_review_and_human_decisions() -> Result<()> {
+    for (tool, args) in [
+        ("e0_task_delegate", json!({"member":"re-1","text":"请核对"})),
+        ("e0_check_request", json!({"text":"请检查"})),
+        ("e0_verify_request", json!({"text":"独立复核清单"})),
+        (
+            "e0_human_request",
+            json!({"kind":"question","title":"核对范围","text":"是否继续？","options":["是","否"]}),
+        ),
+    ] {
+        let lab = direct_goal()?;
+        lab.call(&lab.core, tool, args)?;
+        publish_twice(&lab, &lab.core, "等待其他人核对，尚不能作为结论。")?;
+        let repair = start(&lab.host.store, "core", "goal_understanding")?;
+        complete_understanding(&lab, &repair)?;
+        let answers = lab.host.store.read(|db| {
+            query(
+                db,
+                "SELECT text FROM messages WHERE goal_id=? AND kind='answer'",
+                [&lab.goal],
+            )
+        })?;
+        assert!(answers.is_empty(), "{tool} 不应对人发布 {answers:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_goal_repair_failure_never_delivers_unconfirmed_answers() -> Result<()> {
+    let lab = direct_goal()?;
+    publish_twice(&lab, &lab.core, "首轮暂定结论。")?;
+    let repair = start(&lab.host.store, "core", "goal_understanding")?;
+    publish_twice(&lab, &repair, "仍未补交理解。")?;
+    let rows = lab.host.store.read(|db| {
+        query(
+            db,
+            "SELECT kind FROM messages WHERE goal_id=? AND kind IN ('answer','failure')",
+            [&lab.goal],
+        )
+    })?;
+    assert_eq!(rows, vec![json!({"kind":"failure"})]);
+    Ok(())
+}
+
 #[test]
 fn board_and_links_do_not_read_on_behalf_of_members() -> Result<()> {
     let lab = Lab::new()?;

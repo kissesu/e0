@@ -160,11 +160,14 @@ impl Bridge {
             Err(RecvTimeoutError::Disconnected) => bail!("Claude 桥接进程失联"),
         }
     }
-    fn control(input: Value, expected: &str) -> Result<Value> {
+    fn control(input: Value, expected: &str, cancel: Option<&AtomicBool>) -> Result<Value> {
         let mut process = Self::open(input)?;
         let deadline = Instant::now() + Duration::from_secs(45);
         loop {
             ensure!(Instant::now() < deadline, "等待 Claude 客户端超时");
+            if let Some(cancel) = cancel {
+                process.client.check_probe(cancel)?;
+            }
             if let Some(v) = process.read()? {
                 if v["kind"] == "failed" {
                     bail!("{}", redact(field(&v, "message")))
@@ -176,12 +179,16 @@ impl Bridge {
     }
 }
 pub fn catalog() -> Result<Value> {
+    probe_catalog(None)
+}
+pub(crate) fn probe_catalog(cancel: Option<Arc<AtomicBool>>) -> Result<Value> {
     let temp = tempfile::Builder::new()
         .prefix("e0-claude-catalog-")
         .tempdir()?;
     Bridge::control(
         json!({"op":"catalog","home":temp.path().canonicalize()?}),
         "catalog",
+        cancel.as_deref(),
     )
 }
 pub fn delete(home: &Path, session: &str) -> Result<()> {
@@ -189,6 +196,7 @@ pub fn delete(home: &Path, session: &str) -> Result<()> {
     let ack = Bridge::control(
         json!({"op":"delete","home":home,"session":session}),
         "deleted",
+        None,
     )?;
     ensure!(ack["session"] == session, "没有收到目标会话的删除回执");
     Ok(())

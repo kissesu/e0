@@ -1133,11 +1133,11 @@ impl Runtime {
             }
             if queue::hold_reply(db,job,task,member,attempt)? {return Ok(())}
             let valid=j["kind"]!="watch"||follow::settle(db,task)?;
-            let human=if valid{ensemble::finish(db,&self.store.root,job,text)?}else{false};
+            let reply=if valid{ensemble::finish_reply(db,job,text)?}else{None};
             if j["kind"]=="reconsider"{
                 event(db,"basis.reconsidered",task,member,json!({"attempt_id":attempt,"rev":j["rev"]}))?;
             }
-            if human&&j["group_id"]=="core"&&!matches!(field(&j,"origin"),"group"|"board")&&!text.trim().is_empty()&&!(j["kind"]=="watch"&&text.trim()=="E0_SILENT"){
+            if let Some(text)=reply.as_deref() && j["group_id"]=="core"&&!matches!(field(&j,"origin"),"group"|"board")&&!text.trim().is_empty()&&!(j["kind"]=="watch"&&text.trim()=="E0_SILENT"){
                 let key=message(db,task,member,"answer",text,json!({}))?;
                 db.execute("UPDATE artifacts SET message_id=? WHERE task_id=? AND message_id=''",params![key,task])?;
             }

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { MemberActivity } from '../api'
 import { memberSuffix } from './common'
+import { plainLine } from './body'
 import { Icon, type IconName } from './icons'
 import { Tile, vars } from './kit'
 import { useMesh, type Delivery, type Link } from './mesh'
@@ -35,7 +36,7 @@ export function memberTone(now:MemberActivity[]|undefined,id:string,status:strin
 function activityText(m:MemberActivity,time:number){
   const seconds=Math.max(0,Math.floor((time-m.since)/1000))
   const elapsed=seconds<60?seconds+' 秒':Math.floor(seconds/60)+' 分'
-  return memberSuffix(m.group_id,m.member_id)+' '+m.action+' · '+elapsed
+  return memberSuffix(m.group_id,m.member_id)+' '+plainLine(m.action)+' · '+elapsed
 }
 export function LiveLine({rows}:{rows?:MemberActivity[]}) {
   const [stamp,tick]=useState(Date.now)

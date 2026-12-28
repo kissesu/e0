@@ -39,7 +39,8 @@ before(async () => {
         if (older) window.older=older
         if (streams) store.streams=new Map(streams)
         if (activity) window.e0.activity=async q=>q.before?.id==='cut'?{entries:activity.older}:
-          {entries:activity.entries.filter(e=>!q.before||e.at<q.before.at),before:activity.older&&{id:'cut',at:100}}
+          {entries:activity.entries.filter((e,i)=>!q.before||e.at<q.before.at||
+            e.at===q.before.at&&i+1<(q.before.position??Number.MAX_SAFE_INTEGER)),before:activity.older&&{id:'cut',at:100}}
         Object.assign(view,patch)
         root.render(<Store.Provider value={{...store,view:{...view}}}>
           <Chat/>{feed&&<section id="group"><ActivityFeed query={feed}/></section>}
@@ -279,7 +280,7 @@ test('同一在途任务收到补充要求，前后两轮各自保留过程，�
       { task_id:'t0',sender:'co-1',recipient:'ve-1',created_at:at+240000 },
       { task_id:'t0',sender:'ve-1',recipient:'ch-1',created_at:at+270000 }],
     tasks: [task('执行中')], streams: [['t0', { text: '正在复测', member_id: 'en-1' }]],
-    activity: { entries: [entry(1, '最初的委派'), entry(4, '补充后的交接')] },
+    activity: { entries: [entry(1, '最初的委派'), entry(3,'同毫秒的工具回执'), entry(4, '补充后的交接')] },
   })
   await page.locator('#msg-m0 .process').click()
   await page.locator('#msg-m3 .process').click()
@@ -290,7 +291,8 @@ test('同一在途任务收到补充要求，前后两轮各自保留过程，�
   assert.match(first, /2 名成员[\s\S]*工作了 3 分 · 已补充/)
   assert.doesNotMatch(first, /在做|执行中|中断本次|停止/)
   assert.match(second, /3 名成员[\s\S]*在做/)
-  assert.doesNotMatch(first, /补充后的交接|正在复测/)
+  assert.doesNotMatch(first, /同毫秒的工具回执|补充后的交接|正在复测/)
+  assert.match(second, /同毫秒的工具回执/)
   assert.doesNotMatch(second, /最初的委派/)
   assert.match(second, /补充后的交接[\s\S]*正在复测/)
 })

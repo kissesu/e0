@@ -7,6 +7,7 @@ import { Face } from './profile'
 import { clientName, goalColor, groupLook as look } from './marks'
 import { LiveLine, memberTone, NodeHeader, Scene, type Delivery, type Frame, type Link, type NodeCard } from './scene'
 import { messageHint, pair } from './traffic'
+import { plainLine, plainSummary } from './body'
 
 export const roleIcon: Record<Role, IconName>={co:'route',re:'search',en:'code',ve:'shieldok',ch:'scan'}
 export const effortLabel=(v:string)=>({none:'不启用',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大推理',ultra:'超强推理',persistent:'持续工作',auto:'自动',default:'原生默认'} as Record<string,string>)[v]??v
@@ -39,7 +40,7 @@ function CoreNode() {
     <LiveLine rows={rows}/>
     <div className="roster">{members.map(m=><button key={m.id} className={'mt '+memberTone(rows,m.id,m.status)}
       aria-label={roles[m.role]+' '+m.id} data-label={roles[m.role]+' '+m.id}
-      data-hint={rows?.find(r=>r.member_id===m.id)?.action??(rows?'待命':m.status)}
+      data-hint={plainLine(rows?.find(r=>r.member_id===m.id)?.action??(rows?'待命':m.status))}
       onClick={()=>pick('member',undefined,m.id)}><Icon name={roleIcon[m.role]} size={13}/>
       {roles[m.role].slice(0,2)}{m.role==='ch'||m.role==='co'&&owners.length>1?' '+m.id.split('-').at(-1):''}</button>)}</div>
     <div className="cline"><Icon name="route" size={13}/><span>
@@ -52,9 +53,9 @@ function ServiceNode({group:g}:{group:WorkGroup}) {
   const {view}=useWorkspace()
   const counts=view.collaboration?.signals
   return <>
-    <NodeHeader icon="inbox" c="#5f6f88" title={g.name} sub="汇总各处的问题，不读取目标资料" badge={<span className="st wait">服务群</span>}/>
+    <NodeHeader icon="inbox" c="#5f6f88" title={plainLine(g.name)||'服务群'} sub="汇总各处的问题，不读取目标资料" badge={<span className="st wait">服务群</span>}/>
     <LiveLine rows={view.collaboration?.now?.filter(m=>m.group_id===g.id)}/>
-    <div className="nf"><span>{counts&&g.id==='problems'?'今日 '+counts.today+' 条信号'+(counts.clusters?' · 共 '+counts.clusters+' 个问题':''):g.mission}</span></div>
+    <div className="nf"><span>{counts&&g.id==='problems'?'今日 '+counts.today+' 条信号'+(counts.clusters?' · 共 '+counts.clusters+' 个问题':''):plainLine(g.mission||'')}</span></div>
   </>
 }
 function GoalNode({goal:g,c}:{goal:Goal;c:string}) {
@@ -65,8 +66,8 @@ function GoalNode({goal:g,c}:{goal:Goal;c:string}) {
   const task=view.tasks.find(t=>t.goal_id===g.id&&actions.has(t.status))
   const progress=g.progress&&!/^(已完成|推进中|已暂停|待决定|进行中)$/.test(g.progress.trim())?g.progress:g.goal
   return <>
-    <NodeHeader icon={preset?'folder':'target'} c={c} title={preset?'源码目录':task?.title||'目标与授权'}
-      sub={preset?(dir||'指定后才能改进 e0'):progress} mono={preset&&!!dir}
+    <NodeHeader icon={preset?'folder':'target'} c={c} title={preset?'源码目录':plainLine(task?.title||'')||'目标与授权'}
+      sub={preset?(dir||'指定后才能改进 e0'):plainSummary(progress||'')} mono={preset&&!!dir}
       badge={<span className={'st '+(preset&&dir?'':'wait')}>{preset?(dir?'已指定':'未指定'):status}</span>}/>
     <div className="nf">{preset&&!dir?<span className="tag" style={vars({'--tc':c})}><Icon name="plus" size={12}/>指定目录</span>
       :<span>{preset?'按运行版本导出工作副本':(g.coordinator||'核心群')+' · 目标 v'+g.goal_rev}</span>}</div>
@@ -82,7 +83,7 @@ function GroupNode({group:g,paused}:{group:WorkGroup;paused:boolean}) {
   const percent=g.total?Math.round(g.done/g.total*100):undefined
   const run=view.improvement?.runs.find(r=>r.fix_group===g.id||r.check_group===g.id)
   return <>
-    <NodeHeader icon={icon} c={c} title={g.name} sub={g.mission} badge={status==='协作中'&&percent!=null?
+    <NodeHeader icon={icon} c={c} title={plainLine(g.name)||'工作群'} sub={plainSummary(g.mission||'')} badge={status==='协作中'&&percent!=null?
       <span className="st" title="已完成的任务占比">{percent}%</span>:<span className="st wait">{status}</span>}/>
     <LiveLine rows={rows}/>
     <div className={'pb'+(status==='协作中'?' run':'')} title={g.done+' / '+g.total+' 项任务已完成'}>
@@ -94,7 +95,7 @@ function GroupNode({group:g,paused}:{group:WorkGroup;paused:boolean}) {
     </div>
     <div className="more"><div><div className="mrow">{members.map(m=>
       <span key={m.id} className={'tag '+memberTone(rows,m.id,m.status)} data-label={m.name+' · '+memberSuffix(g.id,m.id)}
-        data-hint={rows?.find(r=>r.member_id===m.id)?.action??(m.status==='paused'?'已暂停':'待命')}>
+        data-hint={plainLine(rows?.find(r=>r.member_id===m.id)?.action??(m.status==='paused'?'已暂停':'待命'))}>
         {roles[m.role].slice(0,2)} {memberSuffix(g.id,m.id)}</span>)}</div></div></div>
   </>
 }
@@ -138,12 +139,12 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
     const chosen=active.find(m=>route.page==='group'&&m.id===route.item)
     if(chosen&&!shown.includes(chosen))shown[shown.length-1]=chosen
     const cards:NodeCard[]=shown.map(group=>{
-      return {id:group.id,cls:'grp'+(paused?' paused':''),c:groupLook(group)[1],name:group.name,hint:group.mission,
+      return {id:group.id,cls:'grp'+(paused?' paused':''),c:groupLook(group)[1],name:plainLine(group.name)||'工作群',hint:plainSummary(group.mission),
         pick:()=>pick('group',g.id,group.id),zoom:focus,content:<GroupNode group={group} paused={paused}/>}
     })
     if(!cards.length)cards.push({id:'scope:'+g.id,cls:'grp',c,name:preset?'源码目录':'目标与授权',pick:grant,zoom:focus,
       content:<GoalNode goal={g} c={c}/>})
-    const name=preset?'改进 e0':g.name
+    const name=preset?'改进 e0':plainLine(g.name)||'目标'
     frames.push({id:g.id,c,name,cls:(preset?'preset ':'')+(paused?'paused':''),cards,columns:cards.length>=3||cards.length===2&&visible.length<=2?2:1,
       pick:()=>pick('goal',g.id),zoom:focus,released:rows.length-active.length,showGroups:()=>go('goalGroups',g.id),
       source:preset&&active.length?grant:undefined,
@@ -159,13 +160,14 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
   }
   for(const g of services){
     const show=()=>pick('group','',g.id)
-    nodes.push({id:g.id,cls:'grp service',name:g.name,c:'#5f6f88',pick:show,content:<ServiceNode group={g}/>})
-    connect(g.id,'core','',g.name+' 与核心群','#5f6f88',show,!!g.active,true)
+    const name=plainLine(g.name)||'服务群'
+    nodes.push({id:g.id,cls:'grp service',name,c:'#5f6f88',pick:show,content:<ServiceNode group={g}/>})
+    connect(g.id,'core','',name+' 与核心群','#5f6f88',show,!!g.active,true)
   }
   for(const f of frames)for(const card of f.cards){
     const group=groups.find(g=>g.id===card.id)
     const busy=group?.status==='active'&&!!group.active&&!f.cls?.includes('paused')
-    connect('core',card.id,f.id,'核心群与'+(group?.name||f.name),card.c,card.pick,busy)
+    connect('core',card.id,f.id,'核心群与'+(group?card.name:f.name),card.c,card.pick,busy)
   }
   let selected=({personal:'me',members:'core',member:'core',health:'core',follows:'core',group:route.item,
     goal:route.goal_id,goalGroups:route.goal_id,task:route.goal_id,artifacts:route.goal_id,grant:route.goal_id||'core',run:'e0-self',

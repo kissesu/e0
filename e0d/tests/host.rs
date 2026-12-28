@@ -1407,7 +1407,7 @@ fn manual_check_during_automatic_warmup_runs_one_fresh_read() -> Result<()> {
     fs::write(&log, "")?;
     fs::write(
         &control,
-        json!({"who":"预热身份","plan":"旧套餐","gate":true,"userMs":950,"used":10}).to_string(),
+        json!({"who":"预热身份","plan":"旧套餐","gate":true,"userMs":3650,"quotaMs":1350,"used":10}).to_string(),
     )?;
     host.start()?;
     let start = Instant::now();
@@ -1415,27 +1415,123 @@ fn manual_check_during_automatic_warmup_runs_one_fresh_read() -> Result<()> {
         ensure!(start.elapsed() < Duration::from_secs(5), "预热未到达");
         thread::sleep(Duration::from_millis(20));
     }
+    let prior = host.rpc("models.list", json!({"provider":"codex"}))?;
+    assert!(prior["account_tag"].is_string());
+    thread::sleep(Duration::from_millis(200));
     fs::write(
         &control,
-        json!({"who":"新身份","plan":"新套餐","used":20}).to_string(),
+        json!({"who":"新身份","plan":"新套餐","used":20,"userMs":1650,"quotaMs":1350}).to_string(),
     )?;
+    let start = Instant::now();
     for _ in 0..5 {
-        host.rpc("models.list", json!({"provider":"codex","force":true}))?;
+        let cached = host.rpc("models.list", json!({"provider":"codex","force":true}))?;
+        assert_eq!(cached["account_tag"], prior["account_tag"]);
     }
     loop {
         let row = host.rpc("models.list", json!({"provider":"codex"}))?;
         if row["account"] == "已登录 · ChatGPT 新套餐" {
+            assert_eq!(row["limits"]["primary"]["usedPercent"], 20);
+            assert_ne!(row["account_tag"], prior["account_tag"]);
             break;
         }
+        assert_eq!(row["account_tag"], prior["account_tag"]);
         ensure!(
-            start.elapsed() < Duration::from_secs(4),
+            start.elapsed() < Duration::from_secs(7),
             "手动刷新被预热吞掉"
         );
         thread::sleep(Duration::from_millis(25));
     }
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "等待预热导致换号超时 {:?}",
+        start.elapsed()
+    );
     assert_eq!(
         fs::read_to_string(log)?.matches("\"account/read\"").count(),
         2
     );
+    Ok(())
+}
+
+// 独立进程给运行时注入已过期的缓存，跳过启动预热，无需修改全局时间或等待一分钟。
+#[test]
+fn manual_check_during_automatic_expiry_replaces_old_claude_check() -> Result<()> {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let Some(root) = std::env::var_os("E0_EXPIRED_CHECK") else {
+        let tmp = tempfile::tempdir()?;
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "manual_check_during_automatic_expiry_replaces_old_claude_check",
+                "--nocapture",
+            ])
+            .env("E0_EXPIRED_CHECK", tmp.path())
+            .env("HOME", tmp.path())
+            .env("E0_CODEX_BIN", fixtures.join("codex.cjs"))
+            .env("E0_CLAUDE_BRIDGE", fixtures.join("claude.cjs"))
+            .env("E0_CLAUDE_LOG", tmp.path().join("claude.jsonl"))
+            .status()?;
+        ensure!(status.success(), "过期核对未及时切换");
+        return Ok(());
+    };
+    let root = PathBuf::from(root);
+    assert_eq!(
+        PathBuf::from(std::env::var_os("E0_CLAUDE_BRIDGE").unwrap()),
+        fixtures.join("claude.cjs")
+    );
+    let log = root.join("claude.jsonl");
+    let slow = root.join("claude.jsonl.slow");
+    fs::write(&slow, "")?;
+    let store = Store::create(&root.join("data"))?;
+    let old =
+        json!({"provider":"claude","account_tag":"旧缓存","models":[],"checked_at":now()-61_000});
+    store.write(|db| {
+        db.execute(
+            "INSERT INTO client_checks(provider,summary) VALUES('claude',?)",
+            [old.to_string()],
+        )?;
+        Ok(())
+    })?;
+    let rt = e0d::runtime::Runtime::new(store, Default::default())?;
+    let list = |force| {
+        e0d::api::handle(
+            &rt,
+            "models.list",
+            &json!({"provider":"claude","force":force}),
+        )
+    };
+    assert_eq!(list(false)?, old);
+    let started = Instant::now();
+    while !fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("\"catalog\"")
+    {
+        ensure!(
+            started.elapsed() < Duration::from_secs(5),
+            "过期记录未触发后台核对"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(200));
+    fs::write(root.join("claude.jsonl.changed"), "")?;
+    fs::remove_file(slow)?;
+    let started = Instant::now();
+    assert_eq!(list(true)?, old);
+    loop {
+        let current = list(false)?;
+        if current["account"] == "已登录 · Claude 测试订阅" {
+            assert_eq!(current["account_tag"], sha(sha("新离线身份"))[..8]);
+            break;
+        }
+        assert_eq!(current, old);
+        ensure!(started.elapsed() < Duration::from_secs(6), "手动核对未完成");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "等待过期核对导致换号超时 {:?}",
+        started.elapsed()
+    );
+    assert_eq!(fs::read_to_string(log)?.matches("\"catalog\"").count(), 2);
     Ok(())
 }

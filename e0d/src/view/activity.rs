@@ -369,8 +369,11 @@ pub(super) fn page(db: &Connection, input: &Value) -> Result<Value> {
     };
     let before = input["before"]["at"].as_i64().unwrap_or(i64::MAX);
     // 事件和交接在一毫秒内可成批写入。用实际追加顺序翻页，编号只解决跨表同序。
-    let position = input["before"]["position"].as_i64().unwrap_or(i64::MAX);
     let previous = field(&input["before"], "id");
+    // 仅有时间的轮次上界不含该毫秒。正常翻页仍按返回的完整游标定位。
+    let position = input["before"]["position"]
+        .as_i64()
+        .unwrap_or(if previous.is_empty() { 0 } else { i64::MAX });
     let mut entries = query(
         db,
         &format!(

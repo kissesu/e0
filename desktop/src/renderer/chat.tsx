@@ -452,7 +452,7 @@ function Entry({message:m,reply,task,decision,process,showReceipt}:{message:Mess
       <span><i/>已收到</span><span className="sep">→</span>
       <span><i className={task?.member_id?'':'wait'}/>{task?.member_id?memberName(view.members,task.member_id)+' 接手':status==='已完成'?'e0 已处理':'待接手'}</span>
       <span className="sep">→</span>
-      {task?<button onClick={()=>go('task',task.goal_id,task.id)} title={task.progress||task.title}>
+      {task?<button onClick={()=>go('task',task.goal_id,task.id)} title={plainLine(task.progress||task.title)}>
         <i className={actions.has(task.status)?'cur':''}/><span className="ellipsis">{actions.has(task.status)&&plainLine(task.progress||'')||task.status}</span>
       </button>:<span><i className={status?'':'wait'}/>{status||'等待处理'}</span>}
       {task&&actions.has(task.status)&&<Stop task={task}/>}</div></div>}</>}
@@ -521,7 +521,7 @@ export function Chat() {
               <UpdateFold key={group[0].id} rows={group} focus={list.focus}>{group.map(m => entry(m))}</UpdateFold>)}
             {task && talking && <ActivityFeed compact since={turn.since} query={{
               goal_id: task.goal_id, group_id: 'core', task_id: task.id,
-              ...(turn.until == null ? {} : { before: { at: turn.until, id: '' } }),
+              ...(turn.until == null ? {} : { before: { at: turn.until, position: 0, id: '' } }),
             }}/>}
             {stream && inProgress(stream)}
           </div>}
@@ -552,9 +552,9 @@ export function Chat() {
     }}>
       {talking && <TalkResize/>}
       <div className="th" inert={!talking}>
-        {discuss?<><div id="threads"><b className="ellipsis">和核心群讨论 · {goal?.name||'总对话'}</b></div>
+        {discuss?<><div id="threads"><b className="ellipsis">和核心群讨论 · {goal?plainLine(goal.name)||'目标':'总对话'}</b></div>
           <button className="continue-discussion" disabled={busy} onClick={keep}>在工作区继续</button></>:
-        <div id="threads">{[{id:'',name:'总对话'},...threads].map(t=>
+        <div id="threads">{[{id:'',name:'总对话'},...threads.map(g=>({id:g.id,name:plainLine(g.name)||'目标'}))].map(t=>
           <button key={t.id} title={t.name} data-goal={t.id} aria-current={view.goal_id===t.id?'page':undefined} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
           {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
         </div>}

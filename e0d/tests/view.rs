@@ -666,6 +666,19 @@ fn live_group_activity_is_projected_from_current_receipts_only() -> Result<()> {
         Ok(())
     })?;
     let mut q = json!({"kind":"activity","group_id":"left","goal_id":"plan"});
+    // 对话轮次的初始上界不能把续接毫秒里的交接也取进来。
+    for cut in [
+        json!({"at":3,"id":""}),
+        json!({"at":3,"id":"","position":0}),
+    ] {
+        let mut prior = q.clone();
+        prior["task_id"] = json!("test");
+        prior["before"] = cut;
+        let first = inspect(&s, prior)?;
+        let rows = first["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["text"], "已完成标题核对");
+    }
     let newest = inspect(&s, q.clone())?;
     q["before"] = newest["before"].clone();
     let earlier = inspect(&s, q)?;

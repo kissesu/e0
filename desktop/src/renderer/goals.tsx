@@ -122,7 +122,7 @@ export function Start({close}:{close:()=>void}) {
     <textarea className="inp" data-focus aria-label="开始一件事" rows={4} disabled={busy}
       value={text} onChange={e=>{setText(e.target.value);resetId()}}/>
     <div className="acts"><button className="btn" onClick={()=>setDialog('scope')} disabled={busy}>
-      <Icon name="lock" size={14}/>{goal?goal.name:'核心群默认'}授权</button>
+      <Icon name="lock" size={14}/>{goal?plainLine(goal.name)||'目标':'核心群默认'}授权</button>
       <button className="btn" onClick={()=>setDialog('target')} disabled={busy}><Icon name="link" size={14}/>{target?plainLine(target.title):'关联目标或任务'}</button>
       {isPast(goal)&&<span className="hint">关联的目标已结束，请取消关联。</span>}
       {target&&<button className="ghost vis" onClick={()=>{setTarget(undefined);resetId()}}>取消关联</button>}</div>
@@ -391,7 +391,7 @@ export function GoalSettings(){
       </div>}
     </div>}
     {!ended&&edit&&<Sheet title={edit.rename?'修改名称':'修改目标'} close={close} lock={busy}>
-      <SheetBrand extra={g.name}/><h1>{edit.rename?'修改名称':'修改目标'}</h1>
+      <SheetBrand extra={name}/><h1>{edit.rename?'修改名称':'修改目标'}</h1>
       {edit.rename?<input className="inp" aria-label="名称" data-focus value={edit.text} onChange={e=>modify({...edit,text:e.target.value})}/>:
         <textarea className="inp" aria-label="目标" rows={5} data-focus value={edit.text} onChange={e=>modify({...edit,text:e.target.value})}/>}
       <Feedback error={error}/>

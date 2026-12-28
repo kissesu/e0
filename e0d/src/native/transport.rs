@@ -9,7 +9,11 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::{
+        Arc,
+        atomic::AtomicBool,
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -87,6 +91,7 @@ pub(super) fn version(root: &Path) -> Result<String> {
 
 pub(super) struct Server {
     client: Client,
+    cancel_probe: Option<Arc<AtomicBool>>,
     output: Receiver<Result<Value>>,
     backlog: VecDeque<Value>,
     id: u64,
@@ -94,11 +99,19 @@ pub(super) struct Server {
 }
 
 impl Server {
-    pub fn connect(root: Option<&Path>) -> Result<Self> {
-        Self::connect_mode(root, false)
+    pub fn connect_probe(cancel: Option<Arc<AtomicBool>>) -> Result<Self> {
+        Self::open(None, false, cancel)
     }
 
     pub fn connect_mode(root: Option<&Path>, isolated: bool) -> Result<Self> {
+        Self::open(root, isolated, None)
+    }
+
+    fn open(
+        root: Option<&Path>,
+        isolated: bool,
+        cancel_probe: Option<Arc<AtomicBool>>,
+    ) -> Result<Self> {
         let home = root.map(|path| Home::attach(path, isolated)).transpose()?;
         let mut cmd = Command::new(locate()?);
         cmd.args([
@@ -171,6 +184,7 @@ impl Server {
         });
         let mut this = Self {
             client,
+            cancel_probe,
             output: rx,
             backlog: VecDeque::new(),
             id: 0,
@@ -219,11 +233,17 @@ impl Server {
         }
         let deadline = Instant::now() + Duration::from_secs(60);
         while !pending.is_empty() {
-            let msg = self
-                .read(deadline.saturating_duration_since(Instant::now()))?
-                .with_context(|| {
-                    format!("Codex {} 等待超时", pending.values().next().unwrap().1)
-                })?;
+            let mut wait = deadline.saturating_duration_since(Instant::now());
+            if let Some(cancel) = &self.cancel_probe {
+                self.client.check_probe(cancel)?;
+                wait = wait.min(Duration::from_millis(75));
+            }
+            let Some(msg) = self.read(wait)? else {
+                if Instant::now() < deadline {
+                    continue;
+                }
+                bail!("Codex {} 等待超时", pending.values().next().unwrap().1);
+            };
             if msg.get("method").is_none()
                 && let Some((index, method)) = msg["id"].as_u64().and_then(|id| pending.remove(&id))
             {

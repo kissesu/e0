@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { join,resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { mkdir,writeFile,readFile,copyFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Page } from 'playwright-core'
@@ -11,6 +12,7 @@ import { workspace,drawer,crossing } from './feedback-actions'
 import { live } from './feedback-live'
 import { look } from './feedback-look'
 import { goals } from './feedback-goals'
+import { recheck,slowWarmup } from './feedback-recheck'
 import { accountScreens,sample } from './account-screen'
 
 const dir=resolve(process.env.E0_SCREENS||'')
@@ -66,7 +68,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
     const folder=join(dir,id)
     const startup=join(folder,'startup')
     await mkdir(startup,{recursive:true})
-    const suite=await desktop(t,part==='goals'?'workspace.cjs':part==='live'?'live-group.cjs':'observer.cjs',async scratch=>{
+    const suite=await desktop(t,part==='recheck'?fileURLToPath(new URL('./fixtures/recheck.cjs',import.meta.url)):part==='goals'?'workspace.cjs':part==='live'?'live-group.cjs':'observer.cjs',async scratch=>{
       if(accountTest)await writeFile(join(scratch,'fixture.jsonl.catalog'),JSON.stringify(sample))
       if(!rich&&part!=='cross')return
       const key=crypto.randomUUID()
@@ -78,6 +80,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
     if(!accountTest)await begin(suite.page,'清禾')
     else if(!before)await delay(2200)
     await delay(300)
+    if(part==='recheck')await slowWarmup(suite.transcript)
     let {app,page:p}=await suite.restart(observe(startup,w,h))
     if(accountTest)return accountScreens(p,suite.transcript,folder,before)
     const report:Record<string,unknown>={}
@@ -209,6 +212,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
         }
       }else{
         const context={app,p,w,h,rich,report,shot}
+        if(part==='recheck')await recheck(context,suite.service,suite.transcript)
         if(part==='live')await live(context,suite.transcript)
         if(part==='goals')await goals(context)
         if(part==='look')await look(context,suite.root,async()=>{

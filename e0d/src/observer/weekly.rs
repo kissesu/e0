@@ -107,21 +107,64 @@ pub(super) fn rates(provider: &str, model: &str) -> Option<(f64, f64, f64)> {
     })
 }
 
-// Claude 选择器可能保存 default 或 opus。只取回执的实际模型，不对累计 modelUsage 重复计量。
-pub(super) fn model_id<'a>(provider: &str, selected: &'a str, usage: &'a Value) -> &'a str {
-    if provider == "claude" {
-        let reported = field(usage, "model");
-        if reported.starts_with("claude-") {
-            return reported;
-        }
-        if !selected.starts_with("claude-")
-            && let Some(models) = usage["modelUsage"].as_object().filter(|m| m.len() == 1)
-            && let Some(actual) = models.keys().next().filter(|id| id.starts_with("claude-"))
-        {
-            return actual;
-        }
+// 一次尝试可分多次上报增量。每次读快照按 event_attempt 索引至多查一次该尝试，
+// 优先使用客户端实际创建的会话，旧记录只有接收回执时再取接收时选定的型号。
+pub(super) struct Models<'db> {
+    lookup: rusqlite::Statement<'db>,
+    resolved: BTreeMap<String, String>,
+}
+
+impl<'db> Models<'db> {
+    pub(super) fn new(db: &'db Connection, observer: bool) -> Result<Self> {
+        let events = if observer { "host.events" } else { "events" };
+        let lookup = db.prepare(&format!(
+            "SELECT trim(json_extract(data,'$.model')) FROM {events}
+             WHERE attempt_id=? AND kind IN ('session','accepted')
+               AND json_extract(data,'$.late') IS NOT 1 AND json_type(data,'$.model')='text'
+               AND trim(json_extract(data,'$.model')) NOT IN ('','auto','default')
+             ORDER BY kind='session' DESC,seq DESC LIMIT 1"
+        ))?;
+        Ok(Self {
+            lookup,
+            resolved: BTreeMap::new(),
+        })
     }
-    selected
+
+    pub(super) fn model_id<'a>(
+        &'a mut self,
+        attempt: &str,
+        provider: &str,
+        selected: &'a str,
+        usage: &'a Value,
+    ) -> Result<&'a str> {
+        if provider == "codex" {
+            use std::collections::btree_map::Entry;
+            let model = match self.resolved.entry(attempt.to_owned()) {
+                Entry::Occupied(row) => row.into_mut(),
+                Entry::Vacant(row) => row.insert(
+                    self.lookup
+                        .query_row([attempt], |r| r.get(0))
+                        .optional()?
+                        .unwrap_or_else(|| selected.to_owned()),
+                ),
+            };
+            return Ok(model);
+        }
+        // Claude 选择器可能保存 default 或 opus。只取回执的实际模型，不对累计 modelUsage 重复计量。
+        if provider == "claude" {
+            let reported = field(usage, "model");
+            if reported.starts_with("claude-") {
+                return Ok(reported);
+            }
+            if !selected.starts_with("claude-")
+                && let Some(models) = usage["modelUsage"].as_object().filter(|m| m.len() == 1)
+                && let Some(actual) = models.keys().next().filter(|id| id.starts_with("claude-"))
+            {
+                return Ok(actual);
+            }
+        }
+        Ok(selected)
+    }
 }
 
 fn estimate(provider: &str, model: &str, usage: &Value) -> Option<f64> {
@@ -396,8 +439,9 @@ fn report(entries: &[Entry], now: i64) -> Value {
 }
 
 pub(super) fn read(db: &Connection, now: i64) -> Result<Value> {
+    let mut models = Models::new(db, true)?;
     let mut stmt = db.prepare(
-        "SELECT t.at,t.kind,a.provider,a.identity,e.data,a.model
+        "SELECT t.at,t.kind,a.provider,a.identity,e.data,a.model,a.id
          FROM timeline t JOIN host.events e ON e.seq=t.seq AND e.id=t.id
          JOIN host.attempts a ON a.id=t.attempt_id
          WHERE t.kind IN ('identity','limits','usage') AND t.at <= ?2 AND (t.at >= ?1 OR t.kind='usage')
@@ -413,9 +457,19 @@ pub(super) fn read(db: &Connection, now: i64) -> Result<Value> {
         let data = parsed(&row.get::<_, String>(4)?);
         let limits = &data["limits"];
         let delta = &data["usage"]["delta"];
-        let model = model_id(&provider, row.get_ref(5)?.as_str()?, &data["usage"]);
+        let charge = if kind == "usage" {
+            let model = models.model_id(
+                row.get_ref(6)?.as_str()?,
+                &provider,
+                row.get_ref(5)?.as_str()?,
+                &data["usage"],
+            )?;
+            Some(Charge::new(&provider, model, &data["usage"]))
+        } else {
+            None
+        };
         let entry = Entry {
-            charge: (kind == "usage").then(|| Charge::new(&provider, model, &data["usage"])),
+            charge,
             at,
             reading: reading(&provider, limits, at),
             tokens: if kind == "usage" {

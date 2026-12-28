@@ -3,7 +3,7 @@ import type { Artifact, ArtifactEntry, Follow, View } from '../api'
 import { ActionButton, explain, Feedback, Id, locate, memberName, newest, pending, roles, stamp, useSubmit, useWorkspace, when } from './common'
 import { Chip, Icon, type IconName } from './icons'
 import { color, Grow, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle } from './kit'
-import {plainLine} from './body'
+import {Body,plainLine,plainSummary} from './body'
 import { Palette, recentLinks, type Destination } from './palette'
 import { Story,type Step } from './story'
 import { changeName } from './activity'
@@ -16,7 +16,7 @@ export function Notices({close}:{close:()=>void}) {
   const {view,chat}=useWorkspace()
   return <Sheet title="通知" size="mid" close={close}><SheetBrand/><h1>通知</h1>
     <List rows={newest(view.notices)} filter={n=>labels[n.kind]} empty="暂无通知" render={n=>
-      <Row key={n.message_id} icon={n.kind==='failure'?'warn':'inbox'} wrap label={n.text} sub={labels[n.kind]+' · '+stamp(n.created_at)}
+      <Row key={n.message_id} icon={n.kind==='failure'?'warn':'inbox'} wrap label={plainSummary(n.text)||labels[n.kind]} sub={labels[n.kind]+' · '+stamp(n.created_at)}
         onClick={()=>chat({goal_id:n.goal_id,message_id:n.message_id})}/>}/>
     <div className="sact"><button className="secondary" onClick={close}>关闭</button></div>
   </Sheet>
@@ -138,7 +138,7 @@ export function Decisions(){
     <Head icon="flag" title="决策记录" sub={rows.filter(d=>pending(d.status)).length+' 项待决定'}/>
     <Section title="提议与问题" count={rows.length}>
       <List rows={rows} always size={8} filter={d=>d.status} placeholder="查找问题、依据或回答" render={d=>
-        <Row key={d.id} label={d.title} wrap sub={[d.text,d.answer,stamp(d.created_at)].filter(Boolean).join(' · ')}
+        <Row key={d.id} label={plainLine(d.title)||'提议与问题'} wrap sub={[plainSummary(d.text),plainSummary(d.answer||''),stamp(d.created_at)].filter(Boolean).join(' · ')}
           badge={<Chip state={d.status}/>} onClick={()=>chat(locate(d))}/>}/>
     </Section>
   </>
@@ -166,7 +166,7 @@ function Evidence({ entry: e }: { entry: ArtifactEntry }) {
     : e.stale ? '旧版本' : e.verdict === 'supported' ? '已验证'
     : e.verdict === 'contradicted' ? '需要修正' : e.verdict ? '证据不足' : ''
   const fields = [
-    ['分类', category[e.category ?? '']], ['原结论', e.corrects], ['判断', e.text], ['依据', e.evidence],
+    ['分类', category[e.category ?? '']], ['判断', e.text], ['依据', e.evidence],
     ['原因', e.reason || cause[e.cause_type ?? '']], ['定位', e.diagnosis], ['原失败条件', e.failure_case],
     ['回归条件', e.regression_case], ['方法', e.method], ['预期', e.expected], ['实测', e.observed],
     ['原例复测', e.failure_observed], ['回归复测', e.regression_observed], ['范围', e.scope], ['缺口', e.gaps],
@@ -178,8 +178,6 @@ function Evidence({ entry: e }: { entry: ArtifactEntry }) {
       <time>{stamp(e.created_at)}</time>
     </div>
     <div className="artifact-line">
-      <Id>{e.id}</Id>{e.result && <Id>{e.result}</Id>}
-      {e.attempt_id && <Id>{e.attempt_id}</Id>}
       {!!e.goal_rev && <span>目标第 {e.goal_rev} 版</span>}
       {!!e.rev && <span>任务第 {e.rev} 版</span>}
       {e.trigger && e.trigger_goal_id != null &&
@@ -187,14 +185,21 @@ function Evidence({ entry: e }: { entry: ArtifactEntry }) {
           在对话中查看<Icon name="right" size={12}/>
         </button>}
     </div>
+    <details className="body-details"><summary>详情</summary>
+      <div>记录 <Id>{e.id}</Id></div>
+      {e.result&&<div>成果 <Id>{e.result}</Id></div>}
+      {e.attempt_id&&<div>尝试 <Id>{e.attempt_id}</Id></div>}
+      {e.corrects&&<div>原结论 <Id>{e.corrects}</Id></div>}
+    </details>
     {fields.map(([key, value]) => value && <div key={key} className="artifact-field">
-      <span>{key}</span><p>{value}</p>
+      <span>{key}</span><div><Body text={value} lines={3}/></div>
     </div>)}
     {e.receipts?.map(receipt => <details key={receipt.id} className="artifact-action">
-      <summary>{receiptKinds[receipt.kind]} <Id>{receipt.id}</Id>
+      <summary>{receiptKinds[receipt.kind]}{' '}
         {[receipt.rejected && '确认失败', receipt.failure_case && '原例复测', receipt.regression_case && '回归复测',
           receipt.exit_code != null && '退出码 ' + receipt.exit_code].filter(Boolean).join(' · ')}
       </summary>
+      <div className="artifact-field"><span>回执</span><Id>{receipt.id}</Id></div>
       {receipt.action_id && <div className="artifact-field"><span>动作</span><p>{receipt.action_id}</p></div>}
       {receipt.directory && <div className="artifact-field"><span>目录</span><p>{receipt.directory}</p></div>}
       {receipt.input && <pre>{receipt.input}</pre>}
@@ -224,31 +229,39 @@ function ArtifactDetails({ artifact: a, select }: {
     return () => { live = false }
   }, [a.id, a.goal_id, a.status, a.evidence, view.dataset, task?.updated_at])
   const goal=view.goals.find(g=>g.id===a.goal_id)
+  const goalName=plainLine(goal?.name||'')||'目标'
+  const name=plainLine(a.name)||'交付成果'
   const review=trace?.findLast(e=>e.kind==='verification.submitted'&&!e.stale)
   const attempt=trace?.find(e=>e.attempt_id)
   const steps:Step[]=[]
-  if(goal)steps.push({icon:'target',label:'目标版本',text:attempt?.goal_rev?'v'+attempt.goal_rev+' · '+goal.name:goal.name,
+  if(goal)steps.push({icon:'target',label:'目标版本',text:attempt?.goal_rev?'v'+attempt.goal_rev+' · '+goalName:goalName,
     onClick:()=>go('goal',a.goal_id)})
-  if(a.task_id)steps.push({icon:'route',c:color.teal,label:'任务',text:task?.title||a.task_id,onClick:()=>go('task',a.goal_id,a.task_id)})
-  if(attempt)steps.push({icon:'loop',c:color.teal,label:'尝试',text:attempt.attempt_id,onClick:()=>window.e0.openMonitor({event_id:attempt.id}).catch(report)})
+  if(a.task_id)steps.push({icon:'route',c:color.teal,label:'任务',text:plainLine(task?.title||'')||'查看关联任务',onClick:()=>go('task',a.goal_id,a.task_id)})
+  if(attempt)steps.push({icon:'loop',c:color.teal,label:'尝试',text:entries[attempt.kind]+' · '+stamp(attempt.created_at),onClick:()=>window.e0.openMonitor({event_id:attempt.id}).catch(report)})
   const receipts=trace?.flatMap(e=>e.receipts??[])
   if(receipts?.length)steps.push({icon:'pulse',c:'#5f84c4',label:'执行记录',text:receipts.length+' 条',
     onClick:()=>window.e0.openMonitor({event_id:receipts[0].id}).catch(report)})
-  steps.push({icon:'doc',c:color.green,label:'成果版本',text:a.name+' · '+a.status})
-  if(review)steps.push({icon:'verify',c:color.orange,label:'验证结果',text:review.observed||review.evidence||'未上报',
+  steps.push({icon:'doc',c:color.green,label:'成果版本',text:name+' · '+a.status})
+  if(review)steps.push({icon:'verify',c:color.orange,label:'验证结果',text:plainLine(review.observed||review.evidence||'')||'未上报',
     onClick:()=>window.e0.openMonitor({event_id:review.id}).catch(report)})
   return <>
-    <Head title={a.name} icon="doc" c={color.green} sub={<>{goal&&<button className="lk" onClick={()=>go('goal',a.goal_id)}>{goal.name}</button>}
+    <Head title={name} icon="doc" c={color.green} sub={<>{goal&&<button className="lk" onClick={()=>go('goal',a.goal_id)}>{goalName}</button>}
       {a.member_id&&' · '+memberName(view.members,a.member_id)} · {stamp(a.created_at)}</>}/>
     <Section title="版本">
-      <Row icon="doc" label={a.name} sub={a.id} badge={<Chip state={a.status}/>}/>
-      {prior&&<Row label={'上一版 · '+prior.name} sub={prior.id} badge={<Chip state={prior.status}/>} onClick={()=>select(prior.id)}/>}
-      {next.map(item=><Row key={item.id} label={'下一版 · '+item.name} sub={item.id} badge={<Chip state={item.status}/>} onClick={()=>select(item.id)}/>)}
-      {a.hash&&<p className="hint mono" title={a.hash}>摘要 {a.hash}</p>}
+      <Row icon="doc" label={name} badge={<Chip state={a.status}/>}/>
+      {prior&&<Row label={'上一版 · '+(plainLine(prior.name)||'交付成果')} sub={stamp(prior.created_at)} badge={<Chip state={prior.status}/>} onClick={()=>select(prior.id)}/>}
+      {next.map(item=><Row key={item.id} label={'下一版 · '+(plainLine(item.name)||'交付成果')} sub={stamp(item.created_at)} badge={<Chip state={item.status}/>} onClick={()=>select(item.id)}/>)}
+      <details className="body-details"><summary>详情</summary>
+        <div>成果 <Id>{a.id}</Id></div>
+        {a.task_id&&<div>任务 <Id>{a.task_id}</Id></div>}
+        {a.hash&&<div>摘要 <Id>{a.hash}</Id></div>}
+        {prior&&<div>上一版 <Id>{prior.id}</Id></div>}
+        {next.map(item=><div key={item.id}>下一版 <Id>{item.id}</Id></div>)}
+      </details>
     </Section>
     <Section title="复核依据">
       {review?<div className="kv">{[['方法',review.method],['预期',review.expected],['实测',review.observed],['缺口',review.gaps]].map(([k,v])=>
-        <Fragment key={k}><span>{k}</span><span>{v||'未上报'}</span></Fragment>)}</div>:<p className="quote">{a.evidence||(trace?'暂无核对记录':'正在读取')}</p>}
+        <Fragment key={k}><span>{k}</span><div><Body text={v||'未上报'} lines={3}/></div></Fragment>)}</div>:<div className="quote"><Body text={a.evidence||(trace?'暂无核对记录':'正在读取')} lines={3}/></div>}
       <Feedback error={error}/>
     </Section>
     <Section title="证据链" id="s-chain"><Story steps={steps}/></Section>
@@ -270,11 +283,12 @@ export function Artifacts(){
   const current=view.artifacts.find(a=>a.id===route.item)
   const records=newest(view.artifacts)
   if(current)return <ArtifactDetails key={current.id} artifact={current} select={id=>go('artifacts',current.goal_id,id)}/>
+  const tasks=new Map(view.tasks.map(t=>[t.id,t.title]))
   return <>
     <Head icon="box" title="交付成果" sub="版本、独立复核与原始证据"/>
     <Section title="成果" count={records.length}>
-      <List rows={records} always filter={a=>a.status} placeholder="查找成果名、任务或摘要" render={a=>
-        <Row key={a.id} icon="doc" label={a.name} sub={[a.evidence,a.task_id,stamp(a.created_at)].filter(Boolean).join(' · ')}
+      <List rows={records} always filter={a=>a.status} text={a=>[JSON.stringify(a),tasks.get(a.task_id)].join(' ')} placeholder="查找成果名、任务或摘要" render={a=>
+        <Row key={a.id} icon="doc" label={plainLine(a.name)||'交付成果'} sub={[plainLine(a.evidence||''),plainLine(tasks.get(a.task_id)||''),stamp(a.created_at)].filter(Boolean).join(' · ')}
           wrap badge={<Chip state={a.status}/>} onClick={()=>go('artifacts',a.goal_id,a.id)}/>}/>
     </Section>
   </>
@@ -290,8 +304,8 @@ function FollowRow({entry:f,selected}:{entry:Follow;selected:boolean}){
     f.due_at?'下次 '+stamp(f.due_at):'',f.path,f.checked_at?'基线 '+stamp(f.checked_at)+' 已核对':''].filter(Boolean)
   return <div id={'item-'+f.id} className={'row follow-row'+(off?' off':'')+(selected?' on':'')}>
     <Tile icon={f.kind==='reminder'?'clock':f.kind==='watch'?'eye':'note'} size="sm"/>
-    <Grow label={f.text} sub={<>{goal&&<button className="lk" onClick={()=>go('goal',goal.id)}>{goal.name} · </button>}
-      {info.join(' · ')||'长期有效'}{f.error&&<span role="alert" className="feedback">{f.error}</span>}</>} wrap/>
+    <Grow label={plainSummary(f.text)||'跟进'} sub={<>{goal&&<button className="lk" onClick={()=>go('goal',goal.id)}>{plainLine(goal.name)} · </button>}
+      {info.join(' · ')||'长期有效'}{f.error&&<span role="alert" className="feedback">{plainSummary(f.error)}</span>}</>} wrap/>
     {f.status!=='已撤销'&&<>
       <ActionButton className="ghost" action={()=>control({id:f.id,rev:f.rev,action:paused?'follow.resume':'follow.pause'})}>
         {paused?f.status==='确认失败'?'恢复复核':'恢复':'暂停'}</ActionButton>

@@ -7,6 +7,75 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 #[test]
+fn codex_meter_uses_the_attempts_actual_model_in_all_views() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let known = "gpt-6.3-astra";
+    for (n, (selected, session, accepted, expected)) in [
+        ("", known, "", known),
+        ("auto", "", known, known),
+        ("", known, "auto", known),
+        ("gpt-6-luna", known, "gpt-6-luna", known),
+        (known, "", "", known),
+        ("auto", "", "", "auto"),
+        (known, "未定价型号", "", "未定价型号"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store = Store::create(&dir.path().join(format!("选择{n}")))?;
+        store.write(|db| {
+            ensemble::init(db, &store.root)?;
+            let request = e0d::ingress::send(db, &json!({"request_id":"test","text":"核对开销"}))?;
+            let task = request["task_id"].as_str().unwrap();
+            db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,state,provider,model,effort,build,identity)
+                VALUES('run','j',?1,'co-1',1,?2,'done','codex',?3,'low','test','account')",params![task,now(),selected])?;
+            if !session.is_empty() {
+                event(db,"session",task,"co-1",json!({"attempt_id":"run","model":session}))?;
+            }
+            if !accepted.is_empty() {
+                event(db,"accepted",task,"co-1",json!({"attempt_id":"run","model":accepted}))?;
+            }
+            event(db,"session",task,"co-1",json!({"attempt_id":"run","model":"gpt-6-luna","late":true}))?;
+            event(db,"accepted",task,"co-1",json!({"attempt_id":"other","model":"gpt-6-luna"}))?;
+            // 两笔增量仍只算一次请求，覆盖自动选型和无会话回执的旧记录。
+            for _ in 0..2 {
+                event(db,"usage",task,"co-1",json!({"attempt_id":"run","usage":{"billing":"subscription",
+                    "delta":{"inputTokens":50500000,"cachedInputTokens":49400000,"outputTokens":109000,"totalTokens":50609000}}}))?;
+            }
+            Ok(())
+        })?;
+        let usd = if expected == known {
+            json!(65.84)
+        } else {
+            Value::Null
+        };
+        let input = json!({"kind":"meter"});
+        for page in [
+            store.read(|db| e0d::view::read(db, &input))?,
+            observer::query(&store, &input)?,
+        ] {
+            let row = &page["hours"][0];
+            assert_eq!(row["model"], expected, "用例 {n}");
+            assert_eq!(row["selected_model"], selected);
+            assert_eq!(row["requests"], 1);
+            assert_eq!(row["usd"], usd);
+            assert_eq!(page["lifetime"], usd);
+            if usd.is_null() {
+                assert_eq!(row["missing_models"], json!([format!("codex|{expected}")]));
+            }
+        }
+        let weekly = observer::query(&store, &json!({"kind":"weekly"}))?;
+        let tasks = observer::query(&store, &json!({"kind":"resources"}))?;
+        for row in [&weekly["accounts"][0]["current"], &tasks["resources"][0]] {
+            assert_eq!(row["tokens"], 101218000);
+            assert_eq!(row["subscription_usd"], usd);
+            assert_eq!(row["usd"], usd);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn account_and_provider_isolation_across_attempts_and_index_rebuilds() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::create(&dir.path().join("额度隔离"))?;

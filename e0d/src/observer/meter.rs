@@ -19,6 +19,7 @@ struct Bucket {
 }
 
 pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
+    let mut models = weekly::Models::new(db, observer)?;
     let at = now();
     // 30 天视图还展示上一周期。多取一天，完整覆盖本地午夜和夏令时切换。
     let from = at - 61 * 86_400_000;
@@ -98,7 +99,7 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
         }
         let usage = &data["usage"];
         let selected = row.get_ref(4)?.as_str()?;
-        let model = weekly::model_id(&provider, selected, usage);
+        let model = models.model_id(row.get_ref(2)?.as_str()?, &provider, selected, usage)?;
         let charge = weekly::Charge::new(&provider, model, usage);
         lifetime.add(&charge);
         if time < from {
@@ -192,6 +193,7 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
 
 // 以最上游任务归并子任务和重试。只累加本次上报的增量；有尝试缺报时整行标为未计全。
 pub(super) fn resources(db: &Connection, input: &Value) -> Result<Value> {
+    let mut models = weekly::Models::new(db, true)?;
     let from = input["from"].as_i64().unwrap_or_default();
     let until = input["to"].as_i64().unwrap_or_else(now);
     let roots="WITH RECURSIVE roots(id,root) AS (
@@ -220,7 +222,7 @@ pub(super) fn resources(db: &Connection, input: &Value) -> Result<Value> {
     let mut buckets = BTreeMap::<String, Bucket>::new();
     let mut q = db.prepare(&format!(
         "{roots}
-        SELECT r.root,a.provider,a.model,e.data FROM roots r JOIN host.attempts a ON a.task_id=r.id
+        SELECT r.root,a.provider,a.model,e.data,a.id FROM roots r JOIN host.attempts a ON a.task_id=r.id
         LEFT JOIN timeline u ON u.attempt_id=a.id AND u.kind='usage' AND u.at BETWEEN ?1 AND ?2
         LEFT JOIN host.events e ON e.seq=u.seq AND e.id=u.id
         WHERE a.created_at<=?2 AND coalesce(a.ended_at,?2)>=?1"
@@ -239,7 +241,12 @@ pub(super) fn resources(db: &Connection, input: &Value) -> Result<Value> {
             bucket.missing_tokens = true;
         }
         let provider = row.get_ref(1)?.as_str()?;
-        let model = weekly::model_id(provider, row.get_ref(2)?.as_str()?, usage);
+        let model = models.model_id(
+            row.get_ref(4)?.as_str()?,
+            provider,
+            row.get_ref(2)?.as_str()?,
+            usage,
+        )?;
         bucket
             .cost
             .add(&weekly::Charge::new(provider, model, usage));

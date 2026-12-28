@@ -14,11 +14,12 @@ function count(n: number | null) {
 }
 const percent = (n: number) => Math.round(n * 100) / 100 + '%'
 
-function Account({ row }: { row: WeekAccount }) {
+function Account({ row, number }: { row: WeekAccount; number?: number }) {
   const { provider, account, current: w, history } = row
   return <article className="card week-account">
     <header>
-      <h2>{provider === 'codex' ? 'Codex' : 'Claude Code'} <code>{account}</code></h2>
+      <div><h2>{provider === 'codex' ? 'Codex' : 'Claude Code'}{number&&' 账号 '+number}</h2>
+        <details className="body-details"><summary>详情</summary>账号标识 <code>{account}</code></details></div>
       <span>{w.reset ? '本周 ' + stamp(w.start) + ' 起 · ' + stamp(w.reset) + ' 重置' : '近 7 天 · 未取得订阅周读数'}</span>
     </header>
     <div className="quota-spend">{w.reset ? '周额度花费' : '近 7 天花费'} <strong>{amount(w,w.tokens)}</strong>
@@ -190,6 +191,8 @@ export function Weekly({ now }: { now: number }) {
     return {daily,minutes:series(accounts,at,'minutes'),history:calendar(accounts,daily)}
   },[data])
   const accounts = data?.accounts ?? []
+  const totals={codex:0,claude:0}, ordinal={codex:0,claude:0}
+  for(const row of accounts)totals[row.provider]++
   const visible = daily.slice(-range)
   const liveSpend = totalAmount(combine(minutes))
   const last = Math.max(0,...accounts.map(a=>a.last_at ?? 0))
@@ -244,7 +247,8 @@ export function Weekly({ now }: { now: number }) {
         </article>
         <h2 className="quota-heading">周额度花费 <span>按各账号的订阅重置时间统计</span></h2>
         {!accounts.length && <div className="card quota-empty">账号还没有上报每周额度</div>}
-        {accounts.map(row => <Account key={row.provider + row.account} row={row}/>)}
+        {accounts.map(row => <Account key={row.provider + row.account} row={row}
+          number={totals[row.provider]>1?++ordinal[row.provider]:undefined}/>)}
       </>}
     </section>
   </>

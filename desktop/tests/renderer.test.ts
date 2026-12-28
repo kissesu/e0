@@ -446,6 +446,74 @@ function goalData() {
   return view
 }
 
+test('待拟名目标的画布、对话和卡片标题保留可读原意，编辑仍读原文',async t=>{
+  const data=goalData()
+  const g=data.goals[0]
+  g.name='**催款清单**'
+  g.goal='## 明日提交\n找出缺项'
+  const {page}=await start(t,data)
+  const scene=page.locator('#world')
+  assert.match(await scene.innerText(),/催款清单/)
+  assert.match(await scene.innerText(),/明日提交/)
+  assert.doesNotMatch(await scene.innerText(),/\*\*|## /)
+  await scene.locator('.frame-name').click()
+  await page.locator('#card .goal-title').waitFor()
+  assert.doesNotMatch(await page.locator('#card').innerText(),/\*\*|## /)
+  assert.equal(await page.locator('#threads [data-goal="goal-a"]').textContent(),'催款清单')
+  await page.locator('#s-goal').click()
+  await button(page.locator('#s-goal'),'修改').click()
+  const editor=page.getByRole('dialog')
+  assert.equal(await editor.locator('textarea').inputValue(),g.goal)
+  assert.doesNotMatch(await editor.innerText(),/\*\*|## /)
+})
+
+test('通知和决策摘要保留可读内容，正文不出现 Markdown、编号和原始字段',async t=>{
+  const data=goalData()
+  data.notices[0].text='## 等待核定 EV-001122334455'
+  Object.assign(data.decisions[0],{title:'**选择终稿**',text:'## 两版冲突 ISS-001122334455',
+    answer:JSON.stringify({answer:'使用二稿',task_id:'T-123456789abc'})})
+  const {page}=await start(t,data)
+  await visit(page,'通知')
+  const dialog=page.getByRole('dialog')
+  assert.match(await dialog.innerText(),/等待核定/)
+  assert.doesNotMatch(await dialog.innerText(),/## |EV-/)
+  await page.keyboard.press('Escape')
+  await visit(page,'决策记录')
+  const record=page.locator('#card .row').filter({hasText:'选择终稿'})
+  assert.match(await record.innerText(),/两版冲突.*使用二稿/)
+  assert.doesNotMatch(await record.innerText(),/\*\*|## |ISS-|T-|task_id|\{/)
+})
+
+test('交付和复核保留正文，编号进详情，命令与路径保持原样',async t=>{
+  const data=goalData()
+  const a=data.artifacts[0]
+  a.name='**核定成果**'
+  a.task_id='T-123456789abc'
+  a.hash='fedcba'.repeat(10)
+  a.evidence='## 已逐条核对 EV-123456789abc'
+  a.trace=[{id:'EV-654321000000',kind:'verification.submitted',member_id:'ve-1',created_at:at,
+    method:'**逐条复查**',observed:JSON.stringify({result:'全部通过',id:'EV-000123456789'}),
+    attempt_id:'A-234567890123',receipts:[{id:'EV-333333333333',kind:'commandExecution',
+      directory:'/tmp/abc1234567',input:'echo "**原样保留**"'}]}]
+  const {page}=await start(t,data)
+  await visit(page,'交付成果')
+  const card=page.locator('#card')
+  const row=card.locator('button.row').filter({hasText:'核定成果'})
+  assert.match(await row.innerText(),/已逐条核对/)
+  const marks=/\*\*|## |EV-|T-123|A-234|fedcba|result-a|\{/
+  assert.doesNotMatch(await row.innerText(),marks)
+  await row.click()
+  await card.locator('.artifact-event').waitFor()
+  assert.match(await card.innerText(),/逐条复查/)
+  assert.match(await card.innerText(),/全部通过/)
+  assert.doesNotMatch(await card.innerText(),marks)
+  await card.locator('.body-details summary').first().click()
+  assert.match(await card.innerText(),/T-123456789abc/)
+  await card.locator('.artifact-action summary').click()
+  assert.match(await card.innerText(),/\/tmp\/abc1234567/)
+  assert.match(await card.innerText(),/echo "\*\*原样保留\*\*"/)
+})
+
 test('目标入口关联当前工作，授权和目标编辑指向正确版本，暂停保留原因', async t => {
   const { page, calls } = await start(t, goalData())
   await button(page, '全部目标').click()
@@ -1369,6 +1437,75 @@ test('搜索超过 176 条时空态仅最近和前往，按目标合并同名，
   assert.ok(await pl.locator('.pi').count()<=16)
 })
 
+async function startDiscussion(page:Page){
+  await page.evaluate(()=>{
+    window.dispatchEvent(new CustomEvent('drawer',{detail:{kind:'show'}}))
+    window.dispatchEvent(new CustomEvent('drawer',{detail:{kind:'discuss',image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVQYV2NgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',destination:{
+      goal_id:'',references:['task','receipt'],labels:{task:'核对任务',receipt:'来自成员的回执'}}}}))
+  })
+  await page.locator('.drawer-preview').waitFor()
+  await page.locator('#tray .att.ref').nth(1).waitFor()
+}
+
+for(const mode of ['待决定','跨目标引用'])test('抽屉讨论通过'+mode+'跳转后不串用引用，返回保留原稿与附件',async t=>{
+  const state=goalData()
+  state.messages[0].reference='goal-a'
+  const {page,log,calls}=await start(t,state)
+  const input=page.locator('#say')
+  await input.fill('原草稿')
+  await startDiscussion(page)
+  await input.fill('讨论草稿')
+  await page.locator('#talk input[type=file]').setInputFiles({name:'核对.png',mimeType:'image/png',buffer:Buffer.alloc(22)})
+  await button(page,'移除 核对.png').waitFor()
+  if(mode==='待决定')await page.locator('#askchip').click()
+  else await page.locator('#msg-first .qt.msg-ref').click()
+  await page.locator('#msg-ask').waitFor({state:'attached'})
+  assert.equal(await page.locator('.drawer-preview').count(),0)
+  assert.equal(await page.locator('#tray .att.ref').count(),0)
+  assert.equal(await input.inputValue(),'')
+  assert.equal(log.filter(x=>x.method==='discard').length,0)
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('nav',{detail:{goal_id:''}})))
+  await page.locator('#msg-first').waitFor()
+  assert.equal(await input.inputValue(),'原草稿\n讨论草稿')
+  assert.equal(await button(page,'移除 核对.png').count(),1)
+  assert.equal(await page.locator('#tray .att.ref').count(),2)
+  await input.press('Enter')
+  await page.locator('.msg.me .bub').filter({hasText:'讨论草稿'}).waitFor()
+  assert.equal(calls.sends.length,1)
+  assert.deepEqual(calls.sends[0].references,['task','receipt'])
+  assert.deepEqual(calls.sends[0].media,['attachment-0'])
+  assert.equal(calls.sends[0].goal_id,'')
+})
+
+test('抽屉讨论上传中或合并超限时原地保留，允许修正后再切目标',async t=>{
+  const {page,hold,log}=await start(t,goalData())
+  const input=page.locator('#say')
+  const files=page.locator('#talk input[type=file]')
+  const file=(n:number)=>({name:'附件'+n+'.png',mimeType:'image/png',buffer:Buffer.alloc(20)})
+  await files.setInputFiles(Array.from({length:6},(_,i)=>file(i)))
+  await button(page,'移除 附件5.png').waitFor()
+  await startDiscussion(page)
+  await input.fill('原目标讨论')
+  const release=hold('stage')
+  await files.setInputFiles(file(6))
+  await page.locator('#talk[aria-busy=true]').waitFor()
+  await page.locator('#askchip').click()
+  await page.getByText('讨论正在发送或添加附件，请稍候').waitFor()
+  assert(await page.locator('.drawer-preview').isVisible())
+  release()
+  await button(page,'移除 附件6.png').waitFor()
+  await page.locator('#askchip').click()
+  await page.getByText('合并后的附件超过每条消息的上限').waitFor()
+  assert.equal(await input.inputValue(),'原目标讨论')
+  assert.equal(await page.locator('#tray .att.ref').count(),2)
+  assert.equal(await button(page,'移除 附件6.png').count(),1)
+  assert(!log.some(x=>x.method==='discard'))
+  await button(page,'移除 附件6.png').click()
+  await page.locator('#askchip').click()
+  await page.locator('#msg-ask').waitFor()
+  assert.equal(await page.locator('.drawer-preview').count(),0)
+})
+
 test('抽屉讨论使用工作区，重试复用同号、取消复原，继续编辑保留原回复和纠错意图', async t=>{
   const state=initial()
   state.messages=[{id:'origin',goal_id:'',seq:1,created_at:at,author:'core',member_id:'co-1',
@@ -1377,15 +1514,7 @@ test('抽屉讨论使用工作区，重试复用同号、取消复原，继续�
     created_at:at,updated_at:at,rev:1}]
   state.cursor=1
   const {page,calls,hold}=await start(t,state)
-  const begin=async()=>{
-    await page.evaluate(()=>{
-      window.dispatchEvent(new CustomEvent('drawer',{detail:{kind:'show'}}))
-      window.dispatchEvent(new CustomEvent('drawer',{detail:{kind:'discuss',image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVQYV2NgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',destination:{
-        goal_id:'',references:['task','receipt'],labels:{task:'核对任务',receipt:'来自成员的回执'}}}}))
-    })
-    await page.locator('.drawer-preview').waitFor()
-    await page.locator('#tray .att.ref').nth(1).waitFor()
-  }
+  const begin=()=>startDiscussion(page)
   await conversation(page)
   await page.locator('#msg-origin').hover()
   await button(page,'纠正').click()
