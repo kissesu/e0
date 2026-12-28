@@ -158,7 +158,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(await page.getByLabel('开始一件事').inputValue(), '整理一批长期材料')
   await button(page, '交给核心团队').click()
   await page.locator('.msg-t strong').filter({ hasText: '已建立目标' }).waitFor()
-  const first = await settled('', v => v.goals.length === 1)
+  const first = await settled('', v => v.goals.some(g => g.id !== 'e0-self'))
   const goal = first.goals.find(g => g.name === '材料核对')!.id
   assert.equal(first.model.model, 'test')
   assert.equal(first.goals.find(g => g.id === goal)!.origin_id, first.messages[0].id)
@@ -177,7 +177,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await page.getByText('整理一批长期材料', { exact: true }).click()
   await page.locator('.msg.located .accepted').waitFor()
   await button(side, '全部目标').click()
-  await page.locator('.pn').click()
+  await page.locator('.pn').filter({hasText:'材料核对'}).click()
 
   await send('询问材料版本')
   await page.locator('.ask').waitFor()
@@ -289,9 +289,9 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal((await read(goal)).goals.find(g => g.id === goal)!.status, '人工暂停')
   await button(side, '全部目标').click()
   await button(page, '恢复').click()
-  await page.locator('.prj-t .chip').filter({ hasText: '推进中' }).waitFor()
+  await page.locator('.prj-t tbody tr').filter({hasText:'材料核对'}).locator('.chip').filter({ hasText: '推进中' }).waitFor()
   assert.equal((await read(goal)).goals.find(g => g.id === goal)!.goal, approved.goals.find(g => g.id === goal)!.goal)
-  await page.locator('.pn').click()
+  await page.locator('.pn').filter({hasText:'材料核对'}).click()
   await send('挂起长任务')
   const hanging = page.locator('.msg').filter({ hasText: '挂起长任务' }).first()
   await hanging.locator('.issue-line').filter({ hasText: '接手' }).waitFor()
@@ -459,7 +459,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   }))
   const stable = () => cleanedCursor(service)
   await send('整理一批长期材料')
-  const initial=await settled('',v=>v.goals.length===1)
+  const initial=await settled('',v=>v.goals.some(g=>g.id!=='e0-self'))
   const goal_id=initial.goals[0].id
   const source=await service.request<{task_id:string;receipt:string}>('message.send',{
     goal_id,request_id:crypto.randomUUID(),media:[],text:'说明现有判断',
@@ -619,7 +619,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
     BrowserWindow.getAllWindows().every(w => w.isVisible() && !w.isFocused()))
   assert.ok(await inBackground())
   await send('持续整理复核材料')
-  const original = await settled('', v => v.goals.length === 1 && v.messages.some(m => m.text === '已建立材料复核目标'))
+  const original = await settled('', v => v.goals.some(g => g.id !== 'e0-self') && v.messages.some(m => m.text === '已建立材料复核目标'))
   const goal_id = original.goals[0].id
   const baseline = await cleanedCursor(service)
   const before = await read(goal_id)

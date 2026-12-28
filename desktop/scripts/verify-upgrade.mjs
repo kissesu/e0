@@ -64,7 +64,9 @@ try {
   const fresh=request('view.read',{goal_id:''})
   assert.equal(fresh.members.length,7)
   assert.deepEqual(fresh.messages,[])
-  assert.deepEqual(fresh.goals,[])
+  assert.deepEqual(fresh.goals.map(g=>[g.id,g.name]),[['e0-self','e0 自身']])
+  assert.equal(fresh.approval.policies.source.value.directory,'')
+  assert.deepEqual(fresh.improvement.runs,[])
   assert(existsSync(join(root,'work/core/.git/HEAD')))
   for(const provider of ['codex','claude']){
     const catalog=request('models.list',{provider})

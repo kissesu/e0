@@ -59,7 +59,7 @@ fn goals(db: &Connection) -> Result<Vec<Value>> {
                  WHERE t.goal_id=p.id AND a.build<>''
                  ORDER BY e.seq DESC LIMIT 1) AS build
         FROM goals p LEFT JOIN messages m ON m.id=p.origin_id AND m.role='human'
-          LEFT JOIN work w ON w.goal_id=p.id ORDER BY updated_at DESC,p.rowid DESC",
+          LEFT JOIN work w ON w.goal_id=p.id ORDER BY p.id='e0-self',updated_at DESC,p.rowid DESC",
         [],
     )?;
     for row in &mut rows {
@@ -549,7 +549,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
       "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
-      "messages":messages,"has_more":more,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"members":members(db)?,
+      "messages":messages,"has_more":more,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"members":members(db)?,
       "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs,"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });

@@ -106,7 +106,7 @@ pub fn open(root: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA recursive_triggers=ON;")?;
     Ok(db)
 }
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 // 正式交接和确认回执共用同一写事务。未确认就退出时旧程序仍能接手。
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
@@ -164,6 +164,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     }
     db.execute_batch(include_str!("approval/schema.sql"))?;
     db.execute_batch(include_str!("problems.sql"))?;
+    db.execute_batch(include_str!("improve/schema.sql"))?;
     db.execute_batch(include_str!("schema.sql"))?;
     db.execute_batch(include_str!("versions.sql"))?;
     if (1..4).contains(&version) {

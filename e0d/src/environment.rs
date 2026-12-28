@@ -266,7 +266,7 @@ fn git_command(repo: &Path, args: &[&str]) -> Result<Output> {
         .args(args)
         .output()?)
 }
-fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = git_command(repo, args)?;
     ensure!(
         output.status.success(),
@@ -280,7 +280,7 @@ pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String> {
         .trim()
         .to_string())
 }
-fn check_repo(repo: &Path) -> Result<()> {
+pub(crate) fn check_repo(repo: &Path) -> Result<()> {
     let admin = repo.join(".git");
     ensure!(
         admin.symlink_metadata()?.is_dir(),
@@ -391,7 +391,7 @@ fn pending(root: &Path, key: &str, rev: i64) -> PathBuf {
     root.join("trees").join(format!(".{key}-{rev}.patch"))
 }
 
-fn commit(repo: &Path, message: &str) -> Result<String> {
+pub(crate) fn commit(repo: &Path, message: &str) -> Result<String> {
     git(repo, &["add", "-A"])?;
     if !git_command(repo, &["diff", "--cached", "--quiet", "--no-ext-diff"])?
         .status

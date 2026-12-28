@@ -231,6 +231,10 @@ pub fn check_rev(input: &Value, rev: i64) -> Result<()> {
 }
 
 pub fn stop(db: &Connection, task: &str, why: &str) -> Result<()> {
+    stop_by(db, task, why, "human")
+}
+
+pub(crate) fn stop_by(db: &Connection, task: &str, why: &str, actor: &str) -> Result<()> {
     let affected=query(db,"WITH RECURSIVE tree(id) AS (SELECT id FROM tasks WHERE id=? UNION SELECT t.id FROM tasks t JOIN tree ON t.parent_id=tree.id)
         SELECT id FROM tasks WHERE id IN tree AND state IN ('queued','running','waiting','claimed')",[task])?;
     for t in affected {
@@ -245,7 +249,7 @@ pub fn stop(db: &Connection, task: &str, why: &str) -> Result<()> {
             db,
             "task.stopped",
             key,
-            "human",
+            actor,
             json!({"why":why,"root":task}),
         )?;
     }

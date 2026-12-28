@@ -1,0 +1,388 @@
+{
+  "live": {
+    "adopted": {
+      "id": "IM-1c21a4b788564d17",
+      "issue": "ISS-db11f18dccd74066",
+      "stage": "observing",
+      "reason": "",
+      "initial_commit": "1bfb8dee0ecd12a33a57925c6815017313e78c65",
+      "commit_id": "8d03a76dc1d82379038564df86574882ac816a6e",
+      "check_task": "T-269e45d633034794",
+      "fix_task": "T-0ecd7163a2ef40e6",
+      "fix_group": "G-a10f223599ed4439",
+      "check_group": "G-5f3fc7d6192b410e",
+      "comparison": "{\"first_seq\":null,\"recurrences\":0,\"succeeded\":0,\"total\":0}",
+      "baseline": "{\"first_seq\":35,\"recurrences\":1,\"succeeded\":0,\"total\":1}",
+      "cleaned": 1
+    },
+    "proof": [
+      {
+        "receipt": "EV-1db975d099ba44fd",
+        "kind": "baseline",
+        "status": 0,
+        "passed": 1,
+        "revision": "8d03a76dc1d82379038564df86574882ac816a6e"
+      },
+      {
+        "receipt": "EV-cfc9dbe9184b4873",
+        "kind": "build",
+        "status": 0,
+        "passed": 1,
+        "revision": "8d03a76dc1d82379038564df86574882ac816a6e"
+      },
+      {
+        "receipt": "EV-5461e7dfe9c44d48",
+        "kind": "history",
+        "status": 0,
+        "passed": 1,
+        "revision": "8d03a76dc1d82379038564df86574882ac816a6e"
+      },
+      {
+        "receipt": "EV-4472814f22464d00",
+        "kind": "normal",
+        "status": 0,
+        "passed": 1,
+        "revision": "8d03a76dc1d82379038564df86574882ac816a6e"
+      },
+      {
+        "receipt": "EV-4e3f2f1d7be0449d",
+        "kind": "original",
+        "status": 0,
+        "passed": 1,
+        "revision": "8d03a76dc1d82379038564df86574882ac816a6e"
+      }
+    ],
+    "initial": "674eb268f8c8b72832a66b096919229350868047e8c87a36e278c021ce7a18f4",
+    "loaded": "cbe24b2709fdcb9fe4d1911c68731f83a2573840b81c5d5d086b55b67e9e5401",
+    "origin": "真实 Codex 回合，软件签名一次。旧版复现回执错记为候选，原字段保留。回退阶段由隔离库注入。",
+    "before": {
+      "first_seq": 35,
+      "recurrences": 1,
+      "succeeded": 0,
+      "total": 1
+    },
+    "stages": [
+      {
+        "time": "2026-12-28T01:26:51.648Z",
+        "stage": "preparing"
+      },
+      {
+        "time": "2026-12-28T01:26:55.583Z",
+        "stage": "fixing"
+      },
+      {
+        "time": "2026-12-28T01:27:16.432Z",
+        "stage": "checking"
+      },
+      {
+        "time": "2026-12-28T01:28:47.032Z",
+        "stage": "ready"
+      },
+      {
+        "time": "2026-12-28T01:28:47.941Z",
+        "stage": "installing"
+      },
+      {
+        "time": "2026-12-28T01:28:59.721Z",
+        "stage": "observing"
+      },
+      {
+        "time": "2026-12-28T01:29:00.549Z",
+        "stage": "rebuilding"
+      },
+      {
+        "time": "2026-12-28T01:30:23.287Z",
+        "stage": "rollback"
+      },
+      {
+        "time": "2026-12-28T01:30:23.892Z",
+        "stage": "restoring"
+      },
+      {
+        "time": "2026-12-28T01:30:35.375Z",
+        "stage": "reverted"
+      }
+    ],
+    "after_task": "T-4bb735d6018846e0",
+    "after": {
+      "succeeded": 1,
+      "total": 1,
+      "recurrences": 0
+    },
+    "restore_commit": "1bfb8dee0ecd12a33a57925c6815017313e78c65",
+    "restore_build": "a059437ddc505a6b7ed1e22100f7a340f8d4c17e1649dabb0c1dd626d635d261",
+    "end": {
+      "id": "IM-1c21a4b788564d17",
+      "issue": "ISS-db11f18dccd74066",
+      "stage": "reverted",
+      "reason": "",
+      "initial_commit": "1bfb8dee0ecd12a33a57925c6815017313e78c65",
+      "commit_id": "8d03a76dc1d82379038564df86574882ac816a6e",
+      "check_task": "T-269e45d633034794",
+      "fix_task": "T-0ecd7163a2ef40e6",
+      "fix_group": "G-a10f223599ed4439",
+      "check_group": "G-5f3fc7d6192b410e",
+      "comparison": "{\"first_seq\":null,\"recurrences\":0,\"succeeded\":1,\"total\":1}",
+      "baseline": "{\"first_seq\":35,\"recurrences\":1,\"succeeded\":0,\"total\":1}",
+      "cleaned": 1
+    },
+    "usage": [
+      {
+        "id": "AT-c41e1bc08a114bc0",
+        "effort": "low",
+        "state": "delivered",
+        "provider": "codex",
+        "tokens": 75086
+      },
+      {
+        "id": "AT-9e2b9dfb22824d57",
+        "effort": "low",
+        "state": "delivered",
+        "provider": "codex",
+        "tokens": 80103
+      }
+    ]
+  },
+  "offline": {
+    "adopted": {
+      "id": "IM-55add316ff34400d",
+      "issue": "ISS-2538731b37b14c0e",
+      "stage": "observing",
+      "reason": "",
+      "initial_commit": "e7b84f2e427bc43fc09a11b8140c69bb3434a8e2",
+      "commit_id": "9c6ea477304eade754f97fa3e74ffce2f05213ae",
+      "check_task": "T-132f8a3e5afc4956",
+      "fix_task": "T-aa9a415e07eb4227",
+      "fix_group": "G-f8f4e0cbd1294f7b",
+      "check_group": "G-e1d8f9e7fabd43d0",
+      "comparison": "{\"first_seq\":null,\"recurrences\":0,\"succeeded\":0,\"total\":0}",
+      "baseline": "{\"first_seq\":18,\"recurrences\":1,\"succeeded\":0,\"total\":1}",
+      "cleaned": 1
+    },
+    "proof": [
+      {
+        "receipt": "EV-212af65cf01c4a85",
+        "kind": "baseline",
+        "status": 0,
+        "passed": 1,
+        "revision": "e7b84f2e427bc43fc09a11b8140c69bb3434a8e2"
+      },
+      {
+        "receipt": "EV-973534d7c5604f5e",
+        "kind": "build",
+        "status": 0,
+        "passed": 1,
+        "revision": "9c6ea477304eade754f97fa3e74ffce2f05213ae"
+      },
+      {
+        "receipt": "EV-bb6ea0fb703d491a",
+        "kind": "history",
+        "status": 0,
+        "passed": 1,
+        "revision": "9c6ea477304eade754f97fa3e74ffce2f05213ae"
+      },
+      {
+        "receipt": "EV-f091ef7a09b34723",
+        "kind": "normal",
+        "status": 0,
+        "passed": 1,
+        "revision": "9c6ea477304eade754f97fa3e74ffce2f05213ae"
+      },
+      {
+        "receipt": "EV-84bfc3af38fe4b0c",
+        "kind": "original",
+        "status": 0,
+        "passed": 1,
+        "revision": "9c6ea477304eade754f97fa3e74ffce2f05213ae"
+      }
+    ],
+    "initial": "c466b74650b4b3084628a52aa91aa6f1d5b9bc9766200cc3a153f9f5b4c6f27c",
+    "loaded": "185a3f17110651dabe1afd363e775d95c4033339640085310ef8622cdeaf4ca0",
+    "origin": "隔离库内替身提交修复，软件签名一次。复现用原提交，注入复发信号，重建与回切为真实执行。",
+    "before": {
+      "first_seq": 18,
+      "recurrences": 1,
+      "succeeded": 0,
+      "total": 1
+    },
+    "stages": [
+      {
+        "time": "2026-12-28T01:35:16.698Z",
+        "stage": "checking"
+      },
+      {
+        "time": "2026-12-28T01:36:49.399Z",
+        "stage": "ready"
+      },
+      {
+        "time": "2026-12-28T01:36:50.304Z",
+        "stage": "installing"
+      },
+      {
+        "time": "2026-12-28T01:37:02.694Z",
+        "stage": "observing"
+      },
+      {
+        "time": "2026-12-28T01:37:10.069Z",
+        "stage": "rebuilding"
+      },
+      {
+        "time": "2026-12-28T01:39:48.560Z",
+        "stage": "rollback"
+      },
+      {
+        "time": "2026-12-28T01:39:49.467Z",
+        "stage": "restoring"
+      },
+      {
+        "time": "2026-12-28T01:40:02.448Z",
+        "stage": "reverted"
+      }
+    ],
+    "after_task": "T-48524f80553c49f6",
+    "after": {
+      "succeeded": 1,
+      "total": 1,
+      "recurrences": 0
+    },
+    "restore_commit": "e7b84f2e427bc43fc09a11b8140c69bb3434a8e2",
+    "restore_build": "21ac5a5bd832b375aa6ebbfcf7c27eeab3e33dfe9bc49e069ea34e75382dc683",
+    "end": {
+      "id": "IM-55add316ff34400d",
+      "issue": "ISS-2538731b37b14c0e",
+      "stage": "reverted",
+      "reason": "",
+      "initial_commit": "e7b84f2e427bc43fc09a11b8140c69bb3434a8e2",
+      "commit_id": "9c6ea477304eade754f97fa3e74ffce2f05213ae",
+      "check_task": "T-132f8a3e5afc4956",
+      "fix_task": "T-aa9a415e07eb4227",
+      "fix_group": "G-f8f4e0cbd1294f7b",
+      "check_group": "G-e1d8f9e7fabd43d0",
+      "comparison": "{\"first_seq\":129,\"recurrences\":1,\"succeeded\":1,\"total\":2}",
+      "baseline": "{\"first_seq\":18,\"recurrences\":1,\"succeeded\":0,\"total\":1}",
+      "cleaned": 1
+    },
+    "usage": []
+  },
+  "final_offline": {
+    "adopted": {
+      "id": "IM-09e966f2811d48b7",
+      "issue": "ISS-1fac92a81161453f",
+      "stage": "observing",
+      "reason": "",
+      "initial_commit": "2bff073f9b1c26aad1650fc850872c380a67efc0",
+      "commit_id": "febe876e5835239a5d603c83e6c0ef980ebf6736",
+      "check_task": "T-b6dd2174821340a2",
+      "fix_task": "T-988ac1e1429b49ae",
+      "fix_group": "G-716f887425a14b76",
+      "check_group": "G-9d434b209ba44361",
+      "comparison": "{\"first_seq\":null,\"recurrences\":0,\"succeeded\":0,\"total\":0}",
+      "baseline": "{\"first_seq\":18,\"recurrences\":1,\"succeeded\":0,\"total\":1}",
+      "cleaned": 1
+    },
+    "proof": [
+      {
+        "receipt": "EV-0e16dfa34c71477e",
+        "kind": "baseline",
+        "status": 0,
+        "passed": 1,
+        "revision": "2bff073f9b1c26aad1650fc850872c380a67efc0"
+      },
+      {
+        "receipt": "EV-ab6b1910c4d84a2e",
+        "kind": "build",
+        "status": 0,
+        "passed": 1,
+        "revision": "febe876e5835239a5d603c83e6c0ef980ebf6736"
+      },
+      {
+        "receipt": "EV-b69a764440414e64",
+        "kind": "history",
+        "status": 0,
+        "passed": 1,
+        "revision": "febe876e5835239a5d603c83e6c0ef980ebf6736"
+      },
+      {
+        "receipt": "EV-e31c1e810a0c4783",
+        "kind": "normal",
+        "status": 0,
+        "passed": 1,
+        "revision": "febe876e5835239a5d603c83e6c0ef980ebf6736"
+      },
+      {
+        "receipt": "EV-5ebcc3c1993a4971",
+        "kind": "original",
+        "status": 0,
+        "passed": 1,
+        "revision": "febe876e5835239a5d603c83e6c0ef980ebf6736"
+      }
+    ],
+    "initial": "0540ea13e9a247dd0c75a22da178c8b5f7cf4223ae72ce4d2e5fade5269e1615",
+    "loaded": "278e5e5dfb1a8a33e3a669935d7c48bc10a75cf778d99e8122a0d0851fb0df1b",
+    "origin": "隔离库内替身提交修复，软件签名一次。复现用原提交，注入复发信号，重建与回切为真实执行。",
+    "before": {
+      "first_seq": 18,
+      "recurrences": 1,
+      "succeeded": 0,
+      "total": 1
+    },
+    "stages": [
+      {
+        "time": "2026-12-28T01:41:45.648Z",
+        "stage": "checking"
+      },
+      {
+        "time": "2026-12-28T01:43:15.928Z",
+        "stage": "ready"
+      },
+      {
+        "time": "2026-12-28T01:43:16.831Z",
+        "stage": "installing"
+      },
+      {
+        "time": "2026-12-28T01:43:28.923Z",
+        "stage": "observing"
+      },
+      {
+        "time": "2026-12-28T01:43:32.650Z",
+        "stage": "rebuilding"
+      },
+      {
+        "time": "2026-12-28T01:44:59.610Z",
+        "stage": "rollback"
+      },
+      {
+        "time": "2026-12-28T01:45:00.517Z",
+        "stage": "restoring"
+      },
+      {
+        "time": "2026-12-28T01:45:11.992Z",
+        "stage": "reverted"
+      }
+    ],
+    "after_task": "T-c85d0b04f602401f",
+    "after": {
+      "succeeded": 1,
+      "total": 1,
+      "recurrences": 0
+    },
+    "restore_commit": "2bff073f9b1c26aad1650fc850872c380a67efc0",
+    "restore_build": "3e69995d5da6d66896031612a19f7b4be0f3eec258272a984a889aef93ee9e4d",
+    "end": {
+      "id": "IM-09e966f2811d48b7",
+      "issue": "ISS-1fac92a81161453f",
+      "stage": "reverted",
+      "reason": "",
+      "initial_commit": "2bff073f9b1c26aad1650fc850872c380a67efc0",
+      "commit_id": "febe876e5835239a5d603c83e6c0ef980ebf6736",
+      "check_task": "T-b6dd2174821340a2",
+      "fix_task": "T-988ac1e1429b49ae",
+      "fix_group": "G-716f887425a14b76",
+      "check_group": "G-9d434b209ba44361",
+      "comparison": "{\"first_seq\":129,\"recurrences\":1,\"succeeded\":1,\"total\":2}",
+      "baseline": "{\"first_seq\":18,\"recurrences\":1,\"succeeded\":0,\"total\":1}",
+      "cleaned": 1
+    },
+    "usage": []
+  }
+}

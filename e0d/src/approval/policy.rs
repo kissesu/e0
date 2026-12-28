@@ -162,6 +162,9 @@ pub(super) fn apply(
         )? == 1,
         "依据修订已改变"
     );
+    if matches!(kind, "source" | "evaluation") {
+        crate::improve::revoke(db)?;
+    }
     event(
         db,
         "approval.policy_changed",
@@ -188,7 +191,12 @@ pub(crate) fn check_release(db: &Connection, previous: &Value, next: &Value) -> 
         return Ok(());
     }
     ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM release_permits r JOIN approval_key k ON r.generation=k.generation
-        WHERE r.digest=? AND r.previous=?)",params![sha(serde_json::to_vec(next)?),required(previous,"build")?],|r|r.get::<_,bool>(0))?,
+        LEFT JOIN improvement_runs i ON i.id=r.proposal OR i.proposal=r.proposal
+        WHERE r.digest=? AND r.previous=? AND (i.id IS NULL OR (
+           i.stage IN ('awaiting','ready','rollback','installing','restoring')
+           AND i.goal_rev=(SELECT goal_rev FROM goals WHERE id='e0-self' AND state='active')
+           AND i.source_rev=(SELECT rev FROM approval_policy WHERE kind='source')
+           AND i.evaluation_rev=(SELECT rev FROM approval_policy WHERE kind='evaluation'))))",params![sha(serde_json::to_vec(next)?),required(previous,"build")?],|r|r.get::<_,bool>(0))?,
         "运行内容发生变化，缺少对应的内核签名或独立复跑通过记录");
     Ok(())
 }

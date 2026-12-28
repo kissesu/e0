@@ -14,7 +14,7 @@ pub(super) fn executable(app: &Path) -> PathBuf {
     app.join("Contents/Resources/e0d")
 }
 
-pub(super) fn packaged(exe: &Path) -> Option<&Path> {
+pub(crate) fn packaged(exe: &Path) -> Option<&Path> {
     exe.ends_with("Contents/Resources/e0d")
         .then(|| exe.ancestors().nth(3))
         .flatten()

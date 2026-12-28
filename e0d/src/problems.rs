@@ -18,7 +18,19 @@ const CODES: &[&str] = &[
     "regression",
 ];
 const STEPS: &[&str] = &[
-    "command", "file", "tool", "turn", "reply", "usage", "follow", "upgrade", "delivery",
+    "command",
+    "file",
+    "tool",
+    "turn",
+    "reply",
+    "usage",
+    "follow",
+    "upgrade",
+    "delivery",
+    "reminder.comma",
+    "reminder.interval",
+    "reminder.repeat",
+    "reminder.daily",
 ];
 
 pub(crate) fn schema() -> Value {
@@ -103,7 +115,12 @@ pub(crate) fn collect(
         [&cluster],
     )?;
     let ready = severity >= 3 || issue["frequency"].as_i64().unwrap_or_default() >= 2;
-    if ready && issue["state"] == "collecting" {
+    let open = ready
+        && matches!(
+            field(&issue, "state"),
+            "collecting" | "unresolved" | "reverted" | "superseded"
+        );
+    if open {
         ensure_self_goal(db)?;
         db.execute(
             "UPDATE problems SET state='open',goal_id='e0-self' WHERE cluster=?",
@@ -112,8 +129,7 @@ pub(crate) fn collect(
     }
     event(
         db,
-        if ready && issue["state"] == "collecting" {
-            ensure_self_goal(db)?;
+        if open {
             "problem.opened"
         } else {
             "problem.clustered"

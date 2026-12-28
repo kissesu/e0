@@ -278,6 +278,9 @@ pub(crate) fn confirm_in(
             now()
         ],
     )?;
+    if matches!(phase, "confirmed" | "reverted") {
+        crate::improve::loaded(db, manifest, phase, &receipt)?;
+    }
     Ok(())
 }
 

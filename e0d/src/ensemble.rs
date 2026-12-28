@@ -27,6 +27,7 @@ pub(crate) use config::confirmed_config;
 pub(crate) use config::release_revisions;
 pub use config::{capture, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
+pub(crate) use organization::improvement_group;
 pub use organization::{effective_grant, prepared, scope};
 pub use repair::human_input;
 pub use roster::init;
@@ -145,7 +146,10 @@ pub fn call(
         name
     };
     let mut actor = Actor::resolve(db, job_id)?;
-    ensure!(actor.kind != "health", "独立体检只接收记录并返回检查结果");
+    ensure!(
+        !matches!(actor.kind.as_str(), "health" | "improve_fix"),
+        "本回合不接受额外的协作操作"
+    );
     let grant = catalog::permissions(db, &actor.group)?;
     let op = catalog::catalog()
         .iter()

@@ -95,7 +95,13 @@ async function deliver() {
   }
 }
 
-type Status={dataset:string,cursor:number}
+type Status={dataset:string,cursor:number,exchange_ready?:number}
+// macOS 关闭所有窗口后，若已有通过校验的换版请求，让出当前应用。普通关窗仍接收提醒。
+async function yieldForUpgrade() {
+  if (!app.isPackaged || quitting || BrowserWindow.getAllWindows().length) return
+  const ready=await service.request<Status>('status').catch(()=>null)
+  if (ready?.exchange_ready && !quitting && !BrowserWindow.getAllWindows().length) app.quit()
+}
 type Batch=Status & {events:Event[],offset:number}
 async function subscribe(start:Status) {
   let {dataset,cursor}=start
@@ -116,6 +122,7 @@ async function subscribe(start:Status) {
       if(batch.dataset!==dataset){recovered=true;continue}
       for(const event of batch.events)broadcast(event)
       if(batch.events.some(e=>e.kind==='message.delivered'))await deliver()
+      if(batch.events.some(e=>['improvement.verified','improvement.rebuilt','approval.applied','goal.resume'].includes(e.kind))) void yieldForUpgrade()
       cursor=batch.cursor
       offset=batch.offset
     }catch{
@@ -215,7 +222,10 @@ async function run() {
   app.on('second-instance',()=>locate())
 }
 app.on('before-quit',()=>{quitting=true;service?.close()})
-app.on('window-all-closed',()=>{if(process.platform!=='darwin')app.quit()})
+app.on('window-all-closed',()=>{
+  if(process.platform!=='darwin')app.quit()
+  else void yieldForUpgrade()
+})
 if(!app.requestSingleInstanceLock())app.quit()
 else run().catch(e=>{
   if (testing) console.error('无法打开 e0 Next',e instanceof Error?e.message:String(e))

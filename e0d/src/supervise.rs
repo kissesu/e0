@@ -10,6 +10,14 @@ mod upgrade;
 
 use anyhow::{Context, Result, bail};
 pub use bundle::manifest;
+pub(crate) use bundle::packaged;
+pub(crate) fn can_exchange(app: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    desktop::exited(app)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(())
+}
 pub(crate) fn inspect_candidate(app: &std::path::Path) -> anyhow::Result<serde_json::Value> {
     bundle::inspect(app)
 }

@@ -5,14 +5,13 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Local, NaiveTime, TimeZone, Timelike};
-use regex::Regex;
+mod parse;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
     io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 
 fn daily(clock: &str, after: i64) -> Result<i64> {
@@ -227,15 +226,6 @@ pub fn control(db: &Connection, p: &Value) -> Result<()> {
 }
 
 pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Option<String>> {
-    static TIMER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?s)^(每)?\s*([0-9]{1,8})\s*(秒钟?|分钟|小时|天)(?:后)?\s*提醒我[：:，,\s]*(.+)$",
-        )
-        .unwrap()
-    });
-    static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)^每天\s*([0-9]{1,2}[:：][0-9]{2})\s*提醒我[：:，,\s]*(.+)$").unwrap()
-    });
     let line = text.trim();
     let at = now();
     if let Some(note) = line
@@ -304,20 +294,9 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         }
         return Ok(Some(reply));
     }
-    let spec = if let Some(c) = TIMER.captures(line) {
-        let factor = match &c[3] {
-            "分钟" => 60,
-            "小时" => 3600,
-            "天" => 86400,
-            _ => 1,
-        };
-        let delay = c[2].parse::<i64>()? * factor * 1000;
-        json!({"kind":"reminder","text":c[4].trim(),"due_at":at+delay,"repeat":c.get(1).map(|_|delay)})
-    } else if let Some(c) = CLOCK.captures(line) {
-        json!({"kind":"reminder","text":c[2].trim(),"due_at":daily(&c[1].replace('：',":"),at)?,"repeat":"daily"})
-    } else {
-        return Ok(None);
-    };
+    let spec = parse::reminder(line, at)?;
+    crate::improve::observe_reminder(db, task, line, spec.as_ref())?;
+    let Some(spec) = spec else { return Ok(None) };
     create(db, task, &crate::goals::owner(db, task)?, &spec)?;
     let time = Local
         .timestamp_millis_opt(spec["due_at"].as_i64().unwrap())

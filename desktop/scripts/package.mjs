@@ -167,7 +167,9 @@ function assemble(executable, revision, git) {
   tool('/usr/bin/ditto', ['--norsrc','--noextattr','--noqtn',join(electron, 'Electron.app'), bundle])
   rebrand(contents, 'Electron', name, appId)
   for (const file of ['electron.icns','default_app.asar']) rmSync(join(resources, file))
-  createIcon(project, stage, join(resources, 'e0.icns'))
+  // 自我改进的隔离构建复用当前签名包的标志，避免系统图像转换器在工作副本外写临时文件。
+  if(process.env.E0_REUSE_APP_ICON) copyFileSync(process.env.E0_REUSE_APP_ICON,join(resources,'e0.icns'))
+  else createIcon(project, stage, join(resources, 'e0.icns'))
   for (const file of ['LICENSE','LICENSES.chromium.html']) copyFileSync(join(electron, file), join(resources,file))
   const app = join(resources, 'app')
   mkdirSync(app)

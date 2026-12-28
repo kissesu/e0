@@ -332,3 +332,60 @@ pub(super) fn settle(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
+
+/// 预设目标的固定委派复用核心群已有的建群、署名和资源交接。信号不能指定成员、授权或命令。
+pub(crate) fn improvement_group(
+    db: &Connection,
+    root: &Path,
+    task: &str,
+    issue: &str,
+    check: bool,
+) -> Result<(String, String)> {
+    let goal = "e0-self";
+    let owner = recipient(db, goal, CORE)?;
+    let row = one(
+        db,
+        "SELECT snapshot,rev FROM tasks WHERE id=? AND goal_id='e0-self' AND origin='improvement' AND group_id='core'",
+        [task],
+    )?;
+    let actor = Actor {
+        job: String::new(),
+        attempt: String::new(),
+        kind: "improvement".into(),
+        group: CORE.into(),
+        member: owner,
+        goal: goal.into(),
+        role: "co".into(),
+        task: task.into(),
+        rev: row["rev"].as_i64().context("任务修订不存在")?,
+        snapshot: field(&row, "snapshot").into(),
+    };
+    let (title, mission, work, exit, worker) = if check {
+        (
+            "独立验证",
+            "核对冻结的候选是否解决原问题并保持已有行为",
+            "独立副本及无业务数据的临时环境",
+            "交回原例、正常样本、历史回放的真实命令回执",
+            "ve-1",
+        )
+    } else {
+        (
+            "修复",
+            "用最小改动修复已登记问题",
+            "只写人类指定源码的独立工作副本",
+            "交回可重建的改动并移交独立验证",
+            "en-1",
+        )
+    };
+    let request = json!({"name":format!("{title} · {issue}"),"mission":mission,"work_scope":work,"exit_when":exit,"reason":format!("e0 自身自动处理 {issue}"),
+        "temporary":true,"scope":{"roots":[],"network":false,"overage":false,"board_read":false,"board_write":false}});
+    let created = create(db, root, &actor, &request)?;
+    let group = field(&created, "id");
+    let member = format!("{group}-{worker}");
+    db.execute(
+        "UPDATE tasks SET group_id=?,member_id=?,progress=? WHERE id=?",
+        params![group, member, mission, task],
+    )?;
+    config::capture(db, root, task)?;
+    Ok((group.into(), member))
+}

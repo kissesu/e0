@@ -307,6 +307,8 @@ impl Transfer {
         );
         // 包内文件受损本身就是回退原因。恢复只要求原程序完好、暂存目录仍归本次换版。
         if !reverting {
+            // 等待在途回合时可能发生换钥、恢复或收窄授权。持有唯一写锁后再做最后核对。
+            crate::approval::check_release(&readonly(root)?, &self.previous, &self.next)?;
             ensure!(
                 bundle::inspect(candidate)? == self.next,
                 "候选在交接期间有变化"

@@ -57,7 +57,10 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
     }
     match method{
         "study.progress"=>return s.read(crate::queue::progress),
-        "status"=>return s.read(|db|one(db,"SELECT dataset,provider,model,effort,(SELECT count(*) FROM jobs WHERE state IN ('claimed','running')) running,(SELECT count(*) FROM jobs WHERE state='queued') queued,(SELECT coalesce(max(seq),0) FROM events) cursor FROM settings",[])),
+        "status"=>return s.read(|db|one(db,"SELECT dataset,provider,model,effort,(SELECT count(*) FROM jobs WHERE state IN ('claimed','running')) running,(SELECT count(*) FROM jobs WHERE state='queued') queued,(SELECT coalesce(max(seq),0) FROM events) cursor,
+            EXISTS(SELECT 1 FROM improvement_runs i JOIN release_permits r ON r.proposal IN (i.id,i.proposal)
+                JOIN goals g ON g.id='e0-self' AND g.state='active'
+                WHERE i.stage IN ('ready','rollback','awaiting')) exchange_ready FROM settings",[])),
         "shutdown"=>{rt.shutdown();return Ok(json!({"stopping":true}));}
         "view.read" if p["scope"]=="research"=>return s.read(|db|crate::research::read(db,p)),
         "view.read" if p["scope"]=="monitor"=>return crate::observer::query(s,p),

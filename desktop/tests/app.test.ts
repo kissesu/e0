@@ -59,7 +59,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   assert(!base.props.some(x=>['invoke','request','shutdown','token'].includes(x)))
   assert.equal(base.view.members.length,7)
   assert.equal(base.view.messages.length,0)
-  assert.equal(base.view.goals.length,0)
+  assert.deepEqual(base.view.goals.map(g=>g.id),['e0-self'])
   assert.deepEqual(base.view.default_grant,{network:false,roots:[],overage:false})
   const identity=JSON.parse(await readFile(join(root,'instance.json'),'utf8'))
   async function until(check:(view:Awaited<ReturnType<WorkspaceAPI['read']>>)=>boolean) {
@@ -116,7 +116,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   } as unknown as Parameters<WorkspaceAPI['control']>[0]).then(()=>false,()=>true))
   assert(rejected)
   await post('长期工作')
-  await until(v=>v.goals.length===1)
+  await until(v=>v.goals.some(g=>g.id!=='e0-self'))
   const model=await page.evaluate(()=>window.e0.models('codex'))
   assert.equal(model.models[0].efforts.length,7)
   assert(!JSON.stringify(model).includes('identity'))

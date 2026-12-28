@@ -10,6 +10,8 @@ pub mod environment;
 pub mod follow;
 pub mod goals;
 mod health;
+mod improve;
+pub use improve::sample as replay_sample;
 pub mod ingress;
 pub mod ipc;
 pub mod native;

@@ -52,6 +52,11 @@ fn execute() -> Result<()> {
             println!("{}", serde_json::to_string(&result)?);
             Ok(())
         }
+        "replay" => {
+            let report = e0d::replay_sample(args.get(1).context("缺少复现类型")?)?;
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(())
+        }
         "build" => {
             println!("{}", e0d::db::build());
             Ok(())

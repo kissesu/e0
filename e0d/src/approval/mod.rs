@@ -10,7 +10,7 @@ use std::path::Path;
 
 mod keys;
 mod policy;
-pub(crate) use policy::{body, check_release};
+pub(crate) use policy::{body, check_release, kernel, permit};
 #[cfg(test)]
 pub(crate) mod tests;
 
