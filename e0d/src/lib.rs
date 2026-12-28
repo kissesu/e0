@@ -11,6 +11,7 @@ pub mod ingress;
 pub mod ipc;
 pub mod native;
 pub mod observer;
+pub mod problems;
 pub mod queue;
 mod references;
 mod research;

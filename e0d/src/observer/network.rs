@@ -23,7 +23,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
       FROM host.tasks WHERE (?1 IS NULL OR goal_id=?1) AND (?2 IS NULL OR updated_at>=?2)
          AND (?3 IS NULL OR created_at<=?3) GROUP BY group_id
     ), groups_view AS (
-      SELECT g.id,g.name,g.goal_id,coalesce(c.members,0) member_count,coalesce(a.total,0) task_count,c.roles,
+      SELECT g.id,g.name,g.goal_id,g.kind,coalesce(c.members,0) member_count,coalesce(a.total,0) task_count,c.roles,
          coalesce(a.waiting,0) waiting,
          CASE WHEN g.status='released' THEN '已解散'
            WHEN g.status<>'active' OR p.state IN ('paused','terminated') THEN '暂时空闲'
@@ -46,7 +46,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
     let groups = rows(
         db,
         &format!(
-            "{info} SELECT id,name,goal_id,status,member_count,task_count,roles,
+            "{info} SELECT id,name,goal_id,kind,status,member_count,task_count,roles,
           CASE WHEN status='已解散' THEN (SELECT d.to_group FROM host.group_delegations d
             WHERE d.from_group=groups_view.id AND d.mode='merge' AND d.returned_at IS NOT NULL
             ORDER BY d.updated_at DESC LIMIT 1) END merged_into FROM groups_view

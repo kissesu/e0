@@ -308,7 +308,7 @@ fn narrowing_a_goal_invalidates_only_jobs_exceeding_the_new_scope() -> Result<()
     };
     grant(1, true)?;
     let offline = lab.setup()?;
-    let online =lab.call(&lab.core,"e0_group_create",json!({"name":"核对来源","mission":"单独核对来源","work_scope":"当前目标","reason":"核对外部出处"}))?;
+    let online =lab.call(&lab.core,"e0_group_create",json!({"name":"核对来源","mission":"单独核对来源","exit_when":"给出实测结果","work_scope":"当前目标","reason":"核对外部出处"}))?;
     let online = required(&online, "id")?;
     lab.host.prepare_group(&lab.lifecycle(online)?)?;
     for group in [offline.as_str(), online] {

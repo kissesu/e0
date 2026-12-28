@@ -106,7 +106,7 @@ pub fn open(root: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA recursive_triggers=ON;")?;
     Ok(db)
 }
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 // 正式交接和确认回执共用同一写事务。未确认就退出时旧程序仍能接手。
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
@@ -151,6 +151,11 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
             }
         }
     }
+    if version < 3 && db.table_exists(None, "groups")? {
+        db.execute_batch("ALTER TABLE groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'work' CHECK(kind IN ('core','work','service'));
+            UPDATE groups SET kind='core' WHERE id='core';")?;
+    }
+    db.execute_batch(include_str!("problems.sql"))?;
     db.execute_batch(include_str!("schema.sql"))?;
     db.execute_batch(include_str!("versions.sql"))?;
     db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -289,6 +294,7 @@ pub fn event(db: &Connection, kind: &str, task: &str, member: &str, data: Value)
     db.execute("INSERT INTO events(id,at,kind,goal_id,flow_id,task_id,group_id,member_id,action_id,attempt_id,cause,build,data,corrects,post_id,read_of,prev_hash,hash)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![key,at,kind,field(&record,"goal_id"),field(&record,"flow_id"),task,field(&record,"group_id"),member,
         field(&record,"action_id"),field(&record,"attempt_id"),cause,build(),record["data"].to_string(),field(&record,"corrects"),field(&record,"post_id"),field(&record,"read_of"),prev,hash])?;
+    crate::problems::observe(db, kind, &key, &data)?;
     Ok(key)
 }
 

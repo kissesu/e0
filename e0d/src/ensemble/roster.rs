@@ -17,8 +17,8 @@ pub fn init(db: &Connection, root: &Path) -> Result<()> {
     let workspace = root.join("work").join(CORE);
     std::fs::create_dir_all(&workspace)?;
     let created = db.execute(
-        "INSERT OR IGNORE INTO groups(id,name,goal_id,creator,status,mission,workspace,created_at)
-         VALUES('core','核心群','','human','active','直接与人类协作，组织和交付各项工作',?,?)",
+        "INSERT OR IGNORE INTO groups(id,name,goal_id,kind,creator,status,mission,workspace,created_at)
+         VALUES('core','核心群','','core','human','active','直接与人类协作，组织和交付各项工作',?,?)",
         params![workspace.to_string_lossy(), now()],
     )?;
     if created == 1 {
@@ -38,6 +38,18 @@ pub fn init(db: &Connection, root: &Path) -> Result<()> {
                 member,
                 json!({"by":"human","role":role,"name":name,"checks":checks}),
             )?;
+        }
+    }
+    let service = crate::problems::COLLECTOR;
+    if db.execute("INSERT OR IGNORE INTO groups(id,name,goal_id,kind,creator,status,mission,workspace,created_at)
+        VALUES(?,'问题收集群','','service','core','active','按固定信号去重、聚类和排序，证据足够时向 e0 自身立项',?,?)",
+        params![service,root.join("work").join(service).to_string_lossy(),now()])?==1 {
+        event(db,"group.created","","host",json!({"group_id":service,"kind":"service","creator":"core"}))?;
+        insert(db,service,"problems-co","co","问题协调者","")?;
+        insert(db,service,"problems-re","re","信号分析员","")?;
+        for member in ["","problems-co","problems-re"]{
+            if !member.is_empty(){event(db,"member.added","",member,json!({"group_id":service,"by":"host"}))?;}
+            config::seed_service(db,root,service,member)?;
         }
     }
     config::ensure_default(db, root, CORE, "")?;
@@ -203,4 +215,40 @@ pub(super) fn change(db: &Connection, a: &Actor, args: &Value) -> Result<Value> 
         db.execute("UPDATE groups SET rev=rev+1 WHERE id=?", [&a.group])?;
     }
     Ok(json!({"id":member,"status":next}))
+}
+
+pub(super) fn service(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
+    ensure!(
+        args.as_object().is_some_and(|m| m.len() == 2) && args["signal"].is_string(),
+        "服务群只接受预设的单一信号类型，不接收原文或授权"
+    );
+    let code = field(args, "signal");
+    let group = id("G");
+    let member = format!("{group}-re");
+    db.execute(
+        "INSERT INTO groups(id,name,goal_id,kind,creator,status,mission,workspace,scope,created_at)
+        VALUES(?,?,'','service',?,'active','登记同类问题回执',?,?,?)",
+        params![
+            group,
+            format!("{code} 信号服务"),
+            a.group,
+            root.join("work").join(&group).to_string_lossy(),
+            json!({"signal":code}).to_string(),
+            now()
+        ],
+    )?;
+    insert(db, &group, &member, "re", "信号分析员", "")?;
+    config::establish(db, root, a, &group, "")?;
+    config::establish(db, root, a, &group, &member)?;
+    a.record(
+        db,
+        "group.created",
+        json!({"group_id":group,"goal_id":"","kind":"service","signal":code,"creator":a.group}),
+    )?;
+    a.record(
+        db,
+        "member.added",
+        json!({"group_id":group,"goal_id":"","id":member,"role":"re"}),
+    )?;
+    Ok(json!({"id":group,"group_id":group,"kind":"service","stage":"ready"}))
 }

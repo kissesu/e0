@@ -153,7 +153,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
         )?;
         Ok(())
     })?;
-    let spec = json!({"name":"调查群","mission":"验证","reason":"核对","work_scope":"调查案例","scope":{"roots":[shared],"network":false,"board_write":false}});
+    let spec = json!({"name":"调查群","mission":"验证","exit_when":"交回结论","temporary":false,"reason":"核对","work_scope":"调查案例","scope":{"roots":[shared],"network":false,"board_write":false}});
     let created = t.call(&core, "group", "e0_group_create", spec.clone())?;
     assert_eq!(t.call(&core, "group", "e0_group_create", spec)?, created);
     let g = field(&created, "id");
@@ -221,7 +221,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
         json!({"board_write":true}),
         json!({"roots":[base]}),
     ] {
-        assert!(t.invoke(&recv,"e0_group_create",json!({"name":"越权","mission":"验证","reason":"核对","work_scope":"调查案例","scope":request})).is_err());
+        assert!(t.invoke(&recv,"e0_group_create",json!({"name":"越权","mission":"验证","exit_when":"交回结论","temporary":false,"reason":"核对","work_scope":"调查案例","scope":request})).is_err());
     }
     let nested = t.group(&recv, "独立调查", true)?;
     t.prepare(&nested)?;
@@ -1029,6 +1029,128 @@ fn delegate_from_general_conversation_creates_one_versioned_goal() -> Result<()>
         assert_eq!(rows[0]["rev"],1);
         assert_eq!(rows[0]["message_id"],receipt["message_id"]);
         assert_eq!(one(db,"SELECT count(*) n FROM tasks WHERE goal_id=? AND goal_rev=1",[field(&rows[0],"id")])?["n"],2);
+        Ok(())
+    })
+}
+
+#[test]
+fn service_only_receives_validated_signals_and_never_gets_target_material() -> Result<()> {
+    let t = Team::new()?;
+    let j = t.goal()?;
+    let spec = json!({"name":"有限使命","mission":"复核","work_scope":"核对材料","exit_when":"交付核对记录"});
+    let mut long = spec.clone();
+    long["temporary"] = false.into();
+    assert!(t.invoke(&j, "e0_group_create", long).is_err());
+    let temp = t.invoke(&j, "e0_group_create", spec)?;
+    let service = t.invoke(
+        &j,
+        "e0_group_create",
+        json!({"kind":"service","signal":"timeout"}),
+    )?;
+    assert!(
+        t.invoke(
+            &j,
+            "e0_group_create",
+            json!({"kind":"service","signal":"timeout","mission":"原始材料"})
+        )
+        .is_err()
+    );
+    assert!(t.assign(&j, "problems").is_err());
+    assert!(t.assign(&j, field(&service, "id")).is_err());
+    let receipt=t.store.write(|db|db::event(db,"receipt",field(&j,"id"),"co-1",json!({"stage":"completed","item":{"type":"commandExecution","exitCode":124,"aggregatedOutput":"禁止传递原件"}})))?;
+    let signal = json!({"code":"timeout","receipt":receipt,"metric":1,"reproduce":"command"});
+    for key in ["text", "reproduce", "receipt", "metric", "code"] {
+        let mut bad = signal.clone();
+        bad[key] = "禁止传递原件".into();
+        assert!(t.invoke(&j, "problem.report", bad).is_err());
+    }
+    let first = t.invoke(&j, "problem.report", signal.clone())?;
+    assert_eq!(first, t.invoke(&j, "e0_problem_report", signal)?);
+    t.store.write(|db| {
+        assert_eq!(
+            one(
+                db,
+                "SELECT temporary FROM groups WHERE id=?",
+                [field(&temp, "id")]
+            )?["temporary"],
+            1
+        );
+        assert!(ensemble::tools(db, "problems-co")?.is_empty());
+        assert!(ensemble::scope(db, field(&j, "goal_id"), "problems").is_err());
+        db.execute(
+            "UPDATE tasks SET group_id='problems',member_id='problems-co' WHERE id=?",
+            [field(&j, "id")],
+        )?;
+        db.execute(
+            "UPDATE jobs SET member_id='problems-co' WHERE id=?",
+            [field(&j, "job_id")],
+        )?;
+        assert!(ensemble::context(db, field(&j, "job_id")).is_err());
+        Ok(())
+    })?;
+    for op in ["e0_record_read", "e0_board_read", "e0_memory_read"] {
+        assert!(t.invoke(&j, op, json!({"id":receipt})).is_err());
+    }
+    t.store.read(|db| {
+        assert_eq!(
+            one(db, "SELECT count(*) n FROM problem_signals", [])?["n"],
+            1
+        );
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM problems WHERE state='open' AND goal_id='e0-self'",
+                []
+            )?["n"],
+            1
+        );
+        let inbox = query(
+            db,
+            "SELECT data FROM events WHERE kind='problem.received'",
+            [],
+        )?;
+        assert_eq!(inbox.len(), 1);
+        assert!(!json!(inbox).to_string().contains("禁止传递原件"));
+        Ok(())
+    })
+}
+
+#[test]
+fn automatic_problem_sources_are_distinct_and_ranked() -> Result<()> {
+    let t = Team::new()?;
+    let j = t.goal()?;
+    t.store.write(|db| {
+        for (kind, data) in [
+            (
+                "receipt",
+                json!({"stage":"completed","item":{"exitCode":1}}),
+            ),
+            (
+                "receipt",
+                json!({"stage":"completed","item":{"exitCode":1}}),
+            ),
+            ("human.linked", json!({"category":"team_error"})),
+            ("failed", json!({"code":"timeout"})),
+            ("usage", json!({"usage":{"delta":{"totalTokens":150000}}})),
+        ] {
+            db::event(db, kind, field(&j, "id"), "co-1", data)?;
+        }
+        let rows = query(
+            db,
+            "SELECT code,frequency,priority FROM problems ORDER BY priority DESC",
+            [],
+        )?;
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0]["code"], "human_correction");
+        assert_eq!(rows.last().unwrap()["code"], "usage_spike");
+        assert_eq!(
+            one(
+                db,
+                "SELECT frequency FROM problems WHERE code='receipt_failed'",
+                []
+            )?["frequency"],
+            2
+        );
         Ok(())
     })
 }

@@ -20,7 +20,7 @@ function run({ p, send, session, turn, complete, tools }) {
   }
   if (input === '持续整理复核材料') {
     call('e0_goal_create', { name: '材料复核', goal: '核对材料来源' }, () =>
-      call('e0_group_create', { name: '材料调查群', mission: '整理原件的来源',
+      call('e0_group_create', { name: '材料调查群', mission: '整理原件的来源', exit_when: '交付记录', temporary: false,
         reason: '独立核查', work_scope: '当前目标' }, group => {
         assert.match(group.id, /^G-/)
         call('e0_group_message', { group: group.id, text: direct }, () =>

@@ -30,7 +30,8 @@ pub(super) struct Operation {
 
 impl Operation {
     pub fn allows(&self, group: &str, role: &str, grant: &Value) -> bool {
-        (!self.core_only || group == CORE)
+        grant["service"] != true
+            && (!self.core_only || group == CORE)
             && self.audience.includes(role)
             && match self.name {
                 "e0_board_search" | "e0_board_read" | "e0_effect_claim" | "e0_effect_resolve" => {
@@ -110,6 +111,7 @@ pub(super) fn catalog() -> &'static [Operation] {
         let strings = json!({"type":"array","items":text});
         let integer = json!({"type":"integer","minimum":1});
         let boolean = json!({"type":"boolean"});
+        op(Everyone,false,"e0_problem_report","上报问题。仅用本人本任务回执号、预设错误码、数值指标及复现类型。",&["code","receipt","metric","reproduce"],crate::problems::schema());
         let record = json!({"type":"string","enum":["message","handoff","receipt"]});
         op(Everyone,false,"e0_record_search","按关键词查找本群对话、本人收发的消息或所参与任务的工具回执。用返回的标识读取原文。", &["query"],
             json!({"query":text,"kind":record,"before":integer}));
@@ -122,8 +124,8 @@ pub(super) fn catalog() -> &'static [Operation] {
         op(Coordinator,false,"e0_member_state","暂停、恢复或停用本群成员。停用会删除其会话与笔记。",&["member","status","reason"],
             json!({"member":text,"status":{"type":"string","enum":["paused","active","disabled"]},"reason":text}));
         let scope = fields(&[],json!({"roots":strings,"network":boolean,"overage":boolean,"board_read":boolean,"board_write":boolean}));
-        op(Coordinator,false,"e0_group_create","在当前目标建群。说明使命、工作范围与原因。临时群须写明完成条件，授权只能缩小。",&["name","mission","reason","work_scope"],
-            json!({"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
+        op(Coordinator,false,"e0_group_create","工作群默认临时，填写 name、mission、work_scope、exit_when，长期群另需 reason。独立信号服务仅提交 kind=service 与 signal，授权只能缩小。",&[],
+            json!({"signal":crate::problems::schema()["code"],"kind":{"type":"string","enum":["work","service"]},"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
         op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。",&["group"],
             json!({"group":text,"member":text,"rev":text,"text":text,"draft_id":text}));
         op(Coordinator,false,"e0_task_delegate","按预期结果与依据委派本项工作。member 指本群研究者或工程师，跨群改用 group 和当前任务修订 rev，可附成果和依赖。",&["text"],
@@ -178,6 +180,13 @@ pub(super) fn catalog() -> &'static [Operation] {
 pub(super) fn permissions(db: &Connection, group: &str) -> Result<Value> {
     if group == CORE {
         return Ok(json!({"board_read":true,"board_write":true}));
+    }
+    if db.query_row(
+        "SELECT kind='service' FROM groups WHERE id=?",
+        [group],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(json!({"service":true}));
     }
     let goal: String = db.query_row("SELECT goal_id FROM groups WHERE id=?", [group], |r| {
         r.get(0)

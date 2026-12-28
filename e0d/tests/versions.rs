@@ -151,7 +151,7 @@ fn adoption_uses_the_current_four_sections_not_the_latest_save_record() -> Resul
         "SELECT json_array_length(c.config,'$.revisions') n,s.rev,s.text FROM release_choices c
         JOIN json_each(c.config,'$.revisions') v JOIN config_revisions s ON s.rev=json_extract(v.value,'$.rev')
         WHERE json_extract(v.value,'$.member_id')='en-1'",[]))?;
-    assert_eq!(result["n"], 8);
+    assert_eq!(result["n"], 11);
     assert_eq!(result["rev"], sha(&text));
     assert_eq!(result["text"], text);
     Ok(())

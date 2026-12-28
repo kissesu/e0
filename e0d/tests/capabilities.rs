@@ -849,7 +849,7 @@ fn source_restrictions_survive_registration_references_and_cross_group_calls() -
         let group = lab.call(
             &core,
             "e0_group_create",
-            json!({"name":name,"mission":"独立核查","work_scope":"本目标","reason":"在原范围复现"}),
+            json!({"name":name,"mission":"独立核查","exit_when":"交付核查报告","work_scope":"本目标","reason":"在原范围复现"}),
         )?;
         let key = field(&group, "id");
         fs::create_dir_all(environment::work(&lab.store.root, key))?;

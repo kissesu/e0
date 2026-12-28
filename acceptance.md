@@ -379,3 +379,14 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 - 后台离线全量 179 项通过，7 项忽略。另增混合事件用例后 `cargo test --offline --locked --test observer` 6 项通过。交接事务恢复数据集校验后复跑 `--test supervise --test upgrade_recovery` 共 6 项通过。总对话建立工作群、委派、再建群，只生成同一条目标及首版修订，来源消息仍在总对话。
 - 桌面首跑 92/103。测试构造的原文没有按新字段顺序计算摘要，修正后 `./node_modules/.bin/tsx --test tests/evaluator.test.ts` 12 项通过。研究中途更改评价器触发事前锁定拒绝，重跑 `tests/research-host.test.ts` 1 项通过。类型检查、构建、格式及静态检查通过。均为临时数据和替身，真实订阅 0 次。
 - 通过 Python SQLite `Connection.backup` 分别复制个人业务库、索引和独立归档，复制配置，用 `e0d serve --data "$trial"` 升级副本。逐行比较原 62 条事件、10 条消息、7 名成员、5 个任务、1 条修订、设置及空媒体和决定表，均一致。0 个目标。SQLite `user_version` 从 1 升到 2，`quick_check` 与 `foreign_key_check` 通过。用 `rpc view.read` 查询工作区及监控 verify，68 条匹配、0 差异、0 缺失、0 积压。副本只跑后台，没有派发模型。
+
+#### M1 安装复核
+
+- 从 `git archive ecc6650 e0d desktop` 导出构建，设置对应 `E0_SOURCE_COMMIT`、`E0_SOURCE_TREE`，执行 `npm run package`、`node --no-warnings scripts/verify-upgrade.mjs`、`node --no-warnings scripts/upgrade-check.mjs "$app" "$candidate"`。临时签名、同包 Git、空库、旧包到新包同卷交换和重启通过。收件、提醒各一次。旧格式包不能接手新版库，降级在副本阶段被拦截。
+- `codesign --verify --strict --deep` 核对两包，停止已核对路径的旧桌面后用正式安装的 `e0d upgrade --data "$data" --app "$app" --candidate "$candidate"` 从 `8dfabdf` 交接至 `ecc6650`。位置 62，confirmed，未回退。用 `open -g "$app" --args --background` 重启，confirmed 和 desktop 两条回执一致，构建 `4a46f00f3ba85d2b`。按副本演练的范围复核个人库原记录，10 条消息、0 个目标，69 条摘要全匹配，积压、排队、在途均为 0。没有向个人库注入消息。临时安装包、演练库及核对副本已清理。
+
+### M2　工作群、服务群和问题收集
+
+- `PRAGMA user_version=3`。工作群默认临时，宿主拒绝缺少使命、工作范围、完成条件或缺少长期理由的建群请求。预设问题收集群含问题协调者、信号分析员，群和两名成员各有四段配置。问题处理用宿主内固定规则，未让模型读取业务材料。成员工具 `e0_problem_report` 对应 `problem.report`，回执必须属于本人本任务，最小复现仅接受预设步骤名。相同回执和错误码去重，同错误码与步骤聚类，严重问题或同类至少两次后立项。异常用量以一次增量达到 100,000 Token 为初始阈值。
+- **服务群边界。** `cargo test --locked --offline --test groups --test kernel` 分别 14、9 项通过。隔离库注入超时回执及私有输出，重复报告只收一条。额外正文、错误码或复现中夹带原文、虚构回执均被拒，订阅群只见固定字段。冒充目标任务的服务成员无法构造上下文，记录、消息板和记忆读取均失败。另注入失败、重复失败、人类纠正、超时、异常用量，形成 5 类问题。没有把替身信号算作真实故障。
+- 全量离线首跑桌面 103 项通过。Rust 178 项通过、4 项初次失败、7 项忽略。旧夹具漏填完成条件、两个新增用例误用领取结果的任务字段、未建群表时收集信号查询失败。修正后复跑 `--lib` 25 项和以上两个文件全部通过。版本配置测试按实际新增的三份配置核对 11 份修订。格式、静态检查、类型检查、构建通过。真实订阅 0 次。

@@ -25,6 +25,21 @@ fn default_text(db: &Connection, group: &str, member: &str) -> Result<String> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?
     };
+    if db.query_row(
+        "SELECT kind='service' FROM groups WHERE id=?",
+        [group],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let duty = match role.as_str() {
+            _ if group != crate::problems::COLLECTOR => "只登记订阅类别的信号，按原回执去重。",
+            "co" => "按严重度与出现次数排序，证据足够时在 e0 自身登记问题。",
+            "re" => "按回执号和错误码去重，用错误码与最小复现类型聚类。",
+            _ => "收集窄信号并输出问题清单，不接手目标工作。",
+        };
+        return Ok(format!(
+            "# {name}\n\n## 角色\n\n问题收集服务 · {name}\n\n## 能力\n\n仅处理错误码、回执号、数值指标和复现类型。\n\n## 职责\n\n{duty}\n\n## 规范\n\n不反查原件，不读取目标、记忆和消息板，不向人类发消息。\n"
+        ));
+    }
     let (identity, duties, rules) = match role.as_str() {
         "" if group == CORE => (
             "核心群就是 e0 的核心团队，也是唯一直接与人类协作的 Agent 群。".to_owned(),
@@ -184,6 +199,19 @@ pub(super) fn ensure_default(
     file.write_all(text.as_bytes())?;
     file.as_file().sync_all()?;
     file.persist_noclobber(&p)?;
+    Ok(())
+}
+
+pub(super) fn seed_service(db: &Connection, root: &Path, group: &str, member: &str) -> Result<()> {
+    ensure_default(db, root, group, member)?;
+    let rev = remember(db, &default_text(db, group, member)?)?;
+    event(
+        db,
+        "config.saved",
+        "",
+        "host",
+        json!({"group_id":group,"member_id":member,"rev":rev,"generated":true,"by":"host"}),
+    )?;
     Ok(())
 }
 

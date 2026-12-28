@@ -36,7 +36,7 @@ impl Lab {
 fn only_real_messages_create_edges_and_core_is_unique() -> Result<()> {
     let lab = Lab::new()?;
     let empty = lab.query(json!({"kind":"network"}))?;
-    assert_eq!(empty["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(empty["groups"].as_array().unwrap().len(), 2);
     assert_eq!(empty["groups"][0]["member_count"], 7);
     assert_eq!(empty["edges"], json!([]));
     let first = lab.input("核心群请接手")?;

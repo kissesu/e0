@@ -66,7 +66,7 @@ impl Lab {
         let group = self.call(
             job,
             "e0_group_create",
-            json!({"name":name,"mission":"完成独立复现",
+            json!({"name":name,"mission":"完成独立复现","exit_when":"交付复现记录","temporary":false,
             "reason":"核查结果","work_scope":"当前目标","scope":scope}),
         )?;
         let key = field(&group, "id");

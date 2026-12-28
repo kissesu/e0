@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 pub(crate) fn runnable(db: &Connection, at: i64) -> Result<Vec<Value>> {
     query(db,"SELECT j.id FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN members m ON m.id=j.member_id
             JOIN groups g ON m.group_id=g.id LEFT JOIN goals p ON p.id=t.goal_id
-            WHERE j.state='queued' AND t.state IN ('queued','waiting','running') AND j.rev=t.rev AND t.group_id=g.id AND g.status='active' AND m.status='active'
+            WHERE j.state='queued' AND t.state IN ('queued','waiting','running') AND j.rev=t.rev AND t.group_id=g.id AND g.status='active' AND g.kind<>'service' AND m.status='active'
             AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))
             AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
             AND (j.retry_at IS NULL OR j.retry_at<=?) AND NOT EXISTS(SELECT 1 FROM json_each(t.dependencies) d JOIN tasks dep ON dep.id=d.value WHERE dep.state<>'done')

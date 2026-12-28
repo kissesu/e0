@@ -138,6 +138,11 @@ pub fn call(
     args: &Value,
 ) -> Result<Value> {
     ensure!(!call_id.trim().is_empty(), "工具调用缺少请求号");
+    let name = if name == "problem.report" {
+        "e0_problem_report"
+    } else {
+        name
+    };
     let mut actor = Actor::resolve(db, job_id)?;
     let grant = catalog::permissions(db, &actor.group)?;
     let op = catalog::catalog()
@@ -172,7 +177,8 @@ pub fn call(
     op.validate(&args)?;
     if actor.group == CORE
         && actor.goal.is_empty()
-        && (name == "e0_group_create" || name == "e0_task_delegate" && args.get("group").is_some())
+        && (name == "e0_group_create" && args["kind"] != "service"
+            || name == "e0_task_delegate" && args.get("group").is_some())
     {
         let source = one(
             db,
@@ -222,6 +228,8 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
     }
     match name {
         name if name.starts_with("e0_ability_") => ability::execute(db, root, a, name, args),
+        "e0_problem_report" => crate::problems::report(db, &a.task, &a.member, args),
+        "e0_group_create" if args["kind"] == "service" => roster::service(db, root, a, args),
         "e0_group_create" => organization::create(db, root, a, args),
         "e0_group_config" => organization::configure(db, root, a, args),
         "e0_group_release" => organization::release(db, a, args),

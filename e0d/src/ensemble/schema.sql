@@ -2,6 +2,7 @@ CREATE TABLE IF NOT EXISTS groups (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     goal_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'work' CHECK(kind IN ('core','work','service')),
     creator TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('active','paused','released')),
     temporary INTEGER NOT NULL DEFAULT 0,
@@ -13,6 +14,12 @@ CREATE TABLE IF NOT EXISTS groups (
     created_at INTEGER NOT NULL,
     CHECK (id <> 'core' OR (creator='human' AND goal_id='' AND temporary=0))
 );
+CREATE TRIGGER IF NOT EXISTS group_kind_insert BEFORE INSERT ON groups
+    WHEN (NEW.id='core')<>(NEW.kind='core') OR (NEW.kind='work')<>(NEW.goal_id<>'')
+    BEGIN SELECT RAISE(ABORT,'群类型和目标归属不符'); END;
+CREATE TRIGGER IF NOT EXISTS group_kind_update BEFORE UPDATE OF id,kind,goal_id ON groups
+    WHEN NEW.id<>OLD.id OR NEW.kind<>OLD.kind OR NEW.goal_id<>OLD.goal_id
+    BEGIN SELECT RAISE(ABORT,'不能更换群身份、类型或目标'); END;
 CREATE TABLE IF NOT EXISTS members (
     id TEXT PRIMARY KEY,
     group_id TEXT NOT NULL REFERENCES groups(id),

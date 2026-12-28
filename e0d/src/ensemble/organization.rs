@@ -88,11 +88,19 @@ fn restrict(db: &Connection, root: &Path, a: &Actor, request: &Value) -> Result<
 
 pub(super) fn create(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
     recipient(db, &a.goal, &a.group)?;
+    ensure!(args.get("signal").is_none(), "工作群不能订阅跨目标信号");
+    for key in ["name", "mission", "work_scope", "exit_when"] {
+        crate::db::required(args, key)?;
+    }
     let name = field(args, "name");
     ensure!(!name.chars().any(char::is_control), "群名只能包含单行文字");
-    let temporary = args["temporary"].as_bool().unwrap_or(false);
+    let temporary = args["temporary"].as_bool().unwrap_or(true);
+    ensure!(
+        temporary || !field(args, "reason").trim().is_empty(),
+        "长期工作群必须登记理由"
+    );
     let exit = field(args, "exit_when");
-    ensure!(!temporary || !exit.is_empty(), "临时群须明确完成条件");
+    ensure!(!exit.trim().is_empty(), "工作群须明确完成条件");
     let grant = restrict(db, root, a, &args["scope"])?;
     let group = id("G");
     let workspace = root.join("work").join(&group);
@@ -102,7 +110,7 @@ pub(super) fn create(db: &Connection, root: &Path, a: &Actor, args: &Value) -> R
         params![group,name,a.goal,a.group,temporary,field(args,"mission"),exit,grant.to_string(),workspace.to_string_lossy(),at])?;
     db.execute("INSERT INTO group_lifecycle(group_id,stage,task_id,author_id,reason,work_scope,steward,updated_at)
         VALUES(?,'preparing',?,?,?,?,?,?)",params![group,a.task,a.member,field(args,"reason"),field(args,"work_scope"),a.group,at])?;
-    a.record(db,"group.created",json!({"group_id":group,"name":name,"creator":a.group,"temporary":temporary,
+    a.record(db,"group.created",json!({"group_id":group,"name":name,"kind":"work","creator":a.group,"temporary":temporary,
         "mission":args["mission"],"exit_when":exit,"scope":grant,"work_scope":args["work_scope"],"reason":args["reason"],
         "workspace":workspace,"stage":"preparing"}))?;
     roster::seed_group(db, root, &group, a)?;
