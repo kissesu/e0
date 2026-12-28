@@ -124,3 +124,12 @@ CREATE TABLE IF NOT EXISTS research_reports(
 );
 CREATE TRIGGER IF NOT EXISTS immutable_research BEFORE UPDATE ON research_reports BEGIN SELECT RAISE(ABORT,'研究结果只允许追加'); END;
 CREATE TRIGGER IF NOT EXISTS permanent_research BEFORE DELETE ON research_reports BEGIN SELECT RAISE(ABORT,'研究结果只允许追加'); END;
+
+-- 初次引入体检时跳过历史消息，不因升级唤起检查者。
+CREATE TABLE IF NOT EXISTS health_cursor(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL);
+INSERT OR IGNORE INTO health_cursor SELECT 1,coalesce(max(seq),0) FROM messages;
+CREATE TABLE IF NOT EXISTS health_checks(
+ message_id TEXT PRIMARY KEY,goal_id TEXT NOT NULL,receipt TEXT NOT NULL,at INTEGER NOT NULL,
+ decisions TEXT NOT NULL,response_ms INTEGER,review TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS health_due ON health_checks(review,goal_id,at);

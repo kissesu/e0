@@ -266,7 +266,7 @@ impl Runtime {
                     return Ok(None)
                 }
             }
-            let mut claim=queue::claim(db,job,self.study.is_some()||busy||item["kind"]=="watch"||item["goal_state"]=="paused")?;
+            let mut claim=queue::claim(db,job,self.study.is_some()||busy||item["kind"]=="watch"||item["kind"]=="health"||item["goal_state"]=="paused")?;
             if !field(&claim,"prior").is_empty() {
                 let Some(steps)=queue::retry::steps(db,task,job)? else {
                     queue::unknown(db, job, "早先发出的工具操作结果未知，待核对实际效果。")?;
@@ -279,6 +279,7 @@ impl Runtime {
             if private_workspace(&claim) {
                 let mut held=parsed(field(&claim,"grants"));
                 held["roots"]=json!([]);
+                if item["kind"]=="health" { held["network"]=json!(false); held["overage"]=json!(false); }
                 claim["grants"]=held.to_string().into();
                 db.execute("UPDATE jobs SET grants=? WHERE id=?",params![field(&claim,"grants"),job])?;
             }
@@ -395,6 +396,9 @@ impl Runtime {
     fn maintain(self: &Arc<Self>) -> Result<()> {
         self.maintain_groups()?;
         self.retire_goals()?;
+        if self.study.is_none() {
+            crate::health::maintain(&self.store)?;
+        }
         let replies=self.store.read(|db|query(db,"SELECT j.id,a.id attempt_id,a.output FROM jobs j
             JOIN attempts a ON a.id=j.attempt_id JOIN members m ON m.id=j.member_id
             JOIN tasks t ON t.id=j.task_id AND t.rev=j.rev
@@ -645,7 +649,7 @@ impl Runtime {
                     .read(|db| ensemble::archive_for_job(db, root, job))?,
             );
         }
-        if j["discussion"] != true && kind != "watch" {
+        if j["discussion"] != true && !matches!(kind, "watch" | "health") {
             readable.extend(
                 self.store
                     .read(|db| ensemble::ability_paths(db, root, job))?,
@@ -654,6 +658,7 @@ impl Runtime {
         let (prompt,tools,session,media,signature,transition)=self.store.write(|db|{
             ensure!(queue::current(db,job,attempt)?,"任务已变更");
             let mut tools=ensemble::tools(db,member)?;
+            if kind=="health"{tools.clear();}
             if j["discussion"]==true||kind=="watch"{
                 tools.retain(|op|matches!(field(op,"name"),"e0_record_search"|"e0_record_read"));
             }
@@ -983,7 +988,7 @@ impl Runtime {
                 db.execute("UPDATE artifacts SET message_id=? WHERE task_id=? AND message_id=''",params![key,task])?;
             }
             queue::delivered(db,job,attempt)?;
-            if !field(&j,"goal_id").is_empty(){
+            if j["kind"]!="health" && !field(&j,"goal_id").is_empty(){
                 db.execute("UPDATE goals SET updated_at=?,progress=(SELECT progress FROM tasks WHERE id=?) WHERE id=?",
                     params![now(),task,field(&j,"goal_id")])?;
             }

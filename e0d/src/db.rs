@@ -413,7 +413,7 @@ pub fn message(
     let internal = group != "core"
         || !task.is_empty()
             && db.query_row(
-                "SELECT origin IN ('group','board') FROM tasks WHERE id=?",
+                "SELECT origin IN ('group','board','health') FROM tasks WHERE id=?",
                 [task],
                 |row| row.get::<_, bool>(0),
             )?;

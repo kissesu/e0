@@ -955,3 +955,47 @@ fn live_goal_sessions() -> Result<()> {
     );
     goal_sessions(&provider, true)
 }
+
+#[test]
+fn health_does_not_reply_or_reissue_after_restart() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let task = host.done("体检的普通答复")?;
+    host.stop()?;
+    let db = open(&host.root)?;
+    db.execute("UPDATE health_checks SET at=?", [now() - 31 * 60000])?;
+    host.start()?;
+    let limit = Instant::now() + Duration::from_secs(15);
+    let check = loop {
+        if let Some(t) = query(&db, "SELECT id FROM tasks WHERE origin='health'", [])?.first() {
+            break field(t, "id").to_string();
+        }
+        ensure!(Instant::now() < limit, "未调度体检");
+        thread::sleep(Duration::from_millis(100));
+    };
+    host.wait(&check, "done")?;
+    assert!(
+        one(
+            &db,
+            "SELECT id FROM events WHERE kind='health.reviewed' AND member_id='ch-1'",
+            []
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM messages WHERE task_id<>?",
+            [task]
+        )?["n"],
+        0
+    );
+    host.stop()?;
+    host.start()?;
+    host.done("下一条普通答复")?;
+    host.stop()?;
+    assert_eq!(
+        one(&db, "SELECT count(*) n FROM jobs WHERE kind='health'", [])?["n"],
+        1
+    );
+    Ok(())
+}

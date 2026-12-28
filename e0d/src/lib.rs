@@ -8,6 +8,7 @@ pub mod ensemble;
 pub mod environment;
 pub mod follow;
 pub mod goals;
+mod health;
 pub mod ingress;
 pub mod ipc;
 pub mod native;

@@ -144,6 +144,7 @@ pub fn call(
         name
     };
     let mut actor = Actor::resolve(db, job_id)?;
+    ensure!(actor.kind != "health", "独立体检只接收记录并返回检查结果");
     let grant = catalog::permissions(db, &actor.group)?;
     let op = catalog::catalog()
         .iter()

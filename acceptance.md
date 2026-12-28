@@ -404,3 +404,9 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 上述数字取自 `usage.delta.totalTokens`，不能按此推算订阅扣费。Claude 的 macOS 进程跟踪器在退出阶段另报三次 `Operation not permitted`，会话删除结果可查，缺少所有派生进程完整退出的证据。
 
 - 提交前全量离线通过。Rust 184 项通过、8 项忽略，桌面 103 项通过，格式、静态检查、类型检查与构建通过。
+
+### M4　独立体检
+
+- **核心群负载的异常核对。** 在临时库执行 `cargo test --locked --offline --lib independent_review`。将一条已送达答复改到另一目标，另留一项到期未结承诺并前移收件时间，得到错投 1 条、两个答复各漏跟进和超时 1 条。错误内容没有进入另一目标的抽样或问题信号。检查者 `ch-1` 未参与被查答复，模拟回执引用同一目标已拒绝的决定，收到一条冲突信号。拒绝检查者操作其他成员工具。重复扫描 3 次，仍只有 1 个检查回合。
+- `cargo test --locked --offline --test host health_does_not -- --nocapture` 在真实后台和离线 App Server 替身下完成一次独立检查，原会话不出现检查答复，停止、重启及下一次普通问答后未重复派发。此次未检验真实模型识别含蓄语义冲突的准确率，真实订阅 0 次。
+- 全量离线通过。Rust 186 项通过、8 项忽略，桌面 103 项通过。格式、静态检查、类型检查和构建通过。
