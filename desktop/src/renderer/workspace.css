@@ -45,12 +45,10 @@ dialog.layer::backdrop{background:#0f1e3a14}
 .ellipsis,.cur{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #crumb .cur{max-width:200px}
 .fl{height:auto;min-height:30px}
-.fl .frame-name,.mon .fl b{min-width:0;max-width:182px;white-space:normal;overflow-wrap:anywhere;line-height:1.32;
-  max-height:calc(2 * 1.32em);overflow:auto;scrollbar-width:none;text-align:left}
-.nd .tl>b{white-space:normal;overflow-wrap:anywhere;line-height:1.35;
-  max-height:2.7em;overflow:auto;scrollbar-width:none}
-.nd .tt small{white-space:normal;overflow-wrap:anywhere;max-height:2.7em;overflow:auto;scrollbar-width:none}
-.nd .tt small.mono{max-height:4.05em}
+.fl .frame-name,.mon .fl b{min-width:0;max-width:182px;white-space:normal;overflow-wrap:anywhere;line-height:1.32;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-align:left}
+.nd .tl>b{white-space:normal;overflow-wrap:anywhere;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-width:0}
+.nd .tt small{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.nd .tt small.mono{-webkit-line-clamp:3}
 .nd .mrow:not(.one){display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 .nd .mrow:not(.one) .tag{justify-content:center;padding:0 3px}
 .nd .tt .st{flex:none}
@@ -83,7 +81,7 @@ dialog.layer::backdrop{background:#0f1e3a14}
 #msgs .dc-f{font-size:12.5px;justify-content:space-between}
 #msgs .op.solid,#msgs .op.on{background:var(--acc);color:#fff}
 @media(max-width:1140px){
- #brand{left:24px}#tr{right:24px}#cmd{width:195px}#crumb .cur{max-width:105px}
+ #brand{left:88px}#tr{right:24px}#cmd{width:195px}#crumb .cur{max-width:105px}
  .work #meter .rt,.work #mspark,.mon #mspark{display:none}
 }
 @media(max-width:980px){
@@ -228,7 +226,7 @@ dialog.guide{margin:0;position:fixed;inset:0;max-width:100%;max-height:100%;widt
 
 .goal-option .grow>button{font-size:13.5px;line-height:1.45;text-align:left}
 .goal-option .grow>button:hover{color:var(--acc)}
-.goal-title{overflow-wrap:anywhere;max-height:2lh;overflow:auto}
+.goal-title{overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .row .grow>b,.goal-option .grow>button>b,.row .grow>small,.rr .nm b,.rr .nm small,.dir .p,#palette .pi span:not(.tile),#palette .pi small{
   white-space:normal;overflow-wrap:anywhere;line-height:1.45;text-align:left}
 #palette .pi{height:auto;min-height:38px;padding-top:6px;padding-bottom:6px}
@@ -236,3 +234,9 @@ dialog.guide{margin:0;position:fixed;inset:0;max-width:100%;max-height:100%;widt
 #palette .pi .external{display:flex;flex:none;color:var(--mute)}
 #palette .pi span+.external{margin-left:auto}
 .dir .p{min-width:0}
+/* 已完成的消息不常驻送达流程，悬停或聚焦时再显示。 */
+#msgs .rc.done{opacity:0;transition:opacity .2s}
+#msgs .m:hover .rc.done,#msgs .m:focus-within .rc.done{opacity:1}
+/* 附件多于一行时可横向滚动，右侧计数固定不动。 */
+#tray{scrollbar-width:thin}
+#talk .trayn{position:sticky;right:0;margin-right:0;padding:4px 8px;border-radius:8px;background:#ffffffe6;box-shadow:-10px 0 12px #ffffffd9}

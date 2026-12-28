@@ -101,7 +101,7 @@ function MediaTile({file,remove,busy,at}:{file:Media;remove?:(id:string)=>void;b
         <div className="fact"><span className="yes"><Icon name="check" size={14}/></span>
           <span>{remove?'已暂存':'已保存原件'}</span><small title={hash}>{hash?'摘要 sha256:'+hash.slice(0,4)+'…'+hash.slice(-4)+' · ':''}{bytes}</small></div>
         <div className="fact"><span className={delivered||metadata||analysis?'yes':'unkn'}><Icon name={delivered||metadata||analysis?'check':'dot'} size={14}/></span>
-          <span>{delivered||analysis?'原图已交给模型':metadata?'模型只收到文字和元数据':remove?'尚未发送':'未观察到交付回执'}</span>
+          <span>{delivered||analysis?'原图已交给模型':metadata?'模型只收到文字和元数据':remove?'尚未发送':'还没有确认送达'}</span>
           {!delivered&&<small>原件留在本机</small>}</div>
         <div className="fact"><span className={analysis?'yes':'unkn'}><Icon name={analysis?'check':'dot'} size={14}/></span>
           <span>{video?'画面和声音的':audio?'声音的':picture?'图片的':'内容的'}分析结果</span><small>{analysis?file.analysis_by+' · '+stamp(file.analysis_at!):'还没有'}</small></div>

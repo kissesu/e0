@@ -1,3 +1,4 @@
+pub use crate::db::new_task;
 use crate::{control, db::*};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -80,31 +81,6 @@ pub fn media(db: &Connection, key: &str) -> Result<Value> {
     )?;
     ensure!(sha(&bytes) == hash, "媒体原件与摘要不符");
     Ok(json!({"name":name,"type":ty,"data":STANDARD.encode(bytes)}))
-}
-
-pub fn new_task(
-    db: &Connection,
-    goal: &str,
-    origin: &str,
-    source: &str,
-    title: &str,
-) -> Result<String> {
-    let at = now();
-    let key = id("T");
-    let goal_rev: i64 = if goal.is_empty() {
-        0
-    } else {
-        db.query_row(
-            "SELECT goal_rev FROM goals WHERE id=? AND state NOT IN ('terminated','done')",
-            [goal],
-            |r| r.get(0),
-        )
-        .context("目标已结束或不存在")?
-    };
-    let title = title.chars().take(120).collect::<String>();
-    db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,goal_rev,created_at,updated_at,origin,snapshot)
-        VALUES(?,?,?,'core',?,?,?,?,?,?,?,?)",params![key,id("FL"),goal,crate::goals::coordinator(db,goal)?,source,title,goal_rev,at,at,origin,key])?;
-    Ok(key)
 }
 
 pub fn send(db: &Connection, p: &Value) -> Result<Value> {

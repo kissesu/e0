@@ -36,8 +36,8 @@ function Account({ row }: { row: WeekAccount }) {
         aria-valuemin={0} aria-valuemax={100}><i style={{ width: w.used + '%' }}/></div>
     </>}
     <p>{w.unreliable ? '检测到读数回退或超额使用，暂停估算。' :
-      w.used == null ? '近 7 天仅统计 e0 收到的回执，暂时无法估算整周和剩余用量。' :
-      w.per_point == null ? '需两次读数间至少消耗 2 个百分点，并有对应的 Token 回执，才显示估算。' :
+      w.used == null ? '近 7 天只统计 e0 自己的用量，暂时无法估算整周和剩余用量。' :
+      w.per_point == null ? '额度再用掉 2 个百分点后才能估算。' :
       '本周采样 ' + w.samples + ' 次，期间账号额度消耗 ' + percent(w.points!) + '。'}</p>
     {history.length > 0 && <table>
       <thead><tr><th>往期订阅周</th><th>周额度花费</th><th>最后读数</th><th>e0 已记录 Token</th><th>每 1% 约合</th><th>整周估算</th></tr></thead>
@@ -164,7 +164,7 @@ function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean;
         onBlur={() => setInspect(undefined)}>
         {rows.map((r,i) => <button key={r.at} type="button"
           title={points[i].tokens.total == null ? undefined : exact(points[i].tokens.total) + ' Token'}
-          aria-label={label(r.at) + ' · ' + (points[i].tokens.total == null ? '无回执' : value(r.total,i))}
+          aria-label={label(r.at) + ' · ' + (points[i].tokens.total == null ? '没有数据' : value(r.total,i))}
           onMouseEnter={() => setInspect(r.at)} onFocus={() => setInspect(r.at)} onClick={() => setInspect(r.at)}
           className={point.at === r.at && !empty ? 'active' : ''}>
           <span className="usage-stack" style={{ height: (r.total ?? 0) / scale * 100 + '%' }}>
@@ -175,7 +175,7 @@ function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean;
             <small>{label(r.at)}</small>}
         </button>)}
       </div>
-      {empty && <span className="usage-empty">{unpriced ? '缺少计价信息' : cost&&points.some(p=>p.subscription.total)?'订阅内，不折算花费':live ? '最近 60 分钟暂无用量回执' : '所选日期暂无用量回执'}</span>}
+      {empty && <span className="usage-empty">{unpriced ? '缺少计价信息' : cost&&points.some(p=>p.subscription.total)?'订阅内，不折算花费':live ? '最近 60 分钟没有用量' : '所选日期没有用量'}</span>}
     </div>
     <div className="usage-legend">
       <time>{label(point.at)}</time><strong>{cost ? value(point.total,index) : <>{count(point.total)} Token</>}</strong>
@@ -211,9 +211,9 @@ export function Weekly({ now }: { now: number }) {
   return <>
     <header className="week-header"><div><h2>Token 用量</h2>
       <div className="meta">全部目标 · 本地时间 · 花费（美元）<span className="chip sm">估算</span></div>
-    </div><div className="usage-status">{data && (last ? '最近回执 ' + stamp(last) : '等待首次用量回执')}</div></header>
+    </div><div className="usage-status">{data && (last ? '最近更新 ' + stamp(last) : '还没有用量')}</div></header>
     <section className="week-list">
-      {!data ? <Empty>正在核对用量回执</Empty> : <>
+      {!data ? <Empty>正在读取用量</Empty> : <>
         <dl className="card usage-summary spend-summary">
           <div><dt>实时花费 · 近 60 分钟</dt><dd>{liveSpend}</dd><small>{total(minutes)} Token</small></div>
           <div><dt>今日花费</dt><dd>{amount(daily.at(-1)!)}</dd><small>昨日 {amount(daily.at(-2)!)}</small></div>
@@ -251,7 +251,7 @@ export function Weekly({ now }: { now: number }) {
             : <p>暂无{period}花费记录</p>}
         </article>
         <h2 className="quota-heading">周额度花费 <span>按各账号的订阅重置时间统计</span></h2>
-        {!accounts.length && <div className="card quota-empty">等待账号上报周额度周期和用量回执</div>}
+        {!accounts.length && <div className="card quota-empty">账号还没有上报每周额度</div>}
         {accounts.map(row => <Account key={row.provider + row.account} row={row}/>)}
       </>}
     </section>

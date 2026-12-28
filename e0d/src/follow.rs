@@ -294,9 +294,9 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         }
         return Ok(Some(reply));
     }
-    let spec = parse::reminder(line, at)?;
-    crate::improve::observe_reminder(db, task, line, spec.as_ref())?;
-    let Some(spec) = spec else { return Ok(None) };
+    let Some(spec) = parse::reminder(line, at)? else {
+        return Ok(None);
+    };
     create(db, task, &crate::goals::owner(db, task)?, &spec)?;
     let time = Local
         .timestamp_millis_opt(spec["due_at"].as_i64().unwrap())

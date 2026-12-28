@@ -7,7 +7,7 @@ import type { IconName } from './icons'
 
 // 只替换宿主生成的事件标题。原始消息、摘要和标注保留原文。
 export function eventTitle(event:MonitorEvent,name:string) {
-  return event.title.replace('人类',()=>name)
+  return event.title.replace('人类',()=>name).replace(/^宿主/,'e0 ')
 }
 
 export interface Location extends Omit<MonitorNavigate, 'page'> {

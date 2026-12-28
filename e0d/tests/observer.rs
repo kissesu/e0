@@ -462,7 +462,6 @@ fn monitor_sums_attempt_deltas_and_keeps_incomplete_costs_unknown() -> Result<()
         lab.query(json!({"kind":"resources","from":now()+60_000}))?["resources"],
         json!([])
     );
-    assert!(lab.query(json!({"kind":"overview"}))?["stats"]["details"] == 1);
     assert_eq!(
         lab.query(json!({"kind":"outputs"}))?["artifacts"],
         json!([])

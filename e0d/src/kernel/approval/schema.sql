@@ -18,10 +18,7 @@ CREATE INDEX IF NOT EXISTS awaiting_signature ON proposals(state,created_at);
 CREATE TABLE IF NOT EXISTS approval_policy(
  kind TEXT PRIMARY KEY,rev INTEGER NOT NULL,body TEXT NOT NULL
 );
-INSERT OR IGNORE INTO approval_policy VALUES
- ('monitor',1,'{"record_checks":true,"details":true}'),
- ('evaluation',1,'{"cases":["original","normal","history"],"repetitions":1}'),
- ('source',1,'{"directory":""}');
+INSERT OR IGNORE INTO approval_policy VALUES('source',1,'{"directory":""}');
 CREATE TABLE IF NOT EXISTS release_permits(
  digest TEXT PRIMARY KEY,previous TEXT NOT NULL,proposal TEXT NOT NULL,generation INTEGER NOT NULL
 );

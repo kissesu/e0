@@ -193,7 +193,7 @@ export function Confirm({question,detail,accept,reason,action,children,...props}
         {reason&&<input data-focus value={text} onChange={e=>edit(e.target.value)} aria-label="原因" placeholder="原因（可不填）"/>}
         <Feedback error={error}/>
         <div className="acts"><button type="button" className="ghost" disabled={busy} onClick={close}>取消</button>
-          <button type="submit" className="btn solid" disabled={busy}>{accept}</button></div>
+          <button type="submit" className={'btn solid'+(props.className?.includes('danger')?' danger':'')} disabled={busy}>{accept}</button></div>
       </form>
     </Pop>}
   </>
@@ -203,7 +203,7 @@ export function Stop({ task }: { task: Task }) {
   const { control } = useWorkspace()
   if (!actions.has(task.status)) return null
   return <Confirm className="btn sm dng" title={'停止 '+task.id} question={'停止 '+task.id+'？'} accept="停止"
-    detail="中断这项尝试和它委派出去的下游回合。已经发生的效果和回执保留，其他任务照常。"
+    detail="停下这项工作和它分出去的子任务。已经完成的部分和记录都会保留，其他任务照常进行。"
     action={() => control({ id: task.id, rev: task.rev, action: 'stop' })}>
     <Icon name="stop" size={13}/>停止
   </Confirm>

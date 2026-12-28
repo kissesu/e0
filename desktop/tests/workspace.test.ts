@@ -70,7 +70,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await button(dialog,'完成').click()
   const confirmGrant=async(goal:string)=>{
     const modal=page.getByRole('dialog',{name:'确认改动',exact:true})
-    await modal.locator('.signed').waitFor()
+    await modal.locator('details.sec-d').filter({hasText:'签名详情'}).waitFor()
     const current=await read(goal)
     assert.equal(goal?current.goals.find(g=>g.id===goal)?.grant.network:current.default_grant.network,false)
     await modal.locator('.primary').click()
@@ -109,7 +109,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(merged.draft,undefined,'人工合并后的草稿已解决')
   assert.match(merged.text,/请注明材料版本。\n核对时保留出处。/)
   await page.keyboard.press('Escape')
-  await visit(page,'宿主、模型与思考深度')
+  await visit(page,'客户端、模型与思考深度')
   await dialog.locator('[data-model=test]').click()
   const ultra=dialog.locator('[data-effort=ultra]')
   await ultra.click()
@@ -153,7 +153,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     await fold(page)
     await page.locator('.fl').filter({hasText:'材料核对'}).click()
     await side.locator('.goal-title').getByText('材料核对').or(side.locator('.goal-title').filter({hasText:'材料核对'})).first().waitFor()
-    assert.equal(await side.locator('.goal-title').getAttribute('title'),goal)
+    assert.equal(await side.locator('.goal-title').getAttribute('title'),'材料核对 · '+goal)
   }
   await focus()
   await send('说明现有判断')
@@ -274,7 +274,8 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal((await read(goal)).goals.find(g=>g.id===goal)!.status,'人工暂停')
   await button(page,'全部目标').click()
   const card=side.locator('.goal-option').filter({hasText:'材料核对'})
-  await card.locator('.chip').filter({hasText:'暂停'}).click()
+  await card.locator('.chip').filter({hasText:'暂停'}).waitFor()
+  await card.locator('.grow button').first().click()
   await button(side,'恢复目标').click()
   await button(side,'暂停目标').waitFor()
   assert.equal((await read(goal)).goals.find(g=>g.id===goal)!.goal,approved.goals.find(g=>g.id===goal)!.goal)
@@ -336,7 +337,7 @@ test('Electron 选择 Claude 后使用该模型与档位执行，原生默认和
     await dialog.waitFor({state:'hidden'})
     return (await read()).model
   }
-  const settings=()=>visit(page,'宿主、模型与思考深度')
+  const settings=()=>visit(page,'客户端、模型与思考深度')
   await settings()
   await button(dialog,'Claude').click()
   await dialog.getByText(/Claude/).filter({hasText:/已登录/}).first().waitFor()
@@ -637,7 +638,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   const reply = edge.messages.find(m => m.reply_to === first.id)!
   assert.equal(reply.source,team.id)
   assert.equal(reply.text,'内部核对已接收')
-  await monitor.locator('#card .links .lk').filter({hasText:'回复'}).click()
+  await monitor.locator('#card .links .lk').filter({hasText:/原消息|回复的帖子/}).click()
   await monitor.locator('#card .lm.on').filter({hasText:first.text}).waitFor()
   await monitor.locator('#card .links .lk').filter({hasText:'帖子'}).click()
   const detail = monitor.locator('#panel .pgrid')
@@ -647,7 +648,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   assert.deepEqual(thread.post?.audience?.toSorted(),[team.id,'core'].sort(),'可见范围包含原作者与定向接收群')
   assert.equal(thread.reads?.length,1)
   assert.equal(thread.reads![0].group_id,team.id)
-  await detail.locator('.sec').filter({hasText:'读取回执'}).getByText(/已读取/).waitFor()
+  await detail.locator('.sec').filter({hasText:'读过'}).getByText(/已读取/).waitFor()
   assert.equal((await service.request<{cursor:number}>('status')).cursor,baseline,'查看群间通信和原帖没有写入业务事件')
   assert.equal(await readFile(transcript,'utf8'),journal,'人类查看原帖不产生模型回合')
   const surface = discussionSurface(app)
@@ -749,7 +750,7 @@ test('重载发起验证的工作区会取消签名，已登记密钥和未生�
   await button(dialog,'完成').click()
   await page.evaluate(()=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{network:true,roots:[],overage:false}}))
   await page.locator('#s-props .lk').click()
-  await dialog.locator('.signed').waitFor()
+  await dialog.locator('details.sec-d').filter({hasText:'签名详情'}).waitFor()
   const initial=(await read()).approval!
   assert.equal(initial.key.generation,1)
   assert.equal(initial.pending.length,1)

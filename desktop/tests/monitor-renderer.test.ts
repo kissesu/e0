@@ -104,7 +104,7 @@ async function start(t: TestContext, multi = false) {
     }
     calls.push(q)
     switch (q.kind) {
-      case 'overview':return {...head,stats:{provider:'codex',model:'',effort:'low',details:1,session_count:1,today:0,rejected:0,opened:0}}
+      case 'overview':return {...head,stats:{provider:'codex',model:'',effort:'low',session_count:1,today:0,rejected:0,opened:0}}
       case 'meter':return {...head,minutes:[],hours,limits:[],lifetime:.7,as_of:head.synced_at}
       case 'outputs':return {...head,artifacts:[],outputs:[]}
       case 'mission':return {...head,revisions:[],current:{goal:'原目标',goal_rev:1,coordinator:'co-1',created_at:at},groups:network.groups.filter(g=>g.goal_id===q.goal_id)}
@@ -239,7 +239,7 @@ test('监控断开保留上一帧，恢复按游标补读，通知和去沟通�
   const header=page.locator('.nd.core .nh')
   assert.equal(await header.getAttribute('title'),'6 项任务')
   await page.locator('#msync').click()
-  await page.locator('#sync-log').getByText(/无法补齐的记录显示未知/).waitFor()
+  await page.locator('#sync-log').getByText(/补不上的记录会标为未知/).waitFor()
   await page.keyboard.press('Escape')
   await button(page,'去沟通').click()
   assert.deepEqual(core,[{goal_id:''}])
@@ -294,7 +294,7 @@ test('按时间查看会筛选群、消息和任务，无法还原的活动状�
 async function taskDetail(page: Page) {
   await jump(page,'所有任务')
   await page.getByTitle(task.title+' · '+task.id).click()
-  await button(page,'动作与回执').click()
+  await button(page,'执行记录').click()
   await page.locator('.cg[aria-current=true]').waitFor()
 }
 
@@ -419,7 +419,7 @@ test('F1 独立工作视图发送重试复用同号，转到沟通保留未发�
   await button(page,'移除引用').first().click()
   await button(page,'移除引用').click()
   await input.fill('继续复核')
-  await button(page,'转到工作与沟通').click()
+  await button(page,'在工作区继续').click()
   assert.deepEqual(drafts, [{ text: '继续复核', references: [] }])
   assert.equal(sent.length, 2)
 })
@@ -451,7 +451,7 @@ test('多群只画实际通信，保留解散身份，组织时间线与成员�
   await page.locator('#def summary').click()
   await page.getByText('/private/tmp/隔离测试',{exact:true}).waitFor()
   await edge(page)
-  await page.locator('.links button').filter({hasText:'回复'}).click()
+  await page.locator('.links button').filter({hasText:/原消息|回复的帖子/}).click()
   await page.locator('.lm.on').filter({hasText:'原消息'}).waitFor()
   assert.equal(await page.locator('.lm.on + .links').getByTitle(task.id).count(), 0, '原消息没有任务，不借用其他消息的任务')
   assert.ok(calls.some(q=>q.kind==='edge'&&q.before===2&&q.source==='core'&&q.target===other&&q.goal_id===goal))
@@ -470,7 +470,7 @@ test('连线上的消息板回复按帖子编号打开原帖和更正，讨论�
   const {page,edgeRows,calls,core}=await start(t,true)
   Object.assign(edgeRows[1],{kind:'回复',reply_to:thread.id,post_id:'corrected',text:original})
   await edge(page)
-  await page.locator('[title=notice] + .links button').filter({hasText:'回复'}).click()
+  await page.locator('[title=notice] + .links button').filter({hasText:/原消息|回复的帖子/}).click()
   const detail=page.locator('#panel .thd')
   await detail.getByText(thread.text).waitFor()
   assert.ok(!calls.some(q=>q.kind==='edge'&&q.before),'帖子不在群间消息分页里查找')
@@ -479,7 +479,7 @@ test('连线上的消息板回复按帖子编号打开原帖和更正，讨论�
   await detail.locator('.post.sel').getByText(original).waitFor()
   await button(page,'带着这条帖子讨论').click()
   assert.deepEqual(core,[{goal_id:goal,discuss:true,references:['corrected']}])
-  await detail.getByTitle(thread.id,{exact:true}).click()
+  await detail.getByTitle(thread.id,{exact:true}).first().click()
   await detail.locator('.post.sel').getByText(thread.text).waitFor()
 })
 
@@ -531,7 +531,7 @@ test('消息板四栏、原文、更正与读取回执只读，定向正文不�
   assert.equal(await drawer.locator('.thd .post').count(),2)
   assert.match(await drawer.locator('.thd .member-id').first().innerText(),/co-2/)
   assert.equal(await drawer.locator('script').count(),0)
-  for(const [section,state] of [['接手登记','已接手'],['读取回执','已读取'],['结果与验证','已验证']]){
+  for(const [section,state] of [['接手登记','已接手'],['读过','已读取'],['结果与验证','已验证']]){
     const entry=drawer.locator('.sec').filter({has:page.locator('h3').filter({hasText:section})})
     const member=entry.getByTitle(other+'-en-1',{exact:true})
     await member.filter({hasText:state}).waitFor()
@@ -539,7 +539,7 @@ test('消息板四栏、原文、更正与读取回执只读，定向正文不�
     assert.ok(await member.evaluate(el=>el.scrollWidth<=el.clientWidth))
   }
   assert.equal(await drawer.getByText('其他帖子').count(),0)
-  await drawer.getByText('receipt-4').waitFor()
+  await drawer.getByTitle('receipt-4',{exact:true}).waitFor()
   await button(page,'带着这条帖子讨论').click()
   assert.deepEqual(core,[{goal_id:goal,discuss:true,references:['post-4']}])
   assert.deepEqual(notes,[])
@@ -688,13 +688,13 @@ test('能力演化严格区分分享、读取和调用，晚登记不向更早�
   assert.match(await page.locator('#card').innerText(),/贡献未明/)
   const use=page.locator('.steps4 .unk').filter({hasText:'自主复用'})
   assert.match(await use.innerText(),/未知/)
-  assert.ok(await page.locator('#claims .row').filter({hasText:'只有已读记录'}).getByText('未知').isVisible())
-  assert.match(await page.locator('#lineage').innerText(),/仅读取/)
-  assert.match(await page.locator('#lineage').innerText(),/1 条调用回执/)
+  assert.ok(await page.locator('#claims .row').filter({hasText:'只读过，还没有调用'}).getByText('未知').isVisible())
+  assert.match(await page.locator('#lineage').innerText(),/只读过/)
+  assert.match(await page.locator('#lineage').innerText(),/调用 1 次/)
   const sequence=page.locator('.story .sn')
   assert.deepEqual(await sequence.evaluateAll(els=>els.map(el=>el.getAttribute('data-stage'))),['build','verify','share','adopt','call'])
   assert.deepEqual(await sequence.evaluateAll(els=>els.map(el=>el.hasAttribute('data-unlinked'))),[false,false,true,true,false])
-  await page.locator('#lineage .row').filter({hasText:'1 条调用回执'}).click()
+  await page.locator('#lineage .row').filter({hasText:'调用 1 次'}).click()
   await page.locator('pre.raw').waitFor()
   assert.ok(calls.some(q => q.kind === 'detail' && q.event_id === 'event-128'))
   assert.deepEqual(core,[])
@@ -859,7 +859,7 @@ test('空版本和能力如实显示，可从目标切回全部目标并选择�
 test('Token 用量随回执更新，跨供应商合计、空白时段和窄窗明细均可核对', async t => {
   const {page, accounts, head, update} = await start(t)
   await jump(page,'订阅用量')
-  await page.getByText('等待首次用量回执').waitFor()
+  await page.getByText('还没有用量').waitFor()
   assert.deepEqual(await page.locator('.week-header .meta .chip').allInnerTexts(), ['估算'])
   assert.equal(await page.locator('.week-note').count(), 0)
   assert.deepEqual(await page.locator('.usage-summary dd').allTextContents(), ['—','—','—','—'])

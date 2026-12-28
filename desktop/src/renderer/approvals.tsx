@@ -5,10 +5,27 @@ import { Icon } from './icons'
 import { color, List, Row, Section, Sheet, SheetBrand, Tile } from './kit'
 
 export const kinds: Record<string,string> = {
-  grant:'放宽授权', core_config:'核心群修改自己的配置', monitor:'监控记录与可见性',
-  evaluation:'评测用例与判据', kernel:'宿主内核', source:'指定 e0 源代码目录',
+  grant:'放宽授权', core_config:'核心群修改自己的配置', kernel:'修改 e0 内核', source:'指定 e0 源代码目录',
 }
 const original=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??'未登记'
+type GrantValue={network?:boolean;overage?:boolean;roots?:string[]}
+// 授权改动先用一句话讲清变了什么，原文差异放进折叠区。
+function grantSummary(before:unknown,after:unknown,scope:string):{changed:string[];kept:string[]}|undefined{
+  if(!after||typeof after!=='object'||Array.isArray(after))return
+  const a=after as GrantValue,b=(before&&typeof before==='object'?before:{}) as GrantValue
+  if(!('network' in a||'overage' in a||'roots' in a))return
+  const changed:string[]=[],kept:string[]=[]
+  const flag=(key:'network'|'overage',on:string,off:string,name:string)=>
+    a[key]===b[key]?kept.push(name):changed.push(a[key]?on:off)
+  flag('network','允许'+scope+'访问网络','不再允许'+scope+'访问网络','访问网络')
+  flag('overage','允许'+scope+'在订阅额度用完后付费继续','不再允许'+scope+'付费超额','付费超额')
+  const old=new Set(b.roots??[]),next=new Set(a.roots??[])
+  const added=[...next].filter(r=>!old.has(r)),removed=[...old].filter(r=>!next.has(r))
+  if(added.length)changed.push('允许'+scope+'写入 '+added.join('、'))
+  if(removed.length)changed.push('不再允许写入 '+removed.join('、'))
+  if(!added.length&&!removed.length)kept.push('可写目录')
+  return {changed,kept}
+}
 export function PendingChanges() {
   const {view,open}=useWorkspace()
   const pending=view.approval?.pending??[]
@@ -17,7 +34,7 @@ export function PendingChanges() {
       <Row key={p.id} label={kinds[p.kind]??p.kind} icon="finger" c={color.violet}
         sub={p.id+' · '+p.reason+' · '+when(p.created_at)} badge={<span className="lk">去确认</span>}
         onClick={()=>open('review',p.id)}/>}/>
-    <p className="hint">核心群修改自己的配置、放宽授权、减少监控、删除评测用例或放宽判据、修改宿主内核，都要先看差异，再在本机用指纹确认。收窄类改动直接生效。</p>
+    <p className="hint">核心群修改自己的配置、放宽授权或修改 e0 内核时，会先列出改动，等确认后生效。收紧类改动直接生效。</p>
   </Section>
 }
 
@@ -57,27 +74,37 @@ export function Review({id,close}:{id:string;close:()=>void}) {
     if(yes)await window.e0.confirm({action:'approve',id,digest:review.digest})
     else await window.e0.reject(id)
     await refresh()
-    toast(yes?'改动已确认并生效':human?'提议已取消':'已不采纳这项提议')
+    toast(yes?review.kind==='kernel'?'已允许换版，当前仍运行原版本。复跑通过后关闭最后一个窗口即可换版':'改动已确认并生效':human?'提议已取消':'已不采纳这项提议')
     close()
   })
   const change=review?.change
+  const scope=change?.goal_id?'「'+(view.goals.find(g=>g.id===change.goal_id)?.name??'该目标')+'」':'核心群'
+  const summary=review?.kind==='grant'&&change?grantSummary(change.before,change.after,scope):undefined
   return <Sheet title="确认改动" size="wide" close={close} lock={busy}>
-    <SheetBrand extra={review&&kinds[review.kind]}/><h1><Tile icon="finger" c={color.violet} size="sm" solid/>确认改动</h1>
+    <SheetBrand extra={review&&kinds[review.kind]}/><h1><Tile icon={desktop?.verification==='密码'?'lock':'finger'} c={color.violet} size="sm" solid/>确认改动</h1>
     {review && change && <>
-      <div className="prmeta"><span className="chip vio">提议 {id}</span>
-        <span className="chip">来自 {human?profile.name:memberName(view.members,review.author)}</span>
-        <span className="chip">第 {review.generation} 代密钥</span></div>
+      <div className="prmeta"><span className="chip">来自 {human?profile.name:memberName(view.members,review.author)}</span></div>
       <div className="why">{review.reason}</div>
+      {summary&&<div className="gsum">{summary.changed.map(line=><b key={line}>{line}</b>)}
+        {!!summary.kept.length&&<small>{summary.kept.join('、')}保持不变</small>}</div>}
       <div className="kind"><Icon name="doc" size={14}/><span className="mono">{change.path||
         view.goals.find(g=>g.id===change.goal_id)?.name || (review.kind==='grant'?'核心群默认授权':kinds[review.kind])}</span></div>
-      <Diff before={change.before} after={change.after} diff={change.diff}/>
-      {Object.entries(change).filter(([name])=>!['before','after','path','diff','goal_id'].includes(name)).map(([name,value])=>
-        <details key={name}><summary>{({input:'执行内容',decision:'关联决定',rev:'修订',member_id:'成员'} as Record<string,string>)[name]??name}</summary>
-          <pre className="plain">{original(value)}</pre></details>)}
-      <div className="signed">签名绑定改动摘要 sha256:{review.digest} · 提议号 {id} · 一次性随机数 · 数据集 {view.dataset} · 密钥代次 {review.generation} · 批准用途</div>
+      {summary?<details className="sec-d"><summary>查看原文差异</summary><Diff before={change.before} after={change.after} diff={change.diff}/></details>
+        :<Diff before={change.before} after={change.after} diff={change.diff}/>}
+      {(()=>{
+        const extra=Object.entries(change).filter(([name])=>!['before','after','path','diff','goal_id'].includes(name))
+        return !!extra.length&&<details className="sec-d"><summary>相关内容 · {extra.length} 项</summary>
+          {extra.map(([name,value])=><div key={name} className="xtra"><small>{({input:'执行内容',decision:'关联决定',rev:'修订',member_id:'成员'} as Record<string,string>)[name]??'其他'}</small>
+            <pre className="plain">{original(value)}</pre></div>)}</details>
+      })()}
+      <details className="sec-d"><summary>签名详情</summary><div className="kv">
+        <span>提议号</span><span className="mono">{id}</span>
+        <span>改动摘要</span><span className="mono hash">sha256:{review.digest}</span>
+        <span>数据集</span><span className="mono">{view.dataset}</span>
+        <span>密钥</span><span>第 {review.generation} 把 · 只用于这一次批准</span></div></details>
     </>}
     {stale&&<p role="alert">提议或密钥已改变，请重新查看差异。</p>}
-    {busy&&<p role="status">正在核对，请留意系统验证窗口。</p>}
+    {busy&&<p role="status">请在系统弹出的窗口里完成验证。</p>}
     <Feedback error={error}/>
     <div className="sact">
       {review&&<button className="secondary" disabled={busy||stale} onClick={()=>submit(false)}>{human?'取消提议':'不采纳'}</button>}
@@ -85,7 +112,7 @@ export function Review({id,close}:{id:string;close:()=>void}) {
       {!key?.public_key||desktop?.keyAvailable===false?
         <button className="primary" onClick={()=>open(key?.public_key?'recover':'enroll',id)}>{key?.public_key?'用恢复码登记':'先登记签名密钥'}</button>:
         <button className="primary" disabled={busy||!review||stale} onClick={()=>submit(true)}>
-          <Icon name="finger" size={19}/>用{desktop?.verification==='密码'?'登录密码':' Touch ID '}确认</button>}
+          <Icon name={desktop?.verification==='密码'?'lock':'finger'} size={19}/>用{desktop?.verification==='密码'?'登录密码':' Touch ID '}确认</button>}
     </div>
   </Sheet>
 }
@@ -109,7 +136,7 @@ function Issued({result,done,recover}:{result:KeyResult;done:()=>void;recover:bo
       <Facts lines={[<><b>登记新公钥</b> · 密钥第 {result.generation} 代</>,<><b>旧恢复码</b> · 已作废</>,
         <><b>挂起的提议</b> · {result.invalidated} 项已作废，需要时由提议方重新提交</>,
         <><b>未用的换版许可</b> · {result.revoked} 项已撤销</>]}/></>:
-      <p className="lead">换机、抹掉设备或更换主板后，凭这个恢复码登记新密钥。原码只在这里出现一次，宿主只保存加盐慢哈希。请保存在团队无法访问的私人位置，系统备份不能恢复私钥。</p>}
+      <p className="lead">换电脑、抹掉这台 Mac 或维修后，用这个恢复码登记新密钥。恢复码只显示这一次，请保存在团队无法访问的地方。系统备份无法恢复密钥。</p>}
     <div className="codes" aria-label="仅显示一次的恢复码">{code.split('-').map((s,i)=>
       <span key={i}><i aria-hidden="true">{i+1}</i><b>{s}</b></span>)}</div>
     <div className="acts"><button className="btn" disabled={busy} onClick={()=>keep('copy')}><Icon name="copy" size={14}/>复制</button>
@@ -149,10 +176,10 @@ export function Keys({mode,first,prev,close,done}:{
     ready(false)
     const result=await window.e0.confirm({action:mode,recovery_code:code})
     if(result.rejected){
-      block(result.retry_at??0);tick(Date.now());setError('恢复码或新密钥验证未通过。')
+      block(result.retry_at??0);tick(Date.now());setError('验证没有通过。请核对六组恢复码，再完成本机验证。')
       fields.current[0]?.focus()
     } else if(result.recovery_code)issue(result)
-    else throw new Error('未收到新密钥的恢复码。')
+    else throw new Error('新密钥没有登记成功，请再试一次。')
     system()
     await refresh()
   })
@@ -160,9 +187,9 @@ export function Keys({mode,first,prev,close,done}:{
   const title=recovery?'用恢复码登记新密钥':'登记签名密钥'
   return <Sheet title={title} size="mid" lock={busy||first} close={close}>
     <SheetBrand step={first?3:undefined}/>
-    <h1><Tile icon="finger" size="sm" solid c={color.violet}/>{title}</h1>
+    <h1><Tile icon={desktop?.verification==='密码'?'lock':'finger'} size="sm" solid c={color.violet}/>{title}</h1>
     {recovery?<>
-      <p className="lead">输入保存的恢复码，再用系统验证生成新密钥，宿主同时核对两者。登记后旧恢复码和挂起的提议作废，旧密钥的签名不再接受。每次失败都有记录，连续输错 3 次后需要等待。</p>
+      <p className="lead">输入保存的恢复码，再完成本机验证，就会登记一把新密钥。登记后旧恢复码和旧密钥都会作废，还没确认的改动需要重新确认。连续输错 3 次后需要等一会儿再试。</p>
       <div className="fld"><span>恢复码 · 六组</span><div className="rcin" id="rcin">
         {[0,1,2,3,4,5].map(i=><input key={i} ref={el=>{fields.current[i]=el}} type="password"
           aria-label={'恢复码第 '+(i+1)+' 组'} data-focus={i===0?'':undefined} className={'inp mono'+(error?' bad':'')}
@@ -188,7 +215,7 @@ export function Keys({mode,first,prev,close,done}:{
         <div>{remaining>0?'连续输错，请在 '+remaining+' 秒后重试。':error}
           {remaining>0&&<small>每多错一次，等待时间翻倍，最长 1 小时。团队照常工作。</small>}</div></div></div>}
     </>:<>
-      <p className="lead">这几类改动要{profile.name}在本机用指纹确认才生效。核心群修改自己的配置、放宽授权、减少监控、放宽评测、修改宿主内核。密钥在这台 Mac 的安全隔区里生成，不能导出，只能在本机桌面登记。</p>
+      <p className="lead">核心群修改自己的配置、放宽授权或修改 e0 内核时，需要{profile.name}在这台 Mac 上确认。确认密钥由这台 Mac 生成并保管，无法导出。</p>
       <Facts lines={['每次确认都先显示差异原文','签名绑定改动摘要、提议号、一次性随机数、数据集、密钥代次和用途','没有指纹传感器时改用登录密码']}/>
     </>}
     {!recovery&&<Feedback error={error}/>}
@@ -196,6 +223,6 @@ export function Keys({mode,first,prev,close,done}:{
     <div className="sact"><button className="secondary" disabled={busy} onClick={first?prev:close}>{first?'上一步':'取消'}</button>
       <span className="sp"/>{first&&<button className="secondary" disabled={busy} onClick={close}>稍后登记</button>}
       <button id={recovery?'rcgo':undefined} className="primary" onClick={submit} disabled={busy||(recovery&&(!full||remaining>0))}>
-        <Icon name="finger" size={18}/>{desktop?.verification==='密码'?'用登录密码登记':'用 Touch ID 登记'}</button></div>
+        <Icon name={desktop?.verification==='密码'?'lock':'finger'} size={18}/>{desktop?.verification==='密码'?'用登录密码登记':'用 Touch ID 登记'}</button></div>
   </Sheet>
 }

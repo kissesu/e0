@@ -67,7 +67,7 @@ function StatusBar(){
   },[disconnected])
   const gaps=head.gaps??[]
   const sync=disconnected?'连接断开 · 画面停在 '+clock(head.synced_at):
-    head.backlog?'正在补读 '+head.backlog+' 条事件':'只读 · 已同步到 '+clock(head.synced_at)
+    head.backlog?'正在补读 '+head.backlog+' 条事件':'已同步到 '+clock(head.synced_at)
   return <>
     {(disconnected||!!head.backlog)&&<div id="state" className="mon show" role="status">
       <Tile icon={disconnected?'unplug':'refresh'} c="#c97a12" size="sm"/>
@@ -87,7 +87,7 @@ function StatusBar(){
     </div>
     {overlay==='check'&&<Pop id="sync-log" title="同步记录" close={()=>open()}>
       <b>{sync}</b>
-      {disconnected&&<p>恢复后按提交顺序从宿主留存的记录补读，无法补齐的记录显示未知。</p>}<p>提交位置 #{head.cursor} · 监控标注 #{head.note_cursor??0}</p>
+      {disconnected&&<p>连接恢复后会按顺序补齐，补不上的记录会标为未知。</p>}<p>提交位置 #{head.cursor} · 监控标注 #{head.note_cursor??0}</p>
       <List rows={gaps} empty="没有观察到缺口" render={gap=><Row key={gap.from_seq} wrap icon="warn" label={'#'+gap.from_seq+' 到 #'+gap.to_seq}
         sub={[gap.from_at?stamp(gap.from_at):'',gap.to_at?stamp(gap.to_at):'','已补读 '+(gap.recovered??'未知'),'仍未知 '+(gap.unknown??'未知')].filter(Boolean).join(' · ')}/>}/>
     </Pop>}
@@ -99,7 +99,7 @@ function Notices(){
   return <><Head icon="bell" title="通知" sub="到期提醒、确认失败和待决定的事情"/>
     <List rows={data?.notices??[]} filter={n=>n.kind} empty={data?'暂无通知':'正在读取'}
       render={n=><Row key={n.message_id} icon="chat" wrap label={n.text}
-        sub={({reminder:'到期提醒',failure:'确认失败',decision:'待人类决定'})[n.kind]+' · '+stamp(n.created_at)}
+        sub={({reminder:'到期提醒',failure:'确认失败',decision:'等待决定'})[n.kind]+' · '+stamp(n.created_at)}
         onClick={()=>window.monitor.toCore({goal_id:n.goal_id,message_id:n.message_id}).catch(report)}/>}/>
   </>
 }

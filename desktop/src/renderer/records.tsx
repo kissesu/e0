@@ -10,7 +10,7 @@ import { groupLook,roleIcon } from './canvas'
 import { kinds } from './approvals'
 import { problemName } from './improvement'
 
-const labels = { reminder:'到期提醒',failure:'确认失败',decision:'待人类决定' }
+const labels = { reminder:'到期提醒',failure:'确认失败',decision:'等待决定' }
 export function Notices({close}:{close:()=>void}) {
   const {view,chat}=useWorkspace()
   return <Sheet title="通知" size="mid" close={close}><SheetBrand/><h1>通知</h1>
@@ -55,10 +55,10 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
   if(!local) {
     const object=(title:string,id:string,icon:IconName,run:()=>void,hint?:string,keywords?:string,c?:string)=>
       rows.push({section:'对象',title,id,icon,hint,keywords,c,run})
-    object('核心群','core','spark',()=>go('members'),'成员、配置、跟进')
-    for(const g of view.goals)object(g.name,g.id,g.id==='e0-self'?'refresh':'frame',()=>go('goal',g.id),g.status,g.goal)
+    object('核心群','core','hub',()=>go('members'),'成员、配置、跟进')
+    for(const g of view.goals)object(g.name,g.id,g.id==='e0-self'?'e0':'frame',()=>go('goal',g.id),g.status,g.goal)
     view.collaboration?.groups.forEach((g,i)=>{
-      const [icon,c]=groupLook(g,i)
+      const [icon,c]=groupLook(g)
       object(g.name,g.id,icon,()=>go('group',g.goal_id,g.id),g.kind==='service'?'服务群':goalName(g.goal_id),g.mission,c)
     })
     for(const m of view.members)object(memberName(view.members,m.id),m.id,roleIcon[m.role],()=>go('member',undefined,m.id),'核心群')
@@ -74,7 +74,7 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
     visit('开始一件事','plus',()=>open('newGoal'))
     visit('个人','user',()=>go('personal'),profile.name+' · 签名密钥、后台')
     visit('规范与配置','doc',()=>open('config'),'GROUP.md · AGENT.md')
-    visit('宿主、模型与思考深度','cpu',()=>open('model'),'核心群')
+    visit('客户端、模型与思考深度','sliders',()=>open('model'),'核心群')
     visit('目标与授权','lock',()=>go('grant'),goalName(view.goal_id))
     visit('跟进与记忆','clock',()=>go('follows'),'提醒、持续关注、偏好')
     visit('定期体检','scan',()=>go('health'))
@@ -96,7 +96,7 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
     if(local&&m.goal_id!==view.goal_id)continue
     const text=[m.text,...m.media?.map(f=>f.name)??[],...m.references?.length?m.references:[m.reference],...m.receipts??[]].filter(Boolean).join(' · ')
     rows.push({section:'对话',title:text||m.id,id:m.id,icon:'chat',hint:goalName(m.goal_id)+' · '+
-      (m.author==='human'?profile.name:m.author==='host'?'宿主':memberName(view.members,m.member_id)||'核心群'),
+      (m.author==='human'?profile.name:m.author==='host'?'e0':memberName(view.members,m.member_id)||'核心群'),
       run:()=>chat({goal_id:m.goal_id,message_id:m.id})})
   }
   return <Palette rows={rows} query={query} search={s=>{setQuery(s);reset(crypto.randomUUID());request.setError('')}} close={close}
@@ -211,7 +211,7 @@ function ArtifactDetails({ artifact: a, select }: {
   if(a.task_id)steps.push({icon:'route',c:color.teal,label:'任务',text:task?.title||a.task_id,onClick:()=>go('task',a.goal_id,a.task_id)})
   if(attempt)steps.push({icon:'loop',c:color.teal,label:'尝试',text:attempt.attempt_id,onClick:()=>window.e0.openMonitor({event_id:attempt.id}).catch(report)})
   const receipts=trace?.flatMap(e=>e.receipts??[])
-  if(receipts?.length)steps.push({icon:'pulse',c:'#5f84c4',label:'动作回执',text:receipts.length+' 条 · '+receipts[0].id,
+  if(receipts?.length)steps.push({icon:'pulse',c:'#5f84c4',label:'执行记录',text:receipts.length+' 条',
     onClick:()=>window.e0.openMonitor({event_id:receipts[0].id}).catch(report)})
   steps.push({icon:'doc',c:color.green,label:'成果版本',text:a.name+' · '+a.status})
   if(review)steps.push({icon:'verify',c:color.orange,label:'验证结果',text:review.observed||review.evidence||'未上报',

@@ -80,10 +80,9 @@ export interface NetEdge { source: string; target: string; count: number; last_s
 export interface BoardStats {goal_id:string;posts:number;pending:number;claimed:number;result:number;verified:number}
 export interface Observed {
   rejections?:{category:'raw_material'|'invalid_format'|'unverified'|'unknown';total:number}[]
-  stats:{provider:import('./api').Provider;model:string;effort:string;details:number;session_count:number;
+  stats:{provider:import('./api').Provider;model:string;effort:string;session_count:number;
     received:number;clusters:number;opened:number;today:number;rejected:number}
   improvement?: import('./api').Improvement
-  pending?:{id:string;kind:string;reason:string;created_at:number}[]
   health?:import('./api').Collaboration['health']
 }
 export interface Network {

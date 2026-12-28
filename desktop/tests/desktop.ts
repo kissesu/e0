@@ -48,8 +48,11 @@ export async function desktop(t: TestContext, fixture = 'workspace.cjs',
   const dist=join(scratch,'desktop/dist')
   await cp(resolve('dist'),dist,{recursive:true})
   const software=(await readFile(resolve('tests/fixtures/presence.cjs'),'utf8')).replace('#!/usr/bin/env node','#!'+process.execPath)
-  await writeFile(join(dist,'e0-presence'),software)
-  await chmod(join(dist,'e0-presence'),0o700)
+  const presence=join(dist,'e0-presence.app/Contents/MacOS/e0-presence')
+  await rm(join(dist,'e0-presence.app'),{recursive:true,force:true})
+  await mkdir(join(presence,'..'),{recursive:true})
+  await writeFile(presence,software)
+  await chmod(presence,0o700)
   app = await _electron.launch({ args: [join(dist,'main.cjs')], timeout: 25_000, env: {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,

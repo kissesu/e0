@@ -10,7 +10,7 @@ use std::{
 
 const TEMP_PREFIX: &str = ".e0-codex-";
 const AUTH: &[u8] = b"e0:borrowed-auth";
-pub(super) const TOOLS: &[&str] = &[
+pub(crate) const TOOLS: &[&str] = &[
     "AGENTS.override.md",
     "AGENTS.md",
     "rules",
@@ -20,7 +20,7 @@ pub(super) const TOOLS: &[&str] = &[
 ];
 
 /// 第一个目录为本回合使用的官方 Codex 身份。自定义与默认身份都应隔离。
-pub(super) fn sources() -> Result<Vec<PathBuf>> {
+pub(crate) fn sources() -> Result<Vec<PathBuf>> {
     let user = PathBuf::from(env::var_os("HOME").context("找不到用户目录")?);
     let mut paths = vec![];
     for (key, name) in [("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")] {

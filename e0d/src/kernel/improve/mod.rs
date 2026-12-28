@@ -8,10 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-mod replay;
+mod prompt;
 mod source;
-pub(crate) use replay::observe_reminder;
-pub use replay::sample;
 
 const GOAL: &str = "e0-self";
 
@@ -75,8 +73,7 @@ fn load(db: &Connection, key: &str) -> Result<Value> {
         (SELECT stage FROM group_lifecycle WHERE group_id=i.fix_group) fix_stage,
         (SELECT stage FROM group_lifecycle WHERE group_id=i.check_group) check_stage,
         (SELECT state FROM proposals WHERE id=i.proposal) decision,
-        (SELECT rev FROM approval_policy WHERE kind='source') current_source,
-        (SELECT rev FROM approval_policy WHERE kind='evaluation') current_evaluation
+        (SELECT rev FROM approval_policy WHERE kind='source') current_source
         FROM improvement_runs i JOIN problems p ON p.id=i.issue
         JOIN tasks t ON t.id=i.fix_task JOIN goals g ON g.id='e0-self' WHERE i.id=?",[key])
 }
@@ -84,10 +81,10 @@ fn load(db: &Connection, key: &str) -> Result<Value> {
 fn start(db: &Connection, root: &Path) -> Result<Option<Value>> {
     let Some(issue) = query(
         db,
-        "SELECT p.*,s.rev source_rev,e.rev evaluation_rev,g.goal_rev FROM problems p
+        "SELECT p.*,s.rev source_rev,g.goal_rev FROM problems p
         JOIN goals g ON g.id=p.goal_id AND g.state='active'
         JOIN approval_policy s ON s.kind='source' AND json_extract(s.body,'$.directory')<>''
-        JOIN approval_policy e ON e.kind='evaluation' WHERE p.state='open' AND p.goal_id='e0-self'
+        WHERE p.state='open' AND p.goal_id='e0-self'
         AND NOT EXISTS (SELECT 1 FROM problem_signals ps JOIN events ev ON ps.receipt=ev.id JOIN tasks src ON src.id=ev.task_id
           WHERE ps.id=p.last_signal AND src.origin='improvement')
         ORDER BY p.priority DESC,p.created_at LIMIT 1",
@@ -112,8 +109,8 @@ fn start(db: &Connection, root: &Path) -> Result<Option<Value>> {
     let (group, member) = ensemble::improvement_group(db, root, &task, issue_id, false)?;
     let at = now();
     let manifest = supervise::manifest()?;
-    db.execute("INSERT INTO improvement_runs(id,issue,stage,source_rev,evaluation_rev,goal_rev,initial_manifest,fix_group,fix_task,first_signal,signal_count,created_at,updated_at)
-        VALUES(?,?,'preparing',?,?,?,?,?,?,?,?,?,?)",params![key,issue_id,issue["source_rev"].as_i64(),issue["evaluation_rev"].as_i64(),
+    db.execute("INSERT INTO improvement_runs(id,issue,stage,source_rev,goal_rev,initial_manifest,fix_group,fix_task,first_signal,signal_count,created_at,updated_at)
+        VALUES(?,?,'preparing',?,?,?,?,?,?,?,?,?)",params![key,issue_id,issue["source_rev"].as_i64(),
         issue["goal_rev"].as_i64(),manifest.to_string(),group,task,issue["last_signal"].as_str(),issue["frequency"].as_i64(),at,at])?;
     db.execute("UPDATE problems SET state='fixing' WHERE id=?", [issue_id])?;
     event(
@@ -197,12 +194,7 @@ pub(crate) fn revoke(db: &Connection) -> Result<()> {
     )?;
     for id in rows {
         let row = load(db, field(&id, "id"))?;
-        invalidate(
-            db,
-            &row,
-            "cancelled",
-            "源码或评测依据已改变，旧候选不可采用",
-        )?;
+        invalidate(db, &row, "cancelled", "源码目录已改变，旧候选不可采用")?;
     }
     Ok(())
 }
@@ -212,10 +204,9 @@ fn current(db: &Connection, row: &Value) -> Result<()> {
     ensure!(
         live["stage"] == row["stage"]
             && live["current_source"] == row["source_rev"]
-            && live["current_evaluation"] == row["evaluation_rev"]
             && live["current_goal"] == row["goal_rev"]
             && live["goal_state"] == "active",
-        "目标、授权、评测或处理阶段已改变"
+        "目标、授权或处理阶段已改变"
     );
     ensure!(
         live["fix_rev"] == 1
@@ -239,7 +230,7 @@ fn prepare(store: &Store, row: &Value) -> Result<bool> {
         current(db, row)?;
         let task = field(row, "fix_task");
         let member = format!("{}-en-1", field(row, "fix_group"));
-        let job = enqueue(db, task, &member, "improve_fix", &replay::prompt(row))?;
+        let job = enqueue(db, task, &member, "improve_fix", &prompt::prompt(row))?;
         db.execute(
             "UPDATE improvement_runs SET stage='fixing',initial_commit=?,updated_at=? WHERE id=?",
             params![base, now(), field(row, "id")],

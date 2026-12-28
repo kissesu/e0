@@ -10,7 +10,7 @@ use std::path::Path;
 
 mod keys;
 mod policy;
-pub(crate) use policy::{body, check_release, has_permit, kernel, permit};
+pub(crate) use policy::{check_release, has_permit, kernel, permit};
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -331,28 +331,6 @@ pub(crate) fn core_config(
         reason,
         json!({"member_id":member,"rev":rev,"path":if member.is_empty(){"GROUP.md".into()}else{format!("members/{member}/AGENT.md")},"before":current["text"],"after":text}),
     )
-}
-
-pub(crate) fn team_policy(
-    db: &Connection,
-    root: &Path,
-    args: &Value,
-    author: &str,
-) -> Result<Value> {
-    let kind = required(args, "kind")?;
-    ensure!(
-        matches!(kind, "monitor" | "evaluation"),
-        "只能提议监控或评测变更"
-    );
-    if args["value"].is_null() {
-        let row = one(
-            db,
-            "SELECT rev,body FROM approval_policy WHERE kind=?",
-            [kind],
-        )?;
-        return Ok(json!({"rev":row["rev"],"value":parsed(field(&row,"body"))}));
-    }
-    policy::request(db, root, args, author)
 }
 
 pub(crate) fn request(db: &Connection, root: &Path, method: &str, p: &Value) -> Result<Value> {

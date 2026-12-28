@@ -64,13 +64,11 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
                 )?;
                 let released=rows(db,"SELECT g.id,json_extract(e.data,'$.bytes') bytes FROM host.events e
                     JOIN host.groups g ON g.id=coalesce(json_extract(e.data,'$.group_id'),e.group_id)
-                    WHERE g.goal_id=? AND e.kind='group.released' AND json_extract(e.data,'$.verified')=1
-                    AND json_extract((SELECT body FROM host.approval_policy WHERE kind='monitor'),'$.details')=1",[goal])?;
+                    WHERE g.goal_id=? AND e.kind='group.released' AND json_extract(e.data,'$.verified')=1",[goal])?;
                 clean(json!({"revisions":revisions,"current":current,"released":released}))
             }
             "overview" => {
                 let stats=one(db,"SELECT provider,model,effort,
-                    json_extract((SELECT body FROM host.approval_policy WHERE kind='monitor'),'$.details') details,
                     (SELECT count(*) FROM host.sessions s JOIN host.members m ON m.id=s.member_id WHERE m.group_id='core') session_count,
                     (SELECT count(*) FROM host.problem_signals) received,
                     (SELECT count(*) FROM host.problems) clusters,
@@ -78,14 +76,13 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
                     (SELECT count(*) FROM host.problem_signals WHERE created_at>=strftime('%s','now','localtime','start of day','utc')*1000) today,
                     (SELECT count(*) FROM timeline WHERE kind='problem.rejected') rejected FROM host.settings WHERE id=1",[])?;
                 let mut result = json!({"stats":stats});
-                if stats["details"] == 1 {
+                {
                     result["rejections"]=rows(db,"SELECT CASE json_extract(e.data,'$.reason')
                         WHEN 'raw_material' THEN 'raw_material' WHEN 'invalid_format' THEN 'invalid_format'
                         WHEN 'unverified' THEN 'unverified' ELSE 'unknown' END category,count(*) AS total
                         FROM timeline t JOIN host.events e ON t.id=e.id AND t.seq=e.seq
                         WHERE t.kind='problem.rejected' GROUP BY category ORDER BY total DESC,category",[])?.into();
                     result["improvement"] = crate::improve::summary(db)?;
-                    result["pending"]=rows(db,"SELECT id,kind,reason,created_at FROM host.proposals WHERE kind='monitor' AND state='pending' ORDER BY rowid DESC",[])?.into();
                     result["health"]=rows(db,"SELECT h.message_id,h.response_ms,h.goal_id,h.at,j.member_id checker,
                        (SELECT group_concat(p.code) FROM host.problem_signals p WHERE p.receipt=h.receipt) anomalies
                        FROM host.health_checks h LEFT JOIN host.jobs j ON j.id=h.review ORDER BY h.at DESC LIMIT 100",[])?.into();
@@ -103,10 +100,7 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
             "board" => social::board(db, input)?,
             "events" => timeline::events(db, input)?,
             "tasks" => tasks::read(db, input)?,
-            "detail" => {
-                ensure!(db.query_row("SELECT json_extract(body,'$.details') FROM host.approval_policy WHERE kind='monitor'",[],|r|r.get::<_,bool>(0))?,"监控明细已由人类关闭");
-                timeline::detail(db, input)?
-            }
+            "detail" => timeline::detail(db, input)?,
             "verify" => proof::verify(db, input)?,
             "notices" => json!({"notices":clean(json!(rows(db,
               "SELECT m.id message_id,m.goal_id,m.at created_at,m.kind,substr(m.text,1,180) text

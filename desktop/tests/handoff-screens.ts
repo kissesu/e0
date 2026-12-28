@@ -45,7 +45,7 @@ async function main(){
       assert.equal(await card.locator('#s-run .facts .yes').count(),3)
       return
     }
-    await card.locator('.fact').getByText('握手通过').waitFor()
+    await card.locator('.fact').getByText('新版本已启用').waitFor()
     assert.equal(await card.locator('#s-run .facts .yes').count(),3)
     await work('W24-adopted')
     const opened=app.waitForEvent('window')
@@ -60,7 +60,7 @@ async function main(){
     const rows=p.locator('#card .facts').first().locator('.fact')
     await rows.first().waitFor()
     assert.equal(await rows.count(),6)
-    await rows.nth(3).getByText('握手通过').waitFor()
+    await rows.nth(3).getByText('新版本已启用').waitFor()
     await p.locator('#s-run .facts .yes').first().waitFor()
     assert.equal(await p.locator('#s-run .facts .yes').count(),3)
     await shot('O13')

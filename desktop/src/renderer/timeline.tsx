@@ -26,7 +26,7 @@ export function Integrity({filter}:{filter:Scope}){
       <Icon name="refresh" size={12}/></button>
     {result&&!!(result.missing||result.unverified||result.different)&&<div className="gap">
       <Icon name="warn" size={13}/><span>{[result.different&&result.different+' 条与独立副本不一致',
-        result.missing&&result.missing+' 条宿主未留存',result.unverified&&result.unverified+' 条缺少有效独立副本，无法核对'].filter(Boolean).join(' · ')}</span></div>}
+        result.missing&&result.missing+' 条没有留存',result.unverified&&result.unverified+' 条无法核对'].filter(Boolean).join(' · ')}</span></div>}
   </>
 }
 function AnnotationForm({event:e,refresh,close,full}:{event:MonitorEvent;refresh:()=>void;close?:()=>void;full?:boolean}){
@@ -67,12 +67,12 @@ function EventRow({event:e,notes,refresh,compact,restore,selected}:{event:Monito
   },[selected])
   const [editing,edit]=useState(false)
   const {go,disconnected,profile}=useObserver()
-  const category=e.category||e.source?.replace(/记录|消息|回执/g,'')||'记录'
+  const category=(e.category||e.source?.replace(/记录|消息|回执/g,'')||'记录').replace('宿主','e0')
   return <>
     <div ref={node} className="cg" aria-current={selected||undefined}>
       <span className="kd" style={vars({'--c':tone[category]||color.gray})}>{category}</span>
       <button className="ct" title={e.id+' · '+e.kind+' · #'+e.seq} onClick={()=>go(logFor(e),restore&&{...restore,anchor:e.seq})}>
-        {!compact&&<small>#{e.seq} · {e.member_id==='human'?profile.name:e.member_id||'宿主'}<br/></small>}{eventTitle(e,profile.name)}
+        {!compact&&<small>#{e.seq} · {e.member_id==='human'?profile.name:e.member_id||'e0'}<br/></small>}{eventTitle(e,profile.name)}
         {e.summary&&<em> · {e.summary.slice(0,compact?44:140)}</em>}{e.status&&<em> · {e.status}</em>}</button>
       <button className="an" disabled={!!disconnected} onClick={()=>edit(!editing)}>{editing?'收起':'标注'}</button>
       <small title={stamp(e.at)}>{time(e.at)}</small>
@@ -97,14 +97,12 @@ export function Changes({filter,title='变更'}:{filter:Scope;title?:string}){
 function Inspector({id}:{id:string}){
   const {go,profile,survey}=useObserver()
   const [revision,refresh]=useState(0)
-  const details=survey?.stats.details!==0
-  const result=useQuery(details?{kind:'detail',event_id:id}:undefined,revision)
-  const fallback=useQuery(!details?{kind:'events',event_id:id,limit:1}:undefined,revision)
-  const e=result?.event??fallback?.events[0]
+  const result=useQuery({kind:'detail',event_id:id},revision)
+  const e=result?.event
   if(!e)return <p className="hint">正在读取这条记录</p>
   const refs=[e.task_id,e.attempt_id,e.action_id].filter(Boolean)
   return <>
-    <Head title={eventTitle(e,profile.name)} icon={symbol(e)} sub={'#'+e.seq+' · '+stamp(e.at)+' · '+(e.member_id==='human'?profile.name:e.member_id||'宿主')}/>
+    <Head title={eventTitle(e,profile.name)} icon={symbol(e)} sub={'#'+e.seq+' · '+stamp(e.at)+' · '+(e.member_id==='human'?profile.name:e.member_id||'e0')}/>
     <Section title="原始记录">
       <Integrity filter={{event_id:id}}/>
       <div className="kv">
@@ -116,9 +114,9 @@ function Inspector({id}:{id:string}){
         {e.corrects&&<><span>更正</span><EventLink id={e.corrects}/></>}
       </div>
       {result?.message&&<p className="quote">{result.message.text}</p>}
-      {result?.raw?<details className="raw-block" open><summary>查看原文与回执</summary>
+      {result?.raw?<details className="raw-block" open><summary>查看原文</summary>
         <pre className="raw">{JSON.stringify(result.raw,null,2)}</pre></details>:
-        <p className="hint">{details?'宿主未留存':'监控明细已由人类关闭'}</p>}
+        <p className="hint">没有留存原文</p>}
       <div className="acts">{e.task_id&&<TaskLink id={e.task_id} goal={e.goal_id}>来龙去脉</TaskLink>}
         {e.group_id&&<button className="lk" onClick={()=>go({page:'groups',group_id:e.group_id,goal_id:e.goal_id})}>所属群</button>}
         {result?.message&&<OpenWork goal={result.message.goal_id} message={result.message.id}>原消息</OpenWork>}</div>
@@ -130,7 +128,7 @@ function Inspector({id}:{id:string}){
         onClick={()=>go(logFor(item))}/>)}
     </Section>
     <Section title="监控标注">
-      <Notes rows={result?.annotations??fallback?.annotations??[]}/>
+      <Notes rows={result?.annotations??[]}/>
       <AnnotationForm event={e} full refresh={()=>refresh(v=>v+1)}/>
       <p className="hint">说明和更正只追加到监控侧，不改动原件。</p>
     </Section>
@@ -260,11 +258,10 @@ export function TaskPage(){
       onClick={()=>go({page:t.goal_id?'goal':'human',goal_id:t.goal_id})}>{goalName(network,t.goal_id)}</button> · {t.status}</>}/>
     <Section title="来龙去脉" id="s-story"><Route task={t} data={data} rows={page.events}/></Section>
     <Section title="分别计数" id="s-cnt">
-      <div className="trio quad">{([['任务',1],['尝试',data.attempts?.length],['模型回合',data.turns],['工具动作',data.actions??t.action_count]] as const)
+      <div className="trio quad">{([['任务',1],['执行',data.attempts?.length],['模型回合',data.turns],['工具动作',data.actions??t.action_count]] as const)
         .map(([title,n])=><div key={title}><small>{title}</small><b>{n??'—'}</b></div>)}</div>
-      <div className="cons soft"><Icon name="dot" size={12}/><span>模型发出完成声明不能证明目标已达成。</span></div>
     </Section>
-    <Section title="尝试"><List rows={data.attempts??[]} filter={r=>r.member_id} empty="还没有尝试"
+    <Section title="执行"><List rows={data.attempts??[]} filter={r=>r.member_id} empty="还没有执行"
       render={a=><AttemptRow key={a.id} attempt={a} index={data.attempts!.indexOf(a)}/>}/></Section>
     {!!data.artifacts?.length&&<Section title="成果与证据链">
       <List rows={data.artifacts} filter={a=>a.status} render={a=><Row key={a.id} icon="doc" label={a.name} sub={a.hash}
@@ -272,12 +269,12 @@ export function TaskPage(){
     </Section>}
     <Changes filter={{task_id:t.id}}/>
     <Section title="关联记录">
-      <div className="cf">{['动作与回执','子任务','关联对象','变更日志'].map(label=>
+      <div className="cf">{['执行记录','子任务','关联对象','变更日志'].map(label=>
         <button key={label} className={label===tab?'on':''} onClick={()=>label==='变更日志'?go({page:'log',object_type:'task',object_id:t.id}):
           set(label===tab?'':label)}>{label}</button>)}</div>
       {l.event_id&&<Row icon="receipt" label="定位到引用的条目" sub={l.event_id} onClick={()=>go({page:'log',event_id:l.event_id})}/>}
-      {tab==='动作与回执'&&<>
-        <p className="hint">动作 {t.action_count??'未知'} · 收到回执 {t.receipt_count??'未知'} · 结果未知 {t.unknown_count??'未知'}</p>
+      {tab==='执行记录'&&<>
+        <p className="hint">动作 {t.action_count??'未知'} · 有结果 {t.receipt_count??'未知'} · 结果未知 {t.unknown_count??'未知'}</p>
         {filtered.newer&&<button className="more2" onClick={filtered.later}>查看更新的记录</button>}
         {filtered.events.map(e=><EventRow key={e.id} event={e} restore={{tab}} selected={filtered.ready&&e.seq===chosen?.seq} notes={filtered.annotations} refresh={()=>reload(r=>r+1)}/>)}
         {filtered.more&&<button className="more2" onClick={filtered.earlier}>查看更早的记录</button>}
@@ -328,12 +325,14 @@ function Proof({a}:{a:Artifact}){
       onClick:a.goal_id?()=>go({page:'goal',goal_id:a.goal_id}):undefined},
     {label:'任务',text:[short(a.task_id),task?.title].filter(Boolean).join(' '),icon:'route',
       onClick:()=>go({page:'task',task_id:a.task_id,goal_id:a.goal_id})},
-    {label:'尝试',text:attempt?[short(attempt),submitted?.member_id].join(' · '):'未关联到尝试',icon:'loop',c:color.violet,
+    {label:'执行',text:attempt?[submitted?.member_id||'成员','第 1 次执行'].join(' · '):'没有关联的执行',icon:'loop',c:color.violet,
       onClick:attempt?()=>go({page:'log',attempt_id:attempt}):undefined},
-    {label:'动作回执',text:action?[short(action.id),action.output?.slice(0,80)||action.input?.slice(0,80)].filter(Boolean).join(' · '):'没有可核对的动作回执',
+    {label:'执行记录',text:action?[short(action.id),action.output?.slice(0,80)||action.input?.slice(0,80)].filter(Boolean).join(' · '):'还没有执行记录',
       icon:'receipt',c:color.teal,onClick:action&&open(action.id)},
     {label:'成果版本',text:a.name+' · '+short(a.id),icon:'doc',c:color.green,onClick:submitted&&open(submitted.id)},
-    {label:'验证结果',text:checked?.observed||checked?.method||'尚未观察到有效的独立验证',icon:'verify',
+    {label:'验证结果',text:checked?.observed||checked?.method||'还没有独立验证结果',
+      icon:!checked?'help':checked.verdict==='supported'?'okc':checked.verdict==='contradicted'?'xc':'clock',
+      c:!checked?color.gray:checked.verdict==='supported'?color.green:checked.verdict==='contradicted'?color.red:color.orange,
       kind:checked?.verdict==='supported'?undefined:checked?.verdict==='contradicted'?'err':'ask',
       badge:<Badge state={a.status}/>,onClick:checked&&open(checked.id)},
   ]
@@ -364,8 +363,8 @@ export function Output(){
         <Badge state={v.status}/></button>)}
     </Section>
     <Section title="证据链" id="s-chain">
-      {survey?.stats.details===0?<p className="hint">监控明细已关闭</p>:<Proof a={a}/>}
-      {a.hash&&<details className="raw-block"><summary>成果摘要与复测回执</summary><code>{a.hash}</code>
+      <Proof a={a}/>
+      {a.hash&&<details className="raw-block"><summary>成果校验值</summary><code>{a.hash}</code>
         <List rows={a.trace??[]} filter={r=>r.member_id} render={r=><div key={r.id}>
           <Row icon="receipt" wrap label={r.text||r.observed||r.method||r.reason||r.category||short(r.id)}
             sub={[r.member_id,stamp(r.created_at),r.stale?'依据过期':'',r.scope,r.gaps].filter(Boolean).join(' · ')}
@@ -379,7 +378,7 @@ export function Output(){
         badge={<OpenWork goal={a.conversation_id??a.goal_id} message={a.message_id}>查看原消息</OpenWork>}/>:
         <Row icon="doc" label="未观察到交付或签收"/>}
       <List rows={data?.uses??[]} empty="暂无可核对的使用记录" render={e=><Row key={e.id} icon="link"
-        label={e.kind==='message.received'?'消息引用':e.kind==='record.read'?'读取回执':e.kind==='group.retained'?'留存':'关联回执'}
+        label={e.kind==='message.received'?'消息引用':e.kind==='record.read'?'读过':e.kind==='group.retained'?'留存':'相关记录'}
         sub={[stamp(e.at),e.member_id].join(' · ')} onClick={()=>go({page:'log',event_id:e.id})}/>}/>
     </Section>
     <Changes filter={{task_id:a.task_id}}/>

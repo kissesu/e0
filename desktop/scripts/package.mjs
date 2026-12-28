@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createIcon } from './icon.mjs'
+import { buildPresence } from './presence.mjs'
 
 if (process.platform !== 'darwin') throw new Error('此打包命令需要 macOS')
 const project = fileURLToPath(new URL('..', import.meta.url))
@@ -58,7 +59,7 @@ function source() {
     lock_hash:treeHash(root,locks),
     source_hash:treeHash(root,[...locks,'e0d/Cargo.toml','e0d/src','desktop/package.json',
       'desktop/src','desktop/runtime','desktop/index.html','desktop/tsconfig.json',
-      ...['build','package','icon','bridge'].map(name=>'desktop/scripts/'+name+'.mjs')])
+      ...['build','package','icon','bridge','presence'].map(name=>'desktop/scripts/'+name+'.mjs')])
   }
 }
 
@@ -182,8 +183,7 @@ function assemble(executable, revision, git) {
   if(!lstatSync(join(resources,'runtime','claude.mjs')).isFile())throw new Error('缺少 Claude 桥接程序')
   cpSync(join(project,'runtime/research'),join(resources,'runtime/research'),{recursive:true})
   renameSync(join(stage,'git'),join(resources,'runtime/git'))
-  const presence = join(resources,'runtime/e0-presence')
-  tool('/usr/bin/xcrun',['swiftc','-O','-module-name','E0Presence',join(project,'runtime/Presence.swift'),'-o',presence],{stdio:'inherit'})
+  const presence = buildPresence(project, join(resources,'runtime'), join(resources,'e0.icns'))
   sign(presence)
   tool('/usr/bin/codesign',['--verify','--strict',presence])
   signFrameworks()

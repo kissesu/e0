@@ -8,7 +8,7 @@ function layout(data:Network,width:number,height:number){
   const services=data.groups.filter(g=>g.kind==='service')
   const groups=data.goals.map((g,i)=>({
     id:g.id,name:g.name,n:g.group_count+(g.released_count??0),a:g.active_count,live:g.group_count,
-    c:goalHue(g,i),past:isPast(g),state:g.status,service:false,
+    c:goalHue(g),past:isPast(g),state:g.status,service:false,
   }))
   for(const g of services)groups.push({id:g.id,name:g.name,n:1,a:g.status==='协作中'?1:0,live:1,c:'#607aa6',past:false,state:g.status,service:true})
   const ordered=groups.map(g=>{
@@ -110,7 +110,8 @@ export function Far(){
     }
   },[marks,version,x,y,zoom,width,height])
   const hit=boxes.find(b=>b.id===hover)
-  const style={transform:`translate(${x}px,${y}px) scale(${zoom})`,transformOrigin:'0 0'}
+  // 缩得很小时名称按反比放大，屏幕上至少约 10 像素，放不下的用省略号，悬停看全文。
+  const style={transform:`translate(${x}px,${y}px) scale(${zoom})`,transformOrigin:'0 0','--lz':Math.max(1,10/(11.5*zoom))} as React.CSSProperties
   const visible=boxes.filter(b=>x+(b.x+b.w)*zoom>0&&x+b.x*zoom<width&&y+(b.y+b.h)*zoom>0&&y+b.y*zoom<height)
   return <>
     <main id="stage" ref={el} className="farview" data-zoom={camera.zoom}>
@@ -136,13 +137,14 @@ export function Far(){
             if(b.service)go({page:'groups',group_id:b.id,far:false})
             else go({page:'goal',goal_id:b.id,label:b.name,far:b.past,zoom:b.past?undefined:b.id})
           }}>
-          <span className="farlbl">{b.name}<small> · {b.n}</small></span>
+          <span className="farlbl" title={b.name}>{b.name}<small> · {b.n}</small></span>
           {lost&&<small className="far-fallback">运行 {b.a} · 已释放 {b.n-b.live}</small>}
         </button>)}
       </div>
       {lost&&<div className="gl-issue" role="status">WebGL 2 暂不可用，仍可查阅目标、群与事件记录。</div>}
     </main>
-    {hit&&<div id="hov" className="show" style={{left:30+x+(hit.x+hit.w/2)*zoom,top:76+y+hit.y*zoom}}>
+    {hit&&<div id="hov" className="show" style={{left:Math.min(innerWidth-170,Math.max(170,30+x+(hit.x+hit.w/2)*zoom)),
+      top:Math.max(150,76+y+hit.y*zoom)}}>
       <b>{hit.name}</b><small>{hit.n} 个群 · {hit.a?hit.a+' 个在运行':hit.state}</small></div>}
   </>
 }

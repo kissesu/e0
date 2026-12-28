@@ -111,17 +111,17 @@ function Past({data:d}:{data:VersionsData}){
         </details>}/>
     </Section>
     <Section title="真实调用记录" count={d.calls.length}>
-      <List rows={d.calls} filter={c=>c.kind==='ability'?'能力':'版本'} empty="暂无调用回执" render={c=>
+      <List rows={d.calls} filter={c=>c.kind==='ability'?'能力':'版本'} empty="还没有调用" render={c=>
         <div key={c.kind+c.id} className="row"><button className="grow" title={c.id} disabled={c.kind==='version'&&!c.event_id}
           onClick={()=>go(c.kind==='ability'?{page:'abilities',goal_id:l.goal_id,ability_id:c.id}:{page:'log',event_id:c.event_id})}>
-          <b>{short(c.id)} · {count(c.count)} 次</b><small>{c.groups} 个群 · {c.goals} 个目标{c.human_calls!=null&&' · 人类指定 '+c.human_calls+' 次'}</small>
+          <b>{short(c.id)} · {count(c.count)} 次</b><small>{c.groups} 个群 · {c.goals} 个目标{c.human_calls!=null&&' · 指定使用 '+c.human_calls+' 次'}</small>
         </button>{c.event_id&&<EventLink id={c.event_id}/>}</div>}/>
-      <p className="hint">只按宿主回执统计。只有发布或已读记录的，不算使用。</p>
+      <p className="hint">只统计实际调用，只发布或只读过的不算。</p>
     </Section>
     <Section title="对照结果"><Claims rows={[...(d.comparisons??[]),...(links??[]).map(link=>({...link,link}))]}
       empty={links?'暂无对照结果':'未知'}/></Section>
     <Section title="实际成果" count={total} id="delivery">
-      <div className="kv">{['e0 独立完成','与人类共同完成','人工接管','未知'].map(label=><div key={label} style={{display:'contents'}}>
+      <div className="kv">{['e0 独立完成','共同完成','人工接管','未知'].map(label=><div key={label} style={{display:'contents'}}>
         <span>{label}</span><span>{d.gains.filter(g=>(g.contribution||'未知')===label).length} 项</span></div>)}</div>
       <List rows={d.gains} filter={g=>g.contribution||'未知'} size={4} empty="暂无完成并通过复核的任务"
         render={g=><Row key={g.task_id} label={g.title} sub={g.task_id} badge={<Badge state={g.contribution||'未知'}/>}

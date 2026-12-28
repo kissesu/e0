@@ -299,7 +299,6 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
             crate::control::reopen(db, task, &a.member, field(args, "reason"))?;
             Ok(json!({"id":task}))
         }
-        "e0_policy_propose" => crate::approval::team_policy(db, root, args, &a.member),
         "e0_goal_assign" => {
             crate::goals::assign(db, &a.goal, member, &a.member)?;
             Ok(json!({"goal_id":a.goal,"coordinator":member}))

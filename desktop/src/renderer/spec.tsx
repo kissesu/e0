@@ -36,7 +36,7 @@ export function Spec({close}:{close:()=>void}) {
         <li>中文自然断行。长句用 <code>word-break: keep-all; overflow-wrap: anywhere</code>，不在词中间折断。</li></ul></div>
       <Part name="部件" text="对象就是入口。用卡片和贝塞尔连线，不用圆形"/>
       <div className="demo">
-        {(['xs','sm','','lg','xl'] as const).map(size=><Tile icon="spark" key={size} size={size}/>)}<Tile icon="spark" solid size="lg"/>
+        {(['xs','sm','','lg','xl'] as const).map(size=><Tile icon="hub" key={size} size={size}/>)}<Tile icon="hub" solid size="lg"/>
         {Object.entries({ok:'完成',ask:'待决定',wait:'等待',err:'被推翻',acc:'进行中',vio:'指纹',unk:'未知'}).map(([k,v])=>
           <span key={k} className={'chip '+k}>{v}</span>)}
         {[['决定',color.green],['纠正',color.red],['交接','#6f8fd8']].map(([k,c])=><span className="kd" style={vars({'--c':c})} key={k}>{k}</span>)}

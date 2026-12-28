@@ -1,7 +1,7 @@
 -- 按本次修复保留独立证据。同一类问题可以在以后再次立项。
 CREATE TABLE IF NOT EXISTS improvement_runs(
  id TEXT PRIMARY KEY, issue TEXT NOT NULL REFERENCES problems(id), stage TEXT NOT NULL,
- source_rev INTEGER NOT NULL, evaluation_rev INTEGER NOT NULL, goal_rev INTEGER NOT NULL,
+ source_rev INTEGER NOT NULL, goal_rev INTEGER NOT NULL,
  initial_manifest TEXT NOT NULL, initial_commit TEXT NOT NULL DEFAULT '',
  fix_group TEXT NOT NULL, fix_task TEXT NOT NULL, check_group TEXT NOT NULL DEFAULT '', check_task TEXT NOT NULL DEFAULT '',
  commit_id TEXT NOT NULL DEFAULT '', candidate TEXT NOT NULL DEFAULT '{}', proposal TEXT NOT NULL DEFAULT '',

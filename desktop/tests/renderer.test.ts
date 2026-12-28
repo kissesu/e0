@@ -197,7 +197,7 @@ async function conversation(page:Page) {
 
 test('空工作区与窄窗口使用真实画板尺寸，卡片、输入和跳转均可达', async t => {
   const {page}=await start(t)
-  assert.equal(await page.locator('#frame').evaluate(n=>n.getBoundingClientRect().width),1420)
+  assert.equal(await page.locator('#frame').evaluate(n=>n.getBoundingClientRect().width),1440)
   assert.equal(await page.locator('#card').evaluate(n=>n.getBoundingClientRect().width),404)
   assert.equal(await page.locator('#talk').evaluate(n=>n.getBoundingClientRect().width),560)
   assert.equal(await page.locator('#brand .wn').textContent(),'工作区')
@@ -250,7 +250,7 @@ test('消息重试沿用请求号，引用原任务、流式显示与定向停�
   assert.equal(calls.sends[2].task_id, 'job-2')
   await button(entry, '停止').click()
   const confirm=page.getByRole('dialog')
-  await confirm.getByText(/下游回合/).waitFor()
+  await confirm.getByText(/分出去的子任务/).waitFor()
   assert.equal(calls.controls.length,0)
   await button(confirm,'取消').click()
   await button(entry, '停止').click()
@@ -529,7 +529,7 @@ test('七个成员与群配置分开，编辑冲突保留草稿，思考档位�
   assert.equal(calls.saves[1].rev, 'rev-new')
   assert.equal(calls.saves[1].draft_id, 'draft-local')
   await button(page.locator('#panel'),'关闭').click()
-  await visit(page,'宿主、模型与思考深度')
+  await visit(page,'客户端、模型与思考深度')
   const dialog = page.getByRole('dialog')
   await dialog.getByText('选项说明 low').waitFor()
   const select = dialog.locator('[data-effort]')
@@ -600,7 +600,7 @@ test('切换宿主按原生模型读取档位，切回保留草稿，未披露�
       ] },
     ],
   }
-  await visit(page,'宿主、模型与思考深度')
+  await visit(page,'客户端、模型与思考深度')
   const dialog = page.getByRole('dialog')
   const model = dialog.locator('[data-model].on')
   const effort = dialog.locator('[data-effort].on')
@@ -636,16 +636,16 @@ test('未登录、客户端缺失和设置失效均保留原值，刷新后按�
     provider: 'claude', account: '未登录', available: false, models: [],
     error: '未找到 Claude Code',
   }
-  await visit(page,'宿主、模型与思考深度')
+  await visit(page,'客户端、模型与思考深度')
   const dialog = page.getByRole('dialog')
   const model = dialog.locator('[data-model].on')
   const effort = dialog.locator('[data-effort].on')
-  const refresh = button(dialog, '刷新模型目录')
+  const refresh = button(dialog, '重新读取模型列表')
   await dialog.getByText('未找到 Claude Code').waitFor()
   await dialog.getByText('未登录').waitFor()
   assert.ok(await button(dialog, '保存').isDisabled())
   assert.equal(await model.getAttribute('data-model'), 'saved')
-  assert.equal(await dialog.locator('.rq b').first().innerText(),'high')
+  assert.equal(await dialog.locator('.rq b').first().innerText(),'Claude · saved · 高（high）')
   calls.catalogue = {
     provider: 'claude', account: '已登录', available: true,
     models: [{ id: 'new', name: '新模型', efforts: levels }],
@@ -667,7 +667,7 @@ test('未登录、客户端缺失和设置失效均保留原值，刷新后按�
 
 test('编辑时收到其他窗口的模型变更，保留打开时的修订号与未保存的草稿', async t => {
   const { page, calls, event, state } = await start(t)
-  await visit(page,'宿主、模型与思考深度')
+  await visit(page,'客户端、模型与思考深度')
   const dialog = page.getByRole('dialog')
   await dialog.getByText('选项说明 low').waitFor()
   state.model = { provider: 'claude', model: 'changed', effort: 'high', rev: 3 }
@@ -799,7 +799,7 @@ test('建立目标后保留总对话中的起点、提议和答复，授权与�
   data.artifacts[0].conversation_id = ''
   const { page, calls } = await start(t, data)
   await conversation(page)
-  await button(page,'全部 6 条回执').waitFor()
+  await button(page,'全部 6 条记录').waitFor()
   assert.equal(await page.locator('#msg-first').getByText('执行中').count(), 1)
   await button(page.locator('#msg-ask'), '交付成果').click()
   await page.locator('#card').getByText('检测结果',{exact:true}).first().waitFor()
@@ -923,13 +923,12 @@ test('完整目标号、长名称和构建哈希保留全文，不挤压场景�
   await button(page, '全部目标').click()
   const row=page.locator('.goal-option')
   assert.equal(await row.locator('.mono').getAttribute('title'),p.build)
-  assert.equal(await row.locator('.chip').getAttribute('title'),p.id)
   assert.equal(await row.locator('small').first().getAttribute('title'),p.progress)
   assert.ok(await row.evaluate(n=>n.scrollWidth===n.clientWidth))
   assert.ok(await row.locator('.grow button b').evaluate(n=>getComputedStyle(n).whiteSpace==='normal'))
   await row.locator('.grow button').first().click()
   await page.locator('.goal-title').waitFor()
-  assert.equal(await page.locator('.goal-title').getAttribute('title'),p.id)
+  assert.match(await page.locator('.goal-title').getAttribute('title')??'',new RegExp(p.id))
   assert.equal(await page.locator('.goal-title').textContent(),p.name)
   for(const width of [1440,1024,720]){
     await page.setViewportSize({width,height:720})
@@ -1012,7 +1011,7 @@ test('F1 按目标打开 W2，追加引用只列所属目标，原总对话中�
   const dialog = page.getByRole('dialog')
   await dialog.getByText('另一份核对',{exact:true}).click()
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav',{ detail:{ goal_id:'goal-a' } })))
-  await page.locator('#threads .thr.on[title="goal-a"]').waitFor()
+  await page.locator('#threads .thr.on[data-goal="goal-a"]').waitFor()
   await button(page,'引用对象').click()
   await dialog.getByPlaceholder('搜索对象或 ID').fill('card-a')
   await dialog.getByText('检查哪一个？',{exact:true}).click()
@@ -1122,7 +1121,7 @@ test('已完成目标可查记录，归档任务和数百目标每次多显示�
   await page.getByPlaceholder('查找目标').fill('本机验证')
   await list.getByTitle(original.name).click()
   const panel=page.locator('#card')
-  await panel.getByText(/目标只读/).waitFor()
+  await panel.getByText(/成果和记录都已保留/).waitFor()
   assert.equal(await button(panel,'修改').count(),0)
   assert.equal(await button(panel,'暂停目标').count(),0)
   const tasks=panel.locator('#s-task')

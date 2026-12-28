@@ -44,7 +44,7 @@ export function ScopeEditor({ goal: selected, proposal, close }: {
     {hasGrant&&<>
       <Section title="额外可写目录">
         {grant.roots.map(path=><div key={path} className="dir"><Icon name="folder"/><span className="p" title={path}>{path}</span>
-          <button aria-label={'移除 '+path} className="ghost vis" onClick={()=>setGrant({...grant,roots:grant.roots.filter(r=>r!==path)})}>移除</button></div>)}
+          <button aria-label={'移除 '+path} className="ghost danger" onClick={()=>setGrant({...grant,roots:grant.roots.filter(r=>r!==path)})}>移除</button></div>)}
         {selected?.id!=='e0-self'&&<button className="btn" onClick={choose}><Icon name="plus" size={14}/>添加目录</button>}</Section>
       {choices.map(([field,label])=><div className="row" key={field}><Grow label={label}/>
         <Toggle label={label} on={grant[field]} change={()=>setGrant({...grant,[field]:!grant[field]})}/></div>)}
@@ -143,17 +143,17 @@ export function Goals() {
     <Head title="全部目标" sub={'共 '+view.goals.length+' 个 · 含预设目标'} icon="frame"
       extra={<button className="ghost vis" aria-label="开始一件事" onClick={()=>open('newGoal')}><Icon name="plus" size={18}/></button>}/>
     <div className="sec">
-      <List incremental rows={view.goals} filter={g=>goalStatus(g,view)} text={g=>[g.name,g.id,g.goal,g.progress].join(' ')}
+      <List incremental remember="goals" rows={view.goals} filter={g=>goalStatus(g,view)} text={g=>[g.name,g.id,g.goal,g.progress].join(' ')}
         always placeholder="查找目标" render={(g,i)=><div className="row goal-option" key={g.id}>
-          <Tile icon={g.id==='e0-self'?'refresh':'frame'} size="sm" c={goalColor(g.id,i)}/>
+          <Tile icon={g.id==='e0-self'?'e0':'frame'} size="sm" c={goalColor(g.id)}/>
           <div className="grow">
             <button onClick={()=>go('goal',g.id)} title={g.name}><b>{g.name}</b></button>
             <small title={g.progress||g.goal}>{g.progress||g.goal||when(g.updated_at)}</small>
-            <small><button className="lk" onClick={()=>window.e0.openMonitor({page:'groups',goal_id:g.id}).catch(report)}>
-              {g.group_count} 群 · {g.member_count} 人</button>
+            <small><button className="lk" title="在观测区查看群与成员" onClick={()=>window.e0.openMonitor({page:'groups',goal_id:g.id}).catch(report)}>
+              {g.group_count} 群 · {g.member_count} 人 <Icon name="ext" size={11}/></button>
               {g.build&&<> · 上次 <span className="mono" title={g.build}>{g.build}</span></>}</small>
           </div>
-          <button title={g.id} className={'chip '+tone(goalStatus(g,view))} onClick={()=>go('goal',g.id)}>{goalStatus(g,view)}</button>
+          <span className={'chip '+tone(goalStatus(g,view))}>{goalStatus(g,view)}</span>
         </div>}/>
     </div>
     {view.version&&<Section title="运行版本" id="versions" right={<button className="r" onClick={()=>go('build')}>换版详情</button>}>
@@ -231,7 +231,7 @@ export function GrantCard() {
       {current.roots.map(path=><div className="dir" key={path}><Icon name="folder" size={15}/>
         <span className="p" title={path}><b>附加目录</b> <span className="mono">{path}</span></span>
         <button className="ghost vis" disabled={locked} onClick={()=>choose(path)}>缩小</button>
-        <button className="ghost vis" disabled={locked} onClick={()=>run(()=>update({...current,roots:current.roots.filter(r=>r!==path)}))}>移除</button></div>)}
+        <button className="ghost danger" disabled={locked} onClick={()=>run(()=>update({...current,roots:current.roots.filter(r=>r!==path)}))}>移除</button></div>)}
       {error&&<div className="err" role="alert"><Icon name="warn" size={13}/><span>{error}</span></div>}
       {!preset&&<div className="acts"><button className="btn" disabled={locked} onClick={()=>choose()}><Icon name="plus" size={14}/>添加目录</button></div>}
     </Section>
@@ -290,11 +290,11 @@ export function GoalSettings() {
   const close=()=>modify(undefined)
   const source=view.approval?.policies.source.value.directory
   const current=view.goal_state
-  const c=goalColor(g.id,view.goals.indexOf(g))
+  const c=goalColor(g.id)
   return <>
-    <Head icon={self?'refresh':'frame'} c={c} title={<span title={g.id} className="goal-title">{g.name}</span>} sub={<> {self?'预设目标 · ':''}{status} · {groups.length} 个群 · 建立于 {stamp(g.created_at)}</>}/>
+    <Head icon={self?'e0':'frame'} c={c} title={<span title={g.name+' · '+g.id} className="goal-title">{g.name}</span>} sub={<> {self?'预设目标 · ':''}{status} · {groups.length} 个群 · 建立于 {stamp(g.created_at)}</>}/>
     {paused&&<div className="cons soft"><Icon name="pause"/><span>已暂停，不再派发新工作，在途工作在安全步骤收束，进度已保存。</span></div>}
-    {g.status==='已完成'&&<div className="cons soft"><Icon name="check"/><span>已完成，成果和记录保留，目标只读。</span></div>}
+    {g.status==='已完成'&&<div className="cons soft"><Icon name="check"/><span>已完成，成果和记录都已保留。</span></div>}
     {g.status==='已终止'&&<div className="cons soft"><Icon name="stop"/><span>已终止，后续调度已结束，资源恢复和重启都不会重开。成果和记录保留。</span></div>}
     {g.status==='等待资源'&&<div className="cons soft"><Icon name="clock"/><span>等待资源
       {g.waiting_since?' · 从 '+stamp(g.waiting_since)+' 起':''}{g.resume_at?' · 预计 '+stamp(g.resume_at)+' 恢复':''}</span></div>}
@@ -333,7 +333,7 @@ export function GoalSettings() {
     {self&&<Section title="自我改进">
       <Row icon="inbox" label="问题收集群" sub="分类、去重、排序，证据足够时立项" onClick={()=>go('signals')}/>
       <List rows={view.improvement?.runs??[]} empty={source?'还没有修复任务。':'未指定源码目录，先收集信号和立项。'}
-        filter={r=>stageName(r.stage)} render={r=><Row key={r.id} icon="refresh" c={color.violet} label={r.issue}
+        filter={r=>stageName(r.stage)} render={r=><Row key={r.id} icon="e0" c={color.violet} label={r.issue}
           sub={stageName(r.stage)+' · '+when(r.updated_at)} onClick={()=>go('run',g.id,r.id)}/>}/>
     </Section>}
     <TaskList/>
@@ -359,7 +359,7 @@ export function GoalSettings() {
         <Confirm className="ghost vis" question={'暂停「'+g.name+'」？'} accept="暂停" reason
           detail={'停止派发新工作，在途工作在安全步骤收束，进度保留。之后由'+profile.name+'恢复。'}
           action={reason=>control({id:g.id,rev:g.rev,action:'pause',reason})}>暂停目标</Confirm>}
-      <Confirm className="ghost vis" question={'终止「'+g.name+'」？'} accept="终止" reason
+      <Confirm className="ghost danger" question={'终止「'+g.name+'」？'} accept="终止" reason
         detail="中断全部在途和下游工作，之后不会重开。已有成果、未决状态和记录保留。"
         action={reason=>control({id:g.id,rev:g.rev,action:'terminate',reason})}>终止</Confirm>
     </div>}

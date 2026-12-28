@@ -307,3 +307,4 @@ button.cond { width:100%; text-align:left; }
 .research .mk.false{color:var(--err);background:#fff1ef}
 .research .mk.completed{color:var(--ok);background:#edf9f3}
 .research .mk small{color:var(--mute)}
+details.rpanel.start>summary{list-style:none;cursor:pointer}details.rpanel.start>summary h2{margin:0}details.rpanel.start>summary::-webkit-details-marker{display:none}details.rpanel.start[open]>summary h2{margin-bottom:10px}

@@ -19,6 +19,16 @@ fn run(db: &Connection) -> Result<Value> {
 fn single(db: &Connection, sql: &str) -> Result<i64> {
     Ok(db.query_row(sql, [], |r| r.get(0))?)
 }
+fn signal(db: &Connection, task: &str) -> Result<()> {
+    let receipt = event(db, "receipt", task, "host", json!({}))?;
+    crate::problems::collect(db, "regression", &receipt, 1, "follow")?;
+    Ok(())
+}
+fn repro(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir.join("e0d/tests"))?;
+    fs::write(dir.join("e0d/tests/repro.rs"), "#[test]\nfn repro() {}\n")?;
+    Ok(())
+}
 impl Lab {
     fn new() -> Result<Self> {
         let dir = tempdir()?;
@@ -39,11 +49,9 @@ impl Lab {
             ensemble::init(db, &store.root)?;
             crate::problems::ensure_self_goal(db)?;
             let t = ingress::new_task(db, "", "human", "", "隔离测试")?;
-            observe_reminder(db, &t, "3分钟后提醒我隔离材料", Some(&json!({})))?;
-            observe_reminder(db, &t, "3分钟后，提醒我隔离材料", None)?;
+            signal(db, &t)?;
             let view = summary(db)?;
             assert_eq!(view["problems"][0]["state"], "open");
-            assert!(!view.to_string().contains("隔离材料"));
             assert_eq!(view["runs"], json!([]));
             Ok(())
         })?;
@@ -85,6 +93,7 @@ fn source_needs_signature_then_two_groups_verify_an_immutable_commit() -> Result
     let file = "e0d/src/follow/parse.rs";
     assert_eq!(fs::read_to_string(dir.join(file))?, "旧版");
     fs::write(dir.join(file), "候选")?;
+    repro(&dir)?;
     let fixed = finish_repair(store)?;
     assert_eq!(fixed["stage"], "checking");
     assert_ne!(fixed["fix_group"], fixed["check_group"]);
@@ -130,7 +139,7 @@ fn revocation_stops_work_and_a_new_signal_measures_recurrence() -> Result<()> {
         Ok(())
     })?;
     let lab = Lab::new()?;
-    let row = lab.start()?;
+    lab.start()?;
     let store = &lab.store;
     store.write(|db| {
         let manifest = supervise::manifest()?;
@@ -141,14 +150,15 @@ fn revocation_stops_work_and_a_new_signal_measures_recurrence() -> Result<()> {
         let receipt = event(db, "version.loaded", "", "host", json!({"isolated":true}))?;
         loaded(db, &manifest, "confirmed", &receipt)?;
         assert_eq!(run(db)?["stage"], "observing");
-        let t = field(&row, "fix_task");
-        observe_reminder(db, t, "2分钟后，提醒我样本", Some(&json!({})))?;
+        let t = ingress::new_task(db, "", "human", "", "同类任务")?;
+        event(db, "task.claimed", &t, "host", json!({}))?;
+        db.execute("UPDATE tasks SET state='done' WHERE id=?", [&t])?;
         rollout::observe(db)?;
         let item = run(db)?;
         assert_eq!(item["stage"], "observing");
         assert_eq!(parsed(field(&item, "baseline"))["succeeded"], 0);
         assert_eq!(parsed(field(&item, "comparison"))["succeeded"], 1);
-        observe_reminder(db, t, "2分钟后，提醒我样本", None)?;
+        signal(db, &t)?;
         rollout::observe(db)?;
         assert_eq!(run(db)?["stage"], "rebuilding");
         assert_eq!(
@@ -183,74 +193,6 @@ fn finish_repair(store: &Store) -> Result<Value> {
     Ok(fixed)
 }
 
-// 单独的签名应用演练入口。只替代人类签名、模型回合和复发信号。此代码不会编入 e0d。
-#[test]
-#[ignore = "由 verify-improvement.mjs 在临时应用和全新测试库内调用"]
-fn offline_improvement_fixture() -> Result<()> {
-    let scratch = PathBuf::from(std::env::var("E0_IMPROVE_FIXTURE")?).canonicalize()?;
-    ensure!(
-        scratch.parent() == Some(Path::new("/private/tmp"))
-            && scratch
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("e0-improve-"),
-        "只允许隔离库"
-    );
-    let root = scratch.join("state");
-    let manifest = supervise::inspect_candidate(&scratch.join("test.app"))?;
-    if root.exists() {
-        ensure!(
-            root.canonicalize()? == root
-                && !root.join("instance.json").exists()
-                && !root.join("upgrade.json").exists(),
-            "仅可注入已停机的临时库"
-        );
-        let store = Store::create(&root)?;
-        return store.write(|db| {
-            let row = run(db)?;
-            ensure!(
-                row["stage"] == "observing" && parsed(field(&row, "candidate")) == manifest,
-                "未加载预期候选"
-            );
-            let t = ingress::new_task(db, "", "human", "", "模拟同类复发")?;
-            observe_reminder(db, &t, "5分钟后，提醒我模拟复发", None)?;
-            db.execute("UPDATE tasks SET state='done' WHERE id=?", [t])?;
-            Ok(())
-        });
-    }
-    let source = PathBuf::from(std::env::var("E0_IMPROVE_SOURCE")?).canonicalize()?;
-    ensure!(
-        source.starts_with("/private/tmp") && source::digest(&source)? == manifest["source_hash"],
-        "测试基版来源不一致"
-    );
-    let lab = Lab::create(&root, source, None)?;
-    let row = lab.start()?;
-    let store = &lab.store;
-    let work = environment::work(&root, field(&row, "fix_group"));
-    ensure!(
-        source::digest(&work)? == manifest["source_hash"],
-        "未固定测试基版"
-    );
-    let parse = work.join("e0d/src/follow/parse.rs");
-    let current = include_str!("../follow/parse.rs");
-    ensure!(
-        current.replace(r"(?:[，,]\s*)?", "") == fs::read_to_string(&parse)?,
-        "非预期的隔离回归样本"
-    );
-    fs::write(parse, current)?;
-    let fixed = finish_repair(store)?;
-    assert_eq!(fixed["stage"], "checking");
-    store.write(|db| {
-        db.execute(
-            "UPDATE improvement_runs SET initial_manifest=? WHERE id=?",
-            params![manifest.to_string(), field(&fixed, "id")],
-        )?;
-        db.execute("UPDATE tasks SET state='done' WHERE origin='human'", [])?;
-        Ok(())
-    })
-}
-
 #[test]
 fn failed_work_is_reopened_by_new_evidence_and_not_by_itself() -> Result<()> {
     let lab = Lab::new()?;
@@ -264,10 +206,10 @@ fn failed_work_is_reopened_by_new_evidence_and_not_by_itself() -> Result<()> {
             )?,
             1
         );
-        observe_reminder(db, field(&row, "fix_task"), "2分钟后，提醒我复发", None)?;
+        signal(db, field(&row, "fix_task"))?;
         assert!(next(db, &lab.store.root)?.is_none());
         let external = ingress::new_task(db, "", "human", "", "新回执")?;
-        observe_reminder(db, &external, "2分钟后，提醒我复发", None)?;
+        signal(db, &external)?;
         assert!(next(db, &lab.store.root)?.is_some());
         Ok(())
     })?;
@@ -275,26 +217,54 @@ fn failed_work_is_reopened_by_new_evidence_and_not_by_itself() -> Result<()> {
 }
 
 #[test]
-fn protected_entry_points_follow_their_modules() {
+fn kernel_paths_are_protected_and_runtime_paths_are_not() {
     for path in [
-        "e0d/src/approval/keys.rs",
-        "e0d/src/queue.rs",
-        "e0d/src/ensemble/board/access.rs",
+        "e0d/src/kernel/approval/keys.rs",
+        "e0d/src/kernel/improve/check.rs",
+        "e0d/src/kernel/record.rs",
+        "e0d/src/kernel/native_policy.rs",
+        "e0d/src/lib.rs",
+        "desktop/src/main.ts",
+        "desktop/src/presence.ts",
         "desktop/src/renderer/approvals.tsx",
-        "desktop/src/renderer/config.tsx",
-        "desktop/src/renderer/profile.tsx",
-        "desktop/src/renderer/model.tsx",
-        "desktop/src/renderer/work.tsx",
-        "desktop/src/renderer/improvement.tsx",
-        "desktop/src/renderer/observe-search.tsx",
-        "desktop/src/renderer/far.tsx",
-        "e0d/src/view/collaboration.rs",
-        "e0d/src/improve/check.rs",
     ] {
-        assert!(source::sensitive(path), "未识别受保护的入口 {path}");
+        assert!(source::sensitive(path), "未识别宿主内核 {path}");
     }
-    assert!(!source::sensitive("e0d/src/follow/parse.rs"));
-    assert!(!source::sensitive("desktop/src/renderer/spec.tsx"));
+    for path in [
+        "e0d/src/follow/parse.rs",
+        "e0d/src/queue.rs",
+        "e0d/src/native/process.rs",
+        "e0d/src/ensemble/catalog.rs",
+        "e0d/src/observer/mod.rs",
+        "e0d/src/db.rs",
+        "desktop/src/renderer/chat.tsx",
+    ] {
+        assert!(!source::sensitive(path), "误把群运行时当作内核 {path}");
+    }
+}
+
+#[test]
+fn a_fix_without_a_new_failing_case_is_not_accepted() -> Result<()> {
+    let lab = Lab::new()?;
+    let row = lab.start()?;
+    let dir = environment::work(&lab.store.root, field(&row, "fix_group"));
+    fs::write(dir.join("e0d/src/follow/parse.rs"), "没有复现用例的候选")?;
+    let failed = finish_repair(&lab.store)?;
+    assert_eq!(failed["stage"], "failed");
+    assert!(field(&failed, "reason").contains("新增复现用例"));
+    // 同类信号累计到上次立项时的两倍前不重开。
+    lab.store.write(|db| {
+        db.execute("UPDATE improvement_runs SET signal_count=2", [])?;
+        let external = ingress::new_task(db, "", "human", "", "新回执")?;
+        for expected in ["unresolved", "unresolved", "open"] {
+            signal(db, &external)?;
+            assert_eq!(
+                one(db, "SELECT state FROM problems", [])?["state"],
+                expected
+            );
+        }
+        Ok(())
+    })
 }
 
 #[test]

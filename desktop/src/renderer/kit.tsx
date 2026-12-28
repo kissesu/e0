@@ -18,11 +18,11 @@ export function Tile({ icon, c = color.blue, solid, size = '' }: {
 export function Grow({ label, sub, wrap }: { label:ReactNode; sub?: ReactNode; wrap?:boolean }) {
   return <span className={'grow' + (wrap ? ' wr' : '')}><b>{label}</b>{sub != null && <small>{sub}</small>}</span>
 }
-export function Row({ label, sub, icon, c, badge, onClick, wrap, title, selected }: {
-  label: ReactNode; sub?: ReactNode; icon?: IconName; c?: string; badge?: ReactNode
+export function Row({ label, sub, icon, lead, c, badge, onClick, wrap, title, selected }: {
+  label: ReactNode; sub?: ReactNode; icon?: IconName; lead?: ReactNode; c?: string; badge?: ReactNode
   onClick?: () => void; wrap?: boolean; title?: string; selected?: boolean
 }) {
-  const content = <>{icon && <Tile icon={icon} c={c} size="sm"/>}
+  const content = <>{lead ?? (icon && <Tile icon={icon} c={c} size="sm"/>)}
     <Grow label={label} sub={sub} wrap={wrap}/>{badge}</>
   const hint=title ?? (typeof label === 'string' ? label : undefined)
   return onClick ? <button className={'row'+(selected?' on':'')} onClick={onClick} title={hint}>{content}</button>
@@ -41,7 +41,7 @@ export function Section({title, count, right, children, id}: {
 }
 export function Check({ok,children}:{ok?:boolean;children:ReactNode}) {
   return <div className="row"><span className={ok===undefined?'unkn':ok?'yes':'no'}>
-    <Icon name={ok===undefined?'dot':ok?'check':'x'} size={ok?15:13}/></span><span className="grow">{children}</span></div>
+    <Icon name={ok===undefined?'dot':ok?'check':'minus'} size={ok?15:13}/></span><span className="grow">{children}</span></div>
 }
 export function Toggle({on,change,label,locked}:{on:boolean;change:()=>void;label:string;locked?:boolean}) {
   return <button className={'tog'+(on?' on':'')+(locked?' lock':'')} role="switch" aria-checked={on} aria-label={label}
@@ -52,7 +52,7 @@ export function Back({title,onClick}: {title:string;onClick:()=>void}) {
 }
 export function Brand({name,children}:{name:string;children?:ReactNode}) {
   useLayoutEffect(()=>{document.title='e0 Next · '+name},[name])
-  return <><div id="frame" className="glass"/><header id="brand"><Logo/><b>e0 <span>Next</span></b>
+  return <><div id="frame" className="glass"/><div id="drag" aria-hidden="true"/><header id="brand"><Logo/><b>e0 <span>Next</span></b>
     <span className="wn">{name}</span><nav id="crumb" aria-label="当前范围">{children}</nav></header></>
 }
 export function Command({open, label='搜索或前往'}:{open:()=>void;label?:string}) {
@@ -159,13 +159,17 @@ export function Pager({page,pages,set}:{page:number;pages:number;set:(p:number)=
   return <div className="pager"><button disabled={page<=0} onClick={()=>set(page-1)}>上一页</button>
     <span>{page+1} / {pages}</span><button disabled={page>=pages-1} onClick={()=>set(page+1)}>下一页</button></div>
 }
-export function List<T>({rows,render,text,filter,size=8,placeholder='查找',empty='暂无记录',always,focus,incremental}:{
+// remember 给定时，查找词、分类和展开量在离开后保留，从详情返回时原样恢复。
+const remembered=new Map<string,{query:string;kind:string;page:number}>()
+export function List<T>({rows,render,text,filter,size=8,placeholder='查找',empty='暂无记录',always,focus,incremental,remember}:{
   rows: T[];render:(t:T,i:number)=>ReactNode;text?:(t:T)=>string;filter?:(t:T)=>string
-  size?:number;placeholder?:string;empty?:string;always?:boolean;focus?:number;incremental?:boolean
+  size?:number;placeholder?:string;empty?:string;always?:boolean;focus?:number;incremental?:boolean;remember?:string
 }) {
-  const [query,search]=useState('')
-  const [kind,select]=useState('')
-  const [page,setPage]=useState(Math.floor((focus??0)/30))
+  const kept=remember?remembered.get(remember):undefined
+  const [query,search]=useState(kept?.query??'')
+  const [kind,select]=useState(kept?.kind??'')
+  const [page,setPage]=useState(kept?.page??Math.floor((focus??0)/30))
+  useEffect(()=>{if(remember)remembered.set(remember,{query,kind,page})},[remember,query,kind,page])
   const matches=query.trim().toLowerCase()
   const list=matches?rows.filter(x=>(text?text(x):JSON.stringify(x)).toLowerCase().includes(matches)):rows
   const categories=filter?[...new Set(list.map(filter).filter(Boolean))]:[]

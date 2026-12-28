@@ -1,4 +1,4 @@
-use super::{Request, home};
+use crate::native::{Request, home};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) struct Policy {
+pub(crate) struct Policy {
     pub id: String,
     pub cwd: PathBuf,
     pub roots: Vec<PathBuf>,

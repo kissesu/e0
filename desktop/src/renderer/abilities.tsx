@@ -65,7 +65,7 @@ function evidence(ability: Ability, groups: UsageGroup[], effects: AbilityStep[]
     const call = group.calls[0]
     rows.push({ group_id:group.group, title:groupName(group.group) + ' 使用过 ' + short(ability.id),
       status:call ? '有据' : '未知', event_id:(call ?? group.events[0]).event_id,
-      text:call ? '调用回执' + (call.version ? ' · 经 ' + call.version : '') : '只有已读记录，没有调用回执' })
+      text:call ? '已调用' + (call.version ? ' · 经 ' + call.version : '') : '只读过，还没有调用' })
   }
   if (links) rows.push(...links.map(link => ({ ...link, link })))
   if (!effects.length && links && !links.length) rows.push({ title:'改善了新问题上的表现', status:'未知', text:'暂无对照实验' })
@@ -120,11 +120,11 @@ function Series({a,versions}:{a:Ability;versions:Ability[]}){
       sub={<>{source?.group_id&&<button className="lk" onClick={()=>go({page:'groups',group_id:source.group_id,goal_id:source.goal_id})}>
         {titleOf(network,source.group_id)}</button>}{source?.kind==='build'?' 创建 · ':registration?' 登记 · ':''}{a.task_id?<TaskLink goal={a.goal_id} id={a.task_id}>来自 {short(a.task_id)}</TaskLink>:<span>{a.status}</span>}</>} extra={past&&a.task_id?<Badge state={a.status}/>:undefined}/>
     <Section title="四种状态"><div className="steps4">
-      {([['已接入',joined,joined?(past?'曾为默认 · ':'能力目录 · ')+time(joined.at):'未知'],['已调用',calls[0],calls.length?calls.length+' 次回执':'未观察'],
+      {([['已接入',joined,joined?(past?'曾为默认 · ':'能力目录 · ')+time(joined.at):'未知'],['已调用',calls[0],calls.length?calls.length+' 次':'还没有'],
         ['自主复用',independent,independent?time(independent.at):'未知'],['效果有据',proved,proved?proved.status:'未知']] as const).map(([title,e,value])=>
         <div key={title} className={e?'on':'unk'}><b>{title}</b>{e?<button onClick={()=>show(e)}>{value}</button>:value}</div>)}
-    </div><div className="cons soft"><Icon name="dot" size={12}/>
-      <span>{a.human_calls?('人类指定 '+a.human_calls+' 次。'):''}{!independent?'没有证据表明成员自主选用。':''}调用回执本身不能证明改善了结果。</span></div></Section>
+    </div>{(!!a.human_calls||!independent)&&<div className="cons soft"><Icon name="dot" size={12}/>
+      <span>{a.human_calls?('指定使用 '+a.human_calls+' 次。'):''}{!independent?'没有证据表明成员自主选用。':''}</span></div>}</Section>
     <Section title="版本"><List rows={versions} filter={v=>v.status} render={v=>
       <Row key={v.id} label={v.name} title={v.id} sub={short(v.id)+' · '+(v.summary||v.status)} badge={<Badge state={v.status}/>}
         onClick={v===a?undefined:()=>go({page:'abilities',ability_id:v.id,goal_id:v.goal_id})}/>}/></Section>
@@ -146,7 +146,7 @@ function Series({a,versions}:{a:Ability;versions:Ability[]}){
         <EventLink id={gap.event_id}>{stamp(gap.at)}</EventLink>}</p>}
       <p>调用 {summary}</p>
       <List rows={groups} empty="暂无使用记录" render={g=><Row key={g.group} icon={g.calls.length?'code':'eye'} label={titleOf(network,g.group)}
-        title={g.group} sub={g.calls.length?g.calls.length+' 条调用回执':'仅读取'}
+        title={g.group} sub={g.calls.length?'调用 '+g.calls.length+' 次':'只读过'}
         onClick={()=>go({page:'log',event_id:(g.calls[0]??g.events[0]).event_id})}/>}/>
     </Section>
     <Section title="全部记录" count={events.length} id="ability-events">

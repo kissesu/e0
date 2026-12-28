@@ -18,19 +18,7 @@ const CODES: &[&str] = &[
     "regression",
 ];
 const STEPS: &[&str] = &[
-    "command",
-    "file",
-    "tool",
-    "turn",
-    "reply",
-    "usage",
-    "follow",
-    "upgrade",
-    "delivery",
-    "reminder.comma",
-    "reminder.interval",
-    "reminder.repeat",
-    "reminder.daily",
+    "command", "file", "tool", "turn", "reply", "usage", "follow", "upgrade", "delivery",
 ];
 
 pub(crate) fn schema() -> Value {
@@ -43,23 +31,13 @@ pub(crate) fn rejection(input: &Value) -> &'static str {
     let Some(fields) = input.as_object() else {
         return "invalid_format";
     };
-    if fields.keys().any(|key| {
-        matches!(
-            key.as_str(),
-            "raw"
-                | "content"
-                | "material"
-                | "original"
-                | "raw_material"
-                | "attachment"
-                | "message"
-                | "text"
-        )
-    }) {
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "code" | "receipt" | "metric" | "reproduce"))
+    {
         return "raw_material";
     }
-    if fields.len() != 4
-        || !CODES.contains(&field(input, "code"))
+    if !CODES.contains(&field(input, "code"))
         || !STEPS.contains(&field(input, "reproduce"))
         || !(1..=1_000_000_000).contains(&input["metric"].as_i64().unwrap_or_default())
         || field(input, "receipt").is_empty()
@@ -145,8 +123,20 @@ pub(crate) fn collect(
         "SELECT id,frequency,priority,state FROM problems WHERE cluster=?",
         [&cluster],
     )?;
-    let ready = severity >= 3 || issue["frequency"].as_i64().unwrap_or_default() >= 2;
-    let open = ready
+    let frequency = issue["frequency"].as_i64().unwrap_or_default();
+    // 慢和用量只进观测统计。它们没有可复现的失败，不派修复群。
+    let fixable = !matches!(code, "slow_response" | "usage_spike");
+    // 修复没能通过验证时，同类信号累计到上次立项时的两倍才重新立项。
+    let retry = field(&issue, "state") != "unresolved"
+        || frequency
+            >= 2 * db.query_row(
+                "SELECT coalesce(max(signal_count),0) FROM improvement_runs WHERE issue=?",
+                [field(&issue, "id")],
+                |r| r.get::<_, i64>(0),
+            )?;
+    let open = fixable
+        && retry
+        && (severity >= 3 || frequency >= 2)
         && matches!(
             field(&issue, "state"),
             "collecting" | "unresolved" | "reverted" | "superseded"

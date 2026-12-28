@@ -101,10 +101,10 @@ function Editor({ id, name, edits, update }: {
       <div className="secc"><h4>配置原文</h4><textarea spellCheck={false} aria-label="配置内容"
         readOnly={locked} value={edit.text} onChange={e=>change(e.target.value)}/></div>}
     <Feedback error={loadError||error||(edit.conflict?'':current.error)}/>
-    <div className="cbar"><Icon name="refresh" size={14}/><span>{changed?'有未保存的修改':'没有修改'}</span>
-      <span className="sp"/><span>保存后下一项工作生效 · 每个成员只读到本群配置和本人的成员配置</span>
+    <div className="cbar">{changed&&<i className="dirty" aria-hidden="true"/>}<span>{changed?'有未保存的修改':'没有修改'}</span>
+      <span className="sp"/><span>保存后从下一项工作开始生效</span>
       <button className="ghost vis" disabled={locked} onClick={()=>change(current.default_text)}>恢复默认</button>
-      <button className="ghost vis" disabled={locked||!changed} onClick={discard}>放弃修改</button>
+      <button className="ghost danger" disabled={locked||!changed} onClick={discard}>放弃修改</button>
       <button className="btn solid" disabled={locked||!changed||!edit.text.trim()||!!edit.conflict} onClick={()=>save(edit.text)}>保存</button></div>
   </>
 }
@@ -129,7 +129,7 @@ export function ConfigPanel({start='',close}:{start?:string;close:()=>void}) {
   const [id,select]=useState(start)
   const [edits,setEdits]=useState(new Map<string,Edit>())
   const [error,setError]=useState('')
-  const files=[{id:'',name:'核心群',icon:'spark' as const},...view.members.map(m=>({
+  const files=[{id:'',name:'核心群',icon:'hub' as const},...view.members.map(m=>({
     id:m.id,name:roles[m.role]+' '+m.id,icon:roleIcon[m.role]}))]
   const member=view.members.find(m=>m.id===id)
   const name=member?(member.target?roles[view.members.find(m=>m.id===member.target)?.role??'co']+'的':'')+

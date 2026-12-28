@@ -47,6 +47,7 @@ function lab(t:TestContext){
   for(const input of inputs)writeFileSync(join(workspace,input.path),input.text)
   const db=new DatabaseSync(join(root,'e0.sqlite'))
   t.after(()=>{if(db.isOpen)db.close();rmSync(temp,{recursive:true,force:true})})
+  db.exec(readFileSync('../e0d/src/kernel/record.sql','utf8'))
   db.exec(readFileSync('../e0d/src/schema.sql','utf8'))
   db.exec('CREATE TABLE ability_calls(id TEXT,ability_id TEXT,selection TEXT,receipt TEXT,attempt_id TEXT,task_id TEXT,member_id TEXT,group_id TEXT,command TEXT,state TEXT)')
   let order=0,previous='',attempt='',member='human'

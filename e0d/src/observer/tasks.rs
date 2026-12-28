@@ -230,11 +230,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
         && let Some(t) = list.first()
     {
         evidence(db, t, &mut out)?;
-        if db.query_row(
-            "SELECT json_extract(body,'$.details') FROM host.approval_policy WHERE kind='monitor'",
-            [],
-            |r| r.get::<_, bool>(0),
-        )? {
+        {
             let extra = one(
                 db,
                 "SELECT worktree,progress FROM host.tasks WHERE id=?",

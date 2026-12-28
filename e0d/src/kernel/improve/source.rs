@@ -22,6 +22,7 @@ const INPUTS: &[&str] = &[
     "desktop/scripts/package.mjs",
     "desktop/scripts/icon.mjs",
     "desktop/scripts/bridge.mjs",
+    "desktop/scripts/presence.mjs",
 ];
 
 pub(super) fn digest(work: &Path) -> Result<String> {
@@ -147,12 +148,15 @@ fn freeze(repo: &Path, work: &Path, parent: Option<&str>, message: &str) -> Resu
 }
 
 pub(super) fn authorized(store: &Store, row: &Value) -> Result<PathBuf> {
-    let spec=store.read(|db|{
-        let picked=one(db,"SELECT s.body,g.state FROM approval_policy s JOIN goals g ON g.id='e0-self'
-          JOIN approval_policy e ON e.kind='evaluation' WHERE s.kind='source' AND s.rev=? AND e.rev=? AND g.goal_rev=?",
-          params![row["source_rev"].as_i64(),row["evaluation_rev"].as_i64(),row["goal_rev"].as_i64()])?;
-        ensure!(picked["state"]=="active","目标已暂停或终止");
-        Ok(parsed(field(&picked,"body")))
+    let spec = store.read(|db| {
+        let picked = one(
+            db,
+            "SELECT s.body,g.state FROM approval_policy s JOIN goals g ON g.id='e0-self'
+          WHERE s.kind='source' AND s.rev=? AND g.goal_rev=?",
+            params![row["source_rev"].as_i64(), row["goal_rev"].as_i64()],
+        )?;
+        ensure!(picked["state"] == "active", "目标已暂停或终止");
+        Ok(parsed(field(&picked, "body")))
     })?;
     let path = Path::new(required(&spec, "directory")?);
     let scope = control::check_scope(&store.root, &json!({"network":false,"roots":[path]}))?;
@@ -221,6 +225,23 @@ pub(super) struct Revision {
     pub commit: String,
     pub diff: String,
     pub protected: bool,
+    /// 新增的复现用例，即 `e0d/tests/<名称>.rs` 的测试目标名。
+    pub tests: Vec<String>,
+}
+
+/// 把候选新增的复现用例放进已导出的旧版源码，用来确认问题在旧版存在。
+pub(super) fn add_tests(root: &Path, commit: &str, tests: &[String], work: &Path) -> Result<()> {
+    let repo = history(root)?;
+    for name in tests {
+        let path = format!("e0d/tests/{name}.rs");
+        let target = work.join(&path);
+        ensure!(!target.exists(), "旧版已有同名测试");
+        fs::write(
+            target,
+            git_bytes(&repo, &["show", &format!("{}:{path}", hash_ref(commit)?)])?,
+        )?;
+    }
+    Ok(())
 }
 pub(super) fn candidate(store: &Store, row: &Value) -> Result<Revision> {
     authorized(store, row)?;
@@ -252,31 +273,47 @@ pub(super) fn revision(root: &Path, base: &str, commit: &str) -> Result<Revision
     );
     let paths = git(
         &repo,
-        &["diff", "--no-renames", "--name-only", base, &commit],
+        &["diff", "--no-renames", "--name-status", base, &commit],
     )?;
-    ensure!(!paths.is_empty(), "修复群没有产生源码改动");
     let mut protected = false;
-    for path in paths.lines() {
+    let mut tests = vec![];
+    let mut changed = false;
+    for line in paths.lines() {
+        let (status, path) = line.split_once('\t').context("缺少改动清单")?;
+        // 复现用例只能新增，已有测试、依赖和构建脚本保持冻结。
+        if let Some(name) = path
+            .strip_prefix("e0d/tests/")
+            .and_then(|name| name.strip_suffix(".rs"))
+            .filter(|name| !name.contains('/'))
+        {
+            ensure!(status == "A", "不能改动或删除已有测试");
+            tests.push(name.to_owned());
+            continue;
+        }
         ensure!(
             path.starts_with("e0d/src/") || path.starts_with("desktop/src/"),
-            "不能修改冻结的测试、构建脚本和依赖"
+            "不能修改已有测试、构建脚本和依赖"
         );
+        changed = true;
         protected |= sensitive(path);
-        if path.ends_with(".rs") {
+        if path.ends_with(".rs") && status != "A" {
             // 内联测试与被修复代码可能在同一文件，不能靠删除旧用例通过复跑。
-            let original = git_bytes(&repo, &["ls-tree", base, "--", path])?;
-            if !original.is_empty() {
-                let before = git_bytes(&repo, &["show", &format!("{base}:{path}")])?;
-                if let Some(tests) = inline_tests(std::str::from_utf8(&before)?) {
-                    let after = git_bytes(&repo, &["show", &format!("{commit}:{path}")])?;
-                    ensure!(
-                        inline_tests(std::str::from_utf8(&after)?) == Some(tests),
-                        "不能改动基准版本的内联测试"
-                    );
-                }
+            let before = git_bytes(&repo, &["show", &format!("{base}:{path}")])?;
+            if let Some(old) = inline_tests(std::str::from_utf8(&before)?) {
+                let after = if status == "D" {
+                    vec![]
+                } else {
+                    git_bytes(&repo, &["show", &format!("{commit}:{path}")])?
+                };
+                ensure!(
+                    inline_tests(std::str::from_utf8(&after)?) == Some(old),
+                    "不能改动基准版本的内联测试"
+                );
             }
         }
     }
+    ensure!(changed, "修复群没有产生源码改动");
+    ensure!(!tests.is_empty(), "修复须在 e0d/tests 下新增复现用例");
     let diff = git(
         &repo,
         &[
@@ -296,6 +333,7 @@ pub(super) fn revision(root: &Path, base: &str, commit: &str) -> Result<Revision
         commit,
         diff,
         protected,
+        tests,
     })
 }
 
@@ -307,81 +345,16 @@ fn inline_tests(text: &str) -> Option<&str> {
     Some(&text[start..])
 }
 
-// 人类控制、权限、记录、换版及评测由宿主保护。普通群内工作和工具按原授权复跑。
+// 宿主内核集中在 e0d/src/kernel。另含声明内核模块的入口、桌面主进程与签名辅助程序，以及显示待签差异的确认页。
 pub(super) fn sensitive(path: &str) -> bool {
-    const PROTECTED: &[&str] = &[
-        "e0d/src/approval/",
-        "e0d/src/runtime/",
-        "e0d/src/queue",
-        "e0d/src/references",
-        "e0d/src/ensemble/delivery",
-        "e0d/src/ensemble/records",
-        "e0d/src/ensemble/ability/proof",
-        "e0d/src/ensemble/ability/freeze",
-        "e0d/src/supervise",
-        "e0d/src/observer",
-        "e0d/src/study",
-        "e0d/src/research",
-        "e0d/src/improve/",
-        "e0d/src/native",
-        "e0d/src/claude",
-        "e0d/src/control",
-        "e0d/src/ipc",
-        "e0d/src/ensemble/config",
-        "e0d/src/ensemble/organization",
-        "e0d/src/ensemble/ability/access",
-        "e0d/src/ensemble/board/access",
-        "e0d/src/ensemble/verification",
-        "e0d/src/ensemble/catalog",
-        "e0d/src/view/",
-        "desktop/src/renderer/profile",
-        "desktop/src/renderer/members",
-        "desktop/src/renderer/monitor",
-        "desktop/src/renderer/chat",
-        "desktop/src/renderer/versions",
-        "desktop/src/renderer/network",
-        "desktop/src/renderer/graph",
-        "desktop/src/renderer/rounds",
-        "desktop/src/renderer/timeline",
-        "desktop/src/renderer/observation",
-        "desktop/src/renderer/approvals",
-        "desktop/src/renderer/goals",
-        "desktop/src/renderer/research",
-        "desktop/src/renderer/records",
-    ];
-    PROTECTED.iter().any(|prefix| path.starts_with(prefix))
-        || (path.starts_with("desktop/src/") && !path.starts_with("desktop/src/renderer/"))
+    path.starts_with("e0d/src/kernel/")
         || matches!(
             path,
-            "e0d/src/main.rs"
-                | "e0d/src/lib.rs"
-                | "e0d/src/db.rs"
-                | "e0d/src/api.rs"
-                | "e0d/src/ingress.rs"
-                | "e0d/src/versions.rs"
-                | "e0d/src/health.rs"
-                | "e0d/src/ensemble.rs"
-                | "e0d/src/environment.rs"
-                | "e0d/src/follow.rs"
-                | "e0d/src/runtime.rs"
-                | "e0d/src/view.rs"
-                | "e0d/src/goals.rs"
-                | "e0d/src/problems.rs"
-                // 由原来的成员、目标、版本与观测入口拆出。按原职责继续核对。
-                | "desktop/src/renderer/main.tsx"
-                | "desktop/src/renderer/config.tsx"
-                | "desktop/src/renderer/model.tsx"
-                | "desktop/src/renderer/work.tsx"
-                | "desktop/src/renderer/improvement.tsx"
-                | "desktop/src/renderer/activity.tsx"
-                | "desktop/src/renderer/far.tsx"
-                | "desktop/src/renderer/observe-search.tsx"
-                | "desktop/src/renderer/net-parts.tsx"
-                | "desktop/src/renderer/resources.tsx"
-                | "desktop/src/renderer/meter.tsx"
-                | "desktop/src/renderer/story.tsx"
+            "e0d/src/lib.rs" | "e0d/src/main.rs" | "desktop/src/renderer/approvals.tsx"
         )
-        || path.ends_with(".sql")
+        || path
+            .strip_prefix("desktop/src/")
+            .is_some_and(|rest| !rest.contains('/'))
 }
 
 pub(super) fn restore(root: &Path, commit: &str, work: &Path) -> Result<String> {

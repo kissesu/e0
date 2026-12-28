@@ -3,7 +3,7 @@ import { Icon } from './icons'
 import { stamp } from './common'
 import type {MonitorResult} from '../monitor-api'
 import { Palette,type Destination } from './palette'
-import { eventTitle,goalName,groupName,isPast,logFor,short,symbol,useObserver,useQuery,type Location } from './observation'
+import { eventTitle,goalName,groupName,isPast,isReleased,logFor,short,symbol,useObserver,useQuery,type Location } from './observation'
 import { color } from './kit'
 import { look } from './net-parts'
 
@@ -37,16 +37,17 @@ export function ObserveSearch(){
   const abilities=useQuery({kind:'abilities'})
   const rows:Destination[]=[]
   const jump=(next:Location)=>()=>go(next)
-  for(const [i,g] of n.groups.entries()){
-    const [icon,c]=look(g,i)
-    rows.push({section:'对象',title:g.name,hint:g.kind==='service'?'服务群':g.id==='core'?'成员与会话':goalName(n,g.goal_id),
+  // 已释放的群排在后面，避免淹没正在工作的群。
+  for(const g of [...n.groups].sort((a,b)=>Number(isReleased(a))-Number(isReleased(b)))){
+    const [icon,c]=look(g)
+    rows.push({section:'对象',title:g.name,hint:(isReleased(g)?'已释放 · ':'')+(g.kind==='service'?'服务群':g.id==='core'?'成员与会话':goalName(n,g.goal_id)),
       icon,c,id:g.id,keywords:'群 成员 会话 体检 '+g.status,run:jump({page:'groups',goal_id:g.goal_id||undefined,group_id:g.id,label:g.name,far:false})})
   }
-  for(const g of n.goals)rows.push({section:'对象',id:g.id,title:g.name,hint:'目标 · '+g.status,icon:g.id==='e0-self'?'refresh':'frame',
+  for(const g of n.goals)rows.push({section:'对象',id:g.id,title:g.name,hint:'目标 · '+g.status,icon:g.id==='e0-self'?'e0':'frame',
     keywords:'目标 放大',run:jump({page:'goal',goal_id:g.id,label:g.name,far:isPast(g),zoom:isPast(g)?undefined:g.id})})
   for(const g of n.goals)rows.push({section:'消息板',id:g.id,title:'消息板 · '+g.name,icon:'board',c:'#e39a2d',
-    keywords:'帖子 接手 读取回执 调用回执',run:jump({page:'board',goal_id:g.id,panel:true})})
-  for(const e of hits.rows)rows.push({section:e.post_id?'帖子':'群间消息',title:e.text||e.id,id:e.id,icon:e.post_id?'board':'link',
+    keywords:'帖子 接手 读过 调用',run:jump({page:'board',goal_id:g.id,panel:true})})
+  for(const e of hits.rows)rows.push({section:e.post_id?'帖子':'群间消息',title:e.text||e.id,id:e.id,icon:e.post_id?'board':'swap',
     hint:groupName(n,e.group_id)+' · '+stamp(e.at),keywords:term,
     run:jump(e.post_id?{page:'board',goal_id:e.goal_id,post_id:e.post_id,panel:true}:
       e.source&&e.target?{page:'edge',goal_id:e.goal_id,source:e.source,target:e.target,message_id:e.message_id,event_id:e.id}:

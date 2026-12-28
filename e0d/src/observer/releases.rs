@@ -106,11 +106,6 @@ pub(super) fn outputs(db: &Connection, input: &Value) -> Result<Value> {
         ORDER BY a.created_at DESC,a.rowid DESC",params![goal,optional(input,"task_id")])?;
     let mut uses = Vec::new();
     if let Some(id) = selected
-        && db.query_row(
-            "SELECT json_extract(body,'$.details') FROM host.approval_policy WHERE kind='monitor'",
-            [],
-            |r| r.get::<_, bool>(0),
-        )?
         && let Some(a) = list.iter_mut().find(|a| a["id"] == id)
     {
         a["trace"] = crate::view::artifact_trace(db, field(a, "task_id"), id)?.into();

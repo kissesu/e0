@@ -1,7 +1,8 @@
 import type { NetGroup,NetGoal } from '../monitor-api'
 import { Icon } from './icons'
 import { color,Head,List,Row,Section,Tile,vars } from './kit'
-import { Face,hosts } from './profile'
+import { Face } from './profile'
+import { clientName } from './marks'
 import { effortLabel } from './canvas'
 import { isPast,isReleased,short,useObserver,useQuery,type Location } from './observation'
 import { board,boardId,BoardRow,columns,edgeId,goalHue,iconOf,LinkRow,look,roleOf,stateOf,TaskRow } from './net-parts'
@@ -11,15 +12,15 @@ import { Integrity } from './timeline'
 import { Outcomes } from './versions'
 
 function Core({group}:{group:NetGroup}){
-  const {go,survey,network}=useObserver()
+  const {go,survey,network,profile}=useObserver()
   const roster=(group.members??[]).filter(m=>m.status!=='已停用')
   const active=roster.filter(m=>m.status==='工作中').length
   const owners=roster.filter(m=>m.role==='co')
   const model=survey?.stats
   return <>
-    <div className="nh" title={group.task_count+' 项任务'}><Tile icon="spark" solid/><div className="tt">
+    <div className="nh" title={group.task_count+' 项任务'}><Tile icon="hub" solid/><div className="tt">
       <div className="tl"><b>核心群</b><span className={'st '+(group.status==='未知'?'wait':'live')}>{group.status==='未知'?'未知':active?active+' 人在工作':'待命'}</span></div>
-      <small>唯一与人类直接沟通 · {group.member_count} 名成员{model?' · '+model.session_count+' 个会话':''}</small>
+      <small>唯一与{profile.name}直接沟通 · {group.member_count} 名成员{model?' · '+model.session_count+' 个会话':''}</small>
     </div></div>
     <div className="roster">{roster.slice(0,12).map(m=><button key={m.id} className={'mt '+(group.status==='未知'?'wt':m.status==='工作中'?'on':m.status==='已暂停'?'wt':'')}
       data-hint={group.status==='未知'?'所选时段的状态未知':m.status} data-label={roleOf(m.role)+' '+m.id}
@@ -28,18 +29,18 @@ function Core({group}:{group:NetGroup}){
       {roster.length>12&&<span className="mt">+{roster.length-12}</span>}</div>
     <div className="cline"><Icon name="route" size={13}/>
       <span>{owners.length===1?'协调者 '+owners[0].id:owners.length+' 名协调者'} 分管 {network.goals.filter(g=>!isPast(g)).length} 个目标</span>
-      {model&&<><span>·</span><span>{hosts[model.provider]} · {model.model||'自动选型'} · {effortLabel(model.effort)}</span></>}
+      {model&&<><span>·</span><span>{clientName(model.provider)} · {model.model||'自动选型'} · {effortLabel(model.effort)}</span></>}
     </div>
   </>
 }
 function WorkNode({group:g,index}:{group:NetGroup;index:number}){
   const {go,survey}=useObserver()
-  const [icon,c]=look(g,index)
+  const [icon,c]=look(g)
   const pct=g.task_count&&g.done!=null?Math.round(g.done*100/g.task_count):null
   const active=g.status==='协作中',service=g.kind==='service',past=isReleased(g)
-  const sub=service?'不属于任何目标 · 只收窄信号':g.task_count?'已完成 '+(g.done??'未知')+' / '+g.task_count+' 项任务':'暂无任务'
+  const sub=service?'汇总各处的问题，不读取目标资料':g.task_count?'已完成 '+(g.done??'未知')+' / '+g.task_count+' 项任务':'暂无任务'
   return <>
-    <div className="nh"><Tile icon={icon} c={c}/><div className="tt"><div className="tl"><b>{g.name}</b>
+    <div className="nh"><Tile icon={icon} c={c}/><div className="tt"><div className="tl"><b title={g.name}>{g.name}</b>
       <span className={'st'+(active?'':' wait')}>{service?'服务群':active&&pct!=null?pct+'%':stateOf(g)}</span></div><small>{sub}</small></div></div>
     {service?<div className="nf">{survey?<><span>今日 {survey.stats.today} 条信号</span><span>·</span>
       <span>立项 {survey.stats.opened}</span><span>·</span><span>拒收 {survey.stats.rejected}</span></>:'正在读取'}</div>:
@@ -83,7 +84,7 @@ export function NetworkPage(){
   const far=(id?:string)=>go({page:id?'goal':'network',goal_id:id,far:true})
   const addGroup=(g:NetGroup,x:number,y:number,w:number,i:number)=>{
     const show=()=>go({page:'groups',group_id:g.id,goal_id:g.goal_id||undefined,label:g.name})
-    nodes.push({id:g.id,cls:'grp'+(isReleased(g)?' past':''),x,y,w,c:look(g,i)[1],name:g.name,hint:stateOf(g),pick:show,
+    nodes.push({id:g.id,cls:'grp'+(isReleased(g)?' past':''),x,y,w,c:look(g)[1],name:g.name,hint:stateOf(g),pick:show,
       zoom:g.goal_id?()=>go({page:'groups',group_id:g.id,goal_id:g.goal_id,zoom:g.goal_id}):undefined,
       content:<WorkNode group={g} index={i}/>})
   }
@@ -99,7 +100,7 @@ export function NetworkPage(){
     const items=tasks(g),current=items.filter(g=>!isReleased(g)),past=items.filter(isReleased)
     const show=()=>go({page:'goal',goal_id:g.id,label:g.name})
     const zoom=()=>go({page:'goal',goal_id:g.id,zoom:g.id,label:g.name,far:false})
-    const c=goalHue(g,bottom.indexOf(g)<0?1:bottom.indexOf(g))
+    const c=goalHue(g)
     const chosen=current.slice(0,8)
     if(past.length===1&&(!small||!current.length))chosen.push(past[0])
     const focused=items.filter(t=>t.id===l.group_id||t.id===l.source||t.id===l.target)
@@ -118,7 +119,7 @@ export function NetworkPage(){
     const bh=Math.max(!small&&!full?rowHeight:0,board(n,g.id).posts?(boardW===204?186:126):74)
     const h=Math.max(small?262:404,boardY-y+bh+(overflow.length?74:0))
     frames.push({id:g.id,x,y,w,h,c,cls:g.id==='e0-self'?'preset':'',name:g.name,pick:show,zoom,
-      content:<><Tile size="sm" icon={g.id==='e0-self'?'refresh':'frame'} c={c}/><b>{g.name}</b>
+      content:<><Tile size="sm" icon={g.id==='e0-self'?'e0':'frame'} c={c}/><b title={g.name}>{g.name}</b>
         <small>{g.id==='e0-self'?'预设目标 · ':''}{g.status}{g.goal_rev?' · v'+g.goal_rev:''}</small></>})
     for(const [i,t] of chosen.entries())addGroup(t,x+20+i%cols*(w-244),y+(small?36:56)+Math.floor(i/cols)*rowHeight,204,small?2:i)
     nodes.push({id:boardId(g.id),cls:'board'+(boardW>204?' wide':''),x:x+(full||small?20:w-224),y:boardY,w:boardW,
@@ -194,7 +195,7 @@ export function Overview(){
     <Section title="此刻在动" right={<button className="lk" onClick={()=>go({page:'groups'})}>全部群</button>}>
       <List rows={hot} size={4} empty={l.far?'选择目标查看群与连线':'当前范围内还没有群间消息'}
         render={e=><LinkRow key={edgeId(e.source,e.target)} edge={e}/>}/>
-      <p className="hint">选中连线可以回到原消息和回复。消息多少不能说明上下级关系。</p>
+      <p className="hint">选中连线可以查看原消息和回复。</p>
     </Section>
     <Section title="消息板"><List rows={l.far?network.goals:active} size={5} empty="还没有目标" filter={g=>g.status}
       render={g=><BoardRow key={g.id} goal={g}/>}/></Section>
@@ -212,10 +213,10 @@ export function Overview(){
       <Integrity filter={span}/><p className="hint">摘要一致只说明所核对的记录一致。</p>
     </Section>
     <Section title="监控本身">
-      <div className="kv"><span>读取</span><span>只读投影 · 不唤醒 Agent · 执行不等待监控</span>
+      <div className="kv"><span>读取</span><span>观测不会打扰团队工作</span>
         <span>窗口开销</span><span>CPU {client?.cpu!=null?client.cpu.toFixed(1)+'%':'未上报'} · 内存 {client?.memory!=null?Math.round(client.memory/1024)+' MB':'未上报'}</span>
         <span>标注</span><span>{head.note_cursor??0} 条 · 只保存在监控侧</span></div>
-      <Row icon="bell" label="通知" sub="到期提醒、确认失败、待人类决定" onClick={()=>go({page:'notices'})}/>
+      <Row icon="bell" label="通知" sub="到期提醒、确认失败、等待决定" onClick={()=>go({page:'notices'})}/>
     </Section>
   </>
 }

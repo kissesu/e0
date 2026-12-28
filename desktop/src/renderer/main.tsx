@@ -27,7 +27,7 @@ import './monitor.css'
 import './research.css'
 
 type Layer={type:Overlay;item?:string;resumeStart?:boolean}
-type Place=Route&{scroll?:number}
+type Place=Route&{scroll?:number;zoom?:string}
 function titleOf(view:View,r:Route,who:string) {
   const labels:Record<Page,string>={
     now:'此刻',personal:who,members:'核心群',member:r.item||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
@@ -41,7 +41,7 @@ export function Background({state,start,details,data}:{state?:DesktopStatus;star
   if(!state||state.status==='active')return null
   const labels={starting:'正在连接本机后台',stopping:'后台正在停止领取工作',stopped:'后台已停止 · 进度已保存',
     disconnected:'本机后台连接已断开 · 正在重连',upgrading:'正在换版'}
-  const steps=['停止领取','移交写入权','再次核对','握手回执']
+  const steps=['暂停接新工作','交给新版本','核对数据','新版本就绪']
   const changing=state.status==='upgrading'
   const target=changing?transferTarget(state,transferRun(data,state)):undefined
   return <div id="state" className={'show'+(changing?' changing':'')} role="status">
@@ -54,7 +54,7 @@ export function Background({state,start,details,data}:{state?:DesktopStatus;star
     {state.status==='upgrading'&&details&&<button className="lk" onClick={details}>换版详情</button>}
     {['stopped','disconnected'].includes(state.status)&&<button className="op" onClick={start}>启动后台</button>}</div>
 }
-function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage:boolean}) {
+function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
   const {data,error}=useMeter('work')
   const {goal,view,pick,go,zoom,open,desktop,signingIn,login,report,system}=useWorkspace()
   const wait=view.login_waits?.[0]
@@ -68,7 +68,7 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage:boolean}) {
       <Icon name="net"/><span>协作网络</span><span className="ext"><Icon name="ext" size={13}/></span></button>
       <MeterButton data={data} open={()=>open('usage')}/>
     </div>
-    {usage&&<Usage data={data} roster={view.members} groups={view.collaboration?.groups} error={error} overage={(goal?.grant??view.default_grant).overage}
+    {usage!=null&&<Usage focus={usage} data={data} roster={view.members} groups={view.collaboration?.groups} error={error} overage={(goal?.grant??view.default_grant).overage}
       close={()=>open()} choose={(group,member)=>group==='core'||!group?go('member',undefined,member):
         go('group',view.collaboration?.groups.find(g=>g.id===group)?.goal_id,group)}/>}
     <Background state={desktop} data={view.improvement} details={()=>go('build','e0-self')} start={()=>window.e0.background('start').then(system).catch(report)}/>
@@ -95,6 +95,8 @@ function App() {
   const [first,setup]=useState(()=>!profile.name)
   const [talking,talk]=useState(false)
   const [zoomed,setZoom]=useState<string>()
+  const zoomRef=useRef<string|undefined>(undefined)
+  zoomRef.current=zoomed
   const [desktop,status]=useState<DesktopStatus>()
   const [accounts,identity]=useState<State['accounts']>({})
   const [problem,setProblem]=useState('')
@@ -164,8 +166,11 @@ function App() {
     }
     if(mode==='push'&&(page!==to.page||item!==to.item||goal_id!==to.goal_id)){
       const scroll=document.querySelector('#card .in')?.scrollTop
-      stack(places=>[...places.slice(-63),{page,goal_id,item,scroll}])
+      stack(places=>[...places.slice(-63),{page,goal_id,item,scroll,zoom:zoomRef.current}])
     }
+    // 放大某个目标时去往另一个目标，画布、顶栏和详情一起换过去；返回时恢复原来的放大。
+    if(mode==='pop'){if(zoomRef.current)setZoom((to as Place).zoom||zoomRef.current)}
+    else if(zoomRef.current&&to.goal_id&&to.goal_id!==zoomRef.current)setZoom(to.goal_id)
     setReverse(mode==='pop');active.current=to;setRoute(to)
     popup(undefined);setProblem('')
   },[])
@@ -307,7 +312,7 @@ function App() {
   const {type,item}=layer??{}
   return <Store.Provider value={context}>
     <div className="app">
-      <WorkspaceBar zoomed={zoomed} usage={type==="usage"}/>
+      <WorkspaceBar zoomed={zoomed} usage={type==="usage"?item??"":undefined}/>
       <WorkspaceScene zoomed={zoomed}/>
       {view.goal_id===route.goal_id&&<><Card identity={[route.page,route.goal_id,route.item].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
         reverse={reverse} scroll={route.scroll} back={back}>

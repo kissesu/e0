@@ -1257,22 +1257,6 @@ fn core_proposes_its_own_text_and_reduced_checks_without_stopping_work() -> Resu
             before["text"]
         );
     }
-    for kind in ["monitor", "evaluation"] {
-        let get = json!({"kind":kind});
-        let before = t.invoke(&core, "e0_policy_propose", get.clone())?;
-        let next = if kind == "monitor" {
-            json!({"record_checks":false,"details":false})
-        } else {
-            json!({"cases":["normal","history"],"repetitions":1})
-        };
-        let proposal = t.invoke(
-            &core,
-            "e0_policy_propose",
-            json!({"kind":kind,"rev":before["rev"],"reason":"精简","value":next}),
-        )?;
-        assert_eq!(proposal["pending"], true);
-        assert_eq!(t.invoke(&core, "e0_policy_propose", get)?, before);
-    }
     assert!(t.finish(&core, "等候确认，先交付其余工作")?);
     let another = t
         .store
@@ -1286,6 +1270,6 @@ fn core_proposes_its_own_text_and_reduced_checks_without_stopping_work() -> Resu
             [],
         )
     })?;
-    assert_eq!(pending["n"], 4);
+    assert_eq!(pending["n"], 2);
     Ok(())
 }

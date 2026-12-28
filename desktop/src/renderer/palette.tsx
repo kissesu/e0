@@ -23,8 +23,9 @@ export function Palette({rows,query,search,close,placeholder='搜索或前往',m
     if(n===results.length&&results.length<matches.length){expand(limit+60);setPosition(n);return}
     const next=(n+results.length)%results.length
     setPosition(next)
-    list.current?.querySelectorAll('.pi')[next]?.scrollIntoView({block:'nearest'})
   }
+  // 新一批结果渲染后再定位，跨过第 60 条时选中项也留在视口里。
+  useEffect(()=>{list.current?.querySelector('.pi.on')?.scrollIntoView({block:'nearest'})},[index,results.length])
   return <Pop id="palette" title={placeholder} close={close}>
     <div className="q"><Icon name="search" size={19}/>
       <input id="pq" data-focus aria-label="搜索内容" value={query} placeholder={placeholder} autoComplete="off"

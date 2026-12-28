@@ -43,20 +43,14 @@ fn scan(db: &Connection, at: i64) -> Result<()> {
             AND d.state IN ('approved','answered','rejected') AND EXISTS(
             SELECT 1 FROM events e WHERE e.kind IN ('decision.answered','decision.resolved') AND e.at<=? AND
             (json_extract(e.data,'$.decision_id')=d.id OR json_extract(e.data,'$.reply_to')=d.message_id)) ORDER BY d.rowid DESC LIMIT 16",params![goal,delivered,delivered])?;
-        let check = if crate::approval::body(db, "monitor")?["record_checks"] == true
-            || reply["receipt"].is_null()
-        {
-            event(
-                db,
-                "health.checked",
-                task,
-                "host",
-                json!({"message_id":id,"read_of":reply["receipt"],"wrong_goal":wrong,
+        let check = event(
+            db,
+            "health.checked",
+            task,
+            "host",
+            json!({"message_id":id,"read_of":reply["receipt"],"wrong_goal":wrong,
             "overdue":due,"decisions":decisions.iter().map(|v|&v["id"]).collect::<Vec<_>>(),"response_ms":elapsed}),
-            )?
-        } else {
-            String::new()
-        };
+        )?;
         let receipt = reply["receipt"].as_str().unwrap_or(&check);
         if wrong {
             problems::collect(db, "wrong_goal", receipt, 1, "reply")?;

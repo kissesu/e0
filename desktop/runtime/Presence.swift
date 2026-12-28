@@ -24,6 +24,7 @@ func run(_ request: Request) throws -> [String:String] {
     defer { auth.invalidate() }
     auth.touchIDAuthenticationAllowableReuseDuration = 0
     auth.localizedFallbackTitle = "使用登录密码"
+    auth.localizedCancelTitle = "取消"
     let hasTouch = auth.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) && auth.biometryType == .touchID
     if request.operation == "check" {
         return ["enclave":SecureEnclave.isAvailable ? "yes" : "no", "biometry":hasTouch ? "Touch ID" : "密码",
@@ -58,10 +59,12 @@ func run(_ request: Request) throws -> [String:String] {
         try files.removeItem(at:path)
         return ["retired":"yes"]
     }
-    let labels = ["enroll":"登记本机确认密钥","recover":"恢复本机确认密钥","rotate":"更换本机确认密钥","approve":"确认已核对的改动"]
+    // 系统按「“e0 Next”正在尝试……」拼句，这里只写动作。
+    let labels = ["enroll":"登记这台 Mac 的确认密钥","recover":"凭恢复码启用新的确认密钥",
+                  "rotate":"更换确认密钥","approve":"批准刚才核对过的改动"]
     guard request.operation=="sign", let label=labels[request.action ?? ""],
           let encoded=request.payload,let data=Data(base64Encoded:encoded),data.count<=4096 else { throw Failure.invalid }
-    auth.localizedReason = "e0 Next 请求"+label
+    auth.localizedReason = label
     let key = try SigningKey(dataRepresentation: Data(contentsOf:path), authenticationContext:auth)
     guard key.publicKey.x963Representation==pub else { throw Failure.key }
     let sig = try key.signature(for:data)

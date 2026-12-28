@@ -189,11 +189,11 @@ function useComposer() {
     <div id="drop"><div>松开即可附加<small>每条消息最多 6 件，合计 32 MiB 以内</small></div></div>
     <div className="bar2">
       <button className="tile solid" id="talkTile" style={vars({'--c':color.blue})} aria-label={toggle}
-        onClick={()=>talk(!talking)}><Icon name="spark" size={17}/></button>
+        onClick={()=>talk(!talking)}><Icon name="chat" size={17}/></button>
       <button className="clip" id="clip" aria-label="附加文件、图片或录屏" title="附件" disabled={busy||closed}
         onClick={()=>fileInput.current?.click()}><Icon name="clip" size={17}/></button>
       <textarea id="say" rows={1} autoComplete="off" aria-label="发给核心群" ref={input}
-        placeholder={ended?'目标'+goal?.status+'，仅供查阅':closed?'后台已停止':!goal&&!view.tasks.length?'告诉核心群想做的事…':'在「'+(goal?.name||'总对话')+'」里和核心群说点什么…'}
+        placeholder={ended?'这个目标'+goal?.status+'，可以查看记录':closed?'后台已停止，启动后可以继续':!goal&&!view.tasks.length?'告诉核心群想做的事…':'和核心群说点什么…'}
         value={draft.text} readOnly={ended||!!state.afterSend} onChange={e=>change({text:e.target.value})}
         onPaste={e=>{if(e.clipboardData.files.length){e.preventDefault();talk(true);upload(e.clipboardData.files)}}}
         onKeyDown={e=>{
@@ -215,9 +215,8 @@ function useComposer() {
         else if(keys.length===1)open('review',keys[0].id)
         else go('personal')
       }}><i/><span>待决定 {count}</span></button>}
-      {ready?<button aria-label="发送" className="up send" disabled={busy||closed} onClick={()=>{talk(true);send()}}>
-        <Icon name="up" size={18}/></button>:<button id="up" className="up" aria-label={toggle}
-          onClick={()=>talk(!talking)}><Icon name="up"/></button>}
+      <button id="up" aria-label="发送" title={ready?'发送（回车）':'先输入内容'} className={'up'+(ready?' send':'')}
+        disabled={!ready||busy||closed} onClick={()=>{talk(true);send()}}><Icon name="send" size={17}/></button>
     </div>
     <input ref={fileInput} aria-label="选择媒体" hidden type="file" multiple accept={accept}
       onChange={e=>{if(e.target.files?.length){talk(true);upload(e.target.files)} e.target.value=''}}/>
@@ -329,16 +328,16 @@ function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string}}){
   const {error,run,busy}=useSubmit()
   const human=p.author==='human'
   const name=human?profile.name:memberName(view.members,p.author)
-  const result=p.state==='applied'?'已生效':p.state==='invalidated'?'已作废 · 恢复后须重新提议':human?'已取消':'未采纳'
+  const result=p.state==='applied'?p.kind==='kernel'?'已允许换版 · 当前仍运行原版本':'已生效':p.state==='invalidated'?'已作废 · 需要重新提议':human?'已取消':'未采纳'
   return <article className="m" id={'proposal-'+p.id}>
     <div className="mh"><span className="ri"><Icon name="finger"/></span><b>{name}</b> · {time(p.created_at)}
       <span className="mact"><button onClick={()=>chat({goal_id:p.goal_id||'',references:[p.id]})}>引用</button></span></div>
     <div className={'dec '+(!p.state?'prop':p.state==='applied'?'done':'void')}>
-      <div className="kind"><Icon name="finger" size={13}/>{p.state?result:'需要指纹确认'} · 提议 {p.id}</div>
+      <div className="kind" title={p.id}><Icon name="finger" size={13}/>{p.state?result:'等待确认'}</div>
       <div className="q">{p.reason}</div>
       {!p.state&&<>
         <div className="dif"><div><span>改动对象</span><div>{kinds[p.kind]||p.kind}</div></div>
-          <div><span>摘要</span><div className="mono" title={p.digest}>sha256:{p.digest.slice(0,12)}…{p.digest.slice(-8)}</div></div>
+          <div><span>提议人</span><div>{name}</div></div>
           <div><span>确认前</span><div>团队照常工作，改动不生效</div></div></div>
         <div className="ops"><button className="op pri" onClick={()=>open('review',p.id)}>查看差异并确认</button>
           <button className="op plain" disabled={busy} onClick={()=>run(async()=>{await window.e0.reject(p.id);await refresh()})}>
@@ -356,7 +355,7 @@ function Entry({message:m,reply,task,decision}:{message:Message;reply:(correctio
   const refs=m.references?.length?m.references:m.reference?[m.reference]:[]
   const highlight=route.message_id===m.id?' hl':''
   const member=view.members.find(x=>x.id===m.member_id)
-  const name=human?profile.name:core?member?roles[member.role]:'核心群':'宿主'
+  const name=human?profile.name:core?member?roles[member.role]:'核心群':'e0'
   const status=task?.status??m.status
   const product=m.artifact_id&&view.artifacts.find(a=>a.id===m.artifact_id)
   const receiptTask=task?.id||product&&product.task_id
@@ -382,7 +381,7 @@ function Entry({message:m,reply,task,decision}:{message:Message;reply:(correctio
     {core&&!isPast(goal)&&<button onClick={()=>reply(true)}>纠正</button>}
     {task&&<button onClick={()=>go('task',task.goal_id,task.id)}>任务</button>}</span>
   return <article className={'m msg '+(human?'me':core?'':'sysm')+(highlight?' located':'')} data-message={m.id} id={'msg-'+m.id}>
-    {!human&&<div className="mh"><span className="ri"><Icon name={core?'spark':'inbox'}/></span>
+    {!human&&<div className="mh"><span className="ri"><Icon name={core?'hub':'inbox'}/></span>
       <b>{name}</b>{core&&m.member_id} · {time(m.created_at)}
       {core&&(m.overturned_by||m.correction_event)&&<button className="chip err" title={m.overturned_by?'查看纠正消息':'查看纠错记录'}
         onClick={()=>m.overturned_by?chat({goal_id:view.goal_id,message_id:m.overturned_by}):
@@ -400,16 +399,16 @@ function Entry({message:m,reply,task,decision}:{message:Message;reply:(correctio
       {m.artifact_id&&<button className="chip acc" onClick={()=>follow(m.artifact_id!)}><Icon name="doc"/>交付成果</button>}
       {m.receipts?.map(id=><button key={id} className="chip" onClick={()=>follow(id)}><Icon name="receipt"/>{id}</button>)}
       {!!m.receipts&&(m.receipt_count??0)>m.receipts.length&&(receiptTask?
-        <button className="chip" onClick={()=>window.e0.openMonitor({goal_id:receiptGoal,task_id:receiptTask}).catch(report)}>全部 {m.receipt_count} 条回执</button>:
-        <span className="chip">共 {m.receipt_count} 条回执</span>)}
+        <button className="chip" onClick={()=>window.e0.openMonitor({goal_id:receiptGoal,task_id:receiptTask}).catch(report)}>全部 {m.receipt_count} 条记录</button>:
+        <span className="chip">共 {m.receipt_count} 条记录</span>)}
     </div>}
-    {human&&<><small>{action}{time(m.created_at)}</small><div className="rc">
+    {human&&<><small>{action}{time(m.created_at)}</small><div className={'rc'+((task?task.status:status)==='已完成'?' done':'')}>
       <span><i/>已收到</span><span className="sep">→</span>
-      <span><i className={task?.member_id?'':'wait'}/>{task?.member_id?memberName(view.members,task.member_id)+' 接手':status==='已完成'?'宿主处理':'待接手'}</span>
+      <span><i className={task?.member_id?'':'wait'}/>{task?.member_id?memberName(view.members,task.member_id)+' 接手':status==='已完成'?'e0 已处理':'待接手'}</span>
       <span className="sep">→</span>
       {task?<button onClick={()=>go('task',task.goal_id,task.id)} title={task.progress||task.title}>
         <i className={actions.has(task.status)?'cur':''}/><span className="ellipsis">{actions.has(task.status)&&task.progress||task.status}</span>
-      </button>:<span><i className={status?'':'wait'}/>{status||'等待回执'}</span>}
+      </button>:<span><i className={status?'':'wait'}/>{status||'等待处理'}</span>}
       {task&&actions.has(task.status)&&<Stop task={task}/>}</div></>}
   </article>
 }
@@ -466,6 +465,7 @@ export function Chat() {
     catch (reason) { previous.current = null; throw reason }
   }
 
+  useEffect(()=>{document.querySelector('#threads .thr.on')?.scrollIntoView({block:'nearest',inline:'nearest'})},[view.goal_id,talking])
   const pages=view.goals.filter(g=>g.id===view.goal_id||!isPast(g))
   const threads=pages.slice(0,3)
   if(goal&&!threads.includes(goal))threads.splice(-1,1,goal)
@@ -486,7 +486,7 @@ export function Chat() {
     }}>
       <div className="th" inert={!talking}>
         <div id="threads">{[{id:'',name:'总对话'},...threads].map(t=>
-          <button key={t.id} title={t.id} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
+          <button key={t.id} title={t.name} data-goal={t.id} aria-current={view.goal_id===t.id?'page':undefined} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
           {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
         </div>
         <button className="fold" title="引用对象" disabled={isPast(goal)} aria-label="引用对象" onClick={()=>setPicker(true)}><Icon name="link"/></button>
@@ -515,7 +515,7 @@ export function Chat() {
         {inProgress.map(t => {
           const update = streams.get(t.id)!
           return <div className="m msg" key={t.id}>
-            <div><div className="mh"><Icon name="spark"/><b>核心群</b>
+            <div><div className="mh"><Icon name="hub"/><b>核心群</b>
               <span>{memberName(view.members, update.member_id || t.member_id)}</span>
               <Chip state={t.status} small/></div>
               <div className="tx">{update.text}</div>

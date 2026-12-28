@@ -68,3 +68,10 @@ body.discussion #wpop{max-height:calc(100% - 50px);overflow:auto}
 
 .mon .rerun[data-current=true]>summary b{color:var(--acc)}
 .mon .rerun>summary{cursor:pointer}
+/* 顶栏左侧给系统红绿灯让出位置后，中等宽度只留标识图形。 */
+@media(max-width:1330px){body.mon #brand>b{display:none}}
+@media(max-width:760px){body.mon #cmd{left:56%}}
+.cur-post{font-weight:600;color:var(--ink2);font-size:12px;padding:0 6px;border-radius:6px;background:#15243e0d}
+.far-item .farlbl{font-size:calc(11.5px * var(--lz,1));transform-origin:0 0}
+.far-item .farlbl small{font-size:.95em}
+#hov{overflow-wrap:anywhere}

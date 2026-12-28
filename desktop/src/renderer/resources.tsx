@@ -34,6 +34,6 @@ export function Resources({days}:{days:number}){
       <span>—</span><span>$0.00</span><span>CPU {client?.cpu==null?'未上报':client.cpu.toFixed(1)+'%'}</span></div>
     <div className="rr f"><span className="nm"><b>已上报合计</b><small>{missing?
       missing+' 项花费未计全，未计入合计':'订阅内不折算花费'}</small></span><span/><span/><span>{reported.length?dollars(total):rows.length&&!billable.length?'订阅内':'未上报'}</span><span/></div>
-    <div className="ufoot"><span>一次任务的多次重试合并计入该任务</span><span>按模型标准单价或费用回执估算</span></div>
+    <div className="ufoot"><span>一次任务的多次重试合并计入该任务</span><span>按模型标准单价或上报花费估算</span></div>
   </>
 }

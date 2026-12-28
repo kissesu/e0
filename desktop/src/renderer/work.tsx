@@ -4,7 +4,7 @@ import {actions,isPast,explain,Feedback,locate,pending,stamp,Stop,useWorkspace} 
 import { Chip, Icon } from './icons'
 import { color, Grow, Head, List, Row, Section } from './kit'
 import { Story,type Step } from './story'
-import { hosts } from './profile'
+import { clientName } from './marks'
 import { effortLabel,goalColor,groupLook,groupStatus } from './canvas'
 import { Changes } from './activity'
 import { SignalSummary } from './improvement'
@@ -65,7 +65,7 @@ export function TaskCard() {
     failed:'失败',sent:'已发送',claimed:'已认领',stopped:'已停止',finished:'已结束',unknown:'未核清'}
   const amount=(key:'actions'|'turns')=>rows?.reduce((n,r)=>n+r[key],0)??'未上报'
   return <>
-    <Head icon="route" c={goalColor(t.goal_id,goal?view.goals.indexOf(goal):0)} title={t.title} sub={<>
+    <Head icon="route" c={goalColor(t.goal_id)} title={t.title} sub={<>
       <span className="idf">{t.id}</span> · <button className="lk" onClick={()=>go(goal?'goal':'members',t.goal_id)}>
         {goal?.name||'核心群'}</button>
       {group&&<> · <button className="lk" onClick={()=>go('group',group.goal_id,group.id)}>{group.name}</button></>}</>}/>
@@ -76,7 +76,7 @@ export function TaskCard() {
         <div key={k}><small>{k}</small><b>{n}</b></div>)}</div><Feedback error={error}/></Section>
     {!!rows?.length&&<Section title="尝试"><List rows={rows} filter={r=>r.member_id} render={r=>
       <Row key={r.id} icon="loop" label={status[r.state]||r.state} title={r.id} wrap
-        sub={[stamp(r.created_at),r.member_id,hosts[r.provider],r.model,r.effort].filter(Boolean).join(' · ')}
+        sub={[stamp(r.created_at),r.member_id,clientName(r.provider),r.model,r.effort].filter(Boolean).join(' · ')}
         badge={<span className="idf">{r.id.slice(-6)}</span>}/>}/>
       <p className="hint">模型说“完成”只代表这一轮有了结果。任务是否完成，看成果和原目标是否吻合。</p>
     </Section>}
@@ -96,7 +96,7 @@ export function GroupCard() {
   const groups=view.collaboration?.groups??[]
   const g=groups.find(g=>g.id===route.item)
   if(!g)return <p className="hint">未找到群。</p>
-  const [icon,c]=groupLook(g,groups.indexOf(g))
+  const [icon,c]=groupLook(g)
   const service=g.kind==='service'
   const roster=view.collaboration?.roster.filter(m=>m.group_id===g.id)??[]
   const tasks=workFor(view).filter(t=>t.group_id===g.id)
@@ -110,7 +110,7 @@ export function GroupCard() {
     <Section title="使命"><p className="quote">{g.mission}</p>
       {g.exit_when&&<small>完成条件为{g.exit_when}</small>}</Section>
     {service?<><Section title="边界">
-      <p className="quote">只接收错误码、回执号、数值指标和最小复现。不能读取目标资料、记忆和消息板。</p>
+      <p className="quote">汇总各处报告的问题类型、相关记录、影响次数和复现步骤，不读取目标资料。</p>
       </Section>{g.id==='problems'&&<SignalSummary/>}</>:
       <Section title="当前任务" id="s-task"><b>{current?.title||groupStatus(g)}</b>
         {percent!=null&&<div className="bar" style={{color:c}}><i style={{width:percent+'%'}}/></div>}
@@ -119,8 +119,8 @@ export function GroupCard() {
       {roster.map(m=><span className="chip" key={m.id}>{m.name||m.role} {m.id} · {status[m.status]||m.status}</span>)}</div>
     </Section>
     {!service&&<>
-      <Section title="宿主与模型"><div className="kv"><span>宿主</span><b>{model?.provider?hosts[model.provider]:'未上报'}</b>
-        <span>模型</span><button className="lk mono" onClick={()=>open('usage')}>{model?.model||(model?'自动选型':'未上报')}</button>
+      <Section title="客户端与模型"><div className="kv"><span>客户端</span><b>{model?.provider?clientName(model.provider):'未上报'}</b>
+        <span>模型</span><button className="lk mono" onClick={()=>open('usage',model?.model?model.provider+'|'+model.model:'')}>{model?.model||(model?'自动选型':'未上报')}</button>
         <span>{model?.effort==='persistent'?'工作方式':'思考深度'}</span><b>{model?.effort?effortLabel(model.effort)+' · '+model.effort:'未上报'}</b></div>
         <small>按任务快照显示 · 创建方为{g.creator==='core'?'核心群':groups.find(m=>m.id===g.creator)?.name||g.creator}</small></Section>
       {!!tasks.length&&<TaskList group={g.id}/>}

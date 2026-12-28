@@ -55,9 +55,9 @@ export function Discussion() {
         if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();send()}
       }}/>
     <Feedback error={error}/>
-    <div className="wf"><small>宿主会逐条核对引用的归属 · 监控标注不能作为引用</small><span className="sp"/>
+    <div className="wf"><small>只会附上已选的内容，监控标注不会发送</small><span className="sp"/>
       <button className="ghost" disabled={busy||!destination} onClick={()=>
-        run(()=>window.discussion.continue({text,references}))}><Icon name="ext" size={14}/>转到工作与沟通</button>
+        run(()=>window.discussion.continue({text,references}))}>在工作区继续<Icon name="ext" size={13}/></button>
       <button className="btn solid" style={{margin:0}} disabled={busy||!destination} onClick={send}>发送</button>
     </div>
   </section>

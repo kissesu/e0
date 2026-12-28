@@ -80,7 +80,7 @@ test('消息板各阶段与回复回执',{timeout:90000},async t=>{
   await original.click()
   await panel.locator('.thd .post').nth(2).waitFor()
   await panel.locator('.thd .slink').nth(1).waitFor()
-  await panel.locator('.sec').filter({hasText:'读取回执'}).getByText(/已读取/).nth(1).waitFor()
+  await panel.locator('.sec').filter({hasText:'读过'}).getByText(/已读取/).nth(1).waitFor()
   await p.mouse.move(2,2)
   await shot('O9')
   await panel.locator('.bkb').click()
@@ -114,7 +114,7 @@ test('用量切换日期后保持模型配色，按完整的前三十天比较�
   await period('7')
   assert.equal(await pop.locator('.ut.r').count(),5)
   assert.deepEqual(await pop.locator('#ulegend .lgd').evaluateAll(nodes=>nodes.map(n=>getComputedStyle(n).getPropertyValue('--c'))),
-    ['#257de0','#f47230','#00b894','#f2a600','#8b5cf6'])
+    ['#0072B2','#56B4E9','#009E73','#0B4F6C','#D97757'])
   assert.equal(await pop.locator('.quota .qm b').count(),4)
   assert.deepEqual((await pop.locator('.quota .qm b').allTextContents()).sort(),['23%','31%','46%','57%'])
   assert.equal(await pop.locator('#uchart g .segment').count(),27)

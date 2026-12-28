@@ -108,9 +108,11 @@ export function Scene({w,h,frames,nodes,links,zoom,view,selected,related,clear,f
     }
     const fit=()=>{
       const sw=el.clientWidth,sh=el.clientHeight
-      k0=k=Math.min(sw/bounds.w,sh/bounds.h,zoom?1.7:1.25)
+      const whole=Math.min(sw/bounds.w,sh/bounds.h,zoom?1.7:1.25)
+      // 常规窗口（宽 1100 以上）里字不缩到看不清：最小 0.8 倍，放不下的部分可以拖动查看。
+      k0=k=innerWidth>=1100?Math.max(whole,.8):whole
       x=sw/2-(bounds.x+bounds.w/2)*k
-      y=sh/2-(bounds.y+bounds.h/2)*k
+      y=k>whole&&bounds.h*k>sh?16-bounds.y*k:sh/2-(bounds.y+bounds.h/2)*k
       if(!fitted.current){
         field.style.transition='none';paint();void field.offsetWidth;field.style.transition='';fitted.current=true
       }else paint()

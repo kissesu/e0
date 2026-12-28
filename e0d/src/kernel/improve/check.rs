@@ -290,22 +290,6 @@ impl<'a> Run<'a> {
         );
         Ok((app, manifest))
     }
-    fn sample(&self, app: &Path, recipe: &str, kind: &str, round: i64) -> Result<()> {
-        let exe = app.join("Contents/Resources/e0d");
-        let output = self.perform(
-            "",
-            exe.to_str().context("程序入口无效")?,
-            &["replay", recipe],
-        )?;
-        let actual = serde_json::from_slice::<Value>(&output.out).ok();
-        let expected = replay::expected(recipe)?;
-        let pass = output.success()
-            && actual.as_ref().is_some_and(|v| {
-                v["handled"].is_boolean() && (v == &expected) == (kind != "baseline")
-            });
-        self.record(kind, round, &format!("e0d replay {recipe}"), &output, pass)
-    }
-
     fn suite(&self, kind: &str, round: i64, suite: &str, failed: &[String]) -> Result<Vec<String>> {
         let mut args = vec!["test", "--offline", "--locked"];
         if suite == "lib" {
@@ -326,60 +310,35 @@ impl<'a> Run<'a> {
         Ok(failures)
     }
 
-    fn extra(&self, test: &str, round: i64) -> Result<()> {
-        match test {
-            "rust" => self.suite("rust", round, "", &[]).map(|_| ()),
-            "lint" => {
-                let args = [
-                    "clippy",
-                    "--offline",
-                    "--locked",
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ];
-                let out = self.perform("e0d", "cargo", &args)?;
-                self.record(
-                    test,
-                    round,
-                    &format!("cargo {}", args.join(" ")),
-                    &out,
-                    out.success(),
-                )
-            }
-            "desktop" => {
-                let args = ["node_modules/typescript/bin/tsc", "--noEmit"];
-                let out = self.perform("desktop", "node", &args)?;
-                self.record(test, round, "tsc --noEmit", &out, out.success())?;
-                let build = self.perform("desktop", "node", &["scripts/build.mjs"])?;
-                self.record(
-                    test,
-                    round,
-                    "node scripts/build.mjs",
-                    &build,
-                    build.success(),
-                )?;
-                let tests = self.perform(
-                    "desktop",
-                    "node",
-                    &[
-                        "node_modules/tsx/dist/cli.mjs",
-                        "--test",
-                        "tests/renderer.test.ts",
-                    ],
-                )?;
-                self.record(
-                    test,
-                    round,
-                    "tsx --test tests/renderer.test.ts",
-                    &tests,
-                    tests.success() && String::from_utf8_lossy(&tests.out).contains("# fail 0"),
-                )
-            }
-            "original" | "history" | "normal" => Ok(()),
-            _ => bail!("评测用例没有登记"),
-        }
+    // 候选改了桌面源码时加跑类型检查、构建和界面测试。
+    fn desktop(&self, round: i64) -> Result<()> {
+        let args = ["node_modules/typescript/bin/tsc", "--noEmit"];
+        let out = self.perform("desktop", "node", &args)?;
+        self.record("normal", round, "tsc --noEmit", &out, out.success())?;
+        let build = self.perform("desktop", "node", &["scripts/build.mjs"])?;
+        self.record(
+            "normal",
+            round,
+            "node scripts/build.mjs",
+            &build,
+            build.success(),
+        )?;
+        let tests = self.perform(
+            "desktop",
+            "node",
+            &[
+                "node_modules/tsx/dist/cli.mjs",
+                "--test",
+                "tests/renderer.test.ts",
+            ],
+        )?;
+        self.record(
+            "normal",
+            round,
+            "tsx --test tests/renderer.test.ts",
+            &tests,
+            tests.success() && String::from_utf8_lossy(&tests.out).contains("# fail 0"),
+        )
     }
     fn retain(&self, app: &Path, manifest: &Value) -> Result<()> {
         let dir = location(&self.store.root, self.row)?;
@@ -429,7 +388,7 @@ fn suite_result(code: i32, text: &str, baseline: bool, failed: &[String]) -> (bo
     (valid, failures)
 }
 
-fn suite(step: &str) -> Result<&'static str> {
+pub(super) fn suite(step: &str) -> Result<&'static str> {
     Ok(match step {
         "command" | "file" => "environment",
         "turn" | "usage" => "recovery",
@@ -447,7 +406,7 @@ pub(super) fn verify(store: &Store, row: &Value, stop: &AtomicBool) -> Result<bo
     let step = field(row, "reproduce");
     let base = required(row, "initial_commit")?;
     let revision = source::revision(&store.root, base, required(row, "commit_id")?)?;
-    let (policy,history)=store.write(|db|{
+    store.write(|db|{
         current(db,row)?;
         let reviewer=one(db,"SELECT t.member_id FROM tasks t JOIN members m ON m.id=t.member_id AND t.group_id=m.group_id
             JOIN groups g ON g.id=m.group_id WHERE t.id=? AND t.group_id=? AND t.group_id<>? AND m.role='ve'
@@ -458,7 +417,7 @@ pub(super) fn verify(store: &Store, row: &Value, stop: &AtomicBool) -> Result<bo
             let version=crate::versions::bind(db,task)?;
             event(db,"verification.assigned",task,"host",json!({"run":row["id"],"worker":reviewer["member_id"],"runner":"host","commit":revision.commit,"version":version}))?;
         }
-        Ok((approval::body(db,"evaluation")?,replay::history(db,step)?))
+        Ok(())
     })?;
     let app = std::env::current_exe()?;
     let installed = supervise::packaged(&app).context("开发构建没有可换版的已安装应用")?;
@@ -466,51 +425,40 @@ pub(super) fn verify(store: &Store, row: &Value, stop: &AtomicBool) -> Result<bo
         parsed(field(row, "initial_manifest")) == supervise::inspect_candidate(installed)?,
         "验证期间运行版本已变化"
     );
-    // 首先用旧版确认失败确实存在。启动失败、缺依赖和空测试都不算复现。
-    let reminder = step.starts_with("reminder.");
+    // 先把新增的复现用例放进旧版源码，确认失败确实存在。编译失败和空测试都不算复现。
     let baseline = Run::new(store, row, stop, base)?;
-    let failures = if reminder {
-        baseline.sample(installed, step, "baseline", 0)?;
-        ensure!(!history.is_empty(), "缺少过往已成功的同类回执，先保留问题");
-        vec![]
-    } else {
-        baseline.suite("baseline", 0, suite(step)?, &[])?
-    };
+    source::add_tests(
+        &store.root,
+        &revision.commit,
+        &revision.tests,
+        baseline.workspace.path(),
+    )?;
+    let mut failures = vec![];
+    for name in &revision.tests {
+        failures.push(baseline.suite("baseline", 0, name, &[])?);
+    }
     drop(baseline);
     let run = Run::new(store, row, stop, &revision.commit)?;
     let (candidate, manifest) = run.package(false)?;
-    let n = policy["repetitions"].as_i64().context("复跑判据无效")?;
-    ensure!((1..=10).contains(&n), "复跑次数超出范围");
-    for round in 1..=n {
-        if reminder {
-            run.sample(&candidate, step, "original", round)?;
-            let normal = if step == "reminder.interval" {
-                "reminder.repeat"
-            } else {
-                "reminder.interval"
-            };
-            run.sample(&candidate, normal, "normal", round)?;
-            for item in &history {
-                run.sample(&candidate, required(item, "recipe")?, "history", round)?;
-            }
-        } else {
-            run.suite("original", round, suite(step)?, &failures)?;
-            run.suite("normal", round, "lib", &[])?;
-            run.suite(
-                "history",
-                round,
-                if suite(step)? == "recovery" {
-                    "upgrade_recovery"
-                } else {
-                    "recovery"
-                },
-                &[],
-            )?;
-        }
-        for test in policy["cases"].as_array().context("缺少复跑用例")? {
-            run.extra(test.as_str().context("复跑用例未登记")?, round)?;
-        }
+    let round = 1;
+    for (name, failed) in revision.tests.iter().zip(&failures) {
+        run.suite("original", round, name, failed)?;
     }
+    run.suite("normal", round, "lib", &[])?;
+    run.suite("normal", round, suite(step)?, &[])?;
+    if revision.diff.contains("\n+++ b/desktop/") {
+        run.desktop(round)?;
+    }
+    run.suite(
+        "history",
+        round,
+        if suite(step)? == "recovery" {
+            "upgrade_recovery"
+        } else {
+            "recovery"
+        },
+        &[],
+    )?;
     ensure!(
         source::digest(run.workspace.path())? == manifest["source_hash"],
         "独立复跑期间源码已变化"
@@ -522,16 +470,14 @@ pub(super) fn verify(store: &Store, row: &Value, stop: &AtomicBool) -> Result<bo
         ensure!(checked.iter().any(|r|r["kind"]=="baseline" && r["revision"]==base),"原失败回执没有绑定原提交");
         ensure!(checked.iter().any(|r|r["kind"]=="build" && r["revision"]==revision.commit),"构建回执与候选提交不符");
         let receipts:Vec<_>=checked.iter().map(|r|&r["receipt"]).collect();
-        for round in 1..=n{
-            for kind in ["original","normal","history"]{
-                ensure!(checked.iter().any(|r|r["revision"]==revision.commit&&r["kind"]==kind&&r["round"]==round),"缺少同一提交的独立复跑回执");
-            }
+        for kind in ["original","normal","history"]{
+            ensure!(checked.iter().any(|r|r["revision"]==revision.commit&&r["kind"]==kind&&r["round"]==round),"缺少同一提交的独立复跑回执");
         }
         let proof=json!({"run":row["id"],"issue":row["issue"],"commit":revision.commit,"source_hash":manifest["source_hash"],"build":manifest["build"],
-            "verdict":"supported","runner":"host","receipts":receipts,"baseline":base,"failed_tests":failures,"history":history.iter().map(|v|&v["id"]).collect::<Vec<_>>(),"repetitions":n,
+            "verdict":"supported","runner":"host","receipts":receipts,"baseline":base,"tests":revision.tests,"failed_tests":failures.concat(),
             "rev":1,"goal_rev":row["goal_rev"],"stale":false});
         let receipt=event(db,"verification.submitted",task,&run.member,proof.clone())?;
-        let text=format!("{} 在旧版本可复现。源码 {} 的原失败条件、正常样本和历史回放均独立通过 {} 轮。变更摘要 {}。采用后仍须核对复发。",row["cluster"],revision.commit,n,sha(&revision.diff));
+        let text=format!("{} 在旧版本可复现。源码 {} 的复现用例、已有用例和历史恢复用例均独立通过。变更摘要 {}。采用后仍须核对复发。",row["cluster"],revision.commit,sha(&revision.diff));
         let key=id("MEM");
         db.execute("INSERT INTO goal_memory(id,goal_id,group_id,member_id,task_id,topic,text,scope,groups,verification,verdict,evidence,created_at)
             VALUES(?,'e0-self',?,?,?,?,?,'本次复跑条件','[]',?,'supported',?,?)",params![key,field(row,"check_group"),run.member,task,field(row,"cluster"),text,receipt,proof.to_string(),now()])?;

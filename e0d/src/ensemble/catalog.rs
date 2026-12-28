@@ -159,8 +159,6 @@ pub(super) fn catalog() -> &'static [Operation] {
                 "category":{"type":"string","enum":["team_error","clarification","new_requirement"]},"previous":text,"affected_tasks":strings}));
         op(Verifier,false,"e0_verification_submit","提交独立复测，区分支持、矛盾和未知。修复复测需分别摘录原失败条件和反向用例的真实输出，填入 failure_observed 和 regression_observed。",&["method","expected","observed","scope","gaps","verdict"],
             json!({"method":text,"expected":text,"observed":text,"scope":text,"gaps":text,"failure_observed":text,"regression_observed":text,"verdict":{"type":"string","enum":["supported","contradicted","unknown"]}}));
-        op(Coordinator,true,"e0_policy_propose","按 kind 读取监控或评测规则。提交变更需 rev、reason 和完整 value。减少体检记录或可见性、删除用例或减少复跑须等待人类签名。",&["kind"],
-            json!({"kind":{"type":"string","enum":["monitor","evaluation"]},"rev":integer,"reason":text,"value":fields(&[],json!({"details":boolean,"record_checks":boolean,"cases":strings,"repetitions":integer}))}));
         op(Coordinator,true,"e0_goal_assign","将当前目标分配给一名已登记的核心协调者。",&["member"],json!({"member":text}));
         op(Producers,true,"e0_commitment","登记跟进承诺，提供 text 和 Unix 毫秒 due_at。兑现后仅提交已完成的 id。",&[],json!({"text":text,"due_at":integer,"id":text}));
         op(Coordinator,true,"e0_goal_create","人类提出长期工作时建立目标。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],

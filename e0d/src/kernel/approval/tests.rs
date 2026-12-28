@@ -49,18 +49,6 @@ fn pending(db: &Connection, root: &Path) -> Result<Vec<Value>> {
         &format!("{}\n按证据交接。", field(&info, "text")),
         "修订交接要求",
     )?;
-    let monitor = policy::request(
-        db,
-        root,
-        &json!({"kind":"monitor","reason":"核对减少记录","rev":1,"value":{"details":false,"record_checks":false}}),
-        "human",
-    )?;
-    let evaluation = policy::request(
-        db,
-        root,
-        &json!({"kind":"evaluation","reason":"核对删除用例","rev":1,"value":{"cases":["normal"],"repetitions":1}}),
-        "human",
-    )?;
     let kernel = policy::kernel(
         db,
         &json!({"build":"candidate"}),
@@ -68,7 +56,7 @@ fn pending(db: &Connection, root: &Path) -> Result<Vec<Value>> {
         "co-1",
         "更新内核",
     )?;
-    Ok(vec![grant(db, root)?, config, monitor, evaluation, kernel])
+    Ok(vec![grant(db, root)?, config, kernel])
 }
 
 #[test]
@@ -79,11 +67,6 @@ fn signed_changes_check_scope_digest_nonce_and_current_revision() -> Result<()> 
     let rows = s.write(|db| pending(db, &s.root))?;
     let unchanged = |db: &Connection| -> Result<()> {
         assert_eq!(control::grants(db, "")?["network"], false);
-        assert_eq!(body(db, "monitor")?["details"], true);
-        assert_eq!(
-            body(db, "evaluation")?["cases"].as_array().unwrap().len(),
-            3
-        );
         assert!(!field(&ensemble::read_config(db, &s.root, "")?, "text").contains("按证据交接"));
         assert!(
             check_release(db, &json!({"build":build()}), &json!({"build":"candidate"})).is_err()
@@ -92,7 +75,7 @@ fn signed_changes_check_scope_digest_nonce_and_current_revision() -> Result<()> 
     };
     s.write(|db| {
         unchanged(db)?;
-        assert_eq!(summary(db)?["pending"].as_array().unwrap().len(), 5);
+        assert_eq!(summary(db)?["pending"].as_array().unwrap().len(), 3);
         for row in &rows {
             let detail = detail(db, field(row, "id"))?;
             assert!(approve(db, &s.root, &sign(&key, &detail)).is_err());
@@ -143,23 +126,22 @@ fn signed_changes_check_scope_digest_nonce_and_current_revision() -> Result<()> 
         );
         assert!(s.write(|db| approve(db, &s.root, &signed)).is_err());
     }
-    s.write(|db|{
-        assert_eq!(control::grants(db,"")?["network"],true);
-        assert!(field(&ensemble::read_config(db,&s.root,"")?,"text").contains("按证据交接"));
-        assert_eq!(body(db,"monitor")?["details"],false);
-        assert_eq!(body(db,"evaluation")?["cases"],json!(["normal"]));
-        check_release(db,&json!({"build":build()}),&json!({"build":"candidate"}))?;
-        assert!(check_release(db,&json!({"build":build()}),&json!({"build":"changed"})).is_err());
-        let grant=control::apply(db,&s.root,&json!({"id":"","action":"grant","rev":2,"grant":{"network":false,"roots":[]}}))?;
-        assert_eq!(grant["rev"],3);
-        let monitor=policy::request(db,&s.root,&json!({"kind":"monitor","reason":"加回监控","rev":2,"value":{"details":true,"record_checks":true}}),"human")?;
-        assert_eq!(monitor["applied"],true);
-        let test=policy::request(db,&s.root,&json!({"kind":"evaluation","reason":"增加用例","rev":2,"value":{"cases":["normal","history","rust"],"repetitions":2}}),"human")?;
-        assert_eq!(test["applied"],true);
-        let weak=policy::request(db,&s.root,&json!({"kind":"evaluation","reason":"减少复跑","rev":3,"value":{"cases":["normal","history","rust"],"repetitions":1}}),"human")?;
-        assert_eq!(weak["pending"],true);
-        assert!(!widens(&json!({"roots":["/a"]}),&json!({"roots":["/a/b"]})));
-        assert!(widens(&json!({"roots":["/a"]}),&json!({"roots":["/ab"]})));
+    s.write(|db| {
+        assert_eq!(control::grants(db, "")?["network"], true);
+        assert!(field(&ensemble::read_config(db, &s.root, "")?, "text").contains("按证据交接"));
+        check_release(db, &json!({"build":build()}), &json!({"build":"candidate"}))?;
+        assert!(check_release(db, &json!({"build":build()}), &json!({"build":"changed"})).is_err());
+        let grant = control::apply(
+            db,
+            &s.root,
+            &json!({"id":"","action":"grant","rev":2,"grant":{"network":false,"roots":[]}}),
+        )?;
+        assert_eq!(grant["rev"], 3);
+        assert!(!widens(
+            &json!({"roots":["/a"]}),
+            &json!({"roots":["/a/b"]})
+        ));
+        assert!(widens(&json!({"roots":["/a"]}), &json!({"roots":["/ab"]})));
         Ok(())
     })
 }
@@ -230,7 +212,7 @@ fn recovery_replaces_code_invalidates_all_pending_and_records_failures() -> Resu
             4
         );
         assert_eq!(keys::current(db)?["public_key"], public(&old));
-        assert_eq!(summary(db)?["pending"].as_array().unwrap().len(), 5);
+        assert_eq!(summary(db)?["pending"].as_array().unwrap().len(), 3);
         let stored = one(db, "SELECT recovery_hash FROM approval_key", [])?;
         assert!(field(&stored, "recovery_hash").starts_with("$argon2id$"));
         db.execute("UPDATE approval_key SET retry_at=0", [])?;
@@ -247,7 +229,7 @@ fn recovery_replaces_code_invalidates_all_pending_and_records_failures() -> Resu
                 "SELECT count(*) n FROM proposals WHERE state='invalidated'",
                 []
             )?["n"],
-            5
+            3
         );
         assert_eq!(
             one(db, "SELECT state FROM decisions WHERE id=?", [&idea])?["state"],

@@ -2,8 +2,8 @@
 //! 持久的是成员会话，进程可随回合退出。所有外部效果只看原生回执。
 mod catalog;
 mod events;
-mod home;
-mod policy;
+pub(crate) mod home;
+use crate::kernel::native_policy as policy;
 mod process;
 mod transport;
 

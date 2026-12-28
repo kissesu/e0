@@ -172,11 +172,15 @@ export function Research() {
     if(main.current)main.current.scrollTop=detail&&!drilling?previous.current:0
   },[key])
   useEffect(()=>{
+    // Esc、⌘[ 和鼠标侧键与工作区一致：先关弹层，再回到上一级。
     const back=(event:KeyboardEvent)=>{
-      if(!event.defaultPrevented&&event.key==='Escape'&&!popup&&detail){event.preventDefault();up()}
+      if(event.defaultPrevented||popup||!detail)return
+      if(event.key==='Escape'||((event.metaKey||event.ctrlKey)&&event.key==='[')){event.preventDefault();up()}
     }
+    const side=(event:MouseEvent)=>{if(event.button===3&&!popup&&detail){event.preventDefault();up()}}
     window.addEventListener('keydown',back)
-    return ()=>window.removeEventListener('keydown',back)
+    window.addEventListener('mouseup',side)
+    return ()=>{window.removeEventListener('keydown',back);window.removeEventListener('mouseup',side)}
   })
   const action=(target:ResearchNavigate)=>{
     previous.current=main.current?.scrollTop??0

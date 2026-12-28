@@ -4,10 +4,10 @@ import { accountLabel, ActionButton, Confirm, Feedback, useSubmit, useWorkspace,
 import { Icon } from './icons'
 import { color, Grow, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
 import { PendingChanges } from './approvals'
+import { ClientTile, clientApp, clientName } from './marks'
 import { Changes } from './activity'
 
 const swatches=['#6b9bff,#2b54d8','#3fd0bd,#0f8f88','#b39dff,#6a4ce2','#ffbd6b,#e0761f','#ff9cbf,#e24d8b','#5a6884,#1d2840']
-export const hosts:Record<Provider,string>={codex:'Codex',claude:'Claude'}
 export const providers:Provider[]=['codex','claude']
 
 const shortName=(name:string)=>Array.from(name).slice(0,12).join('')
@@ -20,7 +20,9 @@ export function loadProfile():Profile {
   return {name:'',color:0}
 }
 export function Face({profile:p,size=''}:{profile:Profile;size?:'lg'|'sm'|''}) {
-  const initial=Array.from(p.name)[0]?.toUpperCase()
+  // 「一」「丨」这类笔画极少的首字单独显示像符号，改取前两个字。
+  const chars=Array.from(p.name)
+  const initial=(/^[一丨乙丶]$/.test(chars[0]??'')?chars.slice(0,2).join(''):chars[0])?.toUpperCase()
   return <span className={'av '+size} style={p.image?{backgroundImage:'url('+p.image+')'}:
     vars({'--g':'linear-gradient(145deg,'+(swatches[p.color]??swatches[0])+')'})}>
     {!p.image&&(initial||<Icon name="user" size={size==='lg'?20:14}/>)}</span>
@@ -40,7 +42,7 @@ export function ProfileSheet({first,save,close}:{first:boolean;save:(p:Profile)=
     <SheetBrand step={first?1:undefined}/>
     <h1>{first?'先设置一个称呼':'称呼与头像'}</h1>
     <p className="lead">核心群在对话、决定和记录里都会这样称呼。</p>
-    <label className="fld"><span>称呼</span><input id="sname" className="inp" data-focus
+    <label className="fld"><span>称呼 <small>{Array.from(name).length} / 12 字</small></span><input id="sname" className="inp" data-focus
       placeholder="例如：阿青" autoComplete="off" value={name} onChange={e=>set(shortName(e.target.value))}
       onKeyDown={e=>{if(!e.nativeEvent.isComposing&&e.key==='Enter')finish()}}/></label>
     <div className="fld"><span>头像</span><div id="savs">
@@ -67,7 +69,7 @@ export function ProfileSheet({first,save,close}:{first:boolean;save:(p:Profile)=
       <svg width="12" height="30" viewBox="0 0 12 30" aria-hidden="true">
         <path d="M6 0V30" stroke="#a9bad6" strokeWidth="1.5"/>
         <path className="pp" d="M6 0V30" stroke="#2b64fa" strokeWidth="2" strokeLinecap="round" strokeDasharray="8 40"/></svg>
-      <div className="pcore"><Tile icon="spark" solid size="sm"/>核心群</div>
+      <div className="pcore"><Tile icon="hub" solid size="sm"/>核心群</div>
     </div><Feedback error={error}/>
     <div className="sact">{!first&&<button className="secondary" onClick={close}>取消</button>}
       <button id="sgo" className="primary" disabled={busy||!draft.name} onClick={finish}>{first?'继续':'保存'}</button></div>
@@ -76,27 +78,29 @@ export function ProfileSheet({first,save,close}:{first:boolean;save:(p:Profile)=
 
 function Account({id,info,mode}:{id:Provider;info?:Catalogue;mode:'start'|'compact'|'details'}) {
   const {view,open,login,signingIn}=useWorkspace()
-  const c=id==='codex'?color.ink:'#d5794d'
   const logged=info?.logged_in??info?.account.startsWith('已登录')
   const ready=!!(info?.available&&logged&&info.models.length)
   const observed=view.collaboration?.runs.some(r=>r.provider===id&&['answered','delivered'].includes(r.state))
   const summary=accountLabel(info?.account)+(info?.account_tag?' · '+info.account_tag:'')
-  const status=<span className={'chip '+(ready?'ok':'wait')}>{!info?'核对中':ready?'可用':!info.available?'无法读取':logged?'无可用模型':'待登录'}</span>
-  const client=id==='codex'?'Codex CLI':'Claude Code'
+  const status=<span className={'chip '+(ready?'ok':'wait')} title={ready&&!observed?'首次完成任务后会更新为已成功运行':undefined}>
+    {!info?'核对中':ready?observed?'已成功运行':'已连接':!info.available?'未找到客户端':logged?'没有可用模型':'待登录'}</span>
+  const client=clientApp(id)
   const recovery=info&&!logged&&(info.available?<div className="acts">
     <button className="btn sm" disabled={!!signingIn} onClick={()=>login(id)}>
-      {signingIn===id?'请在浏览器完成登录':'登录 '+hosts[id]}</button></div>:
-    <p className="hint">请确认已从官方渠道安装 {client}，在本机打开并登录后重新核对。</p>)
+      {signingIn===id?'请在浏览器完成登录':'登录 '+clientName(id)}</button></div>:
+    <p className="hint">没有在本机找到 {client}。从官方渠道安装并登录后，点「重新核对」。</p>)
   const signals=[logged,!!info?.models.length,info?.quota_known,observed]
-  const labels=['登录','模型列表','可用额度','推理成功']
+  const labels=['登录','模型','额度','运行']
   const checks=<div className="p4">{labels.map((s,i)=><div className={signals[i]?'':'off'} key={s}
-    title={signals[i]?'已核对':i===3?'还没有观察到成功的推理回执':i===2?'未上报':'未核对通过'}>
-    <i/><span>{signals[i]?s:[logged===false?'未登录':'登录待核对','列表待核对','额度未上报','推理未观察'][i]}</span></div>)}</div>
-  if(mode==='start')return <div className="pv2"><div className="ph2"><Tile icon="cpu" c={c}/>
-    <div className="t"><b>{hosts[id]}</b><small>{id==='codex'?'Codex CLI':'Claude Code'} · {summary}</small></div>
+    title={signals[i]?['已登录','已读取模型列表','客户端已上报可用额度','已有成功完成的任务'][i]:
+      ['还没有登录','还没有读到模型列表','客户端没有上报额度','首次完成任务后自动更新'][i]}>
+    <Icon name={signals[i]?'check':'minus'} size={12} weight={2.4}/><span>{s}</span></div>)}</div>
+  if(mode==='start')return <div className="pv2"><div className="ph2"><ClientTile id={id}/>
+    <div className="t"><b>{clientName(id)}</b><small>{client} · {summary}</small></div>
     {status}</div>{checks}{recovery}</div>
-  return <><Row label={mode==='compact'?hosts[id]+' · '+accountLabel(info?.account):hosts[id]}
-    sub={mode==='compact'?(id==='codex'?'Codex CLI':'Claude Code')+(info?.models.length?' · '+info.models.filter(m=>m.id).length+' 个模型':''):summary} icon="cpu" c={c} badge={status} wrap={mode==='details'}
+  return <><Row label={mode==='compact'?clientName(id)+' · '+accountLabel(info?.account):clientName(id)}
+    sub={mode==='compact'?client+(info?.models.length?' · '+info.models.filter(m=>m.id).length+' 个模型':''):summary}
+    lead={<ClientTile id={id} size="sm"/>} badge={status} wrap={mode==='details'}
     onClick={()=>open('model',id)}/>{mode==='details'&&<>{checks}{recovery}</>}</>
 }
 export function Accounts({mode='compact'}:{mode?:'compact'|'details'|'start'}) {
@@ -108,7 +112,7 @@ export function Accounts({mode='compact'}:{mode?:'compact'|'details'|'start'}) {
 export function AccountSheet({prev,next}:{prev:()=>void;next:()=>void}) {
   const {view,accounts,connect}=useWorkspace()
   return <Sheet title="接入模型" size="mid" lock close={prev}>
-    <SheetBrand step={2}/><h1>接入模型</h1><p className="lead">e0 使用本机已安装、已登录的官方客户端。登录状态、模型列表、可用额度和一次推理成功分别核对。</p>
+    <SheetBrand step={2}/><h1>接入模型</h1><p className="lead">e0 使用本机已安装并登录的官方客户端，分别核对登录状态、模型列表、可用额度和运行结果。</p>
     <Accounts mode="start"/>
     {providers.some(id=>accounts[id]&&!accounts[id]?.available)&&<div className="acts">
       <button className="ghost" onClick={()=>connect(true)}>重新核对</button></div>}
@@ -134,21 +138,22 @@ export function Personal() {
     <Section title="称呼与头像"><div className="row"><Face profile={profile} size="sm"/><Grow label={profile.name}
       sub={profile.image?'本机图片':'首字头像'}/><button className="ghost vis" onClick={()=>open('profile')}>修改</button></div></Section>
     <Section title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
-      <Accounts mode="details"/><div className="kv" style={{margin:"-4px 0 18px"}}><span>计费</span><b>订阅 · 付费超额{view.default_grant.overage?'已授权':'未授权'}</b>
+      <Accounts mode="details"/><div className="kv" style={{margin:"12px 0 18px"}}><span>计费</span><b>订阅 · 付费超额{view.default_grant.overage?'已授权':'未授权'}</b>
         <span>切换</span><span>不自动换供应商、账号或 API Key</span></div></Section>
     <Section title="签名密钥" id="s-key">
-      <Row label="本机安全隔区" sub={desktop?.verification==='密码'?'登录密码':'Touch ID · 无指纹时用登录密码'} icon="finger" c={color.violet}
+      <Row label="本机确认密钥" sub={desktop?.verification==='密码'?'用 Mac 登录密码确认':'用 Touch ID 确认 · 没有指纹时用登录密码'}
+        icon={desktop?.verification==='密码'?'lock':'finger'} c={color.violet}
         badge={<span className={'chip '+(lost?'err':enrolled?'ok':'wait')}>{lost?'密钥不可用':enrolled?'已登记':'未登记'}</span>}/>
-      {enrolled && <div className="kv"><span>公钥</span><b className="mono">SE-P256 · {key.public_key.slice(0,8)}…{key.public_key.slice(-6)}</b>
-        <span>代次</span><span>第 {key.generation} 代</span><span>恢复码</span><span>只存加盐慢哈希</span></div>}
-      {lost&&<p className="hint">可用恢复码登记新密钥。两者都丢失时，受保护的改动会保持待确认，其他工作照常。本人仍可用本机编辑器修改核心群配置。</p>}
+      {enrolled && <div className="kv"><span>密钥</span><span>第 {key.generation} 把 · <span className="mono" title={key.public_key}>{key.public_key.slice(0,8)}…{key.public_key.slice(-6)}</span></span>
+        <span>恢复码</span><span>本机只留校验值，无法从中还原</span></div>}
+      {lost&&<p className="hint">这台 Mac 上的确认密钥已不可用，可以用恢复码登记一把新的。恢复码也找不到时，需要确认的改动会一直等待，其他工作照常进行；核心群配置仍可用本机编辑器修改。</p>}
       <div className="acts">{enrolled?<Fragment>
         {!lost&&<Confirm className="ghost" question="更换签名密钥？" accept="用旧密钥签名换钥"
-          detail="用当前密钥授权一把新密钥，恢复码保留。待确认的提议会换新的随机数，要用新密钥重新确认。"
+          detail="用当前密钥确认后换成一把新密钥，恢复码不变。还没确认的改动需要用新密钥重新确认。"
           action={async()=>{
             const result=await window.e0.confirm({action:'rotate'})
-            if(result.rejected)throw new Error('旧密钥验证未通过。')
-            toast('密钥已更换，恢复码保留。待确认的改动须用新密钥签名。')
+            if(result.rejected)throw new Error('本机验证没有通过，密钥没有更换。')
+            toast('密钥已更换，恢复码不变。还没确认的改动请用新密钥重新确认。')
             system()
             await refresh().catch(report)
           }}>更换密钥</Confirm>}
@@ -156,12 +161,12 @@ export function Personal() {
       </Fragment>:<button className="btn solid" onClick={()=>open('enroll')}>登记签名密钥</button>}</div>
     </Section>
     <Section title="本机">
-      <Row label="本机后台" icon="power" c={color.teal} sub="e0d" badge={<span className={'chip '+(running?'ok':'wait')}>
+      <Row label="本机后台" icon="power" c={color.teal} sub="e0d 服务" badge={<span className={'chip '+(running?'ok':'wait')}>
         {desktop?stateNames[desktop.status]:'核对中'}</span>}/>
       <div className="kv"><span>数据目录</span><span className="mono">{desktop?.directory||'未知'}</span>
-        <span>连接</span><span>e0.sock · 仅当前用户</span><span>构建</span>
+        <span>访问</span><span>仅当前 Mac 用户</span><span>构建</span>
         <span className="mono" title={desktop?.build}>{desktop?.build.slice(0,16)||'未知'}</span></div>
-      <div className="acts">{running?<Confirm className="ghost" question="停止后台？" accept="停止后台"
+      <div className="acts">{running?<Confirm className="ghost danger" question="停止后台？" accept="停止后台"
         detail="团队停止领取新工作，在途动作处理完后保存可恢复位置。关闭窗口不需要停止后台。"
         action={async()=>{await window.e0.background('stop');system()}}>停止后台</Confirm>:
         (desktop?.status==='stopped'||desktop?.status==='disconnected')&&

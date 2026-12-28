@@ -11,7 +11,8 @@ type Output = {publicKey:string; signature:string; available?:string; biometry?:
 
 function invoke(service:Service, request:Record<string,string>, signal?:AbortSignal):Promise<Output> {
   signal?.throwIfAborted()
-  const program = app.isPackaged ? join(process.resourcesPath,'runtime/e0-presence') : join(__dirname,'e0-presence')
+  // 放在独立的包里，系统验证窗口才会显示 e0 Next 的名称、图标和中文。
+  const program = join(app.isPackaged ? join(process.resourcesPath,'runtime') : __dirname,'e0-presence.app/Contents/MacOS/e0-presence')
   return new Promise((resolve,reject)=>{
     const child=spawn(program,[],{stdio:['pipe','pipe','pipe'],env:{PATH:'/usr/bin:/bin'}})
     const cancel=()=>{ child.kill() }

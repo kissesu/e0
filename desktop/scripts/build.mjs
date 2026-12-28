@@ -1,7 +1,11 @@
 import { execFileSync } from 'node:child_process'
 import { build } from 'esbuild'
 import { existsSync } from 'node:fs'
-import { mkdir, copyFile } from 'node:fs/promises'
+import { mkdir, copyFile, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createIcon } from './icon.mjs'
+import { buildPresence } from './presence.mjs'
 
 await mkdir('dist',{recursive:true})
 if(existsSync('index.html')) await copyFile('index.html','dist/index.html')
@@ -16,6 +20,10 @@ for(const name of ['main','preload','monitor-preload','discussion-preload','rese
 }
 await Promise.all(steps)
 if (process.platform==='darwin' && existsSync('runtime/Presence.swift')) {
-  execFileSync('/usr/bin/xcrun',['swiftc','-O','-module-name','E0Presence','runtime/Presence.swift','-o','dist/e0-presence'])
-  execFileSync('/usr/bin/codesign',['--force','--sign','-','--timestamp=none','dist/e0-presence'])
+  const stage=await mkdtemp(join(tmpdir(),'e0-icon-'))
+  try {
+    createIcon('.',stage,join(stage,'e0.icns'))
+    const bundle=buildPresence('.','dist',join(stage,'e0.icns'))
+    execFileSync('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',bundle])
+  } finally { await rm(stage,{recursive:true,force:true}) }
 }

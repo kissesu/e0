@@ -6,18 +6,11 @@ use std::{
 };
 
 fn measure(db: &Connection, row: &Value, after: i64) -> Result<Value> {
-    let step = field(row, "reproduce");
-    let result = if step.starts_with("reminder.") {
-        one(db,"SELECT count(*) total,coalesce(sum(json_extract(data,'$.matched')),0) succeeded FROM events
-            WHERE seq>? AND kind='local.reminder' AND json_extract(data,'$.recipe')=?",
-            params![after,step])?
-    } else {
-        // 按原失败任务类别和实际完成状态计数，不读任务原文。
-        one(db,"SELECT count(*) total,coalesce(sum(t.state='done'),0) succeeded FROM tasks t
-          WHERE t.state IN('done','failed','unknown') AND t.origin=(SELECT src.origin FROM events e JOIN tasks src ON src.id=e.task_id
-           JOIN problem_signals s ON s.receipt=e.id WHERE s.id=?) AND t.origin<>'improvement'
-           AND EXISTS(SELECT 1 FROM events a WHERE a.task_id=t.id AND a.kind='task.claimed' AND a.seq>?)",params![field(row,"first_signal"),after])?
-    };
+    // 按原失败任务类别和实际完成状态计数，不读任务原文。
+    let result = one(db,"SELECT count(*) total,coalesce(sum(t.state='done'),0) succeeded FROM tasks t
+      WHERE t.state IN('done','failed','unknown') AND t.origin=(SELECT src.origin FROM events e JOIN tasks src ON src.id=e.task_id
+       JOIN problem_signals s ON s.receipt=e.id WHERE s.id=?) AND t.origin<>'improvement'
+       AND EXISTS(SELECT 1 FROM events a WHERE a.task_id=t.id AND a.kind='task.claimed' AND a.seq>?)",params![field(row,"first_signal"),after])?;
     let signals=one(db,"SELECT count(*) n,min(e.seq) first_seq FROM problem_signals s JOIN events e ON e.kind='problem.report'
         AND json_extract(e.data,'$.id')=s.id WHERE s.cluster=? AND e.seq>?",params![field(row,"cluster"),after])?;
     Ok(

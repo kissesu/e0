@@ -55,12 +55,14 @@ export function Monitor() {
     let live = true
     let retry: number | undefined
     let unsubscribe: (() => void) | undefined
+    // 从工作区直接打开的页面也能返回协作网络。
+    const enter=(next:Location)=>{pick(next);if(next.page!=='network')history([{page:'network'}])}
     const navigate = (to: MonitorNavigate) => {
-      if(to.page)pick({...to,page:to.page,panel:to.page==='board'&&!!to.goal_id})
-      else if(to.task_id)pick({...to,page:'task'})
-      else if(to.event_id)pick({...to,page:'log'})
-      else if(to.group_id)pick({...to,page:'groups'})
-      else if(to.goal_id)pick({...to,page:'goal',zoom:to.goal_id})
+      if(to.page)enter({...to,page:to.page,panel:to.page==='board'&&!!to.goal_id})
+      else if(to.task_id)enter({...to,page:'task'})
+      else if(to.event_id)enter({...to,page:'log'})
+      else if(to.group_id)enter({...to,page:'groups'})
+      else if(to.goal_id)enter({...to,page:'goal',zoom:to.goal_id})
       else pick({page:'network'})
     }
     const off = window.monitor.onNavigate(navigate)

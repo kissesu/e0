@@ -5,7 +5,7 @@ import { Check, color, Grow, Head, List, Row, Section, Tile } from './kit'
 import { Chip, Icon } from './icons'
 import { effortLabel, goalColor, goalStatus, roleIcon } from './canvas'
 import { Changes, FollowShort, MemberGrid } from './activity'
-import { hosts } from './profile'
+import { ClientMark, ClientTile, clientName } from './marks'
 import { parts } from './config'
 
 function useFile(id:string) {
@@ -59,7 +59,7 @@ export function Health({short=false}:{short?:boolean}) {
   const health=view.collaboration?.health??[]
   const sample=health[0]
   const rows=sample?.checker?health.filter(h=>h.review===sample.review):health.slice(0,1)
-  const title=(h:Sample)=>[stamp(h.at),h.checker?'检查者 '+h.checker:h.review?'宿主核对':'等待抽查'].join(' · ')
+  const title=(h:Sample)=>[stamp(h.at),h.checker?'检查者 '+h.checker:h.review?'e0 核对':'等待抽查'].join(' · ')
   const goal=(h:Sample)=>view.goals.find(g=>g.id===h.goal_id)?.name||'总对话'
   const anomalies=health.flatMap(h=>h.anomalies?.split(',')??[]).filter(c=>dimensions.some(d=>d[0]===c))
   return <>
@@ -86,25 +86,25 @@ export function Members() {
   const grant=view.default_grant
   const goals=view.goals.filter(g=>!['已终止','已完成'].includes(g.status))
   return <>
-    <Head icon="spark" solid title="核心群" sub={members.length+' 名成员 · '+members.filter(m=>m.status==='工作中').length+' 人在工作 · 由'+profile.name+'设立'}/>
+    <Head icon="hub" solid title="核心群" sub={members.length+' 名成员 · '+members.filter(m=>m.status==='工作中').length+' 人在工作 · 由'+profile.name+'设立'}/>
     <Section title="成员" id="s-members"><MemberGrid/></Section>
     <Section title="分管与进度" id="s-assign">
       <List rows={goals} filter={g=>g.coordinator||'未分管'} empty="暂无分管的目标" render={(g,i)=>{
         const state=view.goal_state?.overview.find(a=>a.id===g.id)
         const status=goalStatus(g,view)
-        return <Row key={g.id} label={g.name} icon={g.id==='e0-self'?'refresh':'frame'} c={goalColor(g.id,i)}
+        return <Row key={g.id} label={g.name} icon={g.id==='e0-self'?'e0':'frame'} c={goalColor(g.id)}
           wrap sub={state?['分管 '+state.coordinator,'在办 '+state.active,'待决 '+state.pending,
             state.next_due&&'最早承诺 '+stamp(state.next_due)].filter(Boolean).join(' · '):g.coordinator}
           badge={<span className={'chip '+(/等|暂|未/.test(status)?'wait':'acc')}>{status}</span>} onClick={()=>go('goal',g.id)}/>
       }}/>
       <p className="hint">负载增大时，为目标增设协调者和配对检查者，分管可以调整。始终只有一个核心群。</p>
     </Section>
-    <Section title="宿主、模型与思考深度" id="s-model">
-      <div className="kv"><span>宿主</span><b>{hosts[provider]}</b><span>模型</span>
-        <button className="lk mono" onClick={()=>open('usage')}>{model||'自动选型'}</button>
+    <Section title="客户端、模型与思考深度" id="s-model">
+      <div className="kv"><span>客户端</span><b className="client"><ClientMark id={provider} size={14}/>{clientName(provider)}</b><span>模型</span>
+        <button className="lk mono" onClick={()=>open('usage',model?provider+'|'+model:'')}>{model||'自动选型'}</button>
         <span>{effort==='persistent'?'工作方式':'思考深度'}</span><b>{effortLabel(effort)||'默认'} <span className="idf">{effort}</span></b></div>
       <div className="acts"><button className="btn" onClick={()=>open('model')}>调整</button>
-        <small>群内成员共用 · 下一项工作读取，已开始的工作保持原快照</small></div></Section>
+        <small>群内成员共用，从下一项工作开始生效；已经开始的工作不受影响</small></div></Section>
     <Section title="总对话的默认授权" right={<button className="r" onClick={()=>go('grant','')}>调整</button>}>
       <Check ok={grant.network}>联网</Check><Check ok={!!grant.roots.length}>额外可写目录 · {grant.roots.join('、')||'无'}</Check>
       <Check ok={grant.overage}>付费超额</Check></Section>
@@ -116,7 +116,7 @@ export function Members() {
 }
 
 export function MemberCard() {
-  const {view,route,go,open}=useWorkspace()
+  const {view,route,go,open,chat}=useWorkspace()
   const id=route.item??''
   const member=view.members.find(m=>m.id===id)
   const {file,error}=useFile(id)
@@ -140,15 +140,16 @@ export function MemberCard() {
       sub="计划和完成声明会自动送到这里" onClick={()=>go('member',undefined,target.id)}/></Section>}
     <Section title="运行">
       <div className="kv"><span>登记成员</span><b>{id}</b><span>实际运行</span>
-        <span>{last?[hosts[last.provider],last.model,last.effort?effortLabel(last.effort):'思考深度未上报'].join(' · '):'未观察到回执'}</span>
+        <span>{last?[clientName(last.provider),last.model,last.effort?effortLabel(last.effort):'思考深度未上报'].join(' · '):'还没有运行记录'}</span>
         <span>临时子代理</span><span>未上报</span></div>
       <div className="uh">会话 · 每个目标一个，总对话另用一个</div>
-      <List rows={sessions} filter={s=>hosts[s.provider]} empty="暂无原生会话" render={s=>
+      <List rows={sessions} filter={s=>clientName(s.provider)} empty="还没有会话" render={s=>
         <Row key={s.provider+':'+s.goal_id} label={view.goals.find(g=>g.id===s.goal_id)?.name||'总对话'}
-          sub={<span className="mono">{hosts[s.provider]} · {s.short_id||stamp(s.updated_at)}</span>}
+          lead={<ClientTile id={s.provider} size="sm"/>} title={s.short_id}
+          sub={<>{clientName(s.provider)} · 更新于 {stamp(s.updated_at)}</>}
           badge={<span className="pct">{s.compact?'待压缩':s.capacity&&s.tokens!=null?'上下文 '+Math.round(s.tokens/s.capacity*100)+'%':'占用未上报'}</span>}
-          onClick={()=>s.goal_id?go('goal',s.goal_id):go('members','')}/>}/>
-      <p className="hint">支持上报上下文用量时，达到 90% 会在下次续接前压缩。原话和决定仍可按消息号取回。</p>
+          onClick={()=>chat({goal_id:s.goal_id||''})}/>}/>
+      <p className="hint">上下文用到 90% 时，会在下次继续前自动压缩，原话和决定仍可查到。</p>
     </Section>
     <Work id={id}/><Changes type="member" id={id}/>
   </>

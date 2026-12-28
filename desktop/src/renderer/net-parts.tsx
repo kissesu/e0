@@ -2,10 +2,11 @@ import type { ReactNode } from 'react'
 import type { Role } from '../api'
 import type { NetEdge,NetGoal,NetGroup,MonitorTask,Network } from '../monitor-api'
 import { roles } from './common'
-import { goalColor,roleIcon } from './canvas'
-import { color,Grow,List,Row } from './kit'
-import { Icon,type IconName } from './icons'
-import { groupName,goalName,isReleased,short,useObserver } from './observation'
+import { roleIcon } from './canvas'
+import { goalColor,groupLook } from './marks'
+import { Grow,List,Row } from './kit'
+import { Icon } from './icons'
+import { groupName,goalName,isReleased,short,useObserver,type Location } from './observation'
 
 export const columns=[
   ['pending','待接手','#e39a2d'],['claimed','已接手','#2b64fa'],['result','有结果','#7b5cff'],['verified','已验证','#1d9a62'],
@@ -14,14 +15,8 @@ export const roleOf=(code:string)=>roles[code as Role]??code
 export const iconOf=(code:string)=>roleIcon[code as Role]??'user'
 export const boardId=(id:string)=>'board:'+id
 export const edgeId=(a:string,b:string)=>'link:'+JSON.stringify([a,b].sort())
-export const goalHue=(goal:NetGoal,i:number)=>goalColor(goal.id,i)
-export function look(g:NetGroup,index=0):[IconName,string]{
-  if(g.id==='core')return ['spark',color.blue]
-  if(isReleased(g))return ['broom','#8a9bb5']
-  if(g.kind==='service')return ['inbox','#5f6f88']
-  if(g.goal_id==='e0-self')return g.name.includes('验证')?['verify',color.violet]:['code','#d9558b']
-  return index%3===0?['shield','#0f9f9a']:index%3===1?['loop','#7b5cff']:['box','#e39a2d']
-}
+export const goalHue=(goal:NetGoal)=>goalColor(goal.id)
+export const look=(g:NetGroup)=>groupLook(g,isReleased(g))
 export function stateOf(g:NetGroup){
   return isReleased(g)?'已释放':g.status==='暂时空闲'?'待命':g.status
 }
@@ -38,8 +33,8 @@ export function BoardRow({goal:g,full}:{goal:NetGoal;full?:boolean}){
 export function TaskRow({task:t}:{task:MonitorTask}){
   const {go,network}=useObserver()
   return <button className="row" title={t.title+' · '+t.id} onClick={()=>go({page:'task',task_id:t.id,group_id:t.group_id,goal_id:t.goal_id,label:short(t.id)})}>
-    <span className="idf">{short(t.id)}</span><Grow label={t.title} sub={[groupName(network,t.group_id),
-      t.action_count!=null?'动作 '+t.action_count:null,t.receipt_count!=null?'回执 '+t.receipt_count:null].filter(Boolean).join(' · ')}/>
+    <Grow label={t.title} sub={[groupName(network,t.group_id),
+      t.action_count!=null?'动作 '+t.action_count:null,t.receipt_count!=null?'记录 '+t.receipt_count:null].filter(Boolean).join(' · ')}/>
     <Badge state={t.status}/></button>
 }
 export function Badge({state}:{state:string}){
@@ -51,7 +46,7 @@ export function LinkRow({edge:e}:{edge:NetEdge}){
   const {network,profile,go,period}=useObserver()
   const o=network.groups.find(g=>(g.id===e.source||g.id===e.target)&&!!g.goal_id)
   const title=[e.source,e.target].map(id=>id==='human'?profile.name:groupName(network,id)).join(' ⇄ ')
-  return <Row icon="link" c="#5f84c4" label={title} sub={e.source==='human'?'对话在工作区':
+  return <Row icon="swap" c="#5f84c4" label={title} sub={e.source==='human'?'对话在工作区':
     [o?goalName(network,o.goal_id):'',period.label,e.last_seq?'最近 #'+e.last_seq:null].filter(Boolean).join(' · ')}
     badge={<span className="pct">{e.count}</span>}
     onClick={()=>go({page:'edge',source:e.source,target:e.target,goal_id:o?.goal_id,label:title})}/>
@@ -66,13 +61,14 @@ export function OpenWork({goal='',message,children='在工作区打开'}:{goal?:
   return <button className="ghost" onClick={()=>window.monitor.toCore({goal_id:goal,message_id:message}).catch(report)}>
     {children} <Icon name="ext" size={13}/></button>
 }
-export function EventLink({id,children}:{id?:string;children?:ReactNode}){
+// restore 写进返回记录，查看完再回来时停在原来的帖子或列表位置。
+export function EventLink({id,children,restore}:{id?:string;children?:ReactNode;restore?:Partial<Location>}){
   const {go}=useObserver()
-  return id?<button className="lk" title={id} onClick={()=>go({page:'log',event_id:id})}>{children??short(id)}</button>:null
+  return id?<button className="lk" title={id} onClick={()=>go({page:'log',event_id:id},restore)}>{children??short(id)}</button>:null
 }
-export function TaskLink({id,goal,children}:{id?:string;goal?:string;children?:ReactNode}){
+export function TaskLink({id,goal,children,restore}:{id?:string;goal?:string;children?:ReactNode;restore?:Partial<Location>}){
   const {go}=useObserver()
-  return id?<button className="lk" title={id} onClick={()=>go({page:'task',goal_id:goal,task_id:id})}>{children??short(id)}</button>:null
+  return id?<button className="lk" title={id} onClick={()=>go({page:'task',goal_id:goal,task_id:id},restore)}>{children??short(id)}</button>:null
 }
 
 

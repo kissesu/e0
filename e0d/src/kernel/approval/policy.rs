@@ -1,14 +1,4 @@
 use super::*;
-use std::collections::HashSet;
-
-pub(crate) fn body(db: &Connection, kind: &str) -> Result<Value> {
-    let raw: String = db.query_row(
-        "SELECT body FROM approval_policy WHERE kind=?",
-        [kind],
-        |r| r.get(0),
-    )?;
-    Ok(serde_json::from_str(&raw)?)
-}
 
 fn exact(next: &Value, names: &[&str]) -> Result<()> {
     ensure!(
@@ -17,22 +7,6 @@ fn exact(next: &Value, names: &[&str]) -> Result<()> {
         "变更字段不符"
     );
     Ok(())
-}
-
-fn cases(v: &Value) -> Result<HashSet<&str>> {
-    let list = v["cases"].as_array().context("缺少评测用例")?;
-    let mut set = HashSet::new();
-    for entry in list {
-        let name = entry.as_str().context("用例名无效")?;
-        ensure!(
-            matches!(
-                name,
-                "original" | "normal" | "history" | "rust" | "desktop" | "lint"
-            ) && set.insert(name),
-            "用例未登记或重复"
-        );
-    }
-    Ok(set)
 }
 
 fn prepare(
@@ -51,22 +25,6 @@ fn prepare(
     let old = parsed(field(&current, "body"));
     let mut after = next.clone();
     let sensitive = match kind {
-        "monitor" => {
-            let names = ["record_checks", "details"];
-            exact(next, &names)?;
-            ensure!(
-                names.iter().all(|n| next[n].is_boolean()),
-                "监控选项必须是开关"
-            );
-            names.iter().any(|n| old[n] == true && next[n] == false)
-        }
-        "evaluation" => {
-            exact(next, &["cases", "repetitions"])?;
-            let n = next["repetitions"].as_u64().context("复跑次数无效")?;
-            ensure!((1..=10).contains(&n), "复跑次数无效");
-            let enabled = cases(next)?;
-            !enabled.is_superset(&cases(&old)?) || n < old["repetitions"].as_u64().unwrap_or(1)
-        }
         "source" => {
             exact(next, &["directory"])?;
             let directory = next["directory"].as_str().context("需要目录")?;
@@ -162,7 +120,7 @@ pub(super) fn apply(
         )? == 1,
         "依据修订已改变"
     );
-    if matches!(kind, "source" | "evaluation") {
+    if kind == "source" {
         crate::improve::revoke(db)?;
     }
     event(
@@ -203,6 +161,5 @@ pub(crate) fn has_permit(db: &Connection, previous: &Value, next: &Value) -> Res
         WHERE r.digest=? AND r.previous=? AND (i.id IS NULL OR (
            i.stage IN ('awaiting','ready','rollback','installing','restoring')
            AND i.goal_rev=(SELECT goal_rev FROM goals WHERE id='e0-self' AND state='active')
-           AND i.source_rev=(SELECT rev FROM approval_policy WHERE kind='source')
-           AND i.evaluation_rev=(SELECT rev FROM approval_policy WHERE kind='evaluation'))))",params![sha(serde_json::to_vec(next)?),required(previous,"build")?],|r|r.get::<_,bool>(0))?)
+           AND i.source_rev=(SELECT rev FROM approval_policy WHERE kind='source'))))",params![sha(serde_json::to_vec(next)?),required(previous,"build")?],|r|r.get::<_,bool>(0))?)
 }

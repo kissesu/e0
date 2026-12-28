@@ -18,12 +18,12 @@ const command=[
 const when=(s:StudySummary,short=false)=>s.when==null?'时间未记录':stamp(s.when).slice(0,short?5:11).replace(/^(\d\d)-(\d\d)/,'$1 月 $2 日')
 const state=(s:StudySummary)=>s.live?'进行中':'已公布'
 
-function StartStudy(){
-  return <div className="rpanel"><h2><Tile icon="flask" c="#5f6f88" size="sm"/>怎样开始一项研究</h2>
+function StartStudy({open}:{open:boolean}){
+  return <details className="rpanel start" open={open}><summary><h2><Tile icon="flask" c="#5f6f88" size="sm"/>怎样在本机开始一项研究</h2></summary>
     <p>实验设计者在业务对话以外准备本地 JSON 清单，把清单的绝对路径放在 PLAN，把尚不存在的独立实验目录放在 WORK。这个入口使用已登录的 Codex，会消耗订阅额度；研究区只显示公布后的结果。</p>
     <pre className="cli">{command}</pre><div className="ldef"><span><b>--resume</b> 意外中断后接续，不重复发出结果未知的操作</span>
       <span><b>--profiles</b> 按 A、B、C 指定各组的登录目录，只核对身份摘要</span>
-      <span><b>--programs</b> 来源版本到已验证应用包的映射</span></div></div>
+      <span><b>--programs</b> 来源版本到已验证应用包的映射</span></div></details>
 }
 function Metrics({s,mini}:{s:StudySummary;mini?:boolean}){
   return <div className={'kpis'+(mini?'':' r4')}>
@@ -62,9 +62,9 @@ export function Studies({view,results,open}:{view:ResearchView;results:Results;o
           <Metrics s={s} mini/><Conditions s={s}/></>:<p>查看已公布的记录</p>}</button>
     })}</div><div style={{height:14}}/></>:<div className="rpanel" style={{textAlign:'center',padding:'36px 20px'}}>
       <div style={{display:'inline-grid',placeItems:'center'}}><Tile icon="flask" c="#5f6f88" size="xl"/></div>
-      <h2 style={{justifyContent:'center',marginTop:12}}>公布后的三版对照、跨轮评价和领域迁移会出现在这里</h2>
-      <p>研究窗口只读，不能启动试验，也看不到未公开的任务。</p></div>}
-    <StartStudy/>
+      <h2 style={{justifyContent:'center',marginTop:12}}>还没有已公布的研究</h2>
+      <p>结果公布后，可以在这里查看版本对照、跨轮表现和领域迁移。</p></div>}
+    <StartStudy open={!any}/>
   </>
 }
 
@@ -145,7 +145,7 @@ function Table({rows,go}:{rows:Results['rounds'];go:Go}){
 }
 function Anonymous({rows,remaining}:{rows:Question[];remaining?:number}){
   return <div className="rpanel"><PanelTitle icon="lock" c="#5f6f88">留出领域 · 匿名编号</PanelTitle>
-    <p>留出领域的任务和未全部受理的题目只公布匿名编号、结果与资源指标。原题、附件名、判据和含原文的回执留在实验区。</p>
+    <p>留出领域的任务和未全部受理的题目只公布匿名编号、结果与资源指标。原题、附件名、判据和含原文的记录留在实验区。</p>
     <div className="anon">{rows.map(({id,domain,round,arms})=>
       <div key={JSON.stringify([domain,round,id])}><b>{id}</b>{domain}
         {Object.entries(arms).map(([arm,t])=><span key={arm}> · {arm} {label(t)} · {duration(t.elapsed_ms)} · {count(t.attempts)} 个回合</span>)}
@@ -158,7 +158,6 @@ function Locate({results,sources=[],report}:{results:Results;sources?:ResearchVi
   const abilities=new Map(results.published.filter(e=>e.ability_id).map(e=>[e.ability_id!,e.ability_name]))
   const goals=[...new Set(sources.map(t=>t.goal_id).filter(Boolean))]
   return <div className="rpanel"><PanelTitle icon="route" c="#5f84c4">定位</PanelTitle>
-    <p>研究窗口只读。需要查看来龙去脉时，到观测区或工作区。</p>
     <div className="rloc">{[...abilities].map(([id,name])=>
       <button key={id} className="btn" onClick={()=>window.research.openMonitor({page:'abilities',ability_id:id}).catch(report)}>在观测区查看{name||'被检能力'} ↗</button>)}
       {!abilities.size&&<button className="btn" onClick={()=>window.research.openMonitor({page:'abilities'}).catch(report)}>在观测区查看能力 ↗</button>}
@@ -176,7 +175,7 @@ export function Study({view,results,go,report}:{view:ResearchView;results:Result
   const total=results.published.find(e=>Number.isSafeInteger(e.total_questions))?.total_questions
   return <>
     <div className="rhd"><div><h1>{view.studies.find(x=>x.id===view.study_id)?.name}</h1>
-      <p>{state(s)} · {when(s)} · 设计者 {s.designer||'未记录'} · {s.rounds} 轮 · {total??s.questions} 道题 · {s.assigned} 份独立分配 · {count(s.attempts)} 个回合的回执</p></div>
+      <p>{state(s)} · {when(s)} · 设计者 {s.designer||'未记录'} · {s.rounds} 轮 · {total??s.questions} 道题 · {s.assigned} 份独立分配 · {count(s.attempts)} 个回合</p></div>
       <span className="sp"/><div className="tags">{[...held].map(name=><span key={name} className="chip vio">留出领域 · {name}</span>)}</div></div>
     <Conditions s={s} issues={issues} open={full?()=>go({page:'conditions'}):undefined}/><Metrics s={s}/><div style={{height:14}}/>
     {disclosed.length>0&&<Comparisons rows={disclosed} go={go}/>}

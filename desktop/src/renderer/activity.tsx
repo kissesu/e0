@@ -21,8 +21,8 @@ const named:Record<string,string>={
   'group.received':'收到群间消息','group.message':'群间往来','group.materials':'交接材料','group.delivered':'交付',
   'group.retained':'留存交付材料','group.releasing':'开始释放','group.failure':'群任务失败','group.io_failed':'读写失败',
   'member.cleaned':'清理成员资料','member.handoff':'移交工作','member.operation':'成员操作','member.state':'调整成员状态',
-  'improvement.checkout':'导出工作副本','improvement.frozen':'冻结修复提交','improvement.handoff':'交还写入权',
-  'improvement.adopted':'新版本握手通过','improvement.executed':'复跑命令返回','improvement.compared':'完成复发核对',
+  'improvement.checkout':'导出工作副本','improvement.frozen':'冻结修复提交','improvement.handoff':'交给新版本',
+  'improvement.adopted':'新版本已启用','improvement.executed':'复跑完成','improvement.compared':'完成复发核对',
   'improvement.regressed':'发现退步','improvement.reverted':'回退版本','improvement.stopped':'停止修复',
   'improvement.verified':'独立复跑通过','improvement.assigned':'安排修复','improvement.rebuilt':'回退版本已构建',
 }
@@ -32,7 +32,7 @@ export function Changes({type,id}:{type:'human'|'group'|'member'|'goal'|'task'|'
   const [all,expand]=useState(false)
   const changes=(view.collaboration?.changes??[]).filter(v=>type==='human'?v.member_id==='human'||v.kind.startsWith('approval.'):
     type==='group'?v.group_id===id:type==='member'?v.member_id===id:type==='goal'?v.goal_id===id:type==='task'?v.task_id===id:true)
-  const types:Record<string,string>={health:'体检',member:'成员',group:'群',goal:'目标',config:'配置',model:'模型',improvement:'改进',approval:'指纹',grant:'授权',follow:'跟进',release:'换版'}
+  const types:Record<string,string>={health:'体检',member:'成员',group:'群',goal:'目标',config:'配置',model:'模型',improvement:'改进',approval:'确认',grant:'授权',follow:'跟进',release:'换版'}
   const category=(s:string)=>types[s.split('.')[0]]??'记录'
   return <Section title="变更" count={changes.length}>
     <List rows={all?changes:changes.slice(0,4)} filter={v=>category(v.kind)} render={v=>
@@ -67,7 +67,7 @@ export function FollowShort() {
 }
 export function GroupRow({g,i}:{g:WorkGroup;i:number}) {
   const {go}=useWorkspace()
-  const [icon,c]=groupLook(g,i)
+  const [icon,c]=groupLook(g)
   return <Row icon={icon} label={g.name} sub={g.mission} c={c} onClick={()=>go('group',g.goal_id,g.id)}
     badge={g.active&&g.total?<span className="pct" title="已完成的任务占比">{Math.round(g.done/g.total*100)}%</span>:
       <Chip state={groupStatus(g)}/>}/>
@@ -91,7 +91,7 @@ export function Now() {
     <Section title="从这里开始"><p className="quote">在左下方的对话里告诉核心群想做的事。一次讨论可以只留下对话。产生长期工作时，核心群会建立目标，写明理解、约束和授权。</p>
       <button className="btn solid" onClick={()=>chat({goal_id:''})}>打开对话</button></Section>
     <Section title="预设">
-      {self&&<Row label={self.name} icon="refresh" c={color.violet} wrap
+      {self&&<Row label={self.name} icon="e0" c={color.violet} wrap
         sub={source?'预设目标 · '+source:'预设目标 · 指定 e0 的源码目录后，可以在工作副本里修复问题'}
         badge={<span className="lk">{source?'查看目录':'指定目录'}</span>} onClick={()=>go('grant',self.id)}/>}
       {active.map((g,i)=>g.id==='problems'?<Row key={g.id} label={g.name} icon="inbox" c="#5f6f88" sub={'预设服务群 · 今日 '+(view.collaboration?.signals.today??'未上报')+' 条信号'}
@@ -126,6 +126,6 @@ export function Now() {
   </>
 }
 const phases:Record<string,string>={installing:'正在换版',restoring:'正在回退',verifying:'独立复跑',building:'构建中',collecting:'收集中',open:'已立项',preparing:'准备工作副本',fixing:'修复中',checking:'独立复跑',
-  awaiting:'待签名',ready:'等待换版',observing:'换版后观察',rebuilding:'重建旧版',reverted:'已回退',rollback:'等待回退',
+  awaiting:'待确认',ready:'等待换版',observing:'换版后观察',rebuilding:'重建旧版',reverted:'已回退',rollback:'等待回退',
   unresolved:'未解决',superseded:'已取代',closing:'正在收束',failed:'未通过',stopped:'已停止',resolved:'已解决',adopted:'已采用'}
 export const stageName=(v:string)=>phases[v]??v

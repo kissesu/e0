@@ -3,6 +3,7 @@ import type { Meter, Provider } from '../api'
 import { explain, roles, stamp, time } from './common'
 import { color, List, Pop, Tile, vars } from './kit'
 import { Icon } from './icons'
+import { ClientMark, clientName } from './marks'
 
 type Hour=Meter['hours'][number]
 type Metric='usd'|'tokens'|'requests'
@@ -11,7 +12,8 @@ type Choose=(group:string,member:string)=>void
 type GroupNames={id:string;name:string}[]
 type Roster={id:string;name?:string;role:string}[]
 type Range=1|7|30
-const hues=['#257de0','#f47230','#00b894','#f2a600','#8b5cf6']
+// 每个客户端一组色：OpenAI 用蓝绿，Claude 用陶土橙，两组在色弱下仍能分开。
+const hues:Record<Provider,string[]>={codex:['#0072B2','#56B4E9','#009E73','#0B4F6C'],claude:['#D97757','#A8492B','#E9B096','#7A2E17']}
 const requests=(n:number|null)=>n==null?'未上报':n.toLocaleString('en-US')
 function count(value:number|null){
   if(value==null)return '未上报'
@@ -73,13 +75,17 @@ function summarize(rows:Hour[]){
     included:included(rows),output:sum(rows,'output'),hit:share(cached,input,1)}
 }
 const modelKey=(r:Hour)=>r.provider+'|'+r.model
-const modelName=(r:Hour)=>r.model||r.provider+' · 未上报'
+const modelName=(r:Hour)=>r.model||clientName(r.provider)+' · 模型未上报'
 function palette(rows:Hour[],history:Hour[]){
   // 取可切换范围内的同一份模型顺序，切换日期或改变用量不会给现有序列换色。
   const models=[...new Set(history.map(modelKey))].sort().reverse()
-  return models.flatMap((id,i)=>{
+  const seen:Record<string,number>={}
+  return models.flatMap(id=>{
+    const provider=id.split('|')[0] as Provider
+    const n=seen[provider]=(seen[provider]??-1)+1
     const entries=rows.filter(r=>modelKey(r)===id)
-    return entries.length?[{id,c:hues[i%hues.length],name:modelName(entries[0]),entries,summary:summarize(entries)}]:[]
+    const list=hues[provider]??hues.codex
+    return entries.length?[{id,provider,c:list[n%list.length],name:modelName(entries[0]),entries,summary:summarize(entries)}]:[]
   })
 }
 type Series=ReturnType<typeof palette>
@@ -189,8 +195,8 @@ function Quota({data,id,overage}:{data:Meter;id:Provider;overage?:boolean}) {
   const limits=data.limits.filter(l=>l.provider===id).sort((a,b)=>b.at-a.at)
   const account=limits[0]?.account
   return <div className="quota">
-    <span className="who" title={account}><Tile size="sm" c={id==='codex'?color.ink:'#c2410c'} icon="gauge"/>
-      {id==='codex'?'Codex':'Claude'} 订阅</span>
+    <span className="who" title={account}><span className="tile sm brand"><ClientMark id={id} size={14}/></span>
+      {clientName(id)} 订阅</span>
     {[300,10080].map((v,i)=>{
       const row=limits.find(l=>l.duration===v&&l.account===account)
       return <div className="qm" key={v}>
@@ -223,7 +229,7 @@ function ModelRows({m,total,choose,groups,roster,hot,hover,opened,toggle}:{
   return <>
     <button className={'ut r'+(hot===m.id?' hot':'')} style={vars({'--c':m.c})} aria-expanded={opened}
       onClick={toggle} onPointerEnter={()=>hover(m.id)} onPointerLeave={()=>hover(undefined)}>
-      <span className="mname"><i className="sq"/><span className="mono" title={m.name}>{m.name}</span><span className={'chev'+(opened?' on':'')}><Icon name="down" size={12}/></span></span>
+      <span className="mname"><i className="sq"/><ClientMark id={m.provider} size={12}/><span className="mono" title={m.name}>{m.name}</span><span className={'chev'+(opened?' on':'')}><Icon name="down" size={12}/></span></span>
       <span>{requests(s.requests)}</span><span>{count(s.input)}</span><span>{s.hit}</span>
       <span>{count(s.output)}</span><span className={s.included?'na':undefined}>{cost(m.entries)}</span><span className="share">
         <i><b style={{width:ratio==='—'?0:ratio}}/></i>{ratio}</span></button>
@@ -240,23 +246,27 @@ function ModelRows({m,total,choose,groups,roster,hot,hover,opened,toggle}:{
   </>
 }
 
-export function Usage({data,error,close,choose,groups=[],roster=[],overage,tabs,children,dates}:{
-  groups?:GroupNames;roster?:Roster
+export function Usage({data,error,close,choose,groups=[],roster=[],overage,tabs,children,dates,focus}:{
+  groups?:GroupNames;roster?:Roster;focus?:string
   data?:Meter;error:string;close:()=>void;choose:Choose;overage?:boolean;tabs?:ReactNode;children?:ReactNode;dates?:ReactNode
 }) {
   const [range,span]=useState<Range>(1)
   const [selection,set]=useState<Metric>()
   const [hot,hover]=useState<string>()
-  const [expanded,expand]=useState<string>()
+  const [expanded,expand]=useState<string|undefined>(focus||undefined)
   const toggle=(id:string)=>expand(prev=>prev===id?undefined:id)
   const rows=useMemo(()=>data?.hours.filter(r=>r.at>=period(data.as_of,range))??[],[data,range])
   const models=useMemo(()=>palette(rows,data?.hours.filter(r=>r.at>=period(data.as_of,30))??[]),[rows,data])
   const total=summarize(rows)
   const metric=selection??(total.included?'tokens':'usd')
   const saved=savings(rows)
+  const missing=!!focus&&!!rows.length&&!models.some(m=>m.id===focus)
+  useEffect(()=>{
+    if(focus)document.querySelector('#utable .ut.r[aria-expanded="true"]')?.scrollIntoView({block:'nearest'})
+  },[focus,models.length])
   return <Pop id="usage" title="用量与花费" close={close}>
     <div className="uhd"><b>{tabs?'资源':'用量与花费'}</b>{tabs}{dates??(!!data?.hours.length&&<span className="est"
-      title="订阅内用量不折算。其他用量按模型标准单价或客户端回执估算，缺少单价或用量时标为未计全。">估算</span>)}
+      title="订阅内用量不折算。其他用量按模型标准单价或客户端上报的花费估算，缺少单价或用量时标为未计全。">估算</span>)}
       {!!data?.hours.length&&!children&&<div id="urange" className="seg">{([1,7,30] as const).map(i=>
         <button key={i} className={range===i?'on':''} onClick={()=>{span(i);hover(undefined)}}>{i===1?'今日':i+' 天'}</button>)}</div>}</div>
     {children??(!data?<p role="status">{error||'正在核对用量'}</p>:!rows.length?<div className="uidle">
@@ -266,7 +276,7 @@ export function Usage({data,error,close,choose,groups=[],roster=[],overage,tabs,
         <div className="kpi"><small>估算花费</small><b>{cost(rows)}</b>
           <span>{compare(data,range,rows)}</span></div>
         <div className="kpi"><small>真实消耗</small><b>{count(total.tokens)}</b><span>输入 {count(total.input)} · 输出 {count(total.output)}</span></div>
-        <div className="kpi" title="按有用量回执的尝试去重"><small>请求</small><b>{requests(total.requests)}</b>
+        <div className="kpi" title="同一次尝试只计一次"><small>请求</small><b>{requests(total.requests)}</b>
           <span>{total.requests&&total.tokens!=null?'平均每次 '+count(Math.round(total.tokens/total.requests))+' Token':'未上报'}</span></div>
         <div className="kpi"><small>缓存命中</small><b>{total.hit}</b><span>{saved==null?'缓存读取 '+count(total.cached):'缓存读取省下约 '+money(saved)}</span></div>
       </div>
@@ -278,6 +288,7 @@ export function Usage({data,error,close,choose,groups=[],roster=[],overage,tabs,
           aria-expanded={expanded===m.id} onClick={()=>toggle(m.id)}
           onPointerEnter={()=>hover(m.id)} onPointerLeave={()=>hover(undefined)}><i className="sq"/><span className="mono">{m.name}</span></button>)}</div></div>
         <Chart key={range+metric} models={models} range={range} at={data.as_of} metric={metric} hot={hot}/></div>
+      {missing&&<p className="hint">所选时段内，{focus!.split('|')[1]||'这个模型'}还没有用量。</p>}
       <div id="utable" className="utable">
         <div className="ut h">{['模型','请求','输入','缓存命中','输出','花费','占比'].map(k=><span key={k}>{k}</span>)}</div>
         <List rows={models} text={m=>m.name} size={10} filter={m=>m.entries[0].provider}
@@ -286,7 +297,7 @@ export function Usage({data,error,close,choose,groups=[],roster=[],overage,tabs,
         <div className="ut f"><span>合计</span><span>{requests(total.requests)}</span><span>{count(total.input)}</span>
           <span>{total.hit}</span><span>{count(total.output)}</span><span>{cost(rows)}</span><span/></div>
       </div>
-      <div className="ufoot"><span>历史累计 {data.subscription_only?'订阅内':money(data.lifetime)}</span><span>订阅内不折算，其他按单价或回执估算</span></div>
+      <div className="ufoot"><span>历史累计 {data.subscription_only?'订阅内':money(data.lifetime)}</span><span>订阅内不折算，其他按单价或上报花费估算</span></div>
     </>)}
   </Pop>
 }

@@ -3,18 +3,14 @@ import type { Goal, Role, View, WorkGroup } from '../api'
 import { actions, memberSuffix, pending, roles, useWorkspace } from './common'
 import { Icon, type IconName } from './icons'
 import { color, Tile, vars } from './kit'
-import { Face, hosts } from './profile'
+import { Face } from './profile'
+import { clientName, goalColor, groupLook as look } from './marks'
 import { Scene, type Delivery, type Frame, type Link, type NodeCard } from './scene'
 
-export const roleIcon: Record<Role, IconName>={co:'route',re:'search',en:'code',ve:'verify',ch:'scan'}
+export const roleIcon: Record<Role, IconName>={co:'route',re:'search',en:'code',ve:'shieldok',ch:'scan'}
 export const effortLabel=(v:string)=>({none:'不启用',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大推理',ultra:'超强推理',persistent:'持续工作',auto:'自动',default:'原生默认'} as Record<string,string>)[v]??v
-export const goalColor=(id:string,i:number)=>id==='e0-self'?color.violet:['#0f9f9a','#e39a2d','#7b5cff','#d9558b','#217fcb'][Math.max(0,i)%5]
-export function groupLook(g:WorkGroup,i:number):[IconName,string] {
-  if(g.kind==='service')return ['inbox','#5f6f88']
-  if(g.status==='released')return ['broom','#8a9bb5']
-  if(g.goal_id==='e0-self')return g.name.includes('验证')?['verify',color.violet]:['code','#d9558b']
-  return i%3===0?['shield','#0f9f9a']:i%3===1?['loop','#7b5cff']:['box','#e39a2d']
-}
+export { goalColor } from './marks'
+export const groupLook=(g:WorkGroup)=>look(g,g.status==='released')
 export function goalStatus(g:Goal,view:View) {
   if(g.status==='人工暂停')return '已暂停'
   if(g.status==='已终止'||g.status==='已完成')return g.status
@@ -36,8 +32,8 @@ function CoreNode() {
   const {provider,effort,model}=view.model
   const active=view.goal_state?.overview??[]
   return <>
-    <div className="nh"><Tile icon="spark" solid/><div className="tt"><div className="tl"><b>核心群</b>
-      <span className="st live">{working?working+' 人在工作':'待命'}</span></div>
+    <div className="nh"><Tile icon="hub" solid/><div className="tt"><div className="tl"><b>核心群</b>
+      <span className={'st '+(working?'live':'wait')}>{working?working+' 人在工作':'待命'}</span></div>
       <small>{profile.name?'唯一与'+profile.name+'直接对话':'唯一直接对话的群'} · {members.length} 名成员</small></div></div>
     <div className="roster">{members.map(m=><button key={m.id} className={'mt '+(m.status==='工作中'?'on':m.status==='已暂停'?'wt':'')}
       aria-label={roles[m.role]+' '+m.id} data-label={roles[m.role]+' '+m.id}
@@ -46,7 +42,7 @@ function CoreNode() {
       {roles[m.role].slice(0,2)}{m.role==='ch'||m.role==='co'&&owners.length>1?' '+m.id.split('-').at(-1):''}</button>)}</div>
     <div className="cline"><Icon name="route" size={13}/><span>
       {owners.length>1?owners.length+' 名协调者':'协调者 '+(owners[0]?.id??'待安排')} 分管 {active.length} 个目标</span>
-      <span>·</span><span>{hosts[provider]} · {model||'自动选型'} · {effortLabel(effort)}</span></div>
+      <span>·</span><span>{clientName(provider)} · {model||'自动选型'} · {effortLabel(effort)}</span></div>
   </>
 }
 
@@ -55,8 +51,8 @@ function ServiceNode({group:g}:{group:WorkGroup}) {
   const counts=view.collaboration?.signals
   return <>
     <div className="nh"><Tile icon="inbox" c="#5f6f88"/><div className="tt">
-      <div className="tl"><b>{g.name}</b><span className="st wait">服务群</span></div>
-      <small>不属于任何目标 · 只收窄信号</small></div></div>
+      <div className="tl"><b title={g.name}>{g.name}</b><span className="st wait">服务群</span></div>
+      <small>汇总各处的问题，不读取目标资料</small></div></div>
     <div className="nf"><span>{counts&&g.id==='problems'?'今日 '+counts.today+' 条信号'+(counts.clusters?' · 共 '+counts.clusters+' 个问题':''):g.mission}</span></div>
   </>
 }
@@ -66,33 +62,33 @@ function GoalNode({goal:g,c}:{goal:Goal;c:string}) {
   const dir=view.approval?.policies.source.value.directory
   const status=goalStatus(g,view)
   const task=view.tasks.find(t=>t.goal_id===g.id&&actions.has(t.status))
+  // 进度只写了一个状态词时会和目标状态打架，此时改显示目标本身。
+  const progress=g.progress&&!/^(已完成|推进中|已暂停|待决定|进行中)$/.test(g.progress.trim())?g.progress:g.goal
   return <>
     <div className="nh"><Tile icon={preset?'folder':'target'} c={c}/><div className="tt"><div className="tl">
-      <b>{preset?'源码目录':task?.title||'目标与授权'}</b>
+      <b title={task?.title}>{preset?'源码目录':task?.title||'目标与授权'}</b>
       <span className={'st '+(preset&&dir?'':'wait')}>{preset?(dir?'已指定':'未指定'):status}</span>
-    </div><small className={preset&&dir?'mono':''}>{preset?(dir||'未指定时只收集信号、立项'):g.progress||g.goal}</small></div></div>
+    </div><small className={preset&&dir?'mono':''} title={preset?dir:progress}>{preset?(dir||'指定后才能修复 e0 自身'):progress}</small></div></div>
     <div className="nf">{preset&&!dir?<span className="tag" style={vars({'--tc':c})}><Icon name="plus" size={12}/>指定目录</span>
       :<span>{preset?'按运行版本导出工作副本':(g.coordinator||'核心群')+' · 目标 v'+g.goal_rev}</span>}</div>
   </>
 }
 function GroupNode({group:g,i,paused}:{group:WorkGroup;i:number;paused:boolean}) {
-  const {view,chat,go}=useWorkspace()
-  const [icon,c]=groupLook(g,i)
+  const {view,go}=useWorkspace()
+  const [icon,c]=groupLook(g)
   const members=view.collaboration?.roster.filter(m=>m.group_id===g.id&&m.status!=='disabled')??[]
   const status=paused?'暂停':groupStatus(g)
   const percent=g.total?Math.round(g.done/g.total*100):undefined
-  const decision=view.decisions.find(d=>d.goal_id===g.goal_id&&pending(d.status))
   const run=view.improvement?.runs.find(r=>r.fix_group===g.id||r.check_group===g.id)
   return <>
     <div className="nh"><Tile icon={icon} c={c}/><div className="tt"><div className="tl">
-      <b>{g.name}</b>{status==='协作中'&&percent!=null?<span className="st" title="已完成的任务占比">{percent}%</span>:
-        <span className="st wait">{status}</span>}</div><small>{g.mission}</small></div></div>
+      <b title={g.name}>{g.name}</b>{status==='协作中'&&percent!=null?<span className="st" title="已完成的任务占比">{percent}%</span>:
+        <span className="st wait">{status}</span>}</div><small title={g.mission}>{g.mission}</small></div></div>
     {g.status==='released'?<div className="nf"><span>交付 → 留存 → 释放 → 核对</span></div>:<>
       <div className={'pb'+(status==='协作中'?' run':'')} title={g.done+' / '+g.total+' 项任务已完成'}>
         <i style={{width:(percent??0)+'%'}}/></div>
       <div className="nf"><span>{members.length} 名成员</span><span className="sp"/>
-        {decision?<button className="tag ask" onClick={()=>chat({goal_id:decision.conversation_id??g.goal_id,message_id:decision.message_id})}>
-          <Icon name="flag"/>目标待决定</button>:run?<button className="tag vio" onClick={()=>go('run',g.goal_id,run.id)}>
+        {run?<button className="tag vio" onClick={()=>go('run',g.goal_id,run.id)}>
           <Icon name="layers"/>{run.check_group===g.id?'独立复跑':'查看修复'}</button>:
           <span className="tag">{g.total>0&&<Icon name={g.done===g.total?'check':'dot'}/>}{g.total?g.done+' / '+g.total+' 项':'等待安排'}</span>}
       </div>
@@ -131,8 +127,8 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
   const goals=view.goals.filter(g=>g.id===zoomed||g.id===route.goal_id||!['已终止','已完成'].includes(g.status))
   const empty=goals.every(g=>g.id==='e0-self')&&!groups.some(g=>g.kind==='work'&&g.status!=='released')
   const nodes:NodeCard[]=[
-    {id:'me',button:true,cls:'me',center:true,name:'称呼与个人',x:550,y:14,c:color.ink,
-      pick:()=>pick('personal'),content:<><Face profile={profile}/><b>{profile.name||'…'}</b></>},
+    {id:'me',button:true,cls:'me',center:true,name:(profile.name?profile.name+' · ':'')+'称呼与个人',x:550,y:14,c:color.ink,
+      pick:()=>pick('personal'),content:<><Face profile={profile}/><b title={profile.name}>{profile.name||'…'}</b></>},
     {id:'core',cls:'core',name:'核心群',x:300,y:92,w:500,c:color.blue,pick:()=>pick('members'),content:<CoreNode/>},
   ]
   const links:Link[]=[{a:'me',b:'core',name:'与核心群的对话',width:3,pick:()=>chat({goal_id:view.goal_id}),
@@ -164,12 +160,12 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
   y+=offset
   for(const {g,w,shown,total,stride} of dims){
     if(left+w>1090){left=24;y=bottom+46}
-    const preset=g.id==='e0-self',paused=g.status==='人工暂停',c=goalColor(g.id,view.goals.indexOf(g))
+    const preset=g.id==='e0-self',paused=g.status==='人工暂停',c=goalColor(g.id)
     const cols=w===520?2:1
     const frame:Frame={id:g.id,x:empty?420:left,y:empty?300+offset:y,w:empty?260:w,h:empty?180:Math.max(384,Math.ceil(shown.length/cols)*stride+44),
       name:g.name,c,cls:(preset?'preset ':'')+(paused?'paused':''),
       pick:()=>pick('goal',g.id),zoom:()=>zoom(g.id),
-      content:<><Tile icon={preset?'refresh':'frame'} size="sm" c={c}/><span className="frame-name">{g.name}</span>
+      content:<><Tile icon={preset?'e0':'frame'} size="sm" c={c}/><span className="frame-name" title={g.name}>{g.name}</span>
         <small>{preset?'预设 · ':''}{goalStatus(g,view)}{!preset||total?' · '+total+' 个群':''}</small></>}
     frames.push(frame)
     const list=shown.length?shown:[undefined]
@@ -179,7 +175,7 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
       const activate=()=>group?pick('group',g.id,group.id):pick('grant',g.id)
       const released=group?.status==='released'
       nodes.push({id,x,y:frame.y+54+Math.floor(j/cols)*stride,w:232,cls:'grp'+(released?' past':paused?' paused':''),
-        c:group?groupLook(group,n)[1]:c,name:group?.name??(preset?'源码目录':'目标与授权'),hint:group?.mission,
+        c:group?groupLook(group)[1]:c,name:group?.name??(preset?'源码目录':'目标与授权'),hint:group?.mission,
         pick:activate,zoom:frame.zoom,content:group?<GroupNode group={group} i={n} paused={paused}/>:<GoalNode goal={g} c={c}/>})
       links.push({a:'core',b:id,kind:'v',dash:released||!group,active:!paused&&!!group?.active,
         name:'核心群与'+(group?.name||g.name),
