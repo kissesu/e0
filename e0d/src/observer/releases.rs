@@ -94,3 +94,31 @@ fn builds(db: &Connection) -> Result<Vec<Value>> {
     out.extend(failed);
     Ok(out)
 }
+
+// 候选、被替代、被推翻的版本同样保留。复用交付端的证据筛选，不把推测的签收写成实际使用。
+pub(super) fn outputs(db: &Connection, input: &Value) -> Result<Value> {
+    let goal = input["goal_id"].as_str();
+    let selected = optional(input, "artifact_id");
+    let mut list=rows(db,"SELECT a.id,a.goal_id,a.task_id,a.name,a.status,a.created_at,a.hash,a.member_id,
+        nullif(a.supersedes,'') supersedes,nullif(a.message_id,'') message_id,m.goal_id conversation_id
+        FROM host.artifacts a LEFT JOIN host.messages m ON m.id=a.message_id
+        WHERE (?1 IS NULL OR a.goal_id=?1) AND (?2 IS NULL OR a.task_id=?2)
+        ORDER BY a.created_at DESC,a.rowid DESC",params![goal,optional(input,"task_id")])?;
+    let mut uses = Vec::new();
+    if let Some(id) = selected
+        && db.query_row(
+            "SELECT json_extract(body,'$.details') FROM host.approval_policy WHERE kind='monitor'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+        && let Some(a) = list.iter_mut().find(|a| a["id"] == id)
+    {
+        a["trace"] = crate::view::artifact_trace(db, field(a, "task_id"), id)?.into();
+        uses=rows(db,"SELECT e.id,e.at,e.member_id,e.task_id,e.kind FROM timeline t JOIN host.events e ON e.id=t.id AND e.seq=t.seq
+          WHERE e.goal_id=?2 AND ((e.kind='message.received' AND t.message_id IN (SELECT l.message_id FROM host.message_links l WHERE l.object_id=?1))
+            OR (e.kind IN ('capability.called','group.retained','board.result','record.read')
+             AND (json_extract(e.data,'$.artifact')=?1 OR json_extract(e.data,'$.artifact_id')=?1 OR e.read_of=?1))) ORDER BY e.seq DESC",
+          params![id,field(a,"goal_id")])?;
+    }
+    Ok(clean(json!({"artifacts":list,"uses":uses})))
+}

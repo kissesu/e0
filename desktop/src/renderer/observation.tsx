@@ -5,8 +5,28 @@ import type {
 } from '../monitor-api'
 import type { IconName } from './icons'
 
+// 只替换宿主生成的事件标题。原始消息、摘要和标注保留原文。
+export function eventTitle(event:MonitorEvent,name:string) {
+  return event.title.replace('人类',()=>name)
+}
+
 export interface Location extends Omit<MonitorNavigate, 'page'> {
-  page: 'network' | 'weekly' | 'groups' | 'board' | 'tasks' | 'task' | 'log' | 'abilities' | 'versions'
+  member_id?:string
+  artifact_id?:string
+  message_id?:string
+  build?:string
+  label?:string
+  scroll?:number
+  anchor?:number
+  tab?:string
+  search?:string
+  event_kind?:string
+  group_changes?:boolean
+  category?:import('../monitor-api').Category
+  zoom?:string
+  far?:boolean
+  panel?:boolean
+  page: 'human'|'member'|'goal'|'edge'|'output'|'notices'|'network' | 'weekly' | 'groups' | 'board' | 'tasks' | 'task' | 'log' | 'abilities' | 'versions'
   source?: string
   target?: string
   post_id?: string
@@ -16,9 +36,24 @@ export interface Location extends Omit<MonitorNavigate, 'page'> {
   object_id?: string
   attempt_id?: string
 }
+export interface Period { from?:number;to?:number;label:string }
+export type Popup = 'search'|'range'|'resources'|'usage'|'weekly'|'dates'|'check'
 export interface Observation {
+  previous?:Location
+  reverse?:boolean
+  back:()=>void
+  pick:(next:Location)=>void
+  overlay? : Popup
+  open:(type?:Popup)=>void
+  period:Period
+  span:Pick<Period,'from'|'to'>
+  change:(next:Period)=>void
+  client?:Awaited<ReturnType<typeof window.monitor.context>>
+  survey?:import('../monitor-api').Observed
+  all:Network
+  profile:import('./common').Profile
   location: Location
-  go: (next: Location) => void
+  go: (next: Location, restore?:Partial<Location>) => void
   head: MonitorHead
   network: Network
   disconnected?: number
@@ -45,6 +80,7 @@ export function mergeNetwork(current: Network, delta: Network): Network {
     groups: merge(current.groups, delta.groups, keyId),
     edges: merge(current.edges, delta.edges, edgeId).filter(e => e.count > 0),
     task_count: delta.task_count,
+    boards:delta.boards??current.boards,activities:delta.activities??current.activities,
   }
 }
 
@@ -89,39 +125,53 @@ export function useQuery<K extends QueryKind>(params: MonitorQuery<K> | undefine
   return key && answer?.key === key && answer.value.dataset === head.dataset ? answer.value : undefined
 }
 
-export function useEvents(params: Omit<MonitorQuery<'events'>, 'kind'>, refresh = 0) {
+// 以选中的序号为界，两个方向各自按游标取一页。旧记录不需要从最新页连续翻到底。
+export function useEvents(params: Omit<MonitorQuery<'events'>, 'kind'>, refresh = 0, anchor?: number) {
   const { report, head } = useObserver()
-  const key = JSON.stringify(params)
-  const latest = useQuery({ kind: 'events', ...params }, refresh)
-  const [history, setHistory] = useState<{ key: string; page: EventList }>()
-  const previous = history?.key === key ? history.page : undefined
-  const rows = latest?.events ?? []
-  const events = previous ? merge(previous.events, rows, keyId).sort((a,b) => b.seq - a.seq) : rows
-  const annotations = merge(previous?.annotations ?? [], latest?.annotations ?? [], keyId)
+  const key = JSON.stringify([params, anchor])
+  const first = useQuery({kind:'events', ...params, before: anchor ? anchor + 1 : undefined}, refresh)
+  const above = useQuery(anchor ? {kind:'events', ...params, after:anchor} : undefined, refresh)
+  const [history, setHistory] = useState<{key:string; page:EventList; more?:boolean; newer?:boolean}>()
+  const previous = history?.key === key ? history : undefined
+  const rows = [...above?.events ?? [], ...first?.events ?? []]
+  const events = merge(previous?.page.events ?? [], rows, keyId).sort((a,b) => b.seq - a.seq)
+  const annotations = merge(previous?.page.annotations ?? [],
+    [...first?.annotations ?? [], ...above?.annotations ?? []], keyId)
   const loading = useRef(false)
-  const earlier = async () => {
+  const read = async (up:boolean) => {
     if (loading.current || !events.length) return
     loading.current = true
     try {
-      const page = await window.monitor.query({ kind: 'events', ...params, before: events.at(-1)!.seq })
+      const cursor = up ? {after:events[0].seq} : {before:events.at(-1)!.seq}
+      const page = await window.monitor.query({kind:'events', ...params, ...cursor})
       if (page.dataset !== head.dataset) return
-      setHistory({ key, page: { ...page, events: merge(events, page.events, keyId),
-        annotations: merge(annotations, page.annotations ?? [], keyId) } })
+      setHistory({key, page:{...page, events:merge(events,page.events,keyId),
+        annotations:merge(annotations,page.annotations ?? [],keyId)},
+        more:up ? previous?.more : page.has_more, newer:up ? page.has_more : previous?.newer})
     } catch (err) { report(err) }
     finally { loading.current = false }
   }
-  return { events, annotations, total: latest?.total ?? events.length, earlier,
-    more: previous?.has_more ?? latest?.has_more, ready: !!latest }
+  return { events, annotations, total:first?.total ?? events.length, earlier:()=>read(false), later:()=>read(true),
+    more:previous?.more ?? first?.has_more, newer:previous?.newer ?? above?.has_more, ready:!!first && (!anchor || !!above) }
 }
 
+export const isReleased=(g?:{status:string})=>g?.status==='已解散'||g?.status==='已并入'||g?.status==='已释放'
+export { isPast } from './common'
+export const scopeOf=(group?:string)=>group&&group!=='core'?group:undefined
+export function goalName(n:Network,id?:string){
+  return id===undefined?'全部目标':!id?'总对话':n.goals.find(p=>p.id===id)?.name??short(id)
+}
+export function groupName(n:Network,id?:string){
+  return id==='core'?'核心群':n.groups.find(g=>g.id===id)?.name??short(id)
+}
 export const types: [LogType, string, IconName][] = [
-  ['flow', '流程', 'split'], ['task', '任务', 'list'], ['group', '团队', 'users'], ['action', '动作', 'receipt'],
+  ['flow', '流程', 'split'], ['task', '任务', 'list'], ['group', '群', 'users'], ['action', '动作', 'receipt'],
 ]
 export const objectId = (e: MonitorEvent, type: LogType) => e[`${type}_id` as const] ?? ''
 export function logFor(event: MonitorEvent, type?: LogType): Location {
   const kind = type ?? (event.action_id ? 'action' : event.task_id ? 'task' : event.flow_id ? 'flow' : 'group')
   return {
-    page: 'log', goal_id: event.goal_id, task_id: event.task_id,
+    page: 'log', goal_id: event.goal_id, task_id: kind==='action'?event.task_id:undefined,
     object_type: kind, object_id: objectId(event, kind), event_id: event.id,
     attempt_id: kind === 'action' ? event.attempt_id : undefined,
   }

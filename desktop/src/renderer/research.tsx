@@ -1,10 +1,13 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ResearchExperiment, ResearchNavigate, ResearchPage, ResearchView } from '../research-api'
 import { Dialog, Empty, explain, Id, stamp } from './common'
-import { Chip, Icon, Logo, type IconName } from './icons'
+import { Chip, Icon, type IconName } from './icons'
 import { Domains, Locked, OriginalRecords, recordsOf, ReviewContext, shortId } from './experiment'
 import { Compare } from './compare'
 import { Rounds } from './rounds'
+import { Brand } from './kit'
+import { Studies, Study } from './studies'
+import { studyResults } from '../research-summary'
 
 const pages: Record<ResearchPage, [string, IconName]> = {
   compare: ['三版对照', 'flask'], rounds: ['跨轮评价', 'activity'],
@@ -112,7 +115,7 @@ export function Research() {
     return () => { request.current++; off() }
   }, [read,navigate])
   useEffect(() => {
-    currentStudy.current = studyId
+    currentStudy.current = to.study_id || (to.page ? studyId : undefined)
     const focus = () => { if (!pending.current) void read({ study_id:studyId }) }
     const shortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -126,15 +129,19 @@ export function Research() {
       window.removeEventListener('focus', focus)
       window.removeEventListener('keydown', shortcut)
     }
-  }, [studyId,read])
+  }, [studyId,read,to])
 
+  const detail=!!(to.page||to.experiment_id||to.study_id)
+  const drilling=!!(to.page||to.experiment_id)
+  const results=useMemo(()=>view?studyResults(view):undefined,[view])
   const study = view?.studies.find(s => s.id === studyId)
   const loaded = view && view.study_id === studyId ? view : undefined
-  const all = loaded?.experiments ?? []
+  const anonymous=results?.summary.live&&results.questions.every(q=>q.hidden)
+  const all = anonymous?[]:loaded?.experiments ?? []
   const selected = all.find(e => e.id === to.experiment_id)
   const page = to.page ?? selected?.page ?? 'compare'
-  const eligible = all.filter(e => page === 'conditions' || e.page === page)
-  const current = to.experiment_id ? eligible.find(e => e.id === to.experiment_id) : eligible[0]
+  const eligible = all.filter(e => e.published).filter(e => page === 'conditions' || e.page === page)
+  const current = to.experiment_id ? (selected&&!selected.published?selected:eligible.find(e => e.id === to.experiment_id)) : eligible[0]
   const records = useMemo(() => recordsOf(current), [current])
   const badges: Partial<Record<ResearchPage,number>> = {
     compare: all.filter(e => e.page === 'compare').length,
@@ -143,55 +150,70 @@ export function Research() {
   }
   const open = (e: ResearchExperiment, p: ResearchPage = e.page) => go({ page: p, experiment_id: e.id })
   const searchRows = (): Entry[] => [
+    ...(view?.notices?.length?[{id:'',title:'通知',open:()=>setPopup('notices')}]:[]),
     ...(view?.studies ?? []).map(s => ({ id: s.id, title: s.name, open: () => go({ study_id: s.id }) })),
-    ...all.flatMap(e => [
+    ...all.filter(e=>e.published).flatMap(e => [
       { id: e.id, title: e.published ? e.title : pages[e.page][0], open: () => open(e) },
       ...recordsOf(e).map(r => ({ id: r.id, title: [r.scope,r.title].filter(Boolean).join(' · '),
         text: r.text, open: () => { open(e); inspect(r.key) } })),
     ]),
     ...(loaded?.domains ?? []).map(d => ({ id: '', title: d.name, open: () => go({ page: 'domains' }) })),
   ]
-  const key = JSON.stringify([studyId, page, current?.id, to.domain, to.round])
-  const notices = view?.notices
+  const key=JSON.stringify([detail,drilling,studyId,page,current?.id,to.domain,to.round])
+  const notices=view?.notices
+  const main=useRef<HTMLElement>(null)
+  const previous=useRef(0)
+  const list=()=>{
+    if(view&&view.study_id!==studyId){request.current++;pending.current=false}
+    navigate({})
+  }
+  const up=()=>drilling?go({study_id:studyId}):list()
+  useLayoutEffect(()=>{
+    if(main.current)main.current.scrollTop=detail&&!drilling?previous.current:0
+  },[key])
+  useEffect(()=>{
+    const back=(event:KeyboardEvent)=>{
+      if(!event.defaultPrevented&&event.key==='Escape'&&!popup&&detail){event.preventDefault();up()}
+    }
+    window.addEventListener('keydown',back)
+    return ()=>window.removeEventListener('keydown',back)
+  })
+  const action=(target:ResearchNavigate)=>{
+    previous.current=main.current?.scrollTop??0
+    go(target)
+  }
+  const title=study?.name??'研究'
   return <div className="app research">
-    <header className="tb">
-      <div className="tb-l">
-        <Logo/><b className="wm">e0<span>Next</span></b><i className="vr"/>
-        <button className="prj" onClick={() => setPopup('study')}>
-          {study && <Id>{study.id}</Id>}<span className="ellipsis" title={study?.name}>{study?.name ?? '研究'}</span>
-          <Icon name="down" size={14}/>
-        </button>
-      </div>
-      <nav className="modes" aria-label="模式">
-        <button onClick={() => window.research.toCore({ goal_id: '' }).catch(report)}><Icon name="chat" size={15}/>工作</button>
-        <button onClick={() => window.research.openMonitor().catch(report)}><Icon name="eye" size={15}/>观测</button>
-        <button className="on" onClick={() => go({ page: 'compare' })}><Icon name="flask" size={15}/>研究</button>
-      </nav>
-      <div className="tb-r">
-        <button className="search" aria-label="搜索对象、ID 或消息" onClick={() => setPopup('search')}>
-          <Icon name="search" size={15}/><span>搜索对象、ID 或消息</span><kbd>⌘K</kbd>
-        </button>
-        {notices && <button className="icb" aria-label="通知" onClick={() => setPopup('notices')}>
-          <Icon name="bell" size={18}/>{!!notices.length && <i className="bd"/>}
-        </button>}
-        <span className="me">我</span>
-      </div>
-    </header>
-    <div className="app-b">
-      <aside className="sb" aria-label="研究区">
-        <div className="sb-h">研究 · 跨目标</div>
-        {(Object.keys(pages) as ResearchPage[]).map(p => {
-          const [label, icon] = pages[p]
-          return <button key={p} className={'sb-i' + (p === page ? ' on' : '')} aria-label={label} title={label}
-            aria-current={p === page ? 'page' : undefined} onClick={() => go({ page: p,
-              experiment_id: p === 'conditions' || p === current?.page ? current?.id : undefined })}>
-            <Icon name={icon} size={17}/><span>{label}</span>{!!badges[p] && <span className="n">{badges[p]}</span>}
-          </button>
-        })}
-        <div className="sb-f"><b><Icon name="scale" size={14}/>独立评价</b>
-          成功条件事前锁定，留出任务不向运行中的群公开。</div>
-      </aside>
-      <main className="app-m" key={key}>
+    <Brand name="研究区">
+      {detail?<><button className="bk" onClick={list}><Icon name="left" size={14}/>全部研究</button>
+        <button className="cur prj" aria-label="切换研究" title={study?.id} onClick={()=>setPopup('study')}>{title}</button></>:
+        <button title="搜索研究  ⌘K" aria-label="搜索对象、ID 或消息" onClick={()=>setPopup('search')}>
+          <span className="cur">全部研究</span><span className="cnt">{view?.studies.length??'…'}</span></button>}
+    </Brand>
+    <div id="tr">
+      {drilling&&!!notices?.length&&<button className="pill" aria-label="通知" onClick={()=>setPopup('notices')}><Icon name="bell"/>{notices.length}</button>}
+      <button className="pill" onClick={()=>window.research.openMonitor({page:'abilities'}).catch(report)}>
+        <Icon name="net"/><span>观测区</span><span className="ext"><Icon name="ext" size={13}/></span></button>
+      <button className="pill" onClick={()=>window.research.toCore({goal_id:''}).catch(report)}>
+        <Icon name="chat"/><span>工作区</span><span className="ext"><Icon name="ext" size={13}/></span></button>
+    </div>
+    <main id="rmain" className={drilling?'drill':''} ref={main}>
+      {view&&results&&!detail?<div id="rw" className="rw" key="list">
+        <Studies view={view} results={results} open={id=>{previous.current=0;go({study_id:id})}}/></div>:
+        !loaded||!results?<div className="rw"><div className="rpanel">{error||'正在读取已公布的研究'}</div></div>:
+        !drilling?<div id="rw" className="rw" key={studyId}><Study view={loaded} results={results} go={action} report={report}/>
+</div>:
+        <div key={key} className="review">
+          <nav className="modes" aria-label="研究明细">
+            <button className="bk" onClick={up}><Icon name="left" size={14}/>研究详情</button>
+            {(Object.keys(pages) as ResearchPage[]).map(p=>{
+              const [label,icon]=pages[p]
+              return <button key={p} className={p===page?'on':''} aria-label={label} aria-current={p===page?'page':undefined}
+                onClick={()=>go({page:p,experiment_id:p==='conditions'||p===current?.page?current?.id:undefined})}>
+                <Icon name={icon} size={15}/>{label}{!!badges[p]&&<small>{badges[p]}</small>}</button>
+            })}
+            <button aria-label="搜索对象、ID 或消息" onClick={()=>setPopup('search')}><Icon name="search" size={15}/>⌘K</button>
+          </nav>
         <Heading experiment={current} page={page} report={report}>
           {(eligible.length > 1 || !current && eligible.length > 0) && <button className="btn" onClick={() => setPopup('experiment')}>
             <Icon name="flask" size={15}/>实验 {eligible.length}<Icon name="down" size={13}/></button>}
@@ -206,11 +228,11 @@ export function Research() {
             : <Locked experiment={current}/>}
           {typeof popup === 'object' && <OriginalRecords id={popup.record} close={close}/>}
         </ReviewContext.Provider>}
-      </main>
-    </div>
+        </div>}
+    </main>
     {popup === 'study' && <Dialog title="研究" className="picker" icon="flask" onClose={close}>
       <div className="result-list">{view?.studies.map(s => <button className="result-row" key={s.id}
-        onClick={() => go({ study_id: s.id, page })}><Id>{s.id}</Id><b className="ellipsis">{s.name}</b>
+        onClick={() => {previous.current=0;go({ study_id:s.id, page:drilling?page:undefined })}}><Id>{s.id}</Id><b className="ellipsis">{s.name}</b>
       </button>)}{!view?.studies.length && <Empty>暂无研究记录</Empty>}</div>
     </Dialog>}
     {popup === 'experiment' && <Dialog title="实验" className="picker" icon="flask" onClose={close}>
@@ -226,7 +248,7 @@ export function Research() {
         <span className="ellipsis">{n.text}</span><time>{stamp(n.created_at)}</time>
       </button>)}{!notices?.length && <Empty>暂无通知</Empty>}</div>
     </Dialog>}
-    {error && <div role="alert" className="toast"><Icon name="alert" size={15}/>{error}
+    {error && <div role="alert" id="toast" className="show"><Icon name="alert" size={15}/>{error}
       <button className="icb" aria-label="关闭提示" onClick={() => setError('')}><Icon name="x" size={14}/></button>
     </div>}
   </div>

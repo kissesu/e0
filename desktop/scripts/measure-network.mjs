@@ -91,18 +91,18 @@ async function memory(app,page){
 }
 
 async function ready(page,seed){
-  await page.waitForFunction(({groups,cursor,pairs,selector})=>{
+  await page.waitForFunction(({groups,cursor,frames,selector})=>{
     const el=document.querySelector(selector)
     const frame=document.querySelector('.app.monitor-app')
-    return el?.dataset.ready==='true'&&el.dataset.lost!=='true'&&Number(el.dataset.nodes)===groups+1
-      &&Number(el.dataset.edges)===pairs+1
+    return el?.dataset.ready==='true'&&el.dataset.lost!=='true'&&Number(el.dataset.nodes)===groups-1
+      &&Number(el.dataset.edges)===frames
       &&Number(frame?.dataset.cursor)>=cursor&&frame.dataset.backlog==='0'
-  },{groups:seed.groups,cursor:seed.cursor,pairs:seed.pairs,selector:canvasSelector},{timeout:60000})
+  },{groups:seed.groups,cursor:seed.cursor,frames:seed.frames,selector:canvasSelector},{timeout:60000})
   return page.evaluate(selector=>new Promise(resolve=>requestAnimationFrame(()=>{
     const c=document.querySelector(selector)
     const gl=c.getContext('webgl2')
     const {width,height}=c.getBoundingClientRect()
-    resolve({节点:+c.dataset.nodes,连线:+c.dataset.edges,窗口宽:innerWidth,窗口高:innerHeight,宽:width,高:height,像素比:devicePixelRatio,
+    resolve({群方块:+c.dataset.nodes,目标与服务群框:+c.dataset.edges,窗口宽:innerWidth,窗口高:innerHeight,宽:width,高:height,像素比:devicePixelRatio,
       版本:gl?.getParameter(gl.VERSION),当前序号:+document.querySelector('.app.monitor-app').dataset.cursor})
   })),canvasSelector)
 }
@@ -121,10 +121,10 @@ async function pan(page){
       if(at!=null){times.push(performance.now()-at);at=null}
     })
     tracker.observe(c,{attributes:true,attributeFilter:['data-revision']})
-    c.addEventListener('pointermove',move,true)
+    document.querySelector('#stage').addEventListener('pointermove',move,true)
     window.endDragMeasure=()=>{
       tracker.disconnect()
-      c.removeEventListener('pointermove',move,true)
+      document.querySelector('#stage').removeEventListener('pointermove',move,true)
       return times
     }
   },canvasSelector)
@@ -165,7 +165,7 @@ async function sample(page,count,probe=false){
       await tick()
       sent=performance.now()
       canvas.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,
-        deltaY:i%2===0?-12:12,clientX:cx,clientY:cy}))
+        ctrlKey:true,deltaY:i%2===0?12:-12,clientX:cx,clientY:cy}))
     }
     await tick()
     await tick()
@@ -230,7 +230,7 @@ async function snapshot(page,seed){
 async function disconnect(page,env,seed,restart){
   const start=performance.now()
   await stop(env)
-  await page.locator('.ofl').waitFor({state:'visible',timeout:30000})
+  await page.locator('#msync.off').waitFor({state:'visible',timeout:30000})
   const offline=elapsed(start)
   assert(await page.locator(canvasSelector).isVisible(),'断开时丢失了最后快照')
   const resume=performance.now()
@@ -238,13 +238,16 @@ async function disconnect(page,env,seed,restart){
   await request(env,'work.control',{id:'',action:'follow.pause',request_id:randomUUID()})
   await request(env,'work.control',{id:'',action:'follow.resume',request_id:randomUUID()})
   const head=await request(env,'status')
-  assert.equal(head.cursor,seed.cursor+2,'重连期间出现预期外的业务动作')
-  await page.locator('.ofl').waitFor({state:'hidden'})
+  const delta=await request(env,'events.subscribe',{cursor:seed.cursor})
+  assert.deepEqual(delta.events.map(e=>e.kind),['version.loaded','follow.pause','follow.resume'],
+    '重连只能新增真实启动握手和两次工作控制记录')
+  assert.equal(head.cursor,seed.cursor+3,'重连期间出现预期外的业务动作')
+  await page.locator('#msync.off').waitFor({state:'hidden'})
   await ready(page,{...seed,cursor:head.cursor})
   const recovered=elapsed(resume)
   const result=await snapshot(page,seed)
   return {停止至离线提示毫秒:offline,重启至新增记录同步毫秒:recovered,
-    新增事件:head.cursor-seed.cursor,最终积压:result.积压,未知:result.缺失}
+    新增事件:delta.events.map(e=>e.kind),最终积压:result.积压,未知:result.缺失}
 }
 
 async function measure(size){
@@ -258,11 +261,20 @@ async function measure(size){
     await restart()
     app=await _electron.launch({executablePath:electron,args:[client],cwd:client,env,timeout:30000})
     const main=await app.firstWindow()
-    const entry=main.getByRole('button',{name:'观测',exact:true})
+    const activate=name=>main.getByRole('button',{name,exact:true}).click()
+    await main.locator('#sname').fill('清禾')
+    await activate('继续')
+    await activate('继续')
+    await activate('稍后登记')
+    const entry=main.getByRole('button',{name:'在观测区打开协作网络',exact:true})
     await entry.waitFor({state:'visible',timeout:12000}).catch(async error=>{
       throw Error('工作区未就绪 '+(await main.locator('body').innerText()).slice(0,180),{cause:error})
     })
     const baseline=hostRss(data)
+    const startup=await request(env,'events.subscribe',{cursor:seed.cursor})
+    assert.deepEqual(startup.events.map(e=>e.kind),['goal.created','version.loaded','version.adopted'],
+      '首次启动只能初始化预设目标、完成握手与采用当前版本')
+    const active={...seed,cursor:startup.cursor}
     assert(!existsSync(join(data,'observer/index.sqlite')),'打开窗口前已触发监控索引')
     const opened=app.waitForEvent('window')
     const start=performance.now()
@@ -272,7 +284,8 @@ async function measure(size){
     // 系统可见区域可能低于设计尺寸。仅在此隔离窗口使用 1:1 的设计稿视口。
     const cdp=await page.context().newCDPSession(page)
     await cdp.send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
-    const visible=await ready(page,seed)
+    await page.locator('#brand button').filter({hasText:'全部历史'}).click()
+    const visible=await ready(page,active)
     const first=elapsed(start)
     assert.deepEqual([visible.窗口宽,visible.窗口高,visible.像素比],[1440,900,1])
     const rss=hostRss(data)
@@ -282,12 +295,16 @@ async function measure(size){
     const drag=await pan(page)
     const memoryUse=await memory(app,page)
     const counts=await snapshot(page,seed)
-    const recovery=await restore(page,seed)
-    const reconnect=size===1007?await disconnect(page,env,seed,restart):undefined
+    const recovery=await restore(page,active)
+    const reconnect=size===1007?await disconnect(page,env,active,restart):undefined
     assert.deepEqual(errors,[])
-    assert(!existsSync(env.E0_FIXTURE_LOG)&&!existsSync(env.E0_CLAUDE_LOG),'观测触发了模型替身')
+    // A2 首次设置会查两个订阅的身份与可选模型。任何启动会话或模型回合的操作都应使测量失败。
+    const calls=(file,key)=>existsSync(file)?readFileSync(file,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)[key]):[]
+    const codex=calls(env.E0_FIXTURE_LOG,'method'),claude=calls(env.E0_CLAUDE_LOG,'op')
+    assert(codex.every(v=>['initialize','initialized','account/read','account/rateLimits/read','model/list'].includes(v)), '非目录请求 '+codex.join('、'))
+    assert(claude.every(v=>v==='catalog'),'非目录请求 '+claude.join('、'))
     console.log('图形测量 '+JSON.stringify({
-      输入:seed,首屏含首次建索引毫秒:first,初始未索引:seed.cursor,首屏:visible,首次探针像素:pixels,
+      输入:seed,宿主首次启动:startup.events.map(e=>e.kind),首次设置目录查询:{codex,claude},历史首屏含首次建索引毫秒:first,初始未索引:active.cursor,首屏:visible,首次探针像素:pixels,
       ...timings,指针平移至绘制提交毫秒:drag,内存:{...memoryUse,宿主开窗前KiB:baseline,宿主首屏后KiB:rss},
       聚合:counts,图形重建:recovery,宿主断线:reconnect
     }))
@@ -314,7 +331,9 @@ try{
   cpSync(join(rust,'target/debug/e0d'),host)
   cpSync(join(desktop,'dist'),join(client,'dist'),{recursive:true})
   cpSync(join(desktop,'package.json'),join(client,'package.json'))
-  for(const size of [16,128,1007])await measure(size)
+  const sizes=[16,128,1007].filter(n=>!process.env.E0_MEASURE_SIZE||n===Number(process.env.E0_MEASURE_SIZE))
+  assert(sizes.length,'不支持该规模')
+  for(const size of sizes)await measure(size)
 }finally{
   rmSync(build,{recursive:true,force:true})
 }

@@ -112,6 +112,7 @@ pub(super) fn catalog() -> &'static [Operation] {
         let integer = json!({"type":"integer","minimum":1});
         let boolean = json!({"type":"boolean"});
         op(Everyone,false,"e0_problem_report","上报问题。仅用本人本任务回执号、预设错误码、数值指标及复现类型。",&["code","receipt","metric","reproduce"],crate::problems::schema());
+        op(Everyone,true,"e0_media_analysis","确实分析了本回合收到的原图后，逐件登记图片编号和分析结果。只有元数据时不得登记。",&["media_id","result"],json!({"media_id":text,"result":text}));
         let record = json!({"type":"string","enum":["message","handoff","receipt"]});
         op(Everyone,false,"e0_record_search","按关键词查找本群对话、本人收发的消息或所参与任务的工具回执。用返回的标识读取原文。", &["query"],
             json!({"query":text,"kind":record,"before":integer}));

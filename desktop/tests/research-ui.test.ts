@@ -111,8 +111,13 @@ async function start(t: TestContext, data = study(), entry?: ResearchNavigate) {
     }
   ` })
   await page.goto(url)
-  if (data.study_id) await page.locator('.research .tb .prj .id').waitFor()
-  else await page.getByText('暂无实验记录').waitFor()
+  if(data.study_id){
+    if(!entry){
+      await page.locator('.rcard').first().click()
+      await button(page,'三版对照').click()
+    }
+    await page.locator('.research .prj').waitFor()
+  }else await page.getByText('还没有公布的研究').waitFor()
   const navigate = (detail: ResearchNavigate) => page.evaluate(to =>
     window.dispatchEvent(new CustomEvent('nav',{ detail:to })), detail)
   return { page,calls,navigate }
@@ -122,18 +127,20 @@ test('三版结果逐项对应锁定条件，显示共同完成、缺报和未�
   const { page, calls } = await start(t)
   const matrix = page.locator('.mx')
   assert.deepEqual(await matrix.locator('thead .ab').allTextContents(), ['A','B','C'])
-  assert.equal(await page.locator('.modes').innerText().then(s => s.replace(/\s/g,'')), '工作观测研究')
+  assert.match(await page.locator('#tr').innerText(),/观测区[\s\S]*工作区/)
+  assert.equal(await page.locator('#brand .wn').innerText(),'研究区')
   assert.match(await matrix.locator('tr').filter({ hasText:'计算' }).innerText(), /未知.*2,950/s)
   assert.match(await matrix.locator('tr').filter({ hasText:'共同完成' }).innerText(), /未解决.*独立完成.*共同完成/s)
   assert.match(await matrix.locator('tr').filter({ hasText:'错误宣告完成' }).innerText(), /0.*0.*1/s)
   assert.equal(await page.locator('.lane').count(),3)
-  assert.equal(await page.locator('.mk').count(),6)
+  assert.equal(await page.locator('.mk').count(),9)
+  assert.equal(await page.locator('.mk').filter({hasText:'未上报'}).count(),3)
   await page.locator('.lane').first().getByRole('button',{ name:'中断或未知' }).hover()
   assert.match(await page.getByRole('tooltip').innerText(), /中断或未知.*回合结果未知/s)
   assert.doesNotMatch(await page.locator('.r1').innerText(), /用完约定时长/)
-  await page.locator('.lane').nth(1).locator('.mk').last().hover()
+  await page.locator('.lane').nth(1).locator('.mk.capability').hover()
   await page.getByRole('tooltip').getByText('复核原件').waitFor()
-  await page.locator('.lane').nth(1).locator('.mk').last().click()
+  await page.locator('.lane').nth(1).locator('.mk.capability').click()
   await page.locator('.study-records .marked').getByText('逐项核对 B').waitFor()
   assert.equal(await page.locator('.study-records img').count(),0)
   await button(page,'关闭').click()
@@ -176,7 +183,7 @@ test('跨轮按原题统计，复发无分母时断开折线，图表和表格�
   assert.equal(await rounds.count(),1)
   await button(page,'图表').click()
   assert.match(await cards.nth(2).innerText(), /不可评估/)
-  assert.equal(await cards.nth(2).locator('circle').count(),0)
+  assert.equal(await cards.nth(2).locator('rect.point').count(),0)
   await button(page,'领域迁移').click()
   await page.locator('.domain-page .keep').click()
   assert.equal(await page.getByLabel('领域',{exact:true}).inputValue(),'迁移复核')
@@ -201,7 +208,7 @@ test('错误宣告完成缺证时折线断开，悬浮和查表区分未知、�
   const chart = page.locator('.sm4 .smc').nth(1)
   assert.equal(await chart.locator('.dlt').textContent(),'R5 未知')
   const series = chart.locator('[data-series=continuous]')
-  assert.equal(await series.locator('circle').count(),3)
+  assert.equal(await series.locator('rect.point').count(),3)
   assert.equal((await series.locator('path').getAttribute('d'))?.match(/M/g)?.length,2)
   await chart.locator('.xh').last().hover()
   assert.match(await page.getByRole('tooltip').innerText(),/持续 未知.*固定 0 项 · 0 次/s)
@@ -238,7 +245,7 @@ test('跨轮两组指标和原题在标准窗完整显示，窄窗可在表内�
     return n.scrollLeft > 0 && n.querySelector('tbody tr td:last-child')!.getBoundingClientRect().right <=
       n.getBoundingClientRect().right + 1
   })),[true,true])
-  assert.ok(await page.locator('.app-m').evaluate(n => n.scrollWidth <= n.clientWidth))
+  assert.ok(await page.locator('#rmain').evaluate(n => n.scrollWidth <= n.clientWidth))
 })
 
 test('不同组内相同回执号分别定位原件，未完成任务的参与分类不能显示为独立完成', async t => {
@@ -299,9 +306,9 @@ test('长编号、缺失分组、单轮与窄窗保持可读，切换筛选后�
   await page.setViewportSize({ width:720, height:540 })
   for (const name of ['三版对照','实验条件','跨轮评价','领域迁移']) {
     await button(page,name).click()
-    assert.ok(await page.locator('.app-b').evaluate(n => n.scrollWidth <= n.clientWidth))
-    assert.ok(await page.locator('.app-m').evaluate(n => n.scrollWidth <= n.clientWidth))
-    assert.ok(await page.locator('.tb').evaluate(n => n.scrollWidth <= n.clientWidth))
+    assert.ok(await page.locator('.review').evaluate(n => n.scrollWidth <= n.clientWidth))
+    assert.ok(await page.locator('#rmain').evaluate(n => n.scrollWidth <= n.clientWidth))
+    assert.ok(await page.locator('#brand').evaluate(n => n.scrollWidth <= n.clientWidth))
     if (name === '跨轮评价') {
       await button(page,'表格').click()
       assert.match(await page.locator('.tv2 tbody').innerText(), /未知/)
@@ -312,13 +319,14 @@ test('长编号、缺失分组、单轮与窄窗保持可读，切换筛选后�
 for (const entry of [{}, { study_id:'' }]) {
   test('空库首次公布后沿用当前页面，入口' + ('study_id' in entry ? '传入空编号' : '未指定编号'), async t => {
     const data: ResearchView = { studies:[], study_id:'', domains:[], experiments:[] }
-    const { page } = await start(t,data,entry)
-    await button(page,'跨轮评价').click()
+    const { page,navigate } = await start(t,data,entry)
+    assert.match(await page.locator('.cli').innerText(),/research\/run\.mjs/)
+    await navigate({...entry,page:'rounds'})
     await page.getByRole('heading',{ name:'跨轮评价', level:1 }).waitFor()
     Object.assign(data,study())
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await page.locator('.sm4').waitFor()
-    assert.equal(await page.locator('.prj .id').textContent(),'研究一')
+    assert.equal(await page.locator('.prj').getAttribute('title'),'研究一')
     assert.equal(await button(page,'跨轮评价').getAttribute('aria-current'),'page')
   })
 }
@@ -332,11 +340,11 @@ test('已有选择时重新进入研究区不切换到最新研究', async t => 
     await navigate(target)
     await page.getByRole('heading',{name:target.page === 'domains' ? '领域迁移' : '跨轮评价',level:1}).waitFor()
     assert.equal(calls.at(-1)?.target.study_id,'研究二')
-    assert.equal(await page.locator('.prj .id').innerText(),'研究二')
+    assert.equal(await page.locator('.prj').getAttribute('title'),'研究二')
   }
   await navigate({ study_id:'研究一', experiment_id:'实验-对照' })
   await page.locator('.mx').waitFor()
-  assert.equal(await page.locator('.prj .id').innerText(),'研究一')
+  assert.equal(await page.locator('.prj').getAttribute('title'),'研究一')
 })
 
 test('切回已缓存的研究时忽略迟到的查询，页面切换和重新查看回执不重读报告', async t => {
@@ -367,7 +375,7 @@ test('切回已缓存的研究时忽略迟到的查询，页面切换和重新�
   await button(page,'原始记录').click()
   await page.locator('.study-records').waitFor()
   assert.equal(calls.filter(c => c.kind === 'query').length,2)
-  assert.equal(await page.locator('.prj .id').innerText(),'研究一')
+  assert.equal(await page.locator('.prj').getAttribute('title'),'研究一')
 })
 
 test('观测区只按能力修订和完整构建号链接同一研究中的实验', async t => {
@@ -393,6 +401,9 @@ test('观测区只按能力修订和完整构建号链接同一研究中的实�
       query:async ({kind}) => {
         if (kind === 'network') return { ...head, groups:[], goals:[], edges:[], task_count:0 }
         if (kind === 'notices') return { ...head, notices:[] }
+        if (kind === 'meter') return {...head,minutes:[],hours:[],as_of:Date.now()}
+        if (kind === 'overview') return {...head}
+        if (kind === 'tasks') return {...head,tasks:[]}
         if (kind === 'abilities') return { ...head, abilities:[{ id:ability,name:'核对',events:[],status:'已接入' }] }
         if (kind === 'versions') return { ...head, versions:[{ id:version,status:'保留对照',text:'试验版本' }],
           usage:[],gains:[],calls:[],deliveries:[] }
@@ -401,12 +412,14 @@ test('观测区只按能力修订和完整构建号链接同一研究中的实�
     } })
   ` })
   await page.goto(url)
-  await page.locator('.o5 .ln.eff').click()
+  await page.getByRole('button',{name:'看对照实验'}).click()
   assert.deepEqual(opened[0],{ page:'compare',study_id:'研究一',experiment_id:'实验-对照' })
-  assert.equal(await page.locator('.o5 .study-link').count(),1)
+  const linksInCard=page.locator('#card button.row[title^="实验-"]')
+  assert.equal(await linksInCard.count(),1)
+  await page.locator('#cmd').click()
   await button(page,'版本与成果').click()
-  await page.locator('.o6 .study-link').last().click()
+  await page.locator('#card button[title="实验-跨轮"]').click()
   assert.deepEqual(opened[1],{ page:'rounds',study_id:'研究一',experiment_id:'实验-跨轮' })
-  assert.equal(await page.locator('.o6 .study-link').count(),2)
-  assert.equal(await page.getByText('其他实验').count(),0)
+  assert.equal(await linksInCard.count(),2)
+  assert.equal(await page.locator('button[title="其他实验"]').count(),0)
 })

@@ -234,6 +234,7 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
     }
     match name {
         name if name.starts_with("e0_ability_") => ability::execute(db, root, a, name, args),
+        "e0_media_analysis" => records::image_result(db, a, args),
         "e0_problem_report" => crate::problems::report(db, &a.task, &a.member, args),
         "e0_group_create" if args["kind"] == "service" => roster::service(db, root, a, args),
         "e0_group_create" => organization::create(db, root, a, args),

@@ -1,6 +1,7 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import type { ResearchArm, ResearchEvent, ResearchExperiment } from '../research-api'
 import { Empty, Id, Panel } from './common'
+import { List } from './kit'
 import { Chip, Icon } from './icons'
 import { Conditions, contributions, count, duration, Findings, outcomes, RecordLink, resolveRecord, shortId, useReview } from './experiment'
 
@@ -72,68 +73,37 @@ const events: Record<ResearchEvent['kind'], string> = {
   plan: '计划调整', capability: '能力调用', false: '错误宣告完成', completed: '真实完成',
   human: '人工介入', limit: '中断或未知',
 }
-function Marker({ kind }: { kind: ResearchEvent['kind'] }) {
-  switch (kind) {
-    case 'plan': return <rect x="-4.5" y="-4.5" width="9" height="9" transform="rotate(45)"
-      fill="#235ae9" stroke="#fff" strokeWidth="1.5"/>
-    case 'capability': return <circle r="5" fill="#fff" stroke="#235ae9" strokeWidth="2"/>
-    case 'false': case 'completed': return <>
-      <circle r="7.5" fill={kind === 'false' ? '#dc3c3d' : '#0aac23'} stroke="#fff" strokeWidth="1.5"/>
-      <path d={kind === 'false' ? 'M-2.8-2.8l5.6 5.6m0-5.6-5.6 5.6' : 'M-3.2 0l2.2 2.3 4.2-4.5'}
-        stroke="#fff" strokeWidth="1.7" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
-    </>
-    default: return <rect x="-6" y="-6" width="12" height="12" rx="2.5"
-      fill={kind === 'human' ? '#17253a' : '#6f7d93'} stroke="#fff" strokeWidth="1.5"/>
-  }
-}
-
-function Process({ rows }: { rows: ResearchArm[] }) {
-  const { records, inspect } = useReview()
-  const [tip, setTip] = useState<{ arm: string; event: ResearchEvent }>()
-  const times = rows.flatMap(r => [r.elapsed_ms, ...r.events.map(v => v.elapsed_ms)]).filter(t => t != null)
-  if (!times.length) return null
-  const max = Math.max(...times)
-  const unit = max >= 3600000 ? 3600000 : max >= 60000 ? 60000 : max >= 1000 ? 1000 : 1
-  const step = Math.max(1, Math.ceil(max / unit / 6))
-  const n = Math.max(1, Math.ceil(max / unit / step))
-  const ticks = Array.from({ length: n + 1 }, (_,i) => i * step)
-  const x = (value: number) => 10 + 424 * value / (step * n * unit)
-  const label = (t: number) => t + (unit === 3600000 ? ':00' : unit === 60000 ? ' 分' : unit === 1000 ? ' 秒' : ' ms')
-  const kinds = new Set(rows.flatMap(r => r.events.filter(v => v.elapsed_ms != null).map(v => v.kind)))
+// 按证据类型比较三组原始任务。没有用时的事件仍然可以查看。
+function Process({rows}:{rows:ResearchArm[]}) {
+  const {records,inspect}=useReview()
+  const [tip,setTip]=useState<{arm:string;event:ResearchEvent}>()
+  if(!rows.some(r=>r.events.length))return null
   return <section className="card">
-    <div className="strip-h"><h3><Icon name="activity"/>过程对照 · 同一时间轴</h3>
-      <div className="slg">{(Object.keys(events) as ResearchEvent['kind'][]).filter(k => kinds.has(k)).map(k =>
-        <span key={k}><svg width="14" height="14" viewBox="-8 -8 16 16"><Marker kind={k}/></svg>{events[k]}</span>)}
-      </div>
-    </div>
-    <div className="chart lanes">{rows.map(r => <div className="lane" key={r.arm}>
+    <div className="strip-h"><h3><Icon name="activity"/>过程对照</h3></div>
+    <div className="lanes">{rows.map(r=><div className="lane" key={r.arm}>
       <div className="l"><span className="ab">{r.arm}</span><div>
         <b>{arms[r.arm][0]}</b><small title={r.version}>{shortId(r.version,17)}</small></div>
       </div>
-      <svg viewBox="0 0 444 44" role="img" aria-label={r.arm + ' 组过程'}>
-        {ticks.map(t => <line key={t} x1={x(t * unit)} x2={x(t * unit)} y1="0" y2="44" stroke="#eef1f6"/>)}
-        {r.elapsed_ms != null && <rect x="10" y="19" width={x(r.elapsed_ms) - 10} height="6" rx="3" fill="#c9d8fb"/>}
-        {r.events.map((v,i) => {
-          if (v.elapsed_ms == null) return null
-          const record = resolveRecord(records,v.ref,r)
-          const click = record ? () => inspect(record.key) : undefined
-          return <g key={i} className={'mk' + (tip?.event === v ? ' hov' : '')} transform={'translate('+x(v.elapsed_ms)+' 22)'}
-            onMouseEnter={() => setTip({ arm:r.arm, event:v })} onMouseLeave={() => setTip(undefined)}
-            onFocus={() => setTip({ arm:r.arm, event:v })} onBlur={() => setTip(undefined)}
-            tabIndex={0} role={click && 'button'} aria-label={events[v.kind]} onClick={click}
-            onKeyDown={ev => { if (ev.key === 'Enter') click?.() }}>
-            <circle className="h" r="11"/><Marker kind={v.kind}/>
-          </g>
-        })}
-      </svg>
+      <div className="markers">
+        <List rows={r.events} size={6} filter={v=>events[v.kind]} empty="没有过程记录" render={(v,i)=>{
+          const record=resolveRecord(records,v.ref,r)
+          const El=record?'button':'span'
+          return <El key={i} className={'mk '+v.kind} aria-label={events[v.kind]} tabIndex={0}
+            onClick={record?()=>inspect(record.key):undefined} onBlur={()=>setTip(undefined)}
+            onMouseEnter={()=>setTip({arm:r.arm,event:v})} onMouseLeave={()=>setTip(undefined)}
+            onFocus={()=>setTip({arm:r.arm,event:v})}>
+            <Icon name={v.kind==='plan'?'route':v.kind==='capability'?'hex':v.kind==='false'?'x':
+              v.kind==='completed'?'check':v.kind==='human'?'user':'dot'} size={13}/>{events[v.kind]}
+            <small>{v.elapsed_ms==null?'未上报':duration(v.elapsed_ms)}</small>
+          </El>
+        }}/>
+      </div>
       <div className="r"><Result row={r}/>{duration(r.elapsed_ms)}</div>
     </div>)}
-      <div className="lane-ax"><i/><div>{ticks.map(t =>
-        <span key={t} style={{left: x(t * unit) / 4.44 + '%'}}>{label(t)}</span>)}</div></div>
-      {tip && <div className="study-tip" role="tooltip">
-        <b>{tip.arm} 组 · {duration(tip.event.elapsed_ms)} · {events[tip.event.kind]}</b>
-        <p>{tip.event.text}</p>{tip.event.ref && <Id>{tip.event.ref}</Id>}
-      </div>}
+    {tip&&<div className="study-tip" role="tooltip">
+      <b>{tip.arm} 组 · {duration(tip.event.elapsed_ms)} · {events[tip.event.kind]}</b>
+      <p>{tip.event.text}</p>{tip.event.ref&&<Id>{tip.event.ref}</Id>}
+    </div>}
     </div>
   </section>
 }

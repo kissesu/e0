@@ -3,11 +3,15 @@ import {
   type ReactNode, type ButtonHTMLAttributes,
 } from 'react'
 import type {
-  Control, Member, Navigate, Goal, Role, Task, View,
+  Catalogue, Control, DesktopStatus, Member, Navigate, Goal, Provider, Role, Task, View,
 } from '../api'
 import { Chip, Icon, type IconName } from './icons'
+import { Pop } from './kit'
 
-export type Page = 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
+export const accountLabel=(summary?:string)=>summary?.replace(/\S*@\S*/g,'').trim()||'核对中'
+export const isPast=(g?:{status:string})=>g?.status==='已完成'||g?.status==='已终止'
+
+export type Page = 'now' | 'personal' | 'member' | 'group' | 'grant' | 'task' | 'health' | 'signals' | 'issue' | 'run' | 'build' | 'changes' | 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
 export interface Route extends Navigate {
   page: Page
   item?: string
@@ -15,7 +19,25 @@ export interface Route extends Navigate {
 type WithoutId<T> = T extends object ? Omit<T, 'request_id'> : never
 export type Action = WithoutId<Control>
 
+export interface Profile { name:string; color:number; image?:string }
+export type Overlay = 'profile' | 'accounts' | 'enroll' | 'recover' | 'review' | 'search' |
+  'conversation' | 'notices' | 'model' | 'config' | 'usage' | 'spec' | 'newGoal'
 export interface State {
+  profile: Profile
+  desktop?: DesktopStatus
+  system: () => void
+  open: (type?:Overlay, item?:string) => void
+  accounts: Partial<Record<Provider,Catalogue>>
+  connect: (force?:boolean) => void
+  signingIn?:Provider
+  login: (provider:Provider) => Promise<void>
+  toast: (message:string) => void
+  talking: boolean
+  talk: (open:boolean) => void
+  zoomed?:string
+  zoom: (id?:string) => void
+  pick: (page:Page,goal_id?:string,item?:string) => void
+  back: () => void
   view: View
   goal?: Goal
   route: Route
@@ -49,6 +71,11 @@ export function locate(row: { goal_id: string; conversation_id?: string; message
 export const pending = (state: string) => state === '待人类决定' || state === '待你决定'
 export const newest = <T extends { created_at: number }>(rows: T[]) =>
   rows.toSorted((a, b) => b.created_at - a.created_at)
+
+export function memberSuffix(group:string,id:string){
+  const prefix=group+'-'
+  return group&&id.startsWith(prefix)&&id.length>prefix.length?id.slice(prefix.length):id
+}
 
 export function memberName(members: Member[], id?: string) {
   const member = members.find(m => m.id === id)
@@ -141,13 +168,45 @@ export function ActionButton({ action, ...rest }: Omit<ButtonHTMLAttributes<HTML
   }}/>
 }
 
+// 打开时保留目标、修订与动作。后台更新不能把已打开的确认层指向另一次修改。
+export function Confirm({question,detail,accept,reason,action,children,...props}:
+  Omit<ButtonHTMLAttributes<HTMLButtonElement>,'onClick'> & {
+    question:string; detail:string; accept:string; reason?:boolean
+    action:(reason:string)=>Promise<unknown>
+  }){
+  const [item,show]=useState<{anchor:HTMLElement;question:string;detail:string;action:typeof action}>()
+  const [text,edit]=useState('')
+  const {run,error,setError,busy}=useSubmit()
+  const close=()=>{if(!busy)show(undefined)}
+  return <>
+    <button type="button" {...props} aria-haspopup="dialog" onClick={e=>{
+      e.stopPropagation()
+      setError('');edit('')
+      show({anchor:e.currentTarget,question,detail,action})
+    }}>{children}</button>
+    {item&&<Pop id="confirm" anchor={item.anchor} title={item.question} close={close}>
+      <form onSubmit={e=>{
+        e.preventDefault();e.stopPropagation()
+        void run(async()=>{await item.action(text.trim());show(undefined)})
+      }}>
+        <b>{item.question}</b><p>{item.detail}</p>
+        {reason&&<input data-focus value={text} onChange={e=>edit(e.target.value)} aria-label="原因" placeholder="原因（可不填）"/>}
+        <Feedback error={error}/>
+        <div className="acts"><button type="button" className="ghost" disabled={busy} onClick={close}>取消</button>
+          <button type="submit" className="btn solid" disabled={busy}>{accept}</button></div>
+      </form>
+    </Pop>}
+  </>
+}
+
 export function Stop({ task }: { task: Task }) {
   const { control } = useWorkspace()
   if (!actions.has(task.status)) return null
-  return <ActionButton className="btn sm dng" title={'停止 ' + task.id}
+  return <Confirm className="btn sm dng" title={'停止 '+task.id} question={'停止 '+task.id+'？'} accept="停止"
+    detail="中断这项尝试和它委派出去的下游回合。已经发生的效果和回执保留，其他任务照常。"
     action={() => control({ id: task.id, rev: task.rev, action: 'stop' })}>
     <Icon name="stop" size={13}/>停止
-  </ActionButton>
+  </Confirm>
 }
 
 export function TaskLine({ task, stop }: { task: Task; stop?: boolean }) {

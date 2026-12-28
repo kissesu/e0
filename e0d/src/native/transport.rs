@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn locate() -> Result<PathBuf> {
+pub(super) fn locate() -> Result<PathBuf> {
     #[cfg(debug_assertions)]
     if let Some(path) = env::var_os("E0_CODEX_BIN") {
         let p = PathBuf::from(path);

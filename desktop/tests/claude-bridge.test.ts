@@ -253,6 +253,7 @@ test('Claude 中途额度不足时保留原生操作、未决命令与对应的�
   }
   const regular=await invoke('unusedOverage',{ephemeral:true})
   assert.equal(regular.last.kind,'result','未使用付费超额时正常订阅仍可继续')
+  assert.equal(regular.last.usage.billing,'subscription','保留经客户端核对的订阅内标识')
 })
 
 test('签名包使用的独立桥可由 Electron 内置 Node 加载，不附带原生客户端',async t=>{

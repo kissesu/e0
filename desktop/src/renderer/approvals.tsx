@@ -1,106 +1,201 @@
-import { useRef, useState } from 'react'
-import type { Approval, ApprovalStatus } from '../api'
-import { Dialog, Feedback, useSubmit, useWorkspace } from './common'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { Approval, KeyResult } from '../api'
+import { explain, Feedback, memberName, useSubmit, useWorkspace, when } from './common'
+import { Icon } from './icons'
+import { color, List, Row, Section, Sheet, SheetBrand, Tile } from './kit'
 
-const kinds: Record<string,string> = {
-  grant:'放宽授权', core_config:'核心群配置', monitor:'监控记录与可见性',
+export const kinds: Record<string,string> = {
+  grant:'放宽授权', core_config:'核心群修改自己的配置', monitor:'监控记录与可见性',
   evaluation:'评测用例与判据', kernel:'宿主内核', source:'指定 e0 源代码目录',
 }
-const original=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)
+const original=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??'未登记'
+export function PendingChanges() {
+  const {view,open}=useWorkspace()
+  const pending=view.approval?.pending??[]
+  return <Section title="待确认的改动" count={pending.length} id="s-props">
+    <List rows={pending} filter={v=>kinds[v.kind]} size={5} empty="没有待确认的改动" render={p=>
+      <Row key={p.id} label={kinds[p.kind]??p.kind} icon="finger" c={color.violet}
+        sub={p.id+' · '+p.reason+' · '+when(p.created_at)} badge={<span className="lk">去确认</span>}
+        onClick={()=>open('review',p.id)}/>}/>
+    <p className="hint">核心群修改自己的配置、放宽授权、减少监控、删除评测用例或放宽判据、修改宿主内核，都要先看差异，再在本机用指纹确认。收窄类改动直接生效。</p>
+  </Section>
+}
 
-export function Approvals({state,close}:{state:ApprovalStatus;close:()=>void}) {
-  const { refresh }=useWorkspace()
-  const {busy,error,run,setError}=useSubmit()
+// 只折叠共同的前后缀，正文逐行按原顺序保留，避免长配置做平方级比对。
+export function Diff({before,after,diff}:{before:unknown;after:unknown;diff?:string}) {
+  const left=original(before).split('\n'), right=original(after).split('\n')
+  let prefix=0, suffix=0
+  while(prefix<left.length && left[prefix]===right[prefix])prefix++
+  while(suffix<Math.min(left.length,right.length)-prefix && left.at(-suffix-1)===right.at(-suffix-1))suffix++
+  const lines=[
+    ...left.slice(0,prefix).map(s=>' '+s),
+    ...left.slice(prefix,left.length-suffix).map(s=>'-'+s),
+    ...right.slice(prefix,right.length-suffix).map(s=>'+'+s),
+    ...left.slice(left.length-suffix).map(s=>' '+s)]
+  return <div className="diff" tabIndex={0} aria-label="差异原文">
+    {(diff?diff.split('\n'):lines).map((line,i)=>{
+      const sign=line[0], type=sign==='+'?'a':sign==='-'?'d':sign==='@'?'h':'c'
+      return <div key={i} className={type}><i>{i+1}</i><em>{type==='a'||type==='d'?sign:''}</em>
+        <span>{type==='h'||(diff&&type==='c'&&sign!==' ')?line:line.slice(1)}</span></div>
+    })}</div>
+}
+
+export function Review({id,close}:{id:string;close:()=>void}) {
+  const {view,refresh,profile,open,desktop,toast}=useWorkspace()
+  const {busy,run,error,setError}=useSubmit()
   const [review,show]=useState<Approval>()
-  const [issued,issue]=useState('')
-  const [mode,select]=useState<'rotate'|'recover'>()
-  const recovery=useRef<HTMLInputElement>(null)
-  const enrolled=!!state.key.public_key
-  const submit=(action:'enroll'|'rotate'|'recover')=>run(async()=>{
-    const input=recovery.current
-    const code=input?.value.trim().toUpperCase()
-    if(input) input.value=''
-    if(action==='recover'&&!code) throw new Error('请输入恢复码。')
-    const result=await window.e0.confirm({action,recovery_code:code})
-    if(result.rejected) {
-      const at=result.retry_at??0
-      setError(at>Date.now()?'尝试次数过多，请在 '+new Date(at).toLocaleTimeString()+' 后重试。':'恢复码或新密钥验证未通过。')
-    } else {
-      issue(result.recovery_code??'')
-      select(undefined)
-      show(undefined)
-    }
+  const key=view.approval?.key
+  useEffect(()=>{
+    let present=true
+    window.e0.approval(id).then(v=>{if(present)show(v)},e=>{if(present)setError(explain(e))})
+    return ()=>{present=false}
+  },[id])
+  const stale=!!review&&(!view.approval?.pending.some(p=>p.id===id&&p.digest===review.digest)||review.public_key!==key?.public_key)
+  const human=review?.author==='human'
+  const submit=(yes:boolean)=>run(async()=>{
+    if(!review||stale)return
+    if(yes)await window.e0.confirm({action:'approve',id,digest:review.digest})
+    else await window.e0.reject(id)
     await refresh()
+    toast(yes?'改动已确认并生效':human?'提议已取消':'已不采纳这项提议')
+    close()
   })
-  const leave=()=>{if(!busy&&!issued) close()}
-  const source=state.policies.source
-  return <Dialog title="本机确认" icon="key" onClose={leave}
-    hint={issued?'新恢复码仅在此处显示一次。':enrolled?'已登记第 '+state.key.generation+' 把密钥。':'登记后才能批准受保护的改动。'}
-    footer={issued?<button className="btn pri" onClick={()=>issue('')}>我已保存恢复码</button>:<>
-      <button className="btn" disabled={busy} onClick={leave}>关闭</button>
-      {(review||mode)&&<button className="btn" disabled={busy} onClick={()=>{show(undefined);select(undefined);setError('')}}>返回</button>}
-      {review&&<>
-        <button className="btn" disabled={busy} onClick={()=>run(async()=>{
-          await window.e0.reject(review.id);show(undefined);await refresh()
-        })}>拒绝提议</button>
-        <button className="btn pri" disabled={busy||!enrolled} onClick={()=>run(async()=>{
-          await window.e0.confirm({action:'approve',id:review.id,digest:review.digest})
-          show(undefined);await refresh()
-        })}>确认并签名</button>
-      </>}
-    </>}>
-    {issued?<section>
-      <p>请自行保存到安全的地方。不要发给团队。设备密钥丢失时，只有这组码可以恢复确认权限。</p>
-      <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',userSelect:'text',marginBlock:16}}>{issued}</pre>
-    </section>:review?<section>
-      <h3>{kinds[review.kind]} · {review.author}</h3>
-      <p>{review.reason}</p>
-      <p>{review.id} {review.change.path??review.change.goal_id}</p>
-      <div style={{overflowWrap:'anywhere',fontSize:12}}>SHA-256 {review.digest}</div>
-      {Object.entries(review.change).map(([name,value])=><div key={name} style={{marginBlock:12}}>
-        <b>{({before:'当前内容',after:'拟改为',diff:'差异原文',decision:'关联决定',input:'执行内容'} as Record<string,string>)[name]??name}</b>
-        <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',userSelect:'text'}}>{original(value)}</pre>
-      </div>)}
-    </section>:mode==='recover'?<>
-      <p>仅在旧密钥已失效时使用。恢复成功后，旧恢复码及所有待确认提议都会作废，请保存新恢复码。</p>
-      <label className="field">恢复码<input className="input" type="password" ref={recovery} autoComplete="off" spellCheck={false} maxLength={128}/></label>
-      <button className="btn pri" disabled={busy} onClick={()=>submit('recover')}>验证恢复码并登记新密钥</button>
-    </>:mode==='rotate'?<>
-      <p>使用当前密钥签名后登记新密钥，原恢复码保留。</p>
-      <button className="btn pri" disabled={busy} onClick={()=>submit('rotate')}>用旧密钥签名换钥</button>
-    </>:<>
-      <section>
-        <p>使用 Touch ID 确认。指纹不可用时，请在 macOS 系统窗口输入登录密码。</p>
-        {!enrolled?<button className="btn pri" disabled={busy} onClick={()=>submit('enroll')}>登记本机密钥</button>:<div className="grant-line">
-          <button className="btn" disabled={busy} onClick={()=>select('rotate')}>正常换钥</button>
-          <button className="btn" disabled={busy} onClick={()=>select('recover')}>用恢复码恢复</button>
-        </div>}
-      </section>
-      <section style={{marginBlock:16}}>
-        <h3>待确认的改动</h3>
-        {!state.pending.length&&<p>暂无待确认提议。</p>}
-        {state.pending.map(row=><div key={row.id} className="grant-line">
-          <span><b>{kinds[row.kind]??row.kind}</b><br/>{row.reason}</span>
-          <button className="btn sm" disabled={busy} onClick={()=>run(async()=>show(await window.e0.approval(row.id)))}>查看差异</button>
-        </div>)}
-      </section>
-      <section>
-        <h3>e0 自身</h3>
-        <p>{source.value.directory||'未指定源代码目录。当前只收集问题和立项。'}</p>
-        <button className="btn" disabled={busy} onClick={()=>run(async()=>{
-          const directory=await window.e0.chooseDirectory()
-          if(directory) {
-            await window.e0.propose({kind:'source',rev:source.rev,reason:'允许 e0 在指定源码的工作副本中改进自身',value:{directory}})
-            await refresh()
-          }
-        })}>指定源代码目录</button>
-        {source.value.directory&&<button className="btn" disabled={busy} onClick={()=>run(async()=>{
-          await window.e0.propose({kind:'source',rev:source.rev,reason:'停止写入源码工作副本',value:{directory:''}})
-          await refresh()
-        })}>撤销目录授权</button>}
-      </section>
+  const change=review?.change
+  return <Sheet title="确认改动" size="wide" close={close} lock={busy}>
+    <SheetBrand extra={review&&kinds[review.kind]}/><h1><Tile icon="finger" c={color.violet} size="sm" solid/>确认改动</h1>
+    {review && change && <>
+      <div className="prmeta"><span className="chip vio">提议 {id}</span>
+        <span className="chip">来自 {human?profile.name:memberName(view.members,review.author)}</span>
+        <span className="chip">第 {review.generation} 代密钥</span></div>
+      <div className="why">{review.reason}</div>
+      <div className="kind"><Icon name="doc" size={14}/><span className="mono">{change.path||
+        view.goals.find(g=>g.id===change.goal_id)?.name || (review.kind==='grant'?'核心群默认授权':kinds[review.kind])}</span></div>
+      <Diff before={change.before} after={change.after} diff={change.diff}/>
+      {Object.entries(change).filter(([name])=>!['before','after','path','diff','goal_id'].includes(name)).map(([name,value])=>
+        <details key={name}><summary>{({input:'执行内容',decision:'关联决定',rev:'修订',member_id:'成员'} as Record<string,string>)[name]??name}</summary>
+          <pre className="plain">{original(value)}</pre></details>)}
+      <div className="signed">签名绑定改动摘要 sha256:{review.digest} · 提议号 {id} · 一次性随机数 · 数据集 {view.dataset} · 密钥代次 {review.generation} · 批准用途</div>
     </>}
+    {stale&&<p role="alert">提议或密钥已改变，请重新查看差异。</p>}
     {busy&&<p role="status">正在核对，请留意系统验证窗口。</p>}
     <Feedback error={error}/>
-  </Dialog>
+    <div className="sact">
+      {review&&<button className="secondary" disabled={busy||stale} onClick={()=>submit(false)}>{human?'取消提议':'不采纳'}</button>}
+      <span className="sp"/><button className="secondary" disabled={busy} onClick={close}>稍后</button>
+      {!key?.public_key||desktop?.keyAvailable===false?
+        <button className="primary" onClick={()=>open(key?.public_key?'recover':'enroll',id)}>{key?.public_key?'用恢复码登记':'先登记签名密钥'}</button>:
+        <button className="primary" disabled={busy||!review||stale} onClick={()=>submit(true)}>
+          <Icon name="finger" size={19}/>用{desktop?.verification==='密码'?'登录密码':' Touch ID '}确认</button>}
+    </div>
+  </Sheet>
+}
+
+function Facts({lines}:{lines:ReactNode[]}) {
+  return <div className="rl">{lines.map((line,i)=><div key={i}><span className="yes"><Icon name="check" size={15}/></span>
+    <span>{line}</span></div>)}</div>
+}
+function Issued({result,done,recover}:{result:KeyResult;done:()=>void;recover:boolean}) {
+  const [saved,check]=useState(false)
+  const [message,tell]=useState('')
+  const {busy,run,error}=useSubmit()
+  const title=recover?'新密钥已登记':'恢复码只显示这一次'
+  const code=result.recovery_code!
+  const keep=(action:'copy'|'save')=>run(async()=>{
+    if(await window.e0.keepCode(action,code))tell(action==='copy'?'已复制，1 分钟后清除':'已保存文本文件')
+  })
+  return <Sheet title={title} size="mid" lock close={()=>{}}>
+    <SheetBrand/><h1>{title}</h1>
+    {recover?<><p className="lead">以下改动已在同一事务里完成。旧密钥的签名和用过的签名都不再接受。新的恢复码只显示这一次。</p>
+      <Facts lines={[<><b>登记新公钥</b> · 密钥第 {result.generation} 代</>,<><b>旧恢复码</b> · 已作废</>,
+        <><b>挂起的提议</b> · {result.invalidated} 项已作废，需要时由提议方重新提交</>,
+        <><b>未用的换版许可</b> · {result.revoked} 项已撤销</>]}/></>:
+      <p className="lead">换机、抹掉设备或更换主板后，凭这个恢复码登记新密钥。原码只在这里出现一次，宿主只保存加盐慢哈希。请保存在团队无法访问的私人位置，系统备份不能恢复私钥。</p>}
+    <div className="codes" aria-label="仅显示一次的恢复码">{code.split('-').map((s,i)=>
+      <span key={i}><i aria-hidden="true">{i+1}</i><b>{s}</b></span>)}</div>
+    <div className="acts"><button className="btn" disabled={busy} onClick={()=>keep('copy')}><Icon name="copy" size={14}/>复制</button>
+      <button className="btn" disabled={busy} onClick={()=>keep('save')}><Icon name="download" size={14}/>存储为文本文件</button>
+      <small role="status">{message}</small></div>
+    <Feedback error={error}/>
+    <button className={'cbx'+(saved?' on':'')} role="checkbox" aria-checked={saved} onClick={()=>check(v=>!v)}>
+      <i><Icon name="check" size={14}/></i>已把恢复码存在安全的地方</button>
+    <div className="sact"><span className="sp"/><button className="primary" disabled={busy||!saved} onClick={done}>完成</button></div>
+  </Sheet>
+}
+
+type KeyMode='enroll'|'recover'
+export function Keys({mode,first,prev,close,done}:{
+  mode:KeyMode;first:boolean;prev:()=>void;close:()=>void;done:()=>void
+}) {
+  const {refresh,system,view,profile,desktop}=useWorkspace()
+  const {busy,run,error,setError}=useSubmit()
+  const [issued,issue]=useState<KeyResult>()
+  const [full,ready]=useState(false)
+  const [limit,block]=useState(0)
+  const [now,tick]=useState(Date.now)
+  const fields=useRef<(HTMLInputElement|null)[]>([])
+  const retry=Math.max(limit,view.approval?.key.retry_at??0)
+  const remaining=Math.max(0,Math.ceil((retry-now)/1000))
+  const recovery=mode==='recover'
+  useEffect(()=>{
+    if(!recovery||retry<=Date.now())return
+    const timer=setInterval(()=>{tick(Date.now());if(Date.now()>=retry)clearInterval(timer)},250)
+    return ()=>clearInterval(timer)
+  },[retry,recovery])
+  const check=()=>ready(fields.current.every(f=>f?.value.length===8))
+  const submit=()=>run(async()=>{
+    if(recovery&&(!full||remaining))return
+    const code=recovery?fields.current.map(f=>f?.value).join('-'):undefined
+    fields.current.forEach(f=>{if(f)f.value=''})
+    ready(false)
+    const result=await window.e0.confirm({action:mode,recovery_code:code})
+    if(result.rejected){
+      block(result.retry_at??0);tick(Date.now());setError('恢复码或新密钥验证未通过。')
+      fields.current[0]?.focus()
+    } else if(result.recovery_code)issue(result)
+    else throw new Error('未收到新密钥的恢复码。')
+    system()
+    await refresh()
+  })
+  if(issued)return <Issued recover={recovery} result={issued} done={done}/>
+  const title=recovery?'用恢复码登记新密钥':'登记签名密钥'
+  return <Sheet title={title} size="mid" lock={busy||first} close={close}>
+    <SheetBrand step={first?3:undefined}/>
+    <h1><Tile icon="finger" size="sm" solid c={color.violet}/>{title}</h1>
+    {recovery?<>
+      <p className="lead">输入保存的恢复码，再用系统验证生成新密钥，宿主同时核对两者。登记后旧恢复码和挂起的提议作废，旧密钥的签名不再接受。每次失败都有记录，连续输错 3 次后需要等待。</p>
+      <div className="fld"><span>恢复码 · 六组</span><div className="rcin" id="rcin">
+        {[0,1,2,3,4,5].map(i=><input key={i} ref={el=>{fields.current[i]=el}} type="password"
+          aria-label={'恢复码第 '+(i+1)+' 组'} data-focus={i===0?'':undefined} className={'inp mono'+(error?' bad':'')}
+          autoComplete="off" spellCheck={false} maxLength={8} disabled={busy} onInput={e=>{
+            const f=e.currentTarget
+            f.value=f.value.replace(/[^a-f\d]/gi,'').toUpperCase()
+            if(f.value.length===8)fields.current[i+1]?.focus()
+            check()
+          }} onPaste={e=>{
+            e.preventDefault()
+            const raw=e.clipboardData.getData('text').toUpperCase().replace(/[\s-]/g,'')
+            if(!/^[A-F0-9]{1,48}$/.test(raw)){setError('恢复码应由六组八位字符组成。');return}
+            let at=raw.length===48?0:i
+            for(let n=0;n<raw.length&&at<6;n+=8)fields.current[at++]!.value=raw.slice(n,n+8)
+            fields.current[Math.min(at,5)]?.focus()
+            check()
+          }} onKeyDown={e=>{
+            if(e.key==='Backspace'&&!e.currentTarget.value&&i){e.preventDefault();fields.current[i-1]?.focus()}
+            if(e.key==='Enter'&&!e.nativeEvent.isComposing)void submit()
+          }}/>)}
+      </div></div>
+      {(remaining>0||error)&&<div id="rerr" role="alert"><div className="err"><Icon name="clock"/>
+        <div>{remaining>0?'连续输错，请在 '+remaining+' 秒后重试。':error}
+          {remaining>0&&<small>每多错一次，等待时间翻倍，最长 1 小时。团队照常工作。</small>}</div></div></div>}
+    </>:<>
+      <p className="lead">这几类改动要{profile.name}在本机用指纹确认才生效。核心群修改自己的配置、放宽授权、减少监控、放宽评测、修改宿主内核。密钥在这台 Mac 的安全隔区里生成，不能导出，只能在本机桌面登记。</p>
+      <Facts lines={['每次确认都先显示差异原文','签名绑定改动摘要、提议号、一次性随机数、数据集、密钥代次和用途','没有指纹传感器时改用登录密码']}/>
+    </>}
+    {!recovery&&<Feedback error={error}/>}
+    {busy&&<p role="status">请在 macOS 系统窗口完成验证</p>}
+    <div className="sact"><button className="secondary" disabled={busy} onClick={first?prev:close}>{first?'上一步':'取消'}</button>
+      <span className="sp"/>{first&&<button className="secondary" disabled={busy} onClick={close}>稍后登记</button>}
+      <button id={recovery?'rcgo':undefined} className="primary" onClick={submit} disabled={busy||(recovery&&(!full||remaining>0))}>
+        <Icon name="finger" size={18}/>{desktop?.verification==='密码'?'用登录密码登记':'用 Touch ID 登记'}</button></div>
+  </Sheet>
 }

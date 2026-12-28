@@ -145,6 +145,36 @@ pub(crate) fn steps(db: &Connection, task: &str, job: &str) -> Result<Option<Vec
     Ok(pending.is_empty().then_some(confirmed))
 }
 
+// 只统计当前修订、当前尝试仍受登录阻塞的工作。保留旧尝试和失败回执。
+const LOGIN_BLOCKED: &str = " FROM jobs j
+    JOIN tasks t ON t.id=j.task_id AND t.rev=j.rev
+    JOIN attempts a ON a.id=j.attempt_id AND a.state='waiting'
+    WHERE t.state IN ('queued','waiting','running') AND j.state='queued'
+    AND j.retry_at IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.attempt_id=j.attempt_id
+        AND e.kind='task.waiting' AND json_extract(e.data,'$.code') IN ('not_logged_in','account_changed'))";
+
+pub(crate) fn login_waits(db: &Connection) -> Result<Vec<Value>> {
+    query(
+        db,
+        &format!(
+            "SELECT a.provider,count(DISTINCT t.id) AS total {LOGIN_BLOCKED} GROUP BY a.provider ORDER BY total DESC,a.provider"
+        ),
+        [],
+    )
+}
+
+pub(crate) fn logged_in(db: &Connection, provider: &str) -> Result<()> {
+    let rows = query(
+        db,
+        &format!("SELECT j.id,j.task_id,j.attempt_id {LOGIN_BLOCKED} AND a.provider=?"),
+        [provider],
+    )?;
+    for row in rows {
+        resume(db, &row, "客户端已登录，重新核对原会话身份")?;
+    }
+    Ok(())
+}
+
 // 只有目标或总对话本次新增、且确实传到了该群的超额授权能解除订阅等待。
 // 恢复资格并不代表已取得额度，领取前后仍按原流程核对身份、当前授权和实际用量。
 pub(crate) fn overage_granted(db: &Connection, goal: &str) -> Result<()> {
@@ -157,20 +187,25 @@ pub(crate) fn overage_granted(db: &Connection, goal: &str) -> Result<()> {
         if ensemble::effective_grant(db, goal, field(&row, "group_id"))?["overage"] != true {
             continue;
         }
-        db.execute(
-            "UPDATE jobs SET retry_at=NULL WHERE id=?",
-            [field(&row, "id")],
-        )?;
-        let task = field(&row, "task_id");
-        db.execute("UPDATE tasks SET state='queued',resume_at=NULL,progress='等待接手',updated_at=? WHERE id=? AND state='waiting'",params![now(),task])?;
-        event(
-            db,
-            "job.recovered",
-            task,
-            "host",
-            json!({"job_id":row["id"],"attempt_id":row["attempt_id"],"reason":"已获准付费超额，重新核对可用额度"}),
-        )?;
+        resume(db, &row, "已获准付费超额，重新核对可用额度")?;
     }
+    Ok(())
+}
+
+fn resume(db: &Connection, row: &Value, reason: &str) -> Result<()> {
+    db.execute(
+        "UPDATE jobs SET retry_at=NULL WHERE id=?",
+        [field(row, "id")],
+    )?;
+    let task = field(row, "task_id");
+    db.execute("UPDATE tasks SET state='queued',resume_at=NULL,progress='等待接手',updated_at=? WHERE id=? AND state='waiting'",params![now(),task])?;
+    event(
+        db,
+        "job.recovered",
+        task,
+        "host",
+        json!({"job_id":row["id"],"attempt_id":row["attempt_id"],"reason":reason}),
+    )?;
     Ok(())
 }
 

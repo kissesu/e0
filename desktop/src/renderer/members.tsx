@@ -1,266 +1,155 @@
 import { useEffect, useState } from 'react'
-import type { Catalogue, Config, ModelChoice, Provider } from '../api'
-import {
-  Avatar, Dialog, Empty, explain, Feedback, Heading, Id, locate, memberName,
-  newest, Panel, roles, stamp, TaskLine, useSubmit, useWorkspace, actions,
-} from './common'
+import type { Collaboration, Config } from '../api'
+import { actions, explain, Feedback, locate, memberName, newest, roles, stamp, useWorkspace, when } from './common'
+import { Check, color, Grow, Head, List, Row, Section, Tile } from './kit'
 import { Chip, Icon } from './icons'
+import { effortLabel, goalColor, goalStatus, roleIcon } from './canvas'
+import { Changes, FollowShort, MemberGrid } from './activity'
+import { hosts } from './profile'
+import { parts } from './config'
 
-const providers: Record<Provider, string> = { codex: 'Codex', claude: 'Claude' }
-
-function nativeEffort(model: Catalogue['models'][number], preferred?: string) {
-  return model.efforts.find(e => e.id === preferred)?.id
-    ?? model.efforts.find(e => e.id === model.default_effort)?.id
-    ?? (model.efforts.length === 1 ? model.efforts[0].id : '')
+function useFile(id:string) {
+  const [file,set]=useState<Config>()
+  const [error,problem]=useState('')
+  const {view}=useWorkspace()
+  const revision=view.collaboration?.changes.find(e=>e.kind==='config.saved')?.id
+  useEffect(()=>{
+    let live=true
+    problem('')
+    window.e0.config(id).then(c=>{if(live)set(c)}).catch(e=>{if(live)problem(explain(e))})
+    return ()=>{live=false}
+  },[id,revision])
+  return {file,error:error||file?.error}
 }
 
-function defaults(source: Catalogue, rev: number): ModelChoice | undefined {
-  const model = source.models.find(m => m.id === '') ?? source.models.find(m => m.default)
-    ?? (source.models.length === 1 ? source.models[0] : undefined)
-  if (!model) return
-  const effort = nativeEffort(model, source.provider === 'codex' && !model.id ? 'low' : undefined)
-  return { provider: source.provider, model: model.id, effort, rev }
+function Work({id}:{id?:string}) {
+  const {view,go,chat}=useWorkspace()
+  const work=view.tasks.filter(t=>actions.has(t.status)&&(!id||t.member_id===id))
+  const handoffs=newest(view.handoffs.filter(h=>!id||h.sender===id||h.recipient===id))
+  return <>
+    {!!work.length&&<Section title="当前任务" count={work.length}><List rows={work} filter={t=>t.status} render={t=>
+      <Row key={t.id} icon="route" label={t.title} sub={[t.member_id,t.progress].filter(Boolean).join(' · ')}
+        badge={<Chip state={t.status} small/>} onClick={()=>go('task',t.goal_id,t.id)}/>}/></Section>}
+    {!!handoffs.length&&<Section title="近期交接"><List rows={handoffs} filter={h=>h.sender} render={h=>
+      <Row key={h.id} icon="merge" label={h.text} sub={memberName(view.members,h.sender)+' → '+memberName(view.members,h.recipient)+' · '+when(h.created_at)}
+        onClick={()=>chat(locate(view.tasks.find(t=>t.id===h.task_id)??h))} wrap/>}/></Section>}
+  </>
 }
 
-function ModelSettings({ initial, close }: { initial: ModelChoice; close: () => void }) {
-  const { refresh, report } = useWorkspace()
-  const [provider, setProvider] = useState(initial.provider)
-  const [choices, setChoices] = useState<Partial<Record<Provider, ModelChoice>>>({ [initial.provider]: initial })
-  const [catalogue, setCatalogue] = useState<Catalogue>()
-  const [fetchId, setFetchId] = useState(0)
-  const [issue, setIssue] = useState('')
-  const { busy, run, error, setError } = useSubmit()
-  useEffect(() => {
-    let live = true
-    setCatalogue(undefined)
-    setIssue('')
-    window.e0.models(provider)
-      .then(c => {
-        if (!live) return
-        if (c.provider !== provider) throw new Error('模型目录与所选宿主不一致')
-        setCatalogue(c)
-        setIssue(c.error || (c.available === false ? providers[provider] + ' 当前不可用'
-          : !c.models.length ? '当前宿主没有返回可用模型' : ''))
-      })
-      .catch(err => { if (live) setIssue(explain(err)) })
-    return () => { live = false }
-  }, [provider, fetchId])
-
-  const source = catalogue?.provider === provider ? catalogue : undefined
-  const preset = source && defaults(source, initial.rev)
-  const choice = choices[provider] ?? preset
-  const model = source?.models.find(m => m.id === choice?.model)
-  const effort = model?.efforts.find(level => level.id === choice?.effort)
-  const modelLabel = (id: string, name?: string) =>
-    !id ? '自动选型' : !name || id === name ? id : name + ' · ' + id
-  const mismatch = source && choice && (!model || !effort)
-    ? !model ? '已选模型当前不可用' : !model.efforts.length ? '当前模型没有返回可用的思考选项'
-      : choice.effort ? '当前模型不再支持已选思考选项' : '' : ''
-  const setChoice = (next: ModelChoice) => {
-    setError('')
-    setChoices(current => ({ ...current, [provider]: next }))
-  }
-  const setModel = (value: string) => {
-    const next = source?.models.find(m => m.id === value)
-    if (!next) return
-    setChoice({ provider, model: value, effort: nativeEffort(next, choice?.effort), rev: initial.rev })
-  }
-  const save = () => run(async () => {
-    if (!choice || !model || !effort || issue) return
-    await window.e0.setModel(choice)
-    close()
-    refresh().catch(report)
-  })
-  const available = Object.keys(providers) as Provider[]
-  return <Dialog title="模型与思考深度" icon="layers" className="model-settings" onClose={close}
-    hint="核心群成员共用此设置，下一项工作生效。"
-    footer={<>
-      {preset && preset.effort && !issue &&
-        <button className="lnk left" disabled={busy} onClick={() => setChoice(preset)}>恢复默认</button>}
-      <button className="btn" onClick={close}>取消</button>
-      <button className="btn pri" disabled={busy || !model || !effort || !!issue} onClick={save}>保存</button>
-    </>}>
-    <div className="provider">
-      <div className="seg2">{available.map(id =>
-        <button key={id} className={provider === id ? 'on' : ''} aria-pressed={provider === id} disabled={busy}
-          onClick={() => {
-            setError('')
-            setProvider(id)
-          }}>{providers[id]}</button>)}
-      </div>
-      <span role="status">{source?.account ?? (issue ? '' : '正在查询')}</span>
-      <button className="icb" aria-label="刷新模型目录" disabled={busy}
-        onClick={() => { setError(''); setFetchId(fetchId + 1) }}>
-        <Icon name="refresh" size={15}/></button>
-    </div>
-    <label className="field">模型
-      <select className="input" aria-label="模型" value={choice?.model ?? ''} onChange={e => setModel(e.target.value)}
-        disabled={busy || !!issue || !source?.models.length}>
-        {!model && <option value={choice?.model ?? ''} disabled>{choice ? modelLabel(choice.model) : '选择模型'}</option>}
-        {source?.models.map(m => <option key={m.id} value={m.id}>{modelLabel(m.id, m.name)}</option>)}
-      </select>
-    </label>
-    <label className="field">思考深度
-      <select className="input" aria-label="思考深度" value={choice?.effort ?? ''}
-        disabled={busy || !!issue || !model?.efforts.length}
-        onChange={e => choice && setChoice({ ...choice, effort: e.target.value })}>
-        {!effort && <option value={choice?.effort || ''} disabled>{choice?.effort || '选择思考深度'}</option>}
-        {model?.efforts.map(e => <option key={e.id} value={e.id}>
-          {e.label && e.label !== e.id ? e.label : '原生选项'} · {e.id}
-        </option>)}
-      </select>
-    </label>
-    {effort?.description && <p className="effort-desc">{effort.description}</p>}
-    <Feedback error={issue || mismatch || error}/>
-  </Dialog>
+type Sample=Collaboration['health'][number]
+const dimensions=[['wrong_goal','目标归属'],['missing_followup','遗漏的跟进'],['decision_conflict','与已确认决定的冲突'],['slow_response','响应时间']]
+export function Examination({rows}:{rows:Sample[]}) {
+  return <div className="facts">{dimensions.map(([code,name])=>{
+    const matches=rows.filter(x=>x.anomalies?.split(',').includes(code))
+    const ms=rows.map(x=>x.response_ms).filter((v):v is number=>v!=null)
+    const slow=Math.round(Math.max(0,...ms)/1000)
+    const known=code==='slow_response'?ms.length:code==='wrong_goal'?rows.length:
+      rows.filter(x=>x.result==='health.reviewed'||matches.includes(x)).length
+    const status=matches.length?'no':known===rows.length&&known?'yes':'unkn'
+    const detail=matches.length?matches.length+' 条异常':known?known+' / '+rows.length+' 已核对':'未核清'
+    return <div className="fact" key={code}>
+      <span className={status}><Icon name={status==='yes'?'check':status==='no'?'x':'dot'} size={14}/></span>
+      <span>{name}</span><small>{detail}{code==='slow_response'&&ms.length?' · 最慢 '+(slow>=60?Math.floor(slow/60)+' 分 ':'')+
+        slow%60+' 秒':''}</small></div>
+  })}</div>
 }
 
-interface Edit {
-  base: Config
-  text: string
-  conflict?: Config
-  // 只关联实际载入编辑区或本次保存产生的草稿。后续查询可能返回另一个窗口的草稿。
-  draftId?: string
-}
-
-function Editor({ id, name, edits, update }: {
-  id: string; name: string; edits: Map<string, Edit>; update: (next: Edit) => void
-}) {
-  const edit = edits.get(id)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState('')
-  const { busy, run, error, setError } = useSubmit()
-
-  useEffect(() => {
-    let live = true
-    window.e0.config(id).then(current => {
-      if (!live) return
-      const saved = edits.get(id)
-      if (saved && (saved.text !== saved.base.text || saved.conflict)) {
-        if ((saved.conflict ?? saved.base).rev !== current.rev) update({ ...saved, conflict: current })
-      } else {
-        const conflict = current.draft != null ? current : undefined
-        update({ base: current, text: current.draft ?? current.text, conflict, draftId: conflict?.draft_id })
-      }
-    }).catch(err => { if (live) setLoadError(explain(err)) })
-      .finally(() => { if (live) setLoading(false) })
-    return () => { live = false }
-  }, [id])
-
-  function save(text: string) {
-    if (!edit) return
-    const rev = (edit.conflict || edit.base).rev
-    run(async () => {
-      let next: Config
-      try {
-        next = await window.e0.saveConfig({ member_id: id, text, rev, draft_id: edit.draftId })
-      } catch (err) {
-        const current = await window.e0.config(id).catch(() => null)
-        if (current && current.rev !== rev) update({ ...edit, conflict: current })
-        throw err
-      }
-      if (next.conflict || next.error) {
-        if (next.conflict) update({ ...edit, conflict: next, draftId: next.draft_id })
-        else setError(next.error ?? '')
-        return
-      }
-      update({ base: next, text: next.text })
-    })
-  }
-  const current = edit?.conflict ?? edit?.base
-  const changed = edit?.text !== current?.text || !!edit?.draftId
-  return <Panel title={name} icon="book" cls="editor" extra={<small>下一项工作生效</small>}>
-    <div className="card-b">
-      {edit && current && <>
-        <div className="editor-line">
-          <span className="mono">{id ? 'members/' + id + '/AGENT.md' : 'GROUP.md'}</span>
-          {current.rev && <Id>{current.rev.slice(0, 10)}</Id>}
-        </div>
-        {edit.conflict && <div className="conflict" role="alert">
-          <b>配置已变更，已保留草稿。</b>
-          <details><summary>当前内容</summary><pre>{current.text}</pre></details>
-          {edit.base.rev !== current.rev &&
-            <details><summary>编辑前的内容</summary><pre>{edit.base.text}</pre></details>}
-        </div>}
-        <textarea className="input mono" spellCheck={false} aria-label="配置内容" readOnly={busy || loading}
-          onChange={e => update({ ...edit, text: e.target.value })} value={edit.text}/>
-        <Feedback error={error || (edit.conflict ? '' : current.error)}/>
-        <div className="editor-buttons">
-          <button className="lnk" disabled={busy || loading} onClick={() =>
-            update({ ...edit, text: current.default_text })}>恢复默认</button>
-          <button className="btn sm" disabled={busy || loading || !changed} onClick={() => {
-            setError('')
-            if (edit.draftId) return save(current.text)
-            update({ base: current, text: current.text })
-          }}>取消</button>
-          <button className="btn sm pri" disabled={busy || loading || !changed || !edit.text.trim()}
-            onClick={() => save(edit.text)}>保存</button>
-        </div>
-      </>}
-      <Feedback error={loadError}/>
-    </div>
-  </Panel>
+export function Health({short=false}:{short?:boolean}) {
+  const {view,go,chat}=useWorkspace()
+  const health=view.collaboration?.health??[]
+  const sample=health[0]
+  const rows=sample?.checker?health.filter(h=>h.review===sample.review):health.slice(0,1)
+  const title=(h:Sample)=>[stamp(h.at),h.checker?'检查者 '+h.checker:h.review?'宿主核对':'等待抽查'].join(' · ')
+  const goal=(h:Sample)=>view.goals.find(g=>g.id===h.goal_id)?.name||'总对话'
+  const anomalies=health.flatMap(h=>h.anomalies?.split(',')??[]).filter(c=>dimensions.some(d=>d[0]===c))
+  return <>
+    {!short&&<Head icon="pulse" title="定期体检" sub="抽查核心群近期的答复，对照原问题、当时的决定和记录复核"/>}
+    <Section title={short?'定期体检':'最近一次'} right={short&&sample&&<button className="r" onClick={()=>go('health')}>查看全部</button>}>
+      {sample?<><Row label={title(sample)} icon="scan" sub={'「'+goal(sample)+'」 · 对照记录复核 '+rows.length+' 条答复'} wrap/>
+        <Examination rows={rows}/></>:<p className="hint">暂无体检记录。没有新答复时不消耗模型回合。</p>}
+      <p className="hint">体检不在对话里答复。异常作为问题信号送进问题收集群，取不到有效结果时记为未核清。</p>
+      <button className="more2" onClick={()=>go('signals')}>问题收集群 · 以上记录中有 {anomalies.length} 条体检信号</button>
+    </Section>
+    {!short&&<Section title="近期抽查" count={health.length}><List rows={health} filter={goal} placeholder="查找目标、答复或检查者"
+      text={h=>[goal(h),title(h),h.message_id,h.anomalies].join(' ')} render={h=>
+        <div className="review-sample" key={h.message_id}><Row label={goal(h)} sub={title(h)}
+          badge={<Icon name="chat"/>} onClick={()=>chat({goal_id:h.goal_id,message_id:h.message_id})}/>
+          <Examination rows={[h]}/></div>}/></Section>}
+  </>
 }
 
 export function Members() {
-  const { view, route, chat } = useWorkspace()
-  const [id, setId] = useState(route.item ?? '')
-  const [settings, setSettings] = useState<ModelChoice>()
-  const [edits, setEdits] = useState(new Map<string, Edit>())
-  const member = view.members.find(m => m.id === id)
-  const work = view.tasks.filter(t => actions.has(t.status) && (!id || t.member_id === id))
-  const handoffs = newest(view.handoffs.filter(h => !id || h.sender === id || h.recipient === id))
-  useEffect(() => { if (route.item !== undefined) setId(route.item) }, [route])
-  const update = (edit: Edit) => setEdits(current => new Map(current).set(id, edit))
-  const assigned = view.members.filter(m => m.status === '工作中')
+  const {view,profile,go,open}=useWorkspace()
+  const {file,error}=useFile('')
+  const members=view.members.filter(m=>m.status!=='已停用')
+  const {model,effort,provider}=view.model
+  const grant=view.default_grant
+  const goals=view.goals.filter(g=>!['已终止','已完成'].includes(g.status))
   return <>
-    <Heading title="成员与配置" global meta={<>
-      核心群<span className="sep"/>{view.members.filter(m => m.status !== '已停用').length} 名成员
-      <span className="sep"/>{assigned.length} 名工作中
-    </>}>
-      <button className="btn" onClick={() => setSettings(view.model)} title="模型与思考深度">
-        <Icon name="layers" size={15}/><span>{providers[view.model.provider]} · {view.model.model || '自动选型'} · {view.model.effort}</span>
-        <Icon name="down" size={13}/>
-      </button>
-    </Heading>
-    <div className="page-scroll member-grid">
-      <div className="col">
-        <Panel title="核心群" icon="users" extra={<button className="lnk" onClick={() => setSettings(view.model)}>
-          模型与思考深度<Icon name="right" size={12}/></button>}>
-          <div className="member-list">
-            <button className={'member' + (!id ? ' selected' : '')} onClick={() => setId('')} aria-pressed={!id}>
-              <Avatar/><span>群配置</span><Icon name="right" size={14}/>
-            </button>
-            {view.members.map(m => <button key={m.id} aria-pressed={id === m.id} onClick={() => setId(m.id)}
-              className={'member' + (m.id === id ? ' selected' : '')}>
-              <Avatar member={m}/>
-              <span>{m.name || roles[m.role]} <small className="mono">{m.id}</small>
-                {m.target && <small>跟进 {memberName(view.members, m.target)}</small>}
-              </span>
-              <Chip state={m.status} small/>
-            </button>)}
-          </div>
-        </Panel>
-      </div>
-      <div className="col">
-        <Editor key={id} id={id} name={member ? memberName(view.members, member.id) : '群配置'}
-          edits={edits} update={update}/>
-        <Panel title="当前任务" icon="list" extra={<small>{work.length} 项</small>}>
-          {work.map(t => <TaskLine key={t.id} task={t} stop/>)}
-          {!work.length && <Empty>暂无任务</Empty>}
-        </Panel>
-        <Panel title="近期交接" icon="merge">
-          {handoffs.map(h => <button className="handoff" key={h.id}
-            onClick={() => chat(locate(view.tasks.find(t => t.id === h.task_id) ?? h))}>
-            <span><Id>{h.task_id}</Id>{memberName(view.members, h.sender)}
-              <Icon name="arrow" size={14}/>{memberName(view.members, h.recipient)}<time>{stamp(h.created_at)}</time>
-            </span>
-            {h.text}
-          </button>)}
-          {!handoffs.length && <Empty>暂无交接</Empty>}
-        </Panel>
-      </div>
-    </div>
-    {settings && <ModelSettings initial={settings} close={() => setSettings(undefined)}/>}
+    <Head icon="spark" solid title="核心群" sub={members.length+' 名成员 · '+members.filter(m=>m.status==='工作中').length+' 人在工作 · 由'+profile.name+'设立'}/>
+    <Section title="成员" id="s-members"><MemberGrid/></Section>
+    <Section title="分管与进度" id="s-assign">
+      <List rows={goals} filter={g=>g.coordinator||'未分管'} empty="暂无分管的目标" render={(g,i)=>{
+        const state=view.goal_state?.overview.find(a=>a.id===g.id)
+        const status=goalStatus(g,view)
+        return <Row key={g.id} label={g.name} icon={g.id==='e0-self'?'refresh':'frame'} c={goalColor(g.id,i)}
+          wrap sub={state?['分管 '+state.coordinator,'在办 '+state.active,'待决 '+state.pending,
+            state.next_due&&'最早承诺 '+stamp(state.next_due)].filter(Boolean).join(' · '):g.coordinator}
+          badge={<span className={'chip '+(/等|暂|未/.test(status)?'wait':'acc')}>{status}</span>} onClick={()=>go('goal',g.id)}/>
+      }}/>
+      <p className="hint">负载增大时，为目标增设协调者和配对检查者，分管可以调整。始终只有一个核心群。</p>
+    </Section>
+    <Section title="宿主、模型与思考深度" id="s-model">
+      <div className="kv"><span>宿主</span><b>{hosts[provider]}</b><span>模型</span>
+        <button className="lk mono" onClick={()=>open('usage')}>{model||'自动选型'}</button>
+        <span>{effort==='persistent'?'工作方式':'思考深度'}</span><b>{effortLabel(effort)||'默认'} <span className="idf">{effort}</span></b></div>
+      <div className="acts"><button className="btn" onClick={()=>open('model')}>调整</button>
+        <small>群内成员共用 · 下一项工作读取，已开始的工作保持原快照</small></div></Section>
+    <Section title="总对话的默认授权" right={<button className="r" onClick={()=>go('grant','')}>调整</button>}>
+      <Check ok={grant.network}>联网</Check><Check ok={!!grant.roots.length}>额外可写目录 · {grant.roots.join('、')||'无'}</Check>
+      <Check ok={grant.overage}>付费超额</Check></Section>
+    <Section title="群配置" id="s-config"><div className="row"><Tile icon="doc" size="sm"/>
+      <Grow label={'GROUP.md'+(file?.rev?' · 修订 '+file.rev.slice(0,8):'')} sub="角色、能力、职责、规范"/>
+      <button className="ghost vis" onClick={()=>open('config')}>编辑</button></div><Feedback error={error}/></Section>
+    <FollowShort/><Health short/><Work/><Changes type="all"/>
+  </>
+}
+
+export function MemberCard() {
+  const {view,route,go,open}=useWorkspace()
+  const id=route.item??''
+  const member=view.members.find(m=>m.id===id)
+  const {file,error}=useFile(id)
+  if(!member)return <p className="hint">未找到该成员。</p>
+  const sections=parts(file?.text??'')
+  const target=view.members.find(m=>m.id===member.target)
+  const last=view.collaboration?.runs.find(r=>r.member_id===id&&r.model)
+  const sessions=view.collaboration?.sessions.filter(s=>s.member_id===id)??[]
+  const current=view.tasks.find(t=>t.member_id===id&&actions.has(t.status))
+  return <>
+    <Head c={member.role==='ch'?color.orange:color.blue} icon={roleIcon[member.role]} title={<>{roles[member.role]} <span className="idf">{id}</span></>}
+      sub={<><button className="lk" onClick={()=>go('members')}>核心群</button> · {current?.progress||member.status}</>}/>
+    <Section title="角色">
+      <p className="quote">{sections?.[0].value||member.name}</p>
+      <div className="tags">{sections?.slice(1).map(s=><span key={s.title} className="chip" title={s.value}>
+        {s.title} {s.value.split('\n').filter(l=>l.trim()).length}</span>)}
+        <button className="chip acc" onClick={()=>open('config',id)}>编辑 AGENT.md</button></div>
+      <Feedback error={error}/>
+    </Section>
+    {target&&<Section title="跟进对象"><Row icon={roleIcon[target.role]} label={roles[target.role]+' '+target.id}
+      sub="计划和完成声明会自动送到这里" onClick={()=>go('member',undefined,target.id)}/></Section>}
+    <Section title="运行">
+      <div className="kv"><span>登记成员</span><b>{id}</b><span>实际运行</span>
+        <span>{last?[hosts[last.provider],last.model,last.effort?effortLabel(last.effort):'思考深度未上报'].join(' · '):'未观察到回执'}</span>
+        <span>临时子代理</span><span>未上报</span></div>
+      <div className="uh">会话 · 每个目标一个，总对话另用一个</div>
+      <List rows={sessions} filter={s=>hosts[s.provider]} empty="暂无原生会话" render={s=>
+        <Row key={s.provider+':'+s.goal_id} label={view.goals.find(g=>g.id===s.goal_id)?.name||'总对话'}
+          sub={<span className="mono">{hosts[s.provider]} · {s.short_id||stamp(s.updated_at)}</span>}
+          badge={<span className="pct">{s.compact?'待压缩':s.capacity&&s.tokens!=null?'上下文 '+Math.round(s.tokens/s.capacity*100)+'%':'占用未上报'}</span>}
+          onClick={()=>s.goal_id?go('goal',s.goal_id):go('members','')}/>}/>
+      <p className="hint">支持上报上下文用量时，达到 90% 会在下次续接前压缩。原话和决定仍可按消息号取回。</p>
+    </Section>
+    <Work id={id}/><Changes type="member" id={id}/>
   </>
 }

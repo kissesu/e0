@@ -4,6 +4,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Service } from '../src/client'
+import { begin } from './desktop'
 import { checkKeys } from './keys'
 
 const scratch=await mkdtemp('/tmp/e0-workspace-')
@@ -18,6 +19,7 @@ try {
   const page=await app.firstWindow()
   page.setDefaultTimeout(120_000)
   await page.locator('.app').waitFor()
+  await begin(page)
   await checkKeys(page,root)
   console.log('安全隔区三把密钥登记、恢复、正常轮换、一次显示与本地数据扫描通过。')
 } finally {

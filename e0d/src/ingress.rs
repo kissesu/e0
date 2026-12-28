@@ -21,6 +21,11 @@ pub fn stage(db: &Connection, p: &Value) -> Result<Value> {
     );
     let size = data.len();
     let supported = match media_type {
+        // 结构化附件只作原件保存，和录屏一样不把内容拼进模型输入。
+        "application/json" => {
+            std::str::from_utf8(&data).is_ok()
+                && serde_json::from_slice::<serde::de::IgnoredAny>(&data).is_ok()
+        }
         "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
         "image/jpeg" => data.starts_with(&[0xff, 0xd8, 0xff]),
         "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
@@ -44,9 +49,10 @@ pub fn stage(db: &Connection, p: &Value) -> Result<Value> {
     };
     ensure!(supported, "媒体格式与原件不符或暂不支持");
     let key = id("ATT");
+    let hash = sha(&data);
     db.execute(
         "INSERT INTO media(id,name,type,size,hash,data,created_at) VALUES(?,?,?,?,?,?,?)",
-        params![key, name, media_type, size, sha(&data), data, now()],
+        params![key, name, media_type, size, hash, data, now()],
     )?;
     if let Some(owner) = p["window_id"].as_str().filter(|s| !s.is_empty()) {
         db.execute(
@@ -54,7 +60,7 @@ pub fn stage(db: &Connection, p: &Value) -> Result<Value> {
             params![key, owner],
         )?;
     }
-    Ok(json!({"id":key,"name":name,"type":media_type,"size":size,"status":"已保存"}))
+    Ok(json!({"id":key,"name":name,"type":media_type,"size":size,"hash":hash,"status":"已保存"}))
 }
 
 // 窗口销毁时只回收它的暂存。桌面独占启动、还未创建新窗口时回收上次异常退出的暂存。
@@ -89,11 +95,11 @@ pub fn new_task(
         0
     } else {
         db.query_row(
-            "SELECT goal_rev FROM goals WHERE id=? AND state!='terminated'",
+            "SELECT goal_rev FROM goals WHERE id=? AND state NOT IN ('terminated','done')",
             [goal],
             |r| r.get(0),
         )
-        .context("目标已终止或不存在")?
+        .context("目标已结束或不存在")?
     };
     let title = title.chars().take(120).collect::<String>();
     db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,goal_rev,created_at,updated_at,origin,snapshot)
@@ -169,6 +175,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         text.into()
     };
     let task = if correcting {
+        ensure!(goal.is_empty() || db.query_row("SELECT EXISTS(SELECT 1 FROM goals WHERE id=? AND state NOT IN ('terminated','done'))", [goal], |row| row.get::<_,bool>(0))?, "目标已结束或不存在");
         task_ref.to_string()
     } else {
         new_task(db, goal, "human", &msg, &title)?
@@ -188,7 +195,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         json!({"message_id":msg,"sha256":sha(text),"media":attachments,
         "reference":reference,"references":references,"reply_to":reply,"task_ref":task_ref,"intent":intent,"request_id":field(p,"request_id")}),
     )?;
-    if !reply.is_empty() {
+    if !reply.is_empty() && intent != "team_error" {
         let n=db.execute("UPDATE decisions SET answer=?,rev=rev+1,state='answered' WHERE message_id=? AND kind='question' AND state='pending'",params![redact(text),reply])?;
         if n > 0 {
             event(

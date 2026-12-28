@@ -6,6 +6,13 @@ const path = require('node:path')
 const {randomUUID} = require('node:crypto')
 const {createInterface} = require('node:readline')
 const assert = require('node:assert/strict')
+if(process.argv[2]==='login'){
+  assert.deepEqual(process.argv.slice(2),['login'])
+  assert.equal(process.env.OPENAI_API_KEY,undefined)
+  assert.ok(process.env.E0_FIXTURE_LOG)
+  fs.unlinkSync(process.env.E0_FIXTURE_LOG+'.expired')
+  process.exit(0)
+}
 const home = process.env.CODEX_HOME
 const send = payload => process.stdout.write(JSON.stringify(payload) + '\n')
 const dynamic = process.env.E0_FIXTURE_MODULE ? require(process.env.E0_FIXTURE_MODULE) : null

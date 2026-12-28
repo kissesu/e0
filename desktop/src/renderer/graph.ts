@@ -1,66 +1,38 @@
-// 网格、节点和连线都用世界坐标。缩放或平移只改统一变量，坐标不搬回显存。
+// 远景群方块使用世界坐标。缩放或平移只改统一变量，坐标不搬回显存。
 export interface Camera { x: number; y: number; zoom: number }
 export const home: Camera = { x: 0, y: 0, zoom: 1 }
 
-const vertex = '#version 300 es\n' + [
-  'layout(location=0) in vec4 ends;',
-  'layout(location=1) in vec4 shape;',
-  'uniform vec2 screen;',
-  'uniform vec3 camera;',
-  'out vec2 local;',
-  'flat out vec3 style;',
-  'void main() {',
-  '  vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2. - 1.;',
-  '  float zoom = camera.z;',
-  '  vec2 start = ends.xy * zoom + camera.xy;',
-  '  vec2 pixel;',
-  '  float size = shape.x * pow(zoom, 0.6);',
-  '  if(shape.y == 0.) {',
-  '    vec2 delta = (ends.zw - ends.xy) * zoom;',
-  '    vec2 normal = vec2(-delta.y, delta.x) / max(length(delta), 0.001);',
-  '    local = p * (size + 0.75);',
-  '    pixel = start + (p.x * .5 + .5) * delta + normal * local.y;',
-  '  } else {',
-  '    size = clamp(size, 1., 48.);',
-  '    local = p * (size + 6.);',
-  '    pixel = start + local;',
-  '  }',
-  '  style = vec3(size, shape.y, shape.z);',
-  '  gl_Position = vec4(pixel / screen * vec2(2., -2.) + vec2(-1., 1.), 0., 1.);',
-  '}',
-].join('\n')
-const fragment = '#version 300 es\n' + [
-  'precision highp float;',
-  'in vec2 local;',
-  'flat in vec3 style;',
-  'out vec4 color;',
-  'const vec3 ink=vec3(23.,37.,58.)/255.;',
-  'const vec3 blue=vec3(35.,90.,233.)/255.;',
-  'const vec3 muted=vec3(170.,180.,195.)/255.;',
-  'const vec3 line=vec3(154.,166.,184.)/255.;',
-  'void main() {',
-  '  float radius = style.x;',
-  '  if(style.y == 0.) {',
-  '    float dist = abs(local.y) - radius;',
-  '    vec3 stroke = style.z >= 3. ? blue : style.z == 2. ? vec3(195.,203.,214.)/255. : style.z == 1. ? ink : line;',
-  '    float opacity = style.z == 4. ? .18 : style.z == 3. ? 1. : style.z == 1. ? .9 : .85;',
-  '    color = vec4(stroke, (1. - smoothstep(-.55,.55,dist)) * opacity);',
-  '  } else {',
-  '    float d = length(local) - radius;',
-  '    bool human = style.y == 3.;',
-  '    if(style.y == 2. && d > 2.) {',
-  '      color = vec4(ink, 1. - smoothstep(.42, 1.2, abs(d-4.)));',
-  '    } else {',
-  '      vec3 fill = human ? ink : style.z > 0. ? blue : muted;',
-  '      float border = human ? 0. : clamp(radius*.18, .12, 2.);',
-  '      color = vec4(mix(fill,vec3(1.),smoothstep(.05,.8,d+border)),1.-smoothstep(-.4,.4,d));',
-  '    }',
-  '  }',
-  '}',
-].join('\n')
+const vertex = `#version 300 es
+layout(location=0) in vec4 box;
+layout(location=1) in vec4 tint;
+uniform vec2 screen;
+uniform vec3 camera;
+out vec2 local;
+flat out vec4 color;
+flat out float radius;
+void main() {
+  vec2 side=vec2(float(gl_VertexID & 1),float(gl_VertexID >> 1))*2.-1.;
+  radius=box.z*camera.z;
+  local=side*(radius+1.);
+  vec2 pixel=box.xy*camera.z+camera.xy+local;
+  gl_Position=vec4(pixel/screen*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
+  color=tint;
+}`
+const fragment = `#version 300 es
+precision highp float;
+in vec2 local;
+flat in vec4 color;
+flat in float radius;
+out vec4 ink;
+void main() {
+  float r=radius*.52;
+  vec2 d=abs(local)-vec2(radius-r);
+  float edge=length(max(d,0.))+min(max(d.x,d.y),0.)-r;
+  ink=vec4(color.rgb,color.a*(1.-smoothstep(-.5,.5,edge)));
+}`
 
 export function graphRenderer(canvas: HTMLCanvasElement) {
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, premultipliedAlpha: false })
+  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, premultipliedAlpha: true })
   if (!gl) throw new Error('WebGL 2 不可用')
   const program = gl.createProgram()!
   for (const [kind, code] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {

@@ -7,6 +7,71 @@ mod policy;
 mod process;
 mod transport;
 
+/// 只在桌面明确点击时执行。登录回调、凭据保管与刷新全程交给官方客户端。
+pub fn login(provider: &str) -> anyhow::Result<()> {
+    use std::{env, os::unix::process::CommandExt, path::PathBuf, process::Command};
+    let (program, args): (PathBuf, &[&str]) = match provider {
+        "codex" => (transport::locate()?, &["login"]),
+        "claude" => {
+            #[cfg(debug_assertions)]
+            let client = env::var_os("E0_CLAUDE_BRIDGE").map(PathBuf::from);
+            #[cfg(not(debug_assertions))]
+            let client: Option<PathBuf> = None;
+            let path = if let Some(path) = client {
+                path
+            } else {
+                crate::claude::official()?
+            };
+            (path, &["auth", "login", "--claudeai"])
+        }
+        _ => anyhow::bail!("未知的本机客户端"),
+    };
+    anyhow::ensure!(
+        program.is_absolute() && program.is_file(),
+        "请先安装官方客户端"
+    );
+    let mut command = Command::new(&program);
+    // Finder 启动时 PATH 可能不包含客户端和它依赖的 Node。
+    let mut dirs: Vec<PathBuf> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    dirs.extend([
+        program.parent().unwrap().to_owned(),
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
+        "/usr/bin".into(),
+        "/bin".into(),
+    ]);
+    command.args(args).env("PATH", env::join_paths(dirs)?);
+    if let Some(home) = env::var_os("HOME") {
+        command.current_dir(home);
+    }
+    for name in [
+        "NODE_OPTIONS",
+        "ELECTRON_NO_ASAR",
+        "ELECTRON_RUN_AS_NODE",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "OPENAI_BASE_URL",
+        "CODEX_THREAD_ID",
+        "CODEX_SQLITE_HOME",
+        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+    ] {
+        command.env_remove(name);
+    }
+    Err(command.exec().into())
+}
+
 use crate::db::{clean, redact};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};

@@ -1,194 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback,useEffect,useState } from 'react'
 import type { MonitorHead, MonitorNavigate, MonitorResult } from '../monitor-api'
-import { Dialog, Empty, explain, Id, stamp } from './common'
-import { Chip, Icon, Logo } from './icons'
-import { ago, clock, logFor, mergeNetwork, Observer, openEvent, useObserver, useQuery,
-  type Location } from './observation'
-import { NetworkPage } from './network'
-import { LogPage, TaskPage, TaskPicker } from './timeline'
-import { Groups } from './groups'
-import { Board } from './board'
-import { Abilities } from './abilities'
-import { Versions } from './versions'
-import { Weekly } from './weekly'
-
-function Search({ close }: { close: () => void }) {
-  const { go, network } = useObserver()
-  const [term, setTerm] = useState('')
-  const [query, setQuery] = useState('')
-  useEffect(() => {
-    const timer = window.setTimeout(() => setQuery(term.trim()), 150)
-    return () => window.clearTimeout(timer)
-  }, [term])
-  const events = useQuery(query ? { kind: 'events', query, limit: 60 } : undefined)
-  const tasks = useQuery(query ? { kind: 'tasks', query, limit: 30 } : undefined)
-  const match = (id: string, label: string) => !!query && (id + ' ' + label).toLowerCase().includes(query.toLowerCase())
-  const goals = network.goals.filter(p => match(p.id, p.name))
-  const all = useQuery(query ? { kind: 'network' } : undefined)
-  const groups = (all?.groups ?? network.groups).filter(g => match(g.id, g.name))
-  return <Dialog title="搜索对象、ID 或消息" icon="search" className="picker" onClose={close}>
-    <input type="search" className="input" data-focus aria-label="搜索内容" value={term}
-      onChange={e => setTerm(e.target.value)}/>
-    <div className="result-list">
-      {goals.map(p => <button className="result-row" key={p.id} onClick={() => go({ page: 'network', goal_id: p.id })}>
-        <span>目标</span><Id>{p.id}</Id><b className="ellipsis">{p.name}</b></button>)}
-      {groups.map(g => <button className="result-row" key={g.id} onClick={() => go({
-        page: 'groups', goal_id: g.goal_id || undefined, group_id: g.id,
-      })}><span>团队</span><Id>{g.id}</Id>{g.name}</button>)}
-      {tasks?.tasks.map(t => <button className="result-row" key={t.id}
-        onClick={() => go({ page: 'task', goal_id: t.goal_id, task_id: t.id })}>
-        <span>任务</span><Id>{t.id}</Id><b className="ellipsis">{t.title}</b></button>)}
-      {events?.events.map(e => <button className="result-row" key={e.id} onClick={() => go(openEvent(e))}>
-        <Id>{e.id}</Id><span className="ellipsis">{e.title} {e.summary}</span><time>{stamp(e.at)}</time></button>)}
-      {events && tasks && !events.total && !tasks.total && !groups.length && !goals.length &&
-        <Empty>没有匹配的记录</Empty>}
-    </div>
-  </Dialog>
-}
-
-function Chrome() {
-  const { network, location, go, disconnected, head, report } = useObserver()
-  const [now, setNow] = useState(Date.now)
-  const [search, setSearch] = useState(false)
-  const [picker, setPicker] = useState<false | 'network' | 'groups' | 'board' | 'abilities' | 'versions'>(false)
-  const [notifications, setNotifications] = useState(false)
-  const notices = useQuery({ kind: 'notices' })
-  const goal = network.goals.find(p => p.id === location.goal_id)
-  const globalPage = location.page === 'abilities' || location.page === 'versions' ? location.page : 'network'
-  const scoped = location.page === 'groups' || location.page === 'board' ? location.page : globalPage
-  function chooseGoal(page: 'groups' | 'board') {
-    if (!goal && network.goals.length > 1) setPicker(page)
-    else go({ page, goal_id: goal?.id ?? network.goals[0]?.id })
-  }
-  const groupCount = goal ? goal.group_count + (network.groups.some(g => g.id === 'core') ? 1 : 0)
-    : network.goals.reduce((sum, p) => sum + p.group_count, network.groups.some(g => g.id === 'core') ? 1 : 0)
-  const tasks = location.page === 'tasks' || location.page === 'task'
-  const toWork = () => window.monitor.toCore({ goal_id: location.goal_id ?? '' }).catch(report)
-  const showTasks = () => go({ page: 'tasks', goal_id: location.goal_id })
-  const showLog = () => location.task_id ?
-    go({ page: 'log', goal_id: location.goal_id, object_type: 'task',
-      task_id: location.task_id, object_id: location.task_id, event_id: location.event_id }) :
-    go({ page: 'log', goal_id: location.goal_id })
-  useEffect(() => {
-    setSearch(false)
-    setPicker(false)
-    setNotifications(false)
-  }, [location])
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    const shortcut = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setPicker(false)
-        setSearch(true)
-      }
-    }
-    window.addEventListener('keydown', shortcut)
-    return () => { window.clearInterval(timer); window.removeEventListener('keydown', shortcut) }
-  }, [])
-  const count = useQuery(goal ? { kind: 'tasks', goal_id: goal.id, limit: 1 } : undefined)
-  const duration = disconnected && ago(now - disconnected)
-  const lag = Math.max(0, now - head.synced_at)
-  return <>
-    <header className="tb">
-      <div className="tb-l">
-        <Logo/><b className="wm">e0<span>Next</span></b><i className="vr"/>
-        <button className="prj" onClick={() => setPicker(scoped)}>{goal ? <>
-          <Id>{goal.id}</Id><span className="ellipsis">{goal.name}</span><Chip state={goal.status} small/>
-        </> : <span>{location.goal_id === '' ? '总对话' : '全部目标'}</span>}<Icon name="down" size={14}/></button>
-      </div>
-      <nav className="modes" aria-label="模式">
-        <button onClick={toWork}><Icon name="chat" size={15}/>工作</button>
-        <button className="on" onClick={() => go({ page: 'network' })}><Icon name="eye" size={15}/>观测</button>
-        {typeof window.monitor.openResearch === 'function' && <button onClick={() => window.monitor.openResearch().catch(report)}>
-          <Icon name="flask" size={15}/>研究
-        </button>}
-      </nav>
-      <div className="tb-r">
-        <button className="search" aria-label="搜索对象、ID 或消息" onClick={() => setSearch(true)}>
-          <Icon name="search" size={15}/><span>搜索对象、ID 或消息</span><kbd>⌘K</kbd>
-        </button>
-        {disconnected ? <span className="mon off"><i/>监控已断开<b>{duration}</b></span> :
-          <span className="mon"><i/>{head.backlog ? '监控补齐中' : '监控采集正常'}
-            <b>{head.backlog ? head.backlog + ' 条' : (lag / 1000).toFixed(1) + 's'}</b></span>}
-        <button className="icb" aria-label="通知" onClick={() => setNotifications(true)}>
-          <Icon name="bell" size={18}/>{!!notices?.notices.length && <i className="bd"/>}
-        </button>
-        <span className="me">我</span>
-      </div>
-    </header>
-    <div className="app-b">
-      <aside className="sb" aria-label="观测区">
-        <div className="sb-h">观测</div>
-        <button className={'sb-i' + (location.page === 'network' ? ' on' : '')} aria-label="协作网络" title="协作网络"
-          onClick={() => go({ page: 'network' })}><Icon name="network" size={17}/><span>协作网络</span></button>
-        <button className={'sb-i' + (location.page === 'weekly' ? ' on' : '')} aria-label="Token 用量" title="Token 用量"
-          onClick={() => go({ page: 'weekly' })}><Icon name="activity" size={17}/><span>Token 用量</span></button>
-        <div className="sb-h"><span className="ellipsis">{goal ? goal.id + ' ' + goal.name :
-          location.goal_id === '' ? '总对话' : '全部目标'}</span></div>
-        <button className={'sb-i' + (location.page === 'groups' ? ' on' : '')} title="群与连线" aria-label="群与连线"
-          onClick={() => chooseGoal('groups')}>
-          <Icon name="users" size={17}/><span>群与连线</span><span className="n">{groupCount}</span>
-        </button>
-        <button className={'sb-i' + (tasks ? ' on' : '')} title="任务" aria-label="任务" onClick={showTasks}>
-          <Icon name="list" size={17}/><span>任务</span><span className="n">{count?.total ?? (!goal ? network.task_count : '')}</span>
-        </button>
-        <button className={'sb-i' + (location.page === 'board' ? ' on' : '')} title="消息板" aria-label="消息板"
-          onClick={() => chooseGoal('board')}>
-          <Icon name="grid" size={17}/><span>消息板</span>
-        </button>
-        <button className={'sb-i' + (location.page === 'abilities' ? ' on' : '')} title="能力演化" aria-label="能力演化"
-          onClick={() => go({ page:'abilities', goal_id:location.goal_id })}>
-          <Icon name="zap" size={17}/><span>能力演化</span>
-        </button>
-        <button className={'sb-i' + (location.page === 'versions' ? ' on' : '')} title="版本与成果" aria-label="版本与成果"
-          onClick={() => go({ page:'versions', goal_id:location.goal_id })}>
-          <Icon name="box" size={17}/><span>版本与成果</span>
-        </button>
-        <button className={'sb-i' + (location.page === 'log' ? ' on' : '')} title="变更日志" aria-label="变更日志" onClick={showLog}>
-          <Icon name="log" size={17}/><span>变更日志</span>
-        </button>
-      </aside>
-      <main className="app-m">
-        {disconnected && location.page !== 'network' && <div className="ofl"><Icon name="unplug" size={18}/>
-          <b>监控已断开 {duration}</b>最后同步 {clock(head.synced_at)}
-          <button className="btn sm" onClick={toWork}><Icon name="chat" size={13}/>去沟通</button>
-        </div>}
-        {location.page === 'network' && <NetworkPage duration={duration || ''} toWork={toWork}/>}
-        {location.page === 'weekly' && <Weekly now={now}/>}
-        {location.page === 'groups' && <Groups key={JSON.stringify(location)}/>}
-        {location.page === 'board' && <Board key={location.goal_id}/>}
-        {location.page === 'abilities' && <Abilities key={location.goal_id}/>}
-        {location.page === 'versions' && <Versions key={location.goal_id}/>}
-        {location.page === 'tasks' && <TaskPicker/>}
-        {location.page === 'task' && <TaskPage key={location.task_id}/>}
-        {location.page === 'log' && <LogPage key={[location.object_id,location.attempt_id,location.event_id].join('/')}/>}
-      </main>
-    </div>
-    {search && <Search close={() => setSearch(false)}/>}
-    {notifications && <Dialog title="通知" icon="bell" className="picker" onClose={() => setNotifications(false)}>
-      <div className="result-list">
-        {notices?.notices.map(note => <button className="result-row" key={note.message_id} onClick={() =>
-          window.monitor.toCore({ goal_id: note.goal_id, message_id: note.message_id })
-            .then(() => setNotifications(false)).catch(report)}>
-          <Chip state={{ reminder: '到期提醒', failure: '确认失败', decision: '待人类决定' }[note.kind]} small/>
-          <span className="ellipsis">{note.text}</span><time>{stamp(note.created_at)}</time>
-        </button>)}
-        {notices && !notices.notices.length && <Empty>暂无通知</Empty>}
-      </div>
-    </Dialog>}
-    {picker && <Dialog title="目标" icon="layers" className="picker" onClose={() => setPicker(false)}>
-      <div className="result-list">
-        <button className="result-row" onClick={() => go({ page: globalPage })}>全部目标</button>
-        <button className="result-row" onClick={() => go({ page: globalPage, goal_id: '' })}>总对话</button>
-        {network.goals.map(p => <button className="result-row" key={p.id}
-          onClick={() => go({ page: picker, goal_id: p.id })}>
-          <Id>{p.id}</Id><b className="ellipsis">{p.name}</b><Chip state={p.status} small/>
-        </button>)}
-      </div>
-    </Dialog>}
-  </>
-}
+import { explain } from './common'
+import { Icon,Logo } from './icons'
+import { mergeNetwork,Observer,type Location,type Period,type Popup } from './observation'
+import { relative,Surface } from './monitor-shell'
 
 export function Monitor() {
   const [location, setLocation] = useState<Location>({ page: 'network' })
@@ -196,22 +11,57 @@ export function Monitor() {
   const [head, setHead] = useState<MonitorHead>()
   const [disconnected, setDisconnected] = useState<number>()
   const [error, setError] = useState('')
-  const initial = useRef<MonitorNavigate | undefined>(undefined)
   const report = useCallback((err: unknown) => setError(explain(err)), [])
-  const go = useCallback((next: Location) => { setLocation(next); setError('') }, [])
+  const [trail,history]=useState<Location[]>([])
+  const [reverse,direction]=useState(false)
+  const [overlay,open]=useState<Popup>()
+  const [period,setPeriod]=useState<Period>(()=>relative('今天'))
+  const [client,setClient]=useState<Awaited<ReturnType<typeof window.monitor.context>>>()
+  const pick=useCallback((next:Location)=>{
+    history([]);setLocation(next);direction(false);open(undefined);setError('')
+  },[])
+  const change=(next:Period)=>{open(undefined);setPeriod(next)}
+  useEffect(()=>{
+    let live=true
+    const refresh=()=>{
+      if(document.hidden&&client)return
+      void window.monitor.context?.().then(info=>{if(live)setClient(info)}).catch(report)
+    }
+    refresh()
+    const timer=window.setInterval(refresh,10000)
+    window.addEventListener('focus',refresh)
+    return ()=>{live=false;clearInterval(timer);window.removeEventListener('focus',refresh)}
+  },[report])
+  useEffect(()=>{
+    if(disconnected||period.to||period.label==='全部')return
+    const timer=window.setInterval(()=>setPeriod(relative(period.label)),60000)
+    return ()=>clearInterval(timer)
+  },[period.label,period.to,disconnected])
+  const go=(next:Location,restore?:Partial<Location>)=>{
+    const frame={far:location.far,zoom:location.zoom,...next}
+    if(frame.zoom&&frame.goal_id&&frame.zoom!==frame.goal_id)frame.zoom=undefined
+    if(frame.far)frame.zoom=undefined
+    const scroll=document.querySelector('#card .in')?.scrollTop
+    if(JSON.stringify({...location,scroll:undefined})!==JSON.stringify(frame))history(list=>[...list,{...location,scroll,...restore}])
+    setLocation(frame);direction(false);open(undefined);setError('')
+  }
+  const back=()=>{
+    if(overlay){open(undefined);return}
+    const previous=trail.at(-1)
+    if(!previous){pick({page:'network'});return}
+    history(list=>list.slice(0,-1));setLocation(previous);direction(true);setError('')
+  }
   useEffect(() => {
     let live = true
     let retry: number | undefined
     let unsubscribe: (() => void) | undefined
     const navigate = (to: MonitorNavigate) => {
-      initial.current = to
-      if (to.page) go({ ...to, page: to.page })
-      else if (to.task_id) go({ ...to, page: 'task' })
-      else if (to.event_id) {
-        window.monitor.query({ kind: 'detail', event_id: to.event_id }).then(result => {
-          if (live && initial.current === to) go(logFor(result.event))
-        }).catch(report)
-      } else go({ ...to, page: 'network' })
+      if(to.page)pick({...to,page:to.page,panel:to.page==='board'&&!!to.goal_id})
+      else if(to.task_id)pick({...to,page:'task'})
+      else if(to.event_id)pick({...to,page:'log'})
+      else if(to.group_id)pick({...to,page:'groups'})
+      else if(to.goal_id)pick({...to,page:'goal',zoom:to.goal_id})
+      else pick({page:'network'})
     }
     const off = window.monitor.onNavigate(navigate)
     let latest: MonitorHead | undefined
@@ -223,14 +73,14 @@ export function Monitor() {
       retry = undefined
       loading = true
       try {
-        const page = await window.monitor.query({ kind: 'network', visible_goals: [], after: snapshot?.cursor })
+        const page = await window.monitor.query({ kind: 'network', visible_goals: [''], after: snapshot?.cursor })
         if (!live) return
         if (snapshot && snapshot.dataset !== page.dataset) {
           snapshot = undefined
           latest = undefined
           unsubscribe?.()
           unsubscribe = undefined
-          go({ page: 'network' })
+          pick({page:'network'})
           return
         }
         if (!snapshot) setError('')
@@ -266,18 +116,20 @@ export function Monitor() {
     }
     void connect()
     return () => { live = false; off(); unsubscribe?.(); clearTimeout(retry) }
-  }, [go, report])
+  }, [pick, report])
 
   if (!head || !network) return <div className="starting"><Logo/>
     {error ? <><span>监控已断开 · {error}</span><button className="btn"
       onClick={() => window.monitor.toCore({ goal_id: location.goal_id ?? '' }).catch(report)}>去沟通</button></> : '连接中'}
   </div>
-  return <Observer.Provider value={{ location, go, head, network, disconnected, report }}>
+  const {from,to}=period
+  return <Observer.Provider value={{location,go,head,all:network,network,disconnected,report,client,
+    profile:client?.profile??{name:'人类',color:0},previous:trail.at(-1),reverse,back,pick,overlay,open,span:{from,to},period,change}}>
     <div className="app monitor-app" key={head.dataset} data-cursor={head.cursor} data-dataset={head.dataset}
-      data-note-cursor={head.note_cursor} data-backlog={head.backlog}>
-      <Chrome/>
-      {error && <div role="alert" className="toast"><Icon name="alert"/>{error}
-        <button aria-label="关闭提示" className="icb" onClick={() => setError('')}><Icon name="x"/></button>
+      data-note-cursor={head.note_cursor} data-backlog={head.backlog} data-disconnected={!!disconnected}>
+      <Surface/>
+      {error&&<div role="alert" id="toast" className="show">{error}
+        <button aria-label="关闭提示" onClick={()=>setError('')}><Icon name="x" size={14}/></button>
       </div>}
     </div>
   </Observer.Provider>

@@ -148,6 +148,20 @@ fn control_versions_and_downstream() -> Result<()> {
         change(json!({"id":key,"action":"terminate","rev":6}))?;
         assert!(change(json!({"id":key,"action":"resume","rev":7})).is_err());
         assert!(control::reopen(db, t, "co-1", "失效版本").is_err());
+        for state in ["terminated", "done"] {
+            db.execute(
+                "UPDATE goals SET state=? WHERE id=?",
+                rusqlite::params![state, key],
+            )?;
+            assert!(
+                e0d::ingress::send(
+                    db,
+                    &json!({"goal_id":key,"text":"不能继续修改已结束的目标"})
+                )
+                .is_err()
+            );
+            assert!(change(json!({"id":key,"action":"goal","rev":7,"text":"不应生效"})).is_err());
+        }
         assert_eq!(
             query(db, "SELECT * FROM revisions WHERE kind='goal'", [])?.len(),
             2

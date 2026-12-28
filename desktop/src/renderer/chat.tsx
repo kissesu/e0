@@ -1,15 +1,18 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Decision, Media, Message, Task } from '../api'
+import { kinds } from './approvals'
+import type { ApprovalSummary, Decision, Media, Message, Task } from '../api'
 import {
-  actions, ActionButton, Avatar, currentTasks, day, Empty, explain, Feedback, Id, locate, memberName,
-  pending, sameDay, Stop, time, useSubmit, useWorkspace,
+  actions, ActionButton, currentTasks, day, Empty, roles, sizeText, explain, Feedback, locate, memberName,
+  isPast, pending, sameDay, Stop, time, useSubmit, useWorkspace,
 } from './common'
 import { Chip, Icon } from './icons'
+import { vars, color } from './kit'
 import { Body } from './body'
 import { accept, Files, stage } from './media'
 import { LinkPicker, linkTargets, ScopeEditor } from './goals'
 
 interface Draft {
+  intent?: 'team_error'
   text: string
   request_id: string
   media: Media[]
@@ -29,12 +32,13 @@ interface Composer {
   draft: Draft
   busy: boolean
   error: string
+  staging?:File[]
   afterSend?: EditDraft[]
   notify?: () => void
 }
 const drafts = new Map<string, Composer>()
 function useComposer() {
-  const { view, route, refresh, report } = useWorkspace()
+  const { view, route, refresh, report, talking, talk, goal, open, chat, go, desktop } = useWorkspace()
   const key = JSON.stringify([view.dataset, view.goal_id])
   const state = useMemo<Composer>(() => drafts.get(key) ?? { draft: fresh(), busy: false, error: '' }, [key])
   const { draft, busy, error } = state
@@ -75,25 +79,29 @@ function useComposer() {
     state.error = ''
     publish()
   }
-  const reply = (message: Message) => {
+  const ended=isPast(goal)
+  const reply = (message: Message, correction=false) => {
+    if(ended)return
     const task = view.tasks.find(t => t.id === message.task_id)
     // 回复已交付的工作也保留关联。由宿主按受理时的状态决定续接还是另开一项工作。
-    change({ reply_to: message.id, reference: undefined, references: undefined,
+    change({ reply_to: message.id, intent:correction?'team_error':undefined, reference: undefined, references: undefined,
       task_id: task?.goal_id === view.goal_id ? task.id : undefined })
     input.current?.focus()
   }
   function join(task: Task) {
     const original = locate(task)
-    change({ task_id: task.id, references: undefined,
+    change({ task_id: task.id, intent:undefined, references: undefined,
       reply_to: original.goal_id === view.goal_id ? original.message_id : undefined,
       reference: original.goal_id === view.goal_id ? undefined : original.message_id })
     input.current?.focus()
   }
   useEffect(() => {
+    if (ended) return
     if (route.draft != null || route.references?.length) {
       change(previous => {
         const edit = { text: [previous.text, route.draft].filter(Boolean).join('\n'),
-          task_id: undefined, reply_to: undefined }
+          ...(route.draft==null?{}:{task_id:undefined,reply_to:undefined,intent:undefined}),
+          ...(route.reference?{reference:route.reference,references:undefined}:{}) }
         if (!route.references?.length) return edit
         // 普通单引用可以来自其他目标。观测讨论的引用由宿主逐项核对所属目标。
         const prior = previous.reference && !linkTargets(view).some(link =>
@@ -103,20 +111,31 @@ function useComposer() {
       })
       input.current?.focus()
     } else if (route.reference || route.task_id) {
-      change({ reference: route.reference, references: undefined, task_id: route.task_id, reply_to: undefined })
+      const task=route.task_id&&!route.reference&&view.tasks.find(t=>t.id===route.task_id&&t.goal_id===view.goal_id)
+      if(task)return join(task)
+      change({ reference: route.reference, references: undefined, task_id: route.task_id, reply_to: undefined, intent: undefined })
       input.current?.focus()
     }
   }, [route])
 
   function upload(list: FileList) {
-    if (!list.length) return
+    if (ended || !list.length) return
     const files = Array.from(list)
     run(async () => {
-      const added = await stage(files, state.draft.media)
-      change(previous => ({ media: [...previous.media, ...added] }))
+      const skipped:string[]=[]
+      for(const file of files){
+        state.staging=[file]
+        publish()
+        try{
+          const added=await stage(file,state.draft.media)
+          change(previous=>({media:[...previous.media,added]}))
+        }catch(reason){skipped.push(file.name+' · '+explain(reason))}
+        finally{delete state.staging}
+      }
+      if(skipped.length)state.error='未添加 '+skipped.join('，')
     })
   }
-  const ready = draft.text.trim().length > 0 || draft.media.length > 0
+  const ready = !ended && (draft.text.trim().length > 0 || draft.media.length > 0)
   const send = () => ready && run(async () => {
     const outgoing = state.draft
     const edits: EditDraft[] = []
@@ -132,67 +151,96 @@ function useComposer() {
     refresh().catch(report)
     requestAnimationFrame(() => input.current?.focus())
   })
-  const field = <div className="cmp">
-    <div className={'cmp-box' + (drag ? ' dragging' : '')}>
-      {(draft.reply_to || draft.task_id || draft.reference || !!draft.references?.length) && <div className="quote-bar">
-        <Icon name={draft.reply_to ? 'back' : 'link'} size={14}/>
-        {draft.task_id && <Id>{draft.task_id}</Id>}
-        {draft.reply_to && <span className="ellipsis">
-          {view.messages.find(m => m.id === draft.reply_to)?.text || '回复原消息'}
-        </span>}
-        {draft.references?.length ? draft.references.map(id => <Id key={id}>{id}</Id>) :
-          draft.reference && <Id>{draft.reference}</Id>}
-        <button className="icb" aria-label="移除引用" disabled={busy}
-          onClick={() => change({ reply_to: undefined, reference: undefined, references: undefined, task_id: undefined })}>
-          <Icon name="x" size={13}/>
-        </button>
-      </div>}
-      {!!draft.media.length && <Files files={draft.media} busy={busy} remove={id => run(async () => {
-        await window.e0.discard(id)
-        change(previous => ({ media: previous.media.filter(f => f.id !== id) }))
-      })}/>}
-      <textarea ref={input} aria-label="和核心团队沟通" className="cmp-in"
-        placeholder="和核心团队讨论，或说说你的想法…" rows={1}
-        value={draft.text} readOnly={!!state.afterSend} onChange={e => change({ text: e.target.value })}
-        onPaste={e => {
-          if (!e.clipboardData.files.length) return
-          e.preventDefault()
-          upload(e.clipboardData.files)
-        }}
-        onKeyDown={e => {
-          if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
-          e.preventDefault()
-          send()
-        }}/>
-      <Feedback error={error}/>
-      <div className="cmp-f">
-        <div className="cmp-tl">
-          <input ref={fileInput} aria-label="选择媒体" hidden type="file" multiple accept={accept}
-            onChange={e => { if (e.target.files) upload(e.target.files); e.target.value = '' }}/>
-          <button className="btn sm ghost" disabled={busy} onClick={() => fileInput.current?.click()}>
-            <Icon name="clip" size={15}/>附件</button>
-          <button className="btn sm ghost" disabled={busy} onClick={() => setPicker(true)}>
-            <Icon name="link" size={15}/>引用对象</button>
-        </div>
-        <button className="btn sm pri" disabled={busy || !ready} onClick={send}>
-          <Icon name="send" size={14}/>发送</button>
-      </div>
-      {picker && <LinkPicker scoped={!!draft.references?.length} close={() => setPicker(false)}
-        choose={link => change(previous => previous.references?.length
-          ? { references: [...new Set([...previous.references, link.id])] } : { reference: link.id })}/>}
+  const references=draft.references??(draft.reference?[draft.reference]:[])
+  const tray=Boolean(state.staging?.length||draft.media.length||draft.reply_to||draft.task_id||references.length)
+  const asks=view.decisions.filter(d=>d.kind!=='idea'&&pending(d.status))
+  const keys=view.approval?.pending??[]
+  const count=asks.length+keys.length
+  const closed=ended||desktop?.status==='stopped'||desktop?.status==='stopping'
+  const toggle=talking?'收起对话':'展开对话'
+  const response=draft.reply_to&&view.messages.find(m=>m.id===draft.reply_to)
+  const clear=()=>change({reply_to:undefined,task_id:undefined,intent:undefined})
+  const targets=linkTargets(view)
+  useEffect(()=>{
+    if(talking&&!document.querySelector('dialog[open]'))input.current?.focus()
+  },[talking,view.goal_id])
+  const field=<>
+    <div id="tray">
+      {(draft.reply_to||draft.task_id)&&<div className="att reply" title={draft.task_id||draft.reply_to}><span className="th2"><Icon name="back"/></span>
+        <span className="t"><b>{draft.intent==='team_error'?'纠正':'回复'}{response&&response.author==='core'?'核心群':'原消息'}</b>
+          <small>{response&&response.text||draft.task_id||draft.reply_to}</small></span>
+        <button className="x" aria-label="取消回复" onClick={clear}><Icon name="x" size={12}/></button></div>}
+      {references.map(id=>{
+        const link=targets.find(v=>v.id===id)
+        return <div className="att ref" key={id} title={id}><span className="th2"><Icon name="link"/></span>
+          <span className="t"><b>{link?.kind||'引用'}</b><small>{link?.title||id}</small></span>
+          <button className="x" aria-label={'移除引用 '+id} onClick={()=>change({reference:undefined,
+            references:references.filter(v=>v!==id)})}><Icon name="x" size={12}/></button></div>
+      })}
+      {state.staging?.map((f,i)=><div className="att" key={i}><span className="th2"><Icon name="upload"/></span>
+        <span className="t"><b>{f.name}</b><small>{sizeText(f.size)} · 暂存中</small></span><span className="pr"><i/></span></div>)}
+      {!!draft.media.length&&<>
+        <Files files={draft.media} busy={busy} remove={id=>run(async()=>{
+          await window.e0.discard(id);change(prev=>({media:prev.media.filter(f=>f.id!==id)}))
+        })}/>
+        <span className="trayn">{draft.media.length} / 6 件 · {sizeText(draft.media.reduce((n,f)=>n+f.size,0))} / 32 MiB</span>
+      </>}
     </div>
-  </div>
-  return { field, sent, upload, depth, setDrag, join, reply }
+    <div id="drop"><div>松开即可附加<small>每条消息最多 6 件，合计 32 MiB 以内</small></div></div>
+    <div className="bar2">
+      <button className="tile solid" id="talkTile" style={vars({'--c':color.blue})} aria-label={toggle}
+        onClick={()=>talk(!talking)}><Icon name="spark" size={17}/></button>
+      <button className="clip" id="clip" aria-label="附加文件、图片或录屏" title="附件" disabled={busy||closed}
+        onClick={()=>fileInput.current?.click()}><Icon name="clip" size={17}/></button>
+      <textarea id="say" rows={1} autoComplete="off" aria-label="发给核心群" ref={input}
+        placeholder={ended?'目标'+goal?.status+'，仅供查阅':closed?'后台已停止':!goal&&!view.tasks.length?'告诉核心群想做的事…':'在「'+(goal?.name||'总对话')+'」里和核心群说点什么…'}
+        value={draft.text} readOnly={ended||!!state.afterSend} onChange={e=>change({text:e.target.value})}
+        onPaste={e=>{if(e.clipboardData.files.length){e.preventDefault();talk(true);upload(e.clipboardData.files)}}}
+        onKeyDown={e=>{
+          if(e.nativeEvent.isComposing||e.keyCode===229)return
+          if(e.key==='Escape'&&!draft.text&&tray){
+            e.preventDefault()
+            run(async()=>{
+              for(const f of draft.media)await window.e0.discard(f.id)
+              change({reply_to:undefined,intent:undefined,reference:undefined,references:undefined,task_id:undefined,media:[]})
+            })
+          }
+          if(e.key==='Enter'&&!e.shiftKey){
+            e.preventDefault()
+            if(!busy&&!closed){talk(true);send()}
+          }
+        }}/>
+      {!!count&&<button id="askchip" onClick={()=>{
+        if(asks.length)chat(locate(asks[0]))
+        else if(keys.length===1)open('review',keys[0].id)
+        else go('personal')
+      }}><i/><span>待决定 {count}</span></button>}
+      {ready?<button aria-label="发送" className="up send" disabled={busy||closed} onClick={()=>{talk(true);send()}}>
+        <Icon name="up" size={18}/></button>:<button id="up" className="up" aria-label={toggle}
+          onClick={()=>talk(!talking)}><Icon name="up"/></button>}
+    </div>
+    <input ref={fileInput} aria-label="选择媒体" hidden type="file" multiple accept={accept}
+      onChange={e=>{if(e.target.files?.length){talk(true);upload(e.target.files)} e.target.value=''}}/>
+    {error&&<button className="compose-error" role="alert" onClick={()=>change({})}>{error}<Icon name="x"/></button>}
+    {!ended&&picker&&<LinkPicker scoped={!!draft.references?.length} close={()=>setPicker(false)}
+      choose={link=>change(previous=>{
+        const list=previous.references??(previous.reference?[previous.reference]:[])
+        if(link.goal_id!==view.goal_id)return {reference:link.id,references:undefined}
+        const single=!list.length&&['目标','任务','成果','决定','回执'].includes(link.kind)
+        return single?{reference:link.id}:{reference:undefined,references:[...new Set([...list,link.id])]}
+      })}/>}
+  </>
+  return {field, sent, upload, depth, setDrag, drag, tray, setPicker, reply}
 }
 
 function Question({ decision: d, reply }: { decision: Decision; reply: () => void }) {
-  const { refresh, report } = useWorkspace()
+  const { refresh, report, goal } = useWorkspace()
   const [selected, setSelected] = useState('')
   const [request, setRequest] = useState(() => crypto.randomUUID())
   const { busy, run, error } = useSubmit()
-  return <div className="ask">
-    <div className="ask-q"><Chip state={pending(d.status) ? '理解存疑' : d.status}/>{d.title}</div>
-    {pending(d.status) ? <div className="ops">
+  return <div className="dec">
+    <div className="q"><Chip state={pending(d.status) ? '理解存疑' : d.status}/>{d.title}</div>
+    {pending(d.status)&&!isPast(goal) ? <div className="ops">
       {d.options?.map(option => <button key={option} className={'op' + (selected === option ? ' on' : '')}
         aria-pressed={selected === option} disabled={busy} onClick={() => {
           if (option === selected) return
@@ -202,7 +250,7 @@ function Question({ decision: d, reply }: { decision: Decision; reply: () => voi
         {selected === option && <Icon name="check" size={13} weight={2.4}/>}{option}
       </button>)}
       {!!d.options?.length && <button className="op" disabled={busy} onClick={reply}>其他…</button>}
-      <button className="btn sm pri" disabled={busy || (!!d.options?.length && !selected)} onClick={() => {
+      <button className="op pri" disabled={busy || (!!d.options?.length && !selected)} onClick={() => {
         if (!selected) return reply()
         run(async () => {
           await window.e0.send({ request_id: request, goal_id: locate(d).goal_id,
@@ -254,143 +302,131 @@ function Proposal({ decision: d }: { decision: Decision }) {
   }
   const modified = changes.some(c => c.approved != null)
   const decide = (action: 'approve' | 'reject') => run(() => control({ action, id: d.id, rev: d.rev }))
-  return <div className="dc">
-    <div className="dc-h"><Chip state={d.status}/><b>{d.title}</b><Id>{d.id}</Id></div>
-    {d.text && <p>{d.text}</p>}
-    {!!changes.length && <table className="diff">
-      <thead><tr><th/><th>{pending(d.status) ? '现在' : '原范围'}</th>
-        <th>{pending(d.status) ? '批准后' : modified || d.status !== '已批准' ? '提议' : '已批准'}</th>
-        {modified && <th>已批准</th>}</tr></thead>
-      <tbody>{changes.map((row, i) => <tr key={i}>
-        <th>{row.label}</th><td className="was">{row.before}</td>
-        <td className={modified ? 'was' : 'now'}><em>{row.before ? '~' : '+'}</em>{row.after}</td>
-        {modified && <td className="now">{row.approved ?? row.after}</td>}
-      </tr>)}</tbody>
-    </table>}
-    {d.basis && <div className="dc-basis"><b>依据</b>{d.basis}</div>}
-    <Feedback error={error}/>
-    <div className="dc-f">
-      <button className="lnk" onClick={() => go('goal', d.goal_id)}>在目标与授权中查看<Icon name="right" size={12}/></button>
-      {pending(d.status) && <div>
-        <button className="btn sm" onClick={() => decide('reject')} disabled={busy}>拒绝</button>
-        {(d.grant || d.goal) && <button className="btn sm" disabled={busy}
-          onClick={() => setEdit(true)}>修改范围</button>}
-        <button className="btn sm pri" onClick={() => decide('approve')} disabled={busy}>
-          <Icon name="check" size={14}/>批准
-        </button>
-      </div>}
+  const waiting=pending(d.status)
+  return <div className={'dec'+(waiting?'':d.status==='已批准'?' done':' void')}>
+    <div className="q">{d.title} <span className="idf">{d.id}</span>{!waiting&&<Chip state={d.status}/>}</div>
+    <div className="dif">
+      {changes.map((row,i)=><div key={i}><span>{row.label}</span>
+        <div>{row.before||'无'} → {row.after}{modified&&<b> · 批准后 {row.approved??row.after}</b>}</div></div>)}
+      {d.text&&<div><span>影响</span><div>{d.text}</div></div>}
+      {d.basis&&<div><span>依据</span><div>{d.basis}</div></div>}
     </div>
-    {edit && <ScopeEditor proposal={d} goal={goal} close={() => setEdit(false)}/>}
+    <Feedback error={error}/>
+    <div className="ops">
+      {waiting&&!isPast(goal)&&<>
+        <button className="op pri" onClick={()=>decide('approve')} disabled={busy}><Icon name="check" size={14}/>批准</button>
+        <button className="op" onClick={()=>decide('reject')} disabled={busy}>拒绝</button>
+        {(d.grant||d.goal)&&<button className="op" disabled={busy} onClick={()=>setEdit(true)}>修改范围</button>}
+      </>}
+      <button className="lk" onClick={()=>go('grant',d.goal_id)}>在目标与授权中查看</button>
+    </div>
+    {edit&&!isPast(goal)&&<ScopeEditor proposal={d} goal={goal} close={()=>setEdit(false)}/>}
   </div>
 }
 
-function Entry({ message: msg, reply, task, decision }: {
-  message: Message; reply: () => void; task?: Task; decision?: Decision
-}) {
-  const { view, go, chat, route } = useWorkspace()
-  const human = msg.author === 'human'
-  const core = msg.author === 'core'
-  const origin = msg.reply_to && view.messages.find(m => m.id === msg.reply_to)
-  const status = task?.status ?? msg.status
-  const showTask = !!task && actions.has(task.status)
-  return <article className={'msg' + (route.message_id === msg.id ? ' located' : '')}
-    data-message={msg.id} id={'msg-' + msg.id}>
-    {human || core ? <Avatar member={human ? 'human' : undefined}/> :
-      <span className="av"><Icon name="inbox" size={15}/></span>}
-    <div className="msg-b">
-      <div className="msg-h">
-        <b>{human ? '你' : core ? '核心群' : '宿主'}</b>
-        {!!msg.member_id && <span>{memberName(view.members, msg.member_id)}</span>}
-        <time>{time(msg.created_at)}</time>
-        <button className="lnk reply" onClick={reply}><Icon name="back" size={13}/>回复</button>
-      </div>
-      {msg.reply_to && <button className="reply-target" onClick={() =>
-        chat({ goal_id: view.goal_id, message_id: msg.reply_to })}>
-        <Icon name="back" size={13}/><span className="ellipsis">{origin && origin.text || '查看原消息'}</span>
-      </button>}
-      {(!!msg.references?.length || msg.reference) && <div className="msg-ref"><Icon name="link" size={13}/>
-        {(msg.references?.length ? msg.references : [msg.reference]).map(id => <Id key={id}>{id}</Id>)}
-      </div>}
-      {decision?.kind === 'idea' && <Chip state="新想法"/>}
-      {msg.text && decision?.kind !== 'proposal' && !(decision?.kind === 'question' && msg.text === decision.title) &&
-        <div className="msg-t">{core ? <Body text={msg.text}/> : msg.text}</div>}
-      {!!msg.media?.length && <Files files={msg.media}/>}
-      {decision?.kind === 'question' && <Question decision={decision} reply={reply}/>}
-      {decision?.kind === 'proposal' && <Proposal decision={decision}/>}
-      {(!!msg.artifact_id || !!msg.receipts?.length) && <div className="msg-ev">
-        {msg.receipts?.map(id => <span className="rc" key={id}><Icon name="receipt" size={12}/>{id}</span>)}
-        {msg.receipts && (msg.receipt_count ?? 0) > msg.receipts.length && <small>等 {msg.receipt_count} 条回执</small>}
-        {msg.artifact_id && <button className="lnk"
-          onClick={() => go('artifacts', view.artifacts.find(a => a.id === msg.artifact_id)?.goal_id,
-            msg.artifact_id)}>交付成果<Icon name="right" size={12}/></button>}
-      </div>}
-      {human && <div className="issue-line">
-        <span className="accepted"><Icon name="check" size={13}/>已收件</span>
-        {status && status !== '已收件' && <Chip state={status} small/>}
-        {task?.member_id && <span>{memberName(view.members, task.member_id)} 接手</span>}
-        {showTask && task.progress && task.progress !== status && <span>{task.progress}</span>}
-        {showTask && <Stop task={task}/>}
-      </div>}
+function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string}}){
+  const {profile,view,open,refresh,chat}=useWorkspace()
+  const {error,run,busy}=useSubmit()
+  const human=p.author==='human'
+  const name=human?profile.name:memberName(view.members,p.author)
+  const result=p.state==='applied'?'已生效':p.state==='invalidated'?'已作废 · 恢复后须重新提议':human?'已取消':'未采纳'
+  return <article className="m" id={'proposal-'+p.id}>
+    <div className="mh"><span className="ri"><Icon name="finger"/></span><b>{name}</b> · {time(p.created_at)}
+      <span className="mact"><button onClick={()=>chat({goal_id:p.goal_id||'',references:[p.id]})}>引用</button></span></div>
+    <div className={'dec '+(!p.state?'prop':p.state==='applied'?'done':'void')}>
+      <div className="kind"><Icon name="finger" size={13}/>{p.state?result:'需要指纹确认'} · 提议 {p.id}</div>
+      <div className="q">{p.reason}</div>
+      {!p.state&&<>
+        <div className="dif"><div><span>改动对象</span><div>{kinds[p.kind]||p.kind}</div></div>
+          <div><span>摘要</span><div className="mono" title={p.digest}>sha256:{p.digest.slice(0,12)}…{p.digest.slice(-8)}</div></div>
+          <div><span>确认前</span><div>团队照常工作，改动不生效</div></div></div>
+        <div className="ops"><button className="op pri" onClick={()=>open('review',p.id)}>查看差异并确认</button>
+          <button className="op plain" disabled={busy} onClick={()=>run(async()=>{await window.e0.reject(p.id);await refresh()})}>
+            {human?'取消提议':'不采纳'}</button></div>
+        <Feedback error={error}/>
+      </>}
     </div>
   </article>
 }
 
-function Context({ join }: { join: (task: Task) => void }) {
-  const { goal: p, view, go, chat } = useWorkspace()
-  const tasks = currentTasks(view)
-  const decisions = view.decisions.filter(d => d.goal_id === view.goal_id && pending(d.status))
-  const attention = view.decisions.filter(d => d.goal_id === view.goal_id &&
-    (d.kind === 'idea' || (d.kind === 'question' && pending(d.status))))
-  const grant = p?.grant ?? view.default_grant
-  return <aside className="ctx">
-    <section><h4>当前目标{p?.goal && <Id>{'v' + p.goal_rev}</Id>}
-      <button className="lnk" onClick={() => go('goal')}>详情<Icon name="right" size={12}/></button>
-    </h4>
-      <p>{p?.goal || '暂无目标'}</p>
-      {!!decisions.length && <div className="chips">{decisions.map(d =>
-        <button key={d.id} onClick={() => chat(locate(d))}>
-          <Chip state={d.status} label={d.status + ' · ' + d.id}/>
-        </button>)}
-      </div>}
-    </section>
-    <section><h4>核心团队正在考虑<span className="cnt">{tasks.length + attention.length}</span></h4>
-      <ul className="tc">
-        {tasks.map(t => <li key={t.id}>
-          <b>{t.title}</b><p>{t.status}{t.progress && t.progress !== t.status && ' · ' + t.progress}</p>
-          <div className="topic-actions">
-            <button className="lnk" onClick={() => join(t)}>一起处理<Icon name="right" size={12}/></button>
-            <Stop task={t}/>
-          </div>
-        </li>)}
-        {attention.map(d => <li key={d.id}><b>{d.title}</b>{d.text && <p>{d.text}</p>}
-          <button className="lnk" onClick={() => chat(locate(d))}>
-            加入讨论<Icon name="right" size={12}/>
-          </button>
-        </li>)}
-      </ul>
-    </section>
-    <section><h4>授权<button className="lnk" onClick={() => go('goal')}>
-      全部<Icon name="right" size={12}/></button></h4>
-      <ul className="au">
-        <li><Icon name="check" size={15} weight={2.2}/><span>群工作环境或独立工作树</span></li>
-        {grant.roots.slice(0, 3).map(root => <li key={root}>
-          <Icon name="check" size={15} weight={2.2}/><span>写入 {root}</span></li>)}
-        <li className={grant.network ? '' : 'no'}><Icon name={grant.network ? 'check' : 'x'} size={15}/><span>联网</span></li>
-        <li className={grant.overage ? '' : 'no'}><Icon name={grant.overage ? 'check' : 'x'} size={15}/><span>付费超额</span></li>
-      </ul>
-    </section>
-  </aside>
+function Entry({message:m,reply,task,decision}:{message:Message;reply:(correction?:boolean)=>void;task?:Task;decision?:Decision}) {
+  const {view,chat,go,profile,route,report,open,goal}=useWorkspace()
+  const human=m.author==='human',core=m.author==='core'
+  const source=view.messages.find(row=>row.id===m.reply_to)
+  const refs=m.references?.length?m.references:m.reference?[m.reference]:[]
+  const highlight=route.message_id===m.id?' hl':''
+  const member=view.members.find(x=>x.id===m.member_id)
+  const name=human?profile.name:core?member?roles[member.role]:'核心群':'宿主'
+  const status=task?.status??m.status
+  const product=m.artifact_id&&view.artifacts.find(a=>a.id===m.artifact_id)
+  const receiptTask=task?.id||product&&product.task_id
+  const receiptGoal=task?.goal_id??(product?product.goal_id:m.goal_id)
+  function follow(id:string) {
+    const g=view.goals.find(g=>g.id===id)
+    if(g)return go('goal',g.id)
+    const t=view.tasks.find(t=>t.id===id)??view.collaboration?.assignments.find(t=>t.id===id)
+    if(t)return go('task',t.goal_id,t.id)
+    const a=view.artifacts.find(a=>a.id===id)
+    if(a)return go('artifacts',a.goal_id,a.id)
+    const d=view.decisions.find(d=>d.id===id)
+    if(d)return chat(locate(d))
+    if(view.members.some(m=>m.id===id))return go('member',undefined,id)
+    if(id==='core')return go('members')
+    const group=view.collaboration?.groups.find(g=>g.id===id)
+    if(group)return go('group',group.goal_id,id)
+    if(view.messages.some(v=>v.id===id))return chat({goal_id:view.goal_id,message_id:id})
+    if(view.approval?.pending.some(p=>p.id===id))return open('review',id)
+    window.e0.openMonitor({event_id:id}).catch(report)
+  }
+  const action=<span className="mact">{!isPast(goal)&&<button className="reply" onClick={()=>reply()}>回复</button>}
+    {core&&!isPast(goal)&&<button onClick={()=>reply(true)}>纠正</button>}
+    {task&&<button onClick={()=>go('task',task.goal_id,task.id)}>任务</button>}</span>
+  return <article className={'m msg '+(human?'me':core?'':'sysm')+(highlight?' located':'')} data-message={m.id} id={'msg-'+m.id}>
+    {!human&&<div className="mh"><span className="ri"><Icon name={core?'spark':'inbox'}/></span>
+      <b>{name}</b>{core&&m.member_id} · {time(m.created_at)}
+      {core&&(m.overturned_by||m.correction_event)&&<button className="chip err" title={m.overturned_by?'查看纠正消息':'查看纠错记录'}
+        onClick={()=>m.overturned_by?chat({goal_id:view.goal_id,message_id:m.overturned_by}):
+          window.e0.openMonitor({event_id:m.correction_event}).catch(report)}>已被推翻</button>}
+      {decision?.kind==='idea'&&<span className="kt">新想法</span>}{action}</div>}
+    {m.reply_to&&<button className="qt reply-target" onClick={()=>chat({goal_id:view.goal_id,message_id:m.reply_to})}>
+      <i/><b>{m.intent==='team_error'?'纠正':source?.author==='human'?profile.name:'回复'}</b><span>{source?.text||'查看原消息'}</span></button>}
+    {refs.map(id=><button key={id} className="qt msg-ref" onClick={()=>follow(id)}><i/><b>引用</b><span>{id}</span></button>)}
+    {m.text&&decision?.kind!=='proposal'&&!(decision?.kind==='question'&&m.text===decision.title)&&
+      <div className={(human?'bub'+(m.intent==='team_error'?' fix':''):'tx')+highlight}>{core?<Body text={m.text}/>:m.text}</div>}
+    {!!m.media?.length&&<Files files={m.media} at={m.created_at}/>}
+    {decision?.kind==='question'&&<Question decision={decision} reply={reply}/>}
+    {decision?.kind==='proposal'&&<Proposal decision={decision}/>}
+    {(m.artifact_id||!!m.receipts?.length)&&<div className="ev2">
+      {m.artifact_id&&<button className="chip acc" onClick={()=>follow(m.artifact_id!)}><Icon name="doc"/>交付成果</button>}
+      {m.receipts?.map(id=><button key={id} className="chip" onClick={()=>follow(id)}><Icon name="receipt"/>{id}</button>)}
+      {!!m.receipts&&(m.receipt_count??0)>m.receipts.length&&(receiptTask?
+        <button className="chip" onClick={()=>window.e0.openMonitor({goal_id:receiptGoal,task_id:receiptTask}).catch(report)}>全部 {m.receipt_count} 条回执</button>:
+        <span className="chip">共 {m.receipt_count} 条回执</span>)}
+    </div>}
+    {human&&<><small>{action}{time(m.created_at)}</small><div className="rc">
+      <span><i/>已收到</span><span className="sep">→</span>
+      <span><i className={task?.member_id?'':'wait'}/>{task?.member_id?memberName(view.members,task.member_id)+' 接手':status==='已完成'?'宿主处理':'待接手'}</span>
+      <span className="sep">→</span>
+      {task?<button onClick={()=>go('task',task.goal_id,task.id)} title={task.progress||task.title}>
+        <i className={actions.has(task.status)?'cur':''}/><span className="ellipsis">{actions.has(task.status)&&task.progress||task.status}</span>
+      </button>:<span><i className={status?'':'wait'}/>{status||'等待回执'}</span>}
+      {task&&actions.has(task.status)&&<Stop task={task}/>}</div></>}
+  </article>
 }
 
 export function Chat() {
-  const { view, route, go, streams, loadEarlier, search } = useWorkspace()
-  const { field, sent, upload, depth, setDrag, join, reply } = useComposer()
+  const { view, route, go, streams, loadEarlier, search, goal, talking, talk, chat } = useWorkspace()
+  const { field, sent, upload, depth, setDrag, drag, tray, setPicker, reply } = useComposer()
   const list = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const previous = useRef<{ id: string; offset: number } | null>(null)
   const located = useRef<typeof route | null>(null)
-  const [context, setContext] = useState(false)
+
   const messages = view.messages
+  const changes=[...(view.approval?.pending??[]),...(view.approval?.history??[])]
+    .filter(p=>(p.goal_id||'')===view.goal_id).sort((a,b)=>a.created_at-b.created_at)
+  const conversation=[...messages,...changes].sort((a,b)=>a.created_at-b.created_at)
+  const index=new Map(messages.map((m,i)=>[m.id,i]))
   const tasks = new Map(view.tasks.map(t => [t.id, t]))
   const sources = new Map(view.tasks.filter(t => t.message_id).map(t => [t.message_id, t]))
   const decisions = new Map(view.decisions.map(d => [d.message_id, d]))
@@ -414,7 +450,7 @@ export function Chat() {
       pinned.current = true
       sent.current = false
     }
-  }, [route, messages, streams, sent])
+  }, [route, messages, streams, sent, talking])
 
   useEffect(() => {
     const node = list.current!
@@ -430,9 +466,12 @@ export function Chat() {
     catch (reason) { previous.current = null; throw reason }
   }
 
-  return <div className={'w2' + (context ? ' with-context' : '')}>
-    <section className="cv" onDragEnter={e => {
-      if (!e.dataTransfer.types.includes('Files')) return
+  const pages=view.goals.filter(g=>g.id===view.goal_id||!isPast(g))
+  const threads=pages.slice(0,3)
+  if(goal&&!threads.includes(goal))threads.splice(-1,1,goal)
+  return <section id="talk" aria-label="与核心群的对话" className={(talking?'open':'')+(tray?' tray':'')+(drag?' drag':'')}
+    onDragEnter={e => {
+      if (isPast(goal) || !e.dataTransfer.types.includes('Files')) return
       e.preventDefault()
       depth.current++
       setDrag(true)
@@ -443,50 +482,48 @@ export function Chat() {
       e.preventDefault()
       depth.current = 0
       setDrag(false)
-      upload(e.dataTransfer.files)
+      talk(true);upload(e.dataTransfer.files)
     }}>
-      <div className="cv-h">
-        <button className="cv-who" onClick={() => go('members')}>
-          <Avatar size="lg"/><div><b>核心团队 · 核心群</b>
-            <small>{view.goal_id || '总对话'} · {view.members.filter(m => m.status !== '已停用').length} 名成员</small></div>
-        </button>
-        <div className="cv-tools">
-          <button className="btn sm ghost ic" aria-label="搜索对话" onClick={search}><Icon name="search"/></button>
-          <button className="btn sm" onClick={() => go('goal')}><Icon name="target" size={15}/>目标与授权</button>
-          <button className="btn sm ic ctx-toggle" aria-label="对话详情" aria-expanded={context}
-            onClick={() => setContext(!context)}><Icon name="list"/></button>
+      <div className="th" inert={!talking}>
+        <div id="threads">{[{id:'',name:'总对话'},...threads].map(t=>
+          <button key={t.id} title={t.id} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
+          {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
         </div>
+        <button className="fold" title="引用对象" disabled={isPast(goal)} aria-label="引用对象" onClick={()=>setPicker(true)}><Icon name="link"/></button>
+        <button className="fold" title="搜索对话" aria-label="搜索对话" onClick={search}><Icon name="search"/></button>
+        <button className="fold" id="fold" aria-label="收起对话" onClick={()=>talk(false)}><Icon name="down"/></button>
       </div>
-      <div className="cv-list" ref={list} aria-label="对话记录"
+      <div id="msgs" ref={list} aria-label="对话记录" inert={!talking} aria-hidden={!talking}
         onScroll={e => {
           const n = e.currentTarget
           pinned.current = n.scrollHeight - n.clientHeight - n.scrollTop < 48
         }}>
-        {messages.map((m, i) => <Fragment key={m.id}>
+        {conversation.map(m=>{
+          if('digest' in m)return <ApprovalLine key={m.id} item={m}/>
+          const i=index.get(m.id)!
+          return <Fragment key={m.id}>
           {(i === 0 ? view.has_more : !!m.previous_seq && messages[i - 1].seq < m.previous_seq) &&
-            <ActionButton className="cv-fold" action={() => earlier(m)}>
+            <ActionButton className="more2" action={() => earlier(m)}>
               <Icon name="up" size={13}/>查看更早的消息
             </ActionButton>}
           {(!i || !sameDay(m.created_at, messages[i - 1].created_at)) && <div className="day">
             {sameDay(m.created_at, Date.now()) && '今天 · '}{day(m.created_at)}
           </div>}
-          <Entry message={m} reply={() => reply(m)} task={m.task_id ? tasks.get(m.task_id) : sources.get(m.id)}
+          <Entry message={m} reply={correction => reply(m,correction)} task={m.task_id ? tasks.get(m.task_id) : sources.get(m.id)}
             decision={decisions.get(m.id)}/>
-        </Fragment>)}
+        </Fragment>})}
         {inProgress.map(t => {
           const update = streams.get(t.id)!
-          return <div className="msg" key={t.id}>
-            <Avatar/><div className="msg-b"><div className="msg-h"><b>核心群</b>
+          return <div className="m msg" key={t.id}>
+            <div><div className="mh"><Icon name="spark"/><b>核心群</b>
               <span>{memberName(view.members, update.member_id || t.member_id)}</span>
               <Chip state={t.status} small/></div>
-              <div className="msg-t">{update.text}</div>
+              <div className="tx">{update.text}</div>
             </div>
           </div>
         })}
-        {!messages.length && !inProgress.length && <Empty>暂无消息</Empty>}
+        {!conversation.length && !inProgress.length && <Empty>暂无消息</Empty>}
       </div>
       {field}
     </section>
-    <Context join={task => { join(task); setContext(false) }}/>
-  </div>
 }

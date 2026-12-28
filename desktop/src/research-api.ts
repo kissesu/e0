@@ -113,6 +113,7 @@ export interface ResearchExperiment {
   domain?: string
   started_at?: number
   ended_at?: number
+  total_questions?: number
   designer?: string
   reviewer?: string
   ability_id?: string
@@ -133,11 +134,12 @@ export interface ResearchDomain {
   experiment_id?: string
 }
 export interface ResearchView {
-  studies: { id: string; name: string }[]
+  studies: { id: string; name: string; hash?: string; summary?: import('./research-summary').StudySummary }[]
   study_id: string
   experiments: ResearchExperiment[]
   domains: ResearchDomain[]
   notices?: Notice[]
+  sources?: { task_id: string; goal_id: string }[]
 }
 export interface ResearchAPI {
   query(target?: ResearchNavigate): Promise<ResearchView>

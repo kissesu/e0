@@ -1,12 +1,15 @@
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell, Menu, nativeTheme } from 'electron'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { realpath, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Event, Notice, Navigate } from './api'
 import { presence } from './presence'
+import { inspect, keepCode, transfer } from './local'
+import type { DesktopStatus } from './api'
 import { Service } from './client'
 import { Research } from './research'
 import { Monitor, checkSender, restrictPage } from './monitor'
@@ -24,6 +27,12 @@ app.setPath('sessionData',profile)
 app.setName('e0 Next')
 nativeTheme.themeSource='light'
 let quitting=false
+let background:DesktopStatus['status']='starting'
+function updateBackground(status:DesktopStatus['status']) {
+  if(background===status)return
+  background=status
+  broadcast({seq:0,kind:'desktop.background',data:{status}})
+}
 let service:Service
 const windows=new Set<BrowserWindow>()
 const notifications=new Set<Notification>()
@@ -36,7 +45,9 @@ function track(w:BrowserWindow, work:Promise<unknown>) {
   state.pending.add(work)
   return work.finally(()=>state.pending.delete(work))
 }
-function releaseUploads(w:BrowserWindow) {
+let confirming:{owner:BrowserWindow,controller:AbortController}|undefined
+function releaseWorkspace(w:BrowserWindow) {
+  if(confirming?.owner===w)confirming.controller.abort()
   const state=uploads.get(w)
   if (!state) return
   uploads.delete(w)
@@ -53,9 +64,9 @@ function workspace(target?:Navigate, background=false) {
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
   })
   windows.add(w)
-  w.on('closed',()=>{windows.delete(w);releaseUploads(w)})
-  w.webContents.on('did-navigate',()=>releaseUploads(w))
-  w.webContents.on('render-process-gone',()=>releaseUploads(w))
+  w.on('closed',()=>{windows.delete(w);releaseWorkspace(w)})
+  w.webContents.on('did-navigate',()=>releaseWorkspace(w))
+  w.webContents.on('render-process-gone',()=>releaseWorkspace(w))
   restrictPage(w.webContents)
   w.webContents.on('did-finish-load',()=>{
     if(w.isDestroyed())return
@@ -84,7 +95,7 @@ async function deliver() {
     const visible=BrowserWindow.getAllWindows().some(w=>w.isFocused()&&w.isVisible())
     if(!visible) {
       if(!Notification.isSupported())continue
-      const title={reminder:'到期提醒',decision:'待你决定',failure:'确认失败'}[n.kind]
+      const title={reminder:'到期提醒',decision:'待决定',failure:'确认失败'}[n.kind]
       const notice=new Notification({title:'e0 Next · '+title,body:n.text.slice(0,130),silent:false})
       notifications.add(notice)
       notice.once('click',()=>locate({message_id:n.message_id,goal_id:n.goal_id}))
@@ -114,6 +125,7 @@ async function subscribe(start:Status) {
         const next=await service.request<Status>('status')
         if(next.dataset!==dataset || next.cursor<cursor){dataset=next.dataset;cursor=next.cursor}
         offset=0
+        updateBackground('active')
         broadcast({seq:cursor,kind:'reconnect',data:{}})
         await deliver()
         recovered=false
@@ -128,6 +140,8 @@ async function subscribe(start:Status) {
     }catch{
       if(quitting)return
       recovered=true
+      if(background==='stopping')updateBackground('stopped')
+      else if(background!=='stopped') updateBackground(await transfer(directory)!=null?'upgrading':'disconnected')
       await delay(850)
       // 明确停止服务后保留窗口，等待新版本握手，由用户打开应用时按需拉起。
     }
@@ -157,22 +171,75 @@ function bind() {
     return name==='send' ? track(w,work) : work
   })
   operation('openResearch',(_w,p)=>research.open(p))
+  operation('identify',(_w,p)=>monitor.identify(p))
   operation('openMonitor',(_w,p)=>monitor.open(p))
+  operation('system',()=>inspect(service,background))
+  operation('keepCode',(w,p)=>keepCode(w,service,p.action,p.code))
+  operation('background',async(_w,p)=>{
+    if(p.action==='stop' && background==='active'){
+      updateBackground('stopping')
+      try {await service.request('shutdown')}
+      catch(e){updateBackground('disconnected');throw e}
+    } else if(p.action==='start' && (background==='stopped'||background==='disconnected')){
+      updateBackground('starting')
+      try{await service.ensure();updateBackground('active')}
+      catch(e){updateBackground('disconnected');throw e}
+    } else throw new Error('后台状态已改变')
+  })
   relay('read','view.read')
+  operation('openConfig',async(_w,{member_id})=>{
+    if(typeof member_id!=='string'||!/^[a-zA-Z0-9_-]*$/.test(member_id))throw new Error('配置对象无效')
+    await service.request('config.read',{member_id})
+    const base=join(await realpath(directory),'groups','core')
+    const file=member_id?join(base,'members',member_id,'AGENT.md'):join(base,'GROUP.md')
+    if(await realpath(file)!==file)throw new Error('只能在本机打开核心群配置原件')
+    const error=await shell.openPath(file)
+    if(error)throw new Error(error)
+  })
   relay('config','config.read',['member_id'])
   relay('saveConfig','config.save',['member_id','rev','text'])
   relay('models','models.list',['provider'])
+  let signingIn=false
+  operation('login',async(w,{provider})=>{
+    if(provider!=='codex'&&provider!=='claude')throw new Error('未知的本机客户端')
+    if(signingIn)throw new Error('另一个窗口正在登录，请在浏览器完成验证')
+    signingIn=true
+    try{
+      await new Promise<void>((done,fail)=>{
+        // 登录页、授权码和标准输出不经过渲染进程，也不转发到桌面日志。
+        const child=spawn(executable,['login',provider],{stdio:'ignore',timeout:300_000})
+        const cancel=()=>{child.kill()}
+        w.once('closed',cancel)
+        child.once('error',()=>fail(new Error('无法启动本机登录程序')))
+        child.once('close',code=>{
+          w.removeListener('closed',cancel)
+          if(code===0)done()
+          else fail(new Error('登录未完成。请核对本机是否已安装官方客户端，或在客户端登录后重新核对'))
+        })
+      })
+      return await service.request('models.recheck',{provider})
+    }finally{signingIn=false}
+  })
   relay('setModel','model.set',['provider','model','effort'])
   relay('send','message.send',['request_id','text','goal_id'])
   relay('approval','approval.detail',['id'])
   relay('reject','approval.reject',['id'])
   relay('propose','approval.propose',['kind','reason'])
-  operation('confirm',(_w,p)=>presence(service,p))
+  operation('confirm',async (w,p)=>{
+    if(confirming||quitting)throw new Error('另一窗口正在进行本机确认，或应用正在退出。')
+    const controller=new AbortController()
+    confirming={owner:w,controller}
+    try { return await presence(service,p,controller.signal) }
+    finally {
+      confirming=undefined
+      if(quitting)app.quit()
+    }
+  })
   relay('control','work.control',['request_id','action','id'])
   relay('discard','media.discard',['id'])
   operation('chooseDirectory',async w=>{
     const result=await dialog.showOpenDialog(w,{properties:['openDirectory']})
-    return result.canceled?null:result.filePaths[0]
+    return result.canceled?null:realpath(result.filePaths[0])
   })
   operation('stage',(w,p)=>{
     if(typeof p.name!=='string'||typeof p.type!=='string'||!(p.bytes instanceof ArrayBuffer)||
@@ -181,9 +248,18 @@ function bind() {
     uploads.set(w,state)
     return track(w,service.request('media.stage',{window_id:state.id,name:p.name,type:p.type,data:Buffer.from(p.bytes).toString('base64')}))
   })
+  relay('analysis','media.result',['id','receipt'])
   operation('media',async (_w,p)=>{
     const {name,type,data}=await service.request<Media>('media.read',{id:p.id})
     return {name,type,bytes:Uint8Array.from(Buffer.from(data,'base64')).buffer}
+  })
+  operation('reveal',async(w,p)=>{
+    const {data,name}=await service.request<Media>('media.read',{id:p.id})
+    const file=await dialog.showSaveDialog(w,{title:'导出原件并在访达中显示',defaultPath:join(app.getPath('downloads'),basename(name))})
+    if(!file.canceled&&file.filePath){
+      await writeFile(file.filePath,Buffer.from(data,'base64'),{mode:0o600})
+      shell.showItemInFolder(file.filePath)
+    }
   })
   operation('download',async(w,p)=>{
     const {data,name}=await service.request<Media>('media.read',{id:p.id})
@@ -212,16 +288,26 @@ async function run() {
       {label:'剪切',role:'cut'},{label:'复制',role:'copy'},{label:'粘贴',role:'paste'},{label:'全选',role:'selectAll'}]},
     {label:'窗口',submenu:[{label:'最小化',role:'minimize'},{label:'缩放',role:'zoom'},{label:'切换全屏',role:'togglefullscreen'}]}
   ]))
+  const opened=await transfer(directory)!=null
+  if(opened){background='upgrading';workspace(undefined,process.argv.includes('--background'))}
   await service.ensure()
+  updateBackground('active')
   await service.request('media.release',{startup:true})
   const status=await service.request<Status>('status')
-  workspace(undefined,process.argv.includes('--background'))
+  if(!opened)workspace(undefined,process.argv.includes('--background'))
   await deliver()
   void subscribe(status)
   app.on('activate',()=>locate())
   app.on('second-instance',()=>locate())
 }
-app.on('before-quit',()=>{quitting=true;service?.close()})
+app.on('before-quit',event=>{
+  quitting=true
+  // 先撤销未返回的系统验证，等未登记的密钥引用清理完再退出。
+  if(confirming) {
+    event.preventDefault()
+    confirming.controller.abort()
+  } else service?.close()
+})
 app.on('window-all-closed',()=>{
   if(process.platform!=='darwin')app.quit()
   else void yieldForUpgrade()

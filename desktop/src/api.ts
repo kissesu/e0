@@ -12,6 +12,7 @@ export interface Grant {
 }
 
 export interface Goal {
+  coordinator?: string
   id: string
   name: string
   status: string
@@ -79,10 +80,19 @@ export interface Task {
   created_at: number
   updated_at: number
   group_id?: string
+  public?: number
+  goal_rev?: number
+  provider?: Provider
+  model?: string
+  effort?: string
   resume_at?: number
 }
 
 export interface Media {
+  analysis_by?:string
+  analysis_at?:number
+  analysis_receipt?:string
+  hash?:string
   id: string
   name: string
   type: string
@@ -91,6 +101,9 @@ export interface Media {
 }
 
 export interface Message {
+  intent?: 'team_error'
+  overturned_by?: string
+  correction_event?: string
   id: string
   seq: number
   previous_seq?: number
@@ -223,6 +236,9 @@ export interface ModelChoice {
 }
 
 export interface Catalogue {
+  logged_in?: boolean
+  account_tag?: string
+  quota_known?: boolean
   provider: Provider
   account: string
   available?: boolean
@@ -230,6 +246,7 @@ export interface Catalogue {
   models: {
     id: string
     name: string
+    inputs?: string[] | null
     default?: boolean
     efforts: { id: string; label: string; description: string }[]
     default_effort?: string | null
@@ -244,6 +261,7 @@ export interface Config {
   conflict?: boolean
   draft?: string
   draft_id?: string
+  base_rev?: string
   error?: string
 }
 
@@ -254,20 +272,25 @@ export interface Version {
 
 // 状态由宿主按 D1 提供中文名称。消息按顺序升序，before 排除自身。
 export interface ApprovalSummary {
-  id:string; kind:string; reason:string; author:string; digest:string; created_at:number
+  id:string; kind:string; reason:string; author:string; digest:string; created_at:number; goal_id?:string
 }
 export interface Approval extends ApprovalSummary {
   change:{before:unknown;after:unknown;diff?:string;path?:string;goal_id?:string;decision?:unknown}
-  payload:string; public_key:string
+  payload:string; public_key:string; generation:number
 }
 export interface ApprovalStatus {
   key:{generation:number;public_key:string;retry_at:number}
   pending:ApprovalSummary[]
+  history?:(ApprovalSummary&{state:string;resolved_at:number})[]
   policies:{source:{rev:number;value:{directory:string}}}
 }
-export interface KeyResult { recovery_code?:string; generation?:number; rejected?:boolean; retry_at?:number }
+export interface KeyResult { invalidated?:number; revoked?:number; recovery_code?:string; generation?:number; rejected?:boolean; retry_at?:number }
 
 export interface View {
+  login_waits?: {provider:Provider;total:number}[]
+  collaboration?: Collaboration
+  goal_state?: GoalState
+  improvement?: Improvement
   approval?: ApprovalStatus
   dataset: string
   cursor: number
@@ -296,7 +319,7 @@ export interface Event {
   task_id?: string
   member_id?: string
   goal_id?: string
-  data: { text?: string; delta?: string; status?: string; message_id?: string }
+  data: { from_group?:string; to_group?:string; code?: string; text?: string; delta?: string; status?: string; message_id?: string }
 }
 
 export interface Send {
@@ -304,7 +327,7 @@ export interface Send {
   text: string
   media: string[]
   goal_id: string
-  intent?: Intent
+  intent?: Intent | 'team_error'
   reply_to?: string
   task_id?: string
   reference?: string
@@ -312,8 +335,8 @@ export interface Send {
 }
 
 export type Control = { request_id: string; id: string; rev?: number } & (
-  | { action: 'pause'; reason?: string }
-  | { action: 'resume' | 'terminate' | 'withdraw' | 'stop' }
+  | { action: 'pause' | 'terminate'; reason?: string }
+  | { action: 'resume' | 'withdraw' | 'stop' }
   | { action: 'goal'; text: string }
   | { action: 'grant'; grant: Grant }
   | { action: 'approve' | 'reject'; goal?: string; grant?: Grant }
@@ -336,7 +359,14 @@ export interface Navigate {
 }
 
 export interface WorkspaceAPI {
+  attempts(task_id:string,goal_id:string):Promise<Attempt[]>
+  meter(): Promise<Meter>
+  system(): Promise<DesktopStatus>
+  background(action:'start'|'stop'): Promise<void>
+  keepCode(action:'copy'|'save',code:string): Promise<boolean>
+  reveal(id:string):Promise<void>
   openResearch(to?: ResearchNavigate): Promise<void>
+  identify(profile:{ name:string;color:number;image?:string }):Promise<void>
   openMonitor(to?: MonitorNavigate): Promise<void>
   read(params: {
     goal_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
@@ -346,6 +376,7 @@ export interface WorkspaceAPI {
   stage(file: Attachment): Promise<Media>
   discard(id: string): Promise<void>
   media(id: string): Promise<Attachment>
+  analysis(id:string,receipt:string):Promise<string>
   download(id: string): Promise<void>
   send(params: Send): Promise<{ message_id: string; task_id: string }>
   control(params: Control): Promise<unknown>
@@ -353,9 +384,11 @@ export interface WorkspaceAPI {
   confirm(p:{action:'enroll'|'rotate'|'recover'|'approve';id?:string;digest?:string;recovery_code?:string}):Promise<KeyResult>
   reject(id:string): Promise<unknown>
   propose(p:{kind:string;rev:number;reason:string;value:unknown}):Promise<unknown>
+  openConfig(member_id: string): Promise<void>
   config(member_id: string): Promise<Config>
   saveConfig(params: Pick<Config, 'member_id' | 'text' | 'rev' | 'draft_id'>): Promise<Config>
   models(provider: Provider): Promise<Catalogue>
+  login(provider: Provider): Promise<Catalogue>
   setModel(params: ModelChoice): Promise<unknown>
   chooseDirectory(): Promise<string | null>
   openArtifact(id: string): Promise<void>
@@ -365,4 +398,67 @@ declare global {
   interface Window {
     e0: WorkspaceAPI
   }
+}
+
+export interface DesktopStatus {
+  directory: string; build: string; status:'active'|'stopped'|'starting'|'stopping'|'upgrading'|'disconnected'
+  exchange?: number; keyAvailable?: boolean; verification?: string; step?:number
+  previousBuild?:string; candidateBuild?:string; reverting?:boolean; phase?:string
+}
+
+export interface Meter {
+  as_of: number
+  lifetime: number | null
+  yesterday?: { usd:number|null; subscription:boolean } | null
+  subscription_only?:boolean
+  minutes: number[]
+  hours: { at: number; provider: Provider; model: string; requests: number; tokens: number | null
+    member_id:string; group_id:string; output:number|null; subscription?:boolean; rates?:[number,number,number]|null
+    cached: number | null; input: number | null; usd: number | null }[]
+  limits: { at: number; provider: Provider; account: string; duration?: number; reset: number; used: number; name: string }[]
+}
+
+export interface GoalState {
+  coordinator: string
+  commitments: { id: string; text: string; task_id: string; due_at: number }[]
+  preferences: { id: string; goal_id: string; text: string }[]
+  overview: { id: string; coordinator: string; state: string; goal_rev: number; active: number; pending: number; next_due?: number }[]
+}
+
+export interface Attempt {
+  id:string; member_id:string; created_at:number; ended_at?:number; state:string; rev:number
+  provider:Provider; model:string; effort:string; actions:number; turns:number
+}
+
+export interface WorkGroup {
+  id: string; name: string; kind: 'work' | 'service'; goal_id: string; mission: string; exit_when: string
+  workspace?: string; creator: string; status: 'active' | 'paused' | 'released'; temporary: number; created_at: number
+  total: number; done: number; active: number; waiting: number
+}
+
+export interface Collaboration {
+  groups: WorkGroup[]
+  assignments: Task[]
+  roster: (Member & { group_id: string })[]
+  sessions: { member_id: string; goal_id: string; provider: Provider; compact: number; updated_at: number
+    short_id?: string; tokens?: number; capacity?: number }[]
+  runs: { member_id: string; goal_id: string; provider: Provider; model: string | null; effort: string | null; created_at: number
+    state: string; ended_at?: number; task_id: string; title: string; progress: string; ephemeral: number
+    requested_provider: string; requested_model: string; requested_effort: string }[]
+  health: { message_id: string; goal_id: string; at: number; response_ms?: number; review: string
+    checker?: string; result?: string; anomalies?: string }[]
+  changes: { id: string; at: number; kind: string; goal_id: string; task_id: string; member_id: string; group_id: string }[]
+  signals: { received: number; clusters: number; opened: number; today: number }
+}
+
+export interface Improvement {
+  problems: { id: string; code: string; reproduce: string; priority: number; frequency: number; state: string
+    first_signal: string; last_signal: string; created_at: number; updated_at: number }[]
+  signals: { id: string; code: string; receipt: string; metric: number; reproduce: string; created_at: number }[]
+  runs: { id: string; issue: string; stage: string; fix_group: string; fix_task: string; check_group: string
+    check_task: string; proposal: string; adopted_cursor?:number; initial_commit: string; commit_id: string; reason: string
+    baseline: Record<string, unknown>; comparison: Record<string, unknown>; created_at: number; updated_at: number
+    old_build?: string; new_build?: string; first_use?:string; permit?:boolean }[]
+  receipts?:{id:string;kind:string;at:number;run:string;handshake?:string}[]
+  checks: { receipt: string; command?:string; result_hash?:string; run: string; kind: string; revision: string; round: number; status: number; passed: number; at: number }[]
 }

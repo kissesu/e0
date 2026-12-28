@@ -47,8 +47,13 @@ const boot=async()=>{
 const stop=async()=>{
   db?.close()
   db=undefined
-  if(connected())rpc('shutdown')
-  if(guard)await pause(()=>!instance()&&guard.exitCode!==null&&!existsSync(join(root,'upgrade.json')),'验收守护及后台退出')
+  if(guard)await pause(()=>{
+    // 若测试在移交期间报错，等到新后台取得写入权后再关闭隔离库。
+    if(existsSync(join(root,'upgrade.json')))return false
+    if(!instance()&&guard.exitCode!==null)return true
+    if(connected())rpc('shutdown')
+    return false
+  },'验收守护及后台退出')
 }
 const one=(sql,...args)=>db.prepare(sql).get(...args)
 const rows=(sql,...args)=>db.prepare(sql).all(...args)
@@ -109,6 +114,12 @@ try{
     issue=current().issue
     console.log('离线替身已提交修复，实际复跑和换版开始',issue)
   }
+  if(!live&&process.env.E0_SCREENS){
+    const desktop=join(import.meta.dirname,'..')
+    execFileSync(join(desktop,'node_modules/.bin/tsx'),['tests/handoff-screens.ts',scratch,'before'],{
+      cwd:desktop,stdio:'inherit',timeout:990000,
+    })
+  }
   const adopted=await waitStage('observing')
   assert.equal(adopted.issue,issue)
   assert.notEqual(adopted.fix_group,adopted.check_group)
@@ -141,6 +152,12 @@ try{
   assert(!existsSync(join(root,'improvements',adopted.id)))
   console.log('两群均已释放，提交差异',run('git',['--git-dir='+join(root,'improvements/revisions.git'),'diff',adopted.initial_commit,adopted.commit_id,'--stat']).trim())
   assert.equal(git('status','--porcelain','-uno'),'')
+  if(!live&&process.env.E0_SCREENS){
+    const desktop=join(import.meta.dirname,'..')
+    execFileSync(join(desktop,'node_modules/.bin/tsx'),['tests/handoff-screens.ts',scratch],{
+      cwd:desktop,stdio:'inherit',timeout:90000,
+    })
+  }
   if(rollback==='--inject-rollback'){
     console.log('以下仅在停机的隔离库中注入同类复发信号。')
     await stop()

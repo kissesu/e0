@@ -9,6 +9,11 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 use tempfile::TempDir;
 
+#[path = "study/board_screens.rs"]
+mod desktop;
+#[path = "study/scratch.rs"]
+mod scratch;
+
 struct Lab {
     _dir: TempDir,
     store: Store,
@@ -1161,15 +1166,15 @@ fn observation_uses_source_bodies_without_creating_reads_or_wakeups() -> Result<
         (SELECT count(*) FROM group_messages WHERE read_by<>'') inbox",[]))
     };
     let before = prior()?;
-    let goalion = |args: &Value| e0d::observer::query(&lab.store, args);
-    let thread = goalion(&json!({"kind":"board","goal_id":read["goal_id"],"post_id":post["id"]}))?;
+    let observe = |args: &Value| e0d::observer::query(&lab.store, args);
+    let thread = observe(&json!({"kind":"board","goal_id":read["goal_id"],"post_id":post["id"]}))?;
     assert_eq!(thread["post"]["text"], body);
     assert_eq!(thread["post"]["status"], "已接手");
     assert_eq!(thread["replies"][0]["id"], answer["id"]);
     assert_eq!(thread["claims"][0]["task_id"], claim["task"]);
     assert_eq!(thread["reads"].as_array().unwrap().len(), 1);
     let edge =
-        goalion(&json!({"kind":"edge","goal_id":read["goal_id"],"source":"core","target":group}))?;
+        observe(&json!({"kind":"edge","goal_id":read["goal_id"],"source":"core","target":group}))?;
     assert_eq!(edge["total"], 3);
     let messages = edge["messages"].as_array().unwrap();
     assert!(

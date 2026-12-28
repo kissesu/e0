@@ -2,25 +2,34 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import type { ResearchView, ResearchLink } from '../src/research-api'
 
 const read=(file:string)=>JSON.parse(readFileSync(file,'utf8'))
-const binary=realpathSync(resolve('../e0d/target/debug/e0d'))
-const runner=resolve('runtime/research/run.mjs')
+const debug=realpathSync(resolve('../e0d/target/debug/e0d'))
 
 // 构建真实的临时来源版本，按能力登记和独立复核的正常路径装载。账号和原生回合全部来自替身。
 test('研究分配、三组盲评、故障接续、跨轮和独立查询在同一隔离资料库贯通',{timeout:220000},async t=>{
-  assert(readFileSync(binary).includes('E0_CODEX_BIN'),'只允许运行可接入替身的调试程序')
+  assert(readFileSync(debug).includes('E0_CODEX_BIN'),'只允许运行可接入替身的调试程序')
   const dir=realpathSync(mkdtempSync('/tmp/e0-eval-'))
   const data=join(dir,'source'),work=join(dir,'trial'),question=join(dir,'plan.json')
 
   const args=['test','--offline','--locked','--test','capabilities','study::export_source','--','--ignored','--exact']
   execFileSync('cargo',args,{cwd:resolve('../e0d'),stdio:'pipe',env:{...process.env,E0_STUDY_FIXTURE:data,CARGO_BUILD_JOBS:'2'}})
   const {before,after,ability_id}=read(join(data,'fixture.json'))
+  // 研究对启动时的宿主和五份脚本逐项核对摘要。避免开发目录并发编译后才换掉发出后续 RPC 的程序。
+  const snapshot=join(dir,'snapshot')
+  const bin=join(snapshot,'e0d/target/debug'),scripts=join(snapshot,'desktop/runtime/research')
+  mkdirSync(bin,{recursive:true})
+  mkdirSync(scripts,{recursive:true})
+  const binary=join(bin,'e0d'),runner=join(scripts,'run.mjs')
+  copyFileSync(debug,binary)
+  for(const module of ['run','plan','trial','evaluator','report']){
+    copyFileSync(resolve('runtime/research',module+'.mjs'),join(scripts,module+'.mjs'))
+  }
   const client=join(dir,'client')
   writeFileSync(client,['#!/bin/sh','if test "$1" = "--version"; then echo "codex-cli 0.180.0"; exit 0; fi',
     'exec "$E0_FIXTURE_NODE" "$E0_FIXTURE_CLIENT" "$@"'].join('\n')+'\n',{mode:0o700})
@@ -106,6 +115,7 @@ test('研究分配、三组盲评、故障接续、跨轮和独立查询在同�
   assert(!existsSync(scratch))
   assert.deepEqual(JSON.parse(operation(['--resume'])),result)
   const report:ResearchView=rpc('view.read',{scope:'research',study_id:result.study_id})
+  assert.deepEqual(report.sources?.map(t=>t.task_id),[after])
   const [triad,history]=report.experiments
   assert.deepEqual(triad.arms?.map(a=>[a.arm,a.result,a.contribution]),['A','B','C'].map(a=>[a,'completed','independent']))
   assert.equal(triad.status,'条件不可比')
@@ -137,4 +147,9 @@ test('研究分配、三组盲评、故障接续、跨轮和独立查询在同�
     const kinds=records.prepare("SELECT kind FROM events WHERE kind LIKE 'research.%' ORDER BY seq").all()
     assert.deepEqual(kinds.map(e=>e.kind),['research.locked','research.published'])
   }finally{records.close()}
+  if(process.env.E0_SCREENS){
+    call(['shutdown'])
+    await exit
+    await (await import('./research-screens')).studies(t,data)
+  }
 })

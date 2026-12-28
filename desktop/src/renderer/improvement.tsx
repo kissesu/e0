@@ -1,0 +1,233 @@
+import type { Improvement,DesktopStatus } from '../api'
+import { useWorkspace,stamp,when } from './common'
+import { Icon } from './icons'
+import { color,Grow,Head,List,Row,Section,Tile } from './kit'
+import { changeName,stageName } from './activity'
+
+type Run=Improvement['runs'][number]
+export function transferRun(data:Improvement|undefined,state:DesktopStatus){
+  const target=state.reverting?state.previousBuild:state.candidateBuild
+  return data?.runs.find(r=>target?r.new_build===target:r.stage==='installing'||r.stage==='restoring')
+}
+export function transferTarget(state:DesktopStatus,run?:Run){
+  return state.reverting?state.previousBuild||run?.old_build:state.candidateBuild||run?.new_build
+}
+export function transferText(state:DesktopStatus){
+  if(state.phase==='preparing')return '核对候选程序，当前版本照常工作'
+  if(state.phase==='waiting')return '停止领取新回合，收件、查询和人类控制照常'
+  return ['正在停止领取新回合','正在移交写入权','正在再次核对','已记录握手'][state.step??0]
+}
+
+const problemNames:Record<string,string>={
+  receipt_failed:'回执失败',timeout:'超时',repeated_failure:'重复失败',human_correction:'人类纠正',
+  usage_spike:'异常用量',wrong_goal:'目标归属错误',missing_followup:'遗漏跟进',decision_conflict:'与已确认决定冲突',
+  slow_response:'响应超时',regression:'版本退步',
+}
+export const problemName=(code:string)=>problemNames[code]||code
+const tests:Record<string,string>={baseline:'原失败基线',original:'原失败条件',normal:'正常样本',history:'历史回放',rust:'离线测试',
+  build:'构建',desktop:'桌面测试',clippy:'静态检查',package:'打包'}
+export function SignalSummary(){
+  const {view,go}=useWorkspace()
+  const stats=view.collaboration?.signals
+  return <Section title="问题信号" right={<button className="r" onClick={()=>go('signals')}>看全部</button>}>
+    <div className="trio">{[['收到',stats?.received],['去重后',stats?.clusters],['立项',stats?.opened]].map(([name,n])=>
+      <div key={name}><small>{name}</small><b>{n??'未上报'}</b></div>)}</div>
+  </Section>
+}
+export function Signals() {
+  const {view,go,report}=useWorkspace()
+  const data=view.improvement
+  return <>
+    <Head icon="signal" c={color.service} title="问题信号" sub={<>由 <button className="lk" onClick={()=>go('group','','problems')}>问题收集群</button> 去重、聚类和排序</>}/>
+    <Section title="问题" count={data?.problems.length}>
+      <List rows={data?.problems??[]} empty="尚未收到问题" filter={p=>stageName(p.state)} placeholder="查找错误码、复现或问题号"
+        text={p=>[problemName(p.code),p.code,p.reproduce,p.id].join(' ')} render={p=>
+          <Row key={p.id} icon="flag" c={color.orange} label={problemName(p.code)+' · '+p.reproduce}
+            sub={p.id+' · '+p.frequency+' 次 · 优先级 '+p.priority} badge={<span className="chip acc">{stageName(p.state)}</span>}
+            onClick={()=>go('issue','e0-self',p.id)}/>}/>
+    </Section>
+    <Section title="最近信号" count={data?.signals.length}>
+      <List rows={data?.signals??[]} filter={v=>problemName(v.code)} render={v=>
+        <Row key={v.id} wrap label={problemName(v.code)+' · '+v.reproduce+' · 指标 '+v.metric} sub={v.receipt+' · '+stamp(v.created_at)}
+          onClick={()=>window.e0.openMonitor({event_id:v.receipt}).catch(report)}/>}/>
+    </Section>
+  </>
+}
+
+export function ProblemCard(){
+  const {view,route,go,report}=useWorkspace()
+  const data=view.improvement
+  const p=data?.problems.find(p=>p.id===route.item)
+  if(!data||!p)return <p className="hint">当前快照中未找到该问题。</p>
+  const signals=data.signals.filter(s=>s.code===p.code&&s.reproduce===p.reproduce)
+  const runs=data.runs.filter(r=>r.issue===p.id)
+  return <>
+    <Head icon="flag" c={color.orange} title={problemName(p.code)} sub={p.id+' · '+stageName(p.state)}/>
+    <Section title="问题收集群"><div className="kv">
+      <span>错误码</span><b className="mono">{p.code}</b><span>最小复现</span><b className="mono">{p.reproduce}</b>
+      <span>累计频次</span><b>{p.frequency}</b><span>优先级</span><b>{p.priority}</b>
+      <span>首次</span><span>{stamp(p.created_at)}</span><span>最近</span><span>{stamp(p.updated_at)}</span></div></Section>
+    <Section title="自我改进">
+      <Row icon="refresh" label="e0 自身" c={color.violet} sub={view.approval?.policies.source.value.directory?'已指定源码目录':'未指定源码目录 · 只收集信号和立项'}
+        onClick={()=>go('goal','e0-self')}/>
+      <List rows={runs} empty="未观察到修复工作" render={r=>
+        <Row key={r.id} icon="code" label={stageName(r.stage)} sub={r.id+' · '+when(r.updated_at)} onClick={()=>go('run','e0-self',r.id)}/>}/>
+    </Section>
+    <Section title="回执"><List rows={signals} render={s=>
+      <Row key={s.id} label={s.receipt} wrap sub={[s.id,'指标 '+s.metric,stamp(s.created_at)].join(' · ')}
+        onClick={()=>window.e0.openMonitor({event_id:s.receipt}).catch(report)}/>}/></Section>
+  </>
+}
+
+function results(counts:Record<string,unknown>) {
+  return typeof counts.total==='number'&&counts.total>0&&typeof counts.succeeded==='number'?
+    counts.succeeded+' / '+counts.total+' 成功':'未观察'
+}
+
+export function RunEvidence({run:r,checks,inspect,children}:{children?:React.ReactNode;run:Run;checks:Improvement['checks'];inspect:(receipt:string)=>void}) {
+  const rows=checks.filter(c=>c.run===r.id).reverse()
+  const compact=(s?:string)=>!s?'未上报':s.length>15?s.slice(0,6)+'…'+s.slice(-5):s
+  const samples=[['original','原失败条件'],['normal','正常样本'],['history','历史回放']]
+  const summary=!!children
+  return <>
+    {summary?<Section title="独立复跑" id="s-run">
+      <div className="kv"><span>命令</span><span>宿主登记的固定命令</span>
+        <span>来源</span><span>从冻结的提交重新导出，不沿用修复群的目录 <span title={r.commit_id} className="mono">{compact(r.commit_id)}</span></span></div>
+      <div className="facts">{samples.map(([kind,title])=>{
+        const c=rows.findLast(x=>x.kind===kind)
+        return <div key={kind} className="fact">
+          <div className={c?c.passed?'yes':'no':'unkn'}><Icon name={!c?'dot':c.passed?'check':'x'} size={14}/></div>
+          <span>{title}</span><small>{c?<button className="lk" title={c.command} onClick={()=>inspect(c.receipt)}>
+            第 {c.round} 轮 · {c.passed?'通过':'未通过'}</button>:'未观察'}</small>
+        </div>
+      })}</div>
+      <details className="rerun"><summary>全部 {rows.length} 条固定命令、提交和运行回执</summary>
+        <div className="kv"><span>基线</span><span>{r.initial_commit||'未上报'}</span>
+          <span>冻结提交</span><span>{r.commit_id||'未上报'}</span></div>
+        <RunList rows={rows} inspect={inspect}/></details>
+      <p className="hint">缺少可重放的条件、空跑、无法编译、删掉原失败用例或任一项没过，都保留原版本。</p>
+    </Section>:<Section title="独立复跑" count={rows.length}>
+      <div className="kv"><span>基线</span><span className="mono">{r.initial_commit||'未上报'}</span>
+        <span>冻结提交</span><span className="mono">{r.commit_id||'未上报'}</span></div>
+      <RunList rows={rows} inspect={inspect}/>
+    </Section>}
+    {children}
+    <Section title="换版后观察">
+      <div className="kv"><span>原构建</span><b className="mono" title={r.old_build}>{summary?compact(r.old_build):r.old_build||'未上报'}</b>
+        <span>候选构建</span><b className="mono" title={r.new_build}>{summary?compact(r.new_build):r.new_build||'未上报'}</b>
+        <span>握手位置</span><span>{r.adopted_cursor?'记录 '+r.adopted_cursor:'未观察'}</span>
+        <span>换版前</span><span>{results(r.baseline)}</span><span>换版后</span><span>{results(r.comparison)}</span>
+        <span>同类复发</span><span>{typeof r.comparison.recurrences==='number'&&(r.comparison.recurrences||r.comparison.total)?
+          r.comparison.recurrences+' 次':'未观察'}</span></div>
+      <p className="hint">从握手后开始计数。同类问题复发，或至少 3 条同类结果的成功率低于换版前，就按原提交重建并回退。</p>
+    </Section>
+  </>
+}
+export function RunFacts({run:r,data,inspect}:{run:Run;data:Improvement;inspect:(receipt:string)=>void}) {
+  const records=data?.receipts?.filter(v=>v.run===r?.id)??[]
+  const get=(kind:string)=>records.find(e=>e.kind==='improvement.'+kind)
+  const checks=data?.checks.filter(c=>c.run===r?.id)??[]
+  const built=checks.find(c=>c.kind==='build')
+  const round=Math.max(0,...checks.map(c=>c.round))
+  const hand=get('adopted')?.handshake
+  const observed=!!r&&(Number(r.comparison.total)>0||Number(r.comparison.recurrences)>0)
+  const fact=(title:string,ok:boolean,label:string,event?:string,failed=false)=>
+    <div className="fact"><div className={ok?'yes':failed?'no':'unkn'}><Icon name={ok?'check':failed?'x':'dot'} size={14}/></div>
+      <span>{title}</span><small>{event?<button className="lk" title={event} onClick={()=>inspect(event)}>{label}</button>:label}</small></div>
+  return <><Section title="分别记录的事实">
+      <div className="facts">
+        {fact('构建候选',!!built?.passed,built?.passed?'通过 · 独立目录':built?'未通过':'尚未构建',built?.receipt,!!built&&!built.passed)}
+        {fact('独立复跑',!!get('verified'),get('verified')?'通过 · 第 '+round+' 轮':round?'第 '+round+' 轮 · 验证群':'未完成',get('verified')?.id)}
+        {fact('换版许可',!!r.permit||!!hand,r.permit?'已取得':hand?'换版时已核对':r.stage==='awaiting'?'待人类确认':'尚未取得')}
+        {fact('交还与握手',!!hand,hand?'握手通过':get('handoff')?'已交还 · 等待握手':'关闭全部窗口后进行',hand||get('handoff')?.id)}
+        {fact('任务首次采用',!!r.first_use,r.first_use?'收到调用回执':'未观察',r.first_use)}
+        {fact('换版后观察',observed,get('reverted')?'已回退':get('regressed')?'发现退步':observed?'有同类结果':'未观察',get('reverted')?.id||get('compared')?.id)}
+      </div>{r.reason&&<p className="hint">{r.reason}</p>}
+    </Section>
+    <RunEvidence run={r} checks={data.checks} inspect={inspect}>
+      <Section title="怎样换版">
+        <p className="quote">复跑通过后取得仅适用于当前版本和候选的换版许可。受保护的改动还需人类确认。最后一个窗口关闭后，后台换版，新程序握手并核对运行内容。</p>
+      </Section>
+    </RunEvidence>
+  </>
+}
+
+export function ImprovementCard(){
+  const {view,route,go,open,report}=useWorkspace()
+  const data=view.improvement
+  const run=data?.runs.find(r=>r.id===route.item)
+  if(!data||!run)return <p className="hint">当前快照中未找到该次修复。</p>
+  const p=data.problems.find(p=>p.id===run.issue)
+  const proposal=view.approval?.pending.find(p=>p.id===run.proposal)
+  const group=(id:string,label:string,task:string)=>{
+    if(!id)return null
+    const g=view.collaboration?.groups.find(v=>v.id===id)
+    return <div className="row"><Tile icon={label==='修复群'?'code':'verify'} c={color.violet} size="sm"/>
+      <button className="grow" onClick={()=>go('group','e0-self',id)}><b>{g?.name||id}</b><small>{label} · {id}</small></button>
+      {task&&<button className="lk" onClick={()=>go('task','e0-self',task)}>任务</button>}</div>
+  }
+  return <>
+    <Head icon="refresh" c={color.violet} title="自我改进" sub={run.id+' · '+stageName(run.stage)}/>
+    <Section title="问题与处理">
+      <Row icon="flag" label={p?problemName(p.code):run.issue} sub={p?.reproduce} onClick={()=>go('issue','e0-self',run.issue)}/>
+      {group(run.fix_group,'修复群',run.fix_task)}{group(run.check_group,'验证群',run.check_task)}
+      {run.reason&&<p className="quote">{run.reason}</p>}
+      {proposal&&<Row icon="finger" label="修改宿主内核" sub={proposal.id} badge={<span className="lk">去确认</span>}
+        onClick={()=>open('review',proposal.id)}/>}
+    </Section>
+    <RunEvidence run={run} checks={data.checks} inspect={event_id=>window.e0.openMonitor({event_id}).catch(report)}/>
+    <button className="btn" onClick={()=>go('build','e0-self',run.id)}>查看版本与换版 <Icon name="ext" size={14}/></button>
+  </>
+}
+
+function RunList({rows,inspect}:{rows:Improvement['checks'];inspect:(receipt:string)=>void}){
+  return <List rows={rows} filter={c=>'第 '+c.round+' 轮'} size={6} empty="还没有运行结果" render={c=>
+        <details key={c.receipt} className="rerun">
+          <summary className="row"><span className={c.passed?'yes':'no'}><Icon name={c.passed?'check':'x'} size={14}/></span>
+            <Grow label={tests[c.kind]||c.kind} sub={c.command||'固定命令未上报'} wrap/>
+            <span className="chip">{c.round?'第 '+c.round+' 轮':'基线'}</span></summary>
+          <div className="kv"><span>固定命令</span><span className="mono">{c.command||'未上报'}</span><span>运行提交</span><span className="mono">{c.revision}</span>
+            <span>退出码</span><b>{c.status}</b><span>结果摘要</span><span className="mono">{c.result_hash||'未上报'}</span>
+            <span>运行回执</span><button className="lk mono" onClick={()=>inspect(c.receipt)}>{c.receipt}</button></div></details>}/>
+}
+
+export function BuildCard(){
+  const {view,route,desktop,report,go}=useWorkspace()
+  const data=view.improvement
+  const taking=desktop?.status==='upgrading'
+  const r=route.item?data?.runs.find(row=>row.id===route.item):
+    taking?transferRun(data,desktop):data?.runs[0]
+  const current=taking?desktop.previousBuild||view.version?.current:desktop?.build||view.version?.current
+  const target=taking?transferTarget(desktop,r):r?.new_build
+  const compact=(v?:string)=>!v?'未上报':v.length>18?v.slice(0,8)+'…'+v.slice(-5):v
+  const step=taking?transferText(desktop):undefined
+  const inspect=(event_id:string)=>window.e0.openMonitor({event_id}).catch(report)
+  return <>
+    <Head icon="box" c={color.blue} title={<>e0 Next {target&&<span className="idf" title={target}>{compact(target)}</span>}</>}
+      sub={<span title={current}>构建 · {taking?'交还前':'正在运行'} {compact(current)}</span>}/>
+    {data&&r?<RunFacts run={r} data={data} inspect={inspect}/>:<>
+      <Section title="分别记录的事实">
+        <div className="facts">{[
+          ['构建候选',target?compact(target):'未上报'],['独立复跑','没有对应回执'],['换版许可','没有对应记录'],
+          ['交还与握手',step||'未观察'],['任务首次采用','未观察'],['换版后观察','未观察'],
+        ].map(([title,label])=><div className="fact" key={title}>
+          <div className="unkn"><Icon name="dot" size={14}/></div><span>{title}</span><small>{label}</small>
+        </div>)}</div>
+      </Section>
+      <Section title="独立复跑" id="s-run">
+        <div className="kv"><span>命令</span><span>宿主登记的固定命令</span>
+          <span>来源</span><span>从冻结的提交重新导出，不沿用修复群的目录</span></div>
+        <p className="hint">还没有与该构建对应的原失败条件、正常样本和历史回放回执。</p>
+      </Section>
+      <Section title="怎样换版"><p className="quote">最后一个窗口关闭后，后台开始换版。新程序握手并核对运行内容后，后续任务才会使用新版本。</p></Section>
+      <Section title="换版后观察"><Row label="未观察" icon="layers" sub="从握手回执之后开始计数"/></Section>
+    </>}
+    <div className="acts">
+      <button className="btn" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>在协作网络里查看 <Icon name="ext" size={13}/></button>
+      {r&&<button className="btn" onClick={()=>go('run','e0-self',r.id)}>查看修复</button>}
+    </div>
+    {r&&<Section title="变更"><List rows={data?.receipts?.filter(v=>v.run===r.id)??[]} size={5}
+      render={entry=><Row key={entry.id} label={changeName(entry.kind)} sub={stamp(entry.at)}
+        onClick={()=>inspect(entry.id)}/>}/></Section>}
+  </>
+}

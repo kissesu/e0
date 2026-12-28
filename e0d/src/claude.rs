@@ -25,7 +25,7 @@ fn executable(p: &Path) -> bool {
         && p.metadata()
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
-fn official() -> Result<PathBuf> {
+pub(crate) fn official() -> Result<PathBuf> {
     let mut dirs = vec![
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),

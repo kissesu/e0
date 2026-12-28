@@ -85,6 +85,26 @@ fn only_real_messages_create_edges_and_core_is_unique() -> Result<()> {
     );
     assert_eq!(detail["task_count"], 1);
     assert_eq!(counts, lab.counts()?);
+
+    // 范围结束后才加入的成员和释放的群不能被倒推到范围内。
+    let end = now();
+    lab.store.write(|db| {
+        db.execute("INSERT INTO members(id,group_id,role,name,status,created_at) VALUES('later','child','ve','后来加入','active',?)", [end+1])?;
+        db.execute("UPDATE groups SET status='released' WHERE id='child'", [])?;
+        db.execute("INSERT INTO group_lifecycle(group_id,stage,task_id,author_id,reason,work_scope,steward,updated_at)
+            VALUES('child','released',?,'co-1','测试','','core',?)", params![task,end+2])?;
+        db.execute("UPDATE tasks SET state='done',updated_at=? WHERE id=?",params![end+2,task])?;
+        Ok(())
+    })?;
+    let past = lab.query(json!({"kind":"network","to":end,"roster":true,"group_id":"child"}))?;
+    assert_eq!(past["groups"][0]["done"], Value::Null);
+    let group = &past["groups"][1];
+    assert_eq!(group["status"], "未知");
+    assert_eq!(group["members"].as_array().unwrap().len(), 1);
+    assert_eq!(group["members"][0]["status"], "未知");
+    let after = lab.query(json!({"kind":"network","to":end+3,"group_id":"child"}))?;
+    assert_eq!(after["groups"][1]["status"], "已解散");
+    assert_eq!(after["groups"][0]["done"], 1);
     Ok(())
 }
 
@@ -391,3 +411,69 @@ fn legacy_event_keeps_original_hash_and_matches_goal_filter() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn monitor_sums_attempt_deltas_and_keeps_incomplete_costs_unknown() -> Result<()> {
+    let lab = Lab::new()?;
+    let root = lab.input("核算重试与子任务")?;
+    let task = field(&root, "task_id");
+    let child = lab.input("子任务")?;
+    let sub = field(&child, "task_id");
+    let plan = lab.input("订阅内用量")?;
+    let included = field(&plan, "task_id");
+    let missing = lab.input("没有费用回执")?;
+    let unknown = field(&missing, "task_id");
+    let at = now();
+    lab.store.write(|db|{
+        db.execute("UPDATE tasks SET parent_id=? WHERE id=?",params![task,sub])?;
+        for (id,t) in [("a1",task),("a2",task),("a3",sub),("a4",unknown),("a5",included)] {
+            db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,state,provider,model,effort,build)
+                VALUES(?1,?1,?2,'co-1',1,?3,'done','claude','离线','low','隔离')",params![id,t,at])?;
+            if t==included || t==sub {
+                event(db,"usage",t,"co-1",json!({"attempt_id":id,"usage":{"billing":"subscription","estimatedCostUSD":0.75,"delta":{"totalTokens":25}}}))?;
+            }
+            if t!=unknown && t!=included {
+                for _ in 0..2{
+                    event(db,"usage",t,"co-1",json!({"attempt_id":id,"usage":{"estimatedCostUSD":0.25,"delta":{"totalTokens":5},"total":{"totalTokens":1200}}}))?;
+                }
+            }
+            for step in ["started","completed"] {
+                event(db,"receipt",t,"co-1",json!({"attempt_id":id,"action":"工具","stage":step,"item":{"type":"commandExecution"}}))?;
+            }
+        }
+        Ok(())
+    })?;
+    let before = lab.counts()?;
+    let page = lab.query(json!({"kind":"resources","from":at}))?;
+    let rows = page["resources"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let sub_row = rows.iter().find(|r| r["id"] == included).unwrap();
+    assert_eq!(sub_row["tokens"], 25);
+    assert_eq!(sub_row["subscription"], true);
+    assert!(sub_row["usd"].is_null());
+    let row = rows.iter().find(|r| r["id"] == task).unwrap();
+    assert_eq!(row["actions"], 3);
+    assert_eq!(row["tokens"], 55);
+    assert_eq!(row["subscription"], false);
+    assert_eq!(row["usd"], 1.5);
+    let other = rows.iter().find(|r| r["id"] == unknown).unwrap();
+    assert!(other["tokens"].is_null() && other["usd"].is_null());
+    assert_eq!(
+        lab.query(json!({"kind":"resources","from":now()+60_000}))?["resources"],
+        json!([])
+    );
+    assert!(lab.query(json!({"kind":"overview"}))?["stats"]["details"] == 1);
+    assert_eq!(
+        lab.query(json!({"kind":"outputs"}))?["artifacts"],
+        json!([])
+    );
+    assert_eq!(
+        lab.query(json!({"kind":"lookup","query":"不存在"}))?["found"],
+        json!([])
+    );
+    assert_eq!(before, lab.counts()?);
+    Ok(())
+}
+
+#[path = "study/meter.rs"]
+mod desktop;

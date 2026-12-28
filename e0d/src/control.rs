@@ -262,7 +262,10 @@ pub fn reopen(db: &Connection, task: &str, member: &str, reason: &str) -> Result
         "SELECT t.*,p.state goal_state FROM tasks t LEFT JOIN goals p ON p.id=t.goal_id WHERE t.id=?",
         [task],
     )?;
-    ensure!(field(&row, "goal_state") != "terminated", "目标已终止");
+    ensure!(
+        !matches!(field(&row, "goal_state"), "terminated" | "done"),
+        "目标已结束"
+    );
     ensure!(
         matches!(field(&row, "state"), "done" | "failed"),
         "只能重新打开已完成或已确认失败的任务"
@@ -389,7 +392,10 @@ fn goal_control(
         one(db, "SELECT * FROM goals WHERE id=?", [key])?
     };
     let rev = p["rev"].as_i64().unwrap() + 1;
-    ensure!(field(&p, "state") != "terminated", "目标已终止");
+    ensure!(
+        !matches!(field(&p, "state"), "terminated" | "done"),
+        "目标已结束"
+    );
     ensure!(!key.is_empty() || action == "grant", "请选择目标");
     let active = || {
         query(
@@ -557,7 +563,7 @@ pub(crate) fn execute(db: &Connection, root: &Path, input: &Value) -> Result<Val
         "stop" => {
             let t = one(db, "SELECT state,rev FROM tasks WHERE id=?", [key])?;
             check_rev(input, t["rev"].as_i64().unwrap())?;
-            stop(db, key, "由你停止")?;
+            stop(db, key, "手动停止")?;
             return one(db, "SELECT id,state,rev FROM tasks WHERE id=?", [key]);
         }
         "approve" | "reject" => {

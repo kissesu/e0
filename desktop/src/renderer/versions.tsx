@@ -1,106 +1,17 @@
 import { useState } from 'react'
-import type { Build, Call, Delivery, Gain, Usage } from '../monitor-api'
-import { date, day, Dialog, Empty, Id, Panel, sameDay, stamp } from './common'
-import { Chip, Icon } from './icons'
-import { logFor, short, useObserver, useQuery } from './observation'
-import { Claims, GroupBadge, useResearchLinks } from './abilities'
-import { EventLink } from './board'
+import type { Usage,Versions as VersionsData } from '../monitor-api'
+import { date, day, sameDay, stamp } from './common'
+import { groupName, short, useObserver, useQuery } from './observation'
+import { Claims, useResearchLinks } from './abilities'
+import { Badge,Discuss,EventLink,GoalScope } from './net-parts'
+import { Head,List,Row,Section,color } from './kit'
+import { stageName } from './activity'
+import { RunFacts } from './improvement'
+import { Changes } from './timeline'
 
 const count = (n: number) => n.toLocaleString('zh-CN')
 const unit = (n: number) => n >= 1_000_000_000 ? '亿' : n >= 100_000 ? '万' : ''
 const compact = (n: number) => unit(n) ? +(n / (unit(n) === '亿' ? 1e8 : 1e4)).toFixed(1) + unit(n) : count(n)
-
-function VersionID({ id, current, event }: { id: string; current?: string; event?: string }) {
-  const { report, go } = useObserver()
-  const badge = <span className={id === current ? 'id b' : 'id'} title={id}>{id}</span>
-  return event ? <button className="version-link" onClick={() =>
-    window.monitor.query({ kind:'detail', event_id:event })
-      .then(row => go(logFor(row.event))).catch(report)}>{badge}</button> : badge
-}
-
-function Builds({ rows, current }: { rows: Build[]; current?: string }) {
-  return <Panel icon="box" title="可运行版本" extra={<small>团队在授权内构建并验证 · 通过验证后自动成为后续默认</small>}>
-    {!rows.length ? <Empty>暂无版本记录</Empty> : <div className="vt-wrap">
-      <table className="tbl vt">
-        <colgroup><col className="c1"/><col/><col className="c3"/><col className="c4"/></colgroup>
-        <thead><tr><th>版本</th><th>改进 · 构建者与来源</th><th>验证</th><th>默认使用</th></tr></thead>
-        <tbody>{rows.map((b,i) => <tr key={b.id+'-'+i} className={b.id === current && b.to == null ? 'cur' : ''}>
-          <td><div className="vv"><VersionID id={b.id} event={b.event_id} current={b.to == null ? current : undefined}/>
-            <Chip state={b.status} small/></div></td>
-          <td><div className="im"><b>{b.text}</b>
-            <div className="src">{b.group_id && <GroupBadge id={b.group_id}/>}
-              {b.source && <span className="vn">{b.source}</span>}
-              {b.build && b.build !== b.id && <span className="hash" title={b.build}><Icon name="hash" size={12}/>
-                <span className="ellipsis">{short(b.build)}</span></span>}</div></div></td>
-          <td className="vf">{b.verification || '未知'}</td>
-          <td className="vu" title={[b.from,b.to].flatMap(t => t == null ? [] : [stamp(t)]).join(' – ')}>
-            {b.from != null ? date(b.from) + (b.to == null ? ' 起' : ' – ' + date(b.to)) :
-              b.to != null ? date(b.to) + ' 前' : b.id === current ? '当前' : '未启用'}
-          </td>
-        </tr>)}</tbody>
-      </table>
-    </div>}
-  </Panel>
-}
-
-function Calls({ rows, current }: { rows: Call[]; current?: string }) {
-  const { location, go } = useObserver()
-  return <Panel title="真实调用记录" icon="receipt" extra={<small>只按宿主回执统计</small>}>
-    {rows.length ? <table className="tbl ct"><thead>
-      <tr><th>对象</th><th className="r">调用</th><th>范围</th></tr>
-    </thead><tbody>{rows.map(c => <tr key={c.kind+c.id}>
-      <td>{c.kind === 'ability' ? <button className="version-link"
-        onClick={() => go({ page:'abilities', goal_id:location.goal_id, ability_id:c.id })}>
-        <Id>{c.id}</Id></button> : <VersionID id={c.id} current={current} event={c.event_id}/>}</td>
-      <td className="mono r">{count(c.count)}</td>
-      <td>{c.groups} 个群 · {c.goals} 个目标
-        {c.human_calls != null && <span className="hum"><Icon name="user" size={12}/>人类指定 {c.human_calls}</span>}
-        {c.kind === 'ability' && c.event_id && <EventLink id={c.event_id}/>}
-      </td>
-    </tr>)}</tbody></table> : <Empty>暂无调用回执</Empty>}
-    <div className="ct-n"><Icon name="info" size={13}/>只有发布或已读记录的，不算使用。</div>
-  </Panel>
-}
-
-const colors = { 'e0 独立完成':'#235ae9', '与人类共同完成':'#17253a', '人工接管':'#6f7d93', '未知':'#bfc8d6' }
-const contribution = (row: Gain) => row.contribution && Object.hasOwn(colors,row.contribution) ? row.contribution : '未知'
-
-function Outcomes({ gains, deliveries }: { gains: Gain[]; deliveries: Delivery[] }) {
-  const [tasks,setTasks] = useState(false)
-  const { go, location } = useObserver()
-  const groups = (Object.keys(colors) as (keyof typeof colors)[]).map(label => ({
-    label, color:colors[label], n:gains.filter(g => contribution(g) === label).length,
-  }))
-  const unknown = groups.find(c => c.label === '未知')!.n
-  const shown = groups.filter(c => c.n || (!unknown && c.label !== '未知'))
-  return <Panel title="实际成果" icon="flag" extra={<small>区分自行完成与人工接管</small>}>
-    {gains.length ? <div className="gn6">
-      <div className="gt"><b>{count(gains.length)}</b><span>项任务完成并通过复核</span>
-        <button className="lnk" onClick={() => setTasks(true)}>查看任务<Icon name="right" size={12}/></button></div>
-      <div className="gbar" role="img" aria-label={shown.map(c => c.label+' '+c.n).join('，')}>
-        {shown.map(c => c.n > 0 && <i key={c.label} style={{ flex:c.n, background:c.color }}/>)}</div>
-      <ul className="glg">{shown.map(c => <li key={c.label}>
-        <i className={c.n ? '' : 'z'} style={{ background:c.n ? c.color : undefined }}/>
-        {c.label}<b>{count(c.n)}</b></li>)}</ul>
-    </div> : <Empty>暂无完成并通过复核的任务</Empty>}
-    {deliveries.length > 0 && <div className="dlv">
-      {deliveries.map((d,i) => <div className="dl" key={d.id+'-'+i}>
-        <span className="k">{d.kind}</span><div><b>{d.name}{d.id && <Id>{d.id}</Id>}</b>
-          <p>{d.text}{d.event_id && <EventLink id={d.event_id}/>}
-            {d.ability_id && <button className="lnk" onClick={() => go({
-              page:'abilities', goal_id:location.goal_id, ability_id:d.ability_id,
-            })}>能力演化<Icon name="right" size={12}/></button>}</p>
-        </div>
-      </div>)}
-    </div>}
-    {tasks && <Dialog title="完成并通过复核的任务" icon="list" onClose={() => setTasks(false)} className="picker">
-      <div className="result-list">{gains.map(g => <button key={g.task_id} className="result-row"
-        onClick={() => go({ page:'task', goal_id:g.goal_id, task_id:g.task_id })}>
-        <Id>{g.task_id}</Id><b className="ellipsis" title={g.title}>{g.title}</b><Chip state={contribution(g)} small/>
-      </button>)}</div>
-    </Dialog>}
-  </Panel>
-}
 
 function UsageChart({ days }: { days: Usage[] }) {
   const peak = days.reduce((max,row) => Math.max(max, row.tokens ?? row.reported ?? 0),0)
@@ -143,14 +54,14 @@ function Resources({ usage, waits }: { usage: Usage[]; waits?: number }) {
     days.reduce((n,d) => n + d.tokens!,0) : undefined
   const partial = days.some(d => d.reported != null)
   const missing = days.reduce((n,d) => n+(d.missing ?? 0),0)
-  return <Panel title="资源用量" icon="cpu" extra={days.length > 0 && <span className="seg2">
+  return <Section title="资源用量" right={days.length > 0 && <span className="seg">
     <button className={table ? '' : 'on'} onClick={() => setTable(false)}>图表</button>
     <button className={table ? 'on' : ''} onClick={() => setTable(true)}>表格</button></span>}>
-    {days.length || waits ? <div className="rs6">
+    {days.length || waits!=null ? <div className="rs6">
       <div><small>团队合计</small><b title={total == null ? '' : count(total)}>{total == null ? '未知' : compact(total)}</b><em>Token</em></div>
       <div><small>记录天数</small><b>{days.length}</b><em>天</em></div>
       <div><small>等待资源</small><b>{waits ?? '未知'}</b>{waits != null && <em>次</em>}</div>
-    </div> : <Empty>暂无资源记录</Empty>}
+    </div> : <p className="hint">暂无资源记录</p>}
     {missing > 0 && !table && <div className="ct-n">
       {partial && <>已记录 {count(days.reduce((n,d)=>n+(d.tokens ?? d.reported ?? 0),0))} Token · </>}缺报 {missing} 条
     </div>}
@@ -161,42 +72,86 @@ function Resources({ usage, waits }: { usage: Usage[]; waits?: number }) {
         {partial && <td>{d.tokens != null ? count(d.tokens) : d.reported == null ? '未知' : count(d.reported)}</td>}
         {missing>0 && <td>{d.missing ?? '未知'}</td>}</tr>)}</tbody>
     </table></div> : <UsageChart days={days}/>)}
-  </Panel>
+  </Section>
 }
 
-export function Versions() {
-  const { location, network } = useObserver()
-  const { goal_id } = location
-  const data = useQuery({ kind:'versions', goal_id })
-  const goal = network.goals.find(p => p.id === goal_id)
-  const current = data?.version?.current
-  const versions = new Set(data?.versions.map(v => v.id))
-  const links = useResearchLinks()?.filter(link => link.versions.some(v => versions.has(v)))
+export function Outcomes({goal}:{goal?:string}){
+  const {go,survey}=useObserver()
+  const outputs=useQuery({kind:'outputs',goal_id:goal})
+  const abilities=useQuery({kind:'abilities',goal_id:goal})
+  const r=!goal||goal==='e0-self'?survey?.improvement?.runs[0]:undefined
+  const a=outputs?.artifacts[0],b=abilities?.abilities[0]
+  const calls=b?.events.filter(e=>e.kind==='call')??[]
   return <>
-    <div className="ph version-head"><div>
-      <div className="crumb">观测<Icon name="right" size={12}/>
-        {goal ? goal.id+' '+goal.name : goal_id === '' ? '总对话' : '全部目标'}</div>
-      <h1>版本与成果</h1>
-      {data && <div className="meta">
-        {current && <>当前默认<VersionID id={current} current={current}/>后续任务自动使用<span className="sep"/></>}
-        {!!data.version?.retained.length && <>旧版保留对照<span className="sep"/></>}
-        来源为宿主的版本、调用与资源记录
-      </div>}
-    </div></div>
-    {data && <div className="o6">
-      <div className="col">
-        <Builds rows={data.versions} current={current}/>
-        <div className="o6-b"><Calls rows={data.calls} current={current}/>
-          <Panel title="对照结果" icon="scale" extra={<small>结论强度沿用研究空间</small>}>
-            <Claims rows={[...(data.comparisons ?? []), ...(links ?? []).map(link => ({ ...link, link }))]}
-              empty={links ? '暂无对照结果' : '未知'}/>
-          </Panel>
-        </div>
-      </div>
-      <div className="col">
-        <Outcomes gains={data.gains} deliveries={data.deliveries}/>
-        <Resources usage={data.usage} waits={data.waits}/>
-      </div>
-    </div>}
+    <Row icon="doc" c={color.green} label={a?.name||'交付成果'} sub={a?a.status+' · '+short(a.id):'查看全部成果'}
+      onClick={()=>go({page:'output',goal_id:goal??a?.goal_id,artifact_id:a?.id})}/>
+    <Row icon="hex" c={color.violet} label={b?.name||'能力目录'} sub={b?b.status+' · 调用 '+calls.length+' 次':'查看接入、调用与效果'}
+      onClick={()=>go({page:'abilities',goal_id:goal??b?.goal_id,ability_id:b?.id,group_id:b?.events.find(e=>e.kind==='build')?.group_id})}/>
+    <Row icon="box" c={color.blue} label={r?'e0 Next · '+short(r.new_build||r.id):'版本与成果'}
+      sub={r?stageName(r.stage):'可运行版本、对照与用量'} onClick={()=>go({page:'versions',goal_id:goal??(r?'e0-self':undefined),build:r?.id})}/>
+  </>
+}
+function Past({data:d}:{data:VersionsData}){
+  const {go,location:l,network}=useObserver()
+  const current=d.version?.current
+  const ids=new Set(d.versions.map(v=>v.id))
+  const links=useResearchLinks()?.filter(r=>r.versions.some(v=>ids.has(v)))
+  const total=d.gains.length
+  return <>
+    <Section title="可运行版本" count={d.versions.length}>
+      <p className="hint">{current?'当前默认 '+current+' · 后续任务自动使用':'未记录默认版本'}{!!d.version?.retained.length&&' · 旧版保留对照'}</p>
+      <List rows={d.versions} size={4} filter={b=>b.status} empty="暂无版本记录" render={(b,i)=>
+        <details className="rerun" data-current={b.id===current&&b.to==null} key={i}><summary className="row">
+          <span className="grow"><b title={b.id}>{short(b.id)}</b><small>{b.text}</small></span><Badge state={b.status}/></summary>
+          <div className="kv"><span>版本</span><span>{b.id}</span><span>构建</span><span>{b.build||'未上报'}</span>
+            <span>构建者与来源</span><span>{[b.group_id&&groupName(network,b.group_id),b.source].filter(Boolean).join(' · ')||'未上报'}</span>
+            <span>验证</span><span>{b.verification||'未知'}</span><span>默认使用</span>
+            <span>{b.from!=null?stamp(b.from)+(b.to==null?' 起':' – '+stamp(b.to)):b.to!=null?stamp(b.to)+' 前':b.id===current?'当前':'未启用'}</span>
+            {b.event_id&&<><span>记录</span><EventLink id={b.event_id}>{short(b.event_id)}</EventLink></>}</div>
+        </details>}/>
+    </Section>
+    <Section title="真实调用记录" count={d.calls.length}>
+      <List rows={d.calls} filter={c=>c.kind==='ability'?'能力':'版本'} empty="暂无调用回执" render={c=>
+        <div key={c.kind+c.id} className="row"><button className="grow" title={c.id} disabled={c.kind==='version'&&!c.event_id}
+          onClick={()=>go(c.kind==='ability'?{page:'abilities',goal_id:l.goal_id,ability_id:c.id}:{page:'log',event_id:c.event_id})}>
+          <b>{short(c.id)} · {count(c.count)} 次</b><small>{c.groups} 个群 · {c.goals} 个目标{c.human_calls!=null&&' · 人类指定 '+c.human_calls+' 次'}</small>
+        </button>{c.event_id&&<EventLink id={c.event_id}/>}</div>}/>
+      <p className="hint">只按宿主回执统计。只有发布或已读记录的，不算使用。</p>
+    </Section>
+    <Section title="对照结果"><Claims rows={[...(d.comparisons??[]),...(links??[]).map(link=>({...link,link}))]}
+      empty={links?'暂无对照结果':'未知'}/></Section>
+    <Section title="实际成果" count={total} id="delivery">
+      <div className="kv">{['e0 独立完成','与人类共同完成','人工接管','未知'].map(label=><div key={label} style={{display:'contents'}}>
+        <span>{label}</span><span>{d.gains.filter(g=>(g.contribution||'未知')===label).length} 项</span></div>)}</div>
+      <List rows={d.gains} filter={g=>g.contribution||'未知'} size={4} empty="暂无完成并通过复核的任务"
+        render={g=><Row key={g.task_id} label={g.title} sub={g.task_id} badge={<Badge state={g.contribution||'未知'}/>}
+          onClick={()=>go({page:'task',goal_id:g.goal_id,task_id:g.task_id})}/>}/>
+      <List rows={d.deliveries} empty="" filter={d=>d.kind} render={(a,i)=><div key={i} className="row">
+        <div className="grow wrap"><b>{a.kind} · {a.name}</b><small>{a.text} {a.id}</small>
+          {a.ability_id&&<button className="lk" onClick={()=>go({page:'abilities',ability_id:a.ability_id,goal_id:l.goal_id})}>能力演化</button>}</div>
+        {a.event_id&&<EventLink id={a.event_id}/>}</div>}/>
+    </Section>
+    <Resources usage={d.usage} waits={d.waits}/>
+  </>
+}
+
+export function Versions(){
+  const {network,location:l,go,survey}=useObserver()
+  const d=useQuery({kind:'versions',goal_id:l.goal_id})
+  const data=!l.goal_id||l.goal_id==='e0-self'?survey?.improvement:undefined
+  const r=l.build?data?.runs.find(r=>r.id===l.build):data?.runs[0]
+  const current=d?.versions.find(b=>b.id===d.version?.current&&b.to==null)
+  return <>
+    <Head icon="box" c={color.blue} title={<>e0 Next <span className="idf">{r?short(r.new_build||r.id)+' · '+stageName(r.stage):'版本与成果'}</span></>}
+      sub={<>{r?.fix_group&&<><button className="lk" onClick={()=>go({page:'groups',goal_id:'e0-self',group_id:r.fix_group})}>
+        {groupName(network,r.fix_group)}</button> · </>}正在运行 {short(current?.build||current?.id)||'未上报'}</>}/>
+    {r&&data?<><RunFacts run={r} data={data} inspect={event_id=>go({page:'log',event_id})}/>
+    <Changes filter={{task_id:r.check_task||r.fix_task}}/>
+    <div className="acts"><Discuss goal="e0-self" ids={[r.check_task||r.fix_task]}/></div>
+    {data.runs.length>1&&<Section title="其他候选"><List rows={data.runs.filter(v=>v!==r)} filter={v=>stageName(v.stage)}
+      render={v=><Row key={v.id} label={short(v.new_build||v.id)} sub={stamp(v.updated_at)} badge={<Badge state={stageName(v.stage)}/>}
+        onClick={()=>go({...l,build:v.id})}/>}/></Section>}</>:<p className="hint">{l.build?'当前记录中未找到这次候选。':'暂无候选构建记录。'}</p>}
+    {d&&<Past data={d}/>}
+    <GoalScope page="versions"/>
   </>
 }

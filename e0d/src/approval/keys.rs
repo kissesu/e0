@@ -137,7 +137,11 @@ pub(super) fn complete(db: &Connection, p: &Value) -> Result<Value> {
         }
         0
     };
-    db.execute("DELETE FROM release_permits", [])?;
+    let revoked = db.execute("DELETE FROM release_permits", [])?;
+    if action == "recover" {
+        result["invalidated"] = json!(invalidated);
+        result["revoked"] = json!(revoked);
+    }
     event(
         db,
         "approval.key_changed",

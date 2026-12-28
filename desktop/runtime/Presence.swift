@@ -48,6 +48,12 @@ func run(_ request: Request) throws -> [String:String] {
     let path=reference(root,pub)
     guard try path.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]).isRegularFile == true,
           try path.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true else { throw Failure.key }
+    if request.operation == "available" {
+        auth.interactionNotAllowed = true
+        let key = try SigningKey(dataRepresentation: Data(contentsOf:path), authenticationContext:auth)
+        guard key.publicKey.x963Representation==pub else { throw Failure.key }
+        return ["available":"yes", "biometry":hasTouch ? "Touch ID" : "密码"]
+    }
     if request.operation == "retire" {
         try files.removeItem(at:path)
         return ["retired":"yes"]

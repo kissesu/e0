@@ -19,7 +19,7 @@ function Account({ row }: { row: WeekAccount }) {
       <h2>{provider === 'codex' ? 'Codex' : 'Claude Code'} <code>{account}</code></h2>
       <span>{w.reset ? '本周 ' + stamp(w.start) + ' 起 · ' + stamp(w.reset) + ' 重置' : '近 7 天 · 未取得订阅周读数'}</span>
     </header>
-    <div className="quota-spend">{w.reset ? '周额度花费' : '近 7 天花费'} <strong>{money(w.usd,w.tokens)}</strong>
+    <div className="quota-spend">{w.reset ? '周额度花费' : '近 7 天花费'} <strong>{money(w.usd,w.tokens,w.subscription)}</strong>
       {w.reset == null && <span>等待账号上报周额度周期</span>}
     </div>
     <dl>
@@ -42,7 +42,7 @@ function Account({ row }: { row: WeekAccount }) {
     {history.length > 0 && <table>
       <thead><tr><th>往期订阅周</th><th>周额度花费</th><th>最后读数</th><th>e0 已记录 Token</th><th>每 1% 约合</th><th>整周估算</th></tr></thead>
       <tbody>{history.map(h => <tr key={h.reset}>
-        <td>{date(h.start)} 至 {date(h.reset!)}</td><td>{money(h.usd,h.tokens)}</td><td>{percent(h.used!)}</td>
+        <td>{date(h.start)} 至 {date(h.reset!)}</td><td>{money(h.usd,h.tokens,h.subscription)}</td><td>{percent(h.used!)}</td>
         <td>{count(h.tokens)}</td><td>{count(h.per_point)}</td><td>{count(h.capacity)}</td>
       </tr>)}</tbody>
     </table>}
@@ -50,11 +50,12 @@ function Account({ row }: { row: WeekAccount }) {
 }
 
 type Amount = number | null
-type Item = { provider: WeekAccount['provider']; tokens: Amount; usd: Amount }
+type Item = { provider: WeekAccount['provider']; tokens: Amount; usd: Amount; subscription?:boolean }
 type Sample = { at: number; codex: Amount; claude: Amount; total: Amount }
-type Point = { tokens: Sample; usd: Sample }
+type Point = { tokens: Sample; usd: Sample; subscription:Record<'codex'|'claude'|'total',boolean> }
 const dollars = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'})
-function money(n: Amount, tokens: Amount) {
+function money(n: Amount, tokens: Amount, included=false) {
+  if(included)return '订阅内'
   if (n == null) return tokens == null ? '—' : '未计全'
   return n > 0 && n < .01 ? '<$0.01' : dollars.format(n)
 }
@@ -64,12 +65,20 @@ const sum = (values: Amount[]) => values.reduce<Amount>(
 // 有用量但缺少单价时，不能将其余回执的小计当作完整花费。
 function point(at: number, items: Item[]): Point {
   function sample(key: 'tokens' | 'usd'): Sample {
-    const by = (rows: Item[]) => key === 'usd' && rows.some(r=>r.tokens != null && r.usd == null)
-      ? null : sum(rows.map(r=>r[key]))
+    const by = (rows: Item[]) => {
+      if(key==='tokens')return sum(rows.map(r=>r.tokens))
+      const billed=rows.filter(r=>!r.subscription)
+      return billed.some(r=>r.tokens!=null&&r.usd==null)?null:sum(billed.map(r=>r.usd))
+    }
     return {at, total:by(items), codex:by(items.filter(r=>r.provider==='codex')),
       claude:by(items.filter(r=>r.provider==='claude'))}
   }
-  return {tokens:sample('tokens'),usd:sample('usd')}
+  const included=(host?:Item['provider'])=>{
+    const active=items.filter(r=>r.tokens!=null&&(!host||r.provider===host))
+    return !!active.length&&active.every(r=>r.subscription)
+  }
+  return {tokens:sample('tokens'),usd:sample('usd'),
+    subscription:{total:included(),codex:included('codex'),claude:included('claude')}}
 }
 function series(accounts: WeekAccount[], end: number, field: 'daily' | 'minutes'): Point[] {
   const days = field === 'daily'
@@ -82,12 +91,13 @@ function series(accounts: WeekAccount[], end: number, field: 'daily' | 'minutes'
       at.setDate(at.getDate() - ago)
     } else at.setTime((Math.floor(end / 60000) - ago) * 60000)
     return point(at.getTime(),accounts.map(a=>({provider:a.provider,tokens:a[field][i],
+      subscription:(days?a.daily_subscription:a.minutes_subscription)?.[i],
       usd:(days ? a.daily_usd : a.minutes_usd)[i]})))
   })
 }
 function combine(rows: Point[], at = 0) {
   return point(at,rows.flatMap(r=>(['codex','claude'] as const).map(provider=>({
-    provider,tokens:r.tokens[provider],usd:r.usd[provider]
+    provider,tokens:r.tokens[provider],usd:r.usd[provider],subscription:r.subscription[provider]
   }))))
 }
 function monday(at: number) {
@@ -118,7 +128,7 @@ function calendar(accounts: WeekAccount[], daily: Point[]) {
   }
   return {days, weeks:group(monday), months:group(at=>new Date(at).setDate(1)), all:combine(days)}
 }
-const amount = (p: Point) => money(p.usd.total,p.tokens.total)
+const amount = (p: Point) => money(p.usd.total,p.tokens.total,p.subscription.total)
 function SpendTable({rows,period}:{rows:Point[];period:'每日'|'每周'|'每月'}) {
   return <table><thead><tr><th>{period==='每周' ? '周一开始' : '日期'}</th><th>Codex</th>
     <th>Claude Code</th><th>合计花费</th><th>合计 Token</th></tr></thead>
@@ -126,20 +136,20 @@ function SpendTable({rows,period}:{rows:Point[];period:'每日'|'每周'|'每月
       const {tokens:t,usd:u}=p
       const day = new Date(t.at).getFullYear()+'-'+date(t.at)
       return <tr key={t.at}><td>{period==='每月'?day.slice(0,7):day}</td>
-        <td>{money(u.codex,t.codex)}</td><td>{money(u.claude,t.claude)}</td>
+        <td>{money(u.codex,t.codex,p.subscription.codex)}</td><td>{money(u.claude,t.claude,p.subscription.claude)}</td>
         <td>{amount(p)}</td><td>{count(t.total)}</td></tr>
     })}</tbody></table>
 }
 
 function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean; live?: boolean }) {
   const rows = points.map(p=>cost?p.usd:p.tokens)
-  const value = (n: Amount, i: number) => cost ? money(n,points[i].tokens.total) : exact(n) + ' Token'
+  const value = (n: Amount, i: number) => cost ? money(n,points[i].tokens.total,points[i].subscription.total) : exact(n) + ' Token'
   const unit = cost ? '花费' : 'Token 用量'
-  const unpriced = cost && points.some(p=>p.tokens.total != null && p.usd.total == null)
+  const unpriced = cost && points.some(p=>p.tokens.total != null && p.usd.total == null&&!p.subscription.total)
   const [inspect, setInspect] = useState<number>()
   const point = rows.find(row => row.at === inspect) ?? rows.at(-1)!
   const index = rows.indexOf(point)
-  const part = (provider:'codex'|'claude') => cost ? money(point[provider],points[index].tokens[provider]) : count(point[provider])
+  const part = (provider:'codex'|'claude') => cost ? money(point[provider],points[index].tokens[provider],points[index].subscription[provider]) : count(point[provider])
   const label = live ? time : date
   const top = Math.max(...rows.map(row => row.total ?? 0))
   const step = 10 ** Math.floor(Math.log10(top || 1) - 1)
@@ -165,7 +175,7 @@ function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean;
             <small>{label(r.at)}</small>}
         </button>)}
       </div>
-      {empty && <span className="usage-empty">{unpriced ? '缺少计价信息' : live ? '最近 60 分钟暂无用量回执' : '所选日期暂无用量回执'}</span>}
+      {empty && <span className="usage-empty">{unpriced ? '缺少计价信息' : cost&&points.some(p=>p.subscription.total)?'订阅内，不折算花费':live ? '最近 60 分钟暂无用量回执' : '所选日期暂无用量回执'}</span>}
     </div>
     <div className="usage-legend">
       <time>{label(point.at)}</time><strong>{cost ? value(point.total,index) : <>{count(point.total)} Token</>}</strong>
@@ -199,7 +209,7 @@ export function Weekly({ now }: { now: number }) {
   const lastWeek = combine(daily.filter(d=>d.tokens.at>=previous.getTime() && d.tokens.at<weekStart))
   const historyRows = period==='每周' ? history.weeks : period==='每月' ? history.months : history.days
   return <>
-    <header className="ph"><div><h1>Token 用量</h1>
+    <header className="week-header"><div><h2>Token 用量</h2>
       <div className="meta">全部目标 · 本地时间 · 花费（美元）<span className="chip sm">估算</span></div>
     </div><div className="usage-status">{data && (last ? '最近回执 ' + stamp(last) : '等待首次用量回执')}</div></header>
     <section className="week-list">

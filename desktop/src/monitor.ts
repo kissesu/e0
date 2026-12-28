@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, WebContentsView } from 'electron'
+import { app, BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import type { IpcMainInvokeEvent, WebContents, WebPreferences } from 'electron'
 import { join } from 'node:path'
 import type { Service } from './client'
@@ -7,7 +7,7 @@ import type { Navigate } from './api'
 import type { DiscussionDraft, MonitorNavigate } from './monitor-api'
 
 type Params = Record<string, unknown>
-type Destination = {goal_id: string; references: string[]}
+type Destination = {goal_id: string; references: string[]; draft?:string; name?:string; labels?:Record<string,string>}
 type Discussion = Destination & {view: WebContentsView; sending: boolean}
 type Operation = (params: Params) => unknown
 
@@ -61,8 +61,15 @@ export class Monitor {
   private window?: BrowserWindow
   private discussion?: Discussion
   private route: MonitorNavigate = {}
+  private profile: {name:string;color:number;image?:string}={name:'人类',color:0}
 
-  constructor(private service: Service, private page: string, private locate: (to: Navigate) => void, openResearch: (p: Params) => void) {
+  identify(p:Params) {
+    const name=typeof p.name==='string'?p.name.trim().slice(0,12):''
+    const image=typeof p.image==='string'&&p.image.length<512_000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p.image)?p.image:undefined
+    this.profile={name:name||'人类',color:typeof p.color==='number'&&Number.isInteger(p.color)?p.color:0,image}
+  }
+
+  constructor(service: Service, private page: string, private locate: (to: Navigate) => void, openResearch: (p: Params) => void) {
     const bind = (scope:'monitor'|'discussion', name:string, operation:Operation) => {
       ipcMain.handle(scope + ':' + name, (event, params) => {
         const contents = scope === 'monitor' ? this.window?.webContents : this.discussion?.view.webContents
@@ -72,6 +79,11 @@ export class Monitor {
       })
     }
 
+    bind('monitor','context',()=>{
+      const pid=this.window!.webContents.getOSProcessId()
+      const info=app.getAppMetrics().find(row=>row.pid===pid)
+      return {profile:this.profile,cpu:info?.cpu.percentCPUUsage,memory:info?.memory.workingSetSize}
+    })
     bind('monitor','openResearch',openResearch)
     bind('monitor','researchLinks',() => service.request('view.read',{scope:'research',links:true}))
     bind('monitor','query', p => {
@@ -106,12 +118,12 @@ export class Monitor {
       }
       const target = await service.request<Destination>('view.read',{scope:'discussion',goal_id,references})
       if (w !== this.window || w.isDestroyed()) return
-      if (p.discuss === true) this.discuss(w,target)
-      else this.locate(target)
+      if (p.discuss === true) this.discuss(w,{...target,draft:typeof p.draft==='string'?p.draft.slice(0,4096):undefined})
+      else this.locate({goal_id,references:target.references})
     })
     bind('discussion','init', () => {
-      const {goal_id,references} = this.discussion!
-      return {goal_id,references}
+      const {goal_id,references,name,draft,labels} = this.discussion!
+      return {goal_id,references,name,draft,labels}
     })
     bind('discussion','send', async p => {
       const draft = this.discussion!
@@ -143,7 +155,7 @@ export class Monitor {
       return
     }
     const w = new BrowserWindow({
-      title:'e0 Next · 观测',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
+      title:'e0 Next · 观测区',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
       backgroundColor:'#f6f8fc',show:false,webPreferences:isolated('monitor'),
     })
     this.window = w
@@ -165,7 +177,7 @@ export class Monitor {
     if (!this.discussion || !this.window || this.window.isDestroyed()) return
     const [width,height] = this.window.getContentSize()
     this.discussion.view.setBounds({
-      x:Math.max(8,width-600),y:Math.min(134,height-316),width:504,height:308,
+      x:Math.max(0,Math.floor(width/2)-360),y:Math.max(0,height-386),width:Math.min(width,720),height:Math.min(height,386),
     })
   }
 

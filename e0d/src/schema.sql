@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS messages(
 );
 CREATE INDEX IF NOT EXISTS conversation ON messages(goal_id,seq);
 CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id);
+CREATE INDEX IF NOT EXISTS corrected_reply ON messages(reply_to,goal_id,seq)
+ WHERE role='human' AND group_id='core' AND intent='team_error';
 CREATE TABLE IF NOT EXISTS message_links(
  message_id TEXT NOT NULL REFERENCES messages(id),position INTEGER NOT NULL,
  object_id TEXT NOT NULL,kind TEXT NOT NULL,details TEXT NOT NULL,
@@ -43,6 +45,10 @@ CREATE TABLE IF NOT EXISTS media(
  status TEXT NOT NULL DEFAULT '已保存'
 );
 CREATE INDEX IF NOT EXISTS attachments ON media(message_id,position);
+CREATE TABLE IF NOT EXISTS media_results(
+ receipt TEXT PRIMARY KEY,media_id TEXT NOT NULL REFERENCES media(id),attempt_id TEXT NOT NULL,
+ member_id TEXT NOT NULL,created_at INTEGER NOT NULL,result TEXT NOT NULL,UNIQUE(media_id,attempt_id)
+);
 -- 只有桌面上传、尚未随消息提交的原件才有窗口归属。
 CREATE TABLE IF NOT EXISTS media_uploads(
  id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, window_id TEXT NOT NULL

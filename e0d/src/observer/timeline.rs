@@ -22,6 +22,8 @@ impl Filter {
         add("t.group_id=?", optional(input, "group_id"));
         add("t.task_id=?", optional(input, "task_id"));
         add("t.attempt_id=?", optional(input, "attempt_id"));
+        add("t.member_id=?", optional(input, "member_id"));
+        add("t.kind=?", optional(input, "event_kind"));
         add("t.category=?", optional(input, "category"));
         add("t.id=?", optional(input, "event_id"));
         if let Some(kind) = optional(input, "object_type") {
@@ -160,12 +162,12 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "config.saved" => ("保存配置", version, ""),
         "config.member" => ("固定新增成员配置", version, ""),
         "model.selected" => ("选择模型与思考深度", version, ""),
-        "message.received" => ("收到你的消息", host, ""),
+        "message.received" => ("收到人类的消息", host, ""),
         "message.delivered" | "personal.message" if data["role"] == "human" => {
-            ("你的消息", host, "")
+            ("人类的消息", host, "")
         }
         "message.delivered" | "personal.message" => ("送达消息", host, ""),
-        "human.linked" => ("你补充了任务要求", host, ""),
+        "human.linked" => ("人类补充了任务要求", host, ""),
         "personal.inbox" => ("原型收件", host, ""),
         "personal.run" => ("原型执行记录", host, ""),
         "personal.imported" => ("导入原型记录", host, ""),
@@ -195,7 +197,10 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "group.delivered" => ("交还成果", host, ""),
         "group.retained" => ("留存成果与依据", host, ""),
         "group.releasing" | "group.cleanup_started" => ("回收群资源", host, ""),
-        "group.released" => ("解散群并核对清理", host, ""),
+        "group.released" => ("释放群并核对清理", host, ""),
+        "problem.rejected" => ("拒收问题信号", host, ""),
+        "problem.opened" => ("问题立项", host, ""),
+        "problem.report" => ("收到问题信号", host, ""),
         "group.failure" | "group.io_failed" => ("群内工作受阻", host, "确认失败"),
         "task.handoff" => ("提出任务交接", host, ""),
         "task.transferred" => ("完成任务交接", host, ""),
@@ -213,8 +218,8 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "goal.created" => ("建立目标", host, ""),
         "goal.understood" => ("记录目标理解", host, ""),
         "decision.requested" | "human.requested" => ("提出问题或提议", host, ""),
-        "decision.answered" => ("你回答了问题", host, ""),
-        "decision.resolved" => ("你作出决定", host, ""),
+        "decision.answered" => ("人类回答了问题", host, ""),
+        "decision.resolved" => ("人类作出决定", host, ""),
         "basis.invalidated" => ("原依据发生变化", host, ""),
         "basis.reconsidered" => ("重新判断", host, ""),
         "basis.received" => ("收到新依据", host, ""),
@@ -393,7 +398,7 @@ fn decorate(mut row: Value) -> Value {
 fn notes(db: &Connection, ids: &[&str]) -> Result<Vec<Value>> {
     rows(
         db,
-        "SELECT id,event_id,kind,text,at,'你' author FROM archive.notes
+        "SELECT id,event_id,kind,text,at,'人类' author FROM archive.notes
        WHERE event_id IN (SELECT value FROM json_each(?)) ORDER BY seq",
         [json!(ids).to_string()],
     )

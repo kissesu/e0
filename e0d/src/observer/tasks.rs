@@ -3,16 +3,21 @@ use super::*;
 use rusqlite::{params_from_iter, types::Value as Arg};
 use std::collections::HashMap;
 
-pub(super) fn members(db: &Connection, group: &str, task: Option<&str>) -> Result<Vec<Value>> {
+pub(super) fn members(
+    db: &Connection,
+    group: &str,
+    task: Option<&str>,
+    to: Option<i64>,
+) -> Result<Vec<Value>> {
     rows(db,"SELECT m.id,m.name,m.role,nullif(m.checks,'') checks,nullif(m.checks,'') target,
-       CASE m.status WHEN 'paused' THEN '已暂停' WHEN 'disabled' THEN '已停用'
+       CASE WHEN ?3 IS NOT NULL THEN '未知' ELSE CASE m.status WHEN 'paused' THEN '已暂停' WHEN 'disabled' THEN '已停用'
        ELSE CASE WHEN EXISTS(SELECT 1 FROM host.jobs j JOIN host.tasks t ON t.id=j.task_id
              WHERE j.member_id=m.id AND j.state IN ('claimed','running') AND t.rev=j.rev AND t.state='running')
-                THEN '工作中' ELSE '可接手' END END status
-       FROM host.members m WHERE m.group_id=?1 AND (?2 IS NULL OR
+                THEN '工作中' ELSE '可接手' END END END status
+       FROM host.members m WHERE m.group_id=?1 AND (?3 IS NULL OR m.created_at<=?3) AND (?2 IS NULL OR
            m.id IN (SELECT member_id FROM host.attempts WHERE task_id=?2
                  UNION SELECT member_id FROM timeline WHERE task_id=?2 AND kind IN ('task.claimed','receipt','personal.run','personal.message','message.delivered','member.operation')))
-       ORDER BY m.rowid",params![group,task])
+       ORDER BY m.rowid",params![group,task,to])
 }
 
 const TASKS:&str="SELECT t.rowid position,t.id,t.goal_id,
@@ -23,7 +28,7 @@ const TASKS:&str="SELECT t.rowid position,t.id,t.goal_id,
        FROM host.jobs j JOIN host.tasks orig ON orig.id=t.parent_id JOIN host.groups g ON g.id=orig.group_id
        WHERE j.task_id=t.id ORDER BY j.rowid LIMIT 1),t.title) ELSE t.title END title,
    t.group_id,t.member_id,t.parent_id,t.flow_id,
-   t.created_at,t.updated_at,t.rev,t.goal_rev,t.source,t.origin,nullif(t.build,'') build,
+   t.created_at,t.updated_at,t.rev,t.goal_rev,t.source,t.origin,t.cleaned,nullif(t.build,'') build,
    CASE WHEN t.public=1 AND t.state<>'stopped' THEN
      CASE bp.state WHEN 'pending' THEN '待接手' WHEN 'claimed' THEN '已接手' WHEN 'result' THEN '有结果'
          WHEN 'verified' THEN '已验证' ELSE '结果未知' END
@@ -85,7 +90,7 @@ fn evidence(db: &Connection, task: &Value, out: &mut Value) -> Result<()> {
     )?;
     counts(db, &mut children)?;
     out["children"] = children.into();
-    out["participants"] = members(db, group, Some(id))?.into();
+    out["participants"] = members(db, group, Some(id), None)?.into();
     out["artifacts"] = rows(
         db,
         "SELECT id,name,hash,status,member_id,nullif(message_id,'') message_id,
@@ -147,6 +152,16 @@ fn evidence(db: &Connection, task: &Value, out: &mut Value) -> Result<()> {
         out["usage"] = usage;
     }
     out["attempts"] = attempts.into();
+    out["turns"] = db
+        .query_row(
+            "SELECT count(*) FROM timeline WHERE task_id=? AND kind='accepted'",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )?
+        .into();
+    out["actions"] = db.query_row("SELECT count(*) FROM (SELECT DISTINCT t.attempt_id,coalesce(nullif(t.action_id,''),t.id)
+      FROM timeline t JOIN host.events e ON t.id=e.id AND t.seq=e.seq WHERE t.task_id=? AND t.kind='receipt'
+      AND coalesce(json_extract(e.data,'$.item.type'),'') NOT IN ('reasoning','agentMessage'))",[id],|r|r.get::<_,i64>(0))?.into();
     out["recurrences"]=db.query_row("SELECT count(*) FROM timeline t JOIN host.events c ON t.seq=c.seq WHERE t.kind='result.correction'
         AND json_extract(c.data,'$.previous') IN (SELECT id FROM timeline WHERE task_id=? AND kind='result.correction')",
         [id],|r|r.get::<_,i64>(0))?.into();
@@ -160,6 +175,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
         ("goal_id", "t.goal_id=?"),
         ("group_id", "t.group_id=?"),
         ("task_id", "t.id=?"),
+        ("member_id", "t.member_id=?"),
     ] {
         if let Some(s) = input[k].as_str() {
             predicates.push(column);
@@ -214,6 +230,20 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
         && let Some(t) = list.first()
     {
         evidence(db, t, &mut out)?;
+        if db.query_row(
+            "SELECT json_extract(body,'$.details') FROM host.approval_policy WHERE kind='monitor'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            let extra = one(
+                db,
+                "SELECT worktree,progress FROM host.tasks WHERE id=?",
+                [field(t, "id")],
+            )?;
+            for k in ["worktree", "progress"] {
+                list[0][k] = extra[k].clone();
+            }
+        }
     }
     out["tasks"] = list.into();
     Ok(clean(out))

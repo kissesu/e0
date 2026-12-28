@@ -46,7 +46,10 @@ pub fn catalog(provider: &str) -> Result<Value> {
         models.insert(0, auto);
     }
     Ok(
-        json!({"provider":provider,"models":models,"account":label,"available":native["available"]==true,"error":native["error"].as_str().map(redact)}),
+        json!({"provider":provider,"models":models,"account":label,"logged_in":account["logged_in"]==true,
+        "account_tag":account["identity"].as_str().map(|id|crate::db::sha(id)[..8].to_owned()),
+        "quota_known":(["primary","secondary"].iter().any(|key|native["limits"][*key]["usedPercent"].is_number())),
+        "available":native["available"]==true,"error":native["error"].as_str().map(redact)}),
     )
 }
 pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
@@ -72,8 +75,23 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
             AND (o.kind IN ('reminder','failure') OR (o.kind='decision' AND EXISTS(SELECT 1 FROM decisions d
             WHERE d.message_id=m.id AND d.kind IN ('proposal','question') AND d.state='pending'))) ORDER BY o.rowid",[])?))),
         "events.subscribe"=>return rt.subscribe(p),
+        "media.result"=>return s.read(|db|{
+            let result=one(db,"SELECT r.result,json_extract(e.data,'$.sha256') AS digest
+                FROM media_results r JOIN events e ON e.id=r.receipt AND e.kind='media.analyzed'
+                WHERE media_id=? AND receipt=?",params![required(p,"id")?,required(p,"receipt")?])?;
+            ensure!(sha(field(&result,"result"))==field(&result,"digest"),"分析结果与登记摘要不一致");
+            Ok(result["result"].clone())
+        }),
         "media.read"=>return s.read(|db|ingress::media(db,required(p,"id")?)),
         "models.list"=>return catalog(required(p,"provider")?),
+        "models.recheck"=>{
+            let provider=required(p,"provider")?;
+            let options=catalog(provider)?;
+            ensure!(options["logged_in"]==true,"仍未检测到订阅登录，请在官方客户端核对身份");
+            s.write(|db|crate::queue::retry::logged_in(db,provider))?;
+            rt.notify();
+            return Ok(options)
+        }
         "config.read"=>return s.write(|db|ensemble::read_config(db,root,field(p,"member_id"))),
         "artifact.open"=>{
             let a=s.read(|db|one(db,"SELECT path,hash FROM artifacts WHERE id=?",[required(p,"id")?]))?;

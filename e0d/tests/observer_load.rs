@@ -383,6 +383,8 @@ fn seed_network(s: &Store, n: usize) -> Result<Value> {
         _ => anyhow::bail!("未定义的测试规模"),
     };
     let start = Instant::now();
+    // 总群数包含预设服务群，其两名成员不接收工作目标的原始材料。
+    let n = n - 1;
     let long = "测".repeat(length / 3);
     let goal = "P-load";
     let born = now();
@@ -440,11 +442,13 @@ fn seed_network(s: &Store, n: usize) -> Result<Value> {
         (SELECT count(*) FROM groups) AS groups,(SELECT count(*) FROM members) AS members
         FROM events WHERE kind='group.message'",[]))?;
     ensure!(
-        count["groups"] == n && count["members"] == 7 * n && count["messages"] == 4 * n * copies,
+        count["groups"] == n + 1
+            && count["members"] == 7 * n + 2
+            && count["messages"] == 4 * n * copies,
         "负载夹具缺少记录"
     );
     Ok(
-        json!({"groups":n,"members":n*7,"pairs":4*n,"longMessages":n,"longBytes":count["longest"],
+        json!({"groups":n+1,"members":n*7+2,"frames":3,"pairs":4*n,"longMessages":n,"longBytes":count["longest"],
         "groupMessages":count["messages"],"humanMessages":1,"bodyBytes":count["body_bytes"],
         "databaseBytes":fs::metadata(s.root.join("e0.sqlite"))?.len(),"cursor":cursor(s)?,"prepareMs":ms(start)}),
     )

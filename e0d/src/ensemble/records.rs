@@ -92,3 +92,36 @@ pub(super) fn read(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
     a.record(db, "record.read", json!({"read_of":key,"kind":kind}))?;
     Ok(record)
 }
+
+// 图片必须在这一次尝试中随输入提交。仅有元数据或其他成员、其他回合的交付记录均无效。
+pub(super) fn image_result(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
+    let key = field(args, "media_id");
+    let text = field(args, "result").trim();
+    ensure!(
+        !text.is_empty() && text.chars().count() <= 2000,
+        "分析结果须为 1 至 2000 个字"
+    );
+    let source = db
+        .query_row(
+            "SELECT e.id FROM events e JOIN media b ON b.id=? AND b.type LIKE 'image/%'
+        JOIN tasks t ON t.id=e.task_id AND b.message_id=t.source
+        WHERE e.attempt_id=? AND e.task_id=? AND e.member_id=? AND e.kind='accepted'
+        AND EXISTS(SELECT 1 FROM json_each(e.data,'$.media_ids') WHERE value=b.id)
+        ORDER BY e.seq DESC LIMIT 1",
+            params![key, a.attempt, a.task, a.member],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .context("本次尝试没有这件原图的交付回执")?;
+    let receipt = a.record(
+        db,
+        "media.analyzed",
+        json!({"media_id":key,"delivery":source,"sha256":hash(text)}),
+    )?;
+    let saved = db.execute(
+        "INSERT OR IGNORE INTO media_results VALUES(?,?,?,?,?,?)",
+        params![receipt, key, a.attempt, a.member, now(), text],
+    )?;
+    ensure!(saved == 1, "本次尝试已经登记过这件图片的分析结果");
+    Ok(json!({"id":receipt}))
+}

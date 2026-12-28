@@ -23,18 +23,62 @@ pub(super) fn group(db: &Connection, input: &Value) -> Result<Value> {
             .context("未找到当前范围内的群")?;
         let facts = one(
             db,
-            "SELECT name,creator,workspace,mission,exit_when AS condition
+            "SELECT name,creator,workspace,mission,exit_when AS condition,temporary,created_at,rev,status,json_extract(scope,'$.network') network,json_extract(scope,'$.overage') overage,json_extract(scope,'$.board_read') board_read,json_extract(scope,'$.board_write') board_write
            FROM host.groups WHERE id=?",
             [id],
         )?;
         detail["group"] = target.clone();
+        for key in [
+            "temporary",
+            "created_at",
+            "rev",
+            "status",
+            "network",
+            "overage",
+            "board_read",
+            "board_write",
+        ] {
+            detail[key] = facts[key].clone();
+        }
+        detail["lifecycle"] = rows(
+            db,
+            "SELECT stage,steward,reason,updated_at FROM host.group_lifecycle WHERE group_id=?",
+            [id],
+        )?
+        .pop()
+        .unwrap_or_default();
+        detail["phases"]=rows(db,"SELECT id,kind,at,json_extract(data,'$.verified') verified,json_extract(data,'$.bytes') bytes,
+          json_extract(data,'$.members') members,json_extract(data,'$.tracked_processes_remaining') remaining,
+          json_extract(data,'$.directories') directories,json_extract(data,'$.tools') tools
+          FROM host.events WHERE kind IN ('group.delivered','group.retained','group.cleanup_started','group.released')
+          AND coalesce(json_extract(data,'$.group_id'),group_id)=? ORDER BY seq",[id])?.into();
+        for row in detail["phases"].as_array_mut().unwrap() {
+            for k in ["directories", "tools"] {
+                row[k] = parsed(field(row, k));
+            }
+        }
+        detail["model"] = rows(
+            db,
+            "SELECT provider,model,effort,id task_id,created_at FROM host.tasks
+            WHERE group_id=? AND model<>'' ORDER BY rowid DESC LIMIT 1",
+            [id],
+        )?
+        .pop()
+        .unwrap_or_default();
+        detail["sessions"] = rows(
+            db,
+            "SELECT s.member_id,s.goal_id,s.provider,s.compact,s.updated_at FROM host.sessions s
+            JOIN host.members m ON s.member_id=m.id WHERE m.group_id=? ORDER BY s.updated_at DESC",
+            [id],
+        )?
+        .into();
         for k in ["creator", "workspace", "mission", "condition"] {
             if !field(&facts, k).is_empty() {
                 detail[k] = redact(field(&facts, k)).into();
             }
         }
     }
-    Ok(detail)
+    Ok(clean(detail))
 }
 
 fn references(raw: &Value) -> Vec<&str> {
@@ -204,27 +248,53 @@ pub(super) fn board(db: &Connection, input: &Value) -> Result<Value> {
             );
             data[list].as_array_mut().unwrap().push(e);
         }
+        data["calls"]=rows(db,&format!("{} SELECT event_id id,event_id,at,group_id,member_id,task_id,post_id,ability_id FROM confirmed
+            WHERE post_id=?1 AND goal_id=?2 ORDER BY seq DESC",abilities::CONFIRMED),params![id,goal])?.into();
         data["post"] = post(selected, true);
         return Ok(data);
     }
-    let filter="p.goal_id=?1 AND p.id=p.root_post AND
+    let filter="p.goal_id=?1 AND (p.id=p.root_post OR ?8) AND
+      (?3 IS NULL OR p.created_at>=?3) AND (?4 IS NULL OR p.created_at<=?4)
+      AND (?5 IS NULL OR (?5='other' AND (p.type<>'work' OR p.id<>p.root_post)) OR
+         (?5='reply' AND p.id<>p.root_post) OR (p.id=p.root_post AND p.type=?5)) AND (?6 IS NULL OR EXISTS (
+        SELECT 1 FROM host.board_public b WHERE b.post_id=p.id AND b.state=?6))
+      AND (?7 IS NULL OR p.group_id=?7 OR EXISTS (
+        SELECT 1 FROM host.board_claims c WHERE c.public_task=p.public_task AND c.group_id=?7))
+      AND
       (?2 IS NULL OR instr(lower(p.id||' '||p.text||' '||p.group_id||' '||p.member_id||' '||p.refs||' '||p.public_task),lower(?2))>0
        OR EXISTS(SELECT 1 FROM host.board_posts r WHERE r.root_post=p.id AND instr(lower(r.id||' '||r.text||' '||r.refs),lower(?2))>0))";
     let term = optional(input, "query");
+    let from = input["from"].as_i64();
+    let to = input["to"].as_i64();
+    let full = input["include_replies"] == true;
+    let kind = optional(input, "post_type");
+    let status = optional(input, "board_status");
+    let group = optional(input, "group_id");
     let limit = page_size(input)?;
     let before = input["before"].as_i64();
     let total: i64 = db.query_row(
         &format!("SELECT count(*) FROM host.board_posts p WHERE {filter}"),
-        params![goal, term],
+        params![goal, term, from, to, kind, status, group, full],
         |r| r.get(0),
     )?;
     let mut list = rows(
         db,
         &format!(
-            "{POST} WHERE {filter} AND (?3 IS NULL OR p.rowid<?3)
-      ORDER BY p.rowid DESC LIMIT ?4"
+            "{POST} WHERE {filter} AND (?9 IS NULL OR p.rowid<?9)
+      ORDER BY p.rowid DESC LIMIT ?10"
         ),
-        params![goal, term, before, limit + 1],
+        params![
+            goal,
+            term,
+            from,
+            to,
+            kind,
+            status,
+            group,
+            full,
+            before,
+            limit + 1
+        ],
     )?;
     let more = list.len() > limit as usize;
     list.truncate(limit as usize);
@@ -233,5 +303,73 @@ pub(super) fn board(db: &Connection, input: &Value) -> Result<Value> {
         .into_iter()
         .map(|row| post(row, false))
         .collect::<Vec<_>>();
-    Ok(json!({"posts":posts,"next":next,"has_more":more,"total":total}))
+    let mut data = json!({"posts":posts,"next":next,"has_more":more,"total":total});
+    if full {
+        let calls = rows(
+            db,
+            &format!(
+                "{} SELECT post_id,count(*) n FROM confirmed WHERE goal_id=?1 AND post_id IS NOT NULL GROUP BY post_id",
+                abilities::CONFIRMED
+            ),
+            [goal],
+        )?;
+        for p in data["posts"].as_array_mut().unwrap() {
+            p["call_count"] = calls
+                .iter()
+                .find(|r| r["post_id"] == p["id"])
+                .map(|r| r["n"].clone())
+                .unwrap_or(json!(0));
+        }
+        data["counts"] = rows(
+            db,
+            &format!(
+                "SELECT CASE WHEN p.id=p.root_post THEN p.type ELSE 'reply' END category,count(*) n
+            FROM host.board_posts p WHERE {filter} GROUP BY 1"
+            ),
+            params![
+                goal,
+                term,
+                from,
+                to,
+                None::<String>,
+                None::<String>,
+                group,
+                full
+            ],
+        )?
+        .into();
+    }
+    Ok(data)
+}
+
+// 搜索只返回定位信息与脱敏摘要。展开帖子仍经过对应目标的查询。
+pub(super) fn lookup(db: &Connection, input: &Value) -> Result<Value> {
+    let term = required(input, "query")?;
+    let limit = page_size(input)?;
+    let before = input["before"].as_i64();
+    let from = input["from"].as_i64();
+    let to = input["to"].as_i64();
+    let mut found=rows(db,"WITH records AS (
+      SELECT t.seq,t.id,t.at,t.goal_id,t.sender source,t.recipient target,t.group_id,
+         CASE WHEN t.kind='board.posted' THEN p.id END post_id,
+         CASE WHEN t.kind='group.message' THEN coalesce(nullif(m.text,''),p.text,json_extract(e.data,'$.text')) ELSE p.text END text,
+         m.id message_id
+      FROM timeline t JOIN host.events e ON e.seq=t.seq AND e.id=t.id
+      LEFT JOIN host.group_messages m ON m.id=json_extract(e.data,'$.message_id') AND m.goal_id=t.goal_id
+      LEFT JOIN host.board_posts p ON p.id=coalesce(m.post_id,nullif(e.post_id,'')) AND p.goal_id=t.goal_id
+      WHERE t.kind IN ('board.posted','group.message') AND (?2 IS NULL OR t.seq<?2)
+        AND (?3 IS NULL OR t.at>=?3) AND (?4 IS NULL OR t.at<=?4))
+      SELECT * FROM records WHERE instr(lower(id||' '||coalesce(post_id,'')||' '||group_id||' '||
+        coalesce(message_id,'')||' '||coalesce(text,'')),lower(?1))>0 ORDER BY seq DESC LIMIT ?5",
+      params![term,before,from,to,limit+1])?;
+    let more = found.len() > limit as usize;
+    found.truncate(limit as usize);
+    for row in &mut found {
+        row["text"] = redact(field(row, "text"))
+            .chars()
+            .take(160)
+            .collect::<String>()
+            .into();
+    }
+    Ok(json!({"found":found,"has_more":more}))
 }

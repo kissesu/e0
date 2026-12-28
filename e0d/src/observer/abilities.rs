@@ -86,7 +86,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
             "active" => "接入工作",
             _ => "原例验证",
         };
-        let mut row = json!({"id":id,"name":ability["name"],"status":status,
+        let mut row = json!({"id":id,"name":ability["name"],"family":ability["family"],"status":status,
             "summary":field(&meta,"scope"),"goal_id":ability["goal_id"],"task_id":ability["task_id"],
             "events":steps,"claims":claims});
         if unknown == 0 && calls > 0 {

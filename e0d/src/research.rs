@@ -219,10 +219,34 @@ fn verified(db: &Connection, id: &str) -> Result<Value> {
     Ok(serde_json::from_str(&raw)?)
 }
 
+// 只从实际绑定该已发布版本的来源任务定位，旧报告未给出任务摘要时不猜测。
+fn sources(db: &Connection, report: &Value) -> Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    for source in report["sources"].as_array().into_iter().flatten() {
+        let Some(digest) = source["task_hash"].as_str() else {
+            continue;
+        };
+        let release = field(source, "release_id");
+        let candidates = query(
+            db,
+            "SELECT t.id AS task_id,t.goal_id FROM task_releases b JOIN tasks t ON b.task_id=t.id WHERE b.release_id=?",
+            [release],
+        )?;
+        if let Some(task) = candidates
+            .into_iter()
+            .find(|t| sha(field(t, "task_id")) == digest)
+            && !rows.contains(&task)
+        {
+            rows.push(task);
+        }
+    }
+    Ok(rows)
+}
+
 pub(crate) fn read(db: &Connection, p: &Value) -> Result<Value> {
     let studies = query(
         db,
-        "SELECT study_id AS id,name FROM research_reports ORDER BY at DESC,rowid DESC",
+        "SELECT study_id AS id,name,hash FROM research_reports ORDER BY at DESC,rowid DESC",
         [],
     )?;
     if p["links"] == true {
@@ -269,7 +293,7 @@ pub(crate) fn read(db: &Connection, p: &Value) -> Result<Value> {
     };
     Ok(
         json!({"studies":studies,"study_id":id,"experiments":report["experiments"],
-        "domains":report["domains"],"notices":crate::view::notices(db)?}),
+        "domains":report["domains"],"sources":sources(db,&report)?,"notices":crate::view::notices(db)?}),
     )
 }
 

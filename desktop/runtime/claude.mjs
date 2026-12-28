@@ -144,7 +144,7 @@ async function main(req){
     })
   }
   // 不在初始化阶段传入消息。等结果后才结束输入流，保留中断和 MCP 的反向通道。
-  let compacting=!!(req.session&&req.compact),boundary=false
+  let compacting=!!(req.session&&req.compact),boundary=false,included=false,extra=false
   const compacted=Promise.withResolvers()
   async function* input(){
     if(!await gate.promise||stopped)return
@@ -205,6 +205,8 @@ async function main(req){
     }else if(msg.type==='rate_limit_event'){
       const {status,resetsAt,rateLimitType,utilization,isUsingOverage,overageInUse,overageStatus,overageResetsAt}=msg.rate_limit_info
       const overage=isUsingOverage===true||overageInUse===true
+      extra||=overage
+      included||=isUsingOverage===false||overageInUse===false
       // 订阅和付费超额可以有不同的恢复时间。未使用超额时，不因其单独受限而停下。
       const secondary=overageStatus?{status:overageStatus,rateLimitType:'overage',resetsAt:overageResetsAt}:undefined
       frame('limits',{limits:{primary:{status,resetsAt,rateLimitType,utilization},secondary,overage}})
@@ -212,6 +214,7 @@ async function main(req){
         interrupt(new Failure('quota','Claude 订阅额度不足，等待恢复或由人类决定是否使用付费超额'))
     }else if(msg.type==='result'){
       const usage=usageOf(msg)
+      if(usage&&included&&!extra)usage.billing='subscription'
       if(usage)frame('usage',{usage})
       if(stopped)throw stopped
       check(accepted&&msg.session_id===session,'未收到所派发回合的受理回执',phase)

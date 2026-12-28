@@ -10,6 +10,7 @@ ipcRenderer.on('monitor:navigate', (_event, to: MonitorNavigate) => {
 })
 
 const monitor: MonitorAPI = {
+  context: () => ipcRenderer.invoke('monitor:context',{}),
   openResearch: (to = {}) => ipcRenderer.invoke('monitor:openResearch',to),
   researchLinks: () => ipcRenderer.invoke('monitor:researchLinks',{}),
   query: (params: MonitorQuery | { kind: 'business' }) => ipcRenderer.invoke('monitor:query', params),

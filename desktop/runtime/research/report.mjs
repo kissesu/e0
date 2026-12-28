@@ -219,5 +219,10 @@ export function summarize(lock,results) {
       text:done.length?'已核对 '+done.length+' 轮，独立完成按原始任务统计':'尚未分配任务',
       experiment_id:done.length?history.id:undefined}
   })
-  return {id:lock.id,name:lock.plan.name,lock_hash:hash(lock),experiments:[...triads,history],domains}
+  // 记录持续组真正装载过的来源任务。盲评号不能用来定位业务任务。
+  const sources=unique(rows.filter(r=>r.arm==='B').map(r=>r.spec)).map(spec=>{
+    const version=lock.versions[spec]
+    return {release_id:version.release_id,task_hash:version.source_task_hash}
+  })
+  return {id:lock.id,name:lock.plan.name,lock_hash:hash(lock),experiments:[...triads,history],domains,sources}
 }

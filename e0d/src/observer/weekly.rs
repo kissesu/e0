@@ -59,18 +59,8 @@ fn reading(provider: &str, limits: &Value, at: i64) -> Option<Reading> {
 // 以固定的标准短上下文文本单价比较各周。每百万 Token 的美元价依次为输入、缓存读取、输出。
 // https://developers.openai.com/api/docs/pricing/ 及各模型价格页，2026-12-27。
 // 仅按增量计价。缓存读取已含在 Codex 输入中，推理已含在输出中。
-fn estimate(provider: &str, model: &str, usage: &Value) -> Option<f64> {
-    let delta = &usage["delta"];
-    let tokens = delta["totalTokens"].as_u64()?;
-    if tokens == 0 {
-        return Some(0.0);
-    }
-    if provider == "claude" {
-        return usage["estimatedCostUSD"]
-            .as_f64()
-            .filter(|v| v.is_finite() && *v >= 0.);
-    }
-    let (input, cached, output) = match model {
+pub(super) fn rates(model: &str) -> Option<(f64, f64, f64)> {
+    Some(match model {
         "gpt-6.3-astra" | "gpt-6.2-astra" => (8., 0.40, 40.),
         "gpt-6.2-sol" | "gpt-6.1-sol" => (2., 0.10, 10.),
         "gpt-6.1-terra" => (1., 0.05, 5.),
@@ -81,7 +71,24 @@ fn estimate(provider: &str, model: &str, usage: &Value) -> Option<f64> {
         "gpt-5.6-terra" => (2., 0.20, 12.),
         "gpt-5.6-luna" => (0.20, 0.02, 1.20),
         _ => return None,
-    };
+    })
+}
+
+pub(super) fn estimate(provider: &str, model: &str, usage: &Value) -> Option<f64> {
+    if usage["billing"] == "subscription" {
+        return None;
+    }
+    let delta = &usage["delta"];
+    let tokens = delta["totalTokens"].as_u64()?;
+    if tokens == 0 {
+        return Some(0.0);
+    }
+    if provider == "claude" {
+        return usage["estimatedCostUSD"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.);
+    }
+    let (input, cached, output) = rates(model)?;
     let i = delta["inputTokens"].as_u64()?;
     let c = delta["cachedInputTokens"].as_u64()?;
     let o = delta["outputTokens"].as_u64()?;
@@ -91,23 +98,45 @@ fn estimate(provider: &str, model: &str, usage: &Value) -> Option<f64> {
     Some((i.checked_sub(c)? as f64 * input + c as f64 * cached + o as f64 * output) / 1_000_000.)
 }
 
+/// 订阅内回执不计价。只有应计价的回执全部齐全，合计才有金额。
+#[derive(Clone, Copy, Default)]
+pub(super) struct Spend {
+    pub(super) usd: Option<f64>,
+    included: bool,
+    billed: bool,
+}
+impl Spend {
+    pub(super) fn add(&mut self, usd: Option<f64>, subscription: bool) {
+        if subscription {
+            self.included = true;
+            return;
+        }
+        self.usd = if self.billed {
+            self.usd.zip(usd).map(|(a, b)| a + b)
+        } else {
+            usd
+        };
+        self.billed = true;
+    }
+    pub(super) fn subscription(&self) -> bool {
+        self.included && !self.billed
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Bucket {
     tokens: Option<u64>,
-    usd: Option<f64>,
+    cost: Spend,
 }
 impl Bucket {
-    fn add(&mut self, n: u64, usd: Option<f64>) {
-        self.usd = if self.tokens.is_none() {
-            usd
-        } else {
-            self.usd.zip(usd).map(|(a, b)| a + b)
-        };
+    fn add(&mut self, n: u64, e: &Entry) {
+        self.cost.add(e.usd, e.subscription);
         self.tokens = Some(self.tokens.unwrap_or_default().saturating_add(n));
     }
 }
 
 struct Entry {
+    subscription: bool,
     usd: Option<f64>,
     at: i64,
     reading: Option<Reading>,
@@ -132,7 +161,7 @@ fn period(entries: &[Entry], reset: Option<i64>, now: i64) -> Value {
         }
         suspect |= e.overage;
         if let Some(n) = e.tokens {
-            total.add(n, e.usd);
+            total.add(n, e);
             if n > 0 {
                 cache = cache.zip(e.cached).map(|(a, b)| a + b);
             }
@@ -158,7 +187,7 @@ fn period(entries: &[Entry], reset: Option<i64>, now: i64) -> Value {
         .filter(|n| !suspect && *n >= 2.0 && covered > 0)
         .map(|n| covered as f64 / n);
     json!({
-        "usd":total.usd,
+        "usd":total.cost.usd,"subscription":total.cost.subscription(),
         "start":start,"reset":reset,"sample_at":latest.map(|(_,t)|t),"used":used,
         "samples":samples,"points":points,"tokens":total.tokens,"cached":total.tokens.and(cache),
         "per_point":rate,"capacity":rate.map(|r| r*100.0),
@@ -197,17 +226,17 @@ fn series(entries: &[Entry], now: i64) -> Series {
         let age = today.signed_duration_since(at.date_naive()).num_days();
         last = Some(entry.at);
         if age >= 30 {
-            older.entry(at.date_naive()).or_default().add(n, entry.usd);
+            older.entry(at.date_naive()).or_default().add(n, entry);
         }
         if !(0..30).contains(&age) {
             continue;
         }
         let day = &mut days[29 - age as usize];
-        day.add(n, entry.usd);
+        day.add(n, entry);
         let ago = now / 60000 - entry.at / 60000;
         if (0..60).contains(&ago) {
             let minute = &mut minutes[59 - ago as usize];
-            minute.add(n, entry.usd);
+            minute.add(n, entry);
         }
     }
     Series {
@@ -241,13 +270,15 @@ fn report(entries: &[Entry], now: i64) -> Value {
     } = series(entries, now);
     let earlier: Vec<_> = older
         .into_iter()
-        .map(|(day, b)| json!({"date":day.to_string(),"tokens":b.tokens,"usd":b.usd}))
+        .map(|(day, b)| json!({"date":day.to_string(),"tokens":b.tokens,"usd":b.cost.usd,"subscription":b.cost.subscription()}))
         .collect();
     json!({"earlier":earlier,"current":period(entries,current,now),"history":history,
         "daily":daily.iter().map(|b|b.tokens).collect::<Vec<_>>(),
         "minutes":minutes.iter().map(|b|b.tokens).collect::<Vec<_>>(),
-        "daily_usd":daily.iter().map(|b|b.usd).collect::<Vec<_>>(),
-        "minutes_usd":minutes.iter().map(|b|b.usd).collect::<Vec<_>>(),"last_at":last_at})
+        "daily_subscription":daily.iter().map(|b|b.cost.subscription()).collect::<Vec<_>>(),
+        "minutes_subscription":minutes.iter().map(|b|b.cost.subscription()).collect::<Vec<_>>(),
+        "daily_usd":daily.iter().map(|b|b.cost.usd).collect::<Vec<_>>(),
+        "minutes_usd":minutes.iter().map(|b|b.cost.usd).collect::<Vec<_>>(),"last_at":last_at})
 }
 
 pub(super) fn read(db: &Connection, now: i64) -> Result<Value> {
@@ -269,6 +300,7 @@ pub(super) fn read(db: &Connection, now: i64) -> Result<Value> {
         let limits = &data["limits"];
         let delta = &data["usage"]["delta"];
         let entry = Entry {
+            subscription: data["usage"]["billing"] == "subscription",
             usd: estimate(&provider, row.get_ref(5)?.as_str()?, &data["usage"]),
             at,
             reading: reading(&provider, limits, at),
@@ -301,6 +333,7 @@ mod tests {
 
     fn sample(at: i64, reset: i64, used: f64) -> Entry {
         Entry {
+            subscription: false,
             at,
             usd: None,
             reading: Some(Reading { reset, used }),
@@ -311,6 +344,7 @@ mod tests {
     }
     fn usage(at: i64, n: u64) -> Entry {
         Entry {
+            subscription: false,
             at,
             usd: Some(n as f64 / 100.),
             reading: None,
@@ -342,7 +376,7 @@ mod tests {
             last_at: last,
             ..
         } = series(&entries, now);
-        assert!((days[29].usd.unwrap() - 0.15).abs() < 1e-10);
+        assert!((days[29].cost.usd.unwrap() - 0.15).abs() < 1e-10);
         let days: Vec<_> = days.iter().map(|b| b.tokens).collect();
         let minutes: Vec<_> = minutes.iter().map(|b| b.tokens).collect();
         assert_eq!(days[27..], [None, Some(19), Some(15)]);
@@ -435,6 +469,29 @@ mod tests {
         entries[2].usd = None;
         let result = report(&entries, NOW);
         assert!(result["minutes_usd"][59].is_null());
+    }
+
+    #[test]
+    fn subscription_preserves_usage_without_pricing_missing_samples() {
+        let raw =
+            json!({"billing":"subscription","delta":{"totalTokens":40},"estimatedCostUSD":5.25});
+        assert!(estimate("claude", "default", &raw).is_none());
+        let mut sub = usage(NOW, 40);
+        sub.subscription = true;
+        let single = report(std::slice::from_ref(&sub), NOW);
+        assert_eq!(single["daily_subscription"][29], true);
+        assert_eq!(single["minutes_subscription"][59], true);
+        assert_eq!(single["current"]["subscription"], true);
+        assert!(single["current"]["usd"].is_null());
+        let mut entries = [sub, usage(NOW, 25)];
+        let mixed = report(&entries, NOW);
+        assert_eq!(mixed["current"]["tokens"], 65);
+        assert_eq!(mixed["daily_usd"][29], 0.25);
+        assert_eq!(mixed["current"]["subscription"], false);
+        entries[1].usd = None;
+        let incomplete = report(&entries, NOW);
+        assert!(incomplete["current"]["usd"].is_null());
+        assert_eq!(incomplete["daily_subscription"][29], false);
     }
 
     #[test]

@@ -985,3 +985,44 @@ fn capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_
     assert!(lab.start(&next)?.contains(text));
     Ok(())
 }
+
+#[test]
+fn image_findings_must_match_the_members_delivered_picture() -> Result<()> {
+    let lab = Lab::new()?;
+    let (task, job) = lab.task("逐张分析图片")?;
+    lab.store.write(|db|{
+        db.execute("UPDATE jobs SET attempt_id='A-current' WHERE id=?",[&job])?;
+        for (item,mime) in [("pic","image/png"),("sound","audio/wav"),("metadata","image/png")]{
+            db.execute("INSERT INTO media(id,name,type,size,hash,data,message_id,created_at) SELECT ?,?,?,1,'a',x'00',source,? FROM tasks WHERE id=?",params![item,item,mime,now(),task])?;
+        }
+        for (attempt,member) in [("A-prior","co-1"),("A-current","re-1")] {
+            event(db,"accepted",&task,member,json!({"attempt_id":attempt,"media_ids":["pic"]}))?;
+        }
+        Ok(())
+    })?;
+    let record = |call: &str, item: &str| {
+        lab.invoke(
+            &job,
+            call,
+            "e0_media_analysis",
+            json!({"media_id":item,"result":"只在正文里出现的观察"}),
+        )
+    };
+    assert!(record("old", "pic").is_err());
+    lab.store.write(|db|{
+        event(db,"accepted",&task,"co-1",json!({"attempt_id":"A-current","media_ids":["pic","sound"],"metadata_ids":["metadata"]}))?;
+        Ok(())
+    })?;
+    assert!(record("audio", "sound").is_err());
+    assert!(record("preview", "metadata").is_err());
+    let ok = record("answer", "pic")?;
+    assert_eq!(record("answer", "pic")?, ok);
+    assert!(record("repeat", "pic").is_err());
+    lab.store.read(|db|{
+        let row=one(db,"SELECT e.data,r.member_id,r.result FROM media_results r JOIN events e ON r.receipt=e.id WHERE r.receipt=?",[field(&ok,"id")])?;
+        assert_eq!(row["member_id"],"co-1");
+        assert_eq!(row["result"],"只在正文里出现的观察");
+        assert!(!field(&row,"data").contains("只在正文"));
+        Ok(())
+    })
+}

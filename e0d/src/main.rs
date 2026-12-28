@@ -23,6 +23,10 @@ fn execute() -> Result<()> {
     ensure!(root.is_absolute(), "数据目录必须是绝对路径");
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
     match cmd {
+        "login" => {
+            ensure!(args.len() == 2, "请指定一个本机客户端");
+            e0d::native::login(&args[1])
+        }
         "study" => {
             ensure!(param("--data").is_some(), "请显式指定本次研究的数据目录");
             let mode = args.get(1).context("缺少研究操作")?;

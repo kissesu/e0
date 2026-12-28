@@ -333,6 +333,9 @@ pub(super) fn sensitive(path: &str) -> bool {
         "e0d/src/ensemble/board/access",
         "e0d/src/ensemble/verification",
         "e0d/src/ensemble/catalog",
+        "e0d/src/view/",
+        "desktop/src/renderer/profile",
+        "desktop/src/renderer/members",
         "desktop/src/renderer/monitor",
         "desktop/src/renderer/chat",
         "desktop/src/renderer/versions",
@@ -364,7 +367,19 @@ pub(super) fn sensitive(path: &str) -> bool {
                 | "e0d/src/view.rs"
                 | "e0d/src/goals.rs"
                 | "e0d/src/problems.rs"
+                // 由原来的成员、目标、版本与观测入口拆出。按原职责继续核对。
                 | "desktop/src/renderer/main.tsx"
+                | "desktop/src/renderer/config.tsx"
+                | "desktop/src/renderer/model.tsx"
+                | "desktop/src/renderer/work.tsx"
+                | "desktop/src/renderer/improvement.tsx"
+                | "desktop/src/renderer/activity.tsx"
+                | "desktop/src/renderer/far.tsx"
+                | "desktop/src/renderer/observe-search.tsx"
+                | "desktop/src/renderer/net-parts.tsx"
+                | "desktop/src/renderer/resources.tsx"
+                | "desktop/src/renderer/meter.tsx"
+                | "desktop/src/renderer/story.tsx"
         )
         || path.ends_with(".sql")
 }

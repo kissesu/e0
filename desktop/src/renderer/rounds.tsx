@@ -46,7 +46,7 @@ function Key({ group, point = false }: { group: Group; point?: boolean }) {
   return <svg width={point ? 22 : 18} height="10" viewBox="0 0 22 10">
     <line x1="1" x2="21" y1="5" y2="5" stroke={colors[group]} strokeWidth="2"
       strokeDasharray={group === 'fixed' ? '4 3' : undefined}/>
-    {point && <circle cx="11" cy="5" r="3.5" fill={colors[group]} stroke="#fff" strokeWidth="1.5"/>}
+    {point && <rect x="7.5" y="1.5" width="7" height="7" rx="2" fill={colors[group]} stroke="#fff" strokeWidth="1.5"/>}
   </svg>
 }
 
@@ -108,9 +108,12 @@ function Trend({ metric, rows, step }: { metric: Metric; rows: ResearchRound[]; 
           {(['fixed','continuous'] as Group[]).map(key => <g key={key} data-series={key}>
             <path d={line(points[key])} fill="none" stroke={colors[key]} strokeWidth="2"
               strokeDasharray={key === 'fixed' ? '5 4' : undefined} strokeLinejoin="round"/>
-            {points[key].map((v,i) => v == null ? null : <circle key={i} cx={X(i)} cy={Y(v)}
-              r={key === 'fixed' && points.continuous[i] === v ? 6.5 : 4}
-              fill={colors[key]} stroke="#fff" strokeWidth="2"/>)}
+            {points[key].map((v,i) => {
+              if(v==null)return null
+              const size=key==='fixed'&&points.continuous[i]===v?13:8
+              return <rect key={i} className="point" x={X(i)-size/2} y={Y(v)-size/2} width={size} height={size}
+                rx="2" fill={colors[key]} stroke="#fff" strokeWidth="2"/>
+            })}
             {lastY[key] != null && <text x={X(last)+9} y={lastY[key]+4} fontSize="11.5" fontWeight="600"
               fill={key === 'fixed' ? '#4f5e76' : '#17253a'}>{format(metric, points[key][last])}
               <tspan fontWeight="400" fill="#4f5e76" dx="4">{names[key]}</tspan>

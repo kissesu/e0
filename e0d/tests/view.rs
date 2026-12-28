@@ -207,7 +207,7 @@ fn distinguish_claim_progress_and_receipts_without_leaking_model_context() -> Re
 }
 
 #[test]
-fn goalion_filters_cards_notices_and_revoked_followups() -> Result<()> {
+fn snapshot_filters_cards_notices_and_revoked_followups() -> Result<()> {
     let (_tmp, s) = setup()?;
     let (goal,decision,follow_id)=s.write(|db|{
         let accepted=ingress::send(db,&json!({"text":"建立工作","request_id":"records"}))?;
@@ -339,7 +339,7 @@ fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
 }
 
 #[test]
-fn artifact_history_is_scoped_and_only_requested_native_evidence_is_goaled() -> Result<()> {
+fn artifact_history_is_scoped_and_only_requested_native_evidence_is_shown() -> Result<()> {
     let (_tmp, store) = setup()?;
     let (message, correction, result, output_hash) = store.write(|db| {
         let sent = ingress::send(db, &json!({"text":"按原条件验收","request_id":"origin"}))?;
@@ -444,5 +444,49 @@ fn artifact_history_is_scoped_and_only_requested_native_evidence_is_goaled() -> 
     );
     assert!(!old.to_string().contains("修复声明"));
     assert!(inspect(&store, json!({"artifact_id":"missing"})).is_err());
+    Ok(())
+}
+
+#[test]
+fn only_targeted_corrections_mark_a_reply_and_keep_the_original() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let (task,first,other)=s.write(|db| {
+        let accepted=ingress::send(db,&json!({"text":"对账","request_id":"check"}))?;
+        let task=field(&accepted,"task_id");
+        let first=message(db,task,"co-1","answer","两份材料一致",json!({}))?;
+        let other=message(db,task,"co-1","answer","序号已经核对",json!({}))?;
+        db.execute("UPDATE tasks SET state='done' WHERE id=?",[task])?;
+        ingress::send(db,&json!({"text":"纠正：另一个问题","request_id":"ordinary","reply_to":other,"task_id":task}))?;
+        Ok((task.to_owned(),first,other))
+    })?;
+    let id=s.write(|db|{
+        let reply=ingress::send(db,&json!({"text":"第二页日期不一致","intent":"team_error","reply_to":first,"task_id":task,"request_id":"correction"}))?;
+        Ok(reply["message_id"].clone())
+    })?;
+    let after = inspect(&s, json!({}))?;
+    let find = |key: &Value| {
+        after["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == *key)
+            .unwrap()
+    };
+    let old = find(&json!(first));
+    assert_eq!(old["text"], "两份材料一致");
+    assert_eq!(old["overturned_by"], id);
+    assert_eq!(find(&id)["intent"], "team_error");
+    assert_eq!(find(&json!(other))["overturned_by"], Value::Null);
+    s.read(|db| {
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM problem_signals WHERE code='human_correction'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        Ok(())
+    })?;
     Ok(())
 }

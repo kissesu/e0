@@ -5,6 +5,13 @@ const {randomUUID,createHash}=require('node:crypto')
 const {join}=require('node:path')
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
+if(process.argv[2]==='auth'){
+  assert.deepEqual(process.argv.slice(2),['auth','login','--claudeai'])
+  assert.equal(process.env.ANTHROPIC_API_KEY,undefined)
+  assert.ok(process.env.E0_CLAUDE_LOG)
+  fs.unlinkSync(process.env.E0_CLAUDE_LOG+'.expired')
+  process.exit(0)
+}
 const send=value=>process.stdout.write(JSON.stringify(value)+'\n')
 const emit=(kind,fields={})=>send({kind,...fields})
 const identity=createHash('sha256').update(process.env.E0_CLAUDE_USER||'离线用户').digest('hex')
@@ -35,7 +42,11 @@ createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(process.env.ANTHROPIC_API_KEY,undefined)
   assert(!p.cli)
   switch(p.op) {
-    case 'catalog':return emit('catalog',{available:true,account:{logged_in:true,plan:'测试订阅',identity},models})
+    case 'catalog':
+      if(process.env.E0_CLAUDE_LOG&&fs.existsSync(process.env.E0_CLAUDE_LOG+'.expired')){
+        return emit('catalog',{available:true,account:{logged_in:false},models:[]})
+      }
+      return emit('catalog',{available:true,account:{logged_in:true,plan:'测试订阅',identity},models})
     case 'delete':{
       const file=sessionFile(p.home,p.session)
       if(fs.existsSync(file))fs.unlinkSync(file)

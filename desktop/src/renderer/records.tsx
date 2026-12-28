@@ -1,31 +1,28 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import type { Artifact, ArtifactEntry, Follow, View } from '../api'
-import {
-  ActionButton, Dialog, Empty, explain, Feedback, Heading, Id, locate, memberName,
-  newest, Panel, stamp, useSubmit, useWorkspace,
-} from './common'
+import { ActionButton, explain, Feedback, Id, locate, memberName, newest, pending, stamp, useSubmit, useWorkspace, when } from './common'
 import { Chip, Icon, type IconName } from './icons'
+import { color, Grow, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle } from './kit'
+import { Palette, type Destination } from './palette'
+import { Story,type Step } from './story'
+import { changeName } from './activity'
+import { groupLook,roleIcon } from './canvas'
+import { kinds } from './approvals'
+import { problemName } from './improvement'
 
-const labels = { reminder: '到期提醒', failure: '确认失败', decision: '待人类决定' }
-
-export function Notices({ close }: { close: () => void }) {
-  const { view, chat } = useWorkspace()
-  return <Dialog title="通知" icon="bell" className="picker" onClose={close}>
-    <div className="result-list">
-      {newest(view.notices).map(note =>
-        <button key={note.message_id} className="result-row" onClick={() =>
-          chat({ goal_id: note.goal_id, message_id: note.message_id })}>
-          <Chip state={labels[note.kind]} small/>
-          <span className="ellipsis">{note.text}</span>
-          <time>{stamp(note.created_at)}</time>
-        </button>)}
-      {!view.notices.length && <Empty>暂无通知</Empty>}
-    </div>
-  </Dialog>
+const labels = { reminder:'到期提醒',failure:'确认失败',decision:'待人类决定' }
+export function Notices({close}:{close:()=>void}) {
+  const {view,chat}=useWorkspace()
+  return <Sheet title="通知" size="mid" close={close}><SheetBrand/><h1>通知</h1>
+    <List rows={newest(view.notices)} filter={n=>labels[n.kind]} empty="暂无通知" render={n=>
+      <Row key={n.message_id} icon={n.kind==='failure'?'warn':'inbox'} wrap label={n.text} sub={labels[n.kind]+' · '+stamp(n.created_at)}
+        onClick={()=>chat({goal_id:n.goal_id,message_id:n.message_id})}/>}/>
+    <div className="sact"><button className="secondary" onClick={close}>关闭</button></div>
+  </Sheet>
 }
 
-export function Search({ local, close }: { local: boolean; close: () => void }) {
-  const { view, chat, go } = useWorkspace()
+export function Search({local,close}:{local:boolean;close:()=>void}) {
+  const {view,chat,go,open,profile,refresh,report}=useWorkspace()
   const [query, setQuery] = useState('')
   const [remote, setRemote] = useState<View>()
   const [error, setError] = useState('')
@@ -51,80 +48,79 @@ export function Search({ local, close }: { local: boolean; close: () => void }) 
     }, 160)
     return () => { live = false; clearTimeout(timer) }
   }, [term, local, view.goal_id])
-  const match = (s: string) => s.toLowerCase().includes(term)
-  const rows: { label: string; id: string; key: string; text: string; fn: () => void }[] = []
-  function add(label: string, id: string, text: string, fn: () => void) {
-    if (match(text) || match(id)) rows.push({ label, id, text, fn, key: label + '_' + id })
+  const rows:Destination[]=[]
+  const request=useSubmit()
+  const [key,reset]=useState(()=>crypto.randomUUID())
+  const goalName=(id:string)=>view.goals.find(g=>g.id===id)?.name||'总对话'
+  if(!local) {
+    const object=(title:string,id:string,icon:IconName,run:()=>void,hint?:string,keywords?:string,c?:string)=>
+      rows.push({section:'对象',title,id,icon,hint,keywords,c,run})
+    object('核心群','core','spark',()=>go('members'),'成员、配置、跟进')
+    for(const g of view.goals)object(g.name,g.id,g.id==='e0-self'?'refresh':'frame',()=>go('goal',g.id),g.status,g.goal)
+    view.collaboration?.groups.forEach((g,i)=>{
+      const [icon,c]=groupLook(g,i)
+      object(g.name,g.id,icon,()=>go('group',g.goal_id,g.id),g.kind==='service'?'服务群':goalName(g.goal_id),g.mission,c)
+    })
+    for(const m of view.members)object(memberName(view.members,m.id),m.id,roleIcon[m.role],()=>go('member',undefined,m.id),'核心群')
+    for(const t of [...view.tasks,...(view.collaboration?.assignments??[])])object(t.title,t.id,'route',()=>go('task',t.goal_id,t.id),goalName(t.goal_id),t.progress)
+    for(const a of view.artifacts)object(a.name,a.id,'doc',()=>go('artifacts',a.goal_id,a.id),a.status,a.hash)
+    for(const d of view.decisions)object(d.title,d.id,'flag',()=>chat(locate(d)),d.status,d.text)
+    for(const f of view.follows)object(f.text,f.id,f.kind==='watch'?'eye':'clock',()=>go('follows',f.goal_id,f.id),f.status)
+    for(const p of view.approval?.pending??[])object(p.reason,p.id,'finger',()=>open('review',p.id),kinds[p.kind])
+    for(const p of view.improvement?.problems??[])object(problemName(p.code),p.id,'signal',()=>go('issue','e0-self',p.id),p.reproduce,p.code)
+    const visit=(title:string,icon:IconName,run:()=>void,hint?:string,external=false)=>rows.push({section:'前往',title,icon,run,hint,external})
+    visit('此刻','pulse',()=>go('now',''))
+    visit('全部目标','frame',()=>go('goals'))
+    visit('开始一件事','plus',()=>open('newGoal'))
+    visit('个人','user',()=>go('personal'),profile.name+' · 签名密钥、后台')
+    visit('规范与配置','doc',()=>open('config'),'GROUP.md · AGENT.md')
+    visit('宿主、模型与思考深度','cpu',()=>open('model'),'核心群')
+    visit('目标与授权','lock',()=>go('grant'),goalName(view.goal_id))
+    visit('跟进与记忆','clock',()=>go('follows'),'提醒、持续关注、偏好')
+    visit('定期体检','scan',()=>go('health'))
+    visit('用量与花费','gauge',()=>open('usage'))
+    visit('决策记录','flag',()=>go('decisions'))
+    visit('交付成果','box',()=>go('artifacts'))
+    visit('问题信号','signal',()=>go('signals'))
+    visit('通知','inbox',()=>open('notices'))
+    visit('版本与换版','layers',()=>window.e0.openMonitor({page:'versions'}).catch(report),'观测区',true)
+    visit('协作网络','net',()=>window.e0.openMonitor({}).catch(report),'观测区',true)
+    visit('能力','hex',()=>window.e0.openMonitor({page:'abilities'}).catch(report),'观测区',true)
+    visit('消息板','board',()=>window.e0.openMonitor({page:'board'}).catch(report),'观测区',true)
+    visit('研究','flask',()=>window.e0.openResearch({}).catch(report),'实验与对照',true)
+    for(const v of view.collaboration?.changes??[])rows.push({section:'变更',external:true,title:changeName(v.kind),id:v.id,
+      icon:'note',keywords:v.kind,hint:[goalName(v.goal_id),v.member_id,when(v.at)].filter(Boolean).join(' · '),
+      run:()=>window.e0.openMonitor({event_id:v.id}).catch(report)})
   }
-  if (term && !local) {
-    for (const p of view.goals) add('目标', p.id, p.name + ' · ' + p.goal, () => go('goal', p.id))
-    for (const m of view.members) add('成员', m.id, memberName(view.members, m.id), () => go('members', view.goal_id, m.id))
-    for (const t of view.tasks) add('任务', t.id, t.title, () => chat(locate(t)))
-    for (const a of view.artifacts) add('成果', a.id, a.name, () => go('artifacts', a.goal_id, a.id))
-    for (const d of view.decisions) add(d.kind === 'idea' ? '新想法' : '决定', d.id, d.title,
-      () => chat(locate(d)))
-    for (const f of view.follows) add('跟进', f.id, f.text, () => go('follows', f.goal_id, f.id))
+  for(const m of (remote??view).messages.toReversed()) {
+    if(local&&m.goal_id!==view.goal_id)continue
+    const text=[m.text,...m.media?.map(f=>f.name)??[],...m.references?.length?m.references:[m.reference],...m.receipts??[]].filter(Boolean).join(' · ')
+    rows.push({section:'对话',title:text||m.id,id:m.id,icon:'chat',hint:goalName(m.goal_id)+' · '+
+      (m.author==='human'?profile.name:m.author==='host'?'宿主':memberName(view.members,m.member_id)||'核心群'),
+      run:()=>chat({goal_id:m.goal_id,message_id:m.id})})
   }
-  if (term) {
-    for (const m of (remote ?? view).messages.toReversed()) {
-      if (local && m.goal_id !== view.goal_id) continue
-      const names = m.media?.map(file => file.name) ?? []
-      add('消息', m.id, [m.text, ...names, ...m.references?.length ? m.references : [m.reference],
-        ...m.receipts ?? []].filter(Boolean).join(' · '),
-        () => chat({ goal_id: m.goal_id, message_id: m.id }))
-    }
-  }
-  return <Dialog title={local ? '搜索对话' : '搜索对象、ID 或消息'} icon="search" className="picker" onClose={close}>
-    <input className="input" aria-label="搜索内容" data-focus type="search"
-      value={query} onChange={e => setQuery(e.target.value)}/>
-    <div className="result-list">
-      {rows.map(row =>
-        <button className="result-row" key={row.key} onClick={row.fn}>
-          <span className="kind">{row.label}</span>{row.label !== '消息' && <Id>{row.id}</Id>}
-          <span className="ellipsis">{row.text}</span><Icon name="right" size={14}/>
-        </button>)}
-      {remote && !rows.length && <Empty>没有匹配的记录</Empty>}
-      {remote?.has_more && <ActionButton className="cv-fold" action={earlier}>
-        <Icon name="up" size={13}/>查看更早的消息
-      </ActionButton>}
-    </div>
-    <Feedback error={error}/>
-  </Dialog>
+  return <Palette rows={rows} query={query} search={s=>{setQuery(s);reset(crypto.randomUUID());request.setError('')}} close={close}
+    placeholder={local?'搜索对话':'搜索或前往'} error={error||request.error} more={remote?.has_more&&
+      <ActionButton className="more2" action={earlier}>查看更早的消息</ActionButton>}
+    empty={term&&!remote?<div className="hint">正在查找对话</div>:<div className="hint">没有匹配的记录
+      {term&&<button className="btn" disabled={request.busy} onClick={()=>request.run(async()=>{
+        const goal_id=local?view.goal_id:''
+        const sent=await window.e0.send({request_id:key,goal_id,text:query,media:[]})
+        chat({goal_id,message_id:sent.message_id});refresh().catch(report)
+      })}>把这句话发给核心群</button>}</div>}/>
 }
 
-export function Decisions() {
-  const { view, chat } = useWorkspace()
-  const records = newest(view.decisions.filter(d => d.goal_id === view.goal_id && d.kind !== 'idea'))
+export function Decisions(){
+  const {view,chat}=useWorkspace()
+  const rows=newest(view.decisions.filter(d=>d.kind!=='idea'))
   return <>
-    <Heading title="决策记录"/>
-    <div className="page-scroll">
-      <div className="table-scroll">
-        <table className="tbl box-t records">
-          <thead><tr><th>提议与问题</th><th>状态</th><th>时间</th><th/></tr></thead>
-          <tbody>{records.map(d => <tr key={d.id}>
-            <td>
-              <div className="caption"><Id>{d.id}</Id><b>{d.title}</b></div>
-              {d.answer && <p>{d.answer}</p>}
-            </td>
-            <td><Chip state={d.status}/></td><td><time>{stamp(d.created_at)}</time></td>
-            <td className="r"><button className="lnk" onClick={() =>
-              chat(locate(d))}>
-              在沟通中查看<Icon name="right" size={12}/></button></td>
-          </tr>)}
-          {!records.length && <tr><td colSpan={4}><Empty>暂无决策记录</Empty></td></tr>}
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <Head icon="flag" title="决策记录" sub={rows.filter(d=>pending(d.status)).length+' 项待决定'}/>
+    <Section title="提议与问题" count={rows.length}>
+      <List rows={rows} always size={8} filter={d=>d.status} placeholder="查找问题、依据或回答" render={d=>
+        <Row key={d.id} label={d.title} wrap sub={[d.text,d.answer,stamp(d.created_at)].filter(Boolean).join(' · ')}
+          badge={<Chip state={d.status}/>} onClick={()=>chat(locate(d))}/>}/>
+    </Section>
   </>
-}
-
-function useFocusItem() {
-  const { route } = useWorkspace()
-  useEffect(() => {
-    if (route.item) document.getElementById('item-' + route.item)?.scrollIntoView({ block: 'center' })
-  }, [route])
-  return route.item
 }
 
 const entries = {
@@ -167,7 +163,7 @@ function Evidence({ entry: e }: { entry: ArtifactEntry }) {
       {!!e.rev && <span>任务第 {e.rev} 版</span>}
       {e.trigger && e.trigger_goal_id != null &&
         <button className="lnk" onClick={() => chat({ goal_id: e.trigger_goal_id!, message_id: e.trigger })}>
-          在沟通中查看<Icon name="right" size={12}/>
+          在对话中查看<Icon name="right" size={12}/>
         </button>}
     </div>
     {fields.map(([key, value]) => value && <div key={key} className="artifact-field">
@@ -189,7 +185,7 @@ function Evidence({ entry: e }: { entry: ArtifactEntry }) {
 function ArtifactDetails({ artifact: a, select }: {
   artifact: Artifact; select: (id?: string) => void
 }) {
-  const { view, chat } = useWorkspace()
+  const { view, chat,go,report } = useWorkspace()
   const [trace, setTrace] = useState<ArtifactEntry[]>()
   const [error, setError] = useState('')
   const open = useSubmit()
@@ -206,131 +202,102 @@ function ArtifactDetails({ artifact: a, select }: {
     }).catch(err => { if (live) setError(explain(err)) })
     return () => { live = false }
   }, [a.id, a.goal_id, a.status, a.evidence, view.dataset, task?.updated_at])
-  return <Dialog title={a.name} icon="box" className="artifact-details" onClose={() => select()}>
-    <div className="artifact-line">
-      <Id>{a.id}</Id><Chip state={a.status} small/>
-      {a.member_id && <span>{memberName(view.members, a.member_id)}</span>}
-      {task?.message_id && <button className="lnk" onClick={() => chat(locate(task))}>查看原消息</button>}
-      {a.file && <button className="lnk" disabled={open.busy} onClick={() => open.run(() => window.e0.openArtifact(a.id))}>
-        打开原件<Icon name="ext" size={12}/></button>}
+  const goal=view.goals.find(g=>g.id===a.goal_id)
+  const review=trace?.findLast(e=>e.kind==='verification.submitted'&&!e.stale)
+  const attempt=trace?.find(e=>e.attempt_id)
+  const steps:Step[]=[]
+  if(goal)steps.push({icon:'target',label:'目标版本',text:attempt?.goal_rev?'v'+attempt.goal_rev+' · '+goal.name:goal.name,
+    onClick:()=>go('goal',a.goal_id)})
+  if(a.task_id)steps.push({icon:'route',c:color.teal,label:'任务',text:task?.title||a.task_id,onClick:()=>go('task',a.goal_id,a.task_id)})
+  if(attempt)steps.push({icon:'loop',c:color.teal,label:'尝试',text:attempt.attempt_id,onClick:()=>window.e0.openMonitor({event_id:attempt.id}).catch(report)})
+  const receipts=trace?.flatMap(e=>e.receipts??[])
+  if(receipts?.length)steps.push({icon:'pulse',c:'#5f84c4',label:'动作回执',text:receipts.length+' 条 · '+receipts[0].id,
+    onClick:()=>window.e0.openMonitor({event_id:receipts[0].id}).catch(report)})
+  steps.push({icon:'doc',c:color.green,label:'成果版本',text:a.name+' · '+a.status})
+  if(review)steps.push({icon:'verify',c:color.orange,label:'验证结果',text:review.observed||review.evidence||'未上报',
+    onClick:()=>window.e0.openMonitor({event_id:review.id}).catch(report)})
+  return <>
+    <Head title={a.name} icon="doc" c={color.green} sub={<>{goal&&<button className="lk" onClick={()=>go('goal',a.goal_id)}>{goal.name}</button>}
+      {a.member_id&&' · '+memberName(view.members,a.member_id)} · {stamp(a.created_at)}</>}/>
+    <Section title="版本">
+      <Row icon="doc" label={a.name} sub={a.id} badge={<Chip state={a.status}/>}/>
+      {prior&&<Row label={'上一版 · '+prior.name} sub={prior.id} badge={<Chip state={prior.status}/>} onClick={()=>select(prior.id)}/>}
+      {next.map(item=><Row key={item.id} label={'下一版 · '+item.name} sub={item.id} badge={<Chip state={item.status}/>} onClick={()=>select(item.id)}/>)}
+      {a.hash&&<p className="hint mono" title={a.hash}>摘要 {a.hash}</p>}
+    </Section>
+    <Section title="复核依据">
+      {review?<div className="kv">{[['方法',review.method],['预期',review.expected],['实测',review.observed],['缺口',review.gaps]].map(([k,v])=>
+        <Fragment key={k}><span>{k}</span><span>{v||'未上报'}</span></Fragment>)}</div>:<p className="quote">{a.evidence||(trace?'暂无核对记录':'正在读取')}</p>}
+      <Feedback error={error}/>
+    </Section>
+    <Section title="证据链" id="s-chain"><Story steps={steps}/></Section>
+    <div className="acts">
+      {a.file&&<button className="btn" disabled={open.busy} onClick={()=>open.run(()=>window.e0.openArtifact(a.id))}>打开原件</button>}
+      <button className="ghost vis" onClick={()=>chat({goal_id:a.goal_id,references:[a.id]})}>在对话里提</button>
+      {a.message_id&&a.message_id!==task?.message_id&&<button className="ghost vis" onClick={()=>chat(locate(a))}>查看交付消息</button>}
+      {task?.message_id&&<button className="ghost vis" onClick={()=>chat(locate(task))}>查看原消息</button>}
+      <button className="ghost vis" onClick={()=>window.e0.openMonitor({goal_id:a.goal_id,task_id:a.task_id}).catch(report)}>追证据 <Icon name="ext" size={12}/></button>
     </div>
     <Feedback error={open.error}/>
-    {a.hash && <div className="artifact-hash mono"><Icon name="hash" size={12}/>{a.hash}</div>}
-    {(prior || !!next.length) && <div className="artifact-line">
-      {prior && <button className="lnk" onClick={() => select(prior.id)}>上一版 <Id>{prior.id}</Id></button>}
-      {next.map(item => <button key={item.id} className="lnk" onClick={() => select(item.id)}>
-        下一版 <Id>{item.id}</Id>
-      </button>)}
-    </div>}
-    {trace?.map(entry => <Evidence key={entry.id} entry={entry}/>)}
-    {trace && !trace.length && (a.evidence ? <p>{a.evidence}</p> : <Empty>暂无核对记录</Empty>)}
-    <Feedback error={error}/>
-  </Dialog>
-}
-
-export function Artifacts() {
-  const { view, chat } = useWorkspace()
-  const records = newest(view.artifacts.filter(a => a.goal_id === view.goal_id))
-  const selected = useFocusItem()
-  const [detail, setDetail] = useState<string>()
-  const artifact = records.find(a => a.id === detail)
-  return <>
-    <Heading title="交付成果"/>
-    <div className="page-scroll">
-      <div className="table-scroll">
-        <table className="tbl box-t records">
-          <thead><tr><th>成果</th><th>状态</th><th>任务</th><th>时间</th><th/></tr></thead>
-          <tbody>{records.map(a => {
-            const origin = locate(a.message_id ? a : view.tasks.find(t => t.id === a.task_id) ?? a)
-            return <tr key={a.id} id={'item-' + a.id} className={a.id === selected ? 'selected' : ''}>
-              <td>
-                <div className="caption"><Id>{a.id}</Id>
-                  <button className="lnk" aria-label={'查看' + a.name + '的证据'} onClick={() => setDetail(a.id)}>
-                    <b>{a.name}</b><Icon name="right" size={12}/>
-                  </button>
-                </div>
-                {a.hash && <span className="hash" title={a.hash}><Icon name="hash" size={12}/>
-                  {a.hash.length > 13 ? a.hash.slice(0, 6) + '…' + a.hash.slice(-6) : a.hash}
-                </span>}
-                {a.evidence && <p>{a.evidence}</p>}
-              </td>
-              <td><Chip state={a.status}/></td>
-              <td>{a.task_id && <button disabled={!origin.message_id}
-                onClick={() => chat(origin)}>
-                <Id>{a.task_id}</Id>
-              </button>}</td>
-              <td><time>{stamp(a.created_at)}</time></td>
-              <td className="r">
-                {a.file && <ActionButton className="btn sm" action={() => window.e0.openArtifact(a.id)}>
-                  <Icon name="ext" size={13}/>打开</ActionButton>}
-              </td>
-            </tr>
-          })}
-          {!records.length && <tr><td colSpan={5}><Empty>暂无交付成果</Empty></td></tr>}
-          </tbody>
-        </table>
-      </div>
-    </div>
-    {artifact && <ArtifactDetails key={artifact.id} artifact={artifact} select={setDetail}/>}
+    {!!trace?.length&&<Section title="核对记录" count={trace.length}><List rows={trace} filter={e=>entries[e.kind]}
+      render={entry=><Evidence key={entry.id} entry={entry}/>}/></Section>}
   </>
 }
 
-function FollowRow({ entry, selected }: { entry: Follow; selected: boolean }) {
-  const { view, control, go } = useWorkspace()
-  const f = entry
-  const paused = f.status === '已暂停' || f.status === '确认失败'
-  const goal = view.goals.find(p => p.id === f.goal_id)
-  const status = f.kind !== 'preference' && view.follows_paused && f.status === '有效' ? '已暂停' : f.status
-  return <div className={'follow-row' + (selected ? ' selected' : '')} id={'item-' + f.id}>
-    <div className="row-main">
-      <b>{f.text}</b>
-      <div className="row-info">
-        {goal && <button onClick={() => go('chat', goal.id)}><Id>{goal.id}</Id></button>}
-        {f.due_at && <time>{stamp(f.due_at)}</time>}
-        {f.repeat && <span>{f.repeat}</span>}
-        {f.path && <span>{f.path}</span>}
-        {f.checked_at && <span>最近核对 {stamp(f.checked_at)}</span>}
-      </div>
-      {f.error && <Feedback error={f.error}/>}
-    </div>
-    <Chip state={status} small/>
-    <div className="follow-actions">
-      <ActionButton className="btn sm" action={() => control({
-        id: f.id, rev: f.rev, action: paused ? 'follow.resume' : 'follow.pause',
-      })}><Icon name={paused ? 'play' : 'pause'} size={13}/>
-        {paused ? f.status === '确认失败' ? '恢复复核' : '恢复' : '暂停'}
-      </ActionButton>
-      <ActionButton className="btn sm" action={() =>
-        control({ id: f.id, rev: f.rev, action: 'follow.revoke' })}>撤销</ActionButton>
-    </div>
+export function Artifacts(){
+  const {view,go,route}=useWorkspace()
+  const current=view.artifacts.find(a=>a.id===route.item)
+  const records=newest(view.artifacts)
+  if(current)return <ArtifactDetails key={current.id} artifact={current} select={id=>go('artifacts',current.goal_id,id)}/>
+  return <>
+    <Head icon="box" title="交付成果" sub="版本、独立复核与原始证据"/>
+    <Section title="成果" count={records.length}>
+      <List rows={records} always filter={a=>a.status} placeholder="查找成果名、任务或摘要" render={a=>
+        <Row key={a.id} icon="doc" label={a.name} sub={[a.evidence,a.task_id,stamp(a.created_at)].filter(Boolean).join(' · ')}
+          wrap badge={<Chip state={a.status}/>} onClick={()=>go('artifacts',a.goal_id,a.id)}/>}/>
+    </Section>
+  </>
+}
+
+function FollowRow({entry:f,selected}:{entry:Follow;selected:boolean}){
+  const {view,control,go}=useWorkspace()
+  const paused=f.status==='已暂停'||f.status==='确认失败'
+  const goal=view.goals.find(g=>g.id===f.goal_id)
+  const held=f.kind!=='preference'&&view.follows_paused&&f.status==='有效'
+  const off=paused||held||f.status==='已撤销'
+  const info=[held?'全部暂停中':f.status!=='有效'?f.status:'',f.repeat,
+    f.due_at?'下次 '+stamp(f.due_at):'',f.path,f.checked_at?'基线 '+stamp(f.checked_at)+' 已核对':''].filter(Boolean)
+  return <div id={'item-'+f.id} className={'row follow-row'+(off?' off':'')+(selected?' on':'')}>
+    <Tile icon={f.kind==='reminder'?'clock':f.kind==='watch'?'eye':'note'} size="sm"/>
+    <Grow label={f.text} sub={<>{goal&&<button className="lk" onClick={()=>go('goal',goal.id)}>{goal.name} · </button>}
+      {info.join(' · ')||'长期有效'}{f.error&&<span role="alert" className="feedback">{f.error}</span>}</>} wrap/>
+    {f.status!=='已撤销'&&<>
+      <ActionButton className="ghost" action={()=>control({id:f.id,rev:f.rev,action:paused?'follow.resume':'follow.pause'})}>
+        {paused?f.status==='确认失败'?'恢复复核':'恢复':'暂停'}</ActionButton>
+      <ActionButton className="ghost" action={()=>control({id:f.id,rev:f.rev,action:'follow.revoke'})}>撤销</ActionButton></>}
   </div>
 }
 
-const sections: [Follow['kind'], IconName, string][] = [
-  ['reminder', 'clock', '提醒'], ['watch', 'eye', '持续关注'], ['preference', 'note', '偏好'],
-]
-
-export function Follows() {
-  const { view, control } = useWorkspace()
-  const paused = view.follows_paused
-  const selected = useFocusItem()
+export function Follows(){
+  const {route,profile,view,control}=useWorkspace()
+  const {busy,run,error}=useSubmit()
+  const paused=view.follows_paused
+  const sections=[['reminder','提醒'],['watch','持续关注'],['preference','偏好']]
+  useEffect(()=>{if(route.item)document.getElementById('item-'+route.item)?.scrollIntoView({block:'center'})},[route])
   return <>
-    <Heading title="跟进" global meta={paused && <Chip state="已暂停"/>}>
-      <ActionButton className="btn" action={() =>
-        control({ id: '', action: paused ? 'follow.resume' : 'follow.pause' })}>
-        <Icon name={paused ? 'play' : 'pause'} size={15}/>{paused ? '恢复跟进' : '暂停跟进'}
-      </ActionButton>
-    </Heading>
-    <div className="page-scroll">
-      <div className="col follow-col">
-        {sections.map(([kind, icon, title]) => {
-          const list = view.follows.filter(f => f.kind === kind)
-          return <Panel key={kind} title={title} icon={icon} extra={<small>{list.length} 项</small>}>
-            {list.map(f => <FollowRow key={f.id} entry={f} selected={f.id === selected}/>)}
-            {!list.length && <Empty>{'暂无' + title}</Empty>}
-          </Panel>
-        })}
-      </div>
-    </div>
+    <Head icon="clock" title="跟进与记忆" sub="提醒、持续关注和偏好 · 核心群负责"/>
+    <Section title="暂停全部跟进">
+      <div className="row"><Grow label={paused?'已暂停':'正常跟进'} sub="暂停提醒和持续关注，保留已有记录和偏好" wrap/>
+        <Toggle on={paused} label="暂停全部跟进" locked={busy} change={()=>run(()=>control({id:'',action:paused?'follow.resume':'follow.pause'}))}/></div>
+      <Feedback error={error}/></Section>
+    {sections.map(([kind,title])=>{
+      const rows=view.follows.filter(f=>f.kind===kind).sort((a,b)=>Number(b.id===route.item)-Number(a.id===route.item))
+      return <Section key={kind} title={title} count={rows.length}>
+        <List rows={rows} filter={f=>f.status} placeholder={'查找'+title} empty={'暂无'+title}
+          render={f=><FollowRow key={f.id} entry={f} selected={f.id===route.item}/>}/>
+        {kind==='watch'&&<p className="hint">内容没变化时不发起模型请求。有变化时带着关注的问题复核，有关联才回信。</p>}
+      </Section>
+    })}
+    <p className="hint">提醒到期、新发现、失败和需要{profile.name}决定的问题，都会回到原来的对话。</p>
   </>
 }

@@ -271,17 +271,30 @@ fn failed_work_is_reopened_by_new_evidence_and_not_by_itself() -> Result<()> {
         assert!(next(db, &lab.store.root)?.is_some());
         Ok(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn protected_entry_points_follow_their_modules() {
     for path in [
         "e0d/src/approval/keys.rs",
         "e0d/src/queue.rs",
         "e0d/src/ensemble/board/access.rs",
         "desktop/src/renderer/approvals.tsx",
+        "desktop/src/renderer/config.tsx",
+        "desktop/src/renderer/profile.tsx",
+        "desktop/src/renderer/model.tsx",
+        "desktop/src/renderer/work.tsx",
+        "desktop/src/renderer/improvement.tsx",
+        "desktop/src/renderer/observe-search.tsx",
+        "desktop/src/renderer/far.tsx",
+        "e0d/src/view/collaboration.rs",
         "e0d/src/improve/check.rs",
     ] {
-        assert!(source::sensitive(path));
+        assert!(source::sensitive(path), "未识别受保护的入口 {path}");
     }
     assert!(!source::sensitive("e0d/src/follow/parse.rs"));
-    Ok(())
+    assert!(!source::sensitive("desktop/src/renderer/spec.tsx"));
 }
 
 #[test]

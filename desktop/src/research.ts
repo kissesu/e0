@@ -1,7 +1,8 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import type { Navigate } from './api'
 import type { Service } from './client'
-import type { ResearchNavigate } from './research-api'
+import type { ResearchNavigate, ResearchView } from './research-api'
+import { studyResults, type StudySummary } from './research-summary'
 import { checkSender, isolated, restrictPage } from './monitor'
 import { present } from './presentation'
 
@@ -34,7 +35,21 @@ export class Research {
         return fn(p)
       })
     }
-    bind(this,'query',p=>service.request('view.read',{scope:'research',study_id:navigation(p).study_id}))
+    // 目录仅传已公布研究的聚合数字。按发表摘要复用，切换研究时仍重新核对原报告。
+    const summaries=new Map<string,StudySummary>()
+    const read=(study_id?:string)=>service.request<ResearchView>('view.read',{scope:'research',study_id})
+    bind(this,'query',async p=>{
+      const view=await read(navigation(p).study_id)
+      for(const study of view.studies){
+        if(!study.hash)continue
+        if(!summaries.has(study.hash)){
+          const report=study.id===view.study_id?view:await read(study.id)
+          summaries.set(study.hash,studyResults(report).summary)
+        }
+        study.summary=summaries.get(study.hash)
+      }
+      return view
+    })
     bind(this,'openMonitor',monitor)
     bind(this,'toCore',p=>locate({goal_id:text(p.goal_id),
       message_id:p.message_id===undefined ? undefined : text(p.message_id)}))

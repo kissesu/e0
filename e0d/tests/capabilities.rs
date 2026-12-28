@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 use tempfile::TempDir;
 
+#[path = "study/desktop.rs"]
+mod desktop;
 #[path = "study/ability.rs"]
 mod study;
 

@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { begin,button } from './desktop'
 import assert from 'node:assert/strict'
 import { _electron, type ElectronApplication } from 'playwright-core'
 import { copyFile, cp, mkdir, mkdtemp, rm, readFile } from 'node:fs/promises'
@@ -28,7 +29,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
     throw error
   }
   const service=new Service(root,host)
-  const env={...process.env,HOME:root,CODEX_HOME:join(root,'codex'),E0_BACKGROUND_TEST:'1',E0_DATA_DIR:root,E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_FIXTURE_MODULE:join(fixtures,'team.cjs')}
+  const env={...process.env,HOME:root,CODEX_HOME:join(root,'codex'),E0_BACKGROUND_TEST:'1',E0_DATA_DIR:root,E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_FIXTURE_MODULE:join(fixtures,'team.cjs'),E0_CLAUDE_BRIDGE:join(fixtures,'claude.cjs'),E0_CLAUDE_LOG:join(sandbox,'claude.jsonl')}
   const launch=()=>_electron.launch({args:[desktop],env,timeout:20_000})
   let client:ElectronApplication|undefined
   const calls:string[]=[]
@@ -49,6 +50,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   page.on('pageerror',e=>calls.push(e.message))
   page.setDefaultTimeout(9_000)
   await page.waitForSelector('.app')
+  await begin(page)
   const background=()=>client!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().every(w=>w.isVisible()&&!w.isFocused()))
   assert(await background(),'测试窗口应在后台显示')
   const base=await page.evaluate(async()=>({
@@ -71,8 +73,8 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
     throw Error("等待真实后台状态提交超时")
   }
   const post=async (text:string)=>{
-    await page.locator('textarea.cmp-in').fill(text)
-    await page.locator('.cmp .btn.pri').click()
+    await page.locator('#say').fill(text)
+    await button(page,'发送').click()
   }
   await post('交接')
   await page.getByText('研究者独立答复',{exact:true}).first().waitFor()
@@ -100,8 +102,8 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   }
   await assert.rejects(service.request('media.read',{id:unused.id}))
   const before=await page.evaluate(()=>window.e0.read({goal_id:''}))
-  await page.locator('input[type=file]').setInputFiles({name:'一张图.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')})
-  await page.locator('.cmp .btn.pri:enabled').click()
+  await page.getByLabel('选择媒体',{exact:true}).setInputFiles({name:'一张图.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')})
+  await button(page,'发送').click()
   await until(v=>v.messages.length>=before.messages.length+2)
   const attachment=await page.evaluate(async()=>{
     const list=await window.e0.read({goal_id:''})
@@ -120,6 +122,8 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   const model=await page.evaluate(()=>window.e0.models('codex'))
   assert.equal(model.models[0].efforts.length,7)
   assert(!JSON.stringify(model).includes('identity'))
+  assert.match(model.account_tag??'',/^[0-9a-f]{8}$/)
+  assert.doesNotMatch(JSON.stringify(model),/测试用户|[a-f0-9]{64}/)
   await post('2 秒后提醒我重新打开窗口')
   await until(v=>v.follows.length===1)
   await client.close()

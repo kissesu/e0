@@ -3,49 +3,62 @@ import type { Page } from 'playwright-core'
 import { join } from 'node:path'
 import { readFile, readdir } from 'node:fs/promises'
 
+export async function pasteCode(page:Page,value:string) {
+  await page.evaluate(code=>{
+    const transfer=new DataTransfer()
+    transfer.setData('text/plain',code)
+    const field=document.querySelector<HTMLInputElement>('#rcin input')
+    field?.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,clipboardData:transfer}))
+  },value)
+}
+
 export async function checkKeys(page:Page,root:string) {
   if(!root.includes('/e0-workspace-')||!root.endsWith('/data')) throw new Error('需要独立验收目录。')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
-  const dialog=page.getByRole('dialog',{name:'本机确认'})
+  const dialog=page.getByRole('dialog')
   const read=()=>page.evaluate(()=>window.e0.read({goal_id:''})).then(v=>v.approval!)
   const verify=(ok:boolean)=>{if(!ok) throw new Error('密钥或一次显示约束未通过。')}
   const issued=async()=>{
-    const done=button('我已保存恢复码')
+    const done=button('完成')
     await done.or(dialog.getByRole('alert')).waitFor()
     if(await dialog.getByRole('alert').isVisible()) throw new Error(await dialog.getByRole('alert').innerText())
-    const code=(await dialog.locator('pre').innerText()).trim()
+    const code=(await dialog.locator('.codes b').allTextContents()).join('-')
     verify(/^[A-F0-9]{8}(-[A-F0-9]{8}){5}$/.test(code))
+    verify(await done.isDisabled())
+    await page.keyboard.press('Escape')
+    verify(await done.isVisible())
+    await dialog.getByRole('checkbox').click()
     await done.click()
-    await button('关闭').click()
-    await button('本机确认').click()
-    verify(!(await dialog.innerText()).includes(code))
+    await dialog.waitFor({state:'hidden'})
+    await page.locator('.nd.core').click()
+    await page.locator('.nd.me').click()
+    verify(!(await page.locator('body').innerText()).includes(code))
+    verify(await page.locator('.codes').count()===0)
     return code
   }
-  await button('本机确认').click()
-  await button('登记本机密钥').click()
+  await page.locator('.nd.me').click()
+  await button('登记签名密钥').click()
+  await dialog.locator('.primary').click()
   const code=await issued()
   const initial=await read()
   verify(initial.key.generation===1)
   await page.evaluate(()=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{network:true,roots:[],overage:false}}))
-  await button('查看差异').waitFor()
+  await page.locator('#s-props .lk').waitFor()
   verify((await read()).pending.length===1)
-  await button('用恢复码恢复').click()
+  await button('用恢复码登记').click()
   // 由页面本地填入本次临时库的码。不要用会在错误日志中回显参数的 fill。
-  await page.evaluate(value=>{
-    const field=document.querySelector<HTMLInputElement>('dialog input[type=password]')
-    if(field) field.value=value
-  },code)
-  await button('验证恢复码并登记新密钥').click()
+  await pasteCode(page,code)
+  await page.locator('#rcgo').click()
   const replacement=await issued()
   const current=await read()
   verify(current.key.generation===2 && current.key.public_key!==initial.key.public_key && current.pending.length===0 && code!==replacement)
-  await button('正常换钥').click()
+  await button('更换密钥').click()
   await button('用旧密钥签名换钥').click()
-  await button('正常换钥').or(dialog.getByRole('alert')).waitFor()
+  await page.waitForFunction(()=>!document.querySelector('dialog[open]')||!!document.querySelector('dialog [role=alert]'))
   if(await dialog.getByRole('alert').isVisible()) throw new Error(await dialog.getByRole('alert').innerText())
   const last=await read()
   verify(last.key.generation===3 && last.key.public_key!==current.key.public_key)
-  await button('关闭').click()
+  await page.keyboard.press('Escape')
   const scan=async(dir:string):Promise<void>=>{
     for(const item of await readdir(dir,{withFileTypes:true})){
       const path=join(dir,item.name)

@@ -1,400 +1,388 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { EventDetail, Gap, LogType, MonitorEvent, MonitorTask, TaskList } from '../monitor-api'
-import { date, day, Dialog, Empty, Feedback, Id, roles, stamp, time, useSubmit } from './common'
-import { Chip, Icon } from './icons'
-import { clock, human, logFor, objectId, short, symbol, tone, types, useEvents, useObserver, useQuery } from './observation'
+import { useLayoutEffect,useMemo,useRef,useState } from 'react'
+import type { Artifact } from '../api'
+import type { Category,LogType,MonitorEvent,MonitorQuery,MonitorTask,Note,TaskList } from '../monitor-api'
+import { Feedback,stamp,time,useSubmit } from './common'
+import { color,Filter,Grow,Head,List,Row,Section,vars } from './kit'
+import { Icon } from './icons'
+import { Badge,Discuss,EventLink,iconOf,OpenWork,roleOf,TaskLink,TaskRow } from './net-parts'
+import { duration } from './resources'
+import { Story,type Step } from './story'
+import { eventTitle,goalName,groupName,logFor,objectId,short,symbol,types,type Location,useEvents,useObserver,useQuery } from './observation'
+import { effortLabel } from './canvas'
 
-function TaskRow({ task }: { task: MonitorTask }) {
-  const { go } = useObserver()
-  return <button className="task-picker-row result-row" onClick={() =>
-    go({ page: 'task', task_id: task.id, goal_id: task.goal_id })}>
-    <Id>{task.id}</Id><b className="ellipsis">{task.title}</b><Chip state={task.status} small/>
-    <time>{stamp(task.updated_at)}</time>
+type Scope=Omit<MonitorQuery<'events'>,'kind'>
+const tone:Record<string,string>={组织:color.blue,计划:color.gray,能力:color.violet,纠错:color.red,成果:color.green,交付:color.green}
+const kinds=Object.keys(tone).slice(0,5)
+export function Integrity({filter}:{filter:Scope}){
+  const [revision,verify]=useState(0)
+  const {disconnected}=useObserver()
+  const result=useQuery({kind:'verify',...filter},revision)
+  const complete=result&&!result.missing&&!result.unverified&&!result.different&&!!result.matched
+  return <>
+    <button className={'cons'+(complete?'':' soft')} disabled={!!disconnected}
+      onClick={()=>verify(v=>v+1)} aria-label="重新核对" title={result?stamp(result.checked_at)+' · 点击重新核对':'正在核对'}>
+      <Icon name={complete?'check':'dot'} size={14}/><span>{!result?'正在核对独立副本':complete?
+        result.matched+' 条记录的摘要与独立副本一致':result.matched+' 条一致 · '+result.different+' 条差异'}</span>
+      <Icon name="refresh" size={12}/></button>
+    {result&&!!(result.missing||result.unverified||result.different)&&<div className="gap">
+      <Icon name="warn" size={13}/><span>{[result.different&&result.different+' 条与独立副本不一致',
+        result.missing&&result.missing+' 条宿主未留存',result.unverified&&result.unverified+' 条缺少有效独立副本，无法核对'].filter(Boolean).join(' · ')}</span></div>}
+  </>
+}
+function AnnotationForm({event:e,refresh,close,full}:{event:MonitorEvent;refresh:()=>void;close?:()=>void;full?:boolean}){
+  const [kind,choose]=useState<'note'|'correction'>('note')
+  const [text,set]=useState('')
+  const {run,busy,error}=useSubmit()
+  const {disconnected}=useObserver()
+  const request_id=useMemo(()=>crypto.randomUUID(),[text,kind,e.id])
+  const save=()=>run(async()=>{
+    if(!text.trim()||disconnected)return
+    await window.monitor.annotate({event_id:e.id,request_id,kind,text})
+    set('');refresh();close?.()
+  })
+  return <>
+    {full&&<div className="cf">{(['note','correction'] as const).map(k=>
+      <button className={kind===k?'on':''} disabled={busy} key={k} onClick={()=>choose(k)}>{k==='note'?'追加说明':'更正'}</button>)}</div>}
+    <div className={'anbox'+(full?' expanded':'')}>
+      <input autoFocus={!full} aria-label="监控标注" placeholder={kind==='note'?'只保存在监控侧':'写下更正和理由'} value={text}
+        readOnly={busy} onChange={x=>set(x.target.value)} onKeyDown={x=>{
+          if(x.nativeEvent.isComposing)return
+          if(x.key==='Escape'){x.preventDefault();close?.();set('')}
+          if(x.key==='Enter'){x.preventDefault();void save()}
+        }}/>
+      <button className="btn solid" disabled={busy||!text.trim()||!!disconnected} onClick={save}>{full?'追加到监控侧':'保存'}</button>
+    </div><Feedback error={error}/>
+  </>
+}
+function Notes({rows}:{rows:Note[]}){
+  const {profile}=useObserver()
+  return rows.map(n=><div className="note" key={n.id}><Icon name="pen" size={13}/><span>{n.text}
+    <small>{n.kind==='correction'?'更正':'监控标注'} · {profile.name} · {stamp(n.at)}</small></span></div>)
+}
+
+function EventRow({event:e,notes,refresh,compact,restore,selected}:{event:MonitorEvent;notes:Note[];refresh:()=>void;compact?:boolean;restore?:Partial<Location>;selected?:boolean}){
+  const node=useRef<HTMLDivElement>(null)
+  useLayoutEffect(()=>{
+    if(selected)node.current?.scrollIntoView({block:'center'})
+  },[selected])
+  const [editing,edit]=useState(false)
+  const {go,disconnected,profile}=useObserver()
+  const category=e.category||e.source?.replace(/记录|消息|回执/g,'')||'记录'
+  return <>
+    <div ref={node} className="cg" aria-current={selected||undefined}>
+      <span className="kd" style={vars({'--c':tone[category]||color.gray})}>{category}</span>
+      <button className="ct" title={e.id+' · '+e.kind+' · #'+e.seq} onClick={()=>go(logFor(e),restore&&{...restore,anchor:e.seq})}>
+        {!compact&&<small>#{e.seq} · {e.member_id==='human'?profile.name:e.member_id||'宿主'}<br/></small>}{eventTitle(e,profile.name)}
+        {e.summary&&<em> · {e.summary.slice(0,compact?44:140)}</em>}{e.status&&<em> · {e.status}</em>}</button>
+      <button className="an" disabled={!!disconnected} onClick={()=>edit(!editing)}>{editing?'收起':'标注'}</button>
+      <small title={stamp(e.at)}>{time(e.at)}</small>
+    </div>
+    {editing&&<AnnotationForm event={e} refresh={refresh} close={()=>edit(false)}/>}
+    <Notes rows={notes.filter(r=>r.event_id===e.id)}/>
+  </>
+}
+export function Changes({filter,title='变更'}:{filter:Scope;title?:string}){
+  const {go,span}=useObserver()
+  const [revision,refresh]=useState(0)
+  const params={...span,...filter}
+  const page=useEvents({...params,limit:36},revision)
+  const scoped:Scope={...params}
+  const full=()=>go({page:'log',...scoped,label:title})
+  return <Section title={title} count={page.total} id="s-chg">
+    <Integrity filter={params}/>
+    {page.events.slice(0,4).map(e=><EventRow key={e.id} event={e} compact notes={page.annotations} refresh={()=>refresh(i=>i+1)}/>)}
+    <button className="more2" onClick={full}>{page.total>4?'全部 '+page.total+' 条':'查看变更与监控标注'}</button>
+  </Section>
+}
+function Inspector({id}:{id:string}){
+  const {go,profile,survey}=useObserver()
+  const [revision,refresh]=useState(0)
+  const details=survey?.stats.details!==0
+  const result=useQuery(details?{kind:'detail',event_id:id}:undefined,revision)
+  const fallback=useQuery(!details?{kind:'events',event_id:id,limit:1}:undefined,revision)
+  const e=result?.event??fallback?.events[0]
+  if(!e)return <p className="hint">正在读取这条记录</p>
+  const refs=[e.task_id,e.attempt_id,e.action_id].filter(Boolean)
+  return <>
+    <Head title={eventTitle(e,profile.name)} icon={symbol(e)} sub={'#'+e.seq+' · '+stamp(e.at)+' · '+(e.member_id==='human'?profile.name:e.member_id||'宿主')}/>
+    <Section title="原始记录">
+      <Integrity filter={{event_id:id}}/>
+      <div className="kv">
+        <span>条目</span><span className="mono">{id}</span><span>事件</span><span className="mono">{e.kind}</span>
+        <span>来源</span><span>{[e.source,e.status].filter(Boolean).join(' · ')||'未知'}</span>
+        <span>摘要</span><span className="mono">{e.hash||'未留存'}</span>
+        <span>独立副本</span><span>{result?.independent_hash?result.independent_hash===e.hash?'摘要一致':'摘要不同':'无法核对'}</span>
+        {e.cause&&<><span>直接原因</span><EventLink id={e.cause}/></>}
+        {e.corrects&&<><span>更正</span><EventLink id={e.corrects}/></>}
+      </div>
+      {result?.message&&<p className="quote">{result.message.text}</p>}
+      {result?.raw?<details className="raw-block" open><summary>查看原文与回执</summary>
+        <pre className="raw">{JSON.stringify(result.raw,null,2)}</pre></details>:
+        <p className="hint">{details?'宿主未留存':'监控明细已由人类关闭'}</p>}
+      <div className="acts">{e.task_id&&<TaskLink id={e.task_id} goal={e.goal_id}>来龙去脉</TaskLink>}
+        {e.group_id&&<button className="lk" onClick={()=>go({page:'groups',group_id:e.group_id,goal_id:e.goal_id})}>所属群</button>}
+        {result?.message&&<OpenWork goal={result.message.goal_id} message={result.message.id}>原消息</OpenWork>}</div>
+    </Section>
+    <Section title="关联日志">
+      <div className="cf">{types.map(([key,label])=>objectId(e,key)&&<button key={key}
+        onClick={()=>go({...logFor(e,key),event_id:undefined,anchor:e.seq})} title={objectId(e,key)}>{label} · {short(objectId(e,key))}</button>)}</div>
+      {result?.related?.map(item=><Row key={item.id} label={eventTitle(item,profile.name)} sub={'#'+item.seq+' · '+stamp(item.at)} icon={symbol(item)}
+        onClick={()=>go(logFor(item))}/>)}
+    </Section>
+    <Section title="监控标注">
+      <Notes rows={result?.annotations??fallback?.annotations??[]}/>
+      <AnnotationForm event={e} full refresh={()=>refresh(v=>v+1)}/>
+      <p className="hint">说明和更正只追加到监控侧，不改动原件。</p>
+    </Section>
+    <div className="acts"><Discuss goal={e.goal_id} ids={[e.id]}/>{!!refs.length&&<OpenWork goal={e.goal_id}/>}</div>
+  </>
+}
+
+
+export function LogPage(){
+  const {location:l}=useObserver()
+  return l.event_id?<Inspector id={l.event_id}/>:<LogList/>
+}
+function LogList(){
+  const {location:l,go,network,span,head,profile}=useObserver()
+  const [query,search]=useState(l.search??'')
+  const [category,filter]=useState<Category|undefined>(l.category)
+  const [choice,choose]=useState<LogType>()
+  const [revision,reload]=useState(0)
+  const id=l.object_id
+  const scope:Scope={...span,goal_id:l.goal_id,task_id:l.task_id,group_id:l.group_id,member_id:l.member_id,
+    object_type:id?l.object_type:undefined,object_id:id,attempt_id:l.attempt_id,category,query:query||undefined,
+    event_kind:l.event_kind,group_changes:l.group_changes}
+  const anchor=category===l.category&&query===(l.search??'')&&!choice?l.anchor:undefined
+  const page=useEvents({...scope,limit:90},revision,anchor)
+  const options=new Map<string,MonitorEvent>()
+  if(choice)for(const e of page.events){const k=objectId(e,choice);if(k&&!options.has(k))options.set(k,e)}
+  const active=types.find(t=>t[0]===l.object_type)
+  return <>
+    <Head title="变更与监控标注" icon="log" sub={[id?active?.[1]+' '+short(id):goalName(network,l.goal_id),'只追加',page.total+' 条'].join(' · ')}/>
+    <Section title="记录的一致性">
+      <Integrity filter={scope}/>
+      {head.gaps?.map(g=><div className="gap" key={g.from_seq}>监控中断 · {g.from_at?stamp(g.from_at):'#'+g.from_seq} 至 {g.to_at?stamp(g.to_at):'#'+g.to_seq}
+        {' · 补齐 '+(g.recovered??0)+' 条 · 未知 '+(g.unknown??'未上报')}</div>)}
+    </Section>
+    <Section title={choice?'选择日志对象':'查阅记录'}>
+      <Filter value={query} set={search} placeholder="搜索记录、成员或对象编号"/>
+      {page.newer&&<button className="more2" onClick={page.later}>查看更新的记录</button>}
+      <div className="cf">
+        <button className={!l.object_type&&!choice?'on':''} onClick={()=>go({page:'log'})}>全部</button>
+        {types.map(([key,label])=><button key={key} className={key===(choice||l.object_type)?'on':''}
+          onClick={()=>choose(choice===key?undefined:key)}>{label}</button>)}
+      </div>
+      {choice?<List rows={[...options.entries()]} render={([key,event])=><Row key={key} label={key} sub={eventTitle(event,profile.name)}
+        onClick={()=>go({...logFor(event,choice),event_id:undefined})}/>}/>:<>
+        <div className="cf">{['',...kinds].map(c=><button key={c} className={c===(category??'')?'on':''}
+          onClick={()=>filter(c?c as Category:undefined)}>{c||'全部变更'}</button>)}</div>
+        {page.events.map(e=><EventRow event={e} notes={page.annotations} key={e.id}
+          selected={page.ready&&anchor===e.seq} restore={{category,search:query}} refresh={()=>reload(r=>r+1)}/>)}
+        {!page.events.length&&<p className="hint">{page.ready?'没有匹配的记录':'正在读取'}</p>}
+      </>}
+      {page.more&&<button className="more2" onClick={page.earlier}>查看更早的记录 · {page.events.length} / {page.total}</button>}
+    </Section>
+  </>
+}
+export function TaskPicker(){
+  const {location:l,network,span,go}=useObserver()
+  const [query,search]=useState(l.search??'')
+  const [limits,change]=useState<number[]>([])
+  const data=useQuery({kind:'tasks',goal_id:l.goal_id,group_id:l.group_id,member_id:l.member_id,before:limits.at(-1),query:query||undefined,...span,limit:60})
+  return <>
+    <Head icon="route" title="来龙去脉" sub={[goalName(network,l.goal_id),l.group_id?groupName(network,l.group_id):null,l.member_id,
+      data?data.total+' 项任务':'正在读取'].filter(Boolean).join(' · ')}/>
+    <Section title="任务" right={(l.goal_id||l.group_id||l.member_id)&&<button className="lk" onClick={()=>go({page:'tasks'})}>全部范围</button>}>
+      <Filter value={query} set={q=>{search(q);change([])}} placeholder="搜索任务、成员或群"/>
+      {data?.tasks.map(t=><TaskRow key={t.id} task={t}/>)}
+      {data&&!data.total&&<p className="hint">没有匹配的任务</p>}
+      {data&&(limits.length>0||data.has_more)&&<div className="pager">
+        <button disabled={!limits.length} onClick={()=>change(limits.slice(0,-1))}>上一页</button>
+        {limits.length+1} / {Math.ceil(data.total/60)}
+        <button disabled={!data.has_more||data.next==null} onClick={()=>change([...limits,data.next!])}>下一页</button>
+      </div>}
+    </Section>
+  </>
+}
+
+function Route({task:t,data,rows}:{task:MonitorTask;data:TaskList;rows:MonitorEvent[]}){
+  const {network,go,report,profile}=useObserver()
+  const original=data.original_message??data.source_message
+  const origin=()=>original?window.monitor.toCore({goal_id:original.goal_id,message_id:original.id}).catch(report):
+    go({page:'log',object_type:'task',object_id:t.id})
+  const steps:Step[]=[{icon:'chat',label:'原始意图',text:original?.text||t.title,onClick:origin}]
+  const goal=network.goals.find(g=>g.id===t.goal_id)
+  if(goal)steps.push({icon:'frame',label:'目标 v'+t.goal_rev,text:goal.name,
+    onClick:()=>go({page:'goal',goal_id:goal.id})})
+  const visit=(e:MonitorEvent)=>()=>go(logFor(e))
+  const plan=rows.find(e=>e.kind==='plan.submitted')
+  if(plan)steps.push({icon:'route',c:color.teal,label:'计划 · '+stamp(plan.at),text:plan.summary||plan.title,onClick:visit(plan)})
+  steps.push({icon:'users',c:color.violet,label:'负责人',text:[groupName(network,t.group_id),t.member_id||'待接手'].join(' · '),
+    onClick:()=>go({page:t.member_id?'member':'groups',group_id:t.group_id,member_id:t.member_id,goal_id:t.goal_id})})
+  const receipt=rows.find(e=>e.kind==='receipt'&&e.action_id)
+  if(receipt||t.worktree)steps.push({icon:'code',label:'工具与工作副本',text:[receipt?.summary||receipt?.title,
+    t.worktree?t.worktree+(t.cleaned?' · 已清理':''):''].filter(Boolean).join(' · '),onClick:receipt&&visit(receipt)})
+  const intervene=rows.find(e=>e.kind==='result.correction'||e.member_id==='human'&&e.kind!=='message.received')
+  if(intervene)steps.push({icon:'flag',kind:'ask',c:color.orange,label:profile.name+'介入',text:intervene.summary||eventTitle(intervene,profile.name),onClick:visit(intervene)})
+  const last=rows.find(e=>['verification.submitted','result.correction','task.completed','task.failed','task.waiting','task.stopped'].includes(e.kind))
+  steps.push({icon:'verify',label:t.status+' · '+stamp(t.updated_at),text:last?.summary||t.progress||last?.title||'尚未观察到结果',
+    kind:/失败/.test(t.status)?'err':/待|复核/.test(t.status)?'ask':undefined,c:t.status==='已完成'?color.green:color.blue,onClick:last&&visit(last)})
+  return <Story steps={steps}/>
+}
+function AttemptRow({attempt:a,index}:{attempt:NonNullable<TaskList['attempts']>[number];index:number}){
+  const {go}=useObserver()
+  const name=({delivered:'已交付',failed:'失败',done:'完成',stopped:'已停止',running:'进行中',started:'已发出',returned:'已返回',
+    unknown:'结果未知',interrupted:'已中断',accepted:'已接手',queued:'等待中',abandoned:'已放弃'} as Record<string,string>)[a.state]??a.state
+  return <button className="row" title={a.id} onClick={()=>go({page:'log',attempt_id:a.id,label:'尝试 '+(index+1)})}>
+    <span className="idf">A{index+1}</span><Grow wrap label={[a.member_id,a.provider,a.model,a.effort&&effortLabel(a.effort)].filter(Boolean).join(' · ')}
+      sub={[short(a.id),stamp(a.created_at),a.completed_at?duration(a.completed_at-a.created_at):'',a.build?short(a.build):'',a.rev?'v'+a.rev:''].filter(Boolean).join(' · ')}/>
+    <Badge state={name}/>
   </button>
 }
 
-export function TaskPicker() {
-  const { location, report } = useObserver()
-  const [query, setQuery] = useState('')
-  const [term, setTerm] = useState('')
-  const [prior, setPrior] = useState<TaskList>()
-  const params = { goal_id: location.goal_id, group_id: location.group_id, query: term || undefined, limit: 60,
-    from: location.from, to: location.to }
-  const data = useQuery({ kind: 'tasks', ...params })
-  const rows = [...data?.tasks ?? [], ...prior?.tasks ?? []]
-  useEffect(() => {
-    const id = window.setTimeout(() => { setTerm(query.trim()); setPrior(undefined) }, 150)
-    return () => window.clearTimeout(id)
-  }, [query, location])
-  async function earlier() {
-    try {
-      const page = await window.monitor.query({ kind: 'tasks', ...params, before: (prior ?? data)?.next })
-      if (data?.dataset === page.dataset) setPrior({ ...page, tasks: [...prior?.tasks ?? [], ...page.tasks] })
-    } catch (err) { report(err) }
-  }
+
+export function TaskPage(){
+  const {location:l,go,network,head}=useObserver()
+  const data=useQuery(l.task_id?{kind:'tasks',task_id:l.task_id}:undefined)
+  const t=data?.tasks[0]
+  const [tab,set]=useState(l.tab??'')
+  const page=useEvents({task_id:l.task_id,limit:90})
+  const [revision,reload]=useState(0)
+  const filtered=useEvents({task_id:l.task_id,event_kind:'receipt',limit:60},revision,l.anchor)
+  const chosen=page.events.find(e=>e.id===l.event_id)??filtered.events.find(e=>e.seq===l.anchor)??filtered.events[0]
+  if(!t||!data)return <p className="hint">{data?'未找到这项任务':'正在读取'}</p>
+  const original=data.original_message??data.source_message
+  const refs=[t.id,chosen?.action_id||chosen?.id||t.goal_id].filter((s):s is string=>!!s)
+  const gaps=head.gaps?.filter(g=>(g.from_at??0)<=t.updated_at&&(g.to_at??Infinity)>=t.created_at)
   return <>
-    <div className="ph">
-      <div><div className="crumb">观测</div><h1>任务</h1></div>
-      <input type="search" className="input task-search" value={query} aria-label="搜索任务" placeholder="搜索任务"
-        onChange={e => setQuery(e.target.value)}/>
-    </div>
-    <div className="page-scroll">
-      <div className="card task-index">
-        {rows.map(t => <TaskRow key={t.id} task={t}/>)}
-        {(prior ?? data)?.has_more && <button className="cv-fold" onClick={earlier}>查看更早的任务</button>}
-        {data && !rows.length && <Empty>暂无任务</Empty>}
-      </div>
-    </div>
-  </>
-}
-
-function Unknown({ children }: { children: ReactNode }) {
-  return <span className="unk"><Icon name="help" size={13}/>{children}</span>
-}
-// 只滚动列表本身，窄窗的页面位置和右侧原文不受选中影响。
-function useSelection<T extends HTMLElement>(id: string | undefined, shown: boolean) {
-  const list = useRef<T>(null)
-  useLayoutEffect(() => {
-    const panel = list.current
-    const row = panel?.querySelector('.sel')
-    if (!panel || !row) return
-    const rect = row.getBoundingClientRect()
-    const box = panel.getBoundingClientRect()
-    const header = panel.querySelector('thead')?.getBoundingClientRect().height ?? 0
-    if (rect.top < box.top + header || rect.bottom > box.bottom) {
-      panel.scrollTop += rect.top - box.top - (box.height - rect.height - header) / 2
-    }
-  }, [id, shown])
-  return list
-}
-const gapLabel = (gap: Gap) => [
-  gap.from_at ? stamp(gap.from_at) : '', gap.to_at ? '至 ' + stamp(gap.to_at) : '',
-  gap.recovered ? '补齐 ' + gap.recovered + ' 条' : '', gap.unknown ? '未知 ' + gap.unknown + ' 条' : '',
-].filter(Boolean).join(' · ')
-
-function Strip({ task, data, events, gaps, pick }: {
-  task: MonitorTask; data: TaskList; events: MonitorEvent[]; gaps: Gap[]; pick: (id: string) => void
-}) {
-  const attempts = data.attempts ?? []
-  const members = [...new Set(attempts.map(a => a.member_id))]
-  const rowColor = (member: string) => member === task.member_id ? '#235ae9' : '#bcd0fc'
-  const start = Math.min(task.created_at, ...events.map(e => e.at))
-  const end = Math.max(start + 1, task.updated_at, ...events.map(e => e.at))
-  const x = (ts: number) => 130 + Math.max(0, Math.min(1, (ts - start) / (end - start))) * 994
-  const height = Math.max(143, members.length * 23 + 64)
-  const markers = events.filter(e => human(e) || e.kind === 'plan.submitted' || e.kind === 'verification.submitted')
-  return <div className="card trace-card">
-    <div className="strip-h"><h3><Icon name="activity"/>路线与关键事件</h3>
-      <div className="slg">
-        <span><i className="plan"/>计划变更</span><span><i className="human"/>人类介入</span>
-        <span><i className="failed"/>验证失败</span><span><i className="verified"/>验证通过</span>
-        <span><i className="gap"/>监控中断</span>
-      </div>
-    </div>
-    <div className="strip-plot"><svg viewBox={'0 0 1166 ' + height} width="100%" aria-label="任务时间轴">
-      {[0,1,2,3,4].map(i => {
-        const at = start + (end - start) * i / 4
-        return <g key={i}>
-          <line x1={x(at)} x2={x(at)} y1={26} y2={height - 13} stroke="#e4e8f0" strokeDasharray="3 4"/>
-          <text textAnchor="middle" x={x(at)} y={17}>{end - start > 86400000 ? date(at) : clock(at)}</text>
-        </g>
-      })}
-      {gaps.filter(g => g.from_at && g.to_at).map(g =>
-        <rect key={g.from_seq} y={26} height={height - 40} x={x(g.from_at!)} width={Math.max(3, x(g.to_at!) - x(g.from_at!))}
-          fill="#e9edf3" stroke="#9aa6b8" strokeDasharray="2 2"><title>{gapLabel(g)}</title></rect>)}
-      {members.map((member, row) => <g key={member}>
-        <text x={18} y={72 + row * 23}>{short(member)}</text>
-        <path d={'M130 ' + (68 + row * 23) + 'H1124'} stroke="#eef1f6"/>
-      </g>)}
-      {attempts.map(a => <rect key={a.id} x={x(a.created_at)} y={61 + members.indexOf(a.member_id) * 23}
-        rx={4} width={Math.max(4, x(a.completed_at ?? a.created_at) - x(a.created_at))} height={14}
-        fill={a.state === 'failed' ? '#fdeeee' : rowColor(a.member_id)} stroke={a.state === 'failed' ? '#dc3c3d' : '#8fb0f7'}>
-        <title>{[a.id, a.member_id, a.provider, a.model, a.effort].filter(Boolean).join(' · ')}</title></rect>)}
-      <path d="M130 39H1124" stroke="#d3dae6" strokeWidth={2}/>
-      <text x={18} y={43}>关键事件</text>
-      {markers.map(e => <g key={e.id} onClick={() => pick(e.id)} transform={'translate(' + x(e.at) + ' 39)'}>
-        <title>{stamp(e.at) + ' ' + e.title}</title>
-        {human(e) ? <rect x={-6} y={-6} width={12} height={12} rx={3} fill="#17253a"/> :
-          e.kind === 'plan.submitted' ? <rect x={-5} y={-5} width={10} height={10} transform="rotate(45)" fill="#235ae9"/> :
-            <circle r={6} fill={tone(e) === 'b' ? '#dc3c3d' : tone(e) === 'g' ? '#0aac23' : '#9aa6b8'}/>}
-      </g>)}
-    </svg></div>
-  </div>
-}
-
-function Receipt({ detail }: { detail: EventDetail }) {
-  const { go, report } = useObserver()
-  const event = detail.event
-  const raw = detail.raw as { data?: { item?: { tool?: string; command?: string; type?: string }; operation?: string } }
-  const item = raw?.data?.item
-  const stages = [...new Set((detail.related ?? []).map(row => row.status).filter(Boolean))]
-  return <section className="card insp">
-    <div className="insp-h"><div className="t"><Icon name="receipt" size={14}/>
-      {event.action_id ? '动作' : '事件'}<Id>{event.action_id || event.id}</Id>
-      {event.status && <Chip state={event.status}/>}</div>
-      <b>{event.title}</b>
-    </div>
-    {!!stages.length && <div className="asteps">{stages.map(state =>
-      <span key={state} className={state === '确认成功' ? 'ok' : state === '确认失败' ? 'failed' : 'open'}>{state}</span>)}</div>}
-    <dl className="kv">
-      {event.member_id && <><dt>执行者</dt><dd>{human(event) ? '你' : event.member_id} · {event.group_id}</dd></>}
-      {item && <><dt>工具</dt><dd className="mono">{item.tool || item.type}</dd></>}
-      {event.attempt_id && <><dt>尝试</dt><dd><Id>{event.attempt_id}</Id></dd></>}
-      {event.cause && <><dt>原因事件</dt><dd><Id>{event.cause}</Id></dd></>}
-      {event.corrects && <><dt>更正对象</dt><dd><Id>{event.corrects}</Id></dd></>}
-    </dl>
-    {detail.message && <div className="receipt-message">{detail.message.text}</div>}
-    <div className="rcpt"><div className="h"><span>{event.kind === 'receipt' ? '宿主回执' : event.source} {short(event.id)} · {clock(event.at)}</span><em>原文</em></div>
-      {raw ? <pre>{JSON.stringify(raw.data ?? raw, null, 2)}</pre> : <Unknown>宿主未留存</Unknown>}
-    </div>
-    <div className="insp-f">
-      {detail.message && <button className="btn" onClick={() => window.monitor.toCore({
-        goal_id: detail.message!.goal_id, message_id: detail.message!.id,
-      }).catch(report)}>在沟通中查看</button>}
-      <button className="btn" onClick={() => go(logFor(event))}><Icon name="log" size={15}/>变更日志</button>
-    </div>
-  </section>
-}
-
-type Tab = '时间线' | '动作与回执' | '子任务' | '版本' | '关联对象'
-export function TaskPage() {
-  const { location, go, report, head } = useObserver()
-  const data = useQuery({ kind: 'tasks', task_id: location.task_id })
-  const task = data?.tasks[0]
-  const page = useEvents({ task_id: location.task_id, limit: 120 })
-  const [tab, setTab] = useState<Tab>('时间线')
-  const [picked, setPicked] = useState(location.event_id)
-  const recent = useMemo(() => page.events.toReversed().filter(e => tab !== '动作与回执' || e.kind === 'receipt'),
-    [page.events, tab])
-  const selected = picked ?? recent.findLast(e => e.kind === 'receipt')?.id ?? recent.at(-1)?.id
-  const detail = useQuery(selected ? { kind: 'detail', event_id: selected } : undefined)
-  const current = detail?.event
-  const rows = current && current.task_id === task?.id && !recent.some(e => e.id === selected)
-    ? [current, ...recent] : recent
-  const list = useSelection<HTMLElement>(selected, !!task && page.ready && rows.some(e => e.id === selected) &&
-    (tab === '时间线' || tab === '动作与回执'))
-  useEffect(() => { setPicked(location.event_id) }, [location])
-  if (!task) return data ? <Empty>暂无任务</Empty> : null
-  const log = () => go({ page: 'log', goal_id: task.goal_id, task_id: task.id,
-    object_type: 'task', object_id: task.id, event_id: selected })
-  const discuss = () => window.monitor.toCore({ goal_id: task.goal_id, discuss: true,
-    references: [task.id, current?.action_id || current?.id].filter((id): id is string => !!id) }).catch(report)
-  const related = [data?.original_message, data?.source_message].filter((m,i,a) => m && a.findIndex(x => x?.id === m.id) === i)
-  const gaps = head.gaps.filter(g => g.from_at && g.from_at <= task.updated_at && (g.to_at ?? task.updated_at) >= task.created_at)
-  const tabs: [Tab | '变更日志', number?][] = [
-    ['时间线'], ['动作与回执', task.action_count], ['子任务', data?.children?.length],
-    ['版本', data?.artifacts?.length], ['变更日志'], ['关联对象'],
-  ]
-  return <>
-    <div className="ph tabbed">
-      <div><div className="crumb">观测<Icon name="right" size={12}/>
-        <button onClick={() => go({ page: 'tasks', goal_id: task.goal_id })}>任务</button>
-        <Icon name="right" size={12}/>{task.id}</div>
-        <h1><Id>{task.id}</Id><span className="ellipsis" title={task.title}>{task.title}</span><Chip state={task.status}/></h1>
-        <div className="meta">负责 {task.group_id} {task.member_id}
-          <span className="sep"/>{stamp(task.created_at)} → {stamp(task.updated_at)}
-          {task.action_count != null && <><span className="sep"/>动作 {task.action_count} · 回执 {task.receipt_count}</>}
-          {!!task.unknown_count && <Unknown>{task.unknown_count} 条未知</Unknown>}
-          {!!data?.recurrences && <><span className="sep"/>同类误判 {data.recurrences} 次</>}
-        </div>
-      </div>
-      <div className="ph-a"><button className="btn" onClick={discuss}><Icon name="chat" size={15}/>与核心团队讨论</button>
-        <button className="btn" onClick={log}><Icon name="log" size={15}/>变更日志</button></div>
-    </div>
-    <div className="tabs">{tabs.map(([name,count]) => <button key={name} className={name === tab ? 'on' : ''}
-      onClick={() => {
-        if (name === '变更日志') return log()
-        setTab(name)
-        setPicked(undefined)
-      }}>{name}{count != null && <small>{count}</small>}</button>)}</div>
-    {data && (tab === '时间线' || tab === '动作与回执') ? <div className="o3">
-      {tab === '时间线' && <Strip task={task} data={data} events={rows} gaps={gaps} pick={setPicked}/>}
-      <div className="o3-g"><section className="card evl" ref={list}>
-        {page.more && <button className="cv-fold" onClick={page.earlier}>查看更早的记录</button>}
-        {gaps.map(g => <div className="evd" key={g.from_seq}><Unknown>监控中断</Unknown>{gapLabel(g)}</div>)}
-        {rows.map((e,i) => <Fragment key={e.id}>
-          {(!i || date(rows[i-1].at) !== date(e.at)) && <div className="evd">{day(e.at)}</div>}
-          <button className={'ev' + (selected === e.id ? ' sel' : '')} onClick={() => setPicked(e.id)}>
-            <time>{time(e.at)}</time><span className={'ei ' + tone(e)}><Icon name={symbol(e)} size={15}/></span>
-            <div className="tx"><b>{e.title}</b><p>{[human(e) ? '你' : e.member_id, e.summary].filter(Boolean).join(' · ')}</p></div>
-            <div className="tg">{human(e) ? <span className="hum"><Icon name="user" size={12}/>你</span> :
-              e.status ? <Chip state={e.status} small/> : e.action_id && <Id>{short(e.action_id)}</Id>}</div>
-          </button>
-        </Fragment>)}
-        {page.ready && !rows.length && <Empty>暂无记录</Empty>}
-      </section>
-      {detail && <Receipt detail={detail}/>}</div>
-    </div> : <div className="page-scroll"><div className="card task-index">
-      {tab === '子任务' && (data?.children?.length ? data.children.map(t => <TaskRow task={t} key={t.id}/>) : <Empty>暂无子任务</Empty>)}
-      {tab === '版本' && (data?.artifacts?.length ? data.artifacts.map(a => <div key={a.id} className="result-row">
-        <Id>{a.id}</Id><b>{a.name}</b><Chip state={a.status} small/><span className="mono ellipsis">{a.hash}</span>
-        {a.message_id && <button className="lnk" onClick={() => window.monitor.toCore({
-          goal_id: task.goal_id, message_id: a.message_id,
-        }).catch(report)}>在沟通中查看</button>}
-      </div>) : <Empty>暂无版本</Empty>)}
-      {tab === '关联对象' && <>
-        {related.map(m => m && <button className="result-row" key={m.id} onClick={() =>
-          window.monitor.toCore({ goal_id: m.goal_id, message_id: m.id }).catch(report)}>
-          {m.id === data?.original_message?.id ? '起点' : '来源'}<Id>{m.id}</Id>{m.text}</button>)}
-        {task.parent_id && <button className="result-row" onClick={() =>
-          go({ page: 'task', task_id: task.parent_id, goal_id: task.goal_id })}>上游任务<Id>{task.parent_id}</Id></button>}
-        {data?.participants?.map(member => <div className="result-row" key={member.id}>
-          <Id>{member.id}</Id>{member.name || roles[member.role as keyof typeof roles]}<Chip state={member.status} small/>
-        </div>)}
-        {data?.attempts?.map(attempt => <div className="result-row" key={attempt.id}><Id>{attempt.id}</Id>
-          {attempt.member_id} · {attempt.provider} {attempt.model} {attempt.effort}
-          {attempt.build && <span className="hash" title={attempt.build}>{short(attempt.build)}</span>}
-          <time>{stamp(attempt.created_at)}</time></div>)}
-        {data?.usage?.total_tokens != null && <div className="result-row">用量 {data.usage.total_tokens} Token</div>}
+    <Head title={t.title} icon="route" sub={<><span className="mono" title={t.id}>{short(t.id)}</span> · <button className="lk"
+      onClick={()=>go({page:t.goal_id?'goal':'human',goal_id:t.goal_id})}>{goalName(network,t.goal_id)}</button> · {t.status}</>}/>
+    <Section title="来龙去脉" id="s-story"><Route task={t} data={data} rows={page.events}/></Section>
+    <Section title="分别计数" id="s-cnt">
+      <div className="trio quad">{([['任务',1],['尝试',data.attempts?.length],['模型回合',data.turns],['工具动作',data.actions??t.action_count]] as const)
+        .map(([title,n])=><div key={title}><small>{title}</small><b>{n??'—'}</b></div>)}</div>
+      <div className="cons soft"><Icon name="dot" size={12}/><span>模型发出完成声明不能证明目标已达成。</span></div>
+    </Section>
+    <Section title="尝试"><List rows={data.attempts??[]} filter={r=>r.member_id} empty="还没有尝试"
+      render={a=><AttemptRow key={a.id} attempt={a} index={data.attempts!.indexOf(a)}/>}/></Section>
+    {!!data.artifacts?.length&&<Section title="成果与证据链">
+      <List rows={data.artifacts} filter={a=>a.status} render={a=><Row key={a.id} icon="doc" label={a.name} sub={a.hash}
+        badge={<Badge state={a.status}/>} onClick={()=>go({page:'output',goal_id:t.goal_id,artifact_id:a.id,label:a.name})}/>}/>
+    </Section>}
+    <Changes filter={{task_id:t.id}}/>
+    <Section title="关联记录">
+      <div className="cf">{['动作与回执','子任务','关联对象','变更日志'].map(label=>
+        <button key={label} className={label===tab?'on':''} onClick={()=>label==='变更日志'?go({page:'log',object_type:'task',object_id:t.id}):
+          set(label===tab?'':label)}>{label}</button>)}</div>
+      {l.event_id&&<Row icon="receipt" label="定位到引用的条目" sub={l.event_id} onClick={()=>go({page:'log',event_id:l.event_id})}/>}
+      {tab==='动作与回执'&&<>
+        <p className="hint">动作 {t.action_count??'未知'} · 收到回执 {t.receipt_count??'未知'} · 结果未知 {t.unknown_count??'未知'}</p>
+        {filtered.newer&&<button className="more2" onClick={filtered.later}>查看更新的记录</button>}
+        {filtered.events.map(e=><EventRow key={e.id} event={e} restore={{tab}} selected={filtered.ready&&e.seq===chosen?.seq} notes={filtered.annotations} refresh={()=>reload(r=>r+1)}/>)}
+        {filtered.more&&<button className="more2" onClick={filtered.earlier}>查看更早的记录</button>}
       </>}
-    </div></div>}
+      {tab==='子任务'&&<List rows={data.children??[]} filter={r=>r.status} empty="暂无子任务" render={child=><TaskRow key={child.id} task={child}/>}/>}
+      {tab==='关联对象'&&<>
+        <div className="kv"><span>任务</span><span>{t.id}</span><span>流程</span><button className="lk"
+          onClick={()=>go({page:'log',object_type:'flow',object_id:t.flow_id})}>{t.flow_id}</button>
+          <span>实际构建</span><span>{t.build||'未知'}</span><span>同类误判</span><span>{data.recurrences??'未知'}</span>
+          <span>模型用量</span><span>{data.usage?.total_tokens!=null?data.usage.total_tokens.toLocaleString('zh-CN')+' Token':'未上报'}
+            {data.usage?.attempts!==data.usage?.reported_attempts?' · 未计全':''}</span>
+          <span>工作副本</span><span>{t.worktree||'未登记'}{t.worktree&&!!t.cleaned?' · 已清理':''}</span></div>
+        {t.parent_id&&<Row label="上游任务" sub={t.parent_id} icon="route" onClick={()=>go({page:'task',task_id:t.parent_id})}/>}
+        {data.source_message&&data.source_message.id!==data.original_message?.id&&<OpenWork goal={data.source_message.goal_id} message={data.source_message.id}>最新依据</OpenWork>}
+        <List rows={data.participants??[]} render={m=><Row key={m.id} icon={iconOf(m.role)} label={roleOf(m.role)+' · '+m.id}
+          sub={m.status} onClick={()=>go({page:'member',group_id:t.group_id,goal_id:t.goal_id,member_id:m.id})}/>}/>
+      </>}
+      {gaps?.map(g=><div className="gap" key={g.from_seq}>监控记录缺口 #{g.from_seq}–#{g.to_seq} · 已补读 {g.recovered??0} · 未知 {g.unknown??'未上报'}</div>)}
+    </Section>
+    <div className="acts"><Discuss goal={t.goal_id} ids={refs}/><OpenWork goal={original?.goal_id??t.goal_id} message={original?.id}/></div>
   </>
 }
 
-function Inspector({ detail }: { detail: EventDetail }) {
-  const { go } = useObserver()
-  const e = detail.event
-  const refs = types.filter(([type]) => objectId(e, type))
-  return <section className="card insp">
-    <div className="insp-h"><div className="t"><Icon name="log" size={14}/>条目 {e.seq}
-      {e.source && <span className="chip">{e.source}</span>}</div><b>{e.title}</b></div>
-    <div className="sec-t">原始事件</div>
-    {detail.raw ? <pre className="raw">{JSON.stringify(detail.raw, null, 2).split(/("(?:\\.|[^"\\])*")/g)
-      .map((part,i,all) => i % 2 ? <span key={i} className={all[i + 1]?.startsWith(':') ? 'k' : 's'}>{part}</span> : part)}</pre>
-      : <div className="insp-r"><Unknown>宿主未留存</Unknown></div>}
-    {detail.message && <div className="receipt-message">{detail.message.text}</div>}
-    <div className="sec-t"><Icon name="hash" size={13}/>哈希</div>
-    <div className="hrow"><small>本条</small><span className="mono" title={e.hash}>{short(e.hash)}</span></div>
-    <div className="hrow"><small>独立副本</small>{detail.independent_hash ?
-      <><span className="mono" title={detail.independent_hash}>{short(detail.independent_hash)}</span>
-        <Chip state={detail.independent_hash === e.hash ? '一致' : '差异'} small/></> : <Unknown>无法核对</Unknown>}</div>
-    <div className="sec-t"><Icon name="link" size={13}/>同一事实出现在 {refs.length} 份日志</div>
-    <div className="objl">{refs.map(([type,label,icon]) => <button key={type} onClick={() => go(logFor(e,type))}>
-      <span><Icon name={icon} size={13}/>{label}<Id>{objectId(e,type)}</Id></span></button>)}</div>
-  </section>
-}
-
-function Integrity({ type, id, attempt }: { type: LogType; id: string; attempt?: string }) {
-  const [revision, verify] = useState(0)
-  const result = useQuery({ kind: 'verify', object_type: type, object_id: id, attempt_id: attempt }, revision)
-  const mismatch = result && result.different > 0
-  const unknown = !result || !!result.unverified || !!result.missing || !result.matched
-  return <div className={'card integ' + (mismatch ? ' different' : unknown ? ' unknown' : '')}>
-    <span className="ico"><Icon name={mismatch ? 'alert' : unknown ? 'help' : 'shieldok'} size={19}/></span>
-    <div><b>{mismatch ? '与独立留存副本有差异' : unknown ? '无法核对' : '与独立留存副本一致'}</b>
-      {result && <p>{stamp(result.checked_at)} 核对 · {result.matched} 条一致 · {result.different} 条差异
-        {!!result.missing && <Unknown>{result.missing} 条宿主未留存</Unknown>}
-        {!!result.unverified && <Unknown>{result.unverified} 条无法核对</Unknown>}</p>}
-    </div><div className="r"><button className="btn sm" onClick={() => verify(v => v + 1)}>
-      <Icon name="refresh" size={13}/>重新核对</button></div></div>
-}
-
-function AnnotationForm({ event, refresh }: { event: MonitorEvent; refresh: () => void }) {
-  const [kind, setKind] = useState<'note' | 'correction'>('note')
-  const [text, setText] = useState('')
-  const { run, busy, error } = useSubmit()
-  const request = useMemo(() => crypto.randomUUID(), [text, kind, event.id])
-  return <div className="lgc">
-    <div className="hd"><div className="seg2">
-      <button className={kind === 'note' ? 'on' : ''} disabled={busy} onClick={() => setKind('note')}>追加说明</button>
-      <button className={kind === 'correction' ? 'on' : ''} disabled={busy} onClick={() => setKind('correction')}>更正</button>
-    </div><span className="faint">针对条目 {event.seq}</span></div>
-    <textarea className="ta" aria-label="监控标注" value={text} readOnly={busy}
-      onChange={e => setText(e.target.value)} placeholder={kind === 'note' ? '写下说明…' : '写下更正和理由…'}/>
-    <Feedback error={error}/>
-    <div className="ft">
-      <button className="btn sm" disabled={busy || !text.trim()} onClick={() => run(async () => {
-        await window.monitor.annotate({ event_id: event.id, request_id: request, kind, text })
-        setText('')
-        refresh()
-      })}>追加到监控侧</button></div>
-  </div>
-}
-
-export function LogPage() {
-  const { go, location, head } = useObserver()
-  const type = location.object_type ?? 'task'
-  const [revision, refresh] = useState(0)
-  const [choice, setChoice] = useState<LogType>()
-  const [picked, setPicked] = useState(location.event_id)
-  const [query, setQuery] = useState('')
-  const index = useQuery(!location.object_id || choice ?
-    { kind: 'events', goal_id: location.goal_id, limit: 120, query: query || undefined } : undefined)
-  const id = location.object_id ?? objectId(index?.events.find(e => objectId(e,type)) ?? {} as MonitorEvent, type)
-  const params = id ? { object_type: type, object_id: id, attempt_id: location.attempt_id }
-    : { goal_id: location.goal_id }
-  const page = useEvents({ ...params, limit: 120 }, revision)
-  const selected = picked ?? page.events[0]?.id
-  const detail = useQuery(selected ? { kind: 'detail', event_id: selected } : undefined, revision)
-  const rows = detail && !page.events.some(e => e.id === selected) ? [...page.events, detail.event] : page.events
-  const list = useSelection<HTMLDivElement>(selected, !!detail && page.ready && rows.some(e => e.id === selected))
-  const access = (target: LogType) => {
-    if (detail && objectId(detail.event,target)) go(logFor(detail.event, target))
-    else { setChoice(target); setQuery('') }
+function relatedVersions(all:Artifact[],a:Artifact){
+  const ids=new Set([a.id])
+  let before=0
+  while(before!==ids.size){
+    before=ids.size
+    for(const r of all)if(r.supersedes&&(ids.has(r.id)||ids.has(r.supersedes))){ids.add(r.id);ids.add(r.supersedes)}
   }
-  const options = new Map<string, MonitorEvent>()
-  if (choice) for (const event of index?.events ?? []) {
-    const key = objectId(event, choice)
-    if (key && !options.has(key)) options.set(key, event)
-  }
+  return all.filter(r=>ids.has(r.id))
+}
+function Proof({a}:{a:Artifact}){
+  const {go,network}=useObserver()
+  const data=useQuery({kind:'tasks',task_id:a.task_id})
+  const task=data?.tasks[0]
+  const trace=a.trace??[]
+  const checked=trace.findLast(e=>e.kind==='verification.submitted'&&!e.stale)
+  const submitted=trace.findLast(e=>e.kind==='result.submitted'||e.kind==='repair.submitted')
+  const attempt=submitted?.attempt_id
+  const action=submitted?.receipts?.at(-1)
+  const rev=submitted?.goal_rev??checked?.goal_rev
+  const mission=useQuery(a.goal_id?{kind:'mission',goal_id:a.goal_id}:undefined)
+  const goal=mission?.revisions.find(r=>r.rev===rev)
+  const open=(id:string)=>()=>go({page:'log',event_id:id})
+  const steps:Step[]=[
+    {label:'目标版本',text:(rev!=null?'v'+rev+' · ':'')+(goal?.text||goalName(network,a.goal_id)),icon:'frame',
+      onClick:a.goal_id?()=>go({page:'goal',goal_id:a.goal_id}):undefined},
+    {label:'任务',text:[short(a.task_id),task?.title].filter(Boolean).join(' '),icon:'route',
+      onClick:()=>go({page:'task',task_id:a.task_id,goal_id:a.goal_id})},
+    {label:'尝试',text:attempt?[short(attempt),submitted?.member_id].join(' · '):'未关联到尝试',icon:'loop',c:color.violet,
+      onClick:attempt?()=>go({page:'log',attempt_id:attempt}):undefined},
+    {label:'动作回执',text:action?[short(action.id),action.output?.slice(0,80)||action.input?.slice(0,80)].filter(Boolean).join(' · '):'没有可核对的动作回执',
+      icon:'receipt',c:color.teal,onClick:action&&open(action.id)},
+    {label:'成果版本',text:a.name+' · '+short(a.id),icon:'doc',c:color.green,onClick:submitted&&open(submitted.id)},
+    {label:'验证结果',text:checked?.observed||checked?.method||'尚未观察到有效的独立验证',icon:'verify',
+      kind:checked?.verdict==='supported'?undefined:checked?.verdict==='contradicted'?'err':'ask',
+      badge:<Badge state={a.status}/>,onClick:checked&&open(checked.id)},
+  ]
+  return <Story steps={steps}/>
+}
+
+
+export function Output(){
+  const {location:l,go,network,survey}=useObserver()
+  const data=useQuery({kind:'outputs',goal_id:l.goal_id,artifact_id:l.artifact_id})
+  const rows=data?.artifacts??[]
+  const a=rows.find(r=>r.id===l.artifact_id)
+  const open=(r:Artifact)=>go({page:'output',goal_id:r.goal_id,artifact_id:r.id,label:r.name})
+  if(!a)return <>
+    <Head title="成果与证据链" icon="doc" c={color.green} sub={goalName(network,l.goal_id)+' · '+rows.length+' 份'}/>
+    <Section title="全部成果"><List rows={rows} empty={data?'暂无成果':'正在读取'} filter={r=>r.status} always
+      render={r=><Row key={r.id} icon="doc" label={r.name} sub={stamp(r.created_at)+' · '+short(r.task_id)} badge={<Badge state={r.status}/>}
+        onClick={()=>open(r)}/>}/></Section>
+  </>
+  const versions=relatedVersions(rows,a)
   return <>
-    <div className="ph">
-      <div><div className="crumb">观测<Icon name="right" size={12}/>{types.find(t => t[0] === type)?.[1]}
-        <Icon name="right" size={12}/>变更日志</div>
-        <h1>{id && <><button onClick={() => { setChoice(type); setQuery('') }}><Id>{id}</Id></button>的</>}变更日志
-          <span className="ro"><Icon name="lock" size={13}/>唯一 · 只追加</span></h1>
-        <div className="meta">{page.total} 条<span className="sep"/>来源为宿主消息、操作回执、版本与资源记录</div>
-      </div>
-      <div className="ph-a"><div className="seg2">{types.map(([key,label]) =>
-        <button key={key} className={key === type ? 'on' : ''} onClick={() => access(key)}>{label}</button>)}</div></div>
-    </div>
-    <div className="o4">
-      {id && <Integrity type={type} id={id} attempt={location.attempt_id}/>}
-      <div className="o4-g">
-        <div className="card logw">
-          <div className="log-scroll" ref={list}>
-            <table className="lgt">
-              <colgroup>{[1,2,3,4,5,6].map(n => <col key={n} className={'c' + n}/>)}</colgroup>
-              <thead><tr><th>#</th><th>时间</th><th>来源</th><th>事件</th><th>关联对象</th><th>哈希</th></tr></thead>
-              <tbody>
-                {head.gaps.filter(g => !!g.unknown).map(g => <tr className="u" key={g.from_seq}><td colSpan={6}>
-                  <Unknown>宿主未留存</Unknown> {gapLabel(g)}</td></tr>)}
-                {rows.map(e => {
-                  const refs = types.map(([key]) => objectId(e,key)).filter(Boolean)
-                  return <Fragment key={e.id}><tr className={e.id === selected ? 'sel' : ''} onClick={() => setPicked(e.id)}>
-                    <td className="n">{e.seq}</td><td className="t">{stamp(e.at)}</td>
-                    <td><span className={'src ' + (e.kind === 'receipt' ? 'r' : e.kind.startsWith('message') ? 'm' : '')}>
-                      <i/>{e.source}</span></td>
-                    <td className="e" title={e.title}><button onClick={() => setPicked(e.id)}>{e.title}</button></td>
-                    <td><span className="objs">{refs.slice(0,3).map((r,i) => <Id key={i}>{r}</Id>)}
-                      {refs.length > 3 && <span>+{refs.length - 3}</span>}</span></td>
-                    <td className="h" title={e.hash}>{short(e.hash)}</td>
-                  </tr>
-                    {(e.id === selected && detail?.annotations || page.annotations).filter(n => n.event_id === e.id).map(note =>
-                      <tr key={note.id} className="nt"><td colSpan={6}><div className="note">
-                        <div className="nh"><Icon name={note.kind === 'correction' ? 'pen' : 'note'} size={13}/>
-                          监控侧{note.kind === 'correction' ? '更正' : '说明'} · {note.author}
-                          <span>{stamp(note.at)}</span>
-                        </div>{note.text}</div></td></tr>)}
-                  </Fragment>
-                })}
-              </tbody>
-            </table>
-            {page.more && <button className="cv-fold" onClick={page.earlier}>查看更早的记录</button>}
-            {page.ready && !rows.length && <Empty>暂无记录</Empty>}
-          </div>
-          {detail && <AnnotationForm key={detail.event.id} event={detail.event} refresh={() => refresh(r => r + 1)}/>}
-        </div>
-        {detail && <Inspector detail={detail}/>}
-      </div>
-    </div>
-    {choice && <Dialog title="选择日志对象" icon="log" className="picker" onClose={() => setChoice(undefined)}>
-      <input className="input" data-focus aria-label="搜索对象" type="search" value={query} onChange={e => setQuery(e.target.value)}/>
-      <div className="result-list">{[...options].map(([key,event]) => <button className="result-row"
-        key={key} onClick={() => { setChoice(undefined); go(logFor(event,choice)) }}>
-        <Id>{key}</Id><span className="ellipsis">{event.title}</span></button>)}
-        {index && !options.size && <Empty>没有匹配的记录</Empty>}
-      </div>
-    </Dialog>}
+    <Head title={a.name} icon="doc" c={color.green} sub={<><button className="lk" onClick={()=>go({page:'task',task_id:a.task_id,
+      goal_id:a.goal_id})}>{short(a.task_id)}</button> · {goalName(network,a.goal_id)}</>}/>
+    <Section title="版本">
+      {versions.map((v,i)=><button key={v.id} className={'row'+(v.id===a.id?' on':'')} title={[v.id,v.hash].join(' · ')}
+        onClick={()=>{if(v.id!==a.id)open(v);else go({page:'task',task_id:v.task_id})}}>
+        <span className="idf">v{versions.length-i}</span><Grow label={v.name} sub={[stamp(v.created_at),short(v.id)].join(' · ')}/>
+        <Badge state={v.status}/></button>)}
+    </Section>
+    <Section title="证据链" id="s-chain">
+      {survey?.stats.details===0?<p className="hint">监控明细已关闭</p>:<Proof a={a}/>}
+      {a.hash&&<details className="raw-block"><summary>成果摘要与复测回执</summary><code>{a.hash}</code>
+        <List rows={a.trace??[]} filter={r=>r.member_id} render={r=><div key={r.id}>
+          <Row icon="receipt" wrap label={r.text||r.observed||r.method||r.reason||r.category||short(r.id)}
+            sub={[r.member_id,stamp(r.created_at),r.stale?'依据过期':'',r.scope,r.gaps].filter(Boolean).join(' · ')}
+            onClick={()=>go({page:'log',event_id:r.id})}/>
+          {r.receipts?.map(t=><Row key={t.id} label={t.input||short(t.id)} sub={[t.exit_code==null?'':'退出码 '+t.exit_code,t.output,t.rejected?'未采信':''].filter(Boolean).join(' · ')}
+            onClick={()=>go({page:'log',event_id:t.id})}/>)}
+        </div>}/></details>}
+    </Section>
+    <Section title="签收与使用">
+      {a.message_id?<Row icon="chat" label="已交付到对话" sub="尚未观察到人工签收"
+        badge={<OpenWork goal={a.conversation_id??a.goal_id} message={a.message_id}>查看原消息</OpenWork>}/>:
+        <Row icon="doc" label="未观察到交付或签收"/>}
+      <List rows={data?.uses??[]} empty="暂无可核对的使用记录" render={e=><Row key={e.id} icon="link"
+        label={e.kind==='message.received'?'消息引用':e.kind==='record.read'?'读取回执':e.kind==='group.retained'?'留存':'关联回执'}
+        sub={[stamp(e.at),e.member_id].join(' · ')} onClick={()=>go({page:'log',event_id:e.id})}/>}/>
+    </Section>
+    <Changes filter={{task_id:a.task_id}}/>
+    <div className="acts"><Discuss goal={a.goal_id} ids={[a.id,a.task_id]}/></div>
   </>
 }

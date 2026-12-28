@@ -38,6 +38,37 @@ pub(crate) fn schema() -> Value {
         "metric":{"type":"integer","minimum":1},"reproduce":{"type":"string","enum":STEPS}})
 }
 
+// 仅给监控一项固定分类，不把字段名、输入值或底层校验错误转交给问题收集群。
+pub(crate) fn rejection(input: &Value) -> &'static str {
+    let Some(fields) = input.as_object() else {
+        return "invalid_format";
+    };
+    if fields.keys().any(|key| {
+        matches!(
+            key.as_str(),
+            "raw"
+                | "content"
+                | "material"
+                | "original"
+                | "raw_material"
+                | "attachment"
+                | "message"
+                | "text"
+        )
+    }) {
+        return "raw_material";
+    }
+    if fields.len() != 4
+        || !CODES.contains(&field(input, "code"))
+        || !STEPS.contains(&field(input, "reproduce"))
+        || !(1..=1_000_000_000).contains(&input["metric"].as_i64().unwrap_or_default())
+        || field(input, "receipt").is_empty()
+    {
+        return "invalid_format";
+    }
+    "unverified"
+}
+
 pub(crate) fn report(db: &Connection, task: &str, member: &str, input: &Value) -> Result<Value> {
     let receipt = required(input, "receipt")?;
     ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE id=? AND task_id=? AND member_id=? AND kind IN ('receipt','failed','usage','turn.unknown','turn.returned','message.delivered'))",
@@ -178,6 +209,14 @@ pub(crate) fn observe(db: &Connection, kind: &str, key: &str, data: &Value) -> R
                 step,
                 1,
             )
+        }
+        // 总对话的首条答复可能归属已建立的目标。明确纠正该答复时，不能跨会话改派工作。
+        "message.received"
+            if data["intent"] == "team_error"
+                && !field(data, "reply_to").is_empty()
+                && field(data, "task_ref").is_empty() =>
+        {
+            ("human_correction", "reply", 1)
         }
         "human.linked" if data["category"] == "team_error" => ("human_correction", "reply", 1),
         "usage" => {

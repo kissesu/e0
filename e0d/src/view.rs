@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+mod collaboration;
+
 const PAGE: usize = 60;
 
 // 保留人类原话的长度。动作输出有独立的截断策略，不把消息改写为回执结构。
@@ -238,6 +240,21 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
                 (SELECT original.id FROM messages original WHERE original.id=m.reply_to
                   AND original.goal_id=m.goal_id AND original.group_id='core') AS reply_to,
                 nullif(m.reference,'') AS reference,
+                CASE WHEN m.role='human' AND m.intent='team_error' THEN m.intent END intent,
+                CASE WHEN m.role='core' THEN (
+                  SELECT h.id FROM messages h WHERE h.reply_to=m.id AND h.goal_id=m.goal_id
+                  AND h.role='human' AND h.group_id='core' AND h.intent='team_error' AND h.seq>m.seq
+                  ORDER BY h.seq DESC LIMIT 1
+                ) END overturned_by,
+                CASE WHEN m.role='core' AND m.task_id<>'' THEN (
+                  SELECT c.id FROM events c JOIN events d ON d.id=c.corrects AND d.task_id=c.task_id
+                  WHERE c.task_id=m.task_id AND c.kind='result.correction'
+                    AND json_extract(c.data,'$.category')='team_error'
+                    AND ((d.kind='message.delivered' AND json_extract(d.data,'$.message_id')=m.id)
+                       OR EXISTS (SELECT 1 FROM artifacts a WHERE a.task_id=c.task_id AND a.message_id=m.id
+                                  AND a.id=json_extract(c.data,'$.artifact')))
+                  ORDER BY c.seq DESC LIMIT 1
+                ) END correction_event,
                 (SELECT id FROM artifacts a WHERE a.message_id=m.id ORDER BY a.rowid DESC LIMIT 1) AS artifact_id
          FROM messages m WHERE {scope} AND m.seq<?2 AND m.group_id='core'
             AND m.role IN ('core','human','host') AND {filter}
@@ -272,8 +289,11 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
         // 媒体只交付元数据。原件另经具名操作按需读取。
         for mut file in query(
             db,
-            "SELECT i.key AS pos,b.id,b.name,b.type,b.size,b.status
+            "SELECT i.key AS pos,b.id,b.name,b.type,b.size,b.hash,
+                    CASE WHEN r.receipt IS NULL THEN b.status ELSE '已有分析结果' END status,
+                    r.member_id AS analysis_by,r.created_at AS analysis_at,r.receipt AS analysis_receipt
              FROM json_each(?) i JOIN media b ON b.message_id=i.value
+             LEFT JOIN media_results r ON r.rowid=(SELECT rowid FROM media_results WHERE media_id=b.id ORDER BY rowid DESC LIMIT 1)
              ORDER BY i.key,b.position,b.rowid",
             [&ids],
         )? {
@@ -420,7 +440,7 @@ fn action_evidence(db: &Connection, task: &str, entry: &Value) -> Result<Vec<Val
 }
 
 // 列表只取摘要。点开某份成果时再沿该版本及其明确引用的更正取证据。
-fn artifact_trace(db: &Connection, task: &str, artifact: &str) -> Result<Vec<Value>> {
+pub(crate) fn artifact_trace(db: &Connection, task: &str, artifact: &str) -> Result<Vec<Value>> {
     let mut rows = query(db,
         "WITH direct AS (
             SELECT id,json_extract(data,'$.correction') AS correction
@@ -483,6 +503,16 @@ fn artifact_trace(db: &Connection, task: &str, artifact: &str) -> Result<Vec<Val
 }
 
 pub fn read(db: &Connection, input: &Value) -> Result<Value> {
+    if input["kind"] == "attempts" {
+        return collaboration::attempts(
+            db,
+            crate::db::required(input, "task_id")?,
+            field(input, "goal_id"),
+        );
+    }
+    if input["kind"] == "meter" {
+        return crate::observer::meter(db, false);
+    }
     let goal = field(input, "goal_id");
     if !goal.is_empty() {
         ensure!(
@@ -549,8 +579,8 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
       "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
-      "messages":messages,"has_more":more,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"members":members(db)?,
-      "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
+      "messages":messages,"has_more":more,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration::read(db,goal)?,"members":members(db)?,
+      "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs,"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });
     scrub(&mut view);

@@ -10,7 +10,7 @@ use std::path::Path;
 
 mod keys;
 mod policy;
-pub(crate) use policy::{body, check_release, kernel, permit};
+pub(crate) use policy::{body, check_release, has_permit, kernel, permit};
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -130,7 +130,14 @@ fn detail(db: &Connection, id: &str) -> Result<Value> {
 pub(crate) fn summary(db: &Connection) -> Result<Value> {
     let pending = query(
         db,
-        "SELECT id,kind,author,reason,digest,created_at FROM proposals WHERE state='pending' ORDER BY rowid",
+        "SELECT id,kind,author,reason,digest,created_at,coalesce(json_extract(change,'$.goal_id'),'') goal_id FROM proposals WHERE state='pending' ORDER BY rowid",
+        [],
+    )?;
+    let history = query(
+        db,
+        "SELECT id,kind,author,reason,digest,created_at,state,resolved_at,
+        coalesce(json_extract(change,'$.goal_id'),'') goal_id FROM proposals
+        WHERE state<>'pending' ORDER BY resolved_at DESC LIMIT 100",
         [],
     )?;
     let key = keys::current(db)?;
@@ -140,7 +147,7 @@ pub(crate) fn summary(db: &Connection) -> Result<Value> {
         settings[field(&item, "kind")] =
             json!({"rev":item["rev"],"value":parsed(field(&item,"body"))});
     }
-    Ok(json!({"key":key,"pending":pending,"policies":settings}))
+    Ok(json!({"key":key,"pending":pending,"history":history,"policies":settings}))
 }
 
 /// 核对签名并执行一次提议，调用者在写事务中处理失败。
@@ -262,7 +269,7 @@ fn control_change(db: &Connection, root: &Path, input: &Value) -> Result<Option<
         db.query_row("SELECT default_rev FROM settings", [], |r| r.get(0))?
     } else {
         db.query_row(
-            "SELECT rev FROM goals WHERE id=? AND state<>'terminated'",
+            "SELECT rev FROM goals WHERE id=? AND state NOT IN ('terminated','done')",
             [goal],
             |r| r.get(0),
         )?

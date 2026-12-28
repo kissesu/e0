@@ -10,7 +10,9 @@ use std::{
 
 mod abilities;
 mod index;
+mod meter;
 mod network;
+pub(crate) use meter::meter;
 mod proof;
 mod releases;
 mod social;
@@ -46,9 +48,56 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
     snapshot(store, input, |db, head| {
         let data = match required(input, "kind")? {
             "network" => network::read(db, input)?,
+            "outputs" => releases::outputs(db, input)?,
+            "mission" => {
+                let goal = required(input, "goal_id")?;
+                let revisions = rows(
+                    db,
+                    "SELECT rev,text,created_at,member_id,message_id,withdrawn FROM host.revisions
+                   WHERE goal_id=? AND kind='goal' ORDER BY seq DESC",
+                    [goal],
+                )?;
+                let current = one(
+                    db,
+                    "SELECT goal,goal_rev,coordinator,progress,created_at FROM host.goals WHERE id=?",
+                    [goal],
+                )?;
+                let released=rows(db,"SELECT g.id,json_extract(e.data,'$.bytes') bytes FROM host.events e
+                    JOIN host.groups g ON g.id=coalesce(json_extract(e.data,'$.group_id'),e.group_id)
+                    WHERE g.goal_id=? AND e.kind='group.released' AND json_extract(e.data,'$.verified')=1
+                    AND json_extract((SELECT body FROM host.approval_policy WHERE kind='monitor'),'$.details')=1",[goal])?;
+                clean(json!({"revisions":revisions,"current":current,"released":released}))
+            }
+            "overview" => {
+                let stats=one(db,"SELECT provider,model,effort,
+                    json_extract((SELECT body FROM host.approval_policy WHERE kind='monitor'),'$.details') details,
+                    (SELECT count(*) FROM host.sessions s JOIN host.members m ON m.id=s.member_id WHERE m.group_id='core') session_count,
+                    (SELECT count(*) FROM host.problem_signals) received,
+                    (SELECT count(*) FROM host.problems) clusters,
+                    (SELECT count(*) FROM host.problems WHERE goal_id='e0-self') opened,
+                    (SELECT count(*) FROM host.problem_signals WHERE created_at>=strftime('%s','now','localtime','start of day','utc')*1000) today,
+                    (SELECT count(*) FROM timeline WHERE kind='problem.rejected') rejected FROM host.settings WHERE id=1",[])?;
+                let mut result = json!({"stats":stats});
+                if stats["details"] == 1 {
+                    result["rejections"]=rows(db,"SELECT CASE json_extract(e.data,'$.reason')
+                        WHEN 'raw_material' THEN 'raw_material' WHEN 'invalid_format' THEN 'invalid_format'
+                        WHEN 'unverified' THEN 'unverified' ELSE 'unknown' END category,count(*) AS total
+                        FROM timeline t JOIN host.events e ON t.id=e.id AND t.seq=e.seq
+                        WHERE t.kind='problem.rejected' GROUP BY category ORDER BY total DESC,category",[])?.into();
+                    result["improvement"] = crate::improve::summary(db)?;
+                    result["pending"]=rows(db,"SELECT id,kind,reason,created_at FROM host.proposals WHERE kind='monitor' AND state='pending' ORDER BY rowid DESC",[])?.into();
+                    result["health"]=rows(db,"SELECT h.message_id,h.response_ms,h.goal_id,h.at,j.member_id checker,
+                       (SELECT group_concat(p.code) FROM host.problem_signals p WHERE p.receipt=h.receipt) anomalies
+                       FROM host.health_checks h LEFT JOIN host.jobs j ON j.id=h.review ORDER BY h.at DESC LIMIT 100",[])?.into();
+                }
+                clean(result)
+            }
+            "lookup" => social::lookup(db, input)?,
             "abilities" => abilities::read(db, input)?,
             "versions" => releases::versions(db, input)?,
             "weekly" => weekly::read(db, now())?,
+            "meter" => meter(db, true)?,
+            "resources" => meter::resources(db, input)?,
             "group" => social::group(db, input)?,
             "edge" => social::edge(db, input)?,
             "board" => social::board(db, input)?,
@@ -132,7 +181,7 @@ pub fn annotate(store: &Store, input: &Value) -> Result<Value> {
             VALUES(?,?,?,?,?,?,?)",
             params![id("N"), request, fingerprint, event, kind, text, now()],
         )?;
-        one(db,"SELECT id,event_id,kind,text,at,'你' author FROM archive.notes WHERE request_id=? AND fingerprint=?",params![request,fingerprint])
+        one(db,"SELECT id,event_id,kind,text,at,'人类' author FROM archive.notes WHERE request_id=? AND fingerprint=?",params![request,fingerprint])
             .context("同号标注内容不一致")
     })
 }

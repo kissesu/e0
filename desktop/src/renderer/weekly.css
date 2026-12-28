@@ -82,3 +82,15 @@
 .quota-spend{margin-top:14px;font-size:13px;color:var(--ink-3)}
 .quota-spend strong{font:600 21px var(--mono);color:var(--blue-t)}
 @container (max-width:720px){.spend-summary{row-gap:16px}.usage-days,.week-account{overflow:auto}.week-account table{min-width:600px}}
+
+.week-header,.week-list{--blue:var(--acc);--ink-3:#506682;--muted:var(--mute);--line-2:var(--line);
+  --blue-50:#f5f8ff;--blue-100:#edf3ff;--blue-t:#2355d3;--sh1:0 2px 5px #18295209}
+.week-header{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:10px 0 16px}
+.week-header h2,.week-list h2{font-size:15px;font-weight:640;margin:0}
+.week-header .meta{font-size:12px;color:var(--mute)}
+.week-header .chip{margin-left:6px}
+.week-list{padding:0}
+.week-list .card{background:#fff;border:1px solid var(--line);border-radius:14px}
+.week-list :is(dl,dd){margin-inline:0}
+.week-list dl.usage-summary{margin-top:0}
+.week-list .quota-heading span{font-weight:400;font-size:12px;color:var(--mute)}

@@ -174,13 +174,22 @@ impl Runtime {
         let limit = Instant::now() + Duration::from_secs(12);
         loop {
             let mut events=self.store.read(|db|query(db,
-                "SELECT seq,CASE WHEN kind LIKE 'project.%' THEN 'goal.'||substr(kind,9) ELSE kind END kind,task_id,member_id,goal_id,json_extract(data,'$.message_id') message_id FROM events WHERE seq>? ORDER BY seq LIMIT 256",[after]))?;
+                "SELECT seq,CASE WHEN kind LIKE 'project.%' THEN 'goal.'||substr(kind,9) ELSE kind END kind,task_id,member_id,goal_id,json_extract(data,'$.message_id') message_id,
+                    CASE WHEN kind='group.message' THEN json_object('from_group',json_extract(data,'$.from_group'),'to_group',json_extract(data,'$.to_group'))
+                        WHEN kind='task.waiting' THEN json_object('code',json_extract(data,'$.code')) END route
+                 FROM events WHERE seq>? ORDER BY seq LIMIT 256",[after]))?;
             let cursor = events
                 .last()
                 .and_then(|e| e["seq"].as_i64())
                 .unwrap_or(after);
             for event in &mut events {
-                event["data"] = json!({"message_id":event["message_id"]});
+                let mut route = event
+                    .as_object_mut()
+                    .and_then(|row| row.remove("route"))
+                    .and_then(|s| s.as_str().map(parsed))
+                    .unwrap_or_else(|| json!({}));
+                route["message_id"] = event["message_id"].clone();
+                event["data"] = route;
             }
             let mut u = self.updates.lock().unwrap();
             if offset < u.offset {
@@ -790,6 +799,7 @@ impl Runtime {
         })?;
         let mut images = vec![];
         let mut ids = vec![];
+        let metadata: Vec<_> = media.iter().map(|m| field(m, "id").to_owned()).collect();
         for m in media {
             if field(&m, "type").starts_with("image/") {
                 let key = field(&m, "id");
@@ -832,7 +842,27 @@ impl Runtime {
         }
         // 原生增量可能恰在凭据中间断开，先拼出完整段落再脱敏。尾段随提交后的正式答复送达。
         let mut line = String::new();
+        let mut ordinary = false;
         let emit = |mut data: Value| {
+            // 只在普通额度已获确认且本回合禁用付费超额时标为订阅内。
+            if provider == "codex" {
+                if data["kind"] == "identity" && grant["overage"] == false {
+                    ordinary = data["limits"]["ordinary"] == true
+                        && data["limits"]["spend_control"] != true;
+                }
+                if data["kind"] == "limits"
+                    && (data["limits"]["ordinary"] == false
+                        || data["limits"]["spend_control"] == true)
+                {
+                    ordinary = false;
+                }
+                if data["kind"] == "usage" && ordinary && data["usage"].is_object() {
+                    data["usage"]["billing"] = json!("subscription");
+                }
+            }
+            if data["kind"] == "accepted" && !metadata.is_empty() {
+                data["metadata_ids"] = json!(metadata);
+            }
             if data["kind"] == "session" {
                 data["tool_schema"] = json!(signature);
                 data["transition"] = transition.clone();
@@ -868,9 +898,24 @@ impl Runtime {
                     result["goal_control"]=json!({"status":"人工暂停","reason":pause["reason"],"instruction":"安全收束在途工作，保存已确认进度，不开始新工作。"});
                 }
                 Ok(result)
-            })?;
+            });
+            // 工具调用失败时原事务回滚。只计当前回合被拒的提交，不保留参数和报错正文。
+            if answer.is_err() && matches!(name, "problem.report" | "e0_problem_report") {
+                self.store.write(|db| {
+                    if queue::current(db, job, attempt)? {
+                        event(
+                            db,
+                            "problem.rejected",
+                            field(j, "task_id"),
+                            member,
+                            json!({"attempt_id":attempt,"reason":crate::problems::rejection(&args)}),
+                        )?;
+                    }
+                    Ok(())
+                })?;
+            }
             self.notify();
-            Ok(answer)
+            answer
         };
         let outcome = match provider {
             "codex" => native::run_mode(req, cancel.clone(), emit, call, self.study.is_some())?,
@@ -942,6 +987,9 @@ impl Runtime {
                     if current{
                         let progress=if matches!(field(j,"role"),"ve"|"ch"){"复核中"}else{"执行中"};
                         db.execute("UPDATE tasks SET progress=?,updated_at=? WHERE id=?",params![progress,now(),task])?;
+                        for item in data["metadata_ids"].as_array().into_iter().flatten().filter_map(Value::as_str){
+                            db.execute("UPDATE media SET status='元数据已交给模型' WHERE id=? AND status='已保存'",[item])?;
+                        }
                         if data["images"].as_u64().unwrap_or_default()>0{
                             for image in images{db.execute("UPDATE media SET status='已交给模型' WHERE id=?",[image])?;}
                             data["media_ids"]=json!(images);

@@ -1,7 +1,7 @@
 //! 引用只来自业务库，标注留在监控侧。收件时重新核对目标、版本和对象归属。
 use crate::db::*;
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -18,6 +18,8 @@ UNION ALL SELECT '消息',json_object('任务',m.task_id,'作者',m.member_id)
  (m.goal_id='' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=m.task_id AND t.goal_id=?2)))
 UNION ALL SELECT '决定',json_object('任务',task_id,'消息',message_id,'状态',state)
  FROM decisions WHERE id=?1 AND goal_id=?2
+UNION ALL SELECT '提议',json_object('类别',kind,'状态',state) FROM proposals
+ WHERE id=?1 AND coalesce(json_extract(change,'$.goal_id'),'')=?2
 UNION ALL SELECT '群',json_object('名称',name,'状态',status) FROM groups WHERE id=?1 AND (goal_id=?2 OR id='core')
 UNION ALL SELECT '成员',json_object('群',g.id,'成员',m.name) FROM members m JOIN groups g ON g.id=m.group_id
  WHERE m.id=?1 AND (g.goal_id=?2 OR g.id='core')
@@ -72,7 +74,26 @@ pub fn discussion(db: &Connection, p: &Value) -> Result<Value> {
         "找不到讨论目标"
     );
     let refs = resolve(db, p)?;
-    Ok(json!({"goal_id":goal,"references":refs.iter().map(|r|field(r,"id")).collect::<Vec<_>>()}))
+    let name: Option<String> = db
+        .query_row("SELECT name FROM goals WHERE id=?", [goal], |r| r.get(0))
+        .optional()?;
+    let labels: serde_json::Map<_, _> = refs
+        .iter()
+        .map(|r| {
+            let key = field(r, "id");
+            let title = r["details"]["名称"]
+                .as_str()
+                .or_else(|| r["details"]["成员"].as_str())
+                .unwrap_or(key);
+            (
+                key.to_owned(),
+                json!(format!("{} · {}", field(r, "kind"), redact(title))),
+            )
+        })
+        .collect();
+    Ok(
+        json!({"goal_id":goal,"name":name,"labels":labels,"references":refs.iter().map(|r|field(r,"id")).collect::<Vec<_>>()}),
+    )
 }
 
 pub fn attach(db: &Connection, message: &str, p: &Value) -> Result<Vec<String>> {

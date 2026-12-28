@@ -370,7 +370,7 @@ fn live_correction_replaces_media_and_reaches_only_the_intended_recipient() -> R
     );
     assert_eq!(
         one(&db, "SELECT status FROM media WHERE id=?", [&audio])?["status"],
-        "已保存"
+        "元数据已交给模型"
     );
     for id in [&old, &image] {
         assert_eq!(
@@ -388,6 +388,8 @@ fn live_correction_replaces_media_and_reaches_only_the_intended_recipient() -> R
             format!("data:image/png;base64,{raw}")
         );
     }
+    assert!(field(&turns[1]["input"][0], "text").contains(&audio));
+    assert!(!turns[1].to_string().contains("UklGRiQAAABXQVZF"));
     assert!(!field(&turns[2]["input"][0], "text").contains(&audio));
     let interrupts = s.calls("turn/interrupt")?;
     assert_eq!(interrupts.len(), 1);

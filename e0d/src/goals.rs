@@ -20,7 +20,7 @@ pub fn owner(db: &Connection, task: &str) -> Result<String> {
 pub(crate) fn assign(db: &Connection, goal: &str, member: &str, by: &str) -> Result<()> {
     ensure!(
         db.execute(
-            "UPDATE goals SET coordinator=?1 WHERE id=?2 AND state<>'terminated' AND EXISTS(
+            "UPDATE goals SET coordinator=?1 WHERE id=?2 AND state NOT IN ('terminated','done') AND EXISTS(
         SELECT 1 FROM members WHERE id=?1 AND group_id='core' AND status='active' AND role='co')",
             params![member, goal]
         )? == 1,
@@ -77,7 +77,7 @@ pub fn state(db: &Connection, goal: &str) -> Result<Value> {
         (SELECT count(*) FROM tasks t WHERE t.goal_id=g.id AND t.state IN ('running','queued','waiting')) active,
         (SELECT count(*) FROM decisions d WHERE d.goal_id=g.id AND d.state='pending') pending,
         (SELECT min(due_at) FROM commitments c WHERE c.goal_id=g.id AND c.state='open') next_due
-        FROM goals g WHERE g.state<>'terminated' ORDER BY g.updated_at DESC",[])?;
+        FROM goals g WHERE g.state NOT IN ('terminated','done') ORDER BY g.updated_at DESC",[])?;
     Ok(
         json!({"goal_id":goal,"coordinator":coordinator(db,goal)?,"progress":progress,"commitments":commitments,
         "follows":follows,"pending":pending,"decisions":decisions,"preferences":preferences,"overview":overview}),

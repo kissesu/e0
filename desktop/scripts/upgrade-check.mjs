@@ -1,8 +1,9 @@
 // 两个已签名的本机构建，只在临时副本内做兼容性、交接、打断和回退演练。
 // node scripts/upgrade-check.mjs <候选包 A> <候选包 B> [离线 debug e0d]
+// 带同包 Git 的 A 需要按其 release.json 中的 git_hash 设置 E0_GIT_SHA256 后编译调试程序。
 import { strict as assert } from 'node:assert'
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID, sign as signChange } from 'node:crypto'
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -45,7 +46,7 @@ function launch(arguments_) {
     active.delete(child)
     resolve({code,signal,output,error})
   }))
-  return {child,done}
+  return {child,done,get error(){return error}}
 }
 async function until(fn,description) {
   const limit=Date.now()+60_000
@@ -65,7 +66,7 @@ const query=(sql,...params)=>db.prepare(sql).get(...params)
 async function start() {
   guard=launch(args('guard'))
   const stat=await until(()=>{
-    assert.equal(guard.child.exitCode,null,'守护程序启动失败')
+    assert.equal(guard.child.exitCode,null,'守护程序启动失败 '+guard.error.trim())
     return status()
   },'初始握手')
   db=new DatabaseSync(join(root,'e0.sqlite'),{readOnly:true})
@@ -79,6 +80,34 @@ async function shutdown(){
   assert(!existsSync(join(root,'instance.json')),'显式关停后服务复活')
   db?.close()
   db=undefined
+}
+const requiresApproval=()=>!!query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='approval_key'")
+let privateKey
+function authorize(target) {
+  // 兼容首轮安装包。新包只在本次新建的隔离库中替代首次设备登记，所有许可仍须后台验签。
+  if(!requiresApproval()) return
+  assert.equal(dirname(realpathSync(target)),sandbox)
+  const file=join(root,'e0.sqlite')
+  assert.equal(realpathSync(file),file)
+  if(!privateKey) {
+    const pair=generateKeyPairSync('ec',{namedCurve:'P-256'})
+    const {x,y}=pair.publicKey.export({format:'jwk'})
+    const pub=Buffer.concat([Buffer.from([4]),Buffer.from(x,'base64url'),Buffer.from(y,'base64url')]).toString('base64')
+    const isolated=new DatabaseSync(file)
+    try {
+      isolated.exec('PRAGMA busy_timeout=3000')
+      assert.equal(isolated.prepare("UPDATE approval_key SET public_key=?,generation=1 WHERE generation=0 AND public_key=''").run(pub).changes,1)
+    } finally { isolated.close() }
+    privateKey=pair.privateKey
+  }
+  const before=release(app),after=release(target)
+  const diff=JSON.stringify({before,after},null,2)
+  const pending=rpc('approval.propose',{kind:'kernel',candidate:target,reason:'仅在隔离副本核对换版和回退',diff})
+  assert(pending.pending)
+  const change=rpc('approval.detail',{id:pending.id})
+  assert.deepEqual(change.change,{before:before.build,after,diff})
+  const signature=signChange('sha256',Buffer.from(change.payload,'base64'),{key:privateKey,dsaEncoding:'ieee-p1363'}).toString('base64')
+  assert(rpc('approval.confirm',{id:pending.id,digest:change.digest,signature}).applied)
 }
 function noIntermediateFiles() {
   assert(!existsSync(marker))
@@ -129,10 +158,21 @@ try {
     noIntermediateFiles()
   })
   console.log('桌面主程序占用时拒绝换版，原后台与进程均未被停止。')
+  if(requiresApproval()) {
+    const denied=await launch(upgrade(next)).done
+    assert.notEqual(denied.code,0)
+    assert.match(denied.error,/缺少对应的内核签名/)
+    assert.equal(release(app).build,a.build)
+    assert.deepEqual(send(initial),prior)
+    noIntermediateFiles()
+    console.log('未获内核签名的候选被拒绝，继续使用隔离软件密钥逐次签署清单。')
+  }
+  const failures=query("SELECT count(*) n FROM release_loads WHERE phase='failed'").n
   copy(second,invalid)
   writeFileSync(resource(invalid,'release.json'),JSON.stringify({...b,data_format:2}))
   sign(invalid)
   verify(invalid)
+  authorize(invalid)
   const rejected=await launch(upgrade(invalid)).done
   assert.notEqual(rejected.code,0)
   assert.match(rejected.error,/格式不符|不兼容当前数据格式/)
@@ -140,10 +180,11 @@ try {
   assert.equal(release(app).build,a.build)
   assert.equal(status().dataset,original.dataset)
   assert.deepEqual(send(initial),prior)
-  assert.equal(query("SELECT count(*) n FROM release_loads WHERE phase='failed'").n,1)
+  assert.equal(query("SELECT count(*) n FROM release_loads WHERE phase='failed'").n,failures+1)
   noIntermediateFiles()
   console.log('不兼容包停在隔离试运行，原实例仍可收件，数据格式未更改。')
 
+  authorize(next)
   const changed=await success(launch(upgrade(next)))
   assert.equal(changed.manifest.build,b.build)
   assert(!changed.reverted)
@@ -157,17 +198,19 @@ try {
   noIntermediateFiles()
   console.log('同卷换版通过。',a.build.slice(0,16),b.build.slice(0,16),'交接位置',changed.evidence.cursor)
 
+  const backup=join(sandbox,'before.app')
+  copy(first,backup)
+  authorize(backup)
   if (schema!==query('PRAGMA user_version').user_version) {
-    const incompatible=await launch(upgrade(first)).done
+    const incompatible=await launch(upgrade(backup)).done
     assert.notEqual(incompatible.code,0)
+    assert.match(incompatible.error,/格式不符|不兼容当前数据格式|数据格式或协议不能无损交接/)
     assert.equal(status().dataset,original.dataset)
     assert.deepEqual(send(initial),prior)
     noIntermediateFiles()
     console.log('跨格式迁移完成，旧包不能读取新库，已阻止降级。')
   } else {
   // 只中断本脚本刚启动的升级器，不对后台或外部进程按名称发送信号。
-  const backup=join(sandbox,'before.app')
-  copy(first,backup)
   const interrupted=launch(upgrade(backup))
   await until(()=>phase()==='exchanging'&&release(app).build===a.build,'已交换但未更新位置')
   assert(interrupted.child.kill('SIGKILL'))
@@ -180,6 +223,7 @@ try {
   noIntermediateFiles()
   console.log('交换后中断恢复通过，未重复领取已完成工作。')
 
+  authorize(next)
   const broken=launch(upgrade(next))
   await until(()=>phase()==='exchanging'&&release(app).build===b.build,'候选首启前')
   appendFileSync(resource(app,'runtime/claude.mjs'),'\n// 隔离故障演练\n')
@@ -201,6 +245,7 @@ try {
   if(debug) {
     const worker=readFileSync(debug)
     assert(worker.includes('E0_CODEX_BIN')&&worker.includes('E0_CLAUDE_BRIDGE'),'只允许替身版调试程序')
+    if(a.git_hash) assert(worker.includes(a.git_hash),'调试程序需要绑定候选包 A 的同包 Git 摘要')
     copyFileSync(debug,exe(app))
     sign(exe(app))
     const fixtureHash=createHash('sha256').update(readFileSync(exe(app))).digest('hex')
@@ -219,6 +264,7 @@ try {
       "const poll=setInterval(()=>{if(fs.existsSync("+JSON.stringify(go)+")){clearInterval(poll);complete('原回合已落盘')}},25);return true}")
     await start()
     const originalInstance=rpc('upgrade.ready').instance
+    authorize(next)
     const previous=send(request('验证交接前重新打开桌面'))
     const accepted=()=>query("SELECT count(*) n FROM events WHERE kind='accepted'").n
     await until(()=>accepted()===1,'第一项替身长回合')
@@ -235,6 +281,7 @@ try {
     })
     rmSync(go)
     console.log('长回合期间重开原桌面，后台完成原工作后取消换版并恢复领取。')
+    authorize(next)
     const activeJob=send(request('验证长回合'))
     await until(()=>accepted()===2,'替身开始下一项长回合')
     const inFlight=launch(upgrade(next))

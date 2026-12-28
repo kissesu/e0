@@ -16,6 +16,7 @@ export interface CoreNavigate {
   message_id?: string
   references?: string[]
   discuss?: boolean
+  draft?: string
 }
 export interface MonitorCursor {
   dataset: string
@@ -55,8 +56,15 @@ export interface NetGoal {
   member_count: number
   group_count: number
   active_count: number
+  released_count?: number
+  goal_rev?:number
+  coordinator?:string
 }
 export interface NetGroup {
+  kind?: 'work' | 'core' | 'service'
+  creator?: string
+  temporary?:number
+  done?:number|null
   id: string
   goal_id: string
   goal_ids?: string[]
@@ -68,12 +76,23 @@ export interface NetGroup {
   roles?: string[]
   merged_into?: string
 }
-export interface NetEdge { source: string; target: string; count: number }
+export interface NetEdge { source: string; target: string; count: number; last_seq?: number }
+export interface BoardStats {goal_id:string;posts:number;pending:number;claimed:number;result:number;verified:number}
+export interface Observed {
+  rejections?:{category:'raw_material'|'invalid_format'|'unverified'|'unknown';total:number}[]
+  stats:{provider:import('./api').Provider;model:string;effort:string;details:number;session_count:number;
+    received:number;clusters:number;opened:number;today:number;rejected:number}
+  improvement?: import('./api').Improvement
+  pending?:{id:string;kind:string;reason:string;created_at:number}[]
+  health?:import('./api').Collaboration['health']
+}
 export interface Network {
   goals: NetGoal[]
   groups: NetGroup[]
   edges: NetEdge[]
   task_count: number
+  boards?: BoardStats[]
+  activities?: {goal_id:string;group_id:string;count:number}[]
 }
 export interface MonitorEvent {
   id: string
@@ -112,6 +131,16 @@ export interface EventDetail {
   message?: MonitorMessage
 }
 export interface GroupDetail {
+  network?:number;overage?:number;board_read?:number;board_write?:number
+  temporary?:number
+  created_at?:number
+  rev?:number
+  status?:string
+  model?: { provider:import('./api').Provider;model:string;effort:string;task_id:string;created_at:number }
+  sessions?: {member_id:string;provider:string;goal_id:string;updated_at:number;compact:number}[]
+  lifecycle?:{stage:string;steward:string;reason:string;updated_at:number}
+  phases?:{id:string;kind:string;at:number;verified?:number;bytes?:number;members?:number;remaining?:number;
+    directories?:unknown;tools?:unknown}[]
   group?: NetGroup
   workspace?: string
   mission?: string
@@ -158,8 +187,12 @@ export interface BoardPost {
   corrects?: string
   origin?: string
   references?: string[]
+  root_post?: string
+  artifact?:string
+  verification?: string
   reply_count?: number
   read_count?: number
+  call_count?:number
 }
 export interface BoardAction {
   id: string
@@ -181,11 +214,17 @@ export interface BoardDetail {
   next?: number
   post?: BoardPost
   replies?: BoardPost[]
+  calls?: BoardAction[]
+  counts?:{category:string;n:number}[]
   claims?: BoardAction[]
   reads?: BoardAction[]
   verifications?: BoardAction[]
 }
 export interface MonitorTask {
+  worktree?:string
+  progress?:string
+  cleaned?:number
+  origin?:string
   id: string
   goal_id: string
   title: string
@@ -211,6 +250,8 @@ export interface EventList {
   annotations?: Note[]
 }
 export interface TaskList {
+  turns?:number
+  actions?:number
   tasks: MonitorTask[]
   total: number
   has_more: boolean
@@ -222,8 +263,8 @@ export interface TaskList {
   attempts?: { id: string; member_id: string; created_at: number; completed_at?: number; state: string; build?: string;
     provider?: string; model?: string; effort?: string; rev?: number }[]
   recurrences?: number
-  artifacts?: { id: string; name: string; hash: string; status: string; message_id?: string }[]
-  usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number }
+  artifacts?: { supersedes?:string; member_id?:string; id: string; name: string; hash: string; status: string; message_id?: string }[]
+  usage?: { attempts?:number;reported_attempts?:number;input_tokens?: number; output_tokens?: number; total_tokens?: number }
 }
 export interface Verification {
   checked_at: number
@@ -254,6 +295,7 @@ export interface AbilityStep {
   autonomous?: boolean
 }
 export interface Ability {
+  family?:string
   id: string
   name: string
   status: string
@@ -316,6 +358,7 @@ export interface Versions {
   comparisons?: Claim[]
 }
 export interface WeekUsage {
+  subscription?: boolean
   usd: number | null
   start: number
   reset: number | null
@@ -333,16 +376,27 @@ export interface WeekUsage {
 export interface WeekAccount {
   provider: 'codex' | 'claude'
   account: string
+  daily_subscription?: boolean[]
+  minutes_subscription?: boolean[]
   daily_usd: (number | null)[]
   minutes_usd: (number | null)[]
-  earlier: { date: string; tokens: number; usd: number | null }[]
+  earlier: { date: string; tokens: number; usd: number | null; subscription?: boolean }[]
   current: WeekUsage
   history: WeekUsage[]
   daily: (number | null)[]
   minutes: (number | null)[]
   last_at: number | null
 }
-export interface Goalions {
+export interface MonitorViews {
+  outputs:{artifacts:import('./api').Artifact[];uses?:{id:string;kind:string;at:number;task_id:string;member_id:string}[]}
+  mission:{released?:{id:string;bytes?:number}[];current:{goal:string;goal_rev:number;coordinator:string;progress:string;created_at:number};revisions:{
+    rev:number;text:string;created_at:number;member_id:string;message_id:string;withdrawn:number
+  }[]}
+  overview: Observed
+  resources:{resources:{id:string;title:string;goal_id:string;group_id:string;elapsed:number;waiting:number;actions:number
+    corrections:number;pending:number;answered:number;subscription?:boolean;tokens?:number|null;usd?:number|null}[]}
+  lookup:{found:{id:string;seq:number;at:number;goal_id:string;group_id:string;source:string;target:string;message_id?:string;post_id?:string;text:string}[];has_more:boolean}
+  meter: import('./api').Meter
   weekly: { as_of: number; accounts: WeekAccount[] }
   network: Network
   group: GroupDetail
@@ -356,7 +410,7 @@ export interface Goalions {
   detail: EventDetail
   verify: Verification
 }
-export type QueryKind = keyof Goalions
+export type QueryKind = keyof MonitorViews
 export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNavigate {
   kind: K
   object_type?: LogType
@@ -370,15 +424,25 @@ export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNa
   limit?: number
   query?: string
   recent?: boolean
+  group_changes?: boolean
   communication?: boolean
   source?: string
   target?: string
   post_id?: string
   visible_goals?: string[]
+  roster?:boolean
+  boards?:boolean
+  member_id?:string
+  artifact_id?:string
+  event_kind?:string
+  board_status?:string
+  post_type?:string
+  include_replies?:boolean
 }
-export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & Goalions[K]
+export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & MonitorViews[K]
 export interface MonitorAPI {
   openResearch(to?: ResearchNavigate): Promise<void>
+  context(): Promise<{ profile: import('./renderer/common').Profile; cpu?:number; memory?:number }>
   researchLinks(): Promise<ResearchLink[]>
   query(params: { kind: 'business' }): Promise<boolean>
   query<K extends QueryKind>(params: MonitorQuery<K>): Promise<MonitorResult<K>>
@@ -389,7 +453,7 @@ export interface MonitorAPI {
 }
 export interface DiscussionDraft { text: string; references: string[] }
 export interface DiscussionAPI {
-  init(): Promise<{ goal_id: string; references: string[] }>
+  init(): Promise<{ goal_id: string; references: string[]; draft?:string; name?:string; labels?:Record<string,string> }>
   send(params: DiscussionDraft & { request_id: string }): Promise<{ message_id: string; task_id: string }>
   continue(params: DiscussionDraft): Promise<void>
   close(): Promise<void>

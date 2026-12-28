@@ -27,20 +27,42 @@ pub(crate) fn summary(db: &Connection) -> Result<Value> {
         [],
     )?;
     let mut runs=query(db,"SELECT i.id,i.issue,i.stage,i.fix_group,i.fix_task,i.check_group,i.check_task,i.proposal,
-        i.initial_commit,i.commit_id,i.reason,i.baseline,i.comparison,i.created_at,i.updated_at,
-        json_extract(i.initial_manifest,'$.build') old_build,json_extract(i.candidate,'$.build') new_build
+        i.initial_commit,i.commit_id,i.adopted_cursor,i.reason,i.baseline,i.comparison,i.created_at,i.updated_at,
+        json_extract(i.initial_manifest,'$.build') old_build,json_extract(i.candidate,'$.build') new_build,
+        i.initial_manifest,i.candidate,
+        (SELECT e.id FROM events e JOIN task_releases t ON e.task_id=t.task_id JOIN releases r ON r.id=t.release_id
+            WHERE i.adopted_cursor>0 AND e.seq>i.adopted_cursor AND e.kind='accepted' AND e.build=json_extract(i.candidate,'$.build')
+            AND r.manifest=i.candidate ORDER BY e.seq LIMIT 1) first_use
         FROM improvement_runs i ORDER BY i.rowid DESC LIMIT 50",[])?;
     let checks = query(
         db,
-        "SELECT receipt,run,kind,revision,round,status,passed,at FROM improvement_checks ORDER BY rowid DESC LIMIT 250",
+        "SELECT c.receipt,c.run,c.kind,c.revision,c.round,c.status,c.passed,c.at,c.result_hash,
+            json_extract(e.data,'$.command') command FROM improvement_checks c JOIN events e ON e.id=c.receipt
+         ORDER BY c.rowid DESC LIMIT 250",
         [],
     )?;
+    let receipts=query(db,"SELECT id,kind,at,json_extract(data,'$.run') run,json_extract(data,'$.version_receipt') handshake
+        FROM events WHERE kind IN ('improvement.adopted','improvement.verified','improvement.reverted','improvement.handoff',
+        'improvement.compared','improvement.regressed','improvement.rebuilt') ORDER BY seq DESC LIMIT 200",[])?;
     for row in &mut runs {
+        let before = parsed(field(row, "initial_manifest"));
+        let candidate = parsed(field(row, "candidate"));
+        if let Some(object) = row.as_object_mut() {
+            object.remove("initial_manifest");
+            object.remove("candidate");
+        }
+        row["permit"] = json!(
+            candidate.is_object()
+                && before["build"].is_string()
+                && approval::has_permit(db, &before, &candidate)?
+        );
         for key in ["baseline", "comparison"] {
             row[key] = parsed(field(row, key));
         }
     }
-    Ok(json!({"problems":problems,"signals":signals,"runs":runs,"checks":checks}))
+    Ok(
+        json!({"problems":problems,"signals":signals,"runs":runs,"checks":checks,"receipts":receipts}),
+    )
 }
 
 mod check;
