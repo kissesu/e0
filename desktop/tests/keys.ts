@@ -12,7 +12,7 @@ export async function pasteCode(page:Page,value:string) {
   },value)
 }
 
-export async function checkKeys(page:Page,root:string) {
+export async function checkKeys(page:Page,root:string,scope:'full'|'enroll'='full') {
   if(!root.includes('/e0-workspace-')||!root.endsWith('/data')) throw new Error('需要独立验收目录。')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   const dialog=page.getByRole('dialog')
@@ -42,6 +42,7 @@ export async function checkKeys(page:Page,root:string) {
   const code=await issued()
   const initial=await read()
   verify(initial.key.generation===1)
+  if(scope==='enroll')return scanCodes(root,[code])
   await page.evaluate(()=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{network:true,roots:[],overage:false}}))
   await page.locator('#s-props .lk').waitFor()
   verify((await read()).pending.length===1)
@@ -59,13 +60,17 @@ export async function checkKeys(page:Page,root:string) {
   const last=await read()
   verify(last.key.generation===3 && last.key.public_key!==current.key.public_key)
   await page.keyboard.press('Escape')
+  await scanCodes(root,[code,replacement])
+}
+
+async function scanCodes(root:string,codes:string[]) {
   const scan=async(dir:string):Promise<void>=>{
     for(const item of await readdir(dir,{withFileTypes:true})){
       const path=join(dir,item.name)
       if(item.isDirectory()) await scan(path)
       if(!item.isFile()) continue
       const bytes=await readFile(path).catch((e:NodeJS.ErrnoException)=>{if(e.code!=='ENOENT') throw e})
-      if(bytes?.includes(code)||bytes?.includes(replacement))throw new Error('临时库或输出中出现恢复码。')
+      if(codes.some(code=>bytes?.includes(code)))throw new Error('临时库或输出中出现恢复码。')
     }
   }
   await scan(root)

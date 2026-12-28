@@ -71,6 +71,8 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     }
     const live=new DatabaseSync(join(root,'e0.sqlite'),{readOnly:true})
     try {
+      // 首次准备查询时，隔离后台可能正持有短时写锁。
+      live.exec('PRAGMA busy_timeout=3000')
       const answered=live.prepare("SELECT 1 FROM messages WHERE kind='answer' AND role='core'")
       for(let i=0;i<500&&!answered.get();i++)await sleep(40)
       assert(!!answered.get(),'未收到团队实际答复')

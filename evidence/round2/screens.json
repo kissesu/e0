@@ -1846,7 +1846,7 @@
       "actual": null,
       "frames": [],
       "other": [],
-      "note": "Touch ID 面板由 macOS 绘制。未取得本人完成指纹验证的实屏。可在 W8 核对送签前的差异。"
+      "note": "Touch ID 提示由 macOS 绘制。本次用本机安全隔区新生成的密钥模拟换机，恢复后再用仍可用的旧密钥签署正常轮换。W8 可核对改动送签前的差异。"
     },
     {
       "id": "W10",
@@ -1859,7 +1859,7 @@
       "actual": null,
       "frames": [],
       "other": [],
-      "note": "登录密码面板由 macOS 绘制。未取得本人完成密码验证的实屏。应用没有自绘密码输入框。"
+      "note": "使用另一个空库单独验证首次登记。登录密码由 macOS 接收，e0d 核对安全隔区密钥产生的签名。没有触发恢复、换钥或授权提议。"
     },
     {
       "id": "W11",
@@ -6976,5 +6976,65 @@
       "other": [],
       "note": "从个人卡片打开设计规范，核对真实界面使用的颜色、文字、图标、组件和间距。"
     }
-  ]
+  ],
+  "presence": {
+    "title": "macOS 本机确认验收",
+    "sourceCommit": "63608f4445c7e13abd0e517622f860c3bf4df917",
+    "environment": "开发版 Electron 和调试版 e0d 使用两个独立测试库。辅助程序与交付包内同名程序逐字节相同。模型客户端使用离线替身。",
+    "helperSha256": "5792d2d5631c6bd4167fc78d03bd7e4e4ecf4bcbc7cef55073acd788b1e2b88b",
+    "evidence": "验证方式由本人逐轮确认。后台记录密钥代次和变更事件。时间为 UTC，步骤时间取自只读轮询首次看到该代次的时刻。每轮从独立空库开始。",
+    "limits": "这台 Mac 有 Touch ID。第二轮手动选择登录密码，未验证无指纹传感器时的自动切换。系统验证窗口没有截图。",
+    "runs": {
+      "W9": {
+        "method": "Touch ID",
+        "startedAt": "2026-12-28T09:34:39Z",
+        "finishedAt": "2026-12-28T09:35:02Z",
+        "command": "./node_modules/.bin/tsx tests/presence.live.ts",
+        "exitCode": 0,
+        "steps": [
+          {
+            "action": "首次登记",
+            "generation": 1,
+            "keyChangeEvents": 1,
+            "observedAt": "2026-12-28T09:34:56.006Z",
+            "result": "恢复码只显示一次"
+          },
+          {
+            "action": "凭恢复码恢复",
+            "generation": 2,
+            "keyChangeEvents": 2,
+            "observedAt": "2026-12-28T09:34:57.619Z",
+            "result": "新码已发放，原待签提议已作废"
+          },
+          {
+            "action": "用旧密钥换钥",
+            "generation": 3,
+            "keyChangeEvents": 3,
+            "observedAt": "2026-12-28T09:35:01.933Z",
+            "result": "公钥已更换"
+          }
+        ],
+        "scan": "应用的临时数据目录中未发现本次发出的完整恢复码。",
+        "cleaned": true
+      },
+      "W10": {
+        "method": "Mac 登录密码",
+        "startedAt": "2026-12-28T09:36:59Z",
+        "finishedAt": "2026-12-28T09:37:25Z",
+        "command": "./node_modules/.bin/tsx tests/presence.live.ts --enroll-only",
+        "exitCode": 0,
+        "steps": [
+          {
+            "action": "首次登记",
+            "generation": 1,
+            "keyChangeEvents": 1,
+            "observedAt": "2026-12-28T09:37:24.792Z",
+            "result": "恢复码只显示一次"
+          }
+        ],
+        "scan": "应用的临时数据目录中未发现本次发出的完整恢复码。",
+        "cleaned": true
+      }
+    }
+  }
 }

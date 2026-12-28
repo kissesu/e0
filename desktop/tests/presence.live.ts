@@ -7,6 +7,9 @@ import { Service } from '../src/client'
 import { begin } from './desktop'
 import { checkKeys } from './keys'
 
+// 单独核对另一种系统验证方式时只登记一次。认证方式须由本人确认，签名不携带该信息。
+const enrollOnly=process.argv[2]==='--enroll-only'
+if(process.argv.length>(enrollOnly?3:2))throw new Error('可用参数为 --enroll-only，省略时运行完整流程。')
 const scratch=await mkdtemp('/tmp/e0-workspace-')
 const root=join(scratch,'data')
 const service=new Service(root,resolve('../e0d/target/debug/e0d'))
@@ -20,8 +23,9 @@ try {
   page.setDefaultTimeout(120_000)
   await page.locator('.app').waitFor()
   await begin(page)
-  await checkKeys(page,root)
-  console.log('安全隔区三把密钥登记、恢复、正常轮换、一次显示与本地数据扫描通过。')
+  await checkKeys(page,root,enrollOnly?'enroll':'full')
+  console.log(enrollOnly?'安全隔区首次登记、一次显示与本地数据扫描通过。':
+    '安全隔区三把密钥登记、恢复、正常轮换、一次显示与本地数据扫描通过。')
 } finally {
   await app.close()
   const running=()=>readFile(join(root,'instance.json')).then(()=>true,()=>false)

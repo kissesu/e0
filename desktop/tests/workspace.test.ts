@@ -702,6 +702,18 @@ test('离线桌面登记、一次显示、换新密钥恢复、旧钥签名轮�
   await checkKeys(page,root)
 })
 
+test('单独核对一次系统验证时只登记一把密钥，不提议授权或轮换', {timeout:30_000},async t=>{
+  const {page,root,read}=await launch(t)
+  const {checkKeys}=await import('./keys')
+  await checkKeys(page,root,'enroll')
+  const {approval,default_grant}=await read()
+  assert.equal(approval?.key.generation,1)
+  assert.equal(approval?.pending.length,0)
+  assert.equal(approval?.history?.length??0,0)
+  assert.equal(default_grant.network,false)
+  assert.equal((await readdir(join(root,'approval-keys'))).filter(f=>f.endsWith('.test')).length,1)
+})
+
 async function waitForKeyFiles(keys:string,check:(files:string[])=>boolean) {
   for(let i=0;i<100;i++) {
     if(check(await readdir(keys).catch(()=>[]))) return

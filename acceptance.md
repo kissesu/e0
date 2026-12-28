@@ -417,7 +417,7 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 - 首次返回六组随机码。连续三次错误后，即使输入正确也被限速，失败事件合计 4 条。只在临时库把等待时间移到过去，恢复成功，五份待签提议及另一个待批决定作废，普通问题保留。旧码失效，旧钥授权被拒。正常换钥用旧钥签名，沿用恢复码再次恢复成功。扫描临时目录、工作区响应、监控事件查询及确认状态，未发现原码和错误输入，库存哈希为 Argon2id。
 - `cargo test --locked --offline --test kernel --test recovery --test ensemble --no-fail-fast` 分别 9、22、16 项通过。再核对跨目标公开能力和持续关注的首次授权。初次软件公钥夹具晚于提议创建，两个旧代次提议被拒。改为先登记后提议，`cargo test --locked --offline --test capabilities --test kernel` 分别 10、9 项通过，1 项另行研究忽略。批准后只对指定修订生效，撤回立即失效。
 - 在 `desktop/` 执行 `npm run check && npm run build`、`./node_modules/.bin/tsx --test tests/workspace.test.ts`。临时应用用软件签名程序替身，实跑 Electron、IPC 与 e0d，登记、显示一次、关面板重开、恢复、换钥、临时库及桌面数据扫描均通过。修复替身运行路径。首轮全量 Rust 189 项通过、8 项忽略，桌面 103/104。终止目标后按更新时间取第一项会读到另一目标，改为按目标编号核对，复跑工作区文件 5 项全过。
-- 硬件核对用 `xcrun swiftc` 编译、`codesign --force --sign -` 临时签名。执行 `e0-presence` 的 `check`、`generate`、`retire`。本机报告安全隔区、Touch ID 与机主验证均可用，实际生成 65 字节公钥和权限为 0600 的芯片密钥引用，随后删除。真机登记、恢复和换钥的入口为 `./node_modules/.bin/tsx tests/presence.live.ts`，需本人完成系统验证。未用软件签名结果代替本人验证。真实订阅 0 次。
+- 硬件核对用 `xcrun swiftc` 编译、`codesign --force --sign -` 临时签名。执行 `e0-presence` 的 `check`、`generate`、`retire`。本机报告安全隔区、Touch ID 与机主验证均可用，实际生成 65 字节公钥和权限为 0600 的芯片密钥引用，随后删除。本人在场的登记、恢复和换钥后续已完成，见 [M7 真机核对](#真人验证与取消)。真实订阅 0 次。
 - 扩充授权判断后重跑全量，桌面 104 项全部通过，Rust 188 项通过、8 项忽略，另有一个关注恢复测试仍在使用原批准路径。改用先提议、后签名的夹具，重跑 `cargo test --locked --offline --test recovery` 22 项全部通过。格式、Clippy、类型检查及构建通过。
 - 通过临时索引 `git write-tree` 和 `git archive "$E0_SOURCE_TREE" e0d desktop` 导出候选，`npm run package` 构建。执行 `codesign --verify --strict --deep "$candidate"`、`codesign --verify --strict "$resources/runtime/e0-presence"`、`node --no-warnings scripts/verify-upgrade.mjs` 和 `node --no-warnings scripts/upgrade-check.mjs "$app" "$candidate"`。临时签名包空库及隔离跨版交接通过，后台从 `4a46f00f3ba85d2b` 到 `d985dfea1b0df544`，交接位置 21。旧包主动升级、重启后同号收件及提醒各一次，无法用旧包接管新格式。此项未更新个人安装。
 
@@ -437,7 +437,7 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 
 ### M7　按新版设计重构桌面
 
-[逐屏对照](evidence/round2/index.html) · [截图清单与摘要](evidence/round2/screens.json) · [布局与负载实测](evidence/round2/measurements.json) · [交接和回退回执](evidence/round2/handoff.json)
+[逐屏对照](evidence/round2/index.html) · [截图清单与摘要](evidence/round2/screens.json) · [布局与负载实测](evidence/round2/measurements.json) · [交接和回退回执](evidence/round2/handoff.json) · [真机验证记录](evidence/round2/presence.json)
 
 #### 设计来源与实际运行
 
@@ -460,7 +460,7 @@ do
 done
 ```
 
-- **覆盖。** 正式对照采用 1600 × 1000 的 CSS 像素，逐屏对比 A1–A5、W1–W29、O1–O19、R1–R4、D1。58 张参考图、56 张应用主图、24 张补图，共 138 张。W9 与 W10 是 macOS 自己绘制的两种验证窗口，尚无本人在场实测与系统实屏，保留设计参照及缺项说明。W8 为真正送签前的差异。A4、W19、W20 的恢复码和输入框在取景时已经遮盖。
+- **覆盖。** 正式对照采用 1600 × 1000 的 CSS 像素，逐屏对比 A1–A5、W1–W29、O1–O19、R1–R4、D1。58 张参考图、56 张应用主图、24 张补图，共 138 张。W9 和 W10 由 macOS 绘制。两种验证方式都已由本人完成，对照页并列显示设计参照和真机核对结果，未采集系统验证窗口截图。W8 为真正送签前的差异。A4、W19、W20 的恢复码和输入框在取景时已经遮盖。
 - W24 的主图取自实际交接。首次工作区脚本另在停机副本设置移交标记，用于检查进度栏。O17 的主窗与讨论子视图分属不同渲染进程，分别以 Playwright 和 `WebContents.capturePage()` 截图，按窗口报告的边界和对齐方式合成。W26 的悬停层取自当前 Electron 合成帧，在取景前后核对可见性。设计和应用的主卡、侧栏、对话、弹层、搜索、顶栏边界按屏写入清单，保留实际条数、折行和空状态造成的差异。
 - **对照页。** 在 `desktop/` 执行 `node scripts/compare.mjs "$shots" ../evidence/round2` 及 `node scripts/verify-screens.mjs ../evidence/round2`。断网核对设计来源、每张图的摘要及尺寸，遍历 58 屏及补图，检查搜索、前后翻页、键盘、并排、分界滑动、透明叠图、原寸查看和 375 像素窄窗。原图以同尺寸 WebP 归档，同时登记原始 PNG 摘要。未将逐像素相同作为动态内容的验收条件。
 
@@ -484,9 +484,25 @@ done
 
 #### 真人验证与取消
 
-- 在 `desktop/` 用 `codesign --verify --strict dist/e0-presence` 后执行 `./node_modules/.bin/tsx tests/presence.live.ts`。真实安全隔区程序已启动。首次登记等待本人完成系统验证 120 秒后超时，进程退出码 1。临时库密钥代次仍是 0，未收到成功登记回执，没有进入恢复和轮换步骤。脚本删除了临时数据目录。W9 和 W10 不以模拟图片代替。
+**2026 年 12 月 28 日补验通过。** 本人在两份独立空库中完成 4 次系统验证。验证方式由本人逐轮确认。后台的验签结果、密钥代次和 `approval.key_changed` 事件数分别核对，未从签名或传感器状态推测输入方式。[逐步记录](evidence/round2/presence.json) 中的时间为 UTC，步骤时间取自首次读到该代次的时刻。
+
+| 系统窗口 | 在 `desktop/` 运行的命令 | 结果 |
+|---|---|---|
+| [W9 · Touch ID](evidence/round2/index.html#W9) | `./node_modules/.bin/tsx tests/presence.live.ts` | 09:34:39–09:35:02，退出码 0。本人三次均使用指纹。首次登记为第 1 代。凭恢复码登记第 2 代，原来唯一挂起的联网提议作废，新恢复码与原码不同。用第 2 代密钥签署正常换钥，登记第 3 代。变更事件依次累计 1、2、3 条 |
+| [W10 · Mac 登录密码](evidence/round2/index.html#W10) | `./node_modules/.bin/tsx tests/presence.live.ts --enroll-only` | 09:36:59–09:37:25，退出码 0。本人在同一台有 Touch ID 的 Mac 上选择登录密码。使用另一份空库，只做首次登记，第 1 代、1 条变更事件。没有传感器时的自动切换尚未实测 |
+
+- **签名链。** 本次使用 `63608f4` 的开发版 Electron、调试版 e0d 和真实安全隔区，模型客户端使用离线替身。执行 `codesign --verify --strict dist/e0-presence`、`codesign --verify --strict --deep "release/e0 Next.app"` 和 `cmp dist/e0-presence "release/e0 Next.app/Contents/Resources/runtime/e0-presence"` 均通过。两份辅助程序的 `shasum -a 256` 均为 `5792d2d5631c6bd4167fc78d03bd7e4e4ecf4bcbc7cef55073acd788b1e2b88b`。恢复使用同一台 Mac 新生成的第二把安全隔区密钥模拟换芯片。
+- **一次显示和清理。** 两轮都核对了恢复码格式、未勾选保存前不能完成、关面板后重新打开不再显示。递归扫描各自应用数据目录中的普通文件，未发现本轮发放的完整恢复码。检查结束后两份临时库、密钥引用和辅助进程均已清理。个人安装、个人密钥和授权未变。真实订阅 0 次。错误恢复码、限速、旧码复用和签名重放仍以 M5 的隔离试验为据。
+- **初次尝试。** 在 `desktop/` 用 `codesign --verify --strict dist/e0-presence` 后执行 `./node_modules/.bin/tsx tests/presence.live.ts`。真实安全隔区程序已启动。首次登记等待本人完成系统验证 120 秒后超时，进程退出码 1。临时库密钥代次仍是 0，未收到成功登记回执，没有进入恢复和轮换步骤。脚本删除了临时数据目录。W9 和 W10 不以模拟图片代替。
 - 超时清理时发现辅助程序还在等待。核对其进程号、文件路径和父进程后终止了这一条残留进程。增加隔离回归用例，在修复前复现应用退出后辅助程序未结束。修复后，工作区关闭、重载或渲染进程异常退出时中止本窗口发起的签名。应用退出时先清理未登记密钥再结束。已经投递的登记请求仍以后台回执为准。
-- 运行 `./node_modules/.bin/tsx --test --test-name-pattern="重载发起验证|系统验证期间" tests/workspace.test.ts`，3 项通过。分别在关闭工作区、退出应用时核对软件签名程序收到终止信号、未登记的密钥已删除、公钥代次为 0。在已有密钥下重载窗口，原密钥和挂起提议均保留，联网权限没有放宽。取消和正常轮换的用例均未操作个人密钥。未再次请求真人验证，修复后的取消流程只在签名替身上核对。
+- 运行 `./node_modules/.bin/tsx --test --test-name-pattern="重载发起验证|系统验证期间" tests/workspace.test.ts`，3 项通过。分别在关闭工作区、退出应用时核对软件签名程序收到终止信号、未登记的密钥已删除、公钥代次为 0。在已有密钥下重载窗口，原密钥和挂起提议均保留，联网权限没有放宽。取消和正常轮换的用例均未操作个人密钥。修复后的取消流程只在签名替身上核对。
+
+#### 真机补验后的回归检查
+
+- 在 `e0d/` 执行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --offline --locked -- -D warnings` 和 `cargo test --locked --offline --no-fail-fast --quiet`。格式和 Clippy 通过，202 项通过、12 项忽略。
+- 在 `desktop/` 执行 `npm run check`、`./node_modules/.bin/tsc --noEmit --noUnusedLocals --noUnusedParameters`、`npm run build`，均通过。用 `./node_modules/.bin/tsx --test --test-name-pattern="单独核对一次系统验证|离线桌面登记" tests/workspace.test.ts` 复核完整流程和单次登记，2 项通过。单次登记使用离线签名替身，核实只保留一把密钥、没有提议或轮换、联网授权未变。
+- `./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts` 全量首跑 117 项，116 项通过。唯一失败是 `evaluator-host.test.ts` 中的只读连接准备查询时收到 `database is locked`。只给此测试的只读连接设置 `PRAGMA busy_timeout=3000`，保留原断言。随后连续 3 次执行 `./node_modules/.bin/tsx --test tests/evaluator-host.test.ts` 均通过，再次执行 `npm run check` 通过。没有重跑已通过的 116 项。
+- `node scripts/compare.mjs "$raw" "$panels" W9 W10` 重新读取两张设计参照，校验原图摘要后把真机记录和说明写入对照页。`node scripts/verify-screens.mjs ../evidence/round2` 断网遍历 58 屏，核对 138 张图、真机记录、两轮密钥代次、切换设计稿与并排模式、375 像素宽度下的显示。与 `63608f4` 比较，图像、几何数据和其余 56 屏条目保持不变。
 
 #### 更新、恢复与自动回退
 
@@ -511,7 +527,7 @@ E0_SCREENS="$shots/handoff-actual" node --no-warnings desktop/scripts/verify-imp
 |---|---|
 | 核心群负载 | M3 的 Codex、Claude 各 3 次真实低档业务回合、1 次原生压缩，核对并行、重启续接、原号压缩和逐目标删除。分管及回投用隔离队列验证。M4 的错投和漏跟进注入均被独立检查者发现并生成信号，同时验证超时和冲突。冲突语义识别使用替身，Claude 的派生进程退出仍有权限导致的证据缺口 |
 | 服务群边界 | M2 在隔离库实测原文夹带、虚假回执和越权读取均被拒绝，问题群仅收固定字段。M7 实际观测窗口核对服务群、聚类、立项和后续进度。观测可见的记录未作为服务成员上下文 |
-| 指纹确认 | M5 软件 P-256 端到端核对五类未签名不写入，伪造、重放、调包、旧钥、错误恢复码和限速中恢复均被拒。收窄直接生效。无恢复码时普通工作继续。恢复使待签提议与旧码失效，正常轮换保留原码。M7 复测一次显示、关闭后重开、数据目录扫描和签名换版。真实安全隔区可生成密钥，首次登记等待本人验证超时。Touch ID、密码、真机恢复和轮换未取得通过证据 |
+| 指纹确认 | M5 软件 P-256 端到端核对五类未签名不写入，伪造、重放、调包、旧钥、错误恢复码和限速中恢复均被拒。收窄直接生效。无恢复码时普通工作继续。恢复使待签提议与旧码失效，正常轮换保留原码。M7 复测一次显示、关闭后重开、数据目录扫描和签名换版。真机补验通过。本人用 Touch ID 登记、恢复、轮换，并在第二份空库用 Mac 登录密码登记。未在无传感器的 Mac 上测试自动切换 |
 | 自我改进 | M6 用实际失败信号、真实 Codex 修复和独立复跑完成换版。M7 用隔离故障和替身修复复验，实际重建和回切，W24 及 O13 可查看现场。目录授权是软件签名，未改个人授权。样本尚不足以判断长期趋势 |
 
 M7 真实订阅调用 0 次。已另列 M3 和 M6 的实际调用、计量和证据限制。包、界面、系统能力和数据库均在这台 Mac 核对，未在另一台无开发环境的 Mac 上实测。

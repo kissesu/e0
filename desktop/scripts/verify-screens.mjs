@@ -13,6 +13,20 @@ const {screens,width,height}=manifest
 assert.equal(screens.length,58)
 assert.equal(new Set(screens.map(s=>s.id)).size,58)
 assert.deepEqual(screens.filter(s=>!s.actual).map(s=>s.id),['W9','W10'])
+const proof=join(root,'presence.json')
+if(existsSync(proof)||manifest.presence){
+  const checks=JSON.parse(await readFile(proof,'utf8'))
+  assert.deepEqual(manifest.presence,checks)
+  assert.deepEqual(Object.keys(checks.runs),['W9','W10'])
+  assert.match(checks.helperSha256,/^[a-f0-9]{64}$/)
+  for(const [id,run] of Object.entries(checks.runs)){
+    assert.equal(run.method,id==='W9'?'Touch ID':'Mac 登录密码')
+    assert.equal(run.exitCode,0)
+    assert.equal(run.cleaned,true)
+    assert.deepEqual(run.steps.map(s=>s.generation),id==='W9'?[1,2,3]:[1])
+    for(const step of run.steps)assert.equal(step.keyChangeEvents,step.generation)
+  }
+}
 const files=screens.flatMap(s=>[s.design,s.actual,...s.other].filter(Boolean))
 const digest=path=>readFile(path).then(bytes=>createHash('sha256').update(bytes).digest('hex'))
 for(const item of files){
@@ -55,6 +69,19 @@ try{
     assert.equal(await loc('left').getAttribute('src'),s.design.path)
     assert.equal(await loc('absent').isVisible(),!s.actual)
     assert.equal(await loc('right').getAttribute('src'),s.actual?.path??null)
+    const check=manifest.presence?.runs[s.id]
+    assert.equal(await loc('proofFile').isVisible(),!!check)
+    if(check){
+      assert.equal(await loc('method').textContent(),check.method+' · 验证通过')
+      assert.deepEqual(await page.locator('#steps b').allTextContents(),check.steps.map(s=>s.action))
+      assert.equal(await loc('appFile').isVisible(),false)
+      assert(await page.locator('button[data-mode=app]').isDisabled())
+      await page.locator('button[data-mode=ref]').click()
+      assert.equal(await loc('absent').isVisible(),false)
+      await page.locator('button[data-mode=both]').click()
+      assert.equal(await loc('absent').isVisible(),true)
+      if(process.env.E0_REPORT_PREVIEW)await page.screenshot({path:join(process.env.E0_REPORT_PREVIEW,s.id+'.png')})
+    }
     for(const [i,extra] of s.other.entries()){
       await loc('extra').selectOption(String(i+1))
       await wait(s.id)
@@ -91,6 +118,15 @@ try{
   await wait('R2')
   assert.equal(await loc('side').isVisible(),false)
   if(process.env.E0_REPORT_PREVIEW)await page.screenshot({path:join(process.env.E0_REPORT_PREVIEW,'narrow.png'),fullPage:true})
+  if(manifest.presence){
+    await loc('drawer').click()
+    await page.locator('#nav a[href="#W10"]').click()
+    await wait('W10')
+    assert.equal(await loc('method').textContent(),'Mac 登录密码 · 验证通过')
+    assert.match(await loc('checkSource').textContent(),/未实测无指纹传感器/)
+    assert.equal(await loc('absent').evaluate(el=>el.scrollWidth<=el.clientWidth),true)
+    if(process.env.E0_REPORT_PREVIEW)await page.screenshot({path:join(process.env.E0_REPORT_PREVIEW,'password-narrow.png'),fullPage:true})
+  }
   assert.deepEqual(errors,[])
   console.log(screens.length+' 屏、'+files.length+' 张图的摘要与尺寸一致。翻页、搜索、补充画面、滑动、叠图、原寸与窄窗检查通过。')
 }finally{

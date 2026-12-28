@@ -24,7 +24,7 @@ aside{position:fixed;inset:0 auto 0 0;width:264px;background:#fff;border-right:1
 #nav a{display:flex;align-items:center;gap:7px;padding:7px 9px;border-radius:8px;color:#314360;text-decoration:none;font-size:13px}
 #nav a:hover{background:#f3f6fa}#nav a[aria-current]{background:var(--wash);color:var(--blue);font-weight:600}
 #nav a small{font-size:11.5px;flex:none;width:29px;font-variant-numeric:tabular-nums;color:var(--faint)}
-#nav a b{font-weight:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#nav i{flex:none;margin-left:auto;width:6px;height:6px;border-radius:50%;background:#c27922}
+#nav a b{font-weight:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#nav i{flex:none;margin-left:auto;width:6px;height:6px;border-radius:50%;background:#088b7b}
 #nav p{padding:12px;color:var(--faint)}
 aside footer{padding:12px 16px;font-size:12px;color:var(--faint);border-top:1px solid var(--line)}
 main{margin-left:264px;padding:26px clamp(18px,2.2vw,46px) 34px;min-width:0;max-width:2900px}
@@ -48,8 +48,16 @@ img{display:block;width:100%;aspect-ratio:8/5;user-select:none;-webkit-user-drag
 #viewport[data-mode=split] #reference{cursor:ew-resize;touch-action:pan-y}
 #viewport.native{max-height:calc(100vh - 218px);min-height:270px;cursor:grab}
 .native #screen{width:max-content}.native figure,.native #absent{width:1600px;flex:none}
-#absent{align-self:stretch;display:grid;align-content:center;justify-items:center;gap:10px;text-align:center;color:#7a5119;background:#fffcf6;padding:25px}
-#absent p{max-width:340px;margin:0;font-size:13px}
+#absent{align-self:stretch;display:flex;flex-direction:column}
+#absent .label{border-bottom:1px solid var(--line);flex:none}
+#result{width:100%;max-width:520px;margin:auto;padding:clamp(15px,2vw,30px)}
+#result h2{font-size:clamp(17px,1.35vw,22px);margin:0 0 6px;letter-spacing:-.02em}
+#result p{margin:0;font-size:13px;color:var(--faint)}
+#steps{padding:0;margin:15px 0;list-style:none}
+#steps li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+#steps li:last-child{border-bottom:1px solid var(--line)}
+#steps small{display:block;font-size:12px;color:var(--faint);margin-top:2px}
+#steps span{color:#087362;background:#e5f7f1;font-size:12px;font-weight:600;padding:3px 8px;border-radius:6px;white-space:nowrap}
 #blend{padding:11px 0 0;display:flex;gap:12px;align-items:center;color:var(--faint);font-size:12px}
 #value{flex:1;accent-color:var(--blue)}
 #memo{background:white;border-radius:13px;margin-top:14px;padding:17px 21px;border:1px solid var(--line)}
@@ -79,7 +87,7 @@ main footer{color:var(--faint);margin-top:15px;font-size:12px;line-height:1.8}
     <input id="filter" type="search" placeholder="查找编号或页面" aria-label="查找编号或页面">
   </div>
   <nav id="nav" aria-label="画面清单"></nav>
-  <footer>左右键切换画面，按 / 搜索<br>橙色圆点表示待本人实测</footer>
+  <footer>左右键切换画面，按 / 搜索<br>绿色圆点表示 macOS 系统窗口</footer>
 </aside>
 <main>
   <header class="bar">
@@ -101,7 +109,14 @@ main footer{color:var(--faint);margin-top:15px;font-size:12px;line-height:1.8}
       <figure id="reference"><figcaption><i class="dot"></i><b id="refLabel">设计稿</b><span id="code"></span></figcaption>
         <img id="left" draggable="false"><img id="over" draggable="false" hidden><div id="rule" hidden></div></figure>
       <figure id="application"><figcaption><i class="dot app"></i><b id="appLabel">应用实屏</b><span>Electron</span></figcaption><img id="right" draggable="false"></figure>
-      <div id="absent" hidden><b>待本人完成系统验证</b><p>本页只有设计稿。macOS 提示在应用窗口之外显示，本轮没有采集系统认证画面。</p></div>
+      <section id="absent" hidden>
+        <div class="label"><i class="dot app"></i><b>系统验证记录</b><span id="checkDate"></span></div>
+        <div id="result">
+          <h2 id="method"></h2><p id="checkSource"></p>
+          <ol id="steps"></ol>
+          <p>macOS 在应用窗口之外显示验证提示，未采集系统窗口截图。</p>
+        </div>
+      </section>
     </div>
   </div>
   <div id="blend" hidden><span id="blendLabel"></span><input id="value" type="range" value="50" min="0" max="100" aria-label="画面混合比例"><output id="amount" for="value"></output></div>
@@ -109,13 +124,14 @@ main footer{color:var(--faint);margin-top:15px;font-size:12px;line-height:1.8}
     <h2>取景说明</h2><p id="note"></p>
     <div class="trail"><a id="refFile" target="_blank" rel="noopener">打开设计截图</a>
       <a id="appFile" target="_blank" rel="noopener">打开应用截图</a>
+      <a id="proofFile" href="presence.json" target="_blank" rel="noopener" hidden>查看真机验证记录</a>
       <span id="source"></span></div>
     <details id="metrics"><summary>查看主画面的组件位置与尺寸</summary>
       <div style="overflow:auto"><table><thead><tr><th>组件</th><th>设计稿</th><th>应用</th><th>应用减设计稿</th></tr></thead><tbody id="positions"></tbody></table></div>
       <p>依次为左边距、上边距、宽度和高度，按 CSS 像素取整。布局随内容变化，表中仅列两边都能定位的组件。</p>
     </details>
   </section>
-  <footer>画面来自同一轮离线验收。应用连接隔离的 e0d 和 SQLite，模型、签名与故障样本的来源见各屏说明及
+  <footer>应用截图来自离线验收，系统验证记录来自单独的真机测试。两者均使用隔离的 e0d 和 SQLite。模型、签名与故障样本的来源见各屏说明及
     <a href="../../acceptance.md">验收记录</a>。图片按原尺寸以 WebP 归档，<a href="screens.json">画面清单</a> 包含原始 PNG 与归档文件的 SHA-256 摘要。
   </footer>
 </main>
@@ -123,7 +139,7 @@ main footer{color:var(--faint);margin-top:15px;font-size:12px;line-height:1.8}
 <script>
 'use strict'
 const $=id=>document.getElementById(id)
-const {screens,groups,width,height}=JSON.parse($('manifest').textContent)
+const {screens,groups,width,height,presence}=JSON.parse($('manifest').textContent)
 const modes=Array.from($('modes').querySelectorAll('button'))
 const available=screens.filter(s=>s.actual).length
 const labels={frame:'窗口',stage:'画布',card:'侧栏',talk:'对话',sheet:'弹层',sbox:'弹层内容',rw:'研究区',cmd:'搜索入口',state:'状态条',brand:'左上导航',tr:'右上导航',panel:'消息板',palette:'搜索',wpop:'讨论'}
@@ -184,6 +200,21 @@ function setMode(){
   $('refLabel').textContent=state==='split'?'左侧设计稿 · 右侧实屏':state==='onion'?'实屏叠在设计稿上':'设计稿'
   slider()
 }
+function showCheck(id){
+  const run=presence?.runs[id]
+  $('proofFile').hidden=!run
+  $('checkDate').textContent=run?run.startedAt.slice(0,10)+' · UTC':''
+  $('method').textContent=run?run.method+' · 验证通过':'本轮没有真机验证记录'
+  $('checkSource').textContent=!run?'':id==='W10'
+    ?'本人在配有 Touch ID 的 Mac 上选择了登录密码。未实测无指纹传感器时的自动切换。'
+    :'本人确认三次均使用指纹。后台逐次验签并记录密钥代次。'
+  $('steps').replaceChildren(...(run?.steps??[]).map(step=>{
+    const row=text('li',''),title=text('div','')
+    title.append(text('b',step.action),text('small',step.result))
+    row.append(title,text('span','第 '+step.generation+' 代'))
+    return row
+  }))
+}
 function showSource(){
   const s=screen(),choice=Number($('extra').value)
   picked=choice===0?s.actual:s.other[choice-1]
@@ -200,7 +231,7 @@ function showSource(){
     $('over').removeAttribute('src')
     $('appFile').removeAttribute('href')
   }
-  $('source').textContent=picked?(choice?'补充画面':'主画面')+' · '+picked.sha256.slice(0,12):'系统交互 · 暂无实屏'
+  $('source').textContent=picked?(choice?'补充画面':'主画面')+' · '+picked.sha256.slice(0,12):'macOS 系统窗口 · 未截图'
   $('metrics').hidden=!!choice||!s.frames.length
   setMode()
 }
@@ -211,6 +242,7 @@ function draw(){
   $('pos').textContent=(i+1)+' / '+screens.length
   $('name').textContent=s.title
   $('note').textContent=s.note
+  showCheck(s.id)
   $('code').textContent=s.id
   $('back').disabled=i===0
   $('next').disabled=i===screens.length-1
@@ -241,7 +273,7 @@ function step(direction){
   const dest=screens[index()+direction]
   if(dest)location.hash=dest.id
 }
-$('stats').append(text('b',screens.length),' 设计稿 · ',text('b',available),' 实屏 · ',text('b',screens.length-available),' 待实测')
+$('stats').append(text('b',screens.length),' 设计稿 · ',text('b',available),' 实屏 · ',text('b',screens.length-available),' 系统窗口')
 $('size').textContent=width+' × '+height
 $('filter').oninput=()=>menu()
 $('filter').onkeydown=e=>{
