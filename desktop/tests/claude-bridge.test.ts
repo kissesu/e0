@@ -260,7 +260,15 @@ test('签名包使用的独立桥可由 Electron 内置 Node 加载，不附带�
   const {root,home,invoke}=fixture(t)
   const dir=join(root,'runtime')
   execFileSync(process.execPath,['scripts/bridge.mjs',dir],{stdio:'pipe'})
-  assert.deepEqual(readdirSync(dir).sort(),['LICENSES','claude.mjs'])
+  assert.deepEqual(readdirSync(dir).sort(),['LICENSES','claude.mjs','codemode.cjs','seatbelt.node'])
+  const execute=(code:string)=>execFileSync(electron,[join(dir,'codemode.cjs')],{
+    cwd:'/',env:{ELECTRON_RUN_AS_NODE:'1'},timeout:10000,encoding:'utf8',
+    input:JSON.stringify({tools,code})+'\n'
+  }).trim().split('\n').map(v=>JSON.parse(v))
+  assert.deepEqual(execute('async()=>[typeof process,typeof require,typeof fetch,typeof WebSocket,typeof globalThis.fs,21*2]'),
+    [{ready:true},{result:['undefined','undefined','undefined','undefined','undefined',42]}])
+  assert.throws(()=>execute('async()=>new ArrayBuffer(64*1024*1024)'))
+  assert.throws(()=>execute('async()=>{while(true){}}'))
   const run=await invoke('tools',{ephemeral:true,model:'',effort:'default'},join(dir,'claude.mjs'))
   assert.equal(run.last.kind,'result')
   assert(run.argv.includes('--model=default'))

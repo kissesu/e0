@@ -208,7 +208,7 @@ export function BuildCard(){
   const step=taking?transferText(desktop):undefined
   const inspect=(event_id:string)=>window.e0.openMonitor({event_id}).catch(report)
   return <>
-    <Head icon="box" c={color.blue} title={<>e0 Next {target&&<span className="idf" title={target}>{compact(target)}</span>}</>}
+    <Head icon="box" c={color.blue} title={<>e0 {target&&<span className="idf" title={target}>{compact(target)}</span>}</>}
       sub={<span title={current}>构建 · {taking?'交还前':'正在运行'} {compact(current)}</span>}/>
     {data&&r?<RunFacts run={r} data={data} inspect={inspect}/>:<>
       <Section title="分别记录的事实">

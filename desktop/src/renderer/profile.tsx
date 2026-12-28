@@ -161,7 +161,7 @@ export function Personal() {
       </Fragment>:<button className="btn solid" onClick={()=>open('enroll')}>登记签名密钥</button>}</div>
     </Section>
     <Section title="本机">
-      <Row label="本机后台" icon="power" c={color.teal} sub="e0d 服务" badge={<span className={'chip '+(running?'ok':'wait')}>
+      <Row label="本机后台" icon="power" c={color.teal} sub={'e0 '+(view.version?.current||desktop?.build.slice(0,16)||'本机服务')} badge={<span className={'chip '+(running?'ok':'wait')}>
         {desktop?stateNames[desktop.status]:'核对中'}</span>}/>
       <div className="kv"><span>数据目录</span><span className="mono">{desktop?.directory||'未知'}</span>
         <span>访问</span><span>仅当前 Mac 用户</span><span>构建</span>

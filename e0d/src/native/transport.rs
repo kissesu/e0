@@ -176,7 +176,7 @@ impl Server {
             id: 0,
             _home: home,
         };
-        this.rpc("initialize",json!({"clientInfo":{"name":"e0_next","title":"e0 Next","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
+        this.rpc("initialize",json!({"clientInfo":{"name":"e0","title":"e0","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         this.send(json!({"method":"initialized"}))?;
         Ok(this)
     }

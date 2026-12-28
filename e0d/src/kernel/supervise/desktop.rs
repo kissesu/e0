@@ -26,7 +26,7 @@ pub(crate) fn is_desktop(pid: i32) -> bool {
         return false;
     };
     if let Some(app) = bundle::packaged(&backend) {
-        return runs(pid, &app.join("Contents/MacOS/e0 Next")) && !bridge(pid, &backend);
+        return runs(pid, &app.join("Contents/MacOS/e0")) && !bridge(pid, &backend);
     }
     #[cfg(debug_assertions)]
     if let Ok(electron) = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -101,7 +101,7 @@ fn check_occupancy(exe: &Path, backend: &Path) -> Result<()> {
         for &pid in &pids[..n as usize / size_of::<i32>()] {
             ensure!(
                 !runs(pid, exe) || bridge(pid, backend),
-                "请先退出 e0 Next，再进行换版。关闭窗口后应用仍可能在运行。"
+                "请先退出 e0，再进行换版。关闭窗口后应用仍可能在运行。"
             );
         }
         return Ok(());
@@ -124,7 +124,7 @@ mod tests {
         let backend = root.join("e0d");
         let here = check_occupancy(&occupied, &backend);
         ensure!(
-            here.is_err_and(|e| e.to_string().contains("退出 e0 Next")),
+            here.is_err_and(|e| e.to_string().contains("退出 e0")),
             "未识别正在运行的本进程"
         );
         check_occupancy(&sibling, &backend)

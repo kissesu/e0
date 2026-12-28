@@ -1,4 +1,4 @@
-//! e0 Next 本机宿主
+//! e0 本机宿主
 
 pub mod api;
 pub mod claude;
@@ -9,7 +9,7 @@ pub mod follow;
 pub mod goals;
 pub mod kernel;
 pub(crate) use kernel::improve;
-pub use kernel::{approval, control, ingress, ipc, record, supervise, versions};
+pub use kernel::{approval, codemode, control, ingress, ipc, record, supervise, versions};
 mod health;
 pub mod native;
 pub mod observer;

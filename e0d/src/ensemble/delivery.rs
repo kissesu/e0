@@ -25,10 +25,29 @@ impl Note<'_> {
 }
 
 pub fn context(db: &Connection, job_id: &str) -> Result<String> {
+    turn_context(db, job_id, false)
+}
+
+// 只省去与当前目录完全一致的自动能力段。自定义说明和冻结快照保持原样。
+pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Result<String> {
     let a = Actor::resolve(db, job_id)?;
     delegation::check_inbox(db, &a)?;
-    let group = config::frozen(db, &a, "")?;
-    let member = config::frozen(db, &a, &a.member)?;
+    let instructions = |member: &str, role: &str| -> Result<String> {
+        let text = config::frozen(db, &a, member)?;
+        if !discover {
+            return Ok(text);
+        }
+        let auto = catalog::capabilities(db, &a.group, role)?;
+        let section = format!("## 能力\n\n{auto}\n\n## 职责");
+        let hint = if member.is_empty() {
+            "## 能力\n\n按需搜索已授权的 e0 协作工具，按原工具名获取类型。\n\n## 职责"
+        } else {
+            "## 职责"
+        };
+        Ok(text.replacen(&section, hint, 1))
+    };
+    let group = instructions("", "")?;
+    let member = instructions(&a.member, &a.role)?;
     if a.kind == "improve_fix" {
         return Ok(format!(
             "{group}\n{member}\n在本群独立的源码工作副本中修复问题。只有本次副本可写，不能从记录读取原始业务材料。独立验证群负责构建和复跑。"

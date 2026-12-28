@@ -41,7 +41,7 @@ export async function keepCode(w:BrowserWindow,service:Service,action:unknown,co
     return true
   }
   if(action!=='save')throw new Error('请选择恢复码的保存方式')
-  const chosen=await dialog.showSaveDialog(w,{title:'将恢复码另存到私人位置',defaultPath:'e0 Next 恢复码.txt',
+  const chosen=await dialog.showSaveDialog(w,{title:'将恢复码另存到私人位置',defaultPath:'e0 恢复码.txt',
     filters:[{name:'纯文本',extensions:['txt']}]})
   if(chosen.canceled||!chosen.filePath)return false
   const view=await service.request<View>('view.read',{scope:'workspace'})

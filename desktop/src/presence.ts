@@ -11,7 +11,7 @@ type Output = {publicKey:string; signature:string; available?:string; biometry?:
 
 function invoke(service:Service, request:Record<string,string>, signal?:AbortSignal):Promise<Output> {
   signal?.throwIfAborted()
-  // 放在独立的包里，系统验证窗口才会显示 e0 Next 的名称、图标和中文。
+  // 放在独立的包里，系统验证窗口才会显示 e0 的名称、图标和中文。
   const program = join(app.isPackaged ? join(process.resourcesPath,'runtime') : __dirname,'e0-presence.app/Contents/MacOS/e0-presence')
   return new Promise((resolve,reject)=>{
     const child=spawn(program,[],{stdio:['pipe','pipe','pipe'],env:{PATH:'/usr/bin:/bin'}})
@@ -42,7 +42,7 @@ export async function presence(service:Service, p:Record<string,unknown>, signal
     if(typeof p.id!=='string'||typeof p.digest!=='string') throw new Error('缺少已展示的提议。')
     const entry=await service.request<Approval>('approval.detail',{id:p.id})
     if(entry.id!==p.id || entry.digest!==p.digest || !entry.public_key) throw new Error('密钥或内容有变，请重新核对。')
-    const {signature}=await invoke(service,{operation:'sign',action:'approve',publicKey:entry.public_key,payload:entry.payload},signal)
+    const {signature}=await invoke(service,{operation:'sign',action:'approve',proposal:entry.id,publicKey:entry.public_key,payload:entry.payload},signal)
     signal.throwIfAborted()
     return await service.request('approval.confirm',{id:p.id,digest:p.digest,signature})
   }

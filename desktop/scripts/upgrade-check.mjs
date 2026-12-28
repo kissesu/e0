@@ -115,7 +115,9 @@ function noIntermediateFiles() {
 }
 // 不打开窗口。用临时签名包中同一主程序的 Node 模式验证进程路径和退出边界。
 async function withDesktop(run) {
-  const path=join(app,'Contents/MacOS/e0 Next')
+  const program=execFileSync('/usr/bin/plutil',['-extract','CFBundleExecutable','raw','-o','-',join(app,'Contents/Info.plist')],{encoding:'utf8'}).trim()
+  assert(['e0','e0 Next'].includes(program))
+  const path=join(app,'Contents/MacOS',program)
   const ready=join(sandbox,randomUUID())
   const child=spawn(path,['-e',
     "require('node:fs').writeFileSync(process.argv[1],'ready');process.stdin.resume()",ready],
@@ -152,7 +154,7 @@ try {
   await withDesktop(async()=>{
     const occupied=await launch(upgrade(next)).done
     assert.notEqual(occupied.code,0)
-    assert.match(occupied.error,/先退出 e0 Next/)
+    assert.match(occupied.error,/先退出 e0/)
     assert.equal(rpc('upgrade.ready').instance,before)
     assert.deepEqual(send(initial),prior)
     noIntermediateFiles()
@@ -200,6 +202,14 @@ try {
 
   const backup=join(sandbox,'before.app')
   copy(first,backup)
+  const pkg=dir=>JSON.parse(readFileSync(resource(dir,'app/package.json'),'utf8')).name
+  if(pkg(backup)==='e0-next'&&pkg(app)==='e0'){
+    assert.throws(()=>authorize(backup),/应用标识或签名核对失败/)
+    assert.equal(status().dataset,original.dataset)
+    assert.deepEqual(send(initial),prior)
+    noIntermediateFiles()
+    console.log('跨标识换版保留数据，新版拒绝旧标识。')
+  }else{
   authorize(backup)
   if (schema!==query('PRAGMA user_version').user_version) {
     const incompatible=await launch(upgrade(backup)).done
@@ -240,6 +250,7 @@ try {
   noIntermediateFiles()
   console.log('破坏桥接内容后原子恢复原程序，原任务、到期提醒和同号响应均完整。')
   }
+  }
   await shutdown()
 
   if(debug) {
@@ -274,7 +285,7 @@ try {
       writeFileSync(go,'继续')
       const result=await paused.done
       assert.notEqual(result.code,0)
-      assert.match(result.error,/先退出 e0 Next/)
+      assert.match(result.error,/先退出 e0/)
       assert.equal(rpc('upgrade.ready').instance,originalInstance)
       assert.equal(query('SELECT state FROM tasks WHERE id=?',previous.task_id).state,'done')
       noIntermediateFiles()

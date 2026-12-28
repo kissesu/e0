@@ -178,6 +178,7 @@ async function main(req){
   emit('session',{session,model:selected.id,effort:req.effort,version:init.claude_code_version})
   // 官方进程先就绪。只有父进程回传 dispatch 且本地持久标记写入后才允许输入。
   if(!await gate.promise||stopped)throw stopped
+  const responses=new Set()
   for await(const msg of current){
     if(msg.parent_tool_use_id==null&&msg.session_id)check(msg.session_id===session,'Claude 返回了其他会话的事件','resume_failed')
     if(msg.type==='system'&&msg.subtype==='init'){
@@ -199,6 +200,7 @@ async function main(req){
     }else if(msg.type==='stream_event'&&active()&&!msg.parent_tool_use_id&&msg.event?.delta?.type==='text_delta'){
       frame('delta',{text:msg.event.delta.text})
     }else if(msg.type==='assistant'||msg.type==='user'){
+      if(msg.type==='assistant'&&msg.message?.id)responses.add(msg.message.id)
       ops.observe(msg)
       if(msg.error==='rate_limit')interrupt(new Failure('quota','Claude 额度不足，请等待恢复'))
       if(msg.error==='authentication_failed')interrupt(new Failure('not_logged_in','Claude 登录已失效'))
@@ -214,6 +216,8 @@ async function main(req){
         interrupt(new Failure('quota','Claude 额度已用尽，等待恢复'))
     }else if(msg.type==='result'){
       const usage=usageOf(msg)
+      if(usage&&responses.size)usage.modelResponses=responses.size
+      responses.clear()
       if(usage&&included&&!extra)usage.billing='subscription'
       if(usage)frame('usage',{usage})
       if(stopped)throw stopped

@@ -9,15 +9,15 @@ import { _electron,type ElectronApplication } from 'playwright-core'
 import {capture} from './capture'
 import {button} from './desktop'
 
-const pkg=realpathSync(process.argv[2]||resolve('release/e0 Next.app'))
-const program=join(pkg,'Contents/MacOS/e0 Next')
+const pkg=realpathSync(process.argv[2]||resolve('release/e0.app'))
+const program=join(pkg,'Contents/MacOS/e0')
 const resource=join(pkg,'Contents/Resources')
 const exe=join(resource,'e0d')
 const manifest=JSON.parse(readFileSync(join(resource,'release.json'),'utf8'))
 execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',pkg])
 const scratch=mkdtempSync('/private/tmp/e0-packed-')
-const root=join(scratch,'Library/Application Support/e0-next')
-const privatePaths=['Library/Application Support/e0-next','Applications/e0 Next.app','.codex','.claude','.claude.json','.config/claude'].map(x=>join(homedir(),x))
+const root=join(scratch,'Library/Application Support/e0')
+const privatePaths=['Library/Application Support/e0','Applications/e0.app','.codex','.claude','.claude.json','.config/claude'].map(x=>join(homedir(),x))
 const sb=join(scratch,'isolated.sb')
 const paths=privatePaths.map(x=>'(subpath '+JSON.stringify(x)+')')
 writeFileSync(sb,['(version 1)(allow default)','(deny file* '+paths.join(' ')+')',

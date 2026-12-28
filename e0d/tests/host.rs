@@ -134,6 +134,20 @@ impl Host {
         self.wait(&id, "done")?;
         Ok(id)
     }
+    fn wait_for_researcher_cleanup(&self) -> Result<()> {
+        // 任务目录先清理。成员会话与笔记由同一轮调度的后续步骤释放。
+        let deadline = Instant::now() + Duration::from_secs(18);
+        let db = self.db()?;
+        while !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE kind='member.cleaned' AND member_id='re-1')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            ensure!(Instant::now() < deadline, "停用后未收到成员清理回执");
+            thread::sleep(Duration::from_millis(60));
+        }
+        Ok(())
+    }
     fn stop(&mut self) -> Result<()> {
         self.rpc("shutdown", json!({}))?;
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -212,6 +226,7 @@ fn handoffs_compaction_restart_release() -> Result<()> {
     let book = host.root.join("notes/core/re-1/general/codex.md");
     assert_eq!(fs::read_to_string(&book)?, "独立研究笔记");
     host.done("停用研究成员")?;
+    host.wait_for_researcher_cleanup()?;
     assert!(!book.exists());
     assert_eq!(
         fs::read_to_string(host.root.join("notes/core/co-1/general/codex.md"))?,
@@ -540,6 +555,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
             .ends_with("work/core")
     );
     host.done("停用研究者")?;
+    host.wait_for_researcher_cleanup()?;
     assert!(host.claude_requests()?.iter().any(|f| f["op"] == "delete"));
     assert!(!host.root.join("native/claude/core/re-1").exists());
     assert_eq!(
@@ -735,6 +751,7 @@ fn changed_codex_tools_have_one_successor_and_do_not_change_identity() -> Result
         1
     );
     host.done("停用研究成员")?;
+    host.wait_for_researcher_cleanup()?;
     assert!(!host.root.join("native/codex/core/re-1").exists());
     let log = fs::read_to_string(host.dir.path().join("requests.jsonl"))?;
     let deletes = log

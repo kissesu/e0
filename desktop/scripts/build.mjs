@@ -27,3 +27,7 @@ if (process.platform==='darwin' && existsSync('runtime/Presence.swift')) {
     execFileSync('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',bundle])
   } finally { await rm(stage,{recursive:true,force:true}) }
 }
+if(process.platform==='darwin'&&existsSync('runtime/code-build.mjs')){
+  const {buildCode}=await import('../runtime/code-build.mjs')
+  await buildCode(join(process.cwd(),'dist','code'))
+}

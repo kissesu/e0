@@ -10,6 +10,7 @@ struct Request: Decodable {
     var publicKey: String?
     var payload: String?
     var action: String?
+    var proposal: String?
 }
 
 enum Failure: Error { case unavailable, invalid, key, denied }
@@ -59,12 +60,12 @@ func run(_ request: Request) throws -> [String:String] {
         try files.removeItem(at:path)
         return ["retired":"yes"]
     }
-    // 系统按「“e0 Next”正在尝试……」拼句，这里只写动作。
+    // 系统按「“e0”正在尝试……」拼句，这里只写动作。
     let labels = ["enroll":"登记这台 Mac 的确认密钥","recover":"凭恢复码启用新的确认密钥",
                   "rotate":"更换确认密钥","approve":"批准刚才核对过的改动"]
     guard request.operation=="sign", let label=labels[request.action ?? ""],
           let encoded=request.payload,let data=Data(base64Encoded:encoded),data.count<=4096 else { throw Failure.invalid }
-    auth.localizedReason = label
+    auth.localizedReason = request.action == "approve" ? "确认改动 " + (request.proposal ?? "") + "。" : label
     let key = try SigningKey(dataRepresentation: Data(contentsOf:path), authenticationContext:auth)
     guard key.publicKey.x963Representation==pub else { throw Failure.key }
     let sig = try key.signature(for:data)

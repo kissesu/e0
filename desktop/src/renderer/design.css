@@ -1,4 +1,4 @@
-/* e0 Next 三个窗口共用的视觉规范。 */
+/* e0 三个窗口共用的视觉规范。 */
 :root{--ink:#15243e;--ink2:#3a4b66;--mute:#6c809e;--faint:#9aa9bf;--line:#e3eaf5;--acc:#2b64fa;--ok:#1d9a62;--ask:#c97a12;--wait:#5f6f88;--err:#c8463d;--vio:#6a4ce2;--ease:cubic-bezier(.2,.8,.2,1);--spring:cubic-bezier(.3,1.35,.5,1)}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}

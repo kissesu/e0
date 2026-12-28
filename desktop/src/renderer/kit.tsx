@@ -51,8 +51,8 @@ export function Back({title,onClick}: {title:string;onClick:()=>void}) {
   return <button className="back" onClick={onClick} aria-label={'返回'+title}><Icon name="left" size={14}/>{title}</button>
 }
 export function Brand({name,children}:{name:string;children?:ReactNode}) {
-  useLayoutEffect(()=>{document.title='e0 Next · '+name},[name])
-  return <><div id="frame" className="glass"/><div id="drag" aria-hidden="true"/><header id="brand"><Logo/><b>e0 <span>Next</span></b>
+  useLayoutEffect(()=>{document.title='e0 · '+name},[name])
+  return <><div id="frame" className="glass"/><div id="drag" aria-hidden="true"/><header id="brand"><Logo/><b>e0</b>
     <span className="wn">{name}</span><nav id="crumb" aria-label="当前范围">{children}</nav></header></>
 }
 export function Command({open, label='搜索或前往'}:{open:()=>void;label?:string}) {
@@ -90,7 +90,7 @@ export function Sheet({title,children,close,size='',light,lock}: {
   </dialog>
 }
 export function SheetBrand({step,extra}:{step?:number;extra?:ReactNode}) {
-  return <div className="sbrand"><Logo size={20}/>e0 Next
+  return <div className="sbrand"><Logo size={20}/>e0
     {step && <span className="stepn">{[1,2,3].map(i=><i key={i} className={i<=step?'on':''}/>)}<span>{step} / 3</span></span>}
     {extra && <span className="stepn">{extra}</span>}</div>
 }

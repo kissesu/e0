@@ -26,6 +26,7 @@ pub(crate) use board::{refresh_claims, reply_materials};
 pub(crate) use config::confirmed_config;
 pub(crate) use config::release_revisions;
 pub use config::{capture, read_config, save_config, save_config_with_draft};
+pub(crate) use delivery::turn_context;
 pub use delivery::{context, finish};
 pub(crate) use organization::improvement_group;
 pub use organization::{effective_grant, prepared, scope};

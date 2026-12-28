@@ -97,7 +97,7 @@ fn contents(app: &Path) -> Result<Value> {
     }
     let pkg: Value = serde_json::from_slice(&fs::read(dir.join("app/package.json"))?)?;
     ensure!(
-        pkg["name"] == "e0-next"
+        pkg["name"] == "e0"
             && pkg["main"] == "dist/main.cjs"
             && pkg["version"] == required(&manifest, "version")?,
         "桌面版本或入口不符"
@@ -126,7 +126,7 @@ pub(super) fn inspect(app: &Path) -> Result<Value> {
                 "--verify",
                 "--strict",
                 "--deep",
-                "-R=identifier \"local.e0.next\""
+                "-R=identifier \"local.e0\""
             ])
             .arg(app)
             .output()?

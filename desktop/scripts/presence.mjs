@@ -15,9 +15,9 @@ export function buildPresence(project, directory, icon) {
   writeFileSync(join(contents, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>local.e0.next.presence</string>
-<key>CFBundleName</key><string>e0 Next</string>
-<key>CFBundleDisplayName</key><string>e0 Next</string>
+<key>CFBundleIdentifier</key><string>local.e0.presence</string>
+<key>CFBundleName</key><string>e0</string>
+<key>CFBundleDisplayName</key><string>e0</string>
 <key>CFBundleExecutable</key><string>e0-presence</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
@@ -26,7 +26,7 @@ export function buildPresence(project, directory, icon) {
 <key>LSUIElement</key><true/>
 </dict></plist>
 `)
-  writeFileSync(join(contents, 'Resources/zh-Hans.lproj/InfoPlist.strings'), '"CFBundleDisplayName" = "e0 Next";\n"CFBundleName" = "e0 Next";\n')
+  writeFileSync(join(contents, 'Resources/zh-Hans.lproj/InfoPlist.strings'), '"CFBundleDisplayName" = "e0";\n"CFBundleName" = "e0";\n')
   if (icon) copyFileSync(icon, join(contents, 'Resources/e0.icns'))
   execFileSync('/usr/bin/xcrun', ['swiftc', '-O', '-module-name', 'E0Presence',
     join(project, 'runtime/Presence.swift'), '-o', join(contents, 'MacOS/e0-presence')], { stdio: 'inherit' })

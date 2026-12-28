@@ -134,7 +134,7 @@ export function operations(req,scope,bridge){
       entry.consumed=true
       const reply=await bridge.call(entry.id,op.name,args)
       return {isError:!reply.ok,content:[{type:'text',text:reply.ok?JSON.stringify(reply.value??null):reply.error}]}
-    })
+    },{alwaysLoad:!op.deferLoading})
   })
   const output=(entry,result,error)=>{
     if(done.has(entry.id))return
@@ -185,5 +185,5 @@ export function operations(req,scope,bridge){
       }
     }
   }
-  return {hooks,observe,mcpServers:mcp.length?{e0:createSdkMcpServer({name:'e0',tools:mcp,alwaysLoad:true})}:{}}
+  return {hooks,observe,mcpServers:mcp.length?{e0:createSdkMcpServer({name:'e0',tools:mcp})}:{}}
 }

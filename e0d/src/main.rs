@@ -16,8 +16,7 @@ fn execute() -> Result<()> {
     };
     let root = param("--data")
         .or_else(|| {
-            env::var_os("HOME")
-                .map(|h| PathBuf::from(h).join("Library/Application Support/e0-next"))
+            env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/e0"))
         })
         .context("找不到用户目录")?;
     ensure!(root.is_absolute(), "数据目录必须是绝对路径");

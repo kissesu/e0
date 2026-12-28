@@ -54,7 +54,7 @@ fn package(app: &Path) -> Result<Value> {
     fs::write(
         app.join("Contents/Info.plist"),
         r#"<plist version="1.0"><dict>
-        <key>CFBundleIdentifier</key><string>local.e0.next</string>
+        <key>CFBundleIdentifier</key><string>local.e0</string>
         <key>CFBundleExecutable</key><string>fixture</string>
         <key>CFBundlePackageType</key><string>APPL</string>
         <key>CFBundleVersion</key><string>1</string>
@@ -64,7 +64,7 @@ fn package(app: &Path) -> Result<Value> {
     fs::copy(exe, app.join("Contents/MacOS/fixture"))?;
     fs::copy(exe, dir.join("e0d"))?;
     sign(&dir.join("e0d"))?;
-    let pkg = br#"{"name":"e0-next","main":"dist/main.cjs","version":"0.1.0"}"#;
+    let pkg = br#"{"name":"e0","main":"dist/main.cjs","version":"0.1.0"}"#;
     let main = b"module.exports = {}";
     let bridge = b"export {}";
     fs::write(dir.join("app/package.json"), pkg)?;

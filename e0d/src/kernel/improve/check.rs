@@ -10,7 +10,7 @@ use std::{
 };
 use tempfile::{TempDir, tempdir};
 
-pub(super) const APP: &str = "e0 Next.app";
+pub(super) const APP: &str = "e0.app";
 
 pub(super) fn location(root: &Path, row: &Value) -> Result<PathBuf> {
     let key = required(row, "id")?;

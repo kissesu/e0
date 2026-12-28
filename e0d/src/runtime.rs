@@ -695,7 +695,8 @@ impl Runtime {
             if j["discussion"]==true||kind=="watch"{
                 tools.retain(|op|matches!(field(op,"name"),"e0_record_search"|"e0_record_read"));
             }
-            let signature=sha(serde_json::to_vec(&tools.iter().map(|op|(&op["name"],&op["inputSchema"])).collect::<Vec<_>>())?);
+            crate::codemode::prepare(&mut tools);
+            let signature=sha(serde_json::to_vec(&tools.iter().map(|op|(&op["name"],&op["inputSchema"],&op["deferLoading"])).collect::<Vec<_>>())?);
             let mut session=query(db,"SELECT s.*,
                 (SELECT json_extract(e.data,'$.tool_schema') FROM events e WHERE e.kind='session' AND e.member_id=s.member_id AND json_extract(e.data,'$.session')=s.session_id ORDER BY e.seq DESC LIMIT 1) AS tool_schema,
                 EXISTS(SELECT 1 FROM events e WHERE e.kind='session.partitioned' AND e.member_id=s.member_id AND json_extract(e.data,'$.session')=s.session_id) AS partitioned,
@@ -712,7 +713,7 @@ impl Runtime {
                     s["compact"]=json!(0)
                 }
             }
-            let config=ensemble::context(db,job)?;
+            let config=ensemble::turn_context(db,job,tools.iter().any(|t|t["name"]=="e0_code"))?;
             let materials=if kind=="delegate"{
                 let raw:String=db.query_row("SELECT materials FROM handoffs WHERE target_job=? LIMIT 1",[job],|r|r.get(0)).optional()?.unwrap_or_default();
                 parsed(&raw)
@@ -882,7 +883,22 @@ impl Runtime {
             }
             self.record(j, &ids, data)
         };
-        let call = |call_id: &str, name: &str, args: Value| {
+        let direct = |call_id: &str, name: &str, args: Value, parent: Option<&str>| {
+            let audit = |db: &rusqlite::Connection, success: bool| -> Result<()> {
+                if let Some(parent) = parent {
+                    event(
+                        db,
+                        "receipt",
+                        task,
+                        member,
+                        json!({"attempt_id":attempt,"job_id":job,"provider":provider,
+                        "action":call_id,"stage":"completed","item":{"id":call_id,"type":"dynamicToolCall",
+                        "tool":name,"parent_tool_use_id":parent,"success":success,
+                        "status":if success{"completed"}else{"failed"}}}),
+                    )?;
+                }
+                Ok(())
+            };
             let answer = self.store.write(|db| {
                 ensure!(queue::current(db, job, attempt)?, "任务依据已变更");
                 ensure!(self.study.is_none()||name!="e0_watch_create","试验范围不含持续读取外部文件");
@@ -894,11 +910,15 @@ impl Runtime {
                     );
                 }
                 let mut result=ensemble::call(db, root, job, call_id, name, &args)?;
+                audit(db,true)?;
                 if let Some(pause)=query(db,"SELECT json_extract(data,'$.reason') AS reason FROM events e JOIN goals p ON p.id=e.goal_id WHERE p.state='paused' AND e.kind IN ('goal.pause','project.pause') AND p.id=? ORDER BY e.seq DESC LIMIT 1",[field(j,"goal_id")])?.first(){
                     result["goal_control"]=json!({"status":"人工暂停","reason":pause["reason"],"instruction":"安全收束在途工作，保存已确认进度，不开始新工作。"});
                 }
                 Ok(result)
             });
+            if parent.is_some() && answer.is_err() {
+                self.store.write(|db| audit(db, false))?;
+            }
             // 工具调用失败时原事务回滚。只计当前回合被拒的提交，不保留参数和报错正文。
             if answer.is_err() && matches!(name, "problem.report" | "e0_problem_report") {
                 self.store.write(|db| {
@@ -916,6 +936,21 @@ impl Runtime {
             }
             self.notify();
             answer
+        };
+        let tools = req.tools.clone();
+        let call = |id: &str, name: &str, args: Value| {
+            // 程序可能根据时间和结果改变分支。相同请求不能再次运行并增加新的写操作。
+            if name == "e0_code" {
+                self.store.write(|db|{
+                    ensure!(!id.is_empty() && queue::current(db, job, attempt)? && !cancel.load(Ordering::Acquire),"编排已停止");
+                    ensure!(db.execute("INSERT OR IGNORE INTO member_calls(job_id,call_id,fingerprint,response) VALUES(?,?,?,'null')",
+                        params![job,id,sha(serde_json::to_vec(&(name,&args))?)])?==1,"编排请求已受理，请核对原回执");
+                    Ok(())
+                })?;
+            }
+            crate::codemode::dispatch(&tools, &cancel, id, name, args, |key, op, input| {
+                direct(key, op, input, (name == "e0_code").then_some(id))
+            })
         };
         let outcome = match provider {
             "codex" => native::run_mode(req, cancel.clone(), emit, call, self.study.is_some())?,

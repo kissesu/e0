@@ -55,7 +55,9 @@ function rebuild() {
       run('npm',['ci','--offline','--no-audit','--no-fund'])
     }
     run(process.execPath,['scripts/package.mjs'])
-    const candidate=join(desktop,'release/e0 Next.app')
+    const {productName}=JSON.parse(readFileSync(join(desktop,'package.json'),'utf8'))
+    assert(['e0','e0 Next'].includes(productName),'历史应用包名无效')
+    const candidate=join(desktop,'release',productName+'.app')
     const actual=JSON.parse(readFileSync(join(candidate,'Contents/Resources/release.json'),'utf8'))
     for(const key of ['source_hash','lock_hash','desktop_hash','main_hash','bridge_hash','git_version','git_hash','version','protocol','data_format']){
       assert.equal(actual[key],meta[key],'重建后与原记录不符 '+key)
@@ -66,7 +68,7 @@ function rebuild() {
     assert(actual.build===meta.build,'服务内容与原版本不同，需按新候选重新验证')
     if (installed) {
       const processes=execFileSync('/bin/ps',['-axo','comm='],{encoding:'utf8'}).split('\n')
-      assert(!processes.includes(join(installed,'Contents/MacOS/e0 Next')),'请在前台已关闭时移交程序')
+      assert(!processes.includes(join(installed,'Contents/MacOS/e0')),'请在前台已关闭时移交程序')
       run(join(installed,'Contents/Resources/e0d'),['upgrade','--data',root,'--app',installed,'--candidate',candidate])
     }
   } finally {

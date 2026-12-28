@@ -24,7 +24,7 @@ export function Spec({close}:{close:()=>void}) {
   const [feedback,choose]=useState('')
   return <dialog aria-label="设计规范" className="guide" ref={ref} onCancel={e=>{e.preventDefault();close()}}>
     <div id="vw" className="spec">
-      <div className="vtop"><Logo size={30}/><b>e0 <span>Next</span></b><span className="idf">设计规范</span>
+      <div className="vtop"><Logo size={30}/><b>e0</b><span className="idf">设计规范</span>
         <button className="ghost vis" style={{marginLeft:'auto'}} onClick={close} aria-label="关闭设计规范"><Icon name="x"/></button></div>
       <p className="vsub">界面样式在 <code>design.css</code>，共用部件在 <code>kit.tsx</code>。下方的部件可试用，示例数据只用于说明。</p>
       <Part name="颜色" text="界面底色是冰湖背景上的半透明白。状态色只表达状态，并且总配文字或图标"/>

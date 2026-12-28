@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>e0 Next · 逐屏对照</title>
+<title>e0 · 逐屏对照</title>
 <style>
 *{box-sizing:border-box}html{color-scheme:light}
 body{margin:0;--ink:#192a44;--blue:#245bd6;--faint:#62748d;--line:#dae3ee;--wash:#eaf1ff;color:var(--ink);background:#f4f7fc;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
@@ -81,7 +81,7 @@ main footer{color:var(--faint);margin-top:15px;font-size:12px;line-height:1.8}
         <rect x="7.5" y="8" width="11" height="14" rx="2.5" stroke="white" stroke-width="1.8"/>
         <rect x="13.5" y="10" width="11" height="14" rx="2.5" fill="#6b97ff" stroke="white" stroke-width="1.8"/>
       </svg>
-      e0 Next <small>逐屏对照</small><button id="hide">收起</button>
+      e0 <small>逐屏对照</small><button id="hide">收起</button>
     </div>
     <div id="stats"></div>
     <input id="filter" type="search" placeholder="查找编号或页面" aria-label="查找编号或页面">
@@ -259,7 +259,7 @@ function draw(){
     }
     return tr
   }))
-  document.title=s.id+' · '+s.title+' ｜ e0 Next 逐屏对照'
+  document.title=s.id+' · '+s.title+' ｜ e0 逐屏对照'
   showSource()
   menu(true)
   $('viewport').scrollTo(0,0)

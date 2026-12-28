@@ -16,7 +16,7 @@ import { Monitor, checkSender, restrictPage } from './monitor'
 import { present, testing } from './presentation'
 
 const directory = !app.isPackaged && process.env.E0_DATA_DIR
-  ? resolve(process.env.E0_DATA_DIR) : join(app.getPath('appData'), 'e0-next')
+  ? resolve(process.env.E0_DATA_DIR) : join(app.getPath('appData'), 'e0')
 const executable = app.isPackaged
   ? join(process.resourcesPath,'e0d') : join(__dirname,'../../e0d/target/debug/e0d')
 const page = pathToFileURL(join(__dirname,'index.html')).href
@@ -24,7 +24,7 @@ const profile = join(directory,'desktop')
 mkdirSync(profile,{recursive:true,mode:0o700})
 app.setPath('userData',profile)
 app.setPath('sessionData',profile)
-app.setName('e0 Next')
+app.setName('e0')
 nativeTheme.themeSource='light'
 let quitting=false
 let background:DesktopStatus['status']='starting'
@@ -58,7 +58,7 @@ function releaseWorkspace(w:BrowserWindow) {
 
 function workspace(target?:Navigate, background=false) {
   const w=new BrowserWindow({
-    title:'e0 Next',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
+    title:'e0',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
     backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},
     webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:!testing,
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
@@ -96,7 +96,7 @@ async function deliver() {
     if(!visible) {
       if(!Notification.isSupported())continue
       const title={reminder:'到期提醒',decision:'待决定',failure:'确认失败'}[n.kind]
-      const notice=new Notification({title:'e0 Next · '+title,body:n.text.slice(0,130),silent:false})
+      const notice=new Notification({title:'e0 · '+title,body:n.text.slice(0,130),silent:false})
       notifications.add(notice)
       notice.once('click',()=>locate({message_id:n.message_id,goal_id:n.goal_id}))
       notice.once('close',()=>notifications.delete(notice))
@@ -282,7 +282,7 @@ async function run() {
   service=new Service(directory,executable)
   bind()
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    {label:'e0 Next',submenu:[{label:'隐藏 e0 Next',role:'hide'},{label:'退出 e0 Next',role:'quit'}]},
+    {label:'e0',submenu:[{label:'隐藏 e0',role:'hide'},{label:'退出 e0',role:'quit'}]},
     {label:'文件',submenu:[{label:'新建窗口',accelerator:'CmdOrCtrl+N',click:()=>workspace()},{label:'关闭窗口',role:'close'}]},
     {label:'编辑',submenu:[{label:'撤销',role:'undo'},{label:'重做',role:'redo'},{type:'separator'},
       {label:'剪切',role:'cut'},{label:'复制',role:'copy'},{label:'粘贴',role:'paste'},{label:'全选',role:'selectAll'}]},
@@ -314,7 +314,7 @@ app.on('window-all-closed',()=>{
 })
 if(!app.requestSingleInstanceLock())app.quit()
 else run().catch(e=>{
-  if (testing) console.error('无法打开 e0 Next',e instanceof Error?e.message:String(e))
-  else dialog.showErrorBox('无法打开 e0 Next',e instanceof Error?e.message:String(e))
+  if (testing) console.error('无法打开 e0',e instanceof Error?e.message:String(e))
+  else dialog.showErrorBox('无法打开 e0',e instanceof Error?e.message:String(e))
   app.exit(1)
 })

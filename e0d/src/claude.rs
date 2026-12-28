@@ -61,7 +61,7 @@ fn program(input: &mut Value) -> Result<Command> {
         let current = env::current_exe()?;
         let resources = current.parent().context("找不到当前应用的资源")?;
         (
-            resources.join("../MacOS/e0 Next"),
+            resources.join("../MacOS/e0"),
             resources.join("runtime/claude.mjs"),
         )
     };

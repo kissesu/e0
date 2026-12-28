@@ -15,7 +15,7 @@ const electron = join(project, 'node_modules/electron/dist')
 const pkg = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8'))
 const version = readFileSync(join(electron, 'version'), 'utf8').trim()
 if (version !== pkg.devDependencies.electron) throw new Error('Electron 版本与锁定版本不一致')
-const appId = 'local.e0.next'
+const appId = 'local.e0'
 const name = pkg.productName
 const release = join(project, 'release')
 mkdirSync(release, {recursive:true})
@@ -80,6 +80,7 @@ function rebrand(dir, oldName, newName, identifier) {
     CFBundleShortVersionString:pkg.version, CFBundleVersion:pkg.version,
   })
   if (dir === contents) {
+    info.CFBundleDisplayName = info.CFBundleName = pkg.productName
     info.CFBundleIconFile = 'e0.icns'
     info.CFBundleDevelopmentRegion = 'zh_CN'
     delete info.ElectronAsarIntegrity
@@ -175,7 +176,7 @@ function assemble(executable, revision, git) {
   const app = join(resources, 'app')
   mkdirSync(app)
   writeFileSync(join(app,'package.json'), JSON.stringify({
-    name:pkg.name, productName:name, version:pkg.version, main:pkg.main,
+    name:pkg.name, productName:pkg.productName, version:pkg.version, main:pkg.main,
   }))
   cpSync(join(stage,'dist'), join(app,'dist'), {recursive:true})
   copyFileSync(executable, join(resources,'e0d'))

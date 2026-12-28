@@ -159,37 +159,22 @@ pub fn propose(db: &Connection, task: &str, member: &str, mut card: Value) -> Re
         }
         if card["grant"].is_object() {
             let before = grants(db, &goal)?;
-            for (key, name) in [("roots", "可写目录")] {
-                let after = &card["grant"][key];
-                if &before[key] != after {
-                    let label = |v: &Value| {
-                        if let Some(b) = v.as_bool() {
-                            if b {
-                                "允许".to_string()
-                            } else {
-                                "不允许".to_string()
-                            }
-                        } else {
-                            let paths = v
-                                .as_array()
-                                .map(|list| {
-                                    list.iter()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join("、")
-                                })
-                                .unwrap_or_default();
-                            if paths.is_empty() {
-                                "无".into()
-                            } else {
-                                paths
-                            }
-                        }
-                    };
-                    changes.push(
-                        json!({"label":name,"before":label(&before[key]),"after":label(after)}),
-                    );
-                }
+            if before["roots"] != card["grant"]["roots"] {
+                let label = |v: &Value| {
+                    let paths = v
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    if paths.is_empty() {
+                        "无".to_owned()
+                    } else {
+                        paths
+                    }
+                };
+                changes.push(json!({"label":"可写目录","before":label(&before["roots"]),"after":label(&card["grant"]["roots"])}));
             }
         }
         if !changes.is_empty() {

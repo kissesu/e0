@@ -247,7 +247,7 @@ fn git_command(repo: &Path, args: &[&str]) -> Result<Output> {
         .env("GIT_CEILING_DIRECTORIES", repo.parent().unwrap_or(repo))
         .args([
             "-c",
-            "user.name=e0 Next",
+            "user.name=e0",
             "-c",
             "user.email=local@e0.invalid",
             "-c",

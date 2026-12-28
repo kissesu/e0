@@ -8,8 +8,8 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as wait } from 'node:timers/promises'
 
-const old = join(homedir(), 'Applications/e0 Next.app')
-const next = resolve(import.meta.dirname, '../release/e0 Next.app')
+const old = join(homedir(), 'Applications/e0.app')
+const next = resolve(import.meta.dirname, '../release/e0.app')
 for (const app of [old, next]) execFileSync('/usr/bin/codesign',['--verify','--strict','--deep',app])
 const sandbox = realpathSync(mkdtempSync('/tmp/e0-upgrade-'))
 let root = join(sandbox, 'empty')

@@ -164,7 +164,13 @@ impl Policy {
                 tool["type"] = json!("function");
             }
             v["ephemeral"] = json!(request.ephemeral);
-            v["dynamicTools"] = json!(tools);
+            // app-server 拒绝无命名空间的延迟函数，回调仍按原始工具名核验。
+            let (deferred, mut visible): (Vec<_>, Vec<_>) =
+                tools.into_iter().partition(|t| t["deferLoading"] == true);
+            if !deferred.is_empty() {
+                visible.push(json!({"type":"namespace","name":"e0","description":"本回合获授权的 e0 群、成员、任务和目标协作工具","tools":deferred}));
+            }
+            v["dynamicTools"] = json!(visible);
             v["allowProviderModelFallback"] = json!(false);
         }
         Ok(v)

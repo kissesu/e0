@@ -65,7 +65,7 @@ export class Research {
       return
     }
     const w = new BrowserWindow({
-      title:'e0 Next · 研究',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
+      title:'e0 · 研究',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
       backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},webPreferences:isolated('research'),
     })
     this.window = w

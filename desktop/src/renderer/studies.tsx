@@ -9,9 +9,9 @@ import { color, Row, Tile } from './kit'
 type Results=ReturnType<typeof studyResults>
 type Go=(target:ResearchNavigate)=>void
 const command=[
-  'APP="$HOME/Applications/e0 Next.app/Contents"',
-  'DATA="$HOME/Library/Application Support/e0-next"',
-  'ELECTRON_RUN_AS_NODE=1 "$APP/MacOS/e0 Next" --no-warnings \\',
+  'APP="$HOME/Applications/e0.app/Contents"',
+  'DATA="$HOME/Library/Application Support/e0"',
+  'ELECTRON_RUN_AS_NODE=1 "$APP/MacOS/e0" --no-warnings \\',
   '  "$APP/Resources/runtime/research/run.mjs" \\',
   '  --data "$DATA" --plan "$PLAN" --work "$WORK"',
 ].join('\n')

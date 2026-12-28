@@ -1034,3 +1034,76 @@ fn image_findings_must_match_the_members_delivered_picture() -> Result<()> {
         Ok(())
     })
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn code_mode_uses_member_permissions_and_receipts() -> Result<()> {
+    use e0d::codemode;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let lab = Lab::new()?;
+    let (_, job) = lab.task("协作验收样本")?;
+    let mut tools = lab.store.read(|db| ensemble::tools(db, "co-1"))?;
+    codemode::prepare(&mut tools);
+    assert_eq!(
+        tools.iter().filter(|op| op["name"] == "e0_code").count(),
+        1,
+        "请先在 desktop 运行 node scripts/build.mjs"
+    );
+    let stop = AtomicBool::new(false);
+    let execute = |id: &str, args: Value| {
+        codemode::dispatch(&tools, &stop, id, "e0_code", args, |key, name, input| {
+            lab.invoke(&job, key, name, input)
+        })
+    };
+    let value = execute(
+        "a",
+        json!({"code":"async()=>[typeof process,typeof require,typeof fetch,typeof Deno,typeof Bun,typeof WebSocket,typeof globalThis.fs]"}),
+    )?;
+    assert_eq!(value, json!(vec!["undefined"; 7]));
+    let types = execute("b", json!({"query":"e0_member_message"}))?;
+    assert!(types.as_str().unwrap().contains("text: string"));
+    let code = json!({"code":r#"async()=>{
+        const r=await codemode.e0_record_search({query:'协作验收样本',kind:'message'})
+        const item=await codemode.e0_record_read({id:r.records[0].id,kind:'message'})
+        await codemode.e0_member_message({member:'re-1',text:item.text})
+        return item.text
+    }"#});
+    for _ in 0..2 {
+        assert_eq!(execute("same", code.clone())?, "协作验收样本")
+    }
+    assert_eq!(
+        lab.store.read(|db| one(
+            db,
+            "SELECT count(*) n FROM handoffs WHERE recipient='re-1' AND source_job=?",
+            [&job]
+        ))?["n"],
+        1
+    );
+    for op in [
+        "codemode.e0_member_message({member:'en-1',text:'x',actor:'co-1'})",
+        "codemode.e0_code({code:'1'})",
+        "codemode.e0_board_read({id:'fake'})",
+        "codemode.e0_record_read({kind:'message',id:'other'})",
+    ] {
+        assert!(execute("denied", json!({"code":format!("async()=>{op}")})).is_err())
+    }
+    let paused = codemode::dispatch(
+        &tools,
+        &stop,
+        "pause",
+        "e0_code",
+        json!({"code":"async()=>{for(;;)await codemode.e0_record_search({query:'a'})}"}),
+        |_, _, _| Ok(json!({"goal_control":{"status":"人工暂停"}})),
+    )?;
+    assert_eq!(paused["completed"], json!(["e0_record_search"]));
+    let start = std::time::Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            stop.store(true, Ordering::Release);
+        });
+        assert!(execute("stop", json!({"code":"async()=>{while(true){}}"})).is_err());
+    });
+    assert!(start.elapsed().as_secs() < 4);
+    Ok(())
+}

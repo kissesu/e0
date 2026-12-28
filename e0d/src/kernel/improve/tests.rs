@@ -222,6 +222,7 @@ fn kernel_paths_are_protected_and_runtime_paths_are_not() {
         "e0d/src/kernel/improve/check.rs",
         "e0d/src/kernel/record.rs",
         "e0d/src/kernel/native_policy.rs",
+        "e0d/src/kernel/codemode.rs",
         "e0d/src/lib.rs",
         "desktop/src/main.ts",
         "desktop/src/presence.ts",

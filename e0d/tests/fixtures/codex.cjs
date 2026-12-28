@@ -68,7 +68,7 @@ function respond(request) {
         tools=JSON.parse(fs.readFileSync(sessionPath(session),'utf8')).tools
         event('thread/tokenUsage/updated',{turnId:'previous-turn',tokenUsage:{last:{totalTokens:99},total:{totalTokens:999},modelContextWindow:100}})
       } else {
-        tools=p.dynamicTools || []
+        tools=(p.dynamicTools || []).flatMap(t=>t.type==='namespace'?t.tools:[t])
         if(!ephemeral)fs.writeFileSync(sessionPath(session),JSON.stringify({tools}))
       }
       const profile=p.config?.permissions?.[p.permissions]
