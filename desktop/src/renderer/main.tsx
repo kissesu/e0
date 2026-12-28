@@ -4,7 +4,7 @@ import type { Message, Navigate, View } from '../api'
 import { actions, currentTasks, explain, pending, Store, useWorkspace, type Page, type Route, type State } from './common'
 import { Chip, Icon, Logo, type IconName } from './icons'
 import { Chat } from './chat'
-import { Goals, Projects } from './projects'
+import { GoalSettings, Goals } from './goals'
 import { Artifacts, Decisions, Follows, Notices, Search } from './records'
 import { Members } from './members'
 import { Discussion } from './discussion'
@@ -27,22 +27,22 @@ const navigation: [Page, IconName, string][] = [
 ]
 
 function Header({ search, notices }: { search: () => void; notices: () => void }) {
-  const { project, route, go, view, report } = useWorkspace()
-  const home = route.page === 'projects'
+  const { goal, route, go, view, report } = useWorkspace()
+  const home = route.page === 'goals'
   return <header className="tb">
     <div className="tb-l">
       <Logo/><b className="wm">e0<span>Next</span></b><i className="vr"/>
-      <button className="prj" onClick={() => go(home ? 'chat' : 'projects', '')}>
-        {home ? '全部项目' : project ? <>
-          <span className="id" title={project.id}>{project.id}</span>
-          <span className="ellipsis" title={project.name}>{project.name}</span>
-          <Chip state={project.status} small/>
+      <button className="prj" onClick={() => go(home ? 'chat' : 'goals', '')}>
+        {home ? '全部目标' : goal ? <>
+          <span className="id" title={goal.id}>{goal.id}</span>
+          <span className="ellipsis" title={goal.name}>{goal.name}</span>
+          <Chip state={goal.status} small/>
         </> : <span>总对话</span>}<Icon name="down" size={14}/>
       </button>
     </div>
     <nav className="modes" aria-label="模式">
       <button className="on" onClick={() => go('chat')}><Icon name="chat" size={15}/>工作</button>
-      <button onClick={() => window.e0.openMonitor(project ? { project_id: project.id } : {}).catch(report)}>
+      <button onClick={() => window.e0.openMonitor(goal ? { goal_id: goal.id } : {}).catch(report)}>
         <Icon name="eye" size={15}/>观测
       </button>
       {typeof window.e0.openResearch === 'function' && <button onClick={() => window.e0.openResearch().catch(report)}>
@@ -62,19 +62,19 @@ function Header({ search, notices }: { search: () => void; notices: () => void }
 }
 
 function Sidebar() {
-  const { view, route, go, project } = useWorkspace()
-  const decisions = view.decisions.filter(d => d.project_id === view.project_id)
+  const { view, route, go, goal } = useWorkspace()
+  const decisions = view.decisions.filter(d => d.goal_id === view.goal_id)
   const totals: Partial<Record<Page, number>> = {
     chat: currentTasks(view).length,
     goal: decisions.filter(d => d.kind === 'proposal' && pending(d.status)).length,
     decisions: decisions.filter(d => d.kind !== 'idea').length,
-    artifacts: view.artifacts.filter(a => a.project_id === view.project_id).length,
+    artifacts: view.artifacts.filter(a => a.goal_id === view.goal_id).length,
     members: view.members.filter(m => m.status !== '已停用').length,
     follows: view.follows.length,
   }
   return <aside className="sb" aria-label="工作区">
     <div className="sb-h">
-      <span className="ellipsis" title={project?.id}>{project?.id ?? '核心群'}</span> · 工作
+      <span className="ellipsis" title={goal?.id}>{goal?.id ?? '核心群'}</span> · 工作
     </div>
     {navigation.map(([key, icon, label]) => {
       const badge = key === 'chat' || key === 'goal'
@@ -84,18 +84,18 @@ function Sidebar() {
         {(!badge || !!totals[key]) && <span className={badge ? 'b' : 'n'}>{totals[key]}</span>}
       </button>
     })}
-    <div className="sb-h">项目</div>
-    {project && <button className="sb-i" title="总对话" aria-label="总对话" onClick={() => go('chat', '')}>
+    <div className="sb-h">目标</div>
+    {goal && <button className="sb-i" title="总对话" aria-label="总对话" onClick={() => go('chat', '')}>
       <Icon name="home" size={17}/><span>总对话</span>
     </button>}
-    <button className="sb-i" title="全部项目" aria-label="全部项目" onClick={() => go('projects', '')}>
-      <Icon name="list" size={17}/><span>全部项目</span><span className="n">{view.projects.length}</span>
+    <button className="sb-i" title="全部目标" aria-label="全部目标" onClick={() => go('goals', '')}>
+      <Icon name="list" size={17}/><span>全部目标</span><span className="n">{view.goals.length}</span>
     </button>
   </aside>
 }
 
 const pages = {
-  projects: Projects, chat: Chat, goal: Goals, decisions: Decisions, artifacts: Artifacts,
+  goals: Goals, chat: Chat, goal: GoalSettings, decisions: Decisions, artifacts: Artifacts,
   members: Members, follows: Follows,
 }
 
@@ -106,7 +106,7 @@ function combine(previous: Message[], latest: Message[]) {
 }
 
 function App() {
-  const [route, setRoute] = useState<Route>({ page: 'chat', project_id: '' })
+  const [route, setRoute] = useState<Route>({ page: 'chat', goal_id: '' })
   const [view, setView] = useState<View>()
   const [problem, setProblem] = useState('')
   const [popup, setPopup] = useState<'search' | 'conversation' | 'notices'>()
@@ -121,27 +121,27 @@ function App() {
     setPopup(undefined)
     setProblem('')
   }, [])
-  const go: State['go'] = (page, project_id = route.project_id, item) => navigate({ page, project_id, item })
+  const go: State['go'] = (page, goal_id = route.goal_id, item) => navigate({ page, goal_id, item })
   const chat = useCallback((to: Navigate) => navigate({ ...to, page: 'chat' }), [navigate])
 
-  // 一次只读取当前对话的分页。旧窗口迟到的快照不能覆盖新项目或较新的提交。
+  // 一次只读取当前对话的分页。旧窗口迟到的快照不能覆盖新目标或较新的提交。
   const read = useCallback(async (before?: number) => {
     const to = active.current
-    const project_id = to.project_id
-    let snapshot = await window.e0.read({ project_id, before })
-    if (active.current.project_id !== project_id) return
+    const goal_id = to.goal_id
+    let snapshot = await window.e0.read({ goal_id, before })
+    if (active.current.goal_id !== goal_id) return
     const old = last.current
-    const cached = old?.project_id === project_id && old.dataset === snapshot.dataset &&
+    const cached = old?.goal_id === goal_id && old.dataset === snapshot.dataset &&
       old.messages.some(m => m.id === to.message_id)
     if (!before && to.message_id && !cached && !snapshot.messages.some(m => m.id === to.message_id)) {
-      const page = await window.e0.read({ project_id, message_id: to.message_id })
-      if (active.current.project_id !== project_id) return
+      const page = await window.e0.read({ goal_id, message_id: to.message_id })
+      if (active.current.goal_id !== goal_id) return
       if (page.dataset === snapshot.dataset) {
         snapshot = { ...page, messages: combine(snapshot.messages, page.messages) }
       }
     }
     const known = last.current
-    const same = known?.project_id === project_id && known.dataset === snapshot.dataset
+    const same = known?.goal_id === goal_id && known.dataset === snapshot.dataset
     if (same) {
       const stale = snapshot.cursor < known.cursor
       const gotEarlier = (snapshot.messages[0]?.seq ?? Infinity) <= (known.messages[0]?.seq ?? Infinity)
@@ -161,7 +161,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (last.current?.project_id !== route.project_id ||
+    if (last.current?.goal_id !== route.goal_id ||
         (route.message_id && !last.current?.messages.some(m => m.id === route.message_id))) {
       read().catch(report)
     }
@@ -191,7 +191,7 @@ function App() {
       const task = event.task_id
       if (event.kind !== 'delta') return schedule()
       const chunk = event.data.delta
-      if (!task || !chunk || event.project_id !== active.current.project_id) return
+      if (!task || !chunk || event.goal_id !== active.current.goal_id) return
       setStreams(prev => new Map(prev).set(task, {
         text: (prev.get(task)?.text ?? '') + chunk, member_id: event.member_id,
       }))
@@ -213,14 +213,14 @@ function App() {
     }
   }, [chat, read, report])
 
-  if (!view || route.project_id !== view.project_id) return <div className="starting" role="status">
+  if (!view || route.goal_id !== view.goal_id) return <div className="starting" role="status">
     <Logo/>{problem ? <><span>{problem}</span>
       <button className="btn" onClick={() => read().then(() => setProblem('')).catch(report)}>重新连接</button></> : '连接中'}
   </div>
 
   const context: State = {
     view,
-    project: view.projects.find(p => p.id === route.project_id),
+    goal: view.goals.find(p => p.id === route.goal_id),
     route, go, chat, report, streams, refresh: read,
     search: () => setPopup('conversation'),
     loadEarlier: read,
@@ -235,8 +235,8 @@ function App() {
     <div className="app">
       <Header search={() => setPopup('search')} notices={() => setPopup('notices')}/>
       <div className="app-b">
-        {route.page !== 'projects' && <Sidebar/>}
-        <main className="app-m"><PageView key={route.project_id}/></main>
+        {route.page !== 'goals' && <Sidebar/>}
+        <main className="app-m"><PageView key={route.goal_id}/></main>
       </div>
       {popup === 'notices' && <Notices close={close}/>}
       {(popup === 'search' || popup === 'conversation') && <Search local={popup === 'conversation'} close={close}/>}

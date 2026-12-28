@@ -14,7 +14,7 @@ export function Notices({ close }: { close: () => void }) {
     <div className="result-list">
       {newest(view.notices).map(note =>
         <button key={note.message_id} className="result-row" onClick={() =>
-          chat({ project_id: note.project_id, message_id: note.message_id })}>
+          chat({ goal_id: note.goal_id, message_id: note.message_id })}>
           <Chip state={labels[note.kind]} small/>
           <span className="ellipsis">{note.text}</span>
           <time>{stamp(note.created_at)}</time>
@@ -33,7 +33,7 @@ export function Search({ local, close }: { local: boolean; close: () => void }) 
   async function earlier() {
     if (!remote?.messages.length) return
     const result = await window.e0.read({
-      project_id: local ? view.project_id : undefined,
+      goal_id: local ? view.goal_id : undefined,
       query: term, before: remote.messages[0].seq,
     })
     setRemote(current => current === remote && result.dataset === remote.dataset
@@ -45,33 +45,33 @@ export function Search({ local, close }: { local: boolean; close: () => void }) 
     if (!term) return
     let live = true
     const timer = window.setTimeout(() => {
-      window.e0.read({ project_id: local ? view.project_id : undefined, query: term })
+      window.e0.read({ goal_id: local ? view.goal_id : undefined, query: term })
         .then(page => { if (live) setRemote(page) })
         .catch(err => { if (live) setError(explain(err)) })
     }, 160)
     return () => { live = false; clearTimeout(timer) }
-  }, [term, local, view.project_id])
+  }, [term, local, view.goal_id])
   const match = (s: string) => s.toLowerCase().includes(term)
   const rows: { label: string; id: string; key: string; text: string; fn: () => void }[] = []
   function add(label: string, id: string, text: string, fn: () => void) {
     if (match(text) || match(id)) rows.push({ label, id, text, fn, key: label + '_' + id })
   }
   if (term && !local) {
-    for (const p of view.projects) add('项目', p.id, p.name + ' · ' + p.goal, () => go('goal', p.id))
-    for (const m of view.members) add('成员', m.id, memberName(view.members, m.id), () => go('members', view.project_id, m.id))
+    for (const p of view.goals) add('目标', p.id, p.name + ' · ' + p.goal, () => go('goal', p.id))
+    for (const m of view.members) add('成员', m.id, memberName(view.members, m.id), () => go('members', view.goal_id, m.id))
     for (const t of view.tasks) add('任务', t.id, t.title, () => chat(locate(t)))
-    for (const a of view.artifacts) add('成果', a.id, a.name, () => go('artifacts', a.project_id, a.id))
+    for (const a of view.artifacts) add('成果', a.id, a.name, () => go('artifacts', a.goal_id, a.id))
     for (const d of view.decisions) add(d.kind === 'idea' ? '新想法' : '决定', d.id, d.title,
       () => chat(locate(d)))
-    for (const f of view.follows) add('跟进', f.id, f.text, () => go('follows', f.project_id, f.id))
+    for (const f of view.follows) add('跟进', f.id, f.text, () => go('follows', f.goal_id, f.id))
   }
   if (term) {
     for (const m of (remote ?? view).messages.toReversed()) {
-      if (local && m.project_id !== view.project_id) continue
+      if (local && m.goal_id !== view.goal_id) continue
       const names = m.media?.map(file => file.name) ?? []
       add('消息', m.id, [m.text, ...names, ...m.references?.length ? m.references : [m.reference],
         ...m.receipts ?? []].filter(Boolean).join(' · '),
-        () => chat({ project_id: m.project_id, message_id: m.id }))
+        () => chat({ goal_id: m.goal_id, message_id: m.id }))
     }
   }
   return <Dialog title={local ? '搜索对话' : '搜索对象、ID 或消息'} icon="search" className="picker" onClose={close}>
@@ -94,7 +94,7 @@ export function Search({ local, close }: { local: boolean; close: () => void }) 
 
 export function Decisions() {
   const { view, chat } = useWorkspace()
-  const records = newest(view.decisions.filter(d => d.project_id === view.project_id && d.kind !== 'idea'))
+  const records = newest(view.decisions.filter(d => d.goal_id === view.goal_id && d.kind !== 'idea'))
   return <>
     <Heading title="决策记录"/>
     <div className="page-scroll">
@@ -165,8 +165,8 @@ function Evidence({ entry: e }: { entry: ArtifactEntry }) {
       {e.attempt_id && <Id>{e.attempt_id}</Id>}
       {!!e.goal_rev && <span>目标第 {e.goal_rev} 版</span>}
       {!!e.rev && <span>任务第 {e.rev} 版</span>}
-      {e.trigger && e.trigger_project_id != null &&
-        <button className="lnk" onClick={() => chat({ project_id: e.trigger_project_id!, message_id: e.trigger })}>
+      {e.trigger && e.trigger_goal_id != null &&
+        <button className="lnk" onClick={() => chat({ goal_id: e.trigger_goal_id!, message_id: e.trigger })}>
           在沟通中查看<Icon name="right" size={12}/>
         </button>}
     </div>
@@ -195,17 +195,17 @@ function ArtifactDetails({ artifact: a, select }: {
   const open = useSubmit()
   const task = view.tasks.find(t => t.id === a.task_id)
   const previous = trace?.find(e => e.previous_artifact)?.previous_artifact || a.supersedes
-  const prior = view.artifacts.find(artifact => artifact.id === previous && artifact.project_id === a.project_id)
-  const next = view.artifacts.filter(artifact => artifact.supersedes === a.id && artifact.project_id === a.project_id)
+  const prior = view.artifacts.find(artifact => artifact.id === previous && artifact.goal_id === a.goal_id)
+  const next = view.artifacts.filter(artifact => artifact.supersedes === a.id && artifact.goal_id === a.goal_id)
   useEffect(() => {
     let live = true
-    window.e0.read({ project_id: a.project_id, artifact_id: a.id }).then(snapshot => {
+    window.e0.read({ goal_id: a.goal_id, artifact_id: a.id }).then(snapshot => {
       if (!live || snapshot.dataset !== view.dataset) return
       setTrace(snapshot.artifacts.find(item => item.id === a.id)?.trace ?? [])
       setError('')
     }).catch(err => { if (live) setError(explain(err)) })
     return () => { live = false }
-  }, [a.id, a.project_id, a.status, a.evidence, view.dataset, task?.updated_at])
+  }, [a.id, a.goal_id, a.status, a.evidence, view.dataset, task?.updated_at])
   return <Dialog title={a.name} icon="box" className="artifact-details" onClose={() => select()}>
     <div className="artifact-line">
       <Id>{a.id}</Id><Chip state={a.status} small/>
@@ -230,7 +230,7 @@ function ArtifactDetails({ artifact: a, select }: {
 
 export function Artifacts() {
   const { view, chat } = useWorkspace()
-  const records = newest(view.artifacts.filter(a => a.project_id === view.project_id))
+  const records = newest(view.artifacts.filter(a => a.goal_id === view.goal_id))
   const selected = useFocusItem()
   const [detail, setDetail] = useState<string>()
   const artifact = records.find(a => a.id === detail)
@@ -279,13 +279,13 @@ function FollowRow({ entry, selected }: { entry: Follow; selected: boolean }) {
   const { view, control, go } = useWorkspace()
   const f = entry
   const paused = f.status === '已暂停' || f.status === '确认失败'
-  const project = view.projects.find(p => p.id === f.project_id)
+  const goal = view.goals.find(p => p.id === f.goal_id)
   const status = f.kind !== 'preference' && view.follows_paused && f.status === '有效' ? '已暂停' : f.status
   return <div className={'follow-row' + (selected ? ' selected' : '')} id={'item-' + f.id}>
     <div className="row-main">
       <b>{f.text}</b>
       <div className="row-info">
-        {project && <button onClick={() => go('chat', project.id)}><Id>{project.id}</Id></button>}
+        {goal && <button onClick={() => go('chat', goal.id)}><Id>{goal.id}</Id></button>}
         {f.due_at && <time>{stamp(f.due_at)}</time>}
         {f.repeat && <span>{f.repeat}</span>}
         {f.path && <span>{f.path}</span>}

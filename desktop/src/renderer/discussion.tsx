@@ -4,7 +4,7 @@ import { Icon } from './icons'
 
 // 只在主进程创建的工作区弹层中运行。观测窗口不接触草稿和发送接口。
 export function Discussion() {
-  const [project, setProject] = useState<string>()
+  const [goal, setGoal] = useState<string>()
   const [references, setReferences] = useState<string[]>([])
   const [text, setText] = useState('')
   const request = useRef(crypto.randomUUID())
@@ -12,11 +12,11 @@ export function Discussion() {
   const close = () => run(() => window.discussion.close())
   useEffect(() => {
     window.discussion.init().then(target => {
-      setProject(target.project_id)
+      setGoal(target.goal_id)
       setReferences(target.references)
     }).catch(reason => setError(explain(reason)))
   }, [setError])
-  const ready = !!text.trim() && project != null && !busy
+  const ready = !!text.trim() && goal != null && !busy
   const send = () => ready && run(async () => {
     await window.discussion.send({ request_id: request.current, text, references })
     await window.discussion.close()
@@ -25,7 +25,7 @@ export function Discussion() {
     onKeyDown={e => { if (e.key === 'Escape') close() }}>
     <i className="pop-ar"/>
     <div className="pop-h"><Avatar/><div><b>与核心团队讨论</b>
-      <small>{project == null ? '' : project ? '发到 ' + project + ' 的对话 · 核心群' : '发到总对话 · 核心群'}</small>
+      <small>{goal == null ? '' : goal ? '发到 ' + goal + ' 的对话 · 核心群' : '发到总对话 · 核心群'}</small>
     </div><button className="icb" aria-label="关闭" onClick={close}><Icon name="x"/></button></div>
     {!!references.length && <div className="pop-ref"><span>引用</span>
       {references.map(id => <Id key={id}>{id}</Id>)}
@@ -44,7 +44,7 @@ export function Discussion() {
       }}/>
     <Feedback error={error}/>
     <div className="pop-f">
-      <button className="lnk" disabled={busy || project == null} onClick={() =>
+      <button className="lnk" disabled={busy || goal == null} onClick={() =>
         run(() => window.discussion.continue({ text, references }))}>在工作与沟通中继续<Icon name="right" size={12}/></button>
       <button className="btn sm" disabled={busy} onClick={close}>取消</button>
       <button className="btn sm pri" disabled={!ready} onClick={send}><Icon name="send" size={13}/>发送</button>

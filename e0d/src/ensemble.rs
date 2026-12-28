@@ -49,11 +49,10 @@ fn route(
     kind: &str,
     title: &str,
 ) -> Result<(String, String)> {
-    let project: String =
-        db.query_row("SELECT project_id FROM tasks WHERE id=?", [parent], |r| {
-            r.get(0)
-        })?;
-    let member = organization::recipient(db, &project, group)?;
+    let goal: String = db.query_row("SELECT goal_id FROM tasks WHERE id=?", [parent], |r| {
+        r.get(0)
+    })?;
+    let member = organization::recipient(db, &goal, group)?;
     let task = crate::db::child_as(db, parent, group, &member, title, kind)?;
     let job = db.query_row(
         "SELECT id FROM jobs WHERE task_id=? AND kind=?",
@@ -69,7 +68,7 @@ struct Actor {
     kind: String,
     task: String,
     snapshot: String,
-    project: String,
+    goal: String,
     group: String,
     member: String,
     role: String,
@@ -80,14 +79,14 @@ struct Actor {
 impl Actor {
     fn resolve(db: &Connection, job: &str) -> Result<Self> {
         db.query_row(
-            "SELECT j.id,j.kind,t.id,t.snapshot,t.project_id,t.group_id,m.id,m.role,j.attempt_id,t.rev
+            "SELECT j.id,j.kind,t.id,t.snapshot,t.goal_id,t.group_id,m.id,m.role,j.attempt_id,t.rev
              FROM jobs j JOIN tasks t ON j.task_id=t.id
              JOIN members m ON m.id=j.member_id AND m.group_id=t.group_id
-             JOIN groups g ON g.id=m.group_id LEFT JOIN projects p ON p.id=t.project_id
+             JOIN groups g ON g.id=m.group_id LEFT JOIN goals p ON p.id=t.goal_id
              WHERE j.id=? AND j.state IN ('claimed','running') AND t.state IN ('queued','claimed','running')
                AND m.status='active' AND g.status='active' AND j.rev=t.rev
-               AND (g.id='core' OR (t.project_id<>'' AND g.project_id=t.project_id))
-               AND (t.project_id='' OR (p.state<>'terminated' AND p.goal_rev=t.goal_rev))",
+               AND (g.id='core' OR (t.goal_id<>'' AND g.goal_id=t.goal_id))
+               AND (t.goal_id='' OR (p.state<>'terminated' AND p.goal_rev=t.goal_rev))",
             [job],
             |r| {
                 Ok(Self {
@@ -95,7 +94,7 @@ impl Actor {
                     kind: r.get(1)?,
                     task: r.get(2)?,
                     snapshot: r.get(3)?,
-                    project: r.get(4)?,
+                    goal: r.get(4)?,
                     group: r.get(5)?,
                     member: r.get(6)?,
                     role: r.get(7)?,
@@ -139,7 +138,7 @@ pub fn call(
     args: &Value,
 ) -> Result<Value> {
     ensure!(!call_id.trim().is_empty(), "工具调用缺少请求号");
-    let actor = Actor::resolve(db, job_id)?;
+    let mut actor = Actor::resolve(db, job_id)?;
     let grant = catalog::permissions(db, &actor.group)?;
     let op = catalog::catalog()
         .iter()
@@ -171,6 +170,28 @@ pub fn call(
     // 复核之后再取用参数，调用者不能借请求参数覆盖真实身份、任务或授权。
     let args = clean(args.clone());
     op.validate(&args)?;
+    if actor.group == CORE
+        && actor.goal.is_empty()
+        && (name == "e0_group_create" || name == "e0_task_delegate" && args.get("group").is_some())
+    {
+        let source = one(
+            db,
+            "SELECT m.text,m.id FROM messages m JOIN tasks t ON t.source=m.id WHERE t.id=? AND m.role='human'",
+            [&actor.task],
+        )?;
+        let text = field(&source, "text").trim();
+        let fallback = format!("消息 {} 的附件", field(&source, "id"));
+        let description = if text.is_empty() { &fallback } else { text };
+        let title = description
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(48)
+            .collect::<String>();
+        actor.goal =
+            crate::control::create_goal(db, &actor.task, &actor.member, &title, description)?;
+    }
     let response = execute(db, root, &actor, name, &args)?;
     actor.record(
         db,
@@ -257,15 +278,15 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
         "e0_task_reopen" => {
             let task = field(args, "task");
             ensure!(db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks t WHERE t.id=? AND t.group_id=? AND t.project_id=? AND t.state IN ('done','failed')
+                "SELECT EXISTS(SELECT 1 FROM tasks t WHERE t.id=? AND t.group_id=? AND t.goal_id=? AND t.state IN ('done','failed')
                     AND (?='co' OR EXISTS(SELECT 1 FROM jobs j WHERE j.task_id=t.id AND j.member_id=?)))",
-                params![task,a.group,a.project,a.role,a.member],|r|r.get::<_,bool>(0))?,"只能重开本群同项目内有权处理的已结束任务");
+                params![task,a.group,a.goal,a.role,a.member],|r|r.get::<_,bool>(0))?,"只能重开本群同目标内有权处理的已结束任务");
             crate::control::reopen(db, task, &a.member, field(args, "reason"))?;
             Ok(json!({"id":task}))
         }
-        "e0_project_create" => {
-            ensure!(a.project.is_empty(), "当前工作已有关联项目");
-            let key = crate::control::create_project(
+        "e0_goal_create" => {
+            ensure!(a.goal.is_empty(), "当前工作已有关联目标");
+            let key = crate::control::create_goal(
                 db,
                 &a.task,
                 &a.member,
@@ -274,8 +295,8 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
             )?;
             Ok(json!({"id":key}))
         }
-        "e0_project_understanding" => {
-            ensure!(!a.project.is_empty(), "当前工作尚未关联项目");
+        "e0_goal_understanding" => {
+            ensure!(!a.goal.is_empty(), "当前工作尚未关联目标");
             let mut description = text.to_owned();
             for (key, label) in [
                 ("facts", "已知事实"),
@@ -287,7 +308,7 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
                 }
             }
             crate::control::understand(db, &a.task, &a.member, &description)?;
-            Ok(json!({"id":a.project}))
+            Ok(json!({"id":a.goal}))
         }
         "e0_human_request" => {
             ensure!(

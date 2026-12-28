@@ -163,7 +163,7 @@ export function Research() {
         </button>
       </div>
       <nav className="modes" aria-label="模式">
-        <button onClick={() => window.research.toCore({ project_id: '' }).catch(report)}><Icon name="chat" size={15}/>工作</button>
+        <button onClick={() => window.research.toCore({ goal_id: '' }).catch(report)}><Icon name="chat" size={15}/>工作</button>
         <button onClick={() => window.research.openMonitor().catch(report)}><Icon name="eye" size={15}/>观测</button>
         <button className="on" onClick={() => go({ page: 'compare' })}><Icon name="flask" size={15}/>研究</button>
       </nav>
@@ -179,7 +179,7 @@ export function Research() {
     </header>
     <div className="app-b">
       <aside className="sb" aria-label="研究区">
-        <div className="sb-h">研究 · 跨项目</div>
+        <div className="sb-h">研究 · 跨目标</div>
         {(Object.keys(pages) as ResearchPage[]).map(p => {
           const [label, icon] = pages[p]
           return <button key={p} className={'sb-i' + (p === page ? ' on' : '')} aria-label={label} title={label}
@@ -221,7 +221,7 @@ export function Research() {
     {popup === 'search' && <Search rows={searchRows()} close={close}/>}
     {popup === 'notices' && <Dialog title="通知" icon="bell" className="picker" onClose={close}>
       <div className="result-list">{notices?.map(n => <button className="result-row" key={n.message_id}
-        onClick={() => window.research.toCore({ project_id: n.project_id, message_id: n.message_id }).then(close).catch(report)}>
+        onClick={() => window.research.toCore({ goal_id: n.goal_id, message_id: n.message_id }).then(close).catch(report)}>
         <Chip state={{ reminder:'到期提醒', failure:'确认失败', decision:'待人类决定' }[n.kind]} small/>
         <span className="ellipsis">{n.text}</span><time>{stamp(n.created_at)}</time>
       </button>)}{!notices?.length && <Empty>暂无通知</Empty>}</div>

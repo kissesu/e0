@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Category, NetEdge, NetGroup, NetProject, Network } from '../monitor-api'
+import type { Category, NetEdge, NetGroup, NetGoal, Network } from '../monitor-api'
 import { date, Dialog, Empty, Id, roles, sameDay, time } from './common'
 import { Chip, Icon } from './icons'
 import { graphRenderer, home, type Camera } from './graph'
 import { clock, openEvent, short, symbol, tone, useEvents, useObserver, useQuery } from './observation'
 
-interface Frame { project: NetProject; x: number; y: number; w: number; h: number }
+interface Frame { goal: NetGoal; x: number; y: number; w: number; h: number }
 interface Point { id: string; name: string; group?: NetGroup; x: number; y: number; r: number; room: number }
 interface Line { source: Point; target: Point; weight: number; edge: NetEdge }
 type Hit = { point: Point } | { line: Line } | { frame: Frame }
@@ -13,23 +13,23 @@ interface Size { width: number; height: number }
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n))
 const radius = (r: number, zoom: number) => clamp(r * zoom ** .6, 1, 48)
 
-function projectFrames(projects: NetProject[], { width, height }: Size) {
-  if (!projects.length || !width || !height) return []
-  const columns = Math.min(projects.length, Math.max(1, Math.round(Math.sqrt(projects.length * width / height * .68))))
-  const rows = Math.ceil(projects.length / columns)
-  const top = projects.length === 1 ? Math.max(90, height * .24) : 155
+function goalFrames(goals: NetGoal[], { width, height }: Size) {
+  if (!goals.length || !width || !height) return []
+  const columns = Math.min(goals.length, Math.max(1, Math.round(Math.sqrt(goals.length * width / height * .68))))
+  const rows = Math.ceil(goals.length / columns)
+  const top = goals.length === 1 ? Math.max(90, height * .24) : 155
   const w = Math.max(206, (width - 16) / columns)
   const h = Math.max(148, (height - top) / rows)
-  return projects.map((project, i) => ({ project, x: i % columns * w + 16,
+  return goals.map((goal, i) => ({ goal, x: i % columns * w + 16,
     y: top + Math.floor(i / columns) * h, w: w - 16, h: h - 14 }))
 }
 
 function layout({ groups, edges }: Network, frames: Frame[], { width, height }: Size) {
   const points: Point[] = []
   const lines: Line[] = []
-  const frameMap = new Map(frames.map(f => [f.project.id, f]))
+  const frameMap = new Map(frames.map(f => [f.goal.id, f]))
   const core = groups.find(g => g.id === 'core')
-  const solo = frames.length === 1 && !!core?.project_ids?.includes(frames[0].project.id)
+  const solo = frames.length === 1 && !!core?.goal_ids?.includes(frames[0].goal.id)
   const empty = groups.length === 1 && (!frames.length || solo)
   if (core) {
     const y = !frames.length || solo && empty ? height * .56 : solo ? frames[0].y + 66 : 92
@@ -40,7 +40,7 @@ function layout({ groups, edges }: Network, frames: Frame[], { width, height }: 
   const grouped = new Map<string, NetGroup[]>()
   for (const group of groups) {
     if (group.id === 'core') continue
-    const key = group.project_id
+    const key = group.goal_id
     if (!grouped.has(key)) grouped.set(key, [])
     grouped.get(key)!.push(group)
   }
@@ -124,8 +124,8 @@ function NetLabels({ scene, camera, size }: {
   })}</>
 }
 
-function Graph({ project, group, from, to, network, setVisibleGroups }: {
-  project?: string; group?: string; from?: number; to?: number; network: Network; setVisibleGroups: (groups: NetGroup[]) => void
+function Graph({ goal, group, from, to, network, setVisibleGroups }: {
+  goal?: string; group?: string; from?: number; to?: number; network: Network; setVisibleGroups: (groups: NetGroup[]) => void
 }) {
   const { location, go, report, disconnected } = useObserver()
   const ref = useRef<HTMLCanvasElement>(null)
@@ -137,21 +137,21 @@ function Graph({ project, group, from, to, network, setVisibleGroups }: {
   const [lost, setLost] = useState(false)
   const [tip, setTip] = useState<{ x: number; y: number; text: string }>()
   const [selection, select] = useState<Hit>()
-  const projects = project == null ? network.projects : network.projects.filter(p => p.id === project)
-  const frames = projectFrames(projects, size)
+  const goals = goal == null ? network.goals : network.goals.filter(p => p.id === goal)
+  const frames = goalFrames(goals, size)
   const visible = frames.filter(f => (f.x + f.w) * camera.zoom + camera.x >= 0 &&
     (f.y + f.h) * camera.zoom + camera.y >= 0 && f.x * camera.zoom + camera.x <= size.width &&
     f.y * camera.zoom + camera.y <= size.height)
-  const filtered = project != null || !!group || !!from || !!to
+  const filtered = goal != null || !!group || !!from || !!to
   const request = !!size.width && (filtered || !!visible.length)
   const page = useQuery(request ? {
-    kind: 'network', project_id: project, group_id: group, from, to, visible_projects: visible.map(f => f.project.id),
+    kind: 'network', goal_id: goal, group_id: group, from, to, visible_goals: visible.map(f => f.goal.id),
   } : undefined)
   const saved = useRef<Network | undefined>(undefined)
   useEffect(() => { if (page) saved.current = page }, [page])
   const input = page ?? (disconnected ? saved.current : undefined) ?? network
   const ready = size.width > 0 && (!request || !!page)
-  const scene = useMemo(() => layout(input, frames, size), [input, network.projects, project, size])
+  const scene = useMemo(() => layout(input, frames, size), [input, network.goals, goal, size])
   useEffect(() => {
     if (ready && !group) setVisibleGroups(input.groups)
   }, [ready, group, input, setVisibleGroups])
@@ -216,28 +216,28 @@ function Graph({ project, group, from, to, network, setVisibleGroups }: {
     setTip(undefined)
     if (!item) return
     if ('frame' in item) {
-      go({ page: 'groups', project_id: item.frame.project.id, from, to })
+      go({ page: 'groups', goal_id: item.frame.goal.id, from, to })
     } else if ('point' in item && item.point.group && (item.point.id !== 'core' || input.groups.length > 1)) {
-      go({ page: 'groups', project_id: item.point.group.project_id || project, group_id: item.point.id, from, to })
+      go({ page: 'groups', goal_id: item.point.group.goal_id || goal, group_id: item.point.id, from, to })
     } else if ('line' in item && item.line.source.group && item.line.target.group) {
       const { source, target } = item.line
-      go({ page: 'groups', project_id: project ?? (source.group!.project_id || target.group!.project_id),
+      go({ page: 'groups', goal_id: goal ?? (source.group!.goal_id || target.group!.goal_id),
         source: source.id, target: target.id, from, to })
     } else if ('point' in item && !item.point.group) {
       return
     } else select(item)
   }
   return <div className="gnet chart">
-    {visible.map(f => <div className="pf" key={f.project.id} style={{
+    {visible.map(f => <div className="pf" key={f.goal.id} style={{
       left: f.x * camera.zoom + camera.x, top: f.y * camera.zoom + camera.y,
       width: f.w * camera.zoom, height: f.h * camera.zoom,
     }}>
       <button onClick={() => activate({ frame: f })}>
-        <b className="ellipsis" title={f.project.id + ' ' + f.project.name}>
-          {short(f.project.id)} {f.project.name}
+        <b className="ellipsis" title={f.goal.id + ' ' + f.goal.name}>
+          {short(f.goal.id)} {f.goal.name}
         </b>
-        <small>{f.project.status}{f.project.group_count > 0 &&
-          ' · ' + f.project.group_count + ' 群 · ' + f.project.member_count + ' 人'}</small>
+        <small>{f.goal.status}{f.goal.group_count > 0 &&
+          ' · ' + f.goal.group_count + ' 群 · ' + f.goal.member_count + ' 人'}</small>
         <em>放大查看 ›</em>
       </button>
     </div>)}
@@ -294,9 +294,9 @@ function Graph({ project, group, from, to, network, setVisibleGroups }: {
 function Selected({ selection, close, from, to }: { selection: Hit; close: () => void; from?: number; to?: number }) {
   const { location, go } = useObserver()
   const group = 'point' in selection ? selection.point.group : undefined
-  const details = useQuery(group ? { kind: 'network', group_id: group.id, project_id: location.project_id, from, to } : undefined)
+  const details = useQuery(group ? { kind: 'network', group_id: group.id, goal_id: location.goal_id, from, to } : undefined)
   const tasks = useQuery(group ? {
-    kind: 'tasks', project_id: location.project_id, group_id: group.id, limit: 40, from, to,
+    kind: 'tasks', goal_id: location.goal_id, group_id: group.id, limit: 40, from, to,
   } : undefined)
   if ('line' in selection) return <Communication line={selection.line} close={close} from={from} to={to}/>
   if (!group) return null
@@ -311,21 +311,21 @@ function Selected({ selection, close, from, to }: { selection: Hit; close: () =>
     </div>}
     <div className="net-heading"><b>任务</b>
       <button className="lnk" onClick={() => go({ page: 'log', object_type: 'group', object_id: group.id,
-        project_id: location.project_id })}>变更日志<Icon name="right" size={12}/></button></div>
+        goal_id: location.goal_id })}>变更日志<Icon name="right" size={12}/></button></div>
     {tasks?.tasks.map(t => <button key={t.id} className="result-row" onClick={() =>
-      go({ page: 'task', task_id: t.id, project_id: t.project_id })}>
+      go({ page: 'task', task_id: t.id, goal_id: t.goal_id })}>
       <Id>{t.id}</Id><span className="ellipsis">{t.title}</span><Chip state={t.status} small/>
     </button>)}
     {tasks && !tasks.tasks.length && <Empty>暂无任务</Empty>}
     {tasks?.has_more && <button className="lnk" onClick={() => go({
-      page: 'tasks', group_id: group.id, project_id: location.project_id, from, to,
+      page: 'tasks', group_id: group.id, goal_id: location.goal_id, from, to,
     })}>全部任务<Icon name="right" size={12}/></button>}
   </Dialog>
 }
 
 function Communication({ line, close, from, to }: { line: Line; close: () => void; from?: number; to?: number }) {
   const { go, location } = useObserver()
-  const page = useEvents({ communication: true, project_id: location.project_id, from, to })
+  const page = useEvents({ communication: true, goal_id: location.goal_id, from, to })
   return <Dialog title={line.source.name + ' ⇄ ' + line.target.name} icon="chat" className="team-dialog" onClose={close}
     hint={line.edge.count + ' 条消息'}>
     {page.events.map(e => <button className="result-row" key={e.id} onClick={() => go(openEvent(e))}>
@@ -336,14 +336,14 @@ function Communication({ line, close, from, to }: { line: Line; close: () => voi
   </Dialog>
 }
 
-function Recent({ project, group, from, to }: { project?: string; group?: string; from?: number; to?: number }) {
+function Recent({ goal, group, from, to }: { goal?: string; group?: string; from?: number; to?: number }) {
   const { go, disconnected } = useObserver()
   const [category, setCategory] = useState<Category>()
-  const page = useEvents({ project_id: project, group_id: group, from, to, recent: true, category, limit: 36 })
+  const page = useEvents({ goal_id: goal, group_id: group, from, to, recent: true, category, limit: 36 })
   const kinds: Category[] = ['组织', '计划', '能力', '纠错', '成果']
   return <section className={'card feed-c' + (disconnected ? ' stale' : '')}>
     <div className="card-h"><h3><Icon name="flag"/>近期变化</h3>
-      <small className="ellipsis">{project ?? '全部项目'}</small></div>
+      <small className="ellipsis">{goal ?? '全部目标'}</small></div>
     <div className="tabs-s fd-t">
       <button className={!category ? 'on' : ''} onClick={() => setCategory(undefined)}>全部</button>
       {kinds.map(k => <button key={k} onClick={() => setCategory(k)}
@@ -352,9 +352,9 @@ function Recent({ project, group, from, to }: { project?: string; group?: string
     <ul className="feed">
       {page.events.map(e => <li key={e.id}>
         <span className={'fi ' + tone(e)}><Icon name={symbol(e)}/></span>
-        <button onClick={() => go(e.category === '组织' && e.project_id ?
-          { page: 'groups', project_id: e.project_id, group_id: e.group_id, from, to } : openEvent(e))}>
-          <small className="fc">{[e.category, short(e.project_id)].filter(Boolean).join(' · ')}</small>
+        <button onClick={() => go(e.category === '组织' && e.goal_id ?
+          { page: 'groups', goal_id: e.goal_id, group_id: e.group_id, from, to } : openEvent(e))}>
+          <small className="fc">{[e.category, short(e.goal_id)].filter(Boolean).join(' · ')}</small>
           <b>{e.title}</b>
           {(e.summary || e.status) && <p>
             {e.summary && <span>{e.summary}</span>}{e.status && <Chip state={e.status} small/>}
@@ -376,7 +376,7 @@ function Legend() {
       fill="none" stroke="#17253a" strokeWidth="1.5"/></svg>核心团队</span>
     <span><svg width="30" height="12"><circle cx="6" cy="6" r="5" fill="#235ae9"/>
       <circle cx="22" cy="6" r="5" fill="#aab4c3"/></svg>协作中 · 暂时空闲</span>
-    <em>悬停查看详情 · 点项目放大</em>
+    <em>悬停查看详情 · 点目标放大</em>
   </div>
 }
 
@@ -408,26 +408,26 @@ export function NetworkPage({ duration, toWork }: { duration: string; toWork: ()
   const { location, go, network, head, disconnected } = useObserver()
   const [groups, setGroups] = useState(network.groups)
   const [range, setRange] = useState<{ from?: number; to?: number }>({})
-  const [filter, setFilter] = useState<'project' | 'group' | 'time'>()
-  const project = location.project_id
+  const [filter, setFilter] = useState<'goal' | 'group' | 'time'>()
+  const goal = location.goal_id
   const group = location.group_id
-  const options = useQuery(filter === 'group' ? { kind: 'network', project_id: project, ...range } : undefined)
-  const scoped = useQuery(range.to || project != null ?
-    { kind: 'network', project_id: project, ...range, visible_projects: [] } : undefined)
+  const options = useQuery(filter === 'group' ? { kind: 'network', goal_id: goal, ...range } : undefined)
+  const scoped = useQuery(range.to || goal != null ?
+    { kind: 'network', goal_id: goal, ...range, visible_goals: [] } : undefined)
   const source = scoped ?? network
-  const projects = project == null ? source.projects : source.projects.filter(p => p.id === project)
+  const goals = goal == null ? source.goals : source.goals.filter(p => p.id === goal)
   const core = source.groups.find(g => g.id === 'core')
-  const totals = projects.reduce((a, p) => ({ groups: a.groups + p.group_count, members: a.members + p.member_count,
+  const totals = goals.reduce((a, p) => ({ groups: a.groups + p.group_count, members: a.members + p.member_count,
     active: a.active + p.active_count }), { groups: core ? 1 : 0,
     members: core?.member_count ?? 0, active: core?.status === '协作中' ? 1 : 0 })
   const update = (p?: string, g?: string) => {
     setFilter(undefined)
-    go({ page: 'network', project_id: p, group_id: g })
+    go({ page: 'network', goal_id: p, group_id: g })
   }
-  const current = project == null ? '全部 ' + projects.length : project === '' ? '总对话' : projects[0]?.name || short(project)
+  const current = goal == null ? '全部 ' + goals.length : goal === '' ? '总对话' : goals[0]?.name || short(goal)
   return <>
     <div className="ph"><div><div className="crumb">观测</div><h1>协作网络</h1>
-      <div className="meta">{projects.length} 个项目 · {totals.groups} 个群 · 协作中 {range.to ? '未知' : totals.active}
+      <div className="meta">{goals.length} 个目标 · {totals.groups} 个群 · 协作中 {range.to ? '未知' : totals.active}
         {core && <><span className="sep"/>核心群 {core.member_count} 名成员</>}
         <span className="sep"/>在岗成员 {totals.members}
       </div></div>
@@ -435,8 +435,8 @@ export function NetworkPage({ duration, toWork }: { duration: string; toWork: ()
     {disconnected && <Offline key={disconnected} since={disconnected} duration={duration} toWork={toWork}/>}
     <div className="o1">
       <div className="fbar">
-        <button className="fsel" aria-label="筛选项目" onClick={() => setFilter('project')}><Icon name="layers" size={14}/>
-          项目<small className="ellipsis">{current}</small><Icon name="down" size={13}/></button>
+        <button className="fsel" aria-label="筛选目标" onClick={() => setFilter('goal')}><Icon name="layers" size={14}/>
+          目标<small className="ellipsis">{current}</small><Icon name="down" size={13}/></button>
         <button className="fsel" aria-label="筛选群" onClick={() => setFilter('group')}><Icon name="users" size={14}/>
           群<small className="ellipsis">{group ? groups.find(g => g.id === group)?.name ?? group : '当前 ' + totals.groups}</small>
           <Icon name="down" size={13}/></button>
@@ -448,21 +448,21 @@ export function NetworkPage({ duration, toWork }: { duration: string; toWork: ()
       <div className="o1-g">
         <section className={'card gnet-c' + (disconnected ? ' stale' : '')}>
           <div className="card-h"><h3><Icon name="network"/>协作网络</h3><small>连线只表示通信，不表示管理关系</small></div>
-          <Graph key={JSON.stringify([project,group,range])} project={project} group={group} {...range}
+          <Graph key={JSON.stringify([goal,group,range])} goal={goal} group={group} {...range}
             network={source} setVisibleGroups={setGroups}/>
           <Legend/>
         </section>
-        <Recent project={project} group={group} {...range}/>
+        <Recent goal={goal} group={group} {...range}/>
       </div>
     </div>
     {filter === 'time' && <TimeRange {...range} close={() => setFilter(undefined)} apply={setRange}/>}
-    {filter && filter !== 'time' && <Dialog title={filter === 'group' ? '群' : '项目'} icon="layers"
+    {filter && filter !== 'time' && <Dialog title={filter === 'group' ? '群' : '目标'} icon="layers"
       className="picker" onClose={() => setFilter(undefined)}>
       <div className="result-list">
-        <button className="result-row" onClick={() => update(filter === 'project' ? undefined : project)}>全部</button>
-        {filter === 'group' ? (options?.groups ?? groups).map(g => <button className="result-row" key={g.id} onClick={() => update(project, g.id)}>
+        <button className="result-row" onClick={() => update(filter === 'goal' ? undefined : goal)}>全部</button>
+        {filter === 'group' ? (options?.groups ?? groups).map(g => <button className="result-row" key={g.id} onClick={() => update(goal, g.id)}>
           <Id>{g.id}</Id>{g.name}<Chip state={g.status} small/></button>)
-          : network.projects.map(p => <button className="result-row" key={p.id} onClick={() => update(p.id)}>
+          : network.goals.map(p => <button className="result-row" key={p.id} onClick={() => update(p.id)}>
             <Id>{p.id}</Id>{p.name}<Chip state={p.status} small/></button>)}
       </div>
     </Dialog>}

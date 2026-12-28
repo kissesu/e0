@@ -67,7 +67,7 @@ impl Instance {
         let got = self.store.write(|db| {
             ingress::send(
                 db,
-                &json!({"text":"核对领取","media":[],"project_id":"","request_id":id("R")}),
+                &json!({"text":"核对领取","media":[],"goal_id":"","request_id":id("R")}),
             )
         })?;
         Ok(required(&got, "task_id")?.to_owned())
@@ -236,10 +236,7 @@ fn a_claim_is_not_an_invocation_or_a_verified_outcome() -> Result<()> {
     assert!(incomplete["usage"][0]["tokens"].is_null());
     assert_eq!(incomplete["usage"][0]["missing"], 1);
     assert_eq!(incomplete["usage"][0]["reported"], 15);
-    let limited = observer::query(
-        &app.store,
-        &json!({"kind":"versions","project_id":"未分配"}),
-    )?;
+    let limited = observer::query(&app.store, &json!({"kind":"versions","goal_id":"未分配"}))?;
     for key in ["usage", "calls", "gains", "deliveries"] {
         assert_eq!(limited[key], json!([]))
     }
@@ -256,7 +253,7 @@ fn draining_keeps_receiving_and_human_control_until_handoff() -> Result<()> {
         api::handle(
             &rt,
             "message.send",
-            &json!({"text":value,"request_id":id("R"),"media":[],"project_id":""}),
+            &json!({"text":value,"request_id":id("R"),"media":[],"goal_id":""}),
         )
     };
     let row = send("记住：已停止的工作不应开始")?;
@@ -311,12 +308,12 @@ fn draining_keeps_receiving_and_human_control_until_handoff() -> Result<()> {
 }
 
 #[test]
-fn missing_project_signature_does_not_block_startup_or_imply_approval() -> Result<()> {
+fn missing_goal_signature_does_not_block_startup_or_imply_approval() -> Result<()> {
     let app = Instance::new()?;
     app.store.write(|db| {
         db.execute(
-            "INSERT INTO groups(id,name,project_id,creator,status,mission,workspace,created_at)
-         VALUES('unsigned','待核对的项目群','local','core','active','保留旧记录','',0)",
+            "INSERT INTO groups(id,name,goal_id,creator,status,mission,workspace,created_at)
+         VALUES('unsigned','待核对的目标群','local','core','active','保留旧记录','',0)",
             [],
         )?;
         Ok(())

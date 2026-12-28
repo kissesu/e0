@@ -15,7 +15,7 @@ pub(super) fn members(db: &Connection, group: &str, task: Option<&str>) -> Resul
        ORDER BY m.rowid",params![group,task])
 }
 
-const TASKS:&str="SELECT t.rowid position,t.id,t.project_id,
+const TASKS:&str="SELECT t.rowid position,t.id,t.goal_id,
    CASE WHEN t.origin='group' THEN coalesce((SELECT CASE j.kind
          WHEN 'group_message' THEN '处理来自'||g.name||'的直接消息'
          WHEN 'board' THEN '查看'||g.name||'的消息板通知'
@@ -157,7 +157,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
     let mut predicates = vec!["1"];
     let mut bind = Vec::new();
     for (k, column) in [
-        ("project_id", "t.project_id=?"),
+        ("goal_id", "t.goal_id=?"),
         ("group_id", "t.group_id=?"),
         ("task_id", "t.id=?"),
     ] {

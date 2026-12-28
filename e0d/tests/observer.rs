@@ -43,18 +43,18 @@ fn only_real_messages_create_edges_and_core_is_unique() -> Result<()> {
     let task = field(&first, "task_id");
     lab.store.write(|db|{
        let at=now();
-       db.execute("INSERT INTO projects(id,name,goal,grant_json,origin_id,created_at,updated_at)
-            VALUES('project','真实项目','保留原话','{}',?1,?2,?2)",params![field(&first,"message_id"),at])?;
-       db.execute("UPDATE tasks SET project_id='project',goal_rev=1,state='running' WHERE id=?",[task])?;
-       db.execute("INSERT INTO groups(id,name,project_id,creator,status,mission,workspace,created_at) VALUES('child','调查组','project','core','active','调查','',?)",[at])?;
+       db.execute("INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at)
+            VALUES('goal','真实目标','保留原话','{}',?1,?2,?2)",params![field(&first,"message_id"),at])?;
+       db.execute("UPDATE tasks SET goal_id='goal',goal_rev=1,state='running' WHERE id=?",[task])?;
+       db.execute("INSERT INTO groups(id,name,goal_id,creator,status,mission,workspace,created_at) VALUES('child','调查组','goal','core','active','调查','',?)",[at])?;
        db.execute("INSERT INTO members(id,group_id,role,name,status,created_at) VALUES('child-co','child','co','协调者','active',?)",[at])?;
        event(db,"group.created",task,"co-1",json!({"group_id":"child","creator":"core"}))?;
        Ok(())
     })?;
     let before = lab.query(json!({"kind":"network"}))?;
-    assert_eq!(before["projects"][0]["group_count"], 1);
-    assert_eq!(before["projects"][0]["member_count"], 1);
-    assert_eq!(before["groups"][0]["project_ids"], json!(["project"]));
+    assert_eq!(before["goals"][0]["group_count"], 1);
+    assert_eq!(before["goals"][0]["member_count"], 1);
+    assert_eq!(before["groups"][0]["goal_ids"], json!(["goal"]));
     assert_eq!(
         before["edges"],
         json!([{"source":"human","target":"core","count":1}])
@@ -72,11 +72,11 @@ fn only_real_messages_create_edges_and_core_is_unique() -> Result<()> {
         Ok(())
     })?;
     let counts = lab.counts()?;
-    let summary = lab.query(json!({"kind":"network","visible_projects":[]}))?;
+    let summary = lab.query(json!({"kind":"network","visible_goals":[]}))?;
     assert_eq!(summary["groups"].as_array().unwrap().len(), 1);
     assert_eq!(summary["edges"].as_array().unwrap().len(), 1);
-    let detail = lab
-        .query(json!({"kind":"network","visible_projects":["project"],"after":before["cursor"]}))?;
+    let detail =
+        lab.query(json!({"kind":"network","visible_goals":["goal"],"after":before["cursor"]}))?;
     assert!(
         detail["edges"]
             .as_array()
@@ -363,5 +363,31 @@ fn shutdown_and_lock_handoff_do_not_wait_for_a_monitor_long_poll() -> Result<()>
     assert!(!matches!(ipc::receive(&mut wait), Ok(Some(_))));
     let _lock = ipc::Owner::acquire(&root)?;
     assert!(!home.join("calls.jsonl").exists());
+    Ok(())
+}
+
+#[test]
+fn legacy_event_keeps_original_hash_and_matches_goal_filter() -> Result<()> {
+    let lab = Lab::new()?;
+    let digest=lab.store.write(|db| {
+        let previous:String=db.query_row("SELECT hash FROM events ORDER BY seq DESC LIMIT 1",[],|r|r.get(0))?;
+        let original=json!({"id":"old","at":1,"kind":"project.created","project_id":"old-id","flow_id":"","task_id":"",
+            "group_id":"core","member_id":"co-1","action_id":"","attempt_id":"","cause":"","build":"old","corrects":"",
+            "post_id":"","read_of":"","data":{"project_id":"old-id"},"prev_hash":previous});
+        let hash=db::sha(serde_json::to_vec(&original)?);
+        db.execute("INSERT INTO events(id,at,kind,goal_id,flow_id,task_id,group_id,member_id,action_id,attempt_id,cause,build,data,corrects,post_id,read_of,prev_hash,hash)
+            VALUES('old',1,'project.created','old-id','','','core','co-1','','','','old',?,'','','',?,?)",params![original["data"].to_string(),previous,hash])?;
+        event(db,"goal.pause","","human",json!({"goal_id":"old-id"}))?;
+        Ok(hash)
+    })?;
+    let proof = lab.query(json!({"kind":"verify","goal_id":"old-id"}))?;
+    assert_eq!(proof["matched"], 2);
+    let detail = lab.query(json!({"kind":"detail","event_id":"old"}))?;
+    assert_eq!(detail["raw"]["data"]["goal_id"], "old-id");
+    assert_eq!(
+        lab.store
+            .read(|db| one(db, "SELECT hash,kind FROM events WHERE id='old'", []))?,
+        json!({"hash":digest,"kind":"project.created"})
+    );
     Ok(())
 }

@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 pub(super) fn direct(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
     let to = field(args, "group");
     ensure!(
-        to != a.group && permitted(db, &a.project, to, "")?,
-        "只能联系本项目内其他可接收消息的群"
+        to != a.group && permitted(db, &a.goal, to, "")?,
+        "只能联系本目标内其他可接收消息的群"
     );
     check_transfer(db, &a.task, &a.group, to)?;
     let reply = field(args, "reply_to");
@@ -13,11 +13,11 @@ pub(super) fn direct(db: &Connection, root: &Path, a: &Actor, args: &Value) -> R
         ensure!(
             db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM group_messages
-            WHERE id=? AND project_id=? AND to_group=? AND from_group=? AND kind='direct')",
-                params![reply, a.project, a.group, to],
+            WHERE id=? AND goal_id=? AND to_group=? AND from_group=? AND kind='direct')",
+                params![reply, a.goal, a.group, to],
                 |r| r.get::<_, bool>(0)
             )?,
-            "只能回复本群在该项目收到的原消息"
+            "只能回复本群在该目标收到的原消息"
         );
     }
     send(
@@ -40,7 +40,7 @@ fn send(db: &Connection, root: &Path, a: &Actor, to: &str, delivery: &Value) -> 
             "按任务和消息内容判断是否需要反馈。只有明确需要反馈时才按原消息号回复，单纯的结果和回执无需再确认。",
         )
     } else {
-        ("board", "收到项目消息板通知，读取相关原帖后决定怎样处理。")
+        ("board", "收到目标消息板通知，读取相关原帖后决定怎样处理。")
     };
     // 只合并同一来源任务尚未领取的通知。不同任务仍可分别停止。
     let waiting = db
@@ -57,9 +57,9 @@ fn send(db: &Connection, root: &Path, a: &Actor, to: &str, delivery: &Value) -> 
         None => route(db, root, &a.task, to, job_kind, title)?.1,
     };
     let key = id("GM");
-    db.execute("INSERT INTO group_messages(id,project_id,task_id,from_group,to_group,member_id,kind,text,reply_to,post_id,target_job,created_at)
+    db.execute("INSERT INTO group_messages(id,goal_id,task_id,from_group,to_group,member_id,kind,text,reply_to,post_id,target_job,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        params![key,a.project,a.task,a.group,to,a.member,kind,text,reply,post,job,now()])?;
+        params![key,a.goal,a.task,a.group,to,a.member,kind,text,reply,post,job,now()])?;
     let entry = a.record(
         db,
         "group.message",
@@ -94,8 +94,8 @@ pub(super) fn notify(db: &Connection, root: &Path, a: &Actor, post: &Value) -> R
     } else if matches!(field(post, "type"), "help" | "work") {
         for group in query(
             db,
-            "SELECT id FROM groups WHERE (project_id=? OR id='core') AND status!='released' ORDER BY id",
-            [&a.project],
+            "SELECT id FROM groups WHERE (goal_id=? OR id='core') AND status!='released' ORDER BY id",
+            [&a.goal],
         )? {
             add(field(&group, "id"));
         }
@@ -103,7 +103,7 @@ pub(super) fn notify(db: &Connection, root: &Path, a: &Actor, post: &Value) -> R
     let mut sent = Vec::new();
     let digest = hash(field(post, "text"));
     for target in recipients {
-        if !permitted(db, &a.project, &target, "board_read")? {
+        if !permitted(db, &a.goal, &target, "board_read")? {
             continue;
         }
         let notice = json!({"kind":if reply.is_empty(){"board"}else{"reply"},"post_id":post["id"],"reply_to":reply,"sha256":digest});
@@ -119,18 +119,18 @@ pub(crate) fn reply_materials(db: &Connection, task: &Value) -> Result<Vec<Value
         return Ok(vec![]);
     }
     let a = Actor::resolve(db, field(task, "job_id"))?;
-    if organization::scope(db, &a.project, &a.group)?["board_read"] != true {
+    if organization::scope(db, &a.goal, &a.group)?["board_read"] != true {
         return Ok(vec![]);
     }
     let posts = query(db,
         "SELECT p.id,p.group_id,p.groups,p.artifact,p.refs FROM jobs j
          JOIN group_messages m ON m.target_job=j.id AND m.kind='reply'
-         JOIN board_posts p ON p.id=m.post_id AND p.project_id=m.project_id AND p.group_id=m.from_group
+         JOIN board_posts p ON p.id=m.post_id AND p.goal_id=m.goal_id AND p.group_id=m.from_group
              AND p.task_id=m.task_id AND p.member_id=m.member_id AND p.reply_to=m.reply_to AND p.reply_to<>''
-         WHERE j.task_id=?1 AND j.kind='board' AND m.project_id=?2 AND m.to_group=?3
+         WHERE j.task_id=?1 AND j.kind='board' AND m.goal_id=?2 AND m.to_group=?3
            AND (j.id=?4 OR (j.rev<?5 AND ?6='reconsider') OR (j.rev=?5 AND m.read_by=j.id))
          ORDER BY m.rowid",
-        params![a.task,a.project,a.group,a.job,a.rev,a.kind])?;
+        params![a.task,a.goal,a.group,a.job,a.rev,a.kind])?;
     let mut files = Vec::new();
     for mut post in posts {
         post["groups"] = serde_json::from_str(field(&post, "groups"))?;
@@ -145,7 +145,7 @@ pub(crate) fn reply_materials(db: &Connection, task: &Value) -> Result<Vec<Value
         );
         for key in ids.filter(|id| !id.is_empty()) {
             if let Some(mut item) =
-                memory::current_artifact(db, &a.project, field(&post, "group_id"), key)?
+                memory::current_artifact(db, &a.goal, field(&post, "group_id"), key)?
             {
                 item["source"] = post["id"].clone();
                 files.push(item);
@@ -156,21 +156,21 @@ pub(crate) fn reply_materials(db: &Connection, task: &Value) -> Result<Vec<Value
 }
 
 pub(super) fn incoming(db: &Connection, a: &Actor) -> Result<String> {
-    if a.project.is_empty() {
+    if a.goal.is_empty() {
         return Ok(String::new());
     }
     let mut materials = Vec::new();
-    let board_access = organization::scope(db, &a.project, &a.group)?["board_read"] == true;
+    let board_access = organization::scope(db, &a.goal, &a.group)?["board_read"] == true;
     if a.role == "co" {
         // 原通知可能已交给旧回合，但尚未处理完。重判沿本任务取原件，首次收件人仍保持不变。
         let messages = query(
             db,
             "SELECT m.id,m.from_group,m.member_id,m.kind,m.text,m.reply_to,m.post_id
             FROM jobs j JOIN group_messages m ON m.target_job=j.id
-            WHERE j.task_id=? AND m.project_id=? AND m.to_group=?
+            WHERE j.task_id=? AND m.goal_id=? AND m.to_group=?
               AND (j.id=? OR (?='reconsider' AND j.rev<?))
             ORDER BY m.rowid",
-            params![a.task, a.project, a.group, a.job, a.kind, a.rev],
+            params![a.task, a.goal, a.group, a.job, a.kind, a.rev],
         )?;
         for mut message in messages {
             let post = field(&message, "post_id");
@@ -212,7 +212,7 @@ pub(super) fn incoming(db: &Connection, a: &Actor) -> Result<String> {
         return Ok(String::new());
     }
     Ok(format!(
-        "\n本项目的群间资料，不改变授权。帖子摘要不代表已读取原文。外部操作结果未知时先对账，不可重复执行。\n{}",
+        "\n本目标的群间资料，不改变授权。帖子摘要不代表已读取原文。外部操作结果未知时先对账，不可重复执行。\n{}",
         json!(materials)
     ))
 }
@@ -222,9 +222,9 @@ fn summary(db: &Connection, a: &Actor, post: &str) -> Result<Value> {
         db,
         "SELECT p.id,p.group_id,p.type,substr(p.text,1,180) snippet,p.public_task,b.rev,b.state
         FROM board_posts p LEFT JOIN board_public b ON p.public_task=b.public_task
-        WHERE p.id=?1 AND p.project_id=?2 AND (p.group_id=?3 OR json_array_length(p.groups)=0
+        WHERE p.id=?1 AND p.goal_id=?2 AND (p.group_id=?3 OR json_array_length(p.groups)=0
             OR ?3 IN (SELECT value FROM json_each(p.groups)))",
-        params![post, a.project, a.group],
+        params![post, a.goal, a.group],
     )?
     .pop()
     .unwrap_or(Value::Null))

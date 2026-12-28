@@ -41,7 +41,7 @@ function merge<T>(current: T[], updates: T[], key: (entry: T) => string) {
 }
 export function mergeNetwork(current: Network, delta: Network): Network {
   return {
-    projects: merge(current.projects, delta.projects, keyId),
+    goals: merge(current.goals, delta.goals, keyId),
     groups: merge(current.groups, delta.groups, keyId),
     edges: merge(current.edges, delta.edges, edgeId).filter(e => e.count > 0),
     task_count: delta.task_count,
@@ -121,13 +121,13 @@ export const objectId = (e: MonitorEvent, type: LogType) => e[`${type}_id` as co
 export function logFor(event: MonitorEvent, type?: LogType): Location {
   const kind = type ?? (event.action_id ? 'action' : event.task_id ? 'task' : event.flow_id ? 'flow' : 'group')
   return {
-    page: 'log', project_id: event.project_id, task_id: event.task_id,
+    page: 'log', goal_id: event.goal_id, task_id: event.task_id,
     object_type: kind, object_id: objectId(event, kind), event_id: event.id,
     attempt_id: kind === 'action' ? event.attempt_id : undefined,
   }
 }
 export function openEvent(event: MonitorEvent): Location {
-  return event.task_id ? { page: 'task', project_id: event.project_id, task_id: event.task_id, event_id: event.id }
+  return event.task_id ? { page: 'task', goal_id: event.goal_id, task_id: event.task_id, event_id: event.id }
     : logFor(event)
 }
 export const human = (e: MonitorEvent) => e.member_id === 'human'

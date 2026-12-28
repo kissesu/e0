@@ -13,7 +13,7 @@ module.exports = {
     }
     if(input==='挂起长任务')return true
     if(input==='停用研究成员')return call('e0_member_state',{member:'re-1',status:'disabled',reason:'验收结束'},()=>complete('已停用'))
-    if(input==='长期工作')return call('e0_project_create',{name:'测试目标',goal:'核对进度'},()=>complete('项目已建立'))
+    if(input==='长期工作')return call('e0_goal_create',{name:'测试目标',goal:'核对进度'},()=>complete('目标已建立'))
     if(input==='交接')return call('e0_task_delegate',{member:'re-1',text:'查证原文'},()=>complete('交接已登记'))
     if(input==='复核')return call('e0_verify_request',{text:'复核可执行结果'},()=>complete('等待复核'))
     if(input==='完成声明')return call('e0_result_submit',{text:'已实际运行',evidence:'输出'},()=>complete('提交完成'))

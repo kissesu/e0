@@ -1,7 +1,7 @@
 -- 帖子保留原作者、原始来源与可见范围。状态、接手关系和投递进度单独记录。
 CREATE TABLE IF NOT EXISTS board_posts (
     id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
     group_id TEXT NOT NULL,
     member_id TEXT NOT NULL,
     task_id TEXT NOT NULL,
@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS board_posts (
     verification TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS board_project ON board_posts(project_id,type,created_at);
+CREATE INDEX IF NOT EXISTS board_goal ON board_posts(goal_id,type,created_at);
 CREATE INDEX IF NOT EXISTS board_thread ON board_posts(root_post,created_at);
 CREATE TRIGGER IF NOT EXISTS board_post_immutable BEFORE UPDATE ON board_posts
     BEGIN SELECT RAISE(ABORT,'更正请另发新帖'); END;
@@ -52,10 +52,10 @@ CREATE TRIGGER IF NOT EXISTS board_goal_revision AFTER UPDATE OF goal_rev ON tas
         WHERE public_task=NEW.id;
     END;
 
--- 直接消息存正文，帖子只投递引用。真正取用摘要前再次核对项目和可见范围。
+-- 直接消息存正文，帖子只投递引用。真正取用摘要前再次核对目标和可见范围。
 CREATE TABLE IF NOT EXISTS group_messages (
     id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
     task_id TEXT NOT NULL,
     from_group TEXT NOT NULL,
     to_group TEXT NOT NULL,
@@ -69,9 +69,9 @@ CREATE TABLE IF NOT EXISTS group_messages (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS group_inbox ON group_messages(target_job);
-CREATE TABLE IF NOT EXISTS project_memory (
+CREATE TABLE IF NOT EXISTS goal_memory (
     id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
     group_id TEXT NOT NULL,
     member_id TEXT NOT NULL,
     task_id TEXT NOT NULL,
@@ -85,13 +85,13 @@ CREATE TABLE IF NOT EXISTS project_memory (
     supersedes TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS memory_history ON project_memory(project_id,topic,created_at);
-CREATE INDEX IF NOT EXISTS memory_revisions ON project_memory(supersedes) WHERE supersedes<>'';
+CREATE INDEX IF NOT EXISTS memory_history ON goal_memory(goal_id,topic,created_at);
+CREATE INDEX IF NOT EXISTS memory_revisions ON goal_memory(supersedes) WHERE supersedes<>'';
 
 -- 先记待对账再授权执行。尝试、请求号和接手群均不构成外部效果的唯一键。
 CREATE TABLE IF NOT EXISTS effect_intents (
     id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
     public_task TEXT NOT NULL REFERENCES board_public(public_task),
     purpose TEXT NOT NULL,
     task_id TEXT NOT NULL,
@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS effect_intents (
     state TEXT NOT NULL CHECK(state IN ('unknown','applied','not_applied')),
     receipt TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL,
-    UNIQUE(project_id,public_task,purpose)
+    UNIQUE(goal_id,public_task,purpose)
 );
 CREATE TABLE IF NOT EXISTS effect_receipts (
     receipt TEXT PRIMARY KEY REFERENCES events(id),

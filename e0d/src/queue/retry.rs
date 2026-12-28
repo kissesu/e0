@@ -145,16 +145,16 @@ pub(crate) fn steps(db: &Connection, task: &str, job: &str) -> Result<Option<Vec
     Ok(pending.is_empty().then_some(confirmed))
 }
 
-// 只有项目或总对话本次新增、且确实传到了该群的超额授权能解除订阅等待。
+// 只有目标或总对话本次新增、且确实传到了该群的超额授权能解除订阅等待。
 // 恢复资格并不代表已取得额度，领取前后仍按原流程核对身份、当前授权和实际用量。
-pub(crate) fn overage_granted(db: &Connection, project: &str) -> Result<()> {
+pub(crate) fn overage_granted(db: &Connection, goal: &str) -> Result<()> {
     let blocked=query(db,"SELECT j.id,j.task_id,j.attempt_id,t.group_id FROM jobs j
         JOIN tasks t ON t.id=j.task_id AND t.rev=j.rev
-        WHERE t.project_id=? AND t.state IN ('queued','waiting','running') AND j.state='queued'
+        WHERE t.goal_id=? AND t.state IN ('queued','waiting','running') AND j.state='queued'
         AND j.retry_at IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.attempt_id=j.attempt_id
-            AND e.kind='task.waiting' AND json_extract(e.data,'$.code') IN ('quota','usageLimitExceeded','rateLimitExceeded'))",[project])?;
+            AND e.kind='task.waiting' AND json_extract(e.data,'$.code') IN ('quota','usageLimitExceeded','rateLimitExceeded'))",[goal])?;
     for row in blocked {
-        if ensemble::effective_grant(db, project, field(&row, "group_id"))?["overage"] != true {
+        if ensemble::effective_grant(db, goal, field(&row, "group_id"))?["overage"] != true {
             continue;
         }
         db.execute(

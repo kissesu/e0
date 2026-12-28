@@ -99,7 +99,7 @@ impl Host {
     fn send(&self, text: &str) -> Result<String> {
         let r = self.rpc(
             "message.send",
-            json!({"request_id":id("q"),"media":[],"text":text,"project_id":""}),
+            json!({"request_id":id("q"),"media":[],"text":text,"goal_id":""}),
         )?;
         Ok(required(&r, "task_id")?.to_owned())
     }
@@ -301,11 +301,11 @@ fn independent_chat_and_timed_delivery_without_window() -> Result<()> {
     );
     let lost = host.send("制造原生断线")?;
     host.wait(&lost, "unknown")?;
-    let project = host.done("长期工作")?;
+    let goal = host.done("长期工作")?;
     let row = one(
         &db,
-        "SELECT id FROM projects WHERE origin_id=(SELECT source FROM tasks WHERE id=?)",
-        [&project],
+        "SELECT id FROM goals WHERE origin_id=(SELECT source FROM tasks WHERE id=?)",
+        [&goal],
     )?;
     host.rpc(
         "work.control",
@@ -314,7 +314,7 @@ fn independent_chat_and_timed_delivery_without_window() -> Result<()> {
     assert_eq!(
         one(
             &db,
-            "SELECT state FROM projects WHERE id=? ",
+            "SELECT state FROM goals WHERE id=? ",
             params![field(&row, "id")]
         )?["state"],
         "paused"

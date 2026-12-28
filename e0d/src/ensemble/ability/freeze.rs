@@ -7,7 +7,7 @@ pub(crate) fn freeze_abilities(
     db: &Connection,
     root: &Path,
     task: &str,
-    project: &str,
+    goal: &str,
     defaults: &[String],
 ) -> Result<Vec<Value>> {
     let mut result = vec![];
@@ -24,7 +24,7 @@ pub(crate) fn freeze_abilities(
             continue;
         }
         let row = access::item(db, &key)?;
-        access::available(db, &row, project, CORE)?;
+        access::available(db, &row, goal, CORE)?;
         let proof =
             proof::verification(db, field(&row, "verification"), field(&row, "origin_task"))?;
         ensure!(

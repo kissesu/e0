@@ -18,7 +18,7 @@ impl Filter {
                 args.push(Arg::Text(v.to_owned()));
             }
         };
-        add("t.project_id=?", input["project_id"].as_str());
+        add("t.goal_id=?", input["goal_id"].as_str());
         add("t.group_id=?", optional(input, "group_id"));
         add("t.task_id=?", optional(input, "task_id"));
         add("t.attempt_id=?", optional(input, "attempt_id"));
@@ -54,9 +54,9 @@ impl Filter {
         if let Some(term) = optional(input, "query") {
             joins = " LEFT JOIN host.events h ON h.seq=t.seq AND h.id=t.id
                 LEFT JOIN host.messages m ON m.id=t.message_id AND m.group_id='core'
-                LEFT JOIN host.group_messages gm ON h.kind='group.message' AND gm.id=json_extract(h.data,'$.message_id') AND gm.project_id=t.project_id
-                LEFT JOIN host.handoffs ht ON h.kind='group.message' AND ht.id=json_extract(h.data,'$.message_id') AND ht.project_id=t.project_id
-                LEFT JOIN host.board_posts bp ON h.kind='board.posted' AND bp.id=h.post_id AND bp.project_id=t.project_id";
+                LEFT JOIN host.group_messages gm ON h.kind='group.message' AND gm.id=json_extract(h.data,'$.message_id') AND gm.goal_id=t.goal_id
+                LEFT JOIN host.handoffs ht ON h.kind='group.message' AND ht.id=json_extract(h.data,'$.message_id') AND ht.goal_id=t.goal_id
+                LEFT JOIN host.board_posts bp ON h.kind='board.posted' AND bp.id=h.post_id AND bp.goal_id=t.goal_id";
             terms.push("instr(lower(t.id||' '||t.kind||' '||t.action_id||' '||t.group_id||' '||t.task_id||' '||t.flow_id||' '||
                 t.member_id||' '||coalesce(t.category,'')||' '||coalesce(m.text,'')||' '||coalesce(gm.text,'')||' '||coalesce(bp.text,'')||' '||
                 CASE WHEN json_valid(ht.text) THEN coalesce(json_extract(ht.text,'$.text'),'') ELSE '' END||' '||
@@ -208,10 +208,10 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "board.read" => ("读取帖子", host, ""),
         "board.result" => ("回复结果", host, ""),
         "board.withdrawn" => ("撤销接手登记", host, ""),
-        "memory.written" => ("写入项目记忆", host, ""),
-        "memory.read" => ("读取项目记忆", host, ""),
-        "project.created" => ("建立项目", host, ""),
-        "project.understood" => ("记录目标理解", host, ""),
+        "memory.written" => ("写入目标记忆", host, ""),
+        "memory.read" => ("读取目标记忆", host, ""),
+        "goal.created" => ("建立目标", host, ""),
+        "goal.understood" => ("记录目标理解", host, ""),
         "decision.requested" | "human.requested" => ("提出问题或提议", host, ""),
         "decision.answered" => ("你回答了问题", host, ""),
         "decision.resolved" => ("你作出决定", host, ""),
@@ -245,7 +245,7 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "session.missing" => ("成员会话不可续接", host, ""),
         "session" => ("建立成员会话", host, ""),
         "identity" => ("核对账号身份", host, ""),
-        _ if kind.starts_with("project.") => ("项目变更", host, ""),
+        _ if kind.starts_with("goal.") => ("目标变更", host, ""),
         "version.loaded" => ("服务完成握手", version, ""),
         "version.desktop" => ("桌面已加载", version, ""),
         "version.adopted" => ("采用版本", version, ""),
@@ -300,6 +300,17 @@ fn sanitize(value: &mut Value) {
 }
 fn public_data(kind: &str, data: &str) -> Value {
     let mut body = parsed(data);
+    if let Some(fields) = body.as_object_mut() {
+        for (old, new) in [
+            ("project_id", "goal_id"),
+            ("project_rev", "goal_rev"),
+            ("project", "goal"),
+        ] {
+            if let Some(value) = fields.remove(old) {
+                fields.entry(new).or_insert(value);
+            }
+        }
+    }
     if matches!(
         kind,
         "identity" | "session" | "session.missing" | "session.rebuilt" | "notes.failed"
@@ -326,7 +337,7 @@ pub(super) fn message(db: &Connection, id: &str) -> Result<Option<Value>> {
     }
     let mut record = rows(
         db,
-        "SELECT id,text,role,at,project_id FROM host.messages
+        "SELECT id,text,role,at,goal_id FROM host.messages
         WHERE id=? AND group_id='core' AND role IN ('human','core','host')",
         [id],
     )?
@@ -337,7 +348,7 @@ pub(super) fn message(db: &Connection, id: &str) -> Result<Option<Value>> {
     Ok(record)
 }
 
-const SHAPE:&str="t.id,t.seq,t.kind,t.at,t.project_id,t.task_id,t.flow_id,t.group_id,t.member_id,t.attempt_id,t.action_id,t.category,t.message_id,
+const SHAPE:&str="t.id,t.seq,t.kind,t.at,t.goal_id,t.task_id,t.flow_id,t.group_id,t.member_id,t.attempt_id,t.action_id,t.category,t.message_id,
     coalesce(e.hash,'') hash,coalesce(e.cause,'') cause,coalesce(e.corrects,'') corrects,
     e.build,e.data,e.prev_hash,e.read_of,e.post_id";
 const SOURCE: &str = " FROM timeline t LEFT JOIN host.events e ON e.seq=t.seq AND e.id=t.id ";

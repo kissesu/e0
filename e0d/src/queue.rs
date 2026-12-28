@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 // 调度和实验完成判断使用同一套领取条件，避免将失联回合的排队检查误判为在途。
 pub(crate) fn runnable(db: &Connection, at: i64) -> Result<Vec<Value>> {
     query(db,"SELECT j.id FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN members m ON m.id=j.member_id
-            JOIN groups g ON m.group_id=g.id LEFT JOIN projects p ON p.id=t.project_id
+            JOIN groups g ON m.group_id=g.id LEFT JOIN goals p ON p.id=t.goal_id
             WHERE j.state='queued' AND t.state IN ('queued','waiting','running') AND j.rev=t.rev AND t.group_id=g.id AND g.status='active' AND m.status='active'
             AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))
             AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
@@ -28,8 +28,8 @@ pub(crate) fn progress(db: &Connection) -> Result<Value> {
 }
 
 pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
-    let row=one(db,"SELECT j.*,t.project_id,t.group_id,t.snapshot,t.provider,t.title,t.source,t.origin,t.worktree,t.flow_id,t.rev task_rev
-        FROM jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN projects p ON p.id=t.project_id
+    let row=one(db,"SELECT j.*,t.goal_id,t.group_id,t.snapshot,t.provider,t.title,t.source,t.origin,t.worktree,t.flow_id,t.rev task_rev
+        FROM jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN goals p ON p.id=t.goal_id
         WHERE j.id=? AND j.state='queued' AND t.rev=j.rev AND t.state IN('queued','running','waiting')
         AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
         AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))",[job])?;
@@ -38,7 +38,7 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
     let prior = field(&row, "attempt_id");
     let attempt = id("AT");
     let at = now();
-    let grant = ensemble::effective_grant(db, field(&row, "project_id"), field(&row, "group_id"))?;
+    let grant = ensemble::effective_grant(db, field(&row, "goal_id"), field(&row, "group_id"))?;
     db.execute("UPDATE tasks SET provider=(SELECT provider FROM settings),model=(SELECT model FROM settings),effort=(SELECT effort FROM settings),
         model_rev=(SELECT model_rev FROM settings),build=? WHERE id=? AND provider=''",params![build(),task])?;
     let version = crate::versions::bind(db, task)?;

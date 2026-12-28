@@ -36,7 +36,7 @@ fn read_only_snapshot_is_consistent_and_empty_by_default() -> Result<()> {
         "artifacts",
         "tasks",
         "handoffs",
-        "projects",
+        "goals",
         "revisions",
         "decisions",
         "follows",
@@ -61,21 +61,21 @@ fn read_only_snapshot_is_consistent_and_empty_by_default() -> Result<()> {
 #[test]
 fn scoped_pagination_literal_search_and_media_keep_original_order() -> Result<()> {
     let (_tmp, s) = setup()?;
-    let project=s.write(|db|{
+    let goal=s.write(|db|{
         let mut source=json!({});
         for n in 0..65 {
             let text=format!("材料_{n:02}");
             source=ingress::send(db,&json!({"text":text,"request_id":n.to_string(),"intent":"work"}))?;
         }
         db.execute("UPDATE messages SET at=at-120000 WHERE id=?", [field(&source,"message_id")])?;
-        let p=control::create_project(db,field(&source,"task_id"),"co-1","校对","核对材料")?;
+        let p=control::create_goal(db,field(&source,"task_id"),"co-1","校对","核对材料")?;
         let a=ingress::stage(db,&json!({"type":"image/png","name":"正文.PNG","data":
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}))?;
         let b=ingress::stage(db,&json!({"type":"audio/mp3","name":"音频.mp3","data":"SUQzAA=="}))?;
-        ingress::send(db,&json!({"project_id":p,"media":[b["id"],a["id"]],"request_id":"files","text":"资料 5%" }))?;
+        ingress::send(db,&json!({"goal_id":p,"media":[b["id"],a["id"]],"request_id":"files","text":"资料 5%" }))?;
         Ok(p)
     })?;
-    let latest = inspect(&s, json!({"project_id":""}))?;
+    let latest = inspect(&s, json!({"goal_id":""}))?;
     let rows = latest["messages"].as_array().unwrap();
     assert_eq!(rows.len(), 60);
     assert_eq!(rows[0]["text"], "材料_05");
@@ -91,9 +91,9 @@ fn scoped_pagination_literal_search_and_media_keep_original_order() -> Result<()
         found["messages"].as_array().unwrap().last().unwrap()["id"],
         *target
     );
-    assert!(inspect(&s, json!({"project_id":project,"message_id":target})).is_err());
+    assert!(inspect(&s, json!({"goal_id":goal,"message_id":target})).is_err());
     assert!(inspect(&s, json!({"before":0})).is_err());
-    assert!(inspect(&s, json!({"project_id":"不存在"})).is_err());
+    assert!(inspect(&s, json!({"goal_id":"不存在"})).is_err());
     for keyword in ["%", "正文.png", "资料 5"] {
         let all = inspect(&s, json!({"query":keyword}))?;
         let results = all["messages"].as_array().unwrap();
@@ -102,22 +102,22 @@ fn scoped_pagination_literal_search_and_media_keep_original_order() -> Result<()
         assert_eq!(results[0]["media"][1]["name"], "正文.PNG");
         assert!(results[0]["media"][0].get("data").is_none());
         assert_eq!(
-            inspect(&s, json!({"query":keyword,"project_id":""}))?["messages"],
+            inspect(&s, json!({"query":keyword,"goal_id":""}))?["messages"],
             json!([])
         );
     }
-    let within = inspect(&s, json!({"project_id":project}))?;
+    let within = inspect(&s, json!({"goal_id":goal}))?;
     assert_eq!(within["messages"].as_array().unwrap().len(), 1);
-    assert_eq!(within["projects"][0]["origin"], "材料_64");
-    assert_eq!(within["projects"][0]["origin_at"], rows[59]["created_at"]);
+    assert_eq!(within["goals"][0]["origin"], "材料_64");
+    assert_eq!(within["goals"][0]["origin_at"], rows[59]["created_at"]);
     assert_ne!(
-        within["projects"][0]["origin_at"],
-        within["projects"][0]["created_at"]
+        within["goals"][0]["origin_at"],
+        within["goals"][0]["created_at"]
     );
-    assert_eq!(within["projects"][0]["member_count"], 7);
-    assert_eq!(within["projects"][0]["group_count"], 1);
-    assert_eq!(within["projects"][0]["grant"], within["default_grant"]);
-    assert_eq!(within["projects"][0]["intent"], "work");
+    assert_eq!(within["goals"][0]["member_count"], 7);
+    assert_eq!(within["goals"][0]["group_count"], 1);
+    assert_eq!(within["goals"][0]["grant"], within["default_grant"]);
+    assert_eq!(within["goals"][0]["intent"], "work");
     assert_eq!(within["revisions"].as_array().unwrap().len(), 2);
     Ok(())
 }
@@ -171,7 +171,7 @@ fn distinguish_claim_progress_and_receipts_without_leaking_model_context() -> Re
     s.write(|db|{
         assert!(queue::returned(db,&job,&attempt,"答复")?);
         let msg=message(db,&task,"co-1","answer","答复",json!({}))?;
-        db.execute("INSERT INTO artifacts(id,project_id,task_id,member_id,name,path,hash,created_at,status,message_id)
+        db.execute("INSERT INTO artifacts(id,goal_id,task_id,member_id,name,path,hash,created_at,status,message_id)
             VALUES('result','',?,'co-1','原件','不可下发的路径','摘要',?,'形成候选',?)",params![task,now(),msg])?;
         assert!(queue::delivered(db,&job,&attempt)?);
         Ok(())
@@ -207,12 +207,12 @@ fn distinguish_claim_progress_and_receipts_without_leaking_model_context() -> Re
 }
 
 #[test]
-fn projection_filters_cards_notices_and_revoked_followups() -> Result<()> {
+fn goalion_filters_cards_notices_and_revoked_followups() -> Result<()> {
     let (_tmp, s) = setup()?;
-    let (project,decision,follow_id)=s.write(|db|{
+    let (goal,decision,follow_id)=s.write(|db|{
         let accepted=ingress::send(db,&json!({"text":"建立工作","request_id":"records"}))?;
         let task=field(&accepted,"task_id");
-        let project=control::create_project(db,task,"co-1","工作","读取原文")?;
+        let goal=control::create_goal(db,task,"co-1","工作","读取原文")?;
         control::understand(db,task,"co-1","对照人类原话")?;
         let decision=control::propose(db,task,"co-1",json!({"kind":"question","title":"检查哪一项？","text":"选择材料",
             "id":"伪造编号","status":"伪造状态","options":["第一项","第二项"],"extra":"不可见字段"}))?;
@@ -221,9 +221,9 @@ fn projection_filters_cards_notices_and_revoked_followups() -> Result<()> {
         message(db,task,"","failure","需要核对",json!({}))?;
         let f=follow::create(db,task,"co-1",&json!({"kind":"reminder","due_at":now()+600_000,"repeat":120_000,"text":"复查"}))?;
         db.execute("UPDATE follows SET baseline='隐藏基线',observed='私有材料' WHERE id=?",[&f])?;
-        Ok((project,decision,f))
+        Ok((goal,decision,f))
     })?;
-    let first = inspect(&s, json!({"project_id":project}))?;
+    let first = inspect(&s, json!({"goal_id":goal}))?;
     assert_eq!(first["follows"][0]["repeat"], "每 2 分钟");
     assert_eq!(first["notices"].as_array().unwrap().len(), 3);
     let d = first["decisions"]
@@ -233,7 +233,7 @@ fn projection_filters_cards_notices_and_revoked_followups() -> Result<()> {
         .find(|d| d["id"] == decision)
         .unwrap();
     assert_eq!(d["conversation_id"], "");
-    assert_eq!(d["project_id"], project);
+    assert_eq!(d["goal_id"], goal);
     assert_eq!(d["status"], "待人类决定");
     assert_eq!(d["options"][1], "第二项");
     for token in ["伪造状态", "不可见字段", "隐藏基线", "私有材料"] {
@@ -248,13 +248,13 @@ fn projection_filters_cards_notices_and_revoked_followups() -> Result<()> {
             db,
             &json!({"action":"follow.revoke","id":follow_id,"rev":1}),
         )?;
-        control::apply(db, &s.root, &json!({"action":"pause","id":project,"rev":1}))?;
+        control::apply(db, &s.root, &json!({"action":"pause","id":goal,"rev":1}))?;
         Ok(())
     })?;
-    let second = inspect(&s, json!({"project_id":project}))?;
+    let second = inspect(&s, json!({"goal_id":goal}))?;
     assert_eq!(second["notices"].as_array().unwrap().len(), 2);
     assert_eq!(second["follows"], json!([]));
-    assert_eq!(second["projects"][0]["status"], "人工暂停");
+    assert_eq!(second["goals"][0]["status"], "人工暂停");
     Ok(())
 }
 
@@ -287,7 +287,7 @@ fn long_original_messages_remain_strings_and_secrets_do_not_reach_views() -> Res
 #[test]
 fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
     let (_tmp, s) = setup()?;
-    let (project, key) = s.write(|db| {
+    let (goal, key) = s.write(|db| {
         let file = ingress::stage(
             db,
             &json!({"type":"audio/mp3","name":"原始音频.mp3","data":"SUQzAA=="}),
@@ -297,7 +297,7 @@ fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
             &json!({"media":[file["id"]],"request_id":"clip","text":""}),
         )?;
         let task = field(&accepted, "task_id");
-        let project = control::create_project(db, task, "co-1", "项目", "处理音频")?;
+        let goal = control::create_goal(db, task, "co-1", "目标", "处理音频")?;
         let proposal = control::propose(
             db,
             task,
@@ -315,11 +315,11 @@ fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
                 "grant":{"network":false,"overage":false,"roots":[]}
             }),
         )?;
-        Ok((project, proposal))
+        Ok((goal, proposal))
     })?;
-    let v = inspect(&s, json!({"project_id":project}))?;
-    assert_eq!(v["projects"][0]["origin_media"], "原始音频.mp3");
-    assert_eq!(v["projects"][0]["goal"], "离线转写");
+    let v = inspect(&s, json!({"goal_id":goal}))?;
+    assert_eq!(v["goals"][0]["origin_media"], "原始音频.mp3");
+    assert_eq!(v["goals"][0]["goal"], "离线转写");
     assert_eq!(v["decisions"].as_array().unwrap().len(), 1);
     let d = &v["decisions"][0];
     assert_eq!(d["id"], key);
@@ -339,13 +339,13 @@ fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
 }
 
 #[test]
-fn artifact_history_is_scoped_and_only_requested_native_evidence_is_projected() -> Result<()> {
+fn artifact_history_is_scoped_and_only_requested_native_evidence_is_goaled() -> Result<()> {
     let (_tmp, store) = setup()?;
     let (message, correction, result, output_hash) = store.write(|db| {
         let sent = ingress::send(db, &json!({"text":"按原条件验收","request_id":"origin"}))?;
         let task = field(&sent,"task_id");
         for (id, prior, at, status) in [("old","",1,"需要修正"), ("new","old",2,"已验证")] {
-            db.execute("INSERT INTO artifacts(id,project_id,task_id,member_id,name,path,hash,created_at,status,supersedes)
+            db.execute("INSERT INTO artifacts(id,goal_id,task_id,member_id,name,path,hash,created_at,status,supersedes)
                 VALUES(?,'',?,'en-1','验收记录','不应发送的绝对路径',?,?,?,?)",params![id,task,sha(id),at,status,prior])?;
         }
         event(db,"receipt",task,"en-1",json!({"stage":"completed","attempt_id":"producer",
@@ -413,7 +413,7 @@ fn artifact_history_is_scoped_and_only_requested_native_evidence_is_projected() 
     assert_eq!(trace.as_array().unwrap().len(), 3);
     assert_eq!(trace[0]["id"], correction);
     assert_eq!(trace[0]["trigger"], message);
-    assert_eq!(trace[0]["trigger_project_id"], "");
+    assert_eq!(trace[0]["trigger_goal_id"], "");
     assert_eq!(trace[1]["result"], result);
     assert_eq!(trace[1]["goal_rev"], 2);
     assert_eq!(trace[2]["verdict"], "supported");

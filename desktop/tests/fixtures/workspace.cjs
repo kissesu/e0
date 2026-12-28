@@ -18,9 +18,9 @@ module.exports = {
     }
     switch (input) {
       case '整理一批长期材料':
-        return call('e0_project_create', {
+        return call('e0_goal_create', {
           name: '材料核对', goal: '比对原文',
-        }, '**已建立项目**')
+        }, '**已建立目标**')
       case '说明现有判断': {
         const resetsAt = Math.floor(Date.now() / 1000) + 3600
         const reading = (usedPercent, limitId = 'codex') => send({
@@ -37,7 +37,7 @@ module.exports = {
         context.event('thread/tokenUsage/updated',{tokenUsage:{last,total}})
         reading(29)
         reading(99, 'other')
-        return call('e0_project_understanding', {
+        return call('e0_goal_understanding', {
           text: '保留每次核对的出处。', facts: '已有两份材料。', hypotheses: '格式可能不同。',
           questions: '按哪一版核对？',
         }, '理解已记录')

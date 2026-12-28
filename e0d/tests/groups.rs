@@ -35,17 +35,17 @@ impl Team {
         })
     }
 
-    fn project(&self) -> Result<Value> {
+    fn goal(&self) -> Result<Value> {
         let receipt = self
             .store
             .write(|db| ingress::send(db, &json!({"text":"仅核心群可见的私人委托"})))?;
         let mut j = self.start(field(&receipt, "task_id"), "human")?;
         let p = self.invoke(
             &j,
-            "e0_project_create",
+            "e0_goal_create",
             json!({"name":"核对","goal":"实测差异"}),
         )?;
-        j["project_id"] = p["id"].clone();
+        j["goal_id"] = p["id"].clone();
         Ok(j)
     }
 
@@ -65,7 +65,7 @@ impl Team {
         })
     }
     fn group(&self, job: &Value, name: &str, temp: bool) -> Result<String> {
-        let value=self.invoke(job,"e0_group_create",json!({"name":name,"work_scope":"核对当前项目的材料","mission":"实测","reason":"交叉验证",
+        let value=self.invoke(job,"e0_group_create",json!({"name":name,"work_scope":"核对当前目标的材料","mission":"实测","reason":"交叉验证",
             "temporary":temp,"exit_when":"将结果交给创建者"}))?;
         Ok(field(&value, "id").to_owned())
     }
@@ -138,17 +138,17 @@ impl Team {
 fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_private() -> Result<()>
 {
     let t = Team::new()?;
-    let core = t.project()?;
-    let project = field(&core, "project_id");
+    let core = t.goal()?;
+    let goal = field(&core, "goal_id");
     let base = t._temp.path().canonicalize()?.join("资料");
     let shared = base.join("授权的子目录");
     fs::create_dir_all(&shared)?;
     t.store.write(|db| {
         db.execute(
-            "UPDATE projects SET grant_json=? WHERE id=?",
+            "UPDATE goals SET grant_json=? WHERE id=?",
             params![
                 json!({"roots":[base],"network":true,"overage":false}).to_string(),
-                project
+                goal
             ],
         )?;
         Ok(())
@@ -241,18 +241,18 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
     assert!(t.group(&researcher, "错误创建", false).is_err());
     t.store.write(|db| {
         assert_eq!(
-            ensemble::effective_grant(db, project, &nested)?["roots"],
+            ensemble::effective_grant(db, goal, &nested)?["roots"],
             json!([shared])
         );
         db.execute(
-            "UPDATE projects SET grant_json=? WHERE id=?",
+            "UPDATE goals SET grant_json=? WHERE id=?",
             params![
                 json!({"roots":[],"network":false,"overage":false}).to_string(),
-                project
+                goal
             ],
         )?;
         assert_eq!(
-            ensemble::effective_grant(db, project, &nested)?["roots"],
+            ensemble::effective_grant(db, goal, &nested)?["roots"],
             json!([])
         );
         assert_eq!(
@@ -261,7 +261,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
         );
         Ok(())
     })?;
-    let other = t.project()?;
+    let other = t.goal()?;
     assert!(t.assign(&other, g).is_err());
     assert!(t.close(&other, g).is_err());
     assert!(t.close(&core, "core").is_err());
@@ -271,7 +271,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
 #[test]
 fn only_creator_signs_configs_and_an_existing_assignment_keeps_its_snapshot() -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let g = t.group(&core, "复现群", true)?;
     let config = t.invoke(&core, "e0_group_config", json!({"group":g}))?;
     let body = format!("{}\n早期规范\n", field(&config, "text"));
@@ -331,7 +331,7 @@ fn only_creator_signs_configs_and_an_existing_assignment_keeps_its_snapshot() ->
     let another = t.store.write(|db| {
         ingress::send(
             db,
-            &json!({"text":"进入下一项工作","project_id":core["project_id"]}),
+            &json!({"text":"进入下一项工作","goal_id":core["goal_id"]}),
         )
     })?;
     let co = t.start(field(&another, "task_id"), "human")?;
@@ -344,7 +344,7 @@ fn only_creator_signs_configs_and_an_existing_assignment_keeps_its_snapshot() ->
 #[test]
 fn delegation_waits_for_a_real_claim_and_returns_each_artifact_once_after_restart() -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let g = t.group(&core, "交付群", true)?;
     t.prepare(&g)?;
     assert!(
@@ -431,7 +431,7 @@ fn delegation_waits_for_a_real_claim_and_returns_each_artifact_once_after_restar
 #[test]
 fn handoff_keeps_the_author_pending_actions_and_original_return_path() -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let first = t.group(&core, "前组", true)?;
     let next = t.group(&core, "承接组", false)?;
     t.prepare(&first)?;
@@ -509,7 +509,7 @@ fn handoff_keeps_the_author_pending_actions_and_original_return_path() -> Result
 fn pending_work_can_finish_during_close_and_unstaffed_public_tasks_do_not_hold_resources()
 -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let g = t.group(&core, "临时群", true)?;
     let d = t.assign(&core, &g)?;
     t.close(&core, &g)?;
@@ -523,8 +523,8 @@ fn pending_work_can_finish_during_close_and_unstaffed_public_tasks_do_not_hold_r
     assert!(!t.finish(&job, "已完成原有任务")?);
     environment::cleanup(&t.store, &t.task(&job)?)?;
     t.store.write(|db|{
-        db.execute("INSERT INTO tasks(id,flow_id,project_id,group_id,member_id,source,parent_id,title,state,goal_rev,created_at,updated_at,origin,snapshot,public)
-           SELECT 'public',flow_id,project_id,group_id,'','',id,'公开工作','waiting',goal_rev,created_at,updated_at,'board',snapshot,1 FROM tasks WHERE id=?",
+        db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,parent_id,title,state,goal_rev,created_at,updated_at,origin,snapshot,public)
+           SELECT 'public',flow_id,goal_id,group_id,'','',id,'公开工作','waiting',goal_rev,created_at,updated_at,'board',snapshot,1 FROM tasks WHERE id=?",
            [field(&job,"id")])?;
         Ok(())
     })?;
@@ -552,7 +552,7 @@ fn pending_work_can_finish_during_close_and_unstaffed_public_tasks_do_not_hold_r
 fn cascade_closes_children_first_retains_stable_artifacts_and_reassigns_persistent_groups()
 -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let g = t.group(&core, "整合", true)?;
     t.prepare(&g)?;
     let parent = t.receive(&t.assign(&core, &g)?)?;
@@ -639,7 +639,7 @@ fn cascade_closes_children_first_retains_stable_artifacts_and_reassigns_persiste
         )?;
         Ok(())
     })?;
-    let other = t.project()?;
+    let other = t.goal()?;
     assert!(!field(&other, "context").contains("group_retention"));
     assert!(t.invoke(&other, "e0_record_read", lookup.clone()).is_err());
     let received = t.invoke(&core, "e0_record_read", lookup)?;
@@ -664,7 +664,7 @@ fn cascade_closes_children_first_retains_stable_artifacts_and_reassigns_persiste
 #[test]
 fn stopped_nested_work_and_unknown_results_never_replay_a_native_action() -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let g = t.group(&core, "证据", true)?;
     t.prepare(&g)?;
     let outer = t.receive(&t.assign(&core, &g)?)?;
@@ -682,12 +682,9 @@ fn stopped_nested_work_and_unknown_results_never_replay_a_native_action() -> Res
         );
         assert!(t.start(field(item, "id"), "group_result").is_err());
     }
-    let input = t.store.write(|db| {
-        ingress::send(
-            db,
-            &json!({"text":"再次核对","project_id":core["project_id"]}),
-        )
-    })?;
+    let input = t
+        .store
+        .write(|db| ingress::send(db, &json!({"text":"再次核对","goal_id":core["goal_id"]})))?;
     let next = t.start(field(&input, "task_id"), "human")?;
     let delegated = t.receive(&t.assign(&next, &g)?)?;
     assert!(!t.finish(&next, "等待")?);
@@ -704,7 +701,7 @@ fn stopped_nested_work_and_unknown_results_never_replay_a_native_action() -> Res
 #[test]
 fn internal_direct_messages_never_publish_followup_feedback_to_a_human() -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let g = t.group(&core, "独立群", false)?;
     t.prepare(&g)?;
     let other = t.receive(&t.assign(&core, &g)?)?;
@@ -764,7 +761,7 @@ fn internal_direct_messages_never_publish_followup_feedback_to_a_human() -> Resu
 #[test]
 fn split_transfer_and_merge_follow_the_same_evidence_and_keep_unresolved_actions() -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let first = t.group(&core, "调查", false)?;
     t.prepare(&first)?;
     let file = environment::work(&t.store.root, "core").join("原始.txt");
@@ -830,7 +827,7 @@ fn split_transfer_and_merge_follow_the_same_evidence_and_keep_unresolved_actions
 #[test]
 fn revised_goal_rejects_old_handoff_without_revoking_current_owner() -> Result<()> {
     let t = Team::new()?;
-    let core = t.project()?;
+    let core = t.goal()?;
     let first = t.group(&core, "原执行群", false)?;
     let next = t.group(&core, "接收群", false)?;
     t.prepare(&first)?;
@@ -844,7 +841,7 @@ fn revised_goal_rejects_old_handoff_without_revoking_current_owner() -> Result<(
         control::apply(
             db,
             &t.store.root,
-            &json!({"id":core["project_id"],"action":"goal","text":"仅核对原始行号","rev":1}),
+            &json!({"id":core["goal_id"],"action":"goal","text":"仅核对原始行号","rev":1}),
         )?;
         Ok(())
     })?;
@@ -944,7 +941,7 @@ fn isolated_app_server_receives_only_transferred_bytes_and_releases_real_group_r
     }
     let response = rpc(
         "message.send",
-        json!({"request_id":"test","text":"核心群私信，请完成交接","project_id":"","media":[]}),
+        json!({"request_id":"test","text":"核心群私信，请完成交接","goal_id":"","media":[]}),
     )?;
     let task = field(&response, "task_id");
     let db = Connection::open_with_flags(root.join("e0.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -1011,4 +1008,27 @@ fn isolated_app_server_receives_only_transferred_bytes_and_releases_real_group_r
     rpc("shutdown", json!({}))?;
     ensure!(service.0.wait()?.success(), "隔离宿主结束异常");
     Ok(())
+}
+
+#[test]
+fn delegate_from_general_conversation_creates_one_versioned_goal() -> Result<()> {
+    let team = Team::new()?;
+    let receipt = team
+        .store
+        .write(|db| ingress::send(db, &json!({"text":"独立检查结果，保留结论"})))?;
+    let job = team.start(field(&receipt, "task_id"), "human")?;
+    let group = team.group(&job, "检查组", true)?;
+    team.prepare(&group)?;
+    team.assign(&job, &group)?;
+    team.group(&job, "第二组", true)?;
+    team.store.read(|db|{
+        let rows=query(db,"SELECT g.id,g.goal,m.text,m.goal_id,r.rev,r.message_id FROM goals g JOIN messages m ON m.id=g.origin_id JOIN revisions r ON r.goal_id=g.id WHERE r.kind='goal'",[])?;
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0]["goal"],rows[0]["text"]);
+        assert_eq!(rows[0]["goal_id"],"");
+        assert_eq!(rows[0]["rev"],1);
+        assert_eq!(rows[0]["message_id"],receipt["message_id"]);
+        assert_eq!(one(db,"SELECT count(*) n FROM tasks WHERE goal_id=? AND goal_rev=1",[field(&rows[0],"id")])?["n"],2);
+        Ok(())
+    })
 }

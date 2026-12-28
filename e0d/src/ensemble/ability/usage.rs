@@ -66,8 +66,8 @@ pub(super) fn select(db: &Connection, root: &Path, a: &Actor, args: &Value) -> R
         json!({"id":key,"call":call,"action_id":call,"reason":args["reason"],
         "choice":source,"discovery":discovery,"hash":row["hash"],"cause":discovery}),
     )?;
-    db.execute("INSERT INTO ability_calls(id,ability_id,project_id,group_id,task_id,member_id,attempt_id,selection,discovery,command,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![call,key,a.project,a.group,a.task,a.member,a.attempt,event,discovery,command,now()])?;
+    db.execute("INSERT INTO ability_calls(id,ability_id,goal_id,group_id,task_id,member_id,attempt_id,selection,discovery,command,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![call,key,a.goal,a.group,a.task,a.member,a.attempt,event,discovery,command,now()])?;
     Ok(
         json!({"id":key,"call":call,"selection":event,"command":command,
         "instruction":"请在本回合的原生命令工具中单独执行这一整行。选中不代表已经调用。"}),
@@ -139,15 +139,15 @@ pub(super) fn evidence(db: &Connection, root: &Path, a: &Actor, args: &Value) ->
         db,
         "SELECT c.*,e.seq FROM ability_calls c JOIN events e ON e.id=c.receipt AND e.kind='receipt'
         JOIN attempts x ON x.id=c.attempt_id JOIN tasks t ON t.id=c.task_id AND t.rev=x.rev
-        WHERE c.id=? AND c.project_id=? AND c.group_id=? AND c.state IN ('completed','failed')",
-        params![field(args, "call"), a.project, a.group],
+        WHERE c.id=? AND c.goal_id=? AND c.group_id=? AND c.state IN ('completed','failed')",
+        params![field(args, "call"), a.goal, a.group],
     )
     .context("缺少本群实际调用回执")?;
     let key = field(&call, "ability_id");
     let task = field(&call, "task_id");
     board::check_transfer(db, task, &a.group, &a.group)?;
     let row = access::item(db, key)?;
-    access::available(db, &row, &a.project, &a.group)?;
+    access::available(db, &row, &a.goal, &a.group)?;
     proof::stable(root, &row)?;
     let verification = field(args, "verification");
     let mut verdict = "unknown".to_owned();

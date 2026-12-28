@@ -57,7 +57,7 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     mkdirSync(workspace,{recursive:true})
     for(const input of inputs)writeFileSync(join(workspace,input.path),input.text)
     const request_id='第一次盲评分配'
-    const params={request_id,project_id:'',text:prompt,media:[]}
+    const params={request_id,goal_id:'',text:prompt,media:[]}
     const origin=await service.request<{message_id:string}>('message.send',params)
     assert.deepEqual(await service.request('message.send',params),origin)
     const assignment={id:'题一',domain:'记录核对',round:1,prompt,request_id,message_id:origin.message_id,inputs,criteria}

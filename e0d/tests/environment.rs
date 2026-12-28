@@ -62,7 +62,7 @@ impl Lab {
         let key = self.store.write(|db| {
             let task = ingress::send(
                 db,
-                &json!({"request_id":id("req"),"text":"核对独立候选","media":[],"project_id":""}),
+                &json!({"request_id":id("req"),"text":"核对独立候选","media":[],"goal_id":""}),
             )?;
             let key = field(&task, "task_id");
             db.execute(
@@ -331,12 +331,12 @@ fn invalidated_goals_and_termination_prevent_installation() -> Result<()> {
     for case in ["goal", "terminated", "paused"] {
         let original = lab.begin(true)?;
         let key = field(&original, "id");
-        let project = id("P");
+        let goal = id("P");
         lab.store.write(|db|{
             let state=if case=="goal"{"active"}else{case};
-            db.execute("INSERT INTO projects(id,name,state,goal,goal_rev,grant_json,origin_id,created_at,updated_at)
-                VALUES(?,'共同项目',?,'核对候选',?,'{}','起点',1,1)",params![project,state,if case=="goal"{2}else{1}])?;
-            db.execute("UPDATE tasks SET project_id=?,goal_rev=1 WHERE id=?",params![project,key])?;
+            db.execute("INSERT INTO goals(id,name,state,goal,goal_rev,grant_json,origin_id,created_at,updated_at)
+                VALUES(?,'共同目标',?,'核对候选',?,'{}','起点',1,1)",params![goal,state,if case=="goal"{2}else{1}])?;
+            db.execute("UPDATE tasks SET goal_id=?,goal_rev=1 WHERE id=?",params![goal,key])?;
             Ok(())
         })?;
         fs::write(

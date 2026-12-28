@@ -369,3 +369,13 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 | 收尾 | 用 `lsof`、`ps`、`find` 确认独立目录没有在用进程、套接字和移交文件，清除临时包、验证库与临时索引。复查原型四处路径和原进程均不存在，未安装启动项。正式应用和后台正常运行，未安装测试服务 |
 
 表中 `app="$HOME/Applications/e0 Next.app"`，`bin="$app/Contents/Resources/e0d"`，`data="$HOME/Library/Application Support/e0-next"`。`dir`、`candidate` 和 `state` 分别指独立导出目录、候选包与隔离验证库。上述运行结果只覆盖本机，另一台没有开发环境的 Mac 尚未验证。
+
+## 第二轮　按目标协作与自我改进
+
+基线为 `10411c4`。下文的全量离线命令在 `e0d/` 运行 `cargo fmt --all -- --check && cargo clippy --all-targets --offline --locked -- -D warnings && cargo build --bin e0d --offline --locked && cargo test --locked --offline --no-fail-fast --quiet`，在 `desktop/` 运行 `npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。环境为 `RUST_TEST_THREADS=2 CARGO_BUILD_JOBS=3 E0_BACKGROUND_TEST=1 CARGO_NET_OFFLINE=true`。真实客户端另列，忽略项不计入通过数。
+
+### M1　目标与旧库交接
+
+- 后台离线全量 179 项通过，7 项忽略。另增混合事件用例后 `cargo test --offline --locked --test observer` 6 项通过。交接事务恢复数据集校验后复跑 `--test supervise --test upgrade_recovery` 共 6 项通过。总对话建立工作群、委派、再建群，只生成同一条目标及首版修订，来源消息仍在总对话。
+- 桌面首跑 92/103。测试构造的原文没有按新字段顺序计算摘要，修正后 `./node_modules/.bin/tsx --test tests/evaluator.test.ts` 12 项通过。研究中途更改评价器触发事前锁定拒绝，重跑 `tests/research-host.test.ts` 1 项通过。类型检查、构建、格式及静态检查通过。均为临时数据和替身，真实订阅 0 次。
+- 通过 Python SQLite `Connection.backup` 分别复制个人业务库、索引和独立归档，复制配置，用 `e0d serve --data "$trial"` 升级副本。逐行比较原 62 条事件、10 条消息、7 名成员、5 个任务、1 条修订、设置及空媒体和决定表，均一致。0 个目标。SQLite `user_version` 从 1 升到 2，`quick_check` 与 `foreign_key_check` 通过。用 `rpc view.read` 查询工作区及监控 verify，68 条匹配、0 差异、0 缺失、0 积压。副本只跑后台，没有派发模型。

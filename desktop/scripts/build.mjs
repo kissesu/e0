@@ -4,7 +4,7 @@ import { mkdir, copyFile } from 'node:fs/promises'
 
 await mkdir('dist',{recursive:true})
 if(existsSync('index.html')) await copyFile('index.html','dist/index.html')
-// 从独立源码目录或依赖链接构建时，模块标识均按项目内的原始相对路径生成。
+// 从独立源码目录或依赖链接构建时，模块标识均按目标内的原始相对路径生成。
 const common={bundle:true,preserveSymlinks:true,logLevel:'warning',legalComments:'eof',target:'es2023'}
 const steps=[]
 if(existsSync('src/renderer/main.tsx')){

@@ -106,10 +106,10 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
     let at = now();
     let t = one(
         db,
-        "SELECT project_id,source,coalesce(nullif(provider,''),(SELECT provider FROM settings)) AS provider FROM tasks WHERE id=?",
+        "SELECT goal_id,source,coalesce(nullif(provider,''),(SELECT provider FROM settings)) AS provider FROM tasks WHERE id=?",
         [task],
     )?;
-    let project = field(&t, "project_id");
+    let goal = field(&t, "goal_id");
     let source = field(&t, "source");
     let mut path = String::new();
     let mut period = 0;
@@ -134,8 +134,8 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
         "preference" => {
             if let Some(old) = db
                 .query_row(
-                    "SELECT id FROM follows WHERE kind='preference' AND project_id=? AND text=? AND state='active'",
-                    params![project,text],
+                    "SELECT id FROM follows WHERE kind='preference' AND goal_id=? AND text=? AND state='active'",
+                    params![goal,text],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()?
@@ -165,8 +165,8 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
         _ => bail!("未知的跟进类型"),
     }
     let key = id("F");
-    db.execute("INSERT INTO follows(id,project_id,kind,text,due_at,period,clock,path,provider,source,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        params![key,project,kind,text,due,period,clock,path,field(&t,"provider"),source,at])?;
+    db.execute("INSERT INTO follows(id,goal_id,kind,text,due_at,period,clock,path,provider,source,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        params![key,goal,kind,text,due,period,clock,path,field(&t,"provider"),source,at])?;
     event(
         db,
         "follow.created",
@@ -264,15 +264,13 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         return Ok(Some(String::new()));
     }
     if matches!(line.trim_end_matches(['？', '?', '。']), "进展" | "进度") {
-        let project: String =
-            db.query_row("SELECT project_id FROM tasks WHERE id=?", [task], |r| {
-                r.get(0)
-            })?;
+        let goal: String =
+            db.query_row("SELECT goal_id FROM tasks WHERE id=?", [task], |r| r.get(0))?;
         let f = one(
             db,
             "SELECT sum(kind='reminder') reminders,sum(kind='watch') watches,sum(kind='preference') notes FROM follows WHERE state IN ('active','paused','failed')
-                AND (?1='' OR project_id=?1 OR (kind='preference' AND project_id=''))",
-            [&project],
+                AND (?1='' OR goal_id=?1 OR (kind='preference' AND goal_id=''))",
+            [&goal],
         )?;
         let paused: bool = db.query_row("SELECT follows_paused FROM settings", [], |r| r.get(0))?;
         let n = |k: &str| f[k].as_i64().unwrap_or_default();
@@ -289,8 +287,8 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         );
         for v in query(
             db,
-            "SELECT text,due_at,checked_at,error FROM follows WHERE state IN ('active','paused','failed') AND kind!='preference' AND (?1='' OR project_id=?1) ORDER BY due_at",
-            [&project],
+            "SELECT text,due_at,checked_at,error FROM follows WHERE state IN ('active','paused','failed') AND kind!='preference' AND (?1='' OR goal_id=?1) ORDER BY due_at",
+            [&goal],
         )? {
             let due = v["due_at"]
                 .as_i64()
@@ -333,7 +331,7 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
 }
 
 pub fn timers(db: &Connection, at: i64) -> Result<usize> {
-    let items=query(db,"SELECT f.* FROM follows f CROSS JOIN settings s LEFT JOIN projects p ON p.id=f.project_id
+    let items=query(db,"SELECT f.* FROM follows f CROSS JOIN settings s LEFT JOIN goals p ON p.id=f.goal_id
         WHERE f.state='active' AND f.kind='reminder' AND f.due_at<=? AND NOT s.follows_paused AND coalesce(p.state,'active')='active'
         ORDER BY f.due_at",[at])?;
     for f in &items {
@@ -356,13 +354,7 @@ pub fn timers(db: &Connection, at: i64) -> Result<usize> {
         };
         let key = field(f, "id");
         let text = field(f, "text");
-        let task = new_task(
-            db,
-            field(f, "project_id"),
-            "timer",
-            field(f, "source"),
-            text,
-        )?;
+        let task = new_task(db, field(f, "goal_id"), "timer", field(f, "source"), text)?;
         db.execute(
             "UPDATE tasks SET state='done',member_id='',build=?,follow_id=?,cleaned=1 WHERE id=?",
             params![build(), key, task],
@@ -384,7 +376,7 @@ pub fn timers(db: &Connection, at: i64) -> Result<usize> {
 }
 
 pub fn scan(store: &Store) -> Result<()> {
-    let watches=store.read(|db|query(db,"SELECT f.*,s.provider selected FROM follows f CROSS JOIN settings s LEFT JOIN projects p ON p.id=f.project_id
+    let watches=store.read(|db|query(db,"SELECT f.*,s.provider selected FROM follows f CROSS JOIN settings s LEFT JOIN goals p ON p.id=f.goal_id
         WHERE f.state='active' AND f.kind='watch' AND f.pending='' AND NOT s.follows_paused AND coalesce(p.state,'active')='active'",[]))?;
     for f in watches {
         let key = field(&f, "id");
@@ -394,11 +386,11 @@ pub fn scan(store: &Store) -> Result<()> {
             continue;
         }
         store.write(|db|{
-            let current:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM follows f CROSS JOIN settings s LEFT JOIN projects p ON p.id=f.project_id WHERE f.id=? AND f.rev=? AND f.pending='' AND f.state='active' AND NOT s.follows_paused AND coalesce(p.state,'active')='active')",
+            let current:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM follows f CROSS JOIN settings s LEFT JOIN goals p ON p.id=f.goal_id WHERE f.id=? AND f.rev=? AND f.pending='' AND f.state='active' AND NOT s.follows_paused AND coalesce(p.state,'active')='active')",
                 params![key,f["rev"].as_i64()],|r|r.get(0))?;
             if !current{return Ok(())}
             let prompt=field(&f,"text");
-            let task=new_task(db,field(&f,"project_id"),"watch",field(&f,"source"),prompt)?;
+            let task=new_task(db,field(&f,"goal_id"),"watch",field(&f,"source"),prompt)?;
             let provider:String=db.query_row("SELECT provider FROM settings",[],|r|r.get(0))?;
             db.execute("UPDATE tasks SET follow_id=?,follow_rev=? WHERE id=?",params![key,f["rev"].as_i64(),task])?;
             if body.is_err()||f["provider"]!=provider{
@@ -447,12 +439,12 @@ pub fn fail(db: &Connection, task: &str, why: &str) -> Result<()> {
     Ok(())
 }
 pub fn settle(db: &Connection, task: &str) -> Result<bool> {
-    let Some(f)=query(db,"SELECT f.*,s.provider selected,s.follows_paused paused,coalesce(p.state,'active') project_state
-        FROM follows f JOIN tasks t ON t.follow_id=f.id AND t.follow_rev=f.rev CROSS JOIN settings s LEFT JOIN projects p ON p.id=f.project_id
+    let Some(f)=query(db,"SELECT f.*,s.provider selected,s.follows_paused paused,coalesce(p.state,'active') goal_state
+        FROM follows f JOIN tasks t ON t.follow_id=f.id AND t.follow_rev=f.rev CROSS JOIN settings s LEFT JOIN goals p ON p.id=f.goal_id
         WHERE t.id=? AND f.pending=t.id AND f.state='active'",[task])?.pop() else{return Ok(false)};
     let content = contents(field(&f, "path"), root(db)?);
     let valid = f["paused"] == 0
-        && f["project_state"] == "active"
+        && f["goal_state"] == "active"
         && f["selected"] == f["provider"]
         && content.is_ok_and(|s| s == field(&f, "observed"));
     db.execute("UPDATE follows SET baseline=CASE WHEN ?1 THEN observed ELSE baseline END,checked_at=CASE WHEN ?1 THEN ?2 ELSE checked_at END,pending='',observed='' WHERE pending=?3",params![valid,now(),task])?;

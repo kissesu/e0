@@ -70,12 +70,12 @@ pub(super) fn publish(
         verified = memory::result(db, root, a, &public, artifact, proof, &groups)?;
     }
     db.execute(
-        "INSERT INTO board_posts(id,project_id,group_id,member_id,task_id,type,text,groups,refs,
+        "INSERT INTO board_posts(id,goal_id,group_id,member_id,task_id,type,text,groups,refs,
         root_post,source_id,reply_to,corrects,public_task,artifact,verification,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         params![
             key,
-            a.project,
+            a.goal,
             a.group,
             a.member,
             a.task,
@@ -136,10 +136,10 @@ pub(super) fn read(db: &Connection, a: &Actor, key: &str) -> Result<Value> {
     let replies = query(
         db,
         "SELECT id FROM board_posts
-        WHERE project_id=?1 AND (reply_to=?2 OR (root_post=?2 AND reply_to<>'')) AND
+        WHERE goal_id=?1 AND (reply_to=?2 OR (root_post=?2 AND reply_to<>'')) AND
         (group_id=?3 OR json_array_length(groups)=0 OR ?3 IN (SELECT value FROM json_each(groups)))
         ORDER BY rowid",
-        params![a.project, key, a.group],
+        params![a.goal, key, a.group],
     )?;
     let mut rows = Vec::new();
     for reply in replies {

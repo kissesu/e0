@@ -123,7 +123,7 @@ pub(super) fn serve(root: &Path, token: &str) -> Result<()> {
     let db = readonly(root)?;
     let format: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(
-        manifest["data_format"] == format,
+        manifest["data_format"] == 1 && (1..=crate::db::SCHEMA_VERSION).contains(&format),
         "候选程序不兼容当前数据格式"
     );
     let original = position(&db)?;

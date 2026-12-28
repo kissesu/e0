@@ -7,7 +7,7 @@ fn pair(lab: &Lab) -> Result<Value> {
     let revision = lab.register()?;
     let after = lab.next()?;
     Ok(
-        json!({"before":before["id"],"after":after["id"],"ability_id":revision["id"],"project_id":lab.project}),
+        json!({"before":before["id"],"after":after["id"],"ability_id":revision["id"],"goal_id":lab.goal}),
     )
 }
 
@@ -31,9 +31,9 @@ fn export_source() -> Result<()> {
     let mut lab = Lab {
         _dir: dir,
         store,
-        project: String::new(),
+        goal: String::new(),
     };
-    lab.project = lab.create_project()?;
+    lab.goal = lab.create_goal()?;
     let info = pair(&lab)?;
     fs::write(
         lab.store.root.join("fixture.json"),
@@ -61,7 +61,7 @@ fn an_ablation_keeps_the_same_knowledge_without_the_removed_file_or_transcripts(
         "gap.json",
         "\"failure_observed\":",
         "核查本次数据",
-        "核查项目事件",
+        "核查目标事件",
     ] {
         assert!(
             !after.to_string().contains(token),
@@ -89,7 +89,7 @@ fn an_ablation_keeps_the_same_knowledge_without_the_removed_file_or_transcripts(
         let lab = Lab {
             _dir: dir,
             store,
-            project: source.project.clone(),
+            goal: source.goal.clone(),
         };
         lab.store.read(|db| {
             for table in [
@@ -189,7 +189,7 @@ fn selected_knowledge_must_predate_the_bound_version_and_match_its_record() -> R
     let lab = Lab {
         store: Store::create(&root)?,
         _dir: dir,
-        project: source.project.clone(),
+        goal: source.goal.clone(),
     };
     let job = lab.next()?;
     let found = lab.call(&job, "e0_memory_search", json!({"query":"输入范围"}))?;
@@ -200,7 +200,7 @@ fn selected_knowledge_must_predate_the_bound_version_and_match_its_record() -> R
     assert!(read["evidence"]["digest"].is_string());
     assert!(read["evidence"]["receipts"].is_null());
     source.store.write(|db| {
-        db.execute("UPDATE project_memory SET text='未核对的内容'", [])?;
+        db.execute("UPDATE goal_memory SET text='未核对的内容'", [])?;
         Ok(())
     })?;
     assert!(freeze(&later).is_err());

@@ -17,7 +17,7 @@ mod study;
 struct Lab {
     _dir: TempDir,
     store: Store,
-    project: String,
+    goal: String,
 }
 
 impl Lab {
@@ -28,17 +28,17 @@ impl Lab {
         let mut lab = Lab {
             _dir: dir,
             store,
-            project: String::new(),
+            goal: String::new(),
         };
-        lab.project = lab.create_project()?;
+        lab.goal = lab.create_goal()?;
         Ok(lab)
     }
-    fn create_project(&self) -> Result<String> {
-        let job = self.send("", "核查项目事件")?;
+    fn create_goal(&self) -> Result<String> {
+        let job = self.send("", "核查目标事件")?;
         let result = self.call(
             &job,
-            "e0_project_create",
-            json!({"name":"校验项目","goal":"及时发现缺口"}),
+            "e0_goal_create",
+            json!({"name":"校验目标","goal":"及时发现缺口"}),
         )?;
         Ok(field(&result, "id").to_owned())
     }
@@ -50,9 +50,9 @@ impl Lab {
             Ok(t)
         })
     }
-    fn send(&self, project: &str, text: &str) -> Result<Value> {
+    fn send(&self, goal: &str, text: &str) -> Result<Value> {
         let job = self.store.write(|db| {
-            let entry = ingress::send(db, &json!({"project_id":project,"text":text}))?;
+            let entry = ingress::send(db, &json!({"goal_id":goal,"text":text}))?;
             let task = field(&entry, "task_id");
             ensemble::capture(db, &self.store.root, task)?;
             one(db, "SELECT id FROM jobs WHERE task_id=?", [task])
@@ -60,7 +60,7 @@ impl Lab {
         self.start(field(&job, "id"))
     }
     fn next(&self) -> Result<Value> {
-        self.send(&self.project, "核查本次数据")
+        self.send(&self.goal, "核查本次数据")
     }
     fn invoke(&self, job: &Value, call: &str, name: &str, args: Value) -> Result<Value> {
         self.store.write(|db| {
@@ -207,7 +207,7 @@ fn verifier_gets_only_its_requested_archive_read_only() -> Result<()> {
         let lab = Lab {
             _dir: dir,
             store,
-            project: String::new(),
+            goal: String::new(),
         };
         let source = lab.next()?;
         fs::write(
@@ -520,7 +520,7 @@ impl Lab {
         self.call(
             job,
             "e0_ability_share",
-            json!({"id":key,"enabled":enable,"reason":"其他项目也需复测"}),
+            json!({"id":key,"enabled":enable,"reason":"其他目标也需复测"}),
         )
     }
     fn approve(&self, entry: &Value) -> Result<Value> {
@@ -538,23 +538,23 @@ impl Lab {
 }
 
 #[test]
-fn a_shared_tool_counts_only_receipts_from_the_selected_project() -> Result<()> {
+fn a_shared_tool_counts_only_receipts_from_the_selected_goal() -> Result<()> {
     let lab = Lab::new()?;
-    let other = lab.create_project()?;
+    let other = lab.create_goal()?;
     let revision = lab.register()?;
     let key = field(&revision, "id");
     let owner = lab.next()?;
     lab.approve(&lab.share(&owner, key, true)?)?;
     let workspace = || lab.store.read(|db| view::read(db, &json!({})));
     assert!(
-        workspace()?["projects"]
+        workspace()?["goals"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|project| project["build"].is_null())
+            .all(|goal| goal["build"].is_null())
     );
-    for project in [&lab.project, &other] {
-        let job = lab.send(project, "核实调用")?;
+    for goal in [&lab.goal, &other] {
+        let job = lab.send(goal, "核实调用")?;
         lab.store.write(|db| {
             event(
                 db,
@@ -568,21 +568,20 @@ fn a_shared_tool_counts_only_receipts_from_the_selected_project() -> Result<()> 
         let picked = lab.call(
             &job,
             "e0_ability_use",
-            json!({"id":key,"args":["test.json"],"reason":"核对选定项目"}),
+            json!({"id":key,"args":["test.json"],"reason":"核对选定目标"}),
         )?;
         lab.emit(&job,json!({"type":"commandExecution","status":"completed","exitCode":0,"command":picked["command"]}))?;
     }
     assert!(
-        workspace()?["projects"]
+        workspace()?["goals"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|project| project["build"] == revision["version"])
+            .all(|goal| goal["build"] == revision["version"])
     );
-    for project in [json!(lab.project), json!(other), Value::Null] {
-        let expected = if project.is_null() { 2 } else { 1 };
-        let read =
-            |kind: &str| observer::query(&lab.store, &json!({"kind":kind,"project_id":project}));
+    for goal in [json!(lab.goal), json!(other), Value::Null] {
+        let expected = if goal.is_null() { 2 } else { 1 };
+        let read = |kind: &str| observer::query(&lab.store, &json!({"kind":kind,"goal_id":goal}));
         let history = read("abilities")?;
         let calls = history["abilities"][0]["events"]
             .as_array()
@@ -591,11 +590,7 @@ fn a_shared_tool_counts_only_receipts_from_the_selected_project() -> Result<()> 
             .filter(|e| e["kind"] == "call")
             .collect::<Vec<_>>();
         assert_eq!(calls.len(), expected);
-        assert!(
-            calls
-                .iter()
-                .all(|e| project.is_null() || e["project_id"] == project)
-        );
+        assert!(calls.iter().all(|e| goal.is_null() || e["goal_id"] == goal));
         let releases = read("versions")?;
         assert_eq!(releases["calls"][0]["count"], expected);
         assert_eq!(releases["calls"][0]["id"], key);
@@ -608,7 +603,7 @@ fn a_shared_tool_counts_only_receipts_from_the_selected_project() -> Result<()> 
 #[test]
 fn pending_approval_revocation_and_reconsideration_stay_with_one_revision() -> Result<()> {
     let lab = Lab::new()?;
-    let project = lab.create_project()?;
+    let goal = lab.create_goal()?;
     let revision = lab.register()?;
     let key = field(&revision, "id");
     let source = lab.next()?;
@@ -619,7 +614,7 @@ fn pending_approval_revocation_and_reconsideration_stay_with_one_revision() -> R
         assert!(lab.call(&source, "e0_human_request", fake).is_err());
     }
     let pending = lab.share(&source, key, true)?;
-    let hidden = lab.send(&project, "其他项目")?;
+    let hidden = lab.send(&goal, "其他目标")?;
     assert_eq!(lab.found(&hidden)?, json!([]));
     assert!(lab.paths(&hidden)?.is_empty());
     assert!(lab.share(&source, key, true).is_err());
@@ -643,7 +638,7 @@ fn pending_approval_revocation_and_reconsideration_stay_with_one_revision() -> R
     lab.approve(&request)?;
     // 审批后当前任务不会扩展已经固定的清单，下一项工作可用。
     assert!(lab.paths(&hidden)?.is_empty());
-    let released = lab.send(&project, "新工作")?;
+    let released = lab.send(&goal, "新工作")?;
     let visible = lab.found(&released)?;
     assert_eq!(visible[0]["id"], key);
     assert!(visible[0].get("origin_task").is_none());
@@ -699,7 +694,7 @@ fn pending_approval_revocation_and_reconsideration_stay_with_one_revision() -> R
     let mut next = lab.candidate(&lab.next()?, "第二版")?;
     next["family"] = revision["family"].clone();
     let updated = lab.call(&source, "e0_ability_register", next)?;
-    let other = lab.send(&project, "跨项目授权不随修订转移")?;
+    let other = lab.send(&goal, "跨目标授权不随修订转移")?;
     assert_eq!(lab.found(&other)?[0]["id"], key);
     assert_ne!(lab.found(&other)?[0]["id"], updated["id"]);
     assert_eq!(lab.found(&lab.next()?)?[0]["id"], updated["id"]);
@@ -723,8 +718,11 @@ fn new_tasks_adopt_restore_and_fall_back_without_changing_ongoing_work() -> Resu
     assert_eq!(observed["abilities"][1]["status"], "保留对照");
     let limited = lab.next()?;
     assert_eq!(lab.found(&limited)?[0]["id"], key);
-    lab.store.write(|db|{
-        db.execute("UPDATE projects SET grant_json=json_set(grant_json,'$.network',json('true')) WHERE id=?",[&lab.project])?;
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE goals SET grant_json=json_set(grant_json,'$.network',json('true')) WHERE id=?",
+            [&lab.goal],
+        )?;
         Ok(())
     })?;
     let online = lab.next()?;
@@ -779,7 +777,7 @@ fn unverifiable_cases_wrong_identity_and_replaced_bytes_never_count_as_verified_
     let lab = Lab::new()?;
     let spec = lab.candidate(&lab.next()?, "候选")?;
     let same = lab.next()?;
-    let elsewhere = lab.send(&lab.create_project()?, "其他项目")?;
+    let elsewhere = lab.send(&lab.create_goal()?, "其他目标")?;
     assert!(
         lab.call(&elsewhere, "e0_ability_register", spec.clone())
             .is_err()
@@ -851,7 +849,7 @@ fn source_restrictions_survive_registration_references_and_cross_group_calls() -
         let group = lab.call(
             &core,
             "e0_group_create",
-            json!({"name":name,"mission":"独立核查","work_scope":"本项目","reason":"在原范围复现"}),
+            json!({"name":name,"mission":"独立核查","work_scope":"本目标","reason":"在原范围复现"}),
         )?;
         let key = field(&group, "id");
         fs::create_dir_all(environment::work(&lab.store.root, key))?;

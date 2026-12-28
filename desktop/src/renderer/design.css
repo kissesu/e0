@@ -248,7 +248,7 @@ svg{display:block;flex:none}
 .au li small{margin-left:auto;font:500 11px var(--mono);color:var(--faint);white-space:nowrap;padding-top:2px}
 .au li.pend{color:var(--ink)}.au li.pend svg{color:var(--ink)}
 
-/* W1 · 项目入口 */
+/* W1 · 目标入口 */
 .w1{flex:1;overflow:hidden;background:var(--plane)}
 .w1-in{width:1180px;margin:0 auto;padding:24px 0 0}
 .w1-top{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:16px}

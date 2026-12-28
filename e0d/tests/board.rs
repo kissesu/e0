@@ -25,13 +25,13 @@ impl Lab {
             store,
             core: String::new(),
         };
-        lab.core = lab.project()?;
+        lab.core = lab.goal()?;
         Ok(lab)
     }
 
-    fn project(&self) -> Result<String> {
+    fn goal(&self) -> Result<String> {
         let job = self.store.write(|db| {
-            let sent = ingress::send(db, &json!({"text":"独立项目原始要求，不复制给新群"}))?;
+            let sent = ingress::send(db, &json!({"text":"独立目标原始要求，不复制给新群"}))?;
             let task = field(&sent, "task_id");
             ensemble::capture(db, &self.store.root, task)?;
             Ok(
@@ -43,7 +43,7 @@ impl Lab {
         self.start(&job)?;
         self.call(
             &job,
-            "e0_project_create",
+            "e0_goal_create",
             json!({"name":"跨群复现","goal":"核对独立证据"}),
         )?;
         Ok(job)
@@ -67,7 +67,7 @@ impl Lab {
             job,
             "e0_group_create",
             json!({"name":name,"mission":"完成独立复现",
-            "reason":"核查结果","work_scope":"当前项目","scope":scope}),
+            "reason":"核查结果","work_scope":"当前目标","scope":scope}),
         )?;
         let key = field(&group, "id");
         fs::create_dir_all(self.store.root.join("work").join(key))?;
@@ -102,7 +102,7 @@ impl Lab {
         let direct = self.call(
             &self.core,
             "e0_group_message",
-            json!({"group":group,"text":"核对项目"}),
+            json!({"group":group,"text":"核对目标"}),
         )?;
         let key = field(&direct, "target_job");
         self.start(key)?;
@@ -133,13 +133,13 @@ fn notice(post: &Value, group: &str) -> String {
 }
 
 #[test]
-fn direct_inbox_respects_project_and_original_correspondents() -> Result<()> {
+fn direct_inbox_respects_goal_and_original_correspondents() -> Result<()> {
     let lab = Lab::new()?;
     let first = lab.group("发起群")?;
     let second = lab.group("接收群")?;
     let third = lab.group("其他群")?;
-    let project = lab.project()?;
-    let different = lab.create(&project, "其他项目群", json!({}))?;
+    let goal = lab.goal()?;
+    let different = lab.create(&goal, "其他目标群", json!({}))?;
     let sender = lab.contact(&first)?;
     let outsider = lab.contact(&third)?;
     let args = json!({"group":second,"text":"优先核查误差区间"});
@@ -161,14 +161,14 @@ fn direct_inbox_respects_project_and_original_correspondents() -> Result<()> {
         lab.call(
             &sender,
             "e0_group_message",
-            json!({"group":different,"text":"不能跨项目"})
+            json!({"group":different,"text":"不能跨目标"})
         )
         .is_err()
     );
     let recipient = field(&msg, "target_job");
     let context = lab.start(recipient)?;
     assert!(context.contains("优先核查误差区间"));
-    assert!(!context.contains("独立项目原始要求"));
+    assert!(!context.contains("独立目标原始要求"));
     let read = json!({"kind":"message","id":msg["id"]});
     for job in [&sender[..], recipient] {
         let raw = lab.call(job, "e0_record_read", read.clone())?;
@@ -387,8 +387,8 @@ impl Lab {
 
     fn change_goal(&self, public: &str) -> Result<Value> {
         self.store.write(|db|{
-            let project:String=db.query_row("SELECT project_id FROM tasks WHERE id=?",[public],|r|r.get(0))?;
-            e0d::control::apply(db,&self.store.root,&json!({"id":project,"action":"goal","text":"重新评估材料","rev":1}))?;
+            let goal:String=db.query_row("SELECT goal_id FROM tasks WHERE id=?",[public],|r|r.get(0))?;
+            e0d::control::apply(db,&self.store.root,&json!({"id":goal,"action":"goal","text":"重新评估材料","rev":1}))?;
             one(db,"SELECT b.*,t.rev task_rev,t.goal_rev,(SELECT count(*) FROM jobs WHERE task_id=t.id) AS jobs FROM board_public b
                 JOIN tasks t ON t.id=b.public_task WHERE b.public_task=?",[public])
         })
@@ -507,7 +507,7 @@ fn startup_expires_only_outdated_claims_once_and_keeps_read_receipts() -> Result
     // 旧库现场：公开任务的目标已更新，早先完成的接手记录仍标为有效。
     lab.store.write(|db| {
         db.execute(
-            "UPDATE projects SET goal_rev=2 WHERE id=(SELECT project_id FROM tasks WHERE id=?)",
+            "UPDATE goals SET goal_rev=2 WHERE id=(SELECT goal_id FROM tasks WHERE id=?)",
             [public],
         )?;
         db.execute("UPDATE tasks SET goal_rev=2 WHERE id=?", [public])?;
@@ -644,7 +644,7 @@ fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_eviden
         lab.call(
             &retry,
             "e0_memory_write",
-            json!({"topic":"旧的证据","scope":"本项目","text":"不再适用","verification":v["id"]})
+            json!({"topic":"旧的证据","scope":"本目标","text":"不再适用","verification":v["id"]})
         )
         .is_err()
     );
@@ -691,7 +691,7 @@ fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_eviden
 }
 
 #[test]
-fn verified_project_memory_keeps_conflicting_versions_and_read_boundaries() -> Result<()> {
+fn verified_goal_memory_keeps_conflicting_versions_and_read_boundaries() -> Result<()> {
     let lab = Lab::new()?;
     let a = lab.group("复核群")?;
     let b = lab.group("共享群")?;
@@ -1033,7 +1033,7 @@ fn releasing_claimant_reopens_registration_and_preserves_undecided_effect() -> R
         &lab.core,
         "e0_group_create",
         json!({"name":"临时协作群","mission":"复测一次",
-        "work_scope":"本项目","reason":"补充结果","temporary":true,"exit_when":"留存证据"}),
+        "work_scope":"本目标","reason":"补充结果","temporary":true,"exit_when":"留存证据"}),
     )?;
     let g = field(&group, "id");
     fs::create_dir_all(lab.store.root.join("work").join(g))?;
@@ -1161,17 +1161,15 @@ fn observation_uses_source_bodies_without_creating_reads_or_wakeups() -> Result<
         (SELECT count(*) FROM group_messages WHERE read_by<>'') inbox",[]))
     };
     let before = prior()?;
-    let projection = |args: &Value| e0d::observer::query(&lab.store, args);
-    let thread =
-        projection(&json!({"kind":"board","project_id":read["project_id"],"post_id":post["id"]}))?;
+    let goalion = |args: &Value| e0d::observer::query(&lab.store, args);
+    let thread = goalion(&json!({"kind":"board","goal_id":read["goal_id"],"post_id":post["id"]}))?;
     assert_eq!(thread["post"]["text"], body);
     assert_eq!(thread["post"]["status"], "已接手");
     assert_eq!(thread["replies"][0]["id"], answer["id"]);
     assert_eq!(thread["claims"][0]["task_id"], claim["task"]);
     assert_eq!(thread["reads"].as_array().unwrap().len(), 1);
-    let edge = projection(
-        &json!({"kind":"edge","project_id":read["project_id"],"source":"core","target":group}),
-    )?;
+    let edge =
+        goalion(&json!({"kind":"edge","goal_id":read["goal_id"],"source":"core","target":group}))?;
     assert_eq!(edge["total"], 3);
     let messages = edge["messages"].as_array().unwrap();
     assert!(
@@ -1216,7 +1214,7 @@ fn reconsider_restores_read_and_pending_direct_messages_without_double_receipt()
         lab.store.read(|db| {
             one(
                 db,
-                "SELECT j.task_id,m.project_id,m.read_by FROM group_messages m
+                "SELECT j.task_id,m.goal_id,m.read_by FROM group_messages m
         JOIN jobs j ON j.id=m.target_job WHERE m.id=?",
                 [field(msg, "id")],
             )
@@ -1231,7 +1229,7 @@ fn reconsider_restores_read_and_pending_direct_messages_without_double_receipt()
             e0d::control::apply(
                 db,
                 &lab.store.root,
-                &json!({"id":a["project_id"],"action":"goal",
+                &json!({"id":a["goal_id"],"action":"goal",
             "rev":rev,"text":format!("第{rev}次重判")}),
             )
         })?;
@@ -1501,7 +1499,7 @@ fn mixed_sources_constrain_references_messages_and_materials_after_handoff() -> 
         assert!(lab.call(&independent, "e0_memory_write", widened).is_err());
     }
     assert_eq!(outgoing, lab.count("group.message")?);
-    // 同群同项目的独立任务没有引用这一工作时，仍然可以正常交流。
+    // 同群同目标的独立任务没有引用这一工作时，仍然可以正常交流。
     lab.call(
         &independent,
         "e0_group_message",
@@ -1956,7 +1954,7 @@ fn reply_archive_is_rechecked_after_delivery_before_the_native_turn() -> Result<
 
 // 一条定向求助的回复可以来自独立任务。收件后依然不能把它转给未获准的群。
 #[test]
-fn reply_archive_cannot_expand_the_private_audience_or_cross_projects() -> Result<()> {
+fn reply_archive_cannot_expand_the_private_audience_or_cross_goals() -> Result<()> {
     let lab = Lab::new()?;
     let a = lab.group("受邀群")?;
     let b = lab.group("无关群")?;
@@ -1967,7 +1965,7 @@ fn reply_archive_cannot_expand_the_private_audience_or_cross_projects() -> Resul
     )?;
     let independent = lab.contact(&a)?;
     let outsider = lab.contact(&b)?;
-    let other_project = lab.project()?;
+    let other_goal = lab.goal()?;
     let key = lab.submit(&a, &independent)?;
     let answer = lab.call(
         &independent,
@@ -1976,7 +1974,7 @@ fn reply_archive_cannot_expand_the_private_audience_or_cross_projects() -> Resul
     )?;
     let delivery = notice(&answer, "core");
     lab.start(&delivery)?;
-    for actor in [&other_project, &outsider] {
+    for actor in [&other_goal, &outsider] {
         assert!(
             lab.call(actor, "e0_board_read", json!({"post":answer["id"]}))
                 .is_err()

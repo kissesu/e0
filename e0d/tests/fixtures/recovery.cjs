@@ -89,8 +89,8 @@ module.exports = {
     } else if (text === '已发出后失联' || text === '独立长任务' || text === '核对原件') {
       late = text === '核对原件'
       mark()
-    } else if (text === '开始项目') {
-      call('e0_project_create', {name:'核验工作',goal:'对照材料'}, () => complete('项目已建立'))
+    } else if (text === '开始目标') {
+      call('e0_goal_create', {name:'核验工作',goal:'对照材料'}, () => complete('目标已建立'))
     } else if (text === '检查者额度等待' || text === '产出者额度等待') {
       call('e0_plan_submit', {text}, () => waitForPeer(text === '产出者额度等待'))
     } else if (prompt.includes('额度等待')) {

@@ -16,10 +16,11 @@ pub fn init(db: &Connection, root: &Path) -> Result<()> {
     db.execute_batch(include_str!("ability.sql"))?;
     let workspace = root.join("work").join(CORE);
     std::fs::create_dir_all(&workspace)?;
-    let created=db.execute(
-        "INSERT OR IGNORE INTO groups(id,name,project_id,creator,status,mission,workspace,created_at)
+    let created = db.execute(
+        "INSERT OR IGNORE INTO groups(id,name,goal_id,creator,status,mission,workspace,created_at)
          VALUES('core','核心群','','human','active','直接与人类协作，组织和交付各项工作',?,?)",
-        params![workspace.to_string_lossy(),now()])?;
+        params![workspace.to_string_lossy(), now()],
+    )?;
     if created == 1 {
         event(
             db,

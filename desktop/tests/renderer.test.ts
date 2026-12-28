@@ -23,9 +23,9 @@ function initial(): View {
     target: ['co-1', 're-1', 'en-1'][i - 4],
   }))
   return {
-    dataset: 'isolated', cursor: 1, project_id: '', default_grant: grant, default_rev: 1,
+    dataset: 'isolated', cursor: 1, goal_id: '', default_grant: grant, default_rev: 1,
     members, model: { provider: 'codex', model: '', effort: 'low', rev: 2 },
-    projects: [], revisions: [], messages: [], follows: [], notices: [], tasks: [],
+    goals: [], revisions: [], messages: [], follows: [], notices: [], tasks: [],
     artifacts: [], decisions: [], follows_paused: false, handoffs: [], has_more: false,
   }
 }
@@ -61,18 +61,18 @@ async function start(t: TestContext, state = initial()) {
     if (blocked.has(method)) await blocked.get(method)
     switch (method) {
       case 'read': {
-        const args = value as { project_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string }
-        const project_id = args.project_id ?? ''
-        const target = args.message_id && state.messages.find(m => m.id === args.message_id && m.project_id === project_id)
+        const args = value as { goal_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string }
+        const goal_id = args.goal_id ?? ''
+        const target = args.message_id && state.messages.find(m => m.id === args.message_id && m.goal_id === goal_id)
         if (args.message_id && !target) throw new Error('找不到这条对话消息')
-        const filtered = state.messages.filter(m => (args.project_id === undefined || m.project_id === project_id)
+        const filtered = state.messages.filter(m => (args.goal_id === undefined || m.goal_id === goal_id)
           && (!args.before || m.seq < args.before)
           && (!target || m.seq <= target.seq)
           && (!args.query || m.text.toLowerCase().includes(args.query)))
         const messages = filtered.slice(-4)
         if (filtered.length > 4) messages[0] = { ...messages[0], previous_seq: filtered.at(-5)?.seq }
         const artifacts = state.artifacts.map(a => a.id === args.artifact_id ? a : { ...a, trace: undefined })
-        return { ...state, project_id, messages, artifacts, has_more: filtered.length > messages.length }
+        return { ...state, goal_id, messages, artifacts, has_more: filtered.length > messages.length }
       }
       case 'send': {
         const body = value as Send
@@ -81,13 +81,13 @@ async function start(t: TestContext, state = initial()) {
         const seq = ++state.cursor
         const task_id = 'job-' + seq
         const msg: Message = {
-          seq, id: 'msg-' + seq, text: body.text, author: 'human', created_at: at, project_id: body.project_id,
+          seq, id: 'msg-' + seq, text: body.text, author: 'human', created_at: at, goal_id: body.goal_id,
           reply_to: body.reply_to, reference: body.reference, references: body.references,
           task_id, media: staged.filter(f => body.media.includes(f.id)),
         }
         state.messages.push(msg)
         state.tasks.push({
-          id: task_id, project_id: body.project_id, message_id: msg.id, member_id: 'en-1', rev: 4,
+          id: task_id, goal_id: body.goal_id, message_id: msg.id, member_id: 'en-1', rev: 4,
           title: body.text, progress: '正在运行复测', status: '执行中', created_at: at, updated_at: at,
         })
         return { message_id: msg.id, task_id }
@@ -102,7 +102,7 @@ async function start(t: TestContext, state = initial()) {
       case 'control': {
         const body = value as Control
         calls.controls.push(body)
-        const p = state.projects.find(a => a.id === body.id)
+        const p = state.goals.find(a => a.id === body.id)
         if (p && body.action === 'pause') p.status = '人工暂停'
         if (p && body.action === 'resume') p.status = '推进中'
         if (p && body.action === 'goal') p.goal = body.text
@@ -185,8 +185,8 @@ test('空工作区与窄窗口沿用画板尺寸，未接入的模式不可见',
   assert.equal(await page.locator('.modes').textContent(), '工作观测')
   await page.getByText('暂无消息', { exact: true }).waitFor()
   assert.equal(await page.locator('.msg').count(), 0)
-  await button(page, '全部项目').click()
-  await page.getByText('暂无项目').waitFor()
+  await button(page, '全部目标').click()
+  await page.getByText('暂无目标').waitFor()
   assert.equal(await page.locator('.w1-in').evaluate(n => n.clientWidth), 1180)
   await button(page, '工作').click()
   await page.setViewportSize({ width: 720, height: 540 })
@@ -218,7 +218,7 @@ test('消息重试沿用请求号，引用原任务、流式显示与定向停�
   assert.match(await entry.innerText(), /工程师 · en-1 接手/)
   assert.match(await entry.innerText(), /正在运行复测/)
   const previous = log.length
-  await event({ seq: 3, kind: 'delta', task_id: 'job-2', member_id: 'en-1', project_id: '', data: { delta: '已检查第一项' } })
+  await event({ seq: 3, kind: 'delta', task_id: 'job-2', member_id: 'en-1', goal_id: '', data: { delta: '已检查第一项' } })
   await page.getByText('已检查第一项').waitFor()
   assert.equal(log.length, previous)
   await button(entry, '回复').click()
@@ -296,7 +296,7 @@ test('附件上传期间切页后继续编辑并回复，移除时收到观测�
   const discard = hold('discard')
   await button(page,'移除 资料.png').click()
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav', {
-    detail: { project_id:'', draft:'观测补充', references:['新增引用'] },
+    detail: { goal_id:'', draft:'观测补充', references:['新增引用'] },
   })))
   await page.locator('.quote-bar').getByText('新增引用').waitFor()
   discard()
@@ -319,7 +319,7 @@ test('发送等待收件时切页，新的讨论输入和引用不能被旧回�
   await button(page, '发送').click()
   await button(page, '跟进').click()
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav', {
-    detail: { project_id:'', draft:'第二条', references:['第二条引用'] },
+    detail: { goal_id:'', draft:'第二条', references:['第二条引用'] },
   })))
   await page.locator('.quote-bar').getByText('第二条引用').waitFor()
   assert.equal(await button(page,'发送').isDisabled(),true)
@@ -342,7 +342,7 @@ test('发送失败时保留原文和附件，等待期间追加的讨论与引�
   const { page, calls, hold } = await start(t)
   const composer = page.getByLabel('和核心团队沟通')
   const discuss = (draft: string, references: string[]) => page.evaluate(detail =>
-    window.dispatchEvent(new CustomEvent('nav', { detail })), { project_id: '', draft, references })
+    window.dispatchEvent(new CustomEvent('nav', { detail })), { goal_id: '', draft, references })
   await discuss('原始问题', ['旧引用'])
   await page.locator('.quote-bar').getByText('旧引用').waitFor()
   await page.locator('input[type=file]').setInputFiles({ name: '原件.png', mimeType: 'image/png', buffer: Buffer.alloc(22) })
@@ -364,48 +364,48 @@ test('发送失败时保留原文和附件，等待期间追加的讨论与引�
   assert.notEqual(calls.sends[1].request_id, calls.sends[0].request_id)
 })
 
-function projectData() {
+function goalData() {
   const view = initial()
-  const project_id = 'project-a'
-  view.projects.push({
-    id: project_id, name: '本机验证', status: '推进中', goal: '运行校验', grant,
+  const goal_id = 'goal-a'
+  view.goals.push({
+    id: goal_id, name: '本机验证', status: '推进中', goal: '运行校验', grant,
     rev: 5, goal_rev: 2, origin_id: 'first', origin: '检查这份材料', created_at: at, updated_at: at,
     group_count: 1, member_count: 7,
   })
   view.messages.push(
-    { id: 'first', seq: 1, author: 'human', text: '检查这份材料', created_at: at, project_id: '' },
-    { id: 'ask', seq: 2, author: 'core', text: '请选择输入', created_at: at, project_id, member_id: 're-1' },
-    { id: 'decide', seq: 3, author: 'core', text: '变更', created_at: at, project_id, member_id: 'co-1' },
+    { id: 'first', seq: 1, author: 'human', text: '检查这份材料', created_at: at, goal_id: '' },
+    { id: 'ask', seq: 2, author: 'core', text: '请选择输入', created_at: at, goal_id, member_id: 're-1' },
+    { id: 'decide', seq: 3, author: 'core', text: '变更', created_at: at, goal_id, member_id: 'co-1' },
   )
   view.decisions.push(
-    { id: 'card-a', message_id: 'ask', kind: 'question', project_id, rev: 1, status: '待人类决定',
+    { id: 'card-a', message_id: 'ask', kind: 'question', goal_id, rev: 1, status: '待人类决定',
       title: '检查哪一个？', text: '请选择输入', created_at: at, options: ['初稿', '定稿'] },
-    { id: 'card-b', message_id: 'decide', kind: 'proposal', project_id, rev: 3, status: '待人类决定',
+    { id: 'card-b', message_id: 'decide', kind: 'proposal', goal_id, rev: 3, status: '待人类决定',
       title: '扩大范围', text: '变更', created_at: at, grant: { ...grant, network: true },
       changes: [{ label: '联网', before: '不允许', after: '允许' }] },
   )
-  view.revisions.push({ project_id, text: '先核对定稿', created_at: at, rev: 1, kind: 'understanding' })
+  view.revisions.push({ goal_id, text: '先核对定稿', created_at: at, rev: 1, kind: 'understanding' })
   view.artifacts.push({
-    id: 'result-a', project_id, task_id: 'job', name: '检测结果', status: '形成候选',
+    id: 'result-a', goal_id, task_id: 'job', name: '检测结果', status: '形成候选',
     created_at: at, evidence: '可重跑', file: true,
   })
-  view.notices.push({ project_id, message_id: 'decide', text: '待处理事项', created_at: at, kind: 'decision' })
+  view.notices.push({ goal_id, message_id: 'decide', text: '待处理事项', created_at: at, kind: 'decision' })
   view.cursor = 3
   return view
 }
 
-test('项目入口关联当前工作，授权和目标编辑指向正确版本，暂停按 F2 保留原因', async t => {
-  const { page, calls } = await start(t, projectData())
-  await button(page, '全部项目').click()
+test('目标入口关联当前工作，授权和目标编辑指向正确版本，暂停按 F2 保留原因', async t => {
+  const { page, calls } = await start(t, goalData())
+  await button(page, '全部目标').click()
   await button(page, '正在做的事').click()
-  await button(page, '关联项目或任务').click()
+  await button(page, '关联目标或任务').click()
   await page.getByRole('dialog').getByText('本机验证').click()
   await page.getByLabel('开始一件事').fill('补充检查')
   await button(page, '交给核心团队').click()
   await page.locator('.msg-t').getByText('补充检查').or(page.locator('.msg-t').filter({ hasText: '补充检查' })).first().waitFor()
   assert.equal(calls.sends.at(-1)?.intent, 'work')
-  assert.equal(calls.sends.at(-1)?.project_id, 'project-a')
-  assert.equal(calls.sends.at(-1)?.reference, 'project-a')
+  assert.equal(calls.sends.at(-1)?.goal_id, 'goal-a')
+  assert.equal(calls.sends.at(-1)?.reference, 'goal-a')
   await button(page.locator('.sb'), '目标与授权').click()
   await page.getByText('先核对定稿', { exact: true }).waitFor()
   await button(page, '修改').click()
@@ -422,25 +422,25 @@ test('项目入口关联当前工作，授权和目标编辑指向正确版本�
   assert.equal(change.action, 'grant')
   assert.equal(change.rev, 5)
   assert.deepEqual(change.grant, { network: true, roots: ['/tmp/只读验证'], overage: false })
-  await button(page, '暂停项目').click()
+  await button(page, '暂停目标').click()
   const dialog = page.getByRole('dialog')
   assert.equal((await dialog.boundingBox())?.width, 640)
   assert.equal((await dialog.locator('textarea').boundingBox())?.height, 45)
   assert.equal(await dialog.locator('.f2-ef li').count(), 3)
   await dialog.locator('textarea').fill('稍后继续')
-  await button(dialog, '暂停项目').click()
-  await button(page, '恢复项目').waitFor()
+  await button(dialog, '暂停目标').click()
+  await button(page, '恢复目标').waitFor()
   assert.equal(calls.controls[2].action, 'pause')
   assert.equal(calls.controls[2].reason, '稍后继续')
-  await button(page, '恢复项目').click()
-  await button(page, '暂停项目').waitFor()
+  await button(page, '恢复目标').click()
+  await button(page, '暂停目标').waitFor()
   assert.equal(calls.controls[3].action, 'resume')
   await page.getByText('检查这份材料').click()
   await page.locator('#msg-first').waitFor()
 })
 
 test('通知定位原消息，提议只在沟通中决定，回答是普通回复，成果打开只使用记录号', async t => {
-  const { page, calls } = await start(t, projectData())
+  const { page, calls } = await start(t, goalData())
   await button(page, '通知').click()
   await page.getByText('待处理事项').click()
   await page.locator('.msg.located .dc').waitFor()
@@ -644,10 +644,10 @@ test('编辑时收到其他窗口的模型变更，保留打开时的修订号�
 
 test('成果按版本读取纠正、修复与原例回归证据，保留旧判断并可回到原消息', async t => {
   const data = initial()
-  data.messages.push({ id: 'human', seq: 1, author: 'human', project_id: '', text: '请核对', created_at: at })
-  data.tasks.push({ id: 'task', message_id: 'human', project_id: '', member_id: 'co-1',
+  data.messages.push({ id: 'human', seq: 1, author: 'human', goal_id: '', text: '请核对', created_at: at })
+  data.tasks.push({ id: 'task', message_id: 'human', goal_id: '', member_id: 'co-1',
     status: '已完成', created_at: at, updated_at: at, title: '核对', rev: 3 })
-  const common = { project_id: '', task_id: 'task', member_id: 'en-1', file: true }
+  const common = { goal_id: '', task_id: 'task', member_id: 'en-1', file: true }
   data.artifacts = [
     { ...common, id: 'r1', name: '原成果', status: '需要修正', created_at: at,
       trace: [{ id: 'v1', member_id: 've-1', kind: 'verification.submitted', created_at: at,
@@ -655,7 +655,7 @@ test('成果按版本读取纠正、修复与原例回归证据，保留旧判�
     { ...common, id: 'r2', name: '修复成果', status: '已验证', created_at: at + 99, supersedes: 'r1',
       trace: [
         { id: 'c1', member_id: 'ch-3', kind: 'result.correction', created_at: at + 1, category: 'team_error',
-          text: '遗漏空值处理', trigger: 'human', trigger_project_id: '', corrects: 'v1' },
+          text: '遗漏空值处理', trigger: 'human', trigger_goal_id: '', corrects: 'v1' },
         { id: 'r', member_id: 'en-1', kind: 'repair.submitted', created_at: at + 2, cause_type: 'implementation',
           diagnosis: '提前退出', failure_case: '空值', regression_case: '非空值', correction: 'c1' },
         { id: 'v2', member_id: 've-1', kind: 'verification.submitted', created_at: at + 3,
@@ -693,9 +693,9 @@ test('成果按版本读取纠正、修复与原例回归证据，保留旧判�
 test('跟进总开关与单项撤销分开，普通对话持续可用', async t => {
   const data = initial()
   data.follows = [
-    { id: 'a', project_id: '', kind: 'watch', text: '关注文件', status: '有效', rev: 5 },
-    { id: 'b', project_id: '', kind: 'reminder', text: '到点提醒', status: '有效', rev: 1, due_at: at },
-    { id: 'c', project_id: '', kind: 'preference', text: '按要求组织', status: '有效', rev: 2 },
+    { id: 'a', goal_id: '', kind: 'watch', text: '关注文件', status: '有效', rev: 5 },
+    { id: 'b', goal_id: '', kind: 'reminder', text: '到点提醒', status: '有效', rev: 1, due_at: at },
+    { id: 'c', goal_id: '', kind: 'preference', text: '按要求组织', status: '有效', rev: 2 },
   ]
   const { page, calls } = await start(t, data)
   await button(page, '跟进').click()
@@ -717,7 +717,7 @@ test('跟进总开关与单项撤销分开，普通对话持续可用', async t 
 test('跨页历史搜索与订阅重读不重复消息，富文本输入不执行', async t => {
   const data = initial()
   data.messages = Array.from({ length: 8 }, (_, i) => ({
-    id: 'm' + i, project_id: '', created_at: at, seq: i + 1, author: 'core', member_id: 'en-1',
+    id: 'm' + i, goal_id: '', created_at: at, seq: i + 1, author: 'core', member_id: 'en-1',
     text: i === 0 ? '<img src=x onerror=alert(1)>' : '测试输入 ' + i,
   }))
   data.cursor = 8
@@ -732,20 +732,20 @@ test('跨页历史搜索与订阅重读不重复消息，富文本输入不执�
   await page.getByLabel('搜索内容').fill('测试输入 2')
   await page.getByRole('dialog').getByText('测试输入 2').click()
   await page.locator('#msg-m2.located').waitFor()
-  data.messages.push({ id: 'new', created_at: at, project_id: '', seq: 9, author: 'host', text: '本机提醒' })
+  data.messages.push({ id: 'new', created_at: at, goal_id: '', seq: 9, author: 'host', text: '本机提醒' })
   data.cursor++
   for (let i = 0; i < 3; i++) await event({ seq: 9, kind: 'message', data: {} })
   await page.locator('#msg-new').waitFor()
   assert.equal(await page.locator('.msg').count(), 9)
 })
 
-test('建项后保留总对话中的起点、提议和答复，授权与交付仍在项目中', async t => {
-  const data = projectData()
-  const p = data.projects[0]
-  for (const message of data.messages) message.project_id = ''
+test('建立目标后保留总对话中的起点、提议和答复，授权与交付仍在目标中', async t => {
+  const data = goalData()
+  const p = data.goals[0]
+  for (const message of data.messages) message.goal_id = ''
   for (const decision of data.decisions) decision.conversation_id = ''
-  data.notices[0].project_id = ''
-  data.tasks.push({ id: 'job', project_id: p.id, conversation_id: '', message_id: 'first',
+  data.notices[0].goal_id = ''
+  data.tasks.push({ id: 'job', goal_id: p.id, conversation_id: '', message_id: 'first',
     member_id: 'en-1', status: '执行中', progress: '执行中', title: '校对',
     rev: 1, created_at: at, updated_at: at })
   data.messages[0].task_id = 'job'
@@ -768,9 +768,9 @@ test('建项后保留总对话中的起点、提议和答复，授权与交付�
   await button(page, '定稿').click()
   await button(page.locator('.ask'), '回复').click()
   await page.locator('.msg-t').filter({ hasText: '定稿' }).waitFor()
-  assert.equal(calls.sends[0].project_id, '')
+  assert.equal(calls.sends[0].goal_id, '')
   assert.equal(calls.sends[0].reply_to, 'ask')
-  await button(page, '全部项目').click()
+  await button(page, '全部目标').click()
   await page.locator('.dcard').filter({ hasText: '扩大范围' }).getByRole('button').click()
   await page.locator('#msg-decide.located').waitFor()
   await button(page, '在目标与授权中查看').click()
@@ -780,7 +780,7 @@ test('建项后保留总对话中的起点、提议和答复，授权与交付�
   await button(page, '发送').click()
   await page.locator('.msg-t').filter({ hasText: '核对原件' }).waitFor()
   const followup = calls.sends[1]
-  assert.equal(followup.project_id, p.id)
+  assert.equal(followup.goal_id, p.id)
   assert.equal(followup.task_id, 'job')
   assert.equal(followup.reference, 'first')
   assert.equal(followup.reply_to, undefined)
@@ -789,7 +789,7 @@ test('建项后保留总对话中的起点、提议和答复，授权与交付�
 test('远程搜索、旧消息定位和断开后的补读都保留分页边界', async t => {
   const data = initial()
   const message = (n: number): Message => ({
-    seq: n * 3 + 1, id: 'row-' + n, project_id: '', text: '原始材料 ' + n, created_at: at, author: 'human',
+    seq: n * 3 + 1, id: 'row-' + n, goal_id: '', text: '原始材料 ' + n, created_at: at, author: 'human',
   })
   data.messages = Array.from({ length: 12 }, (_, i) => message(i))
   const { page, event } = await start(t, data)
@@ -826,8 +826,8 @@ test('成员答复排版保留原话，代码、HTML 和远程资源都按文字
     '<script>alert(1)</script>', '![图片](https://example.invalid/x.png)', '[查看](javascript:alert(1))',
   ].join('\n')
   data.messages.push(
-    { id: 'human', seq: 1, project_id: '', text: '**按原话展示**', author: 'human', created_at: at },
-    { id: 'answer', seq: 2, project_id: '', text: body, author: 'core', member_id: 'en-1', created_at: at },
+    { id: 'human', seq: 1, goal_id: '', text: '**按原话展示**', author: 'human', created_at: at },
+    { id: 'answer', seq: 2, goal_id: '', text: body, author: 'core', member_id: 'en-1', created_at: at },
   )
   const { page } = await start(t, data)
   const answer = page.locator('#msg-answer .msg-t')
@@ -843,10 +843,10 @@ test('成员答复排版保留原话，代码、HTML 和远程资源都按文字
 
 test('答复表格保留列对齐与转义竖线，窄窗口仅表格内部滚动', async t => {
   const data = initial()
-  data.messages.push({ id: 'table', seq: 1, project_id: '', author: 'core', member_id: 'en-1', created_at: at,
+  data.messages.push({ id: 'table', seq: 1, goal_id: '', author: 'core', member_id: 'en-1', created_at: at,
     text: ['核对结果', '| 条件 | 预期 | 实测 | 范围 | 次数 | 处理 |', '| :--- | :---: | ---: | --- | --- | --- |',
       '| **空值** | a\\|b | `ok` | 本地 | 2 | <img src=x onerror=alert(1)> |',
-      '表后文字', '', '项目 | 数量', '--- | ---:', '甲 | 1', '', '```', '| 示例 |', '| --- |', '```'].join('\n') })
+      '表后文字', '', '目标 | 数量', '--- | ---:', '甲 | 1', '', '```', '| 示例 |', '| --- |', '```'].join('\n') })
   const { page } = await start(t, data)
   await page.setViewportSize({ width: 720, height: 540 })
   const answer = page.locator('#msg-table .msg-t')
@@ -863,15 +863,15 @@ test('答复表格保留列对齐与转义竖线，窄窗口仅表格内部滚�
   assert.match(await answer.locator('pre').innerText(), /\| --- \|/)
 })
 
-test('完整项目号、长名称和构建哈希不挤压左栏和进展列', async t => {
-  const data = projectData()
-  const p = data.projects[0]
-  p.id = 'PRJ-0123456789abcdef'
+test('完整目标号、长名称和构建哈希不挤压左栏和进展列', async t => {
+  const data = goalData()
+  const p = data.goals[0]
+  p.id = 'GOAL-0123456789abcdef'
   p.build = 'b'.repeat(64)
   p.name = '核对输入'.repeat(28)
   p.progress = '保留每条消息的顺序和出处'.repeat(35)
   const { page } = await start(t, data)
-  await button(page, '全部项目').click()
+  await button(page, '全部目标').click()
   const header = await page.locator('.prj-t th').evaluateAll(rows => rows.map(e => Math.round(e.getBoundingClientRect().x)))
   assert.ok(Math.abs(header[3] - 741) <= 2)
   assert.ok(Math.abs(header[4] - 1109) <= 2)
@@ -889,24 +889,24 @@ test('完整项目号、长名称和构建哈希不挤压左栏和进展列', as
 })
 
 test('起点用原消息时间，未变更的授权逐项保留提议和总对话来源', async t => {
-  const data = projectData()
-  const project = data.projects[0]
-  const project_id = project.id
+  const data = goalData()
+  const goal = data.goals[0]
+  const goal_id = goal.id
   const received = new Date(2026, 7, 2, 8, 45).getTime()
-  project.origin_at = received
+  goal.origin_at = received
   data.messages[0].created_at = received
-  data.messages[2].project_id = ''
+  data.messages[2].goal_id = ''
   data.decisions[1].conversation_id = ''
   data.decisions[1].status = '已批准'
-  project.grant = { ...grant, network: true, roots: ['/tmp/资料'] }
+  goal.grant = { ...grant, network: true, roots: ['/tmp/资料'] }
   data.revisions.push(
-    { kind: 'grant', project_id, message_id: 'first', conversation_id: '', rev: 1, created_at: at, text: '', grant },
-    { kind: 'grant', project_id, message_id: 'decide', conversation_id: '', rev: 2,
+    { kind: 'grant', goal_id, message_id: 'first', conversation_id: '', rev: 1, created_at: at, text: '', grant },
+    { kind: 'grant', goal_id, message_id: 'decide', conversation_id: '', rev: 2,
       created_at: at + 1000, text: '', grant: { ...grant, network: true } },
-    { kind: 'grant', project_id, rev: 3, created_at: at + 2000, text: '', grant: project.grant },
+    { kind: 'grant', goal_id, rev: 3, created_at: at + 2000, text: '', grant: goal.grant },
   )
   const { page } = await start(t, data)
-  await button(page, '全部项目').click()
+  await button(page, '全部目标').click()
   await page.locator('.pn').click()
   await button(page.locator('.sb'), '目标与授权').click()
   assert.match(await page.locator('.gl-o small').innerText(), /08-02 08:45/)
@@ -922,7 +922,7 @@ test('起点用原消息时间，未变更的授权逐项保留提议和总对�
 
 test('观测讨论转到工作区保留已有草稿与引用，兼容旧版单条引用', async t => {
   const state = initial()
-  const original = { seq: 1, id: 'old', text: '旧记录', author: 'human' as const, created_at: at, project_id: '' }
+  const original = { seq: 1, id: 'old', text: '旧记录', author: 'human' as const, created_at: at, goal_id: '' }
   state.messages = [
     { ...original, reference: 'previous' },
     { ...original, id: 'new', seq: 2, reference: 'secondary', references: ['first','second'] },
@@ -934,7 +934,7 @@ test('观测讨论转到工作区保留已有草稿与引用，兼容旧版单�
   await button(page,'观测').click()
   assert.ok(log.some(c => c.method === 'openMonitor'))
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav', {
-    detail: { project_id: '', draft: '继续核对', references: ['task','action'] },
+    detail: { goal_id: '', draft: '继续核对', references: ['task','action'] },
   })))
   await page.locator('.quote-bar .id').nth(1).waitFor()
   assert.equal(await composer.inputValue(), '此前草稿\n继续核对')
@@ -945,10 +945,10 @@ test('观测讨论转到工作区保留已有草稿与引用，兼容旧版单�
   assert.equal(calls.sends[0].task_id, undefined)
 })
 
-test('F1 按项目打开 W2，追加引用只列所属项目，原总对话中的跨项目单引用和附件仍可发送', async t => {
-  const data = projectData()
-  data.projects.push({ ...data.projects[0], id:'project-b', name:'另一份核对' })
-  data.artifacts.push({ ...data.artifacts[0], id:'result-b', project_id:'project-b', name:'其他项目的成果' })
+test('F1 按目标打开 W2，追加引用只列所属目标，原总对话中的跨目标单引用和附件仍可发送', async t => {
+  const data = goalData()
+  data.goals.push({ ...data.goals[0], id:'goal-b', name:'另一份核对' })
+  data.artifacts.push({ ...data.artifacts[0], id:'result-b', goal_id:'goal-b', name:'其他目标的成果' })
   const { page, calls } = await start(t,data)
   const composer = page.getByLabel('和核心团队沟通')
   await composer.fill('总对话中的草稿')
@@ -957,41 +957,41 @@ test('F1 按项目打开 W2，追加引用只列所属项目，原总对话中�
   await button(page,'引用对象').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('另一份核对',{exact:true}).click()
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav',{ detail:{ project_id:'project-a' } })))
-  await page.locator('.cv-who').getByText(/project-a/).waitFor()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav',{ detail:{ goal_id:'goal-a' } })))
+  await page.locator('.cv-who').getByText(/goal-a/).waitFor()
   await button(page,'引用对象').click()
   await dialog.getByText('检查哪一个？',{exact:true}).click()
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('nav',{ detail:{
-    project_id:'project-a', draft:'复核这项工作', references:['task-a','action-a'],
+    goal_id:'goal-a', draft:'复核这项工作', references:['task-a','action-a'],
   }})))
   await page.locator('.quote-bar').getByText('action-a').waitFor()
   assert.equal(await composer.inputValue(),'复核这项工作')
   await button(page,'引用对象').click()
   await dialog.getByText('检测结果',{exact:true}).waitFor()
-  assert.doesNotMatch(await dialog.innerText(),/另一份核对|其他项目的成果/)
+  assert.doesNotMatch(await dialog.innerText(),/另一份核对|其他目标的成果/)
   await dialog.getByText('检测结果',{exact:true}).click()
   await button(page,'发送').click()
   await page.locator('.accepted').waitFor()
-  assert.equal(calls.sends[0].project_id,'project-a')
+  assert.equal(calls.sends[0].goal_id,'goal-a')
   assert.deepEqual(calls.sends[0].references,['card-a','task-a','action-a','result-a'])
   assert.deepEqual(calls.sends[0].media,[])
   await button(page.locator('.sb'),'总对话').click()
-  await page.locator('.quote-bar').getByText('project-b').waitFor()
+  await page.locator('.quote-bar').getByText('goal-b').waitFor()
   assert.equal(await composer.inputValue(),'总对话中的草稿')
   await button(page,'发送').click()
-  await page.locator('.msg-ref').getByText('project-b').waitFor()
-  assert.equal(calls.sends[1].project_id,'')
-  assert.equal(calls.sends[1].reference,'project-b')
+  await page.locator('.msg-ref').getByText('goal-b').waitFor()
+  assert.equal(calls.sends[1].goal_id,'')
+  assert.equal(calls.sends[1].reference,'goal-b')
   assert.deepEqual(calls.sends[1].media,['attachment-0'])
 })
 
-test('F1 回到总对话保留草稿，普通跨项目引用不混入经过归属校验的引用列表', async t => {
-  const data = projectData()
-  data.artifacts.push({ ...data.artifacts[0], id:'general', project_id:'', name:'总对话的成果' })
+test('F1 回到总对话保留草稿，普通跨目标引用不混入经过归属校验的引用列表', async t => {
+  const data = goalData()
+  data.artifacts.push({ ...data.artifacts[0], id:'general', goal_id:'', name:'总对话的成果' })
   const { page, calls } = await start(t,data)
   const composer = page.getByLabel('和核心团队沟通')
   const discuss = (draft: string, references: string[]) => page.evaluate(detail =>
-    window.dispatchEvent(new CustomEvent('nav', { detail })), { project_id:'', draft, references })
+    window.dispatchEvent(new CustomEvent('nav', { detail })), { goal_id:'', draft, references })
   await composer.fill('原始草稿')
   await page.locator('input[type=file]').setInputFiles({ name:'原件.png', mimeType:'image/png', buffer:Buffer.alloc(36) })
   await button(page,'移除 原件.png').waitFor()
@@ -1000,7 +1000,7 @@ test('F1 回到总对话保留草稿，普通跨项目引用不混入经过归�
   await dialog.getByText('本机验证',{exact:true}).click()
   await discuss('只追加正文',[])
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.cmp-in')?.value.endsWith('只追加正文'))
-  assert.deepEqual(await page.locator('.quote-bar .id').allTextContents(),['project-a'])
+  assert.deepEqual(await page.locator('.quote-bar .id').allTextContents(),['goal-a'])
   await discuss('补充证据',['action'])
   await page.locator('.quote-bar').getByText('action').waitFor()
   assert.deepEqual(await page.locator('.quote-bar .id').allTextContents(),['action'])
@@ -1016,23 +1016,23 @@ test('F1 回到总对话保留草稿，普通跨项目引用不混入经过归�
   assert.deepEqual(calls.sends[0].media,['attachment-0'])
 })
 
-test('W1 从真实群数进入对应项目的观测窗口，不误进沟通', async t => {
-  const data = projectData()
-  data.projects[0].group_count = 3
-  data.projects[0].member_count = 12
+test('W1 从真实群数进入对应目标的观测窗口，不误进沟通', async t => {
+  const data = goalData()
+  data.goals[0].group_count = 3
+  data.goals[0].member_count = 12
   const { page, log } = await start(t, data)
-  await button(page, '全部项目').click()
+  await button(page, '全部目标').click()
   await button(page, '3 群 · 12 人').click()
   assert.ok(await page.locator('.w1').isVisible())
-  assert.deepEqual(log.find(c => c.method === 'openMonitor')?.args, { page: 'groups', project_id: 'project-a' })
+  assert.deepEqual(log.find(c => c.method === 'openMonitor')?.args, { page: 'groups', goal_id: 'goal-a' })
 })
 
-test('W1 默认与保留版本来自宿主，与项目上一次实际运行的版本分开', async t => {
-  const state = projectData()
+test('W1 默认与保留版本来自宿主，与目标上一次实际运行的版本分开', async t => {
+  const state = goalData()
   state.version = { current:'v1+'+'c'.repeat(64), retained:['v1+'+'a'.repeat(64),'v1+'+'b'.repeat(64)] }
-  state.projects[0].build = state.version.retained[0]
+  state.goals[0].build = state.version.retained[0]
   const { page, log, calls } = await start(t,state)
-  await button(page,'全部项目').click()
+  await button(page,'全部目标').click()
   assert.equal(await page.locator('.w1-top .ver b').getAttribute('title'), state.version.current)
   assert.equal(await page.locator('.w1-top .ver span[title]').getAttribute('title'), state.version.retained.join('、'))
   assert.equal(await page.locator('.prj-t td > .id').first().getAttribute('title'),state.version.retained[0])

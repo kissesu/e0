@@ -78,31 +78,31 @@ pub fn media(db: &Connection, key: &str) -> Result<Value> {
 
 pub fn new_task(
     db: &Connection,
-    project: &str,
+    goal: &str,
     origin: &str,
     source: &str,
     title: &str,
 ) -> Result<String> {
     let at = now();
     let key = id("T");
-    let goal_rev: i64 = if project.is_empty() {
+    let goal_rev: i64 = if goal.is_empty() {
         0
     } else {
         db.query_row(
-            "SELECT goal_rev FROM projects WHERE id=? AND state!='terminated'",
-            [project],
+            "SELECT goal_rev FROM goals WHERE id=? AND state!='terminated'",
+            [goal],
             |r| r.get(0),
         )
-        .context("项目已终止或不存在")?
+        .context("目标已终止或不存在")?
     };
     let title = title.chars().take(120).collect::<String>();
-    db.execute("INSERT INTO tasks(id,flow_id,project_id,group_id,member_id,source,title,goal_rev,created_at,updated_at,origin,snapshot)
-        VALUES(?,?,?,'core','co-1',?,?,?,?,?,?,?)",params![key,id("FL"),project,source,title,goal_rev,at,at,origin,key])?;
+    db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,goal_rev,created_at,updated_at,origin,snapshot)
+        VALUES(?,?,?,'core','co-1',?,?,?,?,?,?,?)",params![key,id("FL"),goal,source,title,goal_rev,at,at,origin,key])?;
     Ok(key)
 }
 
 pub fn send(db: &Connection, p: &Value) -> Result<Value> {
-    let project = field(p, "project_id");
+    let goal = field(p, "goal_id");
     let text = field(p, "text");
     let items = p["media"].as_array().cloned().unwrap_or_default();
     ensure!(
@@ -115,8 +115,8 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
     if !reply.is_empty() {
         ensure!(
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND project_id=? AND group_id='core')",
-                params![reply, project],
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND goal_id=? AND group_id='core')",
+                params![reply, goal],
                 |r| r.get::<_, bool>(0)
             )?,
             "找不到原消息"
@@ -146,15 +146,12 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
     if !task_ref.is_empty() {
         let t = one(
             db,
-            "SELECT state,project_id,origin FROM tasks WHERE id=? AND group_id='core'
+            "SELECT state,goal_id,origin FROM tasks WHERE id=? AND group_id='core'
                 AND public=0 AND origin NOT IN ('group','board')",
             [task_ref],
         )
         .context("只能接续核心群与人类的工作")?;
-        ensure!(
-            field(&t, "project_id") == project,
-            "任务和当前对话不属于同一项目"
-        );
+        ensure!(field(&t, "goal_id") == goal, "任务和当前对话不属于同一目标");
         // 引用关注时人类表达独立受理，不能把只读复核改派成普通工作。
         correcting = t["origin"] != "watch"
             && matches!(
@@ -174,13 +171,13 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
     let task = if correcting {
         task_ref.to_string()
     } else {
-        new_task(db, project, "human", &msg, &title)?
+        new_task(db, goal, "human", &msg, &title)?
     };
     let at = now();
     db.execute(
-        "INSERT INTO messages(id,at,project_id,task_id,role,text,kind,reply_to,reference,intent)
+        "INSERT INTO messages(id,at,goal_id,task_id,role,text,kind,reply_to,reference,intent)
         VALUES(?,?,?,?,'human',?,'human',?,?,?)",
-        params![msg, at, project, task, text, reply, reference, intent],
+        params![msg, at, goal, task, text, reply, reference, intent],
     )?;
     let references = crate::references::attach(db, &msg, p)?;
     let accepted = event(

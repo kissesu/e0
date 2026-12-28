@@ -51,7 +51,7 @@ impl Runtime {
         if self.stopping.load(Ordering::Acquire) || self.group_io.load(Ordering::Acquire) {
             return Ok(());
         }
-        let pending=self.store.read(|db|query(db,"SELECT l.*,g.project_id FROM group_lifecycle l
+        let pending=self.store.read(|db|query(db,"SELECT l.*,g.goal_id FROM group_lifecycle l
             JOIN groups g ON l.group_id=g.id WHERE l.stage IN ('preparing','releasing') AND g.status='paused'
               AND g.id<>'core' ORDER BY l.updated_at",[]))?;
         if pending.is_empty() {
@@ -123,8 +123,8 @@ impl Runtime {
                 one(
                     db,
                     "SELECT a.path,a.hash FROM artifacts a JOIN tasks t ON t.id=a.task_id
-                WHERE a.id=? AND t.group_id=? AND a.project_id=?",
-                    params![id, group, field(row, "project_id")],
+                WHERE a.id=? AND t.group_id=? AND a.goal_id=?",
+                    params![id, group, field(row, "goal_id")],
                 )
             })?;
             let source = Path::new(required(&data, "path")?);
@@ -214,7 +214,7 @@ impl Runtime {
                     dirs.push(path.clone());
                 }
             }
-            let plan = json!({"group_id":group,"project_id":row["project_id"],"directories":dirs,
+            let plan = json!({"group_id":group,"goal_id":row["goal_id"],"directories":dirs,
                 "bytes":total,"tools":tools,"steward":row["steward"],"members":members.len(),"tasks":tasks.len()});
             self.store
                 .write(|db| event(db, "group.cleanup_started", task, "host", plan.clone()))?;
@@ -257,8 +257,8 @@ pub(super) fn materials(
     task: &Value,
     readable: &mut Vec<PathBuf>,
 ) -> Result<Vec<Value>> {
-    let project = field(task, "project_id");
-    if project.is_empty() {
+    let goal = field(task, "goal_id");
+    if goal.is_empty() {
         return Ok(vec![]);
     }
     let group = field(task, "group_id");
@@ -267,41 +267,41 @@ pub(super) fn materials(
         let mut inputs=query(db,
             "WITH transferred AS (
                SELECT d.materials entries,d.id source FROM group_delegations d
-                 WHERE d.target_task=?1 AND d.to_group=?2 AND d.project_id=?3
+                 WHERE d.target_task=?1 AND d.to_group=?2 AND d.goal_id=?3
                    AND (d.returned_at IS NULL OR (d.mode IN ('transfer','split','merge') AND d.state='claimed'))
                UNION ALL
                SELECT d.artifacts,d.id FROM group_delegations d
-                 WHERE d.source_task=?1 AND d.from_group=?2 AND d.project_id=?3
+                 WHERE d.source_task=?1 AND d.from_group=?2 AND d.goal_id=?3
                    AND d.source_rev=?4 AND d.mode='delegate' AND d.returned_at IS NOT NULL AND d.state='done'
             )
             SELECT a.id,a.name,a.hash,a.path,a.status,d.source,json_extract(j.value,'$.hash') expected
              FROM transferred d,json_each(d.entries) j JOIN artifacts a ON a.id=json_extract(j.value,'$.id')
-             WHERE a.project_id=?3",
-             params![key_id,group,project,task["rev"].as_i64()])?;
-        // 解散时交付给创建群的原件，只挂到同一项目内实际收件人的回合。
+             WHERE a.goal_id=?3",
+             params![key_id,group,goal,task["rev"].as_i64()])?;
+        // 解散时交付给创建群的原件，只挂到同一目标内实际收件人的回合。
         inputs.extend(query(db,
             "SELECT a.id,a.name,a.hash,a.path,a.status,h.id source,json_extract(j.value,'$.hash') expected
              FROM handoffs h JOIN group_lifecycle l ON l.group_id=h.sender AND l.stage='released'
              JOIN json_each(l.retention) j JOIN artifacts a ON a.id=json_extract(j.value,'$.artifact')
              JOIN tasks t ON t.id=a.task_id AND t.group_id=l.group_id
-             WHERE h.kind='group_retention' AND l.steward=?1 AND h.project_id=?2 AND a.project_id=?2
+             WHERE h.kind='group_retention' AND l.steward=?1 AND h.goal_id=?2 AND a.goal_id=?2
                AND h.recipient=?3 AND h.read_by IN ('',?4)",
-            params![group,project,field(task,"worker"),field(task,"job_id")])?);
-        if !field(task,"post_id").is_empty() && ensemble::scope(db,project,group)?["board_read"]==true{
+            params![group,goal,field(task,"worker"),field(task,"job_id")])?);
+        if !field(task,"post_id").is_empty() && ensemble::scope(db,goal,group)?["board_read"]==true{
             inputs.extend(query(db,
                 "SELECT a.id,a.name,a.hash,a.path,a.status,p.id source,a.hash expected
                  FROM board_claims c JOIN board_public b ON b.public_task=c.public_task
                  JOIN board_posts p ON p.id=b.post_id JOIN json_each(p.refs) j
-                 JOIN artifacts a ON a.id=json_extract(j.value,'$.id') AND a.project_id=p.project_id
-                 WHERE c.active=1 AND c.task_id=?1 AND p.id=?2 AND c.group_id=?3 AND p.project_id=?4
+                 JOIN artifacts a ON a.id=json_extract(j.value,'$.id') AND a.goal_id=p.goal_id
+                 WHERE c.active=1 AND c.task_id=?1 AND p.id=?2 AND c.group_id=?3 AND p.goal_id=?4
                    AND json_extract(j.value,'$.kind')='artifact' AND (p.group_id=?3 OR
                    json_array_length(p.groups)=0 OR ?3 IN (SELECT value FROM json_each(p.groups)))",
-                params![key_id,field(task,"post_id"),group,project])?);
+                params![key_id,field(task,"post_id"),group,goal])?);
         }
         inputs.extend(ensemble::reply_materials(db,task)?);
         for record in &inputs {
             let origin=one(db,"SELECT t.id,t.group_id FROM artifacts a JOIN tasks t ON t.id=a.task_id
-                WHERE a.id=? AND t.project_id=?",params![field(record,"id"),project])?;
+                WHERE a.id=? AND t.goal_id=?",params![field(record,"id"),goal])?;
             ensemble::check_transfer(db,field(&origin,"id"),field(&origin,"group_id"),group)?;
         }
         Ok(inputs)

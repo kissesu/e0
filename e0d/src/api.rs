@@ -65,7 +65,7 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
         "monitor.annotate"=>return crate::observer::annotate(s,p),
         "view.read" if p["scope"]=="discussion"=>return s.read(|db|crate::references::discussion(db,p)),
         "view.read"=>return s.read(|db|crate::view::read(db,p)),
-        "notices.pending"=>return s.read(|db|Ok(json!(query(db,"SELECT o.message_id,m.project_id,m.text,o.kind FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.state='local' AND o.receiver='human' AND m.group_id='core' AND m.role IN ('host','core')
+        "notices.pending"=>return s.read(|db|Ok(json!(query(db,"SELECT o.message_id,m.goal_id,m.text,o.kind FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.state='local' AND o.receiver='human' AND m.group_id='core' AND m.role IN ('host','core')
             AND (o.kind IN ('reminder','failure') OR (o.kind='decision' AND EXISTS(SELECT 1 FROM decisions d
             WHERE d.message_id=m.id AND d.kind IN ('proposal','question') AND d.state='pending'))) ORDER BY o.rowid",[])?))),
         "events.subscribe"=>return rt.subscribe(p),

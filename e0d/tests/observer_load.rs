@@ -80,7 +80,7 @@ fn normalize(value: &mut Value, root: &str, ids: &mut BTreeMap<String, String>) 
 }
 fn business(s: &Store) -> Result<Value> {
     s.read(|db|{
-        let mut events=query(db,"SELECT seq,id,kind,project_id,flow_id,task_id,group_id,member_id,action_id,
+        let mut events=query(db,"SELECT seq,id,kind,goal_id,flow_id,task_id,group_id,member_id,action_id,
             attempt_id,cause,corrects,post_id,read_of,data FROM events ORDER BY seq",[])?;
         for row in &mut events {row["data"]=serde_json::from_str(required(row,"data")?)?;}
         let tools=query(db,"SELECT job_id,call_id,fingerprint,response FROM member_calls ORDER BY rowid",[])?;
@@ -106,7 +106,7 @@ fn measured<T>(
 }
 
 fn work(s: &Store, i: usize, times: &mut Vec<f64>) -> Result<u64> {
-    let input = json!({"request_id":format!("load-{i}"),"project_id":"","media":[],"text":format!("核对第 {i} 项记录")});
+    let input = json!({"request_id":format!("load-{i}"),"goal_id":"","media":[],"text":format!("核对第 {i} 项记录")});
     let inbox = measured(s, times, |db| {
         db::once(db, "message.send", &input, || ingress::send(db, &input))
     })?;
@@ -384,20 +384,20 @@ fn seed_network(s: &Store, n: usize) -> Result<Value> {
     };
     let start = Instant::now();
     let long = "测".repeat(length / 3);
-    let project = "P-load";
+    let goal = "P-load";
     let born = now();
     s.write(|db|{
-        db.execute("INSERT INTO projects(id,name,state,goal,grant_json,origin_id,created_at,updated_at)
-          VALUES(?1,'独立图形负载','active','测量观测开销',(SELECT default_grant FROM settings WHERE id=1),'initial',?2,?2)",params![project,born])?;
-        event(db,"project.created","","co-1",json!({"project_id":project,"name":"独立图形负载"}))?;
+        db.execute("INSERT INTO goals(id,name,state,goal,grant_json,origin_id,created_at,updated_at)
+          VALUES(?1,'独立图形负载','active','测量观测开销',(SELECT default_grant FROM settings WHERE id=1),'initial',?2,?2)",params![goal,born])?;
+        event(db,"goal.created","","co-1",json!({"goal_id":goal,"name":"独立图形负载"}))?;
         for i in 0..n{
             let g=group(i);
             if i>0{
                 let title=format!("测量群 {i}");
-                db.execute("INSERT INTO groups(id,name,project_id,creator,status,mission,workspace,created_at)
+                db.execute("INSERT INTO groups(id,name,goal_id,creator,status,mission,workspace,created_at)
                     VALUES(?,?,?,'co-1','active','测量网络','',?)",
-                    params![g,title,project,born])?;
-                event(db,"group.created","","co-1",json!({"group_id":g,"name":title,"creator":"core","project_id":project}))?;
+                    params![g,title,goal,born])?;
+                event(db,"group.created","","co-1",json!({"group_id":g,"name":title,"creator":"core","goal_id":goal}))?;
                 for (j,role) in ["co","re","en","ve","ch","ch","ch"].into_iter().enumerate(){
                     let checked=if j>=4{format!("{g}-{}",j-4)}else{String::new()};
                     let member=format!("{g}-{j}");
@@ -408,12 +408,12 @@ fn seed_network(s: &Store, n: usize) -> Result<Value> {
             let t=format!("work-{i}");
             let member=if i==0{"co-1".to_string()}else{format!("{g}-0")};
             let state=if i%5==4{"done"}else{"running"};
-            db.execute("INSERT INTO tasks(id,flow_id,project_id,group_id,member_id,source,title,state,goal_rev,created_at,updated_at,origin,snapshot,cleaned)
-              VALUES(?1,?1,?2,?3,?4,'initial','核对记录',?5,1,?6,?6,'team',?1,1)",params![t,project,g,member,state,born])?;
+            db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,state,goal_rev,created_at,updated_at,origin,snapshot,cleaned)
+              VALUES(?1,?1,?2,?3,?4,'initial','核对记录',?5,1,?6,?6,'team',?1,1)",params![t,goal,g,member,state,born])?;
             event(db,"task.created",&t,&member,json!({"title":"核对记录"}))?;
         }
-        db.execute("INSERT INTO messages(id,at,project_id,task_id,role,text,kind) VALUES('initial',?,?,'work-0','human','检查进度','human')",
-            params![born,project])?;
+        db.execute("INSERT INTO messages(id,at,goal_id,task_id,role,text,kind) VALUES('initial',?,?,'work-0','human','检查进度','human')",
+            params![born,goal])?;
         event(db,"message.received","work-0","human",json!({"message_id":"initial"}))?;
         Ok(())
     })?;
@@ -427,7 +427,7 @@ fn seed_network(s: &Store, n: usize) -> Result<Value> {
                         let body=if offset==1&&turn==0{long.as_str()}else{"收到记录"};
                         event(db,"group.message",&task,&sender,json!({
                             "from_group":group(i),"to_group":group((i+offset)%n),
-                            "project_id":project,"message_id":format!("m-{i}-{offset}-{turn}"),"text":body
+                            "goal_id":goal,"message_id":format!("m-{i}-{offset}-{turn}"),"text":body
                         }))?;
                     }
                 }

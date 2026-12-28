@@ -6,7 +6,7 @@ use super::*;
 const VISIBLE: &str = "
 WITH visible(kind,id,at,task_id,author,text,details) AS (
   SELECT 'message',m.id,m.at,m.task_id,m.member_id,m.text,
-         json_object('role',m.role,'reply_to',m.reply_to,'project_id',m.project_id,
+         json_object('role',m.role,'reply_to',m.reply_to,'goal_id',m.goal_id,
                      'card',json(m.card),'reference',m.reference,
                      'references',(SELECT json_group_array(l.object_id ORDER BY l.position) FROM message_links l WHERE l.message_id=m.id),
                      'decision',(SELECT json_object('id',d.id,'status',d.state,'answer',d.answer)
@@ -17,7 +17,7 @@ WITH visible(kind,id,at,task_id,author,text,details) AS (
       AND (?3='' OR ?3='message') AND (?4='' OR m.id=?4)
   UNION ALL
   SELECT 'message',m.id,m.created_at,m.task_id,m.member_id,m.text,
-         json_object('from_group',m.from_group,'to_group',m.to_group,'reply_to',m.reply_to,'project_id',m.project_id)
+         json_object('from_group',m.from_group,'to_group',m.to_group,'reply_to',m.reply_to,'goal_id',m.goal_id)
   FROM group_messages m WHERE m.kind='direct' AND (m.member_id=?2 OR EXISTS(
      SELECT 1 FROM jobs j WHERE j.id=m.read_by AND j.member_id=?2))
      AND (?3='' OR ?3='message') AND (?4='' OR m.id=?4)
@@ -27,7 +27,7 @@ WITH visible(kind,id,at,task_id,author,text,details) AS (
   -- 跨群委派入队不等于收件。目标回合核对当前权限并登记读取后才可从历史检索。
   FROM handoffs h WHERE (h.sender=?2 OR (h.recipient=?2 AND (h.kind<>'request' OR h.read_by<>'')))
       AND (?3='' OR ?3='handoff') AND (?4='' OR h.id=?4)
-      AND (h.kind<>'group_retention' OR (h.project_id=?5 AND EXISTS(
+      AND (h.kind<>'group_retention' OR (h.goal_id=?5 AND EXISTS(
           SELECT 1 FROM group_lifecycle l WHERE l.group_id=h.sender AND l.steward=?1 AND l.stage='released')))
   UNION ALL
   SELECT 'receipt',e.id,e.at,e.task_id,e.member_id,json_extract(e.data,'$.item'),
@@ -58,7 +58,7 @@ pub(super) fn search(db: &Connection, a: &Actor, args: &Value) -> Result<Value> 
             a.member,
             field(args, "kind"),
             "",
-            a.project,
+            a.goal,
             field(args, "query"),
             offset
         ],
@@ -78,7 +78,7 @@ pub(super) fn read(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
     let mut record = one(
         db,
         &format!("{VISIBLE} SELECT * FROM visible"),
-        params![a.group, a.member, kind, key, a.project],
+        params![a.group, a.member, kind, key, a.goal],
     )
     .context("记录不存在或超出当前成员的读取范围")?;
     record["details"] = parsed(field(&record, "details"));

@@ -79,7 +79,7 @@
 
 /* 群节点的大小和位置与实际组织、在岗人数和选中状态同步。 */
 .team-count:hover { color: var(--blue); text-decoration: underline; }
-.group-project { max-width: 340px; }
+.group-goal { max-width: 340px; }
 .net { touch-action: none; cursor: grab; min-height: 0; }
 .net:active { cursor: grabbing; }
 .net canvas, .group-world, .group-line svg { position: absolute; inset: 0; }
@@ -181,7 +181,7 @@
 .post-detail .drw-f button { justify-content: center; }
 @media(max-width: 1250px) {
   .drw { width: 340px; }
-  .group-project { max-width: 200px; }
+  .group-goal { max-width: 200px; }
   .board-stages, .board-posts { padding-inline: 16px; }
 }
 @media(max-width: 1100px) {
@@ -194,7 +194,7 @@
   .o2 { min-height: 600px; position: relative; }
   .board { min-height: 398px; }
   .o2 .drw { max-height: calc(100vh - 128px); }
-  .group-project, .group-project + .sep { display: none; }
+  .group-goal, .group-goal + .sep { display: none; }
   .ol-h small { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .ol-h b { flex: none; }
   .net .nlg { min-height: 0; padding: 8px; font-size: 10.5px; gap: 4px; }

@@ -53,18 +53,18 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   assert(await background(),'测试窗口应在后台显示')
   const base=await page.evaluate(async()=>({
     props:Object.keys(window.e0),api:typeof (window as unknown as {require:unknown}).require,
-    view:await window.e0.read({project_id:''})
+    view:await window.e0.read({goal_id:''})
   }))
   assert.equal(base.api,'undefined')
   assert(!base.props.some(x=>['invoke','request','shutdown','token'].includes(x)))
   assert.equal(base.view.members.length,7)
   assert.equal(base.view.messages.length,0)
-  assert.equal(base.view.projects.length,0)
+  assert.equal(base.view.goals.length,0)
   assert.deepEqual(base.view.default_grant,{network:false,roots:[],overage:false})
   const identity=JSON.parse(await readFile(join(root,'instance.json'),'utf8'))
   async function until(check:(view:Awaited<ReturnType<WorkspaceAPI['read']>>)=>boolean) {
     for (let n=0;n<100;n++){
-      const snapshot=await page.evaluate(()=>window.e0.read({project_id:''}))
+      const snapshot=await page.evaluate(()=>window.e0.read({goal_id:''}))
       if(check(snapshot))return
       await sleep(80)
     }
@@ -76,7 +76,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   }
   await post('交接')
   await page.getByText('研究者独立答复',{exact:true}).first().waitFor()
-  const row=await page.evaluate(()=>window.e0.read({project_id:''}))
+  const row=await page.evaluate(()=>window.e0.read({goal_id:''}))
   assert.equal(row.messages.at(-1)?.member_id,'re-1')
   assert.equal(row.messages.at(-1)?.reply_to,row.messages[0].id)
   const newPage=client.waitForEvent('window')
@@ -84,7 +84,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   const other=await newPage
   await other.waitForSelector('.app')
   assert(await background(),'新开测试窗口不抢焦点')
-  assert.equal((await other.evaluate(()=>window.e0.read({project_id:''}))).dataset,row.dataset)
+  assert.equal((await other.evaluate(()=>window.e0.read({goal_id:''}))).dataset,row.dataset)
   const edited=await page.evaluate(async()=>{
     const a=await window.e0.config('en-1')
     return window.e0.saveConfig({member_id:'en-1',text:a.text+'\n先记录回执。',rev:a.rev})
@@ -99,12 +99,12 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
     await sleep(30)
   }
   await assert.rejects(service.request('media.read',{id:unused.id}))
-  const before=await page.evaluate(()=>window.e0.read({project_id:''}))
+  const before=await page.evaluate(()=>window.e0.read({goal_id:''}))
   await page.locator('input[type=file]').setInputFiles({name:'一张图.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')})
   await page.locator('.cmp .btn.pri:enabled').click()
   await until(v=>v.messages.length>=before.messages.length+2)
   const attachment=await page.evaluate(async()=>{
-    const list=await window.e0.read({project_id:''})
+    const list=await window.e0.read({goal_id:''})
     const media=list.messages.flatMap(m=>m.media??[]).at(-1)!
     const file=await window.e0.media(media.id)
     return {id:media.id,status:media.status,b64:btoa(String.fromCharCode(...new Uint8Array(file.bytes)))}
@@ -116,7 +116,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   } as unknown as Parameters<WorkspaceAPI['control']>[0]).then(()=>false,()=>true))
   assert(rejected)
   await post('长期工作')
-  await until(v=>v.projects.length===1)
+  await until(v=>v.goals.length===1)
   const model=await page.evaluate(()=>window.e0.models('codex'))
   assert.equal(model.models[0].efforts.length,7)
   assert(!JSON.stringify(model).includes('identity'))
@@ -128,7 +128,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   client=await launch()
   const reopened=await client.firstWindow()
   await reopened.waitForSelector('.app')
-  const last=await reopened.evaluate(()=>window.e0.read({project_id:''}))
+  const last=await reopened.evaluate(()=>window.e0.read({goal_id:''}))
   assert.equal(last.dataset,base.view.dataset)
   assert.equal(last.messages.filter(m=>m.text==='重新打开窗口').length,1)
   assert.equal(last.notices.at(-1)?.kind,'reminder')
@@ -152,7 +152,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
     await sleep(100)
     const current=await readFile(join(root,'instance.json'),'utf8').then(JSON.parse,()=>undefined)
     if(!current||current.instance===identity.instance)continue
-    const data=await reopened.evaluate(()=>window.e0.read({project_id:''})).catch(()=>null)
+    const data=await reopened.evaluate(()=>window.e0.read({goal_id:''})).catch(()=>null)
     if(!data)continue
     assert.equal(data.dataset,base.view.dataset)
     assert.equal(data.messages.filter(m=>m.text==='重新打开窗口').length,1)

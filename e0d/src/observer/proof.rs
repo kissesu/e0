@@ -13,7 +13,7 @@ fn recompute(row: &rusqlite::Row<'_>) -> Result<String> {
     for key in [
         "id",
         "kind",
-        "project_id",
+        "goal_id",
         "flow_id",
         "task_id",
         "group_id",
@@ -30,7 +30,14 @@ fn recompute(row: &rusqlite::Row<'_>) -> Result<String> {
         record[key] = row.get::<_, String>(key)?.into();
     }
     record["data"] = serde_json::from_str(&row.get::<_, String>("data")?)?;
-    Ok(sha(serde_json::to_vec(&record)?))
+    let digest = sha(serde_json::to_vec(&record)?);
+    if digest != row.get::<_, String>("hash")? {
+        // 老事件的签名原文使用原字段名，绝不修改存量事件。
+        let id = record.as_object_mut().unwrap().remove("goal_id").unwrap();
+        record["project_id"] = id;
+        return Ok(sha(serde_json::to_vec(&record)?));
+    }
+    Ok(digest)
 }
 
 pub(super) fn verify(db: &Connection, input: &Value) -> Result<Value> {

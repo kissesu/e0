@@ -19,7 +19,7 @@ fn setup() -> Result<(tempfile::TempDir, Store)> {
     Ok((tmp, store))
 }
 fn send_text(s: &Store, text: &str) -> Result<Value> {
-    let p = json!({"request_id":id("req"),"text":text,"media":[],"project_id":""});
+    let p = json!({"request_id":id("req"),"text":text,"media":[],"goal_id":""});
     s.write(|db| once(db, "message.send", &p, || ingress::send(db, &p)))
 }
 #[test]
@@ -58,7 +58,7 @@ fn handshake_and_single_writer() -> Result<()> {
 fn atomic_inbox_media_and_log() -> Result<()> {
     let (_tmp, s) = setup()?;
     let a=s.write(|db|ingress::stage(db,&json!({"type":"image/png","name":"图.png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})))?;
-    let p = json!({"request_id":"a","media":[a["id"]],"text":"消息","project_id":""});
+    let p = json!({"request_id":"a","media":[a["id"]],"text":"消息","goal_id":""});
     let bad = json!({"request_id":"a","media":[a["id"],a["id"]]});
     assert!(
         s.write(|db| once(db, "message.send", &bad, || ingress::send(db, &bad)))
@@ -102,7 +102,7 @@ fn control_versions_and_downstream() -> Result<()> {
     let first = send_text(&s, "长期工作")?;
     let t = field(&first, "task_id");
     s.write(|db| {
-        let key = control::create_project(db, t, "co-1", "项目", "目标一")?;
+        let key = control::create_goal(db, t, "co-1", "目标", "目标一")?;
         control::understand(db, t, "co-1", "第一版理解")?;
         let sub = child(db, t, "core", "re-1", "找依据")?;
         let grand = child(db, &sub, "core", "en-1", "实现")?;
@@ -266,17 +266,17 @@ fn pause_preserves_pending_proposals_until_goal_or_grant_changes() -> Result<()>
     let r = send_text(&s, "长期工作")?;
     let task = field(&r, "task_id");
     s.write(|db|{
-        let project=control::create_project(db,task,"co-1","项目","目标")?;
+        let goal=control::create_goal(db,task,"co-1","目标","目标")?;
         let change=|p|control::apply(db,&s.root,&p);
         let propose=||control::propose(db,task,"co-1",json!({"kind":"proposal","title":"核对网页","text":"同意联网","grant":{"roots":[],"network":true,"overage":false}}));
         let first=propose()?;
         let other=propose()?;
-        change(json!({"id":project,"action":"pause","rev":1}))?;
+        change(json!({"id":goal,"action":"pause","rev":1}))?;
         change(json!({"id":first,"action":"approve","rev":1}))?;
-        assert_eq!(control::grants(db,&project)?["network"],true);
-        assert_eq!(one(db,"SELECT state FROM projects WHERE id=?",[&project])?["state"],"paused");
+        assert_eq!(control::grants(db,&goal)?["network"],true);
+        assert_eq!(one(db,"SELECT state FROM goals WHERE id=?",[&goal])?["state"],"paused");
         let last=propose()?;
-        change(json!({"id":project,"action":"resume","rev":3}))?;
+        change(json!({"id":goal,"action":"resume","rev":3}))?;
         assert!(change(json!({"id":other,"action":"approve","rev":1})).is_err());
         change(json!({"id":last,"action":"approve","rev":1}))?;
         Ok(())

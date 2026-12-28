@@ -6,7 +6,7 @@ pub(super) fn item(db: &Connection, key: &str) -> Result<Value> {
         db,
         "SELECT a.*,v.path,v.status,v.member_id author
         FROM abilities a JOIN artifacts v ON v.id=a.artifact AND v.task_id=a.origin_task
-        AND v.hash=a.hash AND v.project_id=a.project_id WHERE a.id=?",
+        AND v.hash=a.hash AND v.goal_id=a.goal_id WHERE a.id=?",
         [key],
     )
     .context("能力不可用")?;
@@ -16,7 +16,7 @@ pub(super) fn item(db: &Connection, key: &str) -> Result<Value> {
 
 pub(super) fn owner(db: &Connection, a: &Actor, row: &Value) -> Result<()> {
     ensure!(
-        row["project_id"] == a.project && (row["group_id"] == a.group || a.group == CORE),
+        row["goal_id"] == a.goal && (row["group_id"] == a.group || a.group == CORE),
         "本群无权变更该能力"
     );
     for key in ["origin_task", "task_id"] {
@@ -26,14 +26,16 @@ pub(super) fn owner(db: &Connection, a: &Actor, row: &Value) -> Result<()> {
 }
 
 fn unrestricted(db: &Connection, row: &Value) -> Result<bool> {
-    let project = field(row, "project_id");
-    Ok(row["visibility"] == "project"
-        && !board::source_restricted(db, field(row, "origin_task"), project)?
-        && !board::source_restricted(db, field(row, "task_id"), project)?)
+    let goal = field(row, "goal_id");
+    Ok(
+        (row["visibility"] == "goal" || row["visibility"] == "project")
+            && !board::source_restricted(db, field(row, "origin_task"), goal)?
+            && !board::source_restricted(db, field(row, "task_id"), goal)?,
+    )
 }
 
-pub(super) fn available(db: &Connection, row: &Value, project: &str, group: &str) -> Result<()> {
-    if row["project_id"] == project {
+pub(super) fn available(db: &Connection, row: &Value, goal: &str, group: &str) -> Result<()> {
+    if row["goal_id"] == goal {
         for key in ["origin_task", "task_id"] {
             board::check_transfer(db, field(row, key), field(row, "group_id"), group)?;
         }
@@ -45,12 +47,12 @@ pub(super) fn available(db: &Connection, row: &Value, project: &str, group: &str
                     [field(row, "id")],
                     |r| r.get::<_, bool>(0)
                 )?,
-            "本项目未获准使用该能力修订"
+            "本目标未获准使用该能力修订"
         );
     }
     if row["details"]["network"] == true {
         ensure!(
-            organization::effective_grant(db, project, group)?["network"] == true,
+            organization::effective_grant(db, goal, group)?["network"] == true,
             "当前授权不含所需的联网能力"
         );
     }
@@ -61,7 +63,7 @@ pub(super) fn load(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result
     ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM ability_bindings WHERE task_id=? AND ability_id=? AND ability_id<>'')",
         params![a.task,key],|r|r.get::<_,bool>(0))?,"本项工作未绑定这份能力修订");
     let row = item(db, key)?;
-    available(db, &row, &a.project, &a.group)?;
+    available(db, &row, &a.goal, &a.group)?;
     ensure!(row["status"] == "已验证", "这份修订的证据已失效");
     proof::stable(root, &row)?;
     Ok(row)
@@ -112,12 +114,8 @@ pub fn bind_abilities(db: &Connection, task: &str) -> Result<()> {
     let root = Path::new(db.path().context("没有数据目录")?)
         .parent()
         .context("未找到能力目录")?;
-    let current = one(
-        db,
-        "SELECT project_id,group_id FROM tasks WHERE id=?",
-        [task],
-    )?;
-    let project = field(&current, "project_id");
+    let current = one(db, "SELECT goal_id,group_id FROM tasks WHERE id=?", [task])?;
+    let goal = field(&current, "goal_id");
     let group = field(&current, "group_id");
     let mut loaded = vec![];
     for default in defaults {
@@ -152,7 +150,7 @@ pub fn bind_abilities(db: &Connection, task: &str) -> Result<()> {
                 break;
             }
             let checked = item(db, &key).and_then(|row| {
-                available(db, &row, project, group)?;
+                available(db, &row, goal, group)?;
                 ensure!(row["status"] == "已验证", "修订已有未解决的反例或证据不足");
                 proof::stable(root, &row)
             });
@@ -201,7 +199,7 @@ pub(super) fn share(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Re
             !matches!(field(&prior, "state"), "approved" | "pending"),
             "这份修订已经公开或仍待决定"
         );
-        ensure!(unrestricted(db, &item)?, "受限来源不得跨项目公开");
+        ensure!(unrestricted(db, &item)?, "受限来源不得跨目标公开");
         ensure!(item["status"] == "已验证", "只能公开仍有独立证据的修订");
         let file = proof::stable(root, &item)?;
         let name = field(&item, "name");
@@ -213,11 +211,11 @@ pub(super) fn share(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Re
         } else {
             "不要求联网"
         };
-        let request = json!({"kind":"proposal","title":format!("跨项目公开「{name}」第 {rev} 版"),
-            "text":format!("允许其他项目只读使用「{name}」第 {rev} 版。原始对话和其他材料保留在本项目。"),
+        let request = json!({"kind":"proposal","title":format!("跨目标公开「{name}」第 {rev} 版"),
+            "text":format!("允许其他目标只读使用「{name}」第 {rev} 版。原始对话和其他材料保留在本目标。"),
             "basis":args["reason"],"share_ability":{"id":key,"hash":item["hash"]},
-            "changes":[{"label":"公开范围","before":"当前项目","after":"其他项目可使用这一修订"},
-            {"label":"工具文件","before":"仅本项目可读","after":file.file_name().and_then(|s|s.to_str()).context("缺少文件名")?},
+            "changes":[{"label":"公开范围","before":"当前目标","after":"其他目标可使用这一修订"},
+            {"label":"工具文件","before":"仅本目标可读","after":file.file_name().and_then(|s|s.to_str()).context("缺少文件名")?},
             {"label":"运行条件","before":"","after":format!("{} · {} · {network}",field(spec,"runner"),field(spec,"requirements"))},
             {"label":"输入和输出","before":"","after":format!("{} → {}",field(spec,"input"),field(spec,"output"))},
             {"label":"适用范围","before":"","after":spec["scope"]},
@@ -257,15 +255,15 @@ pub(super) fn share(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Re
     if !enabled && prior["state"] == "approved" {
         // 旧回合可能已把原件挂入沙箱。提交新范围和使这些回合失效在同一事务完成。
         let tasks=query(db,"SELECT DISTINCT t.id FROM ability_bindings b JOIN tasks t ON t.id=b.task_id
-            JOIN jobs j ON j.task_id=t.id LEFT JOIN projects p ON p.id=t.project_id
-            WHERE b.ability_id=? AND t.project_id<>? AND j.rev=t.rev AND j.kind<>'watch'
+            JOIN jobs j ON j.task_id=t.id LEFT JOIN goals p ON p.id=t.goal_id
+            WHERE b.ability_id=? AND t.goal_id<>? AND j.rev=t.rev AND j.kind<>'watch'
               AND j.state IN ('claimed','running') AND NOT (j.kind='human' AND coalesce(p.state,'')='paused')",
-            params![key,a.project])?;
+            params![key,a.goal])?;
         for task in tasks {
             crate::control::invalidate_by(
                 db,
                 field(&task, "id"),
-                "跨项目共享已撤销，不再读取或调用该修订。",
+                "跨目标共享已撤销，不再读取或调用该修订。",
                 "",
                 &a.member,
             )?;

@@ -104,7 +104,7 @@ impl Home {
             lock,
         };
         this.clear()?;
-        // 不复制凭据，不迁移用户在其他项目建立的信任记录。
+        // 不复制凭据，不迁移用户在其他目标建立的信任记录。
         for name in TOOLS.iter().copied().chain(["config.toml", "auth.json"]) {
             if isolated && name != "auth.json" {
                 // 试验的账号与工作上下文分开。个人指令、钩子、外部插件可能读取其他组及判据。

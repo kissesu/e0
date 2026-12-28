@@ -8,20 +8,20 @@ const INDEX:&str="
 CREATE TABLE IF NOT EXISTS state(dataset TEXT PRIMARY KEY,cursor INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS timeline(
  seq INTEGER PRIMARY KEY,id TEXT NOT NULL UNIQUE,at INTEGER NOT NULL,kind TEXT NOT NULL,
- project_id TEXT NOT NULL,flow_id TEXT NOT NULL,task_id TEXT NOT NULL,group_id TEXT NOT NULL,member_id TEXT NOT NULL,
+ goal_id TEXT NOT NULL,flow_id TEXT NOT NULL,task_id TEXT NOT NULL,group_id TEXT NOT NULL,member_id TEXT NOT NULL,
  action_id TEXT NOT NULL,attempt_id TEXT NOT NULL,category TEXT,phase TEXT,message_id TEXT,
  sender TEXT,recipient TEXT
 );
 CREATE INDEX IF NOT EXISTS by_flow ON timeline(flow_id,seq) WHERE flow_id<>'';
 CREATE INDEX IF NOT EXISTS by_task ON timeline(task_id,seq) WHERE task_id<>'';
 CREATE INDEX IF NOT EXISTS by_group ON timeline(group_id,seq);
-CREATE INDEX IF NOT EXISTS by_project ON timeline(project_id,seq);
+CREATE INDEX IF NOT EXISTS by_goal ON timeline(goal_id,seq);
 CREATE INDEX IF NOT EXISTS by_action ON timeline(action_id,attempt_id,seq) WHERE action_id<>'';
 CREATE INDEX IF NOT EXISTS by_category ON timeline(category,seq) WHERE category IS NOT NULL;
 CREATE INDEX IF NOT EXISTS by_time ON timeline(at);
 CREATE INDEX IF NOT EXISTS by_usage_time ON timeline(at,seq) WHERE kind IN ('identity','limits','usage');
-CREATE TABLE IF NOT EXISTS links(project_id TEXT,source TEXT,target TEXT,count INTEGER,last_seq INTEGER,
-    PRIMARY KEY(project_id,source,target)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS links(goal_id TEXT,source TEXT,target TEXT,count INTEGER,last_seq INTEGER,
+    PRIMARY KEY(goal_id,source,target)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS gaps(from_seq INTEGER,to_seq INTEGER,from_at INTEGER,to_at INTEGER,
     recovered INTEGER NOT NULL DEFAULT 0,unknown INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(from_seq,to_seq,unknown));
@@ -67,6 +67,10 @@ fn index_file(path: &Path) -> rusqlite::Result<Connection> {
     db.execute_batch(
         "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
     )?;
+    if db.table_exists(None, "timeline")? && db.prepare("SELECT goal_id FROM timeline").is_err() {
+        // 只重建可派生的索引，保留独立归档和人工标注。
+        db.execute_batch("BEGIN IMMEDIATE; DROP TABLE IF EXISTS timeline; DROP TABLE IF EXISTS links; DROP TABLE IF EXISTS state; DROP TABLE IF EXISTS gaps; COMMIT;")?;
+    }
     db.execute_batch(INDEX)?;
     Ok(db)
 }
@@ -161,11 +165,11 @@ fn archived_on_disk(db: &Connection) -> Result<bool> {
 
 fn copy_batch(db: &Connection, after: i64, end: i64) -> Result<()> {
     let count=db.execute("INSERT INTO timeline
-      SELECT seq,id,at,kind,project_id,flow_id,task_id,group_id,member_id,action_id,attempt_id,
+      SELECT seq,id,at,CASE WHEN kind LIKE 'project.%' THEN 'goal.'||substr(kind,9) ELSE kind END,goal_id,flow_id,task_id,group_id,member_id,action_id,attempt_id,
         CASE
           WHEN kind IN ('member.added','member.state','group.created','group.prepared','group.released','group.retained','group.delivered','group.closing',
           'group.releasing','group.io_failed','group.merged','group.handoff','group.reorganized','task.delegated','task.accepted','task.handoff','task.transferred','task.returned') THEN '组织'
-          WHEN kind IN ('task.created','plan.submitted','project.created','project.understood','decision.requested','decision.resolved','human.requested','task.reopened') OR kind LIKE 'project.%' THEN '计划'
+          WHEN kind IN ('task.created','plan.submitted','goal.created','goal.understood','decision.requested','decision.resolved','human.requested','task.reopened') OR kind LIKE 'goal.%' OR kind LIKE 'project.%' THEN '计划'
           WHEN kind LIKE 'capability.%' THEN '能力'
           WHEN kind IN ('result.correction','repair.submitted','correction.propagated','correction.verified','basis.invalidated','verification.unavailable')
             OR (kind='verification.submitted' AND json_extract(data,'$.verdict')<>'supported') THEN '纠错'
@@ -192,15 +196,15 @@ fn copy_batch(db: &Connection, after: i64, end: i64) -> Result<()> {
             missing(db, cursor + 1, end)?;
         }
         // 重建索引时，已缺失正文的旧记录只能沿当时留存的对象标识显示为未知。
-        db.execute("INSERT OR IGNORE INTO timeline(seq,id,at,kind,project_id,flow_id,task_id,group_id,member_id,action_id,attempt_id)
+        db.execute("INSERT OR IGNORE INTO timeline(seq,id,at,kind,goal_id,flow_id,task_id,group_id,member_id,action_id,attempt_id)
           SELECT p.seq,p.id,json_extract(objects,'$[0]'),json_extract(objects,'$[1]'),json_extract(objects,'$[2]'),
            json_extract(objects,'$[3]'),json_extract(objects,'$[4]'),json_extract(objects,'$[5]'),
            json_extract(objects,'$[6]'),json_extract(objects,'$[7]'),json_extract(objects,'$[8]')
           FROM archive.proofs p JOIN archive.refs r ON p.seq=r.seq WHERE p.seq>? AND p.seq<=?",params![after,end])?;
     }
-    db.execute("INSERT INTO links SELECT project_id,min(sender,recipient),max(sender,recipient),count(*),max(seq)
+    db.execute("INSERT INTO links SELECT goal_id,min(sender,recipient),max(sender,recipient),count(*),max(seq)
         FROM timeline WHERE seq>? AND seq<=? AND sender<>'' AND recipient<>'' AND sender<>recipient
-        GROUP BY 1,2,3 ON CONFLICT(project_id,source,target) DO UPDATE SET count=count+excluded.count,last_seq=excluded.last_seq",
+        GROUP BY 1,2,3 ON CONFLICT(goal_id,source,target) DO UPDATE SET count=count+excluded.count,last_seq=excluded.last_seq",
         params![after,end])?;
     // 若索引损坏，重建时禁止用现有正文覆盖旧批次的独立摘要。
     let archived: i64 = db.query_row(
@@ -212,7 +216,7 @@ fn copy_batch(db: &Connection, after: i64, end: i64) -> Result<()> {
     if start <= end && archived_on_disk(db)? {
         let n=db.execute("INSERT INTO archive.proofs SELECT seq,id,hash,?1 FROM host.events WHERE seq BETWEEN ?1 AND ?2 ORDER BY seq",
           params![start,end])?;
-        db.execute("INSERT INTO archive.refs SELECT seq,json_array(at,kind,project_id,flow_id,task_id,group_id,member_id,action_id,attempt_id)
+        db.execute("INSERT INTO archive.refs SELECT seq,json_array(at,kind,goal_id,flow_id,task_id,group_id,member_id,action_id,attempt_id)
            FROM timeline WHERE seq BETWEEN ? AND ?",params![start,end])?;
         let digest = proof::digest(db, start, end)?;
         db.execute(

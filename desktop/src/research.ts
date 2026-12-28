@@ -36,7 +36,7 @@ export class Research {
     }
     bind(this,'query',p=>service.request('view.read',{scope:'research',study_id:navigation(p).study_id}))
     bind(this,'openMonitor',monitor)
-    bind(this,'toCore',p=>locate({project_id:text(p.project_id),
+    bind(this,'toCore',p=>locate({goal_id:text(p.goal_id),
       message_id:p.message_id===undefined ? undefined : text(p.message_id)}))
   }
 

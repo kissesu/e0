@@ -145,7 +145,8 @@ fn crash_restarts_the_owned_worker_but_shutdown_and_a_second_guard_do_not() -> R
     );
     ensure!(f.command("guard").status()?.success(), "第二个守护不能抢占");
     assert_eq!(f.identity()?, info);
-    let request = json!({"request_id":id("request"),"text":"1 小时后提醒我核对交接","project_id":"","media":[]});
+    let request =
+        json!({"request_id":id("request"),"text":"1 小时后提醒我核对交接","goal_id":"","media":[]});
     let reply = f.call("message.send", request.clone())?;
     let db = Connection::open(f.root.join("e0.sqlite"))?;
     until(|| {
@@ -222,7 +223,7 @@ fn trial_never_dispatches_an_already_queued_message_or_touches_the_account() -> 
         ensemble::init(db, &f.root)?;
         ingress::send(
             db,
-            &json!({"request_id":"trial","project_id":"","text":"试运行不应发送此消息","media":[]}),
+            &json!({"request_id":"trial","goal_id":"","text":"试运行不应发送此消息","media":[]}),
         )?;
         Ok(())
     })?;

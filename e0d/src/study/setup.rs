@@ -48,20 +48,20 @@ fn roster(db: &Connection, root: &Path, configs: &[Value]) -> Result<()> {
 }
 
 fn install(db: &Connection, root: &Path, frozen: &Value, disabled: &str) -> Result<Vec<Value>> {
-    let project = field(frozen, "project_id");
+    let goal = field(frozen, "goal_id");
     let now = now();
-    if !project.is_empty() {
+    if !goal.is_empty() {
         db.execute(
-            "INSERT INTO projects(id,name,goal,grant_json,origin_id,created_at,updated_at)
+            "INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at)
             SELECT ?,'独立任务','',default_grant,'',?,? FROM settings",
-            params![project, now, now],
+            params![goal, now, now],
         )?;
     }
     // 本地装载本身是一项宿主操作，外键只指向这次装载。没有收件、派发或模型回合。
     let task = id("LOAD");
-    db.execute("INSERT INTO tasks(id,flow_id,project_id,group_id,member_id,source,title,state,created_at,
+    db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,state,created_at,
         updated_at,origin,snapshot,cleaned) VALUES(?,?,?,'core','host','','装载冻结材料','done',?,?,'study','',1)",
-        params![task,id("F"),project,now,now])?;
+        params![task,id("F"),goal,now,now])?;
     let mut installed = vec![];
     let mut excluded = disabled.is_empty();
     for item in frozen["abilities"].as_array().context("缺少能力清单")? {
@@ -90,13 +90,13 @@ fn install(db: &Connection, root: &Path, frozen: &Value, disabled: &str) -> Resu
         out.sync_all()?;
         ensure!(environment::digest(&path)? == hash, "能力装载后摘要不符");
         let verification = required(item, "verification_digest")?;
-        db.execute("INSERT INTO artifacts(id,project_id,task_id,member_id,name,path,hash,created_at,status,evidence)
-            VALUES(?,?,?,'host',?,?,?,?,'已验证',?)",params![artifact,project,task,file,path.to_str(),hash,now,verification])?;
+        db.execute("INSERT INTO artifacts(id,goal_id,task_id,member_id,name,path,hash,created_at,status,evidence)
+            VALUES(?,?,?,'host',?,?,?,?,'已验证',?)",params![artifact,goal,task,file,path.to_str(),hash,now,verification])?;
         let family = required(item, "family")?;
-        db.execute("INSERT INTO abilities(id,family,rev,name,project_id,group_id,task_id,member_id,origin_task,
+        db.execute("INSERT INTO abilities(id,family,rev,name,goal_id,group_id,task_id,member_id,origin_task,
             artifact,hash,verification,details,visibility,created_at)
             VALUES(?,?,?,?,?,'core',?,'host',?,?,?,?,?,'restricted',?)",params![key,family,
-                item["rev"].as_i64(),required(item,"name")?,project,task,task,artifact,hash,verification,
+                item["rev"].as_i64(),required(item,"name")?,goal,task,task,artifact,hash,verification,
                 item["details"].to_string(),now])?;
         let proof = json!({"id":key,"hash":hash,"verification_digest":verification});
         let selection = event(db, "study.ability", &task, "host", proof.clone())?;
@@ -109,12 +109,12 @@ fn install(db: &Connection, root: &Path, frozen: &Value, disabled: &str) -> Resu
         let key = id("MEM");
         let hash = digest(fact)?;
         db.execute(
-            "INSERT INTO project_memory(id,project_id,group_id,member_id,task_id,topic,text,scope,
+            "INSERT INTO goal_memory(id,goal_id,group_id,member_id,task_id,topic,text,scope,
             groups,verification,verdict,evidence,created_at)
             VALUES(?,?,'core','host',?,?,?,?,'[\"core\"]',?,?,?,?)",
             params![
                 key,
-                project,
+                goal,
                 task,
                 required(fact, "topic")?,
                 required(fact, "text")?,
@@ -186,7 +186,7 @@ pub(super) fn prepare(root: &Path, input: &Value) -> Result<Value> {
         let mut policy=json!({"format":1,"dataset":store.dataset,"protected_roots":protected,
             "model":model,"effort":effort,"identity":identity,"network":false,
             "roots":[],"overage":false,"ephemeral":true,"abilities":abilities,"workspace":workspace,
-            "project_id":frozen["project_id"],"digest":frozen["digest"],"release_id":frozen["release_id"],
+            "goal_id":frozen["goal_id"],"digest":frozen["digest"],"release_id":frozen["release_id"],
             "source_build":frozen["build"],"config_hash":frozen["config_hash"],"knowledge_hash":frozen["knowledge_hash"],
             "revisions":frozen["configs"].as_array().unwrap().iter().map(|c|json!({"member_id":c["member_id"],"rev":c["rev"]})).collect::<Vec<_>>(),
             "installed":installed,"disabled_ability":disabled});

@@ -16,13 +16,14 @@ fn host() -> Result<(tempfile::TempDir, Arc<Runtime>, Value)> {
         }),
     )?;
     let task = field(&parent, "task_id");
-    let project = rt
+    let goal = rt
         .store
-        .write(|db| control::create_project(db, task, "co-1", "复跑记录", "保持原始次序"))?;
+        .write(|db| control::create_goal(db, task, "co-1", "复跑记录", "保持原始次序"))?;
     let event=rt.store.write(|db|event(db,"receipt",task,"co-1",json!({
         "action_id":"A-本地","item":{"type":"commandExecution","command":"不可复制的命令","aggregatedOutput":"仅在原始回执可见"}
     })))?;
-    let parts = json!({"project_id":project,"task_id":task,"event_id":event,"message_id":parent["message_id"]});
+    let parts =
+        json!({"goal_id":goal,"task_id":task,"event_id":event,"message_id":parent["message_id"]});
     Ok((tmp, rt, parts))
 }
 
@@ -30,7 +31,7 @@ fn host() -> Result<(tempfile::TempDir, Arc<Runtime>, Value)> {
 fn discussion_preserves_order_and_versions_without_mutating_source() -> Result<()> {
     let (_tmp, rt, source) = host()?;
     let task = field(&source, "task_id");
-    let project = field(&source, "project_id");
+    let goal = field(&source, "goal_id");
     let original = || {
         rt.store
             .read(|db| one(db, "SELECT * FROM tasks WHERE id=?", [task]))
@@ -48,7 +49,7 @@ fn discussion_preserves_order_and_versions_without_mutating_source() -> Result<(
     let location = api::handle(
         &rt,
         "view.read",
-        &json!({"scope":"discussion","project_id":project,"references":references}),
+        &json!({"scope":"discussion","goal_id":goal,"references":references}),
     )?;
     assert_eq!(before, api::handle(&rt, "status", &json!({}))?);
     assert_eq!(
@@ -61,7 +62,7 @@ fn discussion_preserves_order_and_versions_without_mutating_source() -> Result<(
             source["message_id"]
         ])
     );
-    let mut msg = json!({"project_id":project,"text":"想再讨论判断依据","references":location["references"],
+    let mut msg = json!({"goal_id":goal,"text":"想再讨论判断依据","references":location["references"],
         "media":[],"request_id":id("R")});
     let receipt = api::handle(&rt, "message.send", &msg)?;
     assert_ne!(receipt["task_id"], source["task_id"]);
@@ -69,11 +70,7 @@ fn discussion_preserves_order_and_versions_without_mutating_source() -> Result<(
     assert_eq!(receipt, api::handle(&rt, "message.send", &msg)?);
     msg["references"] = json!([]);
     assert!(api::handle(&rt, "message.send", &msg).is_err());
-    let snapshot = api::handle(
-        &rt,
-        "view.read",
-        &json!({"project_id":project,"query":"A-本地"}),
-    )?;
+    let snapshot = api::handle(&rt, "view.read", &json!({"goal_id":goal,"query":"A-本地"}))?;
     assert_eq!(snapshot["messages"][0]["id"], receipt["message_id"]);
     assert_eq!(
         snapshot["messages"][0]["references"],
@@ -98,21 +95,21 @@ fn discussion_preserves_order_and_versions_without_mutating_source() -> Result<(
 fn reject_foreign_and_unresolved_refs_before_issuing_work() -> Result<()> {
     let (_tmp, rt, source) = host()?;
     let before = api::handle(&rt, "status", &json!({}))?;
-    for (project, refs) in [
+    for (goal, refs) in [
         ("", json!([source["task_id"]])),
         ("", json!(["A-本地"])),
         (
-            field(&source, "project_id"),
+            field(&source, "goal_id"),
             json!([source["event_id"], "N-仅供监控"]),
         ),
         (
-            field(&source, "project_id"),
+            field(&source, "goal_id"),
             json!([{"id":"core","note":"不能把标注夹进对话"}]),
         ),
         ("", json!("core")),
         ("", json!([""])),
     ] {
-        let msg = json!({"project_id":project,"text":"讨论","request_id":id("R"),"references":refs,"scope":"discussion"});
+        let msg = json!({"goal_id":goal,"text":"讨论","request_id":id("R"),"references":refs,"scope":"discussion"});
         assert!(api::handle(&rt, "view.read", &msg).is_err());
         assert!(api::handle(&rt, "message.send", &msg).is_err());
     }

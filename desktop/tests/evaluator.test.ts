@@ -52,8 +52,8 @@ function lab(t:TestContext){
   let order=0,previous='',attempt='',member='human'
   function event(kind:string,data:Values,action_id=''){
     const raw:Values={action_id,at:1000+(++order)*10,attempt_id:attempt,build:'不能透出构建',
-      cause:'',corrects:'',data,flow_id:'flow',group_id:'core',id:'EV-'+order,kind,member_id:member,
-      post_id:'',prev_hash:previous,project_id:'',read_of:'',task_id:'T'}
+      cause:'',corrects:'',data,flow_id:'flow',goal_id:'',group_id:'core',id:'EV-'+order,kind,member_id:member,
+      post_id:'',prev_hash:previous,read_of:'',task_id:'T'}
     const hash=sha(JSON.stringify(raw))
     const q={...raw,data:JSON.stringify(data),hash} as Record<string,number|string>
     db.prepare('INSERT INTO events('+Object.keys(q)+') VALUES ('+Object.keys(q).map(()=>'?')+')').run(...Object.values(q))
@@ -72,7 +72,7 @@ function lab(t:TestContext){
   }
   event('study.loaded',{arm:'不能透出分组',identity:'不能透出身份'})
   message('source',prompt,true)
-  db.exec("INSERT INTO tasks (id,flow_id,project_id,group_id,member_id,source,title,created_at,updated_at,origin,snapshot) VALUES('T','flow','','core','co-1','source','测试',1000,1001,'human','T')")
+  db.exec("INSERT INTO tasks (id,flow_id,goal_id,group_id,member_id,source,title,created_at,updated_at,origin,snapshot) VALUES('T','flow','','core','co-1','source','测试',1000,1001,'human','T')")
   function start(key='A'){
     attempt=key
     member='co-1'

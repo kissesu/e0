@@ -50,10 +50,10 @@ function Calls({ rows, current }: { rows: Call[]; current?: string }) {
       <tr><th>对象</th><th className="r">调用</th><th>范围</th></tr>
     </thead><tbody>{rows.map(c => <tr key={c.kind+c.id}>
       <td>{c.kind === 'ability' ? <button className="version-link"
-        onClick={() => go({ page:'abilities', project_id:location.project_id, ability_id:c.id })}>
+        onClick={() => go({ page:'abilities', goal_id:location.goal_id, ability_id:c.id })}>
         <Id>{c.id}</Id></button> : <VersionID id={c.id} current={current} event={c.event_id}/>}</td>
       <td className="mono r">{count(c.count)}</td>
-      <td>{c.groups} 个群 · {c.projects} 个项目
+      <td>{c.groups} 个群 · {c.goals} 个目标
         {c.human_calls != null && <span className="hum"><Icon name="user" size={12}/>人类指定 {c.human_calls}</span>}
         {c.kind === 'ability' && c.event_id && <EventLink id={c.event_id}/>}
       </td>
@@ -88,14 +88,14 @@ function Outcomes({ gains, deliveries }: { gains: Gain[]; deliveries: Delivery[]
         <span className="k">{d.kind}</span><div><b>{d.name}{d.id && <Id>{d.id}</Id>}</b>
           <p>{d.text}{d.event_id && <EventLink id={d.event_id}/>}
             {d.ability_id && <button className="lnk" onClick={() => go({
-              page:'abilities', project_id:location.project_id, ability_id:d.ability_id,
+              page:'abilities', goal_id:location.goal_id, ability_id:d.ability_id,
             })}>能力演化<Icon name="right" size={12}/></button>}</p>
         </div>
       </div>)}
     </div>}
     {tasks && <Dialog title="完成并通过复核的任务" icon="list" onClose={() => setTasks(false)} className="picker">
       <div className="result-list">{gains.map(g => <button key={g.task_id} className="result-row"
-        onClick={() => go({ page:'task', project_id:g.project_id, task_id:g.task_id })}>
+        onClick={() => go({ page:'task', goal_id:g.goal_id, task_id:g.task_id })}>
         <Id>{g.task_id}</Id><b className="ellipsis" title={g.title}>{g.title}</b><Chip state={contribution(g)} small/>
       </button>)}</div>
     </Dialog>}
@@ -166,16 +166,16 @@ function Resources({ usage, waits }: { usage: Usage[]; waits?: number }) {
 
 export function Versions() {
   const { location, network } = useObserver()
-  const { project_id } = location
-  const data = useQuery({ kind:'versions', project_id })
-  const project = network.projects.find(p => p.id === project_id)
+  const { goal_id } = location
+  const data = useQuery({ kind:'versions', goal_id })
+  const goal = network.goals.find(p => p.id === goal_id)
   const current = data?.version?.current
   const versions = new Set(data?.versions.map(v => v.id))
   const links = useResearchLinks()?.filter(link => link.versions.some(v => versions.has(v)))
   return <>
     <div className="ph version-head"><div>
       <div className="crumb">观测<Icon name="right" size={12}/>
-        {project ? project.id+' '+project.name : project_id === '' ? '总对话' : '全部项目'}</div>
+        {goal ? goal.id+' '+goal.name : goal_id === '' ? '总对话' : '全部目标'}</div>
       <h1>版本与成果</h1>
       {data && <div className="meta">
         {current && <>当前默认<VersionID id={current} current={current}/>后续任务自动使用<span className="sep"/></>}

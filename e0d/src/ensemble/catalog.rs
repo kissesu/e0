@@ -122,7 +122,7 @@ pub(super) fn catalog() -> &'static [Operation] {
         op(Coordinator,false,"e0_member_state","暂停、恢复或停用本群成员。停用会删除其会话与笔记。",&["member","status","reason"],
             json!({"member":text,"status":{"type":"string","enum":["paused","active","disabled"]},"reason":text}));
         let scope = fields(&[],json!({"roots":strings,"network":boolean,"overage":boolean,"board_read":boolean,"board_write":boolean}));
-        op(Coordinator,false,"e0_group_create","在当前项目建群。说明使命、工作范围与原因。临时群须写明完成条件，授权只能缩小。",&["name","mission","reason","work_scope"],
+        op(Coordinator,false,"e0_group_create","在当前目标建群。说明使命、工作范围与原因。临时群须写明完成条件，授权只能缩小。",&["name","mission","reason","work_scope"],
             json!({"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
         op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。",&["group"],
             json!({"group":text,"member":text,"rev":text,"text":text,"draft_id":text}));
@@ -132,13 +132,13 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"delegation":text,"public_task":text,"rev":integer}));
         op(Coordinator,false,"e0_task_progress","按委派号和委派修订回传进展或阻塞。完成声明、验证与成果沿原委派号回传。",&["delegation","rev","state","text"],
             json!({"delegation":text,"rev":integer,"state":{"type":"string","enum":["progress","blocked"]},"text":text}));
-        op(Coordinator,false,"e0_group_handoff","将本群或所组织的群的任务移交给同项目其他群。给出任务修订 rev、接收群、依据和重组方式。交接完成才撤回原执行权。",&["task","group","rev","reason","mode"],
+        op(Coordinator,false,"e0_group_handoff","将本群或所组织的群的任务移交给同目标其他群。给出任务修订 rev、接收群、依据和重组方式。交接完成才撤回原执行权。",&["task","group","rev","reason","mode"],
             json!({"task":text,"group":text,"rev":integer,"reason":text,"mode":{"type":"string","enum":["transfer","split","merge"]},"materials":strings}));
-        op(Coordinator,false,"e0_group_release","使命完成后解散本群或所组织的项目群。列出移交给创建者复用的工具成果号，余下成果保留来源。",&["group","reason"],
+        op(Coordinator,false,"e0_group_release","使命完成后解散本群或所组织的目标群。列出移交给创建者复用的工具成果号，余下成果保留来源。",&["group","reason"],
             json!({"group":text,"reason":text,"tools":strings}));
         op(Producers,false,"e0_task_create","为新发现另开任务。若使用上游结论，dependencies 填所依赖的任务号。",&["title","reason"],
             json!({"title":text,"reason":text,"member":text,"dependencies":strings}));
-        op(Producers,false,"e0_task_reopen","用反例或纠正重开本群同项目中已结束的任务。",&["task","reason"],
+        op(Producers,false,"e0_task_reopen","用反例或纠正重开本群同目标中已结束的任务。",&["task","reason"],
             json!({"task":text,"reason":text}));
         op(Producers,false,"e0_plan_submit","提交行动计划或修订及其依据，自动送给对应检查者。",&["text"],
             json!({"text":text,"reason":text}));
@@ -156,9 +156,9 @@ pub(super) fn catalog() -> &'static [Operation] {
                 "category":{"type":"string","enum":["team_error","clarification","new_requirement"]},"previous":text,"affected_tasks":strings}));
         op(Verifier,false,"e0_verification_submit","提交独立复测，区分支持、矛盾和未知。修复复测需分别摘录原失败条件和反向用例的真实输出，填入 failure_observed 和 regression_observed。",&["method","expected","observed","scope","gaps","verdict"],
             json!({"method":text,"expected":text,"observed":text,"scope":text,"gaps":text,"failure_observed":text,"regression_observed":text,"verdict":{"type":"string","enum":["supported","contradicted","unknown"]}}));
-        op(Coordinator,true,"e0_project_create","人类提出长期工作时建立项目。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],
+        op(Coordinator,true,"e0_goal_create","人类提出长期工作时建立目标。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],
             json!({"name":text,"goal":text}));
-        op(Producers,false,"e0_project_understanding","记录对当前项目目标的理解，区分事实、假设与待确认问题。",&["text"],
+        op(Producers,false,"e0_goal_understanding","记录对当前目标的理解，区分事实、假设与待确认问题。",&["text"],
             json!({"text":text,"facts":text,"hypotheses":text,"questions":text}));
         op(Producers,true,"e0_human_request","新想法供讨论，问题卡收集普通回复。只有变更目标或扩大授权时提交含依据和影响的提议卡。",&["kind","title","text"],
             json!({"kind":{"type":"string","enum":["question","proposal","idea"]},"title":text,"text":text,"options":strings,"basis":text,
@@ -179,11 +179,10 @@ pub(super) fn permissions(db: &Connection, group: &str) -> Result<Value> {
     if group == CORE {
         return Ok(json!({"board_read":true,"board_write":true}));
     }
-    let project: String =
-        db.query_row("SELECT project_id FROM groups WHERE id=?", [group], |r| {
-            r.get(0)
-        })?;
-    organization::scope(db, &project, group)
+    let goal: String = db.query_row("SELECT goal_id FROM groups WHERE id=?", [group], |r| {
+        r.get(0)
+    })?;
+    organization::scope(db, &goal, group)
 }
 
 pub(super) fn capabilities(db: &Connection, group: &str, role: &str) -> Result<String> {

@@ -44,8 +44,8 @@ pub(super) fn context(db: &Connection, a: &Actor) -> Result<&'static str> {
 
 pub(super) fn reference(db: &Connection, a: &Actor, key: &str, groups: &Value) -> Result<()> {
     let row = access::item(db, key)?;
-    access::available(db, &row, &a.project, &a.group)?;
-    if row["project_id"] == a.project {
+    access::available(db, &row, &a.goal, &a.group)?;
+    if row["goal_id"] == a.goal {
         for task in ["origin_task", "task_id"] {
             board::check_share(db, a, field(&row, task), groups)?;
         }
@@ -78,16 +78,16 @@ pub(super) fn execute(
     args: &Value,
 ) -> Result<Value> {
     if name != "e0_ability_search"
-        && !a.project.is_empty()
+        && !a.goal.is_empty()
         && !(name == "e0_ability_share" && args["enabled"] == false)
     {
         ensure!(
             db.query_row(
-                "SELECT state='active' FROM projects WHERE id=?",
-                [&a.project],
+                "SELECT state='active' FROM goals WHERE id=?",
+                [&a.goal],
                 |r| r.get::<_, bool>(0)
             )?,
-            "项目已暂停，不能开始新的能力操作"
+            "目标已暂停，不能开始新的能力操作"
         );
     }
     match name {

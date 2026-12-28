@@ -61,10 +61,10 @@ async function stop() {
 }
 try {
   await boot(next,true)
-  const fresh=request('view.read',{project_id:''})
+  const fresh=request('view.read',{goal_id:''})
   assert.equal(fresh.members.length,7)
   assert.deepEqual(fresh.messages,[])
-  assert.deepEqual(fresh.projects,[])
+  assert.deepEqual(fresh.goals,[])
   assert(existsSync(join(root,'work/core/.git/HEAD')))
   for(const provider of ['codex','claude']){
     const catalog=request('models.list',{provider})
@@ -76,7 +76,7 @@ try {
   console.log('独立空库核对通过，系统 Git 不可执行，核心群 7 人，两个客户端均报告缺失')
   root=join(sandbox,'state')
   const dataset = await boot(old)
-  const message = {request_id:randomUUID(),text:'3 秒后提醒我核对升级记录',project_id:'',media:[]}
+  const message = {request_id:randomUUID(),text:'3 秒后提醒我核对升级记录',goal_id:'',media:[]}
   const reply = request('message.send',message)
   await until(()=>db.prepare('SELECT count(*) n FROM follows WHERE state=?').get('active').n===1)
   const {due_at:due} = db.prepare('SELECT due_at FROM follows').get()

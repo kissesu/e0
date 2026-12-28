@@ -3,11 +3,11 @@ import {
   type ReactNode, type ButtonHTMLAttributes,
 } from 'react'
 import type {
-  Control, Member, Navigate, Project, Role, Task, View,
+  Control, Member, Navigate, Goal, Role, Task, View,
 } from '../api'
 import { Chip, Icon, type IconName } from './icons'
 
-export type Page = 'projects' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
+export type Page = 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
 export interface Route extends Navigate {
   page: Page
   item?: string
@@ -17,9 +17,9 @@ export type Action = WithoutId<Control>
 
 export interface State {
   view: View
-  project?: Project
+  goal?: Goal
   route: Route
-  go: (page: Page, project_id?: string, item?: string) => void
+  go: (page: Page, goal_id?: string, item?: string) => void
   chat: (to: Navigate) => void
   refresh: () => Promise<void>
   control: (action: Action) => Promise<void>
@@ -41,10 +41,10 @@ export const roles: Record<Role, string> = {
 }
 export const actions = new Set(['已收件', '待接手', '已接手', '执行中', '复核中', '等待资源', '排队中'])
 export const currentTasks = (view: View) =>
-  view.tasks.filter(t => t.project_id === view.project_id && actions.has(t.status))
-// 核心群从总对话建立项目后，原消息仍然属于总对话。
-export function locate(row: { project_id: string; conversation_id?: string; message_id?: string }): Navigate {
-  return { project_id: row.conversation_id ?? row.project_id, message_id: row.message_id || undefined }
+  view.tasks.filter(t => t.goal_id === view.goal_id && actions.has(t.status))
+// 核心群从总对话建立目标后，原消息仍然属于总对话。
+export function locate(row: { goal_id: string; conversation_id?: string; message_id?: string }): Navigate {
+  return { goal_id: row.conversation_id ?? row.goal_id, message_id: row.message_id || undefined }
 }
 export const pending = (state: string) => state === '待人类决定' || state === '待你决定'
 export const newest = <T extends { created_at: number }>(rows: T[]) =>
@@ -67,11 +67,11 @@ export function Avatar({ member, size = '' }: { member?: Member | 'human'; size?
 export function Heading({ title, meta, children, global }: {
   title: string; meta?: ReactNode; children?: ReactNode; global?: boolean
 }) {
-  const { project } = useWorkspace()
+  const { goal } = useWorkspace()
   return <div className="ph">
     <div>
       <div className="crumb"><span>工作</span><Icon name="right" size={12}/>
-        <span>{!global && project ? project.id + ' ' + project.name : '核心群'}</span>
+        <span>{!global && goal ? goal.id + ' ' + goal.name : '核心群'}</span>
       </div>
       <h1>{title}</h1>
       {meta && <div className="meta">{meta}</div>}

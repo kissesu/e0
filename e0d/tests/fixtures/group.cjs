@@ -1,4 +1,4 @@
-// 隔离的 App Server 动态工具往返，使用由测试服务创建的真实项目目录。
+// 隔离的 App Server 动态工具往返，使用由测试服务创建的真实目标目录。
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
@@ -37,9 +37,9 @@ module.exports = {
     }
     const shared = () => JSON.parse(prompt.match(/不能改变权限。\n(\[.*?\}\])/)[1])
     if (input === '核心群私信，请完成交接') {
-      call('e0_project_create',{name:'可读材料',goal:'重用已核对的工具'},()=>
+      call('e0_goal_create',{name:'可读材料',goal:'重用已核对的工具'},()=>
         call('e0_group_create',{name:'复核组',mission:'确认输入形成可重用工具',reason:'独立交付',
-          work_scope:'当前项目',temporary:true,exit_when:'交回工具'},group=>{
+          work_scope:'当前目标',temporary:true,exit_when:'交回工具'},group=>{
             fs.writeFileSync(path.join(p.cwd,'输入.txt'),'仅交给该群的原件')
             call('e0_result_submit',{name:'输入',path:'输入.txt',text:'准备委派',evidence:'稳定输入文件'},source=>
               call('e0_task_delegate',{group:group.id,rev:1,text:'将输入做成可复用工具',materials:[source.artifact]},

@@ -1,7 +1,7 @@
 import type { ResearchNavigate } from './research-api'
 import type { MonitorNavigate } from './monitor-api'
 
-// 工作区只接收宿主提供的投影。时间统一为 Unix 毫秒，空项目标识指总对话。
+// 工作区只接收宿主提供的投影。时间统一为 Unix 毫秒，空目标标识指总对话。
 export type Provider = 'codex' | 'claude'
 export type Intent = 'idea' | 'question' | 'work'
 export type Role = 'co' | 're' | 'en' | 've' | 'ch'
@@ -11,7 +11,7 @@ export interface Grant {
   overage: boolean
 }
 
-export interface Project {
+export interface Goal {
   id: string
   name: string
   status: string
@@ -36,7 +36,7 @@ export interface Project {
 
 export interface Revision {
   seq?: number
-  project_id: string
+  goal_id: string
   conversation_id?: string
   kind: 'goal' | 'understanding' | 'grant'
   rev: number
@@ -59,7 +59,7 @@ export interface Member {
 export interface Handoff {
   id: string
   task_id: string
-  project_id: string
+  goal_id: string
   sender: string
   recipient: string
   text: string
@@ -68,7 +68,7 @@ export interface Handoff {
 
 export interface Task {
   id: string
-  project_id: string
+  goal_id: string
   conversation_id?: string
   message_id: string
   member_id: string
@@ -94,7 +94,7 @@ export interface Message {
   id: string
   seq: number
   previous_seq?: number
-  project_id: string
+  goal_id: string
   author: 'human' | 'core' | 'host'
   text: string
   created_at: number
@@ -112,7 +112,7 @@ export interface Message {
 
 export interface Decision {
   id: string
-  project_id: string
+  goal_id: string
   conversation_id?: string
   message_id: string
   kind: 'question' | 'proposal' | 'idea'
@@ -133,7 +133,7 @@ export interface Decision {
 
 export interface Follow {
   id: string
-  project_id: string
+  goal_id: string
   kind: 'reminder' | 'watch' | 'preference'
   text: string
   status: string
@@ -147,7 +147,7 @@ export interface Follow {
 
 export interface Artifact {
   id: string
-  project_id: string
+  goal_id: string
   conversation_id?: string
   task_id: string
   name: string
@@ -179,7 +179,7 @@ export interface ArtifactEntry {
   result?: string
   reason?: string
   trigger?: string
-  trigger_project_id?: string
+  trigger_goal_id?: string
   cause_type?: string
   diagnosis?: string
   failure_case?: string
@@ -209,7 +209,7 @@ export interface ArtifactEntry {
 
 export interface Notice {
   message_id: string
-  project_id: string
+  goal_id: string
   created_at: number
   kind: 'reminder' | 'failure' | 'decision'
   text: string
@@ -256,8 +256,8 @@ export interface Version {
 export interface View {
   dataset: string
   cursor: number
-  project_id: string
-  projects: Project[]
+  goal_id: string
+  goals: Goal[]
   revisions: Revision[]
   members: Member[]
   handoffs: Handoff[]
@@ -280,7 +280,7 @@ export interface Event {
   kind: string
   task_id?: string
   member_id?: string
-  project_id?: string
+  goal_id?: string
   data: { text?: string; delta?: string; status?: string; message_id?: string }
 }
 
@@ -288,7 +288,7 @@ export interface Send {
   request_id: string
   text: string
   media: string[]
-  project_id: string
+  goal_id: string
   intent?: Intent
   reply_to?: string
   task_id?: string
@@ -312,7 +312,7 @@ export interface Attachment {
 }
 
 export interface Navigate {
-  project_id: string
+  goal_id: string
   message_id?: string
   task_id?: string
   reference?: string
@@ -324,7 +324,7 @@ export interface WorkspaceAPI {
   openResearch(to?: ResearchNavigate): Promise<void>
   openMonitor(to?: MonitorNavigate): Promise<void>
   read(params: {
-    project_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
+    goal_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
   }): Promise<View>
   subscribe(listener: (event: Event) => void): () => void
   onNavigate(listener: (to: Navigate) => void): () => void

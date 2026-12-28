@@ -140,7 +140,7 @@ pub fn artifact_replacing(
 ) -> Result<String> {
     let t = one(
         db,
-        "SELECT t.id,t.group_id,t.project_id,t.worktree,j.member_id FROM jobs j JOIN tasks t ON t.id=j.task_id WHERE j.id=?",
+        "SELECT t.id,t.group_id,t.goal_id,t.worktree,j.member_id FROM jobs j JOIN tasks t ON t.id=j.task_id WHERE j.id=?",
         [job],
     )?;
     check(root, &t)?;
@@ -182,8 +182,8 @@ pub fn artifact_replacing(
     let saved = dest.join(file.file_name().context("缺少成果名称")?);
     temp.persist_noclobber(&saved)?;
     let member = field(&t, "member_id");
-    db.execute("INSERT INTO artifacts(id,project_id,task_id,member_id,name,path,hash,created_at,status,supersedes)
-        VALUES(?,?,?,?,?,?,?,?,'形成候选',?)",params![key,field(&t,"project_id"),task,member,name,saved.to_string_lossy(),hash,now(),prior])?;
+    db.execute("INSERT INTO artifacts(id,goal_id,task_id,member_id,name,path,hash,created_at,status,supersedes)
+        VALUES(?,?,?,?,?,?,?,?,'形成候选',?)",params![key,field(&t,"goal_id"),task,member,name,saved.to_string_lossy(),hash,now(),prior])?;
     event(
         db,
         "artifact.created",
@@ -537,8 +537,8 @@ fn approval(db: &Connection, root: &Path, t: &Value, hash: &str) -> Result<Optio
 
 fn current(db: &Connection, t: &Value) -> Result<Option<Value>> {
     let rows=query(db,
-        "SELECT t.*,coalesce(p.state,'active') project_state,coalesce(p.goal_rev,t.goal_rev) current_goal
-         FROM tasks t LEFT JOIN projects p ON p.id=t.project_id
+        "SELECT t.*,coalesce(p.state,'active') goal_state,coalesce(p.goal_rev,t.goal_rev) current_goal
+         FROM tasks t LEFT JOIN goals p ON p.id=t.goal_id
          WHERE t.id=? AND t.rev=? AND t.state=? AND t.group_id=? AND t.worktree=? AND t.cleaned=0
          AND t.state IN ('done','stopped','failed','unknown') AND NOT EXISTS(
              SELECT 1 FROM jobs j WHERE j.task_id=t.id AND j.state IN ('running','claimed'))",
@@ -574,7 +574,7 @@ fn retire_tree(
         let author = store.read(|db| approval(db, root, t, &hash))?;
         let mut eligible = t["state"] == "done"
             && t["goal_rev"] == t["current_goal"]
-            && t["project_state"] != "terminated"
+            && t["goal_state"] != "terminated"
             && author.is_some()
             && !folder.join(format!("待整合-{key}.patch")).exists();
         if eligible && store.read(|db|Ok(db.query_row(
@@ -605,7 +605,7 @@ fn retire_tree(
             ],
         )?;
         let mut merged = false;
-        if !patch.is_empty() && eligible && t["project_state"] == "active" {
+        if !patch.is_empty() && eligible && t["goal_state"] == "active" {
             let applied = commit(folder, &format!("复核通过的并行工作 {key}"))?;
             // 共同环境里的人类修改同样是新基线，先留存再让产出者重新整合。
             // 若不留存，下一棵工作树仍从旧 HEAD 开始，会反复遇到同一处差异。
@@ -617,7 +617,7 @@ fn retire_tree(
             ensure!(tree_hash(folder)? == hash, "提交过程中候选已改变");
             let approved = store.read(|db| {
                 Ok(current(db, t)?.is_some_and(|row| {
-                    row["project_state"] == "active" && row["goal_rev"] == row["current_goal"]
+                    row["goal_state"] == "active" && row["goal_rev"] == row["current_goal"]
                 }) && approval(db, root, t, &hash)?.is_some())
             })?;
             if !approved {
@@ -649,15 +649,15 @@ fn retire_tree(
             }
         }
         if !patch.is_empty() && !merged {
-            let reason = if t["project_state"] == "terminated" || t["goal_rev"] != t["current_goal"]
+            let reason = if t["goal_state"] == "terminated" || t["goal_rev"] != t["current_goal"]
             {
-                "项目已终止或目标已变更"
+                "目标已终止或目标已变更"
             } else if t["state"] != "done" {
                 "尝试未完成，保留实际差异"
             } else if !eligible {
                 "当前候选缺少有效复核依据"
-            } else if t["project_state"] == "paused" {
-                "项目暂停，恢复后整合"
+            } else if t["goal_state"] == "paused" {
+                "目标暂停，恢复后整合"
             } else {
                 "共同基线已变化，整合后重新复核"
             };
@@ -700,7 +700,7 @@ fn retire_tree(
     );
     if next.exists()
         && t["state"] == "done"
-        && t["project_state"] != "terminated"
+        && t["goal_state"] != "terminated"
         && t["goal_rev"] == t["current_goal"]
     {
         let hash = digest(&next)?;
@@ -771,7 +771,7 @@ pub fn cleanup(store: &Store, t: &Value) -> Result<()> {
     store.write(|db|{
         let latest=current(db,t)?.context("清理时任务已换版")?;
         event(db,"resources.cleaned",key,"host",record.clone())?;
-        if record["integration"]==true && latest["project_state"]!="terminated" && latest["goal_rev"]==latest["current_goal"]{
+        if record["integration"]==true && latest["goal_state"]!="terminated" && latest["goal_rev"]==latest["current_goal"]{
             let producer=field(&record,"producer");
             db.execute("UPDATE tasks SET rev=rev+1,state='queued',member_id=?,cleaned=0,updated_at=?,progress='待整合与复核' WHERE id=?",params![producer,now(),key])?;
             event(db,"worktree.integration",key,producer,json!({"rev":rev+1,"prior":rev,"patch_hash":record["patch_hash"]}))?;

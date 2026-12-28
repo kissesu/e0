@@ -4,23 +4,23 @@ use crate::environment;
 // 成果索引允许更新状态，认定原件时只信创建回执中的编号、摘要和实际提交修订。
 pub(super) fn current_artifact(
     db: &Connection,
-    project: &str,
+    goal: &str,
     group: &str,
     key: &str,
 ) -> Result<Option<Value>> {
     Ok(query(db,"SELECT v.id,v.task_id,v.hash,v.path,v.name,v.status,json_extract(e.data,'$.sha256') expected
-        FROM artifacts v JOIN tasks t ON t.id=v.task_id AND t.project_id=v.project_id
-        JOIN projects p ON p.id=t.project_id AND p.goal_rev=t.goal_rev
-        JOIN events e ON e.task_id=t.id AND e.group_id=t.group_id AND e.project_id=p.id
+        FROM artifacts v JOIN tasks t ON t.id=v.task_id AND t.goal_id=v.goal_id
+        JOIN goals p ON p.id=t.goal_id AND p.goal_rev=t.goal_rev
+        JOIN events e ON e.task_id=t.id AND e.group_id=t.group_id AND e.goal_id=p.id
           AND e.kind='artifact.created' AND e.member_id=v.member_id AND json_extract(e.data,'$.artifact_id')=v.id
         JOIN jobs j ON j.id=json_extract(e.data,'$.job_id') AND j.task_id=t.id AND j.member_id=e.member_id AND j.rev=t.rev
         WHERE v.id=? AND p.id=? AND t.group_id=?
           AND NOT EXISTS(SELECT 1 FROM artifacts newer WHERE newer.supersedes=v.id)",
-        params![key,project,group])?.pop())
+        params![key,goal,group])?.pop())
 }
 
 fn artifact(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result<Value> {
-    let item = current_artifact(db, &a.project, &a.group, key)?
+    let item = current_artifact(db, &a.goal, &a.group, key)?
         .context("成果缺失、已有新版本或超出本群范围")?;
     ensure!(item["hash"] == item["expected"], "成果内容与提交的版本不符");
     verification::archive_file(
@@ -32,18 +32,18 @@ fn artifact(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result<Value>
     Ok(item)
 }
 
-// 只共享复核可追溯的结论和证据位置。其他群不能借项目记忆读取原生会话或草稿。
+// 只共享复核可追溯的结论和证据位置。其他群不能借目标记忆读取原生会话或草稿。
 fn proof(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result<Value> {
     let row=one(db,"SELECT e.data,e.task_id,e.member_id,e.at FROM events e
-        JOIN tasks t ON t.id=e.task_id JOIN projects p ON p.id=t.project_id
+        JOIN tasks t ON t.id=e.task_id JOIN goals p ON p.id=t.goal_id
         JOIN members m ON m.id=e.member_id AND m.group_id=e.group_id
-        WHERE e.id=? AND e.kind='verification.submitted' AND m.role='ve' AND e.group_id=? AND e.project_id=?
+        WHERE e.id=? AND e.kind='verification.submitted' AND m.role='ve' AND e.group_id=? AND e.goal_id=?
           AND p.goal_rev=t.goal_rev AND json_extract(e.data,'$.goal_rev')=t.goal_rev
           AND json_extract(e.data,'$.rev')=t.rev AND json_extract(e.data,'$.stale')=0
           AND json_extract(e.data,'$.verdict') IN ('supported','contradicted')
           AND NOT EXISTS(SELECT 1 FROM events c WHERE c.task_id=t.id AND c.seq>e.seq AND c.kind IN ('result.correction','repair.submitted')
               AND coalesce(json_extract(c.data,'$.artifact'),'')=coalesce(json_extract(e.data,'$.artifact'),''))",
-        params![key,a.group,a.project]).context("缺少本群同一版本的有效独立复核")?;
+        params![key,a.group,a.goal]).context("缺少本群同一版本的有效独立复核")?;
     let data = parsed(field(&row, "data"));
     let task = field(&row, "task_id");
     let candidate = field(&data["candidate"], "id");
@@ -144,8 +144,8 @@ pub(super) fn write(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Re
     let limit = intersection(a, old.iter().chain(source.iter()).chain(task.iter()))?;
     let groups = audience(db, a, args, limit.as_ref(), false)?;
     let key = id("MEM");
-    db.execute("INSERT INTO project_memory(id,project_id,group_id,member_id,task_id,topic,text,scope,groups,verification,verdict,evidence,supersedes,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![key,a.project,a.group,a.member,a.task,topic,text,scope,groups.to_string(),
+    db.execute("INSERT INTO goal_memory(id,goal_id,group_id,member_id,task_id,topic,text,scope,groups,verification,verdict,evidence,supersedes,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![key,a.goal,a.group,a.member,a.task,topic,text,scope,groups.to_string(),
         verification,field(&checked,"verdict"),checked.to_string(),previous,now()])?;
     let entry = a.record(
         db,
@@ -158,10 +158,10 @@ pub(super) fn write(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Re
 
 pub(super) fn read(db: &Connection, a: &Actor, key: &str) -> Result<Value> {
     let mut memory = entity(db, a, false, key)?;
-    let related=query(db,"SELECT id,topic,group_id,verification,supersedes,verdict,scope,created_at FROM project_memory
-        WHERE project_id=?1 AND (group_id=?2 OR json_array_length(groups)=0 OR ?2 IN (SELECT value FROM json_each(groups)))
+    let related=query(db,"SELECT id,topic,group_id,verification,supersedes,verdict,scope,created_at FROM goal_memory
+        WHERE goal_id=?1 AND (group_id=?2 OR json_array_length(groups)=0 OR ?2 IN (SELECT value FROM json_each(groups)))
             AND id<>?3 AND (topic=?4 OR supersedes=?3 OR id=?5) ORDER BY rowid DESC",
-        params![a.project,a.group,key,field(&memory,"topic"),field(&memory,"supersedes")])?;
+        params![a.goal,a.group,key,field(&memory,"topic"),field(&memory,"supersedes")])?;
     memory["related"] = json!(related);
     a.record(
         db,

@@ -24,14 +24,14 @@ pub(super) fn operations() -> Vec<Operation> {
     op(
         Everyone,
         "e0_group_message",
-        "给本项目其他群发送直接消息。回复时附原消息号。",
+        "给本目标其他群发送直接消息。回复时附原消息号。",
         &["group", "text"],
         json!({"group":text,"text":text,"reply_to":text}),
     );
     op(
         Everyone,
         "e0_board_post",
-        "在本项目发布发现、求助、待接手工作或成果。新帖填 type 与 text，转发仅填 source_id。可用 groups 限定接收群。",
+        "在本目标发布发现、求助、待接手工作或成果。新帖填 type 与 text，转发仅填 source_id。可用 groups 限定接收群。",
         &[],
         json!({"type":post,"text":text,"groups":groups,"refs":refs,"source_id":text}),
     );
@@ -59,21 +59,21 @@ pub(super) fn operations() -> Vec<Operation> {
     op(
         Everyone,
         "e0_memory_write",
-        "将独立复核后的结论、相反证据和适用条件写入项目记忆。修订时附 supersedes，限定接收群用 groups。",
+        "将独立复核后的结论、相反证据和适用条件写入目标记忆。修订时附 supersedes，限定接收群用 groups。",
         &["topic", "text", "scope", "verification"],
         json!({"topic":text,"text":text,"scope":text,"verification":text,"supersedes":text,"groups":groups}),
     );
     op(
         Everyone,
         "e0_memory_search",
-        "检索项目记忆摘要。核对依据或冲突的修订时读取原文。",
+        "检索目标记忆摘要。核对依据或冲突的修订时读取原文。",
         &[],
         json!({"query":text,"before":integer}),
     );
     op(
         Everyone,
         "e0_memory_read",
-        "读取项目记忆、原复核依据和相关修订，登记本次读取。",
+        "读取目标记忆、原复核依据和相关修订，登记本次读取。",
         &["id"],
         json!({"id":text}),
     );

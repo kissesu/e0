@@ -10,7 +10,7 @@ pub fn human_input(db: &Connection, task_ref: &str, msg: &str, intent: &str) -> 
     let original = one(
         db,
         "SELECT t.source,t.rev,t.goal_rev,m.task_id trigger_task FROM tasks t JOIN messages m
-        ON m.id=?2 AND m.role='human' AND m.project_id=t.project_id WHERE t.id=?1",
+        ON m.id=?2 AND m.role='human' AND m.goal_id=t.goal_id WHERE t.id=?1",
         params![task_ref, msg],
     )?;
     event(
@@ -24,18 +24,18 @@ pub fn human_input(db: &Connection, task_ref: &str, msg: &str, intent: &str) -> 
     Ok(())
 }
 
-/// 单个依赖只能引用同一项目和群的任务。新建任务时引用已有记录，不产生环。
+/// 单个依赖只能引用同一目标和群的任务。新建任务时引用已有记录，不产生环。
 pub(super) fn related(db: &Connection, a: &Actor, ids: &Value) -> Result<Vec<String>> {
     let mut tasks = Vec::new();
     for id in ids.as_array().into_iter().flatten() {
         let id = id.as_str().context("缺少关联任务号")?;
         ensure!(
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND group_id=? AND project_id=?)",
-                params![id, a.group, a.project],
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND group_id=? AND goal_id=?)",
+                params![id, a.group, a.goal],
                 |r| r.get::<_, bool>(0)
             )?,
-            "只能引用本群同项目的任务"
+            "只能引用本群同目标的任务"
         );
         if !tasks.iter().any(|t| t == id) {
             tasks.push(id.to_owned());
@@ -56,11 +56,11 @@ fn affected(
     let rows=query(db,"WITH RECURSIVE impacted(id) AS (
         SELECT ?1 UNION SELECT value FROM json_each(?2)
         UNION SELECT t.id FROM tasks t JOIN messages m ON m.id=t.source
-            WHERE t.group_id=?3 AND t.project_id=?4 AND ?5<>'' AND m.reference=?5
+            WHERE t.group_id=?3 AND t.goal_id=?4 AND ?5<>'' AND m.reference=?5
         UNION SELECT t.id FROM impacted i JOIN tasks t JOIN json_each(t.dependencies) d ON d.value=i.id
-            WHERE t.group_id=?3 AND t.project_id=?4)
+            WHERE t.group_id=?3 AND t.goal_id=?4)
         SELECT id FROM impacted WHERE id<>?1 AND id<>?6 ORDER BY id",
-        params![task,json!(explicit).to_string(),a.group,a.project,artifact,a.task])?;
+        params![task,json!(explicit).to_string(),a.group,a.goal,artifact,a.task])?;
     Ok(rows.iter().map(|r| field(r, "id").to_owned()).collect())
 }
 
@@ -108,9 +108,9 @@ pub(super) fn declare(db: &Connection, a: &Actor, args: &Value) -> Result<Value>
         coalesce((SELECT json_extract(data,'$.message_id') FROM events WHERE task_id=t.id
             AND kind='message.received' AND coalesce(json_extract(data,'$.task_ref'),'')='' ORDER BY seq LIMIT 1),
             (SELECT json_extract(data,'$.source') FROM events WHERE task_id=t.id AND kind='human.linked' ORDER BY seq LIMIT 1),t.source) source
-        FROM tasks t WHERE t.id=? AND t.group_id=? AND t.project_id=? AND
+        FROM tasks t WHERE t.id=? AND t.group_id=? AND t.goal_id=? AND
           (?='co' OR EXISTS(SELECT 1 FROM jobs j WHERE j.task_id=t.id AND j.member_id=?))",
-        params![task,a.group,a.project,a.role,a.member]).context("只能纠正本群同项目内有权处理的任务")?;
+        params![task,a.group,a.goal,a.role,a.member]).context("只能纠正本群同目标内有权处理的任务")?;
     let link = query(db,"SELECT json_extract(data,'$.trigger') trigger,json_extract(data,'$.category') category
         FROM events WHERE task_id=?1 AND kind='human.linked' AND json_extract(data,'$.trigger_task')=?2
           AND (?3='' OR json_extract(data,'$.trigger')=?3)
@@ -151,9 +151,9 @@ pub(super) fn declare(db: &Connection, a: &Actor, args: &Value) -> Result<Value>
         ensure!(
             category == "team_error"
                 && db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM events WHERE id=? AND group_id=? AND project_id=?
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE id=? AND group_id=? AND goal_id=?
            AND kind='result.correction' AND json_extract(data,'$.category')='team_error')",
-                    params![previous, a.group, a.project],
+                    params![previous, a.group, a.goal],
                     |r| r.get::<_, bool>(0)
                 )?,
             "未找到同类误判的前次记录"

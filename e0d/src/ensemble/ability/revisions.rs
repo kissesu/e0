@@ -47,7 +47,7 @@ fn select(
     let version = crate::versions::changed(db, &a.task, &a.member, &event, reason)?;
     data["event"] = json!(event);
     data["version"] = json!(version);
-    // 影响索引留给人类和宿主。其他项目消费方的任务不能随调用结果回传。
+    // 影响索引留给人类和宿主。其他目标消费方的任务不能随调用结果回传。
     data["affected"] = json!(impact.len());
     Ok(data)
 }
@@ -94,8 +94,8 @@ pub(super) fn register(db: &Connection, root: &Path, a: &Actor, args: &Value) ->
         );
         family.to_owned()
     } else {
-        ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM abilities WHERE project_id=? AND group_id=? AND (name=? OR artifact=?))",
-            params![a.project,a.group,field(args,"name"),field(args,"artifact")],|r|r.get::<_,bool>(0))?,
+        ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM abilities WHERE goal_id=? AND group_id=? AND (name=? OR artifact=?))",
+            params![a.goal,a.group,field(args,"name"),field(args,"artifact")],|r|r.get::<_,bool>(0))?,
             "该能力已有修订，请提供对应的 family");
         id("CAP")
     };
@@ -109,15 +109,15 @@ pub(super) fn register(db: &Connection, root: &Path, a: &Actor, args: &Value) ->
     details["proof"] = origin.clone();
     details["kind"] = json!(kind);
     details["origin"] = json!(args["origin"].as_str().unwrap_or("unknown"));
-    let visibility = if board::source_restricted(db, original, &a.project)?
-        || board::source_restricted(db, &a.task, &a.project)?
+    let visibility = if board::source_restricted(db, original, &a.goal)?
+        || board::source_restricted(db, &a.task, &a.goal)?
     {
         "restricted"
     } else {
-        "project"
+        "goal"
     };
-    db.execute("INSERT INTO abilities(id,family,rev,name,project_id,group_id,task_id,member_id,origin_task,artifact,hash,verification,details,visibility,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![key,family,rev,field(args,"name"),a.project,a.group,a.task,a.member,original,
+    db.execute("INSERT INTO abilities(id,family,rev,name,goal_id,group_id,task_id,member_id,origin_task,artifact,hash,verification,details,visibility,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![key,family,rev,field(args,"name"),a.goal,a.group,a.task,a.member,original,
             field(args,"artifact"),field(&origin,"hash"),field(args,"verification"),details.to_string(),visibility,now()])?;
     let row = access::item(db, &key)?;
     let registered=a.record(db,"capability.registered",json!({"id":key,"family":family,"rev":rev,"name":args["name"],
@@ -146,8 +146,8 @@ pub(super) fn change(db: &Connection, root: &Path, a: &Actor, args: &Value) -> R
     if !issue.is_empty() {
         ensure!(
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE id=? AND project_id=? AND group_id=?)",
-                params![issue, a.project, a.group],
+                "SELECT EXISTS(SELECT 1 FROM events WHERE id=? AND goal_id=? AND group_id=?)",
+                params![issue, a.goal, a.group],
                 |r| r.get::<_, bool>(0)
             )?,
             "请提供本群可追溯的事件号"

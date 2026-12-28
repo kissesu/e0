@@ -73,7 +73,7 @@ function study(): ResearchView {
     experiments:[compare, rounds],
     domains:[{ name:'文档核对', status:'已完成', text:'5 轮', held_out:false, experiment_id:rounds.id },
       { name:'迁移复核', status:'计划中', held_out:true, experiment_id:rounds.id }],
-    notices:[{ kind:'failure', text:'执行异常', message_id:'已有回执', project_id:'项目一', created_at:at }],
+    notices:[{ kind:'failure', text:'执行异常', message_id:'已有回执', goal_id:'目标一', created_at:at }],
   }
 }
 const button = (p: Page | Locator, name: string) => p.getByRole('button', { name, exact:true })
@@ -146,7 +146,7 @@ test('三版结果逐项对应锁定条件，显示共同完成、缺报和未�
   await button(page,'通知').click()
   await page.locator('.result-row').first().click()
   await page.locator('dialog').waitFor({ state:'hidden' })
-  assert.deepEqual(calls.at(-1), { kind:'core', target:{ project_id:'项目一', message_id:'已有回执' } })
+  assert.deepEqual(calls.at(-1), { kind:'core', target:{ goal_id:'目标一', message_id:'已有回执' } })
   assert.deepEqual(await page.evaluate(() => [!!window.e0, !!window.monitor]),[false,false])
 })
 
@@ -391,7 +391,7 @@ test('观测区只按能力修订和完整构建号链接同一研究中的实�
       openResearch:to => window.launchResearch(to),
       researchLinks: async () => links,
       query:async ({kind}) => {
-        if (kind === 'network') return { ...head, groups:[], projects:[], edges:[], task_count:0 }
+        if (kind === 'network') return { ...head, groups:[], goals:[], edges:[], task_count:0 }
         if (kind === 'notices') return { ...head, notices:[] }
         if (kind === 'abilities') return { ...head, abilities:[{ id:ability,name:'核对',events:[],status:'已接入' }] }
         if (kind === 'versions') return { ...head, versions:[{ id:version,status:'保留对照',text:'试验版本' }],

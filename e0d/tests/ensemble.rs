@@ -573,17 +573,17 @@ fn only_existing_material_references_and_one_call_per_request_are_allowed() -> R
 }
 
 #[test]
-fn project_creation_tasks_proposals_and_reminders_are_real_records() -> Result<()> {
+fn goal_creation_tasks_proposals_and_reminders_are_real_records() -> Result<()> {
     let lab = Lab::new()?;
     let (task, co) = lab.task("持续核对目标")?;
-    let project = lab.invoke(
+    let goal = lab.invoke(
         &co,
-        "project",
-        "e0_project_create",
+        "goal",
+        "e0_goal_create",
         json!({"name":"目标核对","goal":"持续核对目标"}),
     )?;
-    let p = field(&project, "id");
-    lab.invoke(&co,"intent","e0_project_understanding",json!({"text":"核对差异","facts":"收到表达","hypotheses":"可能有遗漏","questions":"范围待确认"}))?;
+    let p = field(&goal, "id");
+    lab.invoke(&co,"intent","e0_goal_understanding",json!({"text":"核对差异","facts":"收到表达","hypotheses":"可能有遗漏","questions":"范围待确认"}))?;
     let q=lab.invoke(&co,"question","e0_human_request",json!({"kind":"question","title":"目标是否明确","text":"是否继续核对","options":["是","否"]}))?;
     let proposal=lab.invoke(&co,"proposal","e0_human_request",json!({"kind":"proposal","title":"变更授权","text":"读取远端","basis":"需要公开资料","grant":{"roots":[],"network":true,"overage":false}}))?;
     assert!(
@@ -607,10 +607,10 @@ fn project_creation_tasks_proposals_and_reminders_are_real_records() -> Result<(
     lab.store.write(|db| {
         let row = one(
             db,
-            "SELECT project_id,parent_id,snapshot FROM tasks WHERE id=?",
+            "SELECT goal_id,parent_id,snapshot FROM tasks WHERE id=?",
             [field(&child, "id")],
         )?;
-        assert_eq!(row["project_id"], p);
+        assert_eq!(row["goal_id"], p);
         assert_eq!(row["snapshot"], task);
         assert_eq!(row["parent_id"], task);
         db.execute(
@@ -643,7 +643,7 @@ fn project_creation_tasks_proposals_and_reminders_are_real_records() -> Result<(
     )?;
     assert_eq!(
         lab.store
-            .read(|db| one(db, "SELECT COUNT(*) n FROM follows WHERE project_id=?", [p]))?["n"],
+            .read(|db| one(db, "SELECT COUNT(*) n FROM follows WHERE goal_id=?", [p]))?["n"],
         2
     );
     let restarted = Store::create(&lab.store.root)?;

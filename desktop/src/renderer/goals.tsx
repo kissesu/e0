@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Decision, Grant, Intent, Project, Revision, View } from '../api'
+import type { Decision, Grant, Intent, Goal, Revision, View } from '../api'
 import {
   ActionButton, Avatar, date, day, Dialog, Empty, Feedback, Heading, Id, locate,
   newest, Panel, pending, stamp, time, useSubmit, useWorkspace, when,
@@ -12,20 +12,20 @@ const choices: [keyof Omit<Grant, 'roots'>, string][] = [
   ['network', '联网'], ['overage', '付费超额'],
 ]
 
-export function ScopeEditor({ project, proposal, close }: {
-  project?: Project; proposal?: Decision; close: () => void
+export function ScopeEditor({ goal: selected, proposal, close }: {
+  goal?: Goal; proposal?: Decision; close: () => void
 }) {
   const { view, control } = useWorkspace()
   const { busy, run, error, setError } = useSubmit()
-  const [grant, setGrant] = useState(proposal?.grant ?? project?.grant ?? view.default_grant)
+  const [grant, setGrant] = useState(proposal?.grant ?? selected?.grant ?? view.default_grant)
   const [goal, setGoal] = useState(proposal?.goal)
-  const [rev] = useState(proposal?.rev ?? project?.rev ?? view.default_rev)
+  const [rev] = useState(proposal?.rev ?? selected?.rev ?? view.default_rev)
   const hasGrant = !proposal || !!proposal.grant
   const submit = () => run(async () => {
     if (proposal) {
       await control({ id: proposal.id, rev, action: 'approve', goal, grant: hasGrant ? grant : undefined })
     } else {
-      await control({ id: project?.id ?? '', rev, action: 'grant', grant })
+      await control({ id: selected?.id ?? '', rev, action: 'grant', grant })
     }
     close()
   })
@@ -35,7 +35,7 @@ export function ScopeEditor({ project, proposal, close }: {
       if (path) setGrant(g => ({ ...g, roots: [...new Set([...g.roots, path])] }))
     } catch (err) { setError((err as Error).message) }
   }
-  return <Dialog title={proposal ? '修改范围' : project ? '调整授权' : '核心群默认授权'}
+  return <Dialog title={proposal ? '修改范围' : selected ? '调整授权' : '核心群默认授权'}
     icon="key" onClose={close} footer={<>
       <button className="btn" onClick={close}>取消</button>
       <button className="btn pri" disabled={busy || (goal !== undefined && !goal.trim())} onClick={submit}>
@@ -66,20 +66,20 @@ export function ScopeEditor({ project, proposal, close }: {
 
 export interface LinkTarget {
   id: string
-  project_id: string
+  goal_id: string
   title: string
   kind: string
 }
 
 export function linkTargets(view: View, all = false): LinkTarget[] {
   return [
-    ...view.projects.map(p => ({ id: p.id, project_id: p.id, title: p.name, kind: '项目' })),
+    ...view.goals.map(p => ({ id: p.id, goal_id: p.id, title: p.name, kind: '目标' })),
     ...view.tasks.map(t => ({ ...t, kind: '任务' })),
     ...all ? [] : [
       ...view.artifacts.map(a => ({ ...a, title: a.name, kind: '成果' })),
       ...view.decisions.map(d => ({ ...d, kind: '决定' })),
       ...view.messages.flatMap(m => m.receipts?.map(id => ({
-        id, project_id: m.project_id, title: m.text, kind: '回执',
+        id, goal_id: m.goal_id, title: m.text, kind: '回执',
       })) ?? []),
     ],
   ]
@@ -90,9 +90,9 @@ export function LinkPicker({ all, scoped, choose, close }: {
 }) {
   const { view } = useWorkspace()
   const [query, setQuery] = useState('')
-  const results = linkTargets(view, all).filter(link => (!scoped || link.project_id === view.project_id) &&
+  const results = linkTargets(view, all).filter(link => (!scoped || link.goal_id === view.goal_id) &&
     (link.id + link.title + link.kind).toLowerCase().includes(query.trim().toLowerCase()))
-  return <Dialog icon="link" title={all ? '关联项目或任务' : '引用对象'} onClose={close} className="picker">
+  return <Dialog icon="link" title={all ? '关联目标或任务' : '引用对象'} onClose={close} className="picker">
     <input className="input" data-focus value={query} onChange={e => setQuery(e.target.value)}
       aria-label="搜索对象" placeholder="搜索对象或 ID"/>
     <div className="result-list">
@@ -116,15 +116,15 @@ function Start() {
   const { run, busy, error } = useSubmit()
   const resetId = () => setRequest(crypto.randomUUID())
   const submit = () => run(async () => {
-    const project_id = target?.project_id ?? ''
+    const goal_id = target?.goal_id ?? ''
     const result = await window.e0.send({
-      request_id: request, project_id, text, media: [], intent,
+      request_id: request, goal_id, text, media: [], intent,
       reference: target?.id,
     })
-    chat({ project_id, message_id: result.message_id })
+    chat({ goal_id, message_id: result.message_id })
     refresh().catch(report)
   })
-  const project = view.projects.find(p => p.id === target?.project_id)
+  const goal = view.goals.find(p => p.id === target?.goal_id)
   return <section className="intent">
     <div className="in-h">
       <b><Icon name="plus" size={17} weight={2.2}/>开始一件事</b>
@@ -137,10 +137,10 @@ function Start() {
     <Feedback error={error}/>
     <div className="in-f">
       <button className="fsel" onClick={() => setDialog('scope')}>
-        <Icon name="key" size={14}/>授权<small>{project ? project.id : '核心群默认'}</small><Icon name="down" size={13}/>
+        <Icon name="key" size={14}/>授权<small>{goal ? goal.id : '核心群默认'}</small><Icon name="down" size={13}/>
       </button>
       <button className="fsel" onClick={() => setDialog('target')} disabled={busy}>
-        <Icon name="link" size={14}/>{target ? target.id : '关联项目或任务'}
+        <Icon name="link" size={14}/>{target ? target.id : '关联目标或任务'}
       </button>
       {target && <button className="icb" aria-label="取消关联" onClick={() => { setTarget(undefined); resetId() }}>
         <Icon name="x" size={14}/></button>}
@@ -148,13 +148,13 @@ function Start() {
         交给核心团队<Icon name="arrow" size={15}/>
       </button>
     </div>
-    {dialog === 'scope' && <ScopeEditor project={project} close={() => setDialog(undefined)}/>}
+    {dialog === 'scope' && <ScopeEditor goal={goal} close={() => setDialog(undefined)}/>}
     {dialog === 'target' && <LinkPicker all choose={link => { setTarget(link); resetId() }}
       close={() => setDialog(undefined)}/>}
   </section>
 }
 
-function Progress({ project: p }: { project: Project }) {
+function Progress({ goal: p }: { goal: Goal }) {
   if (p.status === '等待资源' && p.waiting_since) {
     const minutes = Math.max(0, Math.floor((Date.now() - p.waiting_since) / 60000))
     return <>已等待 {minutes >= 60 ? Math.floor(minutes / 60) + ' 小时 ' : ''}{minutes % 60} 分
@@ -163,14 +163,14 @@ function Progress({ project: p }: { project: Project }) {
   return <>{p.progress}</>
 }
 
-export function Projects() {
+export function Goals() {
   const { view, chat, control, report } = useWorkspace()
   const [filter, setFilter] = useState(0)
   const [query, setQuery] = useState('')
-  const all = view.projects
+  const all = view.goals
   const version = all.some(p => p.build)
   const { current, retained = [] } = view.version ?? {}
-  const finished = (p: Project) => ['已终止', '已完成'].includes(p.status)
+  const finished = (p: Goal) => ['已终止', '已完成'].includes(p.status)
   const sets = [all, all.filter(p => !finished(p)), all.filter(finished)]
   const filtered = sets[filter].filter(p => (p.id + p.name + p.goal).toLowerCase().includes(query.trim().toLowerCase()))
   const cards = newest(view.decisions.filter(d => d.kind === 'idea' || pending(d.status)))
@@ -179,7 +179,7 @@ export function Projects() {
   return <div className="w1"><div className="w1-in">
     <div className="w1-top"><div>
       <h1>{hour < 6 ? '凌晨好' : hour < 12 ? '上午好' : hour < 18 ? '下午好' : '晚上好'}</h1>
-      <p>{day(Date.now())} · {all.length} 个项目{waiting > 0 && ' · ' + waiting + ' 项需要你决定'}</p>
+      <p>{day(Date.now())} · {all.length} 个目标{waiting > 0 && ' · ' + waiting + ' 项需要你决定'}</p>
     </div>
       {current && <button className="ver" onClick={() => window.e0.openMonitor({ page:'versions' }).catch(report)}>
         <Icon name="box" size={15}/>当前默认版本 <b className="ellipsis" title={current}>e0 Next {current}</b>
@@ -194,7 +194,7 @@ export function Projects() {
       {cards.map(d => <article key={d.id} className="dcard">
         <div className="dc-t">
           <Chip state={d.kind === 'idea' ? '新想法' : d.status}/>
-          {d.project_id && <Id>{d.project_id}</Id>}{d.kind !== 'idea' && <Id>{d.id}</Id>}
+          {d.goal_id && <Id>{d.goal_id}</Id>}{d.kind !== 'idea' && <Id>{d.id}</Id>}
           <time>{stamp(d.created_at)}</time>
         </div>
         <b>{d.title}</b>{d.text && <p>{d.text}</p>}
@@ -208,57 +208,57 @@ export function Projects() {
       </article>)}
     </div> : <Empty>暂无提议或新想法</Empty>}
     <div className="sec-h">
-      <h2>项目</h2>
+      <h2>目标</h2>
       <div className="tabs-s">{['全部', '进行中', '已结束'].map((label, i) =>
         <button key={label} onClick={() => setFilter(i)} aria-pressed={filter === i}
           className={filter === i ? 'on' : ''}>{label}<small>{sets[i].length}</small></button>)}</div>
       <div className="r"><label className="fsel">
-        <Icon name="search" size={14}/><input value={query} aria-label="筛选项目" placeholder="筛选项目…"
+        <Icon name="search" size={14}/><input value={query} aria-label="筛选目标" placeholder="筛选目标…"
           onChange={e => setQuery(e.target.value)}/>
       </label></div>
     </div>
     <div className="table-scroll"><table className="tbl box-t prj-t">
       <colgroup><col className="name"/><col className="state"/><col className="teams"/><col/>
         {version && <col className="build"/>}<col className="open"/></colgroup>
-      <thead><tr><th>项目</th><th>状态</th><th>Agent 群</th><th>最近进展</th>
+      <thead><tr><th>目标</th><th>状态</th><th>Agent 群</th><th>最近进展</th>
         {version && <th>运行版本</th>}<th/></tr></thead>
       <tbody>{filtered.map(p =>
-        <tr className={p.status === '已终止' ? 'end' : ''} key={p.id} onClick={() => chat({ project_id: p.id })}>
+        <tr className={p.status === '已终止' ? 'end' : ''} key={p.id} onClick={() => chat({ goal_id: p.id })}>
           <td><button className="pn" title={p.goal}>
             <b><Id>{p.id}</Id><span className="ellipsis">{p.name}</span></b><small>{p.goal}</small>
           </button></td>
           <td><Chip state={p.status}/></td>
           <td className="lt"><button className="team-count" onClick={event => {
             event.stopPropagation()
-            window.e0.openMonitor({ page: 'groups', project_id: p.id }).catch(report)
+            window.e0.openMonitor({ page: 'groups', goal_id: p.id }).catch(report)
           }}>{p.group_count} 群 · {p.member_count} 人</button></td>
           <td className="lt"><div className="ellipsis" title={p.progress}>
-            <time>{when(p.updated_at)}</time><Progress project={p}/></div></td>
+            <time>{when(p.updated_at)}</time><Progress goal={p}/></div></td>
           {version && <td>{p.build && <Id>{p.build}</Id>}</td>}
           <td className="r faint">{p.status === '人工暂停' ?
             <ActionButton className="btn sm rsm" action={() => control({ action: 'resume', id: p.id, rev: p.rev })}>
               <Icon name="play" size={12}/>恢复</ActionButton> : <Icon name="right" size={15}/>}</td>
         </tr>)}
-        {!filtered.length && <tr><td colSpan={version ? 6 : 5}><Empty>{query ? '没有匹配的项目' : '暂无项目'}</Empty></td></tr>}
+        {!filtered.length && <tr><td colSpan={version ? 6 : 5}><Empty>{query ? '没有匹配的目标' : '暂无目标'}</Empty></td></tr>}
       </tbody>
     </table></div>
   </div></div>
 }
 
-function Pause({ project, close }: { project: Project; close: () => void }) {
+function Pause({ goal, close }: { goal: Goal; close: () => void }) {
   const { control, view } = useWorkspace()
   const [reason, setReason] = useState('')
-  const [rev] = useState(project.rev)
+  const [rev] = useState(goal.rev)
   const { busy, error, run } = useSubmit()
-  const decision = view.decisions.find(d => d.project_id === project.id && pending(d.status))
-  return <Dialog title={'暂停 ' + project.id + '「' + project.name + '」？'}
+  const decision = view.decisions.find(d => d.goal_id === goal.id && pending(d.status))
+  return <Dialog title={'暂停 ' + goal.id + '「' + goal.name + '」？'}
     hint="核心团队会让各群在合适的节点停下，不再开始新工作。" className="f2m" icon="pause"
     onClose={close} footer={<>
       <button className="btn" onClick={close}>取消</button>
       <button className="btn ink" disabled={busy} onClick={() => run(async () => {
-        await control({ id: project.id, rev, action: 'pause', reason })
+        await control({ id: goal.id, rev, action: 'pause', reason })
         close()
-      })}><Icon name="pause" size={13}/>暂停项目</button>
+      })}><Icon name="pause" size={13}/>暂停目标</button>
     </>}>
     <ul className="f2-ef">
       <li><Icon name="pause" size={14}/><span>各群不再开始新工作，进行中的步骤做完后停下</span></li>
@@ -271,16 +271,16 @@ function Pause({ project, close }: { project: Project; close: () => void }) {
   </Dialog>
 }
 
-function EditGoal({ project, close }: { project: Project; close: () => void }) {
+function EditGoal({ selected, close }: { selected: Goal; close: () => void }) {
   const { control } = useWorkspace()
-  const [goal, setGoal] = useState(project.goal)
-  const [rev] = useState(project.rev)
+  const [goal, setGoal] = useState(selected.goal)
+  const [rev] = useState(selected.rev)
   const { run, busy, error } = useSubmit()
   return <Dialog title="修改目标" icon="target" onClose={close} footer={<>
     <button className="btn" onClick={close}>取消</button>
-    <button className="btn pri" disabled={!goal.trim() || busy || goal === project.goal}
+    <button className="btn pri" disabled={!goal.trim() || busy || goal === selected.goal}
       onClick={() => run(async () => {
-        await control({ id: project.id, rev, action: 'goal', text: goal })
+        await control({ id: selected.id, rev, action: 'goal', text: goal })
         close()
       })}>保存</button>
   </>}>
@@ -289,15 +289,15 @@ function EditGoal({ project, close }: { project: Project; close: () => void }) {
   </Dialog>
 }
 
-export function Goals() {
-  const { view, project: p, control, chat } = useWorkspace()
+export function GoalSettings() {
+  const { view, goal: p, control, chat } = useWorkspace()
   const [dialog, setDialog] = useState<'pause' | 'scope' | 'goal'>()
   const close = () => setDialog(undefined)
-  const revisions = newest(view.revisions.filter(r => r.project_id === view.project_id))
+  const revisions = newest(view.revisions.filter(r => r.goal_id === view.goal_id))
   const goals = revisions.filter(r => r.kind === 'goal')
   const reasons = revisions.filter(r => r.kind === 'understanding')
   const scopes = revisions.filter(r => r.kind === 'grant')
-  const decisions = view.decisions.filter(d => d.project_id === view.project_id && pending(d.status))
+  const decisions = view.decisions.filter(d => d.goal_id === view.goal_id && pending(d.status))
   const proposals = decisions.filter(d => d.kind === 'proposal')
   const grant = p?.grant ?? view.default_grant
   const active = p && p.status !== '已终止'
@@ -307,7 +307,7 @@ export function Goals() {
     {p.goal && <><span className="sep"/>当前目标 <Id>{'v' + p.goal_rev}</Id></>}
     {!!proposals.length && <><span className="sep"/><Chip state="待人类决定" label={proposals.length + ' 项提议待你决定'}/></>}
   </>
-  // 一次保存包含整份授权。未变的项目仍追溯到实际设置它的那次修订。
+  // 一次保存包含整份授权。未变的目标仍追溯到实际设置它的那次修订。
   function grantSource(matches: (scope: Grant) => boolean) {
     let source: Revision | undefined
     for (const row of scopes) {
@@ -347,10 +347,10 @@ export function Goals() {
       {active && <>
         {p.status === '人工暂停' ?
           <ActionButton className="btn" action={() => control({ id: p.id, rev: p.rev, action: 'resume' })}>
-            <Icon name="play" size={15}/>恢复项目</ActionButton> :
-          <button className="btn" onClick={() => setDialog('pause')}><Icon name="pause" size={15}/>暂停项目</button>}
+            <Icon name="play" size={15}/>恢复目标</ActionButton> :
+          <button className="btn" onClick={() => setDialog('pause')}><Icon name="pause" size={15}/>暂停目标</button>}
         <ActionButton className="btn dng" action={() => control({ id: p.id, rev: p.rev, action: 'terminate' })}>
-          <Icon name="stop" size={14}/>终止项目
+          <Icon name="stop" size={14}/>终止目标
         </ActionButton>
       </>}
     </Heading>
@@ -375,7 +375,7 @@ export function Goals() {
               <button className="lnk" onClick={() => toCard(d)}>在沟通中决定 {d.id}<Icon name="right" size={12}/></button>
             </div>)}
             {p.origin_id && <button className="gl-o"
-              onClick={() => chat({ project_id: '', message_id: p.origin_id })}>
+              onClick={() => chat({ goal_id: '', message_id: p.origin_id })}>
               <small>起点 · {p.intent && kinds[p.intent] + ' · '}你{p.origin_at != null && ' · ' + stamp(p.origin_at)}</small>
               {p.origin && <q>{p.origin}</q>}
               {p.origin_media && <span><Icon name="clip" size={14}/>{p.origin_media}</span>}
@@ -408,8 +408,8 @@ export function Goals() {
       </div>
       <div className="col">{grantPanel}</div>
     </div> : <div className="page-scroll single-panel">{grantPanel}</div>}
-    {p && dialog === 'pause' && <Pause project={p} close={close}/>}
-    {p && dialog === 'goal' && <EditGoal project={p} close={close}/>}
-    {dialog === 'scope' && <ScopeEditor project={p} close={close}/>}
+    {p && dialog === 'pause' && <Pause goal={p} close={close}/>}
+    {p && dialog === 'goal' && <EditGoal selected={p} close={close}/>}
+    {dialog === 'scope' && <ScopeEditor goal={p} close={close}/>}
   </>
 }

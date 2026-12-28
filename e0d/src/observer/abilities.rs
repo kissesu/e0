@@ -3,7 +3,7 @@ use super::*;
 
 // O5 和 O6 复用同一口径。选择、命令、内容核对须来自同一任务、同一尝试及同一修订。
 pub(super) const CONFIRMED:&str="WITH confirmed AS (
-    SELECT c.ability_id,e.id event_id,e.seq,e.at,e.group_id,e.member_id,e.task_id,e.project_id,
+    SELECT c.ability_id,e.id event_id,e.seq,e.at,e.group_id,e.member_id,e.task_id,e.goal_id,
         json_extract(s.data,'$.choice') choice,r.release_id version,
         CASE WHEN discovery.kind='board.read' THEN discovery.post_id END post_id
     FROM host.ability_calls c JOIN host.abilities a ON a.id=c.ability_id
@@ -20,30 +20,28 @@ pub(super) const CONFIRMED:&str="WITH confirmed AS (
 )";
 
 pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
-    let project = input["project_id"].as_str();
-    let list=rows(db,"SELECT a.id,a.family,a.name,a.project_id,a.task_id,a.origin_task,a.artifact,
+    let goal = input["goal_id"].as_str();
+    let list=rows(db,"SELECT a.id,a.family,a.name,a.goal_id,a.task_id,a.origin_task,a.artifact,
         a.verification,a.details,a.hash,a.member_id,
         (SELECT CASE WHEN s.state='active'
             AND EXISTS(SELECT 1 FROM host.ability_selections n WHERE n.family=a.family AND n.seq>s.seq)
             THEN 'retained' ELSE s.state END FROM host.ability_selections s WHERE s.ability_id=a.id
             ORDER BY s.seq DESC LIMIT 1) state
-        FROM host.abilities a WHERE ?1 IS NULL OR a.project_id=?1 OR EXISTS(
-            SELECT 1 FROM host.ability_calls c WHERE c.ability_id=a.id AND c.project_id=?1 AND c.receipt<>'')
-        ORDER BY a.created_at DESC,a.rowid DESC",[project])?;
+        FROM host.abilities a WHERE ?1 IS NULL OR a.goal_id=?1 OR EXISTS(
+            SELECT 1 FROM host.ability_calls c WHERE c.ability_id=a.id AND c.goal_id=?1 AND c.receipt<>'')
+        ORDER BY a.created_at DESC,a.rowid DESC",[goal])?;
     let mut data = Vec::with_capacity(list.len());
     for ability in list {
         let id = field(&ability, "id");
         let meta = parsed(field(&ability, "details"));
         let mut steps = steps(db, &ability)?;
-        if let Some(scope) = project {
+        if let Some(scope) = goal {
             // 原件、修订和分享按真实来源保留，使用方的阅读和调用只计所选范围。
-            steps.retain(|s| {
-                !matches!(field(s, "kind"), "call" | "read") || s["project_id"] == scope
-            });
+            steps.retain(|s| !matches!(field(s, "kind"), "call" | "read") || s["goal_id"] == scope);
         }
         let mut claims = Vec::new();
         for issue in rows(db,"SELECT c.state,c.receipt,c.created_at FROM host.ability_calls c
-             WHERE c.ability_id=? AND c.state IN ('failed','unknown') AND c.receipt<>'' AND (?2 IS NULL OR c.project_id=?2) ORDER BY c.created_at",params![id,project])?{
+             WHERE c.ability_id=? AND c.state IN ('failed','unknown') AND c.receipt<>'' AND (?2 IS NULL OR c.goal_id=?2) ORDER BY c.created_at",params![id,goal])?{
             claims.push(json!({"title":"调用未通过核对","status":if issue["state"]=="failed"{"确认失败"}else{"未知"},
               "text":"保留原始命令回执，未计入成功调用","event_id":issue["receipt"]}));
         }
@@ -89,7 +87,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
             _ => "原例验证",
         };
         let mut row = json!({"id":id,"name":ability["name"],"status":status,
-            "summary":field(&meta,"scope"),"project_id":ability["project_id"],"task_id":ability["task_id"],
+            "summary":field(&meta,"scope"),"goal_id":ability["goal_id"],"task_id":ability["task_id"],
             "events":steps,"claims":claims});
         if unknown == 0 && calls > 0 {
             row["human_calls"] = json!(specified)
@@ -132,11 +130,11 @@ fn steps(db: &Connection, a: &Value) -> Result<Vec<Value>> {
             UNION ALL SELECT id,'share','在消息板分享成果',NULL FROM host.events WHERE kind='board.posted' AND post_id IN posts
             UNION ALL SELECT id,'read','已读成果说明',NULL FROM host.events WHERE kind='board.read' AND post_id IN posts
         )
-        SELECT e.id event_id,e.at,e.group_id,e.member_id,e.task_id,e.project_id,nullif(e.post_id,'') post_id,
+        SELECT e.id event_id,e.at,e.group_id,e.member_id,e.task_id,e.goal_id,nullif(e.post_id,'') post_id,
           i.kind,i.text,i.status,c.release_id version
         FROM items i JOIN host.events e ON i.event_id=e.id LEFT JOIN host.release_choices c ON c.cause=e.id AND i.kind IN ('adopt','restore','retire','disable')
         ORDER BY e.seq",args)?;
-    let sql=format!("{CONFIRMED} SELECT event_id,at,group_id,member_id,task_id,project_id,
+    let sql=format!("{CONFIRMED} SELECT event_id,at,group_id,member_id,task_id,goal_id,
         'call' kind,'调用完成' text,choice,version,post_id FROM confirmed WHERE ability_id=? ORDER BY seq");
     let calls = rows(db, &sql, [field(a, "id")])?;
     data.extend(calls);

@@ -15,9 +15,9 @@ impl Note<'_> {
         let key = id("HO");
         let text = redact(self.text);
         db.execute(
-            "INSERT INTO handoffs(id,task_id,project_id,sender,recipient,text,created_at,kind,source_job,target_job,artifact,materials)
+            "INSERT INTO handoffs(id,task_id,goal_id,sender,recipient,text,created_at,kind,source_job,target_job,artifact,materials)
              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![key,a.task,a.project,a.member,self.recipient,text,now(),self.kind,a.job,self.target,self.artifact,json!(self.materials).to_string()])?;
+            params![key,a.task,a.goal,a.member,self.recipient,text,now(),self.kind,a.job,self.target,self.artifact,json!(self.materials).to_string()])?;
         a.record(db,"member.handoff",json!({"id":key,"kind":self.kind,"sender":a.member,"recipient":self.recipient,
             "target_job":self.target,"text":text,"artifact":self.artifact,"materials":self.materials}))?;
         Ok(key)
@@ -37,10 +37,10 @@ pub fn context(db: &Connection, job_id: &str) -> Result<String> {
     let inbox=query(db,
         "SELECT id,sender,task_id,kind,text,artifact,materials,created_at FROM handoffs
          WHERE recipient=?1 AND (target_job=?2 OR (target_job='' AND read_by IN ('',?2)))
-           AND (kind<>'group_retention' OR (project_id=?3 AND EXISTS(
+           AND (kind<>'group_retention' OR (goal_id=?3 AND EXISTS(
              SELECT 1 FROM group_lifecycle l WHERE l.group_id=handoffs.sender AND l.steward=?4 AND l.stage='released')))
          ORDER BY rowid",
-        params![a.member,job_id,a.project,a.group])?;
+        params![a.member,job_id,a.goal,a.group])?;
     for note in &inbox {
         let key = field(note, "id");
         if db.execute(
@@ -55,14 +55,14 @@ pub fn context(db: &Connection, job_id: &str) -> Result<String> {
             )?;
         }
     }
-    let organization = if a.project.is_empty() {
+    let organization = if a.goal.is_empty() {
         String::new()
     } else {
         let groups=query(db,"SELECT g.id,g.name,g.mission,g.creator,g.status,l.work_scope,l.stage FROM groups g
-            LEFT JOIN group_lifecycle l ON l.group_id=g.id WHERE (g.project_id=? OR g.id='core') AND g.status!='released' ORDER BY g.rowid",[&a.project])?;
+            LEFT JOIN group_lifecycle l ON l.group_id=g.id WHERE (g.goal_id=? OR g.id='core') AND g.status!='released' ORDER BY g.rowid",[&a.goal])?;
         format!(
-            "当前项目 {} 的群\n{}\n{}",
-            a.project,
+            "当前目标 {} 的群\n{}\n{}",
+            a.goal,
             json!(groups),
             board::context(db, &a)?
         )

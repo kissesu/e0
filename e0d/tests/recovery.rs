@@ -140,10 +140,10 @@ impl Service {
         }
         Ok(requests)
     }
-    fn send(&self, project: &str, text: &str) -> Result<String> {
+    fn send(&self, goal: &str, text: &str) -> Result<String> {
         let r = self.rpc(
             "message.send",
-            json!({"request_id":id("Q"),"project_id":project,"text":text,"media":[]}),
+            json!({"request_id":id("Q"),"goal_id":goal,"text":text,"media":[]}),
         )?;
         ensure!(r["status"] == "已收件", "消息未受理");
         Ok(required(&r, "task_id")?.into())
@@ -172,9 +172,9 @@ impl Service {
         })?;
         Ok(t)
     }
-    fn project(&self) -> Result<String> {
-        let task = self.send("", "开始项目")?;
-        Ok(required(&self.wait(&task, "done")?, "project_id")?.into())
+    fn goal(&self) -> Result<String> {
+        let task = self.send("", "开始目标")?;
+        Ok(required(&self.wait(&task, "done")?, "goal_id")?.into())
     }
     fn wait_for_receipts(&self, root: &str, n: i64) -> Result<()> {
         let db = self.db()?;
@@ -200,7 +200,7 @@ impl Drop for Service {
 fn crash_before_dispatch_reclaims_only_the_unissued_attempt() -> Result<()> {
     let mut s = Service::start()?;
     fs::write(s.home.join("发出前暂停"), "")?;
-    let p = json!({"request_id":id("Q"),"text":"准备发送","media":[],"project_id":""});
+    let p = json!({"request_id":id("Q"),"text":"准备发送","media":[],"goal_id":""});
     let r = s.rpc("message.send", p.clone())?;
     let task = required(&r, "task_id")?;
     until("读取账号时尚未发出", || {
@@ -228,7 +228,7 @@ fn crash_before_dispatch_reclaims_only_the_unissued_attempt() -> Result<()> {
 #[test]
 fn crash_after_dispatch_never_repeats_the_effect_or_receipt() -> Result<()> {
     let mut s = Service::start()?;
-    let p = json!({"request_id":id("Q"),"text":"已发出后失联","media":[],"project_id":""});
+    let p = json!({"request_id":id("Q"),"text":"已发出后失联","media":[],"goal_id":""});
     let r = s.rpc("message.send", p.clone())?;
     let task = required(&r, "task_id")?;
     s.wait_for_receipts(task, 1)?;
@@ -317,11 +317,11 @@ fn live_correction_replaces_media_and_reaches_only_the_intended_recipient() -> R
     )?;
     let initial = s.rpc(
         "message.send",
-        json!({"request_id":id("Q"),"project_id":"","text":"核对原件","media":[old]}),
+        json!({"request_id":id("Q"),"goal_id":"","text":"核对原件","media":[old]}),
     )?;
     let task = required(&initial, "task_id")?;
     s.wait_for_receipts(task, 1)?;
-    let correction = json!({"request_id":id("Q"),"project_id":"","text":"改用新附件","task_id":task,
+    let correction = json!({"request_id":id("Q"),"goal_id":"","text":"改用新附件","task_id":task,
         "reply_to":initial["message_id"],"media":[image,audio]});
     let receipt = s.rpc("message.send", correction.clone())?;
     assert_eq!(receipt["task_id"], task);
@@ -403,8 +403,8 @@ fn live_correction_replaces_media_and_reaches_only_the_intended_recipient() -> R
     s.stop()
 }
 
-fn active_tree(s: &Service, project: &str) -> Result<(String, String)> {
-    let task = s.send(project, "派发并行核对")?;
+fn active_tree(s: &Service, goal: &str) -> Result<(String, String)> {
+    let task = s.send(goal, "派发并行核对")?;
     s.wait_for_receipts(&task, 3)?;
     let db = s.db()?;
     let child = one(&db, "SELECT id FROM tasks WHERE parent_id=?", [&task])?;
@@ -423,18 +423,18 @@ fn active_tree(s: &Service, project: &str) -> Result<(String, String)> {
 #[test]
 fn stop_or_terminate_interrupts_each_active_turn_in_the_tree_only() -> Result<()> {
     let mut s = Service::start()?;
-    let project = s.project()?;
+    let goal = s.goal()?;
     let other = s.send("", "独立长任务")?;
     s.wait_for_receipts(&other, 1)?;
     for (index, action) in ["stop", "terminate"].iter().enumerate() {
-        let (task, child) = active_tree(&s, &project)?;
+        let (task, child) = active_tree(&s, &goal)?;
         let db = s.db()?;
         let prior = query(
             &db,
             "SELECT session_id,turn_id FROM attempts WHERE task_id IN (?,?)",
             [&task, &child],
         )?;
-        let key = if *action == "stop" { &task } else { &project };
+        let key = if *action == "stop" { &task } else { &goal };
         let control = json!({"request_id":id("control"),"action":action,"id":key,"rev":1});
         let response = s.rpc("work.control", control.clone())?;
         assert_eq!(s.rpc("work.control", control)?, response);
@@ -469,8 +469,8 @@ fn stop_or_terminate_interrupts_each_active_turn_in_the_tree_only() -> Result<()
     let n = s.calls("turn/start")?.len();
     s.stop()?;
     s.launch()?;
-    assert!(s.control("resume", &project, 2).is_err());
-    assert!(s.send(&project, "终止后不能续接").is_err());
+    assert!(s.control("resume", &goal, 2).is_err());
+    assert!(s.send(&goal, "终止后不能续接").is_err());
     assert_eq!(s.calls("turn/start")?.len(), n);
     assert_eq!(s.rpc("status", json!({}))?["queued"], 0);
     s.stop()
@@ -479,17 +479,17 @@ fn stop_or_terminate_interrupts_each_active_turn_in_the_tree_only() -> Result<()
 #[test]
 fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result<()> {
     let mut s = Service::start()?;
-    let project = s.project()?;
+    let goal = s.goal()?;
     let extra = s.home.join("allowed");
     fs::create_dir(&extra)?;
     let grant = |rev, open| {
         s.rpc("work.control",json!({
-        "id":project,"request_id":id("G"),"action":"grant","rev":rev,
+        "id":goal,"request_id":id("G"),"action":"grant","rev":rev,
         "grant":{"roots":if open{vec![extra.clone()]}else{vec![]},"network":open,"overage":false}
     }))
     };
     grant(1, true)?;
-    let (task, child) = active_tree(&s, &project)?;
+    let (task, child) = active_tree(&s, &goal)?;
     grant(2, false)?;
     let db = s.db()?;
     for key in [&task, &child] {
@@ -543,7 +543,7 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
         if text.contains("授权已收窄") {
             resumed += 1;
             assert!(!open);
-        } else if !text.ends_with("开始项目") {
+        } else if !text.ends_with("开始目标") {
             assert!(open);
             broad += 1;
         }
@@ -554,15 +554,18 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
 }
 
 #[test]
-fn paused_project_allows_discussion_but_defers_queued_work_until_resume() -> Result<()> {
+fn paused_goal_allows_discussion_but_defers_queued_work_until_resume() -> Result<()> {
     let mut s = Service::start()?;
-    let project = s.project()?;
-    let parent = s.send(&project, "在途排队")?;
+    let goal = s.goal()?;
+    let parent = s.send(&goal, "在途排队")?;
     s.wait_for_receipts(&parent, 1)?;
-    s.rpc("work.control",json!({"request_id":id("C"),"action":"pause","id":project,"rev":1,"reason":"等待新材料核对"}))?;
+    s.rpc(
+        "work.control",
+        json!({"request_id":id("C"),"action":"pause","id":goal,"rev":1,"reason":"等待新材料核对"}),
+    )?;
     fs::write(s.home.join("安全停下"), "")?;
     s.wait(&parent, "done")?;
-    let discussion = s.send(&project, "暂停中的讨论")?;
+    let discussion = s.send(&goal, "暂停中的讨论")?;
     s.wait(&discussion, "done")?;
     assert!(
         s.calls("turn/start")?.last().unwrap()["input"][0]["text"]
@@ -589,8 +592,8 @@ fn paused_project_allows_discussion_but_defers_queued_work_until_resume() -> Res
     s.stop()?;
     s.launch()?;
     assert_eq!(s.rpc("status", json!({}))?["queued"], 1);
-    assert!(s.control("resume", &project, 1).is_err());
-    s.control("resume", &project, 2)?;
+    assert!(s.control("resume", &goal, 1).is_err());
+    s.control("resume", &goal, 2)?;
     s.wait(child, "done")?;
     assert_eq!(s.calls("turn/start")?.len(), n + 1);
     s.stop()
@@ -808,15 +811,15 @@ fn watch_pause_failure_resume_and_silence_preserve_the_last_confirmed_baseline()
         0
     );
     // 关注是此协调者的首次原生回合，后续人类对话仍需拿到完整协作操作。
-    s.project()?;
+    s.goal()?;
     s.stop()
 }
 
 #[test]
 fn crash_of_parallel_turns_classifies_each_unknown_external_effect() -> Result<()> {
     let mut s = Service::start()?;
-    let project = s.project()?;
-    let (task, child) = active_tree(&s, &project)?;
+    let goal = s.goal()?;
+    let (task, child) = active_tree(&s, &goal)?;
     let n = s.calls("turn/start")?.len();
     s.crash()?;
     s.launch()?;
@@ -920,7 +923,7 @@ fn exhausted_producer_does_not_cancel_live_reviewer() -> Result<()> {
 #[test]
 fn committed_answer_before_publication_is_delivered_once_after_restart() -> Result<()> {
     let mut s = Service::start()?;
-    let p = json!({"request_id":id("Q"),"project_id":"","text":"已发出后失联","media":[]});
+    let p = json!({"request_id":id("Q"),"goal_id":"","text":"已发出后失联","media":[]});
     let received = s.rpc("message.send", p.clone())?;
     let task = required(&received, "task_id")?;
     s.wait_for_receipts(task, 1)?;
@@ -1060,17 +1063,17 @@ fn disabling_member_during_a_turn_declines_its_last_tool_and_erases_the_session(
 #[test]
 fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()> {
     let mut s = Service::start()?;
-    let project = s.project()?;
+    let goal = s.goal()?;
     let plan = s.home.join("plan.md");
     let update = |rev, network| {
         s.rpc(
             "work.control",
-            json!({"request_id":id("G"),"action":"grant","id":project,
+            json!({"request_id":id("G"),"action":"grant","id":goal,
         "rev":rev,"grant":{"network":network,"overage":false,"roots":[]}}),
         )
     };
     update(1, true)?;
-    let source = s.send(&project, "关注方案：复查同一条委托")?;
+    let source = s.send(&goal, "关注方案：复查同一条委托")?;
     s.wait(&source, "done")?;
     let db = s.db()?;
     let card = one(&db, "SELECT id FROM decisions WHERE task_id=?", [source])?;
@@ -1081,21 +1084,24 @@ fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()
     let reference = s.rpc(
         "message.send",
         json!({"request_id":id("Q"),"task_id":old,
-        "project_id":project,"text":"说明本次关注范围"}),
+        "goal_id":goal,"text":"说明本次关注范围"}),
     )?;
     assert_ne!(reference["task_id"], old);
     let human = s.wait(required(&reference, "task_id")?, "done")?;
     assert_eq!(human["origin"], "human");
     assert_eq!(watch(&s)?["pending"], old);
-    s.control("pause", &project, 2)?;
-    s.rpc("work.control",json!({"request_id":id("G"),"action":"goal","id":project,"rev":3,"text":"核对修改后的范围"}))?;
+    s.control("pause", &goal, 2)?;
+    s.rpc(
+        "work.control",
+        json!({"request_id":id("G"),"action":"goal","id":goal,"rev":3,"text":"核对修改后的范围"}),
+    )?;
     s.wait(&old, "stopped")?;
     let f = watch(&s)?;
     assert_eq!(f["baseline"], "初始版本");
     assert_eq!(f["pending"], "");
     assert_eq!(f["state"], "active");
     fs::write(&plan, "目标变化后的材料")?;
-    s.control("resume", &project, 4)?;
+    s.control("resume", &goal, 4)?;
     watched(&s, "目标变化后的材料")?;
 
     let broad = waiting_watch(&s, "过期版本")?;
@@ -1165,7 +1171,7 @@ fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()
     s.wait(&pending, "stopped")?;
     s.rpc(
         "work.control",
-        json!({"request_id":id("G"),"action":"goal","id":project,"rev":6,"text":"再次校准目标"}),
+        json!({"request_id":id("G"),"action":"goal","id":goal,"rev":6,"text":"再次校准目标"}),
     )?;
     assert_eq!(watch(&s)?["state"], "revoked");
     assert_eq!(s.calls("turn/interrupt")?.len(), 3);
@@ -1173,12 +1179,12 @@ fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()
 }
 
 #[test]
-fn project_preferences_and_progress_keep_their_scope() -> Result<()> {
+fn goal_preferences_and_progress_keep_their_scope() -> Result<()> {
     let mut s = Service::start()?;
-    let a = s.project()?;
-    let b = s.project()?;
-    let run = |project: &str, text: &str| -> Result<String> {
-        let task = s.send(project, text)?;
+    let a = s.goal()?;
+    let b = s.goal()?;
+    let run = |goal: &str, text: &str| -> Result<String> {
+        let task = s.send(goal, text)?;
         s.wait(&task, "done")?;
         let db = s.db()?;
         Ok(db.query_row(
@@ -1195,12 +1201,12 @@ fn project_preferences_and_progress_keep_their_scope() -> Result<()> {
     let db = s.db()?;
     let rows = query(
         &db,
-        "SELECT project_id,text FROM follows WHERE kind='preference' ORDER BY rowid",
+        "SELECT goal_id,text FROM follows WHERE kind='preference' ORDER BY rowid",
         [],
     )?;
     assert_eq!(
         json!(rows),
-        json!([{"project_id":a,"text":"只列结论"},{"project_id":b,"text":"只列结论"}])
+        json!([{"goal_id":a,"text":"只列结论"},{"goal_id":b,"text":"只列结论"}])
     );
     let report = run(&a, "进度")?;
     assert!(report.contains("甲组核对") && !report.contains("乙组核对"));
@@ -1430,7 +1436,7 @@ fn paused_member_reply_survives_recovery_and_resumes_once() -> Result<()> {
 #[test]
 fn quota_reset_and_explicit_overage_apply_only_to_the_blocked_grant() -> Result<()> {
     let mut s = Service::start()?;
-    let project = s.project()?;
+    let goal = s.goal()?;
     let check = |task: &str| -> Result<i64> {
         let t = s.wait(task, "waiting")?;
         let data = one(
@@ -1446,8 +1452,8 @@ fn quota_reset_and_explicit_overage_apply_only_to_the_blocked_grant() -> Result<
         assert_eq!(t["resume_at"], reset);
         Ok(reset)
     };
-    let first = s.send(&project, "核对用量恢复时间")?;
-    let project_reset = check(&first)?;
+    let first = s.send(&goal, "核对用量恢复时间")?;
+    let goal_reset = check(&first)?;
     let next = s.send("", "核对用量恢复时间")?;
     check(&next)?;
     fs::write(s.home.join("已允许超额"), "")?;
@@ -1473,9 +1479,9 @@ fn quota_reset_and_explicit_overage_apply_only_to_the_blocked_grant() -> Result<
     until("仅续接总对话中获准付费超额的回合", || {
         finished(&next)
     })?;
-    assert_eq!(s.wait(&first, "waiting")?["resume_at"], project_reset);
-    enable(&project)?;
-    until("只在获准付费超额后续接项目回合", || {
+    assert_eq!(s.wait(&first, "waiting")?["resume_at"], goal_reset);
+    enable(&goal)?;
+    until("只在获准付费超额后续接目标回合", || {
         finished(&first)
     })?;
     assert_eq!(s.calls("turn/start")?.len(), 5);

@@ -8,8 +8,8 @@ import { ended, GroupCard, GroupMap, label, pair, RoleMark } from './org-graph'
 
 function Expanded({ summary, detail }: { summary: NetGroup; detail?: GroupDetail }) {
   const { go, location } = useObserver()
-  const { project_id, from, to } = location
-  const params = { group_id: summary.id, project_id, from, to }
+  const { goal_id, from, to } = location
+  const params = { group_id: summary.id, goal_id, from, to }
   const data = useQuery({ kind:'tasks', ...params, limit: 3 })
   const group = detail?.group ?? summary
   const members = group.members ?? []
@@ -33,7 +33,7 @@ function Expanded({ summary, detail }: { summary: NetGroup; detail?: GroupDetail
         全部 {data.total}<Icon name="right" size={12}/></button>}
     </h5><ul>
       {data?.tasks.map(t => <li key={t.id}>
-        <button onClick={() => go({ page:'task', project_id:t.project_id, task_id:t.id })}>
+        <button onClick={() => go({ page:'task', goal_id:t.goal_id, task_id:t.id })}>
           <Id>{t.id}</Id><span className="ellipsis" title={t.title}>{t.title}</span><Chip state={t.status} small/>
         </button></li>)}
     </ul>{data && !data.tasks.length && <Empty>暂无任务</Empty>}</div>
@@ -44,7 +44,7 @@ function Expanded({ summary, detail }: { summary: NetGroup; detail?: GroupDetail
         {detail.mission && <p>使命 {detail.mission}</p>}
         {detail.condition && <p>完成条件 {detail.condition}</p>}
       </details>}
-      <button className="lnk" onClick={() => go({ page:'log', object_type:'group', object_id:group.id, project_id })}>
+      <button className="lnk" onClick={() => go({ page:'log', object_type:'group', object_id:group.id, goal_id })}>
         变更日志<Icon name="right" size={12}/></button>
     </div>
   </div>
@@ -59,8 +59,8 @@ function Organization({ detail }: { detail: GroupDetail }) {
   async function earlier() {
     setBusy(true)
     try {
-      const { project_id, from, to } = location
-      const page = await window.monitor.query({ kind: 'group', project_id, from, to, before: ordered[0].seq })
+      const { goal_id, from, to } = location
+      const page = await window.monitor.query({ kind: 'group', goal_id, from, to, before: ordered[0].seq })
       if (page.dataset === head.dataset) setPrior({ ...page, events: [...ordered, ...page.events] })
     } catch (error) { report(error) }
     finally { setBusy(false) }
@@ -82,9 +82,9 @@ function Organization({ detail }: { detail: GroupDetail }) {
 
 function Messages({ edge, names, close }: { edge: NetEdge; names: Map<string,string>; close: () => void }) {
   const { go, location, report } = useObserver()
-  const { from, to, project_id } = location
+  const { from, to, goal_id } = location
   const { source, target } = edge
-  const params = { source, target, project_id, from, to, limit: 60 }
+  const params = { source, target, goal_id, from, to, limit: 60 }
   const data = useQuery({ kind:'edge', ...params })
   const [history, setHistory] = useState<EdgeDetail>()
   const [loading, setLoading] = useState(false)
@@ -145,10 +145,10 @@ function Messages({ edge, names, close }: { edge: NetEdge; names: Map<string,str
         </button>
         <div className="em-r">
           {m.reply_to && <button className="lnk" disabled={loading && !m.post_id}
-            onClick={() => m.post_id ? go({ page:'board', project_id:m.project_id, post_id:m.reply_to }) :
+            onClick={() => m.post_id ? go({ page:'board', goal_id:m.goal_id, post_id:m.reply_to }) :
               locate(m.reply_to!)}>回复<Id>{m.reply_to}</Id></button>}
-          {m.task_id && <TaskLink project={m.project_id} id={m.task_id}/>}
-          {m.post_id && <button className="lnk" onClick={() => go({ page:'board', project_id:m.project_id,
+          {m.task_id && <TaskLink goal={m.goal_id} id={m.task_id}/>}
+          {m.post_id && <button className="lnk" onClick={() => go({ page:'board', goal_id:m.goal_id,
             post_id:m.post_id })}>帖子<Id>{m.post_id}</Id></button>}
           {m.event_id && <EventLink id={m.event_id}/>}
           {m.references?.map(id => <Id key={id}>{id}</Id>)}
@@ -160,9 +160,9 @@ function Messages({ edge, names, close }: { edge: NetEdge; names: Map<string,str
       {active.task_id && <small>沿任务查看成果</small>}
       <div className="b2">
         {active.task_id && <button className="btn" title={active.task_id} onClick={() => go({
-          page:'task', task_id:active.task_id, project_id:active.project_id,
+          page:'task', task_id:active.task_id, goal_id:active.goal_id,
         })}><Icon name="list" size={15}/><span className="ellipsis">任务 {short(active.task_id)}</span></button>}
-        <Discuss project={active.project_id} id={active.id}/>
+        <Discuss goal={active.goal_id} id={active.id}/>
       </div>
     </div>}
   </aside>
@@ -170,9 +170,9 @@ function Messages({ edge, names, close }: { edge: NetEdge; names: Map<string,str
 
 export function Groups() {
   const { location, go, network } = useObserver()
-  const { project_id, from, to } = location
-  const project = network.projects.find(p => p.id === project_id)
-  const data = useQuery({ kind:'network', project_id, from, to })
+  const { goal_id, from, to } = location
+  const goal = network.goals.find(p => p.id === goal_id)
+  const data = useQuery({ kind:'network', goal_id, from, to })
   const groups = data?.groups ?? []
   const edges = data?.edges.filter(e => e.count > 0) ?? []
   const current = groups.filter(g => !ended(g))
@@ -187,7 +187,7 @@ export function Groups() {
   const related = (g: NetGroup) => edge && (edge.source === g.id || edge.target === g.id)
   const expanded = groups.find(g => g.id === selected) ?? current.find(g => g.id !== 'core' && related(g))
     ?? current.find(g => g.id !== 'core') ?? current[0] ?? groups[0]
-  const detail = useQuery(expanded ? { kind:'group', group_id:expanded.id, project_id, from, to } : undefined)
+  const detail = useQuery(expanded ? { kind:'group', group_id:expanded.id, goal_id, from, to } : undefined)
   const names = new Map(groups.map(g => [g.id,g.name]))
   names.set('human','你')
   const members = current.reduce((sum,g) => sum + g.member_count,0)
@@ -203,10 +203,10 @@ export function Groups() {
     <div className="ph">
       <div><div className="crumb">观测<Icon name="right" size={12}/>
         <button onClick={() => go({ page:'network' })}>协作网络</button>
-        {project && <><Icon name="right" size={12}/>{project.id}</>}</div>
+        {goal && <><Icon name="right" size={12}/>{goal.id}</>}</div>
         <h1>群与连线</h1>
-        {data && <div className="meta">{project && <><span className="ellipsis group-project" title={project.name}>
-          {project.id} {project.name}</span><span className="sep"/></>}
+        {data && <div className="meta">{goal && <><span className="ellipsis group-goal" title={goal.name}>
+          {goal.id} {goal.name}</span><span className="sep"/></>}
           {groups.length} 个群 · 当前 {current.length} · 已结束 {groups.length - current.length}
           <span className="sep"/>在岗成员 {members}<span className="sep"/>群间消息 {count} 条
         </div>}

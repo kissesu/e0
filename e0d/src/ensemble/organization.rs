@@ -1,17 +1,16 @@
-//! 跨群授权沿创建关系收窄。配置描述角色，宿主始终用实际身份和项目校验。
+//! 跨群授权沿创建关系收窄。配置描述角色，宿主始终用实际身份和目标校验。
 use super::*;
 use crate::control;
 
-pub(super) fn recipient(db: &Connection, project: &str, group: &str) -> Result<String> {
-    ensure!(!project.is_empty(), "跨群工作须先关联项目");
+pub(super) fn recipient(db: &Connection, goal: &str, group: &str) -> Result<String> {
     db.query_row(
         "SELECT m.id FROM groups g JOIN members m ON m.group_id=g.id
          LEFT JOIN group_lifecycle l ON l.group_id=g.id
-         WHERE g.id=?1 AND (g.id='core' OR g.project_id=?2) AND m.role='co' AND m.status='active'
-         AND EXISTS(SELECT 1 FROM projects p WHERE p.id=?2 AND p.state='active')
+         WHERE g.id=?1 AND (g.id='core' OR g.goal_id=?2) AND m.role='co' AND m.status='active'
+         AND EXISTS(SELECT 1 FROM goals p WHERE p.id=?2 AND p.state='active')
          AND coalesce(l.close_requested,0)=0 AND ((g.status='active' AND coalesce(l.stage,'ready')='ready')
            OR (g.status='paused' AND l.stage='preparing'))",
-        params![group,project], |r|r.get(0)).context("接收群不属于该项目或已停止接收工作")
+        params![group,goal], |r|r.get(0)).context("接收群不属于该目标或已停止接收工作")
 }
 
 fn dirs(grant: &Value) -> impl Iterator<Item = &Path> {
@@ -23,8 +22,8 @@ fn dirs(grant: &Value) -> impl Iterator<Item = &Path> {
         .map(Path::new)
 }
 
-pub fn scope(db: &Connection, project: &str, group: &str) -> Result<Value> {
-    let mut current = control::grants(db, project)?;
+pub fn scope(db: &Connection, goal: &str, group: &str) -> Result<Value> {
+    let mut current = control::grants(db, goal)?;
     current["board_read"] = json!(true);
     current["board_write"] = json!(true);
     let mut at = group.to_owned();
@@ -33,8 +32,8 @@ pub fn scope(db: &Connection, project: &str, group: &str) -> Result<Value> {
         ensure!(visited.insert(at.clone()), "群创建关系出现循环");
         let row = one(
             db,
-            "SELECT creator,scope FROM groups WHERE id=? AND project_id=? AND project_id<>''",
-            params![at, project],
+            "SELECT creator,scope FROM groups WHERE id=? AND goal_id=? AND goal_id<>''",
+            params![at, goal],
         )?;
         let limits = parsed(field(&row, "scope"));
         let mut allowed = Vec::new();
@@ -59,16 +58,16 @@ pub fn scope(db: &Connection, project: &str, group: &str) -> Result<Value> {
     Ok(current)
 }
 
-pub fn effective_grant(db: &Connection, project: &str, group: &str) -> Result<Value> {
+pub fn effective_grant(db: &Connection, goal: &str, group: &str) -> Result<Value> {
     if group == CORE {
-        return control::grants(db, project);
+        return control::grants(db, goal);
     }
-    let limits = scope(db, project, group)?;
+    let limits = scope(db, goal, group)?;
     Ok(json!({"roots":limits["roots"],"network":limits["network"],"overage":limits["overage"]}))
 }
 
 fn restrict(db: &Connection, root: &Path, a: &Actor, request: &Value) -> Result<Value> {
-    let parent = scope(db, &a.project, &a.group)?;
+    let parent = scope(db, &a.goal, &a.group)?;
     let mut next = parent.clone();
     if let Some(fields) = request.as_object() {
         for (key, value) in fields {
@@ -88,7 +87,7 @@ fn restrict(db: &Connection, root: &Path, a: &Actor, request: &Value) -> Result<
 }
 
 pub(super) fn create(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
-    recipient(db, &a.project, &a.group)?;
+    recipient(db, &a.goal, &a.group)?;
     let name = field(args, "name");
     ensure!(!name.chars().any(char::is_control), "群名只能包含单行文字");
     let temporary = args["temporary"].as_bool().unwrap_or(false);
@@ -98,9 +97,9 @@ pub(super) fn create(db: &Connection, root: &Path, a: &Actor, args: &Value) -> R
     let group = id("G");
     let workspace = root.join("work").join(&group);
     let at = now();
-    db.execute("INSERT INTO groups(id,name,project_id,creator,status,temporary,mission,exit_when,scope,workspace,created_at)
+    db.execute("INSERT INTO groups(id,name,goal_id,creator,status,temporary,mission,exit_when,scope,workspace,created_at)
         VALUES(?,?,?,?,'paused',?,?,?,?,?,?)",
-        params![group,name,a.project,a.group,temporary,field(args,"mission"),exit,grant.to_string(),workspace.to_string_lossy(),at])?;
+        params![group,name,a.goal,a.group,temporary,field(args,"mission"),exit,grant.to_string(),workspace.to_string_lossy(),at])?;
     db.execute("INSERT INTO group_lifecycle(group_id,stage,task_id,author_id,reason,work_scope,steward,updated_at)
         VALUES(?,'preparing',?,?,?,?,?,?)",params![group,a.task,a.member,field(args,"reason"),field(args,"work_scope"),a.group,at])?;
     a.record(db,"group.created",json!({"group_id":group,"name":name,"creator":a.group,"temporary":temporary,
@@ -146,16 +145,16 @@ pub fn prepared(db: &Connection, root: &Path, group: &str) -> Result<()> {
 
 fn manages(db: &Connection, a: &Actor, group: &str) -> Result<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM group_lifecycle l JOIN groups g ON l.group_id=g.id
-        WHERE g.id=? AND g.project_id=? AND g.id<>'core' AND l.stage IN ('preparing','ready') AND l.close_requested=0 AND (l.steward=? OR ?='core'))",
-        params![group,a.project,a.group,a.group],|r|r.get(0))?)
+        WHERE g.id=? AND g.goal_id=? AND g.id<>'core' AND l.stage IN ('preparing','ready') AND l.close_requested=0 AND (l.steward=? OR ?='core'))",
+        params![group,a.goal,a.group,a.group],|r|r.get(0))?)
 }
 
 pub(super) fn configure(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
     let group = field(args, "group");
     ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM group_lifecycle l JOIN groups g ON l.group_id=g.id
-        LEFT JOIN members m ON m.group_id=g.id AND m.id=?4 WHERE g.id=?1 AND g.project_id=?2 AND l.steward=?3
+        LEFT JOIN members m ON m.group_id=g.id AND m.id=?4 WHERE g.id=?1 AND g.goal_id=?2 AND l.steward=?3
         AND g.id<>'core' AND l.stage IN ('preparing','ready') AND (?4='' OR m.status<>'disabled'))",
-        params![group,a.project,a.group,field(args,"member")], |r|r.get::<_,bool>(0))?,
+        params![group,a.goal,a.group,field(args,"member")], |r|r.get::<_,bool>(0))?,
         "仅创建或接管该群的团队可配置它和它的成员");
     config::team_config(db, root, a, args)
 }
@@ -175,8 +174,8 @@ pub(super) fn release(db: &Connection, a: &Actor, args: &Value) -> Result<Value>
         ensure!(
             db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM artifacts a JOIN tasks t ON t.id=a.task_id
-            WHERE a.id=? AND t.group_id=? AND a.project_id=?)",
-                params![item.as_str(), group, a.project],
+            WHERE a.id=? AND t.group_id=? AND a.goal_id=?)",
+                params![item.as_str(), group, a.goal],
                 |r| r.get::<_, bool>(0)
             )?,
             "移交的工具必须是该群的真实成果"
@@ -214,8 +213,8 @@ fn receiver(db: &Connection, row: &Value) -> Result<Value> {
         SELECT g.id,g.workspace,m.id member FROM owners o JOIN groups g ON g.id=o.id
           JOIN members m ON m.group_id=g.id AND m.role='co' AND m.status='active'
           LEFT JOIN group_lifecycle l ON l.group_id=g.id
-        WHERE (g.id='core' OR g.project_id=?2) AND g.status='active' AND coalesce(l.close_requested,0)=0",
-        params![field(row,"steward"),field(row,"project_id")]).context("未找到本项目内可保留成果的接收群")
+        WHERE (g.id='core' OR g.goal_id=?2) AND g.status='active' AND coalesce(l.close_requested,0)=0",
+        params![field(row,"steward"),field(row,"goal_id")]).context("未找到本目标内可保留成果的接收群")
 }
 
 fn deliver(db: &Connection, row: &Value, owner: &Value, retained: &[Value]) -> Result<String> {
@@ -226,12 +225,22 @@ fn deliver(db: &Connection, row: &Value, owner: &Value, retained: &[Value]) -> R
     let task = field(row, "task_id");
     let recipient = field(owner, "member");
     let key = id("GM");
-    // 不另起回合。宿主核对清理完毕后，创建群在本项目下一次工作时取得材料定位。
+    // 不另起回合。宿主核对清理完毕后，创建群在本目标下一次工作时取得材料定位。
     let note = json!({"from_group":group,"to_group":owner["id"],"message_id":key,"kind":"group_retention",
         "text":"已交接的成果和复用工具","artifacts":retained});
-    db.execute("INSERT INTO handoffs(id,task_id,project_id,sender,recipient,text,created_at,kind,source_job)
+    db.execute(
+        "INSERT INTO handoffs(id,task_id,goal_id,sender,recipient,text,created_at,kind,source_job)
         VALUES(?,?,?,?,?,?,?,'group_retention','')",
-        params![key,task,field(row,"project_id"),group,recipient,note.to_string(),now()])?;
+        params![
+            key,
+            task,
+            field(row, "goal_id"),
+            group,
+            recipient,
+            note.to_string(),
+            now()
+        ],
+    )?;
     let mut record = note;
     record["group_id"] = group.into();
     event(db, "group.message", task, "host", record)?;
@@ -243,7 +252,7 @@ fn deliver(db: &Connection, row: &Value, owner: &Value, retained: &[Value]) -> R
 pub(super) fn settle(db: &Connection) -> Result<()> {
     let ready = query(
         db,
-        "SELECT l.*,g.creator,g.project_id FROM group_lifecycle l JOIN groups g ON g.id=l.group_id
+        "SELECT l.*,g.creator,g.goal_id FROM group_lifecycle l JOIN groups g ON g.id=l.group_id
         WHERE l.stage='closing'
         AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.group_id=l.group_id AND t.public=0 AND
             (t.state IN ('queued','claimed','running','waiting') OR (t.cleaned=0 AND t.build<>'')))

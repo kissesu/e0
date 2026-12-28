@@ -142,7 +142,7 @@ export interface ResearchView {
 export interface ResearchAPI {
   query(target?: ResearchNavigate): Promise<ResearchView>
   onNavigate(listener: (target: ResearchNavigate) => void): () => void
-  toCore(target: { project_id: string; message_id?: string }): Promise<void>
+  toCore(target: { goal_id: string; message_id?: string }): Promise<void>
   openMonitor(target?: MonitorNavigate): Promise<void>
 }
 declare global {

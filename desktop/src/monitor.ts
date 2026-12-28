@@ -7,7 +7,7 @@ import type { Navigate } from './api'
 import type { DiscussionDraft, MonitorNavigate } from './monitor-api'
 
 type Params = Record<string, unknown>
-type Destination = {project_id: string; references: string[]}
+type Destination = {goal_id: string; references: string[]}
 type Discussion = Destination & {view: WebContentsView; sending: boolean}
 type Operation = (params: Params) => unknown
 
@@ -44,7 +44,7 @@ function list(input: unknown): string[] {
 function navigation(p: Params): MonitorNavigate {
   const to: MonitorNavigate = {}
   if (p.page === 'groups' || p.page === 'board' || p.page === 'abilities' || p.page === 'versions') to.page = p.page
-  for (const key of ['project_id','task_id','event_id','group_id','ability_id'] as const) {
+  for (const key of ['goal_id','task_id','event_id','group_id','ability_id'] as const) {
     if (p[key] !== undefined) to[key] = id(p[key])
   }
   return to
@@ -78,8 +78,8 @@ export class Monitor {
       if (typeof p.kind !== 'string') throw new Error('缺少查询类型')
       // 停机中仍会响应 status。固定查一次无引用的总对话定位，不读正文或拉起后台。
       if (p.kind === 'business') return service.request<Destination>('view.read',{
-        scope:'discussion',project_id:'',references:[],
-      }).then(answer => answer.project_id === '' && answer.references?.length === 0, () => false)
+        scope:'discussion',goal_id:'',references:[],
+      }).then(answer => answer.goal_id === '' && answer.references?.length === 0, () => false)
       return service.request('view.read',{...p,scope:'monitor'})
     })
     bind('monitor','subscribe', p => {
@@ -98,20 +98,20 @@ export class Monitor {
     })
     bind('monitor','toCore', async p => {
       const w = this.window!
-      const project_id = id(p.project_id)
+      const goal_id = id(p.goal_id)
       const references = list(p.references ?? [])
       if (!p.discuss && !references.length) {
-        this.locate({project_id,message_id:p.message_id === undefined ? undefined : id(p.message_id)})
+        this.locate({goal_id,message_id:p.message_id === undefined ? undefined : id(p.message_id)})
         return
       }
-      const target = await service.request<Destination>('view.read',{scope:'discussion',project_id,references})
+      const target = await service.request<Destination>('view.read',{scope:'discussion',goal_id,references})
       if (w !== this.window || w.isDestroyed()) return
       if (p.discuss === true) this.discuss(w,target)
       else this.locate(target)
     })
     bind('discussion','init', () => {
-      const {project_id,references} = this.discussion!
-      return {project_id,references}
+      const {goal_id,references} = this.discussion!
+      return {goal_id,references}
     })
     bind('discussion','send', async p => {
       const draft = this.discussion!
@@ -120,14 +120,14 @@ export class Monitor {
       draft.sending = true
       try {
         return await service.request('message.send',{
-          ...input,project_id:draft.project_id,request_id:id(p.request_id),media:[],
+          ...input,goal_id:draft.goal_id,request_id:id(p.request_id),media:[],
         })
       } finally { draft.sending = false }
     })
     bind('discussion','continue', p => {
       const draft = this.discussion!
       const {text,references} = compose(p,draft)
-      this.locate({project_id:draft.project_id,references,draft:text})
+      this.locate({goal_id:draft.goal_id,references,draft:text})
       this.dismiss()
     })
     bind('discussion','close', () => this.dismiss())

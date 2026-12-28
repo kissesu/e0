@@ -15,7 +15,7 @@ pub(super) fn verification(db: &Connection, key: &str, task: &str) -> Result<Val
         JOIN members m ON m.id=e.member_id AND m.group_id=t.group_id AND m.role='ve'
         JOIN attempts a ON a.id=e.attempt_id AND a.task_id=t.id AND a.member_id=e.member_id AND a.rev=t.rev
         WHERE e.id=? AND e.task_id=? AND e.kind='verification.submitted'
-          AND e.project_id=t.project_id AND e.group_id=t.group_id
+          AND e.goal_id=t.goal_id AND e.group_id=t.group_id
           AND json_extract(e.data,'$.stale')=0 AND json_extract(e.data,'$.rev')=t.rev
           AND json_extract(e.data,'$.goal_rev')=t.goal_rev
           AND NOT EXISTS(SELECT 1 FROM events newer WHERE newer.seq>e.seq AND newer.task_id=t.id
@@ -197,15 +197,15 @@ fn cases(db: &Connection, proof: &Value, args: &Value, entry: &Path) -> Result<V
 
 pub(super) fn certify(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
     let row=one(db,"SELECT v.id artifact,v.task_id,v.hash,v.path,v.member_id,t.rev,t.goal_rev,t.flow_id
-        FROM artifacts v JOIN tasks t ON t.id=v.task_id AND t.project_id=v.project_id
+        FROM artifacts v JOIN tasks t ON t.id=v.task_id AND t.goal_id=v.goal_id
         JOIN members m ON m.id=v.member_id AND m.group_id=t.group_id AND m.role IN ('co','re','en')
-        WHERE v.id=? AND t.group_id=? AND t.project_id=? AND v.status='已验证'
+        WHERE v.id=? AND t.group_id=? AND t.goal_id=? AND v.status='已验证'
           AND NOT EXISTS(SELECT 1 FROM artifacts n WHERE n.supersedes=v.id)
           AND EXISTS(SELECT 1 FROM events e JOIN jobs j ON j.id=json_extract(e.data,'$.job_id')
             WHERE e.task_id=v.task_id AND e.kind='artifact.created' AND e.member_id=v.member_id
               AND j.task_id=v.task_id AND j.member_id=v.member_id AND j.rev=t.rev
               AND json_extract(e.data,'$.artifact_id')=v.id AND json_extract(e.data,'$.sha256')=v.hash)",
-        params![field(args,"artifact"),a.group,a.project]).context("缺少本群在当前项目独立验证的稳定成果")?;
+        params![field(args,"artifact"),a.group,a.goal]).context("缺少本群在当前目标独立验证的稳定成果")?;
     let path = stable(root, &row)?;
     let task = field(&row, "task_id");
     board::check_transfer(db, task, &a.group, &a.group)?;
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn verification_requires_the_real_entry_in_the_execution_position() -> Result<()> {
-        let entry = Path::new("/项目 工作/audit.mjs");
+        let entry = Path::new("/目标 工作/audit.mjs");
         let check = |command: &str| {
             exercised(
                 &json!({"type":"commandExecution","command":command}),
@@ -267,15 +267,15 @@ mod tests {
             )
         };
         assert!(check(
-            "node --preserve-symlinks-main '/项目 工作/audit.mjs' input"
+            "node --preserve-symlinks-main '/目标 工作/audit.mjs' input"
         )?);
-        assert!(!check("node /其他项目/audit.mjs input")?);
+        assert!(!check("node /其他目标/audit.mjs input")?);
         assert!(!check("node other.mjs audit.mjs")?);
         assert!(!check("node audit.mjs && echo 成功")?);
         assert!(!check("node audit.mjs input")?);
-        assert!(!check("/草稿/node '/项目 工作/audit.mjs' input")?);
-        assert!(!check("node '/项目 工作/audit.mjs' input; echo 成功")?);
-        for (cwd, expected) in [("/项目 工作", true), ("/草稿", false), ("", false)] {
+        assert!(!check("/草稿/node '/目标 工作/audit.mjs' input")?);
+        assert!(!check("node '/目标 工作/audit.mjs' input; echo 成功")?);
+        for (cwd, expected) in [("/目标 工作", true), ("/草稿", false), ("", false)] {
             assert_eq!(
                 exercised(
                     &json!({"type":"commandExecution","cwd":cwd,"command":"node ./audit.mjs input"}),
@@ -289,7 +289,7 @@ mod tests {
             "arguments":{"code":"cp.spawnSync('node',['other.mjs','audit.mjs',f])"}});
         assert!(!exercised(&item, "node", entry)?);
         item["arguments"]["code"] = json!(
-            "if (false) cp.spawnSync('node',['--preserve-symlinks-main','/项目 工作/audit.mjs',f])"
+            "if (false) cp.spawnSync('node',['--preserve-symlinks-main','/目标 工作/audit.mjs',f])"
         );
         assert!(!exercised(&item, "node", entry)?);
         item["server"] = json!("foreign_node_repl");

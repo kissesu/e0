@@ -127,7 +127,7 @@ impl Lab {
         let app = base.join("installed.app");
         let manifest = package(&app)?;
         let store = Store::create(&base.join("state"))?;
-        let request = json!({"request_id":"restore","text":"1 小时后提醒我核对原始决定","project_id":"","media":[]});
+        let request = json!({"request_id":"restore","text":"1 小时后提醒我核对原始决定","goal_id":"","media":[]});
         let response = store.write(|db| {
             ensemble::init(db, &store.root)?;
             once(db, "message.send", &request, || ingress::send(db, &request))
@@ -388,7 +388,7 @@ fn a_committed_but_inactive_handoff_resumes_the_confirmed_build() -> Result<()> 
     // 在隔离库留下需要恢复的未知回合。临时触发器仅延迟这笔任务的汇总状态。
     let unknown = lab.store.write(|db| {
         let input =
-            json!({"request_id":"lost","project_id":"","text":"核对发出后失联的工作","media":[]});
+            json!({"request_id":"lost","goal_id":"","text":"核对发出后失联的工作","media":[]});
         let received = once(db, "message.send", &input, || ingress::send(db, &input))?;
         let claimed = lab.claim(db, &received)?;
         let job = required(&claimed, "job_id")?;

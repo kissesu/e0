@@ -3,8 +3,8 @@ use super::*;
 pub(super) fn publish(db: &Connection, a: &Actor, post: &str) -> Result<String> {
     let task = id("T");
     let at = now();
-    let n=db.execute("INSERT INTO tasks(id,flow_id,project_id,group_id,member_id,source,parent_id,title,state,goal_rev,created_at,updated_at,origin,snapshot,build,provider,model,effort,model_rev,public,post_id)
-        SELECT ?,flow_id,project_id,group_id,'','',id,'消息板上的待接手工作','waiting',goal_rev,?,?,'board',snapshot,build,provider,model,effort,model_rev,1,?
+    let n=db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,parent_id,title,state,goal_rev,created_at,updated_at,origin,snapshot,build,provider,model,effort,model_rev,public,post_id)
+        SELECT ?,flow_id,goal_id,group_id,'','',id,'消息板上的待接手工作','waiting',goal_rev,?,?,'board',snapshot,build,provider,model,effort,model_rev,1,?
         FROM tasks WHERE id=? AND state IN ('claimed','queued','running')",
         params![task,at,at,post,a.task])?;
     ensure!(n == 1, "当前工作不可发布公开任务");
@@ -22,9 +22,9 @@ pub(super) fn public(db: &Connection, a: &Actor, key: &str) -> Result<Value> {
     let item = one(
         db,
         "SELECT b.*,t.state task_state FROM board_public b JOIN tasks t ON t.id=b.public_task
-        JOIN projects p ON p.id=t.project_id WHERE b.public_task=? AND t.public=1 AND t.project_id=?
+        JOIN goals p ON p.id=t.goal_id WHERE b.public_task=? AND t.public=1 AND t.goal_id=?
         AND p.goal_rev=t.goal_rev AND t.state NOT IN ('failed','unknown','stopped')",
-        params![key, a.project],
+        params![key, a.goal],
     )
     .context("公开任务不存在或依据已变更")?;
     entity(db, a, true, field(&item, "post_id"))?;
@@ -122,9 +122,9 @@ fn withdraw(db: &Connection, entry: &Value) -> Result<()> {
     Ok(())
 }
 
-// 在途任务跟随项目改目标，已结束的任务保留原版。只撤出后者的旧登记。
+// 在途任务跟随目标改目标，已结束的任务保留原版。只撤出后者的旧登记。
 // 旧库首次启动也核对一次，不改原帖、已读凭据或按公开任务登记的外部意图。
-pub(crate) fn refresh_claims(db: &Connection, project: &str) -> Result<()> {
+pub(crate) fn refresh_claims(db: &Connection, goal: &str) -> Result<()> {
     if !db
         .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='board_claims'")?
         .exists([])?
@@ -135,14 +135,14 @@ pub(crate) fn refresh_claims(db: &Connection, project: &str) -> Result<()> {
         db,
         "SELECT c.*,b.post_id FROM board_claims c JOIN board_public b USING(public_task)
          JOIN tasks p ON p.id=c.public_task JOIN tasks t ON t.id=c.task_id
-         WHERE c.active=1 AND (?1='' OR p.project_id=?1) AND t.project_id=p.project_id
+         WHERE c.active=1 AND (?1='' OR p.goal_id=?1) AND t.goal_id=p.goal_id
            AND t.goal_rev<p.goal_rev AND t.state IN ('done','failed','stopped','unknown')
          ORDER BY c.rowid",
-        [project],
+        [goal],
     )?;
     for entry in expired {
         withdraw(db, &entry)?;
-        if !project.is_empty() {
+        if !goal.is_empty() {
             // 同一次目标变更的中间修订并未对外发布。
             db.execute(
                 "UPDATE board_public SET min_rev=rev WHERE public_task=?",
@@ -168,7 +168,7 @@ pub(super) fn release(db: &Connection, group: &str) -> Result<()> {
 pub(super) fn check_transfer(db: &Connection, task: &str, from: &str, to: &str) -> Result<()> {
     let item = one(
         db,
-        "SELECT project_id,public FROM tasks WHERE id=? AND group_id=?",
+        "SELECT goal_id,public FROM tasks WHERE id=? AND group_id=?",
         params![task, from],
     )
     .context("工作与来源群不匹配")?;
@@ -176,12 +176,11 @@ pub(super) fn check_transfer(db: &Connection, task: &str, from: &str, to: &str) 
         item["public"] != 1,
         "公开任务按群接手，只能移交已接手的工作"
     );
-    let project = field(&item, "project_id");
-    let sources = origins(db, task, project)?;
+    let goal = field(&item, "goal_id");
+    let sources = origins(db, task, goal)?;
     if !sources.is_empty() {
         ensure!(
-            sources.iter().all(|post| visible(post, to))
-                && permitted(db, project, to, "board_read")?,
+            sources.iter().all(|post| visible(post, to)) && permitted(db, goal, to, "board_read")?,
             "不能把受限的公开任务移交到可见范围之外"
         );
     }
@@ -198,7 +197,7 @@ pub(super) fn transfer(
     check_transfer(db, task, from, to)?;
     let Some(entry) = query(
         db,
-        "SELECT c.*,b.post_id,p.project_id FROM board_claims c
+        "SELECT c.*,b.post_id,p.goal_id FROM board_claims c
         JOIN board_public b USING(public_task) JOIN board_posts p ON p.id=b.post_id
         WHERE c.task_id=? AND c.group_id=? AND c.active=1",
         params![task, from],
@@ -206,10 +205,10 @@ pub(super) fn transfer(
     .pop() else {
         return Ok(());
     };
-    let project = field(&entry, "project_id");
+    let goal = field(&entry, "goal_id");
     let member: String = db.query_row(
-        "SELECT member_id FROM tasks WHERE id=? AND group_id=? AND project_id=?",
-        params![next, to, project],
+        "SELECT member_id FROM tasks WHERE id=? AND group_id=? AND goal_id=?",
+        params![next, to, goal],
         |r| r.get(0),
     )?;
     withdraw(db, &entry)?;

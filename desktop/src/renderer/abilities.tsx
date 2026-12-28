@@ -94,9 +94,9 @@ function StepRecords({ rows, close }: { rows: AbilityStep[]; close: () => void }
       <p>{e.group_id && <GroupBadge id={e.group_id}/>}
         {[e.member_id,e.version].map((id,i) => id && <Id key={i}>{id}</Id>)}</p>
       <p><EventLink id={e.event_id}/>
-        {e.task_id && <TaskLink id={e.task_id} project={e.project_id ?? ''}/>}
-        {e.post_id && e.project_id && <button className="lnk"
-          onClick={() => go({ page:'board', project_id:e.project_id, post_id:e.post_id })}>
+        {e.task_id && <TaskLink id={e.task_id} goal={e.goal_id ?? ''}/>}
+        {e.post_id && e.goal_id && <button className="lnk"
+          onClick={() => go({ page:'board', goal_id:e.goal_id, post_id:e.post_id })}>
           帖子<Id>{e.post_id}</Id></button>}</p>
     </li>)}</ul>
   </Dialog>
@@ -202,8 +202,8 @@ function Lineage({ ability, events, groups, effects, summary, links }: {
     {node(2,0,adopted)}{node(2,1,share)}{node(2,2,changes)}
     {groups.map((g,i) => {
       const call = g.calls[0], item = call ?? g.events[0]
-      const label = call ? (item.project_id && item.project_id !== ability.project_id ? '跨项目' : '调用') : '仅已读'
-      return <button key={g.group} className={'ln' + (call ? '' : ' u')} title={[g.group,item.project_id,item.version].filter(Boolean).join(' · ')}
+      const label = call ? (item.goal_id && item.goal_id !== ability.goal_id ? '跨目标' : '调用') : '仅已读'
+      return <button key={g.group} className={'ln' + (call ? '' : ' u')} title={[g.group,item.goal_id,item.version].filter(Boolean).join(' · ')}
         style={{ left:574, top:i ? 62+i*92 : 34, height:i ? 80 : 108 }} onClick={() => open(g.events)}>
         <span className="k">{label} · {stamp(item.at)}</span>
         <b title={g.group}>{groupName(g.group) || '未知'}</b>
@@ -238,7 +238,7 @@ function Lineage({ ability, events, groups, effects, summary, links }: {
 
 export function Abilities() {
   const { location, go } = useObserver()
-  const data = useQuery({ kind:'abilities', project_id:location.project_id })
+  const data = useQuery({ kind:'abilities', goal_id:location.goal_id })
   const [picker,setPicker] = useState(false)
   const all = data?.abilities ?? []
   const ability = location.ability_id ? all.find(a => a.id === location.ability_id) : all[0]
@@ -250,7 +250,7 @@ export function Abilities() {
   const calls = events.filter(e => e.kind === 'call')
   const effects = events.filter(e => e.kind === 'effect')
   const summary = [calls.length+' 次', calls.every(e => e.group_id) && groups.filter(g => g.calls.length).length+' 个群',
-    calls.every(e => e.project_id != null) && new Set(calls.map(e => e.project_id).filter(Boolean)).size+' 个项目'].filter(Boolean).join(' · ')
+    calls.every(e => e.goal_id != null) && new Set(calls.map(e => e.goal_id).filter(Boolean)).size+' 个目标'].filter(Boolean).join(' · ')
   return <>
     <div className="ph ability-head"><div>
       <div className="crumb">观测<Icon name="right" size={12}/>能力{ability &&
@@ -269,7 +269,7 @@ export function Abilities() {
       {(all.length > 1 || !ability && all.length > 0) && <button className="btn" onClick={() => setPicker(true)}>
         <Icon name="zap" size={15}/>能力 {all.length}<Icon name="down" size={13}/></button>}
       {ability?.task_id && <button className="btn" onClick={() => go({ page:'log', object_type:'task',
-        project_id:ability.project_id, object_id:ability.task_id, task_id:ability.task_id })}>
+        goal_id:ability.goal_id, object_id:ability.task_id, task_id:ability.task_id })}>
         <Icon name="log" size={15}/>变更日志</button>}
     </div></div>
     {ability ? <div className="o5" key={ability.id}>
@@ -287,7 +287,7 @@ export function Abilities() {
     {picker && <Dialog title="能力演化" icon="zap" onClose={() => setPicker(false)} className="picker">
       <div className="result-list">{all.map(a => <button className="result-row" key={a.id} onClick={() => {
         setPicker(false)
-        go({ page:'abilities', project_id:location.project_id, ability_id:a.id })
+        go({ page:'abilities', goal_id:location.goal_id, ability_id:a.id })
       }}><Id>{a.id}</Id><b className="ellipsis">{a.name}</b><Chip state={a.status} small/></button>)}</div>
     </Dialog>}
   </>

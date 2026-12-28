@@ -81,9 +81,10 @@ function eventLog(db) {
   let previous=''
   for (const raw of db.prepare('SELECT * FROM events ORDER BY seq').iterate()) {
     const {seq,hash,...body}=raw
-    const serialized='{'+Object.keys(body).sort().map(k =>
-      JSON.stringify(k)+':'+(k==='data'?body.data:JSON.stringify(body[k]))).join(',')+'}'
-    requireFact(seq===events.length+1 && body.prev_hash===previous && sha(serialized)===hash,
+    const digest=fields=>sha('{'+Object.keys(fields).sort().map(k =>
+      JSON.stringify(k)+':'+(k==='data'?fields.data:JSON.stringify(fields[k]))).join(',')+'}')
+    const {goal_id,...legacy}=body
+    requireFact(seq===events.length+1 && body.prev_hash===previous && (digest(body)===hash || (goal_id!==undefined && digest({...legacy,project_id:goal_id})===hash)),
       '宿主记录在第 '+(events.length+1)+' 条缺失或摘要不符')
     const {id,kind,flow_id,task_id,group_id,member_id,at,action_id,attempt_id}=body
     // 版本、分组配置、身份和私有会话只作为原始字节参加链式核对，不解析其内容。
@@ -252,7 +253,7 @@ function classify(report,assignment,log,task,add,mark) {
       if(input)used.add(input)
       // 已发给团队的补充文字不能再登记为旁观。
       intervention(input?.kind==='observation'?undefined:input?.kind,e,m.text)
-    }else if(e.member_id==='human' && /^(?:project\.(?:goal|grant)|config\.|model\.|authorization\.|ability\.|capability\.)/.test(e.kind)){
+    }else if(e.member_id==='human' && /^(?:(?:goal|project)\.(?:goal|grant)|config\.|model\.|authorization\.|ability\.|capability\.)/.test(e.kind)){
       intervention('edit',e,'变更记录 '+e.kind)
     }
   }

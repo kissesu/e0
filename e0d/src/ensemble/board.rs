@@ -1,4 +1,4 @@
-//! 群间投递、消息板与项目记忆共用当前协作调用的写事务。
+//! 群间投递、消息板与目标记忆共用当前协作调用的写事务。
 //! 公开任务只作关联，接手群各有任务和尝试，外部意图只归属原始公开任务。
 use super::*;
 use access::*;
@@ -45,11 +45,11 @@ pub(super) fn execute(
     ) {
         ensure!(
             db.query_row(
-                "SELECT state='active' FROM projects WHERE id=?",
-                [&a.project],
+                "SELECT state='active' FROM goals WHERE id=?",
+                [&a.goal],
                 |r| r.get::<_, bool>(0)
             )?,
-            "项目已暂停，不能开始新的协作"
+            "目标已暂停，不能开始新的协作"
         );
     }
     match name {
@@ -86,8 +86,8 @@ pub(super) fn release(db: &Connection, group: &str) -> Result<()> {
 pub fn check_transfer(db: &Connection, task: &str, from: &str, to: &str) -> Result<()> {
     claims::check_transfer(db, task, from, to)
 }
-pub(super) fn source_restricted(db: &Connection, task: &str, project: &str) -> Result<bool> {
-    Ok(origins(db, task, project)?
+pub(super) fn source_restricted(db: &Connection, task: &str, goal: &str) -> Result<bool> {
+    Ok(origins(db, task, goal)?
         .iter()
         .any(|row| !row["groups"].as_array().is_some_and(Vec::is_empty)))
 }

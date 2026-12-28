@@ -57,7 +57,7 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
             "detail" => timeline::detail(db, input)?,
             "verify" => proof::verify(db, input)?,
             "notices" => json!({"notices":clean(json!(rows(db,
-              "SELECT m.id message_id,m.project_id,m.at created_at,m.kind,substr(m.text,1,180) text
+              "SELECT m.id message_id,m.goal_id,m.at created_at,m.kind,substr(m.text,1,180) text
                FROM host.messages m WHERE m.group_id='core' AND m.role IN ('host','core') AND
                  (m.kind IN ('failure','reminder') OR (m.kind='decision' AND EXISTS
                    (SELECT 1 FROM host.decisions d WHERE d.message_id=m.id AND d.state='pending'

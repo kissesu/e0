@@ -197,7 +197,7 @@ require({})
         self.cli(
             &["rpc", "message.send"],
             &self.arm,
-            json!({"request_id":id("msg"),"text":"核对今日输入","project_id":"","media":[]}),
+            json!({"request_id":id("msg"),"text":"核对今日输入","goal_id":"","media":[]}),
         )?;
         let db = Connection::open(self.arm.join("e0.sqlite"))?;
         let attempt = until(|| {

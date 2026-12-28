@@ -23,16 +23,16 @@ fn grant(data: &Value) -> Result<Value> {
     Ok(json!({"roots": roots, "network": network, "overage": data["overage"] == true}))
 }
 
-fn projects(db: &Connection) -> Result<Vec<Value>> {
+fn goals(db: &Connection) -> Result<Vec<Value>> {
     let mut rows = query(
         db,
         "WITH work AS (
-            SELECT project_id, max(updated_at) AS updated_at,
+            SELECT goal_id, max(updated_at) AS updated_at,
                    min(updated_at) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') AS waiting_since,
                    min(resume_at) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') AS resume_at,
                    count(*) FILTER (WHERE state IN ('queued','running','claimed')) AS live,
                    count(*) FILTER (WHERE progress='复核中' AND state='running') AS reviewing
-            FROM tasks WHERE project_id<>'' GROUP BY project_id
+            FROM tasks WHERE goal_id<>'' GROUP BY goal_id
         )
         SELECT p.id,p.name,p.rev,p.goal,p.goal_rev,p.grant_json,p.origin_id,m.text AS origin,m.at AS origin_at,
                (SELECT group_concat(name,'、' ORDER BY position) FROM media b
@@ -46,20 +46,20 @@ fn projects(db: &Connection) -> Result<Vec<Value>> {
                  ELSE '未知' END AS status,
                w.waiting_since,w.resume_at,
                coalesce((SELECT substr(progress,1,180) FROM tasks
-                 WHERE project_id=p.id AND public=0 AND progress<>'' AND updated_at>=p.updated_at
+                 WHERE goal_id=p.id AND public=0 AND progress<>'' AND updated_at>=p.updated_at
                  ORDER BY updated_at DESC,rowid DESC LIMIT 1),substr(p.progress,1,180)) AS progress,
                (SELECT count(*) FROM groups g
-                 WHERE (g.id='core' OR g.project_id=p.id) AND g.status<>'released') AS group_count,
+                 WHERE (g.id='core' OR g.goal_id=p.id) AND g.status<>'released') AS group_count,
                (SELECT count(*) FROM members a JOIN groups g ON g.id=a.group_id
-                 WHERE (g.id='core' OR g.project_id=p.id) AND g.status<>'released'
+                 WHERE (g.id='core' OR g.goal_id=p.id) AND g.status<>'released'
                    AND a.status<>'disabled') AS member_count,
                (SELECT coalesce(v.release_id,a.build) FROM attempts a JOIN tasks t ON t.id=a.task_id
                  LEFT JOIN task_releases v ON v.task_id=t.id
                  JOIN events e ON e.attempt_id=a.id AND e.task_id=a.task_id AND e.kind='accepted'
-                 WHERE t.project_id=p.id AND a.build<>''
+                 WHERE t.goal_id=p.id AND a.build<>''
                  ORDER BY e.seq DESC LIMIT 1) AS build
-        FROM projects p LEFT JOIN messages m ON m.id=p.origin_id AND m.role='human'
-          LEFT JOIN work w ON w.project_id=p.id ORDER BY updated_at DESC,p.rowid DESC",
+        FROM goals p LEFT JOIN messages m ON m.id=p.origin_id AND m.role='human'
+          LEFT JOIN work w ON w.goal_id=p.id ORDER BY updated_at DESC,p.rowid DESC",
         [],
     )?;
     for row in &mut rows {
@@ -71,7 +71,7 @@ fn projects(db: &Connection) -> Result<Vec<Value>> {
 
 fn tasks(db: &Connection) -> Result<Vec<Value>> {
     query(db,
-        "SELECT t.id,t.project_id,t.group_id,coalesce(m.id,'') AS message_id,m.project_id AS conversation_id,
+        "SELECT t.id,t.goal_id,t.group_id,coalesce(m.id,'') AS message_id,m.goal_id AS conversation_id,
             CASE WHEN t.state='queued' THEN '' ELSE t.member_id END AS member_id,
             t.rev,t.title,substr(t.progress,1,480) AS progress,t.created_at,t.updated_at,t.resume_at,
             CASE t.state
@@ -107,7 +107,7 @@ fn members(db: &Connection) -> Result<Vec<Value>> {
 fn decisions(db: &Connection) -> Result<Vec<Value>> {
     let mut rows = query(
         db,
-        "SELECT d.id,d.project_id,d.message_id,m.project_id AS conversation_id,
+        "SELECT d.id,d.goal_id,d.message_id,m.goal_id AS conversation_id,
              d.kind,d.rev,d.created_at,d.card,nullif(d.answer,'') AS answer,
              g.text AS approved_goal,a.text AS approved_grant,
              CASE WHEN d.kind='idea' THEN '新想法'
@@ -117,9 +117,9 @@ fn decisions(db: &Connection) -> Result<Vec<Value>> {
                ELSE '未知' END AS status
          FROM decisions d JOIN messages m ON m.id=d.message_id AND m.group_id='core'
          LEFT JOIN revisions g ON d.state='approved' AND g.kind='goal'
-            AND g.message_id=d.message_id AND g.project_id=d.project_id
+            AND g.message_id=d.message_id AND g.goal_id=d.goal_id
          LEFT JOIN revisions a ON d.state='approved' AND a.kind='grant'
-            AND a.message_id=d.message_id AND a.project_id=d.project_id
+            AND a.message_id=d.message_id AND a.goal_id=d.goal_id
          ORDER BY d.created_at DESC,d.rowid DESC",
         [],
     )?;
@@ -157,7 +157,7 @@ fn decisions(db: &Connection) -> Result<Vec<Value>> {
 fn follows(db: &Connection) -> Result<Vec<Value>> {
     query(
         db,
-        "SELECT id,project_id,kind,text,rev,due_at,nullif(path,'') AS path,
+        "SELECT id,goal_id,kind,text,rev,due_at,nullif(path,'') AS path,
           checked_at,nullif(error,'') AS error,
           CASE state WHEN 'paused' THEN '已暂停' WHEN 'active' THEN '有效'
             WHEN 'failed' THEN '确认失败' ELSE '未知' END AS status,
@@ -175,7 +175,7 @@ fn follows(db: &Connection) -> Result<Vec<Value>> {
 pub(crate) fn notices(db: &Connection) -> Result<Vec<Value>> {
     query(
         db,
-        "SELECT m.id AS message_id,m.project_id,m.at AS created_at,m.kind,
+        "SELECT m.id AS message_id,m.goal_id,m.at AS created_at,m.kind,
             substr(m.text,1,180) AS text
          FROM messages m WHERE m.group_id='core' AND m.role IN ('host','core') AND (
             m.kind IN ('failure','reminder') OR (m.kind='decision' AND EXISTS (
@@ -197,24 +197,24 @@ const COMPLETED_RECEIPT: &str = "e.kind='receipt' AND json_extract(e.data,'$.sta
        'webSearch','dynamicToolCall','tool_result')";
 
 fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
-    let project = field(input, "project_id");
+    let goal = field(input, "goal_id");
     let needle = field(input, "query").trim();
-    let global = !needle.is_empty() && input["project_id"].is_null();
+    let global = !needle.is_empty() && input["goal_id"].is_null();
     let target = field(input, "message_id");
     let mut before = input["before"].as_i64().unwrap_or(i64::MAX);
     ensure!(before > 0, "消息位置无效");
     if !target.is_empty() && input["before"].is_null() && needle.is_empty() {
         before = db
             .query_row(
-                "SELECT seq+1 FROM messages WHERE id=? AND project_id=? AND group_id='core'
+                "SELECT seq+1 FROM messages WHERE id=? AND goal_id=? AND group_id='core'
              AND role IN ('human','core','host')",
-                params![target, project],
+                params![target, goal],
                 |r| r.get(0),
             )
             .context("找不到这条对话消息")?;
     }
-    // 搜索关键词按字面匹配。没有 query 时由项目和 seq 索引直取单页。
-    let scope = if global { "1" } else { "m.project_id=?1" };
+    // 搜索关键词按字面匹配。没有 query 时由目标和 seq 索引直取单页。
+    let scope = if global { "1" } else { "m.goal_id=?1" };
     let filter = if needle.is_empty() {
         "1".to_owned()
     } else {
@@ -233,17 +233,17 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
         )
     };
     let sql = format!(
-        "SELECT m.id,m.seq,m.project_id,m.role AS author,m.text,m.at AS created_at,
+        "SELECT m.id,m.seq,m.goal_id,m.role AS author,m.text,m.at AS created_at,
                 nullif(m.member_id,'') AS member_id,nullif(m.task_id,'') AS task_id,
                 (SELECT original.id FROM messages original WHERE original.id=m.reply_to
-                  AND original.project_id=m.project_id AND original.group_id='core') AS reply_to,
+                  AND original.goal_id=m.goal_id AND original.group_id='core') AS reply_to,
                 nullif(m.reference,'') AS reference,
                 (SELECT id FROM artifacts a WHERE a.message_id=m.id ORDER BY a.rowid DESC LIMIT 1) AS artifact_id
          FROM messages m WHERE {scope} AND m.seq<?2 AND m.group_id='core'
             AND m.role IN ('core','human','host') AND {filter}
          ORDER BY m.seq DESC LIMIT ?4"
     );
-    let mut rows = query(db, &sql, params![project, before, needle, PAGE + 1])?;
+    let mut rows = query(db, &sql, params![goal, before, needle, PAGE + 1])?;
     let more = rows.len() > PAGE;
     // 不同对话共用消息序号。页间缺口要依据同一对话的真实上一条判断。
     if more {
@@ -430,7 +430,7 @@ fn artifact_trace(db: &Connection, task: &str, artifact: &str) -> Result<Vec<Val
               AND coalesce(nullif(json_extract(data,'$.artifact'),''),json_extract(data,'$.candidate.id'))=?2
          )
          SELECT e.id,e.kind,e.at AS created_at,e.member_id,nullif(e.attempt_id,'') AS attempt_id,
-                e.data,m.id AS trigger,m.project_id AS trigger_project_id
+                e.data,m.id AS trigger,m.goal_id AS trigger_goal_id
          FROM events e LEFT JOIN messages m ON m.id=json_extract(e.data,'$.trigger')
              AND m.group_id='core' AND m.role='human'
          WHERE e.task_id=?1 AND (e.id IN (SELECT id FROM direct)
@@ -483,15 +483,15 @@ fn artifact_trace(db: &Connection, task: &str, artifact: &str) -> Result<Vec<Val
 }
 
 pub fn read(db: &Connection, input: &Value) -> Result<Value> {
-    let project = field(input, "project_id");
-    if !project.is_empty() {
+    let goal = field(input, "goal_id");
+    if !goal.is_empty() {
         ensure!(
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)",
-                [project],
+                "SELECT EXISTS(SELECT 1 FROM goals WHERE id=?)",
+                [goal],
                 |r| r.get::<_, bool>(0)
             )?,
-            "找不到项目"
+            "找不到目标"
         );
     }
     let s = one(
@@ -504,11 +504,11 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     let (messages, more) = messages(db, input)?;
     let mut revisions = query(
         db,
-        "SELECT r.seq,r.project_id,r.kind,r.rev,r.text,r.created_at,m.id AS message_id,
-                m.project_id AS conversation_id,nullif(r.member_id,'') AS member_id,r.withdrawn
+        "SELECT r.seq,r.goal_id,r.kind,r.rev,r.text,r.created_at,m.id AS message_id,
+                m.goal_id AS conversation_id,nullif(r.member_id,'') AS member_id,r.withdrawn
          FROM revisions r LEFT JOIN messages m ON m.id=r.message_id AND m.group_id='core'
-         WHERE r.project_id=? ORDER BY r.seq DESC",
-        [project],
+         WHERE r.goal_id=? ORDER BY r.seq DESC",
+        [goal],
     )?;
     for r in &mut revisions {
         r["withdrawn"] = json!(r["withdrawn"] == 1);
@@ -519,10 +519,10 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     }
     let mut artifacts = query(
         db,
-        "SELECT a.id,a.project_id,a.task_id,a.name,a.status,a.created_at,a.hash,a.member_id,
+        "SELECT a.id,a.goal_id,a.task_id,a.name,a.status,a.created_at,a.hash,a.member_id,
                 nullif(a.supersedes,'') AS supersedes,
                 nullif(a.evidence,'') AS evidence,nullif(a.message_id,'') AS message_id,
-                m.project_id AS conversation_id,(a.path<>'') AS file
+                m.goal_id AS conversation_id,(a.path<>'') AS file
          FROM artifacts a LEFT JOIN messages m ON m.id=a.message_id
          ORDER BY a.created_at DESC,a.rowid DESC",
         [],
@@ -534,22 +534,22 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     if !artifact.is_empty() {
         let row = artifacts
             .iter_mut()
-            .find(|a| a["id"] == artifact && a["project_id"] == project)
+            .find(|a| a["id"] == artifact && a["goal_id"] == goal)
             .context("这份成果不在当前对话中")?;
         row["trace"] = json!(artifact_trace(db, field(row, "task_id"), artifact)?);
     }
     let handoffs=query(db,
-        "SELECT h.id,h.task_id,h.project_id,h.sender,h.recipient,substr(h.text,1,300) AS text,h.created_at
+        "SELECT h.id,h.task_id,h.goal_id,h.sender,h.recipient,substr(h.text,1,300) AS text,h.created_at
          FROM handoffs h JOIN tasks t ON t.id=h.task_id
          JOIN members s ON s.id=h.sender AND s.group_id='core'
          JOIN members r ON r.id=h.recipient AND r.group_id='core'
          WHERE t.group_id='core' AND t.origin NOT IN ('group','board')
          ORDER BY h.created_at DESC,h.rowid DESC LIMIT 60",[])?;
     let mut view = json!({
-      "dataset":s["dataset"],"cursor":s["cursor"],"project_id":project,"version":crate::versions::summary(db)?,
+      "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
-      "messages":messages,"has_more":more,"projects":projects(db)?,"members":members(db)?,
+      "messages":messages,"has_more":more,"goals":goals(db)?,"members":members(db)?,
       "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs,"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });

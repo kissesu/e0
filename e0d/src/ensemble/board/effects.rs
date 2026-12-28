@@ -16,10 +16,10 @@ fn eligible(db: &Connection, a: &Actor, key: &str) -> Result<Value> {
         db.query_row(
             "WITH RECURSIVE lineage(id) AS (
         SELECT ?1 UNION SELECT t.parent_id FROM tasks t JOIN lineage l ON t.id=l.id
-        WHERE t.parent_id<>'' AND t.group_id=?2 AND t.project_id=?3)
+        WHERE t.parent_id<>'' AND t.group_id=?2 AND t.goal_id=?3)
         SELECT EXISTS(SELECT 1 FROM board_claims c JOIN lineage l ON l.id=c.task_id
            WHERE c.public_task=?4 AND c.group_id=?2 AND c.active=1)",
-            params![a.task, a.group, a.project, key],
+            params![a.task, a.group, a.goal, key],
             |r| r.get::<_, bool>(0)
         )?,
         "操作须关联本群已接手的公开任务"
@@ -29,7 +29,7 @@ fn eligible(db: &Connection, a: &Actor, key: &str) -> Result<Value> {
 
 fn existing(db: &Connection, a: &Actor, intent: &str) -> Result<Value> {
     one(db,"SELECT id,public_task,purpose,state,receipt,attempt_id,task_id,claim_event FROM effect_intents
-        WHERE id=? AND project_id=?",params![intent,a.project]).context("本项目没有这项意图")
+        WHERE id=? AND goal_id=?",params![intent,a.goal]).context("本目标没有这项意图")
 }
 
 fn response(row: &Value, execute: bool) -> Value {
@@ -54,8 +54,8 @@ pub(super) fn claim(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
     ensure!(!purpose.is_empty(), "外部操作需有明确目的");
     let prior = query(
         db,
-        "SELECT * FROM effect_intents WHERE project_id=? AND public_task=? AND purpose=?",
-        params![a.project, public, purpose],
+        "SELECT * FROM effect_intents WHERE goal_id=? AND public_task=? AND purpose=?",
+        params![a.goal, public, purpose],
     )?
     .pop();
     let key = match prior {
@@ -77,12 +77,12 @@ pub(super) fn claim(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
         json!({"intent":key,"public_task":public,"post_id":item["post_id"],
         "action_id":key,"state":"unknown","purpose":purpose}),
     )?;
-    let changed=db.execute("INSERT INTO effect_intents(id,project_id,public_task,purpose,task_id,group_id,member_id,attempt_id,claim_event,state,updated_at)
+    let changed=db.execute("INSERT INTO effect_intents(id,goal_id,public_task,purpose,task_id,group_id,member_id,attempt_id,claim_event,state,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,'unknown',?)
         ON CONFLICT(id) DO UPDATE SET task_id=excluded.task_id,group_id=excluded.group_id,member_id=excluded.member_id,
            attempt_id=excluded.attempt_id,claim_event=excluded.claim_event,state='unknown',receipt='',updated_at=excluded.updated_at
         WHERE effect_intents.state='not_applied'",
-        params![key,a.project,public,purpose,a.task,a.group,a.member,a.attempt,entry,now()])?;
+        params![key,a.goal,public,purpose,a.task,a.group,a.member,a.attempt,entry,now()])?;
     ensure!(changed == 1, "该项操作尚待对账，不能重新执行");
     Ok(response(&existing(db, a, &key)?, true))
 }
@@ -138,12 +138,12 @@ pub(super) fn resolve(db: &Connection, a: &Actor, args: &Value) -> Result<Value>
     let raw = one(
         db,
         "SELECT e.data,e.action_id FROM events e JOIN events c ON c.id=? AND c.seq<e.seq
-        WHERE e.kind='receipt' AND e.id=? AND e.project_id=? AND e.group_id=? AND e.task_id=?
+        WHERE e.kind='receipt' AND e.id=? AND e.goal_id=? AND e.group_id=? AND e.task_id=?
           AND e.member_id=? AND e.attempt_id=? AND e.attempt_id<>''",
         params![
             field(&row, "claim_event"),
             receipt,
-            a.project,
+            a.goal,
             a.group,
             a.task,
             a.member,

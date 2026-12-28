@@ -106,16 +106,64 @@ pub fn open(root: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA recursive_triggers=ON;")?;
     Ok(db)
 }
+pub const SCHEMA_VERSION: i64 = 2;
+
+// 正式交接和确认回执共用同一写事务。未确认就退出时旧程序仍能接手。
+pub(crate) fn migrate(db: &Connection) -> Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    ensure!(
+        (0..=SCHEMA_VERSION).contains(&version),
+        "当前数据格式高于运行版本"
+    );
+    if version == 1 {
+        db.execute_batch(
+            "DROP VIEW IF EXISTS public_abilities;
+            DROP INDEX IF EXISTS task_project;
+            DROP INDEX IF EXISTS board_project;
+            ALTER TABLE projects RENAME TO goals;
+            ALTER TABLE decisions RENAME COLUMN project_rev TO goal_rev;",
+        )?;
+        if db.table_exists(None, "project_memory")? {
+            db.execute_batch("ALTER TABLE project_memory RENAME TO goal_memory;")?;
+        }
+        for table in [
+            "revisions",
+            "decisions",
+            "messages",
+            "tasks",
+            "follows",
+            "artifacts",
+            "events",
+            "groups",
+            "handoffs",
+            "group_delegations",
+            "board_posts",
+            "group_messages",
+            "goal_memory",
+            "effect_intents",
+            "abilities",
+            "ability_calls",
+        ] {
+            if db.table_exists(None, table)? {
+                db.execute_batch(&format!(
+                    "ALTER TABLE {table} RENAME COLUMN project_id TO goal_id;"
+                ))?;
+            }
+        }
+    }
+    db.execute_batch(include_str!("schema.sql"))?;
+    db.execute_batch(include_str!("versions.sql"))?;
+    db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
 impl Store {
     pub fn create(path: &Path) -> Result<Self> {
         fs::create_dir_all(path)?;
         let root = path.canonicalize()?;
         let mut db = open(&root)?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version <= 1, "当前数据格式高于运行版本");
-        db.execute_batch(include_str!("schema.sql"))?;
-        db.execute_batch(include_str!("versions.sql"))?;
+        db.execute_batch("PRAGMA journal_mode=WAL;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        migrate(&tx)?;
         tx.execute(
             "INSERT OR IGNORE INTO settings(id,dataset) VALUES(1,?)",
             [id("data")],
@@ -202,9 +250,9 @@ pub fn once(
 }
 
 pub fn event(db: &Connection, kind: &str, task: &str, member: &str, data: Value) -> Result<String> {
-    let (project, flow, group, post): (String, String, String, String) = db
+    let (goal, flow, group, post): (String, String, String, String) = db
         .query_row(
-            "SELECT project_id,flow_id,group_id,post_id FROM tasks WHERE id=?",
+            "SELECT goal_id,flow_id,group_id,post_id FROM tasks WHERE id=?",
             [task],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -233,13 +281,13 @@ pub fn event(db: &Connection, kind: &str, task: &str, member: &str, data: Value)
             .optional()?
             .unwrap_or_default();
     }
-    let record = json!({"id":key,"at":at,"kind":kind,"project_id":get("project_id",&project),"flow_id":get("flow_id",&flow),
+    let record = json!({"id":key,"at":at,"kind":kind,"goal_id":get("goal_id",&goal),"flow_id":get("flow_id",&flow),
         "task_id":task,"group_id":get("group_id",&group),"member_id":member,"action_id":get("action_id",field(&data,"action")),
         "attempt_id":get("attempt_id",""),"cause":cause,"build":build(),"corrects":get("corrects",""),
         "post_id":get("post_id",&post),"read_of":get("read_of",""),"data":data,"prev_hash":prev});
     let hash = sha(serde_json::to_vec(&record)?);
-    db.execute("INSERT INTO events(id,at,kind,project_id,flow_id,task_id,group_id,member_id,action_id,attempt_id,cause,build,data,corrects,post_id,read_of,prev_hash,hash)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![key,at,kind,field(&record,"project_id"),field(&record,"flow_id"),task,field(&record,"group_id"),member,
+    db.execute("INSERT INTO events(id,at,kind,goal_id,flow_id,task_id,group_id,member_id,action_id,attempt_id,cause,build,data,corrects,post_id,read_of,prev_hash,hash)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![key,at,kind,field(&record,"goal_id"),field(&record,"flow_id"),task,field(&record,"group_id"),member,
         field(&record,"action_id"),field(&record,"attempt_id"),cause,build(),record["data"].to_string(),field(&record,"corrects"),field(&record,"post_id"),field(&record,"read_of"),prev,hash])?;
     Ok(key)
 }
@@ -305,8 +353,8 @@ pub fn child_as(
         _ => title.to_owned(),
     };
     let title = display.as_str();
-    let changed=db.execute("INSERT INTO tasks(id,flow_id,project_id,group_id,member_id,source,parent_id,title,goal_rev,created_at,updated_at,origin,snapshot,build,provider,model,effort,model_rev)
-        SELECT ?1,flow_id,project_id,?2,?3,
+    let changed=db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,parent_id,title,goal_rev,created_at,updated_at,origin,snapshot,build,provider,model,effort,model_rev)
+        SELECT ?1,flow_id,goal_id,?2,?3,
           CASE WHEN ?8='autonomous' AND group_id=?2 AND origin NOT IN ('group','board') THEN source ELSE '' END,
           id,?4,goal_rev,?5,?6,CASE WHEN ?8='autonomous' AND group_id=?2 AND origin NOT IN ('group','board') THEN 'team' ELSE 'group' END,
           snapshot,build,provider,model,effort,model_rev FROM tasks WHERE id=?7 AND state NOT IN('stopped','unknown')",
@@ -331,14 +379,10 @@ pub fn message(
     text: &str,
     card: Value,
 ) -> Result<String> {
-    let (project, reply, group): (String, String, String) = if task.is_empty() {
-        (
-            field(&card, "project_id").into(),
-            String::new(),
-            "core".into(),
-        )
+    let (goal, reply, group): (String, String, String) = if task.is_empty() {
+        (field(&card, "goal_id").into(), String::new(), "core".into())
     } else {
-        db.query_row("SELECT COALESCE(m.project_id,t.project_id),t.source,t.group_id FROM tasks t LEFT JOIN messages m ON t.source=m.id WHERE t.id=?",[task],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
+        db.query_row("SELECT COALESCE(m.goal_id,t.goal_id),t.source,t.group_id FROM tasks t LEFT JOIN messages m ON t.source=m.id WHERE t.id=?",[task],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
     };
     let internal = group != "core"
         || !task.is_empty()
@@ -361,8 +405,8 @@ pub fn message(
     let key = id("M");
     let at = now();
     let role = if member.is_empty() { "host" } else { "core" };
-    db.execute("INSERT INTO messages(id,at,project_id,task_id,group_id,member_id,role,text,kind,reply_to,card) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        params![key,at,project,task,group,member,role,redact(text),kind,reply,clean(card).to_string()])?;
+    db.execute("INSERT INTO messages(id,at,goal_id,task_id,group_id,member_id,role,text,kind,reply_to,card) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        params![key,at,goal,task,group,member,role,redact(text),kind,reply,clean(card).to_string()])?;
     let intent = if matches!(kind, "failure" | "reminder" | "decision") {
         kind
     } else {
@@ -375,7 +419,7 @@ pub fn message(
         "message.delivered",
         task,
         member,
-        json!({"message_id":key,"project_id":project,"kind":kind,"sha256":sha(text)}),
+        json!({"message_id":key,"goal_id":goal,"kind":kind,"sha256":sha(text)}),
     )?;
     Ok(key)
 }

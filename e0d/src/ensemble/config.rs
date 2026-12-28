@@ -38,15 +38,15 @@ fn default_text(db: &Connection, group: &str, member: &str) -> Result<String> {
                         r.get(0)
                     })?;
                 let brief = mission.split_whitespace().collect::<Vec<_>>().join(" ");
-                format!("{name}是项目内的协作群。使命是{brief}")
+                format!("{name}是目标内的协作群。使命是{brief}")
             },
             "围绕群的使命与其他团队交换证据和结果。",
-            "在项目授权内工作，通过核心群联系需要人类决定的事项。",
+            "在目标授权内工作，通过核心群联系需要人类决定的事项。",
         ),
         "co" if group != CORE => (
-            "我是项目群协调者，负责接手和分配本群的工作。".into(),
+            "我是目标群协调者，负责接手和分配本群的工作。".into(),
             "根据任务、成果要求与实际证据组织成员，沿委派编号回传进展、阻塞和结果。",
-            "核对项目目标与本群工作范围。需要人类决定的事项由核心群办理。",
+            "核对目标与本群工作范围。需要人类决定的事项由核心群办理。",
         ),
         "co" => (
             "我是协调者，负责接收本群的工作。".into(),
@@ -475,7 +475,7 @@ fn selected_revision(
     group: &str,
     member: &str,
 ) -> Result<(String, String)> {
-    // 核心群允许人类直接编辑文件。项目群只执行创建团队经宿主签发的修订。
+    // 核心群允许人类直接编辑文件。目标群只执行创建团队经宿主签发的修订。
     let (rev, error) = if group == CORE {
         let raw = path(root, group, member)
             .and_then(|p| read_file(&p))
@@ -489,7 +489,7 @@ fn selected_revision(
             Err(e) => (String::new(), e.to_string()),
         }
     } else {
-        // 未署名的项目群只阻止使用这份配置的工作。版本清单仍须能登记其他群。
+        // 未署名的目标群只阻止使用这份配置的工作。版本清单仍须能登记其他群。
         match signed(db, group, member)? {
             Some(rev) => (rev, String::new()),
             None => (String::new(), "缺少创建团队的配置修订".into()),

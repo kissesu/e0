@@ -2,43 +2,43 @@
 use super::*;
 
 pub(super) fn versions(db: &Connection, input: &Value) -> Result<Value> {
-    let project = input["project_id"].as_str();
+    let goal = input["goal_id"].as_str();
     let version = crate::versions::summary(db)?;
     let versions = builds(db)?;
     let mut calls=rows(db,"SELECT r.release_id id,'version' kind,count(*) count,
-            count(DISTINCT t.group_id) groups,count(DISTINCT nullif(t.project_id,'')) projects,
+            count(DISTINCT t.group_id) groups,count(DISTINCT nullif(t.goal_id,'')) goals,
             min(e.id) event_id
         FROM host.task_releases r JOIN host.tasks t ON t.id=r.task_id
         JOIN host.attempts a ON a.task_id=t.id
         JOIN timeline e ON e.seq=(SELECT min(z.seq) FROM timeline z WHERE z.attempt_id=a.id AND z.kind='accepted')
-        WHERE (?1 IS NULL OR t.project_id=?1) GROUP BY r.release_id", [project])?;
+        WHERE (?1 IS NULL OR t.goal_id=?1) GROUP BY r.release_id", [goal])?;
     let sql=format!("{} SELECT ability_id id,'ability' kind,count(*) count,
-        count(DISTINCT group_id) groups,count(DISTINCT nullif(project_id,'')) projects,min(event_id) event_id,
+        count(DISTINCT group_id) groups,count(DISTINCT nullif(goal_id,'')) goals,min(event_id) event_id,
         CASE WHEN count(*)=count(*) FILTER (WHERE choice='human') THEN count(*) END human_calls
-        FROM confirmed WHERE (?1 IS NULL OR project_id=?1) GROUP BY ability_id",abilities::CONFIRMED);
-    let mut used = rows(db, &sql, [project])?;
+        FROM confirmed WHERE (?1 IS NULL OR goal_id=?1) GROUP BY ability_id",abilities::CONFIRMED);
+    let mut used = rows(db, &sql, [goal])?;
     used.append(&mut calls);
-    let gains=rows(db,"SELECT t.id task_id,t.project_id,t.title,'未知' contribution
-        FROM host.tasks t WHERE t.state='done' AND (?1 IS NULL OR t.project_id=?1)
+    let gains=rows(db,"SELECT t.id task_id,t.goal_id,t.title,'未知' contribution
+        FROM host.tasks t WHERE t.state='done' AND (?1 IS NULL OR t.goal_id=?1)
           AND EXISTS(SELECT 1 FROM host.events e JOIN host.artifacts a ON a.id=json_extract(e.data,'$.artifact')
             AND a.task_id=e.task_id AND a.status='已验证' AND a.hash=json_extract(e.data,'$.candidate.hash')
             WHERE e.task_id=t.id AND e.kind='verification.submitted' AND json_extract(e.data,'$.verdict')='supported'
                 AND json_extract(e.data,'$.stale')=0 AND NOT EXISTS(SELECT 1 FROM host.artifacts b WHERE b.supersedes=a.id))
-        ORDER BY t.updated_at DESC",[project])?;
+        ORDER BY t.updated_at DESC",[goal])?;
     let mut deliveries = rows(
         db,
         "SELECT '成果' kind,a.id,a.name,a.status text,e.id event_id FROM host.artifacts a
         JOIN host.events e ON e.task_id=a.task_id AND e.kind='artifact.created'
             AND json_extract(e.data,'$.artifact_id')=a.id
-        WHERE (?1 IS NULL OR a.project_id=?1) AND a.status='已验证'
+        WHERE (?1 IS NULL OR a.goal_id=?1) AND a.status='已验证'
           AND NOT EXISTS(SELECT 1 FROM host.artifacts b WHERE b.supersedes=a.id)
         ORDER BY a.created_at DESC",
-        [project],
+        [goal],
     )?;
     for row in rows(db,"SELECT '能力' kind,a.id,a.id ability_id,a.name,'已接入' text,s.id event_id FROM host.abilities a
            JOIN host.ability_selections s ON s.ability_id=a.id AND s.state='active'
              AND s.seq=(SELECT max(seq) FROM host.ability_selections WHERE family=a.family)
-           WHERE (?1 IS NULL OR a.project_id=?1) ORDER BY s.seq DESC",[project])? {
+           WHERE (?1 IS NULL OR a.goal_id=?1) ORDER BY s.seq DESC",[goal])? {
         deliveries.push(row)
     }
     let usage = rows(
@@ -47,20 +47,20 @@ pub(super) fn versions(db: &Connection, input: &Value) -> Result<Value> {
             SELECT e.at, CASE WHEN json_type(e.data,'$.usage.delta.totalTokens')='integer'
               AND json_extract(e.data,'$.usage.delta.totalTokens')>=0
               THEN json_extract(e.data,'$.usage.delta.totalTokens') END tokens
-            FROM host.events e WHERE e.kind='usage' AND (?1 IS NULL OR e.project_id=?1)
+            FROM host.events e WHERE e.kind='usage' AND (?1 IS NULL OR e.goal_id=?1)
             UNION ALL
-            SELECT e.at, NULL FROM host.events e WHERE e.kind='accepted' AND (?1 IS NULL OR e.project_id=?1)
+            SELECT e.at, NULL FROM host.events e WHERE e.kind='accepted' AND (?1 IS NULL OR e.goal_id=?1)
               AND NOT EXISTS(SELECT 1 FROM host.events x WHERE x.attempt_id=e.attempt_id AND x.kind='usage')
         ) SELECT unixepoch(at/1000,'unixepoch','localtime','start of day','utc')*1000 at,
             CASE WHEN count(tokens)=count(*) THEN sum(tokens) END tokens,
             CASE WHEN count(tokens)<count(*) THEN sum(tokens) END reported,
             count(*)-count(tokens) missing
         FROM usage GROUP BY 1 ORDER BY 1",
-        [project],
+        [goal],
     )?;
     let waits=db.query_row("SELECT count(*) FROM host.events WHERE kind='task.waiting'
         AND json_extract(data,'$.code') IN ('quota','usageLimitExceeded','rateLimitExceeded','server_overloaded')
-        AND (?1 IS NULL OR project_id=?1)",[project],|r|r.get::<_,i64>(0))?;
+        AND (?1 IS NULL OR goal_id=?1)",[goal],|r|r.get::<_,i64>(0))?;
     Ok(clean(
         json!({"version":version,"versions":versions,"calls":used,"gains":gains,"deliveries":deliveries,
         "usage":usage,"waits":waits,"comparisons":[]}),

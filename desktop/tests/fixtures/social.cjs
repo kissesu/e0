@@ -1,10 +1,10 @@
-// 只替换模型输出，宿主负责生成项目、群、投递、读取、回复和人类消息的全部编号。
+// 只替换模型输出，宿主负责生成目标、群、投递、读取、回复和人类消息的全部编号。
 'use strict'
 const assert = require('node:assert/strict')
 let pending
 let sequence = 0
 const original = '内部原件标记为静态记录'
-const direct = '仅交给项目群的核对请求'
+const direct = '仅交给目标群的核对请求'
 const reply = '内部核对已接收'
 
 function run({ p, send, session, turn, complete, tools }) {
@@ -19,14 +19,14 @@ function run({ p, send, session, turn, complete, tools }) {
     } })
   }
   if (input === '持续整理复核材料') {
-    call('e0_project_create', { name: '材料复核', goal: '核对材料来源' }, () =>
+    call('e0_goal_create', { name: '材料复核', goal: '核对材料来源' }, () =>
       call('e0_group_create', { name: '材料调查群', mission: '整理原件的来源',
-        reason: '独立核查', work_scope: '当前项目' }, group => {
+        reason: '独立核查', work_scope: '当前目标' }, group => {
         assert.match(group.id, /^G-/)
         call('e0_group_message', { group: group.id, text: direct }, () =>
           call('e0_board_post', { type: 'discovery', groups: [group.id], text: original }, post => {
             assert.equal(post.deliveries.length, 1)
-            complete('已建立材料复核项目')
+            complete('已建立材料复核目标')
           }))
       }))
     return
@@ -38,7 +38,7 @@ function run({ p, send, session, turn, complete, tools }) {
     return
   }
   if (input.startsWith('检查计划或完成声明')) return complete('已核对声明')
-  const raw = prompt.split('\n本项目的群间资料，').at(-1).split('\n')[1]
+  const raw = prompt.split('\n本目标的群间资料，').at(-1).split('\n')[1]
   assert.ok(raw?.startsWith('['), '意外输入 ' + input)
   const [message] = JSON.parse(raw)
   if (message.from_group === 'core') {

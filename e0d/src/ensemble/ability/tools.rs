@@ -80,7 +80,7 @@ pub(super) fn catalog() -> Vec<Operation> {
         Coordinator,
         true,
         "e0_ability_share",
-        "只在需要扩大授权时向人类提议跨项目公开具体修订和适用条件。enabled 为 false 时立即停止该修订的跨项目共享。",
+        "只在需要扩大授权时向人类提议跨目标公开具体修订和适用条件。enabled 为 false 时立即停止该修订的跨目标共享。",
         &["id", "reason"],
         json!({"id":text,"reason":text,"enabled":boolean}),
     );

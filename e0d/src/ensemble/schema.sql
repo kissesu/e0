@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS groups (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    project_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
     creator TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('active','paused','released')),
     temporary INTEGER NOT NULL DEFAULT 0,
@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS groups (
     workspace TEXT NOT NULL,
     rev INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
-    CHECK (id <> 'core' OR (creator='human' AND project_id='' AND temporary=0))
+    CHECK (id <> 'core' OR (creator='human' AND goal_id='' AND temporary=0))
 );
 CREATE TABLE IF NOT EXISTS members (
     id TEXT PRIMARY KEY,
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS config_snapshots (
 CREATE TABLE IF NOT EXISTS handoffs (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL,
-    project_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
     sender TEXT NOT NULL,
     recipient TEXT NOT NULL,
     text TEXT NOT NULL,
@@ -99,7 +99,7 @@ CREATE INDEX IF NOT EXISTS lifecycle_stage ON group_lifecycle(stage,steward);
 -- 委派收件与真正接手分开。回传复用根任务上的等待项，不占用模型回合。
 CREATE TABLE IF NOT EXISTS group_delegations (
     id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
     source_task TEXT NOT NULL REFERENCES tasks(id),
     target_task TEXT NOT NULL REFERENCES tasks(id),
     from_group TEXT NOT NULL,

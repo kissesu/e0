@@ -29,7 +29,7 @@ const args=(mode,params=[])=>[mode,...params,'--data',root]
 const cli=(mode,params=[],input='')=>JSON.parse(execFileSync(exe(app),args(mode,params),{...options,input}))
 const rpc=(method,data={})=>cli('rpc',[method],JSON.stringify(data))
 const send=data=>rpc('message.send',data)
-const request=text=>({request_id:randomUUID(),text,project_id:'',media:[]})
+const request=text=>({request_id:randomUUID(),text,goal_id:'',media:[]})
 const upgrade=target=>args('upgrade',['--app',app,'--candidate',target])
 const status=()=>{try{return cli('status')}catch{return null}}
 const phase=()=>existsSync(marker)?JSON.parse(readFileSync(marker,'utf8')).step:''
@@ -114,6 +114,7 @@ try {
   const b=release(next)
   assert.notEqual(a.build,b.build,'需让后台实际构建不同')
   const original=await start()
+  const schema=query('PRAGMA user_version').user_version
   const initial=request('1 小时后提醒我核对原始决定')
   const prior=send(initial)
   await until(()=>query('SELECT count(*) n FROM follows').n===1,'初始本地工作')
@@ -135,7 +136,7 @@ try {
   const rejected=await launch(upgrade(invalid)).done
   assert.notEqual(rejected.code,0)
   assert.match(rejected.error,/格式不符|不兼容当前数据格式/)
-  assert.equal(query('PRAGMA user_version').user_version,1)
+  assert.equal(query('PRAGMA user_version').user_version,schema)
   assert.equal(release(app).build,a.build)
   assert.equal(status().dataset,original.dataset)
   assert.deepEqual(send(initial),prior)
@@ -156,6 +157,14 @@ try {
   noIntermediateFiles()
   console.log('同卷换版通过。',a.build.slice(0,16),b.build.slice(0,16),'交接位置',changed.evidence.cursor)
 
+  if (schema!==query('PRAGMA user_version').user_version) {
+    const incompatible=await launch(upgrade(first)).done
+    assert.notEqual(incompatible.code,0)
+    assert.equal(status().dataset,original.dataset)
+    assert.deepEqual(send(initial),prior)
+    noIntermediateFiles()
+    console.log('跨格式迁移完成，旧包不能读取新库，已阻止降级。')
+  } else {
   // 只中断本脚本刚启动的升级器，不对后台或外部进程按名称发送信号。
   const backup=join(sandbox,'before.app')
   copy(first,backup)
@@ -185,8 +194,9 @@ try {
   assert.deepEqual(send(initial),prior)
   verify(app)
   noIntermediateFiles()
-  await shutdown()
   console.log('破坏桥接内容后原子恢复原程序，原任务、到期提醒和同号响应均完整。')
+  }
+  await shutdown()
 
   if(debug) {
     const worker=readFileSync(debug)

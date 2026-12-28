@@ -6,13 +6,13 @@ export type Category = '组织' | '计划' | '能力' | '纠错' | '成果'
 export interface MonitorNavigate {
   page?: 'groups' | 'board' | 'abilities' | 'versions'
   ability_id?: string
-  project_id?: string
+  goal_id?: string
   task_id?: string
   event_id?: string
   group_id?: string
 }
 export interface CoreNavigate {
-  project_id: string
+  goal_id: string
   message_id?: string
   references?: string[]
   discuss?: boolean
@@ -48,7 +48,7 @@ export interface Note extends Omit<Annotation, 'request_id'> {
   at: number
   author: string
 }
-export interface NetProject {
+export interface NetGoal {
   id: string
   name: string
   status: string
@@ -58,8 +58,8 @@ export interface NetProject {
 }
 export interface NetGroup {
   id: string
-  project_id: string
-  project_ids?: string[]
+  goal_id: string
+  goal_ids?: string[]
   name: string
   status: string
   member_count: number
@@ -70,7 +70,7 @@ export interface NetGroup {
 }
 export interface NetEdge { source: string; target: string; count: number }
 export interface Network {
-  projects: NetProject[]
+  goals: NetGoal[]
   groups: NetGroup[]
   edges: NetEdge[]
   task_count: number
@@ -80,7 +80,7 @@ export interface MonitorEvent {
   seq: number
   at: number
   kind: string
-  project_id: string
+  goal_id: string
   flow_id: string
   task_id: string
   group_id: string
@@ -101,7 +101,7 @@ export interface MonitorMessage {
   text: string
   role: string
   at: number
-  project_id: string
+  goal_id: string
 }
 export interface EventDetail {
   event: MonitorEvent
@@ -124,7 +124,7 @@ export interface EdgeMessage {
   id: string
   seq: number
   at: number
-  project_id: string
+  goal_id: string
   source: string
   target: string
   kind: string
@@ -143,7 +143,7 @@ export interface EdgeDetail {
 export type BoardStatus = '待接手' | '已接手' | '有结果' | '已验证'
 export interface BoardPost {
   id: string
-  project_id: string
+  goal_id: string
   group_id: string
   member_id: string
   at: number
@@ -187,7 +187,7 @@ export interface BoardDetail {
 }
 export interface MonitorTask {
   id: string
-  project_id: string
+  goal_id: string
   title: string
   group_id: string
   member_id: string
@@ -244,7 +244,7 @@ export interface AbilityStep {
   at: number
   event_id: string
   text: string
-  project_id?: string
+  goal_id?: string
   group_id?: string
   member_id?: string
   task_id?: string
@@ -258,7 +258,7 @@ export interface Ability {
   name: string
   status: string
   summary?: string
-  project_id: string
+  goal_id: string
   task_id?: string
   events: AbilityStep[]
   claims?: Claim[]
@@ -281,13 +281,13 @@ export interface Call {
   kind: 'ability' | 'version'
   count: number
   groups: number
-  projects: number
+  goals: number
   event_id?: string
   human_calls?: number
 }
 export interface Gain {
   task_id: string
-  project_id: string
+  goal_id: string
   title: string
   contribution?: 'e0 独立完成' | '与人类共同完成' | '人工接管' | '未知'
 }
@@ -342,7 +342,7 @@ export interface WeekAccount {
   minutes: (number | null)[]
   last_at: number | null
 }
-export interface Projections {
+export interface Goalions {
   weekly: { as_of: number; accounts: WeekAccount[] }
   network: Network
   group: GroupDetail
@@ -356,7 +356,7 @@ export interface Projections {
   detail: EventDetail
   verify: Verification
 }
-export type QueryKind = keyof Projections
+export type QueryKind = keyof Goalions
 export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNavigate {
   kind: K
   object_type?: LogType
@@ -374,9 +374,9 @@ export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNa
   source?: string
   target?: string
   post_id?: string
-  visible_projects?: string[]
+  visible_goals?: string[]
 }
-export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & Projections[K]
+export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & Goalions[K]
 export interface MonitorAPI {
   openResearch(to?: ResearchNavigate): Promise<void>
   researchLinks(): Promise<ResearchLink[]>
@@ -389,7 +389,7 @@ export interface MonitorAPI {
 }
 export interface DiscussionDraft { text: string; references: string[] }
 export interface DiscussionAPI {
-  init(): Promise<{ project_id: string; references: string[] }>
+  init(): Promise<{ goal_id: string; references: string[] }>
   send(params: DiscussionDraft & { request_id: string }): Promise<{ message_id: string; task_id: string }>
   continue(params: DiscussionDraft): Promise<void>
   close(): Promise<void>

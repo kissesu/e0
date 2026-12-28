@@ -176,7 +176,7 @@ export async function trial({lock,item,program,env,root,protect,folder,cancelled
       if (!previous) return {result:absent(q,'unattempted','收件前中断，未发起新回合')}
       receipt=previous
     } else {
-      receipt=call(['rpc','message.send'],{request_id:q.request_id,text:q.prompt,project_id:prepared.project_id,media:[]})
+      receipt=call(['rpc','message.send'],{request_id:q.request_id,text:q.prompt,goal_id:prepared.goal_id,media:[]})
       save(submitted,receipt)
       progress?.({round:item.round,blind:item.blind,state:'已收件'})
     }

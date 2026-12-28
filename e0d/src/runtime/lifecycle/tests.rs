@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 struct Lab {
     _dir: tempfile::TempDir,
     host: Arc<Runtime>,
-    project: String,
+    goal: String,
     core: Value,
 }
 fn start(store: &Store, group: &str, kind: &str) -> Result<Value> {
@@ -43,13 +43,13 @@ impl Lab {
             .store
             .write(|db| ingress::send(db, &json!({"text":"原私人文字，不能复制到测试群"})))?;
         let core = start(&host.store, "core", "human")?;
-        let project = host.store.write(|db| {
-            control::create_project(db, field(&init, "task_id"), "co-1", "改版验收", "复跑附件")
+        let goal = host.store.write(|db| {
+            control::create_goal(db, field(&init, "task_id"), "co-1", "改版验收", "复跑附件")
         })?;
         Ok(Self {
             _dir: dir,
             host,
-            project,
+            goal,
             core,
         })
     }
@@ -66,7 +66,7 @@ impl Lab {
         })
     }
     fn setup(&self) -> Result<String> {
-        let result=self.call(&self.core,"e0_group_create",json!({"name":"核对群","mission":"复跑交接内容","work_scope":"当前项目","reason":"独立检查","temporary":true,"exit_when":"交回结果","scope":{"network":false}}))?;
+        let result=self.call(&self.core,"e0_group_create",json!({"name":"核对群","mission":"复跑交接内容","work_scope":"当前目标","reason":"独立检查","temporary":true,"exit_when":"交回结果","scope":{"network":false}}))?;
         let group = field(&result, "id");
         let row = self.lifecycle(group)?;
         assert_eq!(row["stage"], "preparing");
@@ -75,7 +75,7 @@ impl Lab {
         Ok(group.into())
     }
     fn lifecycle(&self, id: &str) -> Result<Value> {
-        self.host.store.read(|db|one(db,"SELECT l.*,g.project_id FROM group_lifecycle l JOIN groups g ON g.id=l.group_id WHERE group_id=?",[id]))
+        self.host.store.read(|db|one(db,"SELECT l.*,g.goal_id FROM group_lifecycle l JOIN groups g ON g.id=l.group_id WHERE group_id=?",[id]))
     }
     fn post(&self, group: &str, rx: &str, artifact: &str) -> Result<Value> {
         let mut p = json!({"type":"work","text":rx,"groups":[group]});
@@ -95,7 +95,7 @@ impl Lab {
             .write(|db| environment::artifact(db, root, field(t, "job_id"), "核对.txt", "验收材料"))
     }
     fn view(&self, mut p: Value) -> Result<Value> {
-        p["project_id"] = json!(self.project);
+        p["goal_id"] = json!(self.goal);
         observer::query(&self.host.store, &p)
     }
 }
@@ -153,7 +153,7 @@ fn board_and_links_do_not_read_on_behalf_of_members() -> Result<()> {
     assert!(
         observer::query(
             &lab.host.store,
-            &json!({"kind":"board","project_id":"缺失","post_id":event})
+            &json!({"kind":"board","goal_id":"缺失","post_id":event})
         )
         .is_err()
     );
@@ -174,7 +174,7 @@ fn board_and_links_do_not_read_on_behalf_of_members() -> Result<()> {
     let target = api::handle(
         &lab.host,
         "view.read",
-        &json!({"scope":"discussion","project_id":lab.project,"references":[event,direct["id"]]}),
+        &json!({"scope":"discussion","goal_id":lab.goal,"references":[event,direct["id"]]}),
     )?;
     assert_eq!(target["references"], json!([event, direct["id"]]));
     Ok(())
@@ -267,13 +267,12 @@ fn release_restarts_after_partial_deletion_without_losing_the_tool() -> Result<(
     }
     assert_eq!(fs::read_to_string(&external)?, "仍需保留");
     assert_eq!(fs::read_to_string(&received)?, "可核对的原件");
-    let inbox =
-        json!({"project_id":lab.project,"group_id":"core","worker":"co-1","job_id":"test-job"});
+    let inbox = json!({"goal_id":lab.goal,"group_id":"core","worker":"co-1","job_id":"test-job"});
     let retained = materials(&lab.host.store, &inbox, &mut vec![])?;
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0]["id"], artifact);
     for (key, value) in [
-        ("project_id", "other"),
+        ("goal_id", "other"),
         ("worker", "en-1"),
         ("group_id", "other"),
     ] {
@@ -300,16 +299,16 @@ fn release_restarts_after_partial_deletion_without_losing_the_tool() -> Result<(
 }
 
 #[test]
-fn narrowing_a_project_invalidates_only_jobs_exceeding_the_new_scope() -> Result<()> {
+fn narrowing_a_goal_invalidates_only_jobs_exceeding_the_new_scope() -> Result<()> {
     let lab = Lab::new()?;
     let store = &lab.host.store;
     let grant = |rev, network| {
         store.write(|db|control::apply(db,&store.root,
-        &json!({"id":lab.project,"rev":rev,"action":"grant","grant":{"network":network,"roots":[]}})))
+        &json!({"id":lab.goal,"rev":rev,"action":"grant","grant":{"network":network,"roots":[]}})))
     };
     grant(1, true)?;
     let offline = lab.setup()?;
-    let online =lab.call(&lab.core,"e0_group_create",json!({"name":"核对来源","mission":"单独核对来源","work_scope":"当前项目","reason":"核对外部出处"}))?;
+    let online =lab.call(&lab.core,"e0_group_create",json!({"name":"核对来源","mission":"单独核对来源","work_scope":"当前目标","reason":"核对外部出处"}))?;
     let online = required(&online, "id")?;
     lab.host.prepare_group(&lab.lifecycle(online)?)?;
     for group in [offline.as_str(), online] {
@@ -366,18 +365,18 @@ fn human_discussion_starts_with_core_and_cannot_replace_an_internal_task() -> Re
     let ui = lab
         .host
         .store
-        .read(|db| crate::view::read(db, &json!({"project_id":lab.project})))?;
+        .read(|db| crate::view::read(db, &json!({"goal_id":lab.goal})))?;
     let tasks = ui["tasks"].as_array().unwrap();
     assert!(tasks.iter().any(|row| row["id"] == lab.core["id"]));
     for target in refs.as_array().unwrap() {
         assert!(!tasks.iter().any(|row| row["id"] == *target));
-        let bad = json!({"task_id":target,"project_id":lab.project,"text":"仅供核心群判断"});
+        let bad = json!({"task_id":target,"goal_id":lab.goal,"text":"仅供核心群判断"});
         assert!(lab.host.store.write(|db| ingress::send(db, &bad)).is_err());
     }
     let accepted = lab.host.store.write(|db| {
         ingress::send(
             db,
-            &json!({"project_id":lab.project,"text":"一起讨论","references":refs}),
+            &json!({"goal_id":lab.goal,"text":"一起讨论","references":refs}),
         )
     })?;
     let target = field(&accepted, "task_id");
@@ -436,11 +435,11 @@ fn unclaimed_work_is_not_reported_as_a_resource_shortage() -> Result<()> {
     let ui = lab
         .host
         .store
-        .read(|db| crate::view::read(db, &json!({"project_id":lab.project})))?;
-    assert!(ui["projects"][0]["waiting_since"].is_null());
-    assert_eq!(ui["projects"][0]["status"], "推进中");
+        .read(|db| crate::view::read(db, &json!({"goal_id":lab.goal})))?;
+    assert!(ui["goals"][0]["waiting_since"].is_null());
+    assert_eq!(ui["goals"][0]["status"], "推进中");
     let network = lab.view(json!({"kind":"network"}))?;
-    assert_eq!(network["projects"][0]["status"], "推进中");
+    assert_eq!(network["goals"][0]["status"], "推进中");
     let query = json!({"kind":"tasks","task_id":task});
     assert_eq!(lab.view(query.clone())?["tasks"][0]["status"], "待接手");
     let wake = start(&lab.host.store, "core", "board")?;

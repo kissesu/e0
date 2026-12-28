@@ -86,7 +86,7 @@ async function deliver() {
       const title={reminder:'到期提醒',decision:'待你决定',failure:'确认失败'}[n.kind]
       const notice=new Notification({title:'e0 Next · '+title,body:n.text.slice(0,130),silent:false})
       notifications.add(notice)
-      notice.once('click',()=>locate({message_id:n.message_id,project_id:n.project_id}))
+      notice.once('click',()=>locate({message_id:n.message_id,goal_id:n.goal_id}))
       notice.once('close',()=>notifications.delete(notice))
       notice.show()
     }
@@ -155,7 +155,7 @@ function bind() {
   relay('saveConfig','config.save',['member_id','rev','text'])
   relay('models','models.list',['provider'])
   relay('setModel','model.set',['provider','model','effort'])
-  relay('send','message.send',['request_id','text','project_id'])
+  relay('send','message.send',['request_id','text','goal_id'])
   relay('control','work.control',['request_id','action','id'])
   relay('discard','media.discard',['id'])
   operation('chooseDirectory',async w=>{

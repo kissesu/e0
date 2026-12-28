@@ -24,9 +24,9 @@ async function open(t: TestContext, viewport = { width: 1440, height: 900 }) {
 const url = new URL('../dist/index.html', import.meta.url).href
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const at = Date.now() - 240_000
-const project = 'project-test'
+const goal = 'goal-test'
 const task: MonitorTask = {
-  id: 't-isolated', project_id: project, title: '核对投影记录与实际回执的对应关系'.repeat(12),
+  id: 't-isolated', goal_id: goal, title: '核对投影记录与实际回执的对应关系'.repeat(12),
   group_id: 'core', member_id: 'co-1', parent_id: '', flow_id: 'flow-test', status: '已完成', created_at: at,
   updated_at: at + 180_000, rev: 1, goal_rev: 1, source: 'message', action_count: 1, receipt_count: 1,
 }
@@ -35,7 +35,7 @@ const events: MonitorEvent[] = Array.from({ length: 180 }, (_, index) => {
   const receipt = seq === 128
   return {
     seq, id: 'event-' + seq, at: at + seq * 1000, kind: receipt ? 'receipt' : seq === 1 ? 'message.received' : 'plan.submitted',
-    project_id: project, task_id: task.id, flow_id: task.flow_id, group_id: 'core', member_id: seq === 1 ? 'human' : 'co-1',
+    goal_id: goal, task_id: task.id, flow_id: task.flow_id, group_id: 'core', member_id: seq === 1 ? 'human' : 'co-1',
     action_id: receipt ? 'run-test' : '', attempt_id: 'at-test', hash: 'hash-' + seq, corrects: '', cause: '',
     title: receipt ? '运行命令' : '计划 ' + seq, source: receipt ? '操作回执' : '宿主消息', category: '计划',
     status: receipt ? '确认成功' : '已完成',
@@ -43,7 +43,7 @@ const events: MonitorEvent[] = Array.from({ length: 180 }, (_, index) => {
 })
 const original = '<script>throw Error()</script>' + '长原文'.repeat(250)
 const other = 'g-branch-012345678901234567'
-const thread: BoardPost = { id:'post-1', project_id:project, group_id:other, member_id:other + '-co-2', kind:'待接手的工作',
+const thread: BoardPost = { id:'post-1', goal_id:goal, group_id:other, member_id:other + '-co-2', kind:'待接手的工作',
   text:'请复核隔离记录', status:'待接手', audience:[other], public_task_id:task.id, at }
 const posts: BoardPost[] = [thread, { ...thread, id:'post-2', status:'已接手', text:'检查读取记录' },
   { ...thread, id:'post-3', status:'有结果', text:'结果待核对' },
@@ -60,30 +60,30 @@ async function start(t: TestContext, multi = false) {
   const versions: Versions = { versions:[], calls:[], usage:[], gains:[], deliveries:[] }
   const head: MonitorHead = { dataset: 'isolated', cursor: 180, synced_at: Date.now(), backlog: 0, note_cursor: 0, gaps: [] }
   const network: Network = {
-    projects: [{ id: project, name: '验收组', status: '推进中', group_count: 0, member_count: 0, active_count: 0 }],
-    groups: [{ id: 'core', name: '核心群', project_id: '', project_ids: [project], member_count: 7, task_count: 6, status: '协作中',
+    goals: [{ id: goal, name: '验收组', status: '推进中', group_count: 0, member_count: 0, active_count: 0 }],
+    groups: [{ id: 'core', name: '核心群', goal_id: '', goal_ids: [goal], member_count: 7, task_count: 6, status: '协作中',
       members: [{ id: 'co-1', name: '协调者', role: 'co', status: '可接手' }] }],
     edges: [{ source: 'human', target: 'core', count: 3 }], task_count: 6,
   }
   const edgeRows: EdgeMessage[] = [
-    { id:'reply', seq:3, at:at + 20, project_id:project, source:other, target:'core', kind:'直接消息',
+    { id:'reply', seq:3, at:at + 20, goal_id:goal, source:other, target:'core', kind:'直接消息',
       text:'已回复原文', task_id:task.id, reply_to:'first' },
-    { id:'notice', seq:2, at:at + 10, project_id:project, source:other, target:'core', kind:'消息板',
+    { id:'notice', seq:2, at:at + 10, goal_id:goal, source:other, target:'core', kind:'消息板',
       text:thread.text, task_id:task.id, post_id:thread.id },
-    { id:'first', seq:1, at, project_id:project, source:'core', target:other, kind:'直接消息',
+    { id:'first', seq:1, at, goal_id:goal, source:'core', target:other, kind:'直接消息',
       text:'原消息', event_id:'event-2' },
   ]
   if (multi) {
-    Object.assign(network.projects[0], { group_count: 1, member_count: 3, active_count: 1 })
+    Object.assign(network.goals[0], { group_count: 1, member_count: 3, active_count: 1 })
     network.groups[0].roles = ['co','re','en','ve','ch']
     network.groups.push(
-      { id:other, project_id:project, name:'记录回放群', roles:['co','ve','ch'], member_count:3, task_count:2,
+      { id:other, goal_id:goal, name:'记录回放群', roles:['co','ve','ch'], member_count:3, task_count:2,
         status:'协作中', members:[
           { id:other+'-co-2', name:'协调者', role:'co', status:'工作中' },
           { id:other+'-ve-2', name:'验证者', role:'ve', status:'等待新证据' },
           { id:other+'-ch-5', name:'检查者', role:'ch', status:'已暂停', target:other+'-co-2' },
         ] },
-      { id:'retired', project_id:project, name:'已交接的群', member_count:0, task_count:1, status:'已解散', merged_into:other },
+      { id:'retired', goal_id:goal, name:'已交接的群', member_count:0, task_count:1, status:'已解散', merged_into:other },
     )
     network.edges.push({ source:'core', target:other, count:edgeRows.length })
   }
@@ -115,7 +115,7 @@ async function start(t: TestContext, multi = false) {
         const post = q.post_id === 'corrected' ? { ...thread, id:'corrected', text:original, corrects:thread.id }
           : posts.find(p => p.id === q.post_id)
         const action = { group_id:other, member_id:other+'-en-1', id:'action', at, task_id:task.id, event_id:'event-4' }
-        return { ...head, posts:multi ? posts.filter(p => q.project_id === p.project_id && (!q.query || p.text.includes(q.query))) : [],
+        return { ...head, posts:multi ? posts.filter(p => q.goal_id === p.goal_id && (!q.query || p.text.includes(q.query))) : [],
           total:multi ? 5 : 0, has_more:false, post,
           replies:post?.id === 'corrected' ? [thread] : post ? [{ ...post, id:'corrected', text:original, corrects:post.id }] : [],
           claims:[{ ...action, status:'已接手' }], reads:[{ ...action, status:'已读取', post_id:thread.id }],
@@ -125,7 +125,7 @@ async function start(t: TestContext, multi = false) {
       case 'network': return { ...head, ...network, groups: q.to ?
         network.groups.map(g => ({ ...g, status: '未知', task_count: 1 })) : network.groups }
       case 'notices': return { ...head, notices: [
-        { message_id: 'notice', project_id: project, text: '待处理的提醒', kind: 'reminder', created_at: at },
+        { message_id: 'notice', goal_id: goal, text: '待处理的提醒', kind: 'reminder', created_at: at },
       ] }
       case 'tasks': return { ...head, tasks: [task], total: 1, has_more: false, children: [], artifacts: [],
         attempts: [{ id: 'at-test', member_id: task.member_id, created_at: at + 100, completed_at: at + 155_000,
@@ -206,7 +206,7 @@ test('监控断开保留上一帧，恢复按游标补读，铃铛和去沟通�
   assert.ok(await canvas.isVisible())
   assert.match(await page.locator('.network-label').innerText(), /6 项任务/)
   await button(page,'去沟通').click()
-  assert.deepEqual(core, [{ project_id: '' }])
+  assert.deepEqual(core, [{ goal_id: '' }])
   network.groups[0].task_count++
   head.cursor++
   await update(head)
@@ -220,7 +220,7 @@ test('监控断开保留上一帧，恢复按游标补读，铃铛和去沟通�
   assert.equal(await page.getByRole('alert').count(), 0)
   await button(page,'通知').click()
   await page.getByText('待处理的提醒').click()
-  assert.deepEqual(core.at(-1), { project_id: project, message_id: 'notice' })
+  assert.deepEqual(core.at(-1), { goal_id: goal, message_id: 'notice' })
 })
 
 test('仅监控中断时确认业务在线，随后后台停机不再声称照常工作', async t => {
@@ -276,7 +276,7 @@ test('长标题、长原文和长列表保留选中行，讨论只转交引用�
   assert.ok(title.x + title.width <= actions.x && title.y <= actions.y + actions.height)
   assert.ok(await page.locator('.rcpt pre').evaluate(n => n.scrollHeight > n.clientHeight))
   await button(page,'与核心团队讨论').click()
-  assert.deepEqual(core, [{ project_id: project, references: [task.id, 'run-test'], discuss: true }])
+  assert.deepEqual(core, [{ goal_id: goal, references: [task.id, 'run-test'], discuss: true }])
   await page.locator('.ph-a').getByText('变更日志').click()
   await page.locator('.raw .k').first().waitFor()
   await page.locator('.lgt tbody tr').nth(119).waitFor()
@@ -338,7 +338,7 @@ test('F1 独立工作视图发送重试复用同号，转到沟通保留未发�
   })
   await page.exposeFunction('transfer', (body: typeof drafts[number]) => { drafts.push(body) })
   await page.addInitScript({ content: `
-    window.discussion = { init: () => Promise.resolve({ project_id:'project',references:['task','receipt'] }),
+    window.discussion = { init: () => Promise.resolve({ goal_id:'goal',references:['task','receipt'] }),
       send, continue: transfer, close: async () => document.body.dataset.closed = 'yes' }
   ` })
   await page.goto(url)
@@ -386,10 +386,10 @@ test('多群只画实际通信，保留解散身份，组织时间线与成员�
   await page.locator('.eml .highlight').filter({ hasText:'原消息' }).waitFor()
   assert.equal(await page.locator('.drw-f button[title]').count(), 0, '原消息没有任务，不借用其他消息的任务')
   assert.ok(calls.some(q => q.kind === 'edge' && q.before === 2 && q.source === 'core' &&
-    q.target === other && q.project_id === project))
+    q.target === other && q.goal_id === goal))
   await page.locator('.edge-message').filter({ hasText:'已回复原文' }).click()
   await button(page, '与核心团队讨论').click()
-  assert.deepEqual(core, [{ project_id: project, discuss:true, references:['reply'] }])
+  assert.deepEqual(core, [{ goal_id: goal, discuss:true, references:['reply'] }])
   await button(page,'关闭连线').click()
   await page.locator('.gn.core').click()
   await page.locator('.gx[data-group=core]').waitFor()
@@ -407,11 +407,11 @@ test('连线上的消息板回复按帖子编号打开原帖和更正，讨论�
   const detail = page.locator('.post-detail')
   await detail.getByText(thread.text).waitFor()
   assert.ok(!calls.some(q => q.kind === 'edge' && q.before), '帖子不在群间消息分页里查找')
-  assert.ok(calls.some(q => q.kind === 'board' && q.post_id === thread.id && q.project_id === project))
+  assert.ok(calls.some(q => q.kind === 'board' && q.post_id === thread.id && q.goal_id === goal))
   await detail.getByRole('button', { name:'corrected', exact:true }).click()
   await detail.locator('.post-message').first().getByText(original).waitFor()
   await button(page, '与核心团队讨论').click()
-  assert.deepEqual(core, [{ project_id:project, discuss:true, references:['corrected'] }])
+  assert.deepEqual(core, [{ goal_id:goal, discuss:true, references:['corrected'] }])
   await detail.locator('.tabs button').filter({ hasText:'读取' }).click()
   await detail.getByRole('button', { name:thread.id, exact:true }).click()
   await detail.locator('.post-message').first().getByText(thread.text).waitFor()
@@ -432,12 +432,12 @@ test('直接消息的原件不在范围内时保留选中项，补读后遇到�
   assert.deepEqual(await page.locator('.eml li[id]').evaluateAll(els => els.map(el => el.id)),
     ['edge-first','edge-notice','edge-reply','edge-later'])
   await button(page, '与核心团队讨论').click()
-  assert.deepEqual(core, [{ project_id:project, discuss:true, references:['reply'] }])
+  assert.deepEqual(core, [{ goal_id:goal, discuss:true, references:['reply'] }])
 })
 
-test('多个项目时由人类从全部项目或总对话选择群与连线、消息板的项目', async t => {
+test('多个目标时由人类从全部目标或总对话选择群与连线、消息板的目标', async t => {
   const { page, calls, network, head, update } = await start(t, true)
-  network.projects.push({ ...network.projects[0], id:'another', name:'另一项目' })
+  network.goals.push({ ...network.goals[0], id:'another', name:'另一目标' })
   head.cursor++
   await update(head)
   await page.locator('.pf button').nth(1).waitFor()
@@ -445,14 +445,14 @@ test('多个项目时由人类从全部项目或总对话选择群与连线、�
   const picker = page.getByRole('dialog')
   await picker.getByText('验收组', { exact:true }).click()
   await page.locator('.o2 .gx').waitFor()
-  assert.ok(calls.some(q => q.kind === 'group' && q.project_id === project))
+  assert.ok(calls.some(q => q.kind === 'group' && q.goal_id === goal))
   await page.locator('.tb .prj').click()
   await picker.getByText('总对话', { exact:true }).click()
   await page.locator('.tb .prj').getByText('总对话').waitFor()
   await button(page,'消息板').click()
   await picker.getByText('验收组', { exact:true }).click()
   await page.locator('.board-card').first().waitFor()
-  assert.ok(calls.filter(q => q.kind === 'board' || q.kind === 'group').every(q => q.project_id === project))
+  assert.ok(calls.filter(q => q.kind === 'board' || q.kind === 'group').every(q => q.goal_id === goal))
 })
 
 test('消息板四栏、原文、更正与读取回执只读，定向正文不转交给核心群', async t => {
@@ -478,14 +478,14 @@ test('消息板四栏、原文、更正与读取回执只读，定向正文不�
   }
   await drawer.getByText('receipt-4').waitFor()
   await button(page,'与核心团队讨论').click()
-  assert.deepEqual(core, [{ project_id:project, discuss:true, references:['post-4'] }])
+  assert.deepEqual(core, [{ goal_id:goal, discuss:true, references:['post-4'] }])
   assert.deepEqual(notes, [])
-  assert.ok(calls.filter(q => q.kind === 'board').every(q => q.project_id === project))
+  assert.ok(calls.filter(q => q.kind === 'board').every(q => q.goal_id === goal))
   await button(page,'关闭帖子').click()
   await page.getByLabel('搜索帖子').fill('边界')
   await page.getByText('发现消息边界').waitFor()
   await page.locator('.board-card').click()
-  await drawer.getByText('全项目').waitFor()
+  await drawer.getByText('全目标').waitFor()
 })
 
 test('小窗口可查看群列表和消息，空消息板不渲染帖子', async t => {
@@ -504,7 +504,7 @@ test('小窗口可查看群列表和消息，空消息板不渲染帖子', async
   assert.ok(await page.locator('.app-m').evaluate(n => n.scrollWidth <= n.clientWidth))
 })
 
-test('放大项目后选中的通信绕开中间群卡，图形上下文丢失仍能读消息', async t => {
+test('放大目标后选中的通信绕开中间群卡，图形上下文丢失仍能读消息', async t => {
   const { page, head, network, update } = await start(t,true)
   for (let i=2; i<=6; i++) {
     network.groups.push({ ...network.groups[1], name:'工作群 ' + i, id:'stage-' + i })
@@ -538,20 +538,20 @@ test('放大项目后选中的通信绕开中间群卡，图形上下文丢失�
   await extension.dispose()
 })
 
-test('切换项目时清除消息板选择，不向新项目发送旧帖编号', async t => {
+test('切换目标时清除消息板选择，不向新目标发送旧帖编号', async t => {
   const { page, head, network, update, calls, core } = await start(t,true)
   await button(page,'消息板').click()
   await page.locator('[data-post=post-4]').click()
   await page.locator('.post-detail').getByText('已核对原始证据').waitFor()
-  network.projects.push({ ...network.projects[0], id:'another', name:'另一个项目' })
+  network.goals.push({ ...network.goals[0], id:'another', name:'另一个目标' })
   head.cursor++
   await update(head)
   await page.locator('.tb .prj').click()
-  await page.getByText('另一个项目',{ exact:true }).click()
+  await page.getByText('另一个目标',{ exact:true }).click()
   await page.getByText('暂无帖子').waitFor()
   assert.equal(await page.locator('.post-detail').count(),0)
   assert.equal(await page.locator('.board-card').count(),0)
-  assert.ok(!calls.some(q => q.kind === 'board' && q.project_id === 'another' && q.post_id))
+  assert.ok(!calls.some(q => q.kind === 'board' && q.goal_id === 'another' && q.post_id))
   assert.deepEqual(core,[])
 })
 
@@ -560,9 +560,9 @@ const previous = 'v1+'+'a'.repeat(62)
 const revision = 'ability-'+'f'.repeat(32)
 function capability(): Ability {
   const record = (kind:AbilityStep['kind'], seq:number, text:string, extra:Partial<AbilityStep> = {}): AbilityStep =>
-    ({ kind, at:at+seq*1000, event_id:'event-'+seq, task_id:task.id, text, project_id:project,
+    ({ kind, at:at+seq*1000, event_id:'event-'+seq, task_id:task.id, text, goal_id:goal,
       group_id:'core', member_id:'co-1', ...extra })
-  return { id:revision, project_id:project, name:'核对历史记录', summary:'比对交接前后的记录摘要', status:'贡献未明',
+  return { id:revision, goal_id:goal, name:'核对历史记录', summary:'比对交接前后的记录摘要', status:'贡献未明',
     task_id:task.id, events:[
       record('gap',1,'无法核对早期交接前后的记录'),
       record('build',2,'构建核对工具并生成版本快照',{ member_id:'en-1' }),
@@ -586,9 +586,9 @@ function results(): Versions {
       { id:previous, text:'第一版核对工具', status:'保留对照', from:at-86_400_000, to:at, source:'初始版本' },
     ],
     deliveries:[{ kind:'能力', id:revision, name:'核对历史记录', text:'已调用', ability_id:revision }],
-    calls:[{ kind:'ability', id:revision, count:1, groups:1, projects:1, event_id:'event-128' },
-      { kind:'version', id:release, count:3, groups:2, projects:1 }],
-    gains:[{ task_id:task.id, project_id:project, title:task.title }],
+    calls:[{ kind:'ability', id:revision, count:1, groups:1, goals:1, event_id:'event-128' },
+      { kind:'version', id:release, count:3, groups:2, goals:1 }],
+    gains:[{ task_id:task.id, goal_id:goal, title:task.title }],
     usage:[{ at:at-86_400_000, tokens:15802 },{ at, tokens:null }],
   }
 }
@@ -600,7 +600,7 @@ test('能力演化严格区分分享、读取和调用，晚登记不向更早�
   await page.locator('.o5 .lin').waitFor()
   assert.equal(await page.locator('.ability-head h1 .id').getAttribute('title'),revision)
   assert.equal(await page.locator('.ln[data-stage=gap] .id[title=core]').innerText(),'核心群')
-  assert.match(await page.locator('.ability-head .meta').innerText(),/调用 1 次 · 1 个群 · 1 个项目/)
+  assert.match(await page.locator('.ability-head .meta').innerText(),/调用 1 次 · 1 个群 · 1 个目标/)
   assert.doesNotMatch(await page.locator('.o5').innerText(), /人类指定|由团队提出/)
   assert.equal(await page.locator('.o5 .cst .cur b').innerText(),'贡献未明')
   assert.equal(await page.locator('.o5 .cst .todo').filter({hasText:'自主复用'}).count(),1)
@@ -628,7 +628,7 @@ test('能力演化同一记录的缺口和登记不画虚假因果，保留旧�
   const entry = row.events.find(e => e.kind === 'proposal')!
   const call = row.events.find(e => e.kind === 'call')!
   row.events[0] = { ...entry, kind:'gap', text:row.events[0].text }
-  row.events.push({ ...call, event_id:'event-129', project_id:'', at:call.at+1000 })
+  row.events.push({ ...call, event_id:'event-129', goal_id:'', at:call.at+1000 })
   row.status = '保留对照'
   row.claims = [{ title:'登记来源', status:'部分支持', text:'登记时注明由人类指定', event_id:entry.event_id }]
   abilities.push(row)
@@ -638,7 +638,7 @@ test('能力演化同一记录的缺口和登记不画虚假因果，保留旧�
   const meta = page.locator('.ability-head .meta')
   assert.match(await meta.innerText(),/登记成员 re-1/)
   assert.doesNotMatch(await meta.innerText(),/最早提议|提出者/)
-  assert.match(await meta.innerText(),/调用 2 次 · 1 个群 · 1 个项目/)
+  assert.match(await meta.innerText(),/调用 2 次 · 1 个群 · 1 个目标/)
   assert.match(await page.locator('.ln[data-stage=proposal] .k').innerText(),/^登记 · /)
   assert.equal(await page.locator('.lin-inner > svg > path[d^=M87]').count(),0)
   assert.match(await page.locator('.cst .s').first().innerText(),/登记于/)
@@ -728,7 +728,7 @@ test('用量有缺报时保留核实的数字，合计只标未知', async t => 
   assert.deepEqual((await page.locator('.tview tbody td').allInnerTexts()).slice(1),['未知','28,750','1'])
 })
 
-test('空版本和能力如实显示，可从项目切回全部项目并选择能力修订', async t => {
+test('空版本和能力如实显示，可从目标切回全部目标并选择能力修订', async t => {
   const { page, versions, abilities, calls } = await start(t)
   versions.waits = 0
   await page.locator('.tb .prj').click()
@@ -738,10 +738,10 @@ test('空版本和能力如实显示，可从项目切回全部项目并选择�
   await button(page,'版本与成果').click()
   await page.getByText('暂无版本记录').waitFor()
   await page.getByText('暂无资源记录').waitFor()
-  assert.ok(calls.filter(q => q.kind === 'versions' || q.kind === 'abilities').every(q => q.project_id === project))
+  assert.ok(calls.filter(q => q.kind === 'versions' || q.kind === 'abilities').every(q => q.goal_id === goal))
   Object.assign(versions,{ ...results(), waits:0, usage:[{ at, tokens:0 }] })
   await page.locator('.tb .prj').click()
-  await button(page,'全部项目').click()
+  await button(page,'全部目标').click()
   await page.locator('.rs6').waitFor()
   assert.deepEqual(await page.locator('.rs6 b').allTextContents(),['0','1','0'])
   abilities.push(capability(),{ ...capability(), id:'alternative', name:'另一修订', status:'已弃用' })

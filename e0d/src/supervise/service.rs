@@ -68,15 +68,7 @@ impl Gate {
             ensure!(self.handoff.is_empty(), "接手程序尚未取得交接记录");
             self.evidence("started", "", &point)
         };
-        let store = if transfer.is_some() {
-            Store::create(&self.store.root)?
-        } else {
-            self.store.clone()
-        };
-        ensure!(
-            store.dataset == self.store.dataset,
-            "接手期间数据集发生变化"
-        );
+        let store = self.store.clone();
         let plan = match &self.plan {
             Some(p) => p.clone(),
             None => store.read(|db| {

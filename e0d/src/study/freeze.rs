@@ -12,29 +12,29 @@ fn source(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-fn knowledge(db: &Connection, task: &str, project: &str, ids: &[String]) -> Result<Vec<Value>> {
+fn knowledge(db: &Connection, task: &str, goal: &str, ids: &[String]) -> Result<Vec<Value>> {
     let mut result = vec![];
     for id in ids {
         let item = one(
             db,
             "SELECT m.id,m.topic,m.text,m.verdict,m.group_id,m.groups,m.scope,
                 json_extract(e.data,'$.sha256') AS text_hash
-            FROM project_memory m JOIN events e ON e.kind='memory.written' AND e.project_id=m.project_id
+            FROM goal_memory m JOIN events e ON e.kind='memory.written' AND e.goal_id=m.goal_id
                 AND e.group_id=m.group_id AND e.task_id=m.task_id AND json_extract(e.data,'$.id')=m.id
                 AND json_extract(e.data,'$.topic')=m.topic AND json_extract(e.data,'$.scope')=m.scope
                 AND json_extract(e.data,'$.groups')=m.groups AND json_extract(e.data,'$.verdict')=m.verdict
                 AND json_extract(e.data,'$.verification')=m.verification
             JOIN events v ON v.id=m.verification AND v.kind='verification.submitted' AND v.seq<e.seq
-                AND v.project_id=m.project_id AND v.group_id=m.group_id AND json_extract(v.data,'$.verdict')=m.verdict
-            WHERE m.id=? AND m.project_id=? AND m.project_id<>''
+                AND v.goal_id=m.goal_id AND v.group_id=m.group_id AND json_extract(v.data,'$.verdict')=m.verdict
+            WHERE m.id=? AND m.goal_id=? AND m.goal_id<>''
             AND e.seq<(SELECT min(seq) FROM events WHERE task_id=? AND kind='task.claimed')
-            AND NOT EXISTS(SELECT 1 FROM project_memory n WHERE n.supersedes=m.id)",
-            params![id, project, task],
+            AND NOT EXISTS(SELECT 1 FROM goal_memory n WHERE n.supersedes=m.id)",
+            params![id, goal, task],
         )
-        .context("指定的记忆不属于该版本领取前可核对的项目知识")?;
+        .context("指定的记忆不属于该版本领取前可核对的目标知识")?;
         ensure!(
             item["text_hash"] == sha(required(&item, "text")?),
-            "项目记忆与原始写入不符"
+            "目标记忆与原始写入不符"
         );
         let audience: Vec<String> = serde_json::from_str(required(&item, "groups")?)?;
         ensure!(
@@ -56,7 +56,7 @@ fn knowledge(db: &Connection, task: &str, project: &str, ids: &[String]) -> Resu
 fn create(db: &Connection, root: &Path, task: &str, ids: &[String]) -> Result<Value> {
     let row = one(
         db,
-        "SELECT t.project_id,t.model,t.effort,b.release_id,b.snapshot,
+        "SELECT t.goal_id,t.model,t.effort,b.release_id,b.snapshot,
         r.manifest,r.fingerprint,r.abilities FROM task_releases b
         JOIN tasks t ON b.task_id=t.id JOIN releases r ON r.id=b.release_id
         JOIN release_choices c ON c.seq=b.choice AND c.release_id=b.release_id
@@ -64,7 +64,7 @@ fn create(db: &Connection, root: &Path, task: &str, ids: &[String]) -> Result<Va
         [task],
     )
     .context("指定工作没有核心群的首次领取快照")?;
-    let project = field(&row, "project_id");
+    let goal = field(&row, "goal_id");
     let manifest: Value = serde_json::from_str(required(&row, "manifest")?)?;
     let defaults: Vec<String> = serde_json::from_str(required(&row, "abilities")?)?;
     let fingerprint = sha(serde_json::to_vec(&(&manifest, &defaults))?);
@@ -104,12 +104,12 @@ fn create(db: &Connection, root: &Path, task: &str, ids: &[String]) -> Result<Va
         );
         config.as_object_mut().unwrap().remove("error");
     }
-    let abilities = ensemble::freeze_abilities(db, root, task, project, &defaults)?;
-    let knowledge = knowledge(db, task, project, ids)?;
+    let abilities = ensemble::freeze_abilities(db, root, task, goal, &defaults)?;
+    let knowledge = knowledge(db, task, goal, ids)?;
     let mut result = json!({
         "format":1,"source_root_hash":sha(root.as_os_str().as_encoded_bytes()),"source_task_hash":sha(task),
         "release_id":row["release_id"],"build":manifest["build"],"manifest":manifest,
-        "model":row["model"],"effort":row["effort"],"project_id":project,
+        "model":row["model"],"effort":row["effort"],"goal_id":goal,
         "configs":configs,"abilities":abilities,"knowledge":knowledge
     });
     result["config_hash"] = digest(&result["configs"])?.into();

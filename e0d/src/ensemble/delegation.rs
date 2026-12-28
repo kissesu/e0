@@ -14,7 +14,7 @@ fn find(db: &Connection, key: &str) -> Result<Value> {
 // 只回溯已接手的重组。不能借 parent_id 读出上游人类会话或另一支委派。
 const HISTORY: &str = "WITH RECURSIVE history(id) AS (
     SELECT ?1 UNION SELECT d.source_task FROM history h JOIN group_delegations d ON d.target_task=h.id
-    WHERE d.project_id=?2 AND d.mode<>'delegate' AND d.state='claimed' AND d.returned_at IS NOT NULL)";
+    WHERE d.goal_id=?2 AND d.mode<>'delegate' AND d.state='claimed' AND d.returned_at IS NOT NULL)";
 
 fn require_owner(db: &Connection, task: &str) -> Result<()> {
     // 待接收的交接任务还没有执行权，组织它的上级也不能提前再次移交。
@@ -30,7 +30,7 @@ fn require_owner(db: &Connection, task: &str) -> Result<()> {
     Ok(())
 }
 
-fn handoff_text(db: &Connection, task: &str, project: &str, reason: &str) -> Result<String> {
+fn handoff_text(db: &Connection, task: &str, goal: &str, reason: &str) -> Result<String> {
     // 普通委派的编号和正文始终跟随当前接手任务。自主任务沿已完成的移交找最初的标题。
     let basis = one(
         db,
@@ -40,11 +40,11 @@ fn handoff_text(db: &Connection, task: &str, project: &str, reason: &str) -> Res
             (t.goal_rev<>c.goal_rev OR c.rev>1 OR coalesce(d.source_rev<>s.rev,0)) AS superseded
           FROM history h JOIN tasks t ON t.id=h.id JOIN tasks c ON c.id=?1
           LEFT JOIN group_delegations d ON d.target_task=c.id AND d.to_group=c.group_id
-             AND d.project_id=?2 AND d.mode='delegate'
+             AND d.goal_id=?2 AND d.mode='delegate'
           LEFT JOIN tasks s ON s.id=d.source_task
-          WHERE t.project_id=?2 ORDER BY t.rowid LIMIT 1"
+          WHERE t.goal_id=?2 ORDER BY t.rowid LIMIT 1"
         ),
-        params![task, project],
+        params![task, goal],
     )?;
     let mut text = String::new();
     if basis["superseded"] == 1 {
@@ -123,8 +123,8 @@ fn notify(db: &Connection, row: &Value, kind: &str, text: &str, payload: Value) 
         }
     }
     let body = data.to_string();
-    db.execute("INSERT INTO handoffs(id,task_id,project_id,sender,recipient,text,created_at,kind,source_job,target_job)
-        VALUES(?,?,?,?,?,?,?,?,?,?)",params![key,field(row,task),field(row,"project_id"),field(&issuer,"member_id"),
+    db.execute("INSERT INTO handoffs(id,task_id,goal_id,sender,recipient,text,created_at,kind,source_job,target_job)
+        VALUES(?,?,?,?,?,?,?,?,?,?)",params![key,field(row,task),field(row,"goal_id"),field(&issuer,"member_id"),
         field(row,recipient),body,now(),kind,field(row,job),field(row,target)])?;
     data.as_object_mut().unwrap().remove("text");
     data["sha256"] = hash(text).into();
@@ -140,12 +140,12 @@ fn notify(db: &Connection, row: &Value, kind: &str, text: &str, payload: Value) 
 
 fn materials(db: &Connection, group: &str, a: &Actor, args: &Value) -> Result<Vec<Value>> {
     let mut items = Vec::new();
-    let project = &a.project;
+    let goal = &a.goal;
     let receiver = field(args, "group");
     for v in args["materials"].as_array().into_iter().flatten() {
         let item=one(db,"SELECT a.id,a.name,a.hash,a.task_id,a.status FROM artifacts a JOIN tasks t ON t.id=a.task_id
-            WHERE a.id=? AND a.project_id=? AND t.group_id=?",params![v.as_str(),project,group])
-            .context("只能移交本群在当前项目已登记的成果")?;
+            WHERE a.id=? AND a.goal_id=? AND t.group_id=?",params![v.as_str(),goal,group])
+            .context("只能移交本群在当前目标已登记的成果")?;
         board::check_transfer(db, field(&item, "task_id"), group, receiver)?;
         if a.group != group {
             board::check_transfer(db, field(&item, "task_id"), group, &a.group)?;
@@ -160,9 +160,9 @@ fn materials(db: &Connection, group: &str, a: &Actor, args: &Value) -> Result<Ve
             db,
             "SELECT m.value item,t.group_id FROM group_delegations d JOIN json_each(d.materials) m
             JOIN artifacts a ON a.id=json_extract(m.value,'$.id') JOIN tasks t ON a.task_id=t.id
-            WHERE d.target_task=? AND d.to_group=? AND d.project_id=? AND a.project_id=d.project_id
+            WHERE d.target_task=? AND d.to_group=? AND d.goal_id=? AND a.goal_id=d.goal_id
               AND (d.returned_at IS NULL OR (d.mode<>'delegate' AND d.state='claimed'))",
-            params![task, group, project],
+            params![task, group, goal],
         )?;
         for row in inherited {
             let item = parsed(field(&row, "item"));
@@ -199,12 +199,12 @@ pub(super) fn send(
     };
     let row = one(
         db,
-        "SELECT t.group_id,t.rev,t.dependencies FROM tasks t JOIN projects p ON t.project_id=p.id
-        WHERE t.id=? AND t.project_id=? AND t.goal_rev=p.goal_rev AND t.public=0
+        "SELECT t.group_id,t.rev,t.dependencies FROM tasks t JOIN goals p ON t.goal_id=p.id
+        WHERE t.id=? AND t.goal_id=? AND t.goal_rev=p.goal_rev AND t.public=0
             AND t.state IN ('queued','claimed','running','waiting')",
-        params![source, a.project],
+        params![source, a.goal],
     )
-    .context("只能委派或移交本项目尚未结束的任务")?;
+    .context("只能委派或移交本目标尚未结束的任务")?;
     let from = field(&row, "group_id");
     ensure!(
         from != group && organization::can_handoff(db, a, from)?,
@@ -222,9 +222,9 @@ pub(super) fn send(
     let sender = if a.group == from {
         a.member.clone()
     } else {
-        organization::recipient(db, &a.project, from)?
+        organization::recipient(db, &a.goal, from)?
     };
-    let recipient = organization::recipient(db, &a.project, group)?;
+    let recipient = organization::recipient(db, &a.goal, group)?;
     board::check_transfer(db, source, from, group)?;
     if handoff {
         require_owner(db, source)?;
@@ -260,8 +260,8 @@ pub(super) fn send(
     for dependency in dependencies.as_array().into_iter().flatten() {
         let task = dependency.as_str().context("缺少依赖任务编号")?;
         let owner: String = db.query_row(
-            "SELECT group_id FROM tasks WHERE id=? AND project_id=?",
-            params![task, a.project],
+            "SELECT group_id FROM tasks WHERE id=? AND goal_id=?",
+            params![task, a.goal],
             |r| r.get(0),
         )?;
         board::check_transfer(db, task, &owner, group)?;
@@ -269,7 +269,7 @@ pub(super) fn send(
     let materials = materials(db, from, a, args)?;
     let description;
     let text = if handoff {
-        description = handoff_text(db, source, &a.project, field(args, "reason"))?;
+        description = handoff_text(db, source, &a.goal, field(args, "reason"))?;
         &description
     } else {
         field(args, "text")
@@ -298,10 +298,10 @@ pub(super) fn send(
     )?;
     db.execute("UPDATE jobs SET prompt=? WHERE id=?",params![format!("核对委派 {key} 与材料。愿意接手时先用 e0_task_claim 提交 delegation 和委派修订 1，不能接手则说明阻塞理由。移交时先对账未决动作，不能重复执行效果未知的外部操作。"),job])?;
     let at = now();
-    db.execute("INSERT INTO group_delegations(id,project_id,source_task,target_task,from_group,to_group,sender,recipient,
+    db.execute("INSERT INTO group_delegations(id,goal_id,source_task,target_task,from_group,to_group,sender,recipient,
         mode,state,source_rev,text,materials,dependencies,source_job,target_job,return_job,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)",
-        params![key,a.project,source,task,from,group,sender,recipient,mode,row["rev"].as_i64(),text,
+        params![key,a.goal,source,task,from,group,sender,recipient,mode,row["rev"].as_i64(),text,
             json!(materials).to_string(),dependencies.to_string(),a.job,job,reply,at,at])?;
     let record = find(db, &key)?;
     let mut data = detail(&record);
@@ -338,7 +338,7 @@ fn addressed(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
     ensure!(
         row["target_task"] == a.task
             && row["to_group"] == a.group
-            && row["project_id"] == a.project
+            && row["goal_id"] == a.goal
             && row["recipient"] == a.member
             && row["returned_at"].is_null(),
         "仅接收群可处理该委派"
@@ -382,7 +382,7 @@ fn transfer(db: &Connection, a: &Actor, row: &Value, data: &mut Value) -> Result
         JOIN history h ON h.id=a.task_id
         WHERE a.state IN ('prepared','sent','accepted','answered','unknown') ORDER BY a.rowid"
         ),
-        params![old, a.project],
+        params![old, a.goal],
     )?;
     board::transfer(db, old, &a.task, from, &a.group)?;
     db.execute(
@@ -399,8 +399,8 @@ fn transfer(db: &Connection, a: &Actor, row: &Value, data: &mut Value) -> Result
         WHERE target_task=? AND mode='delegate' AND returned_at IS NULL",
         params![a.task,a.job,a.member,a.group,now(),old])?;
     db.execute("UPDATE tasks SET dependencies=(SELECT json_group_array(CASE WHEN value=?1 THEN ?2 ELSE value END)
-          FROM json_each(tasks.dependencies)) WHERE project_id=?3 AND state IN ('running','queued','claimed','waiting')
-          AND EXISTS(SELECT 1 FROM json_each(tasks.dependencies) WHERE value=?1)",params![old,a.task,a.project])?;
+          FROM json_each(tasks.dependencies)) WHERE goal_id=?3 AND state IN ('running','queued','claimed','waiting')
+          AND EXISTS(SELECT 1 FROM json_each(tasks.dependencies) WHERE value=?1)",params![old,a.task,a.goal])?;
     let workspace = one(
         db,
         "SELECT (SELECT workspace FROM groups WHERE id=?1) AS old,(SELECT workspace FROM groups WHERE id=?2) AS new",
@@ -411,7 +411,7 @@ fn transfer(db: &Connection, a: &Actor, row: &Value, data: &mut Value) -> Result
         SELECT e.id,e.task_id,e.action_id,e.attempt_id,e.member_id,json_extract(e.data,'$.item.type') type
         FROM events e JOIN history h ON h.id=e.task_id WHERE e.kind='receipt' AND json_extract(e.data,'$.stage')='started'
         AND NOT EXISTS(SELECT 1 FROM events r WHERE r.attempt_id=e.attempt_id AND r.action_id=e.action_id
-            AND r.task_id=e.task_id AND r.seq>e.seq AND r.kind='receipt' AND json_extract(r.data,'$.stage')='completed') ORDER BY e.seq"),params![old,a.project])?);
+            AND r.task_id=e.task_id AND r.seq>e.seq AND r.kind='receipt' AND json_extract(r.data,'$.stage')='completed') ORDER BY e.seq"),params![old,a.goal])?);
     data["continuing"] = json!(query(
         db,
         "SELECT id,rev,from_group,state FROM group_delegations

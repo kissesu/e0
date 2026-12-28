@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn group(db: &Connection, input: &Value) -> Result<Value> {
     let mut changes = json!({"category":"组织","group_changes":true,"limit":input["limit"].as_i64().unwrap_or(200)});
-    for key in ["project_id", "from", "to", "before"] {
+    for key in ["goal_id", "from", "to", "before"] {
         if !input[key].is_null() {
             changes[key] = input[key].clone();
         }
@@ -13,7 +13,7 @@ pub(super) fn group(db: &Connection, input: &Value) -> Result<Value> {
     if let Some(id) = optional(input, "group_id") {
         let mut query = input.clone();
         query.as_object_mut().unwrap().remove("after");
-        query.as_object_mut().unwrap().remove("visible_projects");
+        query.as_object_mut().unwrap().remove("visible_goals");
         let snapshot = network::read(db, &query)?;
         let target = snapshot["groups"]
             .as_array()
@@ -54,23 +54,23 @@ pub(super) fn edge(db: &Connection, input: &Value) -> Result<Value> {
         ensure!(a == "core" || b == "core", "只有核心群与人类对话");
     }
     let limit = page_size(input)?;
-    let project = input["project_id"].as_str();
+    let goal = input["goal_id"].as_str();
     let from = input["from"].as_i64();
     let to = input["to"].as_i64();
     let before = input["before"].as_i64();
     // 人类与核心群的实际对话单独取，避免把宿主提醒计入群间通信。
     let select = if a == "human" || b == "human" {
-        "SELECT m.id,m.seq,m.at,m.project_id,
+        "SELECT m.id,m.seq,m.at,m.goal_id,
           CASE WHEN m.role='human' THEN 'human' ELSE 'core' END source,
           CASE WHEN m.role='human' THEN 'core' ELSE 'human' END target,
           '对话' kind,m.text,m.task_id,m.reply_to,'' post_id,
           (SELECT id FROM timeline WHERE message_id=m.id ORDER BY seq LIMIT 1) event_id,
           (SELECT json_group_array(object_id) FROM host.message_links WHERE message_id=m.id) refs
           FROM host.messages m WHERE m.group_id='core' AND m.role IN ('human','core')
-          AND (?1 IS NULL OR m.project_id=?1) AND (?2 IS NULL OR m.at>=?2) AND (?3 IS NULL OR m.at<=?3)
+          AND (?1 IS NULL OR m.goal_id=?1) AND (?2 IS NULL OR m.at>=?2) AND (?3 IS NULL OR m.at<=?3)
           AND (?4='core' OR ?5='core')"
     } else {
-        "SELECT coalesce(m.id,nullif(json_extract(e.data,'$.message_id'),''),t.id) id,t.seq,t.at,t.project_id,
+        "SELECT coalesce(m.id,nullif(json_extract(e.data,'$.message_id'),''),t.id) id,t.seq,t.at,t.goal_id,
           t.sender source,t.recipient target,
           CASE coalesce(m.kind,json_extract(e.data,'$.kind')) WHEN 'direct' THEN '直接消息'
             WHEN 'board' THEN '消息板' WHEN 'reply' THEN '回复' WHEN 'delegate' THEN '委派'
@@ -85,21 +85,21 @@ pub(super) fn edge(db: &Connection, input: &Value) -> Result<Value> {
           coalesce(m.post_id,e.post_id,'') post_id,t.id event_id,
           coalesce(p.refs,json_extract(e.data,'$.artifacts'),json_extract(e.data,'$.materials'),'[]') refs
           FROM timeline t LEFT JOIN host.events e ON e.seq=t.seq AND e.id=t.id
-          LEFT JOIN host.group_messages m ON m.id=json_extract(e.data,'$.message_id') AND m.project_id=t.project_id
-          LEFT JOIN host.handoffs h ON h.id=json_extract(e.data,'$.message_id') AND h.project_id=t.project_id
-          LEFT JOIN host.board_posts p ON p.id=m.post_id AND p.project_id=t.project_id
-          WHERE t.kind='group.message' AND (?1 IS NULL OR t.project_id=?1) AND (?2 IS NULL OR t.at>=?2)
+          LEFT JOIN host.group_messages m ON m.id=json_extract(e.data,'$.message_id') AND m.goal_id=t.goal_id
+          LEFT JOIN host.handoffs h ON h.id=json_extract(e.data,'$.message_id') AND h.goal_id=t.goal_id
+          LEFT JOIN host.board_posts p ON p.id=m.post_id AND p.goal_id=t.goal_id
+          WHERE t.kind='group.message' AND (?1 IS NULL OR t.goal_id=?1) AND (?2 IS NULL OR t.at>=?2)
           AND (?3 IS NULL OR t.at<=?3) AND ((t.sender=?4 AND t.recipient=?5) OR (t.sender=?5 AND t.recipient=?4))"
     };
     let total: i64 = db.query_row(
         &format!("SELECT count(*) FROM ({select})"),
-        params![project, from, to, a, b],
+        params![goal, from, to, a, b],
         |r| r.get(0),
     )?;
     let mut list = rows(
         db,
         &format!("SELECT * FROM ({select}) WHERE ?6 IS NULL OR seq<?6 ORDER BY seq DESC LIMIT ?7"),
-        params![project, from, to, a, b, before, limit + 1],
+        params![goal, from, to, a, b, before, limit + 1],
     )?;
     let more = list.len() > limit as usize;
     list.truncate(limit as usize);
@@ -112,7 +112,7 @@ pub(super) fn edge(db: &Connection, input: &Value) -> Result<Value> {
     Ok(json!({"total":total,"has_more":more,"messages":list}))
 }
 
-const POST:&str="SELECT p.rowid AS position,p.id,p.project_id,p.group_id,p.member_id,p.created_at at,
+const POST:&str="SELECT p.rowid AS position,p.id,p.goal_id,p.group_id,p.member_id,p.created_at at,
     CASE p.type WHEN 'discovery' THEN '发现' WHEN 'help' THEN '求助'
       WHEN 'work' THEN '待接手的工作' WHEN 'result' THEN '成果分享' END kind,
     p.text,p.groups audience,p.refs,p.root_post,p.task_id,p.public_task public_task_id,p.reply_to,p.corrects,
@@ -148,29 +148,27 @@ fn post(mut data: Value, full: bool) -> Value {
 }
 
 pub(super) fn board(db: &Connection, input: &Value) -> Result<Value> {
-    let project = required(input, "project_id")?;
+    let goal = required(input, "goal_id")?;
     ensure!(
         db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM host.projects WHERE id=?)",
-            [project],
+            "SELECT EXISTS(SELECT 1 FROM host.goals WHERE id=?)",
+            [goal],
             |r| r.get::<_, bool>(0)
         )?,
-        "找不到消息板所属项目"
+        "找不到消息板所属目标"
     );
     if let Some(id) = optional(input, "post_id") {
         let selected = one(
             db,
-            &format!("{POST} WHERE p.id=?1 AND p.project_id=?2"),
-            params![id, project],
+            &format!("{POST} WHERE p.id=?1 AND p.goal_id=?2"),
+            params![id, goal],
         )
-        .context("帖子不在这个项目内")?;
+        .context("帖子不在这个目标内")?;
         let thread = field(&selected, "root_post");
         let replies = rows(
             db,
-            &format!(
-                "{POST} WHERE p.project_id=?1 AND p.root_post=?2 AND p.id<>?3 ORDER BY p.rowid"
-            ),
-            params![project, thread, id],
+            &format!("{POST} WHERE p.goal_id=?1 AND p.root_post=?2 AND p.id<>?3 ORDER BY p.rowid"),
+            params![goal, thread, id],
         )?
         .into_iter()
         .map(|row| post(row, true))
@@ -181,9 +179,9 @@ pub(super) fn board(db: &Connection, input: &Value) -> Result<Value> {
                 json_extract(e.data,'$.verification') verification,json_extract(e.data,'$.reply_id') reply_id,
                 json_extract(e.data,'$.task') claimed_task,json_extract(e.data,'$.artifact') artifact,
                 json_extract(e.data,'$.state') state
-             FROM host.events e WHERE e.project_id=?1 AND e.kind IN ('board.read','board.claimed','board.withdrawn','board.result')
-              AND (e.post_id=?2 OR e.post_id IN (SELECT id FROM host.board_posts WHERE root_post=?2 AND project_id=?1))
-              ORDER BY e.seq",params![project,thread])?;
+             FROM host.events e WHERE e.goal_id=?1 AND e.kind IN ('board.read','board.claimed','board.withdrawn','board.result')
+              AND (e.post_id=?2 OR e.post_id IN (SELECT id FROM host.board_posts WHERE root_post=?2 AND goal_id=?1))
+              ORDER BY e.seq",params![goal,thread])?;
         for mut e in events {
             let (list, status) = match field(&e, "kind") {
                 "board.read" => ("reads", "已读取"),
@@ -209,7 +207,7 @@ pub(super) fn board(db: &Connection, input: &Value) -> Result<Value> {
         data["post"] = post(selected, true);
         return Ok(data);
     }
-    let filter="p.project_id=?1 AND p.id=p.root_post AND
+    let filter="p.goal_id=?1 AND p.id=p.root_post AND
       (?2 IS NULL OR instr(lower(p.id||' '||p.text||' '||p.group_id||' '||p.member_id||' '||p.refs||' '||p.public_task),lower(?2))>0
        OR EXISTS(SELECT 1 FROM host.board_posts r WHERE r.root_post=p.id AND instr(lower(r.id||' '||r.text||' '||r.refs),lower(?2))>0))";
     let term = optional(input, "query");
@@ -217,7 +215,7 @@ pub(super) fn board(db: &Connection, input: &Value) -> Result<Value> {
     let before = input["before"].as_i64();
     let total: i64 = db.query_row(
         &format!("SELECT count(*) FROM host.board_posts p WHERE {filter}"),
-        params![project, term],
+        params![goal, term],
         |r| r.get(0),
     )?;
     let mut list = rows(
@@ -226,7 +224,7 @@ pub(super) fn board(db: &Connection, input: &Value) -> Result<Value> {
             "{POST} WHERE {filter} AND (?3 IS NULL OR p.rowid<?3)
       ORDER BY p.rowid DESC LIMIT ?4"
         ),
-        params![project, term, before, limit + 1],
+        params![goal, term, before, limit + 1],
     )?;
     let more = list.len() > limit as usize;
     list.truncate(limit as usize);

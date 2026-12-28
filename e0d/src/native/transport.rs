@@ -153,7 +153,7 @@ impl Server {
             cmd.env("CODEX_HOME", &h.root)
                 .env("CODEX_SQLITE_HOME", &h.root);
         }
-        // 不让项目里的相对路径影响客户端发现、认证或目录读取。
+        // 不让目标里的相对路径影响客户端发现、认证或目录读取。
         cmd.current_dir("/");
         let (client, pipe) =
             Client::spawn(&mut cmd, root, "codex").context("无法启动 Codex App Server")?;

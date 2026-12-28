@@ -23,24 +23,24 @@ function Search({ close }: { close: () => void }) {
   const events = useQuery(query ? { kind: 'events', query, limit: 60 } : undefined)
   const tasks = useQuery(query ? { kind: 'tasks', query, limit: 30 } : undefined)
   const match = (id: string, label: string) => !!query && (id + ' ' + label).toLowerCase().includes(query.toLowerCase())
-  const projects = network.projects.filter(p => match(p.id, p.name))
+  const goals = network.goals.filter(p => match(p.id, p.name))
   const all = useQuery(query ? { kind: 'network' } : undefined)
   const groups = (all?.groups ?? network.groups).filter(g => match(g.id, g.name))
   return <Dialog title="搜索对象、ID 或消息" icon="search" className="picker" onClose={close}>
     <input type="search" className="input" data-focus aria-label="搜索内容" value={term}
       onChange={e => setTerm(e.target.value)}/>
     <div className="result-list">
-      {projects.map(p => <button className="result-row" key={p.id} onClick={() => go({ page: 'network', project_id: p.id })}>
-        <span>项目</span><Id>{p.id}</Id><b className="ellipsis">{p.name}</b></button>)}
+      {goals.map(p => <button className="result-row" key={p.id} onClick={() => go({ page: 'network', goal_id: p.id })}>
+        <span>目标</span><Id>{p.id}</Id><b className="ellipsis">{p.name}</b></button>)}
       {groups.map(g => <button className="result-row" key={g.id} onClick={() => go({
-        page: 'groups', project_id: g.project_id || undefined, group_id: g.id,
+        page: 'groups', goal_id: g.goal_id || undefined, group_id: g.id,
       })}><span>团队</span><Id>{g.id}</Id>{g.name}</button>)}
       {tasks?.tasks.map(t => <button className="result-row" key={t.id}
-        onClick={() => go({ page: 'task', project_id: t.project_id, task_id: t.id })}>
+        onClick={() => go({ page: 'task', goal_id: t.goal_id, task_id: t.id })}>
         <span>任务</span><Id>{t.id}</Id><b className="ellipsis">{t.title}</b></button>)}
       {events?.events.map(e => <button className="result-row" key={e.id} onClick={() => go(openEvent(e))}>
         <Id>{e.id}</Id><span className="ellipsis">{e.title} {e.summary}</span><time>{stamp(e.at)}</time></button>)}
-      {events && tasks && !events.total && !tasks.total && !groups.length && !projects.length &&
+      {events && tasks && !events.total && !tasks.total && !groups.length && !goals.length &&
         <Empty>没有匹配的记录</Empty>}
     </div>
   </Dialog>
@@ -53,22 +53,22 @@ function Chrome() {
   const [picker, setPicker] = useState<false | 'network' | 'groups' | 'board' | 'abilities' | 'versions'>(false)
   const [notifications, setNotifications] = useState(false)
   const notices = useQuery({ kind: 'notices' })
-  const project = network.projects.find(p => p.id === location.project_id)
+  const goal = network.goals.find(p => p.id === location.goal_id)
   const globalPage = location.page === 'abilities' || location.page === 'versions' ? location.page : 'network'
   const scoped = location.page === 'groups' || location.page === 'board' ? location.page : globalPage
-  function chooseProject(page: 'groups' | 'board') {
-    if (!project && network.projects.length > 1) setPicker(page)
-    else go({ page, project_id: project?.id ?? network.projects[0]?.id })
+  function chooseGoal(page: 'groups' | 'board') {
+    if (!goal && network.goals.length > 1) setPicker(page)
+    else go({ page, goal_id: goal?.id ?? network.goals[0]?.id })
   }
-  const groupCount = project ? project.group_count + (network.groups.some(g => g.id === 'core') ? 1 : 0)
-    : network.projects.reduce((sum, p) => sum + p.group_count, network.groups.some(g => g.id === 'core') ? 1 : 0)
+  const groupCount = goal ? goal.group_count + (network.groups.some(g => g.id === 'core') ? 1 : 0)
+    : network.goals.reduce((sum, p) => sum + p.group_count, network.groups.some(g => g.id === 'core') ? 1 : 0)
   const tasks = location.page === 'tasks' || location.page === 'task'
-  const toWork = () => window.monitor.toCore({ project_id: location.project_id ?? '' }).catch(report)
-  const showTasks = () => go({ page: 'tasks', project_id: location.project_id })
+  const toWork = () => window.monitor.toCore({ goal_id: location.goal_id ?? '' }).catch(report)
+  const showTasks = () => go({ page: 'tasks', goal_id: location.goal_id })
   const showLog = () => location.task_id ?
-    go({ page: 'log', project_id: location.project_id, object_type: 'task',
+    go({ page: 'log', goal_id: location.goal_id, object_type: 'task',
       task_id: location.task_id, object_id: location.task_id, event_id: location.event_id }) :
-    go({ page: 'log', project_id: location.project_id })
+    go({ page: 'log', goal_id: location.goal_id })
   useEffect(() => {
     setSearch(false)
     setPicker(false)
@@ -86,16 +86,16 @@ function Chrome() {
     window.addEventListener('keydown', shortcut)
     return () => { window.clearInterval(timer); window.removeEventListener('keydown', shortcut) }
   }, [])
-  const count = useQuery(project ? { kind: 'tasks', project_id: project.id, limit: 1 } : undefined)
+  const count = useQuery(goal ? { kind: 'tasks', goal_id: goal.id, limit: 1 } : undefined)
   const duration = disconnected && ago(now - disconnected)
   const lag = Math.max(0, now - head.synced_at)
   return <>
     <header className="tb">
       <div className="tb-l">
         <Logo/><b className="wm">e0<span>Next</span></b><i className="vr"/>
-        <button className="prj" onClick={() => setPicker(scoped)}>{project ? <>
-          <Id>{project.id}</Id><span className="ellipsis">{project.name}</span><Chip state={project.status} small/>
-        </> : <span>{location.project_id === '' ? '总对话' : '全部项目'}</span>}<Icon name="down" size={14}/></button>
+        <button className="prj" onClick={() => setPicker(scoped)}>{goal ? <>
+          <Id>{goal.id}</Id><span className="ellipsis">{goal.name}</span><Chip state={goal.status} small/>
+        </> : <span>{location.goal_id === '' ? '总对话' : '全部目标'}</span>}<Icon name="down" size={14}/></button>
       </div>
       <nav className="modes" aria-label="模式">
         <button onClick={toWork}><Icon name="chat" size={15}/>工作</button>
@@ -124,25 +124,25 @@ function Chrome() {
           onClick={() => go({ page: 'network' })}><Icon name="network" size={17}/><span>协作网络</span></button>
         <button className={'sb-i' + (location.page === 'weekly' ? ' on' : '')} aria-label="Token 用量" title="Token 用量"
           onClick={() => go({ page: 'weekly' })}><Icon name="activity" size={17}/><span>Token 用量</span></button>
-        <div className="sb-h"><span className="ellipsis">{project ? project.id + ' ' + project.name :
-          location.project_id === '' ? '总对话' : '全部项目'}</span></div>
+        <div className="sb-h"><span className="ellipsis">{goal ? goal.id + ' ' + goal.name :
+          location.goal_id === '' ? '总对话' : '全部目标'}</span></div>
         <button className={'sb-i' + (location.page === 'groups' ? ' on' : '')} title="群与连线" aria-label="群与连线"
-          onClick={() => chooseProject('groups')}>
+          onClick={() => chooseGoal('groups')}>
           <Icon name="users" size={17}/><span>群与连线</span><span className="n">{groupCount}</span>
         </button>
         <button className={'sb-i' + (tasks ? ' on' : '')} title="任务" aria-label="任务" onClick={showTasks}>
-          <Icon name="list" size={17}/><span>任务</span><span className="n">{count?.total ?? (!project ? network.task_count : '')}</span>
+          <Icon name="list" size={17}/><span>任务</span><span className="n">{count?.total ?? (!goal ? network.task_count : '')}</span>
         </button>
         <button className={'sb-i' + (location.page === 'board' ? ' on' : '')} title="消息板" aria-label="消息板"
-          onClick={() => chooseProject('board')}>
+          onClick={() => chooseGoal('board')}>
           <Icon name="grid" size={17}/><span>消息板</span>
         </button>
         <button className={'sb-i' + (location.page === 'abilities' ? ' on' : '')} title="能力演化" aria-label="能力演化"
-          onClick={() => go({ page:'abilities', project_id:location.project_id })}>
+          onClick={() => go({ page:'abilities', goal_id:location.goal_id })}>
           <Icon name="zap" size={17}/><span>能力演化</span>
         </button>
         <button className={'sb-i' + (location.page === 'versions' ? ' on' : '')} title="版本与成果" aria-label="版本与成果"
-          onClick={() => go({ page:'versions', project_id:location.project_id })}>
+          onClick={() => go({ page:'versions', goal_id:location.goal_id })}>
           <Icon name="box" size={17}/><span>版本与成果</span>
         </button>
         <button className={'sb-i' + (location.page === 'log' ? ' on' : '')} title="变更日志" aria-label="变更日志" onClick={showLog}>
@@ -157,9 +157,9 @@ function Chrome() {
         {location.page === 'network' && <NetworkPage duration={duration || ''} toWork={toWork}/>}
         {location.page === 'weekly' && <Weekly now={now}/>}
         {location.page === 'groups' && <Groups key={JSON.stringify(location)}/>}
-        {location.page === 'board' && <Board key={location.project_id}/>}
-        {location.page === 'abilities' && <Abilities key={location.project_id}/>}
-        {location.page === 'versions' && <Versions key={location.project_id}/>}
+        {location.page === 'board' && <Board key={location.goal_id}/>}
+        {location.page === 'abilities' && <Abilities key={location.goal_id}/>}
+        {location.page === 'versions' && <Versions key={location.goal_id}/>}
         {location.page === 'tasks' && <TaskPicker/>}
         {location.page === 'task' && <TaskPage key={location.task_id}/>}
         {location.page === 'log' && <LogPage key={[location.object_id,location.attempt_id,location.event_id].join('/')}/>}
@@ -169,7 +169,7 @@ function Chrome() {
     {notifications && <Dialog title="通知" icon="bell" className="picker" onClose={() => setNotifications(false)}>
       <div className="result-list">
         {notices?.notices.map(note => <button className="result-row" key={note.message_id} onClick={() =>
-          window.monitor.toCore({ project_id: note.project_id, message_id: note.message_id })
+          window.monitor.toCore({ goal_id: note.goal_id, message_id: note.message_id })
             .then(() => setNotifications(false)).catch(report)}>
           <Chip state={{ reminder: '到期提醒', failure: '确认失败', decision: '待人类决定' }[note.kind]} small/>
           <span className="ellipsis">{note.text}</span><time>{stamp(note.created_at)}</time>
@@ -177,12 +177,12 @@ function Chrome() {
         {notices && !notices.notices.length && <Empty>暂无通知</Empty>}
       </div>
     </Dialog>}
-    {picker && <Dialog title="项目" icon="layers" className="picker" onClose={() => setPicker(false)}>
+    {picker && <Dialog title="目标" icon="layers" className="picker" onClose={() => setPicker(false)}>
       <div className="result-list">
-        <button className="result-row" onClick={() => go({ page: globalPage })}>全部项目</button>
-        <button className="result-row" onClick={() => go({ page: globalPage, project_id: '' })}>总对话</button>
-        {network.projects.map(p => <button className="result-row" key={p.id}
-          onClick={() => go({ page: picker, project_id: p.id })}>
+        <button className="result-row" onClick={() => go({ page: globalPage })}>全部目标</button>
+        <button className="result-row" onClick={() => go({ page: globalPage, goal_id: '' })}>总对话</button>
+        {network.goals.map(p => <button className="result-row" key={p.id}
+          onClick={() => go({ page: picker, goal_id: p.id })}>
           <Id>{p.id}</Id><b className="ellipsis">{p.name}</b><Chip state={p.status} small/>
         </button>)}
       </div>
@@ -223,7 +223,7 @@ export function Monitor() {
       retry = undefined
       loading = true
       try {
-        const page = await window.monitor.query({ kind: 'network', visible_projects: [], after: snapshot?.cursor })
+        const page = await window.monitor.query({ kind: 'network', visible_goals: [], after: snapshot?.cursor })
         if (!live) return
         if (snapshot && snapshot.dataset !== page.dataset) {
           snapshot = undefined
@@ -270,7 +270,7 @@ export function Monitor() {
 
   if (!head || !network) return <div className="starting"><Logo/>
     {error ? <><span>监控已断开 · {error}</span><button className="btn"
-      onClick={() => window.monitor.toCore({ project_id: location.project_id ?? '' }).catch(report)}>去沟通</button></> : '连接中'}
+      onClick={() => window.monitor.toCore({ goal_id: location.goal_id ?? '' }).catch(report)}>去沟通</button></> : '连接中'}
   </div>
   return <Observer.Provider value={{ location, go, head, network, disconnected, report }}>
     <div className="app monitor-app" key={head.dataset} data-cursor={head.cursor} data-dataset={head.dataset}

@@ -29,16 +29,16 @@ export function EventLink({ id }: { id: string }) {
   }}><Icon name="receipt" size={13}/><Id>{id}</Id></button>
 }
 
-export function TaskLink({ project, id }: { project: string; id: string }) {
+export function TaskLink({ goal, id }: { goal: string; id: string }) {
   const { go } = useObserver()
-  return <button className="task-link" onClick={() => go({ page: 'task', project_id: project, task_id: id })}>
+  return <button className="task-link" onClick={() => go({ page: 'task', goal_id: goal, task_id: id })}>
     <Icon name="list" size={13}/><Id>{id}</Id></button>
 }
 
-export function Discuss({ project, id }: { project: string; id: string }) {
+export function Discuss({ goal, id }: { goal: string; id: string }) {
   const { report } = useObserver()
   return <button className="btn" onClick={() => window.monitor.toCore({
-    project_id: project, references: [id], discuss: true,
+    goal_id: goal, references: [id], discuss: true,
   }).catch(report)}><Icon name="chat" size={15}/>与核心团队讨论</button>
 }
 
@@ -55,7 +55,7 @@ function PostText({ post, more, current }: { post: BoardPost; more: (id: string)
     <p>{post.text}</p>
     <div className="em-r">
       {[...new Set([post.public_task_id, post.task_id])].map(id =>
-        id && <TaskLink key={id} id={id} project={post.project_id}/>)}
+        id && <TaskLink key={id} id={id} goal={post.goal_id}/>)}
       {post.event_id && <EventLink id={post.event_id}/>}
       {post.references?.map(id => <Id key={id}>{id}</Id>)}
     </div>
@@ -68,7 +68,7 @@ function PostActions({ rows, post, more }: { rows?: BoardAction[]; post: BoardPo
     {row.status && <Chip state={row.status} small/>}
     {row.text && <p>{row.text}</p>}
     <div className="em-r">
-      {row.task_id && <TaskLink id={row.task_id} project={post.project_id}/>}
+      {row.task_id && <TaskLink id={row.task_id} goal={post.goal_id}/>}
       {row.event_id && <EventLink id={row.event_id}/>}
       {row.post_id && (post.id === row.post_id ? <Id>{row.post_id}</Id> :
         <button className="lnk" onClick={() => more(row.post_id!)}><Id>{row.post_id}</Id></button>)}
@@ -78,10 +78,10 @@ function PostActions({ rows, post, more }: { rows?: BoardAction[]; post: BoardPo
   </li>)}</ul> : <Empty>暂无记录</Empty>
 }
 
-function PostDetail({ project, id, more, close }: {
-  project: string; id: string; more: (id: string) => void; close: () => void
+function PostDetail({ goal, id, more, close }: {
+  goal: string; id: string; more: (id: string) => void; close: () => void
 }) {
-  const data = useQuery({ kind: 'board', project_id: project, post_id: id })
+  const data = useQuery({ kind: 'board', goal_id: goal, post_id: id })
   const post = data?.post
   const [tab, setTab] = useState<'replies' | 'claims' | 'reads' | 'verifications'>('replies')
   return <aside className="drw post-detail" aria-label="帖子详情">
@@ -89,7 +89,7 @@ function PostDetail({ project, id, more, close }: {
       {post?.status && <Chip state={post.status}/>}
       <button className="icb" aria-label="关闭帖子" onClick={close}><Icon name="x"/></button>
     </div>
-      {post && <p>{post.audience?.length ? <>指定群 {post.audience.map(g => <Id key={g}>{g}</Id>)}</> : '全项目'}</p>}
+      {post && <p>{post.audience?.length ? <>指定群 {post.audience.map(g => <Id key={g}>{g}</Id>)}</> : '全目标'}</p>}
     </div>
     {data && !post && <Empty>未找到帖子</Empty>}
     {post && <><div className="post-scroll">
@@ -100,7 +100,7 @@ function PostDetail({ project, id, more, close }: {
       {tab === 'replies'
         ? data.replies?.length ? data.replies.map(reply => <PostText key={reply.id} post={reply} more={more}/>) :
           <Empty>暂无回复</Empty> : <PostActions rows={data[tab]} post={post} more={more}/>}
-    </div><div className="drw-f"><Discuss project={project} id={post.id}/></div></>}
+    </div><div className="drw-f"><Discuss goal={goal} id={post.id}/></div></>}
   </aside>
 }
 
@@ -116,11 +116,11 @@ function PostCard({ post, open, current }: { post: BoardPost; open: () => void; 
   </button>
 }
 
-function Posts({ project, query, id, select }: {
-  project: string; query: string; id?: string; select: (id: string) => void
+function Posts({ goal, query, id, select }: {
+  goal: string; query: string; id?: string; select: (id: string) => void
 }) {
   const { report } = useObserver()
-  const params = { project_id: project, query: query || undefined, limit: 100 }
+  const params = { goal_id: goal, query: query || undefined, limit: 100 }
   const first = useQuery({ kind: 'board', ...params })
   const [prior, setPrior] = useState<BoardDetail>()
   const [filter, setFilter] = useState<BoardPost['kind']>()
@@ -160,7 +160,7 @@ function Posts({ project, query, id, select }: {
 
 export function Board() {
   const { network, location } = useObserver()
-  const project = network.projects.find(p => p.id === location.project_id)
+  const goal = network.goals.find(p => p.id === location.goal_id)
   const [id, select] = useState(location.post_id)
   const [query, setQuery] = useState('')
   const [term, setTerm] = useState('')
@@ -176,16 +176,16 @@ export function Board() {
   }, [])
   return <>
     <div className="ph"><div>
-      <div className="crumb">观测<Icon name="right" size={12}/>{short(project?.id)}</div>
+      <div className="crumb">观测<Icon name="right" size={12}/>{short(goal?.id)}</div>
       <h1>消息板</h1>
-      {project && <div className="meta"><span className="ellipsis">{project.name}</span></div>}
+      {goal && <div className="meta"><span className="ellipsis">{goal.name}</span></div>}
     </div>
-      {project && <input type="search" className="input task-search" aria-label="搜索帖子"
+      {goal && <input type="search" className="input task-search" aria-label="搜索帖子"
         placeholder="搜索帖子" value={query} onChange={e => setQuery(e.target.value)}/>}
     </div>
     <div className="board">
-      {project ? <Posts project={project.id} query={term} key={term} id={id} select={select}/> : <Empty>暂无项目</Empty>}
-      {id && project && <PostDetail project={project.id} key={id} id={id} more={select} close={() => select(undefined)}/>}
+      {goal ? <Posts goal={goal.id} query={term} key={term} id={id} select={select}/> : <Empty>暂无目标</Empty>}
+      {id && goal && <PostDetail goal={goal.id} key={id} id={id} more={select} close={() => select(undefined)}/>}
     </div>
   </>
 }

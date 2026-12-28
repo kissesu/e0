@@ -7,7 +7,7 @@ import {
 import { Chip, Icon } from './icons'
 import { Body } from './body'
 import { accept, Files, stage } from './media'
-import { LinkPicker, linkTargets, ScopeEditor } from './projects'
+import { LinkPicker, linkTargets, ScopeEditor } from './goals'
 
 interface Draft {
   text: string
@@ -35,7 +35,7 @@ interface Composer {
 const drafts = new Map<string, Composer>()
 function useComposer() {
   const { view, route, refresh, report } = useWorkspace()
-  const key = JSON.stringify([view.dataset, view.project_id])
+  const key = JSON.stringify([view.dataset, view.goal_id])
   const state = useMemo<Composer>(() => drafts.get(key) ?? { draft: fresh(), busy: false, error: '' }, [key])
   const { draft, busy, error } = state
   const [, redraw] = useState(0)
@@ -79,14 +79,14 @@ function useComposer() {
     const task = view.tasks.find(t => t.id === message.task_id)
     // 回复已交付的工作也保留关联。由宿主按受理时的状态决定续接还是另开一项工作。
     change({ reply_to: message.id, reference: undefined, references: undefined,
-      task_id: task?.project_id === view.project_id ? task.id : undefined })
+      task_id: task?.goal_id === view.goal_id ? task.id : undefined })
     input.current?.focus()
   }
   function join(task: Task) {
     const original = locate(task)
     change({ task_id: task.id, references: undefined,
-      reply_to: original.project_id === view.project_id ? original.message_id : undefined,
-      reference: original.project_id === view.project_id ? undefined : original.message_id })
+      reply_to: original.goal_id === view.goal_id ? original.message_id : undefined,
+      reference: original.goal_id === view.goal_id ? undefined : original.message_id })
     input.current?.focus()
   }
   useEffect(() => {
@@ -95,9 +95,9 @@ function useComposer() {
         const edit = { text: [previous.text, route.draft].filter(Boolean).join('\n'),
           task_id: undefined, reply_to: undefined }
         if (!route.references?.length) return edit
-        // 普通单引用可以来自其他项目。观测讨论的引用由宿主逐项核对所属项目。
+        // 普通单引用可以来自其他目标。观测讨论的引用由宿主逐项核对所属目标。
         const prior = previous.reference && !linkTargets(view).some(link =>
-          link.id === previous.reference && link.project_id !== view.project_id) ? [previous.reference] : []
+          link.id === previous.reference && link.goal_id !== view.goal_id) ? [previous.reference] : []
         return { ...edit, reference: undefined,
           references: [...new Set([...(previous.references ?? prior), ...route.references])] }
       })
@@ -122,7 +122,7 @@ function useComposer() {
     const edits: EditDraft[] = []
     state.afterSend = edits
     try {
-      await window.e0.send({ ...outgoing, project_id: view.project_id, media: outgoing.media.map(f => f.id) })
+      await window.e0.send({ ...outgoing, goal_id: view.goal_id, media: outgoing.media.map(f => f.id) })
       if (!edits.length) state.draft = fresh()
     } catch (reason) {
       state.draft = edits.reduce(patchDraft, outgoing)
@@ -205,7 +205,7 @@ function Question({ decision: d, reply }: { decision: Decision; reply: () => voi
       <button className="btn sm pri" disabled={busy || (!!d.options?.length && !selected)} onClick={() => {
         if (!selected) return reply()
         run(async () => {
-          await window.e0.send({ request_id: request, project_id: locate(d).project_id,
+          await window.e0.send({ request_id: request, goal_id: locate(d).goal_id,
             reply_to: d.message_id, text: selected, media: [] })
           refresh().catch(report)
         })
@@ -218,14 +218,14 @@ function Question({ decision: d, reply }: { decision: Decision; reply: () => voi
 
 function Proposal({ decision: d }: { decision: Decision }) {
   const { control, go, view } = useWorkspace()
-  const project = view.projects.find(p => p.id === d.project_id)
+  const goal = view.goals.find(p => p.id === d.goal_id)
   const [edit, setEdit] = useState(false)
   const { busy, run, error } = useSubmit()
-  const current = project?.grant ?? view.default_grant
+  const current = goal?.grant ?? view.default_grant
   const changes: { label: string; before: string; after: string; approved?: string }[] =
     d.changes?.map(change => ({ ...change })) ?? []
   if (!changes.length) {
-    if (d.goal) changes.push({ label: '目标', before: project?.goal || '', after: d.goal })
+    if (d.goal) changes.push({ label: '目标', before: goal?.goal || '', after: d.goal })
     if (d.grant) {
       const before = current.roots.join('、')
       const after = d.grant.roots.join('、')
@@ -270,7 +270,7 @@ function Proposal({ decision: d }: { decision: Decision }) {
     {d.basis && <div className="dc-basis"><b>依据</b>{d.basis}</div>}
     <Feedback error={error}/>
     <div className="dc-f">
-      <button className="lnk" onClick={() => go('goal', d.project_id)}>在目标与授权中查看<Icon name="right" size={12}/></button>
+      <button className="lnk" onClick={() => go('goal', d.goal_id)}>在目标与授权中查看<Icon name="right" size={12}/></button>
       {pending(d.status) && <div>
         <button className="btn sm" onClick={() => decide('reject')} disabled={busy}>拒绝</button>
         {(d.grant || d.goal) && <button className="btn sm" disabled={busy}
@@ -280,7 +280,7 @@ function Proposal({ decision: d }: { decision: Decision }) {
         </button>
       </div>}
     </div>
-    {edit && <ScopeEditor proposal={d} project={project} close={() => setEdit(false)}/>}
+    {edit && <ScopeEditor proposal={d} goal={goal} close={() => setEdit(false)}/>}
   </div>
 }
 
@@ -305,7 +305,7 @@ function Entry({ message: msg, reply, task, decision }: {
         <button className="lnk reply" onClick={reply}><Icon name="back" size={13}/>回复</button>
       </div>
       {msg.reply_to && <button className="reply-target" onClick={() =>
-        chat({ project_id: view.project_id, message_id: msg.reply_to })}>
+        chat({ goal_id: view.goal_id, message_id: msg.reply_to })}>
         <Icon name="back" size={13}/><span className="ellipsis">{origin && origin.text || '查看原消息'}</span>
       </button>}
       {(!!msg.references?.length || msg.reference) && <div className="msg-ref"><Icon name="link" size={13}/>
@@ -321,7 +321,7 @@ function Entry({ message: msg, reply, task, decision }: {
         {msg.receipts?.map(id => <span className="rc" key={id}><Icon name="receipt" size={12}/>{id}</span>)}
         {msg.receipts && (msg.receipt_count ?? 0) > msg.receipts.length && <small>等 {msg.receipt_count} 条回执</small>}
         {msg.artifact_id && <button className="lnk"
-          onClick={() => go('artifacts', view.artifacts.find(a => a.id === msg.artifact_id)?.project_id,
+          onClick={() => go('artifacts', view.artifacts.find(a => a.id === msg.artifact_id)?.goal_id,
             msg.artifact_id)}>交付成果<Icon name="right" size={12}/></button>}
       </div>}
       {human && <div className="issue-line">
@@ -336,10 +336,10 @@ function Entry({ message: msg, reply, task, decision }: {
 }
 
 function Context({ join }: { join: (task: Task) => void }) {
-  const { project: p, view, go, chat } = useWorkspace()
+  const { goal: p, view, go, chat } = useWorkspace()
   const tasks = currentTasks(view)
-  const decisions = view.decisions.filter(d => d.project_id === view.project_id && pending(d.status))
-  const attention = view.decisions.filter(d => d.project_id === view.project_id &&
+  const decisions = view.decisions.filter(d => d.goal_id === view.goal_id && pending(d.status))
+  const attention = view.decisions.filter(d => d.goal_id === view.goal_id &&
     (d.kind === 'idea' || (d.kind === 'question' && pending(d.status))))
   const grant = p?.grant ?? view.default_grant
   return <aside className="ctx">
@@ -448,7 +448,7 @@ export function Chat() {
       <div className="cv-h">
         <button className="cv-who" onClick={() => go('members')}>
           <Avatar size="lg"/><div><b>核心团队 · 核心群</b>
-            <small>{view.project_id || '总对话'} · {view.members.filter(m => m.status !== '已停用').length} 名成员</small></div>
+            <small>{view.goal_id || '总对话'} · {view.members.filter(m => m.status !== '已停用').length} 名成员</small></div>
         </button>
         <div className="cv-tools">
           <button className="btn sm ghost ic" aria-label="搜索对话" onClick={search}><Icon name="search"/></button>

@@ -7,7 +7,7 @@ import { clock, human, logFor, objectId, short, symbol, tone, types, useEvents, 
 function TaskRow({ task }: { task: MonitorTask }) {
   const { go } = useObserver()
   return <button className="task-picker-row result-row" onClick={() =>
-    go({ page: 'task', task_id: task.id, project_id: task.project_id })}>
+    go({ page: 'task', task_id: task.id, goal_id: task.goal_id })}>
     <Id>{task.id}</Id><b className="ellipsis">{task.title}</b><Chip state={task.status} small/>
     <time>{stamp(task.updated_at)}</time>
   </button>
@@ -18,7 +18,7 @@ export function TaskPicker() {
   const [query, setQuery] = useState('')
   const [term, setTerm] = useState('')
   const [prior, setPrior] = useState<TaskList>()
-  const params = { project_id: location.project_id, group_id: location.group_id, query: term || undefined, limit: 60,
+  const params = { goal_id: location.goal_id, group_id: location.group_id, query: term || undefined, limit: 60,
     from: location.from, to: location.to }
   const data = useQuery({ kind: 'tasks', ...params })
   const rows = [...data?.tasks ?? [], ...prior?.tasks ?? []]
@@ -149,7 +149,7 @@ function Receipt({ detail }: { detail: EventDetail }) {
     </div>
     <div className="insp-f">
       {detail.message && <button className="btn" onClick={() => window.monitor.toCore({
-        project_id: detail.message!.project_id, message_id: detail.message!.id,
+        goal_id: detail.message!.goal_id, message_id: detail.message!.id,
       }).catch(report)}>在沟通中查看</button>}
       <button className="btn" onClick={() => go(logFor(event))}><Icon name="log" size={15}/>变更日志</button>
     </div>
@@ -175,9 +175,9 @@ export function TaskPage() {
     (tab === '时间线' || tab === '动作与回执'))
   useEffect(() => { setPicked(location.event_id) }, [location])
   if (!task) return data ? <Empty>暂无任务</Empty> : null
-  const log = () => go({ page: 'log', project_id: task.project_id, task_id: task.id,
+  const log = () => go({ page: 'log', goal_id: task.goal_id, task_id: task.id,
     object_type: 'task', object_id: task.id, event_id: selected })
-  const discuss = () => window.monitor.toCore({ project_id: task.project_id, discuss: true,
+  const discuss = () => window.monitor.toCore({ goal_id: task.goal_id, discuss: true,
     references: [task.id, current?.action_id || current?.id].filter((id): id is string => !!id) }).catch(report)
   const related = [data?.original_message, data?.source_message].filter((m,i,a) => m && a.findIndex(x => x?.id === m.id) === i)
   const gaps = head.gaps.filter(g => g.from_at && g.from_at <= task.updated_at && (g.to_at ?? task.updated_at) >= task.created_at)
@@ -188,7 +188,7 @@ export function TaskPage() {
   return <>
     <div className="ph tabbed">
       <div><div className="crumb">观测<Icon name="right" size={12}/>
-        <button onClick={() => go({ page: 'tasks', project_id: task.project_id })}>任务</button>
+        <button onClick={() => go({ page: 'tasks', goal_id: task.goal_id })}>任务</button>
         <Icon name="right" size={12}/>{task.id}</div>
         <h1><Id>{task.id}</Id><span className="ellipsis" title={task.title}>{task.title}</span><Chip state={task.status}/></h1>
         <div className="meta">负责 {task.group_id} {task.member_id}
@@ -229,15 +229,15 @@ export function TaskPage() {
       {tab === '版本' && (data?.artifacts?.length ? data.artifacts.map(a => <div key={a.id} className="result-row">
         <Id>{a.id}</Id><b>{a.name}</b><Chip state={a.status} small/><span className="mono ellipsis">{a.hash}</span>
         {a.message_id && <button className="lnk" onClick={() => window.monitor.toCore({
-          project_id: task.project_id, message_id: a.message_id,
+          goal_id: task.goal_id, message_id: a.message_id,
         }).catch(report)}>在沟通中查看</button>}
       </div>) : <Empty>暂无版本</Empty>)}
       {tab === '关联对象' && <>
         {related.map(m => m && <button className="result-row" key={m.id} onClick={() =>
-          window.monitor.toCore({ project_id: m.project_id, message_id: m.id }).catch(report)}>
+          window.monitor.toCore({ goal_id: m.goal_id, message_id: m.id }).catch(report)}>
           {m.id === data?.original_message?.id ? '起点' : '来源'}<Id>{m.id}</Id>{m.text}</button>)}
         {task.parent_id && <button className="result-row" onClick={() =>
-          go({ page: 'task', task_id: task.parent_id, project_id: task.project_id })}>上游任务<Id>{task.parent_id}</Id></button>}
+          go({ page: 'task', task_id: task.parent_id, goal_id: task.goal_id })}>上游任务<Id>{task.parent_id}</Id></button>}
         {data?.participants?.map(member => <div className="result-row" key={member.id}>
           <Id>{member.id}</Id>{member.name || roles[member.role as keyof typeof roles]}<Chip state={member.status} small/>
         </div>)}
@@ -319,10 +319,10 @@ export function LogPage() {
   const [picked, setPicked] = useState(location.event_id)
   const [query, setQuery] = useState('')
   const index = useQuery(!location.object_id || choice ?
-    { kind: 'events', project_id: location.project_id, limit: 120, query: query || undefined } : undefined)
+    { kind: 'events', goal_id: location.goal_id, limit: 120, query: query || undefined } : undefined)
   const id = location.object_id ?? objectId(index?.events.find(e => objectId(e,type)) ?? {} as MonitorEvent, type)
   const params = id ? { object_type: type, object_id: id, attempt_id: location.attempt_id }
-    : { project_id: location.project_id }
+    : { goal_id: location.goal_id }
   const page = useEvents({ ...params, limit: 120 }, revision)
   const selected = picked ?? page.events[0]?.id
   const detail = useQuery(selected ? { kind: 'detail', event_id: selected } : undefined, revision)
