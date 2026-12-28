@@ -1,5 +1,7 @@
 //! 每个用例独立创建临时库，走真实领取、复核、登记和能力授权流程。
 //! 测试替身只在临时目录运行测试脚本，按官方事件形状提交输出，不使用模型或用户会话。
+#[path = "fixtures/approval.rs"]
+mod approval;
 use anyhow::Result;
 use e0d::{
     control,
@@ -525,11 +527,19 @@ impl Lab {
     }
     fn approve(&self, entry: &Value) -> Result<Value> {
         self.store.write(|db| {
-            control::apply(
+            approval::seed(db)?;
+            let pending = control::apply(
                 db,
                 &self.store.root,
                 &json!({"action":"approve","id":entry["decision_id"],"rev":1}),
-            )
+            )?;
+            assert_eq!(pending["pending"], true);
+            let decision = field(entry, "decision_id");
+            assert_eq!(
+                one(db, "SELECT state FROM decisions WHERE id=?", [decision])?["state"],
+                "pending"
+            );
+            e0d::approval::approve(db, &self.store.root, &approval::sign(db, &pending)?)
         })
     }
     fn found(&self, job: &Value) -> Result<Value> {

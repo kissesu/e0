@@ -193,6 +193,7 @@ impl Transfer {
 
     fn prepare(&mut self, root: &Path, candidate: &Path) -> Result<()> {
         let next = bundle::inspect(candidate)?;
+        crate::approval::check_release(&readonly(root)?, &self.previous, &next)?;
         self.next = next;
         ensure!(self.previous != self.next, "候选与现用程序内容完全相同");
         ensure!(

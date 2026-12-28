@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { build } from 'esbuild'
 import { existsSync } from 'node:fs'
 import { mkdir, copyFile } from 'node:fs/promises'
@@ -14,3 +15,7 @@ for(const name of ['main','preload','monitor-preload','discussion-preload','rese
   if(existsSync('src/'+name+'.ts')) steps.push(build({...common,entryPoints:['src/'+name+'.ts'],outfile:'dist/'+name+'.cjs',platform:'node',format:'cjs',external:['electron']}))
 }
 await Promise.all(steps)
+if (process.platform==='darwin' && existsSync('runtime/Presence.swift')) {
+  execFileSync('/usr/bin/xcrun',['swiftc','-O','-module-name','E0Presence','runtime/Presence.swift','-o','dist/e0-presence'])
+  execFileSync('/usr/bin/codesign',['--force','--sign','-','--timestamp=none','dist/e0-presence'])
+}

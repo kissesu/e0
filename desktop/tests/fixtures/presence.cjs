@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// 只替换临时测试副本里的辅助程序，正式应用没有切换软件密钥的入口。
+const {generateKeyPairSync,createHash,sign}=require('node:crypto')
+const {readFileSync,writeFileSync,mkdirSync,unlinkSync}=require('node:fs')
+const {join}=require('node:path')
+const req=JSON.parse(readFileSync(0,'utf8'))
+if (!req.directory.includes('/e0-workspace-') || !req.directory.endsWith('/data/approval-keys')) process.exit(1)
+mkdirSync(req.directory,{recursive:true,mode:0o700})
+const path=pub=>join(req.directory,createHash('sha256').update(pub).digest('hex')+'.test')
+const reply=v=>process.stdout.write(JSON.stringify(v))
+if (req.operation==='generate'){
+  const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'P-256'})
+  const {x,y}=publicKey.export({format:'jwk'})
+  const pub=Buffer.concat([Buffer.from([4]),Buffer.from(x,'base64url'),Buffer.from(y,'base64url')]).toString('base64')
+  writeFileSync(path(pub),privateKey.export({format:'pem',type:'pkcs8'}),{mode:0o600})
+  reply({publicKey:pub})
+}else if(req.operation==='sign'){
+  reply({signature:sign('sha256',Buffer.from(req.payload,'base64'),{key:readFileSync(path(req.publicKey)),dsaEncoding:'ieee-p1363'}).toString('base64')})
+}else if(req.operation==='retire'){
+  unlinkSync(path(req.publicKey))
+  reply({retired:'yes'})
+}else process.exit(1)

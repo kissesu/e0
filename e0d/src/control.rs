@@ -540,6 +540,13 @@ fn goal_control(
 }
 
 pub fn apply(db: &Connection, root: &Path, input: &Value) -> Result<Value> {
+    if let Some(pending) = crate::approval::control_request(db, root, input)? {
+        return Ok(pending);
+    }
+    execute(db, root, input)
+}
+
+pub(crate) fn execute(db: &Connection, root: &Path, input: &Value) -> Result<Value> {
     let action = required(input, "action")?;
     let key = field(input, "id");
     match action {

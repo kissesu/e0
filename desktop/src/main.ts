@@ -6,6 +6,7 @@ import { writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Event, Notice, Navigate } from './api'
+import { presence } from './presence'
 import { Service } from './client'
 import { Research } from './research'
 import { Monitor, checkSender, restrictPage } from './monitor'
@@ -156,6 +157,10 @@ function bind() {
   relay('models','models.list',['provider'])
   relay('setModel','model.set',['provider','model','effort'])
   relay('send','message.send',['request_id','text','goal_id'])
+  relay('approval','approval.detail',['id'])
+  relay('reject','approval.reject',['id'])
+  relay('propose','approval.propose',['kind','reason'])
+  operation('confirm',(_w,p)=>presence(service,p))
   relay('control','work.control',['request_id','action','id'])
   relay('discard','media.discard',['id'])
   operation('chooseDirectory',async w=>{

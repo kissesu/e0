@@ -1,6 +1,8 @@
 //! 只在能把 Codex 固定到离线替身的构建里运行。使用真实服务、文件锁、套接字与调度线程。
 #![cfg(debug_assertions)]
 
+#[path = "fixtures/approval.rs"]
+mod approval;
 use anyhow::{Context, Result, bail, ensure};
 use e0d::{
     db::{field, id, now, one, query, required},
@@ -147,6 +149,15 @@ impl Service {
         )?;
         ensure!(r["status"] == "已收件", "消息未受理");
         Ok(required(&r, "task_id")?.into())
+    }
+    fn signed_grant(&self, p: Value) -> Result<Value> {
+        let db = e0d::db::open(&self.root)?;
+        approval::seed(&db)?;
+        let pending = self.rpc("work.control", p)?;
+        if pending["pending"] == true {
+            return self.rpc("approval.confirm", approval::sign(&db, &pending)?);
+        }
+        Ok(pending)
     }
     fn control(&self, action: &str, key: &str, rev: i64) -> Result<Value> {
         self.rpc(
@@ -483,7 +494,7 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
     let extra = s.home.join("allowed");
     fs::create_dir(&extra)?;
     let grant = |rev, open| {
-        s.rpc("work.control",json!({
+        s.signed_grant(json!({
         "id":goal,"request_id":id("G"),"action":"grant","rev":rev,
         "grant":{"roots":if open{vec![extra.clone()]}else{vec![]},"network":open,"overage":false}
     }))
@@ -688,7 +699,9 @@ fn start_watch(s: &Service) -> Result<()> {
     assert_eq!(card["state"], "pending");
     assert!(s.calls("turn/start")?.is_empty());
     assert_eq!(one(&db, "SELECT count(*) n FROM follows", [])?["n"], 0);
-    s.control("approve", required(&card, "id")?, 1)?;
+    s.signed_grant(
+        json!({"action":"approve","request_id":id("C"),"id":required(&card,"id")?,"rev":1}),
+    )?;
     watched(s, "初始版本")
 }
 fn waiting_watch(s: &Service, body: &str) -> Result<String> {
@@ -1066,18 +1079,17 @@ fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()
     let goal = s.goal()?;
     let plan = s.home.join("plan.md");
     let update = |rev, network| {
-        s.rpc(
-            "work.control",
-            json!({"request_id":id("G"),"action":"grant","id":goal,
-        "rev":rev,"grant":{"network":network,"overage":false,"roots":[]}}),
-        )
+        s.signed_grant(json!({"request_id":id("G"),"action":"grant","id":goal,
+        "rev":rev,"grant":{"network":network,"overage":false,"roots":[]}}))
     };
     update(1, true)?;
     let source = s.send(&goal, "关注方案：复查同一条委托")?;
     s.wait(&source, "done")?;
     let db = s.db()?;
     let card = one(&db, "SELECT id FROM decisions WHERE task_id=?", [source])?;
-    s.control("approve", required(&card, "id")?, 1)?;
+    s.signed_grant(
+        json!({"action":"approve","request_id":id("C"),"id":required(&card,"id")?,"rev":1}),
+    )?;
     watched(&s, "初始版本")?;
 
     let old = waiting_watch(&s, "等待撤销")?;
@@ -1458,11 +1470,8 @@ fn quota_reset_and_explicit_overage_apply_only_to_the_blocked_grant() -> Result<
     check(&next)?;
     fs::write(s.home.join("已允许超额"), "")?;
     let enable = |key: &str| {
-        s.rpc(
-            "work.control",
-            json!({"request_id":id("Q"),"action":"grant","id":key,
-        "rev":1,"grant":{"network":false,"overage":true,"roots":[]}}),
-        )
+        s.signed_grant(json!({"request_id":id("Q"),"action":"grant","id":key,
+        "rev":1,"grant":{"network":false,"overage":true,"roots":[]}}))
     };
     enable("")?;
     let db = s.db()?;

@@ -159,6 +159,9 @@ fn manages(db: &Connection, a: &Actor, group: &str) -> Result<bool> {
 
 pub(super) fn configure(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
     let group = field(args, "group");
+    if group == CORE && a.group == CORE && a.role == "co" {
+        return config::team_config(db, root, a, args);
+    }
     ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM group_lifecycle l JOIN groups g ON l.group_id=g.id
         LEFT JOIN members m ON m.group_id=g.id AND m.id=?4 WHERE g.id=?1 AND g.goal_id=?2 AND l.steward=?3
         AND g.id<>'core' AND l.stage IN ('preparing','ready') AND (?4='' OR m.status<>'disabled'))",

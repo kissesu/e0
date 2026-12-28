@@ -10,6 +10,11 @@ mod upgrade;
 
 use anyhow::{Context, Result, bail};
 pub use bundle::manifest;
+pub(crate) fn inspect_candidate(app: &std::path::Path) -> anyhow::Result<serde_json::Value> {
+    bundle::inspect(app)
+}
+#[cfg(target_os = "macos")]
+pub(crate) use desktop::is_desktop;
 use std::path::Path;
 
 pub fn execute(command: &str, root: &Path, args: &[String]) -> Result<()> {

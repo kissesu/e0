@@ -253,7 +253,22 @@ export interface Version {
 }
 
 // 状态由宿主按 D1 提供中文名称。消息按顺序升序，before 排除自身。
+export interface ApprovalSummary {
+  id:string; kind:string; reason:string; author:string; digest:string; created_at:number
+}
+export interface Approval extends ApprovalSummary {
+  change:{before:unknown;after:unknown;diff?:string;path?:string;goal_id?:string;decision?:unknown}
+  payload:string; public_key:string
+}
+export interface ApprovalStatus {
+  key:{generation:number;public_key:string;retry_at:number}
+  pending:ApprovalSummary[]
+  policies:{source:{rev:number;value:{directory:string}}}
+}
+export interface KeyResult { recovery_code?:string; generation?:number; rejected?:boolean; retry_at?:number }
+
 export interface View {
+  approval?: ApprovalStatus
   dataset: string
   cursor: number
   goal_id: string
@@ -334,6 +349,10 @@ export interface WorkspaceAPI {
   download(id: string): Promise<void>
   send(params: Send): Promise<{ message_id: string; task_id: string }>
   control(params: Control): Promise<unknown>
+  approval(id:string): Promise<Approval>
+  confirm(p:{action:'enroll'|'rotate'|'recover'|'approve';id?:string;digest?:string;recovery_code?:string}):Promise<KeyResult>
+  reject(id:string): Promise<unknown>
+  propose(p:{kind:string;rev:number;reason:string;value:unknown}):Promise<unknown>
   config(member_id: string): Promise<Config>
   saveConfig(params: Pick<Config, 'member_id' | 'text' | 'rev' | 'draft_id'>): Promise<Config>
   models(provider: Provider): Promise<Catalogue>

@@ -21,6 +21,23 @@ fn runs(pid: i32, executable: &Path) -> bool {
     n > 0 && bytes.split(|b| *b == 0).next() == Some(executable.as_os_str().as_bytes())
 }
 
+pub(crate) fn is_desktop(pid: i32) -> bool {
+    let Ok(backend) = std::env::current_exe() else {
+        return false;
+    };
+    if let Some(app) = bundle::packaged(&backend) {
+        return runs(pid, &app.join("Contents/MacOS/e0 Next")) && !bridge(pid, &backend);
+    }
+    #[cfg(debug_assertions)]
+    if let Ok(electron) = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron")
+        .canonicalize()
+    {
+        return runs(pid, &electron);
+    }
+    false
+}
+
 fn bridge(pid: i32, backend: &Path) -> bool {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let len = size_of_val(&info) as i32;

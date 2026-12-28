@@ -96,6 +96,8 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
         _=>{}
     }
     let result=s.write(|db|match method{
+        // 只有这一次响应可以携带恢复码，不能使用会存储响应的请求去重表。
+        name if name.starts_with("approval.")=>crate::approval::request(db,root,name,p),
         "research.lock"=>once(db,method,p,||crate::research::lock(db,p)),
         "research.publish"=>once(db,method,p,||crate::research::publish(db,p)),
         "message.send"=>once(db,method,p,||ingress::send(db,p)),
@@ -113,7 +115,7 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
         }
         _=>bail!("未注册的本机操作")
     })?;
-    if matches!(method, "work.control" | "message.send") {
+    if matches!(method, "work.control" | "message.send" | "approval.confirm") {
         rt.cancel_invalid()?;
     }
     rt.notify();

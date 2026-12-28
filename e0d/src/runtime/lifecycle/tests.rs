@@ -303,8 +303,10 @@ fn narrowing_a_goal_invalidates_only_jobs_exceeding_the_new_scope() -> Result<()
     let lab = Lab::new()?;
     let store = &lab.host.store;
     let grant = |rev, network| {
-        store.write(|db|control::apply(db,&store.root,
-        &json!({"id":lab.goal,"rev":rev,"action":"grant","grant":{"network":network,"roots":[]}})))
+        store.write(|db|{
+            let p=control::apply(db,&store.root,&json!({"id":lab.goal,"rev":rev,"action":"grant","grant":{"network":network,"roots":[]}}))?;
+            crate::approval::tests::sign_for_test(db,&store.root,&p)
+        })
     };
     grant(1, true)?;
     let offline = lab.setup()?;

@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, symlink, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright-core'
@@ -38,7 +38,14 @@ async function launch(t: TestContext, fixture = 'workspace.cjs') {
   const binary = await readFile(host)
   assert.ok(binary.includes('E0_CODEX_BIN') && binary.includes('E0_CLAUDE_BRIDGE'),
     '集成测试需要同时启用两种替身入口的调试构建')
-  app = await _electron.launch({ args: ['.'], timeout: 25_000, env: {
+  const dist=join(scratch,'desktop/dist')
+  await cp(resolve('dist'),dist,{recursive:true})
+  await mkdir(join(scratch,'e0d/target/debug'),{recursive:true})
+  await symlink(host,join(scratch,'e0d/target/debug/e0d'))
+  const software=(await readFile(resolve('tests/fixtures/presence.cjs'),'utf8')).replace('#!/usr/bin/env node','#!'+process.execPath)
+  await writeFile(join(dist,'e0-presence'),software)
+  await chmod(join(dist,'e0-presence'),0o700)
+  app = await _electron.launch({ args: [join(dist,'main.cjs')], timeout: 25_000, env: {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,
     E0_CODEX_BIN: resolve('../e0d/tests/fixtures/codex.cjs'),
@@ -75,6 +82,21 @@ async function launch(t: TestContext, fixture = 'workspace.cjs') {
 
 test('离线工作区通过原生工具建项、答疑、决定、调整授权、暂停和恢复', { timeout: 90_000 }, async t => {
   const { app, page, side, dialog, chat, read, send, settled, transcript } = await launch(t)
+  await button(page,'本机确认').click()
+  await button(dialog,'登记本机密钥').click()
+  await button(dialog,'我已保存恢复码').or(dialog.getByRole('alert')).waitFor()
+  if(await dialog.getByRole('alert').isVisible()) throw new Error(await dialog.getByRole('alert').innerText())
+  await button(dialog,'我已保存恢复码').click()
+  await button(dialog,'关闭').click()
+  const confirmGrant=async (goal:string)=>{
+    const modal=page.getByRole('dialog',{name:'本机确认'})
+    await button(modal,'查看差异').click()
+    const current=await read(goal)
+    assert.equal(goal?current.goals.find(g=>g.id===goal)?.grant.network:current.default_grant.network,false)
+    await button(modal,'确认并签名').click()
+    await modal.getByText('暂无待确认提议。').waitFor()
+    await button(modal,'关闭').click()
+  }
   await button(side, '成员与配置').click()
   assert.equal(await page.locator('.member-list .member').count(), 8)
   await page.locator('.member').filter({ hasText: '工程师' }).first().click()
@@ -124,6 +146,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(await dialog.getByLabel('联网').isChecked(), false)
   await dialog.getByLabel('联网').check()
   await button(dialog, '保存').click()
+  await confirmGrant('')
   await dialog.waitFor({ state: 'hidden' })
   assert.equal((await read()).default_grant.network, true)
   await initialScope.click()
@@ -136,11 +159,11 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await button(page, '交给核心团队').click()
   await page.locator('.msg-t strong').filter({ hasText: '已建立目标' }).waitFor()
   const first = await settled('', v => v.goals.length === 1)
-  const goal = first.goals[0].id
+  const goal = first.goals.find(g => g.name === '材料核对')!.id
   assert.equal(first.model.model, 'test')
-  assert.equal(first.goals[0].origin_id, first.messages[0].id)
-  assert.equal(first.goals[0].origin_at, first.messages[0].created_at)
-  assert.equal(first.goals[0].intent, 'work')
+  assert.equal(first.goals.find(g => g.id === goal)!.origin_id, first.messages[0].id)
+  assert.equal(first.goals.find(g => g.id === goal)!.origin_at, first.messages[0].created_at)
+  assert.equal(first.goals.find(g => g.id === goal)!.intent, 'work')
   assert.equal(first.tasks[0].conversation_id, '')
   await button(side, '全部目标').click()
   await page.locator('.pn').filter({ hasText: '材料核对' }).click()
@@ -171,7 +194,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(answer.notices.length, 0)
   assert.equal(answer.decisions[0].answer, '第二版')
   assert.equal(answer.messages.find(m => m.text === '第二版')?.reply_to, question.decisions[0].message_id)
-  assert.equal(answer.goals[0].rev, first.goals[0].rev)
+  assert.equal(answer.goals.find(g => g.id === goal)!.rev, first.goals.find(g => g.id === goal)!.rev)
 
   await send('写入原文')
   const report = await settled(goal, v => v.messages.some(m => m.text === '条目已写入'))
@@ -186,7 +209,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await send('提议对照线上资料')
   await page.locator('.dc').waitFor()
   const proposal = await settled(goal, v => v.decisions.some(d => d.kind === 'proposal'))
-  assert.equal(proposal.goals[0].grant.network, false)
+  assert.equal(proposal.goals.find(g => g.id === goal)!.grant.network, false)
   await button(side, '目标与授权').click()
   await page.locator('.gl-p').getByText('核对所有线上记录').waitFor()
   await page.locator('.gl-p .lnk').click()
@@ -195,12 +218,13 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(await dialog.getByLabel('联网').isChecked(), true)
   await dialog.getByLabel('目标', { exact: true }).fill('只核对最新的线上记录')
   await button(dialog, '批准').click()
+  await confirmGrant(goal)
   await dialog.waitFor({ state: 'hidden' })
   await page.locator('.diff td.now').filter({ hasText: '只核对最新的线上记录' }).waitFor()
-  const approved = await settled(goal, v => v.goals[0].grant.network)
-  assert.equal(approved.goals[0].goal, '只核对最新的线上记录')
+  const approved = await settled(goal, v => v.goals.find(g => g.id === goal)!.grant.network)
+  assert.equal(approved.goals.find(g => g.id === goal)!.goal, '只核对最新的线上记录')
   assert.equal(approved.decisions[0].goal, '核对所有线上记录')
-  assert.equal(approved.decisions[0].approved_goal, approved.goals[0].goal)
+  assert.equal(approved.decisions[0].approved_goal, approved.goals.find(g => g.id === goal)!.goal)
   assert.equal(approved.notices.length, 0)
   assert.equal(approved.default_grant.network, false)
   await send('继续核对')
@@ -215,7 +239,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await dialog.getByLabel('联网').uncheck()
   await button(dialog, '保存').click()
   await dialog.waitFor({ state: 'hidden' })
-  assert.equal((await read(goal)).goals[0].grant.network, false)
+  assert.equal((await read(goal)).goals.find(g => g.id === goal)!.grant.network, false)
   await button(page, '修改').click()
   await dialog.getByLabel('目标', { exact: true }).fill('补充核对出处')
   await button(dialog, '保存').click()
@@ -223,7 +247,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await button(page, '撤回').click()
   await page.locator('.gl-cur').getByText('只核对最新的线上记录', { exact: true }).waitFor()
   const withdrawn = await read(goal)
-  assert.equal(withdrawn.goals[0].goal_rev, 4)
+  assert.equal(withdrawn.goals.find(g => g.id === goal)!.goal_rev, 4)
   assert.ok(withdrawn.revisions.some(r => r.text === '补充核对出处' && r.withdrawn))
   await button(side, '沟通').click()
   await send('提议增加付费额度')
@@ -235,8 +259,8 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await button(page.locator('.msg.located'), '拒绝').click()
   await page.locator('.msg.located .dc .chip').filter({ hasText: '已拒绝' }).waitFor()
   const rejected = await read(goal)
-  assert.equal(rejected.goals[0].rev, withdrawn.goals[0].rev)
-  assert.equal(rejected.goals[0].grant.overage, false)
+  assert.equal(rejected.goals.find(g => g.id === goal)!.rev, withdrawn.goals.find(g => g.id === goal)!.rev)
+  assert.equal(rejected.goals.find(g => g.id === goal)!.grant.overage, false)
   assert.equal(rejected.notices.length, 0)
 
   await send('交接')
@@ -262,11 +286,11 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await dialog.getByLabel(/原因/).fill('核对进度')
   await button(dialog, '暂停目标').click()
   await button(page, '恢复目标').waitFor()
-  assert.equal((await read(goal)).goals[0].status, '人工暂停')
+  assert.equal((await read(goal)).goals.find(g => g.id === goal)!.status, '人工暂停')
   await button(side, '全部目标').click()
   await button(page, '恢复').click()
   await page.locator('.prj-t .chip').filter({ hasText: '推进中' }).waitFor()
-  assert.equal((await read(goal)).goals[0].goal, approved.goals[0].goal)
+  assert.equal((await read(goal)).goals.find(g => g.id === goal)!.goal, approved.goals.find(g => g.id === goal)!.goal)
   await page.locator('.pn').click()
   await send('挂起长任务')
   const hanging = page.locator('.msg').filter({ hasText: '挂起长任务' }).first()
@@ -295,7 +319,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await button(side, '目标与授权').click()
   await button(page, '终止目标').click()
   await page.locator('.ph .chip').filter({ hasText: '已终止' }).waitFor()
-  assert.equal((await read(goal)).goals[0].status, '已终止')
+  assert.equal((await read(goal)).goals.find(g => g.id === goal)!.status, '已终止')
   assert.equal(await page.locator('.app').evaluate(el => el.scrollWidth - el.clientWidth), 0)
 
   const requests = (await readFile(transcript, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
@@ -688,4 +712,10 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   await page.locator('.msg-ref .id').filter({hasText:post}).waitFor()
   await page.locator('.msg-ref .id').filter({hasText:reply.id}).waitFor()
   assert.doesNotMatch(await page.locator('.cv').innerText(), /内部原件|内部回信|内部核对/)
+})
+
+test('离线桌面登记、一次显示、换新密钥恢复、旧钥签名轮换', {timeout:50_000},async t=>{
+  const { page,root }=await launch(t)
+  const {checkKeys}=await import('./keys')
+  await checkKeys(page,root)
 })

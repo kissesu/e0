@@ -410,3 +410,13 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 - **核心群负载的异常核对。** 在临时库执行 `cargo test --locked --offline --lib independent_review`。将一条已送达答复改到另一目标，另留一项到期未结承诺并前移收件时间，得到错投 1 条、两个答复各漏跟进和超时 1 条。错误内容没有进入另一目标的抽样或问题信号。检查者 `ch-1` 未参与被查答复，模拟回执引用同一目标已拒绝的决定，收到一条冲突信号。拒绝检查者操作其他成员工具。重复扫描 3 次，仍只有 1 个检查回合。
 - `cargo test --locked --offline --test host health_does_not -- --nocapture` 在真实后台和离线 App Server 替身下完成一次独立检查，原会话不出现检查答复，停止、重启及下一次普通问答后未重复派发。此次未检验真实模型识别含蓄语义冲突的准确率，真实订阅 0 次。
 - 全量离线通过。Rust 186 项通过、8 项忽略，桌面 103 项通过。格式、静态检查、类型检查和构建通过。
+
+### M5　确认、换钥与恢复
+
+- `PRAGMA user_version=5`。执行 `cargo test --locked --offline --lib approval::`，2 项通过。在临时库用软件 P-256 签名，宿主实际验签。核心群配置、授权、监控、评测、内核各一份，在尚无登记或无法用钥时均未生效。挂起期间仍可收件及从编辑器修改核心群配置。核对错误密钥、调换正文、改变随机数、夹带改动、重放、旧钥签名、授权收窄和增加监控。另用 `cargo test --locked --offline --test groups core_proposes` 检查成员提议与人类编辑冲突。
+- 首次返回六组随机码。连续三次错误后，即使输入正确也被限速，失败事件合计 4 条。只在临时库把等待时间移到过去，恢复成功，五份待签提议及另一个待批决定作废，普通问题保留。旧码失效，旧钥授权被拒。正常换钥用旧钥签名，沿用恢复码再次恢复成功。扫描临时目录、工作区响应、监控事件查询及确认状态，未发现原码和错误输入，库存哈希为 Argon2id。
+- `cargo test --locked --offline --test kernel --test recovery --test ensemble --no-fail-fast` 分别 9、22、16 项通过。再核对跨目标公开能力和持续关注的首次授权。初次软件公钥夹具晚于提议创建，两个旧代次提议被拒。改为先登记后提议，`cargo test --locked --offline --test capabilities --test kernel` 分别 10、9 项通过，1 项另行研究忽略。批准后只对指定修订生效，撤回立即失效。
+- 在 `desktop/` 执行 `npm run check && npm run build`、`./node_modules/.bin/tsx --test tests/workspace.test.ts`。临时应用用软件签名程序替身，实跑 Electron、IPC 与 e0d，登记、显示一次、关面板重开、恢复、换钥、临时库及桌面数据扫描均通过。修复替身运行路径。首轮全量 Rust 189 项通过、8 项忽略，桌面 103/104。终止目标后按更新时间取第一项会读到另一目标，改为按目标编号核对，复跑工作区文件 5 项全过。
+- 硬件核对用 `xcrun swiftc` 编译、`codesign --force --sign -` 临时签名。执行 `e0-presence` 的 `check`、`generate`、`retire`。本机报告安全隔区、Touch ID 与机主验证均可用，实际生成 65 字节公钥和权限为 0600 的芯片密钥引用，随后删除。真机登记、恢复和换钥的入口为 `./node_modules/.bin/tsx tests/presence.live.ts`，需本人完成系统验证。未用软件签名结果代替本人验证。真实订阅 0 次。
+- 扩充授权判断后重跑全量，桌面 104 项全部通过，Rust 188 项通过、8 项忽略，另有一个关注恢复测试仍在使用原批准路径。改用先提议、后签名的夹具，重跑 `cargo test --locked --offline --test recovery` 22 项全部通过。格式、Clippy、类型检查及构建通过。
+- 通过临时索引 `git write-tree` 和 `git archive "$E0_SOURCE_TREE" e0d desktop` 导出候选，`npm run package` 构建。执行 `codesign --verify --strict --deep "$candidate"`、`codesign --verify --strict "$resources/runtime/e0-presence"`、`node --no-warnings scripts/verify-upgrade.mjs` 和 `node --no-warnings scripts/upgrade-check.mjs "$app" "$candidate"`。临时签名包空库及隔离跨版交接通过，后台从 `4a46f00f3ba85d2b` 到 `d985dfea1b0df544`，交接位置 21。旧包主动升级、重启后同号收件及提醒各一次，无法用旧包接管新格式。此项未更新个人安装。

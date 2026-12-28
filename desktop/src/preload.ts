@@ -26,6 +26,10 @@ const api: WorkspaceAPI = {
     return () => { if (navigate === fn) navigate = undefined }
   },
   send: p => ipcRenderer.invoke('workspace:send',p),
+  approval: id => ipcRenderer.invoke('workspace:approval',{id}),
+  confirm: p => ipcRenderer.invoke('workspace:confirm',p),
+  reject: id => ipcRenderer.invoke('workspace:reject',{id}),
+  propose: p => ipcRenderer.invoke('workspace:propose',p),
   control: p => ipcRenderer.invoke('workspace:control',p),
   config: member_id => ipcRenderer.invoke('workspace:config',{member_id}),
   saveConfig: p => ipcRenderer.invoke('workspace:saveConfig',p),

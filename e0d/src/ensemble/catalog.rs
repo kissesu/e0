@@ -126,8 +126,8 @@ pub(super) fn catalog() -> &'static [Operation] {
         let scope = fields(&[],json!({"roots":strings,"network":boolean,"overage":boolean,"board_read":boolean,"board_write":boolean}));
         op(Coordinator,false,"e0_group_create","工作群默认临时，填写 name、mission、work_scope、exit_when，长期群另需 reason。独立信号服务仅提交 kind=service 与 signal，授权只能缩小。",&[],
             json!({"signal":crate::problems::schema()["code"],"kind":{"type":"string","enum":["work","service"]},"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
-        op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。",&["group"],
-            json!({"group":text,"member":text,"rev":text,"text":text,"draft_id":text}));
+        op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。核心群修改自身配置需填写 reason 并等待人类签名。",&["group"],
+            json!({"group":text,"member":text,"rev":text,"text":text,"draft_id":text,"reason":text}));
         op(Coordinator,false,"e0_task_delegate","按预期结果与依据委派本项工作。member 指本群研究者或工程师，跨群改用 group 和当前任务修订 rev，可附成果和依赖。",&["text"],
             json!({"member":text,"group":text,"rev":integer,"text":text,"materials":strings,"dependencies":strings}));
         op(Coordinator,false,"e0_task_claim","按已知修订 rev 接手指定委派 delegation 或公开任务 public_task。公开任务可并行接手。",&["rev"],
@@ -158,6 +158,8 @@ pub(super) fn catalog() -> &'static [Operation] {
                 "category":{"type":"string","enum":["team_error","clarification","new_requirement"]},"previous":text,"affected_tasks":strings}));
         op(Verifier,false,"e0_verification_submit","提交独立复测，区分支持、矛盾和未知。修复复测需分别摘录原失败条件和反向用例的真实输出，填入 failure_observed 和 regression_observed。",&["method","expected","observed","scope","gaps","verdict"],
             json!({"method":text,"expected":text,"observed":text,"scope":text,"gaps":text,"failure_observed":text,"regression_observed":text,"verdict":{"type":"string","enum":["supported","contradicted","unknown"]}}));
+        op(Coordinator,true,"e0_policy_propose","按 kind 读取监控或评测规则。提交变更需 rev、reason 和完整 value。减少体检记录或可见性、删除用例或减少复跑须等待人类签名。",&["kind"],
+            json!({"kind":{"type":"string","enum":["monitor","evaluation"]},"rev":integer,"reason":text,"value":fields(&[],json!({"details":boolean,"record_checks":boolean,"cases":strings,"repetitions":integer}))}));
         op(Coordinator,true,"e0_goal_assign","将当前目标分配给一名已登记的核心协调者。",&["member"],json!({"member":text}));
         op(Producers,true,"e0_commitment","登记跟进承诺，提供 text 和 Unix 毫秒 due_at。兑现后仅提交已完成的 id。",&[],json!({"text":text,"due_at":integer,"id":text}));
         op(Coordinator,true,"e0_goal_create","人类提出长期工作时建立目标。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],

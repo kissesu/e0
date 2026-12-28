@@ -76,6 +76,27 @@ fn peer_allowed(stream: &UnixStream) -> bool {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     false
 }
+#[cfg(target_os = "macos")]
+fn desktop_peer(stream: &UnixStream) -> bool {
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
+    // SAFETY: 内核只向给定长度的 pid 缓冲区写入该本地连接的对端进程号。
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&mut pid as *mut libc::pid_t).cast(),
+            &mut len,
+        )
+    };
+    result == 0 && pid > 1 && crate::supervise::is_desktop(pid)
+}
+#[cfg(not(target_os = "macos"))]
+fn desktop_peer(_: &UnixStream) -> bool {
+    false
+}
+
 pub fn send(stream: &mut UnixStream, data: &Value) -> Result<()> {
     let mut bytes = serde_json::to_vec(data)?;
     bytes.push(b'\n');
@@ -112,7 +133,13 @@ fn handle(mut socket: UnixStream, info: &Value, request: Handler) -> Result<()> 
     socket.set_read_timeout(None)?;
     while let Some(r) = receive(&mut reader)? {
         let method = field(&r, "method");
-        let result = request(method, &r["params"]);
+        let result = if matches!(method, "approval.key_start" | "approval.key_finish")
+            && !desktop_peer(&socket)
+        {
+            Err(anyhow::anyhow!("登记和恢复密钥必须由本机桌面发起"))
+        } else {
+            request(method, &r["params"])
+        };
         let reply = match result {
             Ok(value) => json!({"id":r["id"],"result":value}),
             Err(e) => json!({"id":r["id"],"error":redact(&e.to_string())}),

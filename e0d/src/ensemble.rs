@@ -23,6 +23,7 @@ pub(crate) use ability::freeze_abilities;
 pub use ability::{ability_paths, ability_receipt, active_abilities, bind_abilities};
 pub use board::check_transfer;
 pub(crate) use board::{refresh_claims, reply_materials};
+pub(crate) use config::confirmed_config;
 pub(crate) use config::release_revisions;
 pub use config::{capture, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
@@ -293,6 +294,7 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
             crate::control::reopen(db, task, &a.member, field(args, "reason"))?;
             Ok(json!({"id":task}))
         }
+        "e0_policy_propose" => crate::approval::team_policy(db, root, args, &a.member),
         "e0_goal_assign" => {
             crate::goals::assign(db, &a.goal, member, &a.member)?;
             Ok(json!({"goal_id":a.goal,"coordinator":member}))

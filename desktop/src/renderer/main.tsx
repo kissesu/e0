@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import type { Message, Navigate, View } from '../api'
 import { actions, currentTasks, explain, pending, Store, useWorkspace, type Page, type Route, type State } from './common'
 import { Chip, Icon, Logo, type IconName } from './icons'
+import { Approvals } from './approvals'
 import { Chat } from './chat'
 import { GoalSettings, Goals } from './goals'
 import { Artifacts, Decisions, Follows, Notices, Search } from './records'
@@ -26,7 +27,7 @@ const navigation: [Page, IconName, string][] = [
   ['follows', 'clock', '跟进'],
 ]
 
-function Header({ search, notices }: { search: () => void; notices: () => void }) {
+function Header({ search, notices, approve }: { approve: () => void; search: () => void; notices: () => void }) {
   const { goal, route, go, view, report } = useWorkspace()
   const home = route.page === 'goals'
   return <header className="tb">
@@ -53,6 +54,9 @@ function Header({ search, notices }: { search: () => void; notices: () => void }
       <button className="search" onClick={search} aria-label="搜索对象、ID 或消息">
         <Icon name="search" size={15}/><span>搜索对象、ID 或消息</span><kbd>⌘K</kbd>
       </button>
+      {view.approval && <button className="icb" aria-label="本机确认" title="本机确认" onClick={approve}><Icon name="key" size={18}/>
+        {!!view.approval.pending.length && <i className="bd"/>}
+      </button>}
       <button className="icb" aria-label="通知" onClick={notices}><Icon name="bell" size={18}/>
         {!!view.notices.length && <i className="bd"/>}
       </button>
@@ -109,7 +113,7 @@ function App() {
   const [route, setRoute] = useState<Route>({ page: 'chat', goal_id: '' })
   const [view, setView] = useState<View>()
   const [problem, setProblem] = useState('')
-  const [popup, setPopup] = useState<'search' | 'conversation' | 'notices'>()
+  const [popup, setPopup] = useState<'search' | 'conversation' | 'notices' | 'approvals'>()
   const [streams, setStreams] = useState<State['streams']>(new Map())
   const active = useRef(route)
   const last = useRef<View | undefined>(undefined)
@@ -225,19 +229,21 @@ function App() {
     search: () => setPopup('conversation'),
     loadEarlier: read,
     control: async action => {
-      await window.e0.control({ request_id: crypto.randomUUID(), ...action })
+      const response = await window.e0.control({ request_id: crypto.randomUUID(), ...action }) as {pending?:boolean}|undefined
       await read().catch(report)
+      if (response?.pending) setPopup('approvals')
     },
   }
   const PageView = pages[route.page]
   const close = () => setPopup(undefined)
   return <Store.Provider value={context}>
     <div className="app">
-      <Header search={() => setPopup('search')} notices={() => setPopup('notices')}/>
+      <Header approve={() => setPopup('approvals')} search={() => setPopup('search')} notices={() => setPopup('notices')}/>
       <div className="app-b">
         {route.page !== 'goals' && <Sidebar/>}
         <main className="app-m"><PageView key={route.goal_id}/></main>
       </div>
+      {popup === 'approvals' && view.approval && <Approvals state={view.approval} close={close}/>}
       {popup === 'notices' && <Notices close={close}/>}
       {(popup === 'search' || popup === 'conversation') && <Search local={popup === 'conversation'} close={close}/>}
       {problem && <div role="alert" className="toast"><Icon name="alert" size={15}/>{problem}

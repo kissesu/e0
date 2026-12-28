@@ -375,6 +375,17 @@ pub fn save_config_with_draft(
     persist_config(db, root, member, rev, text, "human", draft_id)
 }
 
+pub(crate) fn confirmed_config(
+    db: &Connection,
+    root: &Path,
+    member: &str,
+    rev: &str,
+    text: &str,
+    author: &str,
+) -> Result<Value> {
+    persist_config(db, root, member, rev, text, author, "")
+}
+
 fn persist_config(
     db: &Connection,
     root: &Path,
@@ -435,6 +446,17 @@ pub(super) fn team_config(db: &Connection, root: &Path, a: &Actor, args: &Value)
         offset("## 能力")..offset("## 职责"),
         &format!("## 能力{abilities}"),
     );
+    if group == CORE {
+        return crate::approval::core_config(
+            db,
+            root,
+            &a.member,
+            member,
+            rev,
+            &body,
+            field(args, "reason"),
+        );
+    }
     save(
         db,
         root,

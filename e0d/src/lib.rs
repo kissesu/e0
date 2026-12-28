@@ -1,6 +1,7 @@
 //! e0 Next 本机宿主
 
 pub mod api;
+pub mod approval;
 pub mod claude;
 pub mod control;
 pub mod db;

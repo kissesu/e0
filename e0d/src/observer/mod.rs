@@ -54,7 +54,10 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
             "board" => social::board(db, input)?,
             "events" => timeline::events(db, input)?,
             "tasks" => tasks::read(db, input)?,
-            "detail" => timeline::detail(db, input)?,
+            "detail" => {
+                ensure!(db.query_row("SELECT json_extract(body,'$.details') FROM host.approval_policy WHERE kind='monitor'",[],|r|r.get::<_,bool>(0))?,"监控明细已由人类关闭");
+                timeline::detail(db, input)?
+            }
             "verify" => proof::verify(db, input)?,
             "notices" => json!({"notices":clean(json!(rows(db,
               "SELECT m.id message_id,m.goal_id,m.at created_at,m.kind,substr(m.text,1,180) text

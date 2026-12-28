@@ -112,7 +112,7 @@ fn decisions(db: &Connection) -> Result<Vec<Value>> {
              g.text AS approved_goal,a.text AS approved_grant,
              CASE WHEN d.kind='idea' THEN '新想法'
                WHEN d.state='pending' THEN '待人类决定' WHEN d.state='approved' THEN '已批准'
-               WHEN d.state='rejected' THEN '已拒绝' WHEN d.state='answered' THEN '已完成'
+               WHEN d.state='invalidated' THEN '已失效' WHEN d.state='rejected' THEN '已拒绝' WHEN d.state='answered' THEN '已完成'
                WHEN d.state='withdrawn' THEN '已撤回'
                ELSE '未知' END AS status
          FROM decisions d JOIN messages m ON m.id=d.message_id AND m.group_id='core'
@@ -549,7 +549,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
       "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
-      "messages":messages,"has_more":more,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"members":members(db)?,
+      "messages":messages,"has_more":more,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"members":members(db)?,
       "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs,"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });

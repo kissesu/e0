@@ -1,4 +1,6 @@
 //! 用独立用户目录和真实 SQLite 事务校验群内接口，不连接供应商或正式数据。
+#[path = "fixtures/approval.rs"]
+mod approval;
 use anyhow::Result;
 use e0d::{
     control,
@@ -796,9 +798,14 @@ fn role_and_revision_are_checked_again_when_a_pending_call_arrives() -> Result<(
     for revoke in ["grant", "disabled"] {
         let lab = Lab::new()?;
         let grant = |rev, network| {
-            lab.store.write(|db|control::apply(db,&lab.store.root,&json!({
-            "action":"grant","id":"","rev":rev,"grant":{"roots":[],"network":network,"overage":false}
-        })))
+            lab.store.write(|db|{
+                approval::seed(db)?;
+                let p=control::apply(db,&lab.store.root,&json!({
+                    "action":"grant","id":"","rev":rev,"grant":{"roots":[],"network":network,"overage":false}
+                }))?;
+                if p["pending"]==true {return e0d::approval::approve(db,&lab.store.root,&approval::sign(db,&p)?);}
+                Ok(p)
+            })
         };
         grant(1, true)?;
         let (task, co) = lab.task("委派复核")?;

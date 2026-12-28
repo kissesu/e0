@@ -1,0 +1,67 @@
+// 安全隔区引用只由同包的签名程序读写。恢复码不交给辅助程序，也不经过事件广播。
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { app } from 'electron'
+import type { Service } from './client'
+import type { Approval, ApprovalStatus, KeyResult } from './api'
+
+type Action = 'enroll' | 'recover' | 'rotate'
+type Challenge = {id:string; payload:string; signer:string; rejected?:boolean; retry_at?:number}
+type Output = {publicKey:string; signature:string}
+
+function invoke(service:Service, request:Record<string,string>):Promise<Output> {
+  const program = app.isPackaged ? join(process.resourcesPath,'runtime/e0-presence') : join(__dirname,'e0-presence')
+  return new Promise((resolve,reject)=>{
+    const child=spawn(program,[],{stdio:['pipe','pipe','pipe'],env:{PATH:'/usr/bin:/bin'}})
+    let reply=''
+    child.stdout.setEncoding('utf8').on('data',chunk=>{reply+=chunk})
+    child.stderr.resume()
+    child.stdin.on('error',()=>reject(new Error('本机签名程序没有接收请求。')))
+    child.on('error',()=>reject(new Error('无法启动本机签名程序，请检查应用安装。')))
+    child.on('close',code=>{
+      if(code!==0) return reject(new Error('未完成系统验证。可重试，密钥失效时请使用恢复码。'))
+      try { resolve(JSON.parse(reply)) }
+      catch { reject(new Error('未取得本机签名回执。')) }
+    })
+    child.stdin.end(JSON.stringify({...request,directory:join(service.directory,'approval-keys')}))
+  })
+}
+
+let busy=false
+export async function presence(service:Service, p:Record<string,unknown>) {
+  if (busy) throw new Error('另一窗口正在进行本机确认。')
+  busy=true
+  try {
+    if(p.action==='approve') {
+      if(typeof p.id!=='string'||typeof p.digest!=='string') throw new Error('缺少已展示的提议。')
+      const entry=await service.request<Approval>('approval.detail',{id:p.id})
+      if(entry.id!==p.id || entry.digest!==p.digest || !entry.public_key) throw new Error('密钥或内容有变，请重新核对。')
+      const {signature}=await invoke(service,{operation:'sign',action:'approve',publicKey:entry.public_key,payload:entry.payload})
+      return await service.request('approval.confirm',{id:p.id,digest:p.digest,signature})
+    }
+    const action=p.action as Action
+    if (!['enroll','rotate','recover'].includes(action)) throw new Error('不支持的操作。')
+    const {key}=await service.request<ApprovalStatus>('approval.status')
+    if ((action==='enroll') !== !key.public_key) throw new Error('登记状态已改变，请重新核对。')
+    const {publicKey}=await invoke(service,{operation:'generate'})
+    let retain=false
+    try {
+      const start=await service.request<Challenge>('approval.key_start',{action,public_key:publicKey})
+      if(start.rejected) return start
+      if(start.signer!==(action==='rotate'?key.public_key:publicKey)) throw new Error('目标密钥已改变，请重试。')
+      const {signature}=await invoke(service,{operation:'sign',publicKey:start.signer,payload:start.payload,action})
+      // 送达后若连接丢失，不能误删可能已经登记成功的新密钥。
+      retain=true
+      const result=await service.request<KeyResult>('approval.key_finish',{
+        id:start.id,signature,...(action==='recover'?{recovery_code:p.recovery_code}:{})
+      })
+      retain=!result.rejected
+      if(retain && key.public_key) await invoke(service,{operation:'retire',publicKey:key.public_key}).catch(()=>undefined)
+      return result
+    } finally {
+      if(!retain) await invoke(service,{operation:'retire',publicKey}).catch(()=>undefined)
+    }
+  } finally {
+    busy=false
+  }
+}

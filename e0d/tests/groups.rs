@@ -1234,3 +1234,58 @@ fn coordinators_share_the_overview_but_receive_only_their_goals() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn core_proposes_its_own_text_and_reduced_checks_without_stopping_work() -> Result<()> {
+    let t = Team::new()?;
+    let core = t.goal()?;
+    for member in ["", "co-1"] {
+        let request = if member.is_empty() {
+            json!({"group":"core"})
+        } else {
+            json!({"group":"core","member":member})
+        };
+        let before = t.invoke(&core, "e0_group_config", request.clone())?;
+        let mut update = request.clone();
+        update["rev"] = before["rev"].clone();
+        update["text"] = json!(format!("{}\n新规范。", field(&before, "text")));
+        update["reason"] = json!("增加交接说明");
+        let edit = t.invoke(&core, "e0_group_config", update)?;
+        assert_eq!(edit["pending"], true);
+        assert_eq!(
+            t.invoke(&core, "e0_group_config", request)?["text"],
+            before["text"]
+        );
+    }
+    for kind in ["monitor", "evaluation"] {
+        let get = json!({"kind":kind});
+        let before = t.invoke(&core, "e0_policy_propose", get.clone())?;
+        let next = if kind == "monitor" {
+            json!({"record_checks":false,"details":false})
+        } else {
+            json!({"cases":["normal","history"],"repetitions":1})
+        };
+        let proposal = t.invoke(
+            &core,
+            "e0_policy_propose",
+            json!({"kind":kind,"rev":before["rev"],"reason":"精简","value":next}),
+        )?;
+        assert_eq!(proposal["pending"], true);
+        assert_eq!(t.invoke(&core, "e0_policy_propose", get)?, before);
+    }
+    assert!(t.finish(&core, "等候确认，先交付其余工作")?);
+    let another = t
+        .store
+        .write(|db| ingress::send(db, &json!({"text":"继续普通工作"})))?;
+    let work = t.start(field(&another, "task_id"), "human")?;
+    assert!(t.finish(&work, "普通工作完成")?);
+    let pending = t.store.read(|db| {
+        one(
+            db,
+            "SELECT count(*) n FROM proposals WHERE state='pending'",
+            [],
+        )
+    })?;
+    assert_eq!(pending["n"], 4);
+    Ok(())
+}

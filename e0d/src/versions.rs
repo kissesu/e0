@@ -237,6 +237,9 @@ pub(crate) fn confirm_in(
         rejected["phase"] = json!("failed");
         failed_in(db, &failed_manifest, &rejected)?;
     }
+    if phase == "confirmed" {
+        db.execute("DELETE FROM release_permits", [])?;
+    }
     let kind = if phase == "desktop" {
         "version.desktop"
     } else {
