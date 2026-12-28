@@ -34,7 +34,7 @@ fn goals(db: &Connection) -> Result<Vec<Value>> {
                    count(*) FILTER (WHERE progress='复核中' AND state='running') AS reviewing
             FROM tasks WHERE goal_id<>'' GROUP BY goal_id
         )
-        SELECT p.id,p.name,p.rev,p.goal,p.goal_rev,p.grant_json,p.origin_id,m.text AS origin,m.at AS origin_at,
+        SELECT p.id,p.name,p.coordinator,p.rev,p.goal,p.goal_rev,p.grant_json,p.origin_id,m.text AS origin,m.at AS origin_at,
                (SELECT group_concat(name,'、' ORDER BY position) FROM media b
                  WHERE b.message_id=m.id) AS origin_media,
                nullif(p.intent,'') AS intent,p.created_at,
@@ -549,7 +549,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
       "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
-      "messages":messages,"has_more":more,"goals":goals(db)?,"members":members(db)?,
+      "messages":messages,"has_more":more,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"members":members(db)?,
       "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs,"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });

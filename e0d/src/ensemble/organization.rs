@@ -6,7 +6,7 @@ pub(super) fn recipient(db: &Connection, goal: &str, group: &str) -> Result<Stri
     db.query_row(
         "SELECT m.id FROM groups g JOIN members m ON m.group_id=g.id
          LEFT JOIN group_lifecycle l ON l.group_id=g.id
-         WHERE g.id=?1 AND (g.id='core' OR g.goal_id=?2) AND m.role='co' AND m.status='active'
+         WHERE g.id=?1 AND (g.id='core' OR g.goal_id=?2) AND m.role='co' AND m.status='active' AND (g.id<>'core' OR m.id=(SELECT coordinator FROM goals WHERE id=?2))
          AND EXISTS(SELECT 1 FROM goals p WHERE p.id=?2 AND p.state='active')
          AND coalesce(l.close_requested,0)=0 AND ((g.status='active' AND coalesce(l.stage,'ready')='ready')
            OR (g.status='paused' AND l.stage='preparing'))",
@@ -219,7 +219,7 @@ fn receiver(db: &Connection, row: &Value) -> Result<Value> {
     one(db,"WITH RECURSIVE owners(id) AS (
           SELECT ?1 UNION SELECT l.steward FROM owners o JOIN group_lifecycle l ON l.group_id=o.id WHERE l.close_requested=1)
         SELECT g.id,g.workspace,m.id member FROM owners o JOIN groups g ON g.id=o.id
-          JOIN members m ON m.group_id=g.id AND m.role='co' AND m.status='active'
+          JOIN members m ON m.group_id=g.id AND m.role='co' AND m.status='active' AND (g.id<>'core' OR m.id=(SELECT coordinator FROM goals WHERE id=?2))
           LEFT JOIN group_lifecycle l ON l.group_id=g.id
         WHERE (g.id='core' OR g.goal_id=?2) AND g.status='active' AND coalesce(l.close_requested,0)=0",
         params![field(row,"steward"),field(row,"goal_id")]).context("未找到本目标内可保留成果的接收群")

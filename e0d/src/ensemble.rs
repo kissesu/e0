@@ -292,6 +292,27 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
             crate::control::reopen(db, task, &a.member, field(args, "reason"))?;
             Ok(json!({"id":task}))
         }
+        "e0_goal_assign" => {
+            crate::goals::assign(db, &a.goal, member, &a.member)?;
+            Ok(json!({"goal_id":a.goal,"coordinator":member}))
+        }
+        "e0_commitment" => {
+            let key = if let Some(key) = args["id"].as_str() {
+                ensure!(args["text"].is_null()&&args["due_at"].is_null()&&db.execute("UPDATE commitments SET state='done',closed_at=? WHERE id=? AND goal_id=? AND state='open' AND (member_id=? OR ?='co')",params![now(),key,a.goal,a.member,a.role])?==1,"没有可完成的本目标承诺");
+                key.to_owned()
+            } else {
+                let key = id("CM");
+                let due = args["due_at"].as_i64().context("需要跟进时间")?;
+                ensure!(
+                    due > now() && !text.trim().is_empty(),
+                    "需要承诺内容和未来的跟进时间"
+                );
+                db.execute("INSERT INTO commitments(id,goal_id,task_id,member_id,text,due_at,created_at) VALUES(?,?,?,?,?,?,?)",params![key,a.goal,a.task,a.member,text,due,now()])?;
+                key
+            };
+            a.record(db, "commitment.updated", json!({"id":key,"change":args}))?;
+            Ok(json!({"id":key}))
+        }
         "e0_goal_create" => {
             ensure!(a.goal.is_empty(), "当前工作已有关联目标");
             let key = crate::control::create_goal(

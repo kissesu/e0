@@ -106,7 +106,7 @@ pub fn open(root: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA recursive_triggers=ON;")?;
     Ok(db)
 }
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 // 正式交接和确认回执共用同一写事务。未确认就退出时旧程序仍能接手。
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
@@ -155,9 +155,29 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         db.execute_batch("ALTER TABLE groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'work' CHECK(kind IN ('core','work','service'));
             UPDATE groups SET kind='core' WHERE id='core';")?;
     }
+    if (1..4).contains(&version) {
+        db.execute_batch(
+            "ALTER TABLE goals ADD COLUMN coordinator TEXT NOT NULL DEFAULT 'co-1';
+        ALTER TABLE attempts ADD COLUMN session_goal TEXT NOT NULL DEFAULT '';
+        ALTER TABLE sessions RENAME TO previous_sessions;",
+        )?;
+    }
     db.execute_batch(include_str!("problems.sql"))?;
     db.execute_batch(include_str!("schema.sql"))?;
     db.execute_batch(include_str!("versions.sql"))?;
+    if (1..4).contains(&version) {
+        db.execute_batch(
+            "INSERT INTO sessions(member_id,provider,session_id,identity,compact,updated_at)
+            SELECT member_id,provider,session_id,identity,compact,updated_at FROM previous_sessions;
+            DROP TABLE previous_sessions;",
+        )?;
+        // 老会话可能混有多个目标。保留原生身份和审计线索，接手时重开总对话。
+        for session in query(db,"SELECT s.member_id,s.provider,s.session_id FROM sessions s JOIN members m ON m.id=s.member_id
+            WHERE m.group_id='core' AND EXISTS(SELECT 1 FROM attempts a JOIN tasks t ON t.id=a.task_id
+            WHERE a.member_id=s.member_id AND a.provider=s.provider AND a.session_id=s.session_id AND t.goal_id<>'')",[])? {
+            event(db,"session.partitioned","",field(&session,"member_id"),json!({"session":session["session_id"],"provider":session["provider"]}))?;
+        }
+    }
     db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

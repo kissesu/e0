@@ -97,7 +97,7 @@ pub fn new_task(
     };
     let title = title.chars().take(120).collect::<String>();
     db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,goal_rev,created_at,updated_at,origin,snapshot)
-        VALUES(?,?,?,'core','co-1',?,?,?,?,?,?,?)",params![key,id("FL"),goal,source,title,goal_rev,at,at,origin,key])?;
+        VALUES(?,?,?,'core',?,?,?,?,?,?,?,?)",params![key,id("FL"),goal,crate::goals::coordinator(db,goal)?,source,title,goal_rev,at,at,origin,key])?;
     Ok(key)
 }
 
@@ -211,7 +211,13 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         } else {
             format!("关联工作 {task_ref}\n{text}")
         };
-        enqueue(db, &task, "co-1", "human", &prompt)?;
+        enqueue(
+            db,
+            &task,
+            &crate::goals::owner(db, &task)?,
+            "human",
+            &prompt,
+        )?;
     }
     Ok(json!({"message_id":msg,"task_id":task,"receipt":accepted,"status":"已收件"}))
 }

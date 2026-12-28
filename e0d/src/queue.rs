@@ -45,8 +45,8 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
     let affected=db.execute("UPDATE jobs SET state='claimed',attempt_id=?,grants=?,retry_at=NULL WHERE id=? AND state='queued'",params![attempt,grant.to_string(),job])?;
     ensure!(affected == 1, "工作已被领取");
     db.execute("UPDATE tasks SET state='running',member_id=?,updated_at=?,progress='已接手',resume_at=NULL WHERE id=?",params![member,at,task])?;
-    db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,state,provider,model,effort,build,prior,ephemeral)
-        SELECT ?,?,id,?,rev,?,'prepared',provider,model,effort,?,?,? FROM tasks WHERE id=?",
+    db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,state,provider,model,effort,build,prior,ephemeral,session_goal)
+        SELECT ?,?,id,?,rev,?,'prepared',provider,model,effort,?,?,?,CASE WHEN group_id='core' THEN goal_id ELSE '' END FROM tasks WHERE id=?",
         params![attempt,job,member,at,build(),prior,ephemeral,task])?;
     event(
         db,

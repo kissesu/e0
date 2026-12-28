@@ -11,6 +11,7 @@ module.exports = {
       send({method:'item/tool/call',id:'pair',params:{threadId:session,turnId:turn,callId:tool,tool,arguments:args}})
       return true
     }
+    if(input.includes('本次会话的校验词')){setTimeout(()=>complete('已记'),900);return true}
     if(input==='挂起长任务')return true
     if(input==='停用研究成员')return call('e0_member_state',{member:'re-1',status:'disabled',reason:'验收结束'},()=>complete('已停用'))
     if(input==='长期工作')return call('e0_goal_create',{name:'测试目标',goal:'核对进度'},()=>complete('目标已建立'))

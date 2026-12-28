@@ -59,6 +59,8 @@ createInterface({input:process.stdin}).on('line',line=>{
       turn=randomUUID()
       if(!req.ephemeral)fs.appendFileSync(sessionFile(req.home,session),JSON.stringify({turn,text})+'\n')
       emit('accepted',{session,turn,images:req.images.length,model:req.model,effort:req.effort})
+      if(req.compact)emit('compacted',{session,turn})
+      if(text.includes('本次会话的校验词'))return setTimeout(()=>complete('已记'),900)
       if(text==='等待中断')return
       if(text==='已发出后断开')process.exit(3)
       if(text==='协作委派')return emit('call',{id:'h1',name:'e0_task_delegate',args:{member:'re-1',text:'核实原始答复'}})

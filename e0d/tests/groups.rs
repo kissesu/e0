@@ -1154,3 +1154,83 @@ fn automatic_problem_sources_are_distinct_and_ranked() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn coordinators_share_the_overview_but_receive_only_their_goals() -> Result<()> {
+    let t = Team::new()?;
+    let a = t.goal()?;
+    let goal = &a["goal_id"];
+    let ask = |g: &Value| {
+        t.store
+            .write(|db| ingress::send(db, &json!({"goal_id":g,"text":"请报告当前进度"})))
+    };
+    let queued = ask(goal)?;
+    let promise = t.invoke(
+        &a,
+        "e0_commitment",
+        json!({"text":"仅甲的承诺","due_at":db::now()+60000}),
+    )?;
+    let second = t.invoke(
+        &a,
+        "e0_member_add",
+        json!({"role":"co","name":"甲的协调者"}),
+    )?;
+    assert_eq!(second["id"], "co-2");
+    assert!(second["checker"].as_str().unwrap().starts_with("ch-"));
+    assert!(t.finish(&a, "已分管")?);
+    let work = t.start(field(&queued, "task_id"), "human")?;
+    assert_eq!(work["worker"], "co-2");
+    t.invoke(
+        &work,
+        "e0_task_delegate",
+        json!({"member":"re-1","text":"复核甲的进度"}),
+    )?;
+    assert!(!t.finish(&work, "已委派")?);
+    let research = t.start(field(&work, "id"), "delegate")?;
+    assert!(t.finish(&research, "甲的独立复核结果")?);
+    let b = t.goal()?;
+    assert_eq!(b["worker"], "co-1");
+    assert!(!field(&b, "context").contains("甲的独立复核结果"));
+    assert!(
+        t.invoke(&b, "e0_commitment", json!({"id":promise["id"]}))
+            .is_err()
+    );
+    t.invoke(&b, "e0_goal_assign", json!({"member":"co-2"}))?;
+    assert!(t.finish(&b, "已调整")?);
+    let other = t.start(field(&ask(&b["goal_id"])?, "task_id"), "human")?;
+    assert_eq!(other["worker"], "co-2");
+    assert!(!field(&other, "context").contains("甲的独立复核结果"));
+    assert!(
+        t.invoke(
+            &other,
+            "e0_record_read",
+            json!({"kind":"message","id":queued["message_id"]})
+        )
+        .is_err()
+    );
+    t.store.write(|db|{
+        db.execute("INSERT INTO follows(id,goal_id,kind,text,provider,created_at) VALUES('p',?,'preference','甲的偏好','codex',1)",[field(&a,"goal_id")])?;
+        let sa=e0d::goals::state(db,field(&a,"goal_id"))?;
+        let sb=e0d::goals::state(db,field(&b,"goal_id"))?;
+        assert!(sa["overview"].as_array().unwrap().len()>=2);
+        assert_eq!(sa["preferences"][0]["text"],"甲的偏好");
+        assert_eq!(sa["commitments"][0]["id"],promise["id"]);
+        assert_eq!(sb["commitments"],json!([]));
+        assert_eq!(sb["preferences"],json!([]));
+        assert_eq!(sb["progress"][0]["id"],other["id"]);
+        Ok(())
+    })?;
+    t.finish(&other, "乙已收到")?;
+    let back = t.start(field(&ask(goal)?, "task_id"), "human")?;
+    assert_eq!(back["worker"], "co-2");
+    assert!(field(&back, "context").contains("甲的独立复核结果"));
+    t.invoke(&back, "e0_commitment", json!({"id":promise["id"]}))?;
+    t.finish(&back, "甲已收到")?;
+    let general = t.start(field(&ask(&json!(""))?, "task_id"), "human")?;
+    assert_eq!(general["worker"], "co-1");
+    assert!(
+        t.invoke(&general, "e0_member_add", json!({"role":"co"}))
+            .is_err()
+    );
+    Ok(())
+}

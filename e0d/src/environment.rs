@@ -72,11 +72,19 @@ pub(crate) fn regular(path: &Path) -> Result<File> {
 // 私有笔记由宿主在已确认回合间传递，模型始终只写获准的草稿区。
 fn notebook(root: &Path, t: &Value, member: &str) -> Result<PathBuf> {
     check(root, t)?;
-    let path = root
+    let mut path = root
         .join("notes")
         .join(required(t, "group_id")?)
-        .join(member)
-        .join(format!("{}.md", required(t, "provider")?));
+        .join(member);
+    let goal = crate::goals::session_goal(t);
+    if t["group_id"] == "core" {
+        path.push(if goal.is_empty() {
+            "general".to_string()
+        } else {
+            sha(goal)
+        });
+    }
+    path.push(format!("{}.md", required(t, "provider")?));
     managed(root, &path)?;
     Ok(path)
 }

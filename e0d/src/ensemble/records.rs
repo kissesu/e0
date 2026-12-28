@@ -13,26 +13,26 @@ WITH visible(kind,id,at,task_id,author,text,details) AS (
                                  FROM decisions d WHERE d.message_id=m.id),
                      'media',(SELECT json_group_array(json_object('id',b.id,'name',b.name,'type',b.type,'size',b.size,'hash',b.hash))
                               FROM media b WHERE b.message_id=m.id))
-  FROM messages m WHERE ?1='core' AND m.group_id=?1 AND m.role IN ('core','human','host')
+  FROM messages m WHERE ?1='core' AND m.group_id=?1 AND (m.goal_id=?5 OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=m.task_id AND t.goal_id=?5 AND m.goal_id='')) AND m.role IN ('core','human','host')
       AND (?3='' OR ?3='message') AND (?4='' OR m.id=?4)
   UNION ALL
   SELECT 'message',m.id,m.created_at,m.task_id,m.member_id,m.text,
          json_object('from_group',m.from_group,'to_group',m.to_group,'reply_to',m.reply_to,'goal_id',m.goal_id)
-  FROM group_messages m WHERE m.kind='direct' AND (m.member_id=?2 OR EXISTS(
+  FROM group_messages m WHERE m.goal_id=?5 AND m.kind='direct' AND (m.member_id=?2 OR EXISTS(
      SELECT 1 FROM jobs j WHERE j.id=m.read_by AND j.member_id=?2))
      AND (?3='' OR ?3='message') AND (?4='' OR m.id=?4)
   UNION ALL
   SELECT 'handoff',h.id,h.created_at,h.task_id,h.sender,h.text,
          json_object('recipient',h.recipient,'kind',h.kind)
   -- 跨群委派入队不等于收件。目标回合核对当前权限并登记读取后才可从历史检索。
-  FROM handoffs h WHERE (h.sender=?2 OR (h.recipient=?2 AND (h.kind<>'request' OR h.read_by<>'')))
+  FROM handoffs h WHERE h.goal_id=?5 AND (h.sender=?2 OR (h.recipient=?2 AND (h.kind<>'request' OR h.read_by<>'')))
       AND (?3='' OR ?3='handoff') AND (?4='' OR h.id=?4)
       AND (h.kind<>'group_retention' OR (h.goal_id=?5 AND EXISTS(
           SELECT 1 FROM group_lifecycle l WHERE l.group_id=h.sender AND l.steward=?1 AND l.stage='released')))
   UNION ALL
   SELECT 'receipt',e.id,e.at,e.task_id,e.member_id,json_extract(e.data,'$.item'),
          json_object('stage',json_extract(e.data,'$.stage'),'action_id',e.action_id,'attempt_id',e.attempt_id)
-  FROM events e WHERE e.kind='receipt'
+  FROM events e WHERE e.goal_id=?5 AND e.kind='receipt'
       AND (?3='' OR ?3='receipt') AND (?4='' OR e.id=?4)
       AND EXISTS(SELECT 1 FROM jobs j WHERE j.task_id=e.task_id AND j.member_id=?2
                  AND (j.attempt_id<>'' OR j.state IN ('claimed','running','done')))

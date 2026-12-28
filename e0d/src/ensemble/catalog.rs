@@ -119,8 +119,8 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"kind":record,"id":text}));
         op(Everyone,false,"e0_member_message","给本群某成员留言，作为有来源的资料送入其上下文。",&["member","text"],
             json!({"member":text,"text":text}));
-        op(Coordinator,false,"e0_member_add","按需增加成员。研究者与工程师自动配检查者，补配检查者时用 checks 指定跟进对象。",&["role"],
-            json!({"role":{"type":"string","enum":["re","en","ve","ch"]},"name":text,"checks":text}));
+        op(Coordinator,false,"e0_member_add","按需增加成员。在目标下添加核心协调者 co 会由其分管本目标。研究者与工程师自动配检查者，补配检查者时用 checks 指定跟进对象。",&["role"],
+            json!({"role":{"type":"string","enum":["re","en","ve","ch","co"]},"name":text,"checks":text}));
         op(Coordinator,false,"e0_member_state","暂停、恢复或停用本群成员。停用会删除其会话与笔记。",&["member","status","reason"],
             json!({"member":text,"status":{"type":"string","enum":["paused","active","disabled"]},"reason":text}));
         let scope = fields(&[],json!({"roots":strings,"network":boolean,"overage":boolean,"board_read":boolean,"board_write":boolean}));
@@ -158,6 +158,8 @@ pub(super) fn catalog() -> &'static [Operation] {
                 "category":{"type":"string","enum":["team_error","clarification","new_requirement"]},"previous":text,"affected_tasks":strings}));
         op(Verifier,false,"e0_verification_submit","提交独立复测，区分支持、矛盾和未知。修复复测需分别摘录原失败条件和反向用例的真实输出，填入 failure_observed 和 regression_observed。",&["method","expected","observed","scope","gaps","verdict"],
             json!({"method":text,"expected":text,"observed":text,"scope":text,"gaps":text,"failure_observed":text,"regression_observed":text,"verdict":{"type":"string","enum":["supported","contradicted","unknown"]}}));
+        op(Coordinator,true,"e0_goal_assign","将当前目标分配给一名已登记的核心协调者。",&["member"],json!({"member":text}));
+        op(Producers,true,"e0_commitment","登记跟进承诺，提供 text 和 Unix 毫秒 due_at。兑现后仅提交已完成的 id。",&[],json!({"text":text,"due_at":integer,"id":text}));
         op(Coordinator,true,"e0_goal_create","人类提出长期工作时建立目标。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],
             json!({"name":text,"goal":text}));
         op(Producers,false,"e0_goal_understanding","记录对当前目标的理解，区分事实、假设与待确认问题。",&["text"],

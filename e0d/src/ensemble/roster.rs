@@ -141,6 +141,7 @@ pub(super) fn add(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Resu
     let role = field(args, "role");
     let checks = field(args, "checks");
     let title = match role {
+        "co" if a.group == CORE && !a.goal.is_empty() => "协调者",
         "re" => "研究者",
         "en" => "工程师",
         "ve" => "验证者",
@@ -159,7 +160,10 @@ pub(super) fn add(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Resu
     let name = args["name"].as_str().unwrap_or(title);
     let member = create(db, root, a, role, name, checks)?;
     let mut result = json!({"id":member,"name":name,"role":role});
-    if matches!(role, "re" | "en") {
+    if role == "co" {
+        crate::goals::assign(db, &a.goal, &member, &a.member)?;
+    }
+    if matches!(role, "re" | "en" | "co") {
         let checker = create(db, root, a, "ch", &format!("{name}的检查者"), &member)?;
         result["checker"] = checker.into();
     }

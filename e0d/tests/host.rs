@@ -209,12 +209,12 @@ fn handoffs_compaction_restart_release() -> Result<()> {
         )?["n"],
         1
     );
-    let book = host.root.join("notes/core/re-1/codex.md");
+    let book = host.root.join("notes/core/re-1/general/codex.md");
     assert_eq!(fs::read_to_string(&book)?, "独立研究笔记");
     host.done("停用研究成员")?;
     assert!(!book.exists());
     assert_eq!(
-        fs::read_to_string(host.root.join("notes/core/co-1/codex.md"))?,
+        fs::read_to_string(host.root.join("notes/core/co-1/general/codex.md"))?,
         "协调者本人记录"
     );
     assert!(!host.root.join("native/codex/core/re-1").exists());
@@ -788,4 +788,170 @@ fn live_different_identity_blocks_new_turn() -> Result<()> {
         println!("{provider} 登录与旧身份不符，未向模型派发");
     }
     host.stop()
+}
+
+fn goal_sessions(provider: &str, live: bool) -> Result<()> {
+    let mut host = Host::new(live)?;
+    host.stop()?;
+    let db = open(&host.root)?;
+    for key in ["A", "B"] {
+        db.execute(r#"INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at) VALUES(?1,?1,'会话隔离核对','{"roots":[],"network":false,"overage":false}','',?2,?2)"#,params![key,now()])?;
+    }
+    let model = match (provider, live) {
+        ("claude", true) => "sonnet",
+        ("claude", false) => "claude-fixture",
+        _ => "",
+    };
+    db.execute(
+        "UPDATE settings SET provider=?,model=?,effort='low'",
+        params![provider, model],
+    )?;
+    host.start()?;
+    let send = |h: &Host, key: &str, text: &str| -> Result<String> {
+        let r = h.rpc(
+            "message.send",
+            json!({"request_id":id("Q"),"text":text,"goal_id":key,"media":[]}),
+        )?;
+        Ok(required(&r, "task_id")?.into())
+    };
+    let marker = id("one");
+    let other = id("two");
+    let a = send(
+        &host,
+        "A",
+        &format!("本次会话的校验词是 {marker}，压缩后仍要记住。只回复「已记」，不要使用工具。"),
+    )?;
+    let b = send(
+        &host,
+        "B",
+        &format!("本次会话的校验词是 {other}，只回复「已记」，不要使用工具。"),
+    )?;
+    let usage = || -> Result<()> {
+        let report=query(&db,"SELECT t.goal_id,a.id,a.session_id,a.state,a.created_at,a.ended_at,a.model,a.effort,
+            (SELECT count(*) FROM events e WHERE e.attempt_id=a.id AND e.kind='compacted') compacted,
+            (SELECT sum(json_extract(e.data,'$.usage.delta.totalTokens')) FROM events e WHERE e.attempt_id=a.id AND e.kind='usage') tokens
+            FROM attempts a JOIN tasks t ON t.id=a.task_id ORDER BY a.rowid",[])?;
+        println!("回合与用量 {}", json!(report));
+        Ok(())
+    };
+    let verify = || -> Result<Vec<Value>> {
+        query(
+            &db,
+            "SELECT goal_id,session_id FROM sessions WHERE member_id='co-1' ORDER BY goal_id",
+            [],
+        )
+    };
+    let mut paths = Vec::new();
+    let run = (|| -> Result<()> {
+        host.wait(&a, "done")?;
+        host.wait(&b, "done")?;
+        let prior = verify()?;
+        ensure!(
+            prior.len() == 2 && prior[0]["session_id"] != prior[1]["session_id"],
+            "会话号没有分开"
+        );
+        let parallel = one(
+            &db,
+            "SELECT max(created_at)<min(ended_at) overlap FROM attempts",
+            [],
+        )?;
+        ensure!(parallel["overlap"] == 1, "未观察到并行");
+        for row in &prior {
+            let home =
+                e0d::goals::home(&host.root, provider, "core", "co-1", field(row, "goal_id"));
+            ensure!(home.is_dir(), "配置根不存在");
+            if live && provider == "claude" {
+                let ledger: Value = serde_json::from_slice(&fs::read(
+                    home.join(format!("{}.json", field(row, "session_id"))),
+                )?)?;
+                let path = PathBuf::from(required(&ledger, "transcript")?);
+                ensure!(
+                    path.exists() && ledger["cwd"] == json!(home.join("cwd")),
+                    "实际会话不在登记位置"
+                );
+                paths.push(path);
+            }
+        }
+        if paths.len() == 2 {
+            ensure!(
+                paths[0].parent() != paths[1].parent(),
+                "客户端使用了相同目录"
+            );
+        }
+        host.stop()?;
+        db.execute("UPDATE sessions SET compact=1 WHERE goal_id='A'", [])?;
+        host.start()?;
+        let third = send(
+            &host,
+            "A",
+            "只回复上次本会话的完整校验词，不要使用工具，不要解释。",
+        )?;
+        host.wait(&third, "done")?;
+        ensure!(prior == verify()?, "没有原号接续");
+        let answer = one(
+            &db,
+            "SELECT text FROM messages WHERE task_id=? AND role='core'",
+            [&third],
+        )?;
+        if live {
+            ensure!(
+                field(&answer, "text").contains(&marker)
+                    && !field(&answer, "text").contains(&other),
+                "没有准确返回本目标校验词"
+            );
+        }
+        ensure!(
+            one(
+                &db,
+                "SELECT count(*) n FROM events WHERE kind='compacted' AND goal_id='A'",
+                []
+            )?["n"]
+                == 1,
+            "未取得压缩回执"
+        );
+        Ok(())
+    })();
+    usage()?;
+    if host.child.is_none() {
+        host.start()?;
+    }
+    for key in ["A", "B"] {
+        host.rpc("work.control",json!({"id":key,"rev":1,"request_id":id("end"),"action":"terminate","reason":"核对结束"}))?;
+        let deadline = Instant::now() + Duration::from_secs(55);
+        while verify()?.iter().any(|r| r["goal_id"] == key) {
+            ensure!(Instant::now() < deadline, "会话未删除");
+            thread::sleep(Duration::from_millis(100));
+        }
+        if key == "A" && run.is_ok() {
+            ensure!(verify()?.len() == 1, "另一目标被清理");
+        }
+    }
+    ensure!(paths.iter().all(|p| !p.exists()), "Claude 会话原件仍在");
+    println!(
+        "清理记录 {}",
+        one(
+            &db,
+            "SELECT count(*) n FROM events WHERE kind='goal.sessions_deleted'",
+            []
+        )?
+    );
+    host.stop()?;
+    run
+}
+#[test]
+fn parallel_goal_sessions() -> Result<()> {
+    for provider in ["codex", "claude"] {
+        goal_sessions(provider, false)?;
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "隔离库实测，每家两个并发回合、一次压缩及一次续接"]
+fn live_goal_sessions() -> Result<()> {
+    let provider = std::env::var("E0_TEST_PROVIDER")?;
+    ensure!(
+        matches!(provider.as_str(), "codex" | "claude"),
+        "未指定受测客户端"
+    );
+    goal_sessions(&provider, true)
 }

@@ -351,7 +351,7 @@ pub fn invalidate_by(
         json!({"corrects":last,"reason":reason,"message_id":source}),
     )?;
     let member = if field(&t, "group_id") == "core" {
-        "co-1"
+        &crate::goals::owner(db, task)?
     } else {
         field(&t, "member_id")
     };
@@ -596,7 +596,12 @@ pub fn apply(db: &Connection, root: &Path, input: &Value) -> Result<Value> {
                     goal_control(db, root, goal, "grant", &card, message_id)?;
                 }
                 if card["watch"].is_object() {
-                    crate::follow::create(db, task, "co-1", &card["watch"])?;
+                    crate::follow::create(
+                        db,
+                        task,
+                        &crate::goals::owner(db, task)?,
+                        &card["watch"],
+                    )?;
                 }
             }
             let state = if action == "approve" {

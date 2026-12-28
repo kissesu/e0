@@ -144,8 +144,15 @@ async function main(req){
     })
   }
   // 不在初始化阶段传入消息。等结果后才结束输入流，保留中断和 MCP 的反向通道。
+  let compacting=!!(req.session&&req.compact),boundary=false
+  const compacted=Promise.withResolvers()
   async function* input(){
     if(!await gate.promise||stopped)return
+    if(compacting){
+      yield {type:'user',uuid:randomUUID(),message:{role:'user',content:'/compact'},parent_tool_use_id:null}
+      await Promise.race([compacted.promise,end.promise])
+      if(stopped||closed)return
+    }
     yield {type:'user',uuid:turn,message:{role:'user',content},parent_tool_use_id:null}
     await end.promise
   }
@@ -185,6 +192,7 @@ async function main(req){
         void observeWeek(current,frame)
       }
     }else if(msg.type==='system'&&msg.subtype==='compact_boundary'){
+      boundary=true
       frame('compacted',{native_id:msg.uuid})
     }else if(msg.type==='system'&&msg.subtype==='session_writes_lost'){
       throw new Failure('turn_unknown','Claude 会话写入中断，请核对已发生的操作')
@@ -208,6 +216,12 @@ async function main(req){
       if(stopped)throw stopped
       check(accepted&&msg.session_id===session,'未收到所派发回合的受理回执',phase)
       check(msg.subtype==='success'&&!msg.is_error&&typeof msg.result==='string','Claude 未确认本次回合成功','native_error')
+      if(compacting){
+        check(boundary,'未收到 Claude 原生压缩完成记录','resume_failed')
+        compacting=false
+        compacted.resolve()
+        continue
+      }
       return frame('result',{identity,usage,text:msg.result,native_id:msg.uuid})
     }
   }

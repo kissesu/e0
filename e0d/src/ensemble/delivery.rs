@@ -36,7 +36,7 @@ pub fn context(db: &Connection, job_id: &str) -> Result<String> {
     )?;
     let inbox=query(db,
         "SELECT id,sender,task_id,kind,text,artifact,materials,created_at FROM handoffs
-         WHERE recipient=?1 AND (target_job=?2 OR (target_job='' AND read_by IN ('',?2)))
+         WHERE recipient=?1 AND goal_id=?3 AND (target_job=?2 OR (target_job='' AND read_by IN ('',?2)))
            AND (kind<>'group_retention' OR (goal_id=?3 AND EXISTS(
              SELECT 1 FROM group_lifecycle l WHERE l.group_id=handoffs.sender AND l.steward=?4 AND l.stage='released')))
          ORDER BY rowid",
@@ -373,7 +373,11 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
         return Ok(false);
     }
     if a.role != "co" {
-        let coordinator:String=db.query_row("SELECT id FROM members WHERE group_id=? AND role='co' AND status='active' ORDER BY rowid LIMIT 1",[&a.group],|r|r.get(0))?;
+        let coordinator = if a.group == CORE {
+            crate::goals::coordinator(db, &a.goal)?
+        } else {
+            db.query_row("SELECT id FROM members WHERE group_id=? AND role='co' AND status='active' ORDER BY rowid LIMIT 1",[&a.group],|r|r.get(0))?
+        };
         Note {
             kind: "result",
             recipient: &coordinator,
