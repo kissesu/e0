@@ -277,12 +277,6 @@ function Proposal({ decision: d }: { decision: Decision }) {
       const before = current.roots.join('、')
       const after = d.grant.roots.join('、')
       if (before !== after) changes.push({ label: '可写目录', before: before || '无', after: after || '无' })
-      for (const key of ['network', 'overage'] as const) {
-        if (d.grant[key] !== current[key]) changes.push({
-          label: key === 'network' ? '联网' : '付费超额',
-          before: current[key] ? '允许' : '不允许', after: d.grant[key] ? '允许' : '不允许',
-        })
-      }
     }
   }
   function approved(label: string, requested: string, applied: string) {
@@ -294,10 +288,6 @@ function Proposal({ decision: d }: { decision: Decision }) {
   if (d.goal && d.approved_goal) approved('目标', d.goal, d.approved_goal)
   if (d.grant && d.approved_grant) {
     approved('可写目录', d.grant.roots.join('、') || '无', d.approved_grant.roots.join('、') || '无')
-    for (const key of ['network', 'overage'] as const) {
-      approved(key === 'network' ? '联网' : '付费超额',
-        d.grant[key] ? '允许' : '不允许', d.approved_grant[key] ? '允许' : '不允许')
-    }
   }
   const modified = changes.some(c => c.approved != null)
   const decide = (action: 'approve' | 'reject') => run(() => control({ action, id: d.id, rev: d.rev }))

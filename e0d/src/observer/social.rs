@@ -23,7 +23,7 @@ pub(super) fn group(db: &Connection, input: &Value) -> Result<Value> {
             .context("未找到当前范围内的群")?;
         let facts = one(
             db,
-            "SELECT name,creator,workspace,mission,exit_when AS condition,temporary,created_at,rev,status,json_extract(scope,'$.network') network,json_extract(scope,'$.overage') overage,json_extract(scope,'$.board_read') board_read,json_extract(scope,'$.board_write') board_write
+            "SELECT name,creator,workspace,mission,exit_when AS condition,temporary,created_at,rev,status,json_extract(scope,'$.board_read') board_read,json_extract(scope,'$.board_write') board_write
            FROM host.groups WHERE id=?",
             [id],
         )?;
@@ -33,8 +33,6 @@ pub(super) fn group(db: &Connection, input: &Value) -> Result<Value> {
             "created_at",
             "rev",
             "status",
-            "network",
-            "overage",
             "board_read",
             "board_write",
         ] {

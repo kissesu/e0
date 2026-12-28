@@ -113,6 +113,8 @@ fn atomic_inbox_media_and_log() -> Result<()> {
 #[test]
 fn control_versions_and_downstream() -> Result<()> {
     let (_tmp, s) = setup()?;
+    let shared = tempfile::tempdir()?;
+    let dir = shared.path().canonicalize()?;
     let first = send_text(&s, "长期工作")?;
     let t = field(&first, "task_id");
     s.write(|db| {
@@ -125,21 +127,18 @@ fn control_versions_and_downstream() -> Result<()> {
         assert!(change(json!({"id":key,"action":"pause","rev":1})).is_err());
         change(json!({"id":key,"action":"pause","rev":2}))?;
         change(json!({"id":key,"action":"resume","rev":3}))?;
-        change(json!({"id":key,"action":"grant","rev":4,"grant":{"roots":[],"network":true}}))?;
+        change(json!({"id":key,"action":"grant","rev":4,"grant":{"roots":[dir]}}))?;
         db.execute(
             "UPDATE jobs SET state='running' WHERE task_id=? AND state='queued'",
             [t],
         )?;
-        change(json!({"id":key,"action":"grant","rev":5,"grant":{"roots":[],"network":false}}))?;
+        change(json!({"id":key,"action":"grant","rev":5,"grant":{"roots":[]}}))?;
         assert_eq!(one(db, "SELECT rev FROM tasks WHERE id=?", [t])?["rev"], 3);
         assert_eq!(
             one(db, "SELECT count(*) n FROM jobs WHERE state='running'", [])?["n"],
             0
         );
-        assert!(
-            control::check_scope(&s.root, &json!({"network":false,"roots":[s.root.parent()]}))
-                .is_err()
-        );
+        assert!(control::check_scope(&s.root, &json!({"roots":[s.root.parent()]})).is_err());
         change(json!({"id":t,"action":"stop","rev":3}))?;
         assert_eq!(
             one(db, "SELECT state FROM tasks WHERE id=?", [grand])?["state"],
@@ -293,15 +292,17 @@ fn pause_preserves_pending_proposals_until_goal_or_grant_changes() -> Result<()>
     let (_tmp, s) = setup()?;
     let r = send_text(&s, "长期工作")?;
     let task = field(&r, "task_id");
+    let shared = tempfile::tempdir()?;
+    let dir = shared.path().canonicalize()?;
     s.write(|db|{
         let goal=control::create_goal(db,task,"co-1","目标","目标")?;
         let change=|p|signed_change(db,&s.root,&p);
-        let propose=||control::propose(db,task,"co-1",json!({"kind":"proposal","title":"核对网页","text":"同意联网","grant":{"roots":[],"network":true,"overage":false}}));
+        let propose=||control::propose(db,task,"co-1",json!({"kind":"proposal","title":"写入共享目录","text":"同意写入","grant":{"roots":[&dir]}}));
         let first=propose()?;
         let other=propose()?;
         change(json!({"id":goal,"action":"pause","rev":1}))?;
         change(json!({"id":first,"action":"approve","rev":1}))?;
-        assert_eq!(control::grants(db,&goal)?["network"],true);
+        assert_eq!(control::grants(db,&goal)?["roots"],json!([&dir]));
         assert_eq!(one(db,"SELECT state FROM goals WHERE id=?",[&goal])?["state"],"paused");
         let last=propose()?;
         change(json!({"id":goal,"action":"resume","rev":3}))?;

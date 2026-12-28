@@ -18,10 +18,7 @@ fn read_only_snapshot_is_consistent_and_empty_by_default() -> Result<()> {
     let (_tmp, s) = setup()?;
     let before = inspect(&s, json!({}))?;
     assert_eq!(before["dataset"], s.dataset);
-    assert_eq!(
-        before["default_grant"],
-        json!({"roots":[],"overage":false,"network":false})
-    );
+    assert_eq!(before["default_grant"], json!({"roots":[]}));
     assert_eq!(
         before["model"],
         json!({"provider":"codex","model":"","effort":"low","rev":1})
@@ -287,6 +284,8 @@ fn long_original_messages_remain_strings_and_secrets_do_not_reach_views() -> Res
 #[test]
 fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
     let (_tmp, s) = setup()?;
+    let shared = tempfile::tempdir()?;
+    let dir = shared.path().canonicalize()?;
     let (goal, key) = s.write(|db| {
         let file = ingress::stage(
             db,
@@ -303,8 +302,8 @@ fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
             task,
             "co-1",
             json!({
-                "kind":"proposal","title":"调整目标与授权","text":"联网处理",
-                "goal":"发送并转写","grant":{"network":true,"overage":false,"roots":[]}
+                "kind":"proposal","title":"调整目标与授权","text":"写入共享目录",
+                "goal":"发送并转写","grant":{"roots":[dir]}
             }),
         )?;
         control::apply(
@@ -312,7 +311,7 @@ fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
             &s.root,
             &json!({
                 "action":"approve","id":proposal,"rev":1,"goal":"离线转写",
-                "grant":{"network":false,"overage":false,"roots":[]}
+                "grant":{"roots":[]}
             }),
         )?;
         Ok((goal, proposal))
@@ -327,8 +326,8 @@ fn approval_keeps_proposed_and_effective_scope_separate() -> Result<()> {
     assert_eq!(d["conversation_id"], "");
     assert_eq!(d["goal"], "发送并转写");
     assert_eq!(d["approved_goal"], "离线转写");
-    assert_eq!(d["grant"]["network"], true);
-    assert_eq!(d["approved_grant"]["network"], false);
+    assert_eq!(d["grant"]["roots"], json!([dir]));
+    assert_eq!(d["approved_grant"]["roots"], json!([]));
     let source = &v["revisions"][0];
     assert_eq!(source["kind"], "grant");
     assert_eq!(source["message_id"], d["message_id"]);

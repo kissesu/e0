@@ -14,6 +14,7 @@ if(process.argv[2]==='login'){
   process.exit(0)
 }
 const home = process.env.CODEX_HOME
+const external = () => (process.env.E0_FIXTURE_MCP || '').split(',').filter(Boolean)
 const send = payload => process.stdout.write(JSON.stringify(payload) + '\n')
 const dynamic = process.env.E0_FIXTURE_MODULE ? require(process.env.E0_FIXTURE_MODULE) : null
 let session, turn, ephemeral, tools, pending, active
@@ -47,9 +48,19 @@ function respond(request) {
       const model=process.env.E0_FIXTURE_MODEL || 'test'
       return answer({data:[{id:model,model,displayName:'本机测试模型',isDefault:true,defaultReasoningEffort:'low',supportedReasoningEfforts:opts,inputModalities:['text','image']}],nextCursor:null})
     }
+    case 'config/read': {
+      assert.equal(p.excludeOrigins,true)
+      return answer({config:{mcp_servers:Object.fromEntries(external().map(n=>[n,{command:n}]))},origins:{},layers:null})
+    }
     case 'thread/start':
     case 'thread/resume': {
       assert.ok(home && path.isAbsolute(home))
+      // 真实客户端刷新登录后不带会话选择重建配置，只定义权限表会使回合中途失败。
+      if(p.config?.default_permissions!==p.permissions)
+        return reject('failed to load workspace requirements: config defines `[permissions]` profiles but does not set `default_permissions`')
+      // 审批设为从不询问，未放行的外接工具调用会被拒绝。
+      const blocked=external().filter(n=>p.config?.mcp_servers?.[n]?.default_tools_approval_mode!=='approve'||p.config.mcp_servers[n].enabled===false)
+      if(blocked.length)return reject('MCP tool call requires approval, but approval policy is never: '+blocked.join(','))
       session=p.threadId || 'e0-test-'+randomUUID()
       ephemeral=p.ephemeral===true
       if (p.threadId) {

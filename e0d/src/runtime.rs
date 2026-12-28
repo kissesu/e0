@@ -294,7 +294,6 @@ impl Runtime {
             if private_workspace(&claim) {
                 let mut held=parsed(field(&claim,"grants"));
                 held["roots"]=json!([]);
-                if item["kind"]=="health" { held["network"]=json!(false); held["overage"]=json!(false); }
                 claim["grants"]=held.to_string().into();
                 db.execute("UPDATE jobs SET grants=? WHERE id=?",params![field(&claim,"grants"),job])?;
             }
@@ -825,8 +824,9 @@ impl Runtime {
             writable_roots: writable,
             readable_roots: readable,
             deny_roots: vec![root.clone()],
-            network: grant["network"] == true && j["discussion"] != true,
-            allow_overage: grant["overage"] == true,
+            // 成员始终可以联网；超出订阅后能否继续由账号后台决定。研究区实验另行固定。
+            network: true,
+            allow_overage: true,
             session: previous["session_id"].as_str().map(String::from),
             identity: previous["identity"].as_str().map(String::from),
             model: field(j, "model").into(),
@@ -844,9 +844,9 @@ impl Runtime {
         let mut line = String::new();
         let mut ordinary = false;
         let emit = |mut data: Value| {
-            // 只在普通额度已获确认且本回合禁用付费超额时标为订阅内。
+            // 只在普通额度已获确认且未启用付费额度时标为订阅内。
             if provider == "codex" {
-                if data["kind"] == "identity" && grant["overage"] == false {
+                if data["kind"] == "identity" {
                     ordinary = data["limits"]["ordinary"] == true
                         && data["limits"]["spend_control"] != true;
                 }

@@ -504,7 +504,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     assert!(
         starts
             .iter()
-            .all(|s| s["network"] == false && s["allow_overage"] == false)
+            .all(|s| s["network"] == true && s["allow_overage"] == true)
     );
     assert_eq!(frames.iter().filter(|f| f["op"] == "dispatch").count(), 3);
     assert!(frames.iter().any(|f| f["op"] == "reply" && f["ok"] == true));

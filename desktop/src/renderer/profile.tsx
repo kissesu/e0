@@ -116,7 +116,7 @@ export function AccountSheet({prev,next}:{prev:()=>void;next:()=>void}) {
     <Accounts mode="start"/>
     {providers.some(id=>accounts[id]&&!accounts[id]?.available)&&<div className="acts">
       <button className="ghost" onClick={()=>connect(true)}>重新核对</button></div>}
-    <div className="kv" style={{margin:"-4px 0 18px"}}><span>计费</span><b>订阅 · 付费超额{view.default_grant.overage?'已授权':'未授权'}</b></div>
+    <div className="kv" style={{margin:"-4px 0 18px"}}><span>计费</span><b>订阅 · 超出后按账号后台设置</b></div>
     <div className="sact"><button className="secondary" onClick={prev}>上一步</button><span className="sp"/>
       <button className="primary" onClick={next}>继续</button></div>
   </Sheet>
@@ -138,7 +138,7 @@ export function Personal() {
     <Section title="称呼与头像"><div className="row"><Face profile={profile} size="sm"/><Grow label={profile.name}
       sub={profile.image?'本机图片':'首字头像'}/><button className="ghost vis" onClick={()=>open('profile')}>修改</button></div></Section>
     <Section title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
-      <Accounts mode="details"/><div className="kv" style={{margin:"12px 0 18px"}}><span>计费</span><b>订阅 · 付费超额{view.default_grant.overage?'已授权':'未授权'}</b>
+      <Accounts mode="details"/><div className="kv" style={{margin:"12px 0 18px"}}><span>计费</span><b>订阅 · 超出后按账号后台设置</b>
         <span>切换</span><span>不自动换供应商、账号或 API Key</span></div></Section>
     <Section title="签名密钥" id="s-key">
       <Row label="本机确认密钥" sub={desktop?.verification==='密码'?'用 Mac 登录密码确认':'用 Touch ID 确认 · 没有指纹时用登录密码'}

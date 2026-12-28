@@ -19,8 +19,8 @@ export function Spec({close}:{close:()=>void}) {
     el.showModal()
     return ()=>el.close()
   },[])
-  const [network,toggle]=useState(true)
-  const [overage,flip]=useState(false)
+  const [on,toggle]=useState(true)
+  const [off,flip]=useState(false)
   const [feedback,choose]=useState('')
   return <dialog aria-label="设计规范" className="guide" ref={ref} onCancel={e=>{e.preventDefault();close()}}>
     <div id="vw" className="spec">
@@ -40,8 +40,8 @@ export function Spec({close}:{close:()=>void}) {
         {Object.entries({ok:'完成',ask:'待决定',wait:'等待',err:'被推翻',acc:'进行中',vio:'指纹',unk:'未知'}).map(([k,v])=>
           <span key={k} className={'chip '+k}>{v}</span>)}
         {[['决定',color.green],['纠正',color.red],['交接','#6f8fd8']].map(([k,c])=><span className="kd" style={vars({'--c':c})} key={k}>{k}</span>)}
-        <Toggle label="联网示例" on={network} change={()=>toggle(!network)}/>
-        <Toggle label="付费超额示例" on={overage} change={()=>flip(!overage)}/>
+        <Toggle label="开关示例" on={on} change={()=>toggle(!on)}/>
+        <Toggle label="另一个开关示例" on={off} change={()=>flip(!off)}/>
         {['主按钮','按钮','文字按钮'].map((label,i)=><button key={label} style={{margin:0}} className={['btn solid','btn','ghost vis'][i]}
           onClick={()=>choose(label+'已按下')}>{label}</button>)}<span className="idf">{feedback||'示例'}</span>
       </div>
@@ -49,7 +49,7 @@ export function Spec({close}:{close:()=>void}) {
       <div className="demo col" style={{maxWidth:420}}>
         <Section title="卡片分区" count={3}>
           <Row icon="shield" label="记录复核群" sub="原条件复跑与记录核对" badge={<span className="pct">72%</span>} c={color.teal}/>
-          <Check ok={network}>联网 · 只对本目标</Check><Check ok={overage}>付费超额</Check><Check>自主复用 · 未知</Check></Section>
+          <Check ok={on}>附加目录 · 只对本目标</Check><Check ok={off}>源码目录</Check><Check>自主复用 · 未知</Check></Section>
         <Section title="来龙去脉"><Story steps={[{label:'原话',text:'帮我看看导出的记录有没有断档',icon:'chat',c:'#3a4b66'},
           {label:'负责',text:'记录复核群复跑',icon:'route',c:color.teal},{label:'纠正',text:'第 14 条和第 15 条之间的摘要不对',icon:'flag',c:color.red,kind:'err'}]}/></Section>
       </div>

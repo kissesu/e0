@@ -76,7 +76,7 @@ module.exports = {
       if (text === '执行后限额') item('commandExecution',{...data,status:'completed',exitCode:0,aggregatedOutput:'已追加'})
       if (text === '后台命令未结束时限额') item('commandExecution',{...data,status:'inProgress',backgroundTaskId:'进行中'})
       exhausted()
-    } else if (text === '核对用量恢复时间' && !gate('已允许超额')) {
+    } else if (text === '核对用量恢复时间') {
       const reset = Math.ceil(Date.now()/1000)+3600
       send({method:'account/rateLimits/updated',params:{rateLimits:{limitId:'codex',
         primary:{usedPercent:100,resetsAt:reset,windowDurationMins:300},

@@ -59,7 +59,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       emit('identity',{identity})
       if(p.identity&&p.identity!==identity)return fail('account_changed','身份已变更')
       if(!models.some(m=>(m.id===p.model||(!p.model&&m.default))&&m.efforts.some(e=>e.id===p.effort)))return fail('model_unavailable','模型不可用')
-      if(text==='额度不足'&&!p.allow_overage)return fail('quota','等待可用额度')
+      if(text==='额度不足')return fail('quota','账号额度已用尽，等待恢复')
       session=p.session||randomUUID()
       if(p.session&&!fs.existsSync(sessionFile(p.home,p.session)))return fail('session_missing','会话文件缺失')
       emit('session',{session,model:p.model,effort:p.effort,ephemeral:p.ephemeral,resumed:!!p.session})

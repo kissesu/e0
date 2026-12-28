@@ -146,14 +146,11 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
     t.store.write(|db| {
         db.execute(
             "UPDATE goals SET grant_json=? WHERE id=?",
-            params![
-                json!({"roots":[base],"network":true,"overage":false}).to_string(),
-                goal
-            ],
+            params![json!({"roots":[base]}).to_string(), goal],
         )?;
         Ok(())
     })?;
-    let spec = json!({"name":"调查群","mission":"验证","exit_when":"交回结论","temporary":false,"reason":"核对","work_scope":"调查案例","scope":{"roots":[shared],"network":false,"board_write":false}});
+    let spec = json!({"name":"调查群","mission":"验证","exit_when":"交回结论","temporary":false,"reason":"核对","work_scope":"调查案例","scope":{"roots":[shared],"board_write":false}});
     let created = t.call(&core, "group", "e0_group_create", spec.clone())?;
     assert_eq!(t.call(&core, "group", "e0_group_create", spec)?, created);
     let g = field(&created, "id");
@@ -187,10 +184,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
     assert!(!context.contains("仅核心群可见"));
     assert!(field(&recv, "source").is_empty());
     assert_eq!(recv["snapshot"], core["snapshot"]);
-    assert_eq!(
-        parsed(field(&recv, "grants")),
-        json!({"roots":[shared],"network":false,"overage":false})
-    );
+    assert_eq!(parsed(field(&recv, "grants")), json!({"roots":[shared]}));
     assert!(
         t.invoke(
             &recv,
@@ -215,12 +209,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
         t.invoke(&recv, "e0_board_post", json!({"type":"help","text":"越权"}))
             .is_err()
     );
-    for request in [
-        json!({"network":true}),
-        json!({"overage":true}),
-        json!({"board_write":true}),
-        json!({"roots":[base]}),
-    ] {
+    for request in [json!({"board_write":true}), json!({"roots":[base]})] {
         assert!(t.invoke(&recv,"e0_group_create",json!({"name":"越权","mission":"验证","exit_when":"交回结论","temporary":false,"reason":"核对","work_scope":"调查案例","scope":request})).is_err());
     }
     let nested = t.group(&recv, "独立调查", true)?;
@@ -246,10 +235,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
         );
         db.execute(
             "UPDATE goals SET grant_json=? WHERE id=?",
-            params![
-                json!({"roots":[],"network":false,"overage":false}).to_string(),
-                goal
-            ],
+            params![json!({"roots":[]}).to_string(), goal],
         )?;
         assert_eq!(
             ensemble::effective_grant(db, goal, &nested)?["roots"],

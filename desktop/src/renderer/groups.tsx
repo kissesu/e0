@@ -179,7 +179,7 @@ function Group(){
         ['成员',flags],
         [service?'输入':'操作',service?'问题类型、相关记录、影响次数和复现步骤':past?'已结束':core?'与'+profile.name+'对话、分管目标、安排工作、检查与交付':'群内协作、提交成果、按授权使用工具'],
         ['工具和权限',core?'按目标授权和成员角色核对':service?'只收限定信号，不读取目标原始材料':
-          '联网'+permission(data.network)+' · 付费超额'+permission(data.overage)],
+          '可联网 · 按群授权写入目录'],
         ['工作环境',data.workspace?<details><summary>{data.workspace.split('/').filter(Boolean).at(-1)}{past&&getVerified(data)?' · 已删除':''}</summary>
           <span className="mono">{data.workspace}</span></details>:service?'隔离服务环境':'未登记'],
         ['记忆和消息板',service?'读不到任何目标的资料、记忆和消息板':core?'按当前目标分别读取':

@@ -587,7 +587,7 @@ fn goal_creation_tasks_proposals_and_reminders_are_real_records() -> Result<()> 
     let p = field(&goal, "id");
     lab.invoke(&co,"intent","e0_goal_understanding",json!({"text":"核对差异","facts":"收到表达","hypotheses":"可能有遗漏","questions":"范围待确认"}))?;
     let q=lab.invoke(&co,"question","e0_human_request",json!({"kind":"question","title":"目标是否明确","text":"是否继续核对","options":["是","否"]}))?;
-    let proposal=lab.invoke(&co,"proposal","e0_human_request",json!({"kind":"proposal","title":"变更授权","text":"读取远端","basis":"需要公开资料","grant":{"roots":[],"network":true,"overage":false}}))?;
+    let proposal=lab.invoke(&co,"proposal","e0_human_request",json!({"kind":"proposal","title":"变更授权","text":"读取远端","basis":"需要公开资料","grant":{"roots":[]}}))?;
     assert!(
         lab.invoke(
             &co,
@@ -599,7 +599,7 @@ fn goal_creation_tasks_proposals_and_reminders_are_real_records() -> Result<()> 
     );
     assert_ne!(q["id"], proposal["id"]);
     let before = lab.store.read(|db| control::grants(db, p))?;
-    assert_eq!(before["network"], false);
+    assert_eq!(before["roots"], json!([]));
     let child = lab.invoke(
         &co,
         "child",
@@ -797,17 +797,25 @@ fn direct_user_correction_revokes_old_request_and_broken_config_only_affects_own
 fn role_and_revision_are_checked_again_when_a_pending_call_arrives() -> Result<()> {
     for revoke in ["grant", "disabled"] {
         let lab = Lab::new()?;
-        let grant = |rev, network| {
-            lab.store.write(|db|{
+        let shared = tempfile::tempdir()?;
+        let dir = shared.path().canonicalize()?;
+        let grant = |rev, roots: Value| {
+            lab.store.write(|db| {
                 approval::seed(db)?;
-                let p=control::apply(db,&lab.store.root,&json!({
-                    "action":"grant","id":"","rev":rev,"grant":{"roots":[],"network":network,"overage":false}
-                }))?;
-                if p["pending"]==true {return e0d::approval::approve(db,&lab.store.root,&approval::sign(db,&p)?);}
+                let p = control::apply(
+                    db,
+                    &lab.store.root,
+                    &json!({
+                        "action":"grant","id":"","rev":rev,"grant":{"roots":roots}
+                    }),
+                )?;
+                if p["pending"] == true {
+                    return e0d::approval::approve(db, &lab.store.root, &approval::sign(db, &p)?);
+                }
                 Ok(p)
             })
         };
-        grant(1, true)?;
+        grant(1, json!([dir]))?;
         let (task, co) = lab.task("委派复核")?;
         let delegated = lab.invoke(
             &co,
@@ -826,7 +834,7 @@ fn role_and_revision_are_checked_again_when_a_pending_call_arrives() -> Result<(
         let check = field(&submission["review"], "job_id");
         lab.start(check)?;
         if revoke == "grant" {
-            grant(2, false)?;
+            grant(2, json!([]))?;
         } else {
             lab.invoke(
                 &co,

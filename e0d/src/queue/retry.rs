@@ -175,23 +175,6 @@ pub(crate) fn logged_in(db: &Connection, provider: &str) -> Result<()> {
     Ok(())
 }
 
-// 只有目标或总对话本次新增、且确实传到了该群的超额授权能解除订阅等待。
-// 恢复资格并不代表已取得额度，领取前后仍按原流程核对身份、当前授权和实际用量。
-pub(crate) fn overage_granted(db: &Connection, goal: &str) -> Result<()> {
-    let blocked=query(db,"SELECT j.id,j.task_id,j.attempt_id,t.group_id FROM jobs j
-        JOIN tasks t ON t.id=j.task_id AND t.rev=j.rev
-        WHERE t.goal_id=? AND t.state IN ('queued','waiting','running') AND j.state='queued'
-        AND j.retry_at IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.attempt_id=j.attempt_id
-            AND e.kind='task.waiting' AND json_extract(e.data,'$.code') IN ('quota','usageLimitExceeded','rateLimitExceeded'))",[goal])?;
-    for row in blocked {
-        if ensemble::effective_grant(db, goal, field(&row, "group_id"))?["overage"] != true {
-            continue;
-        }
-        resume(db, &row, "已获准付费超额，重新核对可用额度")?;
-    }
-    Ok(())
-}
-
 fn resume(db: &Connection, row: &Value, reason: &str) -> Result<()> {
     db.execute(
         "UPDATE jobs SET retry_at=NULL WHERE id=?",

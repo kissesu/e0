@@ -719,27 +719,16 @@ fn new_tasks_adopt_restore_and_fall_back_without_changing_ongoing_work() -> Resu
     let revision = lab.register()?;
     let key = field(&revision, "id");
     let first = lab.next()?;
-    let mut next = lab.candidate(&lab.next()?, "联网复测")?;
+    let mut next = lab.candidate(&lab.next()?, "第二版复测")?;
     next["family"] = revision["family"].clone();
-    next["network"] = json!(true);
     let updated = lab.call(&first, "e0_ability_register", next)?;
     let other = field(&updated, "id");
     assert_eq!(lab.active()?, [other]);
     let observed = observer::query(&lab.store, &json!({"kind":"abilities"}))?;
     assert_eq!(observed["abilities"][1]["id"], key);
     assert_eq!(observed["abilities"][1]["status"], "保留对照");
-    let limited = lab.next()?;
-    assert_eq!(lab.found(&limited)?[0]["id"], key);
-    lab.store.write(|db| {
-        db.execute(
-            "UPDATE goals SET grant_json=json_set(grant_json,'$.network',json('true')) WHERE id=?",
-            [&lab.goal],
-        )?;
-        Ok(())
-    })?;
     let online = lab.next()?;
     assert_eq!(lab.found(&online)?[0]["id"], other);
-    assert_eq!(lab.found(&limited)?[0]["id"], key);
     assert_eq!(lab.found(&first)?[0]["id"], key);
     lab.release(&online, other, "disabled")?;
     assert!(lab.active()?.is_empty());
@@ -772,13 +761,6 @@ fn new_tasks_adopt_restore_and_fall_back_without_changing_ongoing_work() -> Resu
             rows.iter().map(|v| field(v, "state")).collect::<Vec<_>>(),
             ["active", "active", "disabled", "deprecated", "active"]
         );
-        let binding = one(
-            db,
-            "SELECT * FROM ability_bindings WHERE task_id=? AND default_id=?",
-            params![field(&limited, "id"), other],
-        )?;
-        assert_eq!(binding["ability_id"], key);
-        assert!(field(&binding, "reason").contains("联网"));
         Ok(())
     })
 }

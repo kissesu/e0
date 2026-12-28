@@ -68,7 +68,7 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
       <Icon name="net"/><span>协作网络</span><span className="ext"><Icon name="ext" size={13}/></span></button>
       <MeterButton data={data} open={()=>open('usage')}/>
     </div>
-    {usage!=null&&<Usage focus={usage} data={data} roster={view.members} groups={view.collaboration?.groups} error={error} overage={(goal?.grant??view.default_grant).overage}
+    {usage!=null&&<Usage focus={usage} data={data} roster={view.members} groups={view.collaboration?.groups} error={error}
       close={()=>open()} choose={(group,member)=>group==='core'||!group?go('member',undefined,member):
         go('group',view.collaboration?.groups.find(g=>g.id===group)?.goal_id,group)}/>}
     <Background state={desktop} data={view.improvement} details={()=>go('build','e0-self')} start={()=>window.e0.background('start').then(system).catch(report)}/>

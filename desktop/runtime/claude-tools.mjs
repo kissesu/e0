@@ -72,6 +72,8 @@ export function permissions(req,ctx){
       return source?.source==='sdk'&&source.name==='e0'&&req.tools.some(t=>name===prefix+t.name)
         ?allow(input):deny('当前成员未获此协作操作')
     }
+    // 本机为客户端配置的外接工具（浏览器、后台操控电脑等）照常可用。回合不向人类征询，调用直接放行并留回执。
+    if(name.startsWith('mcp__'))return allow(input)
     if(['WebSearch','WebFetch'].includes(name))return req.network?allow(input):deny('当前范围未授权联网')
     if(name==='Bash'){
       if(input.dangerouslyDisableSandbox)return deny('命令不能脱离本次沙箱')

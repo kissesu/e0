@@ -196,7 +196,7 @@ mod tests {
             let start=now();
             let count=|sql:&str|->Result<i64>{Ok(db.query_row(sql,[],|row|row.get(0))?)};
             for key in ["A","B"]{
-                db.execute(r#"INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at) VALUES(?1,?1,'核对','{"roots":[],"network":false,"overage":false}','',?2,?2)"#,params![key,start])?;
+                db.execute(r#"INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at) VALUES(?1,?1,'核对','{"roots":[]}','',?2,?2)"#,params![key,start])?;
             }
             let sent=ingress::send(db,&json!({"text":"请按决定办","goal_id":"A"}))?;
             let task=field(&sent,"task_id");

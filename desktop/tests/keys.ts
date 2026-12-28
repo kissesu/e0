@@ -1,7 +1,7 @@
 // 只对临时库运行。测试凭据保留在当前进程内，不能进断言日志、截图或跟踪文件。
 import type { Page } from 'playwright-core'
 import { join } from 'node:path'
-import { readFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir } from 'node:fs/promises'
 
 export async function pasteCode(page:Page,value:string) {
   await page.evaluate(code=>{
@@ -43,7 +43,10 @@ export async function checkKeys(page:Page,root:string,scope:'full'|'enroll'='ful
   const initial=await read()
   verify(initial.key.generation===1)
   if(scope==='enroll')return scanCodes(root,[code])
-  await page.evaluate(()=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{network:true,roots:[],overage:false}}))
+  // 放宽授权的样本：增加一个数据目录之外的可写目录。
+  const shared=join(root,'..','资料')
+  await mkdir(shared,{recursive:true})
+  await page.evaluate(dir=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{roots:[dir]}}),shared)
   await page.locator('#s-props .lk').waitFor()
   verify((await read()).pending.length===1)
   await button('用恢复码登记').click()

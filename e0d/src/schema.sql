@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS settings(
  id INTEGER PRIMARY KEY CHECK(id=1),dataset TEXT NOT NULL,provider TEXT NOT NULL DEFAULT 'codex',
  model TEXT NOT NULL DEFAULT '',effort TEXT NOT NULL DEFAULT 'low',model_rev INTEGER NOT NULL DEFAULT 1,
- default_grant TEXT NOT NULL DEFAULT '{"roots":[],"network":false,"overage":false}',default_rev INTEGER NOT NULL DEFAULT 1,
+ default_grant TEXT NOT NULL DEFAULT '{"roots":[]}',default_rev INTEGER NOT NULL DEFAULT 1,
  follows_paused INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,imported TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS requests(

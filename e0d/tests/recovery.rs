@@ -497,9 +497,9 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
     fs::create_dir(&extra)?;
     let grant = |rev, open| {
         s.signed_grant(json!({
-        "id":goal,"request_id":id("G"),"action":"grant","rev":rev,
-        "grant":{"roots":if open{vec![extra.clone()]}else{vec![]},"network":open,"overage":false}
-    }))
+            "id":goal,"request_id":id("G"),"action":"grant","rev":rev,
+            "grant":{"roots":if open{vec![extra.clone()]}else{vec![]}}
+        }))
     };
     grant(1, true)?;
     let (task, child) = active_tree(&s, &goal)?;
@@ -547,11 +547,9 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
         let permission = &profile["config"]["permissions"][field(&turn, "permissions")];
         let text = field(&turn["input"][0], "text");
         assert_eq!(turn["approvalPolicy"], "never");
-        let open = permission["network"]["enabled"] == true;
-        assert_eq!(
-            permission["filesystem"][extra.to_str().unwrap()] == "write",
-            open
-        );
+        // 成员始终联网，授权收窄只影响目录。
+        assert_eq!(permission["network"]["enabled"], true);
+        let open = permission["filesystem"][extra.to_str().unwrap()] == "write";
         assert_eq!(permission["filesystem"][s.root.to_str().unwrap()], "deny");
         if text.contains("授权已收窄") {
             resumed += 1;
@@ -1076,13 +1074,15 @@ fn disabling_member_during_a_turn_declines_its_last_tool_and_erases_the_session(
 }
 
 #[test]
-fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()> {
+fn watch_goal_change_restarts_only_a_readonly_review() -> Result<()> {
     let mut s = Service::start()?;
     let goal = s.goal()?;
     let plan = s.home.join("plan.md");
-    let update = |rev, network| {
+    let shared = s.home.join("shared");
+    fs::create_dir(&shared)?;
+    let update = |rev, open: bool| -> Result<Value> {
         s.signed_grant(json!({"request_id":id("G"),"action":"grant","id":goal,
-        "rev":rev,"grant":{"network":network,"overage":false,"roots":[]}}))
+        "rev":rev,"grant":{"roots":if open{vec![shared.clone()]}else{vec![]}}}))
     };
     update(1, true)?;
     let source = s.send(&goal, "关注方案：复查同一条委托")?;
@@ -1118,11 +1118,6 @@ fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()
     s.control("resume", &goal, 4)?;
     watched(&s, "目标变化后的材料")?;
 
-    let broad = waiting_watch(&s, "过期版本")?;
-    fs::write(&plan, "收窄范围后的材料")?;
-    update(5, false)?;
-    s.wait(&broad, "stopped")?;
-    watched(&s, "收窄范围后的材料")?;
     let replies = query(
         &db,
         "SELECT m.text FROM messages m JOIN tasks t ON t.id=m.task_id WHERE t.origin='watch' ORDER BY m.seq",
@@ -1130,7 +1125,7 @@ fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()
     )?;
     assert_eq!(
         json!(replies),
-        json!([{"text":"复核 初始版本"},{"text":"复核 目标变化后的材料"},{"text":"复核 收窄范围后的材料"}])
+        json!([{"text":"复核 初始版本"},{"text":"复核 目标变化后的材料"}])
     );
     let attempts = query(
         &db,
@@ -1138,7 +1133,7 @@ fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()
         JOIN tasks t ON t.id=j.task_id WHERE t.origin='watch'",
         [],
     )?;
-    assert_eq!(attempts.len(), 5);
+    assert_eq!(attempts.len(), 3);
     assert!(
         attempts
             .iter()
@@ -1185,10 +1180,10 @@ fn watch_goal_change_and_narrowing_restart_only_a_readonly_review() -> Result<()
     s.wait(&pending, "stopped")?;
     s.rpc(
         "work.control",
-        json!({"request_id":id("G"),"action":"goal","id":goal,"rev":6,"text":"再次校准目标"}),
+        json!({"request_id":id("G"),"action":"goal","id":goal,"rev":5,"text":"再次校准目标"}),
     )?;
     assert_eq!(watch(&s)?["state"], "revoked");
-    assert_eq!(s.calls("turn/interrupt")?.len(), 3);
+    assert_eq!(s.calls("turn/interrupt")?.len(), 2);
     s.stop()
 }
 
@@ -1448,7 +1443,8 @@ fn paused_member_reply_survives_recovery_and_resumes_once() -> Result<()> {
 }
 
 #[test]
-fn quota_reset_and_explicit_overage_apply_only_to_the_blocked_grant() -> Result<()> {
+fn quota_exhaustion_waits_for_the_reported_reset() -> Result<()> {
+    // 能否超出订阅额度由账号后台决定。账号拒绝时，回合按实际短窗的重置时间等待。
     let mut s = Service::start()?;
     let goal = s.goal()?;
     let check = |task: &str| -> Result<i64> {
@@ -1466,35 +1462,13 @@ fn quota_reset_and_explicit_overage_apply_only_to_the_blocked_grant() -> Result<
         assert_eq!(t["resume_at"], reset);
         Ok(reset)
     };
+    let before = s.calls("turn/start")?.len();
     let first = s.send(&goal, "核对用量恢复时间")?;
     let goal_reset = check(&first)?;
     let next = s.send("", "核对用量恢复时间")?;
-    check(&next)?;
-    fs::write(s.home.join("已允许超额"), "")?;
-    let enable = |key: &str| {
-        s.signed_grant(json!({"request_id":id("Q"),"action":"grant","id":key,
-        "rev":1,"grant":{"network":false,"overage":true,"roots":[]}}))
-    };
-    enable("")?;
-    let db = s.db()?;
-    let finished = |task: &str| -> Result<bool> {
-        let row = one(
-            &db,
-            "SELECT t.state, j.retry_at, json_extract(j.grants,'$.overage') overage FROM tasks t
-              JOIN jobs j ON t.id=j.task_id WHERE t.id=?",
-            [task],
-        )?;
-        ensure!(row["retry_at"].is_null(), "扩权后仍在等待原来的重置时间");
-        Ok(row["state"] == "done" && row["overage"] == 1)
-    };
-    until("仅续接总对话中获准付费超额的回合", || {
-        finished(&next)
-    })?;
+    let core_reset = check(&next)?;
     assert_eq!(s.wait(&first, "waiting")?["resume_at"], goal_reset);
-    enable(&goal)?;
-    until("只在获准付费超额后续接目标回合", || {
-        finished(&first)
-    })?;
-    assert_eq!(s.calls("turn/start")?.len(), 5);
+    assert_eq!(s.wait(&next, "waiting")?["resume_at"], core_reset);
+    assert_eq!(s.calls("turn/start")?.len(), before + 2);
     s.stop()
 }

@@ -101,8 +101,7 @@ impl Isolation {
             s["provider"] == "codex"
                 && s["model"] == self.policy["model"]
                 && s["effort"] == self.policy["effort"]
-                && parsed(field(&s, "default_grant"))
-                    == json!({"network":false,"roots":[],"overage":false})
+                && parsed(field(&s, "default_grant"))["roots"] == json!([])
                 && !db.prepare("SELECT 1 FROM sessions LIMIT 1")?.exists([])?,
             "试验运行条件或会话不符合冻结范围"
         );
@@ -160,12 +159,13 @@ impl Isolation {
     }
 
     pub(crate) fn secure(&self, req: &mut native::Request, provider: &str) -> Result<()> {
+        // 对照实验固定离线、只用订阅额度，条件可重复。这是实验条件，不是成员权限。
+        req.network = false;
+        req.allow_overage = false;
         ensure!(
             provider == "codex"
                 && req.ephemeral
                 && req.session.is_none()
-                && !req.network
-                && !req.allow_overage
                 && req.model == self.policy["model"]
                 && req.effort == self.policy["effort"],
             "回合与试验预先约定的条件不符"

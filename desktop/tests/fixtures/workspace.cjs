@@ -1,5 +1,8 @@
 // 替身只调用正式注册的成员工具。问题、提议、审批、交付由真实内核处理。
 const team = require('../../../e0d/tests/fixtures/team.cjs')
+const path = require('node:path')
+// 与测试共用的附加目录，位于临时数据目录之外。
+const shared = () => require('node:fs').realpathSync(path.join(path.dirname(process.env.E0_FIXTURE_LOG), '资料'))
 let next
 module.exports = {
   turn(context) {
@@ -48,14 +51,14 @@ module.exports = {
         }, '等待回答')
       case '提议对照线上资料':
         return call('e0_human_request', {
-          kind: 'proposal', title: '联网核对', text: '需要核对同步版本。',
+          kind: 'proposal', title: '写入资料目录', text: '需要把同步版本写入资料目录。',
           basis: '现有材料未包含最近一次更新。', goal: '核对所有线上记录',
-          grant: { network: true, roots: [], overage: false },
+          grant: { roots: [shared()] },
         }, '等待决定')
       case '提议增加付费额度':
         return call('e0_human_request', {
-          kind: 'proposal', title: '付费超额', text: '核对额外材料需要更多额度。',
-          basis: '现有额度即将用完。', grant: { network: false, roots: [], overage: true },
+          kind: 'proposal', title: '写入归档目录', text: '核对额外材料需要写入归档。',
+          basis: '归档目录里有待对照的旧版。', grant: { roots: [shared()] },
         }, '待决定')
       case '第二版':
         complete('按第二版核对。')

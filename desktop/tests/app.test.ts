@@ -62,7 +62,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   assert.equal(base.view.members.length,7)
   assert.equal(base.view.messages.length,0)
   assert.deepEqual(base.view.goals.map(g=>g.id),['e0-self'])
-  assert.deepEqual(base.view.default_grant,{network:false,roots:[],overage:false})
+  assert.deepEqual(base.view.default_grant,{roots:[]})
   const identity=JSON.parse(await readFile(join(root,'instance.json'),'utf8'))
   async function until(check:(view:Awaited<ReturnType<WorkspaceAPI['read']>>)=>boolean) {
     for (let n=0;n<100;n++){

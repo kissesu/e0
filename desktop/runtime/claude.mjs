@@ -211,7 +211,7 @@ async function main(req){
       const secondary=overageStatus?{status:overageStatus,rateLimitType:'overage',resetsAt:overageResetsAt}:undefined
       frame('limits',{limits:{primary:{status,resetsAt,rateLimitType,utilization},secondary,overage}})
       if(status==='rejected'||(overage&&(!req.allow_overage||overageStatus==='rejected')))
-        interrupt(new Failure('quota','Claude 订阅额度不足，等待恢复或由人类决定是否使用付费超额'))
+        interrupt(new Failure('quota','Claude 额度已用尽，等待恢复'))
     }else if(msg.type==='result'){
       const usage=usageOf(msg)
       if(usage&&included&&!extra)usage.billing='subscription'

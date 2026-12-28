@@ -9,9 +9,6 @@ import { Body } from './body'
 import { GoalStory, TaskList, defaultWorkspaces } from './work'
 
 const kinds: Record<Intent, string> = { idea: '一个想法', question: '一个问题', work: '正在做的事' }
-const choices: [keyof Omit<Grant, 'roots'>, string][] = [
-  ['network', '联网'], ['overage', '付费超额'],
-]
 
 export function ScopeEditor({ goal: selected, proposal, close }: {
   goal?: Goal; proposal?: Decision; close: () => void
@@ -46,8 +43,6 @@ export function ScopeEditor({ goal: selected, proposal, close }: {
         {grant.roots.map(path=><div key={path} className="dir"><Icon name="folder"/><span className="p" title={path}>{path}</span>
           <button aria-label={'移除 '+path} className="ghost danger" onClick={()=>setGrant({...grant,roots:grant.roots.filter(r=>r!==path)})}>移除</button></div>)}
         {selected?.id!=='e0-self'&&<button className="btn" onClick={choose}><Icon name="plus" size={14}/>添加目录</button>}</Section>
-      {choices.map(([field,label])=><div className="row" key={field}><Grow label={label}/>
-        <Toggle label={label} on={grant[field]} change={()=>setGrant({...grant,[field]:!grant[field]})}/></div>)}
       <p className="hint">收窄立即生效，放宽需要在本机确认。</p>
     </>}
     <Feedback error={error}/>
@@ -235,21 +230,13 @@ export function GrantCard() {
       {error&&<div className="err" role="alert"><Icon name="warn" size={13}/><span>{error}</span></div>}
       {!preset&&<div className="acts"><button className="btn" disabled={locked} onClick={()=>choose()}><Icon name="plus" size={14}/>添加目录</button></div>}
     </Section>
-    {choices.map(([key,label])=><Section title={label} key={key}>
-      <div className="row"><Grow label={key==='network'?current.network?'已开启'+(goal?' · 只对本目标':''):'关闭':
-        current.overage?'允许'+(goal?' · 只对本目标':''):'不允许'}
-        sub={key==='network'?current.network?'关闭立即生效，超出范围的回合会被中断':'开启属于放宽授权，需要在本机用指纹确认':
-          current.overage?'关闭立即生效，额度不足时改为等待恢复':'额度不足时等待恢复，不自动切换计费身份'} wrap/>
-        <Toggle label={label} on={current[key]} locked={locked} change={()=>run(()=>update({...current,[key]:!current[key]}))}/></div>
-    </Section>)}
     <Section title="不能写入的位置"><p className="quote" style={{fontSize:12.5}}>{preset?'原仓库、已安装的程序、':''}e0 的业务库、配置、其他成员的私有文件、记录和正在运行的构建。经父目录或符号链接绕进这些位置的目录也会被拒绝。</p></Section>
     <p className="hint">收窄立即生效，并中断超出新范围的回合。放宽要先看差异，再用指纹确认。</p>
     {proposals?.map(p=><Row key={p.id} icon="finger" label={p.reason} sub={p.id} badge={<span className="lk">去确认</span>}
       onClick={()=>open('review',p.id)}/>)}
     {!!history.length&&<details className="hint sources"><summary>授权来源与历史</summary>
       {current.roots.map(path=><p className="origin" key={path}>{path} · {origin(s=>s.roots.includes(path))}</p>)}
-      {choices.map(([field,label])=><p className="origin" key={field}>{label} · {origin(s=>s[field]===current[field])}</p>)}
-      <List rows={history} render={r=><p key={r.seq}>a{r.rev} · {stamp(r.created_at)}<br/>{r.grant?.roots.join('、')||'无附加目录'} · {r.grant?.network?'可联网':'不联网'} · {r.grant?.overage?'允许':'不允许'}付费超额</p>}/>
+      <List rows={history} render={r=><p key={r.seq}>a{r.rev} · {stamp(r.created_at)}<br/>{r.grant?.roots.join('、')||'无附加目录'}</p>}/>
     </details>}
   </>
 }
@@ -322,11 +309,6 @@ export function GoalSettings() {
       {self&&<Check ok={!!source}><b>源码目录</b><small className="mono">{source?source+' · 只作来源':'未指定'}</small></Check>}
       {workspaces.map(m=><Check key={m.id} ok><b>群工作环境</b><small title={m.workspace} className="mono">{m.workspace}</small></Check>)}
       {g.grant.roots.map(path=><Check key={path} ok><b>附加目录</b><small className="mono" title={path}>{path}</small></Check>)}
-      {choices.map(([field,label])=>{
-        const d=decisions.find(d=>d.grant&&d.grant[field]!==g.grant[field])
-        return <Check key={field} ok={g.grant[field]}>{label}{d&&<button className="chip ask" style={{float:'right'}}
-          onClick={()=>chat(locate(d))}>待决定</button>}</Check>
-      })}
       {permit&&<Row label={permit.reason} icon="finger" badge={<span className="lk">去确认</span>} onClick={()=>open('review',permit.id)}/>}
     </Section>
     <GoalStory goal={g}/>

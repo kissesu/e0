@@ -48,7 +48,7 @@ pub fn scope(db: &Connection, goal: &str, group: &str) -> Result<Value> {
             }
         }
         current["roots"] = json!(allowed);
-        for key in ["network", "overage", "board_read", "board_write"] {
+        for key in ["board_read", "board_write"] {
             current[key] = json!(
                 current[key] == true && limits[key].as_bool().unwrap_or(key.starts_with("board_"))
             );
@@ -63,7 +63,7 @@ pub fn effective_grant(db: &Connection, goal: &str, group: &str) -> Result<Value
         return control::grants(db, goal);
     }
     let limits = scope(db, goal, group)?;
-    Ok(json!({"roots":limits["roots"],"network":limits["network"],"overage":limits["overage"]}))
+    Ok(json!({"roots":limits["roots"]}))
 }
 
 fn restrict(db: &Connection, root: &Path, a: &Actor, request: &Value) -> Result<Value> {
@@ -71,6 +71,9 @@ fn restrict(db: &Connection, root: &Path, a: &Actor, request: &Value) -> Result<
     let mut next = parent.clone();
     if let Some(fields) = request.as_object() {
         for (key, value) in fields {
+            if !matches!(key.as_str(), "roots" | "board_read" | "board_write") {
+                continue;
+            }
             if value == true {
                 ensure!(parent[key] == true, "授权不能超出创建群的范围")
             }
@@ -378,7 +381,7 @@ pub(crate) fn improvement_group(
         )
     };
     let request = json!({"name":format!("{title} · {issue}"),"mission":mission,"work_scope":work,"exit_when":exit,"reason":format!("e0 自身自动处理 {issue}"),
-        "temporary":true,"scope":{"roots":[],"network":false,"overage":false,"board_read":false,"board_write":false}});
+        "temporary":true,"scope":{"roots":[],"board_read":false,"board_write":false}});
     let created = create(db, root, &actor, &request)?;
     let group = field(&created, "id");
     let member = format!("{group}-{worker}");

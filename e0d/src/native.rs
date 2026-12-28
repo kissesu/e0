@@ -252,7 +252,16 @@ pub(crate) fn run_mode(
             "start_failed"
         }
         .into();
-        let params = scope.thread_params(&req, model, effort)?;
+        // 本机为客户端配置的外接工具照常可用。审批设为从不询问时，未放行的调用会被直接拒绝。
+        let config = server.rpc(
+            "config/read",
+            json!({"excludeOrigins":true,"cwd":scope.cwd}),
+        )?;
+        let external: Vec<String> = config["config"]["mcp_servers"]
+            .as_object()
+            .map(|servers| servers.keys().cloned().collect())
+            .unwrap_or_default();
+        let params = scope.thread_params(&req, model, effort, &external)?;
         let thread = server
             .rpc(
                 if resumed {

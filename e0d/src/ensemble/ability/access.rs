@@ -50,12 +50,6 @@ pub(super) fn available(db: &Connection, row: &Value, goal: &str, group: &str) -
             "本目标未获准使用该能力修订"
         );
     }
-    if row["details"]["network"] == true {
-        ensure!(
-            organization::effective_grant(db, goal, group)?["network"] == true,
-            "当前授权不含所需的联网能力"
-        );
-    }
     Ok(())
 }
 

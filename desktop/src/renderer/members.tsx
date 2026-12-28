@@ -106,8 +106,7 @@ export function Members() {
       <div className="acts"><button className="btn" onClick={()=>open('model')}>调整</button>
         <small>群内成员共用，从下一项工作开始生效；已经开始的工作不受影响</small></div></Section>
     <Section title="总对话的默认授权" right={<button className="r" onClick={()=>go('grant','')}>调整</button>}>
-      <Check ok={grant.network}>联网</Check><Check ok={!!grant.roots.length}>额外可写目录 · {grant.roots.join('、')||'无'}</Check>
-      <Check ok={grant.overage}>付费超额</Check></Section>
+      <Check ok={!!grant.roots.length}>额外可写目录 · {grant.roots.join('、')||'无'}</Check></Section>
     <Section title="群配置" id="s-config"><div className="row"><Tile icon="doc" size="sm"/>
       <Grow label={'GROUP.md'+(file?.rev?' · 修订 '+file.rev.slice(0,8):'')} sub="角色、能力、职责、规范"/>
       <button className="ghost vis" onClick={()=>open('config')}>编辑</button></div><Feedback error={error}/></Section>

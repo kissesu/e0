@@ -124,7 +124,7 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"role":{"type":"string","enum":["re","en","ve","ch","co"]},"name":text,"checks":text}));
         op(Coordinator,false,"e0_member_state","暂停、恢复或停用本群成员。停用会删除其会话与笔记。",&["member","status","reason"],
             json!({"member":text,"status":{"type":"string","enum":["paused","active","disabled"]},"reason":text}));
-        let scope = fields(&[],json!({"roots":strings,"network":boolean,"overage":boolean,"board_read":boolean,"board_write":boolean}));
+        let scope = fields(&[],json!({"roots":strings,"board_read":boolean,"board_write":boolean}));
         op(Coordinator,false,"e0_group_create","工作群默认临时，填写 name、mission、work_scope、exit_when，长期群另需 reason。独立信号服务仅提交 kind=service 与 signal，授权只能缩小。",&[],
             json!({"signal":crate::problems::schema()["code"],"kind":{"type":"string","enum":["work","service"]},"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
         op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。核心群修改自身配置需填写 reason 并等待人类签名。",&["group"],
@@ -167,7 +167,7 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"text":text,"facts":text,"hypotheses":text,"questions":text}));
         op(Producers,true,"e0_human_request","新想法供讨论，问题卡收集普通回复。只有变更目标或扩大授权时提交含依据和影响的提议卡。",&["kind","title","text"],
             json!({"kind":{"type":"string","enum":["question","proposal","idea"]},"title":text,"text":text,"options":strings,"basis":text,
-                   "goal":text,"grant":fields(&["roots","network","overage"],json!({"roots":strings,"network":boolean,"overage":boolean}))}));
+                   "goal":text,"grant":fields(&["roots"],json!({"roots":strings}))}));
         op(Coordinator,true,"e0_timer_create","设置到期提醒。due_at 为 Unix 毫秒。周期重复填 interval_ms 或 daily，二者选一。",&["text","due_at"],
             json!({"text":text,"due_at":integer,"interval_ms":integer,"daily":boolean}));
         op(Coordinator,true,"e0_watch_create","对人类明确委托的文件持续关注，保存关注问题与对象。",&["text","path"],

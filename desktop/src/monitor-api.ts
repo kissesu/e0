@@ -130,7 +130,7 @@ export interface EventDetail {
   message?: MonitorMessage
 }
 export interface GroupDetail {
-  network?:number;overage?:number;board_read?:number;board_write?:number
+  board_read?:number;board_write?:number
   temporary?:number
   created_at?:number
   rev?:number

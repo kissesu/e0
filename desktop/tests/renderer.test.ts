@@ -12,7 +12,7 @@ before(async () => {
 })
 after(async () => browser?.close())
 const at = Date.now()
-const grant = { network: false, overage: false, roots: [] }
+const grant = { roots: [] as string[] }
 const levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].map((id, i) => ({
   id, label: ['低', '中', '高', '极高', '最大', '超高', '持续工作'][i], description: '选项说明 ' + id,
 }))
@@ -415,8 +415,8 @@ function goalData() {
     { id: 'card-a', message_id: 'ask', kind: 'question', goal_id, rev: 1, status: '待人类决定',
       title: '检查哪一个？', text: '请选择输入', created_at: at, options: ['初稿', '定稿'] },
     { id: 'card-b', message_id: 'decide', kind: 'proposal', goal_id, rev: 3, status: '待人类决定',
-      title: '扩大范围', text: '变更', created_at: at, grant: { ...grant, network: true },
-      changes: [{ label: '联网', before: '不允许', after: '允许' }] },
+      title: '扩大范围', text: '变更', created_at: at, grant: { ...grant, roots: ['/tmp/资料'] },
+      changes: [{ label: '可写目录', before: '无', after: '/tmp/资料' }] },
   )
   view.revisions.push({ goal_id, text: '先核对定稿', created_at: at, rev: 1, kind: 'understanding' })
   view.artifacts.push({
@@ -451,12 +451,10 @@ test('目标入口关联当前工作，授权和目标编辑指向正确版本�
   await button(page.locator('#s-auth'),'调整').click()
   await button(page, '添加目录').click()
   await page.getByText('/tmp/只读验证').waitFor()
-  await page.getByRole('switch',{name:'联网'}).click()
-  await page.locator('button[aria-label="联网"][aria-checked="true"]').waitFor()
-  const change = calls.controls[2]
+  const change = calls.controls[1]
   assert.equal(change.action, 'grant')
   assert.equal(change.rev, 5)
-  assert.deepEqual(change.grant, { network: true, roots: ['/tmp/只读验证'], overage: false })
+  assert.deepEqual(change.grant, { roots: ['/tmp/只读验证'] })
   await visit(page,'本机验证')
   await button(page, '暂停目标').click()
   const dialog = page.getByRole('dialog')
@@ -466,11 +464,11 @@ test('目标入口关联当前工作，授权和目标编辑指向正确版本�
   await dialog.getByLabel('原因').fill('稍后继续')
   await button(dialog, '暂停').click()
   await button(page, '恢复目标').waitFor()
-  assert.equal(calls.controls[3].action, 'pause')
-  assert.equal(calls.controls[3].reason, '稍后继续')
+  assert.equal(calls.controls[2].action, 'pause')
+  assert.equal(calls.controls[2].reason, '稍后继续')
   await button(page, '恢复目标').click()
   await button(page, '暂停目标').waitFor()
-  assert.equal(calls.controls[4].action, 'resume')
+  assert.equal(calls.controls[3].action, 'resume')
   await page.locator('.story').getByText('检查这份材料').click()
   await page.locator('#msg-first').waitFor()
 })
@@ -488,15 +486,14 @@ test('通知定位原消息，提议只在沟通中决定，回答是普通回�
   await page.locator('#card button.row').filter({ hasText: '扩大范围' }).click()
   await button(page, '修改范围').click()
   const dialog = page.getByRole('dialog')
-  assert.equal(await dialog.getByLabel('联网').isChecked(), true)
-  await dialog.getByLabel('联网').click()
+  await button(dialog, '移除 /tmp/资料').click()
   await button(dialog, '批准').click()
   await page.locator('.dec .chip').filter({ hasText: '已批准' }).waitFor()
-  assert.match(await page.locator('.dec .dif b').innerText(), /批准后 不允许/)
+  assert.match(await page.locator('.dec .dif b').innerText(), /批准后 无/)
   const decision = calls.controls[0]
   assert.equal(decision.action, 'approve')
   assert.equal(decision.id, 'card-b')
-  assert.equal(decision.grant?.network, false)
+  assert.deepEqual(decision.grant?.roots, [])
   await button(page, '定稿').click()
   await button(page.locator('#msg-ask .dec'), '回复').click()
   await page.locator('.msg.me .bub').filter({ hasText: '定稿' }).waitFor()
@@ -949,11 +946,11 @@ test('起点用原消息时间，未变更的授权逐项保留提议和总对�
   data.messages[2].goal_id = ''
   data.decisions[1].conversation_id = ''
   data.decisions[1].status = '已批准'
-  goal.grant = { ...grant, network: true, roots: ['/tmp/资料'] }
+  goal.grant = { roots: ['/tmp/资料', '/tmp/归档'] }
   data.revisions.push(
     { kind: 'grant', goal_id, message_id: 'first', conversation_id: '', rev: 1, created_at: at, text: '', grant },
     { kind: 'grant', goal_id, message_id: 'decide', conversation_id: '', rev: 2,
-      created_at: at + 1000, text: '', grant: { ...grant, network: true } },
+      created_at: at + 1000, text: '', grant: { roots: ['/tmp/资料'] } },
     { kind: 'grant', goal_id, rev: 3, created_at: at + 2000, text: '', grant: goal.grant },
   )
   const { page } = await start(t, data)
@@ -963,14 +960,9 @@ test('起点用原消息时间，未变更的授权逐项保留提议和总对�
   await button(page.locator('#s-auth'),'调整').click()
   await page.locator('.sources summary').click()
   const rows=page.locator('.sources p.origin')
-  assert.match(await rows.filter({ hasText: '/tmp/资料' }).innerText(), /清禾 · /)
-  assert.match(await rows.filter({ hasText: '付费超额' }).innerText(), /核心群默认 · 起点/)
-  await rows.filter({ hasText: '联网' }).getByRole('button', { name: /已批准 · card-b/ }).click()
+  assert.match(await rows.filter({ hasText: '/tmp/归档' }).innerText(), /清禾 · /)
+  await rows.filter({ hasText: '/tmp/资料' }).getByRole('button', { name: /已批准 · card-b/ }).click()
   await page.locator('#msg-decide.located').waitFor()
-  await button(page, '在目标与授权中查看').click()
-  await page.locator('.sources summary').click()
-  await rows.filter({ hasText: '付费超额' }).getByRole('button').click()
-  await page.locator('#msg-first.located').waitFor()
 })
 
 test('观测讨论转到工作区保留已有草稿与引用，兼容旧版单条引用', async t => {

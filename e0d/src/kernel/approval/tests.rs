@@ -1,6 +1,6 @@
 use super::*;
 use p256::ecdsa::{SigningKey, signature::Signer};
-use std::fs;
+use std::{fs, path::PathBuf};
 
 fn public(key: &SigningKey) -> String {
     STANDARD.encode(key.verifying_key().to_encoded_point(false).as_bytes())
@@ -28,14 +28,22 @@ fn change_key(
 fn lab() -> Result<(tempfile::TempDir, Store)> {
     let dir = tempfile::tempdir()?;
     let s = Store::create(&dir.path().join("data"))?;
+    std::fs::create_dir_all(dir.path().join("shared"))?;
     s.write(|db| ensemble::init(db, &s.root))?;
     Ok((dir, s))
+}
+fn shared(root: &Path) -> PathBuf {
+    root.parent()
+        .unwrap()
+        .join("shared")
+        .canonicalize()
+        .unwrap()
 }
 fn grant(db: &Connection, root: &Path) -> Result<Value> {
     control::apply(
         db,
         root,
-        &json!({"id":"","action":"grant","rev":1,"grant":{"network":true,"roots":[],"overage":false}}),
+        &json!({"id":"","action":"grant","rev":1,"grant":{"roots":[shared(root)]}}),
     )
 }
 fn pending(db: &Connection, root: &Path) -> Result<Vec<Value>> {
@@ -66,7 +74,7 @@ fn signed_changes_check_scope_digest_nonce_and_current_revision() -> Result<()> 
     let other = SigningKey::random(&mut OsRng);
     let rows = s.write(|db| pending(db, &s.root))?;
     let unchanged = |db: &Connection| -> Result<()> {
-        assert_eq!(control::grants(db, "")?["network"], false);
+        assert_eq!(control::grants(db, "")?["roots"], json!([]));
         assert!(!field(&ensemble::read_config(db, &s.root, "")?, "text").contains("按证据交接"));
         assert!(
             check_release(db, &json!({"build":build()}), &json!({"build":"candidate"})).is_err()
@@ -127,14 +135,14 @@ fn signed_changes_check_scope_digest_nonce_and_current_revision() -> Result<()> 
         assert!(s.write(|db| approve(db, &s.root, &signed)).is_err());
     }
     s.write(|db| {
-        assert_eq!(control::grants(db, "")?["network"], true);
+        assert_eq!(control::grants(db, "")?["roots"], json!([shared(&s.root)]));
         assert!(field(&ensemble::read_config(db, &s.root, "")?, "text").contains("按证据交接"));
         check_release(db, &json!({"build":build()}), &json!({"build":"candidate"}))?;
         assert!(check_release(db, &json!({"build":build()}), &json!({"build":"changed"})).is_err());
         let grant = control::apply(
             db,
             &s.root,
-            &json!({"id":"","action":"grant","rev":2,"grant":{"network":false,"roots":[]}}),
+            &json!({"id":"","action":"grant","rev":2,"grant":{"roots":[]}}),
         )?;
         assert_eq!(grant["rev"], 3);
         assert!(!widens(

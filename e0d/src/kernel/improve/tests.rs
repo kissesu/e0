@@ -179,7 +179,6 @@ fn finish_repair(store: &Store) -> Result<Value> {
         let claim = queue::claim(db, job, true)?;
         let attempt = field(&claim, "attempt_id");
         let scope = parsed(field(&claim, "grants"));
-        assert_eq!(scope["network"], false);
         assert_eq!(scope["roots"], json!([]));
         queue::begin(db, job, attempt)?;
         queue::returned(db, job, attempt, "我声称已经复跑")?;

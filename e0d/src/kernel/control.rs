@@ -38,9 +38,8 @@ pub fn check_scope(root: &Path, grant: &Value) -> Result<Value> {
             paths.push(canonical)
         }
     }
-    let network = grant["network"].as_bool().context("缺少联网选项")?;
-    let overage = grant["overage"].as_bool().unwrap_or(false);
-    Ok(json!({"roots":paths,"network":network,"overage":overage}))
+    // 成员始终可以联网；能否超出订阅额度由各家账号后台决定，授权只管目录。
+    Ok(json!({"roots":paths}))
 }
 
 fn revision(
@@ -160,11 +159,7 @@ pub fn propose(db: &Connection, task: &str, member: &str, mut card: Value) -> Re
         }
         if card["grant"].is_object() {
             let before = grants(db, &goal)?;
-            for (key, name) in [
-                ("roots", "可写目录"),
-                ("network", "联网"),
-                ("overage", "付费超额"),
-            ] {
+            for (key, name) in [("roots", "可写目录")] {
                 let after = &card["grant"][key];
                 if &before[key] != after {
                     let label = |v: &Value| {
@@ -489,14 +484,11 @@ fn goal_control(
                 )?;
             }
             revision(db, key, "grant", rev, &body, source, "")?;
-            let narrowed = ["network", "overage"]
-                .iter()
-                .any(|k| old[k] == true && new[k] != true)
-                || old["roots"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|p| !new["roots"].as_array().unwrap().contains(p));
+            let narrowed = old["roots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|p| !new["roots"].as_array().unwrap().contains(p));
             if narrowed {
                 let jobs = query(
                     db,
@@ -508,38 +500,29 @@ fn goal_control(
                 for t in &jobs {
                     let snapshot = parsed(field(t, "grants"));
                     // 缺少完整回合快照时，以调整前已允许的最大范围核对旧回合。
-                    let held = if snapshot["network"].is_boolean()
-                        && snapshot["roots"].is_array()
-                        && snapshot["overage"].is_boolean()
-                    {
+                    let held = if snapshot["roots"].is_array() {
                         &snapshot
                     } else {
                         &old
                     };
                     let current = crate::ensemble::effective_grant(db, key, field(t, "group_id"))?;
-                    let changed = ["network", "overage"]
-                        .iter()
-                        .any(|k| held[k] == true && current[k] != true)
-                        || held["roots"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .any(|root| {
-                                !current["roots"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(Value::as_str)
-                                    .any(|cap| Path::new(root).starts_with(cap))
-                            });
+                    let changed = held["roots"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .any(|root| {
+                            !current["roots"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .any(|cap| Path::new(root).starts_with(cap))
+                        });
                     if changed && interrupted.insert(field(t, "id")) {
                         invalidate(db, field(t, "id"), "授权已收窄，按当前范围接续", "")?;
                     }
                 }
-            }
-            if old["overage"] != true && new["overage"] == true {
-                crate::queue::retry::overage_granted(db, key)?;
             }
             record["grant"] = new;
         }

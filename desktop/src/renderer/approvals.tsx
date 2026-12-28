@@ -8,17 +8,13 @@ export const kinds: Record<string,string> = {
   grant:'放宽授权', core_config:'核心群修改自己的配置', kernel:'修改 e0 内核', source:'指定 e0 源代码目录',
 }
 const original=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??'未登记'
-type GrantValue={network?:boolean;overage?:boolean;roots?:string[]}
+type GrantValue={roots?:string[]}
 // 授权改动先用一句话讲清变了什么，原文差异放进折叠区。
 function grantSummary(before:unknown,after:unknown,scope:string):{changed:string[];kept:string[]}|undefined{
   if(!after||typeof after!=='object'||Array.isArray(after))return
   const a=after as GrantValue,b=(before&&typeof before==='object'?before:{}) as GrantValue
-  if(!('network' in a||'overage' in a||'roots' in a))return
+  if(!('roots' in a))return
   const changed:string[]=[],kept:string[]=[]
-  const flag=(key:'network'|'overage',on:string,off:string,name:string)=>
-    a[key]===b[key]?kept.push(name):changed.push(a[key]?on:off)
-  flag('network','允许'+scope+'访问网络','不再允许'+scope+'访问网络','访问网络')
-  flag('overage','允许'+scope+'在订阅额度用完后付费继续','不再允许'+scope+'付费超额','付费超额')
   const old=new Set(b.roots??[]),next=new Set(a.roots??[])
   const added=[...next].filter(r=>!old.has(r)),removed=[...old].filter(r=>!next.has(r))
   if(added.length)changed.push('允许'+scope+'写入 '+added.join('、'))

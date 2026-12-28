@@ -235,7 +235,7 @@ pub(crate) fn observe(db: &Connection, kind: &str, key: &str, data: &Value) -> R
 pub(crate) fn ensure_self_goal(db: &Connection) -> Result<()> {
     let at = now();
     let description = "复现并修复有证据的问题，独立验证后核对复发";
-    let grant = json!({"roots":[],"network":false,"overage":false}).to_string();
+    let grant = json!({"roots":[]}).to_string();
     if db.execute("INSERT OR IGNORE INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at) VALUES('e0-self','e0 自身',?,?,'',?,?)",
         params![description,grant,at,at])?==1 {
         for (kind,text) in [("goal",description),("grant",grant.as_str())] {

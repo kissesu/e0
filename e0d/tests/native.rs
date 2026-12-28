@@ -49,6 +49,7 @@ fn isolated(root: &Path, name: &str) -> Result<Command> {
         .env("CLAUDE_CONFIG_DIR", root.join("claude"))
         .env("E0_FIXTURE_LOG", root.join("calls.jsonl"))
         .env_remove("E0_FIXTURE_MODEL")
+        .env_remove("E0_FIXTURE_MCP")
         .env_remove("E0_FIXTURE_MODULE")
         .env_remove("E0_FIXTURE_QUOTA")
         .env_remove("E0_FIXTURE_TEXT");
@@ -151,6 +152,58 @@ fn quota_after_tool_keeps_the_reset_and_unfinished_actions() -> Result<()> {
             ["last", "started", "inProgress"]
         ])
     );
+    Ok(())
+}
+
+/// 本机外接工具照常交给成员并直接放行；权限表同时设为默认，客户端刷新登录重建配置时回合不会中途失败。
+#[test]
+fn member_session_approves_external_tools_and_sets_default_permission() -> Result<()> {
+    let Some(dir) = env::var_os("E0_NATIVE_TEST_ROOT") else {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        prepare(&root)?;
+        let output = isolated(
+            &root,
+            "member_session_approves_external_tools_and_sets_default_permission",
+        )?
+        .env("E0_FIXTURE_MCP", "chrome-devtools,computer-use")
+        .output()?;
+        ensure!(
+            output.status.success(),
+            "放行外接工具测试失败\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let calls = fs::read_to_string(root.join("calls.jsonl"))?;
+        let start: Value = calls
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .find(|c| c["method"] == "thread/start")
+            .expect("缺少会话启动请求");
+        let config = &start["params"]["config"];
+        assert_eq!(
+            config["default_permissions"],
+            start["params"]["permissions"]
+        );
+        assert_eq!(
+            config["mcp_servers"],
+            json!({"chrome-devtools":{"default_tools_approval_mode":"approve"},
+                "computer-use":{"default_tools_approval_mode":"approve"}})
+        );
+        return Ok(());
+    };
+    let req = Request {
+        ephemeral: true,
+        ..request(Path::new(&dir), "普通回合")
+    };
+    let run = native::run(
+        req,
+        Arc::default(),
+        |_| Ok(()),
+        |_, _, _| bail!("不应调用工具"),
+    )?;
+    assert_eq!(run.text, "已收到");
     Ok(())
 }
 
@@ -333,7 +386,9 @@ fn fixture(root: &Path) -> Result<()> {
         assert_eq!(p["dynamicTools"][0]["type"], "function");
         assert_eq!(p["allowProviderModelFallback"], false);
         // 档位只传推理强度，不能顺带重写原生搜索、文件工具或子代理配置。
-        assert_eq!(p["config"].as_object().unwrap().len(), 2);
+        // 没有借用的外接工具时只多出默认权限一项。
+        assert_eq!(p["config"].as_object().unwrap().len(), 3);
+        assert_eq!(p["config"]["default_permissions"], p["permissions"]);
         assert!(p["config"]["model_reasoning_effort"].is_string());
         assert!(p.get("tools").is_none());
         let scope = &p["config"]["permissions"][p["permissions"].as_str().unwrap()];

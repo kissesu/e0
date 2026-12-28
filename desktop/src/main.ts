@@ -59,7 +59,7 @@ function releaseWorkspace(w:BrowserWindow) {
 function workspace(target?:Navigate, background=false) {
   const w=new BrowserWindow({
     title:'e0 Next',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
-    backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:38},
+    backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},
     webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:!testing,
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
   })

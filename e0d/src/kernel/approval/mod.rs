@@ -207,22 +207,19 @@ pub fn approve(db: &Connection, root: &Path, p: &Value) -> Result<Value> {
 }
 
 fn widens(before: &Value, after: &Value) -> bool {
-    ["network", "overage"]
-        .iter()
-        .any(|k| after[k] == true && before[k] != true)
-        || after["roots"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .any(|path| {
-                !before["roots"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .any(|prior| Path::new(path).starts_with(prior))
-            })
+    after["roots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|path| {
+            !before["roots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|prior| Path::new(path).starts_with(prior))
+        })
 }
 
 // 直接改授权和批准一张含授权的决定卡使用同一路径，覆盖后的最终范围才是待签内容。

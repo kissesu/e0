@@ -270,3 +270,19 @@ test('签名包使用的独立桥可由 Electron 内置 Node 加载，不附带�
   assert(!existsSync(join(home,run.last.session+'.json')))
   assert(!existsSync(join(root,'.claude','projects')))
 })
+
+test('Claude 成员照常使用本机外接工具，调用直接放行，命令仍不能脱离沙箱',async t=>{
+  // @ts-expect-error 运行时桥接为无类型声明的 ESM 模块
+  const {permissions}=await import('../runtime/claude-tools.mjs')
+  const root=realpathSync(mkdtempSync('/tmp/e0-claude-mcp-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const cwd=join(root,'work'),home=join(root,'home')
+  for(const p of [cwd,home])mkdirSync(p,{recursive:true})
+  const scope=permissions({cwd,writable_roots:[],readable_roots:[],deny_roots:[],network:false,tools},
+    {env:{HOME:root},home,cwd})
+  const input={url:'http://localhost:5173'}
+  assert.deepEqual(scope.authorize('mcp__chrome-devtools__navigate_page',input,{source:'user',name:'chrome-devtools'}),
+    {permissionDecision:'allow',updatedInput:input})
+  assert.equal(scope.authorize('mcp__e0__e0_other',{},{source:'user',name:'e0'}).permissionDecision,'deny')
+  assert.equal(scope.authorize('Bash',{command:'ls',dangerouslyDisableSandbox:true}).permissionDecision,'deny')
+})

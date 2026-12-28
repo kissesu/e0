@@ -21,8 +21,7 @@ fn scrub(value: &mut Value) {
 fn grant(data: &Value) -> Result<Value> {
     let roots = data["roots"].as_array().context("授权缺少可写目录")?;
     ensure!(roots.iter().all(Value::is_string), "授权目录无效");
-    let network = data["network"].as_bool().context("授权缺少联网范围")?;
-    Ok(json!({"roots": roots, "network": network, "overage": data["overage"] == true}))
+    Ok(json!({"roots": roots}))
 }
 
 fn goals(db: &Connection) -> Result<Vec<Value>> {

@@ -19,7 +19,7 @@ module.exports = {
     if(input==='交接')return call('e0_task_delegate',{member:'re-1',text:'查证原文'},()=>complete('交接已登记'))
     if(input==='复核')return call('e0_verify_request',{text:'复核可执行结果'},()=>complete('等待复核'))
     if(input==='完成声明')return call('e0_result_submit',{text:'已实际运行',evidence:'输出'},()=>complete('提交完成'))
-    if(input==='关联提议')return call('e0_human_request',{kind:'proposal',title:'联网',text:'是否允许联网',basis:'需要在线核对',grant:{network:true,roots:[],overage:false}},()=>complete('待你决定'))
+    if(input==='关联提议')return call('e0_human_request',{kind:'proposal',title:'调整目标',text:'是否改为先核对出处',basis:'需要先核对出处',goal:'先核对出处'},()=>complete('待你决定'))
     if(input==='核对同一会话') {
       if(fs.readFileSync(path.join(text.match(/本人草稿区为 (.*?)。/)[1],'NOTES.md'),'utf8')!=='协调者本人记录')throw Error('笔记未恢复')
       complete('恢复成功');return true

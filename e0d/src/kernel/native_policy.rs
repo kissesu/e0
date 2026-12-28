@@ -123,12 +123,33 @@ impl Policy {
             "ephemeral":req.ephemeral,"approval":"never","user_config":false})
     }
 
-    pub fn thread_params(&self, request: &Request, model: &str, effort: &str) -> Result<Value> {
+    /// `external` 为借用配置里的外接工具名。浏览器、后台操控电脑等运行在命令沙箱之外，
+    /// 照常交给成员。回合不向人类征询，这些工具的调用直接放行，回执照常记录。
+    pub fn thread_params(
+        &self,
+        request: &Request,
+        model: &str,
+        effort: &str,
+        external: &[String],
+    ) -> Result<Value> {
+        // 客户端刷新登录后会不带会话选择重建配置，权限表必须同时设为默认，否则回合中途失败。
         let mut v = json!({
             "model":model,"modelProvider":"openai","cwd":self.cwd,
             "runtimeWorkspaceRoots":[self.cwd],"approvalPolicy":"never","permissions":self.id,
-            "config":{"permissions":{(&self.id):self.profile},"model_reasoning_effort":effort}
+            "config":{"permissions":{(&self.id):self.profile},"default_permissions":self.id,
+                "model_reasoning_effort":effort}
         });
+        if !external.is_empty() {
+            v["config"]["mcp_servers"] = external
+                .iter()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        json!({"default_tools_approval_mode":"approve"}),
+                    )
+                })
+                .collect();
+        }
         if let Some(id) = &request.session {
             ensure!(!request.ephemeral, "临时会话不续接已有成员会话");
             v["threadId"] = json!(id);

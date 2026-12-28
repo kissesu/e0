@@ -191,7 +191,7 @@ function Chart({models,metric,range,at,hot}:{models:Series;metric:Metric;range:R
         <i className="sq" style={vars({'--c':m.c})}/>{m.name}<span>{metric==='usd'&&m.included?'订阅内':label(m.v,metric)}</span></div>)}
       <div className="sum">合计<span>{entries[over].summary}</span></div></div>}</div>
 }
-function Quota({data,id,overage}:{data:Meter;id:Provider;overage?:boolean}) {
+function Quota({data,id}:{data:Meter;id:Provider}) {
   const limits=data.limits.filter(l=>l.provider===id).sort((a,b)=>b.at-a.at)
   const account=limits[0]?.account
   return <div className="quota">
@@ -204,7 +204,6 @@ function Quota({data,id,overage}:{data:Meter;id:Provider;overage?:boolean}) {
         <div className="qbar"><i style={{width:row?row.used+'%':'0'}}/></div>
         <span title={row?stamp(row.reset)+' 重置':undefined}>{row?reset(data.as_of,row.reset):'客户端未上报'}</span></div>
     })}
-    <span className="chip wait">付费超额 {overage==null?'按目标授权':overage?'已授权':'未授权'}</span>
   </div>
 }
 function ModelRows({m,total,choose,groups,roster,hot,hover,opened,toggle}:{
@@ -246,9 +245,9 @@ function ModelRows({m,total,choose,groups,roster,hot,hover,opened,toggle}:{
   </>
 }
 
-export function Usage({data,error,close,choose,groups=[],roster=[],overage,tabs,children,dates,focus}:{
+export function Usage({data,error,close,choose,groups=[],roster=[],tabs,children,dates,focus}:{
   groups?:GroupNames;roster?:Roster;focus?:string
-  data?:Meter;error:string;close:()=>void;choose:Choose;overage?:boolean;tabs?:ReactNode;children?:ReactNode;dates?:ReactNode
+  data?:Meter;error:string;close:()=>void;choose:Choose;tabs?:ReactNode;children?:ReactNode;dates?:ReactNode
 }) {
   const [range,span]=useState<Range>(1)
   const [selection,set]=useState<Metric>()
@@ -280,7 +279,7 @@ export function Usage({data,error,close,choose,groups=[],roster=[],overage,tabs,
           <span>{total.requests&&total.tokens!=null?'平均每次 '+count(Math.round(total.tokens/total.requests))+' Token':'未上报'}</span></div>
         <div className="kpi"><small>缓存命中</small><b>{total.hit}</b><span>{saved==null?'缓存读取 '+count(total.cached):'缓存读取省下约 '+money(saved)}</span></div>
       </div>
-      <Quota data={data} id="codex" overage={overage}/><Quota data={data} id="claude" overage={overage}/>
+      <Quota data={data} id="codex"/><Quota data={data} id="claude"/>
       <div className="uch"><div className="uch-h"><div className="seg sm" id="umetric">
         {(['usd','tokens','requests'] as const).map((k,i)=><button key={k} className={metric===k?'on':''}
           onClick={()=>set(k)}>{['花费','Token','请求'][i]}</button>)}</div>

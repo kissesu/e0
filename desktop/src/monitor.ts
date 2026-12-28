@@ -156,7 +156,7 @@ export class Monitor {
     }
     const w = new BrowserWindow({
       title:'e0 Next · 观测区',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
-      backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:38},webPreferences:isolated('monitor'),
+      backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},webPreferences:isolated('monitor'),
     })
     this.window = w
     restrictPage(w.webContents)

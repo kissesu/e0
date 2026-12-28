@@ -136,15 +136,6 @@ test('工作区逐屏核对', {timeout:180000},async t=>{
   await button(card,'恢复目标').click()
   await button(card,'暂停目标').waitFor()
   await button(card.locator('#s-auth'),'调整').click()
-  await card.getByRole('switch',{name:'联网'}).click()
-  await dialog.locator('details.sec-d').filter({hasText:'签名详情'}).waitFor()
-  await shot('W8')
-  await dialog.locator('button.primary').click()
-  await dialog.waitFor({state:'hidden'})
-  const net=card.getByRole('switch',{name:'联网'})
-  assert.equal(await net.getAttribute('aria-checked'),'true')
-  await net.click()
-  await card.locator('[role="switch"][aria-label="联网"][aria-checked="false"]').waitFor()
   const pick=async(path:string)=>{
     await app.evaluate(({dialog},p)=>{
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[p]})
@@ -157,6 +148,7 @@ test('工作区逐屏核对', {timeout:180000},async t=>{
   await pick(exports)
   await button(card,'添加目录').click()
   await dialog.locator('details.sec-d').filter({hasText:'签名详情'}).waitFor()
+  await shot('W8')
   await dialog.locator('button.primary').click()
   await dialog.waitFor({state:'hidden'})
   await pick(join(exports,'restricted'))
@@ -253,11 +245,13 @@ test('工作区逐屏核对', {timeout:180000},async t=>{
   await page.getByText(/3 \/ 6 件/).waitFor()
   await send('请核对这张截图，录屏和样本留在本机。')
   await page.locator('.mdi .mst').filter({hasText:'仅元数据'}).first().waitFor()
-  await page.evaluate(async()=>{
+  const shared=join(root,'../资料')
+  await mkdir(shared,{recursive:true})
+  await page.evaluate(async dir=>{
     const state=await window.e0.read({goal_id:''})
     await window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:state.default_rev,
-      grant:{network:true,roots:[],overage:false}})
-  })
+      grant:{roots:[dir]}})
+  },shared)
   await page.locator('.dec.prop').waitFor()
   await page.locator('.mdi .mst').filter({hasText:'已有分析结果'}).waitFor()
   assert.equal(await page.locator('.mdi .mst').filter({hasText:'仅元数据'}).count(),2)

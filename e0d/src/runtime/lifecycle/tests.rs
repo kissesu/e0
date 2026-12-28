@@ -66,7 +66,7 @@ impl Lab {
         })
     }
     fn setup(&self) -> Result<String> {
-        let result=self.call(&self.core,"e0_group_create",json!({"name":"核对群","mission":"复跑交接内容","work_scope":"当前目标","reason":"独立检查","temporary":true,"exit_when":"交回结果","scope":{"network":false}}))?;
+        let result=self.call(&self.core,"e0_group_create",json!({"name":"核对群","mission":"复跑交接内容","work_scope":"当前目标","reason":"独立检查","temporary":true,"exit_when":"交回结果"}))?;
         let group = field(&result, "id");
         let row = self.lifecycle(group)?;
         assert_eq!(row["stage"], "preparing");
@@ -302,51 +302,59 @@ fn release_restarts_after_partial_deletion_without_losing_the_tool() -> Result<(
 fn narrowing_a_goal_invalidates_only_jobs_exceeding_the_new_scope() -> Result<()> {
     let lab = Lab::new()?;
     let store = &lab.host.store;
-    let grant = |rev, network| {
-        store.write(|db|{
-            let p=control::apply(db,&store.root,&json!({"id":lab.goal,"rev":rev,"action":"grant","grant":{"network":network,"roots":[]}}))?;
-            crate::approval::tests::sign_for_test(db,&store.root,&p)
+    let shared = tempfile::tempdir()?;
+    let dir = shared.path().canonicalize()?;
+    let grant = |rev, roots: Value| {
+        store.write(|db| {
+            let p = control::apply(
+                db,
+                &store.root,
+                &json!({"id":lab.goal,"rev":rev,"action":"grant","grant":{"roots":roots}}),
+            )?;
+            crate::approval::tests::sign_for_test(db, &store.root, &p)
         })
     };
-    grant(1, true)?;
-    let offline = lab.setup()?;
-    let online =lab.call(&lab.core,"e0_group_create",json!({"name":"核对来源","mission":"单独核对来源","exit_when":"给出实测结果","work_scope":"当前目标","reason":"核对外部出处"}))?;
-    let online = required(&online, "id")?;
-    lab.host.prepare_group(&lab.lifecycle(online)?)?;
-    for group in [offline.as_str(), online] {
+    grant(1, json!([dir]))?;
+    let local =lab.call(&lab.core,"e0_group_create",json!({"name":"只读原文","mission":"只核对材料","exit_when":"给出结论","work_scope":"当前目标","reason":"不需要目录","scope":{"roots":[]}}))?;
+    let local = required(&local, "id")?.to_owned();
+    lab.host.prepare_group(&lab.lifecycle(&local)?)?;
+    let shared_group =lab.call(&lab.core,"e0_group_create",json!({"name":"核对目录","mission":"在共享目录核对","exit_when":"给出实测结果","work_scope":"当前目标","reason":"需要目录"}))?;
+    let shared_group = required(&shared_group, "id")?;
+    lab.host.prepare_group(&lab.lifecycle(shared_group)?)?;
+    for group in [local.as_str(), shared_group] {
         lab.call(
             &lab.core,
             "e0_group_message",
             json!({"group":group,"text":"各自核对材料"}),
         )?;
     }
-    let local = start(store, &offline, "group_message")?;
-    let remote = start(store, online, "group_message")?;
-    assert_eq!(parsed(field(&local, "grants"))["network"], false);
-    assert_eq!(parsed(field(&remote, "grants"))["network"], true);
-    grant(2, false)?;
+    let narrow = start(store, &local, "group_message")?;
+    let wide = start(store, shared_group, "group_message")?;
+    assert_eq!(parsed(field(&narrow, "grants"))["roots"], json!([]));
+    assert_eq!(parsed(field(&wide, "grants"))["roots"], json!([dir]));
+    grant(2, json!([]))?;
     store.write(|db| {
-        for (j, expected) in [(&local, "running"), (&remote, "stopped")] {
+        for (j, expected) in [(&narrow, "running"), (&wide, "stopped")] {
             let job = field(j, "job_id");
             assert_eq!(
                 one(db, "SELECT state FROM jobs WHERE id=?", [job])?["state"],
                 expected
             );
         }
-        finish(db, &local)?;
+        finish(db, &narrow)?;
         assert!(!queue::returned(
             db,
-            field(&remote, "job_id"),
-            field(&remote, "attempt_id"),
+            field(&wide, "job_id"),
+            field(&wide, "attempt_id"),
             "过期工作"
         )?);
         Ok(())
     })?;
-    let next = start(store, online, "reconsider")?;
-    assert_eq!(next["id"], remote["id"]);
+    let next = start(store, shared_group, "reconsider")?;
+    assert_eq!(next["id"], wide["id"]);
     assert!(field(&next, "context").contains("各自核对材料"));
-    assert_eq!(parsed(field(&next, "grants"))["network"], false);
-    assert_ne!(next["attempt_id"], remote["attempt_id"]);
+    assert_eq!(parsed(field(&next, "grants"))["roots"], json!([]));
+    assert_ne!(next["attempt_id"], wide["attempt_id"]);
     Ok(())
 }
 

@@ -5,10 +5,9 @@ import type { MonitorNavigate } from './monitor-api'
 export type Provider = 'codex' | 'claude'
 export type Intent = 'idea' | 'question' | 'work'
 export type Role = 'co' | 're' | 'en' | 've' | 'ch'
+// 成员始终可以联网；能否超出订阅额度由各家账号后台决定。授权只管可写目录。
 export interface Grant {
   roots: string[]
-  network: boolean
-  overage: boolean
 }
 
 export interface Goal {
