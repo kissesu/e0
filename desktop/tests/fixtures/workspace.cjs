@@ -19,6 +19,19 @@ module.exports = {
       } })
       return true
     }
+    if(p.input[0].text.includes('此目标已经由人类直接建立')){
+      const requested=p.input[0].text.includes('用 name 拟定')
+      const original=p.input[0].text.split('\n人类原话\n')[1]?.split('\n')[0]
+      if(input==='仅首轮漏交理解'||input==='始终仅发普通回复'||original==='始终仅发普通回复'){
+        complete('只有普通回复，未提交任何理解。')
+        return true
+      }
+      if(input==='首轮只填理解正文')return call('e0_goal_understanding',{text:'漏填三项。'},'未交齐资料。')
+      return call('e0_goal_understanding',{
+        text:'核对材料并保留每一处出处。',facts:'收到了清单。',hypotheses:'格式可能不同。',questions:'需要逐行核对吗？',
+        name:requested?'材料复核':'不会覆盖人的命名',
+      },'**已记录理解**。我会先核对材料。')
+    }
     switch (input) {
       case '整理一批长期材料':
         return call('e0_goal_create', {

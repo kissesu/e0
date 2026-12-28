@@ -132,6 +132,13 @@ pub fn tools(db: &Connection, member: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
+pub(crate) fn understanding_only(tools: &mut Vec<Value>, needs_name: bool) {
+    tools.retain(|op| op["name"] == "e0_goal_understanding");
+    for tool in tools {
+        tool["inputSchema"]["required"] = json!(catalog::initial_fields(needs_name));
+    }
+}
+
 pub fn call(
     db: &Connection,
     root: &Path,
@@ -150,6 +157,10 @@ pub fn call(
     ensure!(
         !matches!(actor.kind.as_str(), "health" | "improve_fix"),
         "本回合不接受额外的协作操作"
+    );
+    ensure!(
+        actor.kind != "goal_understanding" || name == "e0_goal_understanding",
+        "本回合仅补交目标理解"
     );
     let grant = catalog::permissions(db, &actor.group)?;
     let op = catalog::catalog()
@@ -334,6 +345,11 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
         }
         "e0_goal_understanding" => {
             ensure!(!a.goal.is_empty(), "当前工作尚未关联目标");
+            if let Some(goal) = crate::control::initial_goal(db, &a.task, &a.kind, &a.member)? {
+                for key in catalog::initial_fields(goal.needs_name) {
+                    crate::db::required(args, key)?;
+                }
+            }
             let mut description = text.to_owned();
             for (key, label) in [
                 ("facts", "已知事实"),
@@ -343,6 +359,12 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
                 if let Some(value) = args[key].as_str() {
                     description.push_str(&format!("\n\n{label}\n{value}"));
                 }
+            }
+            if a.group == CORE
+                && a.role == "co"
+                && let Some(name) = args["name"].as_str()
+            {
+                crate::control::suggest_name(db, &a.goal, &a.member, name)?;
             }
             crate::control::understand(db, &a.task, &a.member, &description)?;
             Ok(json!({"id":a.goal}))

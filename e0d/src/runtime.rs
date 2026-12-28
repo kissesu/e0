@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod accounts;
 mod lifecycle;
 
 pub struct Runtime {
@@ -28,6 +29,7 @@ pub struct Runtime {
     active: Mutex<HashMap<String, Running>>,
     signal: Condvar,
     updates: Mutex<Updates>,
+    accounts: accounts::Checks,
 }
 struct Running {
     goal: String,
@@ -45,7 +47,7 @@ struct Updates {
 fn private_workspace(job: &Value) -> bool {
     matches!(field(job, "role"), "ve" | "ch")
         || job["discussion"] == true
-        || job["job_kind"] == "watch"
+        || matches!(field(job, "job_kind"), "watch" | "goal_understanding")
 }
 fn log_error(label: &str, e: &anyhow::Error) {
     eprintln!("{label}。{}", redact(&e.to_string()))
@@ -100,7 +102,9 @@ impl Runtime {
             }
             Ok(())
         })?;
+        let accounts = accounts::Checks::load(&store, study.is_none())?;
         let service = Arc::new(Self {
+            accounts,
             study,
             store,
             plan,
@@ -160,7 +164,7 @@ impl Runtime {
         let mut u = self.updates.lock().unwrap();
         u.offset += 1;
         let event = json!({"kind":"delta","seq":0,"offset":u.offset,"task_id":j["id"],"member_id":j["worker"],
-            "goal_id":j["goal_id"],"attempt_id":j["attempt_id"],"data":{"delta":redact(text)}});
+            "goal_id":j["goal_id"],"attempt_id":j["attempt_id"],"task_rev":j["rev"],"data":{"delta":redact(text)}});
         u.recent.push_back(event);
         if u.recent.len() > 1024 {
             u.recent.pop_front();
@@ -281,7 +285,7 @@ impl Runtime {
                     return Ok(None)
                 }
             }
-            let mut claim=queue::claim(db,job,self.study.is_some()||busy||matches!(field(&item,"kind"),"watch"|"health"|"improve_fix")||item["goal_state"]=="paused")?;
+            let mut claim=queue::claim(db,job,self.study.is_some()||busy||matches!(field(&item,"kind"),"watch"|"health"|"improve_fix"|"goal_understanding")||item["goal_state"]=="paused")?;
             if !field(&claim,"prior").is_empty() {
                 let Some(steps)=queue::retry::steps(db,task,job)? else {
                     queue::unknown(db, job, "早先发出的工具操作结果未知，待核对实际效果。")?;
@@ -604,22 +608,33 @@ impl Runtime {
         })
     }
 
-    fn run(&self, j: &Value, cancel: Arc<AtomicBool>) -> Result<()> {
+    fn run(self: &Arc<Self>, j: &Value, cancel: Arc<AtomicBool>) -> Result<()> {
         let task = field(j, "id");
         let member = field(j, "worker");
         let job = field(j, "job_id");
         let attempt = field(j, "attempt_id");
         let kind = field(j, "job_kind");
         let source = field(j, "source");
-        let has_media = j["group_id"] == "core"
-            && self.store.read(|db| {
-                Ok(db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM media WHERE message_id=?)",
-                    [source],
+        let (has_media, initial) = if j["group_id"] == "core" {
+            self.store.read(|db| {
+                let initial = control::initial_goal(db, task, kind, member)?;
+                let has_media = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM media WHERE message_id IN (?,?))",
+                    params![source, initial.as_ref().map(|g| &g.origin)],
                     |r| r.get::<_, bool>(0),
-                )?)
-            })?;
-        if j["group_id"] == "core" && kind == "human" && !has_media && j["discussion"] != true {
+                )?;
+                Ok((has_media, initial))
+            })?
+        } else {
+            (false, None)
+        };
+        // 直接建立的目标即使首句像提醒或偏好，也要由协调者接手并写出理解。
+        if j["group_id"] == "core"
+            && kind == "human"
+            && !has_media
+            && initial.is_none()
+            && j["discussion"] != true
+        {
             let answer = self.store.write(|db| {
                 ensure!(queue::current(db, job, attempt)?, "工作已停止");
                 let reply = follow::local(db, task, field(j, "prompt"), &self.plan)?;
@@ -682,7 +697,12 @@ impl Runtime {
                     .read(|db| ensemble::archive_for_job(db, root, job))?,
             );
         }
-        if j["discussion"] != true && !matches!(kind, "watch" | "health" | "improve_fix") {
+        if j["discussion"] != true
+            && !matches!(
+                kind,
+                "watch" | "health" | "improve_fix" | "goal_understanding"
+            )
+        {
             readable.extend(
                 self.store
                     .read(|db| ensemble::ability_paths(db, root, job))?,
@@ -692,6 +712,9 @@ impl Runtime {
             ensure!(queue::current(db,job,attempt)?,"任务已变更");
             let mut tools=ensemble::tools(db,member)?;
             if matches!(kind,"health"|"improve_fix"){tools.clear();}
+            if kind=="goal_understanding" {
+                ensemble::understanding_only(&mut tools,control::needs_name(db,field(j,"goal_id"))?);
+            }
             if j["discussion"]==true||kind=="watch"{
                 tools.retain(|op|matches!(field(op,"name"),"e0_record_search"|"e0_record_read"));
             }
@@ -719,8 +742,10 @@ impl Runtime {
                 parsed(&raw)
             }else{Value::Null};
             let mut media=vec![];
-            if matches!(kind,"human"|"delegate"|"reconsider")&&has_media{
-                for m in query(db,"SELECT id,name,size,type FROM media WHERE message_id=? ORDER BY position",[source])?{
+            if matches!(kind,"human"|"delegate"|"reconsider"|"goal_understanding")&&has_media{
+                // 接续新目标的首轮时，最初附件与最新补充都属于这次理解的依据。
+                let origin=initial.as_ref().map(|g|&g.origin);
+                for m in query(db,"SELECT id,name,size,type FROM media WHERE message_id IN (?1,?2) ORDER BY message_id=?1,position",params![source,origin])?{
                     if kind!="delegate"||materials.as_array().is_some_and(|list|list.contains(&m["id"])){media.push(m);}
                 }
             }
@@ -754,6 +779,12 @@ impl Runtime {
                     (SELECT json_extract(data,'$.reason') FROM events WHERE goal_id=goals.id AND kind IN ('goal.pause','project.pause') ORDER BY seq DESC LIMIT 1) AS last_pause_reason
                     FROM goals WHERE id=?",[field(j,"goal_id")])?;
                 prompt.push_str(&format!("\n当前目标\n{brief}"));
+                if initial.as_ref().is_some_and(|goal|!goal.submitted) && j["discussion"]!=true {
+                    prompt.push_str("\n此目标已经由人类直接建立，无需再次创建。先调用 e0_goal_understanding，分别填写 text、facts、hypotheses、questions，缺项写暂无。");
+                    if crate::control::needs_name(db,field(j,"goal_id"))? {
+                        prompt.push_str("当前名称暂取原话，请在同一次调用中用 name 拟定简洁名称。");
+                    }
+                }
             }
             if group=="core" && !matches!(field(j,"origin"),"group"|"board"){
                 let prefs=query(db,"SELECT text FROM follows WHERE kind='preference' AND state='active' AND goal_id IN ('',?)",[field(j,"goal_id")])?;
@@ -844,9 +875,18 @@ impl Runtime {
         // 原生增量可能恰在凭据中间断开，先拼出完整段落再脱敏。尾段随提交后的正式答复送达。
         let mut line = String::new();
         let mut ordinary = false;
+        let revision = self.codex_revision();
         let emit = |mut data: Value| {
             // 只在普通额度已获确认且未启用付费额度时标为订阅内。
             if provider == "codex" {
+                if matches!(field(&data, "kind"), "catalogue" | "account") {
+                    self.observe_account(&data, revision);
+                    return Ok(());
+                }
+                if data["kind"] == "limits" {
+                    self.observe_account(&data, revision);
+                    data.as_object_mut().unwrap().remove("identity");
+                }
                 if data["kind"] == "identity" {
                     ordinary = data["limits"]["ordinary"] == true
                         && data["limits"]["spend_control"] != true;
@@ -860,6 +900,12 @@ impl Runtime {
                 if data["kind"] == "usage" && ordinary && data["usage"].is_object() {
                     data["usage"]["billing"] = json!("subscription");
                 }
+            }
+            if provider == "claude"
+                && data["kind"] == "failed"
+                && matches!(field(&data, "code"), "account_changed" | "not_logged_in")
+            {
+                self.claude_login_changed();
             }
             if data["kind"] == "accepted" && !metadata.is_empty() {
                 data["metadata_ids"] = json!(metadata);

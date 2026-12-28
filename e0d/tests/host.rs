@@ -18,9 +18,13 @@ struct Host {
     root: PathBuf,
     child: Option<Child>,
     live: bool,
+    fixture: &'static str,
 }
 impl Host {
     fn new(live: bool) -> Result<Self> {
+        Self::with_fixture(live, "team.cjs")
+    }
+    fn with_fixture(live: bool, fixture: &'static str) -> Result<Self> {
         let dir = tempfile::Builder::new()
             .prefix("e0-host-")
             .tempdir_in("/tmp")?;
@@ -30,6 +34,7 @@ impl Host {
             root,
             child: None,
             live,
+            fixture,
         };
         host.start()?;
         Ok(host)
@@ -55,7 +60,7 @@ impl Host {
                         .unwrap_or_else(|_| "身份一".into()),
                 )
                 .env("ANTHROPIC_API_KEY", "测试不应继承")
-                .env("E0_FIXTURE_MODULE", fixtures.join("team.cjs"))
+                .env("E0_FIXTURE_MODULE", fixtures.join(self.fixture))
                 .env("E0_FIXTURE_LOG", self.dir.path().join("requests.jsonl"));
         } else {
             command
@@ -173,6 +178,69 @@ impl Drop for Host {
             let _ = child.wait();
         }
     }
+}
+
+#[test]
+fn direct_goal_repairs_only_the_missing_understanding_once() -> Result<()> {
+    let host = Host::with_fixture(false, "../../../desktop/tests/fixtures/workspace.cjs")?;
+    let db = host.db()?;
+    for (input, expected, attempts) in [
+        ("核对清单原件", "done", 1),
+        ("仅首轮漏交理解", "done", 2),
+        ("首轮只填理解正文", "done", 2),
+        ("始终仅发普通回复", "failed", 2),
+        ("记住：按原话建立长期材料复核", "done", 1),
+    ] {
+        let receipt = host.rpc(
+            "message.send",
+            json!({"request_id":id("q"),"text":input,"new_goal":{"name":""}}),
+        )?;
+        let task = required(&receipt, "task_id")?;
+        host.wait(task, expected)?;
+        let counts = one(&db, "SELECT name,
+            (SELECT count(*) FROM attempts WHERE task_id=?1) attempts,
+            (SELECT count(*) FROM messages WHERE task_id=?1 AND kind='answer') answers,
+            (SELECT count(*) FROM messages WHERE task_id=?1 AND kind='failure') failures,
+            (SELECT count(*) FROM revisions WHERE goal_id=g.id AND kind='understanding' AND message_id=g.origin_id) records
+            FROM goals g WHERE id=(SELECT goal_id FROM tasks WHERE id=?1)", [task])?;
+        if expected == "done" {
+            assert_eq!(
+                counts,
+                json!({"name":"材料复核","attempts":attempts,"answers":1,"failures":0,"records":1}),
+                "{input}"
+            );
+            if attempts == 2 {
+                let repair = one(
+                    &db,
+                    "SELECT a.ephemeral,j.grants FROM attempts a JOIN jobs j ON a.job_id=j.id WHERE j.task_id=? ORDER BY a.rowid DESC LIMIT 1",
+                    [task],
+                )?;
+                assert_eq!(repair["ephemeral"], 1);
+                assert_eq!(parsed(field(&repair, "grants"))["roots"], json!([]));
+                let session = || {
+                    one(
+                        &db,
+                        "SELECT session_id FROM sessions WHERE goal_id=?",
+                        [field(&receipt, "goal_id")],
+                    )
+                };
+                let previous = session()?;
+                let next = host.rpc(
+                    "message.send",
+                    json!({"request_id":id("q"),"goal_id":receipt["goal_id"],"text":"第二版"}),
+                )?;
+                host.wait(required(&next, "task_id")?, "done")?;
+                assert_eq!(session()?, previous, "补交不可覆盖原对话");
+            }
+        } else {
+            assert_eq!(
+                counts,
+                json!({"name":input,"attempts":attempts,"answers":0,"failures":1,"records":0}),
+                "{input}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -468,7 +536,15 @@ impl Host {
 #[test]
 fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     let mut host = Host::new(false)?;
-    let cat = host.rpc("models.list", json!({"provider":"claude"}))?;
+    let since = Instant::now();
+    let cat = loop {
+        let options = host.rpc("models.list", json!({"provider":"claude"}))?;
+        if options["checking"] != true {
+            break options;
+        }
+        ensure!(since.elapsed() < Duration::from_secs(5), "首次核对尚未完成");
+        thread::sleep(Duration::from_millis(20));
+    };
     assert!(cat["account"].as_str().unwrap().starts_with("已登录"));
     assert_eq!(cat["models"][1]["efforts"].as_array().unwrap().len(), 3);
     assert!(!cat.to_string().contains("identity"));
@@ -1043,5 +1119,323 @@ fn both_clients_audit_each_code_mode_step() -> Result<()> {
         );
         host.stop()?;
     }
+    Ok(())
+}
+
+#[test]
+fn cached_accounts_are_immediate_coalesced_and_refreshed_without_credentials() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let path = host.dir.path().join("requests.jsonl");
+    let control = path.with_extension("jsonl.catalog");
+    let calls = || {
+        Ok::<_, anyhow::Error>(
+            fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .filter(|s| s.contains("\"account/read\""))
+                .count(),
+        )
+    };
+    let list =
+        |h: &Host, force: bool| h.rpc("models.list", json!({"provider":"codex","force":force}));
+    let wait = |h: &Host, test: fn(&Value) -> bool| -> Result<Value> {
+        let start = Instant::now();
+        loop {
+            let item = list(h, false)?;
+            if test(&item) {
+                return Ok(item);
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(5),
+                "等待核对记录超时 {item}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let initial = wait(&host, |v| v["checked_at"].is_number())?;
+    assert_eq!(calls()?, 1);
+    assert_eq!(initial["limits"]["primary"]["usedPercent"], 4);
+    for _ in 0..8 {
+        let start = Instant::now();
+        assert_eq!(list(&host, false)?["account_tag"], initial["account_tag"]);
+        assert!(start.elapsed() < Duration::from_millis(200));
+    }
+    assert_eq!(calls()?, 1);
+    fs::write(
+        &control,
+        json!({"who":"测试用户二","plan":"team","used":19,"userMs":500}).to_string(),
+    )?;
+    let start = Instant::now();
+    for _ in 0..5 {
+        assert_eq!(list(&host, true)?["account_tag"], initial["account_tag"]);
+    }
+    let changed = wait(&host, |v| v["limits"]["primary"]["usedPercent"] == 19)?;
+    assert!(start.elapsed() < Duration::from_millis(2500));
+    assert_eq!(calls()?, 2);
+    assert_ne!(initial["account_tag"], changed["account_tag"]);
+    assert_eq!(changed["account"], "已登录 · ChatGPT team");
+    assert_eq!(changed["models"][1]["name"], "校验模型");
+    assert!(!changed.to_string().contains("测试用户二"));
+    let stored = one(
+        &host.db()?,
+        "SELECT summary FROM client_checks WHERE provider='codex'",
+        [],
+    )?;
+    assert!(!stored.to_string().contains("禁止入库"));
+    assert!(!stored.to_string().contains("测试用户二"));
+    let events = host.rpc(
+        "events.subscribe",
+        json!({"dataset":"测试","cursor":0,"offset":0}),
+    )?;
+    assert!(
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "models.updated" && e["data"]["provider"] == "codex")
+    );
+    host.select("codex", "test", "low")?;
+    assert_eq!(calls()?, 3, "保存仍需现场核对");
+    host.done("演练额度通知")?;
+    assert!(calls()? >= 4, "开工仍需现场核对");
+    let updated = wait(&host, |v| v["limits"]["primary"]["usedPercent"] == 43)?;
+    assert!(
+        updated["quota_updated_at"].as_i64().unwrap() > updated["checked_at"].as_i64().unwrap()
+    );
+    host.send("演练登录通知")?;
+    let new = wait(&host, |v| {
+        v["account"] == "已登录 · ChatGPT enterprise"
+            && v["limits"]["primary"]["usedPercent"] == 8
+            && v["models"][1]["id"] == "test"
+    })?;
+    assert_ne!(updated["account_tag"], new["account_tag"]);
+    host.stop()?;
+    host.start()?;
+    let warm = list(&host, false)?;
+    assert_eq!(warm["account_tag"], new["account_tag"]);
+    Ok(())
+}
+
+#[test]
+fn changing_account_during_a_refresh_gets_the_new_models_and_quota() -> Result<()> {
+    for (message, old_refresh) in [("并发换号", true), ("并发额度", false)] {
+        let host = Host::new(false)?;
+        let file = |key: &str| host.dir.path().join(format!("requests.jsonl.{key}"));
+        let wait = |key: &str| -> Result<()> {
+            let start = Instant::now();
+            while !file(key).exists() {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(6),
+                    "未到达并发步骤 {key}"
+                );
+                thread::sleep(Duration::from_millis(15));
+            }
+            Ok(())
+        };
+        fs::write(
+            file("catalog"),
+            json!({"who":"原身份","plan":"team","used":1}).to_string(),
+        )?;
+        host.select("codex", "test", "low")?;
+        host.send(message)?;
+        wait("ready")?;
+        let (who, used) = if old_refresh {
+            ("原身份", 1)
+        } else {
+            ("新身份", 8)
+        };
+        fs::write(
+            file("catalog"),
+            json!({"who":who,"plan":"team","used":used,"userMs":820,"gate":true}).to_string(),
+        )?;
+        let list = |force| host.rpc("models.list", json!({"provider":"codex","force":force}));
+        let prior = list(true)?;
+        wait("catalog.running")?;
+        fs::write(file("go"), "")?;
+        let start = Instant::now();
+        loop {
+            let result = list(false)?;
+            if result["account_tag"] != prior["account_tag"]
+                && result["limits"]["primary"]["usedPercent"] == 8
+                && result["models"][1]["id"] == "test"
+            {
+                assert_eq!(result["account"], prior["account"]);
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(4),
+                "{message}后模型或额度被旧核对覆盖 {result}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_late_manual_account_check_takes_priority_over_an_older_member_probe() -> Result<()> {
+    let host = Host::new(false)?;
+    let config = host.dir.path().join("requests.jsonl.catalog");
+    let write = |name: &str, used: i64, delay: i64| {
+        fs::write(
+            &config,
+            json!({
+                "who":name,"plan":"team","used":used,"userMs":delay,"gate":delay>300,
+            })
+            .to_string(),
+        )
+    };
+    write("甲", 2, 150)?;
+    host.select("codex", "test", "low")?;
+    write("甲", 3, 750)?;
+    host.send("协调者挂起")?;
+    let start = Instant::now();
+    while !host
+        .dir
+        .path()
+        .join("requests.jsonl.catalog.running")
+        .exists()
+    {
+        ensure!(start.elapsed() < Duration::from_secs(5), "成员未开始核对");
+        thread::sleep(Duration::from_millis(20));
+    }
+    write("乙", 52, 1200)?;
+    let list = |force| host.rpc("models.list", json!({"provider":"codex","force":force}));
+    let old = list(true)?;
+    let start = Instant::now();
+    loop {
+        let current = list(false)?;
+        if current["limits"]["primary"]["usedPercent"] == 52 {
+            assert_ne!(old["account_tag"], current["account_tag"]);
+            break;
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(3),
+            "较早的成员核对取消了用户主动刷新 {current}"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_login_failure_refreshes_warm_account_before_expiry() -> Result<()> {
+    for change in ["changed", "expired"] {
+        let host = Host::new(false)?;
+        host.select("claude", "claude-fixture", "low")?;
+        host.done("保留会话")?;
+        let list = || host.rpc("models.list", json!({"provider":"claude"}));
+        let original = list()?;
+        assert!(original["account_tag"].is_string());
+        fs::write(host.dir.path().join(format!("claude.jsonl.{change}")), "")?;
+        let task = host.send("不可分派给新身份")?;
+        host.wait(&task, "waiting")?;
+        let start = Instant::now();
+        loop {
+            let refreshed = list()?;
+            if refreshed["account_tag"] != original["account_tag"] {
+                assert_eq!(refreshed["logged_in"], change == "changed");
+                assert_eq!(
+                    refreshed["models"].as_array().unwrap().is_empty(),
+                    change == "expired"
+                );
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_millis(2500),
+                "身份变化后未更新"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            host.claude_requests()?
+                .iter()
+                .filter(|v| v["op"] == "dispatch")
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_account_probe_keeps_models_and_never_persists_client_errors() -> Result<()> {
+    let host = Host::new(false)?;
+    let provider = json!({"provider":"codex"});
+    let control = host.dir.path().join("requests.jsonl.catalog");
+    host.select("codex", "test", "low")?;
+    for error in ["account/rateLimits/read", "account/read"] {
+        let prior = host.rpc("models.list", provider.clone())?;
+        fs::write(&control,json!({"screen":true,"who":"新身份","plan":"隔离套餐","title":"离线机型","userMs":25,"quotaMs":30,"error":error}).to_string())?;
+        host.rpc("models.list", json!({"provider":"codex","force":true}))?;
+        let start = Instant::now();
+        let record = loop {
+            let row = host.rpc("models.list", provider.clone())?;
+            if row["checked_at"] != prior["checked_at"] {
+                break row;
+            }
+            ensure!(start.elapsed() < Duration::from_secs(4), "未完成核对");
+            thread::sleep(Duration::from_millis(25));
+        };
+        if error == "account/rateLimits/read" {
+            assert_eq!(record["logged_in"], true);
+            assert_eq!(record["models"][1]["name"], "离线机型");
+            assert_eq!(record["quota_known"], false);
+            assert!(host.select("codex", "test", "low").is_err());
+        } else {
+            assert_eq!(record["available"], false);
+        }
+        assert!(!record.to_string().contains("错误标记"));
+        let saved = one(
+            &host.db()?,
+            "SELECT summary FROM client_checks WHERE provider='codex'",
+            [],
+        )?;
+        assert!(!saved.to_string().contains("错误标记"));
+    }
+    Ok(())
+}
+
+#[test]
+fn manual_check_during_automatic_warmup_runs_one_fresh_read() -> Result<()> {
+    let mut host = Host::new(false)?;
+    host.select("codex", "test", "low")?;
+    host.stop()?;
+    let log = host.dir.path().join("requests.jsonl");
+    let control = log.with_extension("jsonl.catalog");
+    let ready = log.with_extension("jsonl.catalog.running");
+    fs::write(&log, "")?;
+    fs::write(
+        &control,
+        json!({"who":"预热身份","plan":"旧套餐","gate":true,"userMs":950,"used":10}).to_string(),
+    )?;
+    host.start()?;
+    let start = Instant::now();
+    while !ready.exists() {
+        ensure!(start.elapsed() < Duration::from_secs(5), "预热未到达");
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(
+        &control,
+        json!({"who":"新身份","plan":"新套餐","used":20}).to_string(),
+    )?;
+    for _ in 0..5 {
+        host.rpc("models.list", json!({"provider":"codex","force":true}))?;
+    }
+    loop {
+        let row = host.rpc("models.list", json!({"provider":"codex"}))?;
+        if row["account"] == "已登录 · ChatGPT 新套餐" {
+            break;
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(4),
+            "手动刷新被预热吞掉"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        fs::read_to_string(log)?.matches("\"account/read\"").count(),
+        2
+    );
     Ok(())
 }

@@ -124,13 +124,13 @@ pub struct Outcome {
 
 pub fn catalog() -> Result<Value> {
     let mut server = Server::connect(None)?;
-    catalog::catalog(&mut server)
+    catalog::catalog(&mut server, false)
 }
 
 pub(crate) fn isolated_identity(home: &Path) -> Result<Value> {
     let version = transport::version(home)?;
     let mut server = Server::connect_mode(Some(home), true)?;
-    let info = catalog::catalog(&mut server)?;
+    let info = catalog::catalog(&mut server, true)?;
     let account = &info["account"];
     Ok(
         json!({"provider":"codex","logged_in":account["logged_in"],"identity":account["identity"],
@@ -203,7 +203,8 @@ pub(crate) fn run_mode(
         }
         let mut server = Server::connect_mode(Some(&req.home), isolated)?;
         let scope = policy::Policy::new(&req, isolated)?;
-        let info = catalog::catalog(&mut server)?;
+        let info = catalog::catalog(&mut server, true)?;
+        emit(json!({"kind":"catalogue","value":crate::api::catalog_summary("codex",&info)}))?;
         code = "not_logged_in".into();
         let identity = info["account"]["identity"]
             .as_str()

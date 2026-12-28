@@ -84,7 +84,7 @@ pub fn media(db: &Connection, key: &str) -> Result<Value> {
 }
 
 pub fn send(db: &Connection, p: &Value) -> Result<Value> {
-    let goal = field(p, "goal_id");
+    let mut goal = field(p, "goal_id");
     let text = field(p, "text");
     let items = p["media"].as_array().cloned().unwrap_or_default();
     ensure!(
@@ -105,6 +105,41 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         );
     }
     let msg = id("M");
+    let created;
+    let mut needs_name = false;
+    if let Some(spec) = p.get("new_goal") {
+        ensure!(
+            goal.is_empty()
+                && task_ref.is_empty()
+                && reply.is_empty()
+                && !text.trim().is_empty()
+                && p.get("grant").is_none()
+                && p.get("references").is_none()
+                && p.get("reference").is_none()
+                && p.get("media").is_none_or(Value::is_array)
+                && matches!(field(p, "intent"), "" | "work")
+                && spec
+                    .as_object()
+                    .is_some_and(|o| o.keys().all(|k| k == "name"))
+                && spec.get("name").is_none_or(Value::is_string),
+            "请填写新目标，不要附加其他任务或授权"
+        );
+        let given = field(spec, "name").trim();
+        needs_name = given.is_empty();
+        let name = if needs_name {
+            text.trim()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(28)
+                .collect()
+        } else {
+            given.to_owned()
+        };
+        created = control::register_goal(db, &name, text, &msg, "work", "human")?;
+        goal = &created;
+    }
     let mut bytes = 0usize;
     let mut attachments = Vec::new();
     for (pos, item) in items.iter().enumerate() {
@@ -122,7 +157,11 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         )?;
         attachments.push(a)
     }
-    let intent = field(p, "intent");
+    let intent = if p.get("new_goal").is_some() {
+        "work"
+    } else {
+        field(p, "intent")
+    };
     let reference = field(p, "reference");
     let mut correcting = false;
     if !task_ref.is_empty() {
@@ -171,6 +210,9 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         json!({"message_id":msg,"sha256":sha(text),"media":attachments,
         "reference":reference,"references":references,"reply_to":reply,"task_ref":task_ref,"intent":intent,"request_id":field(p,"request_id")}),
     )?;
+    if p.get("new_goal").is_some() {
+        control::record_goal(db, goal, &task, "human", needs_name)?;
+    }
     if !reply.is_empty() && intent != "team_error" {
         let n=db.execute("UPDATE decisions SET answer=?,rev=rev+1,state='answered' WHERE message_id=? AND kind='question' AND state='pending'",params![redact(text),reply])?;
         if n > 0 {
@@ -202,5 +244,9 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
             &prompt,
         )?;
     }
-    Ok(json!({"message_id":msg,"task_id":task,"receipt":accepted,"status":"已收件"}))
+    let mut result = json!({"message_id":msg,"task_id":task,"receipt":accepted,"status":"已收件"});
+    if p.get("new_goal").is_some() {
+        result["goal_id"] = json!(goal)
+    }
+    Ok(result)
 }

@@ -1,3 +1,4 @@
+import {reader} from './appearance-preload'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { WorkspaceAPI, Navigate } from './api'
 
@@ -13,13 +14,23 @@ listen<Navigate>('workspace:navigate', to => {
   else pending = to
 })
 const api: WorkspaceAPI = {
+  ...reader('workspace'),
+  ready:()=>ipcRenderer.invoke('workspace:ready',{}),
+  editLook:patch=>ipcRenderer.invoke('workspace:editLook',patch),
+  choosePicture:()=>ipcRenderer.invoke('workspace:choosePicture',{}),
   openResearch: (to = {}) => ipcRenderer.invoke('workspace:openResearch',to),
   identify: profile => ipcRenderer.invoke('workspace:identify',profile),
-  openMonitor: (to = {}) => ipcRenderer.invoke('workspace:openMonitor',to),
+  openMonitor: (to = {}) => ipcRenderer.invoke('workspace:openMonitor',
+    Object.keys(to).length?to:{restore:localStorage.getItem('e0.drawer.page')}),
+  onDrawer: fn => listen('workspace:drawer',fn),
+  drawerFrame: frame => ipcRenderer.invoke('workspace:drawerFrame',frame),
   system: () => ipcRenderer.invoke('workspace:system',{}),
   background: action => ipcRenderer.invoke('workspace:background',{action}),
   keepCode: (action,code) => ipcRenderer.invoke('workspace:keepCode',{action,code}),
   reveal: id => ipcRenderer.invoke('workspace:reveal',{id}),
+  handoffs: p => ipcRenderer.invoke('workspace:read',{...p,kind:'handoffs'}),
+  changes: p => ipcRenderer.invoke('workspace:read',{...p,kind:'changes'}),
+  activity: p => ipcRenderer.invoke('workspace:read',{...p,kind:'activity'}),
   attempts: (task_id,goal_id) => ipcRenderer.invoke('workspace:read',{kind:'attempts',task_id,goal_id}),
   meter: () => ipcRenderer.invoke('workspace:read',{kind:'meter'}),
   read: p => ipcRenderer.invoke('workspace:read',p),
@@ -42,7 +53,7 @@ const api: WorkspaceAPI = {
   config: member_id => ipcRenderer.invoke('workspace:config',{member_id}),
   saveConfig: p => ipcRenderer.invoke('workspace:saveConfig',p),
   login: provider => ipcRenderer.invoke('workspace:login',{provider}),
-  models: provider => ipcRenderer.invoke('workspace:models',{provider}),
+  models: (provider,force=false) => ipcRenderer.invoke('workspace:models',{provider,force}),
   setModel: p => ipcRenderer.invoke('workspace:setModel',p),
   stage: p => ipcRenderer.invoke('workspace:stage',p),
   discard: id => ipcRenderer.invoke('workspace:discard',{id}),

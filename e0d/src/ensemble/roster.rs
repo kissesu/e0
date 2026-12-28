@@ -42,7 +42,7 @@ pub fn init(db: &Connection, root: &Path) -> Result<()> {
     }
     let service = crate::problems::COLLECTOR;
     if db.execute("INSERT OR IGNORE INTO groups(id,name,goal_id,kind,creator,status,mission,workspace,created_at)
-        VALUES(?,'问题收集群','','service','core','active','按固定信号去重、聚类和排序，证据足够时向 e0 自身立项',?,?)",
+        VALUES(?,'问题收集群','','service','core','active','按固定信号去重、聚类和排序，证据足够时在「改进 e0」立项',?,?)",
         params![service,root.join("work").join(service).to_string_lossy(),now()])?==1 {
         event(db,"group.created","","host",json!({"group_id":service,"kind":"service","creator":"core"}))?;
         insert(db,service,"problems-co","co","问题协调者","")?;

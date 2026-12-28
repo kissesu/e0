@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useState } from 'react'
 import type { Artifact, ArtifactEntry, Follow, View } from '../api'
-import { ActionButton, explain, Feedback, Id, locate, memberName, newest, pending, stamp, useSubmit, useWorkspace, when } from './common'
+import { ActionButton, explain, Feedback, Id, locate, memberName, newest, pending, roles, stamp, useSubmit, useWorkspace, when } from './common'
 import { Chip, Icon, type IconName } from './icons'
 import { color, Grow, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle } from './kit'
-import { Palette, type Destination } from './palette'
+import {plainLine} from './body'
+import { Palette, recentLinks, type Destination } from './palette'
 import { Story,type Step } from './story'
 import { changeName } from './activity'
 import { groupLook,roleIcon } from './canvas'
@@ -21,6 +22,7 @@ export function Notices({close}:{close:()=>void}) {
   </Sheet>
 }
 
+const recentMessages=recentLinks<{goal_id:string;message_id:string}>()
 export function Search({local,close}:{local:boolean;close:()=>void}) {
   const {view,chat,go,open,profile,refresh,report}=useWorkspace()
   const [query, setQuery] = useState('')
@@ -34,7 +36,7 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
       query: term, before: remote.messages[0].seq,
     })
     setRemote(current => current === remote && result.dataset === remote.dataset
-      ? { ...result, messages: [...result.messages, ...current.messages] } : current)
+      ? { ...result, message_count:current.message_count, messages: [...result.messages, ...current.messages] } : current)
   }
   useEffect(() => {
     setRemote(undefined)
@@ -43,34 +45,51 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
     let live = true
     const timer = window.setTimeout(() => {
       window.e0.read({ goal_id: local ? view.goal_id : undefined, query: term })
-        .then(page => { if (live) setRemote(page) })
+        .then(page => { if (live && page.dataset===view.dataset) setRemote(page) })
         .catch(err => { if (live) setError(explain(err)) })
     }, 160)
     return () => { live = false; clearTimeout(timer) }
-  }, [term, local, view.goal_id])
+  }, [term, local, view.goal_id, view.dataset])
   const rows:Destination[]=[]
   const request=useSubmit()
   const [key,reset]=useState(()=>crypto.randomUUID())
   const goalName=(id:string)=>view.goals.find(g=>g.id===id)?.name||'总对话'
   if(!local) {
-    const object=(title:string,id:string,icon:IconName,run:()=>void,hint?:string,keywords?:string,c?:string)=>
-      rows.push({section:'对象',title,id,icon,hint,keywords,c,run})
-    object('核心群','core','hub',()=>go('members'),'成员、配置、跟进')
-    for(const g of view.goals)object(g.name,g.id,g.id==='e0-self'?'e0':'frame',()=>go('goal',g.id),g.status,g.goal)
-    view.collaboration?.groups.forEach((g,i)=>{
+    const scope=(goal:string)=>({goal,groupTitle:goalName(goal)})
+    rows.push({section:'群',title:'核心群',id:'core',icon:'hub',run:()=>go('members'),hint:'常驻',keywords:'成员 配置 跟进'})
+    for(const g of view.goals)rows.push({section:'目标',title:g.name,id:g.id,goal:g.id,icon:'frame',run:()=>go('goal',g.id),
+      hint:g.status,keywords:g.goal})
+    const groups=new Map(view.collaboration?.groups.map(g=>[g.id,g]))
+    for(const g of groups.values()){
       const [icon,c]=groupLook(g)
-      object(g.name,g.id,icon,()=>go('group',g.goal_id,g.id),g.kind==='service'?'服务群':goalName(g.goal_id),g.mission,c)
-    })
-    for(const m of view.members)object(memberName(view.members,m.id),m.id,roleIcon[m.role],()=>go('member',undefined,m.id),'核心群')
-    for(const t of [...view.tasks,...(view.collaboration?.assignments??[])])object(t.title,t.id,'route',()=>go('task',t.goal_id,t.id),goalName(t.goal_id),t.progress)
-    for(const a of view.artifacts)object(a.name,a.id,'doc',()=>go('artifacts',a.goal_id,a.id),a.status,a.hash)
-    for(const d of view.decisions)object(d.title,d.id,'flag',()=>chat(locate(d)),d.status,d.text)
-    for(const f of view.follows)object(f.text,f.id,f.kind==='watch'?'eye':'clock',()=>go('follows',f.goal_id,f.id),f.status)
-    for(const p of view.approval?.pending??[])object(p.reason,p.id,'finger',()=>open('review',p.id),kinds[p.kind])
-    for(const p of view.improvement?.problems??[])object(problemName(p.code),p.id,'signal',()=>go('issue','e0-self',p.id),p.reproduce,p.code)
+      rows.push({section:'群',title:g.name,id:g.id,icon,c,run:()=>go('group',g.goal_id,g.id),
+        hint:g.status==='released'?'已释放':g.status==='paused'?'已暂停':g.kind==='service'?'服务群':g.active?'在做':'空闲',
+        released:g.status==='released',keywords:g.mission,...scope(g.goal_id)})
+    }
+    for(const m of view.members)rows.push({section:'成员',title:m.name||roles[m.role],id:m.id,icon:roleIcon[m.role],
+      run:()=>go('member',undefined,m.id),hint:m.status,keywords:'核心群 '+roles[m.role]})
+    for(const m of view.collaboration?.roster??[]){
+      const g=groups.get(m.group_id)
+      if(!g)continue
+      rows.push({section:'成员',title:m.name||roles[m.role],id:m.id,icon:roleIcon[m.role],
+        run:()=>go('group',g.goal_id,g.id),hint:g.name,keywords:roles[m.role]+' '+m.role,released:g.status==='released',...scope(g.goal_id)})
+    }
+    for(const t of [...view.tasks,...(view.collaboration?.assignments??[])])rows.push({section:'目标',kind:'task',
+      title:t.title,id:t.id,icon:'route',run:()=>go('task',t.goal_id,t.id),hint:t.status,keywords:t.progress,...scope(t.goal_id)})
+    for(const a of view.artifacts)rows.push({section:'交付',title:a.name,id:a.id,icon:'box',
+      run:()=>go('artifacts',a.goal_id,a.id),hint:a.status,keywords:a.hash,...scope(a.goal_id)})
+    for(const d of view.decisions)rows.push({section:'问题',kind:'decision',title:d.title,id:d.id,icon:'flag',
+      run:()=>chat(locate(d)),hint:d.status,keywords:d.text,...scope(d.goal_id)})
+    for(const f of view.follows)rows.push({section:'目标',kind:'follow',title:f.text,id:f.id,icon:f.kind==='watch'?'eye':'clock',
+      run:()=>go('follows',f.goal_id,f.id),hint:f.status,...scope(f.goal_id)})
+    for(const p of view.approval?.pending??[])rows.push({section:'问题',kind:'review',title:p.reason,id:p.id,
+      icon:'finger',run:()=>open('review',p.id),hint:kinds[p.kind]})
+    for(const p of view.improvement?.problems??[])rows.push({section:'问题',title:problemName(p.code),id:p.id,icon:'signal',
+      run:()=>go('issue','e0-self',p.id),hint:p.reproduce,keywords:p.code,...scope('e0-self')})
     const visit=(title:string,icon:IconName,run:()=>void,hint?:string,external=false)=>rows.push({section:'前往',title,icon,run,hint,external})
     visit('此刻','pulse',()=>go('now',''))
     visit('全部目标','frame',()=>go('goals'))
+    visit('新目标','plus',()=>open('establish'))
     visit('开始一件事','plus',()=>open('newGoal'))
     visit('个人','user',()=>go('personal'),profile.name+' · 签名密钥、后台')
     visit('规范与配置','doc',()=>open('config'),'GROUP.md · AGENT.md')
@@ -83,26 +102,28 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
     visit('交付成果','box',()=>go('artifacts'))
     visit('问题信号','signal',()=>go('signals'))
     visit('通知','inbox',()=>open('notices'))
-    visit('版本与换版','layers',()=>window.e0.openMonitor({page:'versions'}).catch(report),'观测区',true)
-    visit('协作网络','net',()=>window.e0.openMonitor({}).catch(report),'观测区',true)
-    visit('能力','hex',()=>window.e0.openMonitor({page:'abilities'}).catch(report),'观测区',true)
-    visit('消息板','board',()=>window.e0.openMonitor({page:'board'}).catch(report),'观测区',true)
+    visit('版本与换版','layers',()=>window.e0.openMonitor({page:'versions'}).catch(report),'观测区')
+    visit('协作网络','net',()=>window.e0.openMonitor({page:'network'}).catch(report),'观测区')
+    visit('能力','hex',()=>window.e0.openMonitor({page:'abilities'}).catch(report),'观测区')
+    visit('消息板','board',()=>window.e0.openMonitor({page:'board'}).catch(report),'观测区')
     visit('研究','flask',()=>window.e0.openResearch({}).catch(report),'实验与对照',true)
-    for(const v of view.collaboration?.changes??[])rows.push({section:'变更',external:true,title:changeName(v.kind),id:v.id,
-      icon:'note',keywords:v.kind,hint:[goalName(v.goal_id),v.member_id,when(v.at)].filter(Boolean).join(' · '),
+    for(const v of view.collaboration?.changes??[])rows.push({section:'对话',kind:'变更',goal:v.goal_id,groupTitle:goalName(v.goal_id),title:changeName(v.kind),id:v.id,
+      icon:'note',keywords:v.kind,hint:when(v.at),
       run:()=>window.e0.openMonitor({event_id:v.id}).catch(report)})
   }
+  const addMessage=recentMessages(rows,view.dataset,!term,chat,local?view.goal_id:undefined)
   for(const m of (remote??view).messages.toReversed()) {
     if(local&&m.goal_id!==view.goal_id)continue
     const text=[m.text,...m.media?.map(f=>f.name)??[],...m.references?.length?m.references:[m.reference],...m.receipts??[]].filter(Boolean).join(' · ')
-    rows.push({section:'对话',title:text||m.id,id:m.id,icon:'chat',hint:goalName(m.goal_id)+' · '+
-      (m.author==='human'?profile.name:m.author==='host'?'e0':memberName(view.members,m.member_id)||'核心群'),
-      run:()=>chat({goal_id:m.goal_id,message_id:m.id})})
+    addMessage({section:'对话',title:plainLine(m.text)||m.media?.[0]?.name||'对话记录',id:m.id,icon:'chat',
+      keywords:text,goal:m.goal_id,groupTitle:goalName(m.goal_id),hint:stamp(m.created_at)},
+      {goal_id:m.goal_id,message_id:m.id})
   }
-  return <Palette rows={rows} query={query} search={s=>{setQuery(s);reset(crypto.randomUUID());request.setError('')}} close={close}
-    placeholder={local?'搜索对话':'搜索或前往'} error={error||request.error} more={remote?.has_more&&
-      <ActionButton className="more2" action={earlier}>查看更早的消息</ActionButton>}
-    empty={term&&!remote?<div className="hint">正在查找对话</div>:<div className="hint">没有匹配的记录
+  const remaining=(remote?.message_count??0)-new Set(remote?.messages.map(m=>m.id)).size
+  return <Palette dataset={view.dataset} local={local} rows={rows} query={query} search={s=>{setQuery(s);reset(crypto.randomUUID());request.setError('')}} close={close}
+    placeholder={local?'搜索对话':'搜索或前往'} error={error||request.error}
+    pages={{对话:{remaining,next:remote?.has_more?[{label:'查看更早的消息',disabled:request.busy,load:()=>void request.run(earlier)}]:[]}}}
+    empty={local&&!term?<div className="hint">尚无最近打开的消息</div>:term&&!remote?<div className="hint">正在查找对话</div>:<div className="hint">没有匹配的记录
       {term&&<button className="btn" disabled={request.busy} onClick={()=>request.run(async()=>{
         const goal_id=local?view.goal_id:''
         const sent=await window.e0.send({request_id:key,goal_id,text:query,media:[]})

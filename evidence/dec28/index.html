@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>e0 · 12 月 28 日桌面验收</title>
+<link rel="stylesheet" href="report.css">
+<script defer src="measurements.js"></script>
+<script defer src="report.js"></script>
+</head>
+<body>
+<header>
+  <div class="identity">
+    <svg width="34" height="34" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="3.4" aria-hidden="true">
+      <path d="m30 12-12-7L5 13v10l13 8 12-7M23 16l-5-3-6 4v3l6 4 12-7" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <strong>e0</strong><span>桌面验收</span>
+  </div>
+  <div class="filters">
+    <div role="group" aria-label="隔离库" id="dataset">
+      <button data-lib="history">历史库</button><button data-lib="empty">空库</button>
+    </div>
+    <div role="group" aria-label="窗口尺寸" id="viewport">
+      <button data-width="1280">1280 × 800</button>
+      <button data-width="1600">1600 × 1000</button>
+      <button data-width="1920">1920 × 1080</button>
+    </div>
+  </div>
+</header>
+<div class="layout">
+  <aside>
+    <div class="date">2026 年 12 月 28 日</div>
+    <nav id="issues" aria-label="反馈条目"></nav>
+    <div class="refs"><a href="../../e0-design/修复方案-12-28.md">修复方案</a><a href="../../acceptance.md">验收记录</a></div>
+  </aside>
+  <main>
+    <div class="meta"><span id="number"></span><span id="range"></span></div>
+    <h1 id="title"></h1>
+    <p id="result"></p>
+    <div class="counts" id="metrics"></div>
+    <div id="choices" aria-label="验收场景"></div>
+    <div id="pair" class="pair"></div>
+    <section id="special"></section>
+    <div class="note">
+      <h2>验证方法</h2>
+      <p id="method"></p>
+      <p id="basis"></p>
+      <p>图像来自真实 Electron 窗口。点击图片可放大，使用左右方向键切换改前和改后，按 Esc 返回。对照版取自 <code>63e18f7</code>，新版使用同一组隔离样本。客户端由离线程序提供固定回复，未向模型发送请求。</p>
+    </div>
+    <div class="bottom"><button id="prev">上一项</button><a href="checks.json" id="evidence">逐项测量数据</a><button id="next">下一项</button></div>
+  </main>
+</div>
+<dialog id="viewer">
+  <div class="controls">
+    <button id="switch">切换对照</button>
+    <strong id="caption"></strong>
+    <button id="scale">原始尺寸</button>
+    <button id="close">关闭</button>
+  </div>
+  <div class="preview"><img id="image" alt=""></div>
+</dialog>
+</body>
+</html>

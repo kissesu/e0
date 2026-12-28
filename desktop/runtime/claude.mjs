@@ -144,7 +144,7 @@ async function main(req){
     })
   }
   // 不在初始化阶段传入消息。等结果后才结束输入流，保留中断和 MCP 的反向通道。
-  let compacting=!!(req.session&&req.compact),boundary=false,included=false,extra=false
+  let compacting=!!(req.session&&req.compact),boundary=false,included=false,extra=false,actualModel
   const compacted=Promise.withResolvers()
   async function* input(){
     if(!await gate.promise||stopped)return
@@ -184,6 +184,7 @@ async function main(req){
     if(msg.type==='system'&&msg.subtype==='init'){
       check(msg.session_id===session&&msg.cwd===ctx.cwd&&msg.permissionMode==='default','运行目录或权限与本次授权不符','sandbox')
       checkModel(selected,msg,req.effort)
+      actualModel=msg.model===selected.id?selected.resolved_model??msg.model:msg.model
       if(!accepted&&!stopped){
         accepted=true
         phase='turn_unknown'
@@ -218,8 +219,13 @@ async function main(req){
       const usage=usageOf(msg)
       if(usage&&responses.size)usage.modelResponses=responses.size
       responses.clear()
-      if(usage&&included&&!extra)usage.billing='subscription'
-      if(usage)frame('usage',{usage})
+      if(usage){
+        usage.model=actualModel
+        // 回执覆盖多次请求时，混合或没有额度证据都无法按金额拆分。
+        if(included!==extra)usage.billing=included?'subscription':'extra'
+        frame('usage',{usage})
+      }
+      included=extra=false
       if(stopped)throw stopped
       check(accepted&&msg.session_id===session,'未收到所派发回合的受理回执',phase)
       check(msg.subtype==='success'&&!msg.is_error&&typeof msg.result==='string','Claude 未确认本次回合成功','native_error')

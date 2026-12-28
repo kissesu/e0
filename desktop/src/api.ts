@@ -1,3 +1,4 @@
+import type {AppearanceReader} from './appearance-api'
 import type { ResearchNavigate } from './research-api'
 import type { MonitorNavigate } from './monitor-api'
 
@@ -20,6 +21,7 @@ export interface Goal {
   goal_rev: number
   grant: Grant
   origin?: string
+  origin_conversation_id?:string
   origin_id?: string
   origin_at?: number
   origin_media?: string
@@ -100,6 +102,7 @@ export interface Media {
 }
 
 export interface Message {
+  kind?:string
   intent?: 'team_error'
   overturned_by?: string
   correction_event?: string
@@ -235,9 +238,14 @@ export interface ModelChoice {
 }
 
 export interface Catalogue {
+  checking?:boolean
+  checked_at?:number
+  limits?:Partial<Record<'primary'|'secondary',{usedPercent:number;resetsAt?:number;windowDurationMins?:number}>>|null
   logged_in?: boolean
   account_tag?: string
   quota_known?: boolean
+  quota_failed?: boolean
+  missing?: boolean
   provider: Provider
   account: string
   available?: boolean
@@ -298,9 +306,11 @@ export interface View {
   revisions: Revision[]
   members: Member[]
   handoffs: Handoff[]
+  handoff_count?:number
   tasks: Task[]
   messages: Message[]
   has_more: boolean
+  message_count?:number|null
   decisions: Decision[]
   artifacts: Artifact[]
   notices: Notice[]
@@ -313,15 +323,18 @@ export interface View {
 }
 
 export interface Event {
+  attempt_id?: string
+  task_rev?: number
   seq: number
   kind: string
   task_id?: string
   member_id?: string
   goal_id?: string
-  data: { from_group?:string; to_group?:string; code?: string; text?: string; delta?: string; status?: string; message_id?: string }
+  data: { provider?:Provider; from_group?:string; to_group?:string; code?: string; text?: string; delta?: string; status?: string; message_id?: string }
 }
 
 export interface Send {
+  new_goal?: { name: string }
   request_id: string
   text: string
   media: string[]
@@ -336,7 +349,7 @@ export interface Send {
 export type Control = { request_id: string; id: string; rev?: number } & (
   | { action: 'pause' | 'terminate'; reason?: string }
   | { action: 'resume' | 'withdraw' | 'stop' }
-  | { action: 'goal'; text: string }
+  | { action: 'goal' | 'rename'; text: string }
   | { action: 'grant'; grant: Grant }
   | { action: 'approve' | 'reject'; goal?: string; grant?: Grant }
   | { action: 'follow.pause' | 'follow.resume' | 'follow.revoke' }
@@ -357,7 +370,36 @@ export interface Navigate {
   references?: string[]
 }
 
-export interface WorkspaceAPI {
+export interface ChangeQuery {
+  goal_id?:string;group_id?:string;member_id?:string;task_id?:string;human?:boolean
+  count_only?:boolean;before?:number;category?:string;query?:string;matching_kinds?:string[]
+}
+export interface ChangePage {rows:Collaboration['changes'];before?:number;total:number}
+export interface ActivityQuery {
+  goal_id:string
+  group_id?:string
+  task_id?:string
+  pair?:[string,string]
+  before?:{at:number;position?:number;id:string}
+}
+export interface ActivityEntry {
+  id:string; at:number; sender:string; recipient:string; task_id:string; kind:string; text:string; source?:string; target?:string
+}
+export interface ActivityPage {
+  entries:ActivityEntry[]
+  before?:{at:number;position?:number;id:string}|null
+}
+export type DrawerCommand = { kind:'hide'|'show' } |
+  {kind:'page';page:string} | {kind:'discuss';image:string;destination:Navigate & {labels?:Record<string,string>}}
+export interface WorkspaceAPI extends AppearanceReader {
+  ready:()=>Promise<void>
+  handoffs:(p:{before?:number;query?:string;member_id?:string;goal_id?:string})=>Promise<{rows:Handoff[];before?:number;total:number}>
+  changes:(p:ChangeQuery)=>Promise<ChangePage>
+  editLook:(patch:import('./appearance-api').EditLook)=>Promise<void>
+  choosePicture:()=>Promise<void>
+  drawerFrame(frame:{visible:false}|{visible:true;y:number;height:number}):Promise<void>
+  onDrawer(listener:(command:DrawerCommand)=>void):()=>void
+  activity(input:ActivityQuery):Promise<ActivityPage>
   attempts(task_id:string,goal_id:string):Promise<Attempt[]>
   meter(): Promise<Meter>
   system(): Promise<DesktopStatus>
@@ -377,7 +419,7 @@ export interface WorkspaceAPI {
   media(id: string): Promise<Attachment>
   analysis(id:string,receipt:string):Promise<string>
   download(id: string): Promise<void>
-  send(params: Send): Promise<{ message_id: string; task_id: string }>
+  send(params: Send): Promise<{ message_id: string; task_id: string; goal_id?: string }>
   control(params: Control): Promise<unknown>
   approval(id:string): Promise<Approval>
   confirm(p:{action:'enroll'|'rotate'|'recover'|'approve';id?:string;digest?:string;recovery_code?:string}):Promise<KeyResult>
@@ -386,7 +428,7 @@ export interface WorkspaceAPI {
   openConfig(member_id: string): Promise<void>
   config(member_id: string): Promise<Config>
   saveConfig(params: Pick<Config, 'member_id' | 'text' | 'rev' | 'draft_id'>): Promise<Config>
-  models(provider: Provider): Promise<Catalogue>
+  models(provider: Provider, force?:boolean): Promise<Catalogue>
   login(provider: Provider): Promise<Catalogue>
   setModel(params: ModelChoice): Promise<unknown>
   chooseDirectory(): Promise<string | null>
@@ -405,15 +447,25 @@ export interface DesktopStatus {
   previousBuild?:string; candidateBuild?:string; reverting?:boolean; phase?:string
 }
 
+export interface Spend {
+  usd: number | null
+  subscription?: boolean
+  subscription_usd?: number | null
+  extra_usd?: number | null
+  unassigned_usd?: number | null
+  missing_models?: string[]
+  missing_usage?: boolean
+}
 export interface Meter {
   as_of: number
   lifetime: number | null
-  yesterday?: { usd:number|null; subscription:boolean } | null
+  lifetime_spend?: Spend
+  yesterday?: Spend | null
   subscription_only?:boolean
   minutes: number[]
-  hours: { at: number; provider: Provider; model: string; requests: number; tokens: number | null
-    member_id:string; group_id:string; output:number|null; subscription?:boolean; rates?:[number,number,number]|null
-    cached: number | null; input: number | null; usd: number | null }[]
+  hours: (Spend & { at: number; provider: Provider; model: string; selected_model?: string; requests: number; tokens: number | null
+    member_id:string; group_id:string; output:number|null; rates?:[number,number,number]|null
+    cached: number | null; input: number | null })[]
   limits: { at: number; provider: Provider; account: string; duration?: number; reset: number; used: number; name: string }[]
 }
 
@@ -430,18 +482,29 @@ export interface Attempt {
 }
 
 export interface WorkGroup {
+  delivered_at?:number; retained_at?:number; cleanup_at?:number; verified_at?:number; released_at?:number; release_reason?:string
   id: string; name: string; kind: 'work' | 'service'; goal_id: string; mission: string; exit_when: string
   workspace?: string; creator: string; status: 'active' | 'paused' | 'released'; temporary: number; created_at: number
   total: number; done: number; active: number; waiting: number
 }
 
+export interface MemberActivity {
+  member_id:string; group_id:string; goal_id:string; action:string; since:number; state:'working'|'waiting'
+}
+export interface GroupLink {
+  last_target?:string; last_seq?:number
+  source:string; target:string; count:number; latest:string; at:number; busy:boolean; blocked:boolean
+}
+
 export interface Collaboration {
+  now?: MemberActivity[]
+  links?: GroupLink[]
   groups: WorkGroup[]
   assignments: Task[]
   roster: (Member & { group_id: string })[]
   sessions: { member_id: string; goal_id: string; provider: Provider; compact: number; updated_at: number
     short_id?: string; tokens?: number; capacity?: number }[]
-  runs: { member_id: string; goal_id: string; provider: Provider; model: string | null; effort: string | null; created_at: number
+  runs: { member_id: string; goal_id: string; provider: Provider; account_tag?: string; model: string | null; effort: string | null; created_at: number
     state: string; ended_at?: number; task_id: string; title: string; progress: string; ephemeral: number
     requested_provider: string; requested_model: string; requested_effort: string }[]
   health: { message_id: string; goal_id: string; at: number; response_ms?: number; review: string

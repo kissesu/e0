@@ -37,8 +37,12 @@ fn samples(store: &Store) -> Result<()> {
                 let mut usage=json!({"delta":{"inputTokens":input,"outputTokens":180*n,
                     "cachedInputTokens":cached,"totalTokens":total}});
                 if provider=="claude"{
-                    usage["estimatedCostUSD"]=json!(if day==45 {1.25} else {0.02*n as f64});
+                    usage["estimatedCostUSD"]=json!(0.02*n as f64);
                     usage["delta"]["inputTokens"]=json!(input-cached);
+                    if day==45 {
+                        // 每百万普通输入 5 美元，上期唯一一笔折算为 1.25 美元。
+                        usage["delta"]=json!({"inputTokens":250000,"cachedInputTokens":0,"outputTokens":0,"totalTokens":250000});
+                    }
                 }
                 if index==3 {usage["billing"]=json!("subscription");}
                 let data=json!({"attempt_id":key,"usage":usage});

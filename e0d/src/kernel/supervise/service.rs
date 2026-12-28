@@ -85,6 +85,7 @@ impl Gate {
         self.runtime
             .set(rt.clone())
             .map_err(|_| anyhow::anyhow!("正在运行的服务不能再次启动"))?;
+        rt.warm_models();
         *worker = Some(thread::spawn(move || rt.drive()));
         Ok(json!({"ready":true,"instance":self.instance}))
     }

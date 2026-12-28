@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { Catalogue, Provider } from '../api'
-import { accountLabel, ActionButton, Confirm, Feedback, useSubmit, useWorkspace, type Profile } from './common'
+import { accountLabel,accountSummary, ActionButton, Confirm, Feedback, useSubmit, useWorkspace, type Profile } from './common'
 import { Icon } from './icons'
 import { color, Grow, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
+import { Details } from './cards'
+import {AppearanceCard} from './appearance'
 import { PendingChanges } from './approvals'
 import { ClientTile, clientApp, clientName } from './marks'
 import { Changes } from './activity'
@@ -80,26 +82,28 @@ function Account({id,info,mode}:{id:Provider;info?:Catalogue;mode:'start'|'compa
   const {view,open,login,signingIn}=useWorkspace()
   const logged=info?.logged_in??info?.account.startsWith('已登录')
   const ready=!!(info?.available&&logged&&info.models.length)
-  const observed=view.collaboration?.runs.some(r=>r.provider===id&&['answered','delivered'].includes(r.state))
-  const summary=accountLabel(info?.account)+(info?.account_tag?' · '+info.account_tag:'')
+  const observed=!!info?.account_tag&&view.collaboration?.runs.some(r=>r.provider===id&&r.account_tag===info.account_tag
+    &&['answered','delivered'].includes(r.state))
+  const summary=accountSummary(info,true)
   const status=<span className={'chip '+(ready?'ok':'wait')} title={ready&&!observed?'首次完成任务后会更新为已成功运行':undefined}>
-    {!info?'核对中':ready?observed?'已成功运行':'已连接':!info.available?'未找到客户端':logged?'没有可用模型':'待登录'}</span>
+    {!info?'核对中':ready?observed?'已成功运行':'已连接':!info.available?info.missing?'未找到客户端':'核对失败':logged?'没有可用模型':'待登录'}</span>
   const client=clientApp(id)
   const recovery=info&&!logged&&(info.available?<div className="acts">
     <button className="btn sm" disabled={!!signingIn} onClick={()=>login(id)}>
       {signingIn===id?'请在浏览器完成登录':'登录 '+clientName(id)}</button></div>:
-    <p className="hint">没有在本机找到 {client}。从官方渠道安装并登录后，点「重新核对」。</p>)
+    <p className="hint">{info.missing?'没有在本机找到 '+client+'。从官方渠道安装并登录后，点「重新核对」。':
+      '暂时无法读取 '+client+' 的账号信息，请重新核对。'}</p>)
   const signals=[logged,!!info?.models.length,info?.quota_known,observed]
   const labels=['登录','模型','额度','运行']
   const checks=<div className="p4">{labels.map((s,i)=><div className={signals[i]?'':'off'} key={s}
     title={signals[i]?['已登录','已读取模型列表','客户端已上报可用额度','已有成功完成的任务'][i]:
-      ['还没有登录','还没有读到模型列表','客户端没有上报额度','首次完成任务后自动更新'][i]}>
+      ['还没有登录','还没有读到模型列表',info?.quota_failed?'暂时无法核对额度':'客户端没有上报额度','首次完成任务后自动更新'][i]}>
     <Icon name={signals[i]?'check':'minus'} size={12} weight={2.4}/><span>{s}</span></div>)}</div>
   if(mode==='start')return <div className="pv2"><div className="ph2"><ClientTile id={id}/>
     <div className="t"><b>{clientName(id)}</b><small>{client} · {summary}</small></div>
     {status}</div>{checks}{recovery}</div>
   return <><Row label={mode==='compact'?clientName(id)+' · '+accountLabel(info?.account):clientName(id)}
-    sub={mode==='compact'?client+(info?.models.length?' · '+info.models.filter(m=>m.id).length+' 个模型':''):summary}
+    sub={mode==='compact'?summary.replace(accountLabel(info?.account),client):summary}
     lead={<ClientTile id={id} size="sm"/>} badge={status} wrap={mode==='details'}
     onClick={()=>open('model',id)}/>{mode==='details'&&<>{checks}{recovery}</>}</>
 }
@@ -110,12 +114,11 @@ export function Accounts({mode='compact'}:{mode?:'compact'|'details'|'start'}) {
   return mode==='start'?<div className="prov">{rows}</div>:<>{rows}</>
 }
 export function AccountSheet({prev,next}:{prev:()=>void;next:()=>void}) {
-  const {view,accounts,connect}=useWorkspace()
+  const {connect}=useWorkspace()
   return <Sheet title="接入模型" size="mid" lock close={prev}>
     <SheetBrand step={2}/><h1>接入模型</h1><p className="lead">e0 使用本机已安装并登录的官方客户端，分别核对登录状态、模型列表、可用额度和运行结果。</p>
     <Accounts mode="start"/>
-    {providers.some(id=>accounts[id]&&!accounts[id]?.available)&&<div className="acts">
-      <button className="ghost" onClick={()=>connect(true)}>重新核对</button></div>}
+    <div className="acts"><button className="ghost" onClick={()=>connect(true)}>重新核对</button></div>
     <div className="kv" style={{margin:"-4px 0 18px"}}><span>计费</span><b>订阅 · 超出后按账号后台设置</b></div>
     <div className="sact"><button className="secondary" onClick={prev}>上一步</button><span className="sp"/>
       <button className="primary" onClick={next}>继续</button></div>
@@ -137,6 +140,7 @@ export function Personal() {
     <Changes type="human"/>
     <Section title="称呼与头像"><div className="row"><Face profile={profile} size="sm"/><Grow label={profile.name}
       sub={profile.image?'本机图片':'首字头像'}/><button className="ghost vis" onClick={()=>open('profile')}>修改</button></div></Section>
+    <AppearanceCard/>
     <Section title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
       <Accounts mode="details"/><div className="kv" style={{margin:"12px 0 18px"}}><span>计费</span><b>订阅 · 超出后按账号后台设置</b>
         <span>切换</span><span>不自动换供应商、账号或 API Key</span></div></Section>
@@ -161,18 +165,17 @@ export function Personal() {
       </Fragment>:<button className="btn solid" onClick={()=>open('enroll')}>登记签名密钥</button>}</div>
     </Section>
     <Section title="本机">
-      <Row label="本机后台" icon="power" c={color.teal} sub={'e0 '+(view.version?.current||desktop?.build.slice(0,16)||'本机服务')} badge={<span className={'chip '+(running?'ok':'wait')}>
+      <Row label="本机后台" icon="power" c={color.teal} sub="e0 本机服务"  badge={<span className={'chip '+(running?'ok':'wait')}>
         {desktop?stateNames[desktop.status]:'核对中'}</span>}/>
       <div className="kv"><span>数据目录</span><span className="mono">{desktop?.directory||'未知'}</span>
-        <span>访问</span><span>仅当前 Mac 用户</span><span>构建</span>
-        <span className="mono" title={desktop?.build}>{desktop?.build.slice(0,16)||'未知'}</span></div>
+        <span>访问</span><span>仅当前 Mac 用户</span></div>
+      <Details values={{构建:desktop?.build??view.version?.current??'未知'}}/>
       <div className="acts">{running?<Confirm className="ghost danger" question="停止后台？" accept="停止后台"
         detail="团队停止领取新工作，在途动作处理完后保存可恢复位置。关闭窗口不需要停止后台。"
         action={async()=>{await window.e0.background('stop');system()}}>停止后台</Confirm>:
         (desktop?.status==='stopped'||desktop?.status==='disconnected')&&
         <ActionButton className="ghost" action={async()=>{await window.e0.background('start');system()}}>启动后台</ActionButton>}
-        <button className="ghost" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>版本与换版</button>
-        <button className="ghost" onClick={()=>open('spec')}>设计规范</button></div>
+        <button className="ghost" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>版本与换版</button></div>
     </Section>
   </>
 }

@@ -97,6 +97,53 @@ fn source_needs_signature_then_two_groups_verify_an_immutable_commit() -> Result
     let fixed = finish_repair(store)?;
     assert_eq!(fixed["stage"], "checking");
     assert_ne!(fixed["fix_group"], fixed["check_group"]);
+    store.write(|db| {
+        let goal = || one(db, "SELECT name FROM goals WHERE id='e0-self'", []);
+        let name = |key: &str| {
+            one(
+                db,
+                "SELECT name FROM groups WHERE id=?",
+                [field(&fixed, key)],
+            )
+        };
+        assert_eq!(goal()?["name"], "改进 e0");
+        assert_eq!(name("fix_group")?["name"], "修复：跟进功能回归");
+        assert_eq!(name("check_group")?["name"], "复跑：跟进功能回归");
+        let rerun = || {
+            one(
+                db,
+                "SELECT title FROM tasks WHERE id=?",
+                [field(&fixed, "check_task")],
+            )
+        };
+        assert_eq!(rerun()?["title"], "独立复跑：跟进功能回归");
+        db.execute(
+            "UPDATE tasks SET title='独立复跑 ' || ? WHERE id=?",
+            params![field(&fixed, "issue"), field(&fixed, "check_task")],
+        )?;
+        // 旧库只升级自动生成的展示名，既有事件原封不动。
+        db.execute("UPDATE goals SET name='原预设' WHERE id='e0-self'", [])?;
+        db.execute(
+            "UPDATE groups SET name='修复 · ' || ? WHERE id=?",
+            params![field(&fixed, "issue"), field(&fixed, "fix_group")],
+        )?;
+        db.execute(
+            "UPDATE groups SET name='独立验证 · ' || ? WHERE id=?",
+            params![field(&fixed, "issue"), field(&fixed, "check_group")],
+        )?;
+        let before = query(db, "SELECT data FROM events ORDER BY seq", [])?;
+        crate::problems::ensure_self_goal(db)?;
+        crate::problems::ensure_self_goal(db)?;
+        assert_eq!(rerun()?["title"], "独立复跑：跟进功能回归");
+        assert_eq!(goal()?["name"], "改进 e0");
+        assert_eq!(name("fix_group")?["name"], "修复：跟进功能回归");
+        assert_eq!(name("check_group")?["name"], "复跑：跟进功能回归");
+        assert_eq!(
+            before,
+            query(db, "SELECT data FROM events ORDER BY seq", [])?
+        );
+        Ok(())
+    })?;
     store.read(|db|{
         assert_eq!(single(db,"SELECT count(*) FROM groups WHERE goal_id='e0-self' AND temporary=1 AND kind='work'")?,2);
         assert_eq!(single(db,"SELECT count(*) FROM improvement_checks")?,0);

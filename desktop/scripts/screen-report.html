@@ -87,7 +87,7 @@ main footer{color:var(--faint);margin-top:15px;font-size:12px;line-height:1.8}
     <input id="filter" type="search" placeholder="查找编号或页面" aria-label="查找编号或页面">
   </div>
   <nav id="nav" aria-label="画面清单"></nav>
-  <footer>左右键切换画面，按 / 搜索<br>绿色圆点表示 macOS 系统窗口</footer>
+  <footer>左右键切换画面，按 / 搜索<br>绿色圆点表示仅有设计参照</footer>
 </aside>
 <main>
   <header class="bar">
@@ -202,9 +202,12 @@ function setMode(){
 }
 function showCheck(id){
   const run=presence?.runs[id]
+  const designOnly=id==='D1'
+  $('absent').querySelector('b').textContent=designOnly?'设计参照':'系统验证记录'
+  $('result').lastElementChild.hidden=designOnly
   $('proofFile').hidden=!run
   $('checkDate').textContent=run?run.startedAt.slice(0,10)+' · UTC':''
-  $('method').textContent=run?run.method+' · 验证通过':'本轮没有真机验证记录'
+  $('method').textContent=run?run.method+' · 验证通过':designOnly?'设计规范仅保留在设计稿':'本轮没有真机验证记录'
   $('checkSource').textContent=!run?'':id==='W10'
     ?'本人在配有 Touch ID 的 Mac 上选择了登录密码。未实测无指纹传感器时的自动切换。'
     :'本人确认三次均使用指纹。后台逐次验签并记录密钥代次。'
@@ -231,7 +234,7 @@ function showSource(){
     $('over').removeAttribute('src')
     $('appFile').removeAttribute('href')
   }
-  $('source').textContent=picked?(choice?'补充画面':'主画面')+' · '+picked.sha256.slice(0,12):'macOS 系统窗口 · 未截图'
+  $('source').textContent=picked?(choice?'补充画面':'主画面')+' · '+picked.sha256.slice(0,12):s.id==='D1'?'仅有设计参照':'macOS 系统窗口 · 未截图'
   $('metrics').hidden=!!choice||!s.frames.length
   setMode()
 }
@@ -273,7 +276,7 @@ function step(direction){
   const dest=screens[index()+direction]
   if(dest)location.hash=dest.id
 }
-$('stats').append(text('b',screens.length),' 设计稿 · ',text('b',available),' 实屏 · ',text('b',screens.length-available),' 系统窗口')
+$('stats').append(text('b',screens.length),' 设计稿 · ',text('b',available),' 实屏 · ',text('b',screens.length-available),' 仅设计参照')
 $('size').textContent=width+' × '+height
 $('filter').oninput=()=>menu()
 $('filter').onkeydown=e=>{

@@ -76,40 +76,138 @@ pub fn create_goal(
         "需要人类发起的工作"
     );
     ensure!(field(&source, "goal_id").is_empty(), "该工作已有目标");
+    let start = field(&source, "source");
+    let key = register_goal(db, name, goal, start, field(&source, "intent"), "")?;
+    db.execute("UPDATE tasks SET goal_id=?,goal_rev=1 WHERE snapshot=(SELECT snapshot FROM tasks WHERE id=?) AND goal_id=''",params![key,task])?;
+    record_goal(db, &key, task, member, false)?;
+    Ok(key)
+}
+
+// 人类直接建立与协调者从总对话提炼目标，共用原始意图、默认授权与初始版本。
+pub(super) fn register_goal(
+    db: &Connection,
+    name: &str,
+    goal: &str,
+    start: &str,
+    intent: &str,
+    author: &str,
+) -> Result<String> {
     ensure!(
         !goal.trim().is_empty() && !name.trim().is_empty(),
         "目标名称与目标不能为空"
     );
     let key = id("GOAL");
-    let at = now();
     let grant = grants(db, "")?.to_string();
-    let start = field(&source, "source");
     db.execute(
         "INSERT INTO goals(id,name,goal,grant_json,origin_id,intent,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?)",
-        params![
-            key,
-            name,
-            goal,
-            grant,
-            start,
-            field(&source, "intent"),
-            at,
-            at
-        ],
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+        params![key, name, goal, grant, start, intent, now()],
     )?;
-    db.execute("UPDATE tasks SET goal_id=?,goal_rev=1 WHERE snapshot=(SELECT snapshot FROM tasks WHERE id=?) AND goal_id=''",params![key,task])?;
-    revision(db, &key, "goal", 1, goal, start, "")?;
-    revision(db, &key, "grant", 1, &grant, start, "")?;
+    revision(db, &key, "goal", 1, goal, start, author)?;
+    revision(db, &key, "grant", 1, &grant, start, author)?;
+    Ok(key)
+}
+
+pub(super) fn record_goal(
+    db: &Connection,
+    key: &str,
+    task: &str,
+    member: &str,
+    needs_name: bool,
+) -> Result<()> {
+    let g = one(
+        db,
+        "SELECT name,origin_id,grant_json,coordinator FROM goals WHERE id=?",
+        [key],
+    )?;
     event(
         db,
         "goal.created",
         task,
         member,
-        json!({"goal_id":key,"name":name,"goal_rev":1,"origin_id":start,"grant":parsed(&grant)}),
+        json!({"goal_id":key,"name":g["name"],"goal_rev":1,"origin_id":g["origin_id"],
+        "coordinator":g["coordinator"],"grant":parsed(field(&g,"grant_json")),"needs_name":needs_name}),
     )?;
-    Ok(key)
+    Ok(())
 }
+
+pub(crate) struct InitialGoal {
+    pub origin: String,
+    pub submitted: bool,
+    pub needs_name: bool,
+}
+
+// 一起处理会替换任务的当前来源。创建回执保留原任务与首条消息的关系，只有这次派发需要首交。
+pub(crate) fn initial_goal(
+    db: &Connection,
+    task: &str,
+    kind: &str,
+    member: &str,
+) -> Result<Option<InitialGoal>> {
+    if !matches!(kind, "human" | "reconsider" | "goal_understanding") {
+        return Ok(None);
+    }
+    let initial = db
+        .query_row(
+            "SELECT g.id,g.origin_id,EXISTS(SELECT 1 FROM events u WHERE u.goal_id=g.id AND u.task_id=t.id
+            AND u.kind='goal.understood' AND u.member_id=?2 AND json_extract(u.data,'$.goal_rev')=1)
+         FROM tasks t JOIN goals g ON t.goal_id=g.id
+         WHERE t.id=?1 AND t.group_id='core' AND t.goal_rev=1 AND g.goal_rev=1
+           AND EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.goal_id=g.id
+                AND e.kind='goal.created' AND e.member_id='human' AND json_extract(e.data,'$.origin_id')=g.origin_id)",
+            params![task, member],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+        )
+        .optional()?;
+    let Some((goal, origin, submitted)) = initial else {
+        return Ok(None);
+    };
+    if submitted && kind == "reconsider" {
+        return Ok(None);
+    }
+    Ok(Some(InitialGoal {
+        origin,
+        submitted,
+        needs_name: needs_name(db, &goal)?,
+    }))
+}
+
+// 仅未命名的人类新目标由分管协调者拟名一次。人类后来改过的名称永不被迟到的理解覆盖。
+pub(crate) fn needs_name(db: &Connection, goal: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE goal_id=?1 AND kind='goal.created'
+        AND member_id='human' AND json_extract(data,'$.needs_name')=1)
+        AND NOT EXISTS(SELECT 1 FROM events WHERE goal_id=?1 AND kind='goal.rename')",
+        [goal],
+        |r| r.get(0),
+    )?)
+}
+pub(crate) fn suggest_name(db: &Connection, goal: &str, member: &str, name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() || !needs_name(db, goal)? {
+        return Ok(());
+    }
+    ensure!(
+        crate::goals::coordinator(db, goal)? == member,
+        "仅分管协调者可拟定名称"
+    );
+    let name = name.chars().take(120).collect::<String>();
+    let n = db.execute(
+        "UPDATE goals SET name=?,updated_at=? WHERE id=? AND state='active'",
+        params![name, now(), goal],
+    )?;
+    // 目标可能在工具回执前暂停。保留整份待补交状态，不能只落理解却漏掉拟名。
+    ensure!(n == 1, "当前目标已暂停或结束，未登记拟名和理解");
+    event(
+        db,
+        "goal.rename",
+        "",
+        member,
+        json!({"goal_id":goal,"name":name}),
+    )?;
+    Ok(())
+}
+
 pub fn understand(db: &Connection, task: &str, member: &str, text: &str) -> Result<()> {
     let (p, r, src): (String, i64, String) = db.query_row(
         "SELECT goal_id,goal_rev,source FROM tasks WHERE id=?",
@@ -402,11 +500,6 @@ fn goal_control(
                 "UPDATE goals SET state=?,rev=?,updated_at=? WHERE id=?",
                 params![state, rev, now(), key],
             )?;
-            if matches!(action, "pause" | "resume") {
-                // 只改变调度状态，不改变目标或范围。已经失效的提议仍然失效。
-                db.execute("UPDATE decisions SET goal_rev=? WHERE goal_id=? AND goal_rev=? AND state='pending'",
-                    params![rev,key,rev-1])?;
-            }
             if state == "terminated" {
                 for row in active()? {
                     stop(db, field(&row, "id"), "目标已终止")?;
@@ -414,6 +507,15 @@ fn goal_control(
                 db.execute("UPDATE follows SET state='revoked',rev=rev+1,baseline='',observed='',pending='' WHERE goal_id=?",[key])?;
             }
             record["reason"] = input["reason"].clone();
+        }
+        "rename" => {
+            ensure!(key != "e0-self", "预设目标名称不可修改");
+            let name = required(input, "text")?.trim();
+            db.execute(
+                "UPDATE goals SET name=?,rev=?,updated_at=? WHERE id=?",
+                params![name, rev, now(), key],
+            )?;
+            record["name"] = json!(name);
         }
         "goal" | "withdraw" => {
             let text = if action == "goal" {
@@ -512,6 +614,13 @@ fn goal_control(
             record["grant"] = new;
         }
         _ => bail!("不支持的目标操作"),
+    }
+    if matches!(action, "pause" | "resume" | "rename") {
+        // 调度状态和显示名称不改变目标或授权范围。只衔接原本有效的待决提议。
+        db.execute(
+            "UPDATE decisions SET goal_rev=? WHERE goal_id=? AND goal_rev=? AND state='pending'",
+            params![rev, key, rev - 1],
+        )?;
     }
     event(db, &format!("goal.{action}"), "", "human", record)?;
     Ok(())
@@ -624,7 +733,7 @@ pub(crate) fn execute(db: &Connection, root: &Path, input: &Value) -> Result<Val
             }
         }
         "follow.pause" | "follow.resume" | "follow.revoke" => crate::follow::control(db, input)?,
-        "grant" | "pause" | "resume" | "terminate" | "goal" | "withdraw" => {
+        "grant" | "pause" | "resume" | "terminate" | "goal" | "rename" | "withdraw" => {
             let rev: i64 = if key.is_empty() {
                 db.query_row("SELECT default_rev FROM settings", [], |r| r.get(0))?
             } else {

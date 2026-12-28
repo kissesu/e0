@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { DesktopStatus, Message, Navigate, Provider, View } from '../api'
-import { Spec } from './spec'
+import { Establish } from './establish'
 import { ModelSettings } from './model'
 import { ConfigPanel } from './config'
 import { actions, explain, Store, useWorkspace, type Overlay, type Page, type Route, type State } from './common'
-import { Icon, Logo } from './icons'
+import {remember,type SectionName} from './palette'
+import { FirstFrame,useLayoutSnapshot } from './first-frame'
+import { Icon } from './icons'
 import { Brand, Card, Command, useKeys } from './kit'
 import { Keys, Review } from './approvals'
 import { AccountSheet, loadProfile, Personal, ProfileSheet, providers } from './profile'
@@ -13,28 +15,34 @@ import { Changes, Now } from './activity'
 import { WorkspaceScene } from './canvas'
 import { MeterButton, Usage, useMeter } from './meter'
 import { Chat } from './chat'
-import { GroupCard, TaskCard } from './work'
+import { Exchange, GoalGroups, GroupCard, TaskCard } from './work'
+import { sectionTitles } from './cards'
+import { plainLine } from './body'
 import { BuildCard, ImprovementCard, ProblemCard, Signals, transferRun, transferTarget, transferText } from './improvement'
 import { GrantCard, GoalSettings, Goals, Start } from './goals'
 import { Artifacts, Decisions, Follows, Notices, Search } from './records'
 import { MemberCard, Members, Health } from './members'
-import { Discussion } from './discussion'
+import { Drawer,useDrawer } from './drawer'
 import { Monitor } from './monitor'
 import { Research } from './research'
 import './design.css'
 import './workspace.css'
 import './monitor.css'
 import './research.css'
+import './drawer.css'
+import {AppearanceRoot} from './appearance'
+import './appearance.css'
 
 type Layer={type:Overlay;item?:string;resumeStart?:boolean}
 type Place=Route&{scroll?:number;zoom?:string}
 function titleOf(view:View,r:Route,who:string) {
+  if(r.section)return sectionTitles[r.section]
   const labels:Record<Page,string>={
-    now:'此刻',personal:who,members:'核心群',member:r.item||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
+    goalGroups:'目标下的群',exchange:'群间交流',now:'此刻',personal:who,members:'核心群',member:r.item||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
     grant:'目标与授权',task:'任务',health:'定期体检',group:view.collaboration?.groups.find(g=>g.id===r.item)?.name||'群',
     issue:'问题',build:'版本与换版',run:'自我改进',signals:'问题信号',changes:'变更',decisions:'决策记录',artifacts:'交付成果',follows:'跟进与记忆',chat:'对话',
   }
-  return labels[r.page]
+  return plainLine(labels[r.page])||'上一级'
 }
 
 export function Background({state,start,details,data}:{state?:DesktopStatus;start:()=>void;details?:()=>void;data?:View['improvement']}) {
@@ -61,11 +69,12 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
   return <>
     <Brand name="工作区">{zoomed?<><button className="bk" onClick={()=>zoom()}><Icon name="left" size={14}/>全部目标</button>
       <span className="cur">{view.goals.find(g=>g.id===zoomed)?.name}</span></>:
-      <button onClick={()=>pick('goals')} aria-label="全部目标"><span className="cur">全部目标</span><span className="cnt">{view.goals.length}</span></button>}</Brand>
+      <button onClick={()=>pick('goals')} aria-label="全部目标"><span className="cur">全部目标</span><span className="cnt">{view.goals.length}</span></button>}
+      <button className="establish-link" onClick={()=>open('establish')}><Icon name="plus" size={14}/>新目标</button></Brand>
     <Command open={()=>open('search')}/>
     <div id="tr"><button className="pill" aria-label="在观测区打开协作网络"
-      onClick={()=>window.e0.openMonitor(goal?{goal_id:goal.id}:{}).catch(report)}>
-      <Icon name="net"/><span>协作网络</span><span className="ext"><Icon name="ext" size={13}/></span></button>
+      onClick={()=>window.e0.openMonitor({}).catch(report)}>
+      <Icon name="net"/><span>协作网络</span><Icon name="up" size={13}/></button>
       <MeterButton data={data} open={()=>open('usage')}/>
     </div>
     {usage!=null&&<Usage focus={usage} data={data} roster={view.members} groups={view.collaboration?.groups} error={error}
@@ -128,24 +137,41 @@ function App() {
     sign(provider)
     try{
       const info=await window.e0.login(provider)
+      checks.current[provider]++
       identity(old=>({...old,[provider]:info}))
     }catch(e){report(e)}
     finally{sign(undefined)}
   }
-  const checked=useRef(0)
-  const connect=useCallback((force=false)=>{
-    if(!force&&checked.current)return
-    const id=++checked.current
-    for(const provider of providers)window.e0.models(provider).then(value=>{
-      if(checked.current===id)identity(old=>({...old,[provider]:value}))
-    }).catch(()=>{if(checked.current===id)identity(old=>({...old,[provider]:{provider,available:false,models:[],account:'无法读取'}}))})
+  const checks=useRef({codex:0,claude:0})
+  const lastRead=useRef(0)
+  const connect=useCallback((force=false,only?:Provider)=>{
+    // 整个工作区共享同一份显示结果，切换卡片或后台重查不清空已有内容。
+    if(!only&&!force&&Date.now()-lastRead.current<500)return
+    if(!only)lastRead.current=Date.now()
+    for(const provider of only?[only]:providers){
+      const ticket=++checks.current[provider]
+      window.e0.models(provider,force).then(value=>{
+        if(value.checking||checks.current[provider]!==ticket)return
+        if(value.provider!==provider)throw new Error('读到的模型列表不属于所选客户端，请刷新重试')
+        identity(old=>{
+          const previous=old[provider]
+          const switched=!!(previous?.account_tag&&value.account_tag&&
+            (previous.account_tag!==value.account_tag||previous.switched))
+          return {...old,[provider]:{...value,switched}}
+        })
+      }).catch(err=>{
+        if(checks.current[provider]!==ticket)return
+        identity(old=>old[provider]?old:{...old,[provider]:{provider,available:false,models:[],account:'无法读取',error:explain(err)}})
+      })
+    }
   },[])
   useEffect(()=>{
     system()
+    connect()
     const changed=(e:StorageEvent)=>{if(e.key==='e0.profile'){const next=loadProfile();saveProfile(next);if(next.name){setup(false);open()}}}
     window.addEventListener('storage',changed)
     return ()=>{window.removeEventListener('storage',changed);clearTimeout(toastTimer.current)}
-  },[system,open])
+  },[system,open,connect])
   const moving=view?.improvement?.runs.some(r=>r.stage==='installing'||r.stage==='restoring')
   useEffect(()=>{
     if(desktop?.status!=='upgrading'&&!moving)return
@@ -156,6 +182,10 @@ function App() {
 
   const navigate=useCallback((to:Place,mode:'root'|'push'|'pop'|'thread')=>{
     const current=active.current
+    const groups:Partial<Record<Page,SectionName>>={goal:'目标',task:'目标',group:'群',members:'群',
+      member:'成员',artifacts:'交付',issue:'问题',follows:'目标'}
+    const section=groups[to.page]
+    if(section)remember(last.current?.dataset,section,to.page==='members'?'core':to.page==='goal'?to.goal_id:to.item)
     const {page,goal_id,item}=current
     if(mode==='root')stack([])
     // 窄窗展开的对话会遮挡卡片。导航到卡片时收起，草稿、附件和引用继续保留。
@@ -164,14 +194,15 @@ function App() {
       const card=document.querySelector('#card')?.getBoundingClientRect()
       if(chatBox&&(!card||chatBox.right>card.left))talk(false)
     }
-    if(mode==='push'&&(page!==to.page||item!==to.item||goal_id!==to.goal_id)){
+    if(mode==='push'&&(page!==to.page||item!==to.item||goal_id!==to.goal_id||current.section!==to.section)){
       const scroll=document.querySelector('#card .in')?.scrollTop
-      stack(places=>[...places.slice(-63),{page,goal_id,item,scroll,zoom:zoomRef.current}])
+      stack(places=>[...places.slice(-63),{page,goal_id,item,section:current.section,lists:current.lists,scroll,zoom:zoomRef.current}])
     }
     // 放大某个目标时去往另一个目标，画布、顶栏和详情一起换过去；返回时恢复原来的放大。
     if(mode==='pop'){if(zoomRef.current)setZoom((to as Place).zoom||zoomRef.current)}
     else if(zoomRef.current&&to.goal_id&&to.goal_id!==zoomRef.current)setZoom(to.goal_id)
-    setReverse(mode==='pop');active.current=to;setRoute(to)
+    const next={...to,lists:to.lists??new Map()}
+    setReverse(mode==='pop');active.current=next;setRoute(next)
     popup(undefined);setProblem('')
   },[])
   const openedDuringTransfer=useRef(false)
@@ -184,14 +215,15 @@ function App() {
   const chat=useCallback((to:Navigate)=>{
     const from=active.current
     const change=to.goal_id!==from.goal_id
-    const page=change&&['goal','grant','task','artifacts','group'].includes(from.page)?(to.goal_id?'goal':'now'):from.page
-    navigate({page,item:page===from.page?from.item:undefined,...to},'thread')
+    const page=change&&['goal','goalGroups','exchange','grant','task','artifacts','group'].includes(from.page)?(to.goal_id?'goal':'now'):from.page
+    const preserve=page===from.page&&(!change||page==='members')
+    navigate({page,item:page===from.page?from.item:undefined,section:preserve?from.section:undefined,lists:preserve?from.lists:undefined,...to},'thread')
     talk(true)
     if(change)setZoom(z=>z&&to.goal_id||undefined)
   },[navigate])
-  const go:State['go']=(page,goal_id=active.current.goal_id,item)=>{
+  const go:State['go']=(page,goal_id=active.current.goal_id,item,section)=>{
     if(page==='chat')return chat({goal_id})
-    navigate({page,goal_id,item},'push')
+    navigate({page,goal_id,item,section},'push')
   }
   const pick:State['pick']=(page,goal_id=active.current.goal_id,item)=>navigate({page,goal_id,item},'root')
   const zoom=(id?:string)=>{setZoom(id);if(id)pick('goal',id)}
@@ -202,7 +234,15 @@ function App() {
     }else if(zoomed)zoom()
     else pick('now')
   }
-  useKeys(()=>{if(talking)talk(false);else back()},()=>open('search'))
+  const drawer=useDrawer(chat,talk,report)
+  useKeys(()=>{
+    if(drawer.discuss) {
+      if(!document.querySelector('#talk[aria-busy=true]'))drawer.discuss.finish()
+    }
+    else if(drawer.shown)drawer.hide()
+    else if(talking)talk(false)
+    else back()
+  },()=>{if(!drawer.shown)open('search')})
 
   const deferred=useRef<Navigate|undefined>(undefined)
   // 一次只读取当前对话的分页。旧窗口迟到的快照不能覆盖新目标或较新的提交。
@@ -234,10 +274,10 @@ function App() {
     }
     last.current = snapshot
     setView(snapshot)
-    const live = new Set(snapshot.tasks.filter(t => actions.has(t.status)).map(t => t.id))
-    setStreams(map => {
-      if ([...map.keys()].every(id => live.has(id))) return map
-      return new Map([...map].filter(([id]) => live.has(id)))
+    const live = new Map(snapshot.tasks.filter(t=>actions.has(t.status)).map(t=>[t.id,t.rev]))
+    setStreams(map=>{
+      const valid=[...map].filter(([id,stream])=>live.has(id)&&(stream.rev==null||stream.rev===live.get(id)))
+      return valid.length===map.size?map:new Map(valid)
     })
   }, [])
 
@@ -270,35 +310,43 @@ function App() {
     }
     const unsubscribe = window.e0.subscribe(event => {
       if(event.kind==='desktop.background'){system();return}
-      if(event.kind==='reconnect'){system();setProblem('')}
+      if(event.kind==='models.updated'){connect(false,event.data.provider);return}
+      if(event.kind==='reconnect'){system();connect();setProblem('')}
       if(event.kind==='approval.key_changed'||event.kind==='improvement.handoff')system()
-      if(event.kind==='model.selected'||event.kind==='model.changed'||event.kind==='task.waiting'&&['not_logged_in','account_changed'].includes(event.data.code??''))connect(true)
+      if(event.kind==='model.selected'||event.kind==='model.changed'||event.kind==='task.waiting'&&['not_logged_in','account_changed'].includes(event.data.code??''))connect()
       const task = event.task_id
       if (event.kind !== 'delta') return schedule()
       const chunk = event.data.delta
       if (!task || !chunk || event.goal_id !== active.current.goal_id) return
-      setStreams(prev => new Map(prev).set(task, {
-        text: (prev.get(task)?.text ?? '') + chunk, member_id: event.member_id,
-      }))
+      const current=last.current?.tasks.find(t=>t.id===task)
+      if(current&&event.task_rev!=null&&event.task_rev<current.rev)return
+      const rev=event.task_rev??current?.rev
+      setStreams(prev=>{
+        const prior=prev.get(task)
+        const same=prior&&prior.attempt_id===event.attempt_id&&prior.rev===rev
+        return new Map(prev).set(task,{text:(same?prior.text:'')+chunk,member_id:event.member_id,
+          attempt_id:event.attempt_id,rev})
+      })
     })
     const stopNavigate = window.e0.onNavigate(to=>{
       if(document.querySelector('#sheet .lock')){deferred.current=to;return}
-      chat(to)
+      if(drawer.leave())chat(to)
     })
     return ()=>{mounted=false;unsubscribe();stopNavigate();clearTimeout(timer)}
-  },[chat,read,report,system,connect])
+  },[chat,read,report,system,connect,drawer.leave])
   useEffect(()=>{
     if(!layer&&!first&&deferred.current){
-      const target=deferred.current;deferred.current=undefined;chat(target)
+      const target=deferred.current;deferred.current=undefined
+      if(drawer.leave())chat(target)
     }
-  },[first,layer,chat])
-  if(!view)return <>
-    <Brand name="工作区"/><Background state={desktop} start={()=>window.e0.background('start').then(system).catch(report)}/>
-    <div className="starting" role="status"><Logo/>{problem?<><span>{problem}</span>
-      <button className="btn" onClick={()=>{read().then(()=>setProblem('')).catch(report)}}>重新连接</button></>:'连接中'}</div>
-  </>
+  },[first,layer,chat,drawer.leave])
+  useLayoutSnapshot(!!view&&!talking&&!zoomed)
+  if(!view)return <FirstFrame problem={problem} status={desktop?.status==='upgrading'?'正在换版':'正在连接本机后台'}
+    retry={()=>window.e0.system().then(s=>s.status==='stopped'||s.status==='disconnected'?window.e0.background('start'):undefined)
+      .then(()=>read()).then(()=>setProblem('')).catch(report)}/>
   const context:State={
-    profile,desktop,system,accounts,connect,signingIn,login,talking,talk,zoom,zoomed,toast,open,back,pick,
+    profile,desktop,system,accounts,connect,signingIn,login,talking,zoom,zoomed,toast,open,back,pick,
+    discuss:drawer.discuss,talk:opened=>!opened&&drawer.discuss?drawer.discuss.finish():talk(opened),
     view,goal:view.goals.find(p=>p.id===route.goal_id),route,go,chat,report,streams,refresh:read,
     search:()=>open('conversation'),loadEarlier:read,
     control:async action=>{
@@ -314,7 +362,7 @@ function App() {
     <div className="app">
       <WorkspaceBar zoomed={zoomed} usage={type==="usage"?item??"":undefined}/>
       <WorkspaceScene zoomed={zoomed}/>
-      {view.goal_id===route.goal_id&&<><Card identity={[route.page,route.goal_id,route.item].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
+      {view.goal_id===route.goal_id&&<><Card identity={[route.page,route.goal_id,route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
         reverse={reverse} scroll={route.scroll} back={back}>
         {route.page==='now'&&<Now/>}
         {route.page==='personal'&&<Personal/>}
@@ -326,6 +374,8 @@ function App() {
         {route.page==='grant'&&<GrantCard/>}
         {route.page==='task'&&<TaskCard/>}
         {route.page==='group'&&<GroupCard/>}
+        {route.page==='goalGroups'&&<GoalGroups/>}
+        {route.page==='exchange'&&<Exchange/>}
         {route.page==='signals'&&<Signals/>}
         {route.page==='issue'&&<ProblemCard/>}
         {route.page==='run'&&<ImprovementCard/>}
@@ -335,8 +385,9 @@ function App() {
         {route.page==='follows'&&<Follows/>}
         {route.page==='changes'&&<Changes type="all"/>}
       </Card>
-      <Chat key={view.goal_id}/></>}
-      {type==='spec'&&<Spec close={close}/>}
+      <Chat key={view.goal_id+(drawer.discuss?'#discussion':'')}/></>}
+      <Drawer shown={drawer.shown} hide={drawer.hide} preview={drawer.preview} report={report}/>
+      {type==='establish'&&<Establish close={close}/> }
       {(type==='newGoal'||layer?.resumeStart)&&<Start close={close}/>}
       {type==='model'&&<ModelSettings start={item} close={close}/>}
       {type==='config'&&<ConfigPanel start={item} close={close}/>}
@@ -354,7 +405,7 @@ function App() {
     </div>
   </Store.Provider>
 }
-document.body.classList.add(window.discussion?'discussion':window.research?'res':window.monitor?'mon':'work')
+document.body.classList.add(window.research?'res':window.monitor?'mon':'work')
 createRoot(document.getElementById('root')!).render(
-  window.discussion ? <Discussion/> : window.research ? <Research/> : window.monitor ? <Monitor/> : <App/>,
+  <AppearanceRoot>{window.research ? <Research/> : window.monitor ? <Monitor/> : <App/>}</AppearanceRoot>,
 )

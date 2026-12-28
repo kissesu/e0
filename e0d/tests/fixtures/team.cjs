@@ -11,6 +11,33 @@ module.exports = {
       send({method:'item/tool/call',id:'pair',params:{threadId:session,turnId:turn,callId:tool,tool,arguments:args}})
       return true
     }
+    if(input.includes('并发换号')||input.includes('并发额度')){
+      const base=process.env.E0_FIXTURE_LOG
+      fs.writeFileSync(base+'.ready','')
+      const gate=setInterval(()=>{
+        if(!fs.existsSync(base+'.go'))return
+        clearInterval(gate)
+        if(input.includes('并发额度')){
+          event('account/rateLimits/updated',{rateLimits:{primary:{usedPercent:43,resetsAt:1900000000}}})
+          complete('额度已更新')
+        }else{
+          fs.writeFileSync(base+'.catalog',JSON.stringify({who:'新身份',plan:'team',used:8}))
+          event('account/updated',{})
+          setTimeout(()=>complete('旧身份不得继续'),250)
+        }
+      },15)
+      return true
+    }
+    if(input.includes('演练额度通知')){
+      event('account/rateLimits/updated',{rateLimits:{primary:{usedPercent:43,resetsAt:1900000000}}})
+      complete('额度已更新');return true
+    }
+    if(input.includes('演练登录通知')){
+      fs.writeFileSync(process.env.E0_FIXTURE_LOG+'.catalog',JSON.stringify({who:'新身份',plan:'enterprise',used:8}))
+      event('account/updated',{})
+      setTimeout(()=>complete('旧身份不得继续'),250)
+      return true
+    }
     if(input.startsWith('独立体检。')){complete('[]');return true}
     if(input.includes('本次会话的校验词')){setTimeout(()=>complete('已记'),900);return true}
     if(input==='隔离编排')return call('e0_code',{code:`async()=>{

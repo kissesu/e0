@@ -153,15 +153,31 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
         Vec::new()
     };
     if ids.iter().any(|id| id == "core") && (after == 0 || changed.contains("core")) {
-        let n: i64 = db.query_row(
-            "SELECT count(*) FROM host.messages WHERE group_id='core' AND role IN ('human','core')
-         AND (?1 IS NULL OR goal_id=?1) AND (?2 IS NULL OR at>=?2) AND (?3 IS NULL OR at<=?3)",
-            params![goal, from, to],
-            |r| r.get(0),
-        )?;
-        if n > 0 {
-            edges.push(json!({"source":"human","target":"core","count":n}));
+        let last: Option<(i64, String)> = db
+            .query_row(
+                "SELECT count(*) OVER (),role FROM host.messages WHERE group_id='core'
+                 AND role IN ('human','core') AND (?1 IS NULL OR goal_id=?1)
+                 AND (?2 IS NULL OR at>=?2) AND (?3 IS NULL OR at<=?3)
+                 ORDER BY seq DESC LIMIT 1",
+                params![goal, from, to],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((n, sender)) = last {
+            let mut edge = json!({"source":"human","target":"core","count":n});
+            if input["boards"] == true {
+                edge["last_target"] = json!(if sender == "human" { "core" } else { "human" });
+            }
+            edges.push(edge);
         }
+    }
+    let mut current = Vec::new();
+    if input["boards"] == true {
+        if to.is_none() {
+            current = crate::view::activity::live(db, true, goal)?;
+            current.retain(|r| ids.iter().any(|id| id == field(r, "group_id")));
+        }
+        crate::view::activity::decorate(db, &mut edges, &current, true)?;
     }
     if input["boards"] != true {
         for edge in &mut edges {
@@ -179,6 +195,6 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
              AND (?3 IS NULL OR created_at<=?3) GROUP BY goal_id,group_id",params![json!(ids).to_string(),from,to])?;
     }
     Ok(
-        json!({"goals":goals,"groups":selected,"edges":edges,"task_count":task_count,"boards":boards,"activities":activities}),
+        json!({"now":current,"goals":goals,"groups":selected,"edges":edges,"task_count":task_count,"boards":boards,"activities":activities}),
     )
 }

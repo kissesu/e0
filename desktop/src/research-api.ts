@@ -1,3 +1,4 @@
+import type {AppearanceReader} from './appearance-api'
 import type { Notice } from './api'
 import type { MonitorNavigate } from './monitor-api'
 
@@ -141,7 +142,7 @@ export interface ResearchView {
   notices?: Notice[]
   sources?: { task_id: string; goal_id: string }[]
 }
-export interface ResearchAPI {
+export interface ResearchAPI extends AppearanceReader {
   query(target?: ResearchNavigate): Promise<ResearchView>
   onNavigate(listener: (target: ResearchNavigate) => void): () => void
   toCore(target: { goal_id: string; message_id?: string }): Promise<void>

@@ -1,3 +1,4 @@
+import {reader} from './appearance-preload'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { MonitorAPI, MonitorCursor, MonitorHead, MonitorNavigate, MonitorQuery } from './monitor-api'
 
@@ -10,6 +11,8 @@ ipcRenderer.on('monitor:navigate', (_event, to: MonitorNavigate) => {
 })
 
 const monitor: MonitorAPI = {
+  ...reader('monitor'),
+  drawer: p => ipcRenderer.invoke('monitor:drawer',p),
   context: () => ipcRenderer.invoke('monitor:context',{}),
   openResearch: (to = {}) => ipcRenderer.invoke('monitor:openResearch',to),
   researchLinks: () => ipcRenderer.invoke('monitor:researchLinks',{}),

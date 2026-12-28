@@ -159,6 +159,8 @@ test('Claude 真实 SDK 往返协作工具，核对只读共享区、沙箱、�
   ])
   assert.equal(last.usage.delta.totalTokens,34)
   assert.equal(last.usage.delta.cachedInputTokens,5)
+  assert.equal(last.usage.billing,undefined,'未确认归属时不能当成额外付费')
+  assert.equal(last.usage.model,'claude-fixture','按实际模型核对单价，保留所选别名之外的模型身份')
   assert(events.every(e=>!e.session||e.session===last.session))
 })
 
@@ -229,6 +231,7 @@ test('Claude 未确认模型和回合、停止或额度不足时不交付，保�
   }
   const allowed=await invoke('overage',{allow_overage:true,ephemeral:true})
   assert.equal(allowed.last.kind,'result')
+  assert.equal(allowed.last.usage.billing,'extra')
 })
 
 test('Claude 中途额度不足时保留原生操作、未决命令与对应的恢复时间',async t=>{

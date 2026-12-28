@@ -210,12 +210,16 @@ impl Drop for Service {
 #[test]
 fn crash_before_dispatch_reclaims_only_the_unissued_attempt() -> Result<()> {
     let mut s = Service::start()?;
+    until("启动后完成后台核对", || {
+        Ok(s.rpc("models.list", json!({"provider":"codex"}))?["checked_at"].is_number())
+    })?;
+    let prior = s.calls("account/read")?.len();
     fs::write(s.home.join("发出前暂停"), "")?;
     let p = json!({"request_id":id("Q"),"text":"准备发送","media":[],"goal_id":""});
     let r = s.rpc("message.send", p.clone())?;
     let task = required(&r, "task_id")?;
     until("读取账号时尚未发出", || {
-        Ok(s.calls("account/read")?.len() == 1)
+        Ok(s.calls("account/read")?.len() == prior + 1)
     })?;
     assert!(s.calls("turn/start")?.is_empty());
     s.crash()?;

@@ -1,0 +1,271 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {setTimeout as delay} from 'node:timers/promises'
+import {begin,button,desktop,observerPage} from './desktop'
+
+test('通过工作区直接建立目标，协调者记录理解，只为没有名称的目标拟名',{timeout:45000},async t=>{
+  const {page}=await desktop(t,'workspace.cjs')
+  await begin(page)
+  for(const [name,file] of [['',true],['原名不可覆盖',true],['',false]] as const){
+    await button(page.locator('#brand'),'新目标').click()
+    const form=page.getByRole('dialog',{name:'新目标'})
+    const text=!file?'记住：每周核对材料':'请按清单逐项核对'+(name?'第二份':'第一份')+'材料'
+    await form.getByLabel('想做成什么').fill(text)
+    await form.getByLabel('名称',{exact:true}).fill(name)
+    if(file) {
+      await form.locator('input[type=file]').setInputFiles({name:'清单.json',mimeType:'application/json',buffer:Buffer.from('{}')})
+      await form.getByText('清单.json').first().waitFor()
+    }
+    await button(form,'建立目标').click()
+    await form.waitFor({state:'hidden'})
+    await page.locator('#talk.open').getByText(text,{exact:false}).first().waitFor()
+    const goals=await page.evaluate(async()=>(await window.e0.read({goal_id:''})).goals)
+    const rows=goals.filter(g=>g.goal===text)
+    assert.equal(rows.length,1)
+    const {id}=rows[0]
+    const read=()=>page.evaluate(goal_id=>window.e0.read({goal_id}),id)
+    let view=await read()
+    for(let i=0;i<95&&!view.revisions.some(r=>r.goal_id===id&&r.kind==='understanding');i++){
+      await delay(90)
+      view=await read()
+    }
+    const goal=view.goals.find(g=>g.id===id)!
+    assert.equal(view.messages[0].author,'human')
+    assert.equal(view.messages[0].media?.[0]?.name,file?'清单.json':undefined)
+    assert.equal(view.messages[0].text,text)
+    assert.equal(view.messages[0].id,goal.origin_id)
+    assert.equal(goal.goal_rev,1)
+    assert.deepEqual(goal.grant.roots,[])
+    const understanding=view.revisions.find(r=>r.goal_id===id&&r.kind==='understanding')
+    assert.match(understanding?.text??'',/已知事实[\s\S]*收到了清单[\s\S]*假设[\s\S]*格式可能不同[\s\S]*待确认问题[\s\S]*需要逐行核对吗/)
+    assert.equal(goal.name,name||'材料复核')
+    assert.equal(await page.getByRole('dialog').count(),0)
+    await button(page.locator('#brand'),'全部目标').click()
+    await page.locator('#card').getByText(goal.name,{exact:true}).first().waitFor()
+  }
+})
+
+test('真实观测抽屉使用只读隔离视图，收起重开记住页签，研究保持独立',{timeout:45000},async t=>{
+  const {app,page}=await desktop(t,'observer.cjs')
+  await begin(page)
+  await button(page,'在观测区打开协作网络').click()
+  await page.locator('#drawer[data-open=true]').waitFor()
+  const monitor=await observerPage(app)
+  const boundary=await monitor.evaluate(()=>({
+    workspace:'e0' in window,discussion:'discussion' in window,node:'require' in window,
+    writes:['send','control','stage','saveConfig','confirm'].filter(key=>key in window.monitor),
+    tabs:[...document.querySelectorAll('[role=tab]')].map(el=>el.textContent)
+  }))
+  assert.deepEqual(boundary,{workspace:false,discussion:false,node:false,writes:[],tabs:['协作网络','消息板','能力','版本']})
+  assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1)
+  const child=await app.evaluate(({BrowserWindow})=>{
+    const w=BrowserWindow.getAllWindows()[0]
+    return {views:w.contentView.children.length,child:w.contentView.children[0]?.getBounds(),size:w.getContentSize()}
+  })
+  assert.equal(child.views,1)
+  assert.equal(child.child.x,0)
+  assert.equal(child.child.width,child.size[0])
+  assert.equal(child.child.y+child.child.height,child.size[1])
+  await monitor.getByRole('tab',{name:'版本'}).click()
+  await monitor.getByRole('tab',{name:'版本',selected:true}).waitFor()
+  await monitor.keyboard.press('Escape')
+  await page.locator('#drawer').waitFor({state:'hidden'})
+  await button(page,'在观测区打开协作网络').click()
+  await page.locator('#drawer[data-open=true]').waitFor()
+  await monitor.getByRole('tab',{name:'版本',selected:true}).waitFor()
+  await button(page,'收起观测区').click()
+  await page.locator('#drawer').waitFor({state:'hidden'})
+  const opening=app.waitForEvent('window')
+  await page.evaluate(()=>window.e0.openResearch({}))
+  const research=await opening
+  await research.locator('.app.research').waitFor()
+  await button(research,'观测区').click()
+  await page.locator('#drawer[data-open=true]').waitFor()
+  await monitor.getByRole('tab',{name:'能力',selected:true}).waitFor()
+  assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),2)
+  await research.evaluate(()=>window.research.toCore({goal_id:''}))
+  await page.locator('#drawer').waitFor({state:'hidden'})
+  await page.locator('#talk.open').waitFor()
+})
+
+test('工作区首帧、个人外观、观测及研究只读共享，重启恢复',{timeout:55000},async t=>{
+  const {app,page,restart,root}=await desktop(t,'observer.cjs')
+  await begin(page)
+  assert.equal(await page.locator('.starting').count(),0)
+  assert.equal(await page.locator('#backdrop').count(),1)
+  await page.locator('.nd.me').click()
+  const prefs=page.locator('#appearance')
+  await prefs.getByRole('button',{name:'不使用图片'}).click()
+  await prefs.getByLabel('背景色',{exact:true}).fill('#93d1e7')
+  await prefs.getByLabel('背景模糊').fill('12')
+  await prefs.getByLabel('自定义弹层背景色').fill('#d6e6ff')
+  await prefs.getByLabel('弹层不透明度').fill('89')
+  await prefs.getByLabel('弹层模糊').fill('8')
+  const current=()=>['--bg-color','--bg-image','--bg-blur','--panel-color','--panel-alpha','--panel-blur']
+    .map(k=>getComputedStyle(document.documentElement).getPropertyValue(k).trim())
+  const expected=['#93d1e7','none','12px','#d6e6ff','0.89','8px']
+  const openResearch=app.waitForEvent('window')
+  await page.evaluate(()=>window.e0.openResearch({}))
+  const study=await openResearch
+  await study.locator('.app.research').waitFor()
+  await button(page,'在观测区打开协作网络').click()
+  await page.locator('#drawer[data-open=true]').waitFor()
+  const monitor=await observerPage(app)
+  for(const target of [page,study,monitor]){
+    assert.deepEqual(await target.evaluate(current),expected)
+    if(target!==page)assert.equal(await target.evaluate(()=>typeof window.e0),'undefined')
+  }
+  await button(page,'收起观测区').click()
+  await page.locator('#drawer').waitFor({state:'hidden'})
+  await prefs.getByLabel('弹层模糊').fill('18')
+  for(const target of [page,study,monitor]){
+    await target.waitForFunction(()=>getComputedStyle(document.documentElement).getPropertyValue('--panel-blur').trim()==='18px')
+  }
+  const {join}=await import('node:path')
+  const {readFile,access}=await import('node:fs/promises')
+  const image=join(process.cwd(),'src/renderer/ice-lake.jpg')
+  await access(image)
+  await app.evaluate(({dialog},file)=>{
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]})
+  },image)
+  await button(prefs,'选择图片…').click()
+  await prefs.getByText('自选图片',{exact:true}).waitFor()
+  assert.ok(!(await readFile(join(root,'appearance','profile.json'),'utf8')).includes(image))
+  const again=await restart()
+  await again.page.locator('.nd.me').click()
+  await again.page.locator('#appearance').getByText('自选图片',{exact:true}).waitFor()
+  const reloaded=await again.page.evaluate(current)
+  assert.match(reloaded[1],/data:image\/jpeg/)
+  assert.deepEqual(reloaded.slice(2),['12px','#d6e6ff','0.89','18px'])
+  await button(again.page,'恢复默认').click()
+  await again.page.locator('#appearance').getByText('冰湖',{exact:true}).waitFor()
+  assert.match((await again.page.evaluate(current))[1],/ice-lake.jpg/)
+})
+
+
+test('后台数据迟到时用最后一次布局先画完整外框，首帧不露空白和居中加载',{timeout:40000},async t=>{
+  const {page,restart}=await desktop(t,'workspace.cjs')
+  await begin(page)
+  await page.locator('.nd.core').waitFor()
+  await page.waitForFunction(()=>!!localStorage.getItem('e0.workspace.layout'))
+  const before=await page.locator('.nd.core').boundingBox()
+  await page.mouse.move(14,120)
+  await page.mouse.down()
+  await page.mouse.move(164,153,{steps:8})
+  await page.mouse.up()
+  await delay(420)
+  assert((await page.locator('.nd.core').boundingBox())!.x>before!.x+120)
+  const prior=await page.evaluate(()=>[innerWidth,innerHeight,JSON.parse(localStorage.getItem('e0.workspace.layout')||'{}').boxes.length])
+  const again=await restart(`
+    const {ipcMain,app}=require('electron')
+    const handle=ipcMain.handle.bind(ipcMain)
+    ipcMain.handle=(channel,fn)=>handle(channel,channel==='workspace:read'?async(...args)=>{
+      await new Promise(resolve=>setTimeout(resolve,1300))
+      return fn(...args)
+    }:fn)
+    app.once('browser-window-created',(_,win)=>win.once('show',()=>{
+      global.info=win.webContents.executeJavaScript("([innerWidth,innerHeight,document.querySelector('#root').innerHTML.slice(0,160),localStorage.getItem('e0.workspace.layout')?.slice(0,50)])")
+      global.skeleton=win.webContents.executeJavaScript("[...document.querySelectorAll('.skeleton .box0')].map(el=>{const {x,y,width,height}=el.getBoundingClientRect();return [x,y,width,height]})")
+      global.firstFrame=win.webContents.executeJavaScript("['#stage','#brand','#backdrop','#card','#talk','.skeleton[data-cached=true]','.starting'].map(s=>!!document.querySelector(s))")
+    }))
+  `)
+  for(let i=0;i<100&&!await again.app.evaluate(()=>!!Reflect.get(globalThis,'firstFrame'));i++)await delay(50)
+  const frame=await again.app.evaluate(()=>Reflect.get(globalThis,'firstFrame'))
+  assert.deepEqual(frame,[true,true,true,true,true,true,false],JSON.stringify([prior,await again.app.evaluate(()=>Reflect.get(globalThis,'info')),await again.page.evaluate(()=>[innerWidth,innerHeight,localStorage.getItem('e0.workspace.layout')?.slice(0,50)])]))
+  await again.page.locator('.nd.core').waitFor()
+  assert.equal(await again.page.locator('.skeleton').count(),0)
+  await delay(820)
+  const boxes:number[][]=await again.app.evaluate(()=>Reflect.get(globalThis,'skeleton'))
+  const actual=await again.page.locator('.nd.core').evaluate(el=>{
+    const {x,y,width,height}=el.getBoundingClientRect()
+    return [x,y,width,height]
+  })
+  assert(boxes.some(box=>box.every((v,i)=>Math.abs(v-actual[i])<2)),JSON.stringify({boxes,actual,viewport:await again.page.evaluate(()=>[innerWidth,innerHeight,...['#state.show','#talk','#card','#world'].map(s=>document.querySelector(s)?.getBoundingClientRect())])}))
+})
+
+
+test('切换本机账号时沿用已有记录，完成后个人页和模型面板同步换成新账号',{timeout:46000},async t=>{
+  const {page,transcript}=await desktop(t,'workspace.cjs')
+  const {writeFile,readFile}=await import('node:fs/promises')
+  await page.locator('#sname').fill('清禾')
+  await page.waitForFunction(async()=>!!(await window.e0.models('codex')).models.length)
+  await button(page,'继续').click()
+  await page.locator('.pv2').filter({hasText:'ChatGPT plus'}).waitFor()
+  await button(page,'继续').click()
+  await button(page,'稍后登记').click()
+  await page.locator('.nd.me').click()
+  const get=()=>page.locator('#card').getByText(/ChatGPT (plus|team|enterprise)/).first()
+  await get().waitFor()
+  await writeFile(transcript+'.catalog',JSON.stringify({who:'甲',plan:'team',used:13,userMs:600}))
+  const started=Date.now()
+  await button(page.locator('#card'),'重新核对').click()
+  assert.match(await get().innerText(),/ChatGPT plus/)
+  assert.doesNotMatch(await page.locator('#card').innerText(),/核对中/)
+  await page.locator('#card').getByText(/ChatGPT team/).first().waitFor({timeout:2500})
+  assert.ok(Date.now()-started<2500)
+  assert.doesNotMatch(await page.locator('#card').innerText(),/ChatGPT plus/)
+  await get().click()
+  const modal=page.getByRole('dialog')
+  await modal.getByText(/ChatGPT team/).waitFor()
+  await writeFile(transcript+'.catalog',JSON.stringify({who:'乙',plan:'enterprise',used:33,userMs:600}))
+  await button(modal,'重新读取模型列表').click()
+  assert.match(await modal.innerText(),/ChatGPT team/)
+  assert.doesNotMatch(await modal.innerText(),/正在读取|核对中/)
+  await modal.getByText(/ChatGPT enterprise/).waitFor({timeout:2500})
+  assert.doesNotMatch(await modal.innerText(),/ChatGPT team/)
+  const tag=await page.evaluate(async()=>(await window.e0.models('codex')).account_tag)
+  await writeFile(transcript+'.catalog',JSON.stringify({who:'丙',plan:'enterprise',used:7,userMs:300,title:'新账号专有模型'}))
+  await button(modal,'重新读取模型列表').click()
+  await modal.getByText(/新账号专有模型/).waitFor({timeout:2500})
+  assert.match(await modal.innerText(),/ChatGPT enterprise · 账号已切换 · 额度已用 7%/)
+  assert.notEqual(await page.evaluate(async()=>(await window.e0.models('codex')).account_tag),tag)
+  await page.keyboard.press('Escape')
+  await page.locator('.nd.core').click()
+  await page.locator('#card #s-model').click()
+  await page.locator('#card').getByText(/ChatGPT enterprise.*账号已切换.*7%/).waitFor({timeout:2500})
+  assert.equal((await readFile(transcript,'utf8')).split('\n').filter(s=>s.includes('"account/read"')).length,4)
+})
+
+test('群内交流和折叠过程可以透过工作区读取复合游标，普通对话仍只接受消息序号',{timeout:32000},async t=>{
+  const {page}=await desktop(t,'observer.cjs')
+  await begin(page)
+  const result=await page.evaluate(()=>window.e0.activity({goal_id:'',group_id:'core',before:{at:Date.now(),id:''}}))
+  assert.deepEqual(result.entries,[])
+  await assert.rejects(()=>page.evaluate(()=>window.e0.activity({goal_id:'',group_id:'core',before:{at:'错',id:''} as never})),/无效/)
+  await assert.rejects(()=>page.evaluate(()=>window.e0.read({goal_id:'',before:{at:Date.now(),id:''} as never})),/无效的消息位置/)
+})
+
+test('仅首次读取失败时可原地重试，保留已连接的后台',{timeout:38000},async t=>{
+  const {page,restart}=await desktop(t)
+  await begin(page)
+  const again=await restart(`
+    const {ipcMain}=require('electron')
+    const handle=ipcMain.handle.bind(ipcMain)
+    ipcMain.handle=(channel,fn)=>handle(channel,channel==='workspace:read'?async(...args)=>{
+      if(!global.retry)throw Error('一次读取失败')
+      return fn(...args)
+    }:fn)
+  `)
+  const retry=button(again.page,'重新连接')
+  await retry.waitFor()
+  await again.page.waitForFunction(async()=>(await window.e0.system()).status==='active')
+  await again.app.evaluate(()=>Reflect.set(globalThis,'retry',true))
+  await retry.click()
+  await again.page.locator('.nd.core').waitFor()
+})
+
+test('自选图片稍后才完成时，优先保留后来的恢复默认操作',{timeout:30000},async t=>{
+  const {app,page}=await desktop(t)
+  await begin(page)
+  const {resolve}=await import('node:path')
+  await app.evaluate(({dialog},file)=>{
+    dialog.showOpenDialog=()=>new Promise(resolve=>Reflect.set(globalThis,'selected',
+      ()=>resolve({canceled:false,filePaths:[file]})))
+  },resolve('src/renderer/ice-lake.jpg'))
+  await page.evaluate(()=>{(window as any).pending=window.e0.choosePicture()})
+  for(let i=0;i<40&&!await app.evaluate(()=>!!Reflect.get(globalThis,'selected'));i++)await delay(30)
+  await page.evaluate(()=>window.e0.editLook({reset:true}))
+  await app.evaluate(()=>Reflect.get(globalThis,'selected')())
+  await page.evaluate(()=>(window as any).pending)
+  assert.equal(await page.evaluate(async()=>(await window.e0.appearance()).picture),'lake')
+})

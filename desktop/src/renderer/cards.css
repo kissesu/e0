@@ -1,0 +1,53 @@
+/* 卡片沿用工作区的底色与字号。摘要行单行展示，完整内容在下一级。 */
+#card .card-summary .ch h2{flex-wrap:nowrap}
+#card .card-summary .ch :is(h2>span:first-child,p),#card .card-summary .ch p .lk{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#card .card-summary .ch p .lk{max-width:calc(100% - 9em);vertical-align:bottom}
+#card .card-summary .ch .chip{flex:none}
+#card .card-summary .sec{margin-top:13px;padding-top:12px}
+#card .card-menu{border-top:1px solid var(--line);margin-top:14px;padding-top:6px}
+#card .card-entry{display:grid;grid-template-columns:17px auto minmax(0,1fr) 13px;align-items:center;gap:10px;width:calc(100% + 16px);margin-inline:-8px;padding-inline:8px;height:43px;border-radius:10px;transition:background .2s}
+#card .card-entry:hover{background:#2b64fa0d}
+#card .card-entry b{font-weight:600}
+#card .card-entry>svg{color:var(--mute)}
+#card .card-entry:hover>svg{color:var(--acc)}
+#card .card-entry>span{font-size:13px;color:var(--mute);text-align:right;font-variant-numeric:tabular-nums}
+#card :is(.card-entry,.doing)>span:not(.turn-role){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#card .doing{display:flex;align-items:center;gap:8px;font-size:13px;line-height:27px}
+#card .doing b{font-size:12px;font-weight:600;max-width:25%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#card .doing>span:not(.turn-role){flex:1;color:var(--ink2)}
+#card .doing.waiting>span:not(.turn-role){color:var(--ask)}
+#card .doing small{flex:none;font-variant-numeric:tabular-nums}
+#card .card-controls{display:flex;align-items:stretch;gap:6px;margin:8px 0 10px}
+#card .card-controls .cq{flex:1;min-width:0;margin:0}
+#card .card-controls select{max-width:43%;border:1px solid var(--line);border-radius:9px;padding:0 7px;background:var(--plate);color:var(--ink2);font:inherit;font-size:12px}
+.work #card .body-text{overflow-wrap:anywhere;user-select:text}
+.work #card .body-text>*+*{margin-top:0}
+#card .handoff{margin:12px 0 18px;font-size:13px;line-height:1.6}
+#card .handoff .activity-by b{white-space:normal}
+#card .body-details{user-select:text}
+#card .handoff .lk{display:flex;align-items:center;gap:4px;max-width:100%;font-size:12px;margin-top:5px;white-space:nowrap}
+#card .handoff .lk span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#card .card-summary #s-now .pager{gap:8px;margin-left:auto;padding:0}
+#card .card-summary #s-now .pager button{padding-block:2px}
+@media(max-height:900px){
+  #card .card-entry{height:36px}
+  #card .doing{line-height:23px}
+  #card .card-summary .sec{margin-top:10px;padding-top:9px}
+  #card .card-menu{margin-top:10px;padding-top:5px}
+}
+#card .group-record{position:relative;width:calc(100% + 16px);margin:2px -8px;padding:9px 27px 9px 8px;border-radius:10px;display:grid;gap:3px;text-align:left}
+#card .group-record:hover{background:#2b64fa0d}
+#card .group-record>span:first-child{display:flex;align-items:center;gap:8px}
+#card .group-record b{font-weight:600;flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#card .group-record>span:nth-child(2){font-size:13px;color:var(--ink2);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#card .group-record small{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#card .group-record .steps{color:var(--faint)}
+#card .group-record .recorded{color:var(--ok)}
+#card .group-record>svg{position:absolute;right:6px;top:calc(50% - 7px);color:var(--mute)}
+#card #s-groups>.sec:first-of-type{margin-top:6px}
+#card .note-summary{display:flex;width:100%;align-items:center;gap:8px;font-size:13px;line-height:26px;border-radius:6px}
+#card .note-summary:hover{background:#2b64fa0d}
+#card .note-summary b{font-size:12px;font-weight:600;max-width:25%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#card .note-summary span:not(.turn-role){flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink2)}
+#card .note-summary small{flex:none;font-variant-numeric:tabular-nums}
+#card #s-discussion h3 .r{display:flex;align-items:center;gap:2px}

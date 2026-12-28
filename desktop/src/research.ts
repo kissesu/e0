@@ -1,3 +1,4 @@
+import type { PersonalAppearance } from './appearance'
 import { BrowserWindow, ipcMain } from 'electron'
 import type { Navigate } from './api'
 import type { Service } from './client'
@@ -27,7 +28,7 @@ export class Research {
   private window?: BrowserWindow
   private route: ResearchNavigate = {}
 
-  constructor(service: Service, private page: string, locate: (to: Navigate) => void, monitor: (to: Params) => void) {
+  constructor(service: Service, private page: string, private appearance:PersonalAppearance, locate: (to: Navigate) => void, monitor: (to: Params) => void) {
     function bind(owner: Research, name: string, fn: (p: Params) => unknown) {
       ipcMain.handle('research:' + name, (ev,p) => {
         checkSender(ev,owner.window?.webContents,page)
@@ -50,9 +51,11 @@ export class Research {
       }
       return view
     })
+    bind(this,'appearance',()=>this.appearance.read(this.window!.webContents))
     bind(this,'openMonitor',monitor)
-    bind(this,'toCore',p=>locate({goal_id:text(p.goal_id),
-      message_id:p.message_id===undefined ? undefined : text(p.message_id)}))
+    bind(this,'toCore',p=>{
+      locate({goal_id:text(p.goal_id),message_id:p.message_id===undefined ? undefined : text(p.message_id)})
+    })
   }
 
   open(input: Params) {
@@ -66,7 +69,7 @@ export class Research {
     }
     const w = new BrowserWindow({
       title:'e0 · 研究',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
-      backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},webPreferences:isolated('research'),
+      backgroundColor:this.appearance.color,show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},webPreferences:isolated('research'),
     })
     this.window = w
     restrictPage(w.webContents)

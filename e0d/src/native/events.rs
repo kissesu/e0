@@ -284,20 +284,28 @@ impl<'a> Stream<'a> {
                                 && limits[k]["resetsAt"].is_number()
                         }))
                 {
-                    self.publish(json!({"kind":"limits","limits":limits}))?;
+                    self.publish(
+                        json!({"kind":"limits","limits":limits,"identity":self.identity}),
+                    )?;
                 }
                 continue;
             }
             if method == "account/updated" {
                 let account = catalog::account(server)?;
-                if account["identity"] != self.identity {
+                let changed = account["identity"] != self.identity;
+                let interruption = if changed && !turn.is_empty() {
                     self.set_code("account_changed");
-                    if !turn.is_empty() {
-                        server.request(
-                            "turn/interrupt",
-                            json!({"threadId":self.session,"turnId":turn}),
-                        )?;
-                    }
+                    Some(server.request(
+                        "turn/interrupt",
+                        json!({"threadId":self.session,"turnId":turn}),
+                    ))
+                } else {
+                    None
+                };
+                self.publish(json!({"kind":"account","account":account,"previous":self.identity}))?;
+                if changed {
+                    self.set_code("account_changed");
+                    interruption.transpose()?;
                     bail!("登录身份已变化，原生回合已请求中断")
                 }
                 continue;

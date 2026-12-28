@@ -60,7 +60,7 @@ fn desktop_history_fixture() -> Result<()> {
         db.execute("UPDATE jobs SET state='stopped'",[])?;
         db.execute("UPDATE tasks SET state='stopped',cleaned=1",[])?;
         db.execute("UPDATE attempts SET state='stopped',ended_at=?",[now()])?;
-        let groups=[("e0 自身",62),("校验目标",3),("桌面更新",1),("远程同步原型",196),("多语言界面",158),
+        let groups=[("改进 e0",62),("校验目标",3),("桌面更新",1),("远程同步原型",196),("多语言界面",158),
           ("浏览器插件",142),("旧库迁移核对",96),("会话压缩阈值",71),("日志脱敏规则",63),
           ("依赖许可清点",58),("安装包体积排查",47),("工作树清理脚本",44),("提醒漏发排查",39),("周报自动汇总",25)];
         let at=now();

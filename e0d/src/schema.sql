@@ -4,6 +4,9 @@ CREATE TABLE IF NOT EXISTS settings(
  default_grant TEXT NOT NULL DEFAULT '{"roots":[]}',default_rev INTEGER NOT NULL DEFAULT 1,
  follows_paused INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,imported TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS client_checks(
+ provider TEXT PRIMARY KEY CHECK(provider IN ('codex','claude')),summary TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS requests(
  id TEXT PRIMARY KEY,hash TEXT NOT NULL,response TEXT NOT NULL,at INTEGER NOT NULL
 );

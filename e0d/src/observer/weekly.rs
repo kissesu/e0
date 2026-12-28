@@ -1,7 +1,7 @@
 //! 只在观测页读取已提交的账号采样和 Token 增量。以供应商重置时间划分订阅周。
 use super::*;
 use chrono::{Local, TimeZone};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const WEEK: i64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -57,9 +57,42 @@ fn reading(provider: &str, limits: &Value, at: i64) -> Option<Reading> {
 }
 
 // 以固定的标准短上下文文本单价比较各周。每百万 Token 的美元价依次为输入、缓存读取、输出。
-// https://developers.openai.com/api/docs/pricing/ 及各模型价格页，2026-12-27。
+// https://developers.openai.com/api/docs/pricing/ 及各模型价格页，2026-12-27，12-28 复核 gpt-6.3-astra。
 // 仅按增量计价。缓存读取已含在 Codex 输入中，推理已含在输出中。
-pub(super) fn rates(model: &str) -> Option<(f64, f64, f64)> {
+pub(super) fn rates(provider: &str, model: &str) -> Option<(f64, f64, f64)> {
+    // https://platform.claude.com/docs/en/about-claude/pricing ，2026-12-28 核对。
+    // 与 OpenAI 一样，固定按标准短上下文三项价折算，缓存写入归入普通输入。
+    if provider == "claude" {
+        return Some(match model {
+            "claude-fable-5-2" | "claude-mythos-5-2" => (8., 0.2, 40.),
+            "claude-fable-5-1" | "claude-mythos-5-1" => (10., 0.25, 50.),
+            "claude-fable-5" | "claude-mythos-5" => (10., 1., 50.),
+            "claude-opus-5-6" | "claude-opus-5-5" => (4., 0.2, 20.),
+            "claude-opus-5"
+            | "claude-opus-4-8"
+            | "claude-opus-4-7"
+            | "claude-opus-4-6"
+            | "claude-opus-4-5"
+            | "claude-opus-4-5-20251101" => (5., 0.5, 25.),
+            "claude-opus-4-1"
+            | "claude-opus-4-1-20250805"
+            | "claude-opus-4"
+            | "claude-opus-4-20250514" => (15., 1.5, 75.),
+            "claude-sonnet-5-6" | "claude-sonnet-5-5" => (2., 0.1, 10.),
+            "claude-sonnet-5" => (2., 0.2, 10.),
+            "claude-sonnet-4-6"
+            | "claude-sonnet-4-5"
+            | "claude-sonnet-4-5-20250929"
+            | "claude-sonnet-4"
+            | "claude-sonnet-4-20250514" => (3., 0.3, 15.),
+            "claude-haiku-5-5" => (0.1, 0.01, 0.5),
+            "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => (1., 0.1, 5.),
+            _ => return None,
+        });
+    }
+    if provider != "codex" {
+        return None;
+    }
     Some(match model {
         "gpt-6.3-astra" | "gpt-6.2-astra" => (8., 0.40, 40.),
         "gpt-6.2-sol" | "gpt-6.1-sol" => (2., 0.10, 10.),
@@ -74,70 +107,147 @@ pub(super) fn rates(model: &str) -> Option<(f64, f64, f64)> {
     })
 }
 
-pub(super) fn estimate(provider: &str, model: &str, usage: &Value) -> Option<f64> {
-    if usage["billing"] == "subscription" {
-        return None;
+// Claude 选择器可能保存 default 或 opus。只取回执的实际模型，不对累计 modelUsage 重复计量。
+pub(super) fn model_id<'a>(provider: &str, selected: &'a str, usage: &'a Value) -> &'a str {
+    if provider == "claude" {
+        let reported = field(usage, "model");
+        if reported.starts_with("claude-") {
+            return reported;
+        }
+        if !selected.starts_with("claude-")
+            && let Some(models) = usage["modelUsage"].as_object().filter(|m| m.len() == 1)
+            && let Some(actual) = models.keys().next().filter(|id| id.starts_with("claude-"))
+        {
+            return actual;
+        }
     }
+    selected
+}
+
+fn estimate(provider: &str, model: &str, usage: &Value) -> Option<f64> {
     let delta = &usage["delta"];
     let tokens = delta["totalTokens"].as_u64()?;
     if tokens == 0 {
         return Some(0.0);
     }
-    if provider == "claude" {
-        return usage["estimatedCostUSD"]
-            .as_f64()
-            .filter(|v| v.is_finite() && *v >= 0.);
-    }
-    let (input, cached, output) = rates(model)?;
+    let (input, cached, output) = rates(provider, model)?;
     let i = delta["inputTokens"].as_u64()?;
-    let c = delta["cachedInputTokens"].as_u64()?;
     let o = delta["outputTokens"].as_u64()?;
-    if i.checked_add(o)? != tokens {
+    let (uncached, c) = if provider == "claude" {
+        // Claude 的输入、缓存写入、缓存读取互不包含。旧回执可能没有零值字段。
+        let cache = |key: &str| delta.get(key).map_or(Some(0), Value::as_u64);
+        (
+            i.checked_add(cache("cacheWriteInputTokens")?)?,
+            cache("cachedInputTokens")?,
+        )
+    } else {
+        let c = delta["cachedInputTokens"].as_u64()?;
+        (i.checked_sub(c)?, c)
+    };
+    if uncached.checked_add(c)?.checked_add(o)? != tokens {
         return None;
     }
-    Some((i.checked_sub(c)? as f64 * input + c as f64 * cached + o as f64 * output) / 1_000_000.)
+    Some((uncached as f64 * input + c as f64 * cached + o as f64 * output) / 1_000_000.)
 }
 
-/// 订阅内回执不计价。只有应计价的回执全部齐全，合计才有金额。
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Billing {
+    Subscription,
+    Extra,
+    #[default]
+    Unassigned,
+}
+
+#[derive(Default)]
+pub(super) struct Charge {
+    usd: Option<f64>,
+    billing: Billing,
+    missing_model: Option<String>,
+}
+
+impl Charge {
+    pub(super) fn new(provider: &str, model: &str, usage: &Value) -> Self {
+        let billing = match field(usage, "billing") {
+            "subscription" => Billing::Subscription,
+            "extra" | "overage" => Billing::Extra,
+            _ => Billing::Unassigned,
+        };
+        let usd = estimate(provider, model, usage);
+        let missing_model = (usd.is_none()
+            && usage["delta"]["totalTokens"].is_u64()
+            && rates(provider, model).is_none())
+        .then(|| format!("{provider}|{model}"));
+        Self {
+            usd,
+            billing,
+            missing_model,
+        }
+    }
+}
+
+/// 未标归属的金额也计入总花费。某一类缺少单价或用量时，其他类的合计仍可用。
+#[derive(Clone, Default, serde::Serialize)]
 pub(super) struct Spend {
     pub(super) usd: Option<f64>,
-    included: bool,
-    billed: bool,
+    subscription_usd: Option<f64>,
+    extra_usd: Option<f64>,
+    unassigned_usd: Option<f64>,
+    missing_models: BTreeSet<String>,
+    missing_usage: bool,
+    pub(super) subscription: bool,
+    #[serde(skip)]
+    seen: bool,
 }
 impl Spend {
-    pub(super) fn add(&mut self, usd: Option<f64>, subscription: bool) {
-        if subscription {
-            self.included = true;
-            return;
+    pub(super) fn add(&mut self, charge: &Charge) {
+        if !self.seen {
+            self.seen = true;
+            self.subscription = true;
+            self.usd = Some(0.);
+            self.subscription_usd = Some(0.);
+            self.extra_usd = Some(0.);
+            self.unassigned_usd = Some(0.);
         }
-        self.usd = if self.billed {
-            self.usd.zip(usd).map(|(a, b)| a + b)
-        } else {
-            usd
+        self.subscription &= charge.billing == Billing::Subscription;
+        let part = match charge.billing {
+            Billing::Subscription => &mut self.subscription_usd,
+            Billing::Extra => &mut self.extra_usd,
+            Billing::Unassigned => &mut self.unassigned_usd,
         };
-        self.billed = true;
+        *part = part.zip(charge.usd).map(|(a, b)| a + b);
+        self.usd = self.usd.zip(charge.usd).map(|(a, b)| a + b);
+        if let Some(id) = &charge.missing_model {
+            self.missing_models.insert(id.clone());
+        } else if charge.usd.is_none() {
+            self.missing_usage = true;
+        }
     }
-    pub(super) fn subscription(&self) -> bool {
-        self.included && !self.billed
+    pub(super) fn attach(&self, row: &mut Value) {
+        if let Value::Object(fields) = json!(self) {
+            row.as_object_mut().unwrap().extend(fields);
+        }
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Bucket {
     tokens: Option<u64>,
     cost: Spend,
 }
 impl Bucket {
-    fn add(&mut self, n: u64, e: &Entry) {
-        self.cost.add(e.usd, e.subscription);
-        self.tokens = Some(self.tokens.unwrap_or_default().saturating_add(n));
+    fn add(&mut self, e: &Entry) {
+        if let Some(charge) = &e.charge {
+            self.cost.add(charge);
+        }
+        if let Some(n) = e.tokens {
+            self.tokens = Some(self.tokens.unwrap_or_default().saturating_add(n));
+        }
     }
 }
 
 struct Entry {
-    subscription: bool,
-    usd: Option<f64>,
+    // 没有增量的用量事件也参与完整性检查，身份和限额读数则没有花费回执。
+    charge: Option<Charge>,
     at: i64,
     reading: Option<Reading>,
     tokens: Option<u64>,
@@ -160,11 +270,9 @@ fn period(entries: &[Entry], reset: Option<i64>, now: i64) -> Value {
             continue;
         }
         suspect |= e.overage;
-        if let Some(n) = e.tokens {
-            total.add(n, e);
-            if n > 0 {
-                cache = cache.zip(e.cached).map(|(a, b)| a + b);
-            }
+        total.add(e);
+        if e.tokens.is_some_and(|n| n > 0) {
+            cache = cache.zip(e.cached).map(|(a, b)| a + b);
         }
         if let Some(r) = e.reading.filter(|r| Some(r.reset) == reset) {
             let tokens = total.tokens.unwrap_or_default();
@@ -186,14 +294,15 @@ fn period(entries: &[Entry], reset: Option<i64>, now: i64) -> Value {
     let rate = points
         .filter(|n| !suspect && *n >= 2.0 && covered > 0)
         .map(|n| covered as f64 / n);
-    json!({
-        "usd":total.cost.usd,"subscription":total.cost.subscription(),
+    let mut out = json!({
         "start":start,"reset":reset,"sample_at":latest.map(|(_,t)|t),"used":used,
         "samples":samples,"points":points,"tokens":total.tokens,"cached":total.tokens.and(cache),
         "per_point":rate,"capacity":rate.map(|r| r*100.0),
         "remaining":rate.zip(used).map(|(r,p)|r*(100.0-p)),
         "unreliable":suspect
-    })
+    });
+    total.cost.attach(&mut out);
+    out
 }
 
 // 日期按本地午夜划分，跨夏令时时一天不一定等于 24 小时。分钟按绝对时刻划分。
@@ -216,8 +325,7 @@ fn series(entries: &[Entry], now: i64) -> Series {
         .unwrap()
         .date_naive();
     for entry in entries {
-        let Some(n) = entry.tokens else { continue };
-        if entry.at > now {
+        if entry.charge.is_none() || entry.at > now {
             continue;
         }
         let Some(at) = Local.timestamp_millis_opt(entry.at).single() else {
@@ -226,17 +334,17 @@ fn series(entries: &[Entry], now: i64) -> Series {
         let age = today.signed_duration_since(at.date_naive()).num_days();
         last = Some(entry.at);
         if age >= 30 {
-            older.entry(at.date_naive()).or_default().add(n, entry);
+            older.entry(at.date_naive()).or_default().add(entry);
         }
         if !(0..30).contains(&age) {
             continue;
         }
         let day = &mut days[29 - age as usize];
-        day.add(n, entry);
+        day.add(entry);
         let ago = now / 60000 - entry.at / 60000;
         if (0..60).contains(&ago) {
             let minute = &mut minutes[59 - ago as usize];
-            minute.add(n, entry);
+            minute.add(entry);
         }
     }
     Series {
@@ -270,13 +378,19 @@ fn report(entries: &[Entry], now: i64) -> Value {
     } = series(entries, now);
     let earlier: Vec<_> = older
         .into_iter()
-        .map(|(day, b)| json!({"date":day.to_string(),"tokens":b.tokens,"usd":b.cost.usd,"subscription":b.cost.subscription()}))
+        .map(|(day, b)| {
+            let mut row = json!({"date":day.to_string(),"tokens":b.tokens});
+            b.cost.attach(&mut row);
+            row
+        })
         .collect();
     json!({"earlier":earlier,"current":period(entries,current,now),"history":history,
         "daily":daily.iter().map(|b|b.tokens).collect::<Vec<_>>(),
         "minutes":minutes.iter().map(|b|b.tokens).collect::<Vec<_>>(),
-        "daily_subscription":daily.iter().map(|b|b.cost.subscription()).collect::<Vec<_>>(),
-        "minutes_subscription":minutes.iter().map(|b|b.cost.subscription()).collect::<Vec<_>>(),
+        "daily_subscription":daily.iter().map(|b|b.cost.subscription).collect::<Vec<_>>(),
+        "minutes_subscription":minutes.iter().map(|b|b.cost.subscription).collect::<Vec<_>>(),
+        "daily_spend":daily.iter().map(|b|b.cost.seen.then_some(&b.cost)).collect::<Vec<_>>(),
+        "minutes_spend":minutes.iter().map(|b|b.cost.seen.then_some(&b.cost)).collect::<Vec<_>>(),
         "daily_usd":daily.iter().map(|b|b.cost.usd).collect::<Vec<_>>(),
         "minutes_usd":minutes.iter().map(|b|b.cost.usd).collect::<Vec<_>>(),"last_at":last_at})
 }
@@ -299,9 +413,9 @@ pub(super) fn read(db: &Connection, now: i64) -> Result<Value> {
         let data = parsed(&row.get::<_, String>(4)?);
         let limits = &data["limits"];
         let delta = &data["usage"]["delta"];
+        let model = model_id(&provider, row.get_ref(5)?.as_str()?, &data["usage"]);
         let entry = Entry {
-            subscription: data["usage"]["billing"] == "subscription",
-            usd: estimate(&provider, row.get_ref(5)?.as_str()?, &data["usage"]),
+            charge: (kind == "usage").then(|| Charge::new(&provider, model, &data["usage"])),
             at,
             reading: reading(&provider, limits, at),
             tokens: if kind == "usage" {
@@ -333,9 +447,8 @@ mod tests {
 
     fn sample(at: i64, reset: i64, used: f64) -> Entry {
         Entry {
-            subscription: false,
+            charge: None,
             at,
-            usd: None,
             reading: Some(Reading { reset, used }),
             tokens: None,
             cached: None,
@@ -344,9 +457,11 @@ mod tests {
     }
     fn usage(at: i64, n: u64) -> Entry {
         Entry {
-            subscription: false,
+            charge: Some(Charge {
+                usd: Some(n as f64 / 100.),
+                ..Charge::default()
+            }),
             at,
-            usd: Some(n as f64 / 100.),
             reading: None,
             tokens: Some(n),
             cached: None,
@@ -449,7 +564,8 @@ mod tests {
             "outputTokens":3000,"reasoningOutputTokens":1500,"totalTokens":12000},
             "estimatedCostUSD":0.23});
         assert_eq!(estimate("codex", "gpt-6.3-astra", &raw), Some(0.1692));
-        assert_eq!(estimate("claude", "default", &raw), Some(0.23));
+        assert_eq!(estimate("claude", "default", &raw), None);
+        assert_eq!(estimate("claude", "gpt-6.3-astra", &raw), None);
         assert_eq!(estimate("codex", "other", &raw), None);
         raw["delta"]["cachedInputTokens"] = json!(9001);
         assert_eq!(estimate("codex", "gpt-6.3-astra", &raw), None);
@@ -463,34 +579,47 @@ mod tests {
             usage(NOW - 2, 50),
             sample(NOW - 1, reset, 6.),
         ];
-        entries[0].usd = None;
+        entries[0].charge.as_mut().unwrap().usd = None;
         let result = report(&entries, NOW);
         assert!(result["current"]["usd"].is_null());
-        entries[2].usd = None;
+        entries[2].charge.as_mut().unwrap().usd = None;
         let result = report(&entries, NOW);
         assert!(result["minutes_usd"][59].is_null());
     }
 
     #[test]
-    fn subscription_preserves_usage_without_pricing_missing_samples() {
+    fn subscription_and_extra_are_priced_without_guessing_missing_rates() {
         let raw =
             json!({"billing":"subscription","delta":{"totalTokens":40},"estimatedCostUSD":5.25});
         assert!(estimate("claude", "default", &raw).is_none());
         let mut sub = usage(NOW, 40);
-        sub.subscription = true;
+        sub.charge.as_mut().unwrap().billing = Billing::Subscription;
         let single = report(std::slice::from_ref(&sub), NOW);
         assert_eq!(single["daily_subscription"][29], true);
         assert_eq!(single["minutes_subscription"][59], true);
         assert_eq!(single["current"]["subscription"], true);
-        assert!(single["current"]["usd"].is_null());
+        assert_eq!(single["current"]["usd"], 0.4);
         let mut entries = [sub, usage(NOW, 25)];
+        entries[1].charge.as_mut().unwrap().billing = Billing::Extra;
         let mixed = report(&entries, NOW);
         assert_eq!(mixed["current"]["tokens"], 65);
-        assert_eq!(mixed["daily_usd"][29], 0.25);
+        assert_eq!(mixed["daily_usd"][29], 0.65);
+        assert_eq!(mixed["current"]["subscription_usd"], 0.4);
+        assert_eq!(mixed["current"]["extra_usd"], 0.25);
         assert_eq!(mixed["current"]["subscription"], false);
-        entries[1].usd = None;
+        entries[1].charge = Some(Charge::new(
+            "claude",
+            "default",
+            &json!({"billing":"extra","delta":{"totalTokens":25}}),
+        ));
         let incomplete = report(&entries, NOW);
         assert!(incomplete["current"]["usd"].is_null());
+        assert!(incomplete["current"]["extra_usd"].is_null());
+        assert_eq!(incomplete["current"]["subscription_usd"], 0.4);
+        assert_eq!(
+            incomplete["current"]["missing_models"],
+            json!(["claude|default"])
+        );
         assert_eq!(incomplete["daily_subscription"][29], false);
     }
 

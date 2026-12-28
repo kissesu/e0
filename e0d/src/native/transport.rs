@@ -203,23 +203,42 @@ impl Server {
         }
     }
 
-    /// 短控制面请求有超时，执行回合没有固定的时长或用量限制。
     pub fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
-        let id = self.request(method, params)?;
+        self.batch([(method, params)])?.pop().unwrap()
+    }
+
+    // 同一 stdio 连接写完这组独立请求再收件。按 id 归位，保留期间抵达的通知。
+    pub fn batch<const N: usize>(
+        &mut self,
+        calls: [(&str, Value); N],
+    ) -> Result<Vec<Result<Value>>> {
+        let mut pending = std::collections::HashMap::new();
+        let mut replies: Vec<_> = (0..N).map(|_| None).collect();
+        for (index, (method, params)) in calls.into_iter().enumerate() {
+            pending.insert(self.request(method, params)?, (index, method));
+        }
         let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
+        while !pending.is_empty() {
             let msg = self
                 .read(deadline.saturating_duration_since(Instant::now()))?
-                .with_context(|| format!("Codex {method} 等待超时"))?;
-            if msg.get("method").is_none() && msg["id"] == id {
-                if let Some(e) = msg.get("error") {
+                .with_context(|| {
+                    format!("Codex {} 等待超时", pending.values().next().unwrap().1)
+                })?;
+            if msg.get("method").is_none()
+                && let Some((index, method)) = msg["id"].as_u64().and_then(|id| pending.remove(&id))
+            {
+                replies[index] = Some(if let Some(error) = msg.get("error") {
                     let message =
-                        crate::db::redact(e["message"].as_str().unwrap_or("原生请求失败"));
-                    bail!("Codex {method} [{}] {}", e["code"], message);
-                }
-                return msg.get("result").cloned().context("Codex 缺少响应结果");
-            }
-            if msg.get("id").is_some()
+                        crate::db::redact(error["message"].as_str().unwrap_or("原生请求失败"));
+                    Err(anyhow::anyhow!(
+                        "Codex {method} [{}] {}",
+                        error["code"],
+                        message
+                    ))
+                } else {
+                    msg.get("result").cloned().context("Codex 缺少响应结果")
+                });
+            } else if msg.get("id").is_some()
                 && msg.get("method").is_some()
                 && msg["method"] != "item/tool/call"
             {
@@ -228,6 +247,7 @@ impl Server {
                 self.backlog.push_back(msg);
             }
         }
+        Ok(replies.into_iter().flatten().collect())
     }
 
     pub fn next(&mut self) -> Result<Option<Value>> {

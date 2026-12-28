@@ -100,11 +100,7 @@ fn start(db: &Connection, root: &Path) -> Result<Option<Value>> {
         GOAL,
         "improvement",
         "",
-        &format!(
-            "修复 {} · {}",
-            field(&issue, "code"),
-            field(&issue, "reproduce")
-        ),
+        &format!("修复：{}", crate::problems::issue_title(&issue)),
     )?;
     let (group, member) = ensemble::improvement_group(db, root, &task, issue_id, false)?;
     let at = now();
@@ -253,7 +249,7 @@ fn freeze(store: &Store, row: &Value) -> Result<bool> {
     let revision = source::candidate(store, row)?;
     store.write(|db|{
         current(db,row)?;
-        let task=ingress::new_task(db,GOAL,"improvement","",&format!("独立复跑 {}",field(row,"issue")))?;
+        let task=ingress::new_task(db,GOAL,"improvement","",&format!("独立复跑：{}",crate::problems::issue_title(row)))?;
         let (group,member)=ensemble::improvement_group(db,&store.root,&task,field(row,"issue"),true)?;
         ensure!(row["fix_group"]!=group,"不能由修复群自行验证");
         db.execute("UPDATE improvement_runs SET stage='checking',commit_id=?,check_group=?,check_task=?,updated_at=? WHERE id=?",

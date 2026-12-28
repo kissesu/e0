@@ -21,11 +21,11 @@ async function prepare(t:TestContext,suite:keyof typeof fixture) {
 async function launch(t:TestContext,suite:'capabilities'|'board'){
   const {page,app,errors}=await prepare(t,suite)
   await begin(page)
-  const opened=app.waitForEvent('window')
+  const {observer,shot:record}=await capture(app,page)
   await button(page,'在观测区打开协作网络').click()
-  const p=await opened
+  const p=await observer()
   p.on('pageerror',e=>errors.push(e.message))
-  const {shot}=await capture(app,p)
+  const shot=(id:string)=>record(id,p)
   p.setDefaultTimeout(12000)
   return {page,p,shot,errors}
 }
@@ -71,8 +71,10 @@ test('消息板各阶段与回复回执',{timeout:90000},async t=>{
   await p.locator('.nd.board[aria-label="跨群复现消息板"]').click()
   await button(card,'展开消息板').click()
   const kan=panel.locator('.kan .kc')
-  await kan.last().locator('.post').nth(4).waitFor()
-  assert.deepEqual(await kan.evaluateAll(els=>els.map(el=>el.querySelectorAll('.post').length)),[2,1,1,5])
+  // 四列独立查询，末列可能先返回。
+  const expected=[2,1,1,5]
+  await Promise.all(expected.map((count,i)=>kan.nth(i).locator('.post').nth(count-1).waitFor()))
+  assert.deepEqual(await kan.evaluateAll(els=>els.map(el=>el.querySelectorAll('.post').length)),expected)
   const original=panel.locator('.plist .post').filter({hasText:'旧记录的序号存在间隔'})
   await original.waitFor()
   await p.mouse.move(2,2)
@@ -117,8 +119,8 @@ test('用量切换日期后保持模型配色，按完整的前三十天比较�
     ['#0072B2','#56B4E9','#009E73','#0B4F6C','#D97757'])
   assert.equal(await pop.locator('.quota .qm b').count(),4)
   assert.deepEqual((await pop.locator('.quota .qm b').allTextContents()).sort(),['23%','31%','46%','57%'])
-  assert.equal(await pop.locator('#uchart g .segment').count(),27)
-  await pop.locator('.ut.r').filter({hasText:'gpt-6-luna'}).getByText('订阅内').waitFor()
+  assert.equal(await pop.locator('#uchart g .segment').count(),34)
+  await pop.locator('.ut.r').filter({hasText:'gpt-6-luna'}).getByText('<$0.01').waitFor()
   await shot('W26-week')
   const legend=pop.locator('#ulegend .lgd').first()
   await legend.hover()

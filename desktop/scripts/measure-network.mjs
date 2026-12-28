@@ -9,6 +9,9 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron } from 'playwright-core'
+import 'tsx/esm'
+
+const {begin,observerPage}=await import('../tests/desktop.ts')
 
 const desktop=resolve(dirname(fileURLToPath(import.meta.url)),'..')
 const rust=resolve(desktop,'../e0d')
@@ -76,9 +79,15 @@ function hostRss(data){
   return Number(execFileSync('/bin/ps',['-p',String(pid),'-o','rss='],{encoding:'utf8'}).trim())
 }
 
-async function memory(app,page){
-  const handle=await app.browserWindow(page)
-  const pid=await handle.evaluate(w=>w.webContents.getOSProcessId())
+async function memory(app,main){
+  const handle=await app.browserWindow(main)
+  const pid=await handle.evaluate(w=>{
+    const views=w.contentView.children
+    if(views.length!==1)throw Error('工作区应当只有一个观测视图')
+    const child=views[0].webContents.getOSProcessId()
+    if(!child||child===w.webContents.getOSProcessId())throw Error('未取得独立观测进程')
+    return child
+  })
   await handle.dispose()
   return app.evaluate(({app},pid)=>{
     const rows=app.getAppMetrics()
@@ -88,6 +97,16 @@ async function memory(app,page){
       WebGL2:app.getGPUFeatureStatus().webgl2,Electron:process.versions.electron
     }
   },pid)
+}
+
+// 账号核对的瞬时通知不推进业务游标，仍须核对来源、序号和其余全部事件。
+function businessEvents(batch){
+  return batch.events.filter(event=>{
+    if(event.kind!=='models.updated')return true
+    assert.equal(event.seq,0)
+    assert(['codex','claude'].includes(event.data.provider))
+    return false
+  }).map(event=>event.kind)
 }
 
 async function ready(page,seed){
@@ -239,7 +258,8 @@ async function disconnect(page,env,seed,restart){
   await request(env,'work.control',{id:'',action:'follow.resume',request_id:randomUUID()})
   const head=await request(env,'status')
   const delta=await request(env,'events.subscribe',{cursor:seed.cursor})
-  assert.deepEqual(delta.events.map(e=>e.kind),['version.loaded','follow.pause','follow.resume'],
+  const added=businessEvents(delta)
+  assert.deepEqual(added,['version.loaded','follow.pause','follow.resume'],
     '重连只能新增真实启动握手和两次工作控制记录')
   assert.equal(head.cursor,seed.cursor+3,'重连期间出现预期外的业务动作')
   await page.locator('#msync.off').waitFor({state:'hidden'})
@@ -247,7 +267,7 @@ async function disconnect(page,env,seed,restart){
   const recovered=elapsed(resume)
   const result=await snapshot(page,seed)
   return {停止至离线提示毫秒:offline,重启至新增记录同步毫秒:recovered,
-    新增事件:delta.events.map(e=>e.kind),最终积压:result.积压,未知:result.缺失}
+    新增事件:added,最终积压:result.积压,未知:result.缺失}
 }
 
 async function measure(size){
@@ -261,39 +281,43 @@ async function measure(size){
     await restart()
     app=await _electron.launch({executablePath:electron,args:[client],cwd:client,env,timeout:30000})
     const main=await app.firstWindow()
-    const activate=name=>main.getByRole('button',{name,exact:true}).click()
-    await main.locator('#sname').fill('清禾')
-    await activate('继续')
-    await activate('继续')
-    await activate('稍后登记')
+    await main.setViewportSize({width:1440,height:900})
+    await begin(main)
     const entry=main.getByRole('button',{name:'在观测区打开协作网络',exact:true})
     await entry.waitFor({state:'visible',timeout:12000}).catch(async error=>{
       throw Error('工作区未就绪 '+(await main.locator('body').innerText()).slice(0,180),{cause:error})
     })
     const baseline=hostRss(data)
     const startup=await request(env,'events.subscribe',{cursor:seed.cursor})
-    assert.deepEqual(startup.events.map(e=>e.kind),['goal.created','version.loaded','version.adopted'],
+    const initial=businessEvents(startup)
+    assert.deepEqual(initial,['goal.created','version.loaded','version.adopted'],
       '首次启动只能初始化预设目标、完成握手与采用当前版本')
+    assert.equal(startup.cursor,seed.cursor+initial.length)
     const active={...seed,cursor:startup.cursor}
-    assert(!existsSync(join(data,'observer/index.sqlite')),'打开窗口前已触发监控索引')
-    const opened=app.waitForEvent('window')
+    assert(!existsSync(join(data,'observer/index.sqlite')),'打开抽屉前已触发监控索引')
     const start=performance.now()
     await entry.click()
-    const page=await opened
+    await main.locator('#drawer[data-open=true]').waitFor()
+    const page=await observerPage(app)
     page.on('pageerror',error=>errors.push(error.message))
-    // 系统可见区域可能低于设计尺寸。仅在此隔离窗口使用 1:1 的设计稿视口。
+    // 在固定工作区内按把手下沿取实际抽屉内容高度。系统可见区域可能小于该视口。
+    const viewport=await main.locator('#drawer-grip').evaluate(grip=>({
+      width:innerWidth,height:innerHeight-Math.round(grip.getBoundingClientRect().bottom)
+    }))
+    assert(viewport.height>0&&viewport.height<900)
     const cdp=await page.context().newCDPSession(page)
-    await cdp.send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
+    await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:1,mobile:false})
     await page.locator('#brand button').filter({hasText:'全部历史'}).click()
     const visible=await ready(page,active)
     const first=elapsed(start)
-    assert.deepEqual([visible.窗口宽,visible.窗口高,visible.像素比],[1440,900,1])
+    assert.deepEqual([visible.窗口宽,visible.窗口高,visible.像素比],[1440,viewport.height,1])
     const rss=hostRss(data)
     assert.match(visible.版本,/WebGL 2/)
     const pixels=await sample(page,2,true)
     const timings=await sample(page,120)
     const drag=await pan(page)
-    const memoryUse=await memory(app,page)
+    const memoryUse=await memory(app,main)
+    assert(memoryUse.渲染进程工作集KiB>0,'缺少观测渲染进程内存数据')
     const counts=await snapshot(page,seed)
     const recovery=await restore(page,active)
     const reconnect=size===1007?await disconnect(page,env,active,restart):undefined
@@ -304,7 +328,7 @@ async function measure(size){
     assert(codex.every(v=>['initialize','initialized','account/read','account/rateLimits/read','model/list'].includes(v)), '非目录请求 '+codex.join('、'))
     assert(claude.every(v=>v==='catalog'),'非目录请求 '+claude.join('、'))
     console.log('图形测量 '+JSON.stringify({
-      输入:seed,宿主首次启动:startup.events.map(e=>e.kind),首次设置目录查询:{codex,claude},历史首屏含首次建索引毫秒:first,初始未索引:active.cursor,首屏:visible,首次探针像素:pixels,
+      输入:seed,宿主首次启动:initial,首次设置目录查询:{codex,claude},历史首屏含首次建索引毫秒:first,初始未索引:active.cursor,首屏:visible,首次探针像素:pixels,
       ...timings,指针平移至绘制提交毫秒:drag,内存:{...memoryUse,宿主开窗前KiB:baseline,宿主首屏后KiB:rss},
       聚合:counts,图形重建:recovery,宿主断线:reconnect
     }))
@@ -329,7 +353,9 @@ const build=realpathSync(mkdtempSync('/tmp/e0-network-build-'))
 const host=join(build,'e0d/target/debug/e0d'),client=join(build,'desktop')
 try{
   cpSync(join(rust,'target/debug/e0d'),host)
-  cpSync(join(desktop,'dist'),join(client,'dist'),{recursive:true})
+  const debug=readFileSync(host)
+  assert(debug.includes('E0_CODEX_BIN')&&debug.includes('E0_CLAUDE_BRIDGE'),'测量需要启用替身客户端的调试构建')
+  cpSync(join(desktop,'dist'),join(client,'dist'),{recursive:true,filter:file=>!file.endsWith('/e0-presence.app')})
   cpSync(join(desktop,'package.json'),join(client,'package.json'))
   const sizes=[16,128,1007].filter(n=>!process.env.E0_MEASURE_SIZE||n===Number(process.env.E0_MEASURE_SIZE))
   assert(sizes.length,'不支持该规模')

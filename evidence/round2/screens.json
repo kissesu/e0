@@ -9,16 +9,16 @@
     "D": "设计规范"
   },
   "design": {
-    "e0-next-design.html": "bc959852375e544147213c6237131a6ebf525492fc7d151c851f675ff89fc6d9",
-    "e0-next-design/data.js": "dfe159013416e14259a5b0872079b3c2b7d66e1f8330be010b50aa25b50bcf85",
-    "e0-next-design/design.css": "80ccabab723c26af0824dd785a0f4d181f27865bd1f209d1cf4ab1dddcdb54fa",
-    "e0-next-design/ice-lake.jpg": "95a166c83a138e4fa25336d8f6a33021ea813370bfbaba649594b58aad86fce2",
-    "e0-next-design/kit.js": "abba298cec8c53272e6c45d170bf3cb359c8fec4d4455fc53c0287eae424b9f6",
-    "e0-next-design/monitor.js": "4991d651e80fb52bfd1e8b8727c5802a9cfe239e591c4e659d3061ff4d19f61a",
-    "e0-next-design/research.js": "4d73c0fa1472a3eaa21a0867283153c81ac81f118e2de8d491d1d88c300df1f1",
-    "e0-next-design/shots.js": "ed384449166708b23b9424d2f3c2b901227abc1f6bf6689f3c084c37471c707a",
-    "e0-next-design/work.js": "609c287a676c7477eca19b748e2d2347b4121823621c39b8882a33fb1871b116",
-    "e0-next-design/设计说明.md": "e848fa933a9574b5a2cef53bf26efcbf901644b03f548409a1f30913efa41e06"
+    "e0-design.html": "4bfcb023d0c6952d0f2f399a15362c2512354f8130eea6ed1bdd4a2ee5681478",
+    "e0-design/data.js": "42586f6dce6a920754f6fc5eedf98cb8e4db8ad98e5b0b8159b3379d14c10e8e",
+    "e0-design/design.css": "3d0321022feed248d45a8adb293eb197757d8e2a424d9bfce8fe3bc77f4ffc5a",
+    "e0-design/ice-lake.jpg": "95a166c83a138e4fa25336d8f6a33021ea813370bfbaba649594b58aad86fce2",
+    "e0-design/kit.js": "d7097d3190d34145ca3bfa3cd41aebac18fb839dfafbbe2bd985dc2ed3cb9b03",
+    "e0-design/monitor.js": "d61fc527335c3fe34e667b959f99eec54d5781982c77ad7bef4d8943da34c7bd",
+    "e0-design/research.js": "9c074fc8bf83bd56df41d0f4ce11218d1c8a90c298c96c167b6ad95afdaa8aac",
+    "e0-design/shots.js": "c5d3ec069dc6e8749341a45f6e39b932dc0145e21b3da3e9ec27628e7c5016aa",
+    "e0-design/work.js": "080e1dde2d3aff35140a9f86adf15e64bb7645d49497c6008c3930b9eeea436d",
+    "e0-design/设计说明.md": "e8070bebdf3b86ed2a93e7663249d3cf8f58874c3fb112a1c6b04de551b01ac8"
   },
   "screens": [
     {
@@ -768,7 +768,7 @@
           "png": "40a662f186ed68c58fad5b8862eab29bbe7ad64ad30da3c41ab5e4099b66c492"
         }
       ],
-      "note": "保留空库中的核心群、问题收集群和“e0 自身”。没有额外目标、待决定事项或历史用量。"
+      "note": "保留空库中的核心群、问题收集群和“改进 e0”。没有额外目标、待决定事项或历史用量。"
     },
     {
       "id": "W1",
@@ -4353,7 +4353,7 @@
     },
     {
       "id": "W29",
-      "title": "e0 自身 · 源码目录",
+      "title": "改进 e0 · 源码目录",
       "design": {
         "path": "images/W29-design.webp",
         "sha256": "fb1b56b6ef4193680ab61d7fe978cf6a6b0437bc84c4f74ad0a7fa4f014b3759",

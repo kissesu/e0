@@ -25,6 +25,10 @@ fn effort(id: &str) -> Value {
 
 pub(super) fn account(server: &mut Server) -> Result<Value> {
     let raw = server.rpc("account/read", json!({"refreshToken":false}))?;
+    Ok(identity(&raw))
+}
+
+fn identity(raw: &Value) -> Value {
     let info = &raw["account"];
     let kind = info["type"].as_str().unwrap_or("");
     let id = raw["userId"]
@@ -42,14 +46,7 @@ pub(super) fn account(server: &mut Server) -> Result<Value> {
     } else {
         None
     };
-    Ok(
-        json!({"type":kind,"logged_in":identity.is_some(),"identity":identity,"plan":info["planType"]}),
-    )
-}
-
-fn quota(server: &mut Server) -> Result<Value> {
-    let data = server.rpc("account/rateLimits/read", json!({}))?;
-    Ok(snapshot(&data))
+    json!({"type":kind,"logged_in":identity.is_some(),"identity":identity,"plan":info["planType"]})
 }
 
 pub(super) fn snapshot(data: &Value) -> Value {
@@ -68,18 +65,27 @@ pub(super) fn snapshot(data: &Value) -> Value {
     limits
 }
 
-pub(super) fn catalog(server: &mut Server) -> Result<Value> {
-    let identity = account(server)?;
-    let limits = if identity["logged_in"] == true {
-        quota(server)?
-    } else {
-        Value::Null
+pub(super) fn catalog(server: &mut Server, require_quota: bool) -> Result<Value> {
+    let replies = server.batch([
+        ("account/read", json!({"refreshToken":false})),
+        ("account/rateLimits/read", json!({})),
+        ("model/list", json!({"cursor":null,"includeHidden":false})),
+    ])?;
+    let mut replies = replies.into_iter();
+    let identity = identity(&replies.next().unwrap()?);
+    let quota = replies.next().unwrap();
+    // 只读展示保留已核对的登录和模型，成员开工仍须拿到现场额度。
+    let quota_failed = identity["logged_in"] == true && quota.is_err();
+    let limits = match quota {
+        _ if identity["logged_in"] != true => Value::Null,
+        Ok(data) => snapshot(&data),
+        Err(error) if require_quota => return Err(error),
+        Err(_) => Value::Null,
     };
+    let mut page = replies.next().unwrap()?;
     let mut models = vec![];
-    let mut cursor = Value::Null;
     let mut seen = std::collections::HashSet::new();
     loop {
-        let page = server.rpc("model/list", json!({"cursor":cursor,"includeHidden":false}))?;
         for m in page["data"].as_array().into_iter().flatten() {
             if m["hidden"] == true {
                 continue;
@@ -104,10 +110,10 @@ pub(super) fn catalog(server: &mut Server) -> Result<Value> {
             break;
         };
         ensure!(seen.insert(next.to_owned()), "Codex 模型目录游标重复");
-        cursor = Value::String(next.into());
+        page = server.rpc("model/list", json!({"cursor":next,"includeHidden":false}))?;
     }
     Ok(
-        json!({"provider":"codex","available":true,"account":identity,"limits":limits,"models":models}),
+        json!({"provider":"codex","available":true,"account":identity,"limits":limits,"quota_failed":quota_failed,"models":models}),
     )
 }
 

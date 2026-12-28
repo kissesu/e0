@@ -37,6 +37,8 @@ function respond(request) {
   const answer = result => send({id,result})
   const reject = message => send({id,error:{code:-32602,message}})
   if (process.env.E0_FIXTURE_LOG) fs.appendFileSync(process.env.E0_FIXTURE_LOG,JSON.stringify(request)+'\n')
+  const checks=process.env.E0_FIXTURE_LOG+'.catalog'
+  if(process.env.E0_FIXTURE_LOG&&fs.existsSync(checks)&&require('./accounts.cjs')({method,answer,reject},checks))return
   if (dynamic?.handle?.({request,answer,reject,send,event,item,complete,session,turn,tools,active})) return
   switch (method) {
     case 'initialize': assert.equal(p.capabilities.experimentalApi,true);return answer({userAgent:'e0-test'})

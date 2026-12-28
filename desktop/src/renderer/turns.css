@@ -1,0 +1,73 @@
+/* 对话的宽度、输入条和附件层继续使用工作区的尺寸。 */
+#talk.open{bottom:20px;height:min(var(--talk-height,100vh),100vh - 80px)}
+#talk.open.resizing{transition:none}
+/* 对话顶边与侧卡同高时，状态提示在两者间居中，不能截获收起和拖动操作。 */
+.app:has(#talk.open) #state.show{
+  --left-edge:602px;--right-edge:446px;
+  left:var(--left-edge);right:var(--right-edge);transform:none;width:max-content;margin-inline:auto;
+  max-width:calc(100% - var(--left-edge) - var(--right-edge));min-height:40px;height:auto;
+  flex-wrap:wrap;justify-content:center;gap:5px 10px;padding:6px 10px
+}
+@media(max-width:1400px){.app:has(#talk.open) #state.show{--right-edge:402px}}
+@media(max-width:1199px){
+  .app:has(#talk.open) #state.show{--left-edge:0px;--right-edge:0px;top:10px;max-width:calc(100% - 32px);white-space:normal}
+}
+@media(prefers-reduced-motion:reduce){#talk.surface,#talk.surface .th,#talk.surface #msgs{transition:none}}
+#talk .talk-resize{position:absolute;inset:0 12px auto;height:10px;z-index:2;cursor:ns-resize;touch-action:none;display:grid;place-items:center}
+#talk .talk-resize::before{content:"";width:40px;height:3px;border-radius:3px;background:var(--faint);opacity:.46}
+#talk .talk-resize:is(:hover,:focus-visible)::before{background:var(--acc);opacity:.9}
+#talk .turn-actions{display:flex;gap:1px;align-items:center;flex:none;margin-inline:2px;color:var(--mute)}
+#talk .turn-actions button{font-size:12px;white-space:nowrap;border-radius:7px;padding:5px}
+#talk .turn-actions button:hover{color:var(--acc);background:#2b64fa0d}
+#talk .turn-actions button:disabled{opacity:.45}
+#talk:has(.turn-actions) .thr{flex:none;max-width:5.4em;padding-inline:6px}
+#talk:has(.turn-actions) .thr.on{max-width:8em}
+#msgs{overflow-anchor:none;overscroll-behavior:contain}
+#msgs .talk-turn{display:flow-root;min-width:0}
+#msgs .turn-summary{margin:0 0 5px;height:32px}
+#msgs .turn-summary b{font-weight:500;color:var(--ink)}
+#msgs .turn-summary small{margin-left:auto;white-space:nowrap;flex:none}
+#msgs .turn-close{font-size:12px;color:var(--mute);margin-bottom:4px}
+#msgs .turn-close:hover{color:var(--acc)}
+#msgs .turn-close svg{vertical-align:middle}
+#msgs .process{margin-top:5px}
+#msgs .rc{align-self:stretch;justify-content:flex-start;max-width:100%;margin-block:4px 8px}
+#msgs .m.me .fold-children{align-self:stretch;margin-bottom:0}
+#msgs .m.me:has(.process[aria-expanded=true]){margin-bottom:0}
+#msgs .talk-turn>.fold-children{margin-top:0}
+#msgs .rc>button:not(.dng){min-width:0}
+#msgs .rc>button .ellipsis{min-width:0}
+#msgs .turn-state{font-variant-numeric:tabular-nums;flex:none}
+#msgs .turn-state.working{color:var(--acc)}
+#msgs .turn-state.failed{color:var(--err)}
+#msgs .turn-state.stopped{color:var(--ask)}
+#msgs .turn-state.done{color:var(--ok)}
+.turn-role{display:inline-flex;align-items:center;color:var(--acc);flex:none}
+.turn-role.en{color:#3264de}.turn-role.re{color:var(--vio)}.turn-role.ve{color:var(--ok)}.turn-role.ch{color:var(--ask)}
+.turn-roles{display:inline-flex;align-items:center;gap:4px;flex:none}
+.turn-fold{display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:28px;padding:4px 6px;border-radius:7px;font-size:12px;text-align:left;line-height:1.45;white-space:nowrap;color:var(--mute)}
+.turn-fold:hover{background:#2b64fa0b;color:var(--ink2)}
+.turn-fold .ellipsis,.activity-by .ellipsis{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.turn-fold>svg:last-child{margin-left:auto;opacity:.8}
+.turn-fold b{font-weight:560;color:var(--ink2)}
+.fold-children{border-left:1px solid color-mix(in srgb,var(--mute) 28%,transparent);margin:4px 0 10px 7px;padding-left:13px;min-width:0;display:flow-root}
+.fold-children:empty{display:none}
+.fold-children .turn-fold{margin-block:3px}
+.activity-feed{min-width:0}
+.activity-row{font-size:13px;color:var(--ink2);margin:6px 0 12px;line-height:1.55;overflow-wrap:anywhere;user-select:text}
+.activity-by{font-size:12px;display:flex;align-items:center;gap:6px;color:var(--mute);margin-bottom:3px}
+.activity-by b{color:var(--ink2)}
+.activity-by small,.activity-by>span{flex:none}
+.activity-by small{margin-left:auto}
+.activity-row .body-text,.activity-row .body-details,.activity-row .body-more{margin-left:22px}
+.body-text blockquote{margin:0;border-left:2px solid var(--line);padding-left:10px}
+.body-text hr{border:0;border-top:1px solid var(--line)}
+.body-details,.body-more{font-size:12px;color:var(--mute);margin-top:4px;line-height:1.5;overflow-wrap:anywhere}
+.body-details summary{cursor:pointer;width:fit-content;user-select:none}
+.body-details>*:not(summary){user-select:text}
+.body-more{color:var(--acc)}
+.body-more:hover,.body-details summary:hover{text-decoration:underline}
+#msgs .bub :is(.body-details,.body-more,strong,code,pre){color:inherit}
+#msgs .bub :is(code,pre){background:#ffffff24}
+#msgs .ev2 .body-details{margin:0}
+#msgs .ev2 .body-details button{margin:3px 4px 3px 0;max-width:100%;white-space:normal;overflow-wrap:anywhere}

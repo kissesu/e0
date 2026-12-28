@@ -13,11 +13,27 @@ pub fn catalog(provider: &str) -> Result<Value> {
     let native = match native {
         Ok(value) => value,
         Err(error) => {
+            // 不保存客户端错误原文。任意上游文本都可能包含本机路径或凭据。
+            let missing = matches!(
+                error.to_string().as_str(),
+                "找不到本机 Codex 客户端" | "找不到本机 Claude Code 客户端"
+            );
+            let message = if missing {
+                "未找到客户端"
+            } else {
+                "客户端核对失败，请重新核对"
+            };
             return Ok(
-                json!({"provider":provider,"models":[],"account":"无法读取","available":false,"error":redact(&error.to_string())}),
+                json!({"provider":provider,"models":[],"account":"无法读取","available":false,
+                "missing":missing,"error":message}),
             );
         }
     };
+    Ok(catalog_summary(provider, &native))
+}
+
+// 只投影应用所需字段。客户端私有资料不进入账号记录或 UI 事件正文。
+pub(crate) fn catalog_summary(provider: &str, native: &Value) -> Value {
     let account = &native["account"];
     let label = if account["logged_in"] == true {
         format!(
@@ -45,14 +61,26 @@ pub fn catalog(provider: &str) -> Result<Value> {
         auto["default"] = json!(false);
         models.insert(0, auto);
     }
-    Ok(
-        json!({"provider":provider,"models":models,"account":label,"logged_in":account["logged_in"]==true,
+    let limits = quota_summary(&native["limits"]);
+    json!({"provider":provider,"models":models,"account":label,"logged_in":account["logged_in"]==true,
         "account_tag":account["identity"].as_str().map(|id|crate::db::sha(id)[..8].to_owned()),
-        "quota_known":(["primary","secondary"].iter().any(|key|native["limits"][*key]["usedPercent"].is_number())),
-        "available":native["available"]==true,"error":native["error"].as_str().map(redact)}),
-    )
+        "quota_known":!limits.is_null(),"quota_failed":native["quota_failed"]==true,"limits":limits,
+        "available":native["available"]==true,"error":native["error"].as_str().map(|_|"客户端核对失败，请重新核对")})
 }
-pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
+
+pub(crate) fn quota_summary(raw: &Value) -> Value {
+    let mut out = Value::Null;
+    for name in ["primary", "secondary"] {
+        let part = &raw[name];
+        if part["usedPercent"].is_number() {
+            out[name] = json!({"usedPercent":part["usedPercent"],"resetsAt":part["resetsAt"].as_i64(),
+                "windowDurationMins":part["windowDurationMins"].as_i64()});
+        }
+    }
+    out
+}
+
+pub fn handle(rt: &std::sync::Arc<Runtime>, method: &str, p: &Value) -> Result<Value> {
     let s = &rt.store;
     let root = &s.root;
     if rt.stopping.load(Ordering::Acquire) && !matches!(method, "shutdown" | "status") {
@@ -83,10 +111,10 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
             Ok(result["result"].clone())
         }),
         "media.read"=>return s.read(|db|ingress::media(db,required(p,"id")?)),
-        "models.list"=>return catalog(required(p,"provider")?),
+        "models.list"=>return rt.list_models(required(p,"provider")?,p["force"]==true),
         "models.recheck"=>{
             let provider=required(p,"provider")?;
-            let options=catalog(provider)?;
+            let options=rt.check_models_now(provider)?;
             ensure!(options["logged_in"]==true,"仍未检测到订阅登录，请在官方客户端核对身份");
             s.write(|db|crate::queue::retry::logged_in(db,provider))?;
             rt.notify();
@@ -103,7 +131,7 @@ pub fn handle(rt: &Runtime, method: &str, p: &Value) -> Result<Value> {
             let provider=required(p,"provider")?;
             let model=p["model"].as_str().context("缺少模型")?;
             let effort=required(p,"effort")?;
-            let options=catalog(provider)?;
+            let options=rt.check_models_now(provider)?;
             ensure!(options["models"].as_array().into_iter().flatten().any(|m|m["id"]==model&&m["efforts"].as_array().into_iter().flatten().any(|e|e["id"]==effort)),"模型或思考选项已失效");
             s.write(|db|{
                 let changed=db.execute("UPDATE settings SET provider=?,model=?,effort=?,model_rev=model_rev+1 WHERE model_rev=?",params![provider,model,effort,p["rev"].as_i64()])?;

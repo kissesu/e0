@@ -91,6 +91,9 @@ fn scoped_pagination_literal_search_and_media_keep_original_order() -> Result<()
     assert!(inspect(&s, json!({"goal_id":goal,"message_id":target})).is_err());
     assert!(inspect(&s, json!({"before":0})).is_err());
     assert!(inspect(&s, json!({"goal_id":"不存在"})).is_err());
+    let matches = inspect(&s, json!({"query":"材料_"}))?;
+    assert_eq!(matches["message_count"], 65);
+    assert_eq!(matches["messages"].as_array().unwrap().len(), 60);
     for keyword in ["%", "正文.png", "资料 5"] {
         let all = inspect(&s, json!({"query":keyword}))?;
         let results = all["messages"].as_array().unwrap();
@@ -487,5 +490,341 @@ fn only_targeted_corrections_mark_a_reply_and_keep_the_original() -> Result<()> 
         );
         Ok(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn direct_goal_is_a_single_human_decision_with_origin_and_attachments() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let media = s.write(|db| {
+        ingress::stage(
+            db,
+            &json!({"name":"原始清单.json","type":"application/json","data":"e30="}),
+        )
+    })?;
+    let p = json!({"request_id":"direct","text":"逐份核对清单","goal_id":"","intent":"work","new_goal":{"name":"核对材料"},"media":[media["id"]]});
+    let send = || s.write(|db| once(db, "message.send", &p, || ingress::send(db, &p)));
+    let response = send()?;
+    assert_eq!(send()?, response);
+    let goal = field(&response, "goal_id");
+    assert!(!goal.is_empty(), "建立目标不能仅在总对话中收件");
+    let v = inspect(&s, json!({"goal_id":goal}))?;
+    assert_eq!(v["goals"].as_array().unwrap().len(), 1);
+    let g = &v["goals"][0];
+    assert_eq!(g["name"], "核对材料");
+    assert_eq!(g["goal_rev"], 1);
+    assert_eq!(g["origin_id"], response["message_id"]);
+    assert_eq!(g["origin"], p["text"]);
+    assert_eq!(g["origin_conversation_id"], goal);
+    assert_eq!(g["grant"], json!({"roots":[]}));
+    assert_eq!(v["messages"][0]["author"], "human");
+    assert_eq!(v["messages"][0]["media"][0]["id"], media["id"]);
+    assert_eq!(inspect(&s, json!({"goal_id":""}))?["messages"], json!([]));
+    s.read(|db| {
+        assert_eq!(
+            one(
+                db,
+                "SELECT member_id FROM events WHERE kind='goal.created' AND goal_id=?",
+                [goal]
+            )?["member_id"],
+            "human"
+        );
+        assert_eq!(
+            one(
+                db,
+                "SELECT member_id FROM revisions WHERE kind='goal' AND goal_id=?",
+                [goal]
+            )?["member_id"],
+            "human"
+        );
+        assert_eq!(
+            one(
+                db,
+                "SELECT member_id FROM jobs WHERE task_id=?",
+                [field(&response, "task_id")]
+            )?["member_id"],
+            g["coordinator"]
+        );
+        Ok(())
+    })?;
+    s.write(|db| {
+        for rev in [0, 1] {
+            db.execute(
+                "INSERT INTO decisions(id,goal_id,task_id,message_id,kind,card,created_at,goal_rev)
+                VALUES(?,?,'','','grant','{}',1,?)",
+                params![format!("grant-{rev}"), goal, rev],
+            )?;
+        }
+        control::apply(
+            db,
+            &s.root,
+            &json!({"id":goal,"action":"rename","text":"清单核对","rev":1}),
+        )
+    })?;
+    let renamed = inspect(&s, json!({"goal_id":goal}))?;
+    assert_eq!(renamed["goals"][0]["name"], "清单核对");
+    assert_eq!(renamed["goals"][0]["goal_rev"], 1);
+    s.read(|db| {
+        let proposals = query(
+            db,
+            "SELECT goal_rev FROM decisions WHERE goal_id=? ORDER BY id",
+            [goal],
+        )?;
+        assert_eq!(
+            proposals,
+            vec![json!({"goal_rev":0}), json!({"goal_rev":2})]
+        );
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn direct_goal_rejects_other_context_and_rolls_back_invalid_files() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    for p in [
+        json!({"text":" ","new_goal":{"name":"无效"}}),
+        json!({"text":"说明","new_goal":{"name":"越权","grant":{"roots":["/"]}}}),
+        json!({"text":"说明","new_goal":{"name":""},"media":["不存在"]}),
+        json!({"text":"说明","goal_id":"plan","new_goal":{"name":""}}),
+    ] {
+        assert!(s.write(|db| ingress::send(db, &p)).is_err());
+    }
+    assert_eq!(inspect(&s, json!({}))?["goals"], json!([]));
+    let unnamed = s.write(|db| {
+        ingress::send(
+            db,
+            &json!({"text":"核对旅途上的每张相片","new_goal":{"name":""}}),
+        )
+    })?;
+    assert!(!field(&unnamed, "goal_id").is_empty());
+    assert_eq!(
+        inspect(&s, json!({}))?["goals"][0]["goal"],
+        "核对旅途上的每张相片"
+    );
+    Ok(())
+}
+
+#[test]
+fn live_group_activity_is_projected_from_current_receipts_only() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    s.write(|db| {
+        db.execute("INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at) VALUES('plan','复核','复核',(SELECT default_grant FROM settings),'',1,1)",[])?;
+        for team in ["left","right"] {
+            db.execute("INSERT INTO groups(id,name,goal_id,creator,status,mission,workspace,created_at) VALUES(?1,?1,'plan','core','active','核对','',1)",[team])?;
+            db.execute("INSERT INTO members(id,group_id,role,name,status,created_at) VALUES(?1||'-en-1',?1,'en','工程师','active',1)",[team])?;
+        }
+        db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,state,created_at,updated_at,origin,snapshot)
+            VALUES('test','f','plan','left','left-en-1','','运行验收','running',1,2,'group','{}')",[])?;
+        db.execute("INSERT INTO handoffs(id,task_id,goal_id,sender,recipient,text,created_at,kind,source_job)
+            VALUES('handoff','test','plan','left-en-1','left-co-1','已完成标题核对',2,'result','test-job')",[])?;
+        event(db,"receipt","test","left-en-1",json!({"stage":"completed","item":{"type":"reasoning","summary":["对比两份结果"],"content":"内部字段不应展示"}}))?;
+        event(db,"receipt","test","left-en-1",json!({"stage":"started","item":{"type":"commandExecution","command":"cargo test","aggregatedOutput":"不要展示输出"}}))?;
+        event(db,"receipt","test","left-en-1",json!({"stage":"started","late":true,"item":{"type":"commandExecution","command":"迟到的动作"}}))?;
+        for i in 0..3 {
+            let key = format!("m-{i}");
+            db.execute("INSERT INTO group_messages(id,goal_id,task_id,from_group,to_group,member_id,kind,text,created_at) VALUES(?,'plan','test','left','right','left-en-1','direct',?,?)",params![key,format!("材料第{i}份"),i])?;
+            event(db,"group.message","test","left-en-1",json!({"message_id":key,"from_group":"left","to_group":"right","kind":"direct"}))?;
+        }
+        Ok(())
+    })?;
+    let v = inspect(&s, json!({}))?;
+    let state = &v["collaboration"];
+    assert_eq!(state["now"][0]["action"], "正在运行 cargo test");
+    assert_eq!(state["now"][0]["state"], "working");
+    assert_eq!(state["links"][0]["count"], 3);
+    assert_eq!(state["links"][0]["latest"], "材料第2份");
+    assert!(!state.to_string().contains("对比两份结果"));
+    let group = inspect(
+        &s,
+        json!({"kind":"activity","group_id":"left","goal_id":"plan"}),
+    )?;
+    assert!(
+        group["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "reasoning" && e["text"] == "对比两份结果")
+    );
+    assert!(group.to_string().contains("已完成标题核对"));
+    for forbidden in ["内部字段不应展示", "不要展示输出", "迟到的动作"] {
+        assert!(!group.to_string().contains(forbidden));
+    }
+    let lines = inspect(
+        &s,
+        json!({"kind":"activity","goal_id":"plan","pair":["right","left"]}),
+    )?;
+    assert_eq!(lines["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(lines["entries"][0]["text"], "材料第0份");
+    // 同毫秒内的交接按落库顺序排列，故意反向编号，并让分页切在这一批中间。
+    s.write(|db| {
+        for n in 0..65 {
+            db.execute("INSERT INTO handoffs(id,task_id,goal_id,sender,recipient,text,created_at,kind,source_job)
+                VALUES(?1,'test','plan','left-en-1','left-co-1',?2,3,'result',?1)",
+                params![format!("item-{:02}",64-n), format!("复核第{n}份")])?;
+        }
+        Ok(())
+    })?;
+    let mut q = json!({"kind":"activity","group_id":"left","goal_id":"plan"});
+    let newest = inspect(&s, q.clone())?;
+    q["before"] = newest["before"].clone();
+    let earlier = inspect(&s, q)?;
+    let items: Vec<_> = [&earlier, &newest]
+        .into_iter()
+        .flat_map(|p| p["entries"].as_array().unwrap())
+        .filter(|entry| entry["at"] == 3)
+        .map(|entry| field(entry, "text"))
+        .collect();
+    assert_eq!(
+        items,
+        (0..65).map(|n| format!("复核第{n}份")).collect::<Vec<_>>()
+    );
+    assert!(
+        inspect(
+            &s,
+            json!({"kind":"activity","group_id":"left","goal_id":""})
+        )
+        .is_err()
+    );
+    s.write(|db| {
+        db.execute("UPDATE tasks SET state='done' WHERE id='test'", [])?;
+        Ok(())
+    })?;
+    assert_eq!(inspect(&s, json!({}))?["collaboration"]["now"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn core_handoffs_keep_full_text_filter_and_page() -> Result<()> {
+    let (_temp, s) = setup()?;
+    let text = "核对".repeat(220);
+    s.write(|db|{
+        let msg=ingress::send(db,&json!({"request_id":"core-only","text":"核对"}))?;
+        let task=field(&msg,"task_id");
+        for i in 0..65 {
+            db.execute("INSERT INTO handoffs(id,task_id,goal_id,sender,recipient,text,created_at,kind,source_job)
+                VALUES(?1,?2,'','co-1','en-1',?3,?4,'result','job')",params![format!("交接{i}"),task,text,i])?;
+        }
+        Ok(())
+    })?;
+    let v = inspect(&s, json!({}))?;
+    assert_eq!(v["handoff_count"], 65);
+    assert_eq!(v["handoffs"][0]["text"], text);
+    let first = inspect(
+        &s,
+        json!({"kind":"handoffs","query":"核对","member_id":"en-1"}),
+    )?;
+    assert_eq!(first["total"], 65);
+    let next = inspect(&s, json!({"kind":"handoffs","before":first["before"]}))?;
+    assert_eq!(next["rows"].as_array().unwrap().len(), 5);
+    assert_eq!(next["rows"][4]["id"], "交接0");
+    assert_eq!(
+        inspect(&s, json!({"kind":"handoffs","member_id":"ch-1"}))?["total"],
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn changes_page_counts_and_filters_before_the_global_preview_limit() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let initial = inspect(&s, json!({}))?["collaboration"]["changes"]
+        .as_array()
+        .unwrap()
+        .len();
+    let oldest = s.write(|db| {
+        db.execute(
+            "INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at)
+            VALUES('early','排期_%','旧目标',(SELECT default_grant FROM settings),'',1,1)",
+            [],
+        )?;
+        db.execute(
+            "INSERT INTO groups(id,name,goal_id,creator,status,mission,workspace,created_at)
+            VALUES('first','核对组','early','core','active','核对','',1)",
+            [],
+        )?;
+        let mut oldest = String::new();
+        for i in 0..65 {
+            let key = event(
+                db,
+                if i == 0 {
+                    "group.delivered"
+                } else {
+                    "member.handoff"
+                },
+                "job-old",
+                "first-en-1",
+                json!({"group_id":"first","goal_id":"early","text":"不公开事件正文"}),
+            )?;
+            if i == 0 {
+                oldest = key;
+            }
+        }
+        event(
+            db,
+            "receipt",
+            "job-old",
+            "first-en-1",
+            json!({"group_id":"first","goal_id":"early"}),
+        )?;
+        event(db, "goal.rename", "", "human", json!({"goal_id":"early"}))?;
+        for _ in 0..115 {
+            event(
+                db,
+                "group.created",
+                "",
+                "host",
+                json!({"group_id":"other","goal_id":"later"}),
+            )?;
+        }
+        Ok(oldest)
+    })?;
+    let preview = inspect(&s, json!({"goal_id":"early"}))?;
+    let head = preview["collaboration"]["changes"].as_array().unwrap();
+    assert_eq!(head.len(), 100);
+    assert!(head.iter().all(|r| r["goal_id"] == "later"));
+    let changes = |mut q: Value| {
+        q["kind"] = json!("changes");
+        inspect(&s, q)
+    };
+    let count = changes(json!({"goal_id":"early","count_only":true}))?;
+    assert_eq!(count["total"], 66);
+    assert_eq!(count["rows"], json!([]));
+    assert_eq!(changes(json!({}))?["total"], initial + 181);
+    let first = changes(json!({"group_id":"first"}))?;
+    assert_eq!(first["total"], 65);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 60);
+    assert!(first["before"].is_number());
+    assert!(!first.to_string().contains("不公开事件正文"));
+    let tail = changes(json!({"group_id":"first","before":first["before"]}))?;
+    assert_eq!(tail["total"], 65);
+    assert_eq!(tail["rows"].as_array().unwrap().len(), 5);
+    assert_eq!(tail["rows"][4]["id"], oldest);
+    assert!(tail.get("before").is_none());
+    assert_eq!(
+        changes(json!({"member_id":"first-en-1","query":"排期_%"}))?["total"],
+        65
+    );
+    assert_eq!(
+        changes(json!({"task_id":"job-old","query":"核对组","category":"member"}))?["total"],
+        64
+    );
+    assert_eq!(
+        changes(json!({"goal_id":"early","query":"交付","matching_kinds":["group.delivered"]}))?["rows"]
+            [0]["id"],
+        oldest
+    );
+    assert_eq!(
+        changes(json!({"group_id":"first","query":"EN-1","category":"group"}))?["total"],
+        1
+    );
+    assert_eq!(
+        changes(json!({"goal_id":"early","human":true}))?["total"],
+        1
+    );
+    assert_eq!(
+        changes(json!({"goal_id":"later","group_id":"first"}))?["total"],
+        0
+    );
     Ok(())
 }

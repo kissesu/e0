@@ -7,31 +7,44 @@ import type {
 } from '../api'
 import { Chip, Icon, type IconName } from './icons'
 import { Pop } from './kit'
+import { plainLine } from './body'
 
 export const accountLabel=(summary?:string)=>summary?.replace(/\S*@\S*/g,'').trim()||'核对中'
+export function accountSummary(info?:Catalogue & {switched?:boolean}, models=false) {
+  const quota=info?.limits?.primary??info?.limits?.secondary
+  return [accountLabel(info?.account),info?.switched?'账号已切换':'',
+    models&&info?.models.length?info.models.filter(m=>m.id).length+' 个模型':'',quota?'额度已用 '+quota.usedPercent+'%':info?.quota_failed?'额度未知':''
+  ].filter(Boolean).join(' · ')
+}
 export const isPast=(g?:{status:string})=>g?.status==='已完成'||g?.status==='已终止'
 
-export type Page = 'now' | 'personal' | 'member' | 'group' | 'grant' | 'task' | 'health' | 'signals' | 'issue' | 'run' | 'build' | 'changes' | 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
+export type Page = 'now' | 'personal' | 'member' | 'group' | 'goalGroups' | 'exchange' | 'grant' | 'task' | 'health' | 'signals' | 'issue' | 'run' | 'build' | 'changes' | 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
+export type CardSection = 'roster' | 'assign' | 'model' | 'config' | 'handoffs' | 'changes' | 'mission' |
+  'release' | 'discussion' | 'tasks' | 'goal' | 'understanding' | 'story' | 'outputs' | 'runs' | 'commitments' | 'preferences'
+export type CardFilter = {query:string;kind:string;page:number}
 export interface Route extends Navigate {
   page: Page
   item?: string
+  section?: CardSection
+  lists?: Map<string,CardFilter>
 }
 type WithoutId<T> = T extends object ? Omit<T, 'request_id'> : never
 export type Action = WithoutId<Control>
 
 export interface Profile { name:string; color:number; image?:string }
 export type Overlay = 'profile' | 'accounts' | 'enroll' | 'recover' | 'review' | 'search' |
-  'conversation' | 'notices' | 'model' | 'config' | 'usage' | 'spec' | 'newGoal'
+  'conversation' | 'notices' | 'model' | 'config' | 'usage' | 'establish' | 'newGoal'
 export interface State {
   profile: Profile
   desktop?: DesktopStatus
   system: () => void
   open: (type?:Overlay, item?:string) => void
-  accounts: Partial<Record<Provider,Catalogue>>
-  connect: (force?:boolean) => void
+  accounts: Partial<Record<Provider,Catalogue & {switched?:boolean}>>
+  connect: (force?:boolean,provider?:Provider) => void
   signingIn?:Provider
   login: (provider:Provider) => Promise<void>
   toast: (message:string) => void
+  discuss?:{destination:Navigate & {labels?:Record<string,string>};finish:()=>void;keep:()=>void;preserve?:{current:(()=>void)|undefined}}
   talking: boolean
   talk: (open:boolean) => void
   zoomed?:string
@@ -41,14 +54,14 @@ export interface State {
   view: View
   goal?: Goal
   route: Route
-  go: (page: Page, goal_id?: string, item?: string) => void
+  go: (page: Page, goal_id?: string, item?: string, section?:CardSection) => void
   chat: (to: Navigate) => void
   refresh: () => Promise<void>
   control: (action: Action) => Promise<void>
   search: () => void
   loadEarlier: (before: number) => Promise<void>
   report: (reason: unknown) => void
-  streams: ReadonlyMap<string, { text: string; member_id?: string }>
+  streams: ReadonlyMap<string, { text: string; member_id?: string; attempt_id?:string; rev?:number }>
 }
 
 export const Store = createContext<State | null>(null)
@@ -202,7 +215,8 @@ export function Confirm({question,detail,accept,reason,action,children,...props}
 export function Stop({ task }: { task: Task }) {
   const { control } = useWorkspace()
   if (!actions.has(task.status)) return null
-  return <Confirm className="btn sm dng" title={'停止 '+task.id} question={'停止 '+task.id+'？'} accept="停止"
+  const label='停止「'+(plainLine(task.title)||'这项任务')+'」'
+  return <Confirm className="btn sm dng" title={label} question={label+'？'} accept="停止"
     detail="停下这项工作和它分出去的子任务。已经完成的部分和记录都会保留，其他任务照常进行。"
     action={() => control({ id: task.id, rev: task.rev, action: 'stop' })}>
     <Icon name="stop" size={13}/>停止

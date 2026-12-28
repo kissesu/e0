@@ -1,13 +1,16 @@
 import { useLayoutEffect,useMemo,useRef,useState } from 'react'
-import type { Network } from '../monitor-api'
+import type { NetEdge,Network } from '../monitor-api'
 import { graphRenderer,home,type Camera } from './graph'
 import { isPast,useObserver } from './observation'
 import { goalHue } from './net-parts'
+import { available } from './scene'
+import { useMesh } from './mesh'
+import { pair } from './traffic'
 
 function layout(data:Network,width:number,height:number){
   const services=data.groups.filter(g=>g.kind==='service')
-  const groups=data.goals.map((g,i)=>({
-    id:g.id,name:g.name,n:g.group_count+(g.released_count??0),a:g.active_count,live:g.group_count,
+  const groups=data.goals.map(g=>({
+    id:g.id,name:g.id==='e0-self'?'改进 e0':g.name,n:g.group_count+(g.released_count??0),a:g.active_count,live:g.group_count,
     c:goalHue(g),past:isPast(g),state:g.status,service:false,
   }))
   for(const g of services)groups.push({id:g.id,name:g.name,n:1,a:g.status==='协作中'?1:0,live:1,c:'#607aa6',past:false,state:g.status,service:true})
@@ -26,7 +29,7 @@ function layout(data:Network,width:number,height:number){
   if(line.length)rows.push(line)
   const wide=Math.max(max,...ordered.map(g=>g.w))
   const total=rows.reduce((n,r)=>n+Math.max(...r.map(x=>x.h))+22,74)
-  const scale=Math.max(.18,Math.min(1,(height-30)/total,(width-40)/wide))
+  const scale=Math.max(.01,Math.min(1,(height-30)/total,(width-40)/wide))
   let y=80
   const marks:number[]=[]
   for(const row of rows){
@@ -48,22 +51,22 @@ function layout(data:Network,width:number,height:number){
 }
 
 export function Far(){
-  const {all,location:l,go,pick}=useObserver()
+  const {all,network,location:l,go,pick,period}=useObserver()
   const el=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null)
   const renderer=useRef<ReturnType<typeof graphRenderer>|null>(null)
-  const [size,resize]=useState({width:0,height:0})
+  const [size,resize]=useState({width:0,height:0,x:0,y:0,w:0,h:0})
   const [camera,pan]=useState<Camera>(home)
   const [lost,setLost]=useState(false)
   const [version,restore]=useState(0)
   const [hover,show]=useState<string>()
   const dragged=useRef(false)
-  const scene=useMemo(()=>layout(all,size.width,size.height),[all,size])
+  const scene=useMemo(()=>layout(all,size.w,size.h),[all,size])
   const {boxes,marks,wide,total,scale,left,top}=scene
-  const x=left+camera.x,y=top+camera.y,zoom=scale*camera.zoom
+  const x=size.x+left+camera.x,y=size.y+top+camera.y,zoom=scale*camera.zoom
   const {width,height}=size
   useLayoutEffect(()=>{
     const c=canvas.current!,stage=el.current!
-    const measure=()=>resize({width:stage.clientWidth,height:stage.clientHeight})
+    const measure=()=>resize({width:stage.clientWidth,height:stage.clientHeight,...available(stage)})
     const init=()=>{
       try{renderer.current=graphRenderer(c);setLost(false);restore(v=>v+1)}catch{setLost(true)}
     }
@@ -108,19 +111,35 @@ export function Far(){
       data.ready='true'
       data.revision=String(Number(data.revision||0)+1)
     }
+    // 平移和缩放只改变锚点的变换，失去 WebGL 上下文时也要重测连线。
+    el.current!.dispatchEvent(new Event('scene-move'))
   },[marks,version,x,y,zoom,width,height])
   const hit=boxes.find(b=>b.id===hover)
   // 缩得很小时名称按反比放大，屏幕上至少约 10 像素，放不下的用省略号，悬停看全文。
   const style={transform:`translate(${x}px,${y}px) scale(${zoom})`,transformOrigin:'0 0','--lz':Math.max(1,10/(11.5*zoom))} as React.CSSProperties
   const visible=boxes.filter(b=>x+(b.x+b.w)*zoom>0&&x+b.x*zoom<width&&y+(b.y+b.h)*zoom>0&&y+b.y*zoom<height)
+  const goalByGroup=new Map(network.groups.map(g=>[g.id,g.goal_id||g.id]))
+  const latest=new Map<string,NetEdge>(),blocked=new Set<string>()
+  for(const edge of network.edges)for(const endpoint of [edge.source,edge.target]){
+    const goal=goalByGroup.get(endpoint)
+    if(!goal||goal==='core')continue
+    if((edge.last_seq??0)>(latest.get(goal)?.last_seq??0))latest.set(goal,edge)
+    if(edge.blocked)blocked.add(goal)
+  }
+  const select=(b:typeof boxes[number])=>{
+    if(dragged.current)return
+    show(undefined)
+    if(b.service)go({page:'groups',group_id:b.id,far:false})
+    else go({page:'goal',goal_id:b.id,label:b.name,far:b.past,zoom:b.past?undefined:b.id})
+  }
+  const links=visible.map(b=>({id:pair('core',b.id),a:'core',b:b.id,name:b.name,c:b.c,
+    busy:!!b.a&&!period.to,blocked:blocked.has(b.id),stamp:latest.get(b.id)?.last_seq,reverse:latest.get(b.id)?.last_target==='core',
+    dim:!!l.goal_id&&l.goal_id!==b.id,pick:()=>select(b)}))
+  const mesh=useMesh(el,links,undefined,JSON.stringify([period.from,period.to]),network.cursor)
   return <>
     <main id="stage" ref={el} className="farview" data-zoom={camera.zoom}>
+      <canvas className="mesh" ref={mesh} aria-hidden="true"/>
       <svg width={wide} height={total} style={{...style,overflow:'visible'}} aria-hidden="true">
-        {visible.map(b=>{
-          const cx=wide/2,target=b.x+b.w/2,dy=Math.max(30,(b.y-40)*.5),hot=b.id===hover||l.goal_id===b.id
-          return <path key={b.id} d={`M${cx} 40C${cx} ${40+dy} ${target} ${b.y-dy} ${target} ${b.y}`} fill="none"
-            stroke={b.a?b.c:'#93a8cb'} opacity={hot?.9:b.a?.55:.28} strokeWidth={hot?2.2:b.a?1.6:1} strokeDasharray={b.a?undefined:'4 4'}/>
-        })}
         <rect width="140" height="40" x={wide/2-70} rx="12" fill="#ffffffee" stroke="#2b64fa" strokeWidth="1.5"/>
         {visible.map(b=><rect key={b.id} x={b.x} y={b.y} rx={14} width={b.w} height={b.h}
           fill={b.id===hover||l.goal_id===b.id?'#ffffffde':'#ffffff94'}
@@ -128,23 +147,18 @@ export function Far(){
       </svg>
       <canvas ref={canvas} id="far" data-network="history" data-nodes={marks.length/8} data-edges={boxes.length} data-lost={lost} style={{width,height}} role="img" aria-label="全部历史群图谱"/>
       <div id="farl" style={style}>
-        <button className="far-core" style={{left:wide/2-70}} onClick={()=>go({page:'groups',group_id:'core',far:false})}>核心群</button>
-        {visible.map(b=><button key={b.id} className="far-item" aria-label={b.name}
+        <button className="far-core" data-anchor="core" style={{left:wide/2-70}} onClick={()=>go({page:'groups',group_id:'core',far:false})}>核心群</button>
+        {visible.map(b=><button key={b.id} className="far-item" data-anchor={b.id} aria-label={b.name}
           style={{left:b.x,top:b.y,width:b.w,height:b.h}} onMouseEnter={()=>show(b.id)} onMouseLeave={()=>show(undefined)}
-          onClick={()=>{
-            if(dragged.current)return
-            show(undefined)
-            if(b.service)go({page:'groups',group_id:b.id,far:false})
-            else go({page:'goal',goal_id:b.id,label:b.name,far:b.past,zoom:b.past?undefined:b.id})
-          }}>
+          onClick={()=>select(b)}>
           <span className="farlbl" title={b.name}>{b.name}<small> · {b.n}</small></span>
           {lost&&<small className="far-fallback">运行 {b.a} · 已释放 {b.n-b.live}</small>}
         </button>)}
       </div>
       {lost&&<div className="gl-issue" role="status">WebGL 2 暂不可用，仍可查阅目标、群与事件记录。</div>}
     </main>
-    {hit&&<div id="hov" className="show" style={{left:Math.min(innerWidth-170,Math.max(170,30+x+(hit.x+hit.w/2)*zoom)),
-      top:Math.max(150,76+y+hit.y*zoom)}}>
+    {hit&&<div id="hov" className="show" style={{left:Math.min(innerWidth-170,Math.max(170,x+(hit.x+hit.w/2)*zoom)),
+      top:Math.max(100,y+hit.y*zoom)}}>
       <b>{hit.name}</b><small>{hit.n} 个群 · {hit.a?hit.a+' 个在运行':hit.state}</small></div>}
   </>
 }

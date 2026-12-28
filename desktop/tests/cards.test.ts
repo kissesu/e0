@@ -1,0 +1,484 @@
+import { after, before, test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
+import type { ActivityEntry, ActivityQuery, ChangeQuery, Control, Handoff, Member, View, WorkGroup } from '../src/api'
+
+// 内存打包当前工作区入口，保留真实路由、渲染和事件订阅。所有读写在测试夹具中完成。
+let browser: Browser, css: string, script: string
+before(async () => {
+  const entry = fileURLToPath(new URL('../src/renderer/main.tsx', import.meta.url))
+  const bundle = await build({ write: false, bundle: true, entryPoints: [entry], outfile: 'cards.js',
+    jsx: 'automatic', target: 'es2023', external: ['*.jpg'], define: { 'process.env.NODE_ENV': '"production"' } })
+  css = bundle.outputFiles.find(f => f.path.endsWith('.css'))!.text
+  script = bundle.outputFiles.find(f => f.path.endsWith('.js'))!.text
+  const mac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || (existsSync(mac) ? mac : undefined), headless: true })
+})
+after(async () => browser?.close())
+
+const at = Date.now() - 122000
+const grant = { roots: [] }
+const goal = 'plan'
+const work = 'G-a2293edee574'
+const member = work + '-en-1'
+const content = JSON.stringify({ conclusion: '**已复核**', evidence: ['三档窗口的卡片宽度一致', '逐项检查所有边界'],
+  next_step: '整理下周排期', event_id: 'EV-123abc40de98', hash: 'a'.repeat(64) })
+const titles = ['成员', '分管', '配置', '授权', '规范', '跟进', '体检', '交接', '变更']
+const bars = ['s-members', 's-assign', 's-model', 's-auth', 's-config', 's-follows', 's-health', 's-handoffs', 's-changes']
+const entry = (n: number, text: string, kind = 'message'): ActivityEntry => ({
+  id: 'line-' + n, sender: member, recipient: work + '-ve-1', source: work, target: work, task_id: 'job', at: at + n, kind, text,
+})
+const groups = Array.from({ length: 12 }, (_, i): WorkGroup => ({
+  id: i ? 'g-' + i : work, name: i === 0 ? '界面复核群' : '排期群 ' + i, mission: '**核对布局** ' + i,
+  creator: 'core', goal_id: goal, created_at: at, status: i < 2 ? 'active' : 'released', temporary: 1, kind: 'work',
+  exit_when: '独立复核通过', total: 1, done: Number(i >= 2), active: Number(i < 2), waiting: 0,
+  ...(i >= 2 ? { delivered_at: at, retained_at: at + 10, cleanup_at: at + 20, released_at: at + i * 30,
+    verified_at: i === 11 ? undefined : at + i * 30, release_reason: '交付清单已留存' } : {}),
+}))
+const roster: Member[] = (['co', 're', 'en', 've', 'ch', 'ch', 'ch'] as const).map((role, i) => ({
+  id: role + '-' + (role === 'ch' ? i - 3 : 1), name: '负责全平台交付质量检查的成员'.repeat(4), role, status: '可接手',
+}))
+const handoffs = Array.from({ length: 85 }, (_, i): Handoff => ({
+  id: 'h-' + i, created_at: at - i, sender: i % 2 ? 'co-1' : 'en-1', recipient: 've-1', goal_id: goal,
+  text: i ? '请核对第 ' + i + ' 份记录' : content, task_id: 'job',
+}))
+function fixture(rich: boolean): View {
+  const team = roster.map(m => ({ ...m, group_id: work, id: work + '-' + m.id }))
+  const now = rich ? [...team.slice(1, 4), ...roster.map(m => ({ ...m, group_id: 'core' }))].map(m => ({
+    member_id: m.id, group_id: m.group_id, since: Date.now()-122000, goal_id: goal, state: 'working' as const,
+    action: m.id === member ? '正在运行 cargo test' : '正在复查' + '多端交付材料'.repeat(8),
+  })) : []
+  return { dataset: 'cards', cursor: 1, default_grant: grant, default_rev: 1, goal_id: '',
+    goals: rich ? [{ id: goal, goal: '## **核对排期** EV-abc123def456', name: '多端交付'.repeat(14), goal_rev: 2, rev: 3,
+      group_count: 2, member_count: 7, status: '推进中', grant, created_at: at, updated_at: at }] : [],
+    members: roster, model: { provider: 'claude', model: 'default', effort: 'high', rev: 1 },
+    revisions: rich ? [{ seq: 1, goal_id: goal, kind: 'understanding', text: '## 团队理解\n\n已知事实\n**正在复查**\n\n假设\n周五交付\n\n待确认问题\n是否逐项检查', created_at: at, rev: 1 }] : [],
+    messages: [], follows: [], notices: [], tasks: [], artifacts: [], decisions: [], follows_paused: false,
+    handoffs: rich ? handoffs.slice(0, 60) : [], has_more: false,
+    collaboration: { groups: rich ? groups : [], assignments: rich ? [{ id: 'job', group_id: work, goal_id: goal,
+      title: '**核对排期**', created_at: at, updated_at: at, member_id: member, message_id: '', rev: 1, status: '执行中',
+      provider: 'codex', model: 'dev', effort: 'medium' }] : [], roster: rich ? team : [], sessions: [], runs: [],
+      health: rich ? ['a', 'b'].map(message_id => ({ message_id, goal_id: goal, at, review: 'check', checker: 'ch-1', result: 'health.reviewed' })) : [],
+      changes: rich ? Array.from({ length: 100 }, (_, i) => ({ at, id: 'EV-abc123def456-' + i,
+        kind: i % 2 ? 'group.created' : 'member.handoff', member_id: member, goal_id: goal, group_id: work, task_id: 'job' })) : [],
+      signals: { received: 0, clusters: 0, opened: 0, today: 0 }, now,
+      links: rich ? [{ source: 'core', target: work, at, busy: true, blocked: false, latest: '已核对', count: 2 }] : [] } }
+}
+
+async function open(t: TestContext, rich = true) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+  const errors: string[] = []
+  const state = structuredClone(fixture(rich))
+  const activity = [entry(1, '请复核', 'delegate'), entry(2, '开始检查', 'update'), entry(3, '正在复核', 'update'),
+    entry(4, content, 'result'), { ...entry(5, '只读推理摘要', 'reasoning'), source:'' }, entry(6, '**结论可靠**', 'check')]
+  const monitors: unknown[] = []
+  const queries: ActivityQuery[] = []
+  const controls: Control[] = []
+  const history={rows:state.collaboration!.changes,reads:[] as ChangeQuery[]}
+  page.on('pageerror', error => errors.push(error.message))
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []) })
+  page.setDefaultTimeout(3000)
+  await page.route('**/*', r => r.request().resourceType() === 'document'
+    ? r.fulfill({ contentType: 'text/html', body: '<!doctype html><body><div id="root"></div>' }) : r.abort())
+  await page.exposeFunction('snapshot', (goal_id: string) => ({ ...state, goal_id,
+    messages: state.messages.filter(m=>m.goal_id===goal_id), handoff_count: rich ? handoffs.length : 0 }))
+  await page.exposeFunction('control', (q: Control) => {
+    controls.push(q)
+    if(q.action==='rename')state.goals[0].name=q.text
+    if(q.action==='goal')state.goals[0].goal=q.text
+    state.cursor++
+  })
+  await page.exposeFunction('observe', (input: unknown) => { monitors.push(input) })
+  await page.exposeFunction('changePage',(q:ChangeQuery)=>{
+    history.reads.push(q)
+    const rows=history.rows.filter(v=>(!q.goal_id||v.goal_id===q.goal_id)&&(!q.group_id||v.group_id===q.group_id)&&
+      (!q.task_id||v.task_id===q.task_id)&&(!q.member_id||v.member_id===q.member_id)&&
+      (!q.human||v.member_id==='human'||v.kind.startsWith('approval.'))&&
+      (!q.category||v.kind.startsWith(q.category+'.'))&&(!q.query||q.matching_kinds?.includes(v.kind)||v.id.includes(q.query)))
+    const start=q.before??0
+    return {total:rows.length,rows:q.count_only?[]:rows.slice(start,start+60),
+      before:!q.count_only&&start+60<rows.length?start+60:undefined}
+  })
+  await page.exposeFunction('handover', (input: { before?: number; member_id?: string; query?: string }) => {
+    const data = handoffs.filter(h => (!input.member_id || [h.sender, h.recipient].includes(input.member_id)) &&
+      (!input.query || h.text.includes(input.query)))
+    const start = input.before ?? 0
+    return { rows: data.slice(start, start + 60), before: start + 60 < data.length ? start + 60 : undefined, total: data.length }
+  })
+  await page.exposeFunction('activity', (q: ActivityQuery) => {
+    queries.push(q)
+    if (q.pair) return { entries: [entry(7, '请核对交付物'), entry(8, '已核对全部材料')] }
+    const data = activity.filter(e => !q.before || e.at < q.before.at)
+    const entries = data.slice(-60)
+    return { entries:entries.filter(e=>e.text.trim()), before: data.length > 60 ? { id: entries[0].id, at: entries[0].at } : null }
+  })
+  await page.goto('https://cards.invalid/')
+  await page.addStyleTag({ content: css })
+  await page.addScriptTag({ content: [
+    "localStorage.setItem('e0.profile',JSON.stringify({name:'清禾',color:0}))",
+    "window.e0 = {system:async()=>({status:'active'}),read:({goal_id})=>snapshot(goal_id),openMonitor:observe,activity,control,changes:changePage,",
+    "handoffs:async q=>{const result=await handover(q);Object.freeze(result.rows);return Object.freeze(result)},",
+    "meter:async()=>({as_of:Date.now(),minutes:[],hours:[],limits:[]}),attempts:async()=>[],",
+    "onNavigate:()=>()=>{},subscribe:fn=>{const notify=e=>fn(e.detail);addEventListener('receive',notify);return ()=>removeEventListener('receive',notify)},",
+    "config:async id=>({member_id:id,text:'## **规范正文**',rev:'ed45abcd12345678'}),",
+    "models:async provider=>({provider,available:true,logged_in:true,account:'已登录',quota_known:true,models:[{id:'dev',name:'测试模型',efforts:[]}]})}",
+  ].join('\n') })
+  await page.addScriptTag({ content: script })
+  await page.locator('#say').waitFor()
+  const refresh = async () => {
+    state.cursor++
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('receive', { detail: { kind: 'receipt', data: {} } })))
+  }
+  return { page, state, card: page.locator('#card'), refresh, activity, monitors, queries, controls,history }
+}
+
+async function fits(page: Page) {
+  for (const [width, height] of [[1280, 800], [1600, 1000], [1920, 1080]]) {
+    await page.setViewportSize({ width, height })
+    const size = await page.locator('#card .in').evaluate(n => [n.scrollWidth - n.clientWidth, n.scrollHeight - n.clientHeight])
+    assert.deepEqual(size, [0, 0], width + ' 下首屏不能溢出或滚动')
+  }
+}
+const back = (card: Locator) => card.locator('.back').click()
+const noRaw = async (card: Locator) => assert.doesNotMatch(await card.innerText(), /##|\*\*|EV-|ISS-|G-a2293|a{64}|\{"|event_id/)
+
+for (const rich of [true, false]) test((rich ? '满员工作' : '全部待命') + '时核心群首屏九个摘要入口，三种尺寸无滚动', async t => {
+  const { page, card } = await open(t, rich)
+  await page.locator('.nd.core .nh').click()
+  await card.locator('#s-config').getByText(/修订/).waitFor()
+  await fits(page)
+  assert.deepEqual(await card.locator('.card-entry b').allInnerTexts(), titles)
+  assert.match(await card.innerText(), rich ? /7 名成员 · 7 人在做/ : /都在待命/)
+  assert.equal(await card.locator('.doing').count(), rich ? 7 : 0)
+  assert.match(await card.innerText(), /Claude · default · 高/)
+  await noRaw(card)
+  for (const id of bars) {
+    await card.locator('#' + id).click()
+    await card.getByRole('button', { name: '返回核心群' }).waitFor()
+    await noRaw(card)
+    await back(card)
+  }
+})
+
+test('核心群配置保留账号状态、主动核对与选型，成员入口可以逐层返回', async t => {
+  const { page, card } = await open(t)
+  await page.locator('.nd.core .nh').click()
+  await card.locator('#s-model').click()
+  await card.getByText('模型账号', { exact: false }).first().waitFor()
+  await card.getByText('重新核对').click()
+  await card.getByText('已连接', { exact: true }).last().waitFor()
+  assert.equal(await card.getByText('已连接', { exact: true }).count(), 2)
+  await card.locator('#s-model').getByRole('button', { name: '调整' }).click()
+  await page.getByRole('dialog',{name:'客户端、模型与思考深度'}).waitFor()
+  await page.keyboard.press('Escape')
+  await back(card)
+  await card.locator('#s-members').click()
+  await card.locator('.mc').filter({ hasText: 'en-1' }).click()
+  await card.getByText('编辑 AGENT.md').waitFor()
+  await back(card)
+  assert.equal(await card.locator('#s-members .mc').count(), 7)
+  await back(card)
+  assert.equal(await card.locator('.card-entry').count(), 9)
+})
+
+test('核心群交接按三行预览、展开字段、查找旧页、按成员筛选，编号只在详情中出现', async t => {
+  const { page, card } = await open(t)
+  await page.locator('.nd.core .nh').click()
+  await card.locator('#s-handoffs').click()
+  await card.getByText('已复核', { exact: true }).waitFor()
+  await noRaw(card)
+  const row = card.locator('.handoff').first()
+  assert.equal(await row.locator('details').count(),1)
+  assert.ok(await row.locator('.lk').evaluate(n=>n.getBoundingClientRect().height<30))
+  const h = (await row.boundingBox())!.height
+  await row.getByText('展开全文').click()
+  assert.ok((await row.boundingBox())!.height > h)
+  assert.match(await row.innerText(), /结论[\s\S]*证据[\s\S]*下一步/)
+  await row.getByText('详情', { exact: true }).first().click()
+  assert.match(await row.innerText(), /EV-123abc40de98/)
+  assert.match(await row.innerText(), /h-0/)
+  await card.getByText('下一页', { exact: true }).click()
+  assert.doesNotMatch(await card.innerText(), /已复核/)
+  await card.getByPlaceholder('查找交接').fill('第 83 份')
+  await card.getByText('请核对第 83 份记录').waitFor()
+  await card.getByLabel('筛选交接成员').selectOption('en-1')
+  await card.getByText('没有找到符合条件的记录').waitFor()
+})
+
+test('释放角标进入群列表，当前群优先，记录区分释放和核对证据，返回时保留查找条件', async t => {
+  const { page, card } = await open(t)
+  await page.getByText(/已释放 10 个群/).first().click()
+  await card.getByText('目标下的群', { exact: true }).waitFor()
+  assert.deepEqual((await card.locator('.group-record b').allInnerTexts()).slice(0, 2), ['界面复核群', '排期群 1'])
+  await noRaw(card)
+  assert.match(await card.innerText(), /核对布局 11[\s\S]*交付 → 留存 → 释放 → 核对/)
+  await card.getByPlaceholder('查找群').fill('排期群 11')
+  await card.locator('.group-record').click()
+  await card.getByText('释放记录', { exact: true }).first().waitFor()
+  assert.match(await card.innerText(), /交付清单已留存[\s\S]*核对[\s\S]*未记录/)
+  await back(card)
+  assert.equal(await card.getByPlaceholder('查找群').inputValue(), '排期群 11')
+  await card.getByPlaceholder('查找群').fill('')
+  await card.locator('.group-record').first().click()
+  await card.getByText('群内交流', { exact: true }).waitFor()
+  await back(card)
+  assert.equal(await card.getByPlaceholder('查找群').inputValue(), '')
+})
+
+test('开始清理不算作释放，群列表与记录的释放时间一致',async t=>{
+  const {page,card,state,refresh}=await open(t)
+  const pool=state.collaboration!.groups
+  for(const n of [7,8])pool[n].cleanup_at=new Date(2026,5,2,8,15).getTime()
+  pool[7].released_at=new Date(2026,5,2,9,45).getTime()
+  pool[8].released_at=undefined
+  await refresh()
+  await page.getByText(/已释放 10 个群/).first().click()
+  for(const n of [7,8]){
+    const row=card.locator('.group-record').filter({hasText:'排期群 '+n})
+    const expected=n===7?'06-02 09:45':'未记录'
+    assert.equal(await row.locator('.steps').getByText('释放',{exact:true}).getAttribute('title'),expected)
+    await row.click()
+    await card.getByText('释放记录',{exact:true}).first().waitFor()
+    assert.match(await card.innerText(),/开始清理.*06-02 08:15/)
+    assert.equal(await card.locator('.row').filter({hasText:'释放'}).locator('small').innerText(),expected)
+    await back(card)
+  }
+})
+
+test('目标和群变更先限定范围再计数、翻页、查找和筛选，核心群保留全部目标',async t=>{
+  const {page,card,state,monitors,history,refresh}=await open(t)
+  const latest=state.collaboration!.changes.map(r=>({...r,goal_id:'other',group_id:'other',task_id:'other',member_id:'co-1'}))
+  const early=state.collaboration!.changes.slice(0,65).map((r,i)=>({...r,id:'EV-old-'+i,kind:i===64?'group.delivered':'member.handoff'}))
+  history.rows=[...latest,{...early[0],id:'EV-goal',kind:'goal.rename',group_id:'core',member_id:'human'},...early]
+  state.collaboration!.changes=latest
+  await page.locator('.fl[data-k="plan"]').click()
+  await card.locator('#s-changes').getByText('66',{exact:true}).waitFor()
+  assert.deepEqual(history.reads.map(q=>[q.goal_id,q.count_only]),[[goal,true]])
+  await card.locator('#s-changes').click()
+  await card.getByText(/修改目标名称/).waitFor()
+  await card.getByPlaceholder('查找变更').fill('交付')
+  await card.getByText(/^交付 · /).waitFor()
+  await card.getByLabel('筛选变更').selectOption({label:'成员'})
+  await card.getByText('没有找到符合条件的记录').waitFor()
+  await page.locator('.nd[data-k="'+work+'"] .nh').click()
+  await card.locator('#s-changes').getByText('65',{exact:true}).waitFor()
+  await card.locator('#s-changes').click()
+  for(let i=0;i<6;i++)await card.getByRole('button',{name:'下一页'}).click()
+  await card.getByText(/^交付 · /).click()
+  assert.deepEqual(monitors.at(-1),{event_id:'EV-old-64'})
+  assert.ok(history.reads.some(q=>q.group_id===work&&q.before===60))
+  await noRaw(card)
+  await page.locator('.nd.core .nh').click()
+  await card.locator('#s-changes').getByText('166',{exact:true}).waitFor()
+  const calls=history.reads.length
+  state.collaboration!.now!.find(r=>r.group_id==='core')!.action='只更新回执'
+  await refresh()
+  await card.getByText('只更新回执',{exact:true}).waitFor()
+  assert.equal(history.reads.length,calls)
+  history.rows.unshift({...early[0],id:'EV-new'})
+  state.collaboration!.changes=history.rows.slice(0,100)
+  await refresh()
+  await card.locator('#s-changes').getByText('167',{exact:true}).waitFor()
+})
+
+test('目标首屏保留改名和控制，目标、理解、任务、成果、群、授权逐层可达并可返回', async t => {
+  const { page, card } = await open(t)
+  await page.locator('.fl[data-k="plan"]').click()
+  await card.locator('#s-goal').waitFor()
+  await fits(page)
+  await noRaw(card)
+  await card.getByRole('button', { name: '改名' }).click()
+  await page.getByLabel('名称', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  for (const id of ['s-goal', 's-und', 's-task', 's-out', 's-story', 's-groups', 's-auth', 's-changes']) {
+    await card.locator('#' + id).click()
+    await card.locator('.back').waitFor()
+    await noRaw(card)
+    if (id === 's-goal') await card.getByRole('button', { name: '修改' }).waitFor()
+    if (id === 's-und') assert.match(await card.innerText(), /事实[\s\S]*假设[\s\S]*待确认/)
+    if (id === 's-task') {
+      await card.getByRole('button',{name:/未完成/}).click()
+      await card.getByPlaceholder('查找任务').fill('核对')
+      await card.locator('.row').filter({ hasText: '核对排期' }).click()
+      await card.getByText('尝试', { exact: true }).waitFor()
+      await noRaw(card)
+      await back(card)
+      assert.equal(await card.getByPlaceholder('查找任务').inputValue(),'核对')
+      assert.match(await card.locator('.cf .on').innerText(),/未完成/)
+    }
+    await back(card)
+  }
+  await card.getByRole('button', { name: '暂停目标' }).waitFor()
+})
+
+test('群卡显示实时动作和交流摘要，按类型查看更新、思路和完整消息，并跳转到正确的协作对象', async t => {
+  const { page, state, card, refresh, monitors } = await open(t)
+  await page.locator('.nd[data-k="' + work + '"] .nh').click()
+  await card.getByText('正在运行 cargo test', { exact: true }).waitFor()
+  await card.getByText('结论可靠', { exact: true }).first().waitFor()
+  assert.equal(await card.locator('.doing .turn-role').count(), 3)
+  assert.match(await card.innerText(), /en-1[\s\S]*正在运行 cargo test[\s\S]*2 分/)
+  await fits(page)
+  state.collaboration!.now!.find(m => m.member_id === member)!.action = '正在修改 desktop/src/main.ts'
+  await refresh()
+  await card.getByText('正在修改 desktop/src/main.ts', { exact: true }).waitFor({ timeout: 1000 })
+  await card.getByText('群内交流', { exact: true }).click()
+  await card.getByText('2 条更新').click()
+  await card.getByText('开始检查').waitFor()
+  assert.doesNotMatch(await card.innerText(), /只读推理摘要/)
+  await card.getByRole('button',{name:/思路.*en-1/}).click()
+  await card.getByText('只读推理摘要').waitFor()
+  await noRaw(card)
+  await card.getByLabel('筛选交流类型').selectOption({ label: '检查意见' })
+  assert.doesNotMatch(await card.innerText(), /开始检查/)
+  await card.getByRole('button', { name: '在协作网络中查看' }).click()
+  assert.deepEqual(monitors.at(-1), { goal_id: goal, group_id: work })
+})
+
+test('点击已有群间连线列出原消息，使用两个端点和目标进行查询', async t => {
+  const { page, card, queries } = await open(t)
+  await page.locator('.ehit[data-to="' + work + '"]').dispatchEvent('click')
+  await card.getByText('已核对全部材料').waitFor()
+  assert.match(await card.innerText(), /请核对交付物[\s\S]*已核对全部材料/)
+  assert.deepEqual(queries.at(-1), { goal_id: goal, pair: ['core', work] })
+})
+
+test('最近整页没有公开摘要时，群内交流继续读取最近一条可见消息',async t=>{
+  const {page,card,activity}=await open(t)
+  for(let i=7;i<67;i++)activity.push(entry(i,'','reasoning'))
+  await page.locator('.nd[data-k="'+work+'"] .nh').click()
+  await card.getByText('结论可靠',{exact:true}).waitFor()
+  await card.getByText('群内交流',{exact:true}).click()
+  await card.getByText('结论可靠',{exact:true}).waitFor()
+  await noRaw(card)
+})
+
+test('跨群委派的封装只显示原文和成果，原文内的结构化结果继续拆成字段',async t=>{
+  const {page,card,activity}=await open(t)
+  const wrapped=JSON.stringify({artifacts:[{name:'周末回归报告',status:'已核验',id:'A-404a22aa',hash:'a'.repeat(64)}],
+    evidence:[{id:'EV-41bc7812',kind:'verification.submitted',evidence:JSON.stringify({observed:'界面复核无溢出'})}],
+    delegation:'DG-64b924f1',from_group:'core',to_group:work,kind:'result',message_id:'GM-456abc789',
+    sender:'co-1',recipient:member,rev:4,state:'done',text:content})
+  activity.splice(0,activity.length,{...entry(7,wrapped,'result'),sender:'co-1',source:'core',recipient:member})
+  await page.locator('.nd[data-k="'+work+'"] .nh').click()
+  await card.locator('.note-summary').getByText('已复核',{exact:true}).click()
+  await card.getByText('展开全文').click()
+  await card.getByText('周末回归报告',{exact:false}).first().waitFor()
+  assert.match(await card.innerText(),/结论[\s\S]*证据[\s\S]*下一步/)
+  assert.match(await card.innerText(),/观察[\s\S]*界面复核无溢出/)
+  assert.doesNotMatch(await card.innerText(),/from_group|to_group|sender|result|delegation|done/)
+  await noRaw(card)
+  await card.getByText('详情',{exact:true}).click()
+  assert.match(await card.innerText(),/DG-64b924f1/)
+})
+
+test('活动突增超出两页后不丢中段，旧页被完成替换的工具开始不会残留', async t => {
+  const { page, card, activity, refresh } = await open(t)
+  activity.splice(0, activity.length, entry(1, '旧的工具动作', 'tool'), entry(2, '最初的材料'))
+  await page.locator('.nd[data-k="' + work + '"] .nh').click()
+  await card.getByText('群内交流', { exact: true }).click()
+  await card.getByText('旧的工具动作').first().waitFor()
+  activity.shift()
+  for (let n = 3; n <= 145; n++) activity.push(entry(n, '追加消息 ' + n))
+  activity.push(entry(146, '工具已完成', 'tool'))
+  await refresh()
+  await card.getByText('工具已完成').first().waitFor()
+  await card.getByText('查看更早的活动').click()
+  await card.getByText('追加消息 80',{exact:true}).waitFor()
+  await card.getByText('查看更早的活动').click()
+  await card.getByText('追加消息 20',{exact:true}).waitFor()
+  for(let i=0;i<2;i++)await card.getByText('下一页',{exact:true}).click()
+  await card.getByText('最初的材料',{exact:true}).waitFor()
+  assert.doesNotMatch(await card.innerText(),/旧的工具动作/)
+  for (const text of ['追加消息 71', '最初的材料', '旧的工具动作']) {
+    await card.getByPlaceholder('查找交流').fill(text)
+    if (text === '旧的工具动作') await card.getByText('没有找到符合条件的记录').waitFor()
+    else await card.getByText(text, { exact: true }).waitFor()
+  }
+})
+
+test('交接翻到首批 60 条之后，不更改只读快照',async t=>{
+  const { page,card }=await open(t)
+  await page.locator('.nd.core .nh').click()
+  await card.locator('#s-handoffs').click()
+  for(let i=0;i<8;i++)await card.getByRole('button',{name:'下一页'}).click()
+  await card.getByText('请核对第 64 份记录').waitFor()
+  assert.equal(await card.locator('[role=alert]').count(),0)
+})
+
+test('模型账号先显示已有结果，重新核对未结束时也保留',async t=>{
+  const {page,card}=await open(t)
+  await page.locator('.nd.core .nh').click()
+  const received=await page.evaluate(async()=>{
+    window.e0.models=()=>new Promise(()=>{})
+    const start=performance.now()
+    document.querySelector<HTMLButtonElement>('#s-model')!.click()
+    await new Promise<void>(done=>requestAnimationFrame(()=>done()))
+    return {ms:performance.now()-start,body:document.querySelector<HTMLElement>('#card')!.innerText}
+  })
+  t.diagnostic('已有账号首帧耗时 '+received.ms+' 毫秒')
+  assert.ok(received.ms<200,'账号首帧耗时 '+received.ms+' 毫秒')
+  assert.doesNotMatch(received.body,/核对中/)
+  assert.equal(received.body.match(/已连接/g)?.length,2)
+  await card.getByText('重新核对').click()
+  assert.equal(await card.getByText('已连接',{exact:true}).count(),2)
+})
+
+test('进入当前目标的原话，目标改名、修改和撤回仍带当前修订',async t=>{
+  const {state,page,card,controls}=await open(t)
+  Object.assign(state.goals[0],{origin_id:'origin',origin:'逐项复核',origin_conversation_id:goal})
+  state.messages=[{id:'origin',goal_id:goal,seq:1,author:'human',text:'逐项复核',created_at:at}]
+  state.revisions.push(...[2,1].map(rev=>({goal_id:goal,kind:'goal' as const,text:'版本 '+rev,created_at:at,rev})))
+  await page.locator('.fl[data-k="plan"]').click()
+  await card.getByRole('button',{name:'改名'}).click()
+  await page.getByLabel('名称',{exact:true}).fill('新版排期')
+  await page.getByRole('button',{name:'保存',exact:true}).click()
+  await card.getByText('新版排期',{exact:true}).waitFor()
+  await card.locator('#s-goal').click()
+  await card.getByRole('button',{name:'修改',exact:true}).click()
+  await page.getByLabel('目标',{exact:true}).fill('改进本周排期')
+  await page.getByRole('button',{name:'保存',exact:true}).click()
+  await card.getByText('改进本周排期',{exact:true}).waitFor()
+  await card.getByRole('button',{name:'撤回当前版本'}).click()
+  await back(card)
+  assert.deepEqual(controls.map(c=>[c.id,c.action,c.rev]),[[goal,'rename',3],[goal,'goal',3],[goal,'withdraw',3]])
+  await card.locator('#s-story').click()
+  await card.getByText('逐项复核',{exact:true}).click()
+  await page.locator('#msg-origin.located').waitFor()
+})
+
+test('来龙去脉定位另一个目标的原话，并同步变更目标卡片',async t=>{
+  const {state,page,card}=await open(t)
+  const other='original'
+  state.goals.push({...state.goals[0],id:other,name:'原始排期'})
+  Object.assign(state.goals[0],{origin_id:'origin',origin:'逐项检查',origin_conversation_id:other})
+  state.messages=[{id:'origin',goal_id:other,seq:1,author:'human',text:'逐项检查',created_at:at}]
+  await page.locator('.fl[data-k="plan"]').click()
+  await card.locator('#s-story').click()
+  await card.getByText('逐项检查',{exact:true}).click()
+  await page.locator('#msg-origin.located').waitFor()
+  await card.locator('.ch').getByText('原始排期',{exact:true}).waitFor()
+  await card.locator('#s-story').waitFor()
+})
+
+test('当前概览和成员多的群仍隐藏编号，群内每名在做成员都能查到',async t=>{
+  const {state,page,card}=await open(t)
+  await noRaw(card)
+  const data=state.collaboration!
+  data.now!.push(...Array.from({length:9},(_,i)=>({group_id:work,goal_id:goal,member_id:work+'-en-'+(i+2),
+    since:at,action:'正在检查 '+(i+2),state:'working' as const})))
+  await page.locator('.nd[data-k="'+work+'"] .nh').click()
+  await card.getByText('结论可靠',{exact:true}).waitFor()
+  await fits(page)
+  await card.locator('#s-now').getByText('下一页').click()
+  await card.getByText('正在检查 10',{exact:true}).waitFor()
+  await noRaw(card)
+  await page.locator('.fl[data-k="plan"]').click()
+  await card.locator('#s-groups').click()
+  await card.locator('.group-record').first().click()
+  await card.getByText('结论可靠',{exact:true}).waitFor()
+  await fits(page)
+})

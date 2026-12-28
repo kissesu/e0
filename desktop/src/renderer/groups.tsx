@@ -4,10 +4,12 @@ import { Icon } from './icons'
 import { color,Grow,Head,List,Row,Section,Tile } from './kit'
 import { memberSuffix,stamp } from './common'
 import { stageName } from './activity'
+import { plainLine } from './body'
+import { Details } from './cards'
 import { problemName } from './improvement'
 import { effortLabel } from './canvas'
 import { clientName } from './marks'
-import { goalName,groupName,isReleased,isPast,short,useObserver,useQuery } from './observation'
+import { goalName,groupName,isReleased,isPast,useObserver,useQuery } from './observation'
 import { Badge,BoardRow,Discuss,edgeId,EventLink,goalHue,iconOf,LinkRow,look,OpenWork,roleOf,stateOf,TaskLink,TaskRow } from './net-parts'
 import { Changes } from './timeline'
 import { Outcomes } from './versions'
@@ -19,7 +21,7 @@ function GroupRow({group:g,i}:{group:NetGroup;i:number}){
   const {go}=useObserver()
   const [icon,c]=look(g)
   return <Row label={g.name} title={g.name+' · '+g.id} icon={icon} c={c}
-    sub={[short(g.id),g.kind==='service'?'服务群':g.id==='core'?'核心群':'工作群',g.task_count+' 项任务'].join(' · ')}
+    sub={[g.kind==='service'?'服务群':g.id==='core'?'核心群':'工作群',g.task_count+' 项任务'].join(' · ')}
     badge={<Badge state={stateOf(g)}/>} onClick={()=>go({page:'groups',label:g.name,group_id:g.id,goal_id:g.goal_id||undefined})}/>
 }
 function GroupList(){
@@ -110,16 +112,17 @@ function SignalReport(){
         }。被拒的内容不进入服务群。</span></p>}</Section>
     <Section title="归类" count={data?.problems.length}>
       <List rows={data?.problems??[]} filter={p=>stageName(p.state)} empty="尚未归类"
-        render={p=><Row key={p.id} label={problemName(p.code)+' · '+p.reproduce} sub={stageName(p.state)+' · '+p.id}
+        render={p=><div key={p.id}><Row label={problemName(p.code)+' · '+plainLine(p.reproduce)} sub={stageName(p.state)}
           badge={<span className="pct">{p.frequency}</span>} onClick={()=>{
             const run=data?.runs.find(r=>r.issue===p.id)
             if(run)go({page:'versions',build:run.id})
             else go({page:'goal',goal_id:'e0-self'})
-          }}/>}/>
+          }}/><Details values={{问题编号:p.id}}/></div>}/>
     </Section>
     <Section title="最近收到的信号"><List rows={data?.signals??[]} size={4} filter={s=>problemName(s.code)}
-      render={s=><Row key={s.id} wrap label={problemName(s.code)+' · '+s.reproduce}
-        sub={s.code+' · 指标 '+s.metric+' · '+stamp(s.created_at)} badge={<EventLink id={s.receipt}/>}/>}/></Section>
+      render={s=><div key={s.id}><Row wrap label={problemName(s.code)+' · '+plainLine(s.reproduce)}
+        sub={'指标 '+s.metric+' · '+stamp(s.created_at)} badge={<EventLink id={s.receipt}>查看回执</EventLink>}/>
+        <Details values={{信号:s.id,类型:s.code,回执:s.receipt}}/></div>}/></Section>
   </>
 }
 
@@ -158,8 +161,9 @@ function Group(){
   const session=(m:string)=>data.sessions?.filter(s=>s.member_id===m)
   const model=core?survey?.stats:data.model
   const permission=(v?:number)=>v==null?'未登记':v?'开':'关'
-  const identity=g.id+' · '+(g.creator==='human'||data.creator==='human'?'由'+profile.name+'设立':
-    '由'+groupName(n,g.creator||data.creator)+'创建')+(data.created_at?' · '+stamp(data.created_at):'')
+  const creator=g.creator||data.creator
+  const identity=[creator==='human'?'由'+profile.name+'设立':creator?'由'+groupName(n,creator)+'创建':'',
+    data.created_at&&stamp(data.created_at)].filter(Boolean).join(' · ')
   const scope=service?'不属于任何目标':core?'唯一与'+profile.name+'直接沟通':goalName(n,goal)
   const flags=members.map(m=>roleOf(m.role)+' '+memberSuffix(id,m.id)).join('、')
   const category=core?'核心群':service?'服务群':'工作群'
@@ -186,6 +190,7 @@ function Group(){
           scope+' · 读取'+permission(data.board_read)+' · 发布'+permission(data.board_write)],
         ['状态',past?'已释放':span.to?'未知':data.status==='paused'?'暂停':stateOf(g)],
       ]}/>
+      <Details values={{群编号:g.id}}/>
     </Section>
     {id==='problems'&&<SignalReport/>}
     <Section title={core?'成员与会话':'成员'} count={members.length}>

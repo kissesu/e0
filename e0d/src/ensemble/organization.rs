@@ -365,7 +365,7 @@ pub(crate) fn improvement_group(
     };
     let (title, mission, work, exit, worker) = if check {
         (
-            "独立验证",
+            "复跑",
             "核对冻结的候选是否解决原问题并保持已有行为",
             "独立副本及无业务数据的临时环境",
             "交回原例、正常样本、历史回放的真实命令回执",
@@ -380,7 +380,13 @@ pub(crate) fn improvement_group(
             "en-1",
         )
     };
-    let request = json!({"name":format!("{title} · {issue}"),"mission":mission,"work_scope":work,"exit_when":exit,"reason":format!("e0 自身自动处理 {issue}"),
+    let problem = one(
+        db,
+        "SELECT code,reproduce FROM problems WHERE id=?",
+        [issue],
+    )?;
+    let summary = crate::problems::issue_title(&problem);
+    let request = json!({"name":format!("{title}：{summary}"),"mission":mission,"work_scope":work,"exit_when":exit,"reason":format!("「改进 e0」自动处理{summary}"),
         "temporary":true,"scope":{"roots":[],"board_read":false,"board_write":false}});
     let created = create(db, root, &actor, &request)?;
     let group = field(&created, "id");

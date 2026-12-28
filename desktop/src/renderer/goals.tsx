@@ -2,11 +2,13 @@ import { useState } from 'react'
 import type { Decision, Grant, Intent, Goal, View } from '../api'
 import { ActionButton, Confirm, Feedback, isPast, locate, pending, roles, stamp, useSubmit, useWorkspace, when } from './common'
 import { Icon } from './icons'
-import { Check, color, Grow, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle, vars } from './kit'
+import { color, Head, List, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
 import { goalColor, goalStatus } from './canvas'
-import { Changes, GroupRow, stageName } from './activity'
-import { Body } from './body'
-import { GoalStory, TaskList, defaultWorkspaces } from './work'
+import { ChangeEntry, Changes, stageName } from './activity'
+import { Body, plainLine } from './body'
+import { CardList, Details, Entry } from './cards'
+import { problemName } from './improvement'
+import { GoalStory, TaskList, defaultWorkspaces, workFor } from './work'
 
 const kinds: Record<Intent, string> = { idea: '一个想法', question: '一个问题', work: '正在做的事' }
 
@@ -86,8 +88,8 @@ export function LinkPicker({ all, scoped, choose, close }: {
   return <Sheet title={title} close={close} size="mid">
     <SheetBrand/><h1>{title}</h1>
     <List rows={rows} always filter={link=>link.kind} placeholder="搜索对象或 ID" render={link=>
-      <Row key={link.kind+link.id} icon="link" label={link.title} sub={link.kind+' · '+link.id}
-        onClick={()=>{choose(link);close()}}/>}/>
+      <div key={link.kind+link.id}><Row icon="link" label={plainLine(link.title)||link.kind} sub={link.kind}
+        onClick={()=>{choose(link);close()}}/><Details values={{编号:link.id}}/></div>}/>
     <div className="sact"><button className="secondary" onClick={close}>取消</button></div>
   </Sheet>
 }
@@ -121,7 +123,7 @@ export function Start({close}:{close:()=>void}) {
       value={text} onChange={e=>{setText(e.target.value);resetId()}}/>
     <div className="acts"><button className="btn" onClick={()=>setDialog('scope')} disabled={busy}>
       <Icon name="lock" size={14}/>{goal?goal.name:'核心群默认'}授权</button>
-      <button className="btn" onClick={()=>setDialog('target')} disabled={busy}><Icon name="link" size={14}/>{target?target.title:'关联目标或任务'}</button>
+      <button className="btn" onClick={()=>setDialog('target')} disabled={busy}><Icon name="link" size={14}/>{target?plainLine(target.title):'关联目标或任务'}</button>
       {isPast(goal)&&<span className="hint">关联的目标已结束，请取消关联。</span>}
       {target&&<button className="ghost vis" onClick={()=>{setTarget(undefined);resetId()}}>取消关联</button>}</div>
     <Feedback error={error}/>
@@ -136,25 +138,28 @@ export function Goals() {
   const {view,go,open,report}=useWorkspace()
   return <>
     <Head title="全部目标" sub={'共 '+view.goals.length+' 个 · 含预设目标'} icon="frame"
-      extra={<button className="ghost vis" aria-label="开始一件事" onClick={()=>open('newGoal')}><Icon name="plus" size={18}/></button>}/>
+      extra={<button className="btn" onClick={()=>open('establish')}><Icon name="plus" size={15}/>新目标</button>}/>
     <div className="sec">
       <List incremental remember="goals" rows={view.goals} filter={g=>goalStatus(g,view)} text={g=>[g.name,g.id,g.goal,g.progress].join(' ')}
         always placeholder="查找目标" render={(g,i)=><div className="row goal-option" key={g.id}>
           <Tile icon={g.id==='e0-self'?'e0':'frame'} size="sm" c={goalColor(g.id)}/>
           <div className="grow">
-            <button onClick={()=>go('goal',g.id)} title={g.name}><b>{g.name}</b></button>
-            <small title={g.progress||g.goal}>{g.progress||g.goal||when(g.updated_at)}</small>
+            <button onClick={()=>go('goal',g.id)} title={plainLine(g.name)}><b>{plainLine(g.name)}</b></button>
+            <small title={plainLine(g.progress||g.goal||'')}>{plainLine(g.progress||g.goal||'')||when(g.updated_at)}</small>
             <small><button className="lk" title="在观测区查看群与成员" onClick={()=>window.e0.openMonitor({page:'groups',goal_id:g.id}).catch(report)}>
-              {g.group_count} 群 · {g.member_count} 人 <Icon name="ext" size={11}/></button>
-              {g.build&&<> · 上次 <span className="mono" title={g.build}>{g.build}</span></>}</small>
+              {g.group_count} 群 · {g.member_count} 人 <Icon name="ext" size={11}/></button></small>
+            {g.build&&<details className="body-details"><summary>详情</summary>上次运行 <span className="mono" title={g.build}>{g.build}</span></details>}
           </div>
           <span className={'chip '+tone(goalStatus(g,view))}>{goalStatus(g,view)}</span>
         </div>}/>
     </div>
     {view.version&&<Section title="运行版本" id="versions" right={<button className="r" onClick={()=>go('build')}>换版详情</button>}>
-      <Row icon="layers" label={<span title={view.version.current}>{view.version.current}</span>}
-        sub={<span title={view.version.retained.join('、')}>保留 {view.version.retained.length} 个版本 · {view.version.retained.join('、')}</span>}
-        onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}/></Section>}
+      <Row icon="layers" label="当前运行版本" sub={'保留 '+view.version.retained.length+' 个版本'}
+        onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}/>
+      <details className="body-details"><summary>详情</summary>
+        <b>当前 <span title={view.version.current}>{view.version.current}</span></b>
+        <div><small>已保留 <span title={view.version.retained.join('、')}>{view.version.retained.join('、')||'无'}</span></small></div>
+      </details></Section>}
   </>
 }
 function tone(state:string) {
@@ -201,14 +206,14 @@ export function GrantCard() {
     }
     if(!changed)return null
     const decision=view.decisions.find(d=>d.message_id===changed.message_id)
-    const label=changed.message_id&&(decision?decision.status+' · '+decision.id:
+    const label=changed.message_id&&(decision?decision.status+' · '+plainLine(decision.title):
       (changed.message_id===goal?.origin_id?'核心群默认 · 起点':'来源消息'))
     const src=locate(changed)
     return <span key={changed.rev}>{label?<button className="lk" onClick={()=>chat(src)}>{label}</button>:profile.name} · {stamp(changed.created_at)}</span>
   }
   return <>
     <Head icon="lock" title="目标与授权" sub={<><button className="lk" onClick={()=>goal?go('goal',id):go('members','')}>
-      {goal?.name||'总对话的默认授权'}</button> · 授权修订 a{history[0]?.rev??revision}</>}/>
+      {plainLine(goal?.name||'总对话的默认授权')}</button> · 授权修订 a{history[0]?.rev??revision}</>}/>
     {preset&&<Section title="源码目录" id="s-src">
       {directory?<div className="dir"><Icon name="folder" size={15}/><span className="p" title={directory}><b>e0 源代码</b> <span className="mono">{directory}</span></span>
         <button className="ghost vis" onClick={()=>run(()=>source())} disabled={locked}>改换</button>
@@ -232,11 +237,13 @@ export function GrantCard() {
     </Section>
     <Section title="不能写入的位置"><p className="quote" style={{fontSize:12.5}}>{preset?'原仓库、已安装的程序、':''}e0 的业务库、配置、其他成员的私有文件、记录和正在运行的构建。经父目录或符号链接绕进这些位置的目录也会被拒绝。</p></Section>
     <p className="hint">收窄立即生效，并中断超出新范围的回合。放宽要先看差异，再用指纹确认。</p>
-    {proposals?.map(p=><Row key={p.id} icon="finger" label={p.reason} sub={p.id} badge={<span className="lk">去确认</span>}
-      onClick={()=>open('review',p.id)}/>)}
+    {proposals?.map(p=><div key={p.id}><Row icon="finger" label={plainLine(p.reason)} badge={<span className="lk">去确认</span>}
+      onClick={()=>open('review',p.id)}/><Details values={{提议:p.id}}/></div>)}
     {!!history.length&&<details className="hint sources"><summary>授权来源与历史</summary>
       {current.roots.map(path=><p className="origin" key={path}>{path} · {origin(s=>s.roots.includes(path))}</p>)}
-      <List rows={history} render={r=><p key={r.seq}>a{r.rev} · {stamp(r.created_at)}<br/>{r.grant?.roots.join('、')||'无附加目录'}</p>}/>
+      <CardList name="授权记录" rows={history} category={r=>r.grant?.roots.length?'有附加目录':'无附加目录'}
+        render={r=><div key={r.seq??r.rev}><p>a{r.rev} · {stamp(r.created_at)}<br/>{r.grant?.roots.join('、')||'无附加目录'}</p>
+          <Details values={{来源:r.message_id,决定:view.decisions.find(d=>d.message_id===r.message_id)?.id}}/></div>}/>
     </details>}
   </>
 }
@@ -245,19 +252,18 @@ function Understanding({text}:{text:string}) {
   const segments=text.split(/\n\n(已知事实|假设|待确认问题)\n/)
   const labels:Record<string,[string,string]>={'已知事实':['事实',color.green],'假设':['假设',color.violet],'待确认问题':['待确认',color.orange]}
   return <div className="und">
-    {!!segments[0]&&<div><span className="k" style={vars({'--c':color.blue})}>理解</span><span>{segments[0]}</span></div>}
+    {!!segments[0]&&<div><span className="k" style={vars({'--c':color.blue})}>理解</span><div><Body text={segments[0]} lines={3}/></div></div>}
     {segments.map((s,i)=>{
       if(i%2===0)return null
       const [name,c]=labels[s]
-      return segments[i+1].split('\n').filter(Boolean).map((line,j)=>
-        <div key={i+'-'+j}><span className="k" style={vars({'--c':c})}>{name}</span><span>{line}</span></div>)
+      return <div key={i}><span className="k" style={vars({'--c':c})}>{name}</span><div><Body text={segments[i+1]} lines={3}/></div></div>
     })}
   </div>
 }
 
-export function GoalSettings() {
-  const {view,profile,goal:g,go,control,zoom,zoomed,chat,open,report}=useWorkspace()
-  const [edit,modify]=useState<{text:string;rev:number}>()
+export function GoalSettings(){
+  const {view,profile,goal:g,go,route,control,zoom,zoomed,chat}=useWorkspace()
+  const [edit,modify]=useState<{text:string;rev:number;rename?:boolean}>()
   const {run,busy,error,setError}=useSubmit()
   if(!g)return <p className="hint">找不到当前目标。</p>
   const self=g.id==='e0-self'
@@ -268,90 +274,130 @@ export function GoalSettings() {
   const history=revisions.filter(r=>r.kind==='goal')
   const understanding=revisions.filter(r=>r.kind==='understanding')
   const pendingItems=view.decisions.filter(d=>d.goal_id===g.id&&pending(d.status))
-  const decisions=pendingItems.filter(d=>d.kind==='proposal')
-  const groups=view.collaboration?.groups.filter(m=>m.goal_id===g.id)??[]
+  const decisions=pendingItems.filter(d=>d.kind==='proposal'&&d.goal)
+  const questions=pendingItems.filter(d=>d.kind==='question')
+  const groups=view.collaboration?.groups.filter(m=>m.goal_id===g.id&&m.kind==='work')??[]
+  const active=groups.filter(m=>m.status!=='released')
   const artifacts=view.artifacts.filter(a=>a.goal_id===g.id)
-  const workspaces=defaultWorkspaces(view)
   const permit=view.approval?.pending.find(p=>p.kind==='grant'&&p.goal_id===g.id||self&&p.kind==='source')
   const startEdit=()=>{setError('');modify({text:g.goal,rev:g.rev})}
   const close=()=>modify(undefined)
   const source=view.approval?.policies.source.value.directory
-  const current=view.goal_state
+  const {preferences=[],commitments=[]}=view.goal_state??{}
+  const runs=view.improvement?.runs??[]
+  const name=plainLine(g.name)||'目标'
   const c=goalColor(g.id)
+  const section=route.section
+  const summary=[self?'预设目标':'',status,active.length+' 个群','建立于 '+stamp(g.created_at)].filter(Boolean).join(' · ')
+  const access=permit?'待确认':self?(source?'已指定源码目录':'未指定源码目录'):
+    g.grant.roots.length?g.grant.roots.length+' 个额外可写目录':'无额外可写目录'
   return <>
-    <Head icon={self?'e0':'frame'} c={c} title={<span title={g.name+' · '+g.id} className="goal-title">{g.name}</span>} sub={<> {self?'预设目标 · ':''}{status} · {groups.length} 个群 · 建立于 {stamp(g.created_at)}</>}/>
-    {paused&&<div className="cons soft"><Icon name="pause"/><span>已暂停，不再派发新工作，在途工作在安全步骤收束，进度已保存。</span></div>}
-    {g.status==='已完成'&&<div className="cons soft"><Icon name="check"/><span>已完成，成果和记录都已保留。</span></div>}
-    {g.status==='已终止'&&<div className="cons soft"><Icon name="stop"/><span>已终止，后续调度已结束，资源恢复和重启都不会重开。成果和记录保留。</span></div>}
-    {g.status==='等待资源'&&<div className="cons soft"><Icon name="clock"/><span>等待资源
-      {g.waiting_since?' · 从 '+stamp(g.waiting_since)+' 起':''}{g.resume_at?' · 预计 '+stamp(g.resume_at)+' 恢复':''}</span></div>}
-    <Section id="s-goal" title={<>目标 <span className="v">v{g.goal_rev}</span></>}
-      right={!ended&&<button className="r" onClick={startEdit}>修改</button>}>
-      <p className="goal wrap">{g.goal||'尚未形成目标'}</p>
-      {history.length>1&&<details className="hint history">
-        <summary>v{history[1].rev} · {history[1].text} · {stamp(history[0].created_at)} 改为 v{history[0].rev}</summary>
-        <List rows={history} render={h=><Row key={h.seq} label={h.text} wrap sub={'v'+h.rev+' · '+stamp(h.created_at)+(h.withdrawn?' · 已撤回':'')}
-          onClick={h.message_id?()=>chat(locate(h)):undefined}/>}/>
-        {!ended&&history.filter(h=>!h.withdrawn).length>1&&<ActionButton className="btn"
-          action={()=>control({action:'withdraw',id:g.id,rev:g.rev})}>撤回当前版本</ActionButton>}
-      </details>}
-      {decisions.filter(d=>d.goal).map(d=><Row key={d.id} label={d.goal} sub={'核心群提议 · '+when(d.created_at)}
-        wrap badge={<span className="chip ask">去决定</span>} onClick={()=>chat(locate(d))}/>)}
-    </Section>
-    <Section id="s-und" title="团队的理解">
-      {understanding[0]?<Understanding text={understanding[0].text}/>:<p className="hint">{g.progress||'暂无理解记录'}</p>}
-      {pendingItems.filter(d=>d.kind==='question').map(d=><Row key={d.id} label={d.title}
-        badge={<span className="lk">去回答</span>} onClick={()=>chat(locate(d))}/>)}
-      {understanding.length>1&&<details className="hint"><summary>此前的理解</summary>
-        <List rows={understanding.slice(1)} render={u=><div key={u.seq}><small>{stamp(u.created_at)}</small><Body text={u.text} understanding/></div>}/></details>}
-    </Section>
-    <Section title="授权" id="s-auth" right={<button className="r" onClick={()=>go('grant',g.id)}>{ended?'查看':'调整'}</button>}>
-      {self&&<Check ok={!!source}><b>源码目录</b><small className="mono">{source?source+' · 只作来源':'未指定'}</small></Check>}
-      {workspaces.map(m=><Check key={m.id} ok><b>群工作环境</b><small title={m.workspace} className="mono">{m.workspace}</small></Check>)}
-      {g.grant.roots.map(path=><Check key={path} ok><b>附加目录</b><small className="mono" title={path}>{path}</small></Check>)}
-      {permit&&<Row label={permit.reason} icon="finger" badge={<span className="lk">去确认</span>} onClick={()=>open('review',permit.id)}/>}
-    </Section>
-    <GoalStory goal={g}/>
-    {self&&<Section title="自我改进">
-      <Row icon="inbox" label="问题收集群" sub="分类、去重、排序，证据足够时立项" onClick={()=>go('signals')}/>
-      <List rows={view.improvement?.runs??[]} empty={source?'还没有修复任务。':'未指定源码目录，先收集信号和立项。'}
-        filter={r=>stageName(r.stage)} render={r=><Row key={r.id} icon="e0" c={color.violet} label={r.issue}
-          sub={stageName(r.stage)+' · '+when(r.updated_at)} onClick={()=>go('run',g.id,r.id)}/>}/>
-    </Section>}
-    <TaskList/>
-    <Section title="成果" id="s-out">
-      <List rows={artifacts} size={4} empty="尚未交付" filter={a=>a.status} render={a=><Row key={a.id} icon="doc" c={color.green}
-        label={a.name} sub={a.evidence||when(a.created_at)} badge={<span className={'chip '+tone(a.status)}>{a.status}</span>}
-        onClick={()=>go('artifacts',g.id,a.id)}/>}/>
-    </Section>
-    <Section title="群" id="s-groups">
-      <List rows={groups} filter={m=>m.status==='released'?'已释放':'当前'} empty="由核心群直接推进" render={(m,i)=><GroupRow key={m.id} g={m} i={i}/>}/>
-      <button className="more2" onClick={()=>window.e0.openMonitor({goal_id:g.id}).catch(report)}>在协作网络里查看 <Icon name="ext" size={12}/></button>
-    </Section>
-    {!!current?.commitments.length&&<Section title="承诺" count={current.commitments.length}>
-      <List rows={current.commitments} render={m=><Row key={m.id} icon="clock" wrap label={m.text} sub={stamp(m.due_at)}
-        onClick={m.task_id?()=>go('task',g.id,m.task_id):undefined}/>}/></Section>}
-    {!!current?.preferences.length&&<Section title="偏好"><List rows={current.preferences} render={m=>
-      <Row key={m.id} icon="note" label={m.text} onClick={()=>go('follows',m.goal_id,m.id)}/>}/></Section>}
-    <Changes type="goal" id={g.id}/>
-    {!ended&&<div className="acts">
-      <button className="ghost vis" onClick={()=>zoom(zoomed?undefined:g.id)}>{zoomed?'回到全部':'放大查看'}</button>
-      <button className="ghost vis" onClick={()=>chat({goal_id:g.id,references:[g.id]})}>在对话里提</button>
-      {paused?<ActionButton className="btn solid" action={()=>control({id:g.id,rev:g.rev,action:'resume'})}>恢复目标</ActionButton>:
-        <Confirm className="ghost vis" question={'暂停「'+g.name+'」？'} accept="暂停" reason
-          detail={'停止派发新工作，在途工作在安全步骤收束，进度保留。之后由'+profile.name+'恢复。'}
-          action={reason=>control({id:g.id,rev:g.rev,action:'pause',reason})}>暂停目标</Confirm>}
-      <Confirm className="ghost danger" question={'终止「'+g.name+'」？'} accept="终止" reason
-        detail="中断全部在途和下游工作，之后不会重开。已有成果、未决状态和记录保留。"
-        action={reason=>control({id:g.id,rev:g.rev,action:'terminate',reason})}>终止</Confirm>
+    {section?<div className="goal-section">
+      <Head icon={self?'e0':'frame'} c={c} title={name} sub={summary}/>
+      {section==='goal'&&<>
+        <Section id="s-goal" title={<>目标 <span className="v">v{g.goal_rev}</span></>}
+          right={!ended&&<button className="r" onClick={startEdit}>修改</button>}>
+          <div className="goal wrap"><Body text={g.goal||'尚未形成目标'} lines={3}
+            identifiers={{目标:g.id,来源:g.origin_id,建立时间:stamp(g.created_at)}}/></div>
+          {!!decisions.length&&<CardList name="目标提议" rows={decisions} category={d=>d.status}
+            render={d=><Row key={d.id} label={plainLine(d.goal!)} sub={'核心群提议 · '+when(d.created_at)}
+              wrap badge={<span className="chip ask">去决定</span>} onClick={()=>chat(locate(d))}/>}/>}
+        </Section>
+        {!!history.length&&<Section title="版本记录" count={history.length}>
+          <CardList name="目标版本" rows={history} category={r=>r.withdrawn?'已撤回':'未撤回'} render={h=>
+            <div className="msgline" key={h.seq??h.rev}>
+              <small>v{h.rev} · {stamp(h.created_at)}{h.withdrawn?' · 已撤回':''}</small>
+              <Body text={h.text} lines={3}/>
+              {h.message_id&&<button className="lk" onClick={()=>chat(locate(h))}>查看来源消息</button>}
+            </div>}/>
+          {!ended&&history.filter(h=>!h.withdrawn).length>1&&<ActionButton className="btn"
+            action={()=>control({action:'withdraw',id:g.id,rev:g.rev})}>撤回当前版本</ActionButton>}
+        </Section>}
+      </>}
+      {section==='understanding'&&<Section id="s-und" title="团队的理解">
+        {understanding[0]?<Understanding text={understanding[0].text}/>:<Body text={g.progress||'暂无理解记录'} lines={3}/>}
+        {!!questions.length&&<CardList name="待确认问题" rows={questions} category={d=>d.status} render={d=>
+          <Row key={d.id} label={plainLine(d.title)} badge={<span className="lk">去回答</span>} onClick={()=>chat(locate(d))}/>}/>}
+        {understanding.length>1&&<details className="hint"><summary>此前的理解</summary>
+          <CardList name="理解记录" rows={understanding.slice(1)} category={u=>u.member_id||'核心群'}
+            render={u=><div className="msgline" key={u.seq??u.rev}><small>{stamp(u.created_at)}</small>
+              <Body text={u.text} understanding lines={3}/></div>}/></details>}
+      </Section>}
+      {section==='story'&&<GoalStory goal={g}/>}
+      {section==='runs'&&self&&<Section title="自我改进">
+        <Row icon="inbox" label="问题收集群" sub="分类、去重、排序，证据足够时立项" onClick={()=>go('signals')}/>
+        <CardList name="修复任务" rows={runs} empty={source?'还没有修复任务。':'未指定源码目录，先收集信号和立项。'}
+          category={r=>stageName(r.stage)} render={r=>{
+            const issue=view.improvement?.problems.find(p=>p.id===r.issue)
+            const label=issue?plainLine(issue.reproduce)||problemName(issue.code):'修复任务'
+            return <div key={r.id}><Row icon="e0" c={color.violet} label={label}
+              sub={stageName(r.stage)+' · '+when(r.updated_at)} onClick={()=>go('run',g.id,r.id)}/>
+              <Details values={{问题:r.issue,修复:r.id}}/></div>
+          }}/>
+      </Section>}
+      {section==='tasks'&&<TaskList/>}
+      {section==='outputs'&&<Section title="成果" id="s-out">
+        <CardList name="成果" rows={artifacts} empty="尚未交付" category={a=>a.status} render={a=>
+          <div key={a.id}><Row icon="doc" c={color.green} label={plainLine(a.name)||'交付成果'} sub={when(a.created_at)}
+            badge={<span className={'chip '+tone(a.status)}>{a.status}</span>} onClick={()=>go('artifacts',g.id,a.id)}/>
+            {a.evidence&&<Body text={a.evidence} lines={3}/>}</div>}/>
+      </Section>}
+      {section==='commitments'&&<Section title="承诺" count={commitments.length}>
+        <CardList name="承诺" rows={commitments} category={m=>m.task_id?'关联任务':'其他'} render={m=>
+          <div className="msgline" key={m.id}><small>{stamp(m.due_at)}</small><Body text={m.text} lines={3}/>
+            {m.task_id&&<button className="lk" onClick={()=>go('task',g.id,m.task_id)}>查看任务</button>}</div>}/>
+      </Section>}
+      {section==='preferences'&&<Section title="偏好">
+        <CardList name="偏好" rows={preferences} category={m=>m.goal_id?'此目标':'全部目标'} render={m=>
+          <div className="msgline" key={m.id}><Body text={m.text} lines={3}/>
+            <button className="lk" onClick={()=>go('follows',m.goal_id,m.id)}>查看偏好</button></div>}/>
+      </Section>}
+      {section==='changes'&&<Changes type="goal" id={g.id}/>}
+    </div>:<div className="card-summary">
+      <Head icon={self?'e0':'frame'} c={c} title={<span title={name} className="goal-title">{name}</span>}
+        sub={summary} extra={!self&&!ended&&<button className="ghost vis"
+          onClick={()=>{setError('');modify({text:g.name,rev:g.rev,rename:true})}}>改名</button>}/>
+      {paused&&<div className="cons soft"><Icon name="pause"/><span>已暂停，不再派发新工作，在途工作在安全步骤收束，进度已保存。</span></div>}
+      {g.status==='已完成'&&<div className="cons soft"><Icon name="check"/><span>已完成，成果和记录都已保留。</span></div>}
+      {g.status==='已终止'&&<div className="cons soft"><Icon name="stop"/><span>已终止，后续调度已结束，资源恢复和重启都不会重开。成果和记录保留。</span></div>}
+      {g.status==='等待资源'&&<div className="cons soft"><Icon name="clock"/><span>等待资源
+        {g.waiting_since?' · 从 '+stamp(g.waiting_since)+' 起':''}{g.resume_at?' · 预计 '+stamp(g.resume_at)+' 恢复':''}</span></div>}
+      <div className="card-menu">
+        <Entry id="s-goal" icon="target" label={'目标 v'+g.goal_rev} section="goal"
+          value={decisions.length?decisions.length+' 项提议待决定':plainLine(g.goal)||'尚未形成目标'}/>
+        <Entry id="s-und" icon="note" label="团队的理解" section="understanding"
+          value={questions.length?questions.length+' 项待回答':plainLine(understanding[0]?.text||g.progress||'')||'暂无理解记录'}/>
+        <Entry id="s-auth" icon="lock" label="授权" value={access} onClick={()=>go('grant',g.id)}/>
+        <Entry id="s-story" icon="lineage" label="来龙去脉" section="story" value={g.coordinator?'分管 '+g.coordinator:'核心群'}/>
+        {self&&<Entry id="s-runs" icon="e0" label="自我改进" section="runs" value={runs.length+' 项修复'}/>}
+        <Entry id="s-task" icon="route" label="任务" section="tasks" value={workFor(view).length+' 项'}/>
+        <Entry id="s-out" icon="box" label="成果" section="outputs" value={artifacts.length+' 份'}/>
+        <Entry id="s-groups" icon="users" label="群" value={active.length+' 个在场 · '+(groups.length-active.length)+' 个已释放'}
+          onClick={()=>go('goalGroups',g.id)}/>
+        {!!commitments.length&&<Entry icon="clock" label="承诺" value={commitments.length+' 项'} section="commitments"/>}
+        {!!preferences.length&&<Entry icon="flag" label="偏好" value={preferences.length+' 项'} section="preferences"/>}
+        <ChangeEntry type="goal" id={g.id}/>
+      </div>
+      {!ended&&<div className="acts">
+        <button className="ghost vis" onClick={()=>zoom(zoomed?undefined:g.id)}>{zoomed?'回到全部':'放大查看'}</button>
+        <button className="ghost vis" onClick={()=>chat({goal_id:g.id,references:[g.id]})}>在对话里提</button>
+        {paused?<ActionButton className="btn solid" action={()=>control({id:g.id,rev:g.rev,action:'resume'})}>恢复目标</ActionButton>:
+          <Confirm className="ghost vis" question={'暂停「'+name+'」？'} accept="暂停" reason
+            detail={'停止派发新工作，在途工作在安全步骤收束，进度保留。之后由'+profile.name+'恢复。'}
+            action={reason=>control({id:g.id,rev:g.rev,action:'pause',reason})}>暂停目标</Confirm>}
+        <Confirm className="ghost danger" question={'终止「'+name+'」？'} accept="终止" reason
+          detail="中断全部在途和下游工作，之后不会重开。已有成果、未决状态和记录保留。"
+          action={reason=>control({id:g.id,rev:g.rev,action:'terminate',reason})}>终止</Confirm>
+      </div>}
     </div>}
-    {!ended&&edit&&<Sheet title="修改目标" close={close} lock={busy}>
-      <SheetBrand extra={g.name}/><h1>修改目标</h1>
-      <textarea className="inp" aria-label="目标" rows={5} data-focus value={edit.text} onChange={e=>modify({...edit,text:e.target.value})}/>
+    {!ended&&edit&&<Sheet title={edit.rename?'修改名称':'修改目标'} close={close} lock={busy}>
+      <SheetBrand extra={g.name}/><h1>{edit.rename?'修改名称':'修改目标'}</h1>
+      {edit.rename?<input className="inp" aria-label="名称" data-focus value={edit.text} onChange={e=>modify({...edit,text:e.target.value})}/>:
+        <textarea className="inp" aria-label="目标" rows={5} data-focus value={edit.text} onChange={e=>modify({...edit,text:e.target.value})}/>}
       <Feedback error={error}/>
       <div className="sact"><button className="secondary" onClick={close}>取消</button>
-        <button className="primary" disabled={busy||!edit.text.trim()||edit.text===g.goal} onClick={()=>run(async()=>{
-          await control({action:'goal',id:g.id,rev:edit.rev,text:edit.text});close()
+        <button className="primary" disabled={busy||!edit.text.trim()||edit.text===(edit.rename?g.name:g.goal)} onClick={()=>run(async()=>{
+          await control({action:edit.rename?'rename':'goal',id:g.id,rev:edit.rev,text:edit.text});close()
         })}>保存</button></div>
     </Sheet>}
   </>

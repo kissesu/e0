@@ -64,7 +64,7 @@ export function Card({children,identity,previous,back,reverse,scroll}: {
 }) {
   const ref=useRef<HTMLDivElement>(null)
   useLayoutEffect(()=>{if(ref.current)ref.current.scrollTop=scroll??0},[identity])
-  return <aside id="card" className={'swap '+(reverse?'bk':previous?'fwd':'')} aria-live="polite">
+  return <aside id="card" className={'surface swap '+(reverse?'bk':previous?'fwd':'')} aria-live="polite">
     <div ref={ref} key={identity} className="in">{previous && back && <Back title={previous} onClick={back}/>}
       {children}</div></aside>
 }
@@ -86,7 +86,7 @@ export function Sheet({title,children,close,size='',light,lock}: {
   return <dialog ref={ref} id="sheet" className={'show'+(light?' light':'')} aria-label={title}
     onCancel={e=>{e.preventDefault();if(!lock)close()}}
     onClick={e=>{if(!lock && e.target===ref.current)close()}}>
-    <div className={'sbox '+size+(lock?' lock':'')}>{children}</div>
+    <div className={'surface sbox '+size+(lock?' lock':'')}>{children}</div>
   </dialog>
 }
 export function SheetBrand({step,extra}:{step?:number;extra?:ReactNode}) {
@@ -117,11 +117,11 @@ export function Pop({id,title,children,close,style,cls='',anchor}:{
   },[anchor])
   return <dialog ref={ref} className="layer" aria-label={title}
     onCancel={e=>{e.preventDefault();close()}} onClick={e=>{if(e.target===ref.current)close()}}>
-    <div id={id} style={style} className={'pop show '+cls}>{children}</div></dialog>
+    <div id={id} style={style} className={'surface pop show '+cls}>{children}</div></dialog>
 }
-export function useKeys(back:()=>void,search?:()=>void) {
-  const next=useRef({back,search})
-  useLayoutEffect(()=>{next.current={back,search}})
+export function useKeys(back:()=>void,search?:()=>void,escape?:()=>void) {
+  const next=useRef({back,search,escape})
+  useLayoutEffect(()=>{next.current={back,search,escape}})
   useEffect(()=>{
     const returnOne=()=>{
       const dialog=Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).at(-1)
@@ -135,6 +135,7 @@ export function useKeys(back:()=>void,search?:()=>void) {
       if(document.querySelector('dialog[open]'))return
       if(mod && e.key.toLowerCase()==='k' && next.current.search){e.preventDefault(); next.current.search()}
       if(e.key==='Escape'){
+        if(next.current.escape){e.preventDefault();next.current.escape();return}
         const el=e.target
         if((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.value){
           Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')?.set?.call(el,'')

@@ -1,10 +1,4 @@
-/* 观测区的画布、卡片和工作区独立讨论视图 */
-body.discussion{background:transparent}
-body.discussion #wpop{max-height:calc(100% - 50px);overflow:auto}
-#wpop .refs{max-height:76px;overflow:auto}
-#wpop .rf{max-width:260px}#wpop .rf>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#wpop .wf .ghost{white-space:nowrap}
-#wpop .feedback{padding:0 14px}
+/* 观测区的画布与卡片 */
 #farl button{pointer-events:auto;position:absolute}
 #farl .far-core{top:0;color:var(--acc);width:140px;height:40px;text-align:center;font-size:11.5px;font-weight:620}
 .far-item{border-radius:14px}
@@ -12,9 +6,6 @@ body.discussion #wpop{max-height:calc(100% - 50px);overflow:auto}
 .farlbl small{font-size:11px}
 .far-fallback{display:block;padding:30px 10px 6px;text-align:center}
 .gl-issue{position:absolute;top:18px;left:50%;transform:translateX(-50%);padding:8px 12px;background:#ffffffe0;border-radius:10px;color:var(--ask)}
-.mon .fl b{max-width:156px}
-.mon .fl small,.mon .nd .tl>.st{flex:none}
-.mon .fl{max-width:330px}
 .mon .mrow.one{overflow:auto;scrollbar-width:none}
 .mon .row .idf{max-width:94px;overflow:hidden;text-overflow:ellipsis}
 .mon .sec h3>.lk{margin-left:auto}

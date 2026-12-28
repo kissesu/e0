@@ -21,7 +21,7 @@ export function ClientTile({ id, size = '' }: { id: Provider; size?: 'lg' | 'sm'
     <ClientMark id={id} size={({lg:22, sm:15, xs:12, '':18})[size]}/></span>
 }
 
-// 目标色按目标编号取，筛选、翻页和排序都不会让同一目标换色。蓝色留给导航和选中，紫色留给 e0 自身。
+// 目标色按目标编号取，筛选、翻页和排序都不会让同一目标换色。蓝色留给导航和选中，紫色留给「改进 e0」。
 const goalHues = ['#0f8a83', '#a63d8c', '#5c8a1e', '#8c5a2b']
 export function goalColor(id: string) {
   if (id === 'e0-self') return color.violet
@@ -34,6 +34,6 @@ export function groupLook(g: { id: string; kind?: string; goal_id?: string | nul
   if (g.id === 'core') return ['hub', color.blue]
   if (released) return ['archive', '#7d8ba3']
   if (g.kind === 'service') return ['inbox', '#56657e']
-  if (g.goal_id === 'e0-self') return g.name.includes('验证') ? ['shieldok', color.violet] : ['code', color.violet]
+  if (g.goal_id === 'e0-self') return /验证|^复跑[:：]/.test(g.name) ? ['shieldok', color.violet] : ['code', color.violet]
   return ['users', goalColor(g.goal_id ?? '')]
 }

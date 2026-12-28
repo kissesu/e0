@@ -12,8 +12,8 @@ import { notes,extras } from './screen-notes.mjs'
 const [input,output,...selected]=process.argv.slice(2)
 if(!input||!output)throw new Error('请传入隔离截图目录、对照目录和可选的画面编号')
 const root=resolve(import.meta.dirname,'../..')
-const entry=join(root,'e0-next-design.html')
-const assets=join(root,'e0-next-design')
+const entry=join(root,'e0-design.html')
+const assets=join(root,'e0-design')
 const catalog=await readFile(join(assets,'shots.js'),'utf8')
 const shots=[...catalog.matchAll(/\{id:'([AWORD]\d+)',win:'[^']+',[^\n]*?\bt:'([^']+)'/g)].map(m=>({id:m[1],title:m[2]}))
 assert.equal(shots.length,58,'设计清单已变动，请重新核对编号')
@@ -43,13 +43,13 @@ async function measure(file,id){
   assert(!shot.overlap?.length,id+' 有交叠的群卡')
   return Object.fromEntries(shot.widgets.map(([k,...rect])=>[k.split(' ')[0],...rect]).filter(w=>['frame','stage','card','talk','sheet','sbox','rw','cmd','state','tr','brand','panel','palette','wpop'].includes(w[0])).map(w=>[w[0],w.slice(1)]))
 }
-const manifest={width,height,groups,design:{'e0-next-design.html':sha(await readFile(entry))},screens:[]}
+const manifest={width,height,groups,design:{'e0-design.html':sha(await readFile(entry))},screens:[]}
 // 本人在场的核对记录只属于对应的验收目录，不能根据设计稿或取景结果推断。
 const presence=join(output,'presence.json')
 if(existsSync(presence))manifest.presence=JSON.parse(await readFile(presence,'utf8'))
 for(const name of (await readdir(assets)).sort()){
-  if(!/\.(?:css|js|jpg|png|svg|md)$/.test(name))continue
-  manifest.design['e0-next-design/'+name]=sha(await readFile(join(assets,name)))
+  if(name!=='设计说明.md'&&!/\.(?:css|js|jpg|png|svg)$/.test(name))continue
+  manifest.design['e0-design/'+name]=sha(await readFile(join(assets,name)))
 }
 await mkdir(output,{recursive:true,mode:0o700})
 assert.notEqual(await realpath(input),await realpath(output),'应用截图与对照图请分目录存放')
@@ -84,8 +84,8 @@ try{
   }
   for(const {id,title} of boards){
     const system=id==='W9'||id==='W10'
-    const file=system?undefined:source(id,special[id])
-    if(!system&&!existsSync(file))throw new Error(id+' 缺少应用截图')
+    const file=system||id==='D1'?undefined:source(id,special[id])
+    if(file&&!existsSync(file))throw new Error(id+' 缺少应用截图')
     await page.goto(pathToFileURL(entry).href+'?shot='+id)
     await page.locator('body#shot[data-ready="1"][data-screen="'+id+'"]').waitFor({state:'attached',timeout:8000})
     await page.evaluate(()=>document.fonts.ready.then(()=>true))
@@ -106,7 +106,7 @@ try{
     const boxes=file?await measure(file,id):{}
     const frames=Object.keys(geometry).filter(k=>boxes[k]&&boxes[k][2]&&geometry[k][2]).map(k=>({name:k,design:geometry[k],actual:boxes[k]}))
     manifest.screens.push({id,title,design,actual,frames,other,note:notes[id]})
-    console.log(id,actual?'已核对取景尺寸':'由 macOS 绘制，未采集系统面板')
+    console.log(id,actual?'已核对取景尺寸':system?'由 macOS 绘制，未采集系统面板':'仅保留设计稿')
   }
 }finally{
   await browser.close()

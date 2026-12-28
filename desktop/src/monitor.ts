@@ -1,17 +1,15 @@
+import type { PersonalAppearance } from './appearance'
 import { app, BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import type { IpcMainInvokeEvent, WebContents, WebPreferences } from 'electron'
 import { join } from 'node:path'
 import type { Service } from './client'
-import { present, testing } from './presentation'
-import type { Navigate } from './api'
-import type { DiscussionDraft, MonitorNavigate } from './monitor-api'
+import { testing } from './presentation'
+import type { MonitorNavigate } from './monitor-api'
 
 type Params = Record<string, unknown>
 type Destination = {goal_id: string; references: string[]; draft?:string; name?:string; labels?:Record<string,string>}
-type Discussion = Destination & {view: WebContentsView; sending: boolean}
-type Operation = (params: Params) => unknown
 
-export function isolated(name: 'monitor' | 'discussion' | 'research'): WebPreferences {
+export function isolated(name: 'monitor' | 'research'): WebPreferences {
   return {
     preload:join(__dirname, name + '-preload.cjs'), partition:'e0-' + name,
     sandbox:true, contextIsolation:true, nodeIntegration:false, webSecurity:true,
@@ -43,24 +41,24 @@ function list(input: unknown): string[] {
 }
 function navigation(p: Params): MonitorNavigate {
   const to: MonitorNavigate = {}
-  if (p.page === 'groups' || p.page === 'board' || p.page === 'abilities' || p.page === 'versions') to.page = p.page
+  if (p.page === 'network' || p.page === 'groups' || p.page === 'board' || p.page === 'abilities' || p.page === 'versions') to.page = p.page
   for (const key of ['goal_id','task_id','event_id','group_id','ability_id'] as const) {
     if (p[key] !== undefined) to[key] = id(p[key])
   }
   return to
 }
-function compose(params: Params, opened: Discussion): DiscussionDraft {
-  const references = list(params.references)
-  if (references.some(key => !opened.references.includes(key))) throw new Error('引用不在本次讨论内')
-  if (typeof params.text !== 'string') throw new Error('请输入消息')
-  return {text:params.text, references}
+// 一个工作区只持有自己的观测视图。渲染进程隔离，始终按主框架身份校验 IPC。
+interface Panel {
+  owner:BrowserWindow
+  view:WebContentsView
+  route:MonitorNavigate
+  ready:boolean
+  active:boolean
+  waiting:boolean
 }
 
-// 观测与 F1 分开注册、分开校验。消息正文永远来自人类正在编辑的工作区弹层。
 export class Monitor {
-  private window?: BrowserWindow
-  private discussion?: Discussion
-  private route: MonitorNavigate = {}
+  private panels=new Map<BrowserWindow,Panel>()
   private profile: {name:string;color:number;image?:string}={name:'人类',color:0}
 
   identify(p:Params) {
@@ -69,24 +67,35 @@ export class Monitor {
     this.profile={name:name||'人类',color:typeof p.color==='number'&&Number.isInteger(p.color)?p.color:0,image}
   }
 
-  constructor(service: Service, private page: string, private locate: (to: Navigate) => void, openResearch: (p: Params) => void) {
-    const bind = (scope:'monitor'|'discussion', name:string, operation:Operation) => {
-      ipcMain.handle(scope + ':' + name, (event, params) => {
-        const contents = scope === 'monitor' ? this.window?.webContents : this.discussion?.view.webContents
-        checkSender(event, contents, page)
-        if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('参数无效')
-        return operation(params)
+  constructor(service: Service, private page: string, appearance:PersonalAppearance, openResearch: (p: Params) => void) {
+    const bind=(name:string,operation:(params:Params,panel:Panel)=>unknown)=>{
+      ipcMain.handle('monitor:'+name,(event,params)=>{
+        const panel=[...this.panels.values()].find(v=>v.view.webContents===event.sender)
+        if(!panel||panel.owner.isDestroyed())throw new Error('观测视图已关闭')
+        checkSender(event,panel.view.webContents,page)
+        if(!params||typeof params!=='object'||Array.isArray(params))throw new Error('参数无效')
+        return operation(params,panel)
       })
     }
-
-    bind('monitor','context',()=>{
-      const pid=this.window!.webContents.getOSProcessId()
+    bind('context',(_p,panel)=>{
+      const pid=panel.view.webContents.getOSProcessId()
       const info=app.getAppMetrics().find(row=>row.pid===pid)
       return {profile:this.profile,cpu:info?.cpu.percentCPUUsage,memory:info?.memory.workingSetSize}
     })
-    bind('monitor','openResearch',openResearch)
-    bind('monitor','researchLinks',() => service.request('view.read',{scope:'research',links:true}))
-    bind('monitor','query', p => {
+    bind('drawer',(p,panel)=>{
+      if(p.close===true)panel.owner.webContents.send('workspace:drawer',{kind:'hide'})
+      else {
+        const page=navigation(p).page
+        if(!page)throw new Error('未知的观测页面')
+        panel.owner.webContents.send('workspace:drawer',{kind:'page',page})
+        panel.ready=true
+        this.reveal(panel)
+      }
+    })
+    bind('appearance',(_p,panel)=>appearance.read(panel.view.webContents))
+    bind('openResearch',openResearch)
+    bind('researchLinks',() => service.request('view.read',{scope:'research',links:true}))
+    bind('query', p => {
       if (typeof p.kind !== 'string') throw new Error('缺少查询类型')
       // 停机中仍会响应 status。固定查一次无引用的总对话定位，不读正文或拉起后台。
       if (p.kind === 'business') return service.request<Destination>('view.read',{
@@ -94,7 +103,7 @@ export class Monitor {
       }).then(answer => answer.goal_id === '' && answer.references?.length === 0, () => false)
       return service.request('view.read',{...p,scope:'monitor'})
     })
-    bind('monitor','subscribe', p => {
+    bind('subscribe', p => {
       if (!Number.isSafeInteger(p.cursor) || typeof p.dataset !== 'string' ||
           (p.note_cursor !== undefined && !Number.isSafeInteger(p.note_cursor))) throw new Error('无效的监控位置')
       return service.request('events.subscribe',{
@@ -102,107 +111,108 @@ export class Monitor {
         disconnected_since:Number.isSafeInteger(p.disconnected_since)?p.disconnected_since:undefined,
       })
     })
-    bind('monitor','annotate', p => {
+    bind('annotate', p => {
       if (!['note','correction'].includes(String(p.kind)) || typeof p.text !== 'string') throw new Error('标注无效')
       return service.request('monitor.annotate',{
         request_id:id(p.request_id),event_id:id(p.event_id),kind:p.kind,text:p.text,
       })
     })
-    bind('monitor','toCore', async p => {
-      const w = this.window!
-      const goal_id = id(p.goal_id)
-      const references = list(p.references ?? [])
-      if (!p.discuss && !references.length) {
-        this.locate({goal_id,message_id:p.message_id === undefined ? undefined : id(p.message_id)})
+    bind('toCore',async (p,panel)=>{
+      const goal_id=id(p.goal_id)
+      const references=list(p.references??[])
+      const owner=panel.owner
+      if(!p.discuss&&!references.length) {
+        owner.webContents.send('workspace:drawer',{kind:'hide'})
+        owner.webContents.send('workspace:navigate',{goal_id,message_id:p.message_id===undefined?undefined:id(p.message_id)})
         return
       }
-      const target = await service.request<Destination>('view.read',{scope:'discussion',goal_id,references})
-      if (w !== this.window || w.isDestroyed()) return
-      if (p.discuss === true) this.discuss(w,{...target,draft:typeof p.draft==='string'?p.draft.slice(0,4096):undefined})
-      else this.locate({goal_id,references:target.references})
+      const target=await service.request<Destination>('view.read',{scope:'discussion',goal_id,references})
+      if(!panel.active||this.panels.get(owner)!==panel)return
+      if(p.discuss!==true){
+        owner.webContents.send('workspace:drawer',{kind:'hide'})
+        owner.webContents.send('workspace:navigate',{goal_id,references:target.references})
+        return
+      }
+      // 以透明的真实内容快照占位，工作区输入框才可位于原生子视图上方。观测端没有任何发送通道。
+      const image=await panel.view.webContents.capturePage()
+      if(!panel.active||this.panels.get(owner)!==panel)return
+      owner.webContents.send('workspace:drawer',{kind:'discuss',image:image.toDataURL(),
+        destination:{...target,draft:typeof p.draft==='string'?p.draft.slice(0,4096):undefined}})
     })
-    bind('discussion','init', () => {
-      const {goal_id,references,name,draft,labels} = this.discussion!
-      return {goal_id,references,name,draft,labels}
-    })
-    bind('discussion','send', async p => {
-      const draft = this.discussion!
-      if (draft.sending) throw new Error('消息正在发送')
-      const input = compose(p,draft)
-      draft.sending = true
-      try {
-        return await service.request('message.send',{
-          ...input,goal_id:draft.goal_id,request_id:id(p.request_id),media:[],
-        })
-      } finally { draft.sending = false }
-    })
-    bind('discussion','continue', p => {
-      const draft = this.discussion!
-      const {text,references} = compose(p,draft)
-      this.locate({goal_id:draft.goal_id,references,draft:text})
-      this.dismiss()
-    })
-    bind('discussion','close', () => this.dismiss())
   }
 
-  open(input: Params) {
-    this.route = navigation(input)
-    const previous = this.window
-    if (previous && !previous.isDestroyed()) {
-      if (previous.isMinimized()) previous.restore()
-      present(previous,true)
-      if (!previous.webContents.isLoadingMainFrame()) previous.webContents.send('monitor:navigate',this.route)
+  private reveal(panel:Panel){
+    if(!panel.waiting||panel.owner.isDestroyed()||this.panels.get(panel.owner)!==panel)return
+    panel.waiting=false
+    panel.owner.webContents.send('workspace:drawer',{kind:'show'})
+  }
+
+  open(owner:BrowserWindow,input:Params) {
+    const route=navigation(input)
+    const previous=this.panels.get(owner)
+    if(previous) {
+      if(Object.keys(route).length){
+        previous.route=route
+        if(!previous.view.webContents.isLoadingMainFrame())previous.view.webContents.send('monitor:navigate',route)
+      }
+      previous.waiting=true
+      if(previous.ready)this.reveal(previous)
       return
     }
-    const w = new BrowserWindow({
-      title:'e0 · 观测区',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
-      backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},webPreferences:isolated('monitor'),
-    })
-    this.window = w
-    restrictPage(w.webContents)
-    w.webContents.on('did-finish-load', () => {
-      if (w.isDestroyed()) return
-      present(w)
-      w.webContents.send('monitor:navigate',this.route)
-    })
-    w.on('resize', () => this.position())
-    w.on('closed', () => {
-      this.dismiss()
-      if (this.window === w) this.window = undefined
-    })
-    void w.loadURL(this.page)
-  }
-
-  private position() {
-    if (!this.discussion || !this.window || this.window.isDestroyed()) return
-    const [width,height] = this.window.getContentSize()
-    this.discussion.view.setBounds({
-      x:Math.max(0,Math.floor(width/2)-360),y:Math.max(0,height-386),width:Math.min(width,720),height:Math.min(height,386),
-    })
-  }
-
-  private discuss(w: BrowserWindow, target: Destination) {
-    if (this.discussion) {
-      if (!testing) this.discussion.view.webContents.focus()
-      return
-    }
-    const view = new WebContentsView({webPreferences:isolated('discussion')})
-    this.discussion = {...target,view,sending:false}
-    restrictPage(view.webContents)
+    if(!Object.keys(route).length&&input.restore)route.page=navigation({page:input.restore}).page
+    const view=new WebContentsView({webPreferences:isolated('monitor')})
+    const panel:Panel={owner,view,route,active:false,ready:false,waiting:true}
+    this.panels.set(owner,panel)
+    const contents=view.webContents
+    restrictPage(contents)
+    const [width,height]=owner.getContentSize()
     view.setBackgroundColor('#00000000')
-    w.contentView.addChildView(view)
-    this.position()
-    view.webContents.once('did-finish-load', () => {
-      if (!testing && this.discussion?.view === view) view.webContents.focus()
+    view.setBounds({x:0,y:height,width,height:Math.max(1,Math.round(height*.78)-20)})
+    owner.contentView.addChildView(view)
+    view.setVisible(false)
+    const release=()=>{
+      if(this.panels.get(owner)!==panel)return
+      this.panels.delete(owner)
+      owner.off('closed',release)
+      if(!owner.isDestroyed()){
+        owner.webContents.off('did-start-navigation',release)
+        owner.contentView.removeChildView(view)
+        owner.webContents.send('workspace:drawer',{kind:'hide'})
+      }
+      if(!contents.isDestroyed())contents.close()
+    }
+    owner.once('closed',release)
+    owner.webContents.once('did-start-navigation',release)
+    contents.once('render-process-gone',release)
+    contents.once('destroyed',release)
+    contents.on('did-finish-load',()=>{
+      if(!contents.isDestroyed())contents.send('monitor:navigate',panel.route)
+      // 服务不可用时也让人看到连接状态和重试入口。
+      setTimeout(()=>{panel.ready=true;this.reveal(panel)},1100).unref()
     })
-    void view.webContents.loadURL(this.page)
+    return contents.loadURL(this.page).catch(error=>{release();throw error})
   }
 
-  private dismiss() {
-    const draft = this.discussion
-    if (!draft) return
-    this.discussion = undefined
-    if (this.window && !this.window.isDestroyed()) this.window.contentView.removeChildView(draft.view)
-    if (!draft.view.webContents.isDestroyed()) draft.view.webContents.close()
+  position(owner:BrowserWindow,p:Params){
+    const panel=this.panels.get(owner)
+    if(!panel)return
+    const {view}=panel
+    if(p.visible!==true){
+      panel.active=false
+      panel.waiting=false
+      view.setVisible(false)
+      if(!testing)owner.webContents.focus()
+      return
+    }
+    if(!Number.isFinite(p.y)||!Number.isFinite(p.height))throw new Error('抽屉位置无效')
+    const [width,height]=owner.getContentSize()
+    const y=Math.round(Math.max(80,Math.min(height,Number(p.y))))
+    const h=Math.max(1,Math.min(height-80,Math.round(Number(p.height))))
+    view.setBounds({x:0,y,width,height:h})
+    if(!panel.active){
+      view.setVisible(true)
+      panel.active=true
+      if(!testing)view.webContents.focus()
+    }
   }
 }

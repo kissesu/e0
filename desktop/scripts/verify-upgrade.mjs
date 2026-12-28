@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as wait } from 'node:timers/promises'
 
-const old = join(homedir(), 'Applications/e0.app')
+const old = process.argv[2] ? realpathSync(process.argv[2]) : join(homedir(), 'Applications/e0.app')
 const next = resolve(import.meta.dirname, '../release/e0.app')
 for (const app of [old, next]) execFileSync('/usr/bin/codesign',['--verify','--strict','--deep',app])
 const sandbox = realpathSync(mkdtempSync('/tmp/e0-upgrade-'))
@@ -30,9 +30,9 @@ async function boot(app, restricted=false) {
   executable = join(app,'Contents/Resources/e0d')
   const command = [executable,'serve','--data',root]
   // 只限制这个离线进程。让它看不到开发工具和客户端，验证打包的 Git 真正参与首次启动。
-  if (restricted) command.unshift('/usr/bin/sandbox-exec','-p',[
+  command.unshift('/usr/bin/sandbox-exec','-p',[
     '(version 1)(allow default)',
-    '(deny process-exec (literal "/usr/bin/git") (literal "/usr/bin/xcrun") (literal "/usr/bin/python3"))',
+    restricted ? '(deny process-exec (literal "/usr/bin/git") (literal "/usr/bin/xcrun") (literal "/usr/bin/python3"))' : '',
     '(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))',
   ].join(''))
   child = spawn(command[0],command.slice(1),{
@@ -64,15 +64,17 @@ try {
   const fresh=request('view.read',{goal_id:''})
   assert.equal(fresh.members.length,7)
   assert.deepEqual(fresh.messages,[])
-  assert.deepEqual(fresh.goals.map(g=>[g.id,g.name]),[['e0-self','e0 自身']])
+  assert.deepEqual(fresh.goals.map(g=>[g.id,g.name]),[['e0-self','改进 e0']])
   assert.equal(fresh.approval.policies.source.value.directory,'')
   assert.deepEqual(fresh.improvement.runs,[])
   assert(existsSync(join(root,'work/core/.git/HEAD')))
   for(const provider of ['codex','claude']){
-    const catalog=request('models.list',{provider})
+    let catalog
+    await until(()=>!(catalog=request('models.list',{provider})).checking)
     assert.equal(catalog.available,false)
     assert.deepEqual(catalog.models,[])
-    assert.match(catalog.error,/找不到本机 .*客户端/)
+    assert.equal(catalog.missing,true)
+    assert.equal(catalog.error,'未找到客户端')
   }
   await stop()
   console.log('独立空库核对通过，系统 Git 不可执行，核心群 7 人，两个客户端均报告缺失')

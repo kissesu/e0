@@ -2,11 +2,14 @@ import { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { cp, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright-core'
 import type { Event } from '../src/api'
 import { Service } from '../src/client'
 
+// 改前和改后的程序都使用同一套离线客户端，运行目录只决定要核对的程序版本。
+const fixtureRoot=fileURLToPath(new URL('../../e0d/tests/fixtures/',import.meta.url))
 const host = resolve('../e0d/target/debug/e0d')
 export function button(page: Page | Locator, name: string) {
   return page.getByRole('button', { name, exact: true })
@@ -53,20 +56,34 @@ export async function desktop(t: TestContext, fixture = 'workspace.cjs',
   await mkdir(join(presence,'..'),{recursive:true})
   await writeFile(presence,software)
   await chmod(presence,0o700)
-  app = await _electron.launch({ args: [join(dist,'main.cjs')], timeout: 25_000, env: {
-    PATH: process.env.PATH ?? '/usr/bin:/bin',
-    HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,
-    E0_CODEX_BIN: resolve('../e0d/tests/fixtures/codex.cjs'),
-    E0_CLAUDE_BRIDGE: resolve('../e0d/tests/fixtures/claude.cjs'), E0_CLAUDE_LOG: claude,
-    E0_FIXTURE_MODULE: resolve('tests/fixtures', fixture), E0_FIXTURE_LOG: transcript,
-  } })
-  const page = await app.firstWindow()
-  page.setDefaultTimeout(9_000)
-  page.on('pageerror', err => errors.push(err.message))
-  await page.locator('.app').waitFor({timeout:15_000}).catch(async e=>{
-    throw new Error('工作区未启动 '+(await page.locator('body').innerText()).slice(0,250)+' '+errors.join(' '),{cause:e})
-  })
-  return { app, page, service, root, transcript, claude, errors }
+  const launch = async(entry='main.cjs')=>{
+    app = await _electron.launch({ args: [join(dist,entry)], timeout: 25_000, env: {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,
+      E0_CODEX_BIN: join(fixtureRoot,'codex.cjs'),
+      E0_CLAUDE_BRIDGE: join(fixtureRoot,'claude.cjs'), E0_CLAUDE_LOG: claude,
+      E0_FIXTURE_MODULE: resolve('tests/fixtures', fixture), E0_FIXTURE_LOG: transcript,
+    } })
+    const page = await app.firstWindow()
+    page.setDefaultTimeout(9_000)
+    page.on('pageerror', err => errors.push(err.message))
+    await page.locator(entry==='main.cjs'?'.app':'.app,.skeleton #brand').first().waitFor({timeout:15_000}).catch(async e=>{
+      throw new Error('工作区未启动 '+(await page.locator('body').innerText()).slice(0,250)+' '+errors.join(' '),{cause:e})
+    })
+    return {app,page}
+  }
+  // 冷启动检查保留隔离库与个人资料，关闭前后台，再启动同一套程序。
+  const restart = async (observer?:string)=>{
+    await app?.close()
+    const running=()=>readFile(join(root,'instance.json')).then(()=>true,()=>false)
+    if(await running())await service.request('shutdown')
+    for(let i=0;i<120&&await running();i++)await delay(75)
+    assert.equal(await running(),false,'原后台仍在运行')
+    if (observer)await writeFile(join(dist,'observe-start.cjs'),observer+"\nrequire('./main.cjs')\n")
+    return launch(observer?'observe-start.cjs':'main.cjs')
+  }
+  return { ...await launch(), restart, service, root, transcript, claude, errors }
+
 }
 
 export async function begin(page:Page,name='清禾') {
@@ -94,4 +111,19 @@ export async function cleanedCursor(service: Service) {
     if (!pending.size && current.running === 0 && current.queued === 0 && current.cursor === cursor) return cursor
   }
   assert.fail('业务未稳定，等待清理的任务 ' + [...pending].join('、'))
+}
+
+// WebContentsView 在 Electron 中有独立页面和独立 preload，不产生 BrowserWindow。
+export async function observerPage(app:ElectronApplication){
+  for(let step=0;step<120;step++){
+    for(const p of app.context().pages()){
+      if(await p.evaluate(()=>!!window.monitor).catch(()=>false)){
+        p.setDefaultTimeout(9000)
+        await p.locator('.monitor-app').waitFor()
+        return p
+      }
+    }
+    await delay(60)
+  }
+  throw new Error('找不到主窗口内的独立观测视图')
 }

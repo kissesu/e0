@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { chmod, mkdir, readFile, realpath, stat, writeFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { _electron, type ElectronApplication, type Page } from 'playwright-core'
+import { type Page } from 'playwright-core'
 import type { ApprovalStatus, View } from '../src/api'
 
-import { begin, button, cleanedCursor, desktop } from './desktop'
+import { begin, button, cleanedCursor, desktop, observerPage } from './desktop'
 async function visit(page:Page,name:string) {
   await page.locator('#cmd').click()
   await page.locator('#pq').fill(name)
@@ -24,6 +24,7 @@ async function fold(page:Page){
 async function member(page:Page,id:string){
   await fold(page)
   await page.locator('.nd.core .nh').click()
+  await page.locator('#card #s-members').click()
   await page.locator('#card .mc').filter({hasText:id}).click()
 }
 async function editMember(page:Page,id='en-1'){
@@ -43,7 +44,9 @@ async function launch(t:TestContext,fixture='workspace.cjs') {
     await conversation(page)
     await chat.fill(text)
     await chat.press('Enter')
-    await page.locator('.msg.me').filter({hasText:text}).first().locator('.rc').waitFor()
+    const human=page.locator('.msg.me').filter({hasText:text}).first()
+    await human.locator('.process').click()
+    await human.locator('.rc').waitFor()
   }
   async function settled(goal: string, check: (snapshot: View) => boolean = () => true) {
     for (let i = 0; i < 120; i++) {
@@ -83,9 +86,10 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     await modal.waitFor({state:'hidden'})
   }
   await page.locator('.nd.core .nh').click()
+  assert.match(await page.locator('#s-config').innerText(),/GROUP.md/)
+  await page.locator('#card #s-members').click()
   await page.locator('#s-members .mc').nth(6).waitFor()
   assert.equal(await page.locator('#s-members .mc').count(),7)
-  assert.match(await page.locator('#s-config').innerText(),/GROUP.md/)
   await editMember(page)
   const editor=page.getByLabel('规范',{exact:true})
   await page.getByText('members/en-1/AGENT.md',{exact:false}).first().waitFor()
@@ -125,7 +129,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await button(dialog,'保存').click()
   await dialog.waitFor({state:'hidden'})
   await button(page,'全部目标').click()
-  await button(page,'开始一件事').click()
+  await visit(page,'开始一件事')
   await button(page,'正在做的事').click()
   const start=page.getByRole('textbox',{name:'开始一件事'})
   await start.fill('整理一批长期材料')
@@ -158,15 +162,18 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     await fold(page)
     await page.locator('.fl').filter({hasText:'材料核对'}).click()
     await side.locator('.goal-title').getByText('材料核对').or(side.locator('.goal-title').filter({hasText:'材料核对'})).first().waitFor()
-    assert.equal(await side.locator('.goal-title').getAttribute('title'),'材料核对 · '+goal)
+    assert.equal(await side.locator('.goal-title').getAttribute('title'),'材料核对')
   }
   await focus()
   await send('说明现有判断')
   await page.locator('.msg').filter({hasText:'理解已记录'}).waitFor()
   await settled(goal)
   await focus()
+  await side.locator('#s-und').click()
   await side.locator('.und').filter({hasText:'已有两份材料'}).waitFor()
   assert.match(await side.locator('#s-und').innerText(),/格式可能不同/)
+  await side.locator('.back').click()
+  await side.locator('#s-story').click()
   await side.locator('#s-story').getByText('整理一批长期材料',{exact:true}).click()
   await page.locator('.msg.located .rc').waitFor()
   await focus()
@@ -196,13 +203,15 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await page.locator('#threads .thr.on').filter({hasText:'总对话'}).waitFor()
   await page.locator('#cmd').click()
   await page.locator('#pq').fill(receipt.toLowerCase())
-  await page.locator('#pl .pi').filter({hasText:receipt}).first().click()
-  await page.locator('.msg.located .ev2').filter({hasText:receipt}).waitFor()
+  await page.locator('#pl .pi').filter({hasText:'条目已写入'}).first().click()
+  await page.locator('.msg.located .ev2 summary').click()
+  await page.locator('.msg.located .ev2').getByText(receipt,{exact:true}).waitFor()
   await send('提议对照线上资料')
   await button(page,'修改范围').waitFor()
   const proposal=await settled(goal,v=>v.decisions.some(d=>d.kind==='proposal'))
   assert.deepEqual(proposal.goals.find(g=>g.id===goal)!.grant.roots,[])
   await focus()
+  await side.locator('#s-goal').click()
   await side.locator('#s-goal .row').filter({hasText:'核对所有线上记录'}).click()
   await page.locator('.msg.located .dec').waitFor()
   await button(page,'修改范围').click()
@@ -221,23 +230,23 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await send('继续核对')
   await settled(goal)
   await focus()
-  await button(side.locator('#s-auth'),'调整').click()
-  await side.locator('.sources summary').click()
+  await side.locator('#s-auth').click()
+  await side.locator('.sources > summary').click()
   const source=side.locator('.origin').filter({hasText:shared}).getByRole('button')
   assert.match(await source.innerText(),/已批准/)
   await source.click()
   await page.locator('.msg.located .dec .dif b').filter({hasText:'只核对最新的线上记录'}).waitFor()
   await focus()
-  await button(side.locator('#s-auth'),'调整').click()
+  await side.locator('#s-auth').click()
   await side.locator('#s-dirs .dir').filter({hasText:shared}).getByRole('button',{name:'移除'}).click()
   await side.locator('#s-dirs .dir').filter({hasText:shared}).waitFor({state:'detached'})
   assert.deepEqual((await read(goal)).goals.find(g=>g.id===goal)!.grant.roots,[])
   await focus()
+  await side.locator('#s-goal').click()
   await button(side.locator('#s-goal'),'修改').click()
   await dialog.getByLabel('目标',{exact:true}).fill('补充核对出处')
   await button(dialog,'保存').click()
   await side.locator('.goal').filter({hasText:'补充核对出处'}).waitFor()
-  await side.locator('.history summary').click()
   await button(side,'撤回当前版本').click()
   await side.locator('.goal').filter({hasText:'只核对最新的线上记录'}).waitFor()
   const withdrawn = await read(goal)
@@ -256,7 +265,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(rejected.notices.length, 0)
 
   await send('交接')
-  await page.getByText('研究者独立答复', { exact: true }).waitFor()
+  await page.locator('.msg .tx').getByText('研究者独立答复', { exact: true }).first().waitFor()
   const delegated = await settled(goal)
   assert.equal(delegated.messages.at(-1)?.member_id, 're-1')
   assert.ok(delegated.handoffs.some(h => h.sender === 'co-1' && h.recipient === 're-1'))
@@ -264,7 +273,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.match(await editor.inputValue(),/核对时保留出处/)
   await page.keyboard.press('Escape')
   await member(page,'re-1')
-  await side.locator('.sec').filter({hasText:'近期交接'}).locator('.row').first().click()
+  await side.locator('#s-handoffs .handoff button.lk').first().click()
   await page.locator('.msg.located').filter({hasText:'交接'}).waitFor()
 
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setContentSize(720,540))
@@ -298,6 +307,8 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await start.fill('只讨论关联材料')
   await button(page,'交给核心群').click()
   await page.locator('.msg.located').filter({hasText:'只讨论关联材料'}).waitFor()
+  const receiptToggle=page.locator('.msg.located .process')
+  if(await receiptToggle.getAttribute('aria-expanded')!=='true')await receiptToggle.click()
   await page.locator('.msg.located .rc').getByText('已完成').waitFor()
   const linked = await read(goal)
   const discussion = linked.messages.find(m => m.text === '只讨论关联材料')!
@@ -417,25 +428,10 @@ test('Electron 选择 Claude 后使用该模型与档位执行，原生默认和
 })
 
 // 从主进程创建的独立讨论视图读取，不向监控页面注入任何工作区接口。
-function discussionSurface(app: ElectronApplication) {
-  return async (script:string): Promise<unknown> => app.evaluate(async ({webContents},script)=>{
-    for(const wc of webContents.getAllWebContents()){
-      if(wc.isDestroyed())continue
-      try {
-        if(await wc.executeJavaScript('Boolean(window.discussion && document.querySelector("#wtx"))'))
-          return await wc.executeJavaScript(script)
-      } catch(e) {
-        if(!wc.isDestroyed()) throw e
-      }
-    }
-    return null
-  },script)
-}
-
 test('监控只读、标注隔离、真实断线补读与工作区讨论弹层', {timeout:100_000}, async t => {
   const {app,page,chat,root,service,transcript,send,settled,errors} = await launch(t)
   const buttonNames = (p: Page) => p.evaluate(() => ({
-    workspace:!!window.e0, monitor:!!window.monitor, discussion:!!window.discussion,
+    workspace:!!window.e0, monitor:!!window.monitor, discussion:'discussion' in window,
     api:Object.keys(window.monitor ?? {}).sort(),
     node:typeof window.require, ipc:'ipcRenderer' in window,
   }))
@@ -449,9 +445,10 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   await settled(goal_id, view=>view.tasks.some(task=>task.id===source.task_id))
   const before=await stable()
   const toolLog=await readFile(transcript,'utf8')
-  const windowPromise=app.waitForEvent('window')
   await button(page,'在观测区打开协作网络').click()
-  const monitor=await windowPromise
+  await page.locator('#drawer[data-open=true]').waitFor()
+  const monitor=await observerPage(app)
+  assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1)
   monitor.on('pageerror', e => errors.push(e.message))
   monitor.setDefaultTimeout(15_000)
   await monitor.waitForFunction(()=>!!window.monitor)
@@ -460,7 +457,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   assert(await inBackground(),'观测验收不抢焦点')
   assert.deepEqual(await buttonNames(monitor),{
     workspace:false,monitor:true,discussion:false,node:'undefined',ipc:false,
-    api:['annotate','context','onNavigate','openResearch','query','researchLinks','subscribe','toCore']
+    api:['annotate','appearance','context','drawer','onAppearance','onNavigate','openResearch','query','researchLinks','subscribe','toCore']
   })
   assert.equal((await buttonNames(page)).monitor,false)
   const researchWindow=app.waitForEvent('window')
@@ -470,15 +467,15 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   await research.locator('.cli').waitFor()
   assert(await inBackground(),'研究区验收不抢焦点')
   const readOnly=await research.evaluate(async()=>({
-    operations:Object.keys(window.research).sort(),others:!!(window.e0||window.monitor||window.discussion),
+    operations:Object.keys(window.research).sort(),others:!!(window.e0||window.monitor||'discussion' in window),
     node:typeof window.require,ipc:'ipcRenderer' in window,studies:(await window.research.query()).studies,
   }))
-  assert.deepEqual(readOnly,{operations:['onNavigate','openMonitor','query','toCore'],others:false,
+  assert.deepEqual(readOnly,{operations:['appearance','onAppearance','onNavigate','openMonitor','query','toCore'],others:false,
     node:'undefined',ipc:false,studies:[]})
   assert.deepEqual(await monitor.evaluate(()=>window.monitor.researchLinks()),[])
   await page.evaluate(()=>window.e0.openResearch({page:'domains'}))
   await research.getByRole('heading',{name:'领域迁移',level:1}).waitFor()
-  assert.equal(app.windows().length,3,'重复导航复用已打开的研究窗口')
+  assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),2,'重复导航复用已打开的研究窗口')
   assert.equal(await stable(),before,'研究区查询没有写入业务事件')
   await research.close()
   const head=await monitor.evaluate(()=>window.monitor.query({kind:'network'}))
@@ -493,8 +490,9 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   assert.equal(weekly.accounts[0].current.samples,2)
   assert.equal(weekly.cursor,before)
   assert.equal(weekly.accounts[0].current.subscription,true)
-  assert.equal(await monitor.locator('.usage-summary dd').first().textContent(),'订阅内')
-  assert.match(await monitor.locator('.quota-spend').innerText(),/周额度花费\s*订阅内/)
+  assert.equal(weekly.accounts[0].current.usd,null,'离线 test 模型没有登记单价')
+  assert.match(await monitor.locator('.usage-summary dd').first().innerText(),/未计全/)
+  assert.match(await monitor.locator('.quota-spend').innerText(),/周额度花费\s*未计全/)
   assert.equal(await monitor.locator('.usage-bars.live button').count(),60)
   assert.equal(await monitor.locator('.usage-chart').first().locator('.usage-caption b').textContent(),'12K')
   await button(monitor,'30 天').click()
@@ -547,45 +545,42 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   await monitor.locator('.monitor-app[data-cursor="'+recovered+'"]').waitFor()
   assert.equal((await monitor.evaluate(()=>window.monitor.query({kind:'network'}))).cursor,recovered)
 
-  const view = discussionSurface(app)
   const open=async()=>{
+    if(!await page.locator('#drawer[data-open=true]').count()) {
+      await page.evaluate(()=>window.e0.openMonitor({}))
+      await page.locator('#drawer[data-open=true]').waitFor()
+    }
     await monitor.evaluate(({goal_id,source})=>window.monitor.toCore({
       goal_id,discuss:true,references:[source.task_id,source.receipt],
     }),{goal_id,source})
-    for(let i=0;i<70;i++){
-      const n=await view('document.querySelectorAll("#wpop .rf").length')
-      if(n===2)return
-      await delay(100)
-    }
-    assert.fail('未找到独立工作区弹层')
+    await page.locator('.drawer-preview').waitFor()
+    await page.locator('#tray .att.ref').nth(1).waitFor()
   }
   await open()
-  assert.deepEqual(await view('[typeof window.e0,typeof window.monitor,Object.keys(window.discussion).sort()]'),
-    ['undefined','undefined',['close','continue','init','send']])
-  assert.equal(await view('window.discussion.send({request_id:"错误引用",references:["core"],text:"拒绝"}).then(()=>false,()=>true)'),true)
-  assert.equal(await view('window.discussion.send({request_id:"错误引用",references:[],text:""}).then(()=>false,()=>true)'),true)
-  const input = async (text:string) => {
-    assert.equal(await view(`(() => {
-      const field=document.querySelector('#wtx')
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)})
-      field.dispatchEvent(new Event('input',{bubbles:true}))
-      return field.value
-    })()`),text)
-  }
-  await input('继续编辑内容')
+  assert.equal(await page.evaluate(()=>!!window.e0&&!window.monitor&&!('discussion' in window)),true)
+  assert.equal(await monitor.evaluate(()=>!('send' in window.monitor)&&!window.e0),true)
+  await assert.rejects(()=>monitor.evaluate(goal_id=>window.monitor.toCore({
+    goal_id,discuss:true,references:['错误引用'],
+  }),goal_id))
+  await assert.rejects(()=>page.evaluate(goal_id=>window.e0.send({
+    request_id:crypto.randomUUID(),goal_id,text:'',media:[],references:[],
+  }),goal_id))
+  assert(await page.locator('#up').isDisabled())
+  await chat.fill('继续编辑内容')
   assert(await inBackground(),'讨论视图不抢焦点')
-  await view('document.querySelector("button[aria-label=移除引用]").click()')
-  assert.equal(await view('document.querySelectorAll("#wpop .rf").length'),1)
-  await view('document.querySelector("button[aria-label=移除引用]").click()')
-  assert.equal(await view('document.querySelectorAll("#wpop .rf").length'),0)
-  await view('document.querySelector("#wpop .wf button.ghost").click()')
-  await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>('#say')?.value==='继续编辑内容')
+  for(const n of [1,0]) {
+    await page.locator('#tray .att.ref .x').first().click()
+    assert.equal(await page.locator('#tray .att.ref').count(),n)
+  }
+  await page.locator('.continue-discussion').click()
+  await page.locator('#drawer').waitFor({state:'hidden'})
   assert.equal(await chat.inputValue(),'继续编辑内容')
   assert.equal(await stable(),recovered)
   await open()
-  await input('从观测讨论')
-  assert.equal(await view('document.querySelector("#wpop .wf button.solid").disabled'),false)
-  await view('document.querySelector("#wpop .wf button.solid").click()')
+  await chat.fill('从观测讨论')
+  assert.equal(await page.locator('#up').isDisabled(),false)
+  await page.locator('#up').click()
+  await page.locator('.drawer-preview').waitFor({state:'hidden'})
   const v=await settled(goal_id,v=>v.messages.some(m=>m.text==='从观测讨论'))
   const m=v.messages.find(m=>m.text==='从观测讨论')!
   assert.deepEqual(m.references,[source.task_id,source.receipt])
@@ -595,8 +590,19 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   assert(raw.includes(source.receipt))
   assert(!raw.includes(note.text))
   assert(!JSON.stringify(v).includes(note.text))
-  await monitor.close()
+  await button(page,'收起观测区').click()
+  await page.locator('#drawer').waitFor({state:'hidden'})
   assert.equal(await chat.inputValue(),'继续编辑内容')
+  await open()
+  await chat.fill('去观测之前另存这段话')
+  await page.evaluate(()=>window.e0.openMonitor({page:'board'}))
+  await page.locator('.drawer-preview').waitFor({state:'hidden'})
+  await monitor.getByRole('tab',{name:'消息板',selected:true}).waitFor()
+  await button(page,'收起观测区').click()
+  await page.locator('#drawer').waitFor({state:'hidden'})
+  await conversation(page)
+  assert.equal(await chat.inputValue(),'继续编辑内容\n去观测之前另存这段话')
+  assert.equal(await page.locator('#tray .att.ref').count(),2)
 })
 
 test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入人类对话', {timeout:90_000}, async t => {
@@ -619,9 +625,9 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   assert.ok(journal.includes('收到目标消息板通知') && journal.includes('内部核对已接收'))
   await fold(page)
   await button(page,'全部目标').click()
-  const open = app.waitForEvent('window')
   await button(page, goal.group_count + ' 群 · ' + goal.member_count + ' 人').click()
-  const monitor = await open
+  await page.locator('#drawer[data-open=true]').waitFor()
+  const monitor = await observerPage(app)
   monitor.setDefaultTimeout(12_000)
   monitor.on('pageerror', err => errors.push(err.message))
   await monitor.locator('#card .row').filter({hasText:'材料调查群'}).first().click()
@@ -656,24 +662,16 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   await detail.locator('.sec').filter({hasText:'读过'}).getByText(/已读取/).waitFor()
   assert.equal((await service.request<{cursor:number}>('status')).cursor,baseline,'查看群间通信和原帖没有写入业务事件')
   assert.equal(await readFile(transcript,'utf8'),journal,'人类查看原帖不产生模型回合')
-  const surface = discussionSurface(app)
   async function discuss(id: string, text: string) {
     await button(monitor,id===post?'带着这条帖子讨论':'讨论').click()
-    let refs: unknown
-    for (let i=0; i<80; ++i) {
-      refs = await surface('Array.from(document.querySelectorAll("#wpop .rf"),n=>n.title)')
-      if (Array.isArray(refs) && refs.length) break
-      await delay(70)
-    }
-    assert.deepEqual(refs,[id])
-    assert.equal(await surface('document.querySelector("#wtx").value'),'')
+    await page.locator('.drawer-preview').waitFor()
+    await page.locator('#tray .att.ref').waitFor()
+    assert.deepEqual(await page.locator('#tray .att.ref').evaluateAll(items=>items.map(el=>el.getAttribute('title'))),[id])
+    assert.equal(await page.locator('#say').inputValue(),'')
     assert.ok(await inBackground())
-    await surface(`(() => {
-      const field = document.querySelector('#wtx')
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)})
-      field.dispatchEvent(new Event('input',{bubbles:true}))
-    })()`)
-    await surface('document.querySelector("#wpop .wf button.solid").click()')
+    await page.locator('#say').fill(text)
+    await page.locator('#up').click()
+    await page.locator('.drawer-preview').waitFor({state:'hidden'})
   }
   await discuss(post,'请说明本次引用')
   const after = await settled(goal_id,v => v.messages.some(m => m.text === '已收到讨论引用'))
@@ -694,11 +692,13 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   }
   assert.equal((await monitor.evaluate(p => window.monitor.query({kind:'board',...p}),
     {goal_id,post_id:post})).reads?.length,1)
-  await monitor.close()
-  await side.locator('.goal-option').getByTitle('材料复核',{exact:true}).click()
+  await button(page,'收起观测区').click()
+  await page.locator('#drawer').waitFor({state:'hidden'})
   await conversation(page)
-  await page.locator('.msg-ref span').filter({hasText:post}).waitFor()
-  await page.locator('.msg-ref span').filter({hasText:reply.id}).waitFor()
+  await page.locator('.ref-details summary').nth(1).waitFor()
+  for(const item of await page.locator('.ref-details summary').all())await item.click()
+  await page.locator('.ref-details .msg-ref span').filter({hasText:post}).waitFor()
+  await page.locator('.ref-details .msg-ref span').filter({hasText:reply.id}).waitFor()
   assert.doesNotMatch(await page.locator('#msgs').innerText(), /内部原件|内部回信|内部核对/)
 })
 

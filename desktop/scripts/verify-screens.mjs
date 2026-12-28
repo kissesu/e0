@@ -12,7 +12,8 @@ const manifest=JSON.parse(await readFile(join(root,'screens.json'),'utf8'))
 const {screens,width,height}=manifest
 assert.equal(screens.length,58)
 assert.equal(new Set(screens.map(s=>s.id)).size,58)
-assert.deepEqual(screens.filter(s=>!s.actual).map(s=>s.id),['W9','W10'])
+// 历史归档保留当时的 D1 实屏，现行产品不再提供规范页。
+assert.deepEqual(screens.filter(s=>!s.actual&&s.id!=='D1').map(s=>s.id),['W9','W10'])
 const proof=join(root,'presence.json')
 if(existsSync(proof)||manifest.presence){
   const checks=JSON.parse(await readFile(proof,'utf8'))
@@ -36,7 +37,7 @@ for(const item of files){
 }
 assert.equal(files.length,(await readdir(join(root,'images'))).length,'图片目录中存在旧文件')
 for(const [path,sha] of Object.entries(manifest.design)){
-  assert.match(path,/^e0-next-design(?:\.html|\/[^/]+)$/)
+  assert.match(path,/^e0-design(?:\.html|\/[^/]+)$/)
   assert.equal(await digest(resolve(import.meta.dirname,'../..',path)),sha,path+' 设计稿已经更新')
 }
 const chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'

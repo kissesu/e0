@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { kinds } from './approvals'
 import type { ApprovalSummary, Decision, Media, Message, Task } from '../api'
 import {
@@ -7,8 +7,11 @@ import {
 } from './common'
 import { Chip, Icon } from './icons'
 import { vars, color } from './kit'
-import { Body } from './body'
-import { accept, Files, stage } from './media'
+import { Body, plainLine } from './body'
+import { ActivityFeed, Fold, Members, UpdateFold, foldUpdates } from './turn-feed'
+import { foldTurns, stateText, type Row, type Turn } from './turns'
+import { TalkResize, useTurnList } from './talk-layout'
+import { accept, Files, stage, maximumSize } from './media'
 import { LinkPicker, linkTargets, ScopeEditor } from './goals'
 
 interface Draft {
@@ -20,6 +23,9 @@ interface Draft {
   reference?: string
   references?: string[]
   task_id?: string
+}
+function referencesOf(draft:Pick<Draft,'reference'|'references'>) {
+  return [...new Set([...(draft.reference?[draft.reference]:[]),...(draft.references??[])])]
 }
 const fresh = (): Draft => ({ text: '', media: [], request_id: crypto.randomUUID() })
 type EditDraft = Partial<Draft> | ((previous: Draft) => Partial<Draft>)
@@ -38,14 +44,22 @@ interface Composer {
 }
 const drafts = new Map<string, Composer>()
 function useComposer() {
-  const { view, route, refresh, report, talking, talk, goal, open, chat, go, desktop } = useWorkspace()
+  const { view, route:current, refresh, report, talking, talk, goal, open, chat, go, desktop, discuss } = useWorkspace()
+  const route=discuss?.destination??current
   const key = JSON.stringify([view.dataset, view.goal_id])
-  const state = useMemo<Composer>(() => drafts.get(key) ?? { draft: fresh(), busy: false, error: '' }, [key])
+  const transient=!!discuss
+  const state = useMemo<Composer>(() => (!transient&&drafts.get(key)) || { draft: fresh(), busy: false, error: '' }, [key,transient])
+  const cleanup=()=>{
+    if(transient&&!state.busy&&!state.notify){
+      for(const file of state.draft.media)void window.e0.discard(file.id).catch(report)
+      state.draft=fresh()
+    }
+  }
   const { draft, busy, error } = state
   const [, redraw] = useState(0)
   useLayoutEffect(() => {
     state.notify = () => redraw(n => n + 1)
-    return () => { delete state.notify }
+    return () => { delete state.notify;cleanup() }
   }, [state])
   const [picker, setPicker] = useState(false)
   const [drag, setDrag] = useState(false)
@@ -54,6 +68,7 @@ function useComposer() {
   const sent = useRef(false)
   const depth = useRef(0)
   function publish() {
+    if(transient){state.notify?.();cleanup();return}
     const d = state.draft
     if (state.busy || state.error || d.text || d.media.length || d.reply_to || d.task_id || d.reference || d.references?.length)
       drafts.set(key, state)
@@ -80,6 +95,13 @@ function useComposer() {
     publish()
   }
   const ended=isPast(goal)
+  function appendLinks(previous:Draft,added:string[]) {
+    // 只有能确认属于当前目标的引用才能进入批量核对；旧的跨目标引用仍用原字段发送。
+    const promote=previous.reference&&linkTargets(view).some(link=>link.id===previous.reference&&link.goal_id===view.goal_id)
+    const reference=promote?undefined:previous.reference
+    const references=[...new Set([...referencesOf(previous),...added])].filter(id=>id!==reference)
+    return {reference,references}
+  }
   const reply = (message: Message, correction=false) => {
     if(ended)return
     const task = view.tasks.find(t => t.id === message.task_id)
@@ -104,10 +126,7 @@ function useComposer() {
           ...(route.reference?{reference:route.reference,references:undefined}:{}) }
         if (!route.references?.length) return edit
         // 普通单引用可以来自其他目标。观测讨论的引用由宿主逐项核对所属目标。
-        const prior = previous.reference && !linkTargets(view).some(link =>
-          link.id === previous.reference && link.goal_id !== view.goal_id) ? [previous.reference] : []
-        return { ...edit, reference: undefined,
-          references: [...new Set([...(previous.references ?? prior), ...route.references])] }
+        return { ...edit, ...appendLinks({...previous,...edit},route.references) }
       })
       input.current?.focus()
     } else if (route.reference || route.task_id) {
@@ -148,10 +167,34 @@ function useComposer() {
       throw reason
     } finally { delete state.afterSend }
     sent.current = true
+    if(!edits.length)discuss?.finish()
     refresh().catch(report)
     requestAnimationFrame(() => input.current?.focus())
   })
-  const references=draft.references??(draft.reference?[draft.reference]:[])
+  const references=referencesOf(draft)
+  function mergeDiscussion(){
+    const current=drafts.get(key)??{draft:fresh(),busy:false,error:''}
+    if(current.busy)throw new Error('工作区正在发送，请稍候')
+    const media=[...current.draft.media,...draft.media]
+    if(media.length>6||media.reduce((n,f)=>n+f.size,0)>maximumSize)throw new Error('合并后的附件超过每条消息的上限')
+    const previous=current.draft
+    const refs=appendLinks(previous,references)
+    current.draft=patchDraft(previous,{text:[previous.text,draft.text].filter(Boolean).join('\n'),media,
+      ...(!previous.task_id&&!previous.reply_to?{reply_to:draft.reply_to,task_id:draft.task_id,intent:draft.intent}:{}),
+      ...refs})
+    drafts.set(key,current)
+    state.draft=fresh()
+  }
+  const keep=()=>run(async()=>{mergeDiscussion();discuss?.keep()})
+  useLayoutEffect(()=>{
+    const save=discuss?.preserve
+    if(!save)return
+    save.current=()=>{
+      if(state.busy)throw new Error('讨论正在发送或添加附件，请稍候')
+      if(draft.text.trim()||draft.media.length)mergeDiscussion()
+    }
+    return ()=>{save.current=undefined}
+  })
   const tray=Boolean(state.staging?.length||draft.media.length||draft.reply_to||draft.task_id||references.length)
   const asks=view.decisions.filter(d=>d.kind!=='idea'&&pending(d.status))
   const keys=view.approval?.pending??[]
@@ -168,14 +211,14 @@ function useComposer() {
     <div id="tray">
       {(draft.reply_to||draft.task_id)&&<div className="att reply" title={draft.task_id||draft.reply_to}><span className="th2"><Icon name="back"/></span>
         <span className="t"><b>{draft.intent==='team_error'?'纠正':'回复'}{response&&response.author==='core'?'核心群':'原消息'}</b>
-          <small>{response&&response.text||draft.task_id||draft.reply_to}</small></span>
+          <small>{response&&plainLine(response.text)||'关联消息'}</small></span>
         <button className="x" aria-label="取消回复" onClick={clear}><Icon name="x" size={12}/></button></div>}
       {references.map(id=>{
         const link=targets.find(v=>v.id===id)
         return <div className="att ref" key={id} title={id}><span className="th2"><Icon name="link"/></span>
-          <span className="t"><b>{link?.kind||'引用'}</b><small>{link?.title||id}</small></span>
-          <button className="x" aria-label={'移除引用 '+id} onClick={()=>change({reference:undefined,
-            references:references.filter(v=>v!==id)})}><Icon name="x" size={12}/></button></div>
+          <span className="t"><b>{link?.kind||'引用'}</b><small>{plainLine(link?.title||discuss?.destination.labels?.[id]||'')||'关联对象'}</small></span>
+          <button className="x" aria-label={'移除引用 '+id} onClick={()=>change({reference:draft.reference===id?undefined:draft.reference,
+            references:draft.references?.filter(v=>v!==id)})}><Icon name="x" size={12}/></button></div>
       })}
       {state.staging?.map((f,i)=><div className="att" key={i}><span className="th2"><Icon name="upload"/></span>
         <span className="t"><b>{f.name}</b><small>{sizeText(f.size)} · 暂存中</small></span><span className="pr"><i/></span></div>)}
@@ -188,7 +231,7 @@ function useComposer() {
     </div>
     <div id="drop"><div>松开即可附加<small>每条消息最多 6 件，合计 32 MiB 以内</small></div></div>
     <div className="bar2">
-      <button className="tile solid" id="talkTile" style={vars({'--c':color.blue})} aria-label={toggle}
+      <button className="tile solid" id="talkTile" disabled={transient&&busy} style={vars({'--c':color.blue})} aria-label={toggle}
         onClick={()=>talk(!talking)}><Icon name="chat" size={17}/></button>
       <button className="clip" id="clip" aria-label="附加文件、图片或录屏" title="附件" disabled={busy||closed}
         onClick={()=>fileInput.current?.click()}><Icon name="clip" size={17}/></button>
@@ -198,6 +241,7 @@ function useComposer() {
         onPaste={e=>{if(e.clipboardData.files.length){e.preventDefault();talk(true);upload(e.clipboardData.files)}}}
         onKeyDown={e=>{
           if(e.nativeEvent.isComposing||e.keyCode===229)return
+          if(e.key==='Escape'&&discuss){e.preventDefault();if(!busy)discuss.finish();return}
           if(e.key==='Escape'&&!draft.text&&tray){
             e.preventDefault()
             run(async()=>{
@@ -221,15 +265,15 @@ function useComposer() {
     <input ref={fileInput} aria-label="选择媒体" hidden type="file" multiple accept={accept}
       onChange={e=>{if(e.target.files?.length){talk(true);upload(e.target.files)} e.target.value=''}}/>
     {error&&<button className="compose-error" role="alert" onClick={()=>change({})}>{error}<Icon name="x"/></button>}
-    {!ended&&picker&&<LinkPicker scoped={!!draft.references?.length} close={()=>setPicker(false)}
+    {!ended&&picker&&<LinkPicker scoped={transient||!!draft.references?.length} close={()=>setPicker(false)}
       choose={link=>change(previous=>{
-        const list=previous.references??(previous.reference?[previous.reference]:[])
-        if(link.goal_id!==view.goal_id)return {reference:link.id,references:undefined}
-        const single=!list.length&&['目标','任务','成果','决定','回执'].includes(link.kind)
-        return single?{reference:link.id}:{reference:undefined,references:[...new Set([...list,link.id])]}
+        if(link.goal_id!==view.goal_id)return {reference:link.id}
+        if(!referencesOf(previous).length&&['目标','任务','成果','决定','回执'].includes(link.kind))return {reference:link.id}
+        if(link.id===previous.reference)return {}
+        return appendLinks(previous,[link.id])
       })}/>}
   </>
-  return {field, sent, upload, depth, setDrag, drag, tray, setPicker, reply}
+  return {field, keep,busy, sent, upload, depth, setDrag, drag, tray, setPicker, reply}
 }
 
 function Question({ decision: d, reply }: { decision: Decision; reply: () => void }) {
@@ -238,7 +282,7 @@ function Question({ decision: d, reply }: { decision: Decision; reply: () => voi
   const [request, setRequest] = useState(() => crypto.randomUUID())
   const { busy, run, error } = useSubmit()
   return <div className="dec">
-    <div className="q"><Chip state={pending(d.status) ? '理解存疑' : d.status}/>{d.title}</div>
+    <div className="q"><Chip state={pending(d.status) ? '理解存疑' : d.status}/><Body text={d.title} lines={12}/></div>
     {pending(d.status)&&!isPast(goal) ? <div className="ops">
       {d.options?.map(option => <button key={option} className={'op' + (selected === option ? ' on' : '')}
         aria-pressed={selected === option} disabled={busy} onClick={() => {
@@ -257,8 +301,8 @@ function Question({ decision: d, reply }: { decision: Decision; reply: () => voi
           refresh().catch(report)
         })
       }}>回复</button>
-    </div> : d.answer && <p>{d.answer}</p>}
-    {d.basis && <div className="ask-f"><small><Icon name="info" size={13}/>{d.basis}</small></div>}
+    </div> : d.answer && <Body text={d.answer} lines={12}/>}
+    {d.basis && <div className="ask-f"><Icon name="info" size={13}/><Body text={d.basis} lines={12}/></div>}
     <Feedback error={error}/>
   </div>
 }
@@ -293,12 +337,12 @@ function Proposal({ decision: d }: { decision: Decision }) {
   const decide = (action: 'approve' | 'reject') => run(() => control({ action, id: d.id, rev: d.rev }))
   const waiting=pending(d.status)
   return <div className={'dec'+(waiting?'':d.status==='已批准'?' done':' void')}>
-    <div className="q">{d.title} <span className="idf">{d.id}</span>{!waiting&&<Chip state={d.status}/>}</div>
+    <div className="q"><Body text={d.title} lines={12}/><details className="body-details"><summary>详情</summary>{d.id}</details>{!waiting&&<Chip state={d.status}/>}</div>
     <div className="dif">
       {changes.map((row,i)=><div key={i}><span>{row.label}</span>
         <div>{row.before||'无'} → {row.after}{modified&&<b> · 批准后 {row.approved??row.after}</b>}</div></div>)}
-      {d.text&&<div><span>影响</span><div>{d.text}</div></div>}
-      {d.basis&&<div><span>依据</span><div>{d.basis}</div></div>}
+      {d.text&&<div><span>影响</span><div><Body text={d.text} lines={12}/></div></div>}
+      {d.basis&&<div><span>依据</span><div><Body text={d.basis} lines={12}/></div></div>}
     </div>
     <Feedback error={error}/>
     <div className="ops">
@@ -324,7 +368,7 @@ function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string}}){
       <span className="mact"><button onClick={()=>chat({goal_id:p.goal_id||'',references:[p.id]})}>引用</button></span></div>
     <div className={'dec '+(!p.state?'prop':p.state==='applied'?'done':'void')}>
       <div className="kind" title={p.id}><Icon name="finger" size={13}/>{p.state?result:'等待确认'}</div>
-      <div className="q">{p.reason}</div>
+      <div className="q"><Body text={p.reason} lines={12}/></div>
       {!p.state&&<>
         <div className="dif"><div><span>改动对象</span><div>{kinds[p.kind]||p.kind}</div></div>
           <div><span>提议人</span><div>{name}</div></div>
@@ -338,11 +382,12 @@ function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string}}){
   </article>
 }
 
-function Entry({message:m,reply,task,decision}:{message:Message;reply:(correction?:boolean)=>void;task?:Task;decision?:Decision}) {
+function Entry({message:m,reply,task,decision,process,showReceipt}:{message:Message;reply:(correction?:boolean)=>void
+  task?:Task;decision?:Decision;process?:ReactNode;showReceipt?:boolean}) {
   const {view,chat,go,profile,route,report,open,goal}=useWorkspace()
   const human=m.author==='human',core=m.author==='core'
-  const source=view.messages.find(row=>row.id===m.reply_to)
-  const refs=m.references?.length?m.references:m.reference?[m.reference]:[]
+  const source=m.reply_to ? view.messages.find(row=>row.id===m.reply_to) : undefined
+  const refs=referencesOf(m)
   const highlight=route.message_id===m.id?' hl':''
   const member=view.members.find(x=>x.id===m.member_id)
   const name=human?profile.name:core?member?roles[member.role]:'核心群':'e0'
@@ -378,88 +423,119 @@ function Entry({message:m,reply,task,decision}:{message:Message;reply:(correctio
           window.e0.openMonitor({event_id:m.correction_event}).catch(report)}>已被推翻</button>}
       {decision?.kind==='idea'&&<span className="kt">新想法</span>}{action}</div>}
     {m.reply_to&&<button className="qt reply-target" onClick={()=>chat({goal_id:view.goal_id,message_id:m.reply_to})}>
-      <i/><b>{m.intent==='team_error'?'纠正':source?.author==='human'?profile.name:'回复'}</b><span>{source?.text||'查看原消息'}</span></button>}
-    {refs.map(id=><button key={id} className="qt msg-ref" onClick={()=>follow(id)}><i/><b>引用</b><span>{id}</span></button>)}
+      <i/><b>{m.intent==='team_error'?'纠正':source?.author==='human'?profile.name:'回复'}</b><span>{plainLine(source?.text||'')||'查看原消息'}</span></button>}
+    {refs.map(id=>{
+      const link=linkTargets(view).find(link=>link.id===id)
+      const title=plainLine(link?.title||view.messages.find(row=>row.id===id)?.text||'')
+      return <button key={id} className="qt msg-ref" onClick={()=>follow(id)}><i/><b>引用</b>
+        <span>{title||link?.kind||'关联对象'}</span></button>
+    })}
+    {!!refs.length&&<details className="body-details ref-details"><summary>详情</summary>
+      {refs.map(id=><button className="msg-ref" key={id} onClick={()=>follow(id)}><span>{id}</span></button>)}
+    </details>}
     {m.text&&decision?.kind!=='proposal'&&!(decision?.kind==='question'&&m.text===decision.title)&&
-      <div className={(human?'bub'+(m.intent==='team_error'?' fix':''):'tx')+highlight}>{core?<Body text={m.text}/>:m.text}</div>}
+      <div className={(human?'bub'+(m.intent==='team_error'?' fix':''):'tx')+highlight}><Body text={m.text} lines={12}/></div>}
     {!!m.media?.length&&<Files files={m.media} at={m.created_at}/>}
     {decision?.kind==='question'&&<Question decision={decision} reply={reply}/>}
     {decision?.kind==='proposal'&&<Proposal decision={decision}/>}
     {(m.artifact_id||!!m.receipts?.length)&&<div className="ev2">
       {m.artifact_id&&<button className="chip acc" onClick={()=>follow(m.artifact_id!)}><Icon name="doc"/>交付成果</button>}
-      {m.receipts?.map(id=><button key={id} className="chip" onClick={()=>follow(id)}><Icon name="receipt"/>{id}</button>)}
+      {!!m.receipts?.length&&<details className="body-details"><summary>回执详情</summary>
+        {m.receipts.map(id=><button key={id} className="chip" onClick={()=>follow(id)}><Icon name="receipt"/>{id}</button>)}
+      </details>}
       {!!m.receipts&&(m.receipt_count??0)>m.receipts.length&&(receiptTask?
         <button className="chip" onClick={()=>window.e0.openMonitor({goal_id:receiptGoal,task_id:receiptTask}).catch(report)}>全部 {m.receipt_count} 条记录</button>:
         <span className="chip">共 {m.receipt_count} 条记录</span>)}
     </div>}
-    {human&&<><small>{action}{time(m.created_at)}</small><div className={'rc'+((task?task.status:status)==='已完成'?' done':'')}>
+    {human&&<><small>{action}{time(m.created_at)}</small>{process}
+      {showReceipt&&<div className="fold-children"><div className="rc">
       <span><i/>已收到</span><span className="sep">→</span>
       <span><i className={task?.member_id?'':'wait'}/>{task?.member_id?memberName(view.members,task.member_id)+' 接手':status==='已完成'?'e0 已处理':'待接手'}</span>
       <span className="sep">→</span>
       {task?<button onClick={()=>go('task',task.goal_id,task.id)} title={task.progress||task.title}>
-        <i className={actions.has(task.status)?'cur':''}/><span className="ellipsis">{actions.has(task.status)&&task.progress||task.status}</span>
+        <i className={actions.has(task.status)?'cur':''}/><span className="ellipsis">{actions.has(task.status)&&plainLine(task.progress||'')||task.status}</span>
       </button>:<span><i className={status?'':'wait'}/>{status||'等待处理'}</span>}
-      {task&&actions.has(task.status)&&<Stop task={task}/>}</div></>}
+      {task&&actions.has(task.status)&&<Stop task={task}/>}</div></div>}</>}
   </article>
 }
 
-export function Chat() {
-  const { view, route, go, streams, loadEarlier, search, goal, talking, talk, chat } = useWorkspace()
-  const { field, sent, upload, depth, setDrag, drag, tray, setPicker, reply } = useComposer()
-  const list = useRef<HTMLDivElement>(null)
-  const pinned = useRef(true)
-  const previous = useRef<{ id: string; offset: number } | null>(null)
-  const located = useRef<typeof route | null>(null)
-
-  const messages = view.messages
-  const changes=[...(view.approval?.pending??[]),...(view.approval?.history??[])]
-    .filter(p=>(p.goal_id||'')===view.goal_id).sort((a,b)=>a.created_at-b.created_at)
-  const conversation=[...messages,...changes].sort((a,b)=>a.created_at-b.created_at)
-  const index=new Map(messages.map((m,i)=>[m.id,i]))
-  const tasks = new Map(view.tasks.map(t => [t.id, t]))
-  const sources = new Map(view.tasks.filter(t => t.message_id).map(t => [t.message_id, t]))
-  const decisions = new Map(view.decisions.map(d => [d.message_id, d]))
-  const inProgress = currentTasks(view).filter(t => streams.has(t.id))
-
-  useLayoutEffect(() => {
-    const node = list.current
-    if (!node) return
-    const requested = route.message_id && located.current !== route
-      ? document.getElementById('msg-' + route.message_id) : null
-    if (requested) {
-      requested.scrollIntoView({ block: 'center' })
-      located.current = route
-      pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
-    } else if (previous.current) {
-      const start = document.getElementById('msg-' + previous.current.id)
-      if (start) node.scrollTop += start.offsetTop - previous.current.offset
-      previous.current = null
-    } else if (sent.current || pinned.current) {
-      node.scrollTop = node.scrollHeight
-      pinned.current = true
-      sent.current = false
-    }
-  }, [route, messages, streams, sent, talking])
-
+function TurnState({ turn, short = false }: { turn: Turn; short?: boolean }) {
+  const [now, update] = useState(Date.now)
   useEffect(() => {
-    const node = list.current!
-    const resize = new ResizeObserver(() => { if (pinned.current) node.scrollTop = node.scrollHeight })
-    resize.observe(node)
-    return () => resize.disconnect()
-  }, [])
+    if (turn.state !== 'working' || short) return
+    const timer = setInterval(() => update(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [turn.state, short])
+  return <span className={'turn-state ' + turn.state}>{stateText(turn, short, now)}</span>
+}
 
-  async function earlier(first: Message) {
-    const top = document.getElementById('msg-' + first.id)
-    if (top) previous.current = { id: first.id, offset: top.offsetTop }
-    try { await loadEarlier(first.seq) }
-    catch (reason) { previous.current = null; throw reason }
+export function Chat() {
+  const { view, go, streams, search, goal, talking, talk, chat, discuss } = useWorkspace()
+  const { field, keep,busy, sent, upload, depth, setDrag, drag, tray, setPicker, reply } = useComposer()
+  const { turns, lead, recent, tasks, sources, decisions } = useMemo(() => foldTurns(view), [view])
+  const list = useTurnList(turns, recent, sent)
+  const live = new Map(currentTasks(view).filter(t => streams.has(t.id)).map(t => [t.id, t]))
+  const inProgress = (t: Task) => {
+    const update = streams.get(t.id)!
+    return <div className="m msg" key={t.id}>
+      <div className="mh"><Icon name="hub"/><b>核心群</b>
+        <span>{memberName(view.members, update.member_id || t.member_id)}</span>
+        <Chip state={t.status} small/></div>
+      <div className="tx"><Body text={update.text} lines={12}/></div>
+    </div>
+  }
+  function entry(m: Row, process?: ReactNode, showReceipt?: boolean, past?: Turn) {
+    if ('digest' in m) return <ApprovalLine key={m.id} item={m}/>
+    return <Entry key={m.id} message={m} reply={correction => reply(m, correction)}
+      task={past?.task ? {...past.task,member_id:past.members[0],status:past.status,progress:past.status} : tasks.get(m.task_id || '') ?? sources.get(m.id)} decision={decisions.get(m.id)}
+      process={process} showReceipt={showReceipt}/>
+  }
+  function renderTurn(turn: Turn, i: number) {
+    const { human, task, members, first } = turn
+    const expanded = list.expanded(turn), open = list.working(turn)
+    const stream = human && task && turn.until == null && live.get(task.id)
+    if (stream) live.delete(stream.id)
+    const title = human && (plainLine(human.text) || human.media?.[0]?.name || '消息')
+    const previous = turns[i - 1]?.first
+    return <Fragment key={turn.id}>
+      {turn.earlier && <ActionButton className="more2" action={() => list.earlier(first)}>
+        <Icon name="up" size={13}/>查看更早的消息
+      </ActionButton>}
+      {(!previous || !sameDay(first.created_at, previous.created_at)) && <div className="day">
+        {sameDay(first.created_at, Date.now()) && '今天 · '}{day(first.created_at)}
+      </div>}
+      <div className="talk-turn" id={list.turnId(turn.id)}>
+        {!expanded ? <Fold open={false} toggle={() => list.toggle(turn)} kind="turn-summary">
+          <b className="ellipsis">{title}</b>
+          <small>{turn.replies} 条回复 · <TurnState turn={turn} short/></small>
+        </Fold> : <>
+          {human && !recent.has(turn.id) && <button className="turn-close" aria-expanded="true"
+            onClick={() => list.toggle(turn)}><Icon name="up" size={13}/>收起本轮</button>}
+          {human && entry(human, <Fold open={open} toggle={() => list.toggleProcess(turn)} kind="process">
+            <Members ids={members}/>
+            <span className="ellipsis">{members[0] || '核心群'}{members.length > 1 && ' 等 ' + members.length + ' 名成员'} · </span>
+            <TurnState turn={turn}/>
+          </Fold>, open, turn.until!=null?turn:undefined)}
+          {open && <div className="fold-children">
+            {foldUpdates(turn.process).map(group => group.length === 1 ? entry(group[0]) :
+              <UpdateFold key={group[0].id} rows={group} focus={list.focus}>{group.map(m => entry(m))}</UpdateFold>)}
+            {task && talking && <ActivityFeed compact since={turn.since} query={{
+              goal_id: task.goal_id, group_id: 'core', task_id: task.id,
+              ...(turn.until == null ? {} : { before: { at: turn.until, id: '' } }),
+            }}/>}
+            {stream && inProgress(stream)}
+          </div>}
+          {turn.visible.map(m => entry(m))}
+        </>}
+      </div>
+    </Fragment>
   }
 
   useEffect(()=>{document.querySelector('#threads .thr.on')?.scrollIntoView({block:'nearest',inline:'nearest'})},[view.goal_id,talking])
   const pages=view.goals.filter(g=>g.id===view.goal_id||!isPast(g))
   const threads=pages.slice(0,3)
   if(goal&&!threads.includes(goal))threads.splice(-1,1,goal)
-  return <section id="talk" aria-label="与核心群的对话" className={(talking?'open':'')+(tray?' tray':'')+(drag?' drag':'')}
+  return <section id="talk" aria-label="与核心群的对话" aria-busy={busy} className={'surface'+(talking?' open':'')+(tray?' tray':'')+(drag?' drag':'')}
     onDragEnter={e => {
       if (isPast(goal) || !e.dataTransfer.types.includes('Files')) return
       e.preventDefault()
@@ -474,45 +550,28 @@ export function Chat() {
       setDrag(false)
       talk(true);upload(e.dataTransfer.files)
     }}>
+      {talking && <TalkResize/>}
       <div className="th" inert={!talking}>
+        {discuss?<><div id="threads"><b className="ellipsis">和核心群讨论 · {goal?.name||'总对话'}</b></div>
+          <button className="continue-discussion" disabled={busy} onClick={keep}>在工作区继续</button></>:
         <div id="threads">{[{id:'',name:'总对话'},...threads].map(t=>
           <button key={t.id} title={t.name} data-goal={t.id} aria-current={view.goal_id===t.id?'page':undefined} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
           {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
-        </div>
+        </div>}
+        {!!recent.size && <div className="turn-actions">
+          <button onClick={() => list.all(true)}>全部展开</button>
+          <button onClick={() => list.all(false)}>全部折叠</button>
+        </div>}
         <button className="fold" title="引用对象" disabled={isPast(goal)} aria-label="引用对象" onClick={()=>setPicker(true)}><Icon name="link"/></button>
         <button className="fold" title="搜索对话" aria-label="搜索对话" onClick={search}><Icon name="search"/></button>
-        <button className="fold" id="fold" aria-label="收起对话" onClick={()=>talk(false)}><Icon name="down"/></button>
+        <button className="fold" id="fold" aria-label="收起对话" disabled={!!discuss&&busy} onClick={()=>talk(false)}><Icon name="down"/></button>
       </div>
-      <div id="msgs" ref={list} aria-label="对话记录" inert={!talking} aria-hidden={!talking}
-        onScroll={e => {
-          const n = e.currentTarget
-          pinned.current = n.scrollHeight - n.clientHeight - n.scrollTop < 48
-        }}>
-        {conversation.map(m=>{
-          if('digest' in m)return <ApprovalLine key={m.id} item={m}/>
-          const i=index.get(m.id)!
-          return <Fragment key={m.id}>
-          {(i === 0 ? view.has_more : !!m.previous_seq && messages[i - 1].seq < m.previous_seq) &&
-            <ActionButton className="more2" action={() => earlier(m)}>
-              <Icon name="up" size={13}/>查看更早的消息
-            </ActionButton>}
-          {(!i || !sameDay(m.created_at, messages[i - 1].created_at)) && <div className="day">
-            {sameDay(m.created_at, Date.now()) && '今天 · '}{day(m.created_at)}
-          </div>}
-          <Entry message={m} reply={correction => reply(m,correction)} task={m.task_id ? tasks.get(m.task_id) : sources.get(m.id)}
-            decision={decisions.get(m.id)}/>
-        </Fragment>})}
-        {inProgress.map(t => {
-          const update = streams.get(t.id)!
-          return <div className="m msg" key={t.id}>
-            <div><div className="mh"><Icon name="hub"/><b>核心群</b>
-              <span>{memberName(view.members, update.member_id || t.member_id)}</span>
-              <Chip state={t.status} small/></div>
-              <div className="tx">{update.text}</div>
-            </div>
-          </div>
-        })}
-        {!conversation.length && !inProgress.length && <Empty>暂无消息</Empty>}
+      <div id="msgs" ref={list.list} aria-label="对话记录" inert={!talking} aria-hidden={!talking}
+        onScroll={list.onScroll}>
+        {lead.map(m => entry(m))}
+        {turns.map(renderTurn)}
+        {[...live.values()].map(inProgress)}
+        {!turns.length && !lead.length && !live.size && <Empty>暂无消息</Empty>}
       </div>
       {field}
     </section>

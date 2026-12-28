@@ -431,6 +431,50 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
     Ok(!answered)
 }
 
+// 首次漏交只补一次。与成员回执同事务写入，恢复交付时不重复派发，也不把普通答复当成理解。
+fn missing_understanding(db: &Connection, a: &Actor) -> Result<()> {
+    // 补交期间暂停会使拟名写入被拒。即使在收到回复前已经恢复，也不能以此判定补交失败。
+    let interrupted = a.kind == "goal_understanding"
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events p WHERE p.goal_id=?1 AND p.kind='goal.pause'
+          AND p.seq>(SELECT seq FROM events WHERE task_id=?2 AND kind='task.claimed'
+            AND json_extract(data,'$.attempt_id')=?3 LIMIT 1))",
+            params![a.goal, a.task, a.attempt],
+            |row| row.get::<_, bool>(0),
+        )?;
+    if a.kind != "goal_understanding" || interrupted {
+        enqueue(
+            db,
+            &a.task,
+            &crate::goals::coordinator(db, &a.goal)?,
+            "goal_understanding",
+            "上一轮未交齐目标理解。本轮只补交理解，依据人类原话和附件，无证据的部分写暂无。不要重做其他操作。",
+        )?;
+        db.execute(
+            "UPDATE tasks SET progress='等待补交目标理解',updated_at=? WHERE id=?",
+            params![now(), a.task],
+        )?;
+    } else {
+        let reason = "核心群补交后仍未完整记录目标理解，已停止本次工作。";
+        db.execute(
+            "UPDATE attempts SET state='failed',ended_at=? WHERE id=?",
+            params![now(), a.attempt],
+        )?;
+        db.execute(
+            "UPDATE jobs SET state='failed',result=? WHERE id=?",
+            params![reason, a.job],
+        )?;
+        crate::queue::settle_blocked(db, &a.task)?;
+        a.record(
+            db,
+            "task.failed",
+            json!({"reason":reason,"code":"missing_understanding"}),
+        )?;
+        crate::db::message(db, &a.task, "", "failure", reason, json!({}))?;
+    }
+    Ok(())
+}
+
 pub fn finish(db: &Connection, _root: &Path, job_id: &str, text: &str) -> Result<bool> {
     if let Some(publish) = db
         .query_row(
@@ -443,7 +487,12 @@ pub fn finish(db: &Connection, _root: &Path, job_id: &str, text: &str) -> Result
         return Ok(publish);
     }
     let a = Actor::resolve(db, job_id)?;
-    let visible = if a.kind == "improve_fix" {
+    let visible = if crate::control::initial_goal(db, &a.task, &a.kind, &a.member)?
+        .is_some_and(|goal| !goal.submitted)
+    {
+        missing_understanding(db, &a)?;
+        false
+    } else if a.kind == "improve_fix" {
         false
     } else if a.kind == "health" {
         crate::health::finish(db, job_id, text)?;

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Network } from '../monitor-api'
 import { stamp } from './common'
 import { Icon } from './icons'
-import { Brand, Card, Command, Head, List, Pop, Row, Tile, useKeys } from './kit'
+import { Card, Command, Head, List, Pop, Row, Tile, useKeys } from './kit'
 import { MeterButton, Usage } from './meter'
 import { ago,clock,goalName,groupName,isPast,Observer,useObserver,useQuery,
   type Location,type Period } from './observation'
@@ -39,7 +39,7 @@ function Range(){
   const [from,start]=useState(toLocal(period.from??Date.now()-86400_000))
   const [to,finish]=useState(toLocal(period.to??Date.now()))
   const after=new Date(from).getTime(),before=new Date(to).getTime()+59_999
-  return <Pop id="menu" title="时间范围" close={()=>open()} style={{top:button.bottom+8,right:Math.max(28,innerWidth-button.right)}}>
+  return <Pop id="menu" title="时间范围" close={()=>open()} style={{top:button.bottom+8,maxHeight:'calc(100vh - '+(button.bottom+16)+'px)',overflowY:'auto',right:Math.max(28,innerWidth-button.right)}}>
     {overlay==='range'?<>
       {['近 1 小时','近 6 小时','今天','全部'].map(label=><button className={period.label===label?'on':''} key={label}
         onClick={()=>change(relative(label))}><Icon name={period.label===label?'check':'dot'} size={15}/>
@@ -80,9 +80,9 @@ function StatusBar(){
     <div id="mfoot">
       <button id="msync" className={'sync'+(disconnected?' off':head.backlog?' gap':'')} onClick={()=>open('check')}>
         <i/>{sync}{!!gaps.length&&<b> · {gaps.length} 段缺口</b>}</button>
-      {[false,true].map(dash=><span className="lg" key={String(dash)}><svg width="26" height="8" aria-hidden="true">
-        <path d="M1 4H25" stroke="#93a8cb" strokeWidth="1.6" strokeDasharray={dash?'4 4':undefined}/></svg>
-        {dash?'已释放或暂无往来':'群间消息 · 数字是条数'}</span>)}
+      {[['空闲','#34517b35'],['活跃 · 数字是条数','#34517baf'],['卡住','#d95652']].map(([label,color])=>
+        <span className="lg" key={label}><svg width="26" height="8" aria-hidden="true">
+          <path d="M1 4H25" stroke={color} strokeWidth="1.2"/></svg>{label}</span>)}
       <span className="lg"><i className="sq2"/>消息板</span>
     </div>
     {overlay==='check'&&<Pop id="sync-log" title="同步记录" close={()=>open()}>
@@ -127,18 +127,34 @@ function Toolbar(){
   const active=all.goals.filter(g=>!isPast(g))
   const total=all.goals.reduce((n,p)=>n+p.group_count+(p.released_count??0),all.groups.filter(g=>!g.goal_id).length)
   const home=()=>pick({page:'network'})
-  useKeys(back,()=>open('search'))
+  const tabs=[['network','协作网络'],['board','消息板'],['abilities','能力'],['versions','版本']] as const
+  const current=l.page==='board'||l.page==='abilities'||l.page==='versions'?l.page:'network'
+  useEffect(()=>{
+    document.title='e0 · 观测区'
+    void window.monitor.drawer?.({page:current}).catch(report)
+  },[current,report])
+  useKeys(back,()=>open('search'),()=>{
+    if(overlay)open()
+    else if(window.monitor.drawer)void window.monitor.drawer({close:true}).catch(report)
+    else back()
+  })
   return <>
-    <Brand name="观测区">
+    <header id="brand">
+      <nav id="crumb" aria-label="观测区">
+        <div role="tablist" id="drawer-tabs" aria-label="观测页面">{tabs.map(([page,title])=>
+          <button key={page} role="tab" aria-selected={current===page} onClick={()=>pick({page})}>{title}</button>)}</div>
+        <div className="scope-links">
       {l.far||l.zoom?<><button className="bk" onClick={home}><Icon name="left" size={14}/>推进中的目标</button>
         <span className="cur">{l.far?'全部历史':goalName(all,l.zoom)}</span>
         {l.far&&<span className="cnt">{all.goals.length} 个目标 · {total.toLocaleString('zh-CN')} 个群</span>}</>:
         <><button onClick={home}><span className="cur">推进中的目标</span><span className="cnt">{active.length}</span></button>
           <button style={{marginLeft:8}} onClick={()=>go({page:'network',far:true})}><Icon name="layers" size={14}/>
             &nbsp;全部历史 · {total.toLocaleString('zh-CN')} 个群</button></>}
-    </Brand>
-    <Command open={()=>open('search')}/>
+        </div>
+      </nav>
+    </header>
     <div id="tr">
+      <Command open={()=>open('search')}/>
       <button className="pill rng" id="mrng" aria-label="时间范围" title={period.to?stamp(period.from!)+' 至 '+stamp(period.to):period.label}
         disabled={!!disconnected} onClick={()=>open('range')}><Icon name="clock" size={15}/><span>范围 <b>{period.label}</b></span><Icon name="down" size={13}/></button>
       <MeterButton data={meter} open={()=>open('resources')}/>

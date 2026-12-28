@@ -1,8 +1,10 @@
-import { useState } from 'react'
-import type { WorkGroup } from '../api'
-import { actions, locate, pending, roles, stamp, useWorkspace, when } from './common'
+import { useEffect, useState } from 'react'
+import type { ChangePage, ChangeQuery, Collaboration, Member, WorkGroup } from '../api'
+import { actions, type CardFilter, explain, locate, memberSuffix, pending, roles, stamp, useWorkspace, when } from './common'
+import { CardList, Controls, Entry, useCardFilter } from './cards'
+import { plainLine } from './body'
 import { Chip, Icon } from './icons'
-import { color, Grow, Head, List, Row, Section, vars } from './kit'
+import { color, Grow, Head, List, Pager, Row, Section, vars } from './kit'
 import { Accounts } from './profile'
 import { groupLook, groupStatus, roleIcon } from './canvas'
 import { kinds } from './approvals'
@@ -10,7 +12,7 @@ import { kinds } from './approvals'
 const named:Record<string,string>={
   'health.checked':'核对答复','health.assigned':'安排抽查','health.inconclusive':'体检未核清','health.reviewed':'完成独立体检',
   'config.saved':'更新配置','goal.created':'建立目标','goal.assigned':'调整分管','goal.pause':'暂停目标','goal.resume':'恢复目标',
-  'goal.terminate':'终止目标','group.created':'建立群','group.released':'释放群','member.added':'增加成员',
+  'goal.terminate':'终止目标','goal.rename':'修改目标名称','group.created':'建立群','group.released':'释放群','member.added':'增加成员',
   'approval.proposed':'收到提议','approval.key_changed':'登记签名密钥','approval.applied':'确认生效',
   'approval.rejected':'不采纳改动','approval.recovery_failed':'凭码恢复未通过','model.changed':'更换模型',
   'approval.policy_changed':'调整授权或确认规则','model.selected':'调整模型与思考深度',
@@ -27,32 +29,92 @@ const named:Record<string,string>={
   'improvement.verified':'独立复跑通过','improvement.assigned':'安排修复','improvement.rebuilt':'回退版本已构建',
 }
 export const changeName=(kind:string)=>named[kind]||kind
-export function Changes({type,id}:{type:'human'|'group'|'member'|'goal'|'task'|'all';id?:string}) {
+type ChangeScope={type:'human'|'all';id?:never}|{type:'group'|'member'|'goal'|'task';id:string}
+const categories:Record<string,string>={health:'体检',member:'成员',group:'群',goal:'目标',config:'配置',model:'模型',improvement:'改进',approval:'确认',grant:'授权',follow:'跟进',release:'换版'}
+const choices=new Map(Object.entries(categories))
+const pageSize=10
+
+function useChanges({type,id}:ChangeScope,filter?:CardFilter){
+  const {view}=useWorkspace()
+  // 主快照只有近期变更。只用最新事件判断是否需要刷新，计数和明细都按当前对象查询。
+  const revision=view.collaboration?.changes[0]?.id
+  const query=filter?.query.trim()||'',category=filter?.kind
+  const key=JSON.stringify([view.dataset,type,id,query,category])
+  const [remote,show]=useState<ChangePage & {key:string;revision?:string}>()
+  const [error,problem]=useState('')
+  const [attempt,retry]=useState(0)
+  const current=remote?.key===key?remote:undefined
+  const loaded=current?.revision===revision?current:undefined
+  const limit=((filter?.page??0)+1)*pageSize
+  const needed=!loaded||(loaded.before!=null&&loaded.rows.length<limit)
+  useEffect(()=>{
+    problem('')
+    if(!needed)return
+    if(!window.e0.changes){problem('当前版本无法读取变更');return}
+    let live=true
+    const input:ChangeQuery=type==='all'?{}:type==='human'?{human:true}:{[type+'_id']:id}
+    if(!filter)input.count_only=true
+    if(category)input.category=category
+    if(query){
+      input.query=query
+      input.matching_kinds=Object.entries({...named,...categories})
+        .filter(([,label])=>label.toLowerCase().includes(query.toLowerCase())).map(([kind])=>kind)
+    }
+    if(loaded?.before!=null)input.before=loaded.before
+    window.e0.changes(input).then(page=>{
+      if(live)show({...page,key,revision,rows:loaded?[...loaded.rows,...page.rows]:page.rows})
+    }).catch(e=>{if(live)problem(explain(e))})
+    return ()=>{live=false}
+  },[key,revision,needed,loaded,attempt])
+  return {data:current,error,loading:needed,refresh:()=>retry(n=>n+1)}
+}
+
+export function ChangeEntry(scope:ChangeScope){
+  const {data,error}=useChanges(scope)
+  return <Entry id="s-changes" icon="log" label="变更" section="changes"
+    value={error?'读取失败':data?.total??'读取中'}/>
+}
+
+export function Changes(scope:ChangeScope) {
   const {view,report}=useWorkspace()
-  const [all,expand]=useState(false)
-  const changes=(view.collaboration?.changes??[]).filter(v=>type==='human'?v.member_id==='human'||v.kind.startsWith('approval.'):
-    type==='group'?v.group_id===id:type==='member'?v.member_id===id:type==='goal'?v.goal_id===id:type==='task'?v.task_id===id:true)
-  const types:Record<string,string>={health:'体检',member:'成员',group:'群',goal:'目标',config:'配置',model:'模型',improvement:'改进',approval:'确认',grant:'授权',follow:'跟进',release:'换版'}
-  const category=(s:string)=>types[s.split('.')[0]]??'记录'
-  return <Section title="变更" count={changes.length}>
-    <List rows={all?changes:changes.slice(0,4)} filter={v=>category(v.kind)} render={v=>
-      <button key={v.id} className="cg" title={v.id} onClick={()=>window.e0.openMonitor({event_id:v.id}).catch(report)}>
-        <span className="kd" style={vars({'--c':v.kind.startsWith('approval.')?color.violet:color.blue})}>{category(v.kind)}</span>
-        <span className="ct">{[changeName(v.kind),view.goals.find(g=>g.id===v.goal_id)?.name,
-          v.member_id==='human'||v.member_id==='host'?'':v.member_id].filter(Boolean).join(' · ')}</span>
-        <small>{when(v.at)}</small></button>}/>
-    {changes.length>4&&<button className="more2" onClick={()=>expand(!all)}>{all?'收起':'全部 '+changes.length+' 条'}</button>}
+  const [filter,change]=useCardFilter('变更')
+  const [all,expand]=useState(scope.type!=='human'||!!(filter.query||filter.kind||filter.page))
+  const {data,error,loading,refresh}=useChanges(scope,filter)
+  const total=data?.total??0
+  const pages=Math.ceil(total/pageSize),page=Math.max(0,Math.min(filter.page,pages-1))
+  type Change=Collaboration['changes'][number]
+  const category=(v:Change)=>categories[v.kind.split('.')[0]]??'记录'
+  const title=(v:Change)=>[changeName(v.kind),view.goals.find(g=>g.id===v.goal_id)?.name,
+    v.member_id==='human'||v.member_id==='host'?'':memberSuffix(v.group_id,v.member_id||'')].map(s=>plainLine(s||'')).filter(Boolean).join(' · ')
+  const row=(v:Change)=><button key={v.id} className="cg" title={title(v)} onClick={()=>window.e0.openMonitor({event_id:v.id}).catch(report)}>
+    <span className="kd" style={vars({'--c':v.kind.startsWith('approval.')?color.violet:color.blue})}>{category(v)}</span>
+    <span className="ct">{title(v)}</span><small>{when(v.at)}</small></button>
+  return <Section title="变更" count={data?.total}>
+    {all&&<Controls name="变更" filter={filter} change={change} choices={choices}/>}
+    {data?.rows.slice(all?page*pageSize:0,all?(page+1)*pageSize:4).map(row)}
+    {error?<button className="more2" title={error} onClick={refresh}>变更读取失败，重试</button>:
+      loading&&!data?.rows[page*pageSize]?<p className="hint">正在读取变更</p>:
+      !total&&<p className="hint">{filter.query||filter.kind?'没有找到符合条件的记录':'暂无变更'}</p>}
+    {all&&<Pager page={page} pages={pages} set={page=>change({page})}/>}
+    {scope.type==='human'&&(all||total>4)&&<button className="more2" onClick={()=>{
+      if(all)change({query:'',kind:''})
+      expand(!all)
+    }}>{all?'收起':'全部 '+total+' 条'}</button>}
   </Section>
 }
-export function MemberGrid() {
+export function MemberGrid({full=false}:{full?:boolean}) {
   const {view,go}=useWorkspace()
   const members=view.members.filter(m=>m.status!=='已停用')
-  return <div className="mgrid">{members.map(m=>{
+  const row=(m:Member)=>{
     const job=view.tasks.find(t=>t.member_id===m.id&&actions.has(t.status))
-    return <button key={m.id} className={'mc '+(m.status==='工作中'?'on':m.status==='已暂停'?'wt':'')}
+    const now=view.collaboration?.now?.find(n=>n.member_id===m.id)
+    return <button key={m.id} className={'mc '+(now?.state==='waiting'?'wt':now||m.status==='工作中'?'on':m.status==='已暂停'?'wt':'')}
       onClick={()=>go('member',undefined,m.id)}><Icon name={roleIcon[m.role]}/><span className="t"><b>{roles[m.role]} <span style={{color:'var(--mute)'}}>{m.id}</span></b>
-        <small>{job?.progress||job?.title||m.status}</small></span></button>
-  })}</div>
+        <small>{plainLine(now?.action||job?.progress||job?.title||m.status)}</small></span></button>
+  }
+  const grid=(rows:Member[],render:(m:Member)=>React.ReactNode)=><div className="mgrid">{rows.map(render)}</div>
+  return full?<CardList name="成员" rows={members} category={m=>roles[m.role]}
+    text={m=>[roles[m.role],m.name,m.id,m.status].join(' ')} render={row} group={grid}/>:grid(members,row)
 }
 export function FollowShort() {
   const {view,go}=useWorkspace()
@@ -60,7 +122,7 @@ export function FollowShort() {
     .sort((a,b)=>(a.due_at??Infinity)-(b.due_at??Infinity))
   return <Section title="跟进">
     {list.slice(0,3).map(f=><Row key={f.id} icon={f.kind==='watch'?'eye':'clock'}
-      label={f.text} sub={[f.due_at&&stamp(f.due_at),f.repeat,f.status].filter(Boolean).join(' · ')} wrap
+      label={plainLine(f.text)} sub={[f.due_at&&stamp(f.due_at),f.repeat,f.status].filter(Boolean).join(' · ')} wrap
       onClick={()=>go('follows',f.goal_id,f.id)}/>)}
     <button className="more2" onClick={()=>go('follows')}>全部跟进与记忆</button>
   </Section>
@@ -68,7 +130,7 @@ export function FollowShort() {
 export function GroupRow({g,i}:{g:WorkGroup;i:number}) {
   const {go}=useWorkspace()
   const [icon,c]=groupLook(g)
-  return <Row icon={icon} label={g.name} sub={g.mission} c={c} onClick={()=>go('group',g.goal_id,g.id)}
+  return <Row icon={icon} label={plainLine(g.name)} sub={plainLine(g.mission)} c={c} onClick={()=>go('group',g.goal_id,g.id)}
     badge={g.active&&g.total?<span className="pct" title="已完成的任务占比">{Math.round(g.done/g.total*100)}%</span>:
       <Chip state={groupStatus(g)}/>}/>
 }
@@ -82,7 +144,8 @@ export function Now() {
   const total=humans.length+proposals.length
   const goals=view.goals.filter(g=>g.id!=='e0-self')
   const members=view.members.filter(m=>m.status!=='已停用')
-  const busy=members.filter(m=>m.status==='工作中').length
+  const busy=view.collaboration?.now?.filter(m=>m.group_id==='core'&&m.state==='working').length??
+    members.filter(m=>m.status==='工作中').length
   const self=view.goals.find(g=>g.id==='e0-self')
   const source=view.approval?.policies.source.value.directory
   const empty=!goals.length&&!work.length&&!total&&!view.tasks.length&&!view.artifacts.length&&!view.follows.length
@@ -105,19 +168,19 @@ export function Now() {
       <List rows={[...humans,...proposals]} filter={x=>x.kind} size={5} render={d=>
         <button key={d.id} className="row" onClick={()=>'digest' in d?open('review',d.id):chat(locate(d))}>
           <i className={'dia'+('digest' in d?' acc':'')}/>{'digest' in d?
-            <Grow label={'提议 '+d.id+' · '+(kinds[d.kind]||d.kind)} sub={d.reason}/>:<Grow label={d.title} sub={d.text}/>}
+            <Grow label={'提议 · '+(kinds[d.kind]||d.kind)} sub={plainLine(d.reason)}/>:<Grow label={plainLine(d.title)} sub={plainLine(d.text)}/>}
           <span className="lk">{'digest' in d?'去确认':'去对话'}</span></button>}/>
     </Section>}
     <Section title="在做">
       {!!work.length&&<List rows={work} filter={groupStatus} size={5} render={(g,i)=><GroupRow key={g.id} g={g} i={i}/>}/>}
-      {!!live.length&&<List rows={live} filter={t=>t.status} size={4} render={t=><Row key={t.id} icon="route" label={t.title}
-        sub={t.progress||t.member_id||'等待接手'} badge={<Chip state={t.status}/>} onClick={()=>go('task',t.goal_id,t.id)}/>}/>}
+      {!!live.length&&<List rows={live} filter={t=>t.status} size={4} render={t=><Row key={t.id} icon="route" label={plainLine(t.title)}
+        sub={plainLine(t.progress||t.member_id||'等待接手')} badge={<Chip state={t.status}/>} onClick={()=>go('task',t.goal_id,t.id)}/>}/>}
       {!work.length&&!live.length&&<p className="hint">当前没有在途工作</p>}
     </Section>
     <Section title="刚交付" right={<button className="r" onClick={()=>go('artifacts')}>全部成果</button>}>
-      {view.improvement?.runs.slice(0,1).map(r=><Row key={r.id} icon="layers" c={color.violet} label={'自我改进 · '+r.id}
+      {view.improvement?.runs.slice(0,1).map(r=><Row key={r.id} icon="layers" c={color.violet} label={plainLine(view.improvement?.problems.find(p=>p.id===r.issue)?.reproduce||'自我改进')}
         sub={stageName(r.stage)} onClick={()=>go('run','e0-self',r.id)}/>)}
-      {view.artifacts.slice(0,3).map(a=><Row key={a.id} label={a.name} sub={[a.member_id,when(a.created_at)].filter(Boolean).join(' · ')}
+      {view.artifacts.slice(0,3).map(a=><Row key={a.id} label={plainLine(a.name)} sub={[plainLine(a.member_id||''),when(a.created_at)].filter(Boolean).join(' · ')}
         icon="doc" c={color.green} badge={<Chip state={a.status}/>} onClick={()=>go('artifacts',a.goal_id,a.id)}/>)}
       {!view.artifacts.length&&!view.improvement?.runs.length&&<p className="hint">暂无交付成果</p>}
     </Section>

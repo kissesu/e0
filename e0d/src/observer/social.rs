@@ -347,19 +347,39 @@ pub(super) fn lookup(db: &Connection, input: &Value) -> Result<Value> {
     let before = input["before"].as_i64();
     let from = input["from"].as_i64();
     let to = input["to"].as_i64();
-    let mut found=rows(db,"WITH records AS (
+    let matches = "WITH records AS (
       SELECT t.seq,t.id,t.at,t.goal_id,t.sender source,t.recipient target,t.group_id,
          CASE WHEN t.kind='board.posted' THEN p.id END post_id,
-         CASE WHEN t.kind='group.message' THEN coalesce(nullif(m.text,''),p.text,json_extract(e.data,'$.text')) ELSE p.text END text,
-         m.id message_id
+         CASE WHEN t.kind='group.message' THEN coalesce(nullif(m.text,''),p.text,
+             CASE WHEN json_valid(h.text) THEN json_extract(h.text,'$.text') END,json_extract(e.data,'$.text')) ELSE p.text END text,
+         CASE WHEN t.kind='group.message' THEN coalesce(m.id,nullif(json_extract(e.data,'$.message_id'),''),t.id) END message_id
       FROM timeline t JOIN host.events e ON e.seq=t.seq AND e.id=t.id
       LEFT JOIN host.group_messages m ON m.id=json_extract(e.data,'$.message_id') AND m.goal_id=t.goal_id
+      LEFT JOIN host.handoffs h ON h.id=json_extract(e.data,'$.message_id') AND h.goal_id=t.goal_id
       LEFT JOIN host.board_posts p ON p.id=coalesce(m.post_id,nullif(e.post_id,'')) AND p.goal_id=t.goal_id
-      WHERE t.kind IN ('board.posted','group.message') AND (?2 IS NULL OR t.seq<?2)
-        AND (?3 IS NULL OR t.at>=?3) AND (?4 IS NULL OR t.at<=?4))
-      SELECT * FROM records WHERE instr(lower(id||' '||coalesce(post_id,'')||' '||group_id||' '||
-        coalesce(message_id,'')||' '||coalesce(text,'')),lower(?1))>0 ORDER BY seq DESC LIMIT ?5",
-      params![term,before,from,to,limit+1])?;
+      WHERE t.kind IN ('board.posted','group.message')
+        AND (?2 IS NULL OR t.at>=?2) AND (?3 IS NULL OR t.at<=?3)),
+      matches AS (SELECT * FROM records WHERE instr(lower(id||' '||coalesce(post_id,'')||' '||group_id||' '||
+        coalesce(message_id,'')||' '||coalesce(text,'')),lower(?1))>0)";
+    // 和日志使用相同的匹配条件。在游标之前统计两路交集，避免仅按当前页去重导致总数随翻页跳动。
+    let filter = timeline::Filter::new(input)?;
+    let args = [term.to_owned().into(), from.into(), to.into()];
+    let counts = one(
+        db,
+        &format!(
+            "{matches} SELECT count(*) total,count(*) FILTER (WHERE {}) overlap
+            FROM matches x JOIN timeline t ON t.seq=x.seq {}",
+            filter.clause, filter.joins
+        ),
+        rusqlite::params_from_iter(args.into_iter().chain(filter.args)),
+    )?;
+    let mut found = rows(
+        db,
+        &format!(
+            "{matches} SELECT * FROM matches WHERE (?4 IS NULL OR seq<?4) ORDER BY seq DESC LIMIT ?5"
+        ),
+        params![term, from, to, before, limit + 1],
+    )?;
     let more = found.len() > limit as usize;
     found.truncate(limit as usize);
     for row in &mut found {
@@ -369,5 +389,5 @@ pub(super) fn lookup(db: &Connection, input: &Value) -> Result<Value> {
             .collect::<String>()
             .into();
     }
-    Ok(json!({"found":found,"has_more":more}))
+    Ok(json!({"found":found,"has_more":more,"total":counts["total"],"overlap":counts["overlap"]}))
 }

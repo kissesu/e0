@@ -1,0 +1,41 @@
+#drawer-shade,.discuss-shade{position:fixed;inset:0;z-index:44;background:#00000014;-webkit-app-region:no-drag}
+#drawer{position:fixed;z-index:45;bottom:0;left:0;right:0;overflow:hidden;transform:translateY(100%);border-radius:22px 22px 0 0;box-shadow:0 -8px 44px #102a511c,inset 0 1px 0 #fffe;-webkit-app-region:no-drag;will-change:transform}
+#drawer-grip{position:absolute;inset:0 0 auto;height:20px;display:grid;place-items:center;cursor:ns-resize;touch-action:none}
+#drawer-grip span{width:48px;height:4px;border-radius:5px;background:var(--mute);opacity:.36;transition:background .16s,opacity .16s}
+#drawer-grip:hover span,#drawer-grip:focus-visible span{opacity:.95;background:var(--acc)}
+.drawer-preview{position:absolute;top:20px;left:0;width:100%;height:calc(100% - 20px);pointer-events:none}
+.discuss-shade{z-index:46;background:#14274426}
+body.work:has(.discuss-shade) #talk.open{z-index:47}
+#talk .continue-discussion{font-size:13px;white-space:nowrap;color:var(--acc);margin:0 6px}
+body.mon{background:transparent}
+body.mon #brand{left:20px;top:7px;max-width:calc(100% - 630px);gap:10px}
+body.mon #brand #crumb{margin-left:0;padding-left:0;border:0}
+#drawer-tabs{display:flex;align-items:center;gap:2px;flex:none;margin-right:6px}
+#drawer-tabs [role=tab]{height:34px;padding:0 14px;border-radius:10px;color:var(--ink2);font-size:14px;font-weight:550}
+#drawer-tabs [role=tab]:hover{background:#ffffff78}
+#drawer-tabs [aria-selected=true]{background:#fff;color:var(--acc);box-shadow:0 2px 8px #1b3a7010,inset 0 0 0 1px #e3eaf5}
+body.mon #cmd{position:relative;top:auto;left:auto;transform:none;width:clamp(148px,17vw,280px)}
+body.mon #cmd:active{transform:scale(.98)}
+body.mon #tr{right:20px;top:7px}
+body.mon #brand #crumb>.scope-links{display:flex;align-items:center;gap:3px;border-left:1px solid #9caec380;padding-left:14px;min-width:0}
+@media(max-width:1380px){
+  #drawer-tabs [role=tab]{padding:0 10px}
+  .mon #tr [aria-label="回到核心群"] span{display:none}
+  body.mon #brand{max-width:calc(100% - 580px)}
+}
+@media(max-width:1170px){
+  body.mon #meter svg,.mon #tr [aria-label="回到核心群"] span{display:none}
+  body.mon #brand{max-width:calc(100% - 456px)}
+  body.mon #cmd{width:145px}
+}
+@media(max-width:1020px){
+  body.mon #cmd{width:36px;padding:0;justify-content:center}
+  body.mon #cmd span,.mon #cmd kbd,.mon .scope-links span.cnt{display:none}
+  body.mon #brand{max-width:calc(100% - 330px)}
+}
+@media(max-width:910px){
+  .mon #crumb .scope-links button:first-child:not(.bk),.mon #tr #meter span,.mon #tr #mrng b,.mon .scope-links .cur{display:none}
+  #drawer-tabs [role=tab]{padding:0 8px}
+  body.mon #brand{left:12px;max-width:calc(100% - 264px)}
+  body.mon #tr{right:12px}
+}

@@ -6,7 +6,9 @@ import { Claims, useResearchLinks } from './abilities'
 import { Badge,Discuss,EventLink,GoalScope } from './net-parts'
 import { Head,List,Row,Section,color } from './kit'
 import { stageName } from './activity'
-import { RunFacts } from './improvement'
+import { plainLine } from './body'
+import { Details } from './cards'
+import { candidateName, RunFacts } from './improvement'
 import { Changes } from './timeline'
 
 const count = (n: number) => n.toLocaleString('zh-CN')
@@ -83,11 +85,11 @@ export function Outcomes({goal}:{goal?:string}){
   const a=outputs?.artifacts[0],b=abilities?.abilities[0]
   const calls=b?.events.filter(e=>e.kind==='call')??[]
   return <>
-    <Row icon="doc" c={color.green} label={a?.name||'交付成果'} sub={a?a.status+' · '+short(a.id):'查看全部成果'}
+    <Row icon="doc" c={color.green} label={a?.name||'交付成果'} sub={a?a.status:'查看全部成果'}
       onClick={()=>go({page:'output',goal_id:goal??a?.goal_id,artifact_id:a?.id})}/>
     <Row icon="hex" c={color.violet} label={b?.name||'能力目录'} sub={b?b.status+' · 调用 '+calls.length+' 次':'查看接入、调用与效果'}
       onClick={()=>go({page:'abilities',goal_id:goal??b?.goal_id,ability_id:b?.id,group_id:b?.events.find(e=>e.kind==='build')?.group_id})}/>
-    <Row icon="box" c={color.blue} label={r?'e0 · '+short(r.new_build||r.id):'版本与成果'}
+    <Row icon="box" c={color.blue} label={r?'e0 · '+candidateName(survey?.improvement,r):'版本与成果'}
       sub={r?stageName(r.stage):'可运行版本、对照与用量'} onClick={()=>go({page:'versions',goal_id:goal??(r?'e0-self':undefined),build:r?.id})}/>
   </>
 }
@@ -99,10 +101,10 @@ function Past({data:d}:{data:VersionsData}){
   const total=d.gains.length
   return <>
     <Section title="可运行版本" count={d.versions.length}>
-      <p className="hint">{current?'当前默认 '+current+' · 后续任务自动使用':'未记录默认版本'}{!!d.version?.retained.length&&' · 旧版保留对照'}</p>
+      <p className="hint">{current?'后续任务自动使用当前版本':'未记录默认版本'}{!!d.version?.retained.length&&' · 旧版保留对照'}</p>
       <List rows={d.versions} size={4} filter={b=>b.status} empty="暂无版本记录" render={(b,i)=>
         <details className="rerun" data-current={b.id===current&&b.to==null} key={i}><summary className="row">
-          <span className="grow"><b title={b.id}>{short(b.id)}</b><small>{b.text}</small></span><Badge state={b.status}/></summary>
+          <span className="grow"><b>{plainLine(b.text)||'版本记录'}</b><small>{b.from!=null?stamp(b.from):b.verification}</small></span><Badge state={b.status}/></summary>
           <div className="kv"><span>版本</span><span>{b.id}</span><span>构建</span><span>{b.build||'未上报'}</span>
             <span>构建者与来源</span><span>{[b.group_id&&groupName(network,b.group_id),b.source].filter(Boolean).join(' · ')||'未上报'}</span>
             <span>验证</span><span>{b.verification||'未知'}</span><span>默认使用</span>
@@ -114,8 +116,9 @@ function Past({data:d}:{data:VersionsData}){
       <List rows={d.calls} filter={c=>c.kind==='ability'?'能力':'版本'} empty="还没有调用" render={c=>
         <div key={c.kind+c.id} className="row"><button className="grow" title={c.id} disabled={c.kind==='version'&&!c.event_id}
           onClick={()=>go(c.kind==='ability'?{page:'abilities',goal_id:l.goal_id,ability_id:c.id}:{page:'log',event_id:c.event_id})}>
-          <b>{short(c.id)} · {count(c.count)} 次</b><small>{c.groups} 个群 · {c.goals} 个目标{c.human_calls!=null&&' · 指定使用 '+c.human_calls+' 次'}</small>
-        </button>{c.event_id&&<EventLink id={c.event_id}/>}</div>}/>
+          <b>{c.kind==='ability'?d.deliveries.find(v=>v.ability_id===c.id)?.name||'能力调用':
+            plainLine(d.versions.find(v=>v.id===c.id)?.text||'')||'版本调用'} · {count(c.count)} 次</b><small>{c.groups} 个群 · {c.goals} 个目标{c.human_calls!=null&&' · 指定使用 '+c.human_calls+' 次'}</small>
+        </button>{c.event_id&&<EventLink id={c.event_id}>查看回执</EventLink>}<Details values={{编号:c.id}}/></div>}/>
       <p className="hint">只统计实际调用，只发布或只读过的不算。</p>
     </Section>
     <Section title="对照结果"><Claims rows={[...(d.comparisons??[]),...(links??[]).map(link=>({...link,link}))]}
@@ -124,12 +127,12 @@ function Past({data:d}:{data:VersionsData}){
       <div className="kv">{['e0 独立完成','共同完成','人工接管','未知'].map(label=><div key={label} style={{display:'contents'}}>
         <span>{label}</span><span>{d.gains.filter(g=>(g.contribution||'未知')===label).length} 项</span></div>)}</div>
       <List rows={d.gains} filter={g=>g.contribution||'未知'} size={4} empty="暂无完成并通过复核的任务"
-        render={g=><Row key={g.task_id} label={g.title} sub={g.task_id} badge={<Badge state={g.contribution||'未知'}/>}
+        render={g=><Row key={g.task_id} label={plainLine(g.title)} badge={<Badge state={g.contribution||'未知'}/>}
           onClick={()=>go({page:'task',goal_id:g.goal_id,task_id:g.task_id})}/>}/>
       <List rows={d.deliveries} empty="" filter={d=>d.kind} render={(a,i)=><div key={i} className="row">
-        <div className="grow wrap"><b>{a.kind} · {a.name}</b><small>{a.text} {a.id}</small>
+        <div className="grow wrap"><b>{a.kind} · {a.name}</b><small>{plainLine(a.text)}</small><Details values={{交付编号:a.id}}/>
           {a.ability_id&&<button className="lk" onClick={()=>go({page:'abilities',ability_id:a.ability_id,goal_id:l.goal_id})}>能力演化</button>}</div>
-        {a.event_id&&<EventLink id={a.event_id}/>}</div>}/>
+        {a.event_id&&<EventLink id={a.event_id}>查看回执</EventLink>}</div>}/>
     </Section>
     <Resources usage={d.usage} waits={d.waits}/>
   </>
@@ -142,14 +145,15 @@ export function Versions(){
   const r=l.build?data?.runs.find(r=>r.id===l.build):data?.runs[0]
   const current=d?.versions.find(b=>b.id===d.version?.current&&b.to==null)
   return <>
-    <Head icon="box" c={color.blue} title={<>e0 <span className="idf">{r?short(r.new_build||r.id)+' · '+stageName(r.stage):'版本与成果'}</span></>}
+    <Head icon="box" c={color.blue} title={<>e0 <span className="idf">{r?candidateName(data,r)+' · '+stageName(r.stage):'版本与成果'}</span></>}
       sub={<>{r?.fix_group&&<><button className="lk" onClick={()=>go({page:'groups',goal_id:'e0-self',group_id:r.fix_group})}>
-        {groupName(network,r.fix_group)}</button> · </>}正在运行 {short(current?.build||current?.id)||'未上报'}</>}/>
+        {groupName(network,r.fix_group)}</button> · </>}{current?'正在运行 · '+(plainLine(current.text)||'当前默认版本'):'当前版本未上报'}</>}/>
+    <Details values={{当前版本:current?.id,当前构建:current?.build,修复记录:r?.id,问题编号:r?.issue,候选构建:r?.new_build}}/>
     {r&&data?<><RunFacts run={r} data={data} inspect={event_id=>go({page:'log',event_id})}/>
     <Changes filter={{task_id:r.check_task||r.fix_task}}/>
     <div className="acts"><Discuss goal="e0-self" ids={[r.check_task||r.fix_task]}/></div>
     {data.runs.length>1&&<Section title="其他候选"><List rows={data.runs.filter(v=>v!==r)} filter={v=>stageName(v.stage)}
-      render={v=><Row key={v.id} label={short(v.new_build||v.id)} sub={stamp(v.updated_at)} badge={<Badge state={stageName(v.stage)}/>}
+      render={v=><Row key={v.id} label={candidateName(data,v)} sub={stamp(v.updated_at)} badge={<Badge state={stageName(v.stage)}/>}
         onClick={()=>go({...l,build:v.id})}/>}/></Section>}</>:<p className="hint">{l.build?'当前记录中未找到这次候选。':'暂无候选构建记录。'}</p>}
     {d&&<Past data={d}/>}
     <GoalScope page="versions"/>

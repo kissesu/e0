@@ -151,7 +151,7 @@ function compile(git) {
   symlinkSync(join(project, 'src'), join(stage, 'src'))
   symlinkSync(join(project, 'index.html'), join(stage, 'index.html'))
   tool(process.execPath, [join(project, 'scripts/build.mjs')], {cwd:stage, stdio:'inherit'})
-  for (const file of ['index.html','main.cjs','preload.cjs','monitor-preload.cjs','discussion-preload.cjs','research-preload.cjs','renderer.js','renderer.css','ice-lake.jpg']) {
+  for (const file of ['index.html','main.cjs','preload.cjs','monitor-preload.cjs','research-preload.cjs','renderer.js','renderer.css','ice-lake.jpg']) {
     if (!lstatSync(join(stage, 'dist', file)).isFile()) throw new Error('缺少桌面资源 ' + file)
   }
   // Rust 的错误位置会内嵌源文件名，打包时移除本机用户目录前缀。

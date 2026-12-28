@@ -1,0 +1,30 @@
+:root{--bg-color:#e7eff8;--bg-image:url("ice-lake.jpg");--bg-blur:30px;--panel-color:#fff;--panel-alpha:.82;--panel-blur:26px}
+#backdrop{position:fixed;inset:0;background:var(--bg-color) var(--bg-image) center/cover no-repeat;filter:blur(var(--bg-blur));transform:scale(1.06);pointer-events:none}
+:root:not([data-picture=lake]) .glass{background:none}
+body.mon #frame{background:none}
+.surface,#card.surface,#talk,#talk.open,#drawer.surface,.research :is(.rpanel,.rcard,.card,dialog.modal),#peek,#mfoot {
+  background:rgb(from var(--panel-color) r g b / var(--panel-alpha));
+  backdrop-filter:blur(var(--panel-blur)) saturate(135%)
+}
+/* 放大后，画布移到顶栏下方，避免节点文字叠到当前范围和搜索框上。 */
+body:has(#stage .fr.expanded) :is(#brand,#cmd,#tr .pill){backdrop-filter:blur(var(--panel-blur))}
+body:has(#stage .fr.expanded) #brand{border-radius:12px}
+.look{margin:4px 0 8px;padding:14px 14px 10px;border-radius:16px;background:#ffffff66;box-shadow:inset 0 0 0 1px #fff9}
+.look :is(.look-picture,.look-panel,.look-slider){display:flex;align-items:center;gap:8px;min-height:32px;font-size:13px}
+.look-picture>div:nth-child(2){flex:1;min-width:0}
+.look-picture b{font-size:14px}
+.look-picture .lk{padding:0;font-size:12px;margin:3px 7px 0 0}
+.look-picture label{display:grid;justify-items:center;gap:4px;font-size:12px;color:var(--mute)}
+.look-preview{width:68px;height:50px;border-radius:10px;background:var(--bg-color) var(--bg-image) center/cover;box-shadow:inset 0 0 0 1px #1b3a701a}
+.look>small{font-size:11px;display:block;margin:6px 0}
+.look-panel{padding:9px 0 5px;border-top:1px solid var(--line);margin-top:6px}
+.look-panel span{margin-right:auto}
+.look-panel button,.look input[type=color]{width:23px;height:23px;cursor:pointer;border-radius:50%;box-shadow:0 0 0 1px #51638030;display:grid;place-items:center;color:var(--acc);padding:0}
+.look-panel button[aria-pressed=true]{box-shadow:0 0 0 1.5px var(--acc)}
+.look input[type=color]{border-radius:7px;display:inline-block}
+.look input[type=color]::-webkit-color-swatch-wrapper{padding:0}
+.look input[type=color]::-webkit-color-swatch{border:2px solid white;border-radius:7px}
+.look input[type=range]{accent-color:var(--acc);flex:1;min-width:30px;cursor:pointer}
+.look-slider span{width:82px}
+.look output{width:42px;text-align:right;font-variant-numeric:tabular-nums;color:var(--mute)}
+@media(max-width:980px){.look{padding:10px}.look .look-panel{gap:5px;flex-wrap:wrap}.look-preview{width:44px}}

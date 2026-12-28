@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+pub(crate) mod activity;
 mod collaboration;
 
 const PAGE: usize = 60;
@@ -35,7 +36,7 @@ fn goals(db: &Connection) -> Result<Vec<Value>> {
                    count(*) FILTER (WHERE progress='复核中' AND state='running') AS reviewing
             FROM tasks WHERE goal_id<>'' GROUP BY goal_id
         )
-        SELECT p.id,p.name,p.coordinator,p.rev,p.goal,p.goal_rev,p.grant_json,p.origin_id,m.text AS origin,m.at AS origin_at,
+        SELECT p.id,p.name,p.coordinator,p.rev,p.goal,p.goal_rev,p.grant_json,p.origin_id,m.text AS origin,m.at AS origin_at,m.goal_id AS origin_conversation_id,
                (SELECT group_concat(name,'、' ORDER BY position) FROM media b
                  WHERE b.message_id=m.id) AS origin_media,
                nullif(p.intent,'') AS intent,p.created_at,
@@ -197,7 +198,7 @@ const COMPLETED_RECEIPT: &str = "e.kind='receipt' AND json_extract(e.data,'$.sta
     AND json_extract(e.data,'$.item.type') IN ('commandExecution','fileChange','mcpToolCall',
        'webSearch','dynamicToolCall','tool_result')";
 
-fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
+fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool, Option<u64>)> {
     let goal = field(input, "goal_id");
     let needle = field(input, "query").trim();
     let global = !needle.is_empty() && input["goal_id"].is_null();
@@ -233,8 +234,15 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
              AND instr(lower(e.id),lower(?3))>0 AND {COMPLETED_RECEIPT})))"
         )
     };
+    // 仅在搜索第一页统计匹配总数。普通对话和后续翻页仍从索引读取一页。
+    let count = !needle.is_empty() && input["before"].is_null();
+    let total = if count {
+        "count(*) OVER () AS matched,"
+    } else {
+        ""
+    };
     let sql = format!(
-        "SELECT m.id,m.seq,m.goal_id,m.role AS author,m.text,m.at AS created_at,
+        "SELECT {total} m.id,m.seq,m.goal_id,m.role AS author,m.kind,m.text,m.at AS created_at,
                 nullif(m.member_id,'') AS member_id,nullif(m.task_id,'') AS task_id,
                 (SELECT original.id FROM messages original WHERE original.id=m.reply_to
                   AND original.goal_id=m.goal_id AND original.group_id='core') AS reply_to,
@@ -260,6 +268,18 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
          ORDER BY m.seq DESC LIMIT ?4"
     );
     let mut rows = query(db, &sql, params![goal, before, needle, PAGE + 1])?;
+    let matched = count.then(|| {
+        rows.first()
+            .and_then(|row| row["matched"].as_u64())
+            .unwrap_or(0)
+    });
+    if count {
+        for row in &mut rows {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("matched");
+            }
+        }
+    }
     let more = rows.len() > PAGE;
     // 不同对话共用消息序号。页间缺口要依据同一对话的真实上一条判断。
     if more {
@@ -335,7 +355,7 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool)> {
                 .push(receipt["id"].clone());
         }
     }
-    Ok((rows, more))
+    Ok((rows, more, matched))
 }
 
 fn evidence_text(value: &Value) -> String {
@@ -501,7 +521,61 @@ pub(crate) fn artifact_trace(db: &Connection, task: &str, artifact: &str) -> Res
     Ok(rows)
 }
 
+// 沿用核心群的可见性约束。先筛选与排序轻量行号，再取一页完整的结构化交接。
+fn handoffs(db: &Connection, input: &Value) -> Result<Value> {
+    let before = input["before"].as_i64();
+    let mut page=query(db,
+        "WITH visible AS (
+          SELECT h.rowid pos,h.created_at FROM handoffs h JOIN tasks t ON t.id=h.task_id
+          JOIN members s ON s.id=h.sender AND s.group_id='core'
+          JOIN members r ON r.id=h.recipient AND r.group_id='core'
+          WHERE t.group_id='core' AND t.origin NOT IN ('group','board')
+            AND (?1 IS NULL OR h.goal_id=?1) AND (?2 IS NULL OR h.sender=?2 OR h.recipient=?2)
+            AND (?3='' OR instr(lower(h.text),lower(?3))>0)
+        )
+        SELECT h.id,h.task_id,h.goal_id,h.sender,h.recipient,h.text,h.created_at,v.pos,
+               (SELECT count(*) FROM visible) total
+        FROM visible v JOIN handoffs h ON h.rowid=v.pos
+        WHERE ?4 IS NULL OR (v.created_at,v.pos)<(SELECT created_at,rowid FROM handoffs WHERE rowid=?4)
+        ORDER BY v.created_at DESC,v.pos DESC LIMIT ?5",
+        params![input["goal_id"].as_str(),input["member_id"].as_str(),field(input,"query").trim(),before,PAGE+1])?;
+    let total = page
+        .first()
+        .and_then(|v| v["total"].as_i64())
+        .unwrap_or_default();
+    let next = if page.len() > PAGE {
+        page.pop();
+        page.last().and_then(|v| v["pos"].as_i64())
+    } else {
+        None
+    };
+    for row in &mut page {
+        if let Some(obj) = row.as_object_mut() {
+            obj.remove("pos");
+            obj.remove("total");
+        }
+    }
+    let mut result = json!({"rows":page,"total":total});
+    if let Some(n) = next {
+        result["before"] = json!(n);
+    }
+    Ok(result)
+}
+
 pub fn read(db: &Connection, input: &Value) -> Result<Value> {
+    if input["kind"] == "changes" {
+        let mut result = collaboration::changes(db, input)?;
+        scrub(&mut result);
+        return Ok(result);
+    }
+    if input["kind"] == "handoffs" {
+        let mut result = handoffs(db, input)?;
+        scrub(&mut result);
+        return Ok(result);
+    }
+    if input["kind"] == "activity" {
+        return activity::page(db, input);
+    }
     if input["kind"] == "attempts" {
         return collaboration::attempts(
             db,
@@ -530,7 +604,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
          FROM settings WHERE id=1",
         [],
     )?;
-    let (messages, more) = messages(db, input)?;
+    let (messages, more, message_count) = messages(db, input)?;
     let mut revisions = query(
         db,
         "SELECT r.seq,r.goal_id,r.kind,r.rev,r.text,r.created_at,m.id AS message_id,
@@ -567,20 +641,14 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
             .context("这份成果不在当前对话中")?;
         row["trace"] = json!(artifact_trace(db, field(row, "task_id"), artifact)?);
     }
-    let handoffs=query(db,
-        "SELECT h.id,h.task_id,h.goal_id,h.sender,h.recipient,substr(h.text,1,300) AS text,h.created_at
-         FROM handoffs h JOIN tasks t ON t.id=h.task_id
-         JOIN members s ON s.id=h.sender AND s.group_id='core'
-         JOIN members r ON r.id=h.recipient AND r.group_id='core'
-         WHERE t.group_id='core' AND t.origin NOT IN ('group','board')
-         ORDER BY h.created_at DESC,h.rowid DESC LIMIT 60",[])?;
+    let handoffs = handoffs(db, &Value::Null)?;
     let mut view = json!({
       "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
-      "messages":messages,"has_more":more,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration::read(db,goal)?,"members":members(db)?,
+      "messages":messages,"has_more":more,"message_count":message_count,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration::read(db,goal)?,"members":members(db)?,
       "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
-      "revisions":revisions,"handoffs":handoffs,"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
+      "revisions":revisions,"handoffs":handoffs["rows"],"handoff_count":handoffs["total"],"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });
     scrub(&mut view);
     Ok(view)

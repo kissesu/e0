@@ -1,134 +1,171 @@
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { vars } from './kit'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import type { MemberActivity } from '../api'
+import { memberSuffix } from './common'
+import { Icon, type IconName } from './icons'
+import { Tile, vars } from './kit'
+import { useMesh, type Delivery, type Link } from './mesh'
+export type { Delivery, Link } from './mesh'
 
-export type Rect={x:number;y:number;w:number;h:number}
 interface Target {
   id:string; c:string; cls?:string; name:string; hint?:string; content:ReactNode; pick:()=>void
 }
-export type Frame=Target & Rect & {zoom:()=>void;right?:boolean}
-export type NodeCard=Target & {x:number;y:number;w?:number;center?:boolean;button?:boolean;zoom?:()=>void}
-export type Link={
-  a:string;b:string;id?:string;kind?:'h'|'v'|'bend';pa?:number;pb?:number;dash?:boolean;width?:number
-  count?:number;active?:boolean;name:string;hint?:string;pick:()=>void
+export type NodeCard=Target & {button?:boolean;zoom?:()=>void}
+export type Frame=Target & {
+  zoom:()=>void;cards:NodeCard[];columns:number;released?:number;showGroups?:()=>void;source?:()=>void
 }
-export type Delivery={seq:number;source:string;target:string}
 interface Layout {
-  deliveries?:Delivery[]
-  w:number; h:number; view:Rect; frames:Frame[]; nodes:NodeCard[]; links:Link[]
-  zoom?:string;selected?:string;related:Set<string>;clear:()=>void;far?:()=>void
-}
-// 相邻卡片沿设计曲线相连。隔着其他群时，在两列之间找不经过卡片的通道。
-function curve(a:Rect,b:Rect,e:Link,boxes:Record<string,Rect>) {
-  const toRight=b.x>a.x
-  let x=a.x+a.w*(e.pa??.5),y=a.y+a.h,u=b.x+b.w*(e.pb??.5),v=b.y
-  let d=''
-  if(e.kind==='h'){
-    x=toRight?a.x+a.w:a.x;y=a.y+a.h*(e.pa??.5);u=toRight?b.x:b.x+b.w;v=b.y+b.h*(e.pb??.5)
-    const k=Math.max(30,Math.abs(u-x)*.5)*(toRight?1:-1)
-    d=`M${x} ${y}C${x+k} ${y} ${u-k} ${v} ${u} ${v}`
-  }else if(e.kind==='bend'){
-    x=a.x+a.w*(e.pa??(toRight?.72:.28));u=toRight?b.x:b.x+b.w;v=b.y+b.h*(e.pb??.5)
-    const q=toRight?u-30:u+30
-    d=`M${x} ${y}C${x} ${v} ${x} ${v} ${q} ${v}L${u} ${v}`
-  }else{
-    const k=Math.max(36,(v-y)*.55)
-    d=`M${x} ${y}C${x} ${y+k} ${u} ${v-k} ${u} ${v}`
-  }
-  const midX=(x+u)/2,midY=(y+v)/2
-  if(e.kind==='v'&&v-y>60){
-    const around=Object.values(boxes).filter(r=>r!==a&&r!==b&&r.y+r.h>y&&r.y<v)
-    const k=(v-y)*.55
-    const blocked=around.some(r=>{
-      if(Math.min(u,x)>r.x+r.w+7||Math.max(u,x)<r.x-7)return false
-      for(let i=1;i<40;i++){
-        const t=i/40,q=1-t,s=t*t*(1+2*q)
-        const cx=x+(u-x)*s,cy=y+(v-y)*s+3*q*t*k*(q-t)
-        if(cx>=r.x-7&&cx<=r.x+r.w+7&&cy>=r.y-7&&cy<=r.y+r.h+7)return true
-      }
-      return false
-    })
-    if(blocked){
-      const lanes=[x,u,midX,...around.flatMap(r=>[r.x-14,r.x+r.w+14])].sort((p,q)=>Math.abs(p-midX)-Math.abs(q-midX))
-      const clear=(p:number,q:number,h:number)=>!around.some(r=>h>=r.y-4&&h<=r.y+r.h+4&&Math.min(p,q)<r.x+r.w+4&&Math.max(p,q)>r.x-4)
-      for(const col of lanes){
-        if(around.some(r=>col>r.x-8&&col<r.x+r.w+8&&r.y+r.h>y+14&&r.y<v-14))continue
-        if(!clear(x,col,y+12)||!clear(col,u,v-12))continue
-        const dx=Math.sign(col-x)*Math.min(10,Math.abs(x-col)/2),du=Math.sign(col-u)*Math.min(10,Math.abs(u-col)/2)
-        d=`M${x} ${y} Q${x} ${y+12} ${x+dx} ${y+12} H${col-dx} Q${col} ${y+12} ${col} ${y+24} V${v-24} Q${col} ${v-12} ${col-du} ${v-12} H${u+du} Q${u} ${v-12} ${u} ${v}`
-        return {x,y,u,v,d,midX:col,midY}
-      }
-    }
-  }
-  return {x,y,u,v,d,midX,midY}
+  frames:Frame[]; nodes:NodeCard[]; links:Link[]; deliveries?:Delivery[]; period?:string; cursor?:number
+  zoom?:string; selected?:string; related:Set<string>; clear:()=>void; far?:()=>void; establish?:()=>void
 }
 
-export function Scene({w,h,frames,nodes,links,zoom,view,selected,related,clear,far,deliveries=[]}:Layout) {
-  const stage=useRef<HTMLElement>(null), world=useRef<HTMLDivElement>(null)
-  const [boxes,setBoxes]=useState<Record<string,Rect>>({})
-  const [hover,show]=useState<{x:number;y:number;name:string;hint?:string}>()
+export function NodeHeader({icon,c,solid,title,sub,badge,hint,mono}:{
+  icon:IconName;c?:string;solid?:boolean;title:string;sub:string;badge:ReactNode;hint?:string;mono?:boolean
+}) {
+  return <div className="nh" title={hint}><Tile icon={icon} c={c} solid={solid} size="lg"/>
+    <div className="tt"><div className="tl"><b title={title}>{title}</b>{badge}</div>
+      <small className={mono?'mono':''} title={sub}>{sub}</small></div></div>
+}
+
+export function memberTone(now:MemberActivity[]|undefined,id:string,status:string){
+  const state=now?.find(m=>m.member_id===id)?.state
+  if(state)return state==='working'?'on':'wt'
+  if(now)return ''
+  return status==='工作中'?'on':/等待|暂停|未知/.test(status)?'wt':''
+}
+function activityText(m:MemberActivity,time:number){
+  const seconds=Math.max(0,Math.floor((time-m.since)/1000))
+  const elapsed=seconds<60?seconds+' 秒':Math.floor(seconds/60)+' 分'
+  return memberSuffix(m.group_id,m.member_id)+' '+m.action+' · '+elapsed
+}
+export function LiveLine({rows}:{rows?:MemberActivity[]}) {
+  const [stamp,tick]=useState(Date.now)
+  const [index,select]=useState(0)
+  const previous=useRef(rows)
+  const hold=useRef(false)
+  const count=rows?.length??0
+  useLayoutEffect(()=>{
+    const before=previous.current
+    previous.current=rows
+    const changed=rows?.findIndex(m=>!before?.some(v=>m.member_id===v.member_id&&v.since===m.since&&v.action===m.action))
+    if(changed!=null&&changed>=0){select(changed);tick(Date.now())}
+  },[rows])
+  useEffect(()=>{
+    if(!count)return
+    let n=0
+    const timer=window.setInterval(()=>{
+      tick(Date.now())
+      if(count>1&&!hold.current&&++n%4===0)select(i=>(i+1)%count)
+    },1000)
+    return ()=>clearInterval(timer)
+  },[count])
+  if(!rows?.length)return null
+  const m=rows[index%count]
+  return <div className={'now-line '+m.state} data-label="此刻" data-hint={activityText(m,stamp)}
+    onMouseEnter={()=>{hold.current=true}} onMouseLeave={()=>{hold.current=false}}>{activityText(m,stamp)}</div>
+}
+
+// 适配用未被浮层占用的矩形。世界坐标和画布本身不裁切，拖动可到达窗口四角。
+export function available(stage:HTMLElement){
+  const width=stage.clientWidth,height=stage.clientHeight
+  const card=document.getElementById('card')?.getBoundingClientRect()
+  const talk=document.getElementById('talk')?.getBoundingClientRect()
+  const foot=document.getElementById('mfoot')?.getBoundingClientRect()
+  const status=document.querySelector('#state.show')?.getBoundingClientRect()
+  const top=Math.max(60,(status?.bottom??0)+12)
+  const left=width<980?14:30
+  const right=(card?.width?card.left:width)-18
+  let bottom=Math.min(height-18,(foot?.top??height)-12)
+  if(talk&&talk.height){
+    if(talk.top-top<bottom-top&&talk.right+18<right&&talk.top-top<(bottom-top)*(right-talk.right-18)/(right-left))
+      return {x:talk.right+18,y:top,w:right-talk.right-18,h:Math.max(1,bottom-top)}
+    bottom=Math.min(bottom,talk.top-16)
+  }
+  return {x:left,y:top,w:Math.max(1,right-left),h:Math.max(1,bottom-top)}
+}
+
+// 首帧和真实画布共用全景的缩放及居中计算。人工平移只影响当前视图。
+export function fittedViewport(el:HTMLElement,field:HTMLElement,frame?:HTMLElement){
+  const bounds=frame?{x:frame.offsetLeft-20,y:frame.offsetTop-42,w:frame.offsetWidth+40,h:frame.offsetHeight+62}
+    :{x:0,y:0,w:field.offsetWidth,h:field.offsetHeight}
+  const free=available(el)
+  const k=Math.min(free.w/bounds.w,free.h/bounds.h,frame?1.7:1.25)
+  return {k,x:free.x+free.w/2-(bounds.x+bounds.w/2)*k,y:free.y+free.h/2-(bounds.y+bounds.h/2)*k}
+}
+
+function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElement|null>,zoom:string|undefined,
+  selected:string|undefined,selectedFrame:boolean,far:Layout['far'],hide:()=>void){
   const shifted=useRef(false)
-  const fitted=useRef(false)
-  const center=useRef<(id:string)=>void>(()=>{})
   const toFar=useRef(far)
-  const frame=frames.find(f=>f.id===zoom)
-  const bounds=frame?{x:frame.x-30,y:frame.y-40,w:frame.w+60,h:frame.h+70}:view
-  const key=JSON.stringify(nodes.map(n=>[n.id,n.x,n.y,n.w]))
+  const center=useRef<(id:string)=>void>(()=>{})
   useLayoutEffect(()=>{toFar.current=far})
   useLayoutEffect(()=>{
-    const items=Array.from(world.current!.querySelectorAll<HTMLElement>('.nd'))
-    const measure=()=>{
-      const data:Record<string,Rect>={}
-      for(const el of items){
-        const w=el.offsetWidth
-        data[el.dataset.k!]={x:el.offsetLeft-(el.hasAttribute('data-center')?w/2:0),y:el.offsetTop,w,h:el.offsetHeight}
-      }
-      setBoxes(data)
-    }
-    const observer=new ResizeObserver(measure)
-    items.forEach(el=>observer.observe(el))
-    measure()
-    return ()=>observer.disconnect()
-  },[key])
-  useLayoutEffect(()=>{
     const el=stage.current!,field=world.current!
+    const frame=zoom?[...field.querySelectorAll<HTMLElement>('.fr')].find(f=>f.dataset.k===zoom):undefined
     let k=1,k0=1,x=0,y=0,timer:number|undefined
     let drag:{x:number;y:number;left:number;top:number}|undefined
-    const paint=()=>{field.style.transform=`translate(${x.toFixed(1)}px,${y.toFixed(1)}px) scale(${k.toFixed(4)})`}
-    // 侧栏能选中画布首屏以外的对象。只在对象出界时平移，不打断滚轮缩放。
-    center.current=id=>{
-      const target=Array.from(field.querySelectorAll<HTMLElement>('.fr,.nd')).find(el=>el.dataset.k===id)
-      if(!target)return
-      const w=target.offsetWidth*k,h=target.offsetHeight*k
-      const left=target.offsetLeft*k-(target.hasAttribute('data-center')?w/2:0),top=target.offsetTop*k
-      const sw=el.clientWidth,sh=el.clientHeight
-      let dx=0,dy=0
-      if(left+x<-2||left+x+w>sw+2)dx=(sw-w)/2-left-x
-      if(top+y<-2||top+y+h>sh+2)dy=(sh-h)/2-top-y
-      if(dx||dy){x+=dx;y+=dy;paint()}
+    let manual=false
+    const paint=()=>{
+      field.style.transform='translate('+x.toFixed(2)+'px,'+y.toFixed(2)+'px) scale('+k.toFixed(5)+')'
+      el.dispatchEvent(new Event('scene-move'))
     }
     const fit=()=>{
-      const sw=el.clientWidth,sh=el.clientHeight
-      const whole=Math.min(sw/bounds.w,sh/bounds.h,zoom?1.7:1.25)
-      // 常规窗口（宽 1100 以上）里字不缩到看不清：最小 0.8 倍，放不下的部分可以拖动查看。
-      k0=k=innerWidth>=1100?Math.max(whole,.8):whole
-      x=sw/2-(bounds.x+bounds.w/2)*k
-      y=k>whole&&bounds.h*k>sh?16-bounds.y*k:sh/2-(bounds.y+bounds.h/2)*k
-      if(!fitted.current){
-        field.style.transition='none';paint();void field.offsetWidth;field.style.transition='';fitted.current=true
-      }else paint()
+      const fit=fittedViewport(el,field,frame)
+      k0=k=fit.k
+      x=fit.x
+      y=fit.y
+      manual=false
+      paint()
     }
-    fit()
-    const ro=new ResizeObserver(fit);ro.observe(el)
+    center.current=id=>{
+      if(!manual)return
+      const target=[...field.querySelectorAll<HTMLElement>('.fr,.nd')].find(n=>n.dataset.k===id)
+      if(!target)return
+      const r=target.getBoundingClientRect(),free=available(el)
+      if(r.left<free.x||r.right>free.x+free.w)x+=free.x+(free.w-r.width)/2-r.left
+      if(r.top<free.y||r.bottom>free.y+free.h)y+=free.y+(free.h-r.height)/2-r.top
+      paint()
+    }
+    if(!field.style.transform){
+      field.style.transition='none';fit();void field.offsetWidth;field.style.transition=''
+    }else fit()
+    let talk=document.getElementById('talk'),card=document.getElementById('card'),status=document.getElementById('state')
+    const ro=new ResizeObserver(entries=>{
+      // 打开对话时保留原视角。用户调过窗口后再收起，重新利用刚让出的空间。
+      if(entries.every(e=>e.target===talk)&&talk?.classList.contains('open'))return
+      if(!manual||entries.some(e=>e.target===el))fit()
+    })
+    ro.observe(el);ro.observe(field)
+    if(talk)ro.observe(talk)
+    if(card)ro.observe(card)
+    if(status)ro.observe(status)
+    if(frame)ro.observe(frame)
+    // 切换目标会重建对话和右卡，只重绑被替换的浮层，保留用户平移与缩放。
+    const panels=new MutationObserver(()=>{
+      const rebound=(before:HTMLElement|null,id:string)=>{
+        const current=document.getElementById(id)
+        if(before!==current){
+          if(before)ro.unobserve(before)
+          if(current)ro.observe(current)
+        }
+        return current
+      }
+      talk=rebound(talk,'talk')
+      card=rebound(card,'card')
+      const current=rebound(status,'state')
+      if(status&&!current&&!manual)fit()
+      status=current
+    })
+    if(el.parentElement)panels.observe(el.parentElement,{childList:true})
     const wheel=(e:WheelEvent)=>{
       if(!e.ctrlKey&&!e.metaKey){
-        const cell=(e.target as Element).closest<HTMLElement>('.mrow.one,.fl b,.frame-name,.tl b,.tt small')
-        if(cell&&(Math.abs(e.deltaX)>Math.abs(e.deltaY)?cell.scrollWidth>cell.clientWidth:cell.scrollHeight>cell.clientHeight))return
+        const cell=(e.target as Element).closest<HTMLElement>('.mrow.one')
+        if(cell&&cell.scrollWidth>cell.clientWidth&&Math.abs(e.deltaX)>Math.abs(e.deltaY))return
       }
       e.preventDefault()
-      show(undefined)
+      manual=true;hide()
       field.style.transition='none'
       if(e.ctrlKey||e.metaKey){
-        const before=k,r=el.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top
+        const before=k,mx=e.clientX,my=e.clientY
         k=Math.max(k0*.35,Math.min(2.4,before*Math.exp(-e.deltaY*.01)))
         if(toFar.current&&k<k0*.64){toFar.current();return}
         x=mx-(mx-x)*k/before;y=my-(my-y)*k/before
@@ -137,14 +174,14 @@ export function Scene({w,h,frames,nodes,links,zoom,view,selected,related,clear,f
       clearTimeout(timer);timer=window.setTimeout(()=>{field.style.transition=''},120)
     }
     const down=(e:PointerEvent)=>{
-      if(e.button!==0||(e.target as Element).closest('.nd,.fl,.ehit'))return
+      if(e.button!==0||(e.target as Element).closest('.nd,button,.ehit'))return
       shifted.current=false;drag={x:e.clientX,y:e.clientY,left:x,top:y}
     }
     const move=(e:PointerEvent)=>{
       if(!drag)return
       const dx=e.clientX-drag.x,dy=e.clientY-drag.y
       if(!shifted.current&&Math.hypot(dx,dy)<5)return
-      shifted.current=true;field.style.transition='none';el.style.cursor='grabbing'
+      manual=shifted.current=true;field.style.transition='none';el.style.cursor='grabbing'
       x=drag.left+dx;y=drag.top+dy;paint()
     }
     const up=()=>{
@@ -165,75 +202,99 @@ export function Scene({w,h,frames,nodes,links,zoom,view,selected,related,clear,f
     window.addEventListener('pointerup',up)
     window.addEventListener('pointercancel',up)
     return ()=>{
-      ro.disconnect();clearTimeout(timer);field.style.transition=''
+      panels.disconnect();ro.disconnect();clearTimeout(timer);field.style.transition=''
       window.removeEventListener('keydown',shortcut)
       el.removeEventListener('wheel',wheel);el.removeEventListener('pointerdown',down)
       window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up)
       window.removeEventListener('pointercancel',up)
     }
-  },[bounds.x,bounds.y,bounds.w,bounds.h,zoom])
+  },[zoom])
+  // 建立回执可能比工作区快照先到。新框实际出现时补定位，后续刷新保留手动平移。
+  useLayoutEffect(()=>{if(!zoom&&selected)center.current(selected)},[selected,zoom,selectedFrame])
+  return shifted
+}
+
+export function Scene({frames,nodes,links,zoom,selected,related,clear,far,establish,deliveries,period,cursor}:Layout) {
+  const stage=useRef<HTMLElement>(null), world=useRef<HTMLDivElement>(null)
+  const [hover,show]=useState<{x:number;y:number;name:string;hint?:string}>()
+  const tip=useRef<HTMLDivElement>(null)
   useLayoutEffect(()=>{
-    if(!zoom&&selected)center.current(selected)
-  },[selected,zoom,key,bounds.w,bounds.h])
-  const colors=new Map(nodes.map(n=>[n.id,n.c]))
-  const curves=links.flatMap((e,i)=>{
-    const a=boxes[e.a],b=boxes[e.b]
-    if(!a||!b)return []
-    const rel=selected===e.id&&!!selected||related.has(e.a)&&related.has(e.b)
-    return [{e,i,rel:rel?' rel':'',...curve(a,b,e,boxes)}]
-  })
+    if(!tip.current||!hover)return
+    const {offsetHeight:h,offsetWidth:w}=tip.current
+    tip.current.style.top=Math.min(innerHeight+4,Math.max(h+20,hover.y))+'px'
+    tip.current.style.left=Math.max(w/2+8,Math.min(innerWidth-w/2-8,hover.x))+'px'
+  },[hover])
+  const focus=frames.find(f=>f.id===zoom)
+  const selectedFrame=!!establish&&frames.some(f=>f.id===selected)
+  const shifted=useCamera(stage,world,focus?.id,selected,selectedFrame,far,()=>show(undefined))
+  const prior=useRef(new Set(frames.map(f=>f.id)))
+  useLayoutEffect(()=>{
+    if(establish&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
+      for(const el of world.current!.querySelectorAll<HTMLElement>('.fr')){
+        if(!prior.current.has(el.dataset.k!))el.animate([{opacity:0,transform:'translateY(16px) scale(.96)'},{opacity:1,transform:'none'}],
+          {duration:420,easing:'cubic-bezier(.2,.8,.2,1)'})
+      }
+    }
+    prior.current=new Set(frames.map(f=>f.id))
+  },[frames])
+  const canvas=useMesh(stage,links,deliveries,period,cursor)
   const cls=(f:Target)=>' '+(f.cls||'')+(related.has(f.id)?' rel':'')+(selected===f.id?' sel':'')
-  const svg={width:w,height:h,viewBox:`0 0 ${w} ${h}`}
+  const node=(n:NodeCard)=>{
+    const Element=n.button?'button':'div'
+    return <Element key={n.id} data-k={n.id} data-anchor={n.id} className={'nd'+cls(n)}
+      aria-label={n.name} role={n.button?undefined:'button'} tabIndex={0} onClick={e=>{
+        if(!(e.target as HTMLElement).closest('button:not(.nd)'))n.pick()
+      }} onDoubleClick={n.zoom} onKeyDown={e=>{if(e.target===e.currentTarget&&e.key==='Enter'&&!n.button)n.pick()}}
+      onMouseOver={e=>{
+        const inner=(e.target as HTMLElement).closest<HTMLElement>('[data-hint]')
+        if(!inner&&!n.hint){show(undefined);return}
+        const rect=(inner??e.currentTarget).getBoundingClientRect()
+        show({x:rect.x+rect.width/2,y:rect.y,name:inner?.dataset.label||n.name,hint:inner?.dataset.hint??n.hint})
+      }} onMouseLeave={()=>show(undefined)} style={vars({'--c':n.c})}>{n.content}</Element>
+  }
+  // 框的留白可选择目标，但不拦截下层连线。实体卡片直接接收指针。
+  const background=(e:React.MouseEvent,double=false)=>{
+    if(shifted.current||(e.target as Element).closest('.nd,button,.ehit'))return
+    const hit=[...world.current!.querySelectorAll<HTMLElement>('.fr')].find(el=>{
+      const r=el.getBoundingClientRect()
+      return e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom
+    })
+    const frame=frames.find(f=>f.id===hit?.dataset.k)
+    if(frame)(double?frame.zoom:frame.pick)()
+    else if(!double)clear()
+  }
   return <>
-    <main id="stage" ref={stage} onClick={e=>{
-      if(!shifted.current&&!(e.target as Element).closest('.nd,.fl,.fr,.ehit'))clear()
-    }} onMouseLeave={()=>show(undefined)}>
-      <div id="world" ref={world} style={{width:w,height:h}} className={(related.size?'focus ':'')+(frame?'zoomed':'')}>
-        <div id="frames">{frames.map(f=><div key={f.id} data-k={f.id} className={'fr'+cls(f)}
-          onClick={()=>{if(!shifted.current)f.pick()}} onDoubleClick={f.zoom}
-          style={{left:f.x,top:f.y,width:f.w,height:f.h,...vars({'--c':f.c})}}/>)}</div>
-        <svg id="edges" {...svg}>
-          {curves.map(({e,i,rel,d,x,y,u,v,midX,midY})=><Fragment key={e.id||i}>
-            <defs><linearGradient id={'eg'+i} gradientUnits="userSpaceOnUse" x1={x} y1={y} x2={u} y2={v}>
-              <stop offset="0" stopColor={colors.get(e.a)}/><stop offset="1" stopColor={colors.get(e.b)}/></linearGradient></defs>
-            <path className={'eg'+rel+(e.dash?' dash':'')} d={d}/>
-            <path className="ehit" d={d} onClick={e.pick} role="button" tabIndex={0} aria-label={e.name}
-              onKeyDown={ev=>{if(ev.key==='Enter')e.pick()}}
-              onMouseEnter={ev=>show({x:ev.clientX,y:ev.clientY,name:e.name,hint:e.hint})} onMouseLeave={()=>show(undefined)}/>
-            {e.active&&<path d={d} pathLength="100" className="pz flowing" stroke={`url(#eg${i})`} strokeWidth={2.6}/>}
-            {deliveries.filter(m=>m.source===e.a&&m.target===e.b||m.source===e.b&&m.target===e.a).map(m=>
-              <path key={m.seq} d={d} pathLength="100" className="pz passing" data-from={m.source} data-to={m.target}
-                stroke={colors.get(m.target)} style={{animationDirection:m.source===e.a?'normal':'reverse'}}/>)}
-            {e.count!=null&&<text className={'ecount'+rel} textAnchor="middle" x={midX} y={midY+3.5}>{e.count}</text>}
-          </Fragment>)}
-        </svg>
+    <main id="stage" ref={stage} onClick={e=>background(e)} onDoubleClick={e=>background(e,true)} onMouseLeave={()=>show(undefined)}>
+      <canvas className="mesh" ref={canvas} aria-hidden="true"/>
+      <div id="world" ref={world} className={(related.size?'focus ':'')+(focus?'zoomed':'')}>
         <div id="nodes">
-          {frames.map(f=><button key={f.id} className={'fl'+cls(f)} data-k={f.id}
-            onClick={f.pick} onDoubleClick={f.zoom} title={f.name} style={{left:f.right?f.x+f.w-18:f.x+18,maxWidth:f.w-16,
-              translate:f.right?'-100%':undefined,top:f.y,...vars({'--c':f.c})}}>{f.content}</button>)}
-          {nodes.map(n=>{
-            const Element=n.button?'button':'div'
-            return <Element key={n.id} data-k={n.id} data-center={n.center?'':undefined} className={'nd'+cls(n)}
-              aria-label={n.name} role={n.button?undefined:'button'} tabIndex={0} onClick={e=>{
-                if(!(e.target as HTMLElement).closest('button:not(.nd)'))n.pick()
-              }} onDoubleClick={n.zoom} onKeyDown={e=>{if(e.target===e.currentTarget&&e.key==='Enter'&&!n.button)n.pick()}}
-              onMouseOver={e=>{
-                const node=(e.target as HTMLElement).closest<HTMLElement>('[data-hint]')
-                if(!node&&!n.hint){show(undefined);return}
-                const rect=(node??e.currentTarget).getBoundingClientRect()
-                show({x:rect.x+rect.width/2,y:rect.y,name:node?.dataset.label||n.name,hint:node?.dataset.hint??n.hint})
-              }} onMouseLeave={()=>show(undefined)}
-              style={{left:n.x,top:n.y,width:n.w,translate:n.center?'-50%':undefined,...vars({'--c':n.c})}}>{n.content}
-                {deliveries.filter(m=>m.target===n.id).map(m=><i key={m.seq} aria-hidden="true" className="arrive"/>)}
-              </Element>
-          })}
+          <div className="scene-head">
+            {nodes.filter(n=>!n.cls?.includes('service')).map(node)}
+            <div className="scene-services">{nodes.filter(n=>n.cls?.includes('service')).map(node)}</div>
+          </div>
+          <div className="scene-goals">
+            {frames.map(f=><div key={f.id} data-k={f.id} className={'fr'+cls(f)+(f.id===zoom?' expanded':'')}
+              style={vars({'--cols':f.columns,'--c':f.c})}>
+              <button className={'fl'+cls(f)} data-k={f.id} data-anchor={f.id} onClick={f.pick} onDoubleClick={f.zoom} title={f.name}>
+                {f.content}</button>
+              {f.source&&<button className="source-entry" onClick={f.source}>源码目录</button>}
+              {f.cards.map(node)}
+              {!!f.released&&<button className="release-entry" onClick={f.showGroups}>已释放 {f.released} 个群 ›</button>}
+            </div>)}
+            {establish&&<button className="new-goal" onClick={establish}><span><Icon name="plus" size={17}/>新目标</span></button>}
+          </div>
         </div>
-        <svg id="ports" {...svg}>{curves.map(({i,rel,x,y,u,v})=><Fragment key={i}>
-          <rect className={'port'+rel} x={x-3.5} y={y-3.5} width={7} height={7} rx={2}/>
-          <rect className={'port'+rel} x={u-3.5} y={v-3.5} width={7} height={7} rx={2}/></Fragment>)}</svg>
       </div>
+      {/* 这里只保留透明命中区，让曲线同样可用键盘选中。所有可见路径和动画都由 canvas 绘制。 */}
+      <svg id="edges" width="100%" height="100%">
+        {links.map(e=><path key={e.id} className={'ehit'+(e.count?' ecount':'')} role="button" tabIndex={0} aria-label={e.name}
+          aria-description={e.hint} data-count={e.count}
+          data-from={e.a} data-to={e.b} onClick={e.pick}
+          onKeyDown={ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();e.pick()}}}
+          onMouseEnter={ev=>show({x:ev.clientX,y:ev.clientY,name:e.name,hint:e.hint})} onMouseLeave={()=>show(undefined)}/>)}
+      </svg>
     </main>
-    {hover&&<div id="hov" className="show" style={{left:Math.max(130,hover.x),top:Math.max(75,hover.y)}}>
+    {hover&&<div id="hov" className="show" ref={tip}>
       <b>{hover.name}</b>{hover.hint&&<small>{hover.hint}</small>}</div>}
   </>
 }

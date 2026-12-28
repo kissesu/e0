@@ -1,10 +1,12 @@
+import type {AppearanceReader} from './appearance-api'
 import type { ResearchLink, ResearchNavigate } from './research-api'
+import type { Spend, MemberActivity } from './api'
 
-// 监控窗口只查询记录、追加监控标注和导航。F1 是单独的工作区视图。
+// 观测视图只查询记录、追加监控标注和导航。讨论交给主窗口。
 export type LogType = 'flow' | 'task' | 'group' | 'action'
 export type Category = '组织' | '计划' | '能力' | '纠错' | '成果'
 export interface MonitorNavigate {
-  page?: 'groups' | 'board' | 'abilities' | 'versions'
+  page?: 'network' | 'groups' | 'board' | 'abilities' | 'versions'
   ability_id?: string
   goal_id?: string
   task_id?: string
@@ -76,7 +78,7 @@ export interface NetGroup {
   roles?: string[]
   merged_into?: string
 }
-export interface NetEdge { source: string; target: string; count: number; last_seq?: number }
+export interface NetEdge { blocked_message?:boolean; source: string; target: string; count: number; last_seq?: number; last_target?: string; latest?: string; busy?: boolean; blocked?: boolean }
 export interface BoardStats {goal_id:string;posts:number;pending:number;claimed:number;result:number;verified:number}
 export interface Observed {
   rejections?:{category:'raw_material'|'invalid_format'|'unverified'|'unknown';total:number}[]
@@ -86,6 +88,8 @@ export interface Observed {
   health?:import('./api').Collaboration['health']
 }
 export interface Network {
+  cursor?:number
+  now?: MemberActivity[]
   goals: NetGoal[]
   groups: NetGroup[]
   edges: NetEdge[]
@@ -356,9 +360,7 @@ export interface Versions {
   waits?: number
   comparisons?: Claim[]
 }
-export interface WeekUsage {
-  subscription?: boolean
-  usd: number | null
+export interface WeekUsage extends Spend {
   start: number
   reset: number | null
   sample_at: number | null
@@ -377,9 +379,11 @@ export interface WeekAccount {
   account: string
   daily_subscription?: boolean[]
   minutes_subscription?: boolean[]
+  daily_spend?: (Spend | null)[]
+  minutes_spend?: (Spend | null)[]
   daily_usd: (number | null)[]
   minutes_usd: (number | null)[]
-  earlier: { date: string; tokens: number; usd: number | null; subscription?: boolean }[]
+  earlier: (Spend & { date: string; tokens: number | null })[]
   current: WeekUsage
   history: WeekUsage[]
   daily: (number | null)[]
@@ -392,9 +396,10 @@ export interface MonitorViews {
     rev:number;text:string;created_at:number;member_id:string;message_id:string;withdrawn:number
   }[]}
   overview: Observed
-  resources:{resources:{id:string;title:string;goal_id:string;group_id:string;elapsed:number;waiting:number;actions:number
-    corrections:number;pending:number;answered:number;subscription?:boolean;tokens?:number|null;usd?:number|null}[]}
-  lookup:{found:{id:string;seq:number;at:number;goal_id:string;group_id:string;source:string;target:string;message_id?:string;post_id?:string;text:string}[];has_more:boolean}
+  resources:{resources:(Partial<Spend> & {id:string;title:string;goal_id:string;group_id:string;elapsed:number;waiting:number;actions:number
+    corrections:number;pending:number;answered:number;tokens?:number|null})[]}
+  lookup:{found:{id:string;seq:number;at:number;goal_id:string;group_id:string;source:string;target:string;message_id?:string;post_id?:string;text:string}[]
+    total:number;overlap:number;has_more:boolean}
   meter: import('./api').Meter
   weekly: { as_of: number; accounts: WeekAccount[] }
   network: Network
@@ -439,7 +444,8 @@ export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNa
   include_replies?:boolean
 }
 export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & MonitorViews[K]
-export interface MonitorAPI {
+export interface MonitorAPI extends AppearanceReader {
+  drawer(request:{close:true}|{page:'network'|'board'|'abilities'|'versions'}):Promise<void>
   openResearch(to?: ResearchNavigate): Promise<void>
   context(): Promise<{ profile: import('./renderer/common').Profile; cpu?:number; memory?:number }>
   researchLinks(): Promise<ResearchLink[]>
@@ -450,16 +456,8 @@ export interface MonitorAPI {
   toCore(to: CoreNavigate): Promise<void>
   onNavigate(listener: (to: MonitorNavigate) => void): () => void
 }
-export interface DiscussionDraft { text: string; references: string[] }
-export interface DiscussionAPI {
-  init(): Promise<{ goal_id: string; references: string[]; draft?:string; name?:string; labels?:Record<string,string> }>
-  send(params: DiscussionDraft & { request_id: string }): Promise<{ message_id: string; task_id: string }>
-  continue(params: DiscussionDraft): Promise<void>
-  close(): Promise<void>
-}
 declare global {
   interface Window {
     monitor: MonitorAPI
-    discussion: DiscussionAPI
   }
 }

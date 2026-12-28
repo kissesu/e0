@@ -24,7 +24,9 @@ const copy=(source,target)=>execFileSync('/usr/bin/ditto',['--norsrc','--noextat
 const sign=path=>execFileSync('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',path],{stdio:'pipe'})
 const verify=path=>execFileSync('/usr/bin/codesign',['--verify','--strict','--deep',path],{stdio:'pipe'})
 const marker=join(root,'upgrade.json')
-const env={HOME:sandbox,PATH:dirname(process.execPath)+':/usr/bin:/bin',TMPDIR:sandbox}
+// 包括升级后的守护和失败回退在内，整个进程树都必须与本机客户端隔离。
+const env={HOME:sandbox,PATH:'/usr/bin:/bin',TMPDIR:sandbox}
+const profile='(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))'
 const options={env,cwd:sandbox,encoding:'utf8',stdio:['pipe','pipe','pipe'],timeout:60_000}
 const args=(mode,params=[])=>[mode,...params,'--data',root]
 const cli=(mode,params=[],input='')=>JSON.parse(execFileSync(exe(app),args(mode,params),{...options,input}))
@@ -37,7 +39,7 @@ const phase=()=>existsSync(marker)?JSON.parse(readFileSync(marker,'utf8')).step:
 let guard,db
 const active=new Set()
 function launch(arguments_) {
-  const child=spawn(exe(app),arguments_,{env,cwd:sandbox,stdio:['ignore','pipe','pipe']})
+  const child=spawn('/usr/bin/sandbox-exec',['-p',profile,exe(app),...arguments_],{env,cwd:sandbox,stdio:['ignore','pipe','pipe']})
   active.add(child)
   let output='',error=''
   child.stdout.on('data',s=>output+=s)
@@ -264,8 +266,19 @@ try {
     sign(app)
     verify(app)
     const fixtures=resolve(import.meta.dirname,'../../e0d/tests/fixtures')
-    env.E0_CODEX_BIN=join(fixtures,'codex.cjs')
-    env.E0_CLAUDE_BRIDGE=join(fixtures,'claude.cjs')
+    // 接入离线替身的调试程序会重设 PATH，直接指定同包的 Node 运行时。
+    const program=execFileSync('/usr/bin/plutil',['-extract','CFBundleExecutable','raw','-o','-',join(app,'Contents/Info.plist')],{encoding:'utf8'}).trim()
+    assert(['e0','e0 Next'].includes(program))
+    const electron=join(app,'Contents/MacOS',program)
+    function offline(name) {
+      const script=join(sandbox,name+'.sh')
+      const source=join(fixtures,name+'.cjs')
+      assert(!source.includes("'"))
+      writeFileSync(script,"#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec '"+electron+"' '"+source+"' \"$@\"\n",{mode:0o700})
+      return script
+    }
+    env.E0_CODEX_BIN=offline('codex')
+    env.E0_CLAUDE_BRIDGE=offline('claude')
     env.E0_FIXTURE_MODULE=join(sandbox,'hold.cjs')
     env.E0_FIXTURE_LOG=join(sandbox,'calls.jsonl')
     env.CODEX_HOME=join(sandbox,'account')
@@ -320,7 +333,7 @@ try {
   db?.close()
   writeFileSync(join(sandbox,'continue'),'继续')
   if (existsSync(marker)) {
-    try {cli('recover-upgrade')} catch {}
+    try {await success(launch(args('recover-upgrade')))} catch {}
   }
   if(existsSync(join(root,'instance.json'))) {
     const identity=JSON.parse(readFileSync(join(root,'instance.json'),'utf8'))

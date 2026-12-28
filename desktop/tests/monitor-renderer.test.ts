@@ -49,7 +49,7 @@ const posts: BoardPost[] = [thread, { ...thread, id:'post-2', status:'已接手'
   { ...thread, id:'post-3', status:'有结果', text:'结果待核对' },
   { ...thread, id:'post-4', status:'已验证', text:'已核对原始证据' },
   { ...thread, id:'post-5', kind:'发现', text:'发现消息边界', status:undefined, audience:[] }]
-async function start(t: TestContext, multi = false) {
+async function start(t: TestContext, multi = false, improvement?:import('../src/api').Improvement) {
   const page = await open(t)
   const calls: MonitorQuery[] = []
   const business = { online: false, checks: 0 }
@@ -59,6 +59,7 @@ async function start(t: TestContext, multi = false) {
   const accounts: import('../src/monitor-api').WeekAccount[] = []
   const resources:import('../src/monitor-api').MonitorViews['resources']['resources']=[]
   const abilities: Ability[] = []
+  const artifacts:import('../src/api').Artifact[]=[]
   const versions: Versions = { versions:[], calls:[], usage:[], gains:[], deliveries:[] }
   const head: MonitorHead = { dataset: 'isolated', cursor: 180, synced_at: Date.now(), backlog: 0, note_cursor: 0, gaps: [] }
   const network: Network = {
@@ -103,16 +104,37 @@ async function start(t: TestContext, multi = false) {
       return business.online
     }
     calls.push(q)
+    if(q.query==='分路核对'){
+      if(q.kind==='tasks'){
+        const items=(q.before?[1]:[7,6,5,4,3,2]).map(n=>({...task,id:'split-'+n,title:'分路核对任务 '+n}))
+        return {...head,tasks:items,total:7,has_more:!q.before,next:2}
+      }
+      if(q.kind==='lookup'){
+        const found=(q.before?[5,2,1]:[12,11,8,7,6]).map(seq=>({id:'split-event-'+seq,seq,at,
+          goal_id:goal,group_id:'core',source:'core',target:other,text:'分路核对消息 '+seq}))
+        return {...head,found,total:8,overlap:4,has_more:!q.before}
+      }
+      if(q.kind==='events'){
+        const rows=(q.before?[5,4,3]:[12,11,10,9,8]).map(seq=>({...events[0],id:'split-event-'+seq,
+          seq,goal_id:goal,title:'分路核对日志 '+seq,summary:''}))
+        return {...head,events:rows,total:8,has_more:!q.before}
+      }
+    }
     switch (q.kind) {
-      case 'overview':return {...head,stats:{provider:'codex',model:'',effort:'low',session_count:1,today:0,rejected:0,opened:0}}
-      case 'meter':return {...head,minutes:[],hours,limits:[],lifetime:.7,as_of:head.synced_at}
-      case 'outputs':return {...head,artifacts:[],outputs:[]}
+      case 'overview':return {...head,improvement,stats:{provider:'codex',model:'',effort:'low',session_count:1,today:0,rejected:0,opened:0}}
+      case 'meter':return {...head,minutes:[],hours,limits:[],as_of:head.synced_at,
+        lifetime:hours.length&&hours.every(r=>r.usd!=null)?hours.reduce((s,r)=>s+r.usd!,0):null}
+      case 'outputs':return {...head,artifacts,outputs:[]}
       case 'mission':return {...head,revisions:[],current:{goal:'原目标',goal_rev:1,coordinator:'co-1',created_at:at},groups:network.groups.filter(g=>g.goal_id===q.goal_id)}
       case 'lookup':{
-        if(q.query!=='查找旧帖')return {...head,found:[]}
+        if(q.query==='同名原帖')return {...head,total:2,overlap:0,found:[
+          {id:'poster',seq:12,post_id:'post-0',goal_id:goal,at,group_id:'core',text:'同名原帖'},
+          {id:'notice',seq:11,message_id:'msg-1',source:'core',target:other,goal_id:goal,at,group_id:'core',text:'同名原帖'},
+        ]}
+        if(q.query!=='查找旧帖')return {...head,found:[],total:0,overlap:0}
         const n=q.before??227
         const length=Math.min(q.limit??45,n-1)
-        return {...head,found:Array.from({length},(_,i)=>({id:'item-'+(n-1-i),seq:n-1-i,post_id:'p-'+i,
+        return {...head,total:226,overlap:0,found:Array.from({length},(_,i)=>({id:'item-'+(n-1-i),seq:n-1-i,post_id:'p-'+i,
           goal_id:goal,at,group_id:'core',text:'旧帖第 '+(n-1-i)+' 项'})),has_more:n-length>1}
       }
       case 'resources':return {...head,resources}
@@ -179,7 +201,7 @@ async function start(t: TestContext, multi = false) {
   const canvas = page.locator('#stage')
   await canvas.waitFor()
   await page.locator('.nd.core').waitFor()
-  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, versions, accounts, business, hours, resources }
+  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, artifacts, versions, accounts, business, hours, resources }
 }
 
 async function jump(page:Page,name:string){
@@ -195,7 +217,7 @@ async function navigate(page:Page,detail:import('../src/monitor-api').MonitorNav
 
 test('单一核心群命中成员和真实通信，近景可平移缩放和复位，远景使用 WebGL2',async t=>{
   const {page,canvas,calls}=await start(t)
-  assert.equal(await page.evaluate(()=>[window.e0,window.discussion].every(x=>!x)),true)
+  assert.equal(await page.evaluate(()=>!window.e0&&!('discussion' in window)),true)
   const core=canvas.locator('.nd.core')
   assert.equal(await core.count(),1)
   const line=canvas.locator('.ehit').filter({hasNot:page.locator('path')}).first()
@@ -343,18 +365,125 @@ test('长标题、长原文和长列表保留选中行，讨论只转交引用�
   assert.match(await selected.innerText(),/运行命令/)
 })
 
+test('观测搜索覆盖成员、实际成果、能力和问题，用编号查找后按原目标打开',async t=>{
+  const issue={id:'ISS-deadbeef0321',code:'timeout',reproduce:'重新计算指标',priority:2,frequency:3,state:'open',
+    first_signal:'sig-1',last_signal:'sig-1',created_at:at,updated_at:at}
+  const {page,network,artifacts,abilities,calls}=await start(t,true,{problems:[issue],runs:[],signals:[],checks:[]})
+  network.goals.push({...network.goals[0],id:'e0-self',name:'改进 e0'})
+  network.groups.push({id:'problems',name:'问题收集群',kind:'service',goal_id:'',member_count:0,task_count:0,status:'协作中'})
+  const file={id:'ART-aabb112233445566',name:'表格原件',goal_id:goal,task_id:task.id,status:'形成候选',created_at:at}
+  artifacts.push(file)
+  abilities.push({id:'skill-check',name:'表格原件',goal_id:'e0-self',status:'有效',events:[]})
+  const search=async(q:string,section:string)=>{
+    await page.locator('#cmd').click()
+    await page.locator('#pq').fill(q)
+    const group=page.locator('#pl [data-section="'+section+'"]')
+    await group.waitFor()
+    return group
+  }
+  const member=other+'-ve-2'
+  const members=await search(member,'成员')
+  await members.getByText('验证者',{exact:true}).waitFor()
+  assert.ok(calls.some(q=>q.kind==='network'&&q.roster))
+  assert.equal(await members.locator('.pg-goal').innerText(),'验收组')
+  assert.ok(!(await members.innerText()).includes(member))
+  await members.locator('.pi').click()
+  await page.locator('#card').getByText('身份',{exact:true}).waitFor()
+  assert.ok(calls.some(q=>q.kind==='tasks'&&q.member_id===member))
+  const output=await search('表格原件','交付')
+  await output.getByText('验收组',{exact:true}).waitFor()
+  assert.equal(await output.locator('.pi').count(),2)
+  assert.deepEqual((await output.locator('.pg-goal').allTextContents()).sort(),['改进 e0','验收组'].sort())
+  await page.locator('#pq').fill(file.id)
+  await output.getByText('表格原件',{exact:true}).click()
+  await page.locator('#s-chain').waitFor()
+  assert.ok(calls.some(q=>q.kind==='outputs'&&q.goal_id===goal&&q.artifact_id===file.id))
+  const problems=await search(issue.id,'问题')
+  assert.equal(await problems.locator('.pg-goal').innerText(),'改进 e0')
+  assert.match(await problems.innerText(),/超时/)
+  assert.ok(!(await problems.innerText()).includes(issue.id))
+  await problems.locator('.pi').click()
+  await page.locator('#card').getByText('问题收集群',{exact:true}).first().waitFor()
+})
+
+test('观测搜索在所属分组单独翻任务、日志和群间消息，交集跨页只计一次',async t=>{
+  const {page,calls}=await start(t,true)
+  await page.locator('#cmd').click()
+  await page.locator('#pq').fill('分路核对')
+  const goals=page.locator('#pl [data-section="目标"]')
+  const talk=page.locator('#pl [data-section="对话"]')
+  await goals.getByText('分路核对任务 7',{exact:true}).waitFor()
+  await talk.getByText('分路核对消息 12',{exact:true}).waitFor()
+  assert.equal(await goals.locator('.pg small').innerText(),'7')
+  assert.equal(await talk.locator('.pg small').innerText(),'12')
+  assert.equal(await goals.locator('.pi').count(),5)
+  assert.equal(await talk.locator('.pi').count(),5)
+  await goals.getByText('查看全部 7 条 ›',{exact:true}).click()
+  await goals.locator('.more2').click()
+  await goals.getByText('分路核对任务 1',{exact:true}).waitFor()
+  const next=()=>calls.filter(c=>c.query==='分路核对'&&c.before).map(c=>[c.kind,c.before])
+  assert.deepEqual(next(),[['tasks',2]])
+  await talk.getByText('查看全部 12 条 ›',{exact:true}).click()
+  assert.equal(await talk.locator('.pg-goal').count(),1)
+  await talk.locator('.more2').filter({hasText:'消息'}).click()
+  await talk.getByText('分路核对消息 1',{exact:true}).waitFor()
+  assert.deepEqual(next(),[['tasks',2],['lookup',6]])
+  await talk.locator('.more2').filter({hasText:'变更'}).click()
+  await talk.getByText('分路核对日志 3',{exact:true}).waitFor()
+  assert.deepEqual(next(),[['tasks',2],['lookup',6],['events',8]])
+  assert.equal(await talk.locator('.pg small').innerText(),'12')
+  assert.equal(await talk.locator('.pi').count(),12)
+  assert.equal(await talk.getByText('分路核对日志 5',{exact:true}).count(),0)
+  assert.equal(await talk.locator('.more2').count(),0)
+})
+
+test('同目标同名的原帖与通知合并，展开提示类型，非首页的帖子仍在最近',async t=>{
+  const {page}=await start(t,true)
+  const open=page.locator('#cmd')
+  await open.click()
+  await page.locator('#pq').fill('同名原帖')
+  const group=page.locator('#pl [data-section="对话"]')
+  await group.getByText('同名原帖',{exact:true}).first().waitFor()
+  assert.equal(await group.locator('.pi').count(),1)
+  await group.getByText('×2',{exact:false}).click()
+  assert.equal(await group.locator('.duplicate').count(),2)
+  await group.locator('.duplicate').filter({hasText:'帖子'}).click()
+  await page.locator('#pq').waitFor({state:'hidden'})
+  const board=page.getByRole('dialog',{name:'消息板'})
+  await board.waitFor()
+  await board.getByRole('button',{name:'关闭',exact:true}).click()
+  await board.waitFor({state:'hidden'})
+  await open.click()
+  const last=page.locator('#pl [data-section="最近"]')
+  await last.getByText('同名原帖',{exact:true}).waitFor()
+  await last.getByText('同名原帖',{exact:true}).click()
+  await page.locator('#pq').waitFor({state:'hidden'})
+  await board.waitFor()
+  assert.ok(await page.evaluate(()=>!Object.entries(localStorage).some(([key,s])=>key.startsWith('e0.recent.')&&s.includes('同名原帖'))))
+})
+
 test('搜索用各类对象的游标翻过两百条命中，切换关键字清除旧页',async t=>{
   const {page,calls}=await start(t)
   await page.locator('#cmd').click()
   await page.locator('#pq').fill('查找旧帖')
   await page.getByText('旧帖第 226 项',{exact:true}).waitFor()
-  for(let i=0;i<8;i++)await page.locator('#pl button.more2').click()
+  const first=page.getByText('旧帖第 1 项',{exact:true})
+  const more=page.locator('#pl button.more2').first()
+  for(let i=0;i<24;i++){
+    await first.or(more).first().waitFor()
+    if(await first.isVisible())break
+    await more.click()
+  }
   await page.getByText('旧帖第 1 项',{exact:true}).waitFor()
   assert.deepEqual(calls.filter(c=>c.kind==='lookup').map(c=>c.before??0),[0,182,137,92,47,2])
   assert.equal(await page.locator('#pl button.more2').count(),0)
   await page.locator('#pq').fill('event-15')
   await page.locator('#pl .pi').filter({hasText:'计划 15'}).waitFor()
   assert.equal(await page.locator('#pl .pi').filter({hasText:'旧帖'}).count(),0)
+  await page.locator('#pq').fill('查找旧帖')
+  await page.getByText('旧帖第 226 项',{exact:true}).waitFor()
+  assert.equal(calls.filter(c=>c.kind==='lookup'&&c.query==='查找旧帖').at(-1)?.before,undefined)
+  assert.equal(await page.locator('#pl [data-section="对话"] .pi').count(),5)
 })
 
 test('从搜索定位较早事件，窄窗在任务、日志和网络之间切换', async t => {
@@ -386,44 +515,6 @@ test('从搜索定位较早事件，窄窗在任务、日志和网络之间切�
   assert.ok(await page.locator('.monitor-app').evaluate(n => n.scrollWidth <= n.clientWidth))
 })
 
-test('F1 独立工作视图发送重试复用同号，转到沟通保留未发草稿', async t => {
-  const page = await open(t, { width: 720, height: 386 })
-  const sent: { request_id: string; text: string; references: string[] }[] = []
-  const drafts: { text: string; references: string[] }[] = []
-  await page.exposeFunction('send', (body: typeof sent[number]) => {
-    sent.push(body)
-    if (sent.length === 1) throw new Error('发送失败')
-    return { message_id: 'message', task_id: 'task' }
-  })
-  await page.exposeFunction('transfer', (body: typeof drafts[number]) => { drafts.push(body) })
-  await page.addInitScript({ content: `
-    window.discussion = { init: () => Promise.resolve({ goal_id:'goal',references:['task','receipt'] }),
-      send, continue: transfer, close: async () => document.body.dataset.closed = 'yes' }
-  ` })
-  await page.goto(url)
-  await page.locator('#wpop .rf').nth(1).waitFor()
-  assert.equal(await page.evaluate(() => !window.monitor && !window.e0), true)
-  const rect = (await page.locator('#wpop').boundingBox())!
-  assert.deepEqual([rect.x,rect.width,rect.y+rect.height],[60,600,352])
-  const input = page.getByLabel('讨论内容')
-  await input.fill('核对这条回执')
-  await input.press('Meta+Enter')
-  await page.getByRole('alert').waitFor()
-  assert.equal(await input.inputValue(), '核对这条回执')
-  await button(page,'发送').click()
-  await page.locator('body[data-closed=yes]').waitFor()
-  assert.equal(sent.length, 2)
-  assert.deepEqual(sent[0], sent[1])
-  assert.deepEqual(sent[0].references, ['task','receipt'])
-  await page.reload()
-  await button(page,'移除引用').first().click()
-  await button(page,'移除引用').click()
-  await input.fill('继续复核')
-  await button(page,'在工作区继续').click()
-  assert.deepEqual(drafts, [{ text: '继续复核', references: [] }])
-  assert.equal(sent.length, 2)
-})
-
 async function edge(page:Page) {
   await page.locator('#edges .ehit').and(page.getByRole('button',{name:/记录回放群 ⇄ 核心群|核心群 ⇄ 记录回放群/})).press('Enter')
   await page.locator('#card .lm[title=reply]').waitFor()
@@ -448,7 +539,7 @@ test('多群只画实际通信，保留解散身份，组织时间线与成员�
   assert.deepEqual(await members.evaluateAll(els=>els.map(el=>el.getAttribute('title')!.split(' · ')[1])),['co-2','ve-2','ch-5'].map(s=>other+'-'+s))
   assert.match(await members.last().innerText(),/检查 co-2/)
   assert.ok(await members.evaluateAll(els=>els.every(el=>el.scrollWidth<=el.clientWidth)))
-  await page.locator('#def summary').click()
+  await page.locator('#def summary').filter({hasText:'隔离测试'}).click()
   await page.getByText('/private/tmp/隔离测试',{exact:true}).waitFor()
   await edge(page)
   await page.locator('.links button').filter({hasText:/原消息|回复的帖子/}).click()
@@ -583,7 +674,7 @@ test('查看已释放的群时，空消息板旁边的群卡与汇总行互不�
   assert(card&&more&&card.y+card.height<=more.y,'已释放群与汇总行重叠')
 })
 
-test('放大目标后选中的通信绕开中间群卡，图形上下文丢失仍能读消息', async t => {
+test('放大目标后选中的通信保留端点并位于中间群卡下面，图形上下文丢失仍能读消息', async t => {
   const { page, head, network, update } = await start(t,true)
   for (let i=2; i<=6; i++) {
     network.groups.push({ ...network.groups[1], name:'工作群 ' + i, id:'stage-' + i })
@@ -604,7 +695,17 @@ test('放大目标后选中的通信绕开中间群卡，图形上下文丢失�
       return world.x>obstacle.left&&world.x<obstacle.right&&world.y>obstacle.top&&world.y<obstacle.bottom
     })
   })
-  assert.equal(await check(),false)
+  const underCard=await check()
+  const layers=await page.evaluate(()=>{
+    const mesh=document.querySelector('canvas.mesh')!
+    const node=document.querySelector('.nd[data-k="stage-4"]')!
+    const rect=node.getBoundingClientRect()
+    return [getComputedStyle(mesh).zIndex,getComputedStyle(mesh).pointerEvents,
+      node.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))]
+  })
+  assert.deepEqual(layers,['0','none',true],'连线不得拦截群卡，穿过群卡为'+underCard)
+  assert.deepEqual(await page.locator('#edges .ehit').and(page.getByRole('button',{name:/记录回放群 ⇄ 工作群 6/}))
+    .evaluate(n=>['data-from','data-to'].map(k=>n.getAttribute(k))),[other,'stage-6'])
   assert.equal(await page.locator('#edges .ecount').count(),7)
   await edge(page)
   await page.locator('#stage').dispatchEvent('wheel',{deltaY:100,metaKey:true,clientX:372,clientY:305})
@@ -754,6 +855,34 @@ test('能力禁用和恢复均可追查，只在有选择记录时标明自主�
   await page.locator('pre.raw').filter({hasText:'event-149'}).waitFor()
 })
 
+test('问题归类与版本概览只在详情中显示技术编号',async t=>{
+  const issue='ISS-0123456789abcdef',id='FIX-1234567890abcdef',receipt='EV-1111111111111111'
+  const {page,network,versions}=await start(t,false,{
+    problems:[{id:issue,code:'ui',reproduce:'**标题栏间距**',priority:1,frequency:4,state:'opened',
+      first_signal:'s',last_signal:'s',created_at:at,updated_at:at}],
+    signals:[{id:'s',code:'ui',receipt,metric:3,reproduce:'**标题栏间距**',created_at:at}],
+    runs:[{id,issue,stage:'ready',fix_group:'',fix_task:task.id,check_group:'',check_task:'',proposal:'',
+      initial_commit:'',commit_id:'',reason:'',baseline:{},comparison:{},created_at:at,updated_at:at,new_build:'d'.repeat(64)}],
+    checks:[],
+  })
+  network.groups.push({id:'problems',name:'问题收集群',kind:'service',goal_id:'',member_count:0,task_count:0,status:'协作中'})
+  Object.assign(versions,results())
+  await navigate(page,{page:'groups',group_id:'problems'})
+  const card=page.locator('#card .in')
+  const problem=card.locator('button.row').filter({hasText:'标题栏间距'}).first()
+  await problem.waitFor()
+  assert.doesNotMatch(await card.innerText(),/ISS-|EV-111|\*\*/)
+  const detail=card.locator('details').filter({hasText:issue}).first()
+  await detail.locator('summary').click()
+  assert.ok((await detail.innerText()).includes(issue))
+  await problem.click()
+  await card.locator('.rerun').first().waitFor()
+  assert.match(await card.locator('.idf').first().innerText(),/标题栏间距/)
+  assert.doesNotMatch(await card.innerText(),/ISS-|FIX-123|c{8}|d{8}/)
+  await card.locator('details').filter({hasText:id}).first().locator('summary').click()
+  assert.ok((await card.innerText()).includes(issue))
+})
+
 test('版本表保留失败候选与旧版，完成但未归因的任务和缺失 Token 均显示未知', async t => {
   const { page, versions, abilities, calls, core } = await start(t)
   Object.assign(versions,results())
@@ -764,9 +893,11 @@ test('版本表保留失败候选与旧版，完成但未归因的任务和缺�
   assert.equal(await page.locator('.rerun').count(),4)
   const current=page.locator('.rerun[data-current=true]')
   assert.equal(await current.count(),1)
-  assert.equal(await page.locator('.rerun').last().locator('summary b').getAttribute('title'),release)
-  assert.equal(await current.locator('summary b').getAttribute('title'),release)
+  assert.equal(await page.locator('.rerun').last().locator('summary b').innerText(),'首次采用')
+  assert.equal(await current.locator('summary b').innerText(),'接入核对工具')
+  assert.doesNotMatch(await page.locator('#card .in').innerText(),/c{8}/)
   await current.locator('summary').click()
+  assert.ok((await current.innerText()).includes(release))
   assert.match(await current.innerText(),/核心群/)
   assert.ok((await current.innerText()).includes('c'.repeat(64)))
   await page.locator('.rerun').getByText('验证失败').waitFor()
@@ -784,7 +915,7 @@ test('版本表保留失败候选与旧版，完成但未归因的任务和缺�
   await page.locator('.tview').getByText('15,802').waitFor()
   await page.locator('.tview').getByText('未知').waitFor()
   await button(page,'图表').click()
-  await page.locator('#delivery .row').filter({hasText:task.id}).click()
+  await page.locator('#delivery .row').filter({hasText:task.title}).click()
   await page.getByRole('heading',{name:task.title}).waitFor()
   await page.locator('#card .back').click()
   await page.setViewportSize({width:800,height:620})
@@ -797,28 +928,65 @@ test('版本表保留失败候选与旧版，完成但未归因的任务和缺�
   assert.deepEqual(core,[])
 })
 
-test('按模型汇总保留缺报、排除订阅内折算，展开工作群与核心群使用者可定位',async t=>{
+test('订阅金额贯穿今日、图表、模型、合计和历史，切到无用量日期仍可核对累计',async t=>{
+  const {page,head,hours,update}=await start(t)
+  hours.push({provider:'codex',at:head.synced_at,model:'gpt-6.3-astra',group_id:'core',member_id:'co-1',
+    requests:1,input:101000000,cached:98800000,output:218000,tokens:101218000,rates:[8,.4,40],
+    subscription:true,usd:65.84,subscription_usd:65.84,extra_usd:0,unassigned_usd:0})
+  head.cursor++
+  await update(head)
+  await page.locator('#mday').filter({hasText:'$65.84'}).waitFor()
+  await page.locator('#meter').click()
+  await button(page,'按模型').click()
+  const pop=page.locator('#usage')
+  await pop.getByText('花费 $65.84',{exact:true}).waitFor()
+  await pop.getByText('按官方单价折算',{exact:true}).waitFor()
+  await pop.getByText('订阅额度内 $65.84 · 额外付费 $0',{exact:true}).waitFor()
+  await pop.locator('.ut.r').getByText('$65.84').waitFor()
+  await pop.locator('.ut.f').getByText('$65.84').waitFor()
+  await pop.getByText('历史累计 $65.84').waitFor()
+  await pop.locator('#uchart g > rect:last-child').nth(new Date(head.synced_at).getHours()).hover()
+  await pop.locator('.chart-tip .sum').getByText('$65.84').waitFor()
+  await pop.locator('.ut.r').click()
+  await pop.locator('.price').filter({hasText:'输入 $8.00 · 缓存读取 $0.40 · 输出 $40.00'}).waitFor()
+  Object.assign(hours[0],{subscription:false,subscription_usd:0,unassigned_usd:65.84})
+  head.cursor++
+  await update(head)
+  await pop.locator('.meter-cost').getByText('订阅额度内 $0 · 额外付费 $0 · 归属未明 $65.84',{exact:true}).waitFor()
+  hours[0].at-=2*86400000
+  head.cursor++
+  await update(head)
+  await pop.getByText('今天还没有用量').waitFor()
+  await pop.getByText('历史累计 $65.84').waitFor()
+})
+
+test('订阅用量按单价折算，按模型区分缺价与缺报，展开使用者可定位',async t=>{
   const {page,head,network,update,hours}=await start(t,true)
   const base={provider:'codex' as const,at:head.synced_at,model:'样本一',group_id:other,
-    requests:1,input:100,cached:20,output:50,tokens:150,usd:.35}
+    requests:1,input:100,cached:20,output:50,tokens:150,usd:.35,extra_usd:.35}
   hours.push({...base,member_id:'re-2'},{...base,member_id:'en-2'},
-    {...base,member_id:'co-1',group_id:'core',provider:'claude',model:'样本二',subscription:true,usd:null})
+    {...base,member_id:'co-1',group_id:'core',provider:'claude',model:'样本二',subscription:true,usd:65.84,subscription_usd:65.84,extra_usd:0})
   head.cursor++
   await update(head)
   await page.locator('#meter').click()
   await button(page,'按模型').click()
-  await page.locator('#usage .ut.f').filter({hasText:'$0.70'}).waitFor()
-  await page.locator('.ut.r').filter({hasText:'样本二'}).getByText('订阅内').waitFor()
+  await page.locator('#usage .ut.f').filter({hasText:'$66.54'}).waitFor()
+  await page.locator('.ut.r').filter({hasText:'样本二'}).getByText('$65.84').waitFor()
+  await page.locator('#usage').getByText('订阅额度内 $65.84 · 额外付费 $0.70',{exact:true}).waitFor()
+  assert.equal(await page.locator('#umetric .on').innerText(),'花费')
+  assert.equal(await page.locator('#uchart .segment').count(),2)
   const row=page.locator('.ut.r').filter({hasText:'样本一'})
   await row.click()
   const usage=page.locator('#usage .uu')
   await usage.first().waitFor()
   assert.equal(await usage.count(),1)
   assert.match(await usage.innerText(),/记录回放群[\s\S]*100%/)
-  hours.push({...base,model:'样本三',member_id:'co-1',group_id:'core',usd:null})
+  hours.push(...['co-1','en-1'].map(member_id=>({...base,model:'样本三',member_id,group_id:'core',usd:null,
+    rates:null,missing_models:['codex|样本三']})))
   head.cursor++
   await update(head)
-  await page.locator('.ut.f').filter({hasText:'未计全'}).waitFor()
+  await page.locator('.ut.f').filter({hasText:'未计全 · 1 个模型缺单价'}).waitFor()
+  await page.locator('.ut.r').filter({hasText:'样本三'}).getByText('缺单价').waitFor()
   await usage.click()
   await page.locator('#card .ch').getByText(network.groups[1].name).waitFor()
 })
@@ -860,7 +1028,7 @@ test('Token 用量随回执更新，跨供应商合计、空白时段和窄窗�
   const {page, accounts, head, update} = await start(t)
   await jump(page,'订阅用量')
   await page.getByText('还没有用量').waitFor()
-  assert.deepEqual(await page.locator('.week-header .meta .chip').allInnerTexts(), ['估算'])
+  assert.deepEqual(await page.locator('.week-header .meta .chip').allInnerTexts(), ['按官方单价折算'])
   assert.equal(await page.locator('.week-note').count(), 0)
   assert.deepEqual(await page.locator('.usage-summary dd').allTextContents(), ['—','—','—','—'])
   for (const provider of ['codex','claude'] as const) {
@@ -927,7 +1095,7 @@ test('不同窗口的近景和全部历史路径均可点到，搜索与用量�
     for(const width of [720,800,900,980,981,1024,1051,1141,1200,1201,1280,1321,1366,1401,1440,1561,1600,1920]){
       await page.setViewportSize({width,height:800})
       const gaps=await page.evaluate(()=>{
-        const [a,b,c]=['brand','cmd','tr'].map(id=>document.getElementById(id)!.getBoundingClientRect())
+        const [a,b,c]=['brand','cmd','mrng'].map(id=>document.getElementById(id)!.getBoundingClientRect())
         return [b.left-a.right,c.left-b.right].map(Math.round)
       })
       if(gaps.some(n=>n<6))errors.push([far?'历史':'近景',width,...gaps].join('/'))
@@ -936,34 +1104,53 @@ test('不同窗口的近景和全部历史路径均可点到，搜索与用量�
   assert.deepEqual(errors,[])
 })
 
-test('原任务和历史费用保留订阅内、未上报与混合计价的区别',async t=>{
+test('原任务与历史花费计入订阅额度，缺单价或缺报时不低报合计',async t=>{
   const {page,head,accounts,resources,update}=await start(t)
   const base={goal_id:'',group_id:'core',elapsed:3000,waiting:0,actions:2,corrections:0,pending:0,answered:0,tokens:40}
-  resources.push({...base,id:'T-a',title:'仅订阅',subscription:true,usd:null},
-    {...base,id:'T-b',title:'计价回执',usd:0.25},{...base,id:'T-c',title:'无价格',usd:null})
+  resources.push({...base,id:'T-a',title:'仅订阅',subscription:true,usd:1.5,subscription_usd:1.5},
+    {...base,id:'T-b',title:'计价回执',usd:0.25},{...base,id:'T-c',title:'无价格',usd:null,missing_models:['codex|未知']},
+    {...base,id:'T-d',title:'无回执',usd:null,tokens:null})
   await jump(page,'资源')
   const list=page.locator('#usage')
-  await list.locator('button.rr').filter({hasText:'仅订阅'}).getByText('订阅内').waitFor()
-  await list.locator('button.rr').filter({hasText:'无价格'}).getByText('未上报').waitFor()
-  assert.match(await list.locator('.rr.f').innerText(),/1 项花费未计全[\s\S]*\$0\.25/)
+  await list.locator('button.rr').filter({hasText:'仅订阅'}).getByText('$1.50').waitFor()
+  await list.locator('button.rr').filter({hasText:'无价格'}).getByText('缺单价').waitFor()
+  await list.locator('button.rr').filter({hasText:'无回执'}).getByText('未上报').first().waitFor()
+  assert.match(await list.locator('.rr.f').innerText(),/未计全 · 1 个模型缺单价[\s\S]*\$1\.75/)
   await page.keyboard.press('Escape')
   accounts.push({provider:'claude',account:'订阅',history:[],last_at:head.synced_at,earlier:[],
-    minutes:[...Array(59).fill(null),40],minutes_usd:Array(60).fill(null),minutes_subscription:[...Array(59).fill(false),true],
-    daily:[...Array(29).fill(null),40],daily_usd:Array(30).fill(null),daily_subscription:[...Array(29).fill(false),true],
-    current:{subscription:true,usd:null,start:at,reset:null,used:null,samples:0,sample_at:null,tokens:40,cached:null,
+    minutes:[...Array(59).fill(null),40],minutes_usd:[...Array(59).fill(null),1.5],minutes_subscription:[...Array(59).fill(false),true],
+    daily:[...Array(29).fill(null),40],daily_usd:[...Array(29).fill(null),1.5],daily_subscription:[...Array(29).fill(false),true],
+    current:{subscription:true,usd:1.5,start:at,reset:null,used:null,samples:0,sample_at:null,tokens:40,cached:null,
       points:null,remaining:null,per_point:null,capacity:null,unreliable:false}})
   await jump(page,'订阅用量')
   const totals=page.locator('.usage-summary dd')
-  await totals.first().filter({hasText:'订阅内'}).waitFor()
-  assert.deepEqual(await totals.allInnerTexts(),Array(4).fill('订阅内'))
+  await totals.first().filter({hasText:'$1.50'}).waitFor()
+  assert.deepEqual(await totals.allInnerTexts(),Array(4).fill('$1.50'))
   accounts.push({...accounts[0],provider:'codex',account:'另计',daily_subscription:[],daily_usd:[...Array(29).fill(null),0.25],
     minutes_subscription:[],minutes_usd:[...Array(59).fill(null),0.25],current:{...accounts[0].current,subscription:false,usd:.25}})
   head.cursor++
   await update(head)
-  await totals.first().filter({hasText:'$0.25'}).waitFor()
-  assert.deepEqual(await totals.allInnerTexts(),Array(4).fill('$0.25'))
+  await totals.first().filter({hasText:'$1.75'}).waitFor()
+  assert.deepEqual(await totals.allInnerTexts(),Array(4).fill('$1.75'))
   accounts[1].daily_usd[29]=null
   head.cursor++
   await update(head)
   await totals.last().filter({hasText:'未计全'}).waitFor()
+  accounts[1].daily[29]=null
+  accounts[1].daily_spend=[...Array(29).fill(null),{usd:null,missing_usage:true}]
+  head.cursor++
+  await update(head)
+  await page.locator('.usage-legend').last().filter({hasText:'Codex 未计全'}).waitFor()
+  assert.equal(await totals.last().innerText(),'未计全')
+})
+
+test('仅有混合任务时仍显示已知的订阅金额和缺失的额外付费',async t=>{
+  const {page,resources}=await start(t)
+  resources.push({goal_id:'',group_id:'core',elapsed:3000,waiting:0,actions:2,corrections:0,pending:0,answered:0,tokens:40,
+    id:'T-mixed',title:'一项混合任务',usd:null,subscription_usd:65.84,extra_usd:null,unassigned_usd:0,missing_models:['claude|未知']})
+  await jump(page,'资源')
+  const cost=page.locator('#usage .task-cost')
+  await cost.waitFor()
+  assert.match(await cost.innerText(),/花费 未计全[\s\S]*订阅额度内 \$65\.84 · 额外付费 未计全/)
+  assert.match(await page.locator('#usage .rr.f').innerText(),/未计全 · 1 个模型缺单价/)
 })

@@ -75,10 +75,19 @@ function merge<T>(current: T[], updates: T[], key: (entry: T) => string) {
   return [...rows.values()]
 }
 export function mergeNetwork(current: Network, delta: Network): Network {
+  const now=delta.now??current.now
+  const busy=new Set(now?.filter(m=>m.state==='working').map(m=>m.group_id))
+  const waiting=new Set(now?.filter(m=>m.state==='waiting').map(m=>m.group_id))
+  const edges=merge(current.edges,delta.edges,edgeId).filter(e=>e.count>0)
   return {
-    goals: merge(current.goals, delta.goals, keyId),
+    now,goals: merge(current.goals, delta.goals, keyId),
     groups: merge(current.groups, delta.groups, keyId),
-    edges: merge(current.edges, delta.edges, edgeId).filter(e => e.count > 0),
+    // 增量里没有新消息时，旧边仍须响应成员的开工、等待及停工。
+    edges:!now?edges:edges.map(edge=>{
+      const ends=[edge.source,edge.target]
+      const active=ends.some(id=>busy.has(id))
+      return {...edge,busy:active,blocked:!!edge.blocked_message||(!active&&ends.some(id=>waiting.has(id)))}
+    }),
     task_count: delta.task_count,
     boards:delta.boards??current.boards,activities:delta.activities??current.activities,
   }

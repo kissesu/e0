@@ -197,6 +197,7 @@ impl Lab {
             .env("E0_CODEX_BIN", fixtures.join("codex.cjs"))
             .env("E0_CLAUDE_BRIDGE", fixtures.join("claude.cjs"))
             .env("E0_FIXTURE_LOG", dir.join("calls"))
+            .env("E0_CLAUDE_LOG", dir.join("claude-calls"))
             .current_dir(dir)
             .arg(mode)
             .arg("--data")
@@ -273,10 +274,30 @@ impl Lab {
             !self.store.root.join("upgrade.json").exists() && !self.stage.exists(),
             "交接目录仍在"
         );
-        ensure!(
-            !self.app.parent().unwrap().join("calls").exists(),
-            "不应发起模型调用"
-        );
+        // 断点恢复可能打断启动预热。两个客户端都只允许握手和查询，不能开会话或执行回合。
+        for (file, key, allowed) in [
+            (
+                "calls",
+                "method",
+                &[
+                    "initialize",
+                    "initialized",
+                    "account/read",
+                    "account/rateLimits/read",
+                    "model/list",
+                ][..],
+            ),
+            ("claude-calls", "op", &["catalog"][..]),
+        ] {
+            let path = self.app.parent().unwrap().join(file);
+            if path.try_exists()? {
+                for line in fs::read_to_string(path)?.lines() {
+                    let req: Value = serde_json::from_str(line)?;
+                    let method = required(&req, key)?;
+                    ensure!(allowed.contains(&method), "恢复期间不应调用 {method}");
+                }
+            }
+        }
         Ok(live)
     }
 

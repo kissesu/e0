@@ -96,11 +96,11 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
             }
             continue;
         }
-        let model: String = row.get(4)?;
         let usage = &data["usage"];
-        let subscription = usage["billing"] == "subscription";
-        let cost = weekly::estimate(&provider, &model, usage);
-        lifetime.add(cost, subscription);
+        let selected = row.get_ref(4)?.as_str()?;
+        let model = weekly::model_id(&provider, selected, usage);
+        let charge = weekly::Charge::new(&provider, model, usage);
+        lifetime.add(&charge);
         if time < from {
             continue;
         }
@@ -110,7 +110,7 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
         if prior.is_some_and(|end| local.date_naive() == end.date_naive() && local <= end) {
             yesterday
                 .get_or_insert_with(weekly::Spend::default)
-                .add(cost, subscription);
+                .add(&charge);
         }
         // 按本地整点归档，半小时和四分之一小时时区也不会把零点后的用量移到前一天。
         let hour = time - i64::from(local.minute()) * 60_000 - time.rem_euclid(60_000);
@@ -120,10 +120,11 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
             .entry((
                 hour,
                 provider.clone(),
-                model.clone(),
+                model.to_owned(),
+                selected.to_owned(),
                 member,
                 group,
-                subscription,
+                usage["billing"] == "subscription",
             ))
             .or_default();
         if seen.insert(row.get::<_, String>(2)?) {
@@ -173,14 +174,19 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
         } else if !delta["inputTokens"].is_u64() {
             bucket.missing_input = true
         }
-        bucket.cost.add(cost, subscription);
+        bucket.cost.add(&charge);
     }
-    let hours:Vec<_>=buckets.into_iter().map(|((time,provider,model,member,group,subscription),b)| json!({"at":time,"provider":provider,"model":model,
-        "subscription":subscription,"rates":(provider=="codex"&&!subscription).then(||weekly::rates(&model)).flatten(),
-        "member_id":member,"group_id":group,"requests":b.requests,"tokens":(!b.missing_tokens).then_some(b.tokens),"usd":b.cost.usd,
-        "cached":(!b.missing_cache).then_some(b.cached),"input":(!b.missing_input).then_some(b.input),"output":(!b.missing_output).then_some(b.output)})).collect();
+    let hours:Vec<_>=buckets.into_iter().map(|((time,provider,model,selected,member,group,_),b)| {
+        let mut row=json!({"at":time,"provider":provider,"model":model,"selected_model":selected,"rates":weekly::rates(&provider,&model),
+            "member_id":member,"group_id":group,"requests":b.requests,"tokens":(!b.missing_tokens).then_some(b.tokens),
+            "cached":(!b.missing_cache).then_some(b.cached),"input":(!b.missing_input).then_some(b.input),"output":(!b.missing_output).then_some(b.output)});
+        b.cost.attach(&mut row);
+        row
+    }).collect();
     Ok(
-        json!({"as_of":at,"hours":hours,"yesterday":yesterday.map(|s|json!({"usd":s.usd,"subscription":s.subscription()})),"lifetime":lifetime.usd,"subscription_only":lifetime.subscription(),"minutes":minutes.as_slice(),"limits":limits.into_values().collect::<Vec<_>>()}),
+        json!({"as_of":at,"hours":hours,"yesterday":yesterday,"lifetime":lifetime.usd,
+        "lifetime_spend":lifetime,"subscription_only":lifetime.subscription,
+        "minutes":minutes.as_slice(),"limits":limits.into_values().collect::<Vec<_>>()}),
     )
 }
 
@@ -232,14 +238,16 @@ pub(super) fn resources(db: &Connection, input: &Value) -> Result<Value> {
         } else {
             bucket.missing_tokens = true;
         }
-        let cost = weekly::estimate(row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?, usage);
-        bucket.cost.add(cost, usage["billing"] == "subscription");
+        let provider = row.get_ref(1)?.as_str()?;
+        let model = weekly::model_id(provider, row.get_ref(2)?.as_str()?, usage);
+        bucket
+            .cost
+            .add(&weekly::Charge::new(provider, model, usage));
     }
     for t in &mut tasks {
         if let Some(b) = buckets.get(field(t, "id")) {
             t["tokens"] = json!((!b.missing_tokens).then_some(b.tokens));
-            t["usd"] = json!(b.cost.usd);
-            t["subscription"] = json!(b.cost.subscription());
+            b.cost.attach(t);
         }
     }
     Ok(clean(json!({"resources":tasks})))

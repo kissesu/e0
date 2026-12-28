@@ -1,0 +1,373 @@
+import { after, before, test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { chromium, type Browser, type Page } from 'playwright-core'
+import type { ActivityEntry, Message, Task } from '../src/api'
+import { plainLine } from '../src/renderer/body'
+
+// 直接打包当前源码到内存。浏览器的请求全由本地夹具接管，不接触应用安装和个人数据。
+let browser: Browser, css: string, script: string
+before(async () => {
+  const dir = fileURLToPath(new URL('../src/renderer/', import.meta.url))
+  const bundle = await build({ write: false, bundle: true, outfile: 'turns.js', jsx: 'automatic', target: 'es2023',
+    external: ['*.jpg'], define: { 'process.env.NODE_ENV': '"production"' },
+    stdin: { resolveDir: dir, loader: 'tsx', contents: `
+      import { createRoot } from 'react-dom/client'
+      import { Chat } from './chat'
+      import { Store } from './common'
+      import { ActivityFeed } from './turn-feed'
+      import { Body } from './body'
+      import './design.css'
+      import './workspace.css'
+      import './appearance.css'
+      const root = createRoot(document.querySelector('#frame'))
+      const members = ['co','en','ve','ch'].map(role => ({role,id:role+'-1',name:'',status:'可接手'}))
+      const view = {dataset:'test',goal_id:'',cursor:1,messages:[],goals:[],members,tasks:[],decisions:[],artifacts:[]}
+      const store = {view,profile:{name:'清禾'},route:{goal_id:''},talking:true,streams:new Map(),
+        chat:route=>window.show({route}),talk:talking=>window.show({talking}),
+        report:reason=>{throw reason},loadEarlier:async before=>{
+          if (window.hold) await new Promise(resolve=>{window.release=resolve})
+          const earlier=window.older.filter(m=>m.seq<before)
+          window.show({messages:[...earlier,...view.messages],has_more:false})
+        }}
+      window.e0 = {openMonitor:async q=>document.body.dataset.opened=q.event_id}
+      window.show = ({route,talking,older,activity,feed,body,streams,...patch})=>{
+        if (route) store.route=route
+        if (talking!==undefined) store.talking=talking
+        if (older) window.older=older
+        if (streams) store.streams=new Map(streams)
+        if (activity) window.e0.activity=async q=>q.before?.id==='cut'?{entries:activity.older}:
+          {entries:activity.entries.filter(e=>!q.before||e.at<q.before.at),before:activity.older&&{id:'cut',at:100}}
+        Object.assign(view,patch)
+        root.render(<Store.Provider value={{...store,view:{...view}}}>
+          <Chat/>{feed&&<section id="group"><ActivityFeed query={feed}/></section>}
+          {body&&<section id="preview" style={{width:300}}><Body text={body} lines={3}/></section>}
+        </Store.Provider>)
+      }
+    ` } })
+  css = bundle.outputFiles.find(f => f.path.endsWith('.css'))!.text
+  script = bundle.outputFiles.find(f => f.path.endsWith('.js'))!.text
+  const mac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || (existsSync(mac) ? mac : undefined), headless: true })
+})
+after(async () => browser?.close())
+
+async function show(page: Page, input: Record<string, unknown>) {
+  await page.evaluate(data => (window as any).show(data), input)
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+}
+async function open(t: TestContext, messages: Message[], extra: Record<string, unknown> = {}) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.message))
+  page.setDefaultTimeout(3000)
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []) })
+  await page.route('**/*', r => r.request().resourceType() === 'document'
+    ? r.fulfill({ contentType: 'text/html', body: '<!doctype html><body class="work"><div id="frame"></div>' }) : r.abort())
+  await page.goto('https://fixture.invalid/')
+  await page.addStyleTag({ content: css })
+  await page.addScriptTag({ content: script })
+  await show(page, { messages, ...extra })
+  await page.locator('#say').waitFor()
+  return page
+}
+
+const at = Date.now() - 3600000
+const row = (n: number, author: Message['author'], text: string, kind?: string): Message => ({
+  id: 'm' + n, seq: n, created_at: at + n * 60000, goal_id: '', author, kind, text,
+  member_id: author === 'core' ? 'co-1' : undefined,
+})
+const batch = (from: number, count: number) => Array.from({ length: count }, (_, i) => {
+  const n = from + i
+  return [row(n * 4, 'human', '第 ' + n + ' 轮\n具体要求'),
+    row(n * 4 + 1, 'core', '初步核对', 'update'), row(n * 4 + 2, 'host', '已安排检查', 'progress'),
+    row(n * 4 + 3, 'core', '## **交付 ' + n + '**', 'answer')]
+}).flat()
+const task = (status: string, n = 0): Task => ({
+  id: 't' + n, goal_id: '', status, created_at: at + n * 60000, updated_at: at + (n + 8) * 60000,
+  message_id: 'm' + n, title: '核对排版', member_id: 'co-1', rev: 1,
+})
+
+test('320 条记录首次只展开最近三轮，全部展开和折叠后可以单独打开首轮', async t => {
+  const page = await open(t, batch(1, 80), { talking: false })
+  await page.locator('#talkTile').click()
+  await page.locator('#msg-m323').waitFor()
+  assert.equal(await page.locator('.msg.me').count(), 3)
+  assert.equal(await page.locator('#msgs').evaluate(e => e.scrollHeight - e.clientHeight - e.scrollTop < 2), true)
+  assert.equal(await page.locator('#msg-m323 strong').last().innerText(), '交付 80')
+  assert.doesNotMatch(await page.locator('#msgs').innerText(), /\*\*|##|初步核对/)
+  await page.getByRole('button', { name: '全部展开' }).click()
+  assert.equal(await page.locator('.msg.me').count(), 80)
+  await page.getByRole('button', { name: '全部折叠' }).click()
+  assert.equal(await page.locator('.msg.me').count(), 0)
+  await page.getByRole('button', { name: /第 1 轮.*3 条回复.*已交付/ }).click()
+  assert.equal(await page.locator('#msg-m4 .bub').innerText(), '第 1 轮\n具体要求')
+})
+
+test('最新实质答复、待决定和提醒留在外面，过程和连续更新分两层展开，点击位置稳定', async t => {
+  const messages = [...batch(1, 5), row(25, 'core', '最后答复', 'answer'), row(27, 'host', '日程有变', 'reminder')]
+  messages[17].member_id = 'en-1'
+  messages[18].member_id = 've-1'
+  messages[14] = row(18, 'core', '采用哪一版', 'decision')
+  const page = await open(t, messages, { decisions: [{ id: 'd', message_id: 'm18', title: '采用哪一版',
+    kind: 'question', status: '待你决定', options: ['原版'] }] })
+  assert.equal(await page.locator('#msg-m19').count(), 1)
+  assert.equal(await page.locator('#msg-m23').count(), 0)
+  assert.equal(await page.locator('#msg-m25').innerText().then(s => s.includes('最后答复')), true)
+  assert.equal(await page.locator('#msg-m18 .dec').count(), 1)
+  assert.equal(await page.locator('#msg-m27').count(), 1)
+  const process = page.getByRole('button', { name: /3 名成员.*工作了 5 分.*已交付/ })
+  assert.equal(await process.locator('.turn-role').count(), 3)
+  const y = (await process.boundingBox())!.y
+  await process.click()
+  assert.ok(Math.abs((await process.boundingBox())!.y - y) < 2)
+  await page.getByRole('button', { name: /2 条更新.*已安排检查/ }).click()
+  assert.equal(await page.locator('#msg-m21').count(), 1)
+  assert.equal(await page.locator('#msg-m23').count(), 1)
+  await process.click()
+  assert.equal(await page.locator('#msg-m21').count(), 0)
+})
+
+test('上滚补载保持锚点，旧轮中的状态消息可由搜索直接定位', async t => {
+  const page = await open(t, batch(20, 30), { has_more: true, older: batch(1, 19) })
+  await page.locator('#msgs').evaluate(n => { n.scrollTop = 0 })
+  await page.getByRole('button', { name: /第 1 轮.*3 条回复/ }).waitFor()
+  assert.ok(await page.locator('#msgs').evaluate(n => n.scrollTop > 450))
+  await show(page, { route: { goal_id: '', message_id: 'm5' } })
+  await page.locator('#msg-m5.located').waitFor()
+  assert.equal(await page.locator('#msg-m5').evaluate(n => {
+    const bounds = document.querySelector('#msgs')!.getBoundingClientRect()
+    return n.getBoundingClientRect().top >= bounds.top && n.getBoundingClientRect().bottom <= bounds.bottom
+  }), true)
+})
+
+test('进行中、失败、中断分别显示，工具与可见思路按需展开，不混用消息正文', async t => {
+  const entry = (kind: string, text: string, n: number): ActivityEntry => ({
+    kind, text, at: at + n, id: 'event' + n, task_id: 't20', sender: 'co-1', recipient: '',
+  })
+  const page = await open(t, [row(0, 'human', '中断任务'), row(10, 'human', '失败任务'),
+    row(20, 'human', '当前任务')], {
+    tasks: [task('已取消'), task('确认失败', 10), task('执行中', 20)],
+    activity: { entries: [entry('tool', '正在运行编译', 2), entry('reasoning', '已公开的摘要', 3)],
+      older: [entry('message', '此前的交接', 1)] },
+  })
+  const text = await page.locator('#msgs').innerText()
+  assert.match(text, /8 分后中断/)
+  assert.match(text, /8 分后失败/)
+  assert.match(text, /在做.*已 \d+ 分/)
+  await page.getByRole('button', { name: /在做.*已/ }).click()
+  await page.getByText('正在运行编译').waitFor()
+  assert.doesNotMatch(await page.locator('#msgs').innerText(), /已公开的摘要/)
+  await page.getByRole('button', { name: /思路/ }).click()
+  await page.getByText('已公开的摘要').waitFor()
+  await page.getByRole('button', { name: '查看更早的活动' }).click()
+  await page.getByText('此前的交接').waitFor()
+  assert.match(await page.locator('#msgs').innerText(), /此前的交接[\s\S]*正在运行编译/)
+})
+
+test('长文按渲染行数截断，结构化答复和回执编号进入详情，保留原始定位能力', async t => {
+  const id = 'EV-abcd12345678ef90', hash = 'a'.repeat(64)
+  const page = await open(t, [row(1, 'human', '**请看**\n' + '很长的一段话'.repeat(100)),
+    { ...row(2, 'core', JSON.stringify({ conclusion: '**通过**', evidence: ['复核完成'], hash, event_id: id }), 'answer'),
+      receipts: [id], receipt_count: 1 }])
+  assert.doesNotMatch(await page.locator('#msgs').innerText(), /\*\*|EV-|a{64}|\{"|event_id/)
+  assert.match(await page.locator('#msg-m2').innerText(), /结论[\s\S]*通过[\s\S]*证据[\s\S]*复核完成/)
+  const long = page.locator('#msg-m1 .bub')
+  const height = (await long.boundingBox())!.height
+  await long.getByRole('button', { name: '展开全文' }).click()
+  assert.ok((await long.boundingBox())!.height > height)
+  await page.locator('#msg-m2').getByText('详情', { exact: true }).first().click()
+  assert.match(await page.locator('#msg-m2').innerText(), /EV-abcd12345678ef90/)
+  await page.locator('#msg-m2 .ev2 summary').click()
+  await page.locator('#msg-m2 .ev2').getByText(id).click()
+  assert.equal(await page.locator('body').getAttribute('data-opened'), id)
+})
+
+test('上边缘调高保留宽度，下限 320，重建组件沿用高度，收起回到一行', async t => {
+  const page = await open(t, [])
+  const box = page.locator('#talk')
+  const size = async () => (await box.boundingBox())!
+  assert.deepEqual(await size(), { x: 30, y: 60, width: 560, height: 720 })
+  const grip = page.getByRole('separator', { name: '调整对话高度' })
+  const start = (await grip.boundingBox())!
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(310, 700)
+  await page.mouse.up()
+  assert.equal((await size()).height, 320)
+  await page.locator('#fold').click()
+  assert.equal((await size()).height, 60)
+  await page.reload()
+  await page.addStyleTag({ content: css })
+  await page.addScriptTag({ content: script })
+  await show(page, {})
+  assert.equal((await size()).height, 320)
+  await grip.press('Home')
+  assert.equal((await size()).height, 720)
+})
+
+test('带搜索缺口的首段不并入前轮，已展开过程中的更新可以重复定位', async t => {
+  const prefix = [row(6, 'human', '较早的问题'), row(7, 'core', '较早的结论', 'answer')]
+  const tail = [{ ...row(60, 'core', '暂未读到起点的答复', 'answer'), previous_seq: 59 }, ...batch(20, 30)]
+  const page = await open(t, [...prefix, ...tail])
+  assert.equal(await page.getByRole('button', { name: '查看更早的消息' }).count(), 1)
+  assert.equal(await page.locator('#msg-m60').count(), 1)
+  await page.locator('#msg-m196 .process').click()
+  const target = { route: { goal_id: '', message_id: 'm197' } }
+  await show(page, target)
+  await page.locator('#msg-m197.located').waitFor()
+  await page.locator('#turn-m196 .updates').click()
+  assert.equal(await page.locator('#msg-m197').count(), 0)
+  await show(page, target)
+  await page.locator('#msg-m197.located').waitFor()
+})
+
+test('群内交流从旧到新，不泄露编号，尾页更新替换已结束的工具动作', async t => {
+  const feed = { goal_id: 'test', group_id: 'core' }
+  const item = (id: string, kind: string, text: string, at: number) =>
+    ({ id, kind, text, at, sender: 'co-1', recipient: 'en-1', task_id: 't' })
+  const message = item('e1', 'request', '**请核对** EV-abcdef123456abcd', 1)
+  const page = await open(t, [], { feed, activity: { entries: [message, item('e2', 'tool', '正在运行检查', 2)] } })
+  const group = page.locator('#group')
+  await group.getByText('正在运行检查').waitFor()
+  assert.doesNotMatch(await group.innerText(), /EV-|\*\*/)
+  await show(page, { feed, cursor: 2, activity: { entries: [message, item('e3', 'tool', '检查已完成', 3),
+    item('e4', 'check', '已核实', 4), item('e5', 'result', '可交付', 5)] } })
+  await group.getByText('已核实').waitFor()
+  assert.match(await group.innerText(), /请核对[\s\S]*检查已完成[\s\S]*已核实[\s\S]*可交付/)
+  assert.doesNotMatch(await group.innerText(), /正在运行检查/)
+})
+
+test('三行预览及十二行边界按渲染高度计算，内嵌 JSON 拆成字段，链接只作为文字', async t => {
+  const lines = Array.from({ length: 12 }, (_, i) => '第 ' + i + ' 行')
+  const answer = ['## 复核', '结论：{"evidence":"**已复测**","next_step":"按计划交付"}',
+    '[核对](https://example.invalid/x.png)', '<iframe src=x></iframe>'].join('\n')
+  const page = await open(t, [row(1, 'human', lines.join('\n')), row(2, 'core', answer, 'answer')],
+    { body: lines.slice(0, 4).join('\n') })
+  assert.equal(await page.locator('#msg-m1 .body-more').count(), 0)
+  const preview = page.locator('#preview')
+  await preview.getByRole('button', { name: '展开全文' }).click()
+  assert.match(await preview.innerText(), /第 3 行/)
+  const text = await page.locator('#msg-m2').innerText()
+  assert.doesNotMatch(text, /\*\*|##|\{"|next_step|example\.invalid/)
+  assert.match(text, /已复测[\s\S]*下一步[\s\S]*按计划交付/)
+  assert.equal(await page.locator('#msgs iframe,#msgs img,#msgs a').count(), 0)
+})
+
+test('三种窗口展开都贴合上下边界，收起不改变宽度，最新轮自动跟随', async t => {
+  const page = await open(t, batch(1, 80))
+  for (const [width, height] of [[1280, 800], [1600, 1000], [1920, 1080]]) {
+    await page.setViewportSize({ width, height })
+    await page.waitForFunction(h => document.querySelector('#talk')?.clientHeight === h - 80, height)
+    const box = (await page.locator('#talk').boundingBox())!
+    assert.equal(box.y, 60)
+    assert.equal(box.width, 560)
+    assert.ok(await page.locator('#msgs').evaluate(n => n.scrollWidth <= n.clientWidth))
+    assert.ok(await page.locator('#msg-m323').evaluate(n =>
+      n.getBoundingClientRect().bottom <= document.querySelector('.bar2')!.getBoundingClientRect().top))
+  }
+})
+
+test('同一在途任务收到补充要求，前后两轮各自保留过程，实时进度随最新一轮', async t => {
+  const shared = (seq: number, text: string) => ({ ...row(seq, 'human', text), task_id: 't0' })
+  const entry = (seq: number, text: string) => ({ id: 'e' + seq, kind: 'message', at: at + seq * 60000,
+    sender: 'co-1', recipient: 'en-1', text, task_id: 't0' })
+  const page = await open(t, [shared(0, '请核对'), shared(3, '补充条件')], {
+    handoffs: [{ task_id:'t0',sender:'co-1',recipient:'en-1',created_at:at+60000 },
+      { task_id:'t0',sender:'co-1',recipient:'ve-1',created_at:at+240000 },
+      { task_id:'t0',sender:'ve-1',recipient:'ch-1',created_at:at+270000 }],
+    tasks: [task('执行中')], streams: [['t0', { text: '正在复测', member_id: 'en-1' }]],
+    activity: { entries: [entry(1, '最初的委派'), entry(4, '补充后的交接')] },
+  })
+  await page.locator('#msg-m0 .process').click()
+  await page.locator('#msg-m3 .process').click()
+  await page.getByText('补充后的交接').last().waitFor()
+  const first = await page.locator('#turn-m0').innerText()
+  const second = await page.locator('#turn-m3').innerText()
+  assert.match(first, /最初的委派/)
+  assert.match(first, /2 名成员[\s\S]*工作了 3 分 · 已补充/)
+  assert.doesNotMatch(first, /在做|执行中|中断本次|停止/)
+  assert.match(second, /3 名成员[\s\S]*在做/)
+  assert.doesNotMatch(first, /补充后的交接|正在复测/)
+  assert.doesNotMatch(second, /最初的委派/)
+  assert.match(second, /补充后的交接[\s\S]*正在复测/)
+})
+
+test('摘要选择首个可读字段，保留角色号和日期，去掉引用编号和悬空分隔符', () => {
+  assert.equal(plainLine('{"event_id":"EV-11334455","conclusion":"**已核对**","evidence":["清单"]}'), '已核对')
+  assert.equal(plainLine('## [检查结果](https://example.invalid/x) · ISS-b11e…'), '检查结果')
+  assert.equal(plainLine('co-1 已复测 20261228 · 9cd42efe'), 'co-1 已复测 20261228')
+  assert.equal(plainLine('### EV-deadbeef\n***请核对订单 123456789012***'), '请核对订单 123456789012')
+})
+
+test('从半轮开始的历史页补齐后，下面第一条完整轮次留在原位', async t => {
+  const tail = batch(20, 30)
+  const page = await open(t, tail.slice(2), { has_more: true, older: [...batch(1, 19), ...tail.slice(0, 2)] })
+  const top = await page.locator('#msgs').evaluate(element => {
+    element.scrollTop = 0
+    return document.querySelector('#turn-m84')!.getBoundingClientRect().top
+  })
+  await page.locator('#turn-m4').waitFor()
+  assert.ok(Math.abs((await page.locator('#turn-m84').boundingBox())!.y - top) < 2)
+})
+
+test('保留目标页签和全部入口的可读名称，过程只显示前三个角色图标', async t => {
+  const goals = ['改进 e0', '审核账单', '项目复核', '还有其他'].map((name, i) => ({ id: 'g' + i, name, status: '推进中' }))
+  const page = await open(t, batch(1, 1), { goals, handoffs: [
+    { task_id: 't4', sender: 'co-1', recipient: 'en-1' }, { task_id: 't4', sender: 've-1', recipient: 'ch-1' },
+  ], tasks: [task('已完成', 4)] })
+  assert.equal(await page.locator('.process .turn-role').count(), 3)
+  assert.match(await page.locator('.process').innerText(), /4 名成员/)
+  assert.ok(await page.locator('#threads .thr').evaluateAll(nodes => nodes.every(n => n.scrollWidth <= n.clientWidth)))
+})
+
+test('夹在正文之间的结构化字段、换行和组合强调都不露出原文标记',async t=>{
+  const text='请看 {"conclusion":"通过","evidence":["花括号 } 和引号 \\""]} 后再决定。\n### EV-deadbeef\n***再核对***\n材料\n{\n "next":"请提交",\n "event_id":"EV-1"\n}\n订单 123456789012'
+  const page=await open(t,[row(1,'core',text)])
+  const visible=await page.locator('.body-text').innerText()
+  assert.doesNotMatch(visible,/conclusion|evidence|event_id|EV-|###|\*|"\s*:/)
+  assert.match(visible,/请看[\s\S]+结论[\s\S]+通过[\s\S]+证据[\s\S]+花括号 } 和引号 "[\s\S]+后再决定[\s\S]+再核对[\s\S]+下一步[\s\S]+请提交[\s\S]+123456789012/)
+  assert.equal(await page.locator('.body-text strong em').innerText(),'再核对')
+  assert.match(await page.locator('.body-details').textContent()||'',/EV-1/)
+})
+
+test('搜索命中半轮后，在等待翻页时有增量流，补页仍能看到原回复且不跳动',async t=>{
+  const tail=batch(20,30)
+  const page=await open(t,tail.slice(2),{route:{message_id:'m82'},has_more:true,older:[...batch(1,19),...tail.slice(0,2)]})
+  await page.locator('#msg-m82.located').waitFor()
+  await page.evaluate(()=>{(window as any).hold=true})
+  const top=(await page.locator('#turn-m84').boundingBox())!.y
+  await page.getByText('查看更早的消息').click()
+  await page.waitForFunction(()=>typeof (window as any).release==='function')
+  await show(page,{streams:[['in-flight',{text:'校验进度'}]]})
+  await page.evaluate(()=>(window as any).release())
+  await page.locator('#turn-m4').waitFor()
+  assert.ok(await page.locator('#msg-m82.located').isVisible())
+  assert.ok(Math.abs((await page.locator('#turn-m84').boundingBox())!.y-top)<2)
+})
+
+
+test('同一任务换人后，早先的接手者与工作时段不被当前的成员覆盖',async t=>{
+  const human=(n:number)=>({...row(n,'human','按清单第 '+n+' 项处理'),task_id:'t0'})
+  const page=await open(t,[human(0),human(4)],{
+    tasks:[{...task('执行中'),member_id:'ve-1',message_id:'m4'}],
+    collaboration:{roster:[],groups:[],assignments:[],runs:[{task_id:'t0',member_id:'ve-1',created_at:at+251000},{task_id:'t0',member_id:'co-1',created_at:at+1000}]}
+  })
+  await page.locator('#msg-m0 .process').click()
+  await page.locator('#msg-m4 .process').click()
+  assert.match(await page.locator('#msg-m0 .rc').innerText(),/co-1 接手/)
+  assert.doesNotMatch(await page.locator('#turn-m0').innerText(),/ve-1/)
+  assert.match(await page.locator('#msg-m4 .rc').innerText(),/ve-1 接手/)
+})
+
+test('数组下标与代码示例照原文呈现，序列化的嵌套结果按字段呈现',async t=>{
+  const text=['用 `items[0]` 读取第一行','```ts','const first = items[0]','```',
+    JSON.stringify({evidence:JSON.stringify({observed:'复核通过',event_id:'EV-7788'})})].join('\n')
+  const page=await open(t,[row(1,'core',text)])
+  assert.deepEqual(await page.locator('.body-text code').allTextContents(),['items[0]','const first = items[0]'])
+  const display=await page.locator('.body-text').innerText()
+  assert.doesNotMatch(display,/observed|event_id|EV-/)
+  assert.match(display,/证据[\s\S]*观察[\s\S]*复核通过/)
+})

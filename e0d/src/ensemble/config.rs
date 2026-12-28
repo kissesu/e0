@@ -32,7 +32,7 @@ fn default_text(db: &Connection, group: &str, member: &str) -> Result<String> {
     )? {
         let duty = match role.as_str() {
             _ if group != crate::problems::COLLECTOR => "只登记订阅类别的信号，按原回执去重。",
-            "co" => "按严重度与出现次数排序，证据足够时在 e0 自身登记问题。",
+            "co" => "按严重度与出现次数排序，证据足够时在「改进 e0」登记问题。",
             "re" => "按回执号和错误码去重，用错误码与最小复现类型聚类。",
             _ => "收集窄信号并输出问题清单，不接手目标工作。",
         };

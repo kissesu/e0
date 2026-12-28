@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { join,resolve } from 'node:path'
 import { mkdir,writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
 import type { ElectronApplication,Page } from 'playwright-core'
+import { observerPage } from './desktop'
 
 const folder=resolve(process.env.E0_SCREENS||'')
 assert(folder.startsWith('/private/tmp/')||folder.startsWith('/tmp/'),'请指定独立的临时截图目录')
@@ -10,6 +12,7 @@ const height=width===1280?800:width===1920?1080:1000
 
 export async function capture(app:ElectronApplication,page:Page){
   const info:Record<string,unknown>={}
+  let drawer:Page|undefined
   await mkdir(folder,{recursive:true})
   const prepare=async (p:Page)=>{
     await (await app.browserWindow(p)).evaluate((w,[x,y])=>{w.setContentSize(x,y)},[width,height])
@@ -17,11 +20,25 @@ export async function capture(app:ElectronApplication,page:Page){
     await p.emulateMedia({reducedMotion:'reduce'})
     p.setDefaultTimeout(7000)
   }
+  const opening=async()=>{
+    await page.locator('#drawer[data-open=true]').waitFor()
+    const p=await observerPage(app)
+    assert(await p.evaluate(()=>!!window.monitor&&!window.e0))
+    assert.equal(await (await app.browserWindow(page)).evaluate(w=>w.contentView.children.length),1)
+    // macOS 在小屏会截短原生窗口。两层沿用同一 CSS 像素比例，按把手下沿确定子视图的取景范围。
+    await p.setViewportSize({width,height:height-await drawerTop()})
+    await p.emulateMedia({reducedMotion:'reduce'})
+    drawer=p
+    return p
+  }
+  function drawerTop(){
+    return page.locator('#drawer[data-open=true] #drawer-grip').evaluate(el=>Math.round(el.getBoundingClientRect().bottom))
+  }
   async function shot(id:string,p=page){
     await p.evaluate(async()=>{await document.fonts.ready;await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))})
     const masked=p.locator('.codes b, input[type="password"]')
     const stats=await p.evaluate(()=>{
-      const widgets=[...document.querySelectorAll('#frame,#stage,#world,.nd,.fl,#card,#talk,#sheet,.sbox,.pop,#palette,#wpop,#tr,#cmd,#brand,#state,.rw,#panel,.ch,.sec,.pop,#mfoot,#farl,#far,.far-item,.post,.kan,.facts,.cg')]
+      const widgets=[...document.querySelectorAll('#frame,#stage,#world,.nd,.fl,#card,#talk,#sheet,.sbox,.pop,#palette,#drawer,#drawer-grip,#drawer-tabs,#tr,#cmd,#brand,#state,.rw,#panel,.ch,.sec,.pop,#mfoot,#farl,#far,.far-item,.post,.kan,.facts,.cg')]
       // 只记录布局数据，避免将附件、对话或恢复码写进测量文件。
       const clipped=[...document.querySelectorAll<HTMLElement>('body *:not(svg *)')].flatMap(el=>{
         if(!el.offsetWidth||el.scrollWidth<=el.clientWidth+2||!el.clientWidth)return []
@@ -34,7 +51,8 @@ export async function capture(app:ElectronApplication,page:Page){
       const cards=[...document.querySelectorAll('#nodes .nd,#nodes .fl')].map(el=>el.getBoundingClientRect())
       const overlap=cards.flatMap((a,i)=>cards.slice(i+1).flatMap((b,j)=>
         Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1?[[i,i+j+1]]:[]))
-      const top=['brand','cmd','tr'].map(id=>document.getElementById(id)?.getBoundingClientRect()).filter(r=>r&&r.width)
+      const top=[...document.querySelectorAll(document.querySelector('#tr #cmd')?'#brand,#tr>button':'#brand,#cmd,#tr')]
+        .map(el=>el.getBoundingClientRect()).filter(r=>r.width).sort((a,b)=>a.left-b.left)
       const gaps=top.slice(1).map((r,i)=>Math.round(r!.left-top[i]!.right))
       return {size:[innerWidth,innerHeight],overlap,clipped,gaps,widgets:widgets.map(el=>[(el as HTMLElement).id||el.className,...['x','y','width','height'].map(k=>Math.round(el.getBoundingClientRect()[k as keyof DOMRect] as number))]),
         invalid:[...document.querySelectorAll('h1,h2,h3,button,.quote,.hint,.chip,.kd')].flatMap(e=>{
@@ -42,10 +60,18 @@ export async function capture(app:ElectronApplication,page:Page){
           return match?[[e.localName,e.className,match[0]]]:[]
         })}
     })
-    assert.deepEqual(stats.size,[width,height])
-    info[id]=stats
+    const top=p===drawer?await drawerTop():0
+    assert.deepEqual(stats.size,[width,height-top])
+    info[id]=top?{...stats,drawerTop:top,windowSize:[width,height]}:stats
     const path=join(folder,id+'.png')
-    if(id==='W26-detail'){
+    if(top){
+      // 主页面截图不包含 WebContentsView。保留遮罩，按实际位置叠合两张同尺寸比例的页面截图。
+      const maskColor='#dae5f6'
+      await page.screenshot({path,mask:[page.locator('.codes b, input[type="password"]')],maskColor,scale:'css',animations:'disabled'})
+      const frame=await p.screenshot({mask:[masked],maskColor,scale:'css',animations:'disabled',omitBackground:true})
+      assert.deepEqual([frame.readUInt32BE(16),frame.readUInt32BE(20)],stats.size)
+      execFileSync('magick',[path,'png:-','-geometry','+0+'+top,'-composite',path],{input:frame})
+    }else if(id==='W26-detail'){
       // Playwright 取景会恢复系统指针位置，悬停层随之关闭。直接读取当前 Electron 合成帧。
       assert.equal(await masked.count(),0)
       const frame=await (await app.browserWindow(p)).evaluate(async (w,viewport)=>{
@@ -64,5 +90,5 @@ export async function capture(app:ElectronApplication,page:Page){
     assert.ok(stats.gaps.every(g=>g>=6),id+' 顶部控件间距 '+stats.gaps.join('、'))
   }
   await prepare(page)
-  return {folder,width,height,prepare,shot}
+  return {folder,width,height,prepare,observer:opening,shot}
 }

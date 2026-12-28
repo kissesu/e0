@@ -24,15 +24,19 @@ async function main(){
   }})
   try{
     const page=await app.firstWindow()
-    const {shot:work}=await capture(app,page)
+    const {shot:work,observer}=await capture(app,page)
     const card=page.locator('#card')
     await page.locator('#sname,#card .ch').first().waitFor()
     if(await page.locator('#sname').isVisible()){
       await page.locator('#sname').fill('清禾')
       for(let i=0;i<2;i++)await page.getByRole('button',{name:'继续',exact:true}).click()
+      // 交接库已有登记时，接入模型之后直接回到工作区。
+      await page.getByRole('dialog',{name:'接入模型'}).waitFor({state:'hidden'})
+      const later=button(page,'稍后登记')
+      if(await later.isVisible())await later.click()
       await page.locator('dialog').waitFor({state:'hidden'})
     }
-    await button(page,'全部目标').click()
+    await button(page.locator('#brand'),'全部目标').click()
     await button(card,'换版详情').click()
     await card.locator('#s-run').waitFor()
     if(before){
@@ -48,10 +52,10 @@ async function main(){
     await card.locator('.fact').getByText('新版本已启用').waitFor()
     assert.equal(await card.locator('#s-run .facts .yes').count(),3)
     await work('W24-adopted')
-    const opened=app.waitForEvent('window')
     await page.evaluate(()=>window.e0.openMonitor({page:'versions'}))
-    const p=await opened
-    const {shot}=await capture(app,p)
+    const p=await observer()
+    const shot=(id:string)=>work(id,p)
+    await p.getByRole('tab',{name:'版本',selected:true}).waitFor()
     const data=await p.evaluate(()=>window.monitor.query({kind:'overview'}))
     const fix=data.improvement!.runs[0]
     assert.equal(fix.stage,'observing')

@@ -99,6 +99,15 @@ pub(super) fn fields(required: &[&str], properties: Value) -> Value {
     json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false})
 }
 
+// 首次建目标的附加约束随人类命名状态变化。通用工具签名保持稳定，便于后续原生会话接续。
+pub(super) fn initial_fields(needs_name: bool) -> &'static [&'static str] {
+    if needs_name {
+        &["text", "facts", "hypotheses", "questions", "name"]
+    } else {
+        &["text", "facts", "hypotheses", "questions"]
+    }
+}
+
 pub(super) fn catalog() -> &'static [Operation] {
     use Audience::*;
     static OPERATIONS: std::sync::OnceLock<Vec<Operation>> = std::sync::OnceLock::new();
@@ -163,8 +172,8 @@ pub(super) fn catalog() -> &'static [Operation] {
         op(Producers,true,"e0_commitment","登记跟进承诺，提供 text 和 Unix 毫秒 due_at。兑现后仅提交已完成的 id。",&[],json!({"text":text,"due_at":integer,"id":text}));
         op(Coordinator,true,"e0_goal_create","人类提出长期工作时建立目标。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],
             json!({"name":text,"goal":text}));
-        op(Producers,false,"e0_goal_understanding","记录对当前目标的理解，区分事实、假设与待确认问题。",&["text"],
-            json!({"text":text,"facts":text,"hypotheses":text,"questions":text}));
+        op(Producers,false,"e0_goal_understanding","记录对当前目标的理解。人类直接新建时须分填 facts 事实、hypotheses 假设、questions 待确认问题，无此项写暂无。仅人类未命名时由分管协调者用 name 拟名。",&["text"],
+            json!({"text":text,"facts":text,"hypotheses":text,"questions":text,"name":text}));
         op(Producers,true,"e0_human_request","新想法供讨论，问题卡收集普通回复。只有变更目标或扩大授权时提交含依据和影响的提议卡。",&["kind","title","text"],
             json!({"kind":{"type":"string","enum":["question","proposal","idea"]},"title":text,"text":text,"options":strings,"basis":text,
                    "goal":text,"grant":fields(&["roots"],json!({"roots":strings}))}));

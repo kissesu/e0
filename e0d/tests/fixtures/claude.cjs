@@ -14,7 +14,8 @@ if(process.argv[2]==='auth'){
 }
 const send=value=>process.stdout.write(JSON.stringify(value)+'\n')
 const emit=(kind,fields={})=>send({kind,...fields})
-const identity=createHash('sha256').update(process.env.E0_CLAUDE_USER||'离线用户').digest('hex')
+const changed=process.env.E0_CLAUDE_LOG+'.changed'
+const identity=createHash('sha256').update(process.env.E0_CLAUDE_LOG&&fs.existsSync(changed)?'新离线身份':process.env.E0_CLAUDE_USER||'离线用户').digest('hex')
 const models=[
   {id:'claude-fixture',name:'Claude 测试模型',default:true,default_effort:'low',inputs:['text','image'],
     efforts:['低','中','高'].map((label,i)=>({id:['low','medium','high'][i],label,description:label+'推理强度'}))},
@@ -56,6 +57,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       req=p
       assert(p.tools&&p.deny_roots)
       text=p.prompt.split('\n本次输入\n').at(-1)
+      if(process.env.E0_CLAUDE_LOG&&fs.existsSync(process.env.E0_CLAUDE_LOG+'.expired'))return fail('not_logged_in','登录失效')
       emit('identity',{identity})
       if(p.identity&&p.identity!==identity)return fail('account_changed','身份已变更')
       if(!models.some(m=>(m.id===p.model||(!p.model&&m.default))&&m.efforts.some(e=>e.id===p.effort)))return fail('model_unavailable','模型不可用')

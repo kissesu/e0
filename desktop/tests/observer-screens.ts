@@ -1,10 +1,8 @@
-// 单独运行。先在隔离应用通过正式成员工具建立协作和回复，再从真实监控窗口检查。
+// 单独运行。先在隔离应用通过正式成员工具建立协作和回复，再从主窗口内的观测抽屉检查。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile,chmod,stat,writeFile } from 'node:fs/promises'
+import { readFile,chmod,stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { execFileSync } from 'node:child_process'
-import type { WebContentsView } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import { begin,button,cleanedCursor,desktop } from './desktop'
 import { capture } from './capture'
@@ -26,11 +24,11 @@ test('观测区逐屏核对',{timeout:180000},async t=>{
   await queue('核心群私信，请完成交接')
   await service.request('message.send',{goal_id:'',request_id:crypto.randomUUID(),media:[],text:'核对问题收集群的拒收说明'})
   const before=await cleanedCursor(service)
-  const opening=app.waitForEvent('window')
+  const {observer,shot:record}=await capture(app,page)
   await button(page,'在观测区打开协作网络').click()
-  const p=await opening
+  const p=await observer()
   p.on('pageerror',e=>errors.push(e.message))
-  const {shot,folder,width,height}=await capture(app,p)
+  const shot=(id:string)=>record(id,p)
   const card=p.locator('#card')
   const home=async()=>{
     await p.locator('#brand button').filter({hasText:'推进中的目标'}).first().click()
@@ -100,48 +98,16 @@ test('观测区逐屏核对',{timeout:180000},async t=>{
     await card.locator('.cg').first().waitFor()
     await shot('O10')
     await button(card,'讨论').click()
-    const win=await app.browserWindow(p)
-    for(let i=0;i<80;i++){
-      if(await win.evaluate(async w=>{
-        const wc=(w.contentView.children[0] as WebContentsView|undefined)?.webContents
-        return wc&&await wc.executeJavaScript("Boolean(document.querySelector('#wtx:not([readonly])'))")
-      }))break
-      await delay(90)
-    }
-    const layer=await win.evaluate(async w=>{
-      const v=w.contentView.children[0] as WebContentsView
-      const wc=v.webContents
-      const state=await wc.executeJavaScript(`(async()=>{
-        const field=document.querySelector('#wtx')
-        document.querySelector('#wpop .btn').click()
-        const shake=document.querySelector('#wpop').classList.contains('shake')
-        await new Promise(done=>setTimeout(done,400))
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'核对这项任务完成之后的复核记录，并说明还有哪些材料待补充。')
-        field.dispatchEvent(new Event('input',{bubbles:true}))
-        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))
-        return {shake,refs:document.querySelectorAll('#wpop .rf').length}
-      })()`)
-      const img=await wc.capturePage()
-      const bounds=v.getBounds()
-      return {size:w.getContentSize(),bounds,state,content:img.resize({width:bounds.width,height:bounds.height}).toPNG().toString('base64')}
-    })
-    assert.ok(layer.state.shake&&layer.state.refs>0)
-    const {x,y,width:child,height:deep}=layer.bounds
-    console.log('讨论视图和主窗口',layer.size,layer.bounds)
-    await card.locator('.in').evaluate(el=>el.scrollTop=0)
-    await p.mouse.move(2,2)
-    await shot('O17')
-    // 原生子视图使用独立渲染器，页面截图只含主视图。按原窗口的中心、底部锚点叠合两张实际截屏。
-    const childPath=join(folder,'discussion-layer.png'),out=join(folder,'O17.png')
-    await writeFile(childPath,Buffer.from(layer.content,'base64'))
-    assert.equal(child,720)
-    assert.equal(deep,386)
-    const left=x+Math.floor((width-layer.size[0])/2),top=y+height-layer.size[1]
-    execFileSync('magick',[out,childPath,'-geometry','+'+left+'+'+top,'-composite',out])
-    await win.evaluate(async w=>{
-      const v=w.contentView.children[0] as WebContentsView
-      await v.webContents.executeJavaScript("document.querySelector('#wpop .x').click();true")
-    })
+    // 讨论由工作区接收引用。抽屉此时展示预览，取工作区页面即可包含两层。
+    const draft=page.locator('#talk.open #say')
+    await page.locator('.drawer-preview').waitFor()
+    await page.locator('#tray .att.ref').first().waitFor()
+    assert(await page.locator('#up').isDisabled())
+    await draft.fill('核对这项任务完成之后的复核记录，并说明还有哪些材料待补充。')
+    assert(await page.locator('#up').isEnabled())
+    await record('O17')
+    await draft.press('Escape')
+    await page.locator('.drawer-preview').waitFor({state:'hidden'})
     await home()
     // 刚回到首页时仍有“查看全部成果”入口，等到原成果本身载入再点。
     await card.locator('.sec').filter({hasText:'成果与能力'}).locator('button.row').filter({hasText:'形成候选'}).first().click()
@@ -176,7 +142,7 @@ test('观测区逐屏核对',{timeout:180000},async t=>{
     assert.deepEqual(errors,[])
   }catch(err){
     console.log('当前画面',(await p.locator('body').innerText()).slice(0,970))
-    await shot('排查')
+    await shot('排查').catch(error=>console.log('排查图未通过检查',error.message))
     throw err
   }
 })

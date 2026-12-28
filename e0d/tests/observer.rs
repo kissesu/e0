@@ -52,6 +52,8 @@ fn only_real_messages_create_edges_and_core_is_unique() -> Result<()> {
        Ok(())
     })?;
     let before = lab.query(json!({"kind":"network"}))?;
+    let first_line = lab.query(json!({"kind":"network","boards":true}))?;
+    assert_eq!(first_line["edges"][0]["last_target"], "core");
     assert_eq!(before["goals"][0]["group_count"], 1);
     assert_eq!(before["goals"][0]["member_count"], 1);
     assert_eq!(before["groups"][0]["goal_ids"], json!(["goal"]));
@@ -361,6 +363,33 @@ fn shutdown_and_lock_handoff_do_not_wait_for_a_monitor_long_poll() -> Result<()>
         ipc::send(&mut socket, &json!({"id":2,"method":method,"params":data}))?;
         Ok(reader)
     };
+    // 宿主启动即预热一次。等到请求全部发出再订阅，观测读取不能额外启动核对或回合。
+    let path = home.join("calls.jsonl");
+    let warm = loop {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        if text.ends_with('\n') && text.lines().count() >= 5 {
+            break text;
+        }
+        ensure!(Instant::now() < ready, "预热请求未到齐");
+        thread::sleep(Duration::from_millis(20));
+    };
+    let requests = warm
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(
+        requests
+            .iter()
+            .map(|v| field(v, "method"))
+            .collect::<Vec<_>>(),
+        [
+            "initialize",
+            "initialized",
+            "account/read",
+            "account/rateLimits/read",
+            "model/list"
+        ]
+    );
     let cursor = ipc::receive(&mut post(
         "view.read",
         json!({"scope":"monitor","kind":"network"}),
@@ -382,7 +411,7 @@ fn shutdown_and_lock_handoff_do_not_wait_for_a_monitor_long_poll() -> Result<()>
     }
     assert!(!matches!(ipc::receive(&mut wait), Ok(Some(_))));
     let _lock = ipc::Owner::acquire(&root)?;
-    assert!(!home.join("calls.jsonl").exists());
+    assert_eq!(fs::read_to_string(path)?, warm, "观测订阅触发了客户端请求");
     Ok(())
 }
 
@@ -428,13 +457,13 @@ fn monitor_sums_attempt_deltas_and_keeps_incomplete_costs_unknown() -> Result<()
         db.execute("UPDATE tasks SET parent_id=? WHERE id=?",params![task,sub])?;
         for (id,t) in [("a1",task),("a2",task),("a3",sub),("a4",unknown),("a5",included)] {
             db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,state,provider,model,effort,build)
-                VALUES(?1,?1,?2,'co-1',1,?3,'done','claude','离线','low','隔离')",params![id,t,at])?;
+                VALUES(?1,?1,?2,'co-1',1,?3,'done','claude','claude-opus-4-6','low','隔离')",params![id,t,at])?;
             if t==included || t==sub {
-                event(db,"usage",t,"co-1",json!({"attempt_id":id,"usage":{"billing":"subscription","estimatedCostUSD":0.75,"delta":{"totalTokens":25}}}))?;
+                event(db,"usage",t,"co-1",json!({"attempt_id":id,"usage":{"billing":"subscription","estimatedCostUSD":0.75,"delta":{"totalTokens":25,"inputTokens":20,"cachedInputTokens":0,"outputTokens":5}}}))?;
             }
             if t!=unknown && t!=included {
                 for _ in 0..2{
-                    event(db,"usage",t,"co-1",json!({"attempt_id":id,"usage":{"estimatedCostUSD":0.25,"delta":{"totalTokens":5},"total":{"totalTokens":1200}}}))?;
+                    event(db,"usage",t,"co-1",json!({"attempt_id":id,"usage":{"billing":"extra","estimatedCostUSD":0.25,"delta":{"totalTokens":5,"inputTokens":0,"cachedInputTokens":0,"outputTokens":5},"total":{"totalTokens":1200}}}))?;
                 }
             }
             for step in ["started","completed"] {
@@ -450,12 +479,16 @@ fn monitor_sums_attempt_deltas_and_keeps_incomplete_costs_unknown() -> Result<()
     let sub_row = rows.iter().find(|r| r["id"] == included).unwrap();
     assert_eq!(sub_row["tokens"], 25);
     assert_eq!(sub_row["subscription"], true);
-    assert!(sub_row["usd"].is_null());
+    assert_eq!(sub_row["usd"], 0.000225);
+    assert_eq!(sub_row["subscription_usd"], sub_row["usd"]);
+    assert_eq!(sub_row["extra_usd"], 0.);
     let row = rows.iter().find(|r| r["id"] == task).unwrap();
     assert_eq!(row["actions"], 3);
     assert_eq!(row["tokens"], 55);
     assert_eq!(row["subscription"], false);
-    assert_eq!(row["usd"], 1.5);
+    assert!((row["usd"].as_f64().unwrap() - 0.000975).abs() < 1e-12);
+    assert_eq!(row["subscription_usd"], 0.000225);
+    assert_eq!(row["extra_usd"], 0.00075);
     let other = rows.iter().find(|r| r["id"] == unknown).unwrap();
     assert!(other["tokens"].is_null() && other["usd"].is_null());
     assert_eq!(
@@ -474,5 +507,68 @@ fn monitor_sums_attempt_deltas_and_keeps_incomplete_costs_unknown() -> Result<()
     Ok(())
 }
 
+#[test]
+fn lookup_totals_count_all_matching_pages_and_only_shared_event_ids() -> Result<()> {
+    let lab = Lab::new()?;
+    let first = lab.input("整理原始材料")?;
+    let task = field(&first, "task_id");
+    lab.store.write(|db| {
+        for i in 1..=4 {
+            event(db, "group.message", task, "co-1",
+                json!({"from_group":"core","to_group":"review","text":format!("复跑取样第{i}组")}))?;
+        }
+        // 仅在帖子编号匹配，不能把这一条也从两路结果的并集中减去。
+        db.execute("INSERT INTO board_posts(id,goal_id,group_id,member_id,task_id,type,text,groups,refs,root_post,source_id,created_at)
+            VALUES('复跑取样帖','','core','co-1',?,'discovery','报告摘要','[]','[]','','',?)", params![task, now()])?;
+        event(db, "board.posted", task, "co-1", json!({"post_id":"复跑取样帖"}))?;
+        Ok(())
+    })?;
+    let original = lab.counts()?;
+    let args = json!({"kind":"lookup","query":"复跑取样","limit":2});
+    let mut request = args.clone();
+    let mut ids = std::collections::HashSet::new();
+    for expected in [2, 2, 1] {
+        let page = lab.query(request.clone())?;
+        assert_eq!(page["total"], 5);
+        assert_eq!(page["overlap"], 4);
+        let rows = page["found"].as_array().unwrap();
+        assert_eq!(rows.len(), expected);
+        assert_eq!(page["has_more"], expected == 2);
+        for row in rows {
+            assert!(ids.insert(field(row, "id").to_owned()));
+        }
+        request["before"] = rows.last().unwrap()["seq"].clone();
+    }
+    let empty = lab.query(json!({"kind":"lookup","query":"复跑取样","to":1}))?;
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["overlap"], 0);
+    assert_eq!(original, lab.counts()?);
+    Ok(())
+}
+
 #[path = "study/meter.rs"]
 mod desktop;
+
+#[test]
+fn lookup_retained_handoffs_use_the_same_anchor_as_the_edge() -> Result<()> {
+    let lab = Lab::new()?;
+    let first = lab.input("核对移交材料")?;
+    let task = field(&first, "task_id");
+    lab.store.write(|db|{
+        let note=json!({"from_group":"review","to_group":"core","message_id":"retention","kind":"group_retention",
+            "text":"已交接的成果和复用工具"});
+        db.execute("INSERT INTO handoffs(id,task_id,goal_id,sender,recipient,text,created_at,kind,source_job)
+            VALUES('retention',?,'','review','co-1',?,?,'group_retention','')",params![task,note.to_string(),now()])?;
+        event(db,"group.message",task,"host",note)?;
+        Ok(())
+    })?;
+    let page = lab.query(json!({"kind":"lookup","query":"已交接的成果"}))?;
+    let message = &page["found"][0];
+    assert_eq!(message["message_id"], "retention");
+    assert_eq!(message["text"], "已交接的成果和复用工具");
+    let edge = lab.query(
+        json!({"kind":"edge","source":"review","target":"core","message_id":message["message_id"]}),
+    )?;
+    assert_eq!(edge["messages"][0]["id"], message["message_id"]);
+    Ok(())
+}

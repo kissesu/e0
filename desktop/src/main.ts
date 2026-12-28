@@ -13,6 +13,7 @@ import type { DesktopStatus } from './api'
 import { Service } from './client'
 import { Research } from './research'
 import { Monitor, checkSender, restrictPage } from './monitor'
+import { PersonalAppearance } from './appearance'
 import { present, testing } from './presentation'
 
 const directory = !app.isPackaged && process.env.E0_DATA_DIR
@@ -34,6 +35,8 @@ function updateBackground(status:DesktopStatus['status']) {
   broadcast({seq:0,kind:'desktop.background',data:{status}})
 }
 let service:Service
+let appearance:PersonalAppearance
+const starting=new WeakMap<BrowserWindow,{show:()=>void;ready:Promise<void>}>()
 const windows=new Set<BrowserWindow>()
 const notifications=new Set<Notification>()
 
@@ -59,7 +62,7 @@ function releaseWorkspace(w:BrowserWindow) {
 function workspace(target?:Navigate, background=false) {
   const w=new BrowserWindow({
     title:'e0',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
-    backgroundColor:'#f6f8fc',show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},
+    backgroundColor:appearance.color,show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},
     webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:!testing,
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
   })
@@ -68,21 +71,38 @@ function workspace(target?:Navigate, background=false) {
   w.webContents.on('did-navigate',()=>releaseWorkspace(w))
   w.webContents.on('render-process-gone',()=>releaseWorkspace(w))
   restrictPage(w.webContents)
-  w.webContents.on('did-finish-load',()=>{
-    if(w.isDestroyed())return
-    present(w,false,background)
-    if(target)w.webContents.send('workspace:navigate',target)
-  })
+  // 外框与背景均已绘制才显示窗口。渲染异常时仍允许用户在四秒后操作窗口。
+  let finish:()=>void
+  const ready=new Promise<void>(resolve=>{finish=resolve})
+  const show=()=>{
+    if(!starting.delete(w))return
+    clearTimeout(fallback)
+    if(!w.isDestroyed()){
+      present(w,false,background)
+      if(target)w.webContents.send('workspace:navigate',target)
+    }
+    finish()
+  }
+  const fallback=setTimeout(show,4000)
+  starting.set(w,{show,ready})
+  w.once('closed',show)
   void w.loadURL(page)
   return w
 }
 
 function locate(target?:Navigate) {
   const w=[...windows].find(w=>!w.isDestroyed())
-  if(!w){workspace(target);return}
-  if(w.isMinimized())w.restore()
-  present(w,true)
-  if(target)w.webContents.send('workspace:navigate',target)
+  if(!w)return workspace(target)
+  const focus=()=>{
+    if(w.isDestroyed())return
+    if(w.isMinimized())w.restore()
+    present(w,true)
+    if(target)w.webContents.send('workspace:navigate',target)
+  }
+  const pending=starting.get(w)
+  if(pending)void pending.ready.then(focus)
+  else focus()
+  return w
 }
 function broadcast(value:Event) {
   for (const w of windows) if(!w.isDestroyed())w.webContents.send('workspace:event',value)
@@ -149,15 +169,24 @@ async function subscribe(start:Status) {
 }
 
 interface Media {name:string,type:string,data:string}
-function bind() {
-  const research: Research = new Research(service,page,locate,to=>monitor.open(to))
-  const monitor: Monitor = new Monitor(service,page,locate,to=>research.open(to))
+function bind(connected:Promise<void>) {
+  const research:Research=new Research(service,page,appearance,locate,async to=>{
+    const owner=locate()
+    await starting.get(owner)?.ready
+    if(!owner.isDestroyed())await monitor.open(owner,to)
+  })
+  const monitor:Monitor=new Monitor(service,page,appearance,to=>research.open(to))
   const operation=(name:string,fn:(w:BrowserWindow,p:Record<string,unknown>)=>unknown)=>{
-    ipcMain.handle('workspace:'+name,(ev,p)=>{
+    ipcMain.handle('workspace:'+name,async(ev,p)=>{
       const window=BrowserWindow.fromWebContents(ev.sender)
       if (!window||!windows.has(window))throw new Error('窗口来源不符')
       checkSender(ev,window.webContents,page)
       if (!p||typeof p!=='object'||Array.isArray(p)) throw new Error('参数无效')
+      // 首帧和外观只依赖本机窗口。发给宿主的请求等启动握手与遗留附件清理完成。
+      if(!['ready','appearance','identify'].includes(name)&&!(name==='system'&&background==='upgrading')){
+        await connected
+        if(window.isDestroyed())throw new Error('工作区已关闭')
+      }
       return fn(window,p)
     })
   }
@@ -165,14 +194,24 @@ function bind() {
     if(required.some(k=>typeof p[k]!=='string'))throw new Error('参数类型不符')
     if(name==='send'&&(!Array.isArray(p.media)||p.media.length>6||p.media.some(id=>typeof id!=='string')))
       throw new Error('每条消息最多带 6 件媒体')
-    if(name==='read' && p.before!==undefined && !Number.isSafeInteger(p.before))
-      throw new Error('无效的消息位置')
+    if(name==='read'&&p.before!==undefined) {
+      if(p.kind==='activity'){
+        const position=p.before as {at?:unknown;position?:unknown;id?:unknown}|null
+        if(!Number.isSafeInteger(position?.at)||typeof position?.id!=='string'||
+          (position.position!==undefined&&!Number.isSafeInteger(position.position)))throw new Error('无效的活动位置')
+      }else if(!Number.isSafeInteger(p.before))throw new Error('无效的消息位置')
+    }
     const work=service.request(method,name==='read'?{...p,scope:'workspace'}:p)
     return name==='send' ? track(w,work) : work
   })
+  operation('ready',w=>starting.get(w)?.show())
+  operation('appearance',w=>appearance.read(w.webContents))
+  operation('editLook',(_w,p)=>appearance.edit(p))
+  operation('choosePicture',w=>appearance.choose(w))
   operation('openResearch',(_w,p)=>research.open(p))
   operation('identify',(_w,p)=>monitor.identify(p))
-  operation('openMonitor',(_w,p)=>monitor.open(p))
+  operation('openMonitor',(w,p)=>monitor.open(w,p))
+  operation('drawerFrame',(w,p)=>monitor.position(w,p))
   operation('system',()=>inspect(service,background))
   operation('keepCode',(w,p)=>keepCode(w,service,p.action,p.code))
   operation('background',async(_w,p)=>{
@@ -279,8 +318,8 @@ function bind() {
 
 async function run() {
   await app.whenReady()
+  appearance=new PersonalAppearance(directory)
   service=new Service(directory,executable)
-  bind()
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     {label:'e0',submenu:[{label:'隐藏 e0',role:'hide'},{label:'退出 e0',role:'quit'}]},
     {label:'文件',submenu:[{label:'新建窗口',accelerator:'CmdOrCtrl+N',click:()=>workspace()},{label:'关闭窗口',role:'close'}]},
@@ -288,13 +327,15 @@ async function run() {
       {label:'剪切',role:'cut'},{label:'复制',role:'copy'},{label:'粘贴',role:'paste'},{label:'全选',role:'selectAll'}]},
     {label:'窗口',submenu:[{label:'最小化',role:'minimize'},{label:'缩放',role:'zoom'},{label:'切换全屏',role:'togglefullscreen'}]}
   ]))
-  const opened=await transfer(directory)!=null
-  if(opened){background='upgrading';workspace(undefined,process.argv.includes('--background'))}
-  await service.ensure()
-  updateBackground('active')
-  await service.request('media.release',{startup:true})
+  if(await transfer(directory)!=null)background='upgrading'
+  const connected=service.ensure().then(async()=>{
+    await service.request('media.release',{startup:true})
+    updateBackground('active')
+  })
+  bind(connected)
+  workspace(undefined,process.argv.includes('--background'))
+  await connected
   const status=await service.request<Status>('status')
-  if(!opened)workspace(undefined,process.argv.includes('--background'))
   await deliver()
   void subscribe(status)
   app.on('activate',()=>locate())

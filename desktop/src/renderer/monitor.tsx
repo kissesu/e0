@@ -3,6 +3,7 @@ import type { MonitorHead, MonitorNavigate, MonitorResult } from '../monitor-api
 import { explain } from './common'
 import { Icon,Logo } from './icons'
 import { mergeNetwork,Observer,type Location,type Period,type Popup } from './observation'
+import {remember} from './palette'
 import { relative,Surface } from './monitor-shell'
 
 export function Monitor() {
@@ -20,6 +21,11 @@ export function Monitor() {
   const pick=useCallback((next:Location)=>{
     history([]);setLocation(next);direction(false);open(undefined);setError('')
   },[])
+  useEffect(()=>{
+    if(location.page==='groups')remember(head?.dataset,'群',location.group_id)
+    if(location.page==='goal')remember(head?.dataset,'目标',location.goal_id)
+    if(location.page==='task')remember(head?.dataset,'目标',location.task_id)
+  },[location,head?.dataset])
   const change=(next:Period)=>{open(undefined);setPeriod(next)}
   useEffect(()=>{
     let live=true
@@ -120,6 +126,16 @@ export function Monitor() {
     return () => { live = false; off(); unsubscribe?.(); clearTimeout(retry) }
   }, [pick, report])
 
+  useEffect(()=>{
+    if((head&&network)||!window.monitor.drawer)return
+    const close=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented||event.isComposing)return
+      event.preventDefault()
+      void window.monitor.drawer({close:true}).catch(report)
+    }
+    window.addEventListener('keydown',close)
+    return ()=>window.removeEventListener('keydown',close)
+  },[head,network,report])
   if (!head || !network) return <div className="starting"><Logo/>
     {error ? <><span>监控已断开 · {error}</span><button className="btn"
       onClick={() => window.monitor.toCore({ goal_id: location.goal_id ?? '' }).catch(report)}>去沟通</button></> : '连接中'}

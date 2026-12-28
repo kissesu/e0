@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Catalogue, ModelChoice, Provider } from '../api'
-import { accountLabel, explain, Feedback, useSubmit, useWorkspace } from './common'
+import { accountSummary, Feedback, useSubmit, useWorkspace } from './common'
 import { Icon } from './icons'
 import { Sheet, SheetBrand } from './kit'
 import { ClientMark } from './marks'
@@ -28,27 +28,12 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
   const { refresh, report } = useWorkspace()
   const [provider, setProvider] = useState<Provider>(start==='codex'||start==='claude'?start:initial.provider)
   const [choices, setChoices] = useState<Partial<Record<Provider, ModelChoice>>>({ [initial.provider]: initial })
-  const [catalogue, setCatalogue] = useState<Catalogue>()
-  const [fetchId, setFetchId] = useState(0)
-  const [issue, setIssue] = useState('')
+  const {accounts,connect}=useWorkspace()
   const { busy, run, error, setError } = useSubmit()
-  useEffect(() => {
-    let live = true
-    setCatalogue(undefined)
-    setIssue('')
-    window.e0.models(provider)
-      .then(c => {
-        if (!live) return
-        if (c.provider !== provider) throw new Error('读到的模型列表不属于所选客户端，请刷新重试')
-        setCatalogue(c)
-        setIssue(c.error || (c.available === false ? providers[provider] + ' 当前不可用'
-          : !c.models.length ? providers[provider] + ' 没有返回可用模型' : ''))
-      })
-      .catch(err => { if (live) setIssue(explain(err)) })
-    return () => { live = false }
-  }, [provider, fetchId])
-
-  const source = catalogue?.provider === provider ? catalogue : undefined
+  useEffect(()=>connect(false,provider),[connect,provider])
+  const source=accounts[provider]
+  const issue=source?.error||(source?.available===false?providers[provider]+' 当前不可用':
+    source&&!source.models.length?providers[provider]+' 没有返回可用模型':'')
   const preset = source && defaults(source, initial.rev)
   const choice = choices[provider] ?? preset
   const model = source?.models.find(m => m.id === choice?.model)
@@ -72,7 +57,7 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
     refresh().catch(report)
   })
   const available = Object.keys(providers) as Provider[]
-  const last=view.collaboration?.runs.find(run=>run.provider===provider&&run.model)
+  const last=view.collaboration?.runs.find(run=>run.provider===provider&&source?.account_tag&&run.account_tag===source.account_tag&&run.model)
   const invalid=(id:string)=><button className="opt bad on" data-model={!model?id:undefined}
     data-effort={model?id:undefined} disabled style={{opacity:1}}>
     <span className="ck"><Icon name="warn" size={11}/></span>
@@ -85,12 +70,12 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
     <p className="lead">核心群的成员共用这一组设置，从下一项工作开始生效，已经开始的工作不受影响。每一档都能使用客户端自带的工具、MCP 和子代理。</p>
     {initial.rev!==view.model.rev&&<div className="cons soft" role="status"><Icon name="warn"/><span>
       另一处已经修改模型配置，当前为 {providers[view.model.provider]} · {view.model.model||'自动选型'} · {view.model.effort||'原生默认'}。这里的选择已保留。</span></div>}
-    <div className="ogrp"><h4>客户端{source?.account&&<small>{accountLabel(source.account)}</small>}</h4>
+    <div className="ogrp"><h4>客户端{source?.account&&<small>{accountSummary(source)}</small>}</h4>
       <div className="seg l">{available.map(id=><button key={id} className={'client '+(provider===id?'on':'')} aria-pressed={provider===id}
         disabled={busy} onClick={()=>{setError('');setProvider(id)}}><ClientMark id={id} size={14}/>{providers[id]}</button>)}</div></div>
     <div className="ogrp" role="radiogroup" aria-label="模型"><h4>模型 <small role="status">{source
-      ?'已读取 '+source.models.filter(m=>m.id).length+' 个模型':issue||'正在读取'}</small>
-      <button className="lk" aria-label="重新读取模型列表" title="重新读取模型列表" disabled={busy} onClick={()=>{setError('');setFetchId(n=>n+1)}}>
+      ?'已读取 '+source.models.filter(m=>m.id).length+' 个模型':issue||'核对中'}</small>
+      <button className="lk" aria-label="重新读取模型列表" title="重新读取模型列表" disabled={busy} onClick={()=>{setError('');connect(true,provider)}}>
         <Icon name="refresh" size={13}/></button></h4>
       {source&&choice&&!model&&mismatch&&invalid(choice.model)}
       {source?.models.map(m=><button key={m.id} className={'opt'+(model===m?' on':'')} role="radio" aria-checked={model===m}
