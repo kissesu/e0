@@ -44,6 +44,41 @@ fn finish(db: &Connection, root: &Path, turn: &Value, visible: bool) -> Result<(
 }
 
 #[test]
+fn provisional_names_and_task_titles_use_whole_structured_input() -> Result<()> {
+    isolated(|db, _| {
+        let expected = "请核对所有门店的月度催款清单";
+        let entry = json!({"conclusion":expected,"next":"找出日期缺失的行".repeat(22)});
+        for (text, given, expected) in [
+            (entry.to_string(), "", expected),
+            (serde_json::to_string_pretty(&entry)?, "", expected),
+            (format!("```json\n{entry}\n```"), "", expected),
+            (json!([entry]).to_string(), "人类指定名称", expected),
+            (
+                json!({"title":" ","摘要":expected}).to_string(),
+                "",
+                expected,
+            ),
+            (json!({"id":"ID-287","count":12}).to_string(), "", "新目标"),
+        ] {
+            let receipt = ingress::send(db, &json!({"text":text,"new_goal":{"name":given}}))?;
+            let row = one(
+                db,
+                "SELECT g.name,g.goal,t.title,m.text,j.prompt
+                FROM goals g JOIN messages m ON m.id=g.origin_id JOIN tasks t ON t.id=m.task_id
+                JOIN jobs j ON j.task_id=t.id WHERE g.id=?",
+                [required(&receipt, "goal_id")?],
+            )?;
+            assert_eq!(row["name"], if given.is_empty() { expected } else { given });
+            assert_eq!(row["title"], expected);
+            for key in ["goal", "text", "prompt"] {
+                assert_eq!(row[key], text);
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn direct_goal_requires_separate_fields_and_name_before_writing() -> Result<()> {
     isolated(|db, root| {
         let receipt = ingress::send(db, &json!({"text":"复核资料","new_goal":{}}))?;

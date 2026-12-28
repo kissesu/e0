@@ -573,7 +573,7 @@ ELECTRON_RUN_AS_NODE=1 "$APP/MacOS/e0" --no-warnings \
 
 本机技术路径可以验证登录和调用。对外发行还需分别核实使用方式、账号资格和分发条件。
 
-2026 年 12 月 27 日核实了[官方 Codex 代码许可](https://github.com/openai/codex/blob/main/LICENSE)、[账号认证路径](https://developers.openai.com/codex/auth)和 [Claude Code 使用条件](https://code.claude.com/docs/en/legal-and-compliance)。Codex 源码采用 Apache 2.0，托管服务的账号与额度条件需另行核实。Claude Code 对产品集成另列商业条款、官方二进制、认证方式、商标与用户直接计费要求。本机安装包只附 SDK 桥，使用本机另行安装的官方客户端，保留 RunAsNode，临时签名只用于本机。改进 e0许可、正式发行资格、各账户类型及自带密钥的分别验收均未确定。
+2026 年 12 月 27 日核实了[官方 Codex 代码许可](https://github.com/openai/codex/blob/main/LICENSE)、[账号认证路径](https://developers.openai.com/codex/auth)和 [Claude Code 使用条件](https://code.claude.com/docs/en/legal-and-compliance)。Codex 源码采用 Apache 2.0，托管服务的账号与额度条件需另行核实。Claude Code 对产品集成另列商业条款、官方二进制、认证方式、商标与用户直接计费要求。本机安装包只附 SDK 桥，使用本机另行安装的官方客户端，保留 RunAsNode，临时签名只用于本机。e0 的软件许可、正式发行资格、各账户类型及自带密钥的分别验收均未确定。
 
 - OpenAI 对符合条件的开源、本地运行应用提供 [ChatGPT 方案授权路径](https://developers.openai.com/siwc/token-sharing-open-source)。付费、私有或远程托管产品要按[对应接入条件](https://developers.openai.com/siwc/quickstart)核对资格。
 - Anthropic 区分在未修改的官方 Claude Code 内由用户自行登录，以及第三方通过 Agent SDK 向用户提供 Claude 订阅用量。后者需要事先获准。单纯的身份登录不授予推理或计费能力。依据见 [Claude Code 商业与认证条件](https://code.claude.com/docs/en/legal-and-compliance)、[Agent SDK 接入条款](https://code.claude.com/docs/en/agent-sdk/overview)与[登录能力边界](https://platform.claude.com/docs/en/manage-claude/oauth-apps/sign-in-with-claude)。

@@ -194,3 +194,41 @@ export async function recheck(context:Context,service:Service,log:string){
   const goal=await direct(context)
   await preserve(context,service,goal,source)
 }
+
+// 只等在尚未拟名的阶段，避免快慢不同的客户端使两版截图错开。
+export async function structuredGoals({p,shot,report}:Context,log:string){
+  for(const pretty of [false,true]){
+    const caption=pretty?'核对各店本月的缺失日期':'请核对所有门店的月度催款清单'
+    const text=JSON.stringify({conclusion:caption,next:'找出日期缺失的行'.repeat(22)},null,pretty?2:0)
+    const gate=log+'.await-name'
+    await writeFile(gate,'等待核对临时名称')
+    await button(p.locator('#brand'),'新目标').click()
+    const form=p.getByRole('dialog',{name:'新目标'})
+    await form.getByLabel('想做成什么').fill(text)
+    await button(form,'建立目标').click()
+    await form.waitFor({state:'hidden'})
+    const goal=await p.evaluate(async text=>(await window.e0.read({goal_id:''})).goals.find(g=>g.goal===text),text)
+    assert(goal)
+    const thread=p.locator('#threads [data-goal="'+goal.id+'"]')
+    const frame=p.locator('.fr[data-k="'+goal.id+'"]')
+    await thread.waitFor()
+    await frame.waitFor()
+    const read=()=>p.evaluate(goal_id=>window.e0.read({goal_id}),goal.id)
+    const state=await read()
+    assert.equal(state.messages[0].text,text)
+    const title=baseline?text.split('\n')[0].slice(0,28):caption
+    assert.equal(goal.name,title)
+    assert.equal(await thread.textContent(),title)
+    assert.equal(await frame.locator('.frame-name').textContent(),title)
+    if(!baseline){
+      assert.doesNotMatch(await frame.innerText(),/[{}]|"conclusion"|"next"/)
+      assert.doesNotMatch(await p.locator('#msgs').innerText(),/[{}]|"conclusion"|"next"/)
+    }
+    const key=pretty?'multiline':'single'
+    report[key+'Title']=title
+    await shot(key)
+    await unlink(gate)
+    await waitForReceipt(async()=>(await read()).goals.some(g=>g.id===goal.id&&g.name==='材料复核'))
+    assert.equal((await read()).messages[0].text,text)
+  }
+}

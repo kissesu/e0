@@ -12,7 +12,7 @@ import { workspace,drawer,crossing } from './feedback-actions'
 import { live } from './feedback-live'
 import { look } from './feedback-look'
 import { goals } from './feedback-goals'
-import { recheck,slowWarmup } from './feedback-recheck'
+import { recheck,slowWarmup,structuredGoals } from './feedback-recheck'
 import { accountScreens,sample } from './account-screen'
 
 const dir=resolve(process.env.E0_SCREENS||'')
@@ -68,7 +68,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
     const folder=join(dir,id)
     const startup=join(folder,'startup')
     await mkdir(startup,{recursive:true})
-    const suite=await desktop(t,part==='recheck'?fileURLToPath(new URL('./fixtures/recheck.cjs',import.meta.url)):part==='goals'?'workspace.cjs':part==='live'?'live-group.cjs':'observer.cjs',async scratch=>{
+    const suite=await desktop(t,part==='recheck'||part==='structured'?fileURLToPath(new URL('./fixtures/recheck.cjs',import.meta.url)):part==='goals'?'workspace.cjs':part==='live'?'live-group.cjs':'observer.cjs',async scratch=>{
       if(accountTest)await writeFile(join(scratch,'fixture.jsonl.catalog'),JSON.stringify(sample))
       if(!rich&&part!=='cross')return
       const key=crypto.randomUUID()
@@ -213,6 +213,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
       }else{
         const context={app,p,w,h,rich,report,shot}
         if(part==='recheck')await recheck(context,suite.service,suite.transcript)
+        if(part==='structured')await structuredGoals(context,suite.transcript)
         if(part==='live')await live(context,suite.transcript)
         if(part==='goals')await goals(context)
         if(part==='look')await look(context,suite.root,async()=>{

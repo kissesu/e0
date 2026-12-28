@@ -14,6 +14,13 @@ exports.turn=context=>{
   const {p,complete,event}=context
   const text=p.input[0].text
   const incoming=text.split('\n本次输入\n').at(-1)
+  const gate=process.env.E0_FIXTURE_LOG+'.await-name'
+  if(fs.existsSync(gate)){
+    const wait=setInterval(()=>{
+      if(!fs.existsSync(gate)){clearInterval(wait);workspace.turn(context)}
+    },30)
+    return true
+  }
   if(incoming==='核对自动选型和用量'){
     const total={inputTokens:101000000,cachedInputTokens:98800000,outputTokens:218000,totalTokens:101218000}
     event('thread/tokenUsage/updated',{tokenUsage:{last:total,total,modelContextWindow:210000000,billing:'subscription'}})

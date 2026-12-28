@@ -122,7 +122,27 @@ function extra(n,m,base){
       [label,m.oldAccounts[key]?m.oldAccounts[key]+' ms':key==='core'?'无该入口':'未单测',m.accounts[key]+' ms',key==='change'||key==='recheck'?'2,500 ms':'200 ms']))
   return ''
 }
-let pos=1,lib='history',width=1600,scene=0,pictures=[],active=0
+function additionalEvidence(n,m,base){
+  const r=m.review
+  const rows={
+    1:['抽屉讨论时转到另一目标','在总对话的引用讨论中加入正文、附件和两条引用，再打开新目标的待决定事项。新目标没有带入旧引用。返回后的发送记录见第 3 项。',[['讨论草稿','discuss'],['另一目标的待决定事项','decision']]],
+    2:['先回答、后补交理解','首轮已答出缺项，第二次只补交理解。补交完成后，原答复在对话里出现 '+r.delivered+' 次。',[['首轮答复','delivery']]],
+    3:['跨目标返回后继续发送','接续第 1 项。回来时正文、'+r.files+' 个附件和 '+r.refs+' 条引用仍在。实际发送后，从宿主读回同一段正文、附件名和两条引用。另用同毫秒的 65 条活动测试翻页边界。',[['返回原讨论','returned']]],
+    6:['临时标题与用户原话分开显示','不填名称直接建立目标，分别输入带格式的文字、长单行和多行 JSON。自动命名前，先提取可读标题再截短。手填名称和用户原话完整保留。',[['未填名称的目标','title'],['单行结构化输入','single'],['多行结构化输入','multiline']]],
+    7:['自动选型的实际花费','保持自动选型，回执中的实际模型为 '+r.auto.model+'。两处统计都计入新增的 $'+r.auto.usd+'。历史库连同原有记录显示 $133.68，空库从零开始。',[['工作区用量','priced'],['观测区按模型查看','priced-model']]],
+    17:['后台预热期间换号','将过期的后台查询特意延长到 5,400 毫秒，期间切换账号并点「重新核对」。新查询仍用 1,650、1,350 和 5 毫秒的响应延迟。从点击到显示新账号的时间由 '+r.first.ms+' 毫秒降到 '+r.latest.ms+' 毫秒。等待时沿用原记录，完成后只显示新账号。',[['刷新进行中','pending'],['新套餐和新额度','switched']]]
+  }
+  if(!rows[n])return ''
+  const [title,summary,scenes]=rows[n]
+  return '<h2>补充复验 · '+title+'</h2><p>'+summary+'</p><p>本组对照首轮候选 <code>cdf4ba6</code> 和修正版，均使用同一组离线客户端和操作。</p>'+
+    scenes.map(([title,path])=>'<div class="pair review">'+['first','latest'].map((version,i)=>{
+      const src=base+'/'+(['single','multiline'].includes(path)?'name':'review')+'-'+version+'/'+path+'.webp'
+      const time=path==='switched'?' · '+(i?r.latest.ms:r.first.ms).toLocaleString('zh-CN')+' ms':''
+      const label=(i?'修正版':'首轮候选')+time,description=label+' · '+title
+      return '<figure><figcaption><b>'+label+'</b><span>'+title+'</span></figcaption><button class="pic" data-src="'+src+'" data-title="'+description+'"><img loading="lazy" width="'+m.size[0]+'" height="'+m.size[1]+'" src="'+src+'" alt="'+description+'"></button></figure>'
+    }).join('')+'</div>').join('')
+}
+let pos=1,lib='history',width=1600,scene=0,pictures=[],viewing=[],active=0
 function route(n=pos,l=lib,w=width,idx=0){return '#'+n+'/'+l+'-'+w+'/'+idx}
 function go(n,l,w,idx){
   const next=route(n,l,w,idx)
@@ -160,7 +180,7 @@ function render(){
   const labels=left.startsWith('account/')?['核对中沿用原记录','新结果到达']:['改前','改后']
   pictures=[left,right].map((path,i)=>({url:base+'/'+path+'.webp',label:labels[i]+' · '+step}))
   $('pair').innerHTML=pictures.map(({url,label},i)=>'<figure><figcaption><b>'+labels[i]+'</b><span>'+step+'</span></figcaption><button class="pic" data-index="'+i+'" title="放大查看"><img src="'+url+'" width="'+width+'" height="'+sizes[width]+'" alt="'+label+'"></button></figure>').join('')
-  $('special').innerHTML=extra(pos,m,base)
+  $('special').innerHTML=extra(pos,m,base)+additionalEvidence(pos,m,base)
   $('prev').disabled=pos===1
   $('next').disabled=pos===17
   if(previous!==pos)window.scrollTo(0,0)
@@ -174,14 +194,19 @@ function enlarge(src,title,side){
   $('switch').hidden=side<0
   if(!$('viewer').open)$('viewer').showModal()
 }
-function show(side){enlarge(pictures[side].url,pictures[side].label,side)}
+function show(side){enlarge(viewing[side].url,viewing[side].label,side)}
 $('pair').addEventListener('click',e=>{
   const target=e.target.closest('button')
-  if(target)show(+target.dataset.index)
+  if(target){viewing=pictures;show(+target.dataset.index)}
 })
 $('special').addEventListener('click',e=>{
   const target=e.target.closest('[data-src]')
-  if(target)enlarge(target.dataset.src,target.dataset.title,-1)
+  if(!target)return
+  const pair=target.closest('.review')
+  if(!pair)return enlarge(target.dataset.src,target.dataset.title,-1)
+  const buttons=[...pair.querySelectorAll('[data-src]')]
+  viewing=buttons.map(el=>({url:el.dataset.src,label:el.dataset.title}))
+  show(buttons.indexOf(target))
 })
 $('switch').onclick=()=>show(1-active)
 $('scale').onclick=$('image').onclick=()=>{

@@ -22,7 +22,7 @@
     "photo": "f002"
   },
   {
-    "at": 82,
+    "at": 81,
     "path": "frame-003.jpg",
     "frame": true,
     "stage": true,
@@ -33,7 +33,7 @@
     "photo": "f003"
   },
   {
-    "at": 125,
+    "at": 115,
     "path": "frame-004.jpg",
     "frame": true,
     "stage": true,
@@ -44,7 +44,7 @@
     "photo": "f004"
   },
   {
-    "at": 159,
+    "at": 148,
     "path": "frame-005.jpg",
     "frame": true,
     "stage": true,
@@ -55,7 +55,7 @@
     "photo": "f005"
   },
   {
-    "at": 192,
+    "at": 181,
     "path": "frame-006.jpg",
     "frame": true,
     "stage": true,
@@ -66,7 +66,7 @@
     "photo": "f006"
   },
   {
-    "at": 226,
+    "at": 213,
     "path": "frame-007.jpg",
     "frame": true,
     "stage": true,
@@ -77,7 +77,7 @@
     "photo": "f007"
   },
   {
-    "at": 262,
+    "at": 246,
     "path": "frame-008.jpg",
     "frame": true,
     "stage": true,
@@ -88,7 +88,7 @@
     "photo": "f008"
   },
   {
-    "at": 296,
+    "at": 280,
     "path": "frame-009.jpg",
     "frame": true,
     "stage": true,
@@ -99,7 +99,7 @@
     "photo": "f009"
   },
   {
-    "at": 329,
+    "at": 313,
     "path": "frame-010.jpg",
     "frame": true,
     "stage": true,
@@ -110,7 +110,7 @@
     "photo": "f010"
   },
   {
-    "at": 362,
+    "at": 345,
     "path": "frame-011.jpg",
     "frame": true,
     "stage": true,
@@ -118,10 +118,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 398,
+    "at": 379,
     "path": "frame-012.jpg",
     "frame": true,
     "stage": true,
@@ -129,10 +129,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 431,
+    "at": 415,
     "path": "frame-013.jpg",
     "frame": true,
     "stage": true,
@@ -140,10 +140,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 475,
+    "at": 456,
     "path": "frame-014.jpg",
     "frame": true,
     "stage": true,
@@ -151,10 +151,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 509,
+    "at": 490,
     "path": "frame-015.jpg",
     "frame": true,
     "stage": true,
@@ -162,10 +162,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 541,
+    "at": 533,
     "path": "frame-016.jpg",
     "frame": true,
     "stage": true,
@@ -173,10 +173,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 574,
+    "at": 565,
     "path": "frame-017.jpg",
     "frame": true,
     "stage": true,
@@ -184,10 +184,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 607,
+    "at": 608,
     "path": "frame-018.jpg",
     "frame": true,
     "stage": true,
@@ -195,10 +195,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 643,
+    "at": 640,
     "path": "frame-019.jpg",
     "frame": true,
     "stage": true,
@@ -206,10 +206,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 677,
+    "at": 673,
     "path": "frame-020.jpg",
     "frame": true,
     "stage": true,
@@ -217,10 +217,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 710,
+    "at": 707,
     "path": "frame-021.jpg",
     "frame": true,
     "stage": true,
@@ -228,10 +228,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 743,
+    "at": 740,
     "path": "frame-022.jpg",
     "frame": true,
     "stage": true,
@@ -239,10 +239,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 777,
+    "at": 775,
     "path": "frame-023.jpg",
     "frame": true,
     "stage": true,
@@ -250,10 +250,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 811,
+    "at": 808,
     "path": "frame-024.jpg",
     "frame": true,
     "stage": true,
@@ -261,10 +261,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 844,
+    "at": 842,
     "path": "frame-025.jpg",
     "frame": true,
     "stage": true,
@@ -272,10 +272,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 878,
+    "at": 876,
     "path": "frame-026.jpg",
     "frame": true,
     "stage": true,
@@ -283,7 +283,7 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
     "at": 912,
@@ -294,7 +294,7 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
     "at": 945,
@@ -305,10 +305,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 978,
+    "at": 979,
     "path": "frame-029.jpg",
     "frame": true,
     "stage": true,
@@ -316,7 +316,7 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
     "at": 1012,
@@ -327,10 +327,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 1046,
+    "at": 1045,
     "path": "frame-031.jpg",
     "frame": true,
     "stage": true,
@@ -338,10 +338,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 1080,
+    "at": 1078,
     "path": "frame-032.jpg",
     "frame": true,
     "stage": true,
@@ -349,10 +349,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 1131,
+    "at": 1112,
     "path": "frame-033.jpg",
     "frame": true,
     "stage": true,
@@ -360,10 +360,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 1164,
+    "at": 1145,
     "path": "frame-034.jpg",
     "frame": true,
     "stage": true,
@@ -371,10 +371,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 1208,
+    "at": 1179,
     "path": "frame-035.jpg",
     "frame": true,
     "stage": true,
@@ -382,10 +382,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 1241,
+    "at": 1212,
     "path": "frame-036.jpg",
     "frame": true,
     "stage": true,
@@ -393,10 +393,10 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
   },
   {
-    "at": 1275,
+    "at": 1245,
     "path": "frame-037.jpg",
     "frame": true,
     "stage": true,
@@ -404,6 +404,17 @@
     "talk": true,
     "loading": false,
     "skeleton": true,
-    "photo": "f010"
+    "photo": "f011"
+  },
+  {
+    "at": 1277,
+    "path": "frame-038.jpg",
+    "frame": true,
+    "stage": true,
+    "card": true,
+    "talk": true,
+    "loading": false,
+    "skeleton": true,
+    "photo": "f011"
   }
 ]

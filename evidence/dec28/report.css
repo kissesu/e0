@@ -30,6 +30,7 @@ h2{font-size:17px;margin:0 0 10px}
 #choices{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:15px}#choices button{font-size:13px}
 #choices [aria-pressed=true]{background:#194f9d;color:white;border-color:transparent}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.review{margin-top:18px}
 figure{margin:0;min-width:0}figcaption{font-size:13px;color:var(--soft);margin:0 0 8px;display:flex;justify-content:space-between;align-items:center}figcaption b{color:var(--ink);font-size:14px}.pair figure:nth-child(2) b{color:var(--blue)}
 .pair button.pic,video{padding:0;width:100%;border:1px solid #c8d3df;border-radius:10px;overflow:hidden;display:block;box-shadow:0 5px 16px #0e315411;line-height:0}
 .pic{cursor:zoom-in}.pic img{width:100%;height:auto}.pic:hover{border-color:var(--blue)}

@@ -83,6 +83,50 @@ pub fn media(db: &Connection, key: &str) -> Result<Value> {
     Ok(json!({"name":name,"type":ty,"data":STANDARD.encode(bytes)}))
 }
 
+// 目标临时名称和任务标题都有长度限制，须在截断前读取完整对象。
+// 只取可作标题的文字，不把原始字段、标识或任意数值带到卡片上。
+fn structured_goal_title(text: &str) -> Option<String> {
+    fn caption(value: &Value) -> Option<&str> {
+        match value {
+            Value::String(s) => s
+                .trim()
+                .lines()
+                .next()
+                .filter(|line| !line.starts_with(['{', '['])),
+            Value::Array(rows) => rows.iter().find_map(caption),
+            Value::Object(fields) => [
+                "title",
+                "标题",
+                "goal",
+                "目标",
+                "summary",
+                "摘要",
+                "conclusion",
+                "结论",
+                "text",
+                "内容",
+                "name",
+                "名称",
+            ]
+            .iter()
+            .find_map(|key| fields.get(*key).and_then(caption)),
+            _ => None,
+        }
+    }
+    let text = text.trim();
+    let body = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|rest| rest.strip_suffix("```"))
+        .unwrap_or(text)
+        .trim();
+    if !body.starts_with(['{', '[']) {
+        return None;
+    }
+    let value = serde_json::from_str::<Value>(body).ok()?;
+    Some(caption(&value).unwrap_or("新目标").to_owned())
+}
+
 pub fn send(db: &Connection, p: &Value) -> Result<Value> {
     let mut goal = field(p, "goal_id");
     let text = field(p, "text");
@@ -107,6 +151,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
     let msg = id("M");
     let created;
     let mut needs_name = false;
+    let mut goal_title = None;
     if let Some(spec) = p.get("new_goal") {
         ensure!(
             goal.is_empty()
@@ -126,8 +171,12 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         );
         let given = field(spec, "name").trim();
         needs_name = given.is_empty();
+        goal_title = structured_goal_title(text);
         let name = if needs_name {
-            text.trim()
+            goal_title
+                .as_deref()
+                .unwrap_or(text)
+                .trim()
                 .lines()
                 .next()
                 .unwrap_or_default()
@@ -187,7 +236,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
             .collect::<Vec<_>>()
             .join("、")
     } else {
-        text.into()
+        goal_title.unwrap_or_else(|| text.into())
     };
     let task = if correcting {
         ensure!(goal.is_empty() || db.query_row("SELECT EXISTS(SELECT 1 FROM goals WHERE id=? AND state NOT IN ('terminated','done'))", [goal], |row| row.get::<_,bool>(0))?, "目标已结束或不存在");

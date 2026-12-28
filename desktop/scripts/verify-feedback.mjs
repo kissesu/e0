@@ -52,6 +52,17 @@ function recheck(first,last,w,h){
     delivered:last.repair.visible.length,files:last.transfer.files,refs:last.transfer.refs,sent:last.transfer.sent
   }
 }
+function structured(first,last,w,h){
+  for(const run of [first,last]){
+    assert(run.frames>0)
+    for(const name of ['single','multiline'])assert.deepEqual(run[name].size,[w,h])
+  }
+  assert.equal(first.singleTitle,'{"conclusion":"请核对所有门店的月度催款清')
+  assert.equal(first.multilineTitle,'{')
+  assert.equal(last.singleTitle,'请核对所有门店的月度催款清单')
+  assert.equal(last.multilineTitle,'核对各店本月的缺失日期')
+  return [last.singleTitle,last.multilineTitle]
+}
 const checks={}
 for(const data of ['history','empty'])for(const [w,h] of [[1280,800],[1600,1000],[1920,1080]]){
   const id=data+'-'+w
@@ -103,6 +114,7 @@ for(const data of ['history','empty'])for(const [w,h] of [[1280,800],[1600,1000]
     oldAccounts:Object.fromEntries(['entry','personal','core','model'].map(k=>[k,prior['account-'+k].next??null])),
     requestCounts:[accounts.queriesBefore,accounts.queriesAfter,accounts.queriesAfterRecheck],
     review:recheck(read('rc-recheck'),read('final-recheck'),w,h),
+    provisionalTitles:structured(read('rc-structured'),read('final-structured'),w,h),
     receipt:live.timings,heights:drawer.heights,templates:drawer.templates,tabs:drawer.boundary.tabs,
     talkHeight:work.talk.box.height,turns:work.turns,coreOverflow:work.coreSummary.overflow,menu:work.coreSummary.menu.length,
     blank:work.searchGroups.total,matches:work.searchGroups.groups.map(g=>[g.name,g.titles.length,g.total||g.titles.length]),
