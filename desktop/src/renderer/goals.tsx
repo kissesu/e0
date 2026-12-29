@@ -14,12 +14,13 @@ import { GoalStory, TaskList, defaultWorkspaces, workFor } from './work'
 const kinds: Record<Intent, string> = { idea: '一个想法', question: '一个问题', work: '正在做的事' }
 
 function RuntimeOptions({grant,locked,update}: {grant:Grant;locked:boolean;update:(next:Grant)=>void}) {
+  const runtimes=grant.runtimes??{ios_simulator:false,docker:false}
   return <Section title="运行环境" id="s-runtimes">
     {environments.map(({id,name,detail})=>{
-      const on=grant.runtimes?.[id]===true
+      const on=runtimes[id]
       return <Row key={id} label={name} sub={detail} wrap
         badge={<Toggle label={name} on={on} locked={locked}
-          change={()=>update({...grant,runtimes:{...grant.runtimes,[id]:!on}})}/>}/>
+          change={()=>update({roots:grant.roots,runtimes:{...runtimes,[id]:!on}})}/>}/>
     })}
   </Section>
 }

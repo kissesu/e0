@@ -853,7 +853,7 @@ fn closing_docker_rechecks_the_affected_task_and_preserves_independent_tasks() -
         let p = control::apply(
             db,
             &store.root,
-            &json!({"id":lab.goal,"rev":1,"action":"grant","grant":{"runtimes":{"docker":true}}}),
+            &json!({"id":lab.goal,"rev":1,"action":"grant","grant":{"roots":[],"runtimes":{"ios_simulator":false,"docker":true}}}),
         )?;
         assert_eq!(p["pending"], true);
         crate::approval::tests::sign_for_test(db, &store.root, &p)
@@ -884,7 +884,7 @@ fn closing_docker_rechecks_the_affected_task_and_preserves_independent_tasks() -
         let change = control::apply(
             db,
             &store.root,
-            &json!({"id":lab.goal,"rev":2,"action":"grant","grant":{"runtimes":{"docker":false}}}),
+            &json!({"id":lab.goal,"rev":2,"action":"grant","grant":{"roots":[],"runtimes":{"ios_simulator":false,"docker":false}}}),
         )?;
         assert_ne!(change["pending"], true);
         assert!(queue::current(

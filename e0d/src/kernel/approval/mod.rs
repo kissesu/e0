@@ -1,5 +1,5 @@
 //! 只有宿主解释改动和执行写入。桌面拿到的是同一份差异、一次性挑战和公开身份。
-use crate::{control, db::*, ensemble};
+use crate::{control, db::*, ensemble, native::Runtimes};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
@@ -282,13 +282,12 @@ fn control_change(db: &Connection, root: &Path, input: &Value) -> Result<Option<
     } else {
         &card["card"]["grant"]
     };
-    let after = control::grant_change(root, goal, &before, raw)?;
+    let after = control::check_scope(root, raw)?;
+    let runtimes = Runtimes::for_goal(goal, &after)?;
     if goal == "e0-self" {
         ensure!(after["roots"] == json!([]), "请在自我改进中指定工作副本");
     }
-    if !widens(&before, &after)
-        && !crate::native::Runtimes::read(&after)?.expands(crate::native::Runtimes::read(&before)?)
-    {
+    if !widens(&before, &after) && !runtimes.expands(Runtimes::read(&before)?) {
         return Ok(None);
     }
     let mut command = json!({"action":input["action"],"id":id,"rev":input["rev"],"grant":after});
@@ -304,9 +303,9 @@ pub(crate) fn control_request(db: &Connection, root: &Path, p: &Value) -> Result
     let Some(change) = control_change(db, root, p)? else {
         return Ok(None);
     };
-    let old = crate::native::Runtimes::read(&change["before"])?;
-    let new = crate::native::Runtimes::read(&change["after"])?;
-    let added = crate::native::Runtimes {
+    let old = Runtimes::read(&change["before"])?;
+    let new = Runtimes::read(&change["after"])?;
+    let added = Runtimes {
         ios_simulator: new.ios_simulator && !old.ios_simulator,
         docker: new.docker && !old.docker,
     };

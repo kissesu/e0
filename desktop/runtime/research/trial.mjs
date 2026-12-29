@@ -23,7 +23,7 @@ function compare(lock,item,prepared,root,task,program,protect) {
   const expected=frozen.abilities.filter(a=>a.id!==disabled).map(a=>[a.id,a.hash]).sort()
   const {model,effort}=lock.plan.resources
   return query(root,db=>{
-    const receipts=db.prepare("SELECT seq,kind,data,build,attempt_id FROM events WHERE kind IN ('study.loaded','study.ready','study.permission','session','accepted') ORDER BY seq").all()
+    const receipts=db.prepare("SELECT seq,kind,data,build,attempt_id FROM events WHERE kind IN ('study.loaded','study.ready','study.permission','identity','session','accepted') ORDER BY seq").all()
     const loaded=receipts.find(e=>e.kind==='study.loaded')
     const policy=receipts.filter(e=>e.kind==='study.permission')
     const ready=JSON.parse(receipts.find(e=>e.kind==='study.ready')?.data??'{}')
@@ -48,14 +48,18 @@ function compare(lock,item,prepared,root,task,program,protect) {
       sessions.every(s=>s.build===actual && accepted.some(e=>e.attempt_id===s.id))
     const resources=native.length>0 && native.every(a=>a.provider==='codex'&&a.model===model&&a.effort===effort)
     const permission=!!loaded && JSON.parse(loaded.data).policy_hash===prepared.policy_hash &&
-      prepared.network===false && prepared.overage===false && !prepared.roots.length && accepted.length>0 &&
+      prepared.network===false && !prepared.roots.length && accepted.length>0 &&
       accepted.every(event=>{
         const scoped=policy.filter(p=>p.attempt_id===event.attempt_id)
+        const account=receipts.find(e=>e.kind==='identity' && e.attempt_id===event.attempt_id)
         const start=receipts.find(e=>e.kind==='session' && e.attempt_id===event.attempt_id)
-        if(scoped.length!==1 || !start || !(scoped[0].seq<start.seq&&start.seq<event.seq))return false
+        if(scoped.length!==1 || !account || !start || !(account.seq<scoped[0].seq&&scoped[0].seq<start.seq&&start.seq<event.seq))return false
         const p=JSON.parse(scoped[0].data)
+        const {limits}=JSON.parse(account.data)
         const local=path=>['work','drafts','trees'].some(area=>path.startsWith(join(root,area)+sep))
-        return p.approval==='never' && p.overage===false && p.ephemeral===true &&
+        return limits?.ordinary===true && limits.spend_control!==true &&
+          !['primary','secondary'].some(k=>limits[k]?.usedPercent>=100) &&
+          p.approval==='never' && p.ephemeral===true &&
           p.network===false && !p.runtimes?.docker && !p.runtimes?.ios_simulator &&
           p.user_config===false && p.profile===JSON.parse(start.data).profile &&
           local(p.cwd) && p.writable.every(path=>path.startsWith(join(root,'drafts')+sep)) &&

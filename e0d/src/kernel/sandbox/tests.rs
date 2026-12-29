@@ -1,6 +1,9 @@
 //! 默认用临时数据与本机回环连接验证。依赖本机图形会话、Docker 和 Xcode 的验收显式运行。
 use super::*;
-use std::{os::unix::fs::symlink, process::Output};
+use std::{
+    os::unix::fs::symlink,
+    process::{Output, Stdio},
+};
 
 fn fixture() -> Result<(TempDir, Request)> {
     let root = tempfile::tempdir()?;

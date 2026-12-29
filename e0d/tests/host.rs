@@ -27,7 +27,7 @@ impl Host {
     fn with_fixture(live: bool, fixture: &'static str) -> Result<Self> {
         let dir = tempfile::Builder::new()
             .prefix("e0-host-")
-            .tempdir_in("/tmp")?;
+            .tempdir_in(option_env!("E0_REPLAY_TMP").unwrap_or("/tmp"))?;
         let root = dir.path().canonicalize()?.join("state");
         let mut host = Self {
             dir,
@@ -592,11 +592,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     );
     assert_eq!(starts[1]["session"], prior["session_id"]);
     assert!(starts[2]["session"].is_null());
-    assert!(
-        starts
-            .iter()
-            .all(|s| s["network"] == true && s["allow_overage"] == true)
-    );
+    assert!(starts.iter().all(|s| s["network"] == true));
     assert_eq!(frames.iter().filter(|f| f["op"] == "dispatch").count(), 3);
     assert!(frames.iter().any(|f| f["op"] == "reply" && f["ok"] == true));
     let file = host.done("真实落盘")?;
@@ -888,7 +884,7 @@ fn goal_sessions(provider: &str, live: bool) -> Result<()> {
     host.stop()?;
     let db = open(&host.root)?;
     for key in ["A", "B"] {
-        db.execute(r#"INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at) VALUES(?1,?1,'会话隔离核对','{"roots":[],"network":false,"overage":false}','',?2,?2)"#,params![key,now()])?;
+        db.execute(r#"INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at) VALUES(?1,?1,'会话隔离核对','{"roots":[]}','',?2,?2)"#,params![key,now()])?;
     }
     let model = match (provider, live) {
         ("claude", true) => "sonnet",

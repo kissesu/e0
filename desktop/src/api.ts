@@ -6,10 +6,10 @@ import type { MonitorNavigate } from './monitor-api'
 export type Provider = 'codex' | 'claude'
 export type Intent = 'idea' | 'question' | 'work'
 export type Role = 'co' | 're' | 'en' | 've' | 'ch'
-// 成员始终可以联网；能否超出订阅额度由各家账号后台决定。运行环境只能按目标开启。
+// 授权整份替换。运行环境仅按目标开启，省略整组表示全部关闭。
 export interface Grant {
   roots: string[]
-  runtimes?: { ios_simulator?: boolean; docker?: boolean }
+  runtimes?: { ios_simulator: boolean; docker: boolean }
 }
 
 export interface Goal {

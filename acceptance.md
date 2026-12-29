@@ -714,3 +714,5 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 (cd desktop && node scripts/build.mjs && npm run check)
 (cd e0d && cargo test --locked --offline --lib kernel::sandbox::tests:: -- --include-ignored --test-threads=1)
 ```
+
+复审后，授权按整份替换，关闭也检查目录。已删除超额授权，研究区核对实际订阅回执。沙箱在后台启动时自检一次，模拟失败后未派发回合。可用 `(cd e0d && cargo test --locked --offline --test kernel --test study)` 复验授权与研究区。

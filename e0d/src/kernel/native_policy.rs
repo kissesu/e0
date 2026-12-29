@@ -35,7 +35,7 @@ impl Policy {
         };
         json!({"kind":"study.permission","profile":self.id,"profile_hash":self.sandbox.digest,
             "cwd":self.sandbox.cwd,"readable_hashes":digest(&req.readable_roots),"protected_hashes":digest(&req.deny_roots),
-            "writable":req.writable_roots,"network":req.network,"overage":req.allow_overage,"runtimes":req.runtimes,
+            "writable":req.writable_roots,"network":req.network,"runtimes":req.runtimes,
             "ephemeral":req.ephemeral,"approval":"never","user_config":false})
     }
 

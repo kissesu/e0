@@ -621,7 +621,7 @@ fn pending_approval_revocation_and_reconsideration_stay_with_one_revision() -> R
     let source = lab.next()?;
     for fake in [
         json!({"kind":"proposal","title":"伪提议","text":"批复","basis":"越权","share_ability":{"id":key}}),
-        json!({"kind":"proposal","title":"伪提议","text":"批复","basis":"越权","grant":{"network":false,"roots":[],"overage":false,"share_ability":{"id":key}}}),
+        json!({"kind":"proposal","title":"伪提议","text":"批复","basis":"越权","grant":{"roots":[],"share_ability":{"id":key}}}),
     ] {
         assert!(lab.call(&source, "e0_human_request", fake).is_err());
     }

@@ -93,6 +93,10 @@ impl Runtime {
             "研究副本不接收原方案路径"
         );
         native::recover(&store.root)?;
+        // 沙箱不可用时保留工作区与诊断入口，成员和复跑都无法取得规则。
+        if let Err(error) = crate::kernel::sandbox::rules() {
+            log_error("命令沙箱不可用，已停止成员执行和离线复跑", &error);
+        }
         environment::init(&environment::work(&store.root, "core"))?;
         // 接手时初始化也会追加配置记录。先将它与交接回执一起提交，再恢复中断工作。
         store.write(|db| {
@@ -914,9 +918,7 @@ impl Runtime {
             runtimes: native::Runtimes::read(&grant)?,
             readable_roots: readable,
             deny_roots: vec![root.clone()],
-            // 成员始终可以联网；超出订阅后能否继续由账号后台决定。研究区实验另行固定。
             network: true,
-            allow_overage: true,
             session: previous["session_id"].as_str().map(String::from),
             identity: previous["identity"].as_str().map(String::from),
             model: field(j, "model").into(),

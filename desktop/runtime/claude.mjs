@@ -213,7 +213,7 @@ async function main(req){
       // 订阅和付费超额可以有不同的恢复时间。未使用超额时，不因其单独受限而停下。
       const secondary=overageStatus?{status:overageStatus,rateLimitType:'overage',resetsAt:overageResetsAt}:undefined
       frame('limits',{limits:{primary:{status,resetsAt,rateLimitType,utilization},secondary,overage}})
-      if(status==='rejected'||(overage&&(!req.allow_overage||overageStatus==='rejected')))
+      if(status==='rejected'||(overage&&overageStatus==='rejected'))
         interrupt(new Failure('quota','Claude 额度已用尽，等待恢复'))
     }else if(msg.type==='result'){
       const usage=usageOf(msg)

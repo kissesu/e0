@@ -29,6 +29,7 @@ enum Trial {
     ChangedAccount,
     ExternalTool,
     UnknownQuota,
+    ExhaustedBeforeTurn,
     ExhaustedDuringTurn,
 }
 
@@ -200,10 +201,12 @@ require({})
             Trial::ExternalTool => {
                 cmd.env("E0_FIXTURE_MCP", "system-tool");
             }
-            Trial::UnknownQuota | Trial::ExhaustedDuringTurn => {
+            Trial::UnknownQuota | Trial::ExhaustedBeforeTurn | Trial::ExhaustedDuringTurn => {
                 let module = self.base.join("quota.cjs");
                 let script = if matches!(trial, Trial::UnknownQuota) {
                     "exports.handle=({request,answer})=>{if(request.method==='account/rateLimits/read'){answer({ordinaryUsageAllowed:null,rateLimits:{primary:{usedPercent:5}}});return true}}"
+                } else if matches!(trial, Trial::ExhaustedBeforeTurn) {
+                    "exports.handle=({request,answer})=>{if(request.method==='account/rateLimits/read'){answer({ordinaryUsageAllowed:true,rateLimits:{primary:{usedPercent:100}}});return true}}"
                 } else {
                     "exports.turn=({event})=>{event('account/rateLimits/updated',{rateLimits:{limitId:'codex',primary:{usedPercent:100,resetsAt:1900000000}}});return true}"
                 };
@@ -255,7 +258,9 @@ require({})
             let (state, code) = match trial {
                 Trial::ChangedAccount => ("waiting", "account_changed"),
                 Trial::ExternalTool => ("failed", "sandbox"),
-                Trial::UnknownQuota | Trial::ExhaustedDuringTurn => ("waiting", "quota"),
+                Trial::UnknownQuota | Trial::ExhaustedBeforeTurn | Trial::ExhaustedDuringTurn => {
+                    ("waiting", "quota")
+                }
                 Trial::Normal => unreachable!(),
             };
             assert_eq!(attempt["state"], state, "{attempt}");
@@ -303,6 +308,7 @@ require({})
         }
         let profile = &p["fixtureSandbox"];
         let perm = event("study.permission")?;
+        assert_eq!(event("identity")?["limits"]["ordinary"], true);
         assert!(db.prepare(
             "SELECT 1 FROM events p JOIN events s ON s.attempt_id=p.attempt_id JOIN events a ON a.attempt_id=s.attempt_id
                 WHERE p.kind='study.permission' AND s.kind='session' AND a.kind='accepted'
@@ -348,6 +354,7 @@ fn study_rejects_external_tools_and_unknown_or_exhausted_subscription() -> Resul
     for trial in [
         Trial::ExternalTool,
         Trial::UnknownQuota,
+        Trial::ExhaustedBeforeTurn,
         Trial::ExhaustedDuringTurn,
     ] {
         Lab::new()?.run(trial)?;

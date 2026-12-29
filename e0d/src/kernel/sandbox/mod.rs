@@ -10,12 +10,13 @@ use std::{
     env, fs,
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
+    sync::LazyLock,
 };
 use tempfile::TempDir;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Runtimes {
     pub ios_simulator: bool,
     pub docker: bool,
@@ -29,6 +30,15 @@ impl Runtimes {
             .transpose()
             .context("运行环境授权格式无效")
             .map(Option::unwrap_or_default)
+    }
+
+    pub(crate) fn for_goal(goal: &str, grant: &Value) -> Result<Self> {
+        let runtimes = Self::read(grant)?;
+        ensure!(
+            !goal.is_empty() || runtimes == Self::default(),
+            "运行环境只能按目标开启"
+        );
+        Ok(runtimes)
     }
 
     pub fn label(self) -> &'static str {
@@ -55,12 +65,7 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 }
 
 fn string(path: &Path) -> Result<&str> {
-    let name = path.to_str().context("沙箱路径编码无效")?;
-    ensure!(
-        !name.chars().any(char::is_control),
-        "沙箱路径不能包含控制字符"
-    );
-    Ok(name)
+    path.to_str().context("沙箱路径编码无效")
 }
 
 fn quote(path: &Path) -> Result<String> {
@@ -96,7 +101,6 @@ fn base_rules() -> Result<String> {
 }
 
 fn launcher() -> Result<PathBuf> {
-    ensure!(cfg!(target_os = "macos"), "当前系统不支持 e0 命令沙箱");
     #[cfg(debug_assertions)]
     let file = Path::new(env!("OUT_DIR")).join("e0-sandbox");
     #[cfg(not(debug_assertions))]
@@ -104,12 +108,44 @@ fn launcher() -> Result<PathBuf> {
         .parent()
         .context("缺少应用资源目录")?
         .join("runtime/e0-sandbox");
-    let metadata = file.symlink_metadata().context("缺少 e0 命令沙箱启动器")?;
-    ensure!(
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
-        "e0 命令沙箱启动器无效"
-    );
-    Ok(file.canonicalize()?)
+    Ok(file)
+}
+
+// e0d 启动时用同一启动器验证基础规则。只缓存不含本回合目录和授权的部分，失败也保留原始原因。
+pub(crate) fn rules() -> Result<&'static str> {
+    static RULES: LazyLock<Result<String>> = LazyLock::new(|| {
+        let rules = base_rules()?;
+        #[cfg(not(e0_replay_tests))]
+        let result = {
+            let dir = temporary_root();
+            let probe = Sandbox::prepare(
+                dir,
+                dir.to_owned(),
+                vec![],
+                BTreeSet::new(),
+                format!("{rules}(allow file-read*)\n"),
+                vec![],
+            )?;
+            probe
+                .command()
+                .args([&probe.argv[0], "--probe", &probe.argv[1]])
+                .output()
+        };
+        // 离线复跑已在 e0 沙箱中，只验证外层拒读。协议替身不再套一层沙箱。
+        #[cfg(e0_replay_tests)]
+        let result = Command::new(launcher()?)
+            .args(["--probe", "/Users"])
+            .output();
+        let result = result.context("无法启动 e0 命令沙箱")?;
+        ensure!(
+            result.status.success(),
+            "e0 命令沙箱自检失败（{}）。{}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+        Ok(rules)
+    });
+    RULES.as_deref().map_err(|err| anyhow::anyhow!("{err:#}"))
 }
 
 /// 除客户端的自定义身份目录，还保护默认身份、密钥与本机应用数据。链接本身和真实位置均拒读。
@@ -310,11 +346,11 @@ impl Sandbox {
         );
         if isolated {
             ensure!(
-                !req.network && !req.allow_overage && req.runtimes == Runtimes::default(),
+                !req.network && req.runtimes == Runtimes::default(),
                 "研究区命令必须离线且不能使用额外运行环境"
             );
         }
-        let mut rules = base_rules()?;
+        let mut rules = rules()?.to_owned();
         rules.push_str("(allow file-read*)\n");
         for path in &deny {
             rules.push_str(&format!("(deny file-read* (subpath {}))\n", quote(path)?));
@@ -406,7 +442,7 @@ impl Sandbox {
             cwd.starts_with(&root) && !root.starts_with(&store) && !store.starts_with(&root),
             "复跑工作区不能与宿主数据交叉"
         );
-        let mut rules = base_rules()?;
+        let mut rules = rules()?.to_owned();
         // dyld 在装载共享缓存前会打开根目录。仅放开目录本身，不递归开放文件内容。
         rules.push_str("(allow file-read-metadata)\n(allow file-read-data (literal \"/\"))\n");
         for path in [
@@ -473,10 +509,6 @@ impl Sandbox {
                 (allow network-outbound (remote unix-socket (subpath {name})))\n"
             ));
         }
-        rules.push_str(&format!(
-            "(allow file-read* (literal {}))\n",
-            quote(&launcher)?
-        ));
         let digest = db::sha(&rules);
         fs::write(&profile, rules)?;
         let mut argv = vec![
@@ -491,36 +523,14 @@ impl Sandbox {
             format!("CODEX_HOME={}/codex", string(&tmp)?),
         ];
         argv.append(&mut args);
-        let sandbox = Self {
+        Ok(Self {
             cwd,
             protected,
             digest,
             argv,
             files,
             _lease: lease,
-        };
-        #[cfg(not(e0_replay_tests))]
-        let result = sandbox
-            .command()
-            .arg(&launcher)
-            .arg("--probe")
-            .arg(&profile)
-            .stdin(Stdio::null())
-            .output()
-            .context("无法启动 e0 命令沙箱")?;
-        // macOS 禁止嵌套。离线复跑的协议替身只靠外层的拒读自检，任何实际命令仍须进入新沙箱。
-        #[cfg(e0_replay_tests)]
-        let result = Command::new(&launcher)
-            .args(["--probe", "/Users"])
-            .stdin(Stdio::null())
-            .output()?;
-        ensure!(
-            result.status.success(),
-            "e0 命令沙箱自检失败（{}），未启动回合。{}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
-        Ok(sandbox)
+        })
     }
 
     fn tmp(&self) -> PathBuf {

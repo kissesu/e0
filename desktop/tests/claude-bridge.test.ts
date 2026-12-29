@@ -19,7 +19,7 @@ function fixture(t:TestContext){
   writeFileSync(join(root,'.fixture'),'')
   symlinkSync(home,join(cwd,'link'))
   const log=join(root,'requests.jsonl')
-  const req={op:'run',home,cli,cwd,tools,network:false,allow_overage:false,
+  const req={op:'run',home,cli,cwd,tools,network:false,
     command_sandbox:{argv:[join(root,'e0-sandbox'),join(root,'policy.sb'),cwd],protected:[db,home]},
     writable_roots:[],readable_roots:[review],deny_roots:[db],ephemeral:false,
     model:'opus',effort:'low',prompt:'读取记录',images:[],identity:null,session:null,compact:false}
@@ -227,7 +227,7 @@ test('启动钩子缺席也能按本成员定位，只有身份与会话缺失�
 
 test('Claude 未确认模型和回合、停止或额度不足时不交付，保留已发生的用量',async t=>{
   const {invoke}=fixture(t)
-  for(const [mode,code] of [['wait','interrupted'],['quota','quota'],['overage','quota'],
+  for(const [mode,code] of [['wait','interrupted'],['quota','quota'],
     ['wrongModel','model_unavailable'],['wrongEffort','model_unavailable'],['failure','native_error']]){
     const {last,events,rows}=await invoke(mode,{ephemeral:true})
     assert.equal(last.code,code,mode)
@@ -237,15 +237,15 @@ test('Claude 未确认模型和回合、停止或额度不足时不交付，保�
       assert(events.some(e=>e.kind==='usage'))
     }
   }
-  const allowed=await invoke('overage',{allow_overage:true,ephemeral:true})
-  assert.equal(allowed.last.kind,'result')
-  assert.equal(allowed.last.usage.billing,'extra')
+  const extra=await invoke('overage',{ephemeral:true})
+  assert.equal(extra.last.kind,'result')
+  assert.equal(extra.last.usage.billing,'extra')
 })
 
 test('Claude 中途额度不足时保留原生操作、未决命令与对应的恢复时间',async t=>{
   const {invoke}=fixture(t)
   for(const mode of ['midQuota','midOverage']){
-    const {events,last}=await invoke(mode,{ephemeral:true,allow_overage:mode==='midOverage'})
+    const {events,last}=await invoke(mode,{ephemeral:true})
     assert.equal(last.code,'quota',mode)
     const accepted=events.findIndex(e=>e.kind==='accepted')
     const limit=events.findIndex(e=>e.kind==='limits'&&e.limits?.primary?.rateLimitType==='five_hour')

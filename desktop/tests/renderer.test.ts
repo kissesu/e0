@@ -1738,6 +1738,8 @@ test('已有目标的运行环境默认关闭，独立开关保留可写目录�
   await panel.locator('[aria-label="Docker"][aria-checked="false"]').waitFor()
   const controls=calls.controls.filter(v=>v.action==='grant')
   assert.deepEqual(controls.map(v=>v.id),['goal-a','goal-a','goal-a'])
+  assert.deepEqual(controls[0].grant,{roots,runtimes:{docker:true,ios_simulator:false}})
+  assert.deepEqual(controls[1].grant,{roots,runtimes:{docker:true,ios_simulator:true}})
   assert.deepEqual(controls[2].grant,{roots,runtimes:{docker:false,ios_simulator:true}})
 })
 

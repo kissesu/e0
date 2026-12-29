@@ -319,7 +319,7 @@ fn disabling_a_runtime_restarts_repairs_only_through_the_improvement_queue() -> 
         control::apply(
             db,
             &store.root,
-            &json!({"action":"grant","id":GOAL,"rev":rev,"grant":{"runtimes":{"docker":false}}}),
+            &json!({"action":"grant","id":GOAL,"rev":rev,"grant":{"roots":[],"runtimes":{"ios_simulator":false,"docker":false}}}),
         )?;
         assert_eq!(load(db, field(&row, "id"))?["stage"], "cancelled");
         assert!(!queue::current(db, job, field(&claim, "attempt_id"))?);

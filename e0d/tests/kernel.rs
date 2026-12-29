@@ -394,13 +394,16 @@ fn runtime_proposals_are_goal_bound_signed_and_can_be_revoked_directly() -> Resu
         let closed=json!({"docker":false,"ios_simulator":false});
         assert_eq!(control::grants(db,&goal)?["runtimes"],closed);
         let change=|id:&str,rev:i64,grant:Value|json!({"action":"grant","id":id,"rev":rev,"grant":grant});
-        assert!(control::apply(db,&s.root,&change("",1,json!({"runtimes":{"docker":true}}))).is_err());
-        assert!(control::apply(db,&s.root,&change(&goal,1,json!({"runtimes":{"unknown":true}}))).is_err());
-        signed_change(db,&s.root,&change(&goal,1,json!({"roots":[dir],"runtimes":{"ios_simulator":true}})))?;
+        let ios=json!({"ios_simulator":true,"docker":false});
+        assert!(control::apply(db,&s.root,&change("",1,json!({"roots":[],"runtimes":ios}))).is_err());
+        assert!(control::apply(db,&s.root,&change(&goal,1,json!({"roots":[],"runtimes":{"docker":true}}))).is_err());
+        signed_change(db,&s.root,&change(&goal,1,json!({"roots":[dir],"runtimes":ios})))?;
         let before=control::grants(db,&goal)?;
-        let decision=control::propose(db,task,"co-1",json!({"kind":"proposal","title":"开启运行环境：Docker","text":"编译容器镜像","grant":{"runtimes":{"docker":true}}}))?;
-        let card=parsed(field(&one(db,"SELECT card FROM decisions WHERE id=?",[&decision])?,"card"));
         let both=json!({"roots":[dir],"runtimes":{"ios_simulator":true,"docker":true}});
+        let proposal=|grant:Value|json!({"kind":"proposal","title":"开启运行环境：Docker","text":"编译容器镜像","grant":grant});
+        assert!(control::propose(db,task,"co-1",proposal(json!({"runtimes":both["runtimes"]}))).is_err());
+        let decision=control::propose(db,task,"co-1",proposal(both.clone()))?;
+        let card=parsed(field(&one(db,"SELECT card FROM decisions WHERE id=?",[&decision])?,"card"));
         assert_eq!(card["changes"],json!([{"label":"运行环境","before":"iOS 模拟器","after":"iOS 模拟器、Docker"}]));
         assert_eq!(card["grant"],both);
         let pending=control::apply(db,&s.root,&json!({"action":"approve","id":decision,"rev":1}))?;
@@ -419,13 +422,18 @@ fn runtime_proposals_are_goal_bound_signed_and_can_be_revoked_directly() -> Resu
         e0d::approval::approve(db,&s.root,&signed)?;
         assert_eq!(control::grants(db,&goal)?,both);
         assert_eq!(control::grants(db,&sibling)?["runtimes"],closed);
-        // 已授权的外接盘离线也必须可以收窄。下次派发与重新开启仍要查验目录。
+        // 关闭也要检查整份授权。移除失效的目录和关闭 Docker 可一次完成。
         shared.close()?;
-        let response=control::apply(db,&s.root,&change(&goal,3,json!({"runtimes":{"docker":false}})))?;
+        assert!(control::apply(db,&s.root,&change(&goal,3,before)).is_err());
+        assert_eq!(control::grants(db,&goal)?,both);
+        let narrowed=json!({"roots":[],"runtimes":ios});
+        let response=control::apply(db,&s.root,&change(&goal,3,narrowed.clone()))?;
         assert_ne!(response["pending"],true);
-        assert_eq!(control::grants(db,&goal)?,before);
-        assert!(control::check_scope(&s.root,&before).is_err());
+        assert_eq!(control::grants(db,&goal)?,narrowed);
         assert!(control::apply(db,&s.root,&change(&goal,4,both)).is_err());
+        let response=control::apply(db,&s.root,&change(&goal,4,json!({"roots":[]})))?;
+        assert_ne!(response["pending"],true);
+        assert_eq!(e0d::native::Runtimes::read(&control::grants(db,&goal)?)?, Default::default());
         assert!(e0d::approval::approve(db,&s.root,&signed).is_err());
         Ok(())
     })?;

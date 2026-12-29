@@ -46,53 +46,6 @@ pub fn check_scope(root: &Path, grant: &Value) -> Result<Value> {
     Ok(checked)
 }
 
-// 成员可只提议一项。补齐未修改的目录与运行环境后，再显示差异、签名和执行。
-fn requested_grant(goal: &str, before: &Value, request: &Value) -> Result<Value> {
-    ensure!(
-        request["roots"].is_array() || request["runtimes"].is_object(),
-        "请指定可写目录或运行环境"
-    );
-    let mut scope = request.clone();
-    if scope.get("roots").is_none() {
-        scope["roots"] = before["roots"].clone();
-    }
-    if before.get("runtimes").is_some() || scope.get("runtimes").is_some() {
-        let mut active = Runtimes::read(before)?;
-        if let Some(changes) = request.get("runtimes") {
-            let next = Runtimes::read(request)?;
-            if changes.get("ios_simulator").is_some() {
-                active.ios_simulator = next.ios_simulator;
-            }
-            if changes.get("docker").is_some() {
-                active.docker = next.docker;
-            }
-        }
-        ensure!(
-            !goal.is_empty() || active == Runtimes::default(),
-            "运行环境只能按目标开启"
-        );
-        scope["runtimes"] = json!(active);
-    }
-    Ok(scope)
-}
-
-pub(crate) fn grant_change(
-    root: &Path,
-    goal: &str,
-    before: &Value,
-    request: &Value,
-) -> Result<Value> {
-    let scope = requested_grant(goal, before, request)?;
-    let old = Runtimes::read(before)?;
-    let next = Runtimes::read(&scope)?;
-    // 单独关闭运行环境不能依赖外接盘仍然在线。保留已记录的目录，不重新解析链接。
-    // 真正派发时仍须核对所有目录的存在和真实位置。
-    if old != next && !next.expands(old) && before["roots"] == scope["roots"] {
-        return Ok(json!({"roots":before["roots"],"runtimes":next}));
-    }
-    check_scope(root, &scope)
-}
-
 fn revision(
     db: &Connection,
     goal: &str,
@@ -310,9 +263,9 @@ pub fn propose(db: &Connection, task: &str, member: &str, mut card: Value) -> Re
         }
         if card["grant"].is_object() {
             let before = grants(db, &goal)?;
-            card["grant"] = requested_grant(&goal, &before, &card["grant"])?;
+            ensure!(card["grant"]["roots"].is_array(), "缺少可写目录");
             let old = Runtimes::read(&before)?;
-            let new = Runtimes::read(&card["grant"])?;
+            let new = Runtimes::for_goal(&goal, &card["grant"])?;
             if old != new {
                 changes.push(json!({"label":"运行环境","before":old.label(),"after":new.label()}));
             }
@@ -627,7 +580,7 @@ fn goal_control(
         }
         "grant" => {
             let old = grants(db, key)?;
-            let new = grant_change(root, key, &old, &input["grant"])?;
+            let new = check_scope(root, &input["grant"])?;
             let body = new.to_string();
             if key.is_empty() {
                 db.execute(

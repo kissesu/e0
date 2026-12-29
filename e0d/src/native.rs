@@ -104,7 +104,6 @@ pub struct Request {
     pub deny_roots: Vec<PathBuf>,
     pub network: bool,
     pub runtimes: Runtimes,
-    pub allow_overage: bool,
     pub session: Option<String>,
     pub identity: Option<String>,
     pub model: String,
@@ -232,14 +231,16 @@ pub(crate) fn run_mode(
         );
         emit(json!({"kind":"identity","identity":identity,"limits":info["limits"]}))?;
         code = "quota".into();
-        ensure!(
-            !isolated || info["limits"]["ordinary"] == true,
-            "无法确认研究区可用的订阅额度，未提交回合"
-        );
-        ensure!(
-            req.allow_overage || !catalog::exhausted(&info["limits"]),
-            "订阅额度不足，等待恢复或由人类决定是否使用付费超额"
-        );
+        if isolated {
+            ensure!(
+                info["limits"]["ordinary"] == true,
+                "无法确认研究区可用的订阅额度，未提交回合"
+            );
+            ensure!(
+                !catalog::exhausted(&info["limits"]),
+                "研究区订阅额度已用尽，未提交回合"
+            );
+        }
         code = "model_unavailable".into();
         let selected = catalog::select(&info, &req.model, &req.effort)?;
         let model = selected["id"].as_str().context("模型缺少原生标识")?;

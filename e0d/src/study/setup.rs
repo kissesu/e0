@@ -185,7 +185,7 @@ pub(super) fn prepare(root: &Path, input: &Value) -> Result<Value> {
         let abilities=ensemble::active_abilities(db)?;
         let mut policy=json!({"format":1,"dataset":store.dataset,"protected_roots":protected,
             "model":model,"effort":effort,"identity":identity,"network":false,
-            "roots":[],"overage":false,"ephemeral":true,"abilities":abilities,"workspace":workspace,
+            "roots":[],"ephemeral":true,"abilities":abilities,"workspace":workspace,
             "goal_id":frozen["goal_id"],"digest":frozen["digest"],"release_id":frozen["release_id"],
             "source_build":frozen["build"],"config_hash":frozen["config_hash"],"knowledge_hash":frozen["knowledge_hash"],
             "revisions":frozen["configs"].as_array().unwrap().iter().map(|c|json!({"member_id":c["member_id"],"rev":c["rev"]})).collect::<Vec<_>>(),
