@@ -360,6 +360,7 @@ pub fn reopen(db: &Connection, task: &str, member: &str, reason: &str) -> Result
         matches!(field(&row, "state"), "done" | "failed"),
         "只能重新打开已完成或已确认失败的任务"
     );
+    ensure!(row["origin"] != "watch", "持续关注只能按原委托重新核对");
     let corrects: String = db.query_row(
         "SELECT id FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1",
         [task],

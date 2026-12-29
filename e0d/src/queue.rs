@@ -325,27 +325,13 @@ pub fn recover(db: &Connection) -> Result<Vec<Value>> {
     )? {
         settle_blocked(db, field(&task, "id"))?;
     }
-    // 回收已经在旧版本中停在终态的残留队列，包括已开始释放的临时群。
-    for task in query(
+    for member in query(
         db,
-        "SELECT DISTINCT t.id FROM tasks t JOIN jobs j ON j.task_id=t.id AND j.rev=t.rev
-         WHERE t.state='unknown' AND j.state IN ('queued','waiting')",
+        "SELECT DISTINCT m.id FROM members m JOIN jobs j ON j.member_id=m.id
+         WHERE m.status='disabled' AND j.state IN ('queued','waiting','claimed','running')",
         [],
     )? {
-        stop_pending_after_loss(db, field(&task, "id"))?;
-    }
-    if db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='members'")?
-        .exists([])?
-    {
-        for member in query(
-            db,
-            "SELECT DISTINCT m.id FROM members m JOIN jobs j ON j.member_id=m.id
-             WHERE m.status='disabled' AND j.state IN ('queued','waiting','claimed','running')",
-            [],
-        )? {
-            retire_member(db, field(&member, "id"))?;
-        }
+        retire_member(db, field(&member, "id"))?;
     }
     Ok(replies)
 }

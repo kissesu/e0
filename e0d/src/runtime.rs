@@ -289,11 +289,6 @@ impl Runtime {
                 AND t.group_id=g.id AND m.status='active' AND g.status='active' AND t.rev=j.rev AND t.state IN('queued','running','waiting')",[job])?.pop() else{return Ok(None)};
             let member=field(&item,"member_id");
             let task=field(&item,"task_id");
-            if item["origin"]=="watch" && item["kind"]!="watch" {
-                // 升级前遗留的重判或重开也不能把一次关注提升为普通的可写会话。
-                control::invalidate_by(db,task,"关注依据已改变，按原委托重新核对","","host")?;
-                return Ok(None)
-            }
             let busy=running.values().any(|r|r.member==member&&r.goal==crate::goals::session_goal(&item));
             let independent=item["kind"]=="human"&&item["origin"]=="human"&&!running.values().any(|r|r.task==task);
             if busy&&!independent{return Ok(None)}
@@ -783,15 +778,14 @@ impl Runtime {
             let signature=sha(serde_json::to_vec(&tools.iter().map(|op|(&op["name"],&op["inputSchema"],&op["deferLoading"])).collect::<Vec<_>>())?);
             let mut session=query(db,"SELECT s.*,
                 (SELECT json_extract(e.data,'$.tool_schema') FROM events e WHERE e.kind='session' AND e.member_id=s.member_id AND json_extract(e.data,'$.session')=s.session_id ORDER BY e.seq DESC LIMIT 1) AS tool_schema,
-                EXISTS(SELECT 1 FROM events e WHERE e.kind='session.partitioned' AND e.member_id=s.member_id AND json_extract(e.data,'$.session')=s.session_id) AS partitioned,
                 EXISTS(SELECT 1 FROM events e WHERE e.kind='session.missing' AND e.member_id=s.member_id AND json_extract(e.data,'$.session')=s.session_id) AS missing
                 FROM sessions s WHERE s.member_id=? AND s.provider=? AND s.goal_id=?",params![member,provider,crate::goals::session_goal(j)])?.pop();
             let mut transition=Value::Null;
             if let Some(ref mut s)=session{
                 if ephemeral{
                     s["session_id"]=Value::Null;s["compact"]=json!(0)
-                }else if s["partitioned"]==1||s["missing"]==1||(provider=="codex"&&s["tool_schema"]!=signature){
-                    let reason=if s["partitioned"]==1{"旧会话含目标工作，重开独立总对话"}else if s["missing"]==1{"原生会话已不存在"}else{"新版协作工具接口需要重新注册"};
+                }else if s["missing"]==1||(provider=="codex"&&s["tool_schema"]!=signature){
+                    let reason=if s["missing"]==1{"原生会话已不存在"}else{"新版协作工具接口需要重新注册"};
                     transition=json!({"previous":s["session_id"],"reason":reason});
                     s["session_id"]=Value::Null;
                     s["compact"]=json!(0)
@@ -1197,10 +1191,6 @@ impl Runtime {
             let task=field(&j,"id");
             let member=field(&j,"member_id");
             ensure!(j["goal_rev"]==j["current_rev"]&&j["goal_state"]!="terminated","交付依据已失效");
-            if j["origin"]=="watch" && j["kind"]!="watch" {
-                control::invalidate_by(db,task,"关注依据已改变，未交付旧结果","","host")?;
-                return Ok(())
-            }
             if queue::hold_reply(db,job,task,member,attempt)? {return Ok(())}
             let valid=j["kind"]!="watch"||follow::settle(db,task)?;
             let reply=if valid{ensemble::finish_reply(db,job,text)?}else{None};

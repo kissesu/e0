@@ -123,32 +123,23 @@ fn withdraw(db: &Connection, entry: &Value) -> Result<()> {
 }
 
 // 在途任务跟随目标改目标，已结束的任务保留原版。只撤出后者的旧登记。
-// 旧库首次启动也核对一次，不改原帖、已读凭据或按公开任务登记的外部意图。
 pub(crate) fn refresh_claims(db: &Connection, goal: &str) -> Result<()> {
-    if !db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='board_claims'")?
-        .exists([])?
-    {
-        return Ok(());
-    }
     let expired = query(
         db,
         "SELECT c.*,b.post_id FROM board_claims c JOIN board_public b USING(public_task)
          JOIN tasks p ON p.id=c.public_task JOIN tasks t ON t.id=c.task_id
-         WHERE c.active=1 AND (?1='' OR p.goal_id=?1) AND t.goal_id=p.goal_id
+         WHERE c.active=1 AND p.goal_id=? AND t.goal_id=p.goal_id
            AND t.goal_rev<p.goal_rev AND t.state IN ('done','failed','stopped','unknown')
          ORDER BY c.rowid",
         [goal],
     )?;
     for entry in expired {
         withdraw(db, &entry)?;
-        if !goal.is_empty() {
-            // 同一次目标变更的中间修订并未对外发布。
-            db.execute(
-                "UPDATE board_public SET min_rev=rev WHERE public_task=?",
-                [field(&entry, "public_task")],
-            )?;
-        }
+        // 同一次目标变更的中间修订并未对外发布。
+        db.execute(
+            "UPDATE board_public SET min_rev=rev WHERE public_task=?",
+            [field(&entry, "public_task")],
+        )?;
     }
     Ok(())
 }

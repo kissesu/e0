@@ -170,7 +170,7 @@ fn protected(user: &Path) -> Result<BTreeSet<PathBuf>> {
             }
         }
     }
-    for name in [
+    let defaults = [
         ".codex",
         ".claude",
         ".claude.json",
@@ -193,8 +193,15 @@ fn protected(user: &Path) -> Result<BTreeSet<PathBuf>> {
         "Library/LaunchAgents",
         "Library/Application Support/com.apple.TCC",
         "Library/Developer/CoreSimulator",
-    ] {
-        let file = user.join(name);
+    ]
+    .into_iter()
+    .map(|name| user.join(name));
+    // 身份目录可能是链接，同时保留用户配置的原路径。
+    let custom = ["CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(PathBuf::from);
+    for file in defaults.chain(custom) {
         if let Ok(actual) = file.canonicalize() {
             paths.insert(actual);
         }
@@ -217,6 +224,16 @@ fn owner() -> Result<PathBuf> {
 fn data(user: &Path) -> PathBuf {
     let path = user.join("Library/Application Support/e0");
     path.canonicalize().unwrap_or(path)
+}
+
+pub(crate) fn check_watch(path: &Path, actual: &Path) -> Result<()> {
+    ensure!(
+        !protected(&owner()?)?
+            .iter()
+            .any(|p| path.starts_with(p) || actual.starts_with(p)),
+        "不能关注此私有文件"
+    );
+    Ok(())
 }
 
 pub(super) fn check_grants(roots: &[PathBuf]) -> Result<()> {

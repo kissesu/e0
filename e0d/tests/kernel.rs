@@ -30,6 +30,7 @@ fn setup() -> Result<(tempfile::TempDir, Store)> {
         .prefix("e0-kernel-")
         .tempdir_in(option_env!("E0_REPLAY_TMP").unwrap_or("/tmp"))?;
     let store = Store::create(tmp.path())?;
+    store.write(|db| e0d::ensemble::init(db, &store.root))?;
     Ok((tmp, store))
 }
 fn send_text(s: &Store, text: &str) -> Result<Value> {

@@ -106,8 +106,7 @@ pub(crate) fn archive_for_job(db: &Connection, root: &Path, job: &str) -> Result
         )
         .context("未找到本次复核的原始请求")?;
     let basis: Value = serde_json::from_str(&text)?;
-    if field(&basis, "artifact").is_empty() || basis["archive"].is_null() {
-        // 不带成果的复核，以及升级前只绑定工作区的旧请求，不新增读取范围。
+    if field(&basis, "artifact").is_empty() {
         return Ok(None);
     }
     let path = candidate_path(db, root, &a.task, &basis["candidate"])?.context("复核原件已变化")?;
@@ -233,7 +232,7 @@ pub(super) fn submit(
         true
     } else {
         candidate_path(db, root, &a.task, &result["candidate"])?
-            .is_some_and(|path| result["archive"].is_null() || result["archive"] == json!(path))
+            .is_some_and(|path| result["archive"] == json!(path))
     };
     let stale = changed
         || result["tree_hash"] != current

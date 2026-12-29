@@ -727,12 +727,6 @@ fn unknown_turn_keeps_its_receipt_and_releases_the_unclaimed_tail() -> Result<()
     store.write(|db| {
         finish(db, &lab.core)?;
         ensemble::settle(db)?;
-        // 模拟上一构建在核对物理释放前中断，未派发的检查仍保留在旧队列。
-        db.execute(
-            "UPDATE jobs SET state='queued' WHERE task_id=? AND kind='review'",
-            [task],
-        )?;
-        assert!(queue::recover(db)?.is_empty());
         assert!(queue::recover(db)?.is_empty());
         Ok(())
     })?;

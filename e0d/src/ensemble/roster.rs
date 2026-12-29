@@ -12,7 +12,7 @@ const SEED: [(&str, &str, &str, &str); 7] = [
 
 pub fn init(db: &Connection, root: &Path) -> Result<()> {
     db.execute_batch(include_str!("schema.sql"))?;
-    board::init(db)?;
+    db.execute_batch(include_str!("board.sql"))?;
     db.execute_batch(include_str!("ability.sql"))?;
     let workspace = root.join("work").join(CORE);
     std::fs::create_dir_all(&workspace)?;

@@ -14,10 +14,6 @@ mod tools;
 pub(crate) use claims::refresh_claims;
 pub(crate) use inbox::reply_materials;
 
-pub(super) fn init(db: &Connection) -> Result<()> {
-    db.execute_batch(include_str!("board.sql"))?;
-    refresh_claims(db, "")
-}
 pub(super) fn catalog() -> Vec<catalog::Operation> {
     tools::operations()
 }

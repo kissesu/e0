@@ -47,34 +47,7 @@ fn watch_path(p: &str, data: &Path) -> Result<PathBuf> {
         !path.starts_with(data) && !actual.starts_with(data),
         "不能通过关注读取宿主内部文件"
     );
-    let mut protected: Vec<PathBuf> = ["CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .collect();
-    if let Some(home) = std::env::var_os("HOME") {
-        protected.extend(
-            [
-                ".codex",
-                ".claude",
-                ".claude.json",
-                ".ssh",
-                ".gnupg",
-                "Library/Keychains",
-            ]
-            .map(|name| Path::new(&home).join(name)),
-        );
-    }
-    for private in protected {
-        ensure!(
-            !path.starts_with(&private)
-                && !actual.starts_with(&private)
-                && !private
-                    .canonicalize()
-                    .is_ok_and(|path| actual.starts_with(path)),
-            "不能关注此私有文件"
-        );
-    }
+    crate::kernel::sandbox::check_watch(path, &actual)?;
     ensure!(
         !actual.components().any(|c| c.as_os_str() == ".env"),
         "不能关注包含密钥的配置"

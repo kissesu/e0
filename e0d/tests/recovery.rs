@@ -68,6 +68,7 @@ impl Service {
                 .env("HOME", &self.home)
                 .env("TMPDIR", &self.home)
                 .env("CODEX_HOME", self.home.join("codex"))
+                .env("CODEX_SQLITE_HOME", self.home.join("codex-sqlite"))
                 .env("E0_CODEX_BIN", fixtures.join("codex.cjs"))
                 .env("E0_FIXTURE_MODULE", fixtures.join("recovery.cjs"))
                 .env("E0_FIXTURE_LOG", self.home.join("requests.jsonl"))
@@ -1229,22 +1230,61 @@ fn goal_preferences_and_progress_keep_their_scope() -> Result<()> {
 }
 
 #[test]
-fn follow_cannot_read_a_custom_login_directory_or_private_alias() -> Result<()> {
+fn follow_rejects_private_aliases_and_accepts_an_ordinary_file() -> Result<()> {
     let mut s = Service::start()?;
     let plan = s.home.join("plan.md");
-    for name in ["codex/auth.json", ".claude.json"] {
+    for name in [
+        "codex/auth.json",
+        "codex-sqlite/state.sqlite",
+        ".claude.json",
+        ".aws/credentials",
+        ".netrc",
+        ".git-credentials",
+        ".npmrc",
+        ".config/gh/hosts.yml",
+    ] {
         let target = s.home.join(name);
+        fs::create_dir_all(target.parent().unwrap())?;
         fs::write(&target, "用于权限测试的普通文本")?;
         fs::remove_file(&plan)?;
         std::os::unix::fs::symlink(&target, &plan)?;
         let task = s.send("", "关注方案：核实范围")?;
-        s.wait(&task, "failed")?;
+        let failed = s
+            .wait(&task, "failed")
+            .with_context(|| format!("关注 {name}"))?;
+        assert!(
+            field(&failed, "progress").contains("不能关注此私有文件"),
+            "{name}"
+        );
     }
     let db = s.db()?;
     assert!(!db.prepare("SELECT 1 FROM decisions")?.exists([])?);
     assert!(!db.prepare("SELECT 1 FROM follows")?.exists([])?);
     assert!(s.calls("turn/start")?.is_empty());
+    fs::remove_file(&plan)?;
+    fs::write(&plan, "初始版本")?;
+    start_watch(&s)?;
     s.stop()
+}
+
+#[test]
+fn completed_watch_cannot_be_reopened_as_writable_work() -> Result<()> {
+    let mut s = Service::start()?;
+    start_watch(&s)?;
+    s.stop()?;
+    let db = e0d::db::open(&s.root)?;
+    let task = one(
+        &db,
+        "SELECT id FROM tasks WHERE origin='watch' AND state='done'",
+        [],
+    )?;
+    let error = e0d::control::reopen(&db, field(&task, "id"), "co-1", "再核对").unwrap_err();
+    assert!(error.to_string().contains("关注"));
+    assert!(
+        !db.prepare("SELECT 1 FROM jobs WHERE kind='repair'")?
+            .exists([])?
+    );
+    Ok(())
 }
 
 #[test]

@@ -716,3 +716,15 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 ```
 
 复审后，授权按整份替换，关闭也检查目录。已删除超额授权，研究区核对实际订阅回执。沙箱在后台启动时自检一次，模拟失败后未派发回合。可用 `(cd e0d && cargo test --locked --offline --test kernel --test study)` 复验授权与研究区。
+
+## 12 月 29 日　T4 退役旧库兼容逻辑并统一关注保护路径
+
+- 正式库副本为第 7 版。未发现残留队列、缺表、过期接手登记或早期迁移残留，关注任务没有混入其他类型的工作，带成果的复核请求均有归档路径。空库和正式库副本均通过后台握手与一致性检查，副本已删除。
+- 关注和命令沙箱共用受保护路径。凭据文件及其链接在生成确认卡前被拒绝，普通文件仍可确认并核对。已结束的关注不可重开为可写工作。
+- 复验使用本机临时数据和客户端替身，在仓库根目录依次执行。
+
+```sh
+(cd desktop && npm run check && npm run build)
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --no-fail-fast -- --test-threads=2)
+(cd desktop && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+```

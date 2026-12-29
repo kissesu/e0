@@ -500,27 +500,17 @@ fn finished_group_can_claim_the_revised_goal_without_repeating_an_unsettled_effe
 }
 
 #[test]
-fn startup_expires_only_outdated_claims_once_and_keeps_read_receipts() -> Result<()> {
+fn goal_change_withdraws_once_and_keeps_read_receipts_across_restart() -> Result<()> {
     let lab = Lab::new()?;
-    let group = lab.group("旧库核查")?;
+    let group = lab.group("接手核查")?;
     let work = lab.work(&[&group])?;
     let old = lab.accept(&work, &group)?;
     let job = field(&old, "job");
     lab.call(job, "e0_board_read", json!({"post":work["id"]}))?;
     lab.finish(job)?;
-    let public = field(&work, "public_task");
-    // 旧库现场：公开任务的目标已更新，早先完成的接手记录仍标为有效。
-    lab.store.write(|db| {
-        db.execute(
-            "UPDATE goals SET goal_rev=2 WHERE id=(SELECT goal_id FROM tasks WHERE id=?)",
-            [public],
-        )?;
-        db.execute("UPDATE tasks SET goal_rev=2 WHERE id=?", [public])?;
-        Ok(())
-    })?;
-    for _ in 0..2 {
-        lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
-    }
+    lab.change_goal(field(&work, "public_task"))?;
+    assert_eq!(lab.count("board.withdrawn")?, 1);
+    lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
     let saved = lab.store.read(|db| {
         one(
             db,
