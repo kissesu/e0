@@ -18,8 +18,7 @@ body.mon #brand #crumb .bk{min-width:0;padding:5px 10px;white-space:nowrap;text-
 #drawer-tabs [role=tab]{height:32px;padding:0 14px;border-radius:10px;font-size:14px;font-weight:550}
 body.mon #tr{right:var(--gutter);top:7px}
 body.mon #tr #mrng{gap:7px}
-body.mon #card{--card-inset:clamp(20px,1.6vw,30px);right:var(--gutter);top:60px;bottom:var(--gutter);max-height:none;width:var(--side-width)}
-body.mon #card .in{flex:1}
+body.mon #card{--card-inset:clamp(20px,1.6vw,30px);right:var(--gutter);bottom:var(--gutter);width:var(--side-width)}
 body.mon #card .kv.def{grid-template-columns:max-content minmax(0,1fr)}
 body.mon #mfoot{bottom:var(--gutter);left:var(--gutter);max-width:calc(100% - var(--side-width) - var(--gutter)*3)}
 body.mon #mfoot.compact{padding-inline:6px;background:none;backdrop-filter:none;box-shadow:none}

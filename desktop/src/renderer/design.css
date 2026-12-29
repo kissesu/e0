@@ -107,7 +107,7 @@ kbd{margin-left:auto;font:12px/1 -apple-system,sans-serif;color:var(--mute);back
 .nd.past{background:#ffffff73;box-shadow:inset 0 0 0 1.5px #ffffffb0;filter:saturate(.3)}
 .nd.past .tt b{color:var(--ink2)}
 .nd.paused{opacity:.62;filter:saturate(.4)}
-#world.focus .nd:not(.rel),#world.focus .fl:not(.rel){opacity:.34;filter:saturate(.45)}
+#world.focus .nd:not(.rel){opacity:.34;filter:saturate(.45)}
 .nd.wide{grid-column:1/-1}
 .nh{display:flex;align-items:flex-start;gap:12px}
 .nd .tl{align-items:flex-start}
@@ -176,11 +176,12 @@ button.tag:hover{background:#e6eefb;transform:translateY(-1px)}
 #hov .tr em{margin-left:auto;padding-left:16px;font-style:normal;font-variant-numeric:tabular-nums;color:#fff}
 #hov .tr.sum{border-top:1px solid #ffffff26;margin-top:4px;padding-top:4px;font-weight:600}
 
-/* 右侧对象卡片 */
-#card{position:fixed;right:30px;top:60px;padding-block:calc(var(--card-inset,20px) - 6px);width:404px;max-height:calc(100% - 88px);border-radius:22px;box-shadow:inset 0 0 0 1px #ffffffea,0 12px 34px #1b3a7016;display:flex;flex-direction:column;overflow:hidden;z-index:2}
+/* 右卡和对话共用底边。右卡的高度只随窗口变化。 */
+#card,#talk{position:fixed;bottom:20px}
+#card{right:30px;top:60px;padding-block:calc(var(--card-inset,20px) - 6px);width:404px;border-radius:22px;box-shadow:inset 0 0 0 1px #ffffffea,0 12px 34px #1b3a7016;display:flex;flex-direction:column;overflow:hidden;z-index:2}
 /* 外层留白固定。两端各 6px 只淡出滚动经过的内容，首行和末行停在完整显示区。 */
 #card .in,.directory-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;padding-block:6px;mask-image:linear-gradient(transparent,#000 6px,#000 calc(100% - 6px),transparent)}
-#card .in{padding-inline:var(--card-inset,22px)}
+#card .in{flex:1;padding-inline:var(--card-inset,22px)}
 #card.swap .in{animation:cardIn .45s var(--ease)}
 #card.swap.fwd .in{animation:cardFwd .42s var(--ease)}
 #card.swap.bk .in{animation:cardBk .42s var(--ease)}
@@ -329,7 +330,7 @@ button.cg:hover,div.cg:hover{background:#2b64fa0e}
 .err svg{flex:none;margin-top:2px}
 
 /* 对话胶囊 */
-#talk{position:fixed;left:30px;bottom:28px;width:560px;height:60px;border-radius:20px;box-shadow:inset 0 0 0 1px #ffffffee,0 14px 40px #1b3a701f;overflow:hidden;transition:height .55s var(--spring),background .3s;z-index:5}
+#talk{left:30px;width:560px;height:60px;border-radius:20px;box-shadow:inset 0 0 0 1px #ffffffee,0 14px 40px #1b3a701f;overflow:hidden;transition:height .55s var(--spring),background .3s;z-index:5}
 #talk .th{position:absolute;left:0;right:0;top:0;height:52px;display:flex;align-items:center;gap:4px;padding:0 10px 0 14px;border-bottom:1px solid #e6edf7;opacity:0;transition:opacity .25s}
 #talk.open .th{opacity:1}
 #threads{display:flex;gap:4px;min-width:0;overflow:hidden}

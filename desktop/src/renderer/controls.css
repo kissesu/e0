@@ -6,9 +6,10 @@ button,[role=button],button *{text-decoration:none!important}
 button,[role=button]{border:0!important}
 button{border-radius:8px;transition:background-color .15s var(--ease),color .15s var(--ease),filter .12s var(--ease)}
 #brand>b{display:flex;align-items:center}
-button.fl{box-shadow:0 2px 10px #1b3a7012}
+/* 目标标题跨在画布和目标框之间，固定浅底隔开壁纸和连线。 */
+button.fl{--btn-bg:#f3f5f9;--btn-hover:#e8edf5;--btn-fg:var(--ink);--mute:var(--ink2);box-shadow:0 2px 10px #1b3a7012}
 button.fl:hover{box-shadow:0 5px 18px #1b3a7019}
-button.fl.sel{color:var(--accent-ink);background:#e0ecff;box-shadow:0 6px 18px #2b64fa21}
+button.fl.sel{--btn-fg:var(--accent-ink);--btn-bg:#e0ecff;--btn-hover:#d5e5ff;box-shadow:0 6px 18px #2b64fa21}
 button.nd,[role=button].nd{box-shadow:0 2px 4px #17346608,0 10px 27px #17346611}
 button.nd:hover,[role=button].nd:hover{box-shadow:0 3px 7px #1734660f,0 13px 34px #1734661a}
 button.nd.sel,[role=button].nd.sel{background:linear-gradient(165deg,#fafcff,#e2eeff);box-shadow:0 8px 32px #135abc25}

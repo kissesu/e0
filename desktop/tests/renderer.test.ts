@@ -491,6 +491,49 @@ function goalData() {
   return view
 }
 
+test('右卡高度不随内容变化，对话展开、调节高度和收起时底边始终对齐',async t=>{
+  const {page}=await start(t)
+  const check=async()=>{
+    const bounds=await page.locator('#card').evaluate(el=>{
+      const card=el.getBoundingClientRect(),talk=document.querySelector('#talk')!.getBoundingClientRect()
+      return [card.top,innerHeight-card.bottom,card.bottom-talk.bottom]
+    })
+    assert.deepEqual(bounds,[60,20,0])
+  }
+  await button(page,'此刻').click()
+  await check()
+  await page.locator('.nd.me').click()
+  const content=page.locator('#card .in')
+  await content.locator('#s-accounts').waitFor()
+  await check()
+  assert.ok(await content.evaluate(el=>{el.scrollTop=el.scrollHeight;return el.scrollTop>0}))
+  await conversation(page)
+  await check()
+  await page.locator('.talk-resize').press('End')
+  await check()
+  await page.locator('#fold').click()
+  await page.setViewportSize({width:1280,height:800})
+  await check()
+})
+
+test('改进 e0 标题在深色背景和个人卡聚焦时保留实底与清晰文字',async t=>{
+  const state=goalData()
+  state.goals[0].id='e0-self'
+  const {page}=await start(t,state)
+  await page.locator('#backdrop').evaluate(el=>{el.style.background='#162b21'})
+  const label=page.locator('.fl.preset')
+  const check=async()=>{
+    await checkTone(label,['#f3f5f9','#15243e'])
+    assert.equal(await label.evaluate(el=>getComputedStyle(el).opacity),'1')
+    const colors=await label.locator('small,.frame-sub').evaluateAll(els=>els.map(el=>getComputedStyle(el).color))
+    assert.deepEqual(colors,['rgb(58, 75, 102)','rgb(58, 75, 102)'])
+  }
+  await check()
+  await page.locator('.nd.me').click()
+  await page.locator('#world.focus .fl:not(.rel)').waitFor()
+  await check()
+})
+
 test('打开、加宽和关闭此刻与个人卡时画布保持原位和倍率',async t=>{
   const {page}=await start(t)
   const camera=()=>page.locator('#world').evaluate(async el=>{

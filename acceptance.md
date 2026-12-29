@@ -836,3 +836,12 @@ done)
 (cd e0d && cargo build --locked --offline --bin e0d && cargo test --offline --locked --jobs 2 --no-fail-fast -- --test-threads=3)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 ```
+
+## 12 月 29 日　右卡与目标标题
+
+- 冰湖和深色两份隔离工作区复验五档窗口。右卡顶部固定，对话收起、展开和调低时底边均与右卡齐平。成员短卡与个人长卡等高，长内容在卡内滚动。
+- 「改进 e0」标题改为浅色实底。打开个人卡和选中目标时，标题、状态与说明保持清晰。核对原有群卡聚焦效果和画布位置。
+
+```sh
+(cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-name-pattern='右卡高度不随|改进 e0 标题|打开、加宽' tests/renderer.test.ts)
+```

@@ -1,5 +1,5 @@
 /* 对话的宽度、输入条和附件层继续使用工作区的尺寸。 */
-#talk.open{bottom:20px;height:min(var(--talk-height,100vh),100vh - 80px)}
+#talk.open{height:min(var(--talk-height,100vh),100vh - 80px)}
 #talk.open.resizing{transition:none}
 /* 对话顶边与侧卡同高时，状态提示在两者间居中，不能截获收起和拖动操作。 */
 .app:has(#talk.open) #state.show{
