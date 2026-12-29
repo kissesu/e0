@@ -245,6 +245,37 @@ test('空工作区与窄窗口使用真实画板尺寸，卡片、输入和跳�
   await page.locator('#panel').waitFor()
 })
 
+test('搜索和对话输入有内边距，失焦后保留浅底，核心群和此刻使用浅底图标',async t=>{
+  const {page}=await start(t)
+  const say=page.locator('#say')
+  await say.blur()
+  const field=(el:Locator)=>el.evaluate(n=>{
+    const s=getComputedStyle(n)
+    return {inset:Math.min(parseFloat(s.paddingLeft),parseFloat(s.paddingRight)),
+      bg:s.backgroundColor,border:s.borderStyle,outline:s.outlineStyle}
+  })
+  const idle=await field(say)
+  assert.ok(idle.inset>=10&&idle.bg!=='rgba(0, 0, 0, 0)')
+  await say.focus()
+  await say.evaluate(async n=>{await Promise.all(n.getAnimations().map(a=>a.finished))})
+  const active=await field(say)
+  assert.notEqual(active.bg,idle.bg)
+  assert.equal(active.outline,'none')
+  assert.equal(active.border,'none')
+  const tiles=page.locator('.nd.core .nh .tile,#card .ch .tile')
+  assert.equal(await tiles.count(),2)
+  assert.ok(await tiles.evaluateAll(nodes=>nodes.every(n=>{
+    const s=getComputedStyle(n)
+    return s.backgroundImage==='none'&&s.color!=='rgb(255, 255, 255)'&&s.boxShadow==='none'
+  })))
+  await conversation(page)
+  await button(page,'搜索对话').click()
+  const query=await field(page.locator('#pq'))
+  assert.ok(query.inset>=10)
+  assert.equal(query.border,'none')
+  assert.equal(query.outline,'none')
+})
+
 test('消息重试沿用请求号，引用原任务、流式显示与定向停止', async t => {
   const { page, calls, event, log } = await start(t)
   calls.fail = true

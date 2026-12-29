@@ -47,7 +47,7 @@ button:is(.row,.card-entry) .tile{box-shadow:none}
 #talk #up.send:hover:enabled{background:#b6d5ff;color:#003fd1;scale:1.05}
 #talk #up.send:active:enabled{scale:.95}
 #talk #up svg{width:23px;height:23px}
-#talk #say{border-radius:11px;padding-inline:11px}
+#talk #say{--field:#dce8f8;--field-active:#cde1fc;border-radius:11px;padding-inline:12px}
 :is(input:not([type=range],[type=color],[type=radio],[type=checkbox]),textarea,select,[contenteditable=true]){
   border:none!important;outline:none!important;box-shadow:none!important;background-color:var(--field);border-radius:10px;caret-color:var(--accent-ink);
   transition:background-color .16s var(--ease)

@@ -19,8 +19,8 @@ body.mon #brand #crumb .bk{min-width:0;padding:5px 10px;white-space:nowrap;text-
 #drawer-tabs [aria-selected=true]{background:#fff;color:var(--acc);box-shadow:0 2px 8px #1b3a7010}
 body.mon #tr{right:var(--gutter);top:7px}
 body.mon #tr #mrng{background:#ffffffbf;gap:7px}
-body.mon #card{right:var(--gutter);top:60px;bottom:var(--gutter);max-height:none;width:var(--side-width)}
-body.mon #card .in{min-height:0;flex:1;padding:clamp(18px,1.6vw,30px);mask-image:none}
+body.mon #card{--card-inset:clamp(20px,1.6vw,30px);right:var(--gutter);top:60px;bottom:var(--gutter);max-height:none;width:var(--side-width)}
+body.mon #card .in{flex:1}
 body.mon #card .kv.def{grid-template-columns:max-content minmax(0,1fr)}
 body.mon #mfoot{bottom:var(--gutter);left:var(--gutter);max-width:calc(100% - var(--side-width) - var(--gutter)*3)}
 body.mon #mfoot.compact{padding-inline:6px;background:none;backdrop-filter:none;box-shadow:none}
@@ -28,8 +28,8 @@ body.mon #mfoot button{background:transparent}
 .team-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:16px}
 .team-actions button{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 12px;min-height:32px;background:#e9f1ff;color:var(--accent-ink);font-size:13px;font-weight:550;border-radius:10px}
 .team-actions button:hover{background:#d8e7ff}
-.team-directory{position:fixed;inset:60px calc(var(--side-width) + var(--gutter)*2) calc(var(--gutter) + 40px) var(--gutter);padding:18px 20px;overflow:auto;border-radius:22px;box-shadow:0 12px 34px #1b3a700a}
-.team-directory header{display:flex;align-items:center;gap:8px;margin:0 0 14px;color:var(--accent-ink)}
+.team-directory{position:fixed;inset:60px calc(var(--side-width) + var(--gutter)*2) calc(var(--gutter) + 40px) var(--gutter);padding:18px 20px 14px;display:flex;flex-direction:column;overflow:hidden;border-radius:22px;box-shadow:0 12px 34px #1b3a700a}
+.team-directory header{display:flex;align-items:center;gap:8px;margin:0 0 8px;color:var(--accent-ink)}
 .team-directory header h2{margin:0;font-weight:640;font-size:17px;white-space:nowrap;color:var(--ink)}
 .team-directory header span{background:#e4edff;color:var(--accent-ink);padding:1px 7px;border-radius:8px;font-size:12px}
 .team-directory header small{margin-left:auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -47,6 +47,6 @@ body.mon #mfoot button{background:transparent}
 @media(max-width:800px){
   body.mon{--gutter:10px}
   body.mon:has(.team-directory){--side-width:51vw}
-  body.mon #card .in{padding:14px}
+  body.mon #card{--card-inset:18px}
   #drawer-tabs [role=tab]{padding:0 9px}
 }

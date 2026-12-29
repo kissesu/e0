@@ -105,6 +105,18 @@ test('320 条记录首次只展开最近三轮，全部展开和折叠后可以�
   assert.equal(await page.locator('.msg.me').count(), 0)
   await page.getByRole('button', { name: /第 1 轮.*3 条回复.*已交付/ }).click()
   assert.equal(await page.locator('#msg-m4 .bub').innerText(), '第 1 轮\n具体要求')
+  const close = page.locator('#msg-m4').getByRole('button', { name: '收起本轮' })
+  await page.mouse.move(1, 1)
+  assert.ok(await close.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    const bubble = el.closest('.msg')!.querySelector('.bub')!.getBoundingClientRect()
+    const time = el.parentElement!.querySelector('time')!.getBoundingClientRect()
+    return Math.abs(box.right - bubble.right) < 1 && box.top >= bubble.bottom && box.height >= 24 &&
+      time.right < box.left && time.top >= box.top && time.bottom <= box.bottom && !el.closest('.mact')
+  }))
+  await close.click()
+  await page.getByRole('button', { name: /第 1 轮.*3 条回复.*已交付/ }).waitFor()
+  assert.equal(await page.locator('.msg.me').count(), 0)
 })
 
 test('最新实质答复、待决定和提醒留在外面，过程和连续更新分两层展开，点击位置稳定', async t => {

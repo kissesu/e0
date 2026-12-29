@@ -325,7 +325,10 @@ test('长标题、长原文和长列表保留选中行，讨论只转交引用�
   await taskDetail(page)
   const selected=page.locator('.cg[aria-current=true] .ct')
   assert.match(await selected.innerText(),/运行命令/)
-  assert.ok(await page.locator('#card .in').evaluate(n => n.scrollTop > 0))
+  assert.ok(await page.locator('#card .in').evaluate(n => {
+    const box=n.getBoundingClientRect(),card=n.parentElement!.getBoundingClientRect()
+    return n.scrollTop>0&&box.top-card.top>=12&&card.bottom-box.bottom>=12
+  }))
   assert.equal(await page.locator('#card h2').innerText(),task.title)
   assert.ok(await page.locator('#card .in').evaluate(n=>n.scrollWidth<=n.clientWidth))
   await button(page,'讨论').click()
@@ -1103,6 +1106,14 @@ test('释放汇总直达可筛选的群与释放记录，选择别的群不叠�
   const index=page.locator('.team-directory')
   await index.getByText('已释放的群',{exact:true}).waitFor()
   assert.equal(await index.locator('.row').count(),10)
+  const list=index.locator('.directory-scroll')
+  await page.setViewportSize({width:1280,height:650})
+  assert.ok(await list.evaluate(el=>{
+    el.scrollTop=el.scrollHeight
+    const panel=el.parentElement!,box=el.getBoundingClientRect()
+    return el.scrollTop>0&&panel.scrollTop===0&&panel.getBoundingClientRect().bottom-box.bottom>=12&&
+      panel.querySelector('header')!.getBoundingClientRect().bottom<=box.top
+  }))
   await page.locator('#card #rel').waitFor()
   assert.equal(await page.locator('#far,#stage').count(),0)
   await index.getByPlaceholder('查找群').fill('核对群 5')

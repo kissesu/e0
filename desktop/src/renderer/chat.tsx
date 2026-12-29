@@ -385,8 +385,8 @@ function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string}}){
   </article>
 }
 
-function Entry({message:m,reply,task,decision,process,showReceipt}:{message:Message;reply:(correction?:boolean)=>void
-  task?:Task;decision?:Decision;process?:ReactNode;showReceipt?:boolean}) {
+function Entry({message:m,reply,task,decision,process,showReceipt,collapse}:{message:Message;reply:(correction?:boolean)=>void
+  task?:Task;decision?:Decision;process?:ReactNode;showReceipt?:boolean;collapse?:()=>void}) {
   const {view,chat,go,profile,route,report,open,goal}=useWorkspace()
   const human=m.author==='human',core=m.author==='core'
   const source=m.reply_to ? view.messages.find(row=>row.id===m.reply_to) : undefined
@@ -450,7 +450,11 @@ function Entry({message:m,reply,task,decision,process,showReceipt}:{message:Mess
         <button className="chip" onClick={()=>window.e0.openMonitor({goal_id:receiptGoal,task_id:receiptTask}).catch(report)}>全部 {m.receipt_count} 条记录</button>:
         <span className="chip">共 {m.receipt_count} 条记录</span>)}
     </div>}
-    {human&&<><small>{action}{time(m.created_at)}</small>{process}
+    {human&&<><small>{action}<time>{time(m.created_at)}</time>
+      {collapse&&<button type="button" className="turn-close" aria-expanded="true" onClick={collapse}>
+        <Icon name="up" size={14}/>收起本轮
+      </button>}
+    </small>{process}
       {showReceipt&&<div className="fold-children"><div className="rc">
       <span><i/>已收到</span><span className="sep">→</span>
       <span><i className={task?.member_id?'':'wait'}/>{task?.member_id?memberName(view.members,task.member_id)+' 接手':status==='已完成'?'e0 已处理':'待接手'}</span>
@@ -487,11 +491,13 @@ export function Chat() {
       <div className="tx"><Body text={update.text} lines={12}/></div>
     </div>
   }
-  function entry(m: Row, process?: ReactNode, showReceipt?: boolean, past?: Turn) {
+  function entry(m: Row, process?: ReactNode, showReceipt?: boolean, turn?: Turn) {
     if ('digest' in m) return <ApprovalLine key={m.id} item={m}/>
+    const past = turn?.until != null ? turn : undefined
     return <Entry key={m.id} message={m} reply={correction => reply(m, correction)}
       task={past?.task ? {...past.task,member_id:past.members[0],status:past.status,progress:past.status} : tasks.get(m.task_id || '') ?? sources.get(m.id)} decision={decisions.get(m.id)}
-      process={process} showReceipt={showReceipt}/>
+      process={process} showReceipt={showReceipt}
+      collapse={turn && !recent.has(turn.id) ? () => list.toggle(turn) : undefined}/>
   }
   function renderTurn(turn: Turn, i: number) {
     const { human, task, members, first } = turn
@@ -512,13 +518,11 @@ export function Chat() {
           <b className="ellipsis">{title}</b>
           <small>{turn.replies} 条回复 · <TurnState turn={turn} short/></small>
         </Fold> : <>
-          {human && !recent.has(turn.id) && <button className="turn-close" aria-expanded="true"
-            onClick={() => list.toggle(turn)}><Icon name="up" size={13}/>收起本轮</button>}
           {human && entry(human, <Fold open={open} toggle={() => list.toggleProcess(turn)} kind="process">
             <Members ids={members}/>
             <span className="ellipsis">{members[0] || '核心群'}{members.length > 1 && ' 等 ' + members.length + ' 名成员'} · </span>
             <TurnState turn={turn}/>
-          </Fold>, open, turn.until!=null?turn:undefined)}
+          </Fold>, open, turn)}
           {open && <div className="fold-children">
             {foldUpdates(turn.process).map(group => group.length === 1 ? entry(group[0]) :
               <UpdateFold key={group[0].id} rows={group} focus={list.focus}>{group.map(m => entry(m))}</UpdateFold>)}

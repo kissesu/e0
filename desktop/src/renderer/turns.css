@@ -27,9 +27,9 @@
 #msgs .turn-summary{display:grid;grid-template-columns:minmax(0,1fr) auto 14px;column-gap:8px;margin:0 0 5px;height:32px}
 #msgs .turn-summary b{font-weight:500;color:var(--ink)}
 #msgs .turn-summary small{white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
-#msgs .turn-close{font-size:12px;color:var(--mute);margin-bottom:4px}
-#msgs .turn-close:hover{color:var(--acc)}
-#msgs .turn-close svg{vertical-align:middle}
+#msgs .m.me>small{display:flex;align-items:center;justify-content:flex-end;gap:8px;max-width:100%;flex-wrap:wrap}
+#msgs .turn-close{display:inline-flex;align-items:center;gap:4px;min-height:26px;padding:3px 10px 3px 8px;border-radius:9px;white-space:nowrap;font-size:12.5px;font-weight:600;color:var(--accent-ink);background:#dfeaff}
+#msgs .turn-close:hover{background:#ccdeff}
 #msgs .process{margin-top:5px}
 #msgs .rc{align-self:stretch;justify-content:flex-start;max-width:100%;margin-block:4px 8px}
 #msgs .m.me .fold-children{align-self:stretch;margin-bottom:0}

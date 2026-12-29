@@ -204,6 +204,12 @@ test('核心群交接按三行预览、展开字段、查找旧页、按成员�
   await row.getByText('详情', { exact: true }).first().click()
   assert.match(await row.innerText(), /EV-123abc40de98/)
   assert.match(await row.innerText(), /h-0/)
+  const inset=await card.locator('.in').evaluate(el=>{
+    el.scrollTop=(el.scrollHeight-el.clientHeight)/2
+    const box=el.getBoundingClientRect(),outer=el.parentElement!.getBoundingClientRect()
+    return {top:box.top-outer.top,bottom:outer.bottom-box.bottom,scroll:el.scrollTop}
+  })
+  assert.ok(inset.scroll>0&&inset.top>=12&&inset.bottom>=12,JSON.stringify(inset))
   await card.getByText('下一页', { exact: true }).click()
   assert.doesNotMatch(await card.innerText(), /已复核/)
   await card.getByPlaceholder('查找交接').fill('第 83 份')

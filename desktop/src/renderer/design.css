@@ -17,7 +17,7 @@ svg{flex:none}
 
 /* 圆角方块：图标块与头像 */
 .tile{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;flex:none;color:var(--c);background:linear-gradient(145deg,color-mix(in srgb,var(--c) 15%,#fff),color-mix(in srgb,var(--c) 7%,#fff));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c) 20%,transparent)}
-.tile.solid{color:#fff;background:linear-gradient(145deg,color-mix(in srgb,var(--c) 70%,#fff),var(--c));box-shadow:0 6px 16px color-mix(in srgb,var(--c) 30%,transparent)}
+.tile.solid{color:color-mix(in srgb,var(--c) 82%,#102d66);background:color-mix(in srgb,var(--c) 13%,#fff);box-shadow:none}
 .tile.sm{width:24px;height:24px;border-radius:8px}
 .tile.xs{width:18px;height:18px;border-radius:6px}
 .tile.lg{width:40px;height:40px;border-radius:12px}
@@ -177,15 +177,17 @@ button.tag:hover{background:#e6eefb;transform:translateY(-1px)}
 #hov .tr.sum{border-top:1px solid #ffffff26;margin-top:4px;padding-top:4px;font-weight:600}
 
 /* 右侧对象卡片 */
-#card{position:fixed;right:30px;top:60px;width:404px;max-height:calc(100% - 88px);border-radius:22px;box-shadow:inset 0 0 0 1px #ffffffea,0 12px 34px #1b3a7016;display:flex;flex-direction:column;overflow:hidden;z-index:2}
-#card .in{overflow:auto;padding:20px 22px;scrollbar-width:none;mask-image:linear-gradient(#000 calc(100% - 18px),transparent)}
+#card{position:fixed;right:30px;top:60px;padding-block:calc(var(--card-inset,20px) - 6px);width:404px;max-height:calc(100% - 88px);border-radius:22px;box-shadow:inset 0 0 0 1px #ffffffea,0 12px 34px #1b3a7016;display:flex;flex-direction:column;overflow:hidden;z-index:2}
+/* 外层留白固定。两端各 6px 只淡出滚动经过的内容，首行和末行停在完整显示区。 */
+#card .in,.directory-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;padding-block:6px;mask-image:linear-gradient(transparent,#000 6px,#000 calc(100% - 6px),transparent)}
+#card .in{padding-inline:var(--card-inset,22px)}
 #card.swap .in{animation:cardIn .45s var(--ease)}
 #card.swap.fwd .in{animation:cardFwd .42s var(--ease)}
 #card.swap.bk .in{animation:cardBk .42s var(--ease)}
 @keyframes cardIn{from{opacity:0;transform:translateY(10px) scale(.985)}}
 @keyframes cardFwd{from{opacity:0;transform:translateX(22px)}}
 @keyframes cardBk{from{opacity:0;transform:translateX(-22px)}}
-.back{display:inline-flex;align-items:center;gap:3px;height:26px;max-width:100%;padding:0 10px 0 4px;margin:-6px 0 12px -6px;border-radius:8px;color:var(--mute);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .2s,color .2s,transform .25s var(--ease)}
+.back{display:inline-flex;align-items:center;gap:3px;height:26px;max-width:100%;padding:0 10px 0 4px;margin:0 0 10px -6px;border-radius:8px;color:var(--mute);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .2s,color .2s,transform .25s var(--ease)}
 .back:hover{background:#15243e0b;color:var(--ink);transform:translateX(-2px)}
 .ch{display:flex;align-items:center;gap:12px}
 .ch>div{min-width:0;flex:1}
@@ -404,7 +406,7 @@ button.cg:hover,div.cg:hover{background:#2b64fa0e}
 #talk.beat .bar2 .tile{animation:beat .55s var(--spring)}
 @keyframes beat{35%{transform:scale(1.12)}}
 #say{flex:1;min-width:0;height:36px;font-size:14px}
-#say::placeholder{color:#8a9bb5}
+#say::placeholder{color:#546d91}
 .clip{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:var(--mute);flex:none;transition:background .2s,color .2s}
 .clip:hover{background:#15243e0d;color:var(--ink)}
 #askchip{height:28px;padding:0 10px 0 9px;border-radius:9px;background:#fff0d9;color:#9c5d08;font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px;white-space:nowrap;flex:none;transition:transform .25s var(--spring),opacity .3s}
@@ -460,7 +462,7 @@ button.cg:hover,div.cg:hover{background:#2b64fa0e}
 .pop.show{opacity:1;transform:none;pointer-events:auto}
 #palette{left:50%;top:60px;width:580px;margin-left:-290px;padding:8px;transform-origin:top center}
 #palette .q{display:flex;align-items:center;gap:10px;height:48px;padding:0 12px;border-bottom:1px solid #e6edf7;color:var(--mute)}
-#pq{flex:1;font-size:16px;color:var(--ink)}
+#pq{flex:1;min-width:0;height:34px;padding:0 12px;font-size:16px;color:var(--ink)}
 #pl{max-height:460px;overflow:auto;padding:6px 0 2px}
 .pg{font-size:11.5px;color:var(--faint);font-weight:600;padding:8px 12px 4px}
 .pi{display:flex;align-items:center;gap:10px;width:100%;height:38px;padding:0 12px;border-radius:10px;font-size:14px}
@@ -595,7 +597,7 @@ body.mon #toast,body.res #toast{bottom:40px}
 .secc{border-radius:16px;background:#fff;box-shadow:inset 0 0 0 1px #e6edf6,0 1px 3px #1b3a700a;padding:12px 14px 12px;display:flex;flex-direction:column;min-width:0}
 .secc h4{margin:0 0 6px;font-size:13px;font-weight:650;display:flex;align-items:center;gap:8px}
 .secc h4 small{margin-left:auto;font-weight:500}
-.secc textarea{width:100%;min-height:120px;resize:vertical;font-size:13px;line-height:1.75;color:var(--ink);background:transparent;border-radius:8px;padding:2px 0}
+.secc textarea{width:100%;min-height:120px;resize:vertical;font-size:13px;line-height:1.75;color:var(--ink);background:transparent;border-radius:8px;padding:8px 12px}
 .secc textarea:focus{background:#f7f9fd;box-shadow:0 0 0 6px #f7f9fd}
 .secc.ro{background:#f7f9fc}
 .secc.ro textarea{color:var(--ink2)}
