@@ -88,7 +88,7 @@ function Account({id,info,mode}:{id:Provider;info?:Catalogue;mode:'start'|'compa
     <span className="chip wait">{!info.available?info.missing?'未安装':'核对失败':logged?'暂无模型':'待登录'}</span>
   const client=clientApp(id)
   const recovery=info&&!logged&&(info.available?<div className="acts">
-    <button className="btn sm" disabled={!!signingIn} onClick={()=>login(id)}>
+    <button className="btn sm pri" disabled={!!signingIn} onClick={()=>login(id)}>
       {signingIn===id?'请在浏览器完成登录':'登录 '+clientName(id)}</button></div>:
     <p className="hint">{info.missing?'没有在本机找到 '+client+'。从官方渠道安装并登录后，点「重新核对」。':
       '暂时无法读取 '+client+' 的账号信息，请重新核对。'}</p>)
@@ -158,8 +158,8 @@ export function Personal() {
             system()
             await refresh().catch(report)
           }}>更换密钥</Confirm>}
-        <button className={lost?'btn solid':'ghost'} onClick={()=>open('recover')}>用恢复码登记</button>
-      </Fragment>:<button className="btn solid" onClick={()=>open('enroll')}>登记签名密钥</button>}</div>
+        <button className={lost?'btn pri':'ghost'} onClick={()=>open('recover')}>用恢复码登记</button>
+      </Fragment>:<button className="btn pri" onClick={()=>open('enroll')}>登记签名密钥</button>}</div>
     </Section>
     <Section title="本机">
       <Row label="本机后台" icon="power" c={color.teal} sub="e0 本机服务"  badge={<span className={'chip '+(running?'ok':'wait')}>
@@ -171,7 +171,7 @@ export function Personal() {
         detail="团队停止领取新工作，在途动作处理完后保存可恢复位置。关闭窗口不需要停止后台。"
         action={async()=>{await window.e0.background('stop');system()}}>停止后台</Confirm>:
         (desktop?.status==='stopped'||desktop?.status==='disconnected')&&
-        <ActionButton className="ghost" action={async()=>{await window.e0.background('start');system()}}>启动后台</ActionButton>}
+        <ActionButton className="btn pri" action={async()=>{await window.e0.background('start');system()}}>启动后台</ActionButton>}
         <button className="ghost" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>版本与换版</button></div>
     </Section>
   </>

@@ -5,6 +5,7 @@ import { readFile,stat,writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Page } from 'playwright-core'
 import { button,observerPage } from './desktop'
+import { checkTone } from './buttons'
 import type { Context } from './feedback-actions'
 
 const variables=(target:Page)=>target.evaluate(()=>['--bg-color','--bg-image','--bg-blur','--panel-color','--panel-alpha','--panel-blur']
@@ -108,9 +109,15 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   await writeFile(oversized,Buffer.alloc(20*1024*1024+1))
   await choose(oversized)
   await p.locator('#toast').filter({hasText:'20 MB'}).waitFor()
+  const close=button(p,'关闭提示')
+  await checkTone(close,'glass',24)
+  await close.click()
   await same(1,'none')
+  const webp=join(root,'外观样本.webp')
+  const encoded=await p.evaluate(()=>document.createElement('canvas').toDataURL('image/webp').split(',')[1])
+  await writeFile(webp,Buffer.from(encoded,'base64'))
   const results=[]
-  for(const [ext,file] of [['png',resolve('../assets/metr-agent-ensemble.png')],['webp',resolve('../evidence/round2/images/A1-design.webp')],['jpg',lake],['heic',heic]]){
+  for(const [ext,file] of [['png',resolve('../assets/metr-agent-ensemble.png')],['webp',webp],['jpg',lake],['heic',heic]]){
     await choose(file)
     await prefs.getByText('自选图片',{exact:true}).waitFor()
     await Promise.all(targets.map(t=>t.waitForFunction(()=>document.documentElement.dataset.picture==='custom')))
@@ -127,6 +134,7 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   }
   await study.close()
   report.formats=results
+  await checkTone(button(prefs,'恢复冰湖'),'normal',32)
   await shot('look-image')
   const before=await variables(p)
   assert.match(before[1],/data:image\/jpeg/)

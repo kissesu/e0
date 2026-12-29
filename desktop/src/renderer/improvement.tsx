@@ -1,10 +1,11 @@
 import type { Improvement,DesktopStatus } from '../api'
 import { useWorkspace,stamp,when } from './common'
 import { Chip, Icon } from './icons'
-import { color,Grow,Head,List,Row,Section,Tile } from './kit'
+import { jumpColor, color,Grow,Head,List,Row,Section,Tile } from './kit'
 import { changeName,stageName } from './activity'
 import { Body,plainLine } from './body'
 import { Details } from './cards'
+import { groupLook } from './marks'
 
 type Run=Improvement['runs'][number]
 export function candidateName(data:Improvement|undefined,run:Run){
@@ -45,7 +46,7 @@ export function Signals() {
   const {view,go,report}=useWorkspace()
   const data=view.improvement
   return <>
-    <Head icon="signal" c={color.service} title="问题信号" sub={<>由 <button className="lk" onClick={()=>go('group','','problems')}>问题收集群</button> 去重、聚类和排序</>}/>
+    <Head icon="signal" c={color.service} title="问题信号" sub={<>由 <button {...jumpColor(color.service)} className="lk" onClick={()=>go('group','','problems')}>问题收集群</button> 去重、聚类和排序</>}/>
     <Section title="问题" count={data?.problems.length}>
       <List rows={data?.problems??[]} empty="尚未收到问题" filter={p=>stageName(p.state)} placeholder="查找错误码、复现或问题号"
         text={p=>[problemName(p.code),p.code,p.reproduce,p.id].join(' ')} render={p=>
@@ -77,7 +78,7 @@ export function ProblemCard(){
       <span>累计频次</span><b>{p.frequency}</b><span>优先级</span><b>{p.priority}</b>
       <span>首次</span><span>{stamp(p.created_at)}</span><span>最近</span><span>{stamp(p.updated_at)}</span></div></Section>
     <Section title="自我改进">
-      <Row icon="e0" label="改进 e0" c={color.violet} sub={view.approval?.policies.source.value.directory?'已指定源码目录':'未指定源码目录 · 只收集信号和立项'}
+      <Row targetColor={color.violet} icon="e0" label="改进 e0" c={color.violet} sub={view.approval?.policies.source.value.directory?'已指定源码目录':'未指定源码目录 · 只收集信号和立项'}
         onClick={()=>go('goal','e0-self')}/>
       <List rows={runs} empty="未观察到修复工作" render={r=>
         <Row key={r.id} icon="code" label={stageName(r.stage)} sub={when(r.updated_at)} onClick={()=>go('run','e0-self',r.id)}/>}/>
@@ -176,7 +177,7 @@ export function ImprovementCard(){
     if(!id)return null
     const g=view.collaboration?.groups.find(v=>v.id===id)
     return <div className="row"><Tile icon={label==='修复群'?'code':'verify'} c={color.violet} size="sm"/>
-      <button className="grow" onClick={()=>go('group','e0-self',id)}><b>{g?.name||label}</b><small>{g?.name&&label}</small></button>
+      <button className="grow" {...jumpColor(g&&groupLook(g,g.status==='released')[1])} onClick={()=>go('group','e0-self',id)}><b>{g?.name||label}</b><small>{g?.name&&label}</small></button>
       {task&&<button className="lk" onClick={()=>go('task','e0-self',task)}>任务</button>}</div>
   }
   return <>

@@ -13,11 +13,13 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type Page } from 'playwright-core'
 import { begin, button, desktop } from './desktop'
 import { checkKeys } from './keys'
+import { checkButtons,checkTone } from './buttons'
 import { awayFromMac, deliverNotices, loginItem, showingConversation } from '../src/background'
 
 const origin='https://e0.example.ts.net'
 const output=process.env.E0_PHONE_SHOTS
 async function shot(page:Page,name:string){
+  await checkButtons(page,name)
   if(!output)return
   await mkdir(output,{recursive:true})
   await page.screenshot({path:join(output,name+'.png'),animations:'disabled',scale:'css'})
@@ -341,6 +343,9 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
     await p.locator('.now').click()
     await send('询问材料版本')
     await button(p,'第二版').waitFor()
+    await checkTone(button(p,'第一版'),'primary',38)
+    await checkTone(button(p,'第二版'),'option',38)
+    await checkTone(button(p.locator('.dec'),'回复…'),'normal',38)
     for(const width of [390,430]){
       await p.setViewportSize({width,height:width===390?844:932})
       assert(await button(p,'第二版').evaluate(el=>{
@@ -403,6 +408,8 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
     await send('提议缩小核对范围')
     await p.locator('.dec.prop').filter({hasText:'只比对第二轮'}).getByText('去确认').click()
     await p.locator('.cs .diff').filter({hasText:'只核对第二轮的导出记录'}).waitFor()
+    await checkTone(button(p.locator('.cs'),'不采纳'),'normal',38)
+    await checkTone(button(p.locator('.cs'),'确认采纳'),'confirm',38)
     await shot(p,'21-普通提议-430')
     const goalText=()=>db.prepare("SELECT goal FROM goals WHERE id='continuity'").get()?.goal
     assert.equal(goalText(),'核对两份导出记录')
@@ -520,7 +527,11 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
     await action.waitFor()
     assert.equal(await button(dialog,label==='登录 Tailscale'?'允许 Funnel':'登录 Tailscale').count(),0)
     assert.equal(await dialog.getByRole('img',{name:'手机配对二维码'}).count(),0)
+    await mac.mouse.move(2,2)
+    await checkTone(action,label==='登录 Tailscale'?'primary':'confirm')
     await shot(mac,shotName)
+    await action.hover()
+    await checkTone(action,label==='登录 Tailscale'?'primaryHover':'confirmHover')
     await action.click()
     await mac.waitForFunction(()=>!document.querySelector('#sheet .phone-pair button:disabled'))
     assert.equal(await app.evaluate(()=>process.env.E0_TEST_EXTERNAL),'https://login.tailscale.com/'+path+'/e0-isolated')
@@ -538,6 +549,7 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   assert.equal(res?.status(),200)
   await button(p,'登录').waitFor()
   assert(!(await p.content()).includes('改进 e0'))
+  await checkTone(button(p,'登录'),'primary',38)
   await shot(p,'20-登录-390')
   for(const path of ['/api/view','/api/changes','/api/review','/api/control','/api/send','/api/confirm','/api/revoke','/api/subscribe','/rpc']){
     assert.equal(await post(p,path),401,path)
@@ -601,6 +613,7 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   const approve=p.getByRole('button',{name:'去确认'})
   await approve.click()
   await p.getByLabel('差异原文').getByText(/资料/).waitFor()
+  await checkTone(button(p,'用面容确认'),'confirm',38)
   await shot(p,'22-确认-390')
   await p.setViewportSize({width:430,height:932})
   await shot(p,'22-确认-430')

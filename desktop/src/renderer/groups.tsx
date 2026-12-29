@@ -1,16 +1,16 @@
 import { Fragment,useEffect,useLayoutEffect,useRef,useState,type ReactNode } from 'react'
 import type { EdgeDetail,GroupDetail,NetGroup } from '../monitor-api'
 import { Icon } from './icons'
-import { color,memberColor,Grow,Head,List,Row,Section,Tile } from './kit'
+import { jumpColor, color,memberColor,Grow,Head,List,Row,Section,Tile } from './kit'
 import { memberSuffix,stamp } from './common'
 import { stageName } from './activity'
 import { plainLine } from './body'
 import { Details } from './cards'
 import { problemName } from './improvement'
 import { effortLabel } from './canvas'
-import { clientName } from './marks'
+import { goalColor, clientName } from './marks'
 import { goalName,groupName,isReleased,isPast,useObserver,useQuery } from './observation'
-import { Badge,BoardRow,Discuss,edgeId,EventLink,goalHue,iconOf,LinkRow,look,OpenWork,roleOf,stateOf,TaskLink,TaskRow } from './net-parts'
+import { groupHue, Badge,BoardRow,Discuss,edgeId,EventLink,goalHue,iconOf,LinkRow,look,OpenWork,roleOf,stateOf,TaskLink,TaskRow } from './net-parts'
 import { Changes } from './timeline'
 import { Outcomes } from './versions'
 
@@ -20,7 +20,7 @@ function Fields({rows}:{rows:[string,ReactNode][]}){
 function GroupRow({group:g,i}:{group:NetGroup;i:number}){
   const {go}=useObserver()
   const [icon,c]=look(g)
-  return <Row label={g.name} title={g.name+' · '+g.id} icon={icon} c={c}
+  return <Row targetColor={c} label={g.name} title={g.name+' · '+g.id} icon={icon} c={c}
     sub={[g.kind==='service'?'服务群':g.id==='core'?'核心群':'工作群',g.task_count+' 项任务'].join(' · ')}
     badge={<Badge state={stateOf(g)}/>} onClick={()=>go({page:'groups',label:g.name,group_id:g.id,goal_id:g.goal_id||undefined})}/>
 }
@@ -33,7 +33,7 @@ function GroupList(){
   return <>
     <Head icon="users" title="群与连线" sub={goalName(n,l.goal_id)+' · '+primary.length+' 个群 · 已释放 '+past.length}/>
     {n.goals.length>1&&<Section title="按目标查看" right={l.goal_id&&<button className="lk" onClick={()=>go({page:'groups'})}>全部目标</button>}>
-      <List rows={n.goals} size={4} render={g=><Row key={g.id} label={g.name} icon="frame"
+      <List rows={n.goals} size={4} render={g=><Row targetColor={goalColor(g.id)} key={g.id} label={g.name} icon="frame"
         selected={l.goal_id===g.id} sub={g.status} onClick={()=>go({page:'groups',goal_id:g.id,label:g.name})}/>}/>
     </Section>}
     <Section title={span.to?'所选时段内的群':'当前的群'}><List rows={primary} filter={g=>g.kind==='service'?'服务群':g.id==='core'?'核心群':'工作群'} always
@@ -63,12 +63,12 @@ function Goal(){
       <Section title="群" count={count}>
         <List incremental rows={groups} filter={stateOf} placeholder="查找群" empty={count?'正在读取':'暂无群'} render={v=>{
           const bytes=freed.get(v.id)
-          return <Row key={v.id} icon="layers" c="#8a9bb5" label={v.name} title={v.id}
+          return <Row targetColor={look(v)[1]} key={v.id} icon="layers" c="#8a9bb5" label={v.name} title={v.id}
             sub={stateOf(v)+(bytes!=null?' · 回收 '+(bytes<1048576?bytes+' 字节':+(bytes/1048576).toFixed(2)+' MB'):'')}
             onClick={()=>go({page:'groups',group_id:v.id,goal_id:id,label:v.name,directory:l.directory?'goal':undefined})}/>
         }}/>
       </Section>
-      <div className="acts">{!past&&<button className="btn" onClick={()=>go({page:'goal',goal_id:id,far:false,zoom:id})}>在团队中查看</button>}
+      <div className="acts">{!past&&<button {...jumpColor(goalColor(id))} className="btn" onClick={()=>go({page:'goal',goal_id:id,far:false,zoom:id})}>在团队中查看</button>}
         <OpenWork goal={id}>在工作区查看目标</OpenWork></div>
     </>
   }
@@ -169,7 +169,7 @@ function Group(){
   const pct=g.task_count&&g.done!=null?Math.round(g.done/g.task_count*100):undefined
   return <>
     <Head icon={icon} c={c} solid={core} title={g.name} sub={core?scope+' · '+members.length+' 名成员 · '+(data.sessions?.length??'未知')+' 个会话':<>
-      {service?category:<button className="lk" onClick={()=>go({page:'goal',goal_id:goal})}>{scope}</button>}
+      {service?category:<button {...jumpColor(goalColor(goal))} className="lk" onClick={()=>go({page:'goal',goal_id:goal})}>{scope}</button>}
       {' · '+(service?scope:category)+' · '+(data.temporary?'临时':'长期')+' · '+stateOf(g)}</>}/>
     {!past&&!core&&!service&&<Section title={span.to?'所选时段内的任务':'当前任务'}>
       {tasks?.tasks[0]?<TaskRow task={tasks.tasks[0]}/>:<small>当前范围没有任务</small>}
@@ -199,7 +199,7 @@ function Group(){
     {id==='problems'&&<SignalReport/>}
     <Section title={core?'成员与会话':'成员'} count={members.length}>
       <List rows={members} size={past?2:8} filter={m=>roleOf(m.role)} render={m=>
-        <Row key={m.id} icon={iconOf(m.role)} c={memberColor(m.role,m.id)} label={roleOf(m.role)+' '+memberSuffix(id,m.id)}
+        <Row targetColor={memberColor(m.role,m.id)} key={m.id} icon={iconOf(m.role)} c={memberColor(m.role,m.id)} label={roleOf(m.role)+' '+memberSuffix(id,m.id)}
           title={m.name+' · '+m.id} sub={[m.target?'检查 '+memberSuffix(id,m.target):'',past&&getVerified(data)?'已清除会话':
             '会话 '+(session(m.id)?.length??'未上报')].filter(Boolean).join(' · ')} badge={<Badge state={span.to?'未知':m.status}/>}
           onClick={()=>go({page:'member',member_id:m.id,group_id:id,goal_id:goal||undefined,label:m.name||m.id})}/>}/>
@@ -215,7 +215,7 @@ function Group(){
     <Section title="来龙去脉" count={tasks?.total} right={<button className="lk" onClick={()=>go({page:'tasks',goal_id:l.goal_id,group_id:id})}>全部任务</button>}>
       {tasks?.tasks.map(t=><TaskRow key={t.id} task={t}/>)}
     </Section>
-    {g.merged_into&&<Row label={'已并入 '+groupName(n,g.merged_into)} onClick={()=>go({page:'groups',group_id:g.merged_into,goal_id:goal})}/>}
+    {g.merged_into&&<Row targetColor={groupHue(n,g.merged_into)} label={'已并入 '+groupName(n,g.merged_into)} onClick={()=>go({page:'groups',group_id:g.merged_into,goal_id:goal})}/>}
     <Changes filter={{group_id:id}}/>
     <div className="acts"><Discuss goal={goal} ids={[id]}/><OpenWork goal={goal}/></div>
   </>
@@ -233,13 +233,13 @@ function Member(){
   const goals=network.goals.filter(g=>g.coordinator===id)
   return <>
     <Head c={member&&memberColor(member.role,id)} icon={member?iconOf(member.role):'user'} title={(member?roleOf(member.role)+' ':'')+memberSuffix(group,id)}
-      sub={<><button className="lk" onClick={()=>go({page:'groups',group_id:group,goal_id:l.goal_id})}>{data?.group?.name||groupName(network,group)}</button>
+      sub={<><button {...jumpColor(groupHue(network,group))} className="lk" onClick={()=>go({page:'groups',group_id:group,goal_id:l.goal_id})}>{data?.group?.name||groupName(network,group)}</button>
         {' · '+(span.to?'所选时段的状态未知':member?.status||'未登记')}</>}/>
     <Section title="身份"><Fields rows={[['编号',id],['名称',member?.name],['检查对象',member?.target||'无']]}/></Section>
     {!!goals.length&&<Section title="分管目标"><List rows={goals} render={g=>
-      <Row key={g.id} label={g.name} icon="frame" sub={g.status} onClick={()=>go({page:'goal',goal_id:g.id})}/>}/></Section>}
+      <Row targetColor={goalColor(g.id)} key={g.id} label={g.name} icon="frame" sub={g.status} onClick={()=>go({page:'goal',goal_id:g.id})}/>}/></Section>}
     <Section title="会话" count={sessions.length}><List rows={sessions} text={s=>[s.provider,s.goal_id,goalName(network,s.goal_id)].join(' ')}
-      render={s=><Row key={s.provider+':'+s.goal_id} label={s.goal_id?goalName(network,s.goal_id):group==='core'?'总对话':'本群会话'}
+      render={s=><Row targetColor={s.goal_id&&goalColor(s.goal_id)} key={s.provider+':'+s.goal_id} label={s.goal_id?goalName(network,s.goal_id):group==='core'?'总对话':'本群会话'}
         icon="chat" sub={[s.provider,stamp(s.updated_at),s.compact?'有压缩记录':''].filter(Boolean).join(' · ')}
         onClick={s.goal_id?()=>go({page:'goal',goal_id:s.goal_id}):undefined}/>}/></Section>
     <Section title="任务" count={tasks?.total} right={<button className="lk" onClick={()=>go({page:'tasks',member_id:id})}>全部</button>}>
@@ -313,7 +313,7 @@ function Messages(){
       {more&&<button className="more2" disabled={busy||!!disconnected} onClick={()=>locate()}>查看更早的消息 · 已载入 {rows.length} / {data?.total}</button>}
     </Section>
     <div className="acts">{active&&<Discuss goal={active.goal_id} ids={[active.post_id||active.id]}/>}
-      {[a,b].map(g=>g&&g!=='human'&&<button className="ghost" key={g}
+      {[a,b].map(g=>g&&g!=='human'&&<button {...jumpColor(groupHue(network,g))} className="ghost" key={g}
         onClick={()=>go({page:'groups',group_id:g,goal_id:network.groups.find(k=>k.id===g)?.goal_id||undefined})}>{name(g)}</button>)}</div>
   </>
 }

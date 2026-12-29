@@ -8,7 +8,10 @@
 *{box-sizing:border-box}body{margin:0;color:#15243e;background:radial-gradient(ellipse at top left,#d9eafa,transparent 60%),#eff4fb;font:15px/1.55 -apple-system,BlinkMacSystemFont,sans-serif;display:grid;min-height:100dvh;place-items:center;padding:24px}
 main{width:min(100%,350px);padding:26px 22px;background:#ffffffdc;border:1px solid white;border-radius:22px;box-shadow:0 14px 44px #17428212}
 svg{color:#2b64fa}h1{margin:14px 0 4px;font-size:23px}p{color:#526684;margin:6px 0 20px}input,button{width:100%;font:inherit;border-radius:12px;padding:0 12px;height:44px}input{font-size:16px;background:#f3f6fa;border:1px solid #d4e0ef;margin:6px 0 18px}
-button{color:white;background:#2b64fa;font-weight:600;border:0}button:disabled{opacity:.6}strong{display:block;font-size:32px;letter-spacing:.18em;text-align:center;color:#2453cc}small{display:block;color:#9c4e1b;margin-top:10px}small:empty{display:none}
+button{appearance:none;height:38px;color:#2b64fa;background:#2b64fa14;font-weight:600;border:0;cursor:pointer;touch-action:manipulation}
+button:enabled:is(:hover,:active){background:#2b64fa21}button:focus-visible{outline:2px solid #2b64fa;outline-offset:2px}
+button:disabled{opacity:.6;cursor:default}
+strong{display:block;font-size:32px;letter-spacing:.18em;text-align:center;color:#2453cc}small{display:block;color:#9c4e1b;margin-top:10px}small:empty{display:none}
 </style>
 <main>
 <svg width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 11V7q0-4 4-4h4m10 0h4q4 0 4 4v4m0 10v4q0 4-4 4h-4m-10 0H7q-4 0-4-4v-4M10 11v3m12-3v3m-6-3v6m-5 3q5 5 10 0"/></svg>

@@ -3,7 +3,7 @@ import type { Decision, Grant, Intent, Goal, View } from '../api'
 import { ActionButton, Confirm, Feedback, isPast, locate, pending, roles, stamp, useSubmit, useWorkspace, when } from './common'
 import { Icon } from './icons'
 import { environments, runtimeNames } from './runtimes'
-import { color, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle, vars } from './kit'
+import { jumpColor, color, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle, vars } from './kit'
 import { goalColor, goalStatus } from './canvas'
 import { ChangeEntry, Changes, stageName } from './activity'
 import { Body, plainLine } from './body'
@@ -56,14 +56,14 @@ export function ScopeEditor({ goal: selected, proposal, close }: {
     {hasGrant&&<>
       <Section title="额外可写目录">
         {grant.roots.map(path=><div key={path} className="dir"><Icon name="folder"/><span className="p" title={path}>{path}</span>
-          <button aria-label={'移除 '+path} className="ghost danger" onClick={()=>setGrant({...grant,roots:grant.roots.filter(r=>r!==path)})}>移除</button></div>)}
+          <button aria-label={'移除 '+path} className="ghost" onClick={()=>setGrant({...grant,roots:grant.roots.filter(r=>r!==path)})}>移除</button></div>)}
         {selected?.id!=='e0-self'&&<button className="btn" onClick={choose}><Icon name="plus" size={14}/>添加目录</button>}</Section>
       {selected&&<RuntimeOptions grant={grant} locked={busy} update={setGrant}/>}
       <p className="hint">收窄立即生效，放宽需要在本机确认。</p>
     </>}
     <Feedback error={error}/>
     <div className="sact"><button className="secondary" onClick={close} disabled={busy}>取消</button>
-      <button className="primary" onClick={submit} disabled={busy||goal!==undefined&&!goal.trim()}>{proposal?'批准':'保存'}</button></div>
+      <button className={proposal?'primary ok':'primary'} onClick={submit} disabled={busy||goal!==undefined&&!goal.trim()}>{proposal?'批准':'保存'}</button></div>
   </Sheet>
 }
 
@@ -157,7 +157,7 @@ export function Goals() {
         always placeholder="查找目标" render={(g,i)=><div className="row goal-option" key={g.id}>
           <Tile icon={g.id==='e0-self'?'e0':'frame'} size="sm" c={goalColor(g.id)}/>
           <div className="grow">
-            <button onClick={()=>go('goal',g.id)} title={plainLine(g.name)}><b>{plainLine(g.name)}</b></button>
+            <button {...jumpColor(goalColor(g.id))} onClick={()=>go('goal',g.id)} title={plainLine(g.name)}><b>{plainLine(g.name)}</b></button>
             <small title={plainLine(g.progress||g.goal||'')}>{plainLine(g.progress||g.goal||'')||when(g.updated_at)}</small>
             <small><button className="lk" title="在观测区查看群与成员" onClick={()=>window.e0.openMonitor({page:'groups',goal_id:g.id}).catch(report)}>
               {g.group_count} 群 · {g.member_count} 人 <Icon name="ext" size={11}/></button></small>
@@ -225,12 +225,12 @@ export function GrantCard() {
     return <span key={changed.rev}>{label?<button className="lk" onClick={()=>chat(src)}>{label}</button>:profile.name} · {stamp(changed.created_at)}</span>
   }
   return <>
-    <Head icon="lock" title="目标与授权" sub={<><button className="lk" onClick={()=>goal?go('goal',id):go('members','')}>
+    <Head icon="lock" title="目标与授权" sub={<><button {...jumpColor(goal?goalColor(id):color.blue)} className="lk" onClick={()=>goal?go('goal',id):go('members','')}>
       {plainLine(goal?.name||'总对话的默认授权')}</button> · 授权修订 a{history[0]?.rev??revision}</>}/>
     {preset&&<Section title="源码目录" id="s-src">
       {directory?<div className="dir"><Icon name="folder" size={15}/><span className="p" title={directory}><b>e0 源代码</b> <span className="mono">{directory}</span></span>
         <button className="ghost vis" onClick={()=>run(()=>source())} disabled={locked}>改换</button>
-        <Confirm className="ghost vis" question="撤销源码目录？" accept="撤销" disabled={locked}
+        <Confirm className="ghost vis danger" question="撤销源码目录？" accept="撤销" disabled={locked}
           detail="收窄授权后立即生效。尚未采用的修复工作会停止，问题收集群照常收集信号和立项。"
           action={()=>source(true)}>撤销</Confirm></div>:
         <button className="btn" disabled={locked||!policy} onClick={()=>run(()=>source())}><Icon name="folder" size={14}/>指定源码目录</button>}
@@ -244,7 +244,7 @@ export function GrantCard() {
       {current.roots.map(path=><div className="dir" key={path}><Icon name="folder" size={15}/>
         <span className="p" title={path}><b>附加目录</b> <span className="mono">{path}</span></span>
         <button className="ghost vis" disabled={locked} onClick={()=>choose(path)}>缩小</button>
-        <button className="ghost danger" disabled={locked} onClick={()=>run(()=>update({...current,roots:current.roots.filter(r=>r!==path)}))}>移除</button></div>)}
+        <button className="ghost" disabled={locked} onClick={()=>run(()=>update({...current,roots:current.roots.filter(r=>r!==path)}))}>移除</button></div>)}
       {error&&<div className="err" role="alert"><Icon name="warn" size={13}/><span>{error}</span></div>}
       {!preset&&<div className="acts"><button className="btn" disabled={locked} onClick={()=>choose()}><Icon name="plus" size={14}/>添加目录</button></div>}
     </Section>
@@ -328,7 +328,7 @@ export function GoalSettings(){
               <Body text={h.text} lines={3}/>
               {h.message_id&&<button className="lk" onClick={()=>chat(locate(h))}>查看来源消息</button>}
             </div>}/>
-          {!ended&&history.filter(h=>!h.withdrawn).length>1&&<ActionButton className="btn"
+          {!ended&&history.filter(h=>!h.withdrawn).length>1&&<ActionButton className="btn danger"
             action={()=>control({action:'withdraw',id:g.id,rev:g.rev})}>撤回当前版本</ActionButton>}
         </Section>}
       </>}
@@ -399,7 +399,7 @@ export function GoalSettings(){
       {!ended&&<div className="acts">
         <button className="ghost vis" onClick={()=>zoom(zoomed?undefined:g.id)}>{zoomed?'回到全部':'放大查看'}</button>
         <button className="ghost vis" onClick={()=>chat({goal_id:g.id,references:[g.id]})}>在对话里提</button>
-        {paused?<ActionButton className="btn solid" action={()=>control({id:g.id,rev:g.rev,action:'resume'})}>恢复目标</ActionButton>:
+        {paused?<ActionButton className="btn pri" action={()=>control({id:g.id,rev:g.rev,action:'resume'})}>恢复目标</ActionButton>:
           <Confirm className="ghost vis" question={'暂停「'+name+'」？'} accept="暂停" reason
             detail={'停止派发新工作，在途工作在安全步骤收束，进度保留。之后由'+profile.name+'恢复。'}
             action={reason=>control({id:g.id,rev:g.rev,action:'pause',reason})}>暂停目标</Confirm>}

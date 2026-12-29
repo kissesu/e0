@@ -1,3 +1,4 @@
+import { checkButtons } from './buttons'
 // 只对隔离应用做取景与结构测量。参数指向由当前提交或历史归档构建的真实客户端。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -108,6 +109,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
           cards:[...document.querySelectorAll<HTMLElement>('#card .in')].map(el=>[el.clientHeight,el.scrollHeight]),
           alerts:[...document.querySelectorAll('[role=alert]')].map(el=>el.textContent?.slice(0,100))}
       })
+      await checkButtons(page,name)
       const path=join(folder,name+'.jpg')
       const drawer=!before&&await p.locator('#drawer[data-open=true]').count()>0
       if(drawer&&page!==p)assert.equal(facts.size[0],w)

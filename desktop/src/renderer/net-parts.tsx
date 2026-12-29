@@ -4,7 +4,7 @@ import type { NetEdge,NetGoal,NetGroup,MonitorTask,Network } from '../monitor-ap
 import { roles } from './common'
 import { roleIcon } from './canvas'
 import { goalColor,groupLook } from './marks'
-import { Grow,List,Row } from './kit'
+import { color,Grow,jumpColor,List,Row } from './kit'
 import { Icon } from './icons'
 import { groupName,goalName,isReleased,short,useObserver,type Location } from './observation'
 
@@ -17,6 +17,10 @@ export const boardId=(id:string)=>'board:'+id
 export const edgeId=(a:string,b:string)=>'link:'+JSON.stringify([a,b].sort())
 export const goalHue=(goal:NetGoal)=>goalColor(goal.id)
 export const look=(g:NetGroup)=>groupLook(g,isReleased(g))
+export function groupHue(n:Network,id:string){
+  const group=n.groups.find(g=>g.id===id)
+  return group?look(group)[1]:id==='core'?color.blue:undefined
+}
 export function stateOf(g:NetGroup){
   return isReleased(g)?'已释放':g.status==='暂时空闲'?'待命':g.status
 }
@@ -58,7 +62,7 @@ export function Discuss({goal='',ids=[],children='讨论'}:{goal?:string;ids?:st
 }
 export function OpenWork({goal='',message,children='在工作区打开'}:{goal?:string;message?:string;children?:ReactNode}){
   const {report}=useObserver()
-  return <button className="ghost" onClick={()=>window.monitor.toCore({goal_id:goal,message_id:message}).catch(report)}>
+  return <button className="ghost" {...jumpColor(message?undefined:goal?goalColor(goal):color.blue)} onClick={()=>window.monitor.toCore({goal_id:goal,message_id:message}).catch(report)}>
     {children} <Icon name="ext" size={13}/></button>
 }
 // restore 写进返回记录，查看完再回来时停在原来的帖子或列表位置。
@@ -77,7 +81,7 @@ export function GoalScope({page}:{page:'abilities'|'versions'|'groups'}){
   return <details className="goal-scope">
     <summary>查看范围 · {goalName(network,l.goal_id)}</summary>
     <Row label="全部目标" icon="layers" selected={l.goal_id==null} onClick={()=>go({page})}/>
-    <List rows={network.goals} size={5} render={g=><Row key={g.id} label={g.name} icon="frame" selected={l.goal_id===g.id}
+    <List rows={network.goals} size={5} render={g=><Row key={g.id} label={g.name} icon="frame" targetColor={goalHue(g)} selected={l.goal_id===g.id}
       sub={g.status} onClick={()=>go({page,goal_id:g.id,label:g.name})}/>}/>
   </details>
 }

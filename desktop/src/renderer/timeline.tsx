@@ -1,10 +1,11 @@
+import { goalColor } from './marks'
 import { useLayoutEffect,useMemo,useRef,useState } from 'react'
 import type { Artifact } from '../api'
 import type { Category,LogType,MonitorEvent,MonitorQuery,MonitorTask,Note,TaskList } from '../monitor-api'
 import { Feedback,stamp,time,useSubmit } from './common'
-import { color,Filter,Grow,Head,List,Row,Section,vars } from './kit'
+import { jumpColor, color,memberColor,Filter,Grow,Head,List,Row,Section,vars } from './kit'
 import { Icon } from './icons'
-import { Badge,Discuss,EventLink,iconOf,OpenWork,roleOf,TaskLink,TaskRow } from './net-parts'
+import { groupHue, Badge,Discuss,EventLink,iconOf,OpenWork,roleOf,TaskLink,TaskRow } from './net-parts'
 import { duration } from './resources'
 import { Story,type Step } from './story'
 import { eventTitle,goalName,groupName,logFor,objectId,short,symbol,types,type Location,useEvents,useObserver,useQuery } from './observation'
@@ -50,7 +51,7 @@ function AnnotationForm({event:e,refresh,close,full}:{event:MonitorEvent;refresh
           if(x.key==='Escape'){x.preventDefault();close?.();set('')}
           if(x.key==='Enter'){x.preventDefault();void save()}
         }}/>
-      <button className="btn solid" disabled={busy||!text.trim()||!!disconnected} onClick={save}>{full?'追加到监控侧':'保存'}</button>
+      <button className="btn pri" disabled={busy||!text.trim()||!!disconnected} onClick={save}>{full?'追加到监控侧':'保存'}</button>
     </div><Feedback error={error}/>
   </>
 }
@@ -95,7 +96,7 @@ export function Changes({filter,title='变更'}:{filter:Scope;title?:string}){
   </Section>
 }
 function Inspector({id}:{id:string}){
-  const {go,profile,survey}=useObserver()
+  const {go,profile,survey,network}=useObserver()
   const [revision,refresh]=useState(0)
   const result=useQuery({kind:'detail',event_id:id},revision)
   const e=result?.event
@@ -118,7 +119,7 @@ function Inspector({id}:{id:string}){
         <pre className="raw">{JSON.stringify(result.raw,null,2)}</pre></details>:
         <p className="hint">没有留存原文</p>}
       <div className="acts">{e.task_id&&<TaskLink id={e.task_id} goal={e.goal_id}>来龙去脉</TaskLink>}
-        {e.group_id&&<button className="lk" onClick={()=>go({page:'groups',group_id:e.group_id,goal_id:e.goal_id})}>所属群</button>}
+        {e.group_id&&<button {...jumpColor(groupHue(network,e.group_id))} className="lk" onClick={()=>go({page:'groups',group_id:e.group_id,goal_id:e.goal_id})}>所属群</button>}
         {result?.message&&<OpenWork goal={result.message.goal_id} message={result.message.id}>原消息</OpenWork>}</div>
     </Section>
     <Section title="关联日志">
@@ -256,7 +257,7 @@ export function TaskPage(){
   const refs=[t.id,chosen?.action_id||chosen?.id||t.goal_id].filter((s):s is string=>!!s)
   const gaps=head.gaps?.filter(g=>(g.from_at??0)<=t.updated_at&&(g.to_at??Infinity)>=t.created_at)
   return <>
-    <Head title={t.title} icon="route" sub={<><span className="mono" title={t.id}>{short(t.id)}</span> · <button className="lk"
+    <Head title={t.title} icon="route" sub={<><span className="mono" title={t.id}>{short(t.id)}</span> · <button {...jumpColor(t.goal_id?goalColor(t.goal_id):color.blue)} className="lk"
       onClick={()=>go({page:t.goal_id?'goal':'human',goal_id:t.goal_id})}>{goalName(network,t.goal_id)}</button> · {t.status}</>}/>
     <Section title="来龙去脉" id="s-story"><Route task={t} data={data} rows={page.events}/></Section>
     <Section title="分别计数" id="s-cnt">
@@ -291,7 +292,7 @@ export function TaskPage(){
           <span>工作副本</span><span>{t.worktree||'未登记'}{t.worktree&&!!t.cleaned?' · 已清理':''}</span></div>
         {t.parent_id&&<Row label="上游任务" sub={t.parent_id} icon="route" onClick={()=>go({page:'task',task_id:t.parent_id})}/>}
         {data.source_message&&data.source_message.id!==data.original_message?.id&&<OpenWork goal={data.source_message.goal_id} message={data.source_message.id}>最新依据</OpenWork>}
-        <List rows={data.participants??[]} render={m=><Row key={m.id} icon={iconOf(m.role)} label={roleOf(m.role)+' · '+m.id}
+        <List rows={data.participants??[]} render={m=><Row targetColor={memberColor(m.role,m.id)} key={m.id} icon={iconOf(m.role)} label={roleOf(m.role)+' · '+m.id}
           sub={m.status} onClick={()=>go({page:'member',group_id:t.group_id,goal_id:t.goal_id,member_id:m.id})}/>}/>
       </>}
       {gaps?.map(g=><div className="gap" key={g.from_seq}>监控记录缺口 #{g.from_seq}–#{g.to_seq} · 已补读 {g.recovered??0} · 未知 {g.unknown??'未上报'}</div>)}

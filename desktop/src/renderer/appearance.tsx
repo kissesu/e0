@@ -79,9 +79,9 @@ export function AppearanceCard(){
       <div className="look-picture">
         <div className="look-preview" aria-hidden="true"/>
         <div><b>{prefs.picture==='none'?'纯色背景':prefs.picture==='lake'?'冰湖':'自选图片'}</b>
-          <div><button className="lk" disabled={choosing} onClick={choose}>{choosing?'正在导入':'选择图片…'}</button>
-            {prefs.picture!=='none'&&<button className="lk" onClick={()=>change({picture:'none'})}>不使用图片</button>}
-            {prefs.picture!=='lake'&&<button className="lk" onClick={()=>change({picture:'lake'})}>恢复冰湖</button>}</div>
+          <div className="acts"><button className="btn pri" disabled={choosing} onClick={choose}>{choosing?'正在导入':'选择图片…'}</button>
+            {prefs.picture!=='none'&&<button className="btn" onClick={()=>change({picture:'none'})}>不使用图片</button>}
+            {prefs.picture!=='lake'&&<button className="btn" onClick={()=>change({picture:'lake'})}>恢复冰湖</button>}</div>
         </div>
         <label>背景色<input type="color" value={prefs.bgColor} onChange={e=>change({bgColor:e.target.value})}/></label>
       </div>
@@ -89,8 +89,8 @@ export function AppearanceCard(){
       {slider('背景模糊','bgBlur')}
       <div className="look-panel"><span>弹层与卡片</span>
         {colors.map((color,i)=><button key={color} aria-label={'弹层配色 '+(i+1)}
-          style={{backgroundColor:color}} aria-pressed={prefs.panelColor===color}
-          onClick={()=>change({panelColor:color})}>{prefs.panelColor===color&&<Icon name="check" size={14}/>}</button>)}
+          aria-pressed={prefs.panelColor===color} onClick={()=>change({panelColor:color})}>
+          <i style={{backgroundColor:color}}/>{prefs.panelColor===color&&<Icon name="check" size={14}/>}</button>)}
         <input aria-label="自定义弹层背景色" type="color" title="自定义弹层背景色" value={prefs.panelColor}
           onChange={e=>change({panelColor:e.target.value})}/>
       </div>

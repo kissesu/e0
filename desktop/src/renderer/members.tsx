@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Collaboration, Config, Handoff } from '../api'
 import { actions, explain, Feedback, locate, roles, stamp, useWorkspace } from './common'
-import { color, memberColor, Head, Pager, Row, Section } from './kit'
+import { jumpColor, color, memberColor, Head, Pager, Row, Section } from './kit'
 import { Chip, Icon } from './icons'
 import { effortLabel, goalColor, goalStatus, roleIcon } from './canvas'
 import { ChangeEntry, Changes, MemberGrid } from './activity'
@@ -120,7 +120,7 @@ export function Health(){
       {sample?<><Row label={title(sample)} icon="scan" sub={'「'+goal(sample)+'」 · 对照记录复核 '+rows.length+' 条答复'} wrap/>
         <Examination rows={rows}/></>:<p className="hint">暂无体检记录。没有新答复时不消耗模型回合。</p>}
       <p className="hint">体检不在对话里答复。异常作为问题信号送进问题收集群，取不到有效结果时记为未核清。</p>
-      <button className="more2" onClick={()=>go('signals')}>问题收集群 · 以上记录中有 {anomalies.length} 条体检信号</button>
+      <button {...jumpColor('#5f6f88')} className="more2" onClick={()=>go('signals')}>问题收集群 · 以上记录中有 {anomalies.length} 条体检信号</button>
     </Section>
     <Section title="近期抽查" count={health.length}>
       <CardList name="目标、答复或检查者" rows={health} category={goal} size={5}
@@ -173,7 +173,7 @@ export function Members(){
         <CardList name="分管目标" rows={goals} category={g=>g.coordinator||'未分管'} empty="暂无分管的目标" render={g=>{
           const state=view.goal_state?.overview.find(a=>a.id===g.id)
           const status=goalStatus(g,view)
-          return <Row key={g.id} label={plainLine(g.name)} icon={g.id==='e0-self'?'e0':'frame'} c={goalColor(g.id)}
+          return <Row targetColor={goalColor(g.id)} key={g.id} label={plainLine(g.name)} icon={g.id==='e0-self'?'e0':'frame'} c={goalColor(g.id)}
             wrap sub={state?['分管 '+state.coordinator,'在办 '+state.active,'待决 '+state.pending,
               state.next_due&&'最早承诺 '+stamp(state.next_due)].filter(Boolean).join(' · '):g.coordinator}
             badge={<span className={'chip '+(/等|暂|未/.test(status)?'wait':'acc')}>{status}</span>} onClick={()=>go('goal',g.id)}/>
@@ -224,15 +224,15 @@ export function MemberCard() {
   const current=view.tasks.find(t=>t.member_id===id&&actions.has(t.status))
   return <>
     <Head c={memberColor(member.role,id)} icon={roleIcon[member.role]} title={<>{roles[member.role]} <span className="idf">{id}</span></>}
-      sub={<><button className="lk" onClick={()=>go('members')}>核心群</button> · {plainLine(current?.progress||member.status)}</>}/>
+      sub={<><button {...jumpColor(color.blue)} className="lk" onClick={()=>go('members')}>核心群</button> · {plainLine(current?.progress||member.status)}</>}/>
     <Section title="角色">
       <div className="quote"><Body text={sections?.[0].value||member.name} lines={3}/></div>
       <div className="tags">{sections?.slice(1).map(s=><span key={s.title} className="chip" title={plainLine(s.value)}>
         {s.title} {s.value.split('\n').filter(l=>l.trim()).length}</span>)}
-        <button className="chip acc" onClick={()=>open('config',id)}>编辑 AGENT.md</button></div>
+        <button className="lk" onClick={()=>open('config',id)}>编辑 AGENT.md</button></div>
       <Feedback error={error}/>
     </Section>
-    {target&&<Section title="跟进对象"><Row c={memberColor(target.role,target.id)} icon={roleIcon[target.role]} label={roles[target.role]+' '+target.id}
+    {target&&<Section title="跟进对象"><Row targetColor={memberColor(target.role,target.id)} c={memberColor(target.role,target.id)} icon={roleIcon[target.role]} label={roles[target.role]+' '+target.id}
       sub="计划和完成声明会自动送到这里" onClick={()=>go('member',undefined,target.id)}/></Section>}
     <Section title="运行">
       <div className="kv"><span>登记成员</span><b>{id}</b><span>实际运行</span>

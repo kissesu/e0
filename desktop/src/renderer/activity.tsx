@@ -130,7 +130,7 @@ export function FollowShort() {
 export function GroupRow({g,i}:{g:WorkGroup;i:number}) {
   const {go}=useWorkspace()
   const [icon,c]=groupLook(g)
-  return <Row icon={icon} label={plainLine(g.name)} sub={plainLine(g.mission)} c={c} onClick={()=>go('group',g.goal_id,g.id)}
+  return <Row targetColor={c} icon={icon} label={plainLine(g.name)} sub={plainLine(g.mission)} c={c} onClick={()=>go('group',g.goal_id,g.id)}
     badge={g.active&&g.total?<span className="pct" title="已完成的任务占比">{Math.round(g.done/g.total*100)}%</span>:
       <Chip state={groupStatus(g)}/>}/>
 }
@@ -152,12 +152,12 @@ export function Now() {
   if(empty)return <>
     <Head icon="pulse" solid title="此刻" sub={'只有预设目标 · 核心群 '+members.length+' 名成员待命'}/>
     <Section title="从这里开始"><p className="quote">在左下方的对话里告诉核心群想做的事。一次讨论可以只留下对话。产生长期工作时，核心群会建立目标，写明理解、约束和授权。</p>
-      <button className="btn solid" onClick={()=>chat({goal_id:''})}>打开对话</button></Section>
+      <button className="btn pri" onClick={()=>chat({goal_id:''})}>打开对话</button></Section>
     <Section title="预设">
       {self&&<Row label={self.name} icon="e0" c={color.violet} wrap
         sub={source?'预设目标 · '+source:'预设目标 · 指定 e0 的源码目录后，可以在工作副本里修复问题'}
         badge={<span className="lk">{source?'查看目录':'指定目录'}</span>} onClick={()=>go('grant',self.id)}/>}
-      {active.map((g,i)=>g.id==='problems'?<Row key={g.id} label={g.name} icon="inbox" c="#5f6f88" sub={'预设服务群 · 今日 '+(view.collaboration?.signals.today??'未上报')+' 条信号'}
+      {active.map((g,i)=>g.id==='problems'?<Row targetColor={'#5f6f88'} key={g.id} label={g.name} icon="inbox" c="#5f6f88" sub={'预设服务群 · 今日 '+(view.collaboration?.signals.today??'未上报')+' 条信号'}
         onClick={()=>go('group','',g.id)}/>:<GroupRow key={g.id} g={g} i={i}/>)}
     </Section><Section title="核心群"><MemberGrid/></Section><Section title="模型账号"><Accounts/></Section>
   </>

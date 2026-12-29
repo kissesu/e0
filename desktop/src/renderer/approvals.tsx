@@ -97,7 +97,7 @@ export function Review({id,close}:{id:string;close:()=>void}) {
       <span className="sp"/><button className="secondary" disabled={busy} onClick={close}>稍后</button>
       {!key?.public_key||desktop?.keyAvailable===false?
         <button className="primary" onClick={()=>open(key?.public_key?'recover':'enroll',id)}>{key?.public_key?'用恢复码登记':'先登记签名密钥'}</button>:
-        <button className="primary" disabled={busy||!review||stale} onClick={()=>submit(true)}>
+        <button className="primary ok" disabled={busy||!review||stale} onClick={()=>submit(true)}>
           <Icon name={desktop?.verification==='密码'?'lock':'finger'} size={19}/>用{desktop?.verification==='密码'?'登录密码':' Touch ID '}确认</button>}
     </div>
   </Sheet>
@@ -209,7 +209,7 @@ export function Keys({mode,first,prev,close,done}:{
     {busy&&<p role="status">请在 macOS 系统窗口完成验证</p>}
     <div className="sact"><button className="secondary" disabled={busy} onClick={first?prev:close}>{first?'上一步':'取消'}</button>
       <span className="sp"/>{first&&<button className="secondary" disabled={busy} onClick={close}>稍后登记</button>}
-      <button id={recovery?'rcgo':undefined} className="primary" onClick={submit} disabled={busy||(recovery&&(!full||remaining>0))}>
+      <button id={recovery?'rcgo':undefined} className="primary ok" onClick={submit} disabled={busy||(recovery&&(!full||remaining>0))}>
         <Icon name={desktop?.verification==='密码'?'lock':'finger'} size={18}/>{desktop?.verification==='密码'?'用登录密码登记':'用 Touch ID 登记'}</button></div>
   </Sheet>
 }

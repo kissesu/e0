@@ -4,13 +4,14 @@ import type { Decision, LiveGroup } from '../api'
 import { confirmed, Diff, kinds, original } from '../live/diff'
 import { LiveCard } from '../live/live'
 import { Icon, Logo } from '../renderer/icons'
-import { Tile } from '../renderer/kit'
+import { Tile, jumpColor } from '../renderer/kit'
 import { goalColor } from '../renderer/marks'
 import { pending } from '../renderer/common'
 import { Compose, Conversation, Now, type Draft } from './chat'
 import { api, confirmChange, notificationPermission, query, subscribe, useSession, type PhoneGoal, type Review, type Snapshot } from './session'
 import '../live/live.css'
 import './phone.css'
+import '../buttons.css'
 
 function Groups({view,filter}:{view:Snapshot;filter:string}){
   const {cards}=view.collaboration
@@ -51,16 +52,16 @@ function Goals({view,select,close,run}:{view:Snapshot;select:(id:string)=>void;c
     <div className="grip"/><div className="hh"><b>目标</b><button onClick={close}>完成</button></div>
     {view.goals.map(g=>{
       const action=ask?.id===g.id?ask.op:undefined
-      return <div key={g.id} className={'gr'+(action?' ask':'')}><button className="t" onClick={()=>select(g.id)}>
+      return <div key={g.id} className={'gr'+(action?' ask':'')}><button className="t" {...jumpColor(goalColor(g.id))} onClick={()=>select(g.id)}>
         <Tile icon="frame" c={goalColor(g.id)}/><span><b>{g.name}</b><small>{g.status}{g.progress&&g.progress!==g.status?' · '+g.progress:''}</small></span><span className="ext">›</span>
       </button>
       {!['已终止','已完成'].includes(g.status)&&<>
-        <div className="acts">{g.status==='人工暂停'?<button onClick={()=>act(g,'resume')}>恢复</button>:
-          <button onClick={()=>set({id:g.id,op:'pause'})}>暂停</button>}
-          <button className="dg" onClick={()=>set({id:g.id,op:'terminate'})}>终止</button></div>
+        <div className="acts">{g.status==='人工暂停'?<button className="op pri" onClick={()=>act(g,'resume')}>恢复</button>:
+          <button className="op plain" onClick={()=>set({id:g.id,op:'pause'})}>暂停</button>}
+          <button className="op danger" onClick={()=>set({id:g.id,op:'terminate'})}>终止</button></div>
         {action&&<div className="cf">{action==='pause'?'暂停派发新工作，保留进度。之后可以恢复。':'中断所有在途和下游工作，保留已有成果与记录。终止后不能恢复。'}
-          <div className="ops"><button onClick={()=>set(undefined)}>取消</button>
-            <button className={'go '+(action==='terminate'?'dg':'')} onClick={()=>act(g,action)}>确认{operations[action]}</button></div></div>}
+          <div className="ops"><button className="op plain" onClick={()=>set(undefined)}>取消</button>
+            <button className={'op '+(action==='terminate'?'danger':'ok')} onClick={()=>act(g,action)}>确认{operations[action]}</button></div></div>}
       </>}</div>
     })}
   </div>
@@ -77,8 +78,8 @@ function Confirmation({review:r,view,close,run}:{review:Review|Decision;view:Sna
       <div className="rs">{r.text}</div>{r.basis&&<small>{r.basis}</small>}
       {r.changes?.map(c=><Fragment key={c.label}><div className="lbl">{c.label} · 差异原文</div><Diff {...c}/></Fragment>)}
       {current&&pending(current.status)&&current.rev===r.rev?<div className="acts">
-        <button className="nob" onClick={()=>decide('reject')}>不采纳</button>
-        <button className="fid" onClick={()=>decide('approve')}>确认采纳</button>
+        <button className="op plain" onClick={()=>decide('reject')}>不采纳</button>
+        <button className="op ok" onClick={()=>decide('approve')}>确认采纳</button>
       </div>:<div className="done-l">{current?.status||'已失效'}</div>}
     </div>
   }
@@ -95,8 +96,8 @@ function Confirmation({review:r,view,close,run}:{review:Review|Decision;view:Sna
     {resolved?<div className="done-l">{resolved.state==='applied'?confirmed(resolved):resolved.state==='rejected'?'已不采纳':'已作废'}</div>:
       stale?<p>提议已改变，请重新打开。</p>:<>
       <p className="sig">在系统提示中用通行密钥签署本次改动。取消后提议仍待确认。</p><div className="acts">
-      <button className="nob" onClick={()=>run(()=>api('reject',{id:r.id}))}>不采纳</button>
-      <button className="fid" onClick={()=>run(()=>confirmChange(r))}><Icon name="scan" size={19}/>用面容确认</button></div></>}
+      <button className="op plain" onClick={()=>run(()=>api('reject',{id:r.id}))}>不采纳</button>
+      <button className="op ok" onClick={()=>run(()=>confirmChange(r))}><Icon name="scan" size={19}/>用面容确认</button></div></>}
   </div>
 }
 
@@ -133,7 +134,7 @@ function Device({close,run}:{close:()=>void;run:Run}){
       <Icon name="bell" size={16}/>{unavailable||denied?'重新检查':done?'已打开提醒':'打开提醒'}</button>
     <hr/>
     {remove&&<p>撤销后，这台手机会立即退出，推送也会停止。重新使用需要在 Mac 上配对。</p>}
-    <button className="op revoke" onClick={()=>remove?run(async()=>{await api('revoke');location.replace('/')}):ask(true)}>{remove?'确认撤销':'撤销这台手机'}</button>
+    <button className="op danger" onClick={()=>remove?run(async()=>{await api('revoke');location.replace('/')}):ask(true)}>{remove?'确认撤销':'撤销这台手机'}</button>
   </div>
 }
 
@@ -181,7 +182,8 @@ function App(){
   const total=[...counts.values()].reduce((a,b)=>a+b,0)
   const flag=(n:number)=>n>0?<span className="n"><Icon name="flag" size={11}/>{n}</span>:null
   const locked=working||!!offline||!view||goal!==view.goal_id
-  const tab=(id:string,name:string)=><button key={id} className={'tab'+(selected===id?' on':'')} onClick={()=>live?setFilter(id):select(id)}>
+  const tab=(id:string,name:string)=><button key={id} className={'tab'+(selected===id?' on':'')}
+    {...jumpColor(id&&goalColor(id))} aria-pressed={selected===id} onClick={()=>live?setFilter(id):select(id)}>
     {name}{!live&&flag(counts.get(id)??0)}</button>
   return <main className={'scr'+(live?' dyn':'')+(sheet?typeof sheet==='object'?' conf':' sheet':'')} aria-busy={working}>
     <div className="veil"/>

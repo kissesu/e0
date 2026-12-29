@@ -11,7 +11,6 @@
 .model-find{height:36px;padding:3px 5px 3px 11px;border-radius:11px;background:var(--field);color:var(--mute)}
 .model-find input{min-width:0;flex:1;height:100%;font-size:14px;color:var(--ink)}
 .model-find button{width:27px;height:27px;border-radius:8px;display:grid;place-items:center}
-.model-find button:hover{background:#fff;color:var(--acc)}
 #model-rows{max-height:clamp(122px,calc(100vh - 498px),244px);overflow:auto;overscroll-behavior:contain;scroll-padding:2px}
 #model-rows>p{color:var(--mute);font-size:13px;text-align:center}
 #model-rows button,.model-lost{display:flex;align-items:center;border-radius:10px;gap:10px;width:100%;min-height:38px;padding:7px 10px;font-size:13.5px;color:var(--ink2);background:#f4f7fc8c}

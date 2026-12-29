@@ -11,8 +11,8 @@ export function LoginItem({notice=false}:{notice?:boolean}){
   const {error,busy,run}=useSubmit()
   const pending=status==='requires-approval',failed=status==='failed'
   const active=status==='enabled'||pending
-  const settings=<button className={pending?'btn solid':'lk'} disabled={busy} onClick={()=>run(()=>window.e0.loginItem('settings'))}>打开登录项</button>
-  const retry=<button className={failed?'btn solid':'lk'} disabled={busy} onClick={()=>run(()=>window.e0.loginItem(pending?'status':'enable'))}>
+  const settings=<button className={pending?'btn pri':'lk'} disabled={busy} onClick={()=>run(()=>window.e0.loginItem('settings'))}>打开登录项</button>
+  const retry=<button className={failed?'btn pri':'lk'} disabled={busy} onClick={()=>run(()=>window.e0.loginItem(pending?'status':'enable'))}>
     {pending?'重新检查':'重新登记'}</button>
   if(notice){
     if((!pending&&!failed)||dismissed===status)return null
@@ -47,7 +47,7 @@ export function MacNotifications({notice=false}:{notice?:boolean}){
     denied?'请在「系统设置 → 通知 → e0」开启「允许通知」，接收答复、提问和到期提醒。':
     failed?'未能读取 macOS 通知权限。对话仍可在 e0 中查看。':
     '在 macOS 通知框点「允许」，接收答复、提问和到期提醒。不允许也能在 e0 中查看。'
-  const action=<button className={notice?'btn solid':'ghost vis'} disabled={busy}
+  const action=<button className={notice?'btn pri':'ghost vis'} disabled={busy}
     onClick={()=>run(()=>window.e0.notifications(failed?'status':allowed||denied?'settings':'request'))}>
     {failed?'重新检查':allowed||denied?'打开通知设置':'开启通知'}</button>
   if(notice){
@@ -106,7 +106,7 @@ export function PhoneSettings({close}:{close:()=>void}){
             <b>{setup==='login'?'让 e0 加入你的网络':'允许从外网访问手机页'}</b>
             <p>{setup==='login'?'在浏览器中登录 Tailscale。e0 会成为一台独立设备，只保管自己的设备密钥。':
               '在 Tailscale 确认页允许 HTTPS 和 Funnel。公网只能打开登录页，进入 e0 需要通行密钥。'}</p>
-            <button className="btn solid" disabled={busy} onClick={()=>run(()=>window.e0.openPhoneStep(setup))}>
+            <button className={setup==='login'?'btn pri':'btn ok'} disabled={busy} onClick={()=>run(()=>window.e0.openPhoneStep(setup))}>
               {setup==='login'?'登录 Tailscale':'允许 Funnel'}</button>
           </>}
         </div>:<>
@@ -114,13 +114,13 @@ export function PhoneSettings({close}:{close:()=>void}){
             <p>用 iPhone 的 Safari 访问 e0。Mac 和 iPhone 都不用另装应用。</p>}
           {!ready&&<p>配对需要先在本机{key?'恢复':'登记'}签名密钥。</p>}
           <div className="acts">
-            {!ready?<button className="btn solid" disabled={busy} onClick={()=>open(key?'recover':'enroll')}>{key?'恢复密钥':'登记签名密钥'}</button>:
-              <button className="btn solid" disabled={busy} onClick={()=>run(async()=>set(await window.e0.phone('begin')))}>
+            {!ready?<button className="btn pri" disabled={busy} onClick={()=>open(key?'recover':'enroll')}>{key?'恢复密钥':'登记签名密钥'}</button>:
+              <button className="btn pri" disabled={busy} onClick={()=>run(async()=>set(await window.e0.phone('begin')))}>
                 {state.enabled?(state.listening?'添加手机':'重新连接'):known?'重新开启':'开启并配对'}</button>}
           </div>
         </>}
         {!!state?.devices.length&&<><h3>已登记的设备</h3>{state.devices.map(d=><Row key={d.id} icon="key" label={d.name}
-          sub={when(d.created_at)+(d.host!==state.host?' · 需要重新配对':'')} badge={<button className="ghost vis" disabled={busy}
+          sub={when(d.created_at)+(d.host!==state.host?' · 需要重新配对':'')} badge={<button className="ghost vis danger" disabled={busy}
             onClick={()=>run(async()=>set(await window.e0.phone('revoke',d.id)))}>撤销</button>}/>)}</>}
         {!setup&&<p className="hint">关闭入口后所有设备退出，保留登记。撤销设备会同时取消它的提醒。接电时 e0 会防止闲置睡眠，合盖仍会睡眠。</p>}
       </>}
@@ -128,11 +128,11 @@ export function PhoneSettings({close}:{close:()=>void}){
     </div>
     <div className="sact">
       {pair?<><button className="secondary" disabled={busy} onClick={()=>run(cancel)}>取消配对</button>
-        <span className="sp"/>{pair.code&&<button className="primary" disabled={busy} onClick={sign}>
+        <span className="sp"/>{pair.code&&<button className="primary ok" disabled={busy} onClick={sign}>
           {pair.enable_only?'用 Touch ID 开启':'核对一致，用 Touch ID 确认'}</button>}</>:
-        <>{state?.enabled&&<button className="secondary" disabled={busy}
+        <>{state?.enabled&&<button className="secondary danger" disabled={busy}
           onClick={()=>run(async()=>set(await window.e0.phone('disable')))}>关闭手机访问</button>}
-          <span className="sp"/><button className={setup&&!state?.enabled?'secondary':'primary'} disabled={busy} onClick={leave}>
+          <span className="sp"/><button className="secondary" disabled={busy} onClick={leave}>
             {setup&&!state?.enabled?'取消连接':'完成'}</button></>}
     </div>
   </Sheet>

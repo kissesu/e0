@@ -1,5 +1,5 @@
-import {useEffect,useState} from 'react'
-import {Brand,Tile} from './kit'
+import {useEffect,useState,type ReactNode} from 'react'
+import {Tile} from './kit'
 import {Icon} from './icons'
 import {fittedViewport} from './scene'
 
@@ -53,14 +53,10 @@ export function useLayoutSnapshot(enabled:boolean){
 function Lines(){
   return <div className="loading-lines"><i/><span><i/><i/></span></div>
 }
-export function FirstFrame({problem,retry,status}:{problem:string;retry:()=>void;status:string}){
+export function FirstFrame({children}:{children:ReactNode}){
   const [layout]=useState(readLayout)
   return <div className="skeleton" data-cached={!!layout.length}>
-    <Brand name="工作区"><span className="cur">全部目标</span><span className="establish-link"><Icon name="plus" size={14}/>新目标</span></Brand>
-    <div id="cmd" className="pill" role="status"><Icon name="refresh"/>
-      <span title={problem}>{problem?'暂时无法连接本机后台':status}</span>
-      {problem&&<button className="lk" onClick={retry}>重新连接</button>}</div>
-    <div id="tr"><div className="pill"><Icon name="net"/>团队</div><div className="pill">用量</div></div>
+    {children}
     <main id="stage" aria-busy="true" aria-label="工作区">
       {layout.length?layout.map(([left,top,width,height,kind],i)=><div key={i}
         className={'placeholder box'+kind} style={{left:left+'%',top:top+'%',width:width+'%',height:height+'%'}}>{!kind&&<Lines/>}</div>):

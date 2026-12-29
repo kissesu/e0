@@ -1,3 +1,4 @@
+import { checkButtons } from './buttons'
 // 在两份独立的 HOME 里使用同一组离线客户端。只在 E0_SCREEN_BEFORE=1 时适配改前的入口。
 import {test} from 'node:test'
 import {desktop,begin,button,observerPage} from './desktop'
@@ -51,6 +52,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
       return {controls:active.length,problems,overflow,leaks}
     })
     if(!before){
+      await checkButtons(page,name)
       const {problems,overflow,leaks}=report.ui[name]
       assert.deepEqual(problems,[],name+' 控件样式')
       assert.deepEqual(overflow,[],name+' 横向溢出')

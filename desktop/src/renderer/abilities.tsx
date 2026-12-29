@@ -3,8 +3,8 @@ import type { Ability, AbilityStep, Claim } from '../monitor-api'
 import type { ResearchLink } from '../research-api'
 import { memberSuffix,stamp,time } from './common'
 import { Icon } from './icons'
-import { Head,List,Row,Section,color } from './kit'
-import { Badge,Discuss,EventLink,GoalScope,TaskLink } from './net-parts'
+import { jumpColor, Head,List,Row,Section,color } from './kit'
+import { groupHue, Badge,Discuss,EventLink,GoalScope,TaskLink } from './net-parts'
 import { goalName,groupName as titleOf,short,useObserver,useQuery } from './observation'
 import { Story } from './story'
 import { Changes } from './timeline'
@@ -117,7 +117,7 @@ function Series({a,versions}:{a:Ability;versions:Ability[]}){
     {page:'log',event_id:e.event_id})
   return <>
     <Head icon="hex" c="#7b5cff" title={<>{a.name} <span className="idf" title={a.id}>{short(a.id)}</span></>}
-      sub={<>{source?.group_id&&<button className="lk" onClick={()=>go({page:'groups',group_id:source.group_id,goal_id:source.goal_id})}>
+      sub={<>{source?.group_id&&<button {...jumpColor(groupHue(network,source.group_id))} className="lk" onClick={()=>go({page:'groups',group_id:source.group_id,goal_id:source.goal_id})}>
         {titleOf(network,source.group_id)}</button>}{source?.kind==='build'?' 创建 · ':registration?' 登记 · ':''}{a.task_id?<TaskLink goal={a.goal_id} id={a.task_id}>来自 {short(a.task_id)}</TaskLink>:<span>{a.status}</span>}</>} extra={past&&a.task_id?<Badge state={a.status}/>:undefined}/>
     <Section title="四种状态"><div className="steps4">
       {([['已接入',joined,joined?(past?'曾为默认 · ':'能力目录 · ')+time(joined.at):'未知'],['已调用',calls[0],calls.length?calls.length+' 次':'还没有'],

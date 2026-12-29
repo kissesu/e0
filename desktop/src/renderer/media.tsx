@@ -76,7 +76,7 @@ function MediaTile({file,remove,busy,at}:{file:Media;remove?:(id:string)=>void;b
   return <div ref={ref} className={remove?'att':'media-tile'}>
     {remove?<><button className="th2" aria-label={label} onClick={()=>show(true)}>{tile}</button>
       <button className="t" onClick={()=>show(true)} title={file.name}><b>{file.name}</b><small>{bytes} · 已暂存</small></button>
-      <button className="x" disabled={busy} aria-label={'移除 '+file.name} onClick={()=>remove(file.id)}><Icon name="x" size={12}/></button></>:
+      <button className="x danger" disabled={busy} aria-label={'移除 '+file.name} onClick={()=>remove(file.id)}><Icon name="x" size={12}/></button></>:
       <button className={'mdi'+(picture||video?'':' file')} title={file.name} aria-label={label} onClick={()=>show(true)}>
         <span className="pv">{picture?tile:video?<span className="vid"><Icon name="play" size={25}/><em>{bytes}</em></span>:
           <><Tile icon={icon}/><span className="t"><b>{file.name}</b><small>{bytes}</small></span></>}</span>
@@ -108,7 +108,7 @@ function MediaTile({file,remove,busy,at}:{file:Media;remove?:(id:string)=>void;b
       </div>
       {analysis&&<p className="quote" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{result??'正在核对分析结果'}</p>}
       <Feedback error={error||download.error}/>
-      <div className="sact">{remove?<button className="primary" onClick={()=>show(false)}>关闭</button>:<>
+      <div className="sact">{remove?<button className="secondary" onClick={()=>show(false)}>关闭</button>:<>
         <button className="secondary" disabled={download.busy} onClick={()=>download.run(()=>window.e0.reveal(file.id))}>在访达中显示</button>
         <span className="sp"/><button className="primary" disabled={download.busy} onClick={()=>download.run(()=>window.e0.download(file.id))}>
           <Icon name="download" size={15}/>下载原件</button></>}</div>

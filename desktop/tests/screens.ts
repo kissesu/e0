@@ -19,7 +19,7 @@ test('工作区逐屏核对', {timeout:180000},async t=>{
   await button(page,'头像颜色 2').click()
   await button(page,'继续').click()
   await button(page,'登录 Claude').click()
-  await page.locator('.pv2 .chip.ok').nth(1).waitFor()
+  await page.locator('.pv2').filter({hasText:'测试订阅'}).waitFor()
   await shot('A2')
   await button(page,'继续').click()
   await shot('A3')

@@ -170,7 +170,7 @@ export function Compose({draft:d,change,run,locked,send,placeholder}:{draft:Draf
     <div className="in">
       {d.reply&&<div className="rep"><i/><span>{plainLine(d.reply.text)||'引用图片'}</span>
         <button aria-label="取消回复" onClick={()=>change({...d,reply:undefined})}><Icon name="x" size={14}/></button></div>}
-      {!!d.images.length&&<div className="pictures">{d.images.map((p,i)=><button key={i} aria-label={'移除 '+p.name}
+      {!!d.images.length&&<div className="pictures">{d.images.map((p,i)=><button key={i} className="danger" aria-label={'移除 '+p.name}
         onClick={()=>change({...d,images:d.images.filter((_,j)=>i!==j)})}><img src={'data:'+p.type+';base64,'+p.data} alt={p.name}/><Icon name="x" size={13}/></button>)}</div>}
       <textarea rows={1} disabled={locked} placeholder={placeholder} ref={input} aria-label="消息" value={d.text} onChange={e=>change({...d,text:e.target.value})}/>
     </div>

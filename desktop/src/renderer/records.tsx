@@ -2,12 +2,12 @@ import { Fragment, useEffect, useState } from 'react'
 import type { Artifact, ArtifactEntry, Follow, View } from '../api'
 import { ActionButton, explain, Feedback, Id, locate, memberName, newest, pending, roles, stamp, useSubmit, useWorkspace, when } from './common'
 import { Chip, Icon, type IconName } from './icons'
-import { color, Grow, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle } from './kit'
+import { jumpColor, color, Grow, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle } from './kit'
 import {Body,plainLine,plainSummary} from './body'
 import { Palette, recentLinks, type Destination } from './palette'
 import { Story,type Step } from './story'
 import { changeName } from './activity'
-import { groupLook,roleIcon } from './canvas'
+import { goalColor, groupLook,roleIcon } from './canvas'
 import { kinds } from './approvals'
 import { problemName } from './improvement'
 
@@ -245,7 +245,7 @@ function ArtifactDetails({ artifact: a, select }: {
   if(review)steps.push({icon:'verify',c:color.orange,label:'验证结果',text:plainLine(review.observed||review.evidence||'')||'未上报',
     onClick:()=>window.e0.openMonitor({event_id:review.id}).catch(report)})
   return <>
-    <Head title={name} icon="doc" c={color.green} sub={<>{goal&&<button className="lk" onClick={()=>go('goal',a.goal_id)}>{goalName}</button>}
+    <Head title={name} icon="doc" c={color.green} sub={<>{goal&&<button {...jumpColor(goalColor(goal.id))} className="lk" onClick={()=>go('goal',a.goal_id)}>{goalName}</button>}
       {a.member_id&&' · '+memberName(view.members,a.member_id)} · {stamp(a.created_at)}</>}/>
     <Section title="版本">
       <Row icon="doc" label={name} badge={<Chip state={a.status}/>}/>
@@ -304,12 +304,12 @@ function FollowRow({entry:f,selected}:{entry:Follow;selected:boolean}){
     f.due_at?'下次 '+stamp(f.due_at):'',f.path,f.checked_at?'基线 '+stamp(f.checked_at)+' 已核对':''].filter(Boolean)
   return <div id={'item-'+f.id} className={'row follow-row'+(off?' off':'')+(selected?' on':'')}>
     <Tile icon={f.kind==='reminder'?'clock':f.kind==='watch'?'eye':'note'} size="sm"/>
-    <Grow label={plainSummary(f.text)||'跟进'} sub={<>{goal&&<button className="lk" onClick={()=>go('goal',goal.id)}>{plainLine(goal.name)} · </button>}
+    <Grow label={plainSummary(f.text)||'跟进'} sub={<>{goal&&<button {...jumpColor(goalColor(goal.id))} className="lk" onClick={()=>go('goal',goal.id)}>{plainLine(goal.name)} · </button>}
       {info.join(' · ')||'长期有效'}{f.error&&<span role="alert" className="feedback">{plainSummary(f.error)}</span>}</>} wrap/>
     {f.status!=='已撤销'&&<>
       <ActionButton className="ghost" action={()=>control({id:f.id,rev:f.rev,action:paused?'follow.resume':'follow.pause'})}>
         {paused?f.status==='确认失败'?'恢复复核':'恢复':'暂停'}</ActionButton>
-      <ActionButton className="ghost" action={()=>control({id:f.id,rev:f.rev,action:'follow.revoke'})}>撤销</ActionButton></>}
+      <ActionButton className="ghost danger" action={()=>control({id:f.id,rev:f.rev,action:'follow.revoke'})}>撤销</ActionButton></>}
   </div>
 }
 

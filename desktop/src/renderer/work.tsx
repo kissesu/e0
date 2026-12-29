@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react'
 import type { Attempt, Goal, View, WorkGroup } from '../api'
 import {actions,isPast,explain,Feedback,locate,memberSuffix,pending,roles,stamp,Stop,useWorkspace} from './common'
 import { Chip, Icon } from './icons'
-import { color, Filter, Grow, Head, Row, Section } from './kit'
+import { jumpColor, color, Filter, Grow, Head, Row, Section } from './kit'
 import { Story,type Step } from './story'
 import { clientName } from './marks'
 import { effortLabel,goalColor,groupLook,groupStatus } from './canvas'
@@ -78,8 +78,8 @@ export function TaskCard() {
   const amount=(key:'actions'|'turns')=>rows?.reduce((n,r)=>n+r[key],0)??'未上报'
   return <>
     <Head icon="route" c={goalColor(t.goal_id)} title={plainLine(t.title)||'任务'} sub={<>
-      <button className="lk" onClick={()=>go(goal?'goal':'members',t.goal_id)}>{plainLine(goal?.name||'核心群')}</button>
-      {group&&<> · <button className="lk" onClick={()=>go('group',group.goal_id,group.id)}>{plainLine(group.name)}</button></>}</>}/>
+      <button {...jumpColor(goal?goalColor(goal.id):color.blue)} className="lk" onClick={()=>go(goal?'goal':'members',t.goal_id)}>{plainLine(goal?.name||'核心群')}</button>
+      {group&&<> · <button {...jumpColor(groupLook(group)[1])} className="lk" onClick={()=>go('group',group.goal_id,group.id)}>{plainLine(group.name)}</button></>}</>}/>
     <Details values={{任务:t.id,群:t.group_id,来源:t.message_id}}/>
     <Section title="状态"><div className="row"><Chip state={t.status}/><span className="grow">
       <small>{t.public?'公开任务 · 接手只是登记，不排他':memberSuffix(t.group_id||'',t.member_id||'待接手')}</small></span></div>
@@ -165,7 +165,7 @@ export function GroupCard(){
   return <div className="card-summary">
     <Head icon={icon} c={c} title={<span title={name}>{name}</span>} extra={<Chip state={groupStatus(g)}/>}
       sub={service?'服务群 · 不属于任何目标 · 长期存在':<>
-        <button className="lk" title={plainLine(goal?.name||'所属目标')} onClick={()=>go('goal',g.goal_id)}>{plainLine(goal?.name||'所属目标')}</button>
+        <button {...jumpColor(goalColor(g.goal_id))} className="lk" title={plainLine(goal?.name||'所属目标')} onClick={()=>go('goal',g.goal_id)}>{plainLine(goal?.name||'所属目标')}</button>
         {' · '+(g.temporary?'临时':'长期')+'群 · '+roster.length+' 名成员'}</>}/>
     {released?<div className="card-menu"><Entry id="s-release" icon="archive" label="释放记录" section="release"
       value={g.released_at!=null?stamp(g.released_at):'释放时间未记录'}/></div>:<Doing rows={rows}/>}
@@ -188,8 +188,10 @@ export function GroupCard(){
 }
 
 function NetworkLink({goal_id,group_id}:{goal_id:string;group_id?:string}){
-  const {report}=useWorkspace()
-  return <button className="btn" onClick={()=>window.e0.openMonitor({goal_id,group_id}).catch(report)}>
+  const {report,view}=useWorkspace()
+  const group=view.collaboration?.groups.find(g=>g.id===group_id)
+  const target=group?groupLook(group)[1]:group_id==='core'?color.blue:goal_id?goalColor(goal_id):undefined
+  return <button className="btn" {...jumpColor(target)} onClick={()=>window.e0.openMonitor({goal_id,group_id}).catch(report)}>
     在团队中查看 <Icon name="ext" size={12}/>
   </button>
 }
@@ -215,7 +217,7 @@ function phases(g:WorkGroup){
 function Release({g}:{g:WorkGroup}){
   const {go}=useWorkspace()
   return <>
-    <Head icon="archive" c={color.gray} title="释放记录" sub={<button className="lk" onClick={()=>go('group',g.goal_id,g.id)}>{plainLine(g.name)}</button>}/>
+    <Head icon="archive" c={color.gray} title="释放记录" sub={<button {...jumpColor(groupLook(g)[1])} className="lk" onClick={()=>go('group',g.goal_id,g.id)}>{plainLine(g.name)}</button>}/>
     <Section title="使命">
       <Body text={g.mission} lines={3}/>
       {g.release_reason&&<><div className="uh">释放原因</div><Body text={g.release_reason} lines={3}/></>}
@@ -229,7 +231,7 @@ function Release({g}:{g:WorkGroup}){
       <Details values={{群:g.id,目标:g.goal_id}}/>
     </Section>
     <div className="acts">
-      <button className="ghost vis" onClick={()=>go('group',g.goal_id,g.id)}>查看群</button>
+      <button className="ghost vis" {...jumpColor(groupLook(g)[1])} onClick={()=>go('group',g.goal_id,g.id)}>查看群</button>
       <NetworkLink group_id={g.id} goal_id={g.goal_id}/>
     </div>
   </>
@@ -243,7 +245,7 @@ export function GoalGroups(){
   const row=(m:WorkGroup)=>{
     const released=m.status==='released'
     const label=plainLine(m.name),mission=plainLine(m.mission)
-    return <button key={m.id} className="group-record" onClick={()=>go('group',g.id,m.id,released?'release':undefined)}>
+    return <button key={m.id} className="group-record" {...jumpColor(groupLook(m)[1])} onClick={()=>go('group',g.id,m.id,released?'release':undefined)}>
       <span><b title={label}>{label}</b><small>{released?(m.released_at!=null?stamp(m.released_at):'释放时间未记录'):groupStatus(m)}</small></span>
       <span title={mission}>{mission}</span>
       <small className="steps">{phases(m).map(([name,at],i)=><span key={name}>{i>0&&' → '}

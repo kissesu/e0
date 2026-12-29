@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { DesktopStatus, Message, Navigate, Provider, View } from '../api'
+import type { DesktopStatus, Message, Meter, Navigate, Provider, View } from '../api'
 import { Establish } from './establish'
 import { ModelSettings } from './model'
 import { ConfigPanel } from './config'
@@ -37,6 +37,7 @@ import { installTips } from './tips'
 import './controls.css'
 import './model.css'
 import '../live/live.css'
+import '../buttons.css'
 
 type Layer={type:Overlay;item?:string;resumeStart?:boolean}
 type Place=Route&{scroll?:number;zoom?:string}
@@ -66,24 +67,38 @@ export function Background({state,start,details,data}:{state?:DesktopStatus;star
     {state.status==='upgrading'&&<div className="stp">{steps.map((s,i)=>
       <span key={s}><i className={state.phase==='preparing'?'':i===(state.step??0)?'cur':i<(state.step??0)?'on':''}/>{s}</span>)}</div>}
     {state.status==='upgrading'&&details&&<button className="lk" onClick={details}>换版详情</button>}
-    {['stopped','disconnected'].includes(state.status)&&<button className="op" onClick={start}>启动后台</button>}</div>
+    {['stopped','disconnected'].includes(state.status)&&<button className="op pri" onClick={start}>启动后台</button>}</div>
 }
-function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
+// 未取得工作区数据时保留同一排控件，只在搜索位显示状态和重试。
+function WorkspaceHeader(props:{workspace:State;data?:Meter}|{workspace?:undefined;status:string;problem:string;retry:()=>void}){
+  const w=props.workspace
+  const title=w?.zoomed&&plainLine(w.view.goals.find(g=>g.id===w.zoomed)?.name||'')
+  const tools=<>
+    {w?<Command open={()=>w.open('search')}/>:<div className="connection" role="status" title={props.problem}>
+      <Command label={props.problem?'无法连接宿主':props.status}/>
+      {props.problem&&<button className="op pri" onClick={props.retry}>重新连接</button>}
+    </div>}
+    <div id="tr">
+      <div className="view-tools" role="group" aria-label="工作区视图">
+        <button className="pill now-entry" disabled={!w} aria-label="此刻" aria-current={w?.route.page==='now'} onClick={()=>w?.go('now')}><Icon name="pulse"/>此刻</button>
+        <button className="pill" disabled={!w} aria-label="打开团队" onClick={()=>w&&window.e0.openMonitor({}).catch(w.report)}><Icon name="net"/>团队</button>
+      </div>
+      <MeterButton data={w?props.data:undefined} open={w&&(()=>w.open('usage'))}/>
+    </div>
+  </>
+  return <Brand name="工作区" tools={tools}>{w?.zoomed?<><button className="bk" onClick={()=>w.zoom()}><Icon name="left" size={14}/>全部目标</button>
+    <span className="cur" title={title}>{title||'目标'}</span></>:
+    <button disabled={!w} onClick={()=>w?.pick('goals')} aria-label="全部目标" aria-current={w?.route.page==='goals'}>
+      <span className="cur">全部目标</span>{w&&<span className="cnt">{w.view.goals.length}</span>}</button>}
+    <button className="establish-link pri" disabled={!w} onClick={()=>w?.open('establish')}><Icon name="plus" size={14}/>新目标</button></Brand>
+}
+function WorkspaceBar({usage}:{usage?:string}) {
   const {data,error}=useMeter('work')
-  const {goal,view,pick,go,zoom,open,desktop,signingIn,login,report,system}=useWorkspace()
+  const workspace=useWorkspace()
+  const {view,pick,go,open,desktop,signingIn,login,report,system}=workspace
   const wait=view.login_waits?.[0]
   return <>
-    <Brand name="工作区">{zoomed?<><button className="bk" onClick={()=>zoom()}><Icon name="left" size={14}/>全部目标</button>
-      <span className="cur">{plainLine(view.goals.find(g=>g.id===zoomed)?.name||'')||'目标'}</span></>:
-      <button onClick={()=>pick('goals')} aria-label="全部目标"><span className="cur">全部目标</span><span className="cnt">{view.goals.length}</span></button>}
-      <button className="establish-link" onClick={()=>open('establish')}><Icon name="plus" size={14}/>新目标</button></Brand>
-    <Command open={()=>open('search')}/>
-    <div id="tr"><button className="pill now-entry" aria-label="此刻" onClick={()=>go('now')}><Icon name="pulse"/><span>此刻</span></button>
-      <button className="pill" aria-label="打开团队"
-      onClick={()=>window.e0.openMonitor({}).catch(report)}>
-      <Icon name="net"/><span>团队</span><Icon name="up" size={13}/></button>
-      <MeterButton data={data} open={()=>open('usage')}/>
-    </div>
+    <WorkspaceHeader workspace={workspace} data={data}/>
     {usage!=null&&<Usage focus={usage} data={data} error={error} close={()=>open()}/>}
     <Background state={desktop} data={view.improvement} details={()=>go('build','e0-self')} start={()=>window.e0.background('start').then(system).catch(report)}/>
     {desktop?.status==='active'&&!wait&&(desktop.loginItem==='requires-approval'||desktop.loginItem==='failed'
@@ -91,7 +106,7 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
     {desktop?.status==='active' && wait && <div id="state" role="status" className="show">
       <Icon name="warn"/><b>{wait.provider==='codex'?'Codex':'Claude'} 登录待恢复</b>
       <span>{wait.total} 项工作在等，其他工作照常</span>
-      <button className="op" disabled={!!signingIn} onClick={()=>login(wait.provider)}>{signingIn?'请在浏览器登录':'重新登录'}</button>
+      <button className="op pri" disabled={!!signingIn} onClick={()=>login(wait.provider)}>{signingIn?'请在浏览器登录':'重新登录'}</button>
       <button className="lk" onClick={()=>pick('personal')}>查看账号</button></div>}
   </>
 }
@@ -386,9 +401,9 @@ function App() {
   const conversation=talking&&!layer&&!drawer.shown&&view?.goal_id===route.goal_id?route.goal_id:undefined
   useEffect(()=>{void window.e0.conversation(conversation).catch(report)},[conversation,report])
   useLayoutSnapshot(!!view&&!talking&&!zoomed&&route.page==='canvas')
-  if(!view)return <FirstFrame problem={problem} status={desktop?.status==='upgrading'?'正在换版':'正在连接本机后台'}
+  if(!view)return <FirstFrame><WorkspaceHeader problem={problem} status={desktop?.status==='upgrading'?'正在换版':'正在连接宿主'}
     retry={()=>window.e0.system().then(s=>s.status==='stopped'||s.status==='disconnected'?window.e0.background('start'):undefined)
-      .then(()=>read()).then(()=>setProblem('')).catch(report)}/>
+      .then(()=>read()).then(()=>setProblem('')).catch(report)}/></FirstFrame>
   const context:State={
     profile,desktop,system,accounts,connect,signingIn,login,talking,zoom,zoomed,toast,open,back,pick,
     discuss:drawer.discuss?.destination.goal_id===view.goal_id?drawer.discuss:undefined,
@@ -406,7 +421,7 @@ function App() {
   const {type,item}=layer??{}
   return <Store.Provider value={context}>
     <div className="app">
-      <WorkspaceBar zoomed={zoomed} usage={type==="usage"?item??"":undefined}/>
+      <WorkspaceBar usage={type==="usage"?item??"":undefined}/>
       <WorkspaceScene zoomed={zoomed}/>
       {route.page!=='canvas'&&<Card identity={[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
         reverse={reverse} scroll={route.scroll} back={back}>

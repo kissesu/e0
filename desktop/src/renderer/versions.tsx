@@ -3,8 +3,8 @@ import type { Usage,Versions as VersionsData } from '../monitor-api'
 import { date, day, sameDay, stamp } from './common'
 import { groupName, short, useObserver, useQuery } from './observation'
 import { Claims, useResearchLinks } from './abilities'
-import { Badge,Discuss,EventLink,GoalScope } from './net-parts'
-import { Head,List,Row,Section,color } from './kit'
+import { groupHue, Badge,Discuss,EventLink,GoalScope } from './net-parts'
+import { jumpColor, Head,List,Row,Section,color } from './kit'
 import { stageName } from './activity'
 import { plainLine } from './body'
 import { Details } from './cards'
@@ -146,7 +146,7 @@ export function Versions(){
   const current=d?.versions.find(b=>b.id===d.version?.current&&b.to==null)
   return <>
     <Head icon="box" c={color.blue} title={<>e0 <span className="idf">{r?candidateName(data,r)+' · '+stageName(r.stage):'版本与成果'}</span></>}
-      sub={<>{r?.fix_group&&<><button className="lk" onClick={()=>go({page:'groups',goal_id:'e0-self',group_id:r.fix_group})}>
+      sub={<>{r?.fix_group&&<><button {...jumpColor(groupHue(network,r.fix_group))} className="lk" onClick={()=>go({page:'groups',goal_id:'e0-self',group_id:r.fix_group})}>
         {groupName(network,r.fix_group)}</button> · </>}{current?'正在运行 · '+(plainLine(current.text)||'当前默认版本'):'当前版本未上报'}</>}/>
     <Details values={{当前版本:current?.id,当前构建:current?.build,修复记录:r?.id,问题编号:r?.issue,候选构建:r?.new_build}}/>
     {r&&data?<><RunFacts run={r} data={data} inspect={event_id=>go({page:'log',event_id})}/>

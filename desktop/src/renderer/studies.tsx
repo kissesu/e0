@@ -4,7 +4,8 @@ import { sum, type Question, type StudySummary, type studyResults } from '../res
 import { stamp } from './common'
 import { count, duration } from './experiment'
 import { Icon, type IconName } from './icons'
-import { color, Row, Tile } from './kit'
+import { color, jumpColor, Row, Tile } from './kit'
+import { goalColor } from './marks'
 
 type Results=ReturnType<typeof studyResults>
 type Go=(target:ResearchNavigate)=>void
@@ -163,7 +164,7 @@ function Locate({results,sources=[],report}:{results:Results;sources?:ResearchVi
       {!abilities.size&&<button className="btn" onClick={()=>window.research.openMonitor({page:'abilities'}).catch(report)}>在观测区查看能力 ↗</button>}
       {sources.length?sources.map(t=><button key={t.task_id} className="btn" onClick={()=>window.research.openMonitor(t).catch(report)}>在观测区查看 {t.task_id} ↗</button>):
         <button className="btn" onClick={()=>window.research.openMonitor({page:'versions'}).catch(report)}>在观测区查看版本 ↗</button>}
-      {goals.length?goals.map(goal_id=><button key={goal_id} title={goal_id} className="btn"
+      {goals.length?goals.map(goal_id=><button key={goal_id} title={goal_id} className="btn" {...jumpColor(goalColor(goal_id))}
         onClick={()=>window.research.toCore({goal_id}).catch(report)}>在工作区定位目标{goals.length>1?' '+goal_id:''} ↗</button>):
         <button className="btn" onClick={()=>window.research.toCore({goal_id:''}).catch(report)}>在工作区查看目标 ↗</button>}
     </div></div>

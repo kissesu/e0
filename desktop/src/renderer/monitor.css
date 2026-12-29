@@ -48,13 +48,13 @@
 
 .mon .cg[aria-current=true]{background:#2b64fa10;box-shadow:inset 2px 0 var(--acc)}
 .mon .raw-block{margin-top:12px}
-.mon .raw-block summary{cursor:pointer;color:var(--acc)}
+.mon .raw-block summary{cursor:pointer}
 .mon pre.raw{font:12px/1.55 var(--mono);background:#f5f8fc;padding:12px;border-radius:12px;
   white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(320px,38vh);overflow:auto;user-select:text}
 
 
 .mon .goal-scope{margin-top:14px}
-.mon .goal-scope summary,.mon #def summary,.mon #rel summary{color:var(--acc);cursor:pointer}
+.mon .goal-scope summary,.mon #def summary,.mon #rel summary{cursor:pointer}
 .mon .goal-scope summary{padding:7px;font-weight:520}
 
 .mon .rerun[data-current=true]>summary b{color:var(--acc)}

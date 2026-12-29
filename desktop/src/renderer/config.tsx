@@ -90,7 +90,7 @@ function Editor({ id, name, edits, update }: {
         {edit.base.rev!==current.rev&&<details><summary>编辑前的内容</summary><pre>{edit.base.text}</pre></details>}
         <div className="acts"><button className="btn" disabled={locked} onClick={()=>update({
           base:current,text:current.text,draftId:edit.draftId})}>以 {rev} 为基础继续编辑</button>
-          <button className="btn solid" disabled={locked} onClick={()=>save(edit.text)}>把草稿存为新修订</button></div>
+          <button className="btn pri" disabled={locked} onClick={()=>save(edit.text)}>把草稿存为新修订</button></div>
       </div>
     </div>}
     {sections?<div className="cdoc">{sections.map(({title,value,start,end},i)=>
@@ -105,7 +105,7 @@ function Editor({ id, name, edits, update }: {
       <span className="sp"/><span>保存后从下一项工作开始生效</span>
       <button className="ghost vis" disabled={locked} onClick={()=>change(current.default_text)}>恢复默认</button>
       <button className="ghost danger" disabled={locked||!changed} onClick={discard}>放弃修改</button>
-      <button className="btn solid" disabled={locked||!changed||!edit.text.trim()||!!edit.conflict} onClick={()=>save(edit.text)}>保存</button></div>
+      <button className="btn pri" disabled={locked||!changed||!edit.text.trim()||!!edit.conflict} onClick={()=>save(edit.text)}>保存</button></div>
   </>
 }
 const icons=['user','hex','target','doc'] as const
@@ -145,7 +145,7 @@ export function ConfigPanel({start='',close}:{start?:string;close:()=>void}) {
     <div className="pnb">
       {confirm&&<div className="conf" role="alert">还有未保存的修改。
         <button className="lk" onClick={()=>ask(false)}>继续编辑</button>
-        <button className="lk" onClick={close}>放弃并关闭</button></div>}
+        <button className="lk danger" onClick={close}>放弃并关闭</button></div>}
       <Feedback error={error}/>
       <div className="cfl">{files.map(f=><button key={f.id} className={id===f.id?'on':''}
         onClick={()=>{select(f.id);setError('');ask(false)}}><Tile icon={f.icon} size="sm"/>{f.name}

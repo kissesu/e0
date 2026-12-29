@@ -1,0 +1,36 @@
+/* 桌面与手机按用途共用按钮颜色，布局和点击区域由各自的控件决定。 */
+/* 保留开关、图标块和整张可点卡片的外观。详情标题里的行内操作与小按钮同色。 */
+:where(button:not(.tog,.nd,.rcard,.tile,.mc),details:not(.rpanel,.usage-days)>summary:not(.row)){
+  --btn-bg:#15243e0d;--btn-fg:#3a4b66;--btn-hover:#15243e17;
+  background:var(--btn-bg)!important;color:var(--btn-fg)!important;
+  border:none!important;text-decoration:none!important
+}
+details:not(.rpanel,.usage-days)>summary:not(.row){
+  width:fit-content;max-width:100%;padding:3px 8px;border-radius:7px;cursor:pointer;min-height:22px
+}
+:where(button:not(.tog,.nd,.rcard,.tile,.mc):enabled:hover,details:not(.rpanel,.usage-days)>summary:not(.row):hover){background:var(--btn-hover)!important}
+:where(button:not(.tog,.nd,.rcard,.tile,.mc):enabled:active){background:var(--btn-hover)!important;filter:brightness(.96)}
+button:not(.tog,.pill,.nd,.fl){box-shadow:none!important}
+button:focus-visible,[role=button]:focus-visible,a:focus-visible,summary:focus-visible{
+  outline:2px solid #2b64fa!important;outline-offset:2px
+}
+:where(.dec:not(.prop) .op:not(.plain)){
+  --btn-bg:#c97a1217;--btn-fg:#7a4a06;--btn-hover:#c97a1226
+}
+/* 只有明确的对象入口才取对象色。任务、模型、回执等保留默认灰色。 */
+:where(button[data-jump],button[data-role]){
+  --btn-bg:color-mix(in srgb,var(--target) 11%,transparent);
+  --btn-fg:color-mix(in srgb,var(--target) 80%,#15243e);
+  --btn-hover:color-mix(in srgb,var(--target) 18%,transparent)
+}
+:where(button[data-role]){--target:var(--person)}
+:where(button.pill){
+  --btn-bg:#e9edf3c2;--btn-hover:#e3e8f0eb
+}
+:where(button.primary,button.pri,button.send,button#up,
+  button.on:not(.tog,[data-role]),button.sel,
+  button[aria-current=true],button[aria-pressed=true],button[aria-selected=true]){
+  --btn-bg:#2b64fa14;--btn-fg:#2b64fa;--btn-hover:#2b64fa21
+}
+:where(button.ok:not(.cond)){--btn-bg:#e3f5ec;--btn-fg:#167a4d;--btn-hover:#d5efe2}
+:where(button.danger){--btn-bg:#ffebe8;--btn-fg:#ad342d;--btn-hover:#ffded9}

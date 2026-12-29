@@ -7,7 +7,8 @@ import {
   isPast, pending, sameDay, Stop, time, useSubmit, useWorkspace,
 } from './common'
 import { Chip, Icon } from './icons'
-import { vars, color } from './kit'
+import { vars, color, jumpColor } from './kit'
+import { goalColor } from './marks'
 import { Body, plainLine } from './body'
 import { ActivityFeed, Fold, Members, UpdateFold, foldUpdates } from './turn-feed'
 import { confirmed } from '../live/diff'
@@ -286,7 +287,7 @@ function Question({ decision: d, reply }: { decision: Decision; reply: () => voi
   return <div className="dec">
     <div className="q"><Chip state={pending(d.status) ? '理解存疑' : d.status}/><Body text={d.title} lines={12}/></div>
     {pending(d.status)&&!isPast(goal) ? <div className="ops">
-      {d.options?.map(option => <button key={option} className={'op' + (selected === option ? ' on' : '')}
+      {d.options?.map((option,i) => <button key={option} className={'op'+(selected===option?' on':!i&&!selected?' pri':'')}
         aria-pressed={selected === option} disabled={busy} onClick={() => {
           if (option === selected) return
           setSelected(option)
@@ -294,8 +295,8 @@ function Question({ decision: d, reply }: { decision: Decision; reply: () => voi
         }}>
         {selected === option && <Icon name="check" size={13} weight={2.4}/>}{option}
       </button>)}
-      {!!d.options?.length && <button className="op" disabled={busy} onClick={reply}>其他…</button>}
-      <button className="op pri" disabled={busy || (!!d.options?.length && !selected)} onClick={() => {
+      {!!d.options?.length && <button className="op plain" disabled={busy} onClick={reply}>其他…</button>}
+      <button className={d.options?.length&&!selected?'op plain':'op pri'} disabled={busy || (!!d.options?.length && !selected)} onClick={() => {
         if (!selected) return reply()
         run(async () => {
           await window.e0.send({ request_id: request, goal_id: locate(d).goal_id,
@@ -351,11 +352,11 @@ function Proposal({ decision: d }: { decision: Decision }) {
     <Feedback error={error}/>
     <div className="ops">
       {waiting&&!isPast(goal)&&<>
-        <button className="op pri" onClick={()=>decide('approve')} disabled={busy}><Icon name="check" size={14}/>批准</button>
-        <button className="op" onClick={()=>decide('reject')} disabled={busy}>拒绝</button>
-        {(d.grant||d.goal)&&<button className="op" disabled={busy} onClick={()=>setEdit(true)}>修改范围</button>}
+        <button className="op ok" onClick={()=>decide('approve')} disabled={busy}><Icon name="check" size={14}/>批准</button>
+        <button className="op plain" onClick={()=>decide('reject')} disabled={busy}>拒绝</button>
+        {(d.grant||d.goal)&&<button className="op plain" disabled={busy} onClick={()=>setEdit(true)}>修改范围</button>}
       </>}
-      <button className="lk" onClick={()=>go('grant',d.goal_id)}>在目标与授权中查看</button>
+      <button className="lk" {...jumpColor(d.goal_id&&goalColor(d.goal_id))} onClick={()=>go('grant',d.goal_id)}>在目标与授权中查看</button>
     </div>
     {edit&&!isPast(goal)&&<ScopeEditor proposal={d} goal={goal} close={()=>setEdit(false)}/>}
   </div>
@@ -422,9 +423,9 @@ function Entry({message:m,reply,task,decision,process,showReceipt,collapse}:{mes
   return <article className={'m msg '+(human?'me':core?'':'sysm')+(highlight?' located':'')} data-message={m.id} id={'msg-'+m.id}>
     {!human&&<div className="mh"><span className="ri"><Icon name={core?'hub':'inbox'}/></span>
       <b>{name}</b>{core&&m.member_id} · {time(m.created_at)}
-      {core&&(m.overturned_by||m.correction_event)&&<button className="chip err" title={m.overturned_by?'查看纠正消息':'查看纠错记录'}
+      {core&&(m.overturned_by||m.correction_event)&&<><span className="chip err">已被推翻</span><button className="lk" title={m.overturned_by?'查看纠正消息':'查看纠错记录'}
         onClick={()=>m.overturned_by?chat({goal_id:view.goal_id,message_id:m.overturned_by}):
-          window.e0.openMonitor({event_id:m.correction_event}).catch(report)}>已被推翻</button>}
+          window.e0.openMonitor({event_id:m.correction_event}).catch(report)}>查看纠正</button></>}
       {decision?.kind==='idea'&&<span className="kt">新想法</span>}{action}</div>}
     {m.reply_to&&<button className="qt reply-target" onClick={()=>chat({goal_id:view.goal_id,message_id:m.reply_to})}>
       <i/><b>{m.intent==='team_error'?'纠正':source?.author==='human'?profile.name:'回复'}</b><span>{plainLine(source?.text||'')||'查看原消息'}</span></button>}
@@ -443,12 +444,12 @@ function Entry({message:m,reply,task,decision,process,showReceipt,collapse}:{mes
     {decision?.kind==='question'&&<Question decision={decision} reply={reply}/>}
     {decision?.kind==='proposal'&&<Proposal decision={decision}/>}
     {(m.artifact_id||!!m.receipts?.length)&&<div className="ev2">
-      {m.artifact_id&&<button className="chip acc" onClick={()=>follow(m.artifact_id!)}><Icon name="doc"/>交付成果</button>}
+      {m.artifact_id&&<button className="lk" onClick={()=>follow(m.artifact_id!)}><Icon name="doc"/>交付成果</button>}
       {!!m.receipts?.length&&<details className="body-details"><summary>回执详情</summary>
-        {m.receipts.map(id=><button key={id} className="chip" onClick={()=>follow(id)}><Icon name="receipt"/>{id}</button>)}
+        {m.receipts.map(id=><button key={id} className="lk" onClick={()=>follow(id)}><Icon name="receipt"/>{id}</button>)}
       </details>}
       {!!m.receipts&&(m.receipt_count??0)>m.receipts.length&&(receiptTask?
-        <button className="chip" onClick={()=>window.e0.openMonitor({goal_id:receiptGoal,task_id:receiptTask}).catch(report)}>全部 {m.receipt_count} 条记录</button>:
+        <button className="lk" onClick={()=>window.e0.openMonitor({goal_id:receiptGoal,task_id:receiptTask}).catch(report)}>全部 {m.receipt_count} 条记录</button>:
         <span className="chip">共 {m.receipt_count} 条记录</span>)}
     </div>}
     {human&&<><small>{action}<time>{time(m.created_at)}</time>
@@ -574,7 +575,7 @@ function Conversation({composer,switching}:{composer:ReturnType<typeof useCompos
       {discuss?<><div id="threads"><b className="ellipsis">和核心群讨论 · {goal?plainLine(goal.name)||'目标':'总对话'}</b></div>
         <button className="continue-discussion" disabled={busy} onClick={keep}>在工作区继续</button></>:
       <div id="threads">{[{id:'',name:'总对话'},...threads.map(g=>({id:g.id,name:plainLine(g.name)||'目标'}))].map(t=>
-        <button key={t.id} title={t.name} data-goal={t.id} aria-current={view.goal_id===t.id?'page':undefined} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
+        <button key={t.id} {...jumpColor(t.id&&goalColor(t.id))} title={t.name} data-goal={t.id} aria-current={view.goal_id===t.id?'page':undefined} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
         {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
       </div>}
       {!!recent.size && <div className="turn-actions">

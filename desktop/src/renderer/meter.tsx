@@ -112,7 +112,7 @@ export function useMeter(source:'work'|'mon',cursor?:number) {
   return {data,error}
 }
 
-export function MeterButton({data,open}:{data?:Meter;open:()=>void}){
+export function MeterButton({data,open}:{data?:Meter;open?:()=>void}){
   const points=data?.minutes.slice(-30)??[]
   const low=Math.min(...points),span=Math.max(...points)-low||1
   const y=(n:number)=>17-(n-low)/span*14
@@ -121,15 +121,15 @@ export function MeterButton({data,open}:{data?:Meter;open:()=>void}){
     return i?`C${x-1} ${y(points[i-1])} ${x-1} ${y(n)} ${x} ${y(n)}`:`M0 ${y(n)}`
   }).join(' '):'M1 15H57'
   const today=data?.hours.filter(r=>r.at>=period(data.as_of,1))??[]
-  return <button id="meter" className={'pill'+(!data?.hours.length&&!points.some(Boolean)?' empty':'')} onClick={open} aria-label="用量与花费">
-    <span className="rt" id="mrt">实时 {data?count(points.at(-1)??null):'—'}/分</span>
+  return <button id="meter" className={'pill'+(!data?.hours.length&&!points.some(Boolean)?' empty':'')} onClick={open} disabled={!open} aria-label="用量与花费">
+    {!open?'用量':<><span className="rt" id="mrt">实时 {data?count(points.at(-1)??null):'—'}/分</span>
     <svg id="mspark" width="58" height="20" aria-hidden="true">
       <defs><linearGradient id="meter-fill" x1="0" y1="0" x2="0" y2="1">
         <stop stopColor={color.blue} stopOpacity=".22"/><stop offset="1" stopColor={color.blue} stopOpacity="0"/>
       </linearGradient></defs>
       {points.some(Boolean)&&<path d={spark+'V20H0Z'} fill="url(#meter-fill)"/>}
       <path d={spark} fill="none" strokeLinecap="round" stroke={points.some(Boolean)?color.blue:'#b1bfd5'} strokeWidth="1.5"/></svg>
-    <small>今日</small><b id="mday">{data?amountLabel(sumSpend(today)):'—'}</b></button>
+    <small>今日</small><b id="mday">{data?amountLabel(sumSpend(today)):'—'}</b></>}</button>
 }
 
 function Chart({models,metric,range,at,hot}:{models:Series;metric:Metric;range:Range;at:number;hot?:string}) {

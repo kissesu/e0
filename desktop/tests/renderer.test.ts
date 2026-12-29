@@ -1,6 +1,7 @@
 import { before, after, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
+import { checkButtons,checkTone } from './buttons'
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
 import type { Catalogue, Config, Control, Event, Media, Member, Message, ModelChoice, Send, View } from '../src/api'
 
@@ -30,7 +31,7 @@ function initial(): View {
   }
 }
 
-async function start(t: TestContext, state = initial(), hours:unknown[]=[]) {
+async function start(t: TestContext, state = initial(), hours:unknown[]=[], minutes:number[]=[]) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   const errors: string[] = []
   page.on('pageerror', err => errors.push(err.message))
@@ -160,7 +161,7 @@ async function start(t: TestContext, state = initial(), hours:unknown[]=[]) {
       conversation:async()=>{}, loginItem:async()=>'development',
       system: async()=>({status:'active',build:'test-local',key:{registered:false,available:false}}),
       attempts: async()=>[],
-      meter: async()=>({as_of:Date.now(),minutes:[],hours:${JSON.stringify(hours)},limits:[],lifetime:null}),
+      meter: async()=>({as_of:Date.now(),minutes:${JSON.stringify(minutes)},hours:${JSON.stringify(hours)},limits:[],lifetime:null}),
       read: async q => Object.freeze(await window.host('read', q)),
       subscribe: fn => {
         const receive = e => fn(e.detail)
@@ -1478,6 +1479,95 @@ test('新目标直接建立并携带原话、名称与附件，失败重试不�
   await visit(page,'新目标')
   await button(form,'取消').click()
 })
+async function checkHeader(page:Page){
+  const bar=page.locator('.workspace-bar')
+  await checkTone(bar.locator('#brand .wn'),'normal',22)
+  assert.equal(await bar.locator('#brand .wn').evaluate(el=>getComputedStyle(el).boxShadow),'none')
+  await checkTone(button(bar,'全部目标'),'normal',30)
+  await checkTone(button(bar,'新目标'),'primary',30)
+  const pills=await bar.locator('button.pill').all()
+  assert.equal(pills.length,4)
+  for(const pill of pills){
+    await checkTone(pill,await pill.getAttribute('id')==='cmd'?'command':'glass',38)
+    assert.match(await pill.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(18px\)/)
+  }
+}
+
+test('启动、换版和连接失败沿用正式顶栏，暂不可用的按钮禁用，失败可重试',async t=>{
+  const {page,hold,event}=await start(t)
+  const release=hold('read')
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.reload()
+  async function verify(label:string){
+    await button(page,label).waitFor()
+    await checkHeader(page)
+    await checkButtons(page,label)
+    const enabled=page.locator('.workspace-bar button:enabled')
+    assert.deepEqual(await enabled.allInnerTexts(),label==='无法连接宿主'?['重新连接']:[])
+    for(const width of [720,981,1121,1141,1280]){
+      await page.setViewportSize({width,height:800})
+      const gaps=await page.evaluate(()=>{
+        const [brand,center,tr,cmd,label]=['#brand','.connection','#tr','#cmd','#cmd span']
+          .map(sel=>document.querySelector(sel)!.getBoundingClientRect())
+        const text=document.querySelector('#cmd span')!
+        return [center.left-brand.right,tr.left-center.right,cmd.right-label.right,text.clientWidth-text.scrollWidth]
+      })
+      assert(gaps.every(x=>x>=0),JSON.stringify({label,width,gaps}))
+    }
+    if(process.env.E0_SCREENS)await page.screenshot({path:process.env.E0_SCREENS+'/'+label+'.png'})
+  }
+  await verify('正在连接宿主')
+  await page.evaluate(()=>{window.e0.system=async()=>({directory:'',build:'test',status:'upgrading'})})
+  await event({kind:'desktop.background',seq:1,data:{}})
+  await verify('正在换版')
+  await page.evaluate(()=>{window.e0.system=async()=>{throw new Error('隔离测试断开连接')}})
+  await event({kind:'desktop.background',seq:2,data:{}})
+  await verify('无法连接宿主')
+  const retry=button(page,'重新连接')
+  await checkTone(retry,'primary',32)
+  await page.evaluate(()=>{window.e0.system=async()=>({directory:'',build:'test',status:'active'})})
+  await retry.click()
+  release()
+  await button(page,'搜索或前往').waitFor()
+  await page.mouse.move(2,2)
+  await checkHeader(page)
+  assert.equal(await page.locator('.workspace-bar button:disabled').count(),0)
+})
+
+test('按钮按用途着色，个人外观、选中项、目标跳转与顶栏符合第 33 条',async t=>{
+  const {page}=await start(t,goalData())
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await checkButtons(page,'工作区')
+  await checkHeader(page)
+  await page.locator('.nd.me').click()
+  const prefs=page.locator('#appearance')
+  const pick=button(prefs,'选择图片…'),remove=button(prefs,'不使用图片')
+  await checkTone(pick,'primary',32)
+  await checkTone(remove,'normal',32)
+  await checkTone(button(prefs,'恢复默认'),'normal',22)
+  await checkTone(button(page,'停止后台'),'danger')
+  await checkButtons(page,'个人与外观')
+  await pick.hover()
+  await checkTone(pick,'primaryHover')
+  await remove.hover()
+  await checkTone(remove,'hover')
+  await page.keyboard.press('Tab')
+  await pick.focus()
+  assert.equal(await pick.evaluate(el=>getComputedStyle(el).outlineStyle),'solid')
+  const goals=button(page,'全部目标')
+  await goals.click()
+  await page.mouse.move(2,2)
+  await checkTone(goals,'primary')
+  const row=page.locator('.goal-option').first()
+  const color=await row.locator('.tile').evaluate(el=>getComputedStyle(el).getPropertyValue('--c'))
+  assert.match(color,/^#\w{6}$/)
+  const jump=button(row,'本机验证'),text='color-mix(in srgb,'+color+' 80%,#15243e)'
+  await checkTone(jump,['color-mix(in srgb,'+color+' 11%,transparent)',text])
+  await jump.hover()
+  await checkTone(jump,['color-mix(in srgb,'+color+' 18%,transparent)',text])
+  await checkButtons(page,'目标列表')
+})
+
 test('个人卡片不向使用者提供设计规范页',async t=>{
   const {page}=await start(t)
   await page.locator('.nd.me').click()
@@ -1786,24 +1876,35 @@ test('等待恢复登录时状态提示避开加高后的对话和侧卡',async 
   await page.locator('#talk.open').waitFor({state:'hidden'})
 })
 
-test('放大长标题目标时，工作区、全部目标与新目标不折行，也不挡住搜索',async t=>{
+test('顶栏按实时用量和长目标名分配空间，搜索两侧的操作不遮挡',async t=>{
   const data=goalData()
   data.goals[0].name='修复排期与多端交付核对 · 本周桌面工作区实际体验回访'.repeat(4)
-  const {page}=await start(t,data)
+  const {page}=await start(t,data,[{at,usd:240.98}],[230000,894000])
+  await page.locator('#mday').filter({hasText:'240.98'}).waitFor()
+  assert.match(await page.locator('#mrt').innerText(),/894K/)
+  await check()
   await page.locator('.fr .fl').first().dblclick()
   await page.locator('#crumb .bk').waitFor()
-  for(const [width,height] of [[1280,800],[1600,1000],[1920,1080],[1141,760],[1024,720],[720,540]]){
-    await page.setViewportSize({width,height})
-    const metrics=await page.evaluate(()=>{
-      const label=document.querySelector<HTMLElement>('#brand .wn')!
-      const brand=document.querySelector('#brand')!
-      const button=document.querySelector('#crumb .establish-link')!
-      const search=document.querySelector('#cmd')!
-      const underlay=[brand,search].filter(el=>!getComputedStyle(el).backdropFilter.includes('blur('))
-      return [underlay.length,label.scrollHeight-label.clientHeight,brand.scrollWidth-brand.clientWidth,
-        Math.ceil(button.getBoundingClientRect().right-search.getBoundingClientRect().left)]
-    })
-    assert(metrics.every(n=>n<=0),JSON.stringify({width,metrics}))
+  await check()
+  async function check(){
+    for(const width of [720,980,981,1024,1061,1141,1151,1200,1280,1321,1600,1920]){
+      await page.setViewportSize({width,height:800})
+      const metrics=await page.evaluate(()=>{
+        const label=document.querySelector<HTMLElement>('#brand .wn')!
+        const brand=document.querySelector('#brand')!
+        const right=document.querySelector('#tr')!
+        const search=document.querySelector('#cmd')!
+        const groups=[...document.querySelectorAll('.workspace-bar .pill')]
+        const underlay=groups.filter(el=>!getComputedStyle(el).backdropFilter.includes('blur(18px)'))
+        const buttons=[...document.querySelectorAll('.workspace-bar button')]
+        const clipped=buttons.filter(el=>el.clientHeight<28||el.scrollWidth>el.clientWidth+1)
+        return [underlay.length,clipped.length,label.scrollHeight-label.clientHeight,brand.scrollWidth-brand.clientWidth,
+          brand.getBoundingClientRect().right+10-search.getBoundingClientRect().left,
+          search.getBoundingClientRect().right+10-right.getBoundingClientRect().left,
+          right.getBoundingClientRect().right-innerWidth]
+      })
+      assert(metrics.every(n=>n<=0),JSON.stringify({width,metrics}))
+    }
   }
 })
 

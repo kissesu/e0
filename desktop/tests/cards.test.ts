@@ -1,6 +1,7 @@
 import { after, before, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
+import { checkButtons,checkTone } from './buttons'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
@@ -81,8 +82,13 @@ async function open(t: TestContext, rich = true) {
   page.on('pageerror', error => errors.push(error.message))
   t.after(async () => { await page.close(); assert.deepEqual(errors, []) })
   page.setDefaultTimeout(3000)
-  await page.route('**/*', r => r.request().resourceType() === 'document'
-    ? r.fulfill({ contentType: 'text/html', body: '<!doctype html><body><div id="root"></div>' }) : r.abort())
+  await page.route('**/*', r => {
+    const url=r.request().url()
+    if(url==='https://cards.invalid/icon.png'||url==='https://cards.invalid/ice-lake.jpg')
+      return r.fulfill({path:fileURLToPath(new URL('../dist/'+url.split('/').at(-1),import.meta.url))})
+    return r.request().resourceType()==='document'
+      ? r.fulfill({contentType:'text/html',body:'<!doctype html><body><div id="root"></div>'}) : r.abort()
+  })
   await page.exposeFunction('snapshot', (goal_id: string) => {
     const collaboration=state.collaboration!
     const cards=[{id:'core',kind:'core',goal_id:'',name:'核心群',members:roster.map(m=>({...m,group_id:'core'}))},
@@ -160,12 +166,17 @@ test('后台运行未授权时给出可关闭的引导，登记失败时只重�
   const help=page.getByRole('status',{name:'登录启动提示'})
   await help.getByText('允许 e0 在后台运行',{exact:true}).waitFor()
   assert.equal(await page.locator('dialog[open]').count(),0)
+  await checkButtons(page,'登录启动提示')
+  await checkTone(help.getByRole('button',{name:'打开登录项'}),'primary',32)
+  await checkTone(help.getByRole('button',{name:'重新检查'}),'normal')
   if(process.env.E0_PHONE_SHOTS)await page.screenshot({path:process.env.E0_PHONE_SHOTS+'/25-后台运行授权-1280.png'})
   await help.getByText('打开登录项').click()
   assert.equal(await page.locator('body').getAttribute('data-login-action'),'settings')
   await help.getByText('重新检查').click()
   await help.waitFor({state:'hidden'})
   await page.evaluate(()=>window.dispatchEvent(new Event('registration-failed')))
+  await checkButtons(page,'重新登记登录项')
+  await checkTone(help.getByRole('button',{name:'重新登记'}),'primary',32)
   await help.getByRole('button',{name:'重新登记'}).click()
   await help.waitFor({state:'hidden'})
   assert.equal(await page.locator('body').getAttribute('data-login-action'),'enable')
@@ -198,6 +209,7 @@ test('Mac 通知先说明用途，按钮触发授权，被拒后直达系统设�
   await help.getByText(/macOS 通知框/).waitFor()
   assert.equal(await page.locator('body').getAttribute('data-notifications'),null)
   assert.equal(await page.locator('dialog[open]').count(),0)
+  await checkButtons(page,'通知说明')
   if(process.env.E0_PHONE_SHOTS)await page.screenshot({path:process.env.E0_PHONE_SHOTS+'/27-通知说明-1280.png'})
   await help.getByRole('button',{name:'开启通知'}).click()
   await help.getByText(/系统设置 → 通知 → e0/).waitFor()
@@ -206,6 +218,7 @@ test('Mac 通知先说明用途，按钮触发授权，被拒后直达系统设�
   await page.locator('.nd.me').click()
   const row=page.locator('#card .row').filter({hasText:'Mac 通知'})
   await row.scrollIntoViewIfNeeded()
+  await checkButtons(page,'打开通知设置')
   if(process.env.E0_PHONE_SHOTS)await page.screenshot({path:process.env.E0_PHONE_SHOTS+'/27-打开通知设置-1280.png'})
   await row.getByRole('button',{name:'打开通知设置'}).click()
   assert.equal(await page.locator('body').getAttribute('data-notifications'),'settings')

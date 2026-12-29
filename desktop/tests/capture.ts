@@ -1,3 +1,4 @@
+import { checkButtons } from './buttons'
 import assert from 'node:assert/strict'
 import { join,resolve } from 'node:path'
 import { mkdir,writeFile } from 'node:fs/promises'
@@ -36,6 +37,8 @@ export async function capture(app:ElectronApplication,page:Page){
   }
   async function shot(id:string,p=page){
     await p.evaluate(async()=>{await document.fonts.ready;await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))})
+    await checkButtons(p,id)
+    if(p===drawer)await checkButtons(page,id+' 的工作区')
     const masked=p.locator('.codes b, input[type="password"]')
     const stats=await p.evaluate(()=>{
       const widgets=[...document.querySelectorAll('#frame,#stage,#world,.nd,.fl,#card,#talk,#sheet,.sbox,.pop,#palette,#drawer,#drawer-grip,#drawer-tabs,#tr,#cmd,#brand,#state,.rw,#panel,.ch,.sec,.pop,#mfoot,#farl,#far,.far-item,.post,.kan,.facts,.cg')]

@@ -2,6 +2,7 @@ import { useLayoutEffect,useMemo,useRef,useState } from 'react'
 import type { NetEdge,Network } from '../monitor-api'
 import { graphRenderer,home,type Camera } from './graph'
 import { isPast,useObserver } from './observation'
+import { color, vars } from './kit'
 import { goalHue } from './net-parts'
 import { available } from './scene'
 import { useMesh } from './mesh'
@@ -147,9 +148,9 @@ export function Far(){
       </svg>
       <canvas ref={canvas} id="far" data-network="history" data-nodes={marks.length/8} data-edges={boxes.length} data-lost={lost} style={{width,height}} role="img" aria-label="全部历史群图谱"/>
       <div id="farl" style={style}>
-        <button className="far-core" data-anchor="core" style={{left:wide/2-70}} onClick={()=>go({page:'groups',group_id:'core',far:false})}>核心群</button>
+        <button className="far-core" data-anchor="core" data-jump="" style={vars({left:wide/2-70,'--target':color.blue})} onClick={()=>go({page:'groups',group_id:'core',far:false})}>核心群</button>
         {visible.map(b=><button key={b.id} className="far-item" data-anchor={b.id} aria-label={b.name}
-          style={{left:b.x,top:b.y,width:b.w,height:b.h}} onMouseEnter={()=>show(b.id)} onMouseLeave={()=>show(undefined)}
+          data-jump="" style={vars({left:b.x,top:b.y,width:b.w,height:b.h,'--target':b.c})} onMouseEnter={()=>show(b.id)} onMouseLeave={()=>show(undefined)}
           onClick={()=>select(b)}>
           <span className="farlbl" title={b.name}>{b.name}<small> · {b.n}</small></span>
           {lost&&<small className="far-fallback">运行 {b.a} · 已释放 {b.n-b.live}</small>}

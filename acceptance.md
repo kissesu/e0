@@ -811,3 +811,18 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 (cd e0d && cargo build --locked --offline --bin e0d)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test tests/phone.test.ts)
 ```
+
+## 12 月 29 日　按用途区分按钮与工作区顶栏（第 33 条）
+
+- 工作区、个人外观、观测区、研究窗口和手机共用按钮用途色与焦点环。登录启动助手没有独立窗口，登记提示和权限入口在工作区验收。手机登录页在未认证时独立加载。
+- 启动、换版和断线共用正式顶栏。未就绪时禁用操作，连接失败可原地重试。在隔离页面逐个读取可见按钮的实际颜色、描边和内阴影，核对选中、悬停与键盘聚焦。全景和放大目标下，长标题与用量不会遮挡搜索或操作。保留应用原有图标块、卡片与输入框。
+- 宿主、桌面与内置转发组件使用临时数据、本地测试组件和模型替身。桌面全量首次两项未在时限内完成，单独重跑工作区文件通过。研究截图和手机链路分开复测，沿用原时限。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --no-fail-fast -- --test-threads=2)
+(cd desktop/runtime/funnel && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -tags ts_omit_logtail,ts_omit_portmapper ./...)
+(cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+(cd desktop && out="$(mktemp -d /private/tmp/e0-buttons.XXXXXX)" && for t in screens teams-screens observer-screens feedback-screen research-host.test renderer.test phone.test; do
+  mkdir -p "$out/$t" && E0_SCREENS="$out/$t" E0_PHONE_SHOTS="$out/$t" E0_PART=look E0_PICK='^empty-1600$' ./node_modules/.bin/tsx --test "tests/$t.ts" || exit 1
+done)
+```

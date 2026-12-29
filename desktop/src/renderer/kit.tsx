@@ -11,6 +11,8 @@ export function memberColor(role:string,id:string){
   return ({co:'#265ccd',re:'#7145cf',en:'#007f79',ve:'#29833e'} as Record<string,string>)[role]??color.gray
 }
 export const vars = (values: Record<string,string | number>) => values as CSSProperties
+// 只在按钮确实指向带标识色的对象时提供颜色。图标颜色与跳转目的地可以不同。
+export const jumpColor=(c?:string)=>c?{'data-jump':'',style:vars({'--target':c})}:{}
 export function Tile({ icon, c = color.blue, solid, size = '' }: {
   icon: IconName; c?: string; solid?: boolean; size?: 'lg' | 'xl' | 'sm' | 'xs' | ''
 }) {
@@ -22,14 +24,14 @@ export function Tile({ icon, c = color.blue, solid, size = '' }: {
 export function Grow({ label, sub, wrap }: { label:ReactNode; sub?: ReactNode; wrap?:boolean }) {
   return <span className={'grow' + (wrap ? ' wr' : '')}><b>{label}</b>{sub != null && <small>{sub}</small>}</span>
 }
-export function Row({ label, sub, icon, lead, c, badge, onClick, wrap, title, selected }: {
+export function Row({ label, sub, icon, lead, c, badge, onClick, wrap, title, selected, targetColor }: {
   label: ReactNode; sub?: ReactNode; icon?: IconName; lead?: ReactNode; c?: string; badge?: ReactNode
-  onClick?: () => void; wrap?: boolean; title?: string; selected?: boolean
+  onClick?: () => void; wrap?: boolean; title?: string; selected?: boolean; targetColor?:string
 }) {
   const content = <>{lead ?? (icon && <Tile icon={icon} c={c} size="sm"/>)}
     <Grow label={label} sub={sub} wrap={wrap}/>{badge}</>
   const hint=title ?? (typeof label === 'string' ? label : undefined)
-  return onClick ? <button className={'row'+(selected?' on':'')} onClick={onClick} title={hint}>{content}</button>
+  return onClick ? <button className={'row'+(selected?' on':'')} {...jumpColor(targetColor)} onClick={onClick} title={hint}>{content}</button>
     : <div className="row" title={hint}>{content}</div>
 }
 export function Head({ icon,c,solid,title,sub,extra }: {
@@ -54,14 +56,16 @@ export function Toggle({on,change,label,locked}:{on:boolean;change:()=>void;labe
 export function Back({title,onClick}: {title:string;onClick:()=>void}) {
   return <button className="back" onClick={onClick} aria-label={'返回'+title}><Icon name="left" size={14}/>{title}</button>
 }
-export function Brand({name,children}:{name:string;children?:ReactNode}) {
+export function Brand({name,children,tools}:{name:string;children?:ReactNode;tools?:ReactNode}) {
   useLayoutEffect(()=>{document.title='e0 · '+name},[name])
-  return <><div id="frame" className="glass"/><div id="drag" aria-hidden="true"/><header id="brand"><b aria-label="e0"><Logo size={34}/></b>
-    <span className="wn">{name}</span><nav id="crumb" aria-label="当前范围">{children}</nav></header></>
+  const title=<header id="brand"><b aria-label="e0"><Logo size={34}/></b>
+    <span className="wn">{name}</span><nav id="crumb" aria-label="当前范围">{children}</nav></header>
+  return <><div id="frame" className="glass"/><div id="drag" aria-hidden="true"/>
+    {tools?<div className="workspace-bar">{title}{tools}</div>:title}</>
 }
-export function Command({open, label='搜索或前往'}:{open:()=>void;label?:string}) {
-  return <button id="cmd" className="pill" onClick={open} aria-label={label}>
-    <Icon name="search"/><span>{label}</span><kbd>⌘K</kbd></button>
+export function Command({open,label='搜索或前往'}:{open?:()=>void;label?:string}) {
+  return <button id="cmd" className="pill" disabled={!open} onClick={open} aria-label={label}>
+    <Icon name={open?'search':'refresh'}/><span>{label}</span>{open&&<kbd>⌘K</kbd>}</button>
 }
 export function Card({children,identity,previous,back,reverse,scroll}: {
   children: ReactNode; identity:string; previous?:string; back?:()=>void;reverse?:boolean;scroll?:number

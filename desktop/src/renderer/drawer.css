@@ -14,20 +14,16 @@ body.mon #brand{left:var(--gutter);top:7px;max-width:calc(100% - 170px);gap:10px
 body.mon #brand #crumb{margin-left:0;padding-left:0;border:0;min-width:0;gap:14px}
 body.mon #brand #crumb .bk{min-width:0;padding:5px 10px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;display:block}
 #drawer-tabs{display:flex;align-items:center;gap:2px;flex:none;background:#e8eff88c;border-radius:13px;padding:3px}
-#drawer-tabs [role=tab]{height:32px;padding:0 14px;border-radius:10px;color:var(--ink2);font-size:14px;font-weight:550;background:transparent}
-#drawer-tabs [role=tab]:hover{background:#ffffff80}
-#drawer-tabs [aria-selected=true]{background:#fff;color:var(--acc);box-shadow:0 2px 8px #1b3a7010}
+#drawer-tabs [role=tab]{height:32px;padding:0 14px;border-radius:10px;font-size:14px;font-weight:550}
 body.mon #tr{right:var(--gutter);top:7px}
-body.mon #tr #mrng{background:#ffffffbf;gap:7px}
+body.mon #tr #mrng{gap:7px}
 body.mon #card{--card-inset:clamp(20px,1.6vw,30px);right:var(--gutter);top:60px;bottom:var(--gutter);max-height:none;width:var(--side-width)}
 body.mon #card .in{flex:1}
 body.mon #card .kv.def{grid-template-columns:max-content minmax(0,1fr)}
 body.mon #mfoot{bottom:var(--gutter);left:var(--gutter);max-width:calc(100% - var(--side-width) - var(--gutter)*3)}
 body.mon #mfoot.compact{padding-inline:6px;background:none;backdrop-filter:none;box-shadow:none}
-body.mon #mfoot button{background:transparent}
 .team-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:16px}
-.team-actions button{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 12px;min-height:32px;background:#e9f1ff;color:var(--accent-ink);font-size:13px;font-weight:550;border-radius:10px}
-.team-actions button:hover{background:#d8e7ff}
+.team-actions button{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 12px;min-height:32px;font-size:13px;font-weight:550;border-radius:10px}
 .team-directory{position:fixed;inset:60px calc(var(--side-width) + var(--gutter)*2) calc(var(--gutter) + 40px) var(--gutter);padding:18px 20px 14px;display:flex;flex-direction:column;overflow:hidden;border-radius:22px;box-shadow:0 12px 34px #1b3a700a}
 .team-directory header{display:flex;align-items:center;gap:8px;margin:0 0 8px;color:var(--accent-ink)}
 .team-directory header h2{margin:0;font-weight:640;font-size:17px;white-space:nowrap;color:var(--ink)}

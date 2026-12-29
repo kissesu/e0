@@ -104,7 +104,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await editMember(other)
   await other.getByLabel('规范',{exact:true}).fill(original+'\n请注明材料版本。')
   await button(other,'保存').click()
-  await other.locator('#panel .cbar button.solid:disabled').waitFor()
+  await other.locator('#panel .cbar button.pri:disabled').waitFor()
   await other.close()
   await button(page,'保存').click()
   const conflict=page.locator('.conf')

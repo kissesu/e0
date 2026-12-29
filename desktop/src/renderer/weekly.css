@@ -36,7 +36,7 @@
 .usage-caption b{font:600 14px var(--mono);color:var(--ink-2)}
 .usage-range{padding:3px;border-radius:8px;background:var(--plane)}
 .usage-range button{padding:3px 9px;font-size:12px;border-radius:6px;color:var(--muted)}
-.usage-range button[aria-pressed=true]{color:var(--blue-t);background:white;box-shadow:var(--sh1);font-weight:600}
+.usage-range button[aria-pressed=true]{font-weight:600}
 .usage-plot{height:146px;margin:26px 14px 37px 44px;position:relative}
 .usage-rule{position:absolute;left:0;right:0;border-top:1px dashed var(--line)}
 .usage-rule:first-child{border-top-style:solid}

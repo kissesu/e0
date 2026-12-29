@@ -1,9 +1,10 @@
+import { goalColor } from './marks'
 import { useEffect,useLayoutEffect,useRef,useState } from 'react'
 import type { BoardAction,BoardPost } from '../monitor-api'
 import { memberSuffix,stamp,time } from './common'
-import { color,Filter,Head,List,Pop,Row,Section,Tile,vars } from './kit'
+import { jumpColor, color,Filter,Head,List,Pop,Row,Section,Tile,vars } from './kit'
 import { Icon } from './icons'
-import { board,BoardRow,columns,Discuss,EventLink,look,TaskLink } from './net-parts'
+import { board,BoardRow,columns,Discuss,EventLink,groupHue,look,TaskLink } from './net-parts'
 import { goalName,groupName,short,useObserver,useQuery,type Location } from './observation'
 import { Connectors } from './story'
 
@@ -30,7 +31,7 @@ function Receipts({title,rows=[],restore}:{title:string;rows?:BoardAction[];rest
   const {network,go}=useObserver()
   return <Section title={title} count={rows.length}>
     <List rows={rows} empty="还没有" filter={r=>r.group_id} render={r=><div key={r.id}>
-      <Row title={r.member_id||r.id} icon={title==='读过'?'eye':title==='调用过'?'code':'users'} label={[groupName(network,r.group_id),
+      <Row targetColor={r.group_id&&groupHue(network,r.group_id)} title={r.member_id||r.id} icon={title==='读过'?'eye':title==='调用过'?'code':'users'} label={[groupName(network,r.group_id),
         r.member_id?memberSuffix(r.group_id,r.member_id):''].filter(Boolean).join(' · ')}
         sub={[r.status,stamp(r.at),r.text].filter(Boolean).join(' · ')}
         onClick={r.group_id?()=>go({page:'groups',group_id:r.group_id,goal_id:network.groups.find(g=>g.id===r.group_id)?.goal_id}):undefined}/>
@@ -152,13 +153,13 @@ export function Board(){
   const title=l.group_id?groupName(network,l.group_id)+' · 消息板':'消息板'
   const show=(id?:string)=>{select(id);open(true)}
   return <>
-    <Head icon="board" c="#e39a2d" title={title} sub={<><button className="lk"
+    <Head icon="board" c="#e39a2d" title={title} sub={<><button {...jumpColor(goalColor(goal))} className="lk"
       onClick={()=>go({page:'goal',goal_id:goal})}>{goalName(network,goal)}</button> · {data?.total??stats.posts} 帖</>}/>
     <Section title="待接手的工作"><div className="trio quad">{columns.map(([k,t])=><div key={k}><small>{t}</small><b>{stats[k]}</b></div>)}</div></Section>
     <Section title="最近的帖子">{data?.posts.map(p=><Row key={p.id} label={p.text} sub={groupName(network,p.group_id)+' · '+stamp(p.at)}
       badge={<Tag post={p}/>} onClick={()=>show(p.id)}/>)}{!data?.posts.length&&<small>{data?'还没有帖子':'正在读取'}</small>}</Section>
     <p className="hint">帖子发出后不再修改，回复和更正会发成新帖并指向原帖。多名成员可以同时接手一帖。</p>
-    <div className="acts"><button className="btn solid" onClick={()=>show()}>展开消息板</button></div>
+    <div className="acts"><button className="btn pri" onClick={()=>show()}>展开消息板</button></div>
     {panel&&<Panel goal={goal} initial={topic} close={()=>{open(false);if(l.panel||l.post_id)back()}}/>}
   </>
 }

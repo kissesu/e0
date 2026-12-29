@@ -173,7 +173,8 @@ export function LiveCard({group:g,phone=false,index=0,sub,openMember,extra}:{
         {!!active.length&&<div className={core&&!phone?'lgrid':'vrows'}>{active.map(m=><Member key={m.id} member={m}/>)}</div>}
         {!!rest.length&&<div className="vidle">{rest.map(m=>{
           const Label=openMember?'button':'span'
-          return <Label key={m.id} data-role={m.role} aria-label={m.name+' '+m.id} onClick={()=>openMember?.(m.id)}>
+          return <Label key={m.id} data-role={m.role} style={openMember?vars({'--person':memberColor(m.role,m.id)}):undefined}
+            aria-label={m.name+' '+m.id} onClick={()=>openMember?.(m.id)}>
             <Tile size="xs" icon={roleIcon[m.role]} c="#8a9bb5"/>{memberSuffix(g.id,m.id)} {m.status==='paused'||g.status==='paused'?'暂停':'空闲'}</Label>
         })}</div>}
         {msg&&<div className="vmsg"><MessageLine message={msg}/></div>}

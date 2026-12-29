@@ -85,11 +85,11 @@ function Directory(){
       {!history&&<small>{goalName(n,l.goal_id)}</small>}</header>
     <div className="directory-scroll">
       {history?<List always incremental size={30} rows={all.goals} placeholder="查找目标" text={g=>g.name+' '+g.id}
-        filter={g=>g.status} render={g=><Row key={g.id} icon={g.id==='e0-self'?'e0':'frame'} c={goalHue(g)} label={g.name}
+        filter={g=>g.status} render={g=><Row key={g.id} targetColor={goalHue(g)} icon={g.id==='e0-self'?'e0':'frame'} c={goalHue(g)} label={g.name}
           selected={g.id===l.goal_id} sub={g.status+' · '+g.group_count+' 个群 · 已释放 '+(g.released_count??0)}
           onClick={()=>go({page:'goal',goal_id:g.id,label:g.name,directory:'history'})}/>}/>:
         <List always incremental size={30} rows={groups} placeholder="查找群" text={g=>g.name+' '+g.id+' '+g.roles?.join(' ')}
-          filter={released?undefined:stateOf} render={g=><Row key={g.id} icon={look(g)[0]} c={look(g)[1]} label={g.name}
+          filter={released?undefined:stateOf} render={g=><Row key={g.id} targetColor={look(g)[1]} icon={look(g)[0]} c={look(g)[1]} label={g.name}
             selected={g.id===l.group_id} sub={[!released&&stateOf(g),g.member_count>0&&g.member_count+' 名成员',
               g.done!=null&&g.task_count>0?'完成 '+g.done+' / '+g.task_count+' 项':g.task_count+' 项任务',
               when.get(g.id)&&stamp(when.get(g.id)!)+' 释放'].filter(Boolean).join(' · ')}
