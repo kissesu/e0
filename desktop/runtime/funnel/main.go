@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"tailscale.com/ipn"
+	"tailscale.com/net/tshttpproxy"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
 )
@@ -25,6 +26,20 @@ type step struct {
 	State string `json:"state"`
 	URL   string `json:"url,omitempty"`
 	Host  string `json:"host,omitempty"`
+}
+
+// 只限制组件没有给出下一步的时间，登录、管理员审批及已发布的入口不计时。
+func reportSteps(cancel context.CancelFunc, out *json.Encoder) func(step) error {
+	const limit = 30 * time.Second
+	timer := time.AfterFunc(limit, cancel)
+	return func(s step) error {
+		if s.State == "connecting" {
+			timer.Reset(limit)
+		} else {
+			timer.Stop()
+		}
+		return out.Encode(s)
+	}
 }
 
 func main() {
@@ -39,18 +54,25 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+	if err := tshttpproxy.SetProxyFunc(systemProxy); err != nil {
+		os.Exit(1)
+	}
 	node := &tsnet.Server{Dir: dir, Hostname: "e0", UserLogf: logger.Discard}
 	out := json.NewEncoder(os.Stdout)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		cancel()
+		cancel(nil)
+	}()
+	context.AfterFunc(ctx, func() {
 		// ListenFunnel 的内部 Up 在等待网络时不能传入取消信号。
 		time.Sleep(2 * time.Second)
 		os.Exit(0)
-	}()
-	if err := serve(ctx, node, uint16(port), func(s step) error { return out.Encode(s) }); err != nil && ctx.Err() == nil {
+	})
+	report := reportSteps(func() { cancel(context.DeadlineExceeded) }, out)
+	err = serve(ctx, node, uint16(port), report)
+	if context.Cause(ctx) == context.DeadlineExceeded || (err != nil && ctx.Err() == nil) {
 		_ = out.Encode(step{State: "error"})
 		os.Exit(1)
 	}

@@ -16,9 +16,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"tailscale.com/net/netns"
+	"tailscale.com/net/tshttpproxy"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/tsnet"
@@ -26,6 +28,55 @@ import (
 	"tailscale.com/tstest/integration/testcontrol"
 	"tailscale.com/types/logger"
 )
+
+func TestMain(m *testing.M) {
+	if err := tshttpproxy.SetProxyFunc(systemProxy); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
+
+func TestConnectionDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		reportSteps(cancel, json.NewEncoder(io.Discard))
+		synctest.Sleep(30 * time.Second)
+		if ctx.Err() == nil {
+			t.Fatal("组件没有返回下一步时必须结束等待")
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		report := reportSteps(cancel, json.NewEncoder(io.Discard))
+		for _, state := range []string{"login", "approval", "funnel", "ready"} {
+			if err := report(step{State: state}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Sleep(time.Hour)
+			if ctx.Err() != nil {
+				t.Fatal("不应中断", state)
+			}
+		}
+		if err := report(step{State: "connecting"}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Sleep(30 * time.Second)
+		if ctx.Err() == nil {
+			t.Fatal("再次连接时应重新计时")
+		}
+	})
+}
+
+func TestLocalAccessSkipsSystemProxy(t *testing.T) {
+	for _, host := range []string{"localhost", "127.0.0.1:3000", "[::1]:3000"} {
+		proxy, err := systemProxy(&url.URL{Scheme: "http", Host: host})
+		if err != nil || proxy != nil {
+			t.Fatal("本机转发不得经过系统代理", host)
+		}
+	}
+}
 
 func until(t *testing.T, predicate func() bool) {
 	t.Helper()

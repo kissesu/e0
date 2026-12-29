@@ -550,7 +550,7 @@ ELECTRON_RUN_AS_NODE=1 "$APP/MacOS/e0" --no-warnings \
 3. 关闭监控、关闭最后一个窗口、前台重启和后台停止是不同事件。桌面离开只断开订阅。明确停止后台时停止领取、处理在途动作并保存可恢复位置。系统休眠或关机期间不承诺执行，到再次可运行时核对错过的到期项。开启手机访问并接通电源时，宿主防止 Mac 闲置睡眠。
 4. 服务寿命不绑在前台的管道上，桌面退出不会关闭 `e0d` 的输入。桌面重开时重新握手并补读。e0 默认随用户登录启动后台服务，不打开窗口。设置里可以关闭。
 
-Mac 和 iPhone 都不用另装应用。首次开启时，桌面逐步引导本人在浏览器登录 Tailscale，按需用 `LocalClient.QueryFeature` 返回的链接允许 Funnel。随包签名的 [tsnet 组件](https://pkg.go.dev/tailscale.com/tsnet#Server.ListenFunnel) 以独立设备 e0 接入，经 `ListenFunnel` 在 443 接收 HTTPS，在本机解密后只转给手机入口。地址以实际分配的 ts.net 域名为准，改名后重新配对。关闭时停止组件、监听和发布，清除全部会话，保留设备登记。换版时一并核对组件摘要。
+Mac 和 iPhone 都不用另装应用。首次开启时，桌面逐步引导本人在浏览器登录 Tailscale，按需用 `LocalClient.QueryFeature` 返回的链接允许 Funnel。组件连接 Tailscale 时按目标地址使用 macOS 的系统代理和例外规则，本机转发保持直连。连接 30 秒仍未收到下一步就结束本次尝试，可以原地重试。等待本人登录、管理员审批和允许 Funnel 时不限时。随包签名的 [tsnet 组件](https://pkg.go.dev/tailscale.com/tsnet#Server.ListenFunnel) 以独立设备 e0 接入，经 `ListenFunnel` 在 443 接收 HTTPS，在本机解密后只转给手机入口。地址以实际分配的 ts.net 域名为准，改名后重新配对。关闭时停止组件、监听和发布，清除全部会话，保留设备登记。换版时一并核对组件摘要。
 
 ### 消息如何穿过窗口
 

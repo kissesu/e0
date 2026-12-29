@@ -798,3 +798,16 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 (cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/app.test.ts tests/phone.test.ts)
 (cd desktop && npm run package && cmp src/e0.icns release/e0.app/Contents/Resources/e0.icns && cmp src/e0.icns release/e0.app/Contents/Resources/runtime/e0-presence.app/Contents/Resources/e0.icns)
 ```
+
+## 12 月 29 日　手机访问首次连接
+
+- 在开启系统代理的 Mac 上，旧组件以空环境启动后 48 秒仍无登录入口。新组件按目标地址读取系统代理，本机回环直连。
+- 限制组件只能连接本机 HTTPS 代理端口。用旧组件启动后取消，再用新组件沿用同一个临时状态目录，能取得官方登录入口。
+- 隔离桌面使用真实组件。只阻断该组件的网络，等待连接超时，恢复网络后再次点「开启并配对」，约 6 秒出现「登录 Tailscale」。取消后可再次开启。未登录、未发布公网入口。
+- 登录、设备审批、允许 Funnel 和已连接状态不受连接计时影响。转发与撤销用本机测试控制服务验证。
+
+```sh
+(cd desktop/runtime/funnel && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -tags ts_omit_logtail,ts_omit_portmapper ./...)
+(cd e0d && cargo build --locked --offline --bin e0d)
+(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test tests/phone.test.ts)
+```
