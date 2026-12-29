@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ChangePage, ChangeQuery, Collaboration, Member, WorkGroup } from '../api'
 import { actions, type CardFilter, explain, locate, memberSuffix, pending, roles, stamp, useWorkspace, when } from './common'
 import { CardList, Controls, Entry, useCardFilter } from './cards'
@@ -12,7 +12,7 @@ import { kinds } from './approvals'
 const named:Record<string,string>={
   'health.checked':'核对答复','health.assigned':'安排抽查','health.inconclusive':'体检未核清','health.reviewed':'完成独立体检',
   'config.saved':'更新配置','goal.created':'建立目标','goal.assigned':'调整分管','goal.pause':'暂停目标','goal.resume':'恢复目标',
-  'goal.terminate':'终止目标','goal.rename':'修改目标名称','group.created':'建立群','group.released':'释放群','member.added':'增加成员',
+  'goal.terminate':'终止目标','goal.rename':'修改目标名称','goal.grant':'调整目标授权','group.created':'建立群','group.released':'释放群','member.added':'增加成员',
   'approval.proposed':'收到提议','approval.key_changed':'登记签名密钥','approval.applied':'已确认',
   'approval.rejected':'已拒绝','approval.recovery_failed':'凭码恢复未通过','model.changed':'更换模型',
   'approval.policy_changed':'调整授权或确认规则','model.selected':'调整模型与思考深度',
@@ -40,9 +40,7 @@ export function changeTitle(v:Change,goal?:string){
 type ChangeScope={type:'human'|'all';id?:never}|{type:'group'|'member'|'goal'|'task';id:string}
 const categories:Record<string,string>={health:'体检',member:'成员',group:'群',goal:'目标',config:'配置',model:'模型',improvement:'改进',approval:'确认',grant:'授权',follow:'跟进',release:'换版'}
 const choices=new Map(Object.entries(categories))
-const pageSize=10
-
-function useChanges({type,id}:ChangeScope,filter?:CardFilter){
+function useChanges({type,id}:ChangeScope,filter?:CardFilter,pageSize=10){
   const {view}=useWorkspace()
   // 主快照只有近期变更。只用最新事件判断是否需要刷新，计数和明细都按当前对象查询。
   const revision=view.collaboration?.changes[0]?.id
@@ -87,9 +85,21 @@ export function Changes(scope:ChangeScope) {
   const {view,report}=useWorkspace()
   const [filter,change]=useCardFilter('变更')
   const [all,expand]=useState(scope.type!=='human'||!!(filter.query||filter.kind||filter.page))
-  const {data,error,loading,refresh}=useChanges(scope,filter)
+  const dedicated=scope.type==='goal'||scope.type==='group'||scope.type==='all'
+  const list=useRef<HTMLDivElement>(null)
+  const [pageSize,resize]=useState(10)
+  useLayoutEffect(()=>{
+    if(!dedicated)return
+    // 根据标题、筛选和翻页栏之间的实际余量排版。每行至少 34px，间距 6px。
+    const observer=new ResizeObserver(([entry])=>resize(Math.max(1,Math.floor((entry.contentRect.height+6)/40))))
+    observer.observe(list.current!)
+    return ()=>observer.disconnect()
+  },[dedicated])
+  // 保存首条记录的位置，缩放后仍显示这条记录所在的页。
+  const index=Math.floor(filter.page/pageSize)
+  const {data,error,loading,refresh}=useChanges(scope,{...filter,page:index},pageSize)
   const total=data?.total??0
-  const pages=Math.ceil(total/pageSize),page=Math.max(0,Math.min(filter.page,pages-1))
+  const pages=Math.ceil(total/pageSize),page=Math.max(0,Math.min(index,pages-1))
   const row=(v:Change)=>{
     const title=changeTitle(v,view.goals.find(g=>g.id===v.goal_id)?.name)
     const category=v.proposal_kind&&subjectKinds[v.proposal_kind]||categories[v.kind.split('.')[0]]||'记录'
@@ -97,13 +107,16 @@ export function Changes(scope:ChangeScope) {
       <span className="kd" style={vars({'--c':v.kind.startsWith('approval.')?color.violet:color.blue})}>{category}</span>
       <span className="ct">{title}</span><small>{when(v.at)}</small></button>
   }
-  return <Section title={scope.type==='human'?'我的操作与确认':'变更记录'} count={data?.total}>
-    {all&&<Controls name="变更" filter={filter} change={change} choices={choices}/>}
+  const records=<>
     {data?.rows.slice(all?page*pageSize:0,all?(page+1)*pageSize:4).map(row)}
     {error?<button className="more2" title={error} onClick={refresh}>变更读取失败，重试</button>:
       loading&&!data?.rows[page*pageSize]?<p className="hint">正在读取变更</p>:
       !total&&<p className="hint">{filter.query||filter.kind?'没有找到符合条件的记录':'暂无变更'}</p>}
-    {all&&<Pager page={page} pages={pages} set={page=>change({page})}/>}
+  </>
+  return <Section title={scope.type==='human'?'我的操作与确认':'变更记录'} count={data?.total}>
+    {all&&<Controls name="变更" filter={filter} change={change} choices={choices}/>}
+    {dedicated?<div className="change-list" ref={list}>{records}</div>:records}
+    {all&&<Pager page={page} pages={pages} set={page=>change({page:page*pageSize})}/>}
     {scope.type==='human'&&(all||total>4)&&<button className="more2" onClick={()=>{
       if(all)change({query:'',kind:''})
       expand(!all)

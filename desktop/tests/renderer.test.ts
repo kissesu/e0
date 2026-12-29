@@ -1547,7 +1547,7 @@ test('新目标直接建立并携带原话、名称与附件，失败重试不�
 })
 async function checkHeader(page:Page){
   const bar=page.locator('.workspace-bar')
-  await checkTone(bar.locator('#brand .wn'),'normal',22)
+  await checkTone(bar.locator('#brand .wn'),'normal',30)
   assert.equal(await bar.locator('#brand .wn').evaluate(el=>getComputedStyle(el).boxShadow),'none')
   await checkTone(button(bar,'全部目标'),'normal',30)
   await checkTone(button(bar,'新目标'),'primary',30)

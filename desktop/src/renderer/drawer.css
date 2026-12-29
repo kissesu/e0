@@ -23,10 +23,11 @@ body.mon #tr #mrng{gap:7px}
 body.mon #card{--card-inset:clamp(20px,1.6vw,30px);right:var(--gutter);bottom:var(--gutter);width:var(--side-width)}
 body.mon #card .kv.def{grid-template-columns:max-content minmax(0,1fr)}
 body.mon #mfoot{bottom:var(--gutter);left:var(--gutter);max-width:calc(100% - var(--side-width) - var(--gutter)*3)}
-body.mon #mfoot.compact{padding-inline:6px;background:none;backdrop-filter:none;box-shadow:none}
+body.mon #crumb #msync{min-width:0;gap:7px;height:30px;padding:0 10px;border-radius:10px;--btn-fg:var(--mute);font-variant-numeric:tabular-nums}
+#msync span{overflow:hidden;text-overflow:ellipsis}
 .team-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:16px}
 .team-actions button{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 12px;min-height:32px;font-size:13px;font-weight:550;border-radius:10px}
-.team-directory{position:fixed;inset:60px calc(var(--side-width) + var(--gutter)*2) calc(var(--gutter) + 40px) var(--gutter);padding:18px 20px 14px;display:flex;flex-direction:column;overflow:hidden;border-radius:22px;box-shadow:0 12px 34px #1b3a700a}
+.team-directory{position:fixed;inset:60px calc(var(--side-width) + var(--gutter)*2) var(--gutter) var(--gutter);padding:18px 20px 14px;display:flex;flex-direction:column;overflow:hidden;border-radius:22px;box-shadow:0 12px 34px #1b3a700a}
 .team-directory header{display:flex;align-items:center;gap:8px;margin:0 0 8px;color:var(--accent-ink)}
 .team-directory header h2{margin:0;font-weight:640;font-size:17px;white-space:nowrap;color:var(--ink)}
 .team-directory header span{background:#e4edff;color:var(--accent-ink);padding:1px 7px;border-radius:8px;font-size:12px}
@@ -37,14 +38,14 @@ body.mon #mfoot.compact{padding-inline:6px;background:none;backdrop-filter:none;
 .team-directory button.row .tile{width:32px;height:32px;box-shadow:none}
 .team-directory .row>svg{color:var(--mute)}
 .roster-list header .cq{margin:0;flex:1;min-width:0}
-.roster-list header .btn{flex:none}
+.roster-list header .btn{flex:none;height:34px;margin:0}
 .roster-list .team-group{margin-bottom:14px}
 .roster-list .team-people{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(184px,100%),1fr));gap:7px;margin-top:7px}
 .roster-list .team-people button.row{min-width:0;margin:0;gap:9px}
 .roster-list .team-people small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:1060px){
   body.mon{--gutter:14px;--side-width:46vw}
-  body.mon #mfoot .lg{display:none}
+  body.mon #mfoot{display:none}
   .team-directory{padding:14px}
   .team-actions button{padding-inline:8px}
 }

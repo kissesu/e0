@@ -11,6 +11,10 @@ export function fitWindow(window: BrowserWindow, contents = window.webContents) 
     const [width,height]=window.getContentSize()
     const scale=Math.max(.9,Math.min(1.5,width/1440,height/900))
     contents.setZoomFactor(scale)
+    // 顶栏中心在页面第 29 像素，系统按钮半径固定为 7 点。抽屉不调整主窗口按钮。
+    if(process.platform==='darwin'&&contents===window.webContents){
+      window.setWindowButtonPosition({x:22,y:Math.round(29*scale)-7})
+    }
   }
   // 初次导航会重新应用页面的初始倍率。在页面提交时以系统实际给出的内容区为准。
   contents.on('did-navigate',fit)

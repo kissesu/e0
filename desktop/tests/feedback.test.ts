@@ -95,13 +95,19 @@ test('真实观测抽屉使用只读隔离视图，收起重开记住页签，�
   const [width,height]=await main.evaluate(w=>w.getContentSize())
   const initial=Math.max(.9,Math.min(1.5,width/1440,height/900))
   assert.deepEqual(await scales(),[initial,initial,initial])
-  const logoLeft=()=>page.locator('#brand img.logo').evaluate(el=>el.getBoundingClientRect().left)
-  assert.ok(Math.abs(await logoLeft()*initial-106)<1)
+  const checkTitle=async(scale:number)=>{
+    const lights=await main.evaluate(w=>w.getWindowButtonPosition())
+    const boxes=await page.locator('.workspace-bar :is(#brand img.logo,.wn,#crumb button,#cmd,#tr .pill):visible').evaluateAll(nodes=>
+      nodes.map(n=>{const r=n.getBoundingClientRect();return {left:r.left,center:(r.top+r.bottom)/2}}))
+    assert.ok(Math.abs(boxes[0].left*scale-106)<1)
+    assert.ok(boxes.every(box=>Math.abs(box.center*scale-(lights!.y+7))<1))
+  }
+  await checkTitle(initial)
   await main.evaluate(w=>w.setContentSize(1280,720))
   await page.waitForFunction(()=>Math.abs(innerWidth-1280/.9)<1)
   await monitor.waitForFunction(()=>Math.abs(innerWidth-1280/.9)<1)
   assert.deepEqual(await scales(),[.9,.9,.9])
-  assert.ok(Math.abs(await logoLeft()*.9-106)<1)
+  await checkTitle(.9)
   const bounds=await main.evaluate(w=>w.contentView.children[0].getBounds())
   assert.equal(bounds.width,1280)
   assert.equal(bounds.y+bounds.height,720)

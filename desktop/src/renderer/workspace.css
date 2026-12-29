@@ -229,8 +229,9 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 :root:not([data-picture=lake]) .workspace-bar #crumb button{--btn-bg:#edf2f9eb;--btn-hover:#f6f9ff;background:var(--btn-bg)}
 :root:not([data-picture=lake]) .workspace-bar #crumb :is(.establish-link,.on){--btn-bg:#dfebff;--btn-fg:#154fc9}
 /* 系统窗口按钮不随页面缩放。绿灯右缘在第 82 点，标志从第 106 点开始，间隔 24 点。 */
-.workspace-bar #brand{min-width:0;max-width:max-content;margin-left:calc(106px / var(--page-scale,1) - var(--bar-inset));gap:9px}
-.workspace-bar #brand .wn{margin:0;flex:none}
+.workspace-bar #brand{min-width:0;max-width:max-content;margin-left:calc(106px / var(--page-scale,1) - var(--bar-inset));gap:8px}
+.workspace-bar #brand>b{margin-right:4px}
+.workspace-bar #brand .wn{display:flex;align-items:center;margin:0;flex:none;height:30px;padding-inline:10px;border-radius:10px;font-size:13px}
 .workspace-bar #crumb{min-width:0;margin:0;border:none;gap:8px;padding:0;height:auto}
 .workspace-bar #crumb button{
   justify-content:center;gap:4px;flex:none;height:30px;padding:0 10px;border-radius:10px;font-weight:600
@@ -253,7 +254,7 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 @media(max-width:1150px){
   .workspace-bar #mspark{display:none}
 }
-@media(max-width:1120px){
+@media(max-width:1200px){
   .workspace-bar #brand .wn{display:none}
 }
 @media(max-width:1060px){
@@ -261,6 +262,7 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 }
 @media(max-width:980px){
   .workspace-bar{grid-template-columns:minmax(0,1fr) 38px minmax(max-content,1fr);gap:12px;--bar-inset:14px}
+  .workspace-bar #brand>b{margin-right:0}
   .workspace-bar #cmd{justify-content:center;padding:0}
   .workspace-bar #crumb button,.workspace-bar .view-tools button{padding-inline:8px;gap:4px}
   .workspace-bar #meter:disabled{padding-inline:10px}

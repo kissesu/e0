@@ -52,7 +52,7 @@ function Range(){
     </div>}
   </Pop>
 }
-function StatusBar(){
+function StatusBar({sync}:{sync:string}){
   const {head,disconnected,open,overlay,report,location}=useObserver()
   const [now,tick]=useState(Date.now)
   const [available,connected]=useState<boolean>()
@@ -65,10 +65,7 @@ function StatusBar(){
     const retry=window.setInterval(test,5000)
     return ()=>{live=false;clearInterval(timer);clearInterval(retry)}
   },[disconnected])
-  const compact=!showGraph(location)
   const gaps=head.gaps??[]
-  const sync=disconnected?'连接断开 · 画面停在 '+clock(head.synced_at):
-    head.backlog?'正在补读 '+head.backlog+' 条事件':'已同步到 '+clock(head.synced_at)
   return <>
     {(disconnected||!!head.backlog)&&<div id="state" className="mon show" role="status">
       <Tile icon={disconnected?'unplug':'refresh'} c="#c97a12" size="sm"/>
@@ -77,14 +74,12 @@ function StatusBar(){
         {available===true?'，团队仍在工作':available===false?'，工作区也未连接':''}</span>
         <button className="op" onClick={()=>window.monitor.toCore({goal_id:location.goal_id??''}).catch(report)}>去沟通</button></>:<b>{sync}</b>}
     </div>}
-    <div id="mfoot" className={compact?'compact':''}>
-      <button id="msync" className={'sync'+(disconnected?' off':head.backlog?' gap':'')} onClick={()=>open('check')}>
-        <i/>{sync}{!!gaps.length&&<b> · {gaps.length} 段缺口</b>}</button>
-      {!compact&&<>{([['群间联系','#a9bbd8',.75],['传递消息 · 数字是条数','#8ea5cc',1]] as const).map(([label,color,opacity])=>
+    {showGraph(location)&&<div id="mfoot">
+      {([['群间联系','#a9bbd8',.75],['传递消息 · 数字是条数','#8ea5cc',1]] as const).map(([label,color,opacity])=>
         <span className="lg" key={label}><svg width="26" height="8" aria-hidden="true">
           <path d="M1 4H25" stroke={color} strokeWidth="1.6" opacity={opacity}/></svg>{label}</span>)}
-      <span className="lg"><i className="sq2"/>消息板</span></>}
-    </div>
+      <span className="lg"><i className="sq2"/>消息板</span>
+    </div>}
     {overlay==='check'&&<Pop id="sync-log" title="同步记录" close={()=>open()}>
       <b>{sync}</b>
       {disconnected&&<p>连接恢复后会按顺序补齐，补不上的记录会标为未知。</p>}<p>提交位置 #{head.cursor} · 监控标注 #{head.note_cursor??0}</p>
@@ -134,6 +129,8 @@ function Toolbar(){
   const home=()=>pick({page:'network'})
   const tabs=[['network','群与成员'],['board','消息板'],['abilities','能力'],['versions','版本']] as const
   const current=l.page==='board'||l.page==='abilities'||l.page==='versions'?l.page:'network'
+  const sync=disconnected?'连接断开 · 画面停在 '+clock(head.synced_at):
+    head.backlog?'正在补读 '+head.backlog+' 条事件':'已同步到 '+clock(head.synced_at)
   useEffect(()=>{
     document.title='e0 · 观测区'
     void window.monitor.drawer?.({page:current}).catch(report)
@@ -148,6 +145,8 @@ function Toolbar(){
       <nav id="crumb" aria-label="观测区">
         <div role="tablist" id="drawer-tabs" aria-label="观测页面">{tabs.map(([page,title])=>
           <button key={page} role="tab" aria-selected={current===page} onClick={()=>pick({page})}>{title}</button>)}</div>
+        <button id="msync" className={'sync'+(disconnected?' off':head.backlog?' gap':'')} onClick={()=>open('check')}>
+          <i/><span>{sync}{!!head.gaps?.length&&<b> · {head.gaps.length} 段缺口</b>}</span></button>
         {l.diagram&&!l.far&&!l.zoom&&!l.directory&&<button className="bk" onClick={()=>pick({...l,diagram:false})}><Icon name="list" size={14}/>成员列表</button>}
         {(l.far||l.zoom)&&<button className="bk" onClick={home}><Icon name="left" size={14}/>
           {l.zoom?goalName(all,l.zoom):'返回当前团队'}</button>}
@@ -157,6 +156,7 @@ function Toolbar(){
       <button className="pill rng" id="mrng" aria-label="时间范围" data-tip={period.to?stamp(period.from!)+' 至 '+stamp(period.to):'时间范围'}
         disabled={!!disconnected} onClick={()=>open('range')}><Icon name="clock" size={15}/><b>{period.label}</b><Icon name="down" size={13}/></button>
     </div>
+    <StatusBar sync={sync}/>
     {(overlay==='range'||overlay==='dates')&&<Range/>}
     {overlay==='search'&&<ObserveSearch/>}
     {(overlay==='resources'||overlay==='usage'||overlay==='weekly')&&<Usage data={meter} close={()=>open()} error={disconnected?'连接已断开':''}
@@ -187,6 +187,5 @@ export function Surface(){
     <Toolbar/>
     {team?<Team/>:<NetworkPage/>}
     <Contents/>
-    <StatusBar/>
   </Observer.Provider>
 }

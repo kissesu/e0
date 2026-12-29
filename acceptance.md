@@ -853,14 +853,25 @@ done)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 ```
 
+## 12 月 29 日　标题栏、卡片与团队记录的对齐
+
+- 五档独立实窗核对了系统按钮、标志、搜索框和工具栏的中心线。团队同步入口紧跟页签，两张卡片上下对齐，搜索与关系图、标注与提交分别同排。
+- 头像、称呼与修改入口合为一行。没有理解正文或待答问题时隐藏入口。变更记录按列表高度分页，保留筛选和阅读位置。查阅与调用记录保留文字内边距。
+- 构建、类型检查与相关定向检查通过。仅使用隔离数据及离线替身。桌面整套检查按反馈中止，启动超时的单个用例独立通过。
+
+```sh
+(cd desktop && npm run build && npm run check && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 --test-name-pattern='目标和群变更|没有理解记录|个人卡分开|团队默认列出|监控断开保留|长标题、长原文|版本表保留|目标入口关联|建立目标后保留|顶栏按实时|真实观测抽屉' tests/{cards,feedback,monitor-renderer,renderer}.test.ts)
+```
+
 ## 12 月 29 日　回合接续、按需复核与模型页签
 
 - Codex 遇到 `other` 时用原会话接续已确认的进度，连续再错才判失败并附原文。首轮或续跑有未决工具时均标为结果未知。
 - 提交计划和完成声明不再派检查者。主动请求仍交给配对检查者，带 `repair` 的修复仍由独立验证者复测。更新生成的能力说明时保留手写内容和旧快照。
 - 两个模型页签重开和宿主重启后分别显示各自最近保存的选择，实际使用最后保存的一家。未保存过的页签沿用目录默认值。
+- 合入已安装的窗口调整后，启动、换版和连接失败时的工作区按钮按同一版顶栏高度核对。
 
 ```sh
 (cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --jobs 2 --no-fail-fast -- --test-threads=2)
 (cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -count=1 ./...)
-(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts)
 ```

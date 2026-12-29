@@ -46,6 +46,12 @@
 .mon .fact small .lk{font-size:inherit}
 
 
+.mon #card .sec>.cf{gap:6px;margin-block:8px 10px;background:none}
+.mon .cg{align-items:center}
+.mon .cg>.kd,.mon .cg>small{margin-top:0}
+.mon .cg .ct,.mon .row>button.grow{padding:8px 12px;line-height:20px;text-align:left;border-radius:10px}
+.mon .cg .an{position:static;flex:none;min-height:26px}
+.mon .cg:focus-within .an{opacity:1}
 .mon .cg[aria-current=true]{background:#2b64fa10;box-shadow:inset 2px 0 var(--acc)}
 .mon .raw-block{margin-top:12px}
 .mon .raw-block summary{cursor:pointer}
