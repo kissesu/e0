@@ -1,8 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, shell, Menu, nativeTheme } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, shell, Menu, nativeTheme, screen, type Rectangle } from 'electron'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { realpath, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -60,14 +60,38 @@ function releaseWorkspace(w:BrowserWindow) {
     .catch(()=>{ /* 应用退出或服务失联时，由下一次独占启动回收。 */ })
 }
 
+const placement=join(profile,'window.json')
+const minimum={minWidth:720,minHeight:540}
+function workspaceBounds() {
+  const initial={width:1440,height:900}
+  if(windows.size)return initial
+  try{
+    const saved:Rectangle=JSON.parse(readFileSync(placement,'utf8'))
+    if(![saved.x,saved.y,saved.width,saved.height].every(Number.isInteger)||
+      saved.width<minimum.minWidth||saved.height<minimum.minHeight)return initial
+    // 屏幕被移除或可用区域改变时，让窗口回到当前桌面。副屏坐标可以是负数。
+    const area=screen.getDisplayMatching(saved).workArea
+    const width=Math.min(saved.width,area.width),height=Math.min(saved.height,area.height)
+    const x=Math.max(area.x,Math.min(saved.x,area.x+area.width-width))
+    const y=Math.max(area.y,Math.min(saved.y,area.y+area.height-height))
+    return {x,y,width,height}
+  }catch{return initial}
+}
+
+function saveBounds(w:BrowserWindow) {
+  try{writeFileSync(placement,JSON.stringify(w.getNormalBounds()),{mode:0o600})}
+  catch{ /* 窗口位置未保存也能正常退出。 */ }
+}
+
 function workspace(target?:Navigate, background=false) {
   const w=new BrowserWindow({
-    title:'e0',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
+    title:'e0',...workspaceBounds(),...minimum,useContentSize:true,
     backgroundColor:appearance.color,show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},
     webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:!testing,
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
   })
   windows.add(w)
+  w.on('close',()=>{if(!quitting&&windows.size===1)saveBounds(w)})
   w.on('closed',()=>{windows.delete(w);releaseWorkspace(w)})
   w.webContents.on('did-navigate',()=>releaseWorkspace(w))
   w.webContents.on('render-process-gone',()=>releaseWorkspace(w))
@@ -373,6 +397,8 @@ async function run() {
   app.on('second-instance',()=>locate())
 }
 app.on('before-quit',event=>{
+  const current=[...windows].find(w=>w.isFocused())??windows.values().next().value
+  if(current)saveBounds(current)
   quitting=true
   // 先撤销未返回的系统验证，等未登记的密钥引用清理完再退出。
   if(confirming) {

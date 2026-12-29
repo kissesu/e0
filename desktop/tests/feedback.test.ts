@@ -143,6 +143,47 @@ test('工作区首帧、个人外观、观测及研究只读共享，重启恢�
 })
 
 
+test('主窗口关窗重开和退出重启都还原位置，屏幕变化后窗口仍可见',{timeout:75000},async t=>{
+  const {app,page,root,restart}=await desktop(t)
+  await begin(page)
+  const original=await app.evaluate(({BrowserWindow,screen})=>{
+    const w=BrowserWindow.getAllWindows()[0]
+    const area=screen.getPrimaryDisplay().workArea
+    w.setBounds({x:area.x+22,y:area.y+31,width:Math.min(943,area.width-90),height:Math.min(653,area.height-90)})
+    return w.getNormalBounds()
+  })
+  const closed=page.waitForEvent('close')
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close())
+  await closed
+  const opened=app.waitForEvent('window')
+  await app.evaluate(({app})=>app.emit('activate'))
+  const again=await opened
+  await again.locator('.nd.core').waitFor()
+  const main=await app.browserWindow(again)
+  assert.deepEqual(await main.evaluate(w=>w.getBounds()),original)
+  const moved=await main.evaluate(w=>{
+    const {x,y}=w.getBounds()
+    w.setPosition(x+27,y+13)
+    return w.getNormalBounds()
+  })
+  assert.notDeepEqual(moved,original)
+  const cold=await restart()
+  assert.deepEqual(await cold.app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].getBounds()),moved)
+  const close=cold.page.waitForEvent('close')
+  await cold.app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close())
+  await close
+  const {writeFile}=await import('node:fs/promises')
+  await writeFile(root+'/desktop/window.json',JSON.stringify({x:-50000,y:35000,width:9000,height:6000}))
+  const next=cold.app.waitForEvent('window')
+  await cold.app.evaluate(({app})=>app.emit('activate'))
+  await (await next).locator('.nd.core').waitFor()
+  const {area,bounds}=await cold.app.evaluate(({BrowserWindow,screen})=>{
+    const bounds=BrowserWindow.getAllWindows()[0].getBounds()
+    return {bounds,area:screen.getDisplayMatching(bounds).workArea}
+  })
+  assert.deepEqual(bounds,area)
+})
+
 test('后台数据迟到时用最后一次布局先画完整外框，首帧不露空白和居中加载',{timeout:40000},async t=>{
   const {page,restart}=await desktop(t,'workspace.cjs')
   await begin(page)

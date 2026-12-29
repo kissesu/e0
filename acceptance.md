@@ -749,9 +749,22 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 (cd e0d && cargo test --locked --offline --test ensemble --test repair --test board --test capabilities --test environment)
 ```
 
+## 12 月 29 日　切换对话和恢复工作区窗口
+
+- 总对话和目标对话切换时，两侧面板保持可见，画布保留原位和手动缩放。慢读、快速连点和定位失败时，草稿与发送目标仍对应各自的对话。
+- 关闭最后一个工作区或退出应用后，在上一次的屏幕位置按普通窗口大小重开。模拟原位置移出屏幕时，窗口回到可见区域。研究窗口独立。
+- 用空库和历史库在三档尺寸切换对话，平移缩放后再切换，将窗口移到副屏，分别关窗重开、退出重启。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d)
+(cd desktop && npm run check && npm run build)
+(cd desktop && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/feedback.test.ts tests/renderer.test.ts tests/scene.test.ts)
+```
+
 ## 12 月 29 日　手机访问与实时动态（第 20 至 25 条）
 
 - 隔离宿主、Electron、移动视口和虚拟验证器通过配对与撤销、双端确认、提醒分流、回执同步、离线补读和画布边界验收。双窗口用例定位到隐藏群卡后，改为在对话正文核对答复，已重跑通过。
+- 保留已安装版的窗口位置、对话和草稿切换行为。关闭右卡时清除占用宽度，复测连续开合时的画布位置。另在隔离库核对配置、源码目录与内核差异的手机签名及重放拒绝。
 - Tailscale、签名、模型、推送和登录项使用替身。电源断言在本机实际申请和释放。蜂窝网络、面容、系统通知、登录重启和合盖留给本人真机验收。
 
 ```sh

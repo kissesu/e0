@@ -45,7 +45,7 @@ interface Composer {
   notify?: () => void
 }
 const drafts = new Map<string, Composer>()
-function useComposer() {
+function useComposer(switching:boolean) {
   const { view, route:current, refresh, report, talking, talk, goal, open, chat, go, desktop, discuss } = useWorkspace()
   const route=discuss?.destination??current
   const key = JSON.stringify([view.dataset, view.goal_id])
@@ -67,7 +67,7 @@ function useComposer() {
   const [drag, setDrag] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  const sent = useRef(false)
+  const sent = useMemo(() => ({ current: false }), [state])
   const depth = useRef(0)
   function publish() {
     if(transient){state.notify?.();cleanup();return}
@@ -157,7 +157,7 @@ function useComposer() {
     })
   }
   const ready = !ended && (draft.text.trim().length > 0 || draft.media.length > 0)
-  const send = () => ready && run(async () => {
+  const send = () => !switching && ready && run(async () => {
     const outgoing = state.draft
     const edits: EditDraft[] = []
     state.afterSend = edits
@@ -171,7 +171,7 @@ function useComposer() {
     sent.current = true
     if(!edits.length)discuss?.finish()
     refresh().catch(report)
-    requestAnimationFrame(() => input.current?.focus())
+    requestAnimationFrame(() => { if (state.notify) input.current?.focus() })
   })
   const references=referencesOf(draft)
   function mergeDiscussion(){
@@ -207,10 +207,10 @@ function useComposer() {
   const clear=()=>change({reply_to:undefined,task_id:undefined,intent:undefined})
   const targets=linkTargets(view)
   useEffect(()=>{
-    if(talking&&!document.querySelector('dialog[open]'))input.current?.focus()
-  },[talking,view.goal_id])
+    if(talking&&!switching&&!document.querySelector('dialog[open]'))input.current?.focus()
+  },[talking,state,switching])
   const field=<>
-    <div id="tray">
+    <div id="tray" inert={switching}>
       {(draft.reply_to||draft.task_id)&&<div className="att reply" title={draft.task_id||draft.reply_to}><span className="th2"><Icon name="back"/></span>
         <span className="t"><b>{draft.intent==='team_error'?'纠正':'回复'}{response&&response.author==='core'?'核心群':'原消息'}</b>
           <small>{response&&plainLine(response.text)||'关联消息'}</small></span>
@@ -232,7 +232,7 @@ function useComposer() {
       </>}
     </div>
     <div id="drop"><div>松开即可附加<small>每条消息最多 6 件，合计 32 MiB 以内</small></div></div>
-    <div className="bar2">
+    <div className="bar2" inert={switching}>
       <button className="tile solid" id="talkTile" disabled={transient&&busy} style={vars({'--c':color.blue})} aria-label={toggle}
         onClick={()=>talk(!talking)}><Icon name="chat" size={17}/></button>
       <button className="clip" id="clip" aria-label="附加文件、图片或录屏" title="附件" disabled={busy||closed}
@@ -262,7 +262,7 @@ function useComposer() {
         else go('personal')
       }}><i/><span>待决定 {count}</span></button>}
       <button id="up" aria-label="发送" data-tip={ready?'发送（回车）':'发送'} className={'up'+(ready?' send':'')}
-        disabled={!ready||busy||closed} onClick={()=>{talk(true);send()}}><Icon name="send" size={23} weight={2.2}/></button>
+        disabled={switching||!ready||busy||closed} onClick={()=>{talk(true);send()}}><Icon name="send" size={23} weight={2.2}/></button>
     </div>
     <input ref={fileInput} aria-label="选择媒体" hidden type="file" multiple accept={accept}
       onChange={e=>{if(e.target.files?.length){talk(true);upload(e.target.files)} e.target.value=''}}/>
@@ -477,9 +477,35 @@ function TurnState({ turn, short = false }: { turn: Turn; short?: boolean }) {
   return <span className={'turn-state ' + turn.state}>{stateText(turn, short, now)}</span>
 }
 
-export function Chat() {
+export function Chat({switching=false}:{switching?:boolean}) {
+  const { view, goal, talking, talk, discuss } = useWorkspace()
+  const composer = useComposer(switching)
+  const { field, busy, upload, depth, setDrag, drag, tray } = composer
+  return <section id="talk" aria-label="与核心群的对话" aria-busy={busy||switching} className={'surface'+(talking?' open':'')+(tray?' tray':'')+(drag?' drag':'')}
+    onDragEnter={e => {
+      if (switching || isPast(goal) || !e.dataTransfer.types.includes('Files')) return
+      e.preventDefault()
+      depth.current++
+      setDrag(true)
+    }} onDragLeave={() => {
+      depth.current = Math.max(0, depth.current - 1)
+      if (!depth.current) setDrag(false)
+    }} onDragOver={e => e.preventDefault()} onDrop={e => {
+      e.preventDefault()
+      depth.current = 0
+      setDrag(false)
+      if (!switching) { talk(true);upload(e.dataTransfer.files) }
+    }}>
+      {talking && <TalkResize/>}
+      <Conversation key={view.goal_id+(discuss?'#discussion':'')} composer={composer} switching={switching}/>
+      {field}
+    </section>
+}
+
+// 切换时只重置本次对话的折叠与滚动状态，保留外框、调整手柄和输入区。
+function Conversation({composer,switching}:{composer:ReturnType<typeof useComposer>;switching:boolean}) {
   const { view, go, streams, search, goal, talking, talk, chat, discuss } = useWorkspace()
-  const { field, keep,busy, sent, upload, depth, setDrag, drag, tray, setPicker, reply } = useComposer()
+  const { keep, busy, sent, setPicker, reply } = composer
   const { turns, lead, recent, tasks, sources, decisions } = useMemo(() => foldTurns(view), [view])
   const list = useTurnList(turns, recent, sent)
   const live = new Map(currentTasks(view).filter(t => streams.has(t.id)).map(t => [t.id, t]))
@@ -543,44 +569,28 @@ export function Chat() {
   const pages=view.goals.filter(g=>g.id===view.goal_id||!isPast(g))
   const threads=pages.slice(0,3)
   if(goal&&!threads.includes(goal))threads.splice(-1,1,goal)
-  return <section id="talk" aria-label="与核心群的对话" aria-busy={busy} className={'surface'+(talking?' open':'')+(tray?' tray':'')+(drag?' drag':'')}
-    onDragEnter={e => {
-      if (isPast(goal) || !e.dataTransfer.types.includes('Files')) return
-      e.preventDefault()
-      depth.current++
-      setDrag(true)
-    }} onDragLeave={() => {
-      depth.current = Math.max(0, depth.current - 1)
-      if (!depth.current) setDrag(false)
-    }} onDragOver={e => e.preventDefault()} onDrop={e => {
-      e.preventDefault()
-      depth.current = 0
-      setDrag(false)
-      talk(true);upload(e.dataTransfer.files)
-    }}>
-      {talking && <TalkResize/>}
-      <div className="th" inert={!talking}>
-        {discuss?<><div id="threads"><b className="ellipsis">和核心群讨论 · {goal?plainLine(goal.name)||'目标':'总对话'}</b></div>
-          <button className="continue-discussion" disabled={busy} onClick={keep}>在工作区继续</button></>:
-        <div id="threads">{[{id:'',name:'总对话'},...threads.map(g=>({id:g.id,name:plainLine(g.name)||'目标'}))].map(t=>
-          <button key={t.id} title={t.name} data-goal={t.id} aria-current={view.goal_id===t.id?'page':undefined} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
-          {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
-        </div>}
-        {!!recent.size && <div className="turn-actions">
-          <button onClick={() => list.all(true)}>全部展开</button>
-          <button onClick={() => list.all(false)}>全部折叠</button>
-        </div>}
-        <button className="fold" data-tip="引用对象" disabled={isPast(goal)} aria-label="引用对象" onClick={()=>setPicker(true)}><Icon name="link"/></button>
-        <button className="fold" title="搜索对话" aria-label="搜索对话" onClick={search}><Icon name="search"/></button>
-        <button className="fold" id="fold" aria-label="收起对话" disabled={!!discuss&&busy} onClick={()=>talk(false)}><Icon name="down"/></button>
-      </div>
-      <div id="msgs" ref={list.list} aria-label="对话记录" inert={!talking} aria-hidden={!talking}
-        onScroll={list.onScroll}>
-        {lead.map(m => entry(m))}
-        {turns.map(renderTurn)}
-        {[...live.values()].map(inProgress)}
-        {!turns.length && !lead.length && !live.size && <Empty>暂无消息</Empty>}
-      </div>
-      {field}
-    </section>
+  return <>
+    <div className="th" inert={!talking}>
+      {discuss?<><div id="threads"><b className="ellipsis">和核心群讨论 · {goal?plainLine(goal.name)||'目标':'总对话'}</b></div>
+        <button className="continue-discussion" disabled={busy} onClick={keep}>在工作区继续</button></>:
+      <div id="threads">{[{id:'',name:'总对话'},...threads.map(g=>({id:g.id,name:plainLine(g.name)||'目标'}))].map(t=>
+        <button key={t.id} title={t.name} data-goal={t.id} aria-current={view.goal_id===t.id?'page':undefined} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
+        {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
+      </div>}
+      {!!recent.size && <div className="turn-actions">
+        <button onClick={() => list.all(true)}>全部展开</button>
+        <button onClick={() => list.all(false)}>全部折叠</button>
+      </div>}
+      <button className="fold" data-tip="引用对象" disabled={switching||isPast(goal)} aria-label="引用对象" onClick={()=>setPicker(true)}><Icon name="link"/></button>
+      <button className="fold" title="搜索对话" aria-label="搜索对话" onClick={search}><Icon name="search"/></button>
+      <button className="fold" id="fold" aria-label="收起对话" disabled={!!discuss&&busy} onClick={()=>talk(false)}><Icon name="down"/></button>
+    </div>
+    <div id="msgs" ref={list.list} aria-label="对话记录" inert={!talking||switching} aria-hidden={!talking}
+      onScroll={list.onScroll}>
+      {lead.map(m => entry(m))}
+      {turns.map(renderTurn)}
+      {[...live.values()].map(inProgress)}
+      {!turns.length && !lead.length && !live.size && <Empty>暂无消息</Empty>}
+    </div>
+  </>
 }

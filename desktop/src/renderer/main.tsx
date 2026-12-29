@@ -40,6 +40,7 @@ import '../live/live.css'
 
 type Layer={type:Overlay;item?:string;resumeStart?:boolean}
 type Place=Route&{scroll?:number;zoom?:string}
+const goalCards=new Set<Page>(['goal','goalGroups','exchange','grant','task','artifacts','group'])
 function titleOf(view:View,r:Route,who:string) {
   if(r.section)return sectionTitles[r.section]
   const labels:Record<Page,string>={
@@ -100,6 +101,8 @@ function combine(previous: Message[], latest: Message[]) {
 
 function App() {
   const [route,setRoute]=useState<Place>({page:'canvas',goal_id:''})
+  const [pending,setPending]=useState<Place>()
+  const requested=pending??route
   const [history,stack]=useState<Place[]>([])
   const [reverse,setReverse]=useState(false)
   const [view,setView]=useState<View>()
@@ -206,7 +209,13 @@ function App() {
     if(mode==='pop'){if(zoomRef.current)setZoom((to as Place).zoom||zoomRef.current)}
     else if(zoomRef.current&&to.goal_id&&to.goal_id!==zoomRef.current)setZoom(to.goal_id)
     const next={...to,lists:to.lists??new Map()}
-    setReverse(mode==='pop');active.current=next;setRoute(next)
+    if(mode!=='thread'||goalCards.has(current.page))setReverse(mode==='pop')
+    active.current=next
+    // 跨目标时保留上一个完整工作区，等对话和卡片的数据到齐再一起切换。
+    if(last.current?.goal_id===next.goal_id){
+      setPending(undefined)
+      setRoute(next)
+    }else setPending(next)
     popup(undefined);setProblem('')
   },[])
   const openedDuringTransfer=useRef(false)
@@ -219,14 +228,15 @@ function App() {
   const openThread=useCallback((to:Navigate)=>{
     const from=active.current
     const change=to.goal_id!==from.goal_id
-    const page=change&&['goal','goalGroups','exchange','grant','task','artifacts','group'].includes(from.page)?(to.goal_id?'goal':'canvas'):from.page
-    const preserve=page===from.page&&(!change||page==='members')
+    const page=change&&goalCards.has(from.page)?(to.goal_id?'goal':'canvas'):from.page
+    const preserve=page===from.page&&(!change||!goalCards.has(page))
     navigate({page,item:page===from.page?from.item:undefined,section:preserve?from.section:undefined,lists:preserve?from.lists:undefined,...to},'thread')
     talk(true)
     if(change)setZoom(z=>z&&to.goal_id||undefined)
   },[navigate])
   // 抽屉自己发起讨论时刚写入目标和引用，不能再执行离开讨论的逻辑。
   const drawer=useDrawer(openThread,talk,report)
+  const finishDiscussion=drawer.discuss?.finish
   const canSwitch=(id:string)=>id===active.current.goal_id||!drawer.discuss||drawer.leave()
   const chat:State['chat']=to=>{if(canSwitch(to.goal_id))openThread(to)}
   const go:State['go']=(page,goal_id=active.current.goal_id,item,section)=>{
@@ -264,14 +274,17 @@ function App() {
   const read = useCallback(async (before?: number) => {
     const to = active.current
     const goal_id = to.goal_id
+    const switching = last.current?.goal_id !== goal_id
+    if (switching && before != null) return
+    const outdated = () => active.current.goal_id !== goal_id || (switching && active.current !== to)
     let snapshot = await window.e0.read({ goal_id, before })
-    if (active.current.goal_id !== goal_id) return
+    if (outdated()) return
     const old = last.current
     const cached = old?.goal_id === goal_id && old.dataset === snapshot.dataset &&
       old.messages.some(m => m.id === to.message_id)
     if (!before && to.message_id && !cached && !snapshot.messages.some(m => m.id === to.message_id)) {
       const page = await window.e0.read({ goal_id, message_id: to.message_id })
-      if (active.current.goal_id !== goal_id) return
+      if (outdated()) return
       if (page.dataset === snapshot.dataset) {
         snapshot = { ...page, messages: combine(snapshot.messages, page.messages) }
       }
@@ -288,6 +301,10 @@ function App() {
       }
     }
     last.current = snapshot
+    if (switching) {
+      setRoute(to)
+      setPending(undefined)
+    }
     setView(snapshot)
     const live = new Map(snapshot.tasks.filter(t=>actions.has(t.status)).map(t=>[t.id,t.rev]))
     setStreams(map=>{
@@ -297,11 +314,19 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (last.current?.goal_id !== route.goal_id ||
-        (route.message_id && !last.current?.messages.some(m => m.id === route.message_id))) {
-      read().catch(report)
+    if (last.current?.goal_id !== requested.goal_id ||
+        (requested.message_id && !last.current?.messages.some(m => m.id === requested.message_id))) {
+      read().catch(err => {
+        if (active.current !== requested) return
+        if (last.current?.goal_id !== requested.goal_id) {
+          active.current = route
+          setPending(undefined)
+          finishDiscussion?.()
+        }
+        report(err)
+      })
     }
-  }, [route, read, report])
+  }, [requested, route, read, report, finishDiscussion])
 
   useEffect(() => {
     let timer: number | undefined
@@ -364,7 +389,8 @@ function App() {
       .then(()=>read()).then(()=>setProblem('')).catch(report)}/>
   const context:State={
     profile,desktop,system,accounts,connect,signingIn,login,talking,zoom,zoomed,toast,open,back,pick,
-    discuss:drawer.discuss,talk:opened=>!opened&&drawer.discuss?drawer.discuss.finish():talk(opened),
+    discuss:drawer.discuss?.destination.goal_id===view.goal_id?drawer.discuss:undefined,
+    talk:opened=>!opened&&drawer.discuss?drawer.discuss.finish():talk(opened),
     view,goal:view.goals.find(p=>p.id===route.goal_id),route,go,chat,report,streams,refresh:read,
     search:()=>open('conversation'),loadEarlier:read,
     control:async action=>{
@@ -380,7 +406,7 @@ function App() {
     <div className="app">
       <WorkspaceBar zoomed={zoomed} usage={type==="usage"?item??"":undefined}/>
       <WorkspaceScene zoomed={zoomed}/>
-      {view.goal_id===route.goal_id&&<>{route.page!=='canvas'&&<Card identity={[route.page,route.goal_id,route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
+      {route.page!=='canvas'&&<Card identity={[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
         reverse={reverse} scroll={route.scroll} back={back}>
         {route.page==='now'&&<Now/>}
         {route.page==='personal'&&<Personal/>}
@@ -403,7 +429,7 @@ function App() {
         {route.page==='follows'&&<Follows/>}
         {route.page==='changes'&&<Changes type="all"/>}
       </Card>}
-      <Chat key={view.goal_id+(drawer.discuss?'#discussion':'')}/></>}
+      <Chat switching={!!pending}/>
       <Drawer shown={drawer.shown} hide={drawer.hide} preview={drawer.preview} report={report}/>
       {type==='establish'&&<Establish close={close}/> }
       {(type==='newGoal'||layer?.resumeStart)&&<Start close={close}/>}
