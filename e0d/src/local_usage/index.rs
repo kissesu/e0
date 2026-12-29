@@ -275,8 +275,8 @@ pub(crate) fn read(root: &Path, from: i64, at: i64, prior: Option<(i64, i64)>) -
         .collect::<rusqlite::Result<_>>()?;
     let older = tx
         .prepare(
-            "SELECT 0,provider,model,sum(requests),sum(input),sum(cached),sum(output)
-        FROM hours WHERE hour<? GROUP BY provider,model",
+            "SELECT min(hour),provider,model,sum(requests),sum(input),sum(cached),sum(output)
+        FROM hours WHERE hour<? GROUP BY provider,model,CASE WHEN model='codex-auto-review' THEN hour/86400000 END",
         )?
         .query_map([from], summary)?
         .collect::<rusqlite::Result<_>>()?;
@@ -295,9 +295,9 @@ pub(crate) fn read(root: &Path, from: i64, at: i64, prior: Option<(i64, i64)>) -
             .max(start);
         yesterday = tx
             .prepare(
-                "SELECT 0,provider,model,sum(requests),sum(input),sum(cached),sum(output)
-            FROM hours WHERE hour>=?1 AND hour<?2 GROUP BY provider,model
-            UNION ALL SELECT 0,provider,model,count(*),sum(input),sum(cached),sum(output)
+                "SELECT min(hour),provider,model,sum(requests),sum(input),sum(cached),sum(output)
+            FROM hours WHERE hour>=?1 AND hour<?2 GROUP BY provider,model,CASE WHEN model='codex-auto-review' THEN hour/86400000 END
+            UNION ALL SELECT min(at),provider,model,count(*),sum(input),sum(cached),sum(output)
             FROM samples WHERE at BETWEEN ?2 AND ?3 GROUP BY provider,model",
             )?
             .query_map(params![start, last, end], summary)?

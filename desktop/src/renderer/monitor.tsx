@@ -45,10 +45,12 @@ export function Monitor() {
   },[period.label,period.to,disconnected])
   const go=(next:Location,restore?:Partial<Location>)=>{
     const frame={far:location.far,zoom:location.zoom,...next}
+    if(frame.directory)frame.zoom=undefined
     if(frame.zoom&&frame.goal_id&&frame.zoom!==frame.goal_id)frame.zoom=undefined
     if(frame.far)frame.zoom=undefined
     const scroll=document.querySelector('#card .in')?.scrollTop
-    if(JSON.stringify({...location,scroll:undefined})!==JSON.stringify(frame))history(list=>[...list,{...location,scroll,...restore}])
+    const switching=frame.directory&&frame.directory===location.directory&&frame.page===location.page
+    if(!switching&&JSON.stringify({...location,scroll:undefined})!==JSON.stringify(frame))history(list=>[...list,{...location,scroll,...restore}])
     setLocation(frame);direction(false);open(undefined);setError('')
   }
   const back=()=>{
@@ -61,7 +63,7 @@ export function Monitor() {
     let live = true
     let retry: number | undefined
     let unsubscribe: (() => void) | undefined
-    // 从工作区直接打开的页面也能返回协作网络。
+    // 从工作区直接打开的页面也能返回群与成员。
     const enter=(next:Location)=>{pick(next);if(next.page!=='network')history([{page:'network'}])}
     const navigate = (to: MonitorNavigate) => {
       if(to.page)enter({...to,page:to.page,panel:to.page==='board'&&!!to.goal_id})

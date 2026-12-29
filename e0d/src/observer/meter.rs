@@ -32,6 +32,7 @@ fn charge(row: &local_usage::Summary) -> weekly::Charge {
         &row.model,
         &json!({"delta":{"totalTokens":c.tokens(),
         "inputTokens":input,"cachedInputTokens":c.cached,"outputTokens":c.output}}),
+        row.hour,
     )
 }
 
@@ -121,7 +122,7 @@ pub(crate) fn meter(
         let usage = &data["usage"];
         let selected = row.get_ref(4)?.as_str()?;
         let model = models.model_id(row.get_ref(2)?.as_str()?, &provider, selected, usage)?;
-        let charge = weekly::Charge::new(&provider, model, usage);
+        let charge = weekly::Charge::new(&provider, model, usage, time);
         lifetime.add(&charge);
         if time < from {
             continue;
@@ -233,7 +234,9 @@ pub(crate) fn meter(
         }
     }
     let hours:Vec<_>=buckets.into_iter().map(|((time,provider,model,selected,_),b)| {
-        let mut row=json!({"at":time,"provider":provider,"model":model,"selected_model":selected,"rates":weekly::rates(&provider,&model),
+        let price_id=weekly::pricing_model(&provider,&model,time);
+        let mut row=json!({"at":time,"provider":provider,"model":model,"selected_model":selected,"rates":weekly::rates(&provider,price_id),
+            "priced_as":(price_id!=model).then_some(price_id),
             "requests":b.requests,"tokens":(!b.missing_tokens).then_some(b.tokens),
             "cached":(!b.missing_cache).then_some(b.cached),"input":(!b.missing_input).then_some(b.input),"output":(!b.missing_output).then_some(b.output)});
         b.cost.attach(&mut row);
@@ -277,7 +280,7 @@ pub(super) fn resources(db: &Connection, input: &Value) -> Result<Value> {
     let mut buckets = BTreeMap::<String, Bucket>::new();
     let mut q = db.prepare(&format!(
         "{roots}
-        SELECT r.root,a.provider,a.model,e.data,a.id FROM roots r JOIN host.attempts a ON a.task_id=r.id
+        SELECT r.root,a.provider,a.model,e.data,a.id,coalesce(u.at,a.created_at) FROM roots r JOIN host.attempts a ON a.task_id=r.id
         LEFT JOIN timeline u ON u.attempt_id=a.id AND u.kind='usage' AND u.at BETWEEN ?1 AND ?2
         LEFT JOIN host.events e ON e.seq=u.seq AND e.id=u.id
         WHERE a.created_at<=?2 AND coalesce(a.ended_at,?2)>=?1"
@@ -304,7 +307,7 @@ pub(super) fn resources(db: &Connection, input: &Value) -> Result<Value> {
         )?;
         bucket
             .cost
-            .add(&weekly::Charge::new(provider, model, usage));
+            .add(&weekly::Charge::new(provider, model, usage, row.get(5)?));
     }
     for t in &mut tasks {
         if let Some(b) = buckets.get(field(t, "id")) {

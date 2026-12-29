@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Catalogue, ModelChoice, Provider } from '../api'
 import { accountSummary, Feedback, useSubmit, useWorkspace } from './common'
-import { Icon } from './icons'
-import { Sheet, SheetBrand } from './kit'
+import { Icon, Logo } from './icons'
+import { Sheet } from './kit'
 import { ClientMark } from './marks'
 import { effortLabel } from './canvas'
 
@@ -23,12 +23,14 @@ function defaults(source: Catalogue, rev: number): ModelChoice | undefined {
 }
 
 export function ModelSettings({ start, close }: { start?:string; close: () => void }) {
-  const {view}=useWorkspace()
+  const {view,refresh,report,accounts,connect}=useWorkspace()
+  const [query,filter]=useState('')
+  const [highlight,point]=useState<string>()
+  const list=useRef<HTMLDivElement>(null)
+  const previous=useRef(new Map<string,string>())
   const [initial]=useState(view.model)
-  const { refresh, report } = useWorkspace()
   const [provider, setProvider] = useState<Provider>(start==='codex'||start==='claude'?start:initial.provider)
   const [choices, setChoices] = useState<Partial<Record<Provider, ModelChoice>>>({ [initial.provider]: initial })
-  const {accounts,connect}=useWorkspace()
   const { busy, run, error, setError } = useSubmit()
   useEffect(()=>connect(false,provider),[connect,provider])
   const source=accounts[provider]
@@ -58,55 +60,123 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
   })
   const available = Object.keys(providers) as Provider[]
   const last=view.collaboration?.runs.find(run=>run.provider===provider&&source?.account_tag&&run.account_tag===source.account_tag&&run.model)
-  const invalid=(id:string)=><button className="opt bad on" data-model={!model?id:undefined}
-    data-effort={model?id:undefined} disabled style={{opacity:1}}>
-    <span className="ck"><Icon name="warn" size={11}/></span>
-    <span className="t"><b className="mono">{id||'自动选型'}</b>
-      <small>{mismatch}。原设置保留，选一个新的再保存。</small></span></button>
-  const level=(id?:string)=>id?effortLabel(id)+(effortLabel(id)!==id?'（'+id+'）':''):'默认'
+  const invalid=(id:string)=><div className="model-lost on" data-model={!model?id:undefined}
+    data-effort={model?id:undefined} role="status">
+    <Icon name="warn" size={14}/><b>{id||'自动选型'}</b><span>{mismatch}</span></div>
+  const term=query.trim().toLowerCase()
+  const rows=source?.models.filter(m=>[m.id||'自动选型',m.name].some(s=>s.toLowerCase().includes(term)))??[]
+  const active=rows.find(m=>m.id===highlight)??rows.find(m=>m===model)??rows[0]
+  const keys=(event:KeyboardEvent)=>{
+    if(event.nativeEvent.isComposing||busy)return
+    if(event.key==='Escape'&&query){
+      event.preventDefault()
+      filter('')
+      point(undefined)
+      return
+    }
+    if(!active||issue)return
+    if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+      event.preventDefault()
+      const i=(rows.indexOf(active)+(event.key==='ArrowDown'?1:-1)+rows.length)%rows.length
+      point(rows[i].id)
+      if(!(event.target instanceof HTMLInputElement))
+        list.current?.querySelectorAll<HTMLButtonElement>('[data-model]')[i]?.focus()
+    }else if(event.key==='Enter'&&event.target instanceof HTMLInputElement){
+      event.preventDefault()
+      setModel(active.id)
+      filter('')
+      point(active.id)
+    }
+  }
+  useLayoutEffect(()=>{
+    list.current?.querySelector('[data-point]')?.scrollIntoView({block:'nearest'})
+  },[active?.id,term,provider])
+  const levels=model?.efforts.filter(e=>e.id!=='persistent')??[]
+  const persistent=model?.efforts.find(e=>e.id==='persistent')
+  const working=effort?.id==='persistent'
+  const scope=provider+'/'+choice?.model
+  const held=working?levels.find(e=>e.id===previous.current.get(scope))??levels.find(e=>e.id===model?.default_effort)??levels[0]:effort
+  const index=levels.findIndex(e=>e===held)
+  const change=(id:string)=>{
+    if(!choice)return
+    if(id==='persistent'&&held)previous.current.set(scope,held.id)
+    setChoice({...choice,effort:id})
+  }
+  const label=(e:typeof levels[number])=>e.label||effortLabel(e.id)
+  const locked=busy||!!issue
+  const level=(id?:string)=>id?effortLabel(id):'默认'
   return <Sheet title="客户端、模型与思考深度" size="mid" close={close} lock={busy}>
-    <SheetBrand extra="核心群"/>
-    <h1>客户端、模型与思考深度</h1>
-    <p className="lead">核心群的成员共用这一组设置，从下一项工作开始生效，已经开始的工作不受影响。每一档都能使用客户端自带的工具、MCP 和子代理。</p>
-    {initial.rev!==view.model.rev&&<div className="cons soft" role="status"><Icon name="warn"/><span>
-      另一处已经修改模型配置，当前为 {providers[view.model.provider]} · {view.model.model||'自动选型'} · {view.model.effort||'原生默认'}。这里的选择已保留。</span></div>}
-    <div className="ogrp"><h4>客户端{source?.account&&<small>{accountSummary(source)}</small>}</h4>
-      <div className="seg l">{available.map(id=><button key={id} className={'client '+(provider===id?'on':'')} aria-pressed={provider===id}
-        disabled={busy} onClick={()=>{setError('');setProvider(id)}}><ClientMark id={id} size={14}/>{providers[id]}</button>)}</div></div>
-    <div className="ogrp" role="radiogroup" aria-label="模型"><h4>模型 <small role="status">{source
-      ?'已读取 '+source.models.filter(m=>m.id).length+' 个模型':issue||'核对中'}</small>
-      <button className="lk" aria-label="重新读取模型列表" title="重新读取模型列表" disabled={busy} onClick={()=>{setError('');connect(true,provider)}}>
-        <Icon name="refresh" size={13}/></button></h4>
-      {source&&choice&&!model&&mismatch&&invalid(choice.model)}
-      {source?.models.map(m=><button key={m.id} className={'opt'+(model===m?' on':'')} role="radio" aria-checked={model===m}
-        data-model={m.id} onClick={()=>setModel(m.id)} disabled={busy||!!issue}>
-        <span className="ck rd"/>
-        <span className="t"><b className="mono">{m.id||'自动选型'}</b>
-          <small>{m.id?m.name:'由客户端按任务挑选模型'}{m.default?' · 默认模型':''}</small></span>
-        <span className="caps">{m.inputs?.map(c=><span key={c} className="chip">{c==='text'?'文字':c==='image'?'图像':c}</span>)}</span>
-      </button>)}</div>
-    {[false,true].map(mode=>{
-      const levels=model?.efforts.filter(e=>(e.id==='persistent')===mode)
-      if(!model||!choice||mode&&!levels?.length)return null
-      return <div className="ogrp" key={String(mode)} role="radiogroup" aria-label={mode?'工作方式':'思考深度'}>
-        <h4>{mode?'工作方式':'思考深度'} <small>{mode?'与思考深度分开':'只列出这个模型支持的选项'}</small></h4>
-        {!mode&&!effort&&mismatch&&invalid(choice.effort)}
-        {levels?.map(e=><button key={e.id} className={'opt'+(effort===e?' on':'')} role="radio" aria-checked={effort===e}
-          data-effort={e.id} disabled={busy||!!issue} onClick={()=>setChoice({...choice,effort:e.id})}>
-          <span className="ck rd"/>
-          <span className="t"><b>{e.label||'原生选项'} <span className="idf">{e.id}</span></b><small>{e.description}</small></span>
-        </button>)}
+    <div className="model-picker">
+      <header><Logo size={24}/><h1>模型与思考深度</h1><small>核心群 · 下次工作生效</small></header>
+      {initial.rev!==view.model.rev&&<div className="cons soft" role="status"><Icon name="warn"/><span>
+        另一处已切换到 {providers[view.model.provider]} · {view.model.model||'自动选型'} · {view.model.effort||'原生默认'}</span></div>}
+      <div className="model-account">
+        <div className="seg l" aria-label="客户端">{available.map(id=><button key={id} className={'client '+(provider===id?'on':'')} aria-pressed={provider===id}
+          disabled={busy} onClick={()=>{if(id!==provider){setError('');setProvider(id);filter('');point(undefined)}}}>
+          <ClientMark id={id} size={15}/>{providers[id]}</button>)}</div>
+        <small role="status">{accountSummary(source)}</small>
       </div>
-    })}
-    <div className="rq">
-      <span>已保存的设置</span><b>{initial.provider===provider?[providers[provider],initial.model||'自动选型',level(initial.effort)].join(' · '):'还没有为 '+providers[provider]+' 保存设置'}</b>
-      <span>最近一次实际运行</span><b>{last?[providers[provider],last.model,last.effort?level(last.effort):'思考深度未上报'].join(' · '):'还没有运行记录'}</b>
+      <div className="model-find">
+        <Icon name="search" size={17}/>
+        <input data-focus type="text" placeholder="搜索模型" aria-label="搜索模型" value={query} onKeyDown={keys}
+          aria-controls="model-rows" aria-activedescendant={active?'model-'+rows.indexOf(active):undefined}
+          onChange={e=>{filter(e.target.value);point(undefined)}} disabled={busy}/>
+        {query&&<button aria-label="清除搜索" onClick={()=>{filter('');point(undefined)}}><Icon name="x" size={14}/></button>}
+        <button aria-label="重新读取模型列表" data-tip="重新读取模型列表" disabled={busy||source?.checking}
+          onClick={()=>{setError('');connect(true,provider)}}><Icon name="refresh" size={16}/></button>
+      </div>
+      {source&&choice&&!model&&mismatch&&invalid(choice.model)}
+      <div id="model-rows" role="radiogroup" aria-label="模型" ref={list} onKeyDown={keys}>
+        {rows.map((m,i)=><button key={m.id} id={'model-'+i} role="radio" aria-checked={model===m} className={model===m?'on':''}
+          data-point={active===m||undefined} tabIndex={active===m?0:-1} data-model={m.id}
+          onClick={()=>{setModel(m.id);point(m.id);filter('')}} disabled={locked} onFocus={()=>point(m.id)}
+          data-tip={m.inputs?.map(c=>c==='text'?'文字':c==='image'?'图像':c).join(' · ')}>
+          <ClientMark id={provider} size={15}/><b>{m.id||'自动选型'}</b>
+          <small>{[m.id?m.name!==m.id&&m.name:'由客户端选择',m.default&&'默认'].filter(Boolean).join(' · ')}</small>
+          {model===m&&<Icon name="check" size={17} weight={2.5}/>}
+        </button>)}
+        {source&&term&&!rows.length&&!issue&&<p>没有匹配的模型</p>}
+      </div>
+      {model&&choice&&<div className="effort-picker">
+        {!effort&&mismatch&&invalid(choice.effort)}
+        {levels.length>0&&<div className="effort-head">思考深度
+          {levels.length===1?<button data-effort={levels[0].id} className={index===0?'on':''} disabled={locked||working}
+            onClick={()=>change(levels[0].id)}><b>{label(levels[0])}</b></button>
+            :<b>{held?label(held):'请选择'}</b>}</div>}
+        {levels.length>1&&<div className="effort-rail" data-unset={index<0||undefined}>
+          <div className="effort-track">
+            <i style={{width:100*Math.max(0,index)/(levels.length-1)+'%'}}/>
+            {levels.map(e=><span key={e.id}/>)}
+            <input type="range" min={0} max={levels.length-1} step={1} value={Math.max(0,index)}
+              aria-label="思考深度" aria-valuetext={held?label(held):'请选择'} disabled={locked}
+              onChange={e=>change(levels[e.target.valueAsNumber].id)}
+              onKeyDown={e=>{
+                if((index<0||working)&&['Home','End'].includes(e.key)){
+                  e.preventDefault()
+                  change(levels[e.key==='Home'?0:levels.length-1].id)
+                }
+              }}
+              onClick={e=>{if(index<0||working)change(levels[e.currentTarget.valueAsNumber].id)}}/>
+          </div>
+          <div className="effort-stops">
+            {levels.map(e=><button key={e.id} data-effort={e.id} data-tip={e.description} aria-pressed={effort===e}
+              className={effort===e?'on':''} disabled={locked} onClick={()=>change(e.id)}><b>{label(e)}</b></button>)}
+          </div>
+        </div>}
+        {persistent&&<button className={'effort-mode'+(working?' on':'')} role="switch" aria-checked={working}
+          data-effort={persistent.id} disabled={locked||working&&!held} onClick={()=>change(working&&held?held.id:persistent.id)}>
+          <b>{label(persistent)}</b><i/></button>}
+        {effort?.description&&<small className="effort-note">{effort.description}</small>}
+      </div>}
+      <div className="rq"><span>已保存</span><b>{[providers[initial.provider],initial.model||'自动选型',level(initial.effort)].join(' · ')}</b>
+        {last&&<><span>最近运行</span><b>{[providers[provider],last.model,last.effort&&level(last.effort)].filter(Boolean).join(' · ')}</b></>}
+      </div>
+      <Feedback error={issue||error}/>
     </div>
-    <Feedback error={issue||error}/>
     <div className="sact">
       {preset&&preset.effort&&!issue&&<button className="lk" style={{marginRight:'auto'}} disabled={busy}
-        onClick={()=>setChoice(preset)}>恢复默认</button>}
+        onClick={()=>{setChoice(preset);point(preset.model);filter('')}}>恢复默认</button>}
       <button className="secondary" disabled={busy} onClick={close}>取消</button>
-      <button className="primary" disabled={busy||!model||!effort||!!issue} onClick={save}>保存</button></div>
+      <button className="primary" disabled={locked||!model||!effort} onClick={save}>保存</button></div>
   </Sheet>
 }

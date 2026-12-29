@@ -283,7 +283,7 @@ async function measure(size){
     const main=await app.firstWindow()
     await main.setViewportSize({width:1440,height:900})
     await begin(main)
-    const entry=main.getByRole('button',{name:'在观测区打开协作网络',exact:true})
+    const entry=main.getByRole('button',{name:'打开团队',exact:true})
     await entry.waitFor({state:'visible',timeout:12000}).catch(async error=>{
       throw Error('工作区未就绪 '+(await main.locator('body').innerText()).slice(0,180),{cause:error})
     })
@@ -307,7 +307,9 @@ async function measure(size){
     assert(viewport.height>0&&viewport.height<900)
     const cdp=await page.context().newCDPSession(page)
     await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:1,mobile:false})
-    await page.locator('#brand button').filter({hasText:'全部历史'}).click()
+    // 缩小关系图进入 WebGL 聚合视图。目标历史现在直接展示可检索的目标清单。
+    await page.locator('#stage .nd.core').waitFor()
+    await page.locator('#stage').dispatchEvent('wheel',{deltaY:2000,metaKey:true,clientX:372,clientY:305})
     const visible=await ready(page,active)
     const first=elapsed(start)
     assert.deepEqual([visible.窗口宽,visible.窗口高,visible.像素比],[1440,viewport.height,1])

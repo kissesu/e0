@@ -3,7 +3,7 @@ import { Icon } from './icons'
 import { stamp } from './common'
 import type {MonitorResult} from '../monitor-api'
 import { Palette,recentLinks,type Destination } from './palette'
-import { eventTitle,isPast,isReleased,logFor,useObserver,useQuery,type Location } from './observation'
+import { eventTitle,historyOf,isPast,isReleased,logFor,useObserver,useQuery,type Location } from './observation'
 import { color } from './kit'
 import { iconOf,look,roleOf } from './net-parts'
 import { problemName } from './improvement'
@@ -87,8 +87,8 @@ export function ObserveSearch(){
       run:jump(run?{page:'versions',goal_id:'e0-self',build:run.id}:{page:'groups',group_id:'problems',label:'问题收集群'})})
   }
   rows.push(
-    {section:'前往',title:'协作网络',icon:'net',run:()=>pick({page:'network'})},
-    {section:'前往',title:'全部历史',icon:'layers',keywords:'远景 历史 已释放 结束 终止',run:jump({page:'network',far:true})},
+    {section:'前往',title:'群与成员',icon:'net',keywords:'团队',run:()=>pick({page:'network'})},
+    {section:'前往',title:'目标历史',icon:'layers',keywords:'历史 已释放 结束 终止',run:jump(historyOf(network))},
     {section:'前往',title:'群与连线',icon:'users',keywords:'组织 交接 角色',run:jump({page:'groups'})},
     {section:'前往',title:'所有任务',icon:'list',hint:'来龙去脉',run:jump({page:'tasks'})},
     {section:'前往',title:'成果与证据链',icon:'doc',run:jump({page:'output'})},

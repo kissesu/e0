@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import type { Network } from '../monitor-api'
 import { stamp } from './common'
 import { Icon } from './icons'
-import { Card, Command, Head, List, Pop, Row, Tile, useKeys } from './kit'
-import { MeterButton, Usage } from './meter'
+import { Card, Head, List, Pop, Row, Tile, useKeys } from './kit'
+import { Usage } from './meter'
 import { ago,clock,goalName,groupName,isPast,Observer,useObserver,useQuery,
   type Location,type Period } from './observation'
 import { NetworkPage, Overview } from './network'
@@ -17,7 +17,7 @@ import { Weekly } from './weekly'
 import { ObserveSearch } from './observe-search'
 
 const names:Record<Location['page'],string>={
-  network:'协作网络',goal:'目标',groups:'群与连线',board:'消息板',task:'来龙去脉',tasks:'所有任务',member:'成员',
+  network:'群与成员',goal:'目标',groups:'群与连线',board:'消息板',task:'来龙去脉',tasks:'所有任务',member:'成员',
   human:'人类',edge:'群间消息',log:'变更与监控标注',output:'成果与证据链',versions:'版本',abilities:'能力',weekly:'订阅用量',notices:'通知',
 }
 function nameOf(n:Network,l?:Location){
@@ -77,13 +77,13 @@ function StatusBar(){
         <span className="stp"><i className="cur"/>正在重连</span>
         <button className="op" onClick={()=>window.monitor.toCore({goal_id:location.goal_id??''}).catch(report)}>去沟通</button></>:<b>{sync}</b>}
     </div>}
-    <div id="mfoot">
+    <div id="mfoot" className={location.directory?'compact':''}>
       <button id="msync" className={'sync'+(disconnected?' off':head.backlog?' gap':'')} onClick={()=>open('check')}>
         <i/>{sync}{!!gaps.length&&<b> · {gaps.length} 段缺口</b>}</button>
-      {[['空闲','#34517b35'],['活跃 · 数字是条数','#34517baf'],['卡住','#d95652']].map(([label,color])=>
+      {!location.directory&&<>{[['空闲','#34517b35'],['活跃 · 数字是条数','#34517baf'],['卡住','#d95652']].map(([label,color])=>
         <span className="lg" key={label}><svg width="26" height="8" aria-hidden="true">
           <path d="M1 4H25" stroke={color} strokeWidth="1.2"/></svg>{label}</span>)}
-      <span className="lg"><i className="sq2"/>消息板</span>
+      <span className="lg"><i className="sq2"/>消息板</span></>}
     </div>
     {overlay==='check'&&<Pop id="sync-log" title="同步记录" close={()=>open()}>
       <b>{sync}</b>
@@ -121,7 +121,7 @@ function Contents(){
   </Card>
 }
 function Toolbar(){
-  const {location:l,all,pick,go,overlay,open,head,period,report,back,disconnected}=useObserver()
+  const {location:l,all,pick,overlay,open,head,period,report,back,disconnected}=useObserver()
   const [days,range]=useState(1)
   const [revision,refresh]=useState(0)
   useEffect(()=>{
@@ -129,11 +129,9 @@ function Toolbar(){
     window.addEventListener('meter-updated',update)
     return ()=>window.removeEventListener('meter-updated',update)
   },[])
-  const meter=useQuery({kind:'meter'},revision)
-  const active=all.goals.filter(g=>!isPast(g))
-  const total=all.goals.reduce((n,p)=>n+p.group_count+(p.released_count??0),all.groups.filter(g=>!g.goal_id).length)
+  const meter=useQuery(overlay==='resources'||overlay==='usage'||overlay==='weekly'?{kind:'meter'}:undefined,revision)
   const home=()=>pick({page:'network'})
-  const tabs=[['network','协作网络'],['board','消息板'],['abilities','能力'],['versions','版本']] as const
+  const tabs=[['network','群与成员'],['board','消息板'],['abilities','能力'],['versions','版本']] as const
   const current=l.page==='board'||l.page==='abilities'||l.page==='versions'?l.page:'network'
   useEffect(()=>{
     document.title='e0 · 观测区'
@@ -149,23 +147,13 @@ function Toolbar(){
       <nav id="crumb" aria-label="观测区">
         <div role="tablist" id="drawer-tabs" aria-label="观测页面">{tabs.map(([page,title])=>
           <button key={page} role="tab" aria-selected={current===page} onClick={()=>pick({page})}>{title}</button>)}</div>
-        <div className="scope-links">
-      {l.far||l.zoom?<><button className="bk" onClick={home}><Icon name="left" size={14}/>推进中的目标</button>
-        <span className="cur">{l.far?'全部历史':goalName(all,l.zoom)}</span>
-        {l.far&&<span className="cnt">{all.goals.length} 个目标 · {total.toLocaleString('zh-CN')} 个群</span>}</>:
-        <><button onClick={home}><span className="cur">推进中的目标</span><span className="cnt">{active.length}</span></button>
-          <button style={{marginLeft:8}} onClick={()=>go({page:'network',far:true})}><Icon name="layers" size={14}/>
-            &nbsp;全部历史 · {total.toLocaleString('zh-CN')} 个群</button></>}
-        </div>
+        {(l.far||l.zoom)&&<button className="bk" onClick={home}><Icon name="left" size={14}/>
+          {l.zoom?goalName(all,l.zoom):'返回当前团队'}</button>}
       </nav>
     </header>
     <div id="tr">
-      <Command open={()=>open('search')}/>
-      <button className="pill rng" id="mrng" aria-label="时间范围" title={period.to?stamp(period.from!)+' 至 '+stamp(period.to):period.label}
-        disabled={!!disconnected} onClick={()=>open('range')}><Icon name="clock" size={15}/><span>范围 <b>{period.label}</b></span><Icon name="down" size={13}/></button>
-      <MeterButton data={meter} open={()=>open('resources')}/>
-      <button className="pill" aria-label="回到核心群" onClick={()=>window.monitor.toCore({goal_id:l.goal_id??l.zoom??''}).catch(report)}>
-        <Icon name="chat"/><span>回到核心群</span><span className="ext"><Icon name="ext" size={13}/></span></button>
+      <button className="pill rng" id="mrng" aria-label="时间范围" data-tip={period.to?stamp(period.from!)+' 至 '+stamp(period.to):'时间范围'}
+        disabled={!!disconnected} onClick={()=>open('range')}><Icon name="clock" size={15}/><b>{period.label}</b><Icon name="down" size={13}/></button>
     </div>
     {(overlay==='range'||overlay==='dates')&&<Range/>}
     {overlay==='search'&&<ObserveSearch/>}

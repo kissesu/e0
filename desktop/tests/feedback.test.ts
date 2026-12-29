@@ -48,7 +48,7 @@ test('通过工作区直接建立目标，协调者记录理解，只为没有�
 test('真实观测抽屉使用只读隔离视图，收起重开记住页签，研究保持独立',{timeout:45000},async t=>{
   const {app,page}=await desktop(t,'observer.cjs')
   await begin(page)
-  await button(page,'在观测区打开协作网络').click()
+  await button(page,'打开团队').click()
   await page.locator('#drawer[data-open=true]').waitFor()
   const monitor=await observerPage(app)
   const boundary=await monitor.evaluate(()=>({
@@ -56,7 +56,7 @@ test('真实观测抽屉使用只读隔离视图，收起重开记住页签，�
     writes:['send','control','stage','saveConfig','confirm'].filter(key=>key in window.monitor),
     tabs:[...document.querySelectorAll('[role=tab]')].map(el=>el.textContent)
   }))
-  assert.deepEqual(boundary,{workspace:false,discussion:false,node:false,writes:[],tabs:['协作网络','消息板','能力','版本']})
+  assert.deepEqual(boundary,{workspace:false,discussion:false,node:false,writes:[],tabs:['群与成员','消息板','能力','版本']})
   assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1)
   const child=await app.evaluate(({BrowserWindow})=>{
     const w=BrowserWindow.getAllWindows()[0]
@@ -70,7 +70,7 @@ test('真实观测抽屉使用只读隔离视图，收起重开记住页签，�
   await monitor.getByRole('tab',{name:'版本',selected:true}).waitFor()
   await monitor.keyboard.press('Escape')
   await page.locator('#drawer').waitFor({state:'hidden'})
-  await button(page,'在观测区打开协作网络').click()
+  await button(page,'打开团队').click()
   await page.locator('#drawer[data-open=true]').waitFor()
   await monitor.getByRole('tab',{name:'版本',selected:true}).waitFor()
   await button(page,'收起观测区').click()
@@ -108,7 +108,7 @@ test('工作区首帧、个人外观、观测及研究只读共享，重启恢�
   await page.evaluate(()=>window.e0.openResearch({}))
   const study=await openResearch
   await study.locator('.app.research').waitFor()
-  await button(page,'在观测区打开协作网络').click()
+  await button(page,'打开团队').click()
   await page.locator('#drawer[data-open=true]').waitFor()
   const monitor=await observerPage(app)
   for(const target of [page,study,monitor]){

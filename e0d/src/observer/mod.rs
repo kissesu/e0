@@ -62,7 +62,7 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
                     "SELECT goal,goal_rev,coordinator,progress,created_at FROM host.goals WHERE id=?",
                     [goal],
                 )?;
-                let released=rows(db,"SELECT g.id,json_extract(e.data,'$.bytes') bytes FROM host.events e
+                let released=rows(db,"SELECT g.id,e.at AS released_at,json_extract(e.data,'$.bytes') bytes FROM host.events e
                     JOIN host.groups g ON g.id=coalesce(json_extract(e.data,'$.group_id'),e.group_id)
                     WHERE g.goal_id=? AND e.kind='group.released' AND json_extract(e.data,'$.verified')=1",[goal])?;
                 clean(json!({"revisions":revisions,"current":current,"released":released}))

@@ -36,7 +36,7 @@ async function geometry(page:Page,report:Context['report'],name:string,initial=t
       return {id:frame.dataset.k,w:frame.offsetWidth,h:frame.offsetHeight,columns:getComputedStyle(frame).getPropertyValue('--cols'),cards}
     })
     const right=document.getElementById('card')?.getBoundingClientRect().left??innerWidth
-    const hidden=[...stage.querySelectorAll<HTMLElement>('.nd,.fl,.fr,.new-goal')].filter(el=>{
+    const hidden=[...stage.querySelectorAll<HTMLElement>('.nd,.fl,.fr')].filter(el=>{
       const r=el.getBoundingClientRect()
       return r.left<-.5||r.top<55||r.bottom>innerHeight+.5||r.right>right+.5
     }).map(n=>n.getAttribute('data-k')||n.className)
@@ -158,7 +158,7 @@ export async function workspace(c:Context){
   assert.doesNotMatch(await side.innerText(),/设计规范|design\.css|kit\.tsx/)
   await button(p,'全部目标').first().click()
   await shot('goals')
-  await button(side,'新目标').waitFor()
+  assert.equal(await button(p,'新目标').count(),1)
   await p.locator('#cmd').click()
   await shot('search')
   const rows=p.locator('#pl .pi')
@@ -242,7 +242,7 @@ export async function workspace(c:Context){
 export async function drawer(c:Context){
   const {app,p,w,h,rich,report,shot}=c
   const start=async()=>{
-    await button(p,'在观测区打开协作网络').click()
+    await button(p,'打开团队').click()
     await p.locator('#drawer[data-open=true]').waitFor()
   }
   const pane=p.locator('#drawer'),handle=p.locator('#drawer-grip')
@@ -268,7 +268,7 @@ export async function drawer(c:Context){
   const boundary=await monitor.evaluate(()=>({workspace:'e0' in window,node:'require' in window,
     write:['send','confirm','stage','control','saveConfig'].filter(k=>k in window.monitor),
     tabs:[...document.querySelectorAll('[role=tab]')].map(n=>n.textContent)}))
-  assert.deepEqual(boundary,{workspace:false,node:false,write:[],tabs:['协作网络','消息板','能力','版本']})
+  assert.deepEqual(boundary,{workspace:false,node:false,write:[],tabs:['群与成员','消息板','能力','版本']})
   const count=()=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length)
   assert.equal(await count(),1)
   report.boundary=boundary
@@ -290,11 +290,11 @@ export async function drawer(c:Context){
   await geometry(monitor,report,'network')
   if(rich){
     const cards=await monitor.locator('.nd[data-k="board:plan"],.nd[data-k="more:plan"]').evaluateAll(els=>els.map(el=>{
-      const title=el.querySelector('.tl b')!,label=el.querySelector('.st')!,sub=el.querySelector('small')!
+      const title=el.querySelector('.tl b')!,label=el.querySelector('.st,.tl>svg')!,sub=el.querySelector('small')!
       const tile=el.querySelector<HTMLElement>('.tile')!
       const box=el.getBoundingClientRect()
       return {text:el.textContent,indent:Math.round((title.getBoundingClientRect().left-box.left)*el.clientWidth/box.width),
-        aligned:Math.abs(title.getBoundingClientRect().top-label.getBoundingClientRect().top)<2,
+        aligned:Math.abs(title.getBoundingClientRect().top-label.getBoundingClientRect().top)<4,
         full:sub.getBoundingClientRect().bottom<=box.bottom&&sub.scrollHeight<=sub.clientHeight,
         icon:[tile.offsetWidth,tile.offsetHeight],h:el.clientHeight}
     }))
@@ -306,7 +306,7 @@ export async function drawer(c:Context){
       assert.deepEqual(card.icon,[40,40])
     }
   }
-  await monitor.locator('#meter').click()
+  await monitor.locator('#card button.row').filter({hasText:'按原任务汇总'}).click()
   await monitor.locator('#usage').waitFor()
   await shot('resources',monitor)
   await button(monitor,'按模型').click()
@@ -321,15 +321,16 @@ export async function drawer(c:Context){
   await pane.waitFor()
   if(rich){
     await monitor.locator('[data-k="more:plan"] .nh').click()
-    await monitor.locator('#far').waitFor()
-    await shot('far',monitor)
-    await monitor.getByRole('tab',{name:'协作网络'}).click()
+    await monitor.locator('#rel').waitFor()
+    assert.equal(await monitor.locator('.team-directory .row').count(),10)
+    await shot('release-list',monitor)
+    await monitor.getByRole('tab',{name:'群与成员'}).click()
     await monitor.locator('#stage .nd.core').waitFor()
     await monitor.locator('.fl[data-k="plan"]').dblclick()
     await monitor.locator('.fr.expanded').waitFor()
     await shot('network-zoom',monitor)
     await geometry(monitor,report,'networkZoom',false)
-    await monitor.getByRole('tab',{name:'协作网络'}).click()
+    await monitor.getByRole('tab',{name:'群与成员'}).click()
   }
   const tab=(name:string)=>monitor.getByRole('tab',{name,exact:true,selected:true})
   for(const [name,file] of [['消息板','board'],['能力','abilities'],['版本','versions']]){
@@ -358,7 +359,7 @@ export async function drawer(c:Context){
   report.heights=sizes
   await handle.click()
   await closed()
-  for(const [query,expected] of [['消息板','消息板'],['能力','能力'],['版本与换版','版本'],['协作网络','协作网络']]){
+  for(const [query,expected] of [['消息板','消息板'],['能力','能力'],['版本与换版','版本'],['团队','群与成员']]){
     await p.locator('#cmd').click()
     await p.locator('#pq').fill(query)
     await p.locator('#pl [data-section="前往"] .pi').getByText(query,{exact:true}).first().click()
@@ -370,7 +371,7 @@ export async function drawer(c:Context){
   }
   if(rich){
     await p.locator('.nd[data-k="unit-0"] .nh').click()
-    await p.locator('#card').getByRole('button',{name:/在协作网络中查看/}).first().click()
+    await p.locator('#card').getByRole('button',{name:/在团队中查看/}).first().click()
     await p.locator('#drawer[data-open=true]').waitFor()
     await monitor.locator('#card').getByText('修复工作区布局',{exact:false}).first().waitFor()
     await shot('locate',monitor)
@@ -378,7 +379,7 @@ export async function drawer(c:Context){
     await closed()
   }
   await start()
-  await monitor.getByRole('tab',{name:'协作网络'}).click()
+  await monitor.getByRole('tab',{name:'群与成员'}).click()
   await monitor.locator('.fl[data-k="e0-self"]').click()
   await button(monitor.locator('#card'),'讨论').click()
   await p.locator('.drawer-preview').waitFor()
@@ -414,7 +415,7 @@ export async function drawer(c:Context){
 export async function crossing({app,p,w,h,report,shot}:Context,before:boolean){
   await shot('canvas')
   const opening=before?app.waitForEvent('window'):undefined
-  await button(p,'在观测区打开协作网络').click()
+  await button(p,'打开团队').click()
   if(!before)await p.locator('#drawer[data-open=true]').waitFor()
   const monitor=opening?await opening:await observerPage(app)
   if(before)await (await app.browserWindow(monitor)).evaluate((win,[w,h])=>win.setContentSize(w,h),[w,h])

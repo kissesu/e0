@@ -4,7 +4,7 @@ import { actions, type CardFilter, explain, locate, memberSuffix, pending, roles
 import { CardList, Controls, Entry, useCardFilter } from './cards'
 import { plainLine } from './body'
 import { Chip, Icon } from './icons'
-import { color, Grow, Head, List, Pager, Row, Section, vars } from './kit'
+import { memberColor, color, Grow, Head, List, Pager, Row, Section, vars } from './kit'
 import { Accounts } from './profile'
 import { groupLook, groupStatus, roleIcon } from './canvas'
 import { kinds } from './approvals'
@@ -108,7 +108,7 @@ export function MemberGrid({full=false}:{full?:boolean}) {
   const row=(m:Member)=>{
     const job=view.tasks.find(t=>t.member_id===m.id&&actions.has(t.status))
     const now=view.collaboration?.now?.find(n=>n.member_id===m.id)
-    return <button key={m.id} className={'mc '+(now?.state==='waiting'?'wt':now||m.status==='工作中'?'on':m.status==='已暂停'?'wt':'')}
+    return <button key={m.id} data-role={m.role} style={vars({'--person':memberColor(m.role,m.id)})} className={'mc '+(now?.state==='waiting'?'wt':now||m.status==='工作中'?'on':m.status==='已暂停'?'wt':'')}
       onClick={()=>go('member',undefined,m.id)}><Icon name={roleIcon[m.role]}/><span className="t"><b>{roles[m.role]} <span style={{color:'var(--mute)'}}>{m.id}</span></b>
         <small>{plainLine(now?.action||job?.progress||job?.title||m.status)}</small></span></button>
   }

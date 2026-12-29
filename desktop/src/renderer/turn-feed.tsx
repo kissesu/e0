@@ -5,7 +5,7 @@ import { memberSuffix, roles, time, useWorkspace } from './common'
 import { roleIcon } from './canvas'
 import { Icon } from './icons'
 import { Controls, useCardFilter } from './cards'
-import { Pager, Section } from './kit'
+import { memberColor, vars, Pager, Section } from './kit'
 import './turns.css'
 
 // 工具回执和思路可能只带成员标识。群已释放时，名册里也可能不再有这个人。
@@ -27,7 +27,7 @@ export function RoleAvatar({ id, size = 16 }: { id: string; size?: number }) {
   const member = teammate ?? view.members.find(m => m.id === id)
   const role = member?.role ?? id.match(/(?:^|-)(co|en|ve|ch|re)-\d+$/)?.[1] as Role | undefined
   const label=speaker(view,id,teammate?.group_id)
-  return <span className={'turn-role ' + (role || '')} title={role ? roles[role] + ' · ' + label : plainLine(label)} aria-hidden>
+  return <span data-role={role} style={role?vars({'--person':memberColor(role,id)}):undefined} className={'turn-role ' + (role || '')} title={role ? roles[role] + ' · ' + label : plainLine(label)} aria-hidden>
     <Icon name={role ? roleIcon[role] : 'hub'} size={size}/>
   </span>
 }

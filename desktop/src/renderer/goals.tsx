@@ -135,10 +135,9 @@ export function Start({close}:{close:()=>void}) {
 }
 
 export function Goals() {
-  const {view,go,open,report}=useWorkspace()
+  const {view,go,report}=useWorkspace()
   return <>
-    <Head title="全部目标" sub={'共 '+view.goals.length+' 个 · 含预设目标'} icon="frame"
-      extra={<button className="btn" onClick={()=>open('establish')}><Icon name="plus" size={15}/>新目标</button>}/>
+    <Head title="全部目标" sub={'共 '+view.goals.length+' 个'} icon="frame"/>
     <div className="sec">
       <List incremental remember="goals" rows={view.goals} filter={g=>goalStatus(g,view)} text={g=>[g.name,g.id,g.goal,g.progress].join(' ')}
         always placeholder="查找目标" render={(g,i)=><div className="row goal-option" key={g.id}>

@@ -168,7 +168,7 @@ function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean;
             <small>{label(r.at)}</small>}
         </button>)}
       </div>
-      {empty && <span className="usage-empty">{unpriced ? '缺少计价信息' : live ? '最近 60 分钟没有用量' : '所选日期没有用量'}</span>}
+      {empty && !unpriced && <span className="usage-empty">{live ? '最近 60 分钟没有用量' : '所选日期没有用量'}</span>}
     </div>
     <div className="usage-legend">
       <time>{label(point.at)}</time><strong>{cost ? value(point.total,index) : <>{count(point.total)} Token</>}</strong>
@@ -205,7 +205,7 @@ export function Weekly({ now }: { now: number }) {
   const historyRows = period==='每周' ? history.weeks : period==='每月' ? history.months : history.days
   return <>
     <header className="week-header"><div><h2>Token 用量</h2>
-      <div className="meta">全部目标 · 本地时间 · 花费（美元）<span className="chip sm" title={basis}>按官方单价折算</span></div>
+      <div className="meta">全部目标 · 本地时间 · 花费（美元）<span className="chip sm" title={basis}>估算</span></div>
     </div><div className="usage-status">{data && (last ? '最近更新 ' + stamp(last) : '还没有用量')}</div></header>
     <section className="week-list">
       {!data ? <Empty>正在读取用量</Empty> : <>

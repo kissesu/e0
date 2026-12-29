@@ -85,7 +85,7 @@ function resultsFor(rows:Destination[],term:string,data:string,local:boolean,pag
     const latest=recent(data).flatMap(id=>objects.get(id)??[])
     if(local)return [group(latest,'最近')]
     const destinations=rows.filter(row=>row.section==='前往')
-    const common=['新目标','开始一件事','全部目标','个人','协作网络','消息板','能力','版本与换版','研究','用量与花费']
+    const common=['新目标','开始一件事','全部目标','个人','团队','消息板','能力','版本与换版','研究','用量与花费']
     const top=common.flatMap(title=>destinations.filter(r=>r.title===title))
     const rest=destinations.filter(r=>!top.includes(r))
     return [group(latest,'最近'),group([...top,...rest].slice(0,10),'前往')]

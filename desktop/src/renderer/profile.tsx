@@ -79,33 +79,25 @@ export function ProfileSheet({first,save,close}:{first:boolean;save:(p:Profile)=
 }
 
 function Account({id,info,mode}:{id:Provider;info?:Catalogue;mode:'start'|'compact'|'details'}) {
-  const {view,open,login,signingIn}=useWorkspace()
+  const {open,login,signingIn}=useWorkspace()
   const logged=info?.logged_in??info?.account.startsWith('已登录')
   const ready=!!(info?.available&&logged&&info.models.length)
-  const observed=!!info?.account_tag&&view.collaboration?.runs.some(r=>r.provider===id&&r.account_tag===info.account_tag
-    &&['answered','delivered'].includes(r.state))
   const summary=accountSummary(info,true)
-  const status=<span className={'chip '+(ready?'ok':'wait')} title={ready&&!observed?'首次完成任务后会更新为已成功运行':undefined}>
-    {!info?'核对中':ready?observed?'已成功运行':'已连接':!info.available?info.missing?'未找到客户端':'核对失败':logged?'没有可用模型':'待登录'}</span>
+  const status=!info||ready?null:
+    <span className="chip wait">{!info.available?info.missing?'未安装':'核对失败':logged?'暂无模型':'待登录'}</span>
   const client=clientApp(id)
   const recovery=info&&!logged&&(info.available?<div className="acts">
     <button className="btn sm" disabled={!!signingIn} onClick={()=>login(id)}>
       {signingIn===id?'请在浏览器完成登录':'登录 '+clientName(id)}</button></div>:
     <p className="hint">{info.missing?'没有在本机找到 '+client+'。从官方渠道安装并登录后，点「重新核对」。':
       '暂时无法读取 '+client+' 的账号信息，请重新核对。'}</p>)
-  const signals=[logged,!!info?.models.length,info?.quota_known,observed]
-  const labels=['登录','模型','额度','运行']
-  const checks=<div className="p4">{labels.map((s,i)=><div className={signals[i]?'':'off'} key={s}
-    title={signals[i]?['已登录','已读取模型列表','客户端已上报可用额度','已有成功完成的任务'][i]:
-      ['还没有登录','还没有读到模型列表',info?.quota_failed?'暂时无法核对额度':'客户端没有上报额度','首次完成任务后自动更新'][i]}>
-    <Icon name={signals[i]?'check':'minus'} size={12} weight={2.4}/><span>{s}</span></div>)}</div>
   if(mode==='start')return <div className="pv2"><div className="ph2"><ClientTile id={id}/>
     <div className="t"><b>{clientName(id)}</b><small>{client} · {summary}</small></div>
-    {status}</div>{checks}{recovery}</div>
+    {status}</div>{recovery}</div>
   return <><Row label={mode==='compact'?clientName(id)+' · '+accountLabel(info?.account):clientName(id)}
     sub={mode==='compact'?summary.replace(accountLabel(info?.account),client):summary}
     lead={<ClientTile id={id} size="sm"/>} badge={status} wrap={mode==='details'}
-    onClick={()=>open('model',id)}/>{mode==='details'&&<>{checks}{recovery}</>}</>
+    onClick={()=>open('model',id)}/>{mode==='details'&&recovery}</>
 }
 export function Accounts({mode='compact'}:{mode?:'compact'|'details'|'start'}) {
   const {accounts,connect}=useWorkspace()
@@ -116,10 +108,9 @@ export function Accounts({mode='compact'}:{mode?:'compact'|'details'|'start'}) {
 export function AccountSheet({prev,next}:{prev:()=>void;next:()=>void}) {
   const {connect}=useWorkspace()
   return <Sheet title="接入模型" size="mid" lock close={prev}>
-    <SheetBrand step={2}/><h1>接入模型</h1><p className="lead">e0 使用本机已安装并登录的官方客户端，分别核对登录状态、模型列表、可用额度和运行结果。</p>
+    <SheetBrand step={2}/><h1>接入模型</h1>
     <Accounts mode="start"/>
     <div className="acts"><button className="ghost" onClick={()=>connect(true)}>重新核对</button></div>
-    <div className="kv" style={{margin:"-4px 0 18px"}}><span>计费</span><b>订阅 · 超出后按账号后台设置</b></div>
     <div className="sact"><button className="secondary" onClick={prev}>上一步</button><span className="sp"/>
       <button className="primary" onClick={next}>继续</button></div>
   </Sheet>
@@ -141,9 +132,9 @@ export function Personal() {
     <Section title="称呼与头像"><div className="row"><Face profile={profile} size="sm"/><Grow label={profile.name}
       sub={profile.image?'本机图片':'首字头像'}/><button className="ghost vis" onClick={()=>open('profile')}>修改</button></div></Section>
     <AppearanceCard/>
-    <Section title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
-      <Accounts mode="details"/><div className="kv" style={{margin:"12px 0 18px"}}><span>计费</span><b>订阅 · 超出后按账号后台设置</b>
-        <span>切换</span><span>不自动换供应商、账号或 API Key</span></div></Section>
+    <Section id="s-accounts" title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
+      <Accounts mode="details"/>
+    </Section>
     <Section title="签名密钥" id="s-key">
       <Row label="本机确认密钥" sub={desktop?.verification==='密码'?'用 Mac 登录密码确认':'用 Touch ID 确认 · 没有指纹时用登录密码'}
         icon={desktop?.verification==='密码'?'lock':'finger'} c={color.violet}

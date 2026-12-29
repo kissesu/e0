@@ -1,0 +1,97 @@
+/* 工作区、团队和研究共用的控件。蓝色留给选择与主操作，行内按钮沿用所在材质。 */
+:root{--accent-ink:#154fc9;--control:rgb(237 243 252 / .45);--field:#edf2f9;--field-active:#e3edfc;--press:#d4e4ff;--key:#c8deff}
+*,::picker(select){scrollbar-width:none!important}
+*::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}
+button,[role=button],button *{text-decoration:none!important}
+button,[role=button]{border:0!important;outline:none!important}
+button{border-radius:8px;transition:background-color .15s var(--ease),color .15s var(--ease),filter .12s var(--ease)}
+button:not(:disabled):active{filter:brightness(.94);transition-duration:70ms}
+button:focus-visible,[role=button]:focus-visible,a:focus-visible,summary:focus-visible{background-color:var(--key)!important;color:#143e91!important}
+#brand>b{display:flex;align-items:center}
+button.fl{box-shadow:0 2px 10px #1b3a7012}
+button.fl:hover{box-shadow:0 5px 18px #1b3a7019}
+button.fl.sel{color:var(--accent-ink);background:#e0ecff;box-shadow:0 6px 18px #2b64fa21}
+button.nd,[role=button].nd{box-shadow:0 2px 4px #17346608,0 10px 27px #17346611}
+button.nd:hover,[role=button].nd:hover{box-shadow:0 3px 7px #1734660f,0 13px 34px #1734661a}
+button.nd.sel,[role=button].nd.sel{background:linear-gradient(165deg,#fafcff,#e2eeff);box-shadow:0 8px 32px #135abc25}
+button.nd.sel .tl>b,[role=button].nd.sel .tl>b{color:var(--accent-ink)}
+button .tile:not(.solid){box-shadow:none}
+button.pill,button.pill:hover{box-shadow:0 3px 13px #1936630c}
+button:not(.pill,.nd,.fl,[role=tab]){box-shadow:none!important}
+button:is(.primary,.btn.solid,.op.pri,.op.on),.research button.pri{color:var(--accent-ink)!important;background:#d9e8ff!important}
+button:is(.primary,.btn.solid,.op.pri,.op.on):hover:enabled,.research button.pri:hover:enabled{background:#c9deff!important}
+button:is(.primary,.op.pri):disabled{opacity:.6}
+button:is(.op,.secondary,.op.plain,.ghost,.btn:not(.solid)){color:var(--ink2);background:var(--field)}
+button:is(.op,.secondary,.ghost,.btn:not(.solid)):hover:enabled{background:#e3ebf7}
+button:is(.lk,.more2,.body-more,.release-entry,.source-entry){border-radius:7px;background:#e9f1ff;color:var(--accent-ink)}
+button.lk{padding:2px 7px}
+button:is(.lk,.more2,.body-more,.release-entry,.source-entry):hover:enabled{background:#dae9ff}
+button:is(.danger,.op.danger,.lk.danger){color:#ad342d!important;background:#ffebe8!important}
+button:is(.danger,.op.danger,.lk.danger):hover:enabled{background:#ffded9!important}
+:is(.seg,.seg2) button:not(.on){background:transparent}
+:is(.seg,.seg2) button:not(.on):hover{background:#ffffff8c}
+:is(.seg,.seg2) button.on{color:var(--accent-ink)}
+button:is(.row,.card-entry,.turn-fold,.fold,.thr,.mc,.mt,.tag,.group-record,.note-summary,.more2,.bk):hover{transform:none}
+button:is(.row,.card-entry,.turn-fold,.group-record,.note-summary){background:#eef4fc4d}
+#card button:is(.row,.card-entry,.group-record,.note-summary):hover,#msgs .turn-summary:hover{background:#e6eefb}
+#card button.row.on{background:#dceaff}
+button:is(.row,.card-entry) .tile{box-shadow:none}
+#talk .turn-actions button,#talk .fold,#talk .clip{background:#eef3fa99}
+#talk .turn-actions button:hover,#talk .fold:hover,#talk .clip:hover{background:#dfebff;color:var(--accent-ink)}
+#talk #talkTile{color:#1858cf;background:#dbe9ff}
+#talk #talkTile:hover{background:#c9dfff}
+#talk #talkTile svg{width:19px;height:19px}
+#talk .bar2{gap:7px;padding-right:12px}
+#talk #up{width:36px;height:36px;border-radius:12px;background:#dae9ff;color:#3772d8;opacity:1;transform:none;transition:background .18s,color .18s,scale .16s var(--ease)}
+#talk #up.send:enabled{background:#c9e0ff;color:#104fdf}
+#talk #up.send:hover:enabled{background:#b6d5ff;color:#003fd1;scale:1.05}
+#talk #up.send:active:enabled{scale:.95}
+#talk #up svg{width:23px;height:23px}
+#talk #say{border-radius:11px;padding-inline:11px}
+:is(input:not([type=range],[type=color],[type=radio],[type=checkbox]),textarea,select,[contenteditable=true]){
+  border:none!important;outline:none!important;box-shadow:none!important;background-color:var(--field);border-radius:10px;caret-color:var(--accent-ink);
+  transition:background-color .16s var(--ease)
+}
+:where(input:not([type=range],[type=color],[type=radio],[type=checkbox]),textarea,select,[contenteditable=true]):focus{background-color:var(--field-active)!important}
+:is(input,textarea)::placeholder{color:#768ba9}
+:is(.cq,.model-find,.fsel:has(select)){border:0!important;box-shadow:none!important;background-color:var(--field)!important}
+:is(.cq,.model-find,.fsel):focus-within{background-color:var(--field-active)!important}
+:is(.cq,.model-find,.fsel) :is(input,select){background:transparent!important}
+input[type=range],input[type=color]{outline:none!important;border:none!important}
+input[type=color]::-webkit-color-swatch{border:0!important}
+input[type=range]:focus-visible{accent-color:#0645c5}
+button.avo.on{position:relative;filter:none}
+button.avo.on::after{content:"";position:absolute;right:-2px;bottom:-2px;height:13px;width:13px;background:var(--acc);border-radius:50%;box-shadow:0 2px 6px #13449830}
+button.avo.on::before{content:"";position:absolute;z-index:1;right:1px;bottom:1.5px;width:7px;height:7px;background:white;clip-path:polygon(0 50%,15% 35%,40% 60%,85% 10%,100% 25%,40% 90%)}
+/* 菜单与选项都用网页绘制，保留方向键、首字母导航和屏幕阅读器语义。 */
+select,::picker(select){appearance:base-select}
+#card .card-controls select,.research .fsel select,select{align-items:center;gap:13px;border-radius:10px;background-color:var(--field);padding:6px 11px;cursor:pointer;color:var(--ink2);font-weight:540}
+#card .card-controls select:hover,select:hover{background-color:#e4ecfa}
+select::picker-icon{content:"";width:12px;height:12px;background:currentColor;clip-path:polygon(6% 30%,16% 20%,50% 54%,84% 20%,94% 30%,50% 75%);color:#627797;transition:rotate .16s var(--ease)}
+select:open::picker-icon{rotate:180deg}
+::picker(select){border:0;border-radius:14px;background:rgb(from var(--panel-color) r g b / max(.92,var(--panel-alpha)));backdrop-filter:blur(var(--panel-blur)) saturate(140%);color:var(--ink);padding:5px;box-shadow:0 12px 32px #182c532d,0 2px 6px #0d2e5012;margin-block:5px;max-height:min(55vh,330px);min-width:max(anchor-size(width),132px);max-width:calc(100vw - 22px);overscroll-behavior:contain}
+select option{display:flex;align-items:center;gap:12px;padding:7px 10px;min-height:32px;font:500 13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;border-radius:9px;cursor:pointer;color:var(--ink2);outline:none;background:none}
+select option:checked{background:#e4eeff;color:var(--accent-ink)}
+select option:is(:focus-visible,:hover){background:#d8e7fe;color:var(--accent-ink)}
+select option::checkmark{order:1;content:"";width:12px;height:12px;background:var(--acc);margin-left:auto;clip-path:polygon(5% 50%,17% 38%,40% 61%,84% 15%,95% 26%,40% 83%)}
+select option:disabled{color:var(--faint)}
+/* 角色配色稳定，工作与等待另用状态点及文字表示。 */
+:is(.turn-role,.mc,.tag,.mt)[data-role]{color:var(--person)}
+:is(.mc,.tag,.mt)[data-role]{background:color-mix(in srgb,var(--person) 9%,white)}
+:is(.mc,.tag,.mt)[data-role]:hover{background:color-mix(in srgb,var(--person) 15%,white)}
+:is(.mc,.tag,.mt)[data-role]>svg{color:var(--person)}
+.mc[data-role]{padding:10px;color:var(--ink)}
+.mc[data-role]>svg{height:25px;width:25px;padding:4px;margin:1px 0 0;border-radius:8px;background:#ffffffb0}
+.mc[data-role] .t>small{color:#576b86}
+.mc[data-role].on .t>small{color:var(--accent-ink)}
+.mc[data-role].wt .t>small{color:#9c5d08}
+:is(.mt,.tag)[data-role]:is(.on,.wt){position:relative}
+:is(.mt,.tag)[data-role]:is(.on,.wt)::after{content:"";position:absolute;top:1px;right:1px;bottom:auto;left:auto;height:5px;width:5px;border-radius:50%;background:#268848;opacity:1;animation:none}
+:is(.mt,.tag)[data-role].wt::after{background:#db8215}
+#e0-tip{position:fixed;inset:auto;margin:0;max-width:min(340px,calc(100vw - 20px));padding:7px 10px;border:0;pointer-events:none;color:white;background:#15243eed;box-shadow:0 3px 12px #172c4e1a;border-radius:9px;font-size:12.5px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere;user-select:none}
+@media(prefers-reduced-transparency:reduce){
+  .surface,#card.surface,#talk,#talk.open,#drawer.surface,.research :is(.rpanel,.rcard,.card,dialog.modal),#peek,#mfoot,::picker(select){background:var(--panel-color);backdrop-filter:none}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
+}

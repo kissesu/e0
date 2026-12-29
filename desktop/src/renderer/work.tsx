@@ -94,7 +94,7 @@ export function TaskCard() {
     </Section>}
     {t.message_id&&<button className="more2" onClick={()=>chat(locate(t))}>查看来源消息</button>}
     <div className="acts">
-      <button className="btn" onClick={()=>window.e0.openMonitor({task_id:t.id,goal_id:t.goal_id}).catch(report)}>在协作网络里看来龙去脉 <Icon name="ext" size={13}/></button>
+      <button className="btn" onClick={()=>window.e0.openMonitor({task_id:t.id,goal_id:t.goal_id}).catch(report)}>在团队中查看任务过程 <Icon name="ext" size={13}/></button>
       {!isPast(goal)&&<><button className="ghost vis" onClick={()=>chat({goal_id:t.goal_id,references:[t.id]})}>在对话里提</button>
       {actions.has(t.status)&&<button className="btn" onClick={()=>chat({goal_id:t.goal_id,task_id:t.id})}>一起处理</button>}
       <Stop task={t}/></>}
@@ -190,7 +190,7 @@ export function GroupCard(){
 function NetworkLink({goal_id,group_id}:{goal_id:string;group_id?:string}){
   const {report}=useWorkspace()
   return <button className="btn" onClick={()=>window.e0.openMonitor({goal_id,group_id}).catch(report)}>
-    在协作网络中查看 <Icon name="ext" size={12}/>
+    在团队中查看 <Icon name="ext" size={12}/>
   </button>
 }
 

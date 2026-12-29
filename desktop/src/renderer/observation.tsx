@@ -25,6 +25,7 @@ export interface Location extends Omit<MonitorNavigate, 'page'> {
   category?:import('../monitor-api').Category
   zoom?:string
   far?:boolean
+  directory?:'history'|'released'|'goal'
   panel?:boolean
   page: 'human'|'member'|'goal'|'edge'|'output'|'notices'|'network' | 'weekly' | 'groups' | 'board' | 'tasks' | 'task' | 'log' | 'abilities' | 'versions'
   source?: string
@@ -35,6 +36,10 @@ export interface Location extends Omit<MonitorNavigate, 'page'> {
   object_type?: LogType
   object_id?: string
   attempt_id?: string
+}
+export function historyOf(n:Network):Location{
+  const first=n.goals.find(g=>g.released_count)??n.goals[0]
+  return first?{page:'goal',directory:'history',goal_id:first.id,far:false,label:first.name}:{page:'groups'}
 }
 export interface Period { from?:number;to?:number;label:string }
 export type Popup = 'search'|'range'|'resources'|'usage'|'weekly'|'dates'|'check'

@@ -1,10 +1,11 @@
 import type { NetGroup,NetGoal } from '../monitor-api'
 import { Icon } from './icons'
-import { color,Head,List,Row,Section,Tile,vars } from './kit'
+import { stamp } from './common'
+import { memberColor, color,Head,List,Row,Section,Tile,vars } from './kit'
 import { Face } from './profile'
 import { clientName } from './marks'
 import { effortLabel } from './canvas'
-import { isPast,isReleased,short,useObserver,useQuery,type Location } from './observation'
+import { goalName,historyOf,isPast,isReleased,short,useObserver,useQuery,type Location } from './observation'
 import { board,boardId,BoardRow,columns,edgeId,goalHue,iconOf,LinkRow,look,roleOf,stateOf,TaskRow } from './net-parts'
 import { LiveLine,memberTone,NodeHeader,Scene,type Frame,type Link,type NodeCard } from './scene'
 import { Far } from './far'
@@ -25,7 +26,7 @@ function Core({group}:{group:NetGroup}){
       sub={'唯一与'+profile.name+'直接沟通 · '+group.member_count+' 名成员'+(model?' · '+model.session_count+' 个会话':'')}
       badge={<span className={'st '+(group.status==='未知'?'wait':'live')}>{group.status==='未知'?'未知':active?active+' 人在工作':'待命'}</span>}/>
     <LiveLine rows={rows}/>
-    <div className="roster">{roster.slice(0,12).map(m=><button key={m.id} className={'mt '+(group.status==='未知'?'wt':memberTone(rows,m.id,m.status))}
+    <div className="roster">{roster.slice(0,12).map(m=><button key={m.id} data-role={m.role} style={vars({'--person':memberColor(m.role,m.id)})} className={'mt '+(group.status==='未知'?'wt':memberTone(rows,m.id,m.status))}
       data-hint={group.status==='未知'?'所选时段的状态未知':rows?.find(r=>r.member_id===m.id)?.action??m.status} data-label={roleOf(m.role)+' '+m.id}
       onClick={()=>go({page:'member',member_id:m.id,group_id:'core',label:m.name||m.id})}><Icon name={iconOf(m.role)} size={13}/>
       {roleOf(m.role).slice(0,2)}{m.role==='ch'||m.role==='co'&&owners.length>1?' '+m.id.split('-').at(-1):''}</button>)}
@@ -54,7 +55,7 @@ function WorkNode({group:g}:{group:NetGroup}){
         <div className="nf"><span>{g.member_count} 名成员</span><span>·</span><span>{g.temporary?'临时':'长期'}</span>
           <span className="sp"/><span>{active?'协作中':''}</span></div>
         <div className="more"><div><div className="mrow one">{g.members?.map(m=>
-          <button className={'tag '+memberTone(rows,m.id,m.status)} key={m.id} data-label={roleOf(m.role)+' '+m.id}
+          <button data-role={m.role} style={vars({'--person':memberColor(m.role,m.id)})} className={'tag '+memberTone(rows,m.id,m.status)} key={m.id} data-label={roleOf(m.role)+' '+m.id}
             data-hint={g.status==='未知'?'所选时段的状态未知':rows?.find(r=>r.member_id===m.id)?.action??m.status}
             onClick={()=>go({page:'member',group_id:g.id,member_id:m.id,goal_id:g.goal_id,label:m.name||short(m.id)})}>
             <Icon name={iconOf(m.role)} size={12}/>{m.id.startsWith(g.id+'-')?m.id.slice(g.id.length+1):short(m.id)}</button>)}</div></div></div>
@@ -69,8 +70,36 @@ function BoardNode({goal:g}:{goal:NetGoal}){
     {!!s.posts&&<div className="bk4">{columns.map(([k,t,c])=><span key={k} style={vars({'--c':c})}><b>{s[k]}</b>{t}</span>)}</div>}
   </>
 }
+// 历史按目标索引，释放记录按群索引。换行只更新右侧详情，保留左侧筛选和滚动位置。
+function Directory(){
+  const {all,network:n,location:l,go}=useObserver()
+  const history=l.directory==='history'
+  const released=l.directory==='released'
+  const mission=useQuery(!history&&l.goal_id?{kind:'mission',goal_id:l.goal_id}:undefined)
+  const when=new Map(mission?.released?.map(row=>[row.id,row.released_at]))
+  const groups=n.groups.filter(g=>g.goal_id===l.goal_id&&(!released||isReleased(g)))
+  const title=history?'目标历史':released?'已释放的群':'目标下的群'
+  return <section className="surface team-directory" aria-label={title}>
+    <header><Icon name={history?'frame':'layers'} size={19}/><h2>{title}</h2>
+      <span>{history?all.goals.length:groups.length}</span>
+      {!history&&<small>{goalName(n,l.goal_id)}</small>}</header>
+    {history?<List always incremental size={30} rows={all.goals} placeholder="查找目标" text={g=>g.name+' '+g.id}
+      filter={g=>g.status} render={g=><Row key={g.id} icon={g.id==='e0-self'?'e0':'frame'} c={goalHue(g)} label={g.name}
+        selected={g.id===l.goal_id} sub={g.status+' · '+g.group_count+' 个群 · 已释放 '+(g.released_count??0)}
+        onClick={()=>go({page:'goal',goal_id:g.id,label:g.name,directory:'history'})}/>}/>:
+      <List always incremental size={30} rows={groups} placeholder="查找群" text={g=>g.name+' '+g.id+' '+g.roles?.join(' ')}
+        filter={released?undefined:stateOf} render={g=><Row key={g.id} icon={look(g)[0]} c={look(g)[1]} label={g.name}
+          selected={g.id===l.group_id} sub={[!released&&stateOf(g),g.member_count>0&&g.member_count+' 名成员',
+            g.done!=null&&g.task_count>0?'完成 '+g.done+' / '+g.task_count+' 项':g.task_count+' 项任务',
+            when.get(g.id)&&stamp(when.get(g.id)!)+' 释放'].filter(Boolean).join(' · ')}
+          badge={<Icon name="right" size={14}/>}
+          onClick={()=>go({page:'groups',goal_id:g.goal_id,group_id:g.id,directory:l.directory,label:g.name})}/>}/>}
+  </section>
+}
+
 export function NetworkPage(){
   const {network:n,location:l,go,pick,period,profile}=useObserver()
+  if(l.directory)return <Directory/>
   if(l.far)return <Far/>
   const goals=n.goals.filter(g=>!isPast(g)||g.id===l.goal_id||g.id===l.zoom)
   const visible=goals.slice(0,12)
@@ -86,7 +115,7 @@ export function NetworkPage(){
     l.page==='groups'||l.page==='member'?l.group_id:l.page==='network'?undefined:l.group_id??l.goal_id
   const related=new Set<string>(selected?[selected]:[])
   const reset=()=>pick({page:'network'})
-  const far=(id?:string)=>go({page:id?'goal':'network',goal_id:id,far:true})
+  const far=()=>go({page:'network',far:true})
   const groupCard=(g:NetGroup):NodeCard=>({
     id:g.id,cls:'grp'+(isReleased(g)?' past':'')+(g.kind==='service'?' service':''),c:look(g)[1],name:g.name,hint:stateOf(g),
     pick:()=>go({page:'groups',group_id:g.id,goal_id:g.goal_id||undefined,label:g.name}),
@@ -118,9 +147,11 @@ export function NetworkPage(){
       pick:()=>go({page:'board',goal_id:g.id}),zoom:()=>go({page:'board',goal_id:g.id,panel:true}),content:<BoardNode goal={g}/>})
     if(overflow.length){
       const key=overflow.some(t=>!isReleased(t))?'其他群':'已释放的群'
-      cards.push({id:'more:'+g.id,cls:'grp past slim wide',c:color.gray,name:key,pick:()=>far(g.id),
-        content:<NodeHeader icon="layers" c="#8a9bb5" title={key+' · '+overflow.length+' 个'} sub="查看这个目标的全部群与释放记录"
-          badge={<span className="st wait">远景</span>}/>})
+      const first=overflow[0],released=key==='已释放的群'
+      cards.push({id:'more:'+g.id,cls:'grp past slim wide',c:color.gray,name:key,
+        pick:()=>go({page:'groups',goal_id:g.id,group_id:first.id,label:first.name,directory:released?'released':'goal'}),
+        content:<NodeHeader icon="layers" c="#5b72a3" title={key+' · '+overflow.length+' 个'}
+          sub={released?'查看交付与释放记录':'查看群和任务'} badge={<Icon name="right" size={15}/>}/>})
     }
     frames.push({id:g.id,c,cls:preset?'preset':'',name,pick:show,zoom,cards,columns:cols,
       content:<><Tile size="sm" icon={preset?'e0':'frame'} c={c}/><b className="frame-name" title={name}>{name}</b>
@@ -177,12 +208,16 @@ export function Overview(){
   const count=all.goals.reduce((n,g)=>n+g.group_count+(l.far?g.released_count??0:0),all.groups.filter(g=>!g.goal_id).length)
   const links=hot.reduce((n,e)=>n+e.count,0)
   return <>
-    <Head icon="net" solid title="协作网络" sub={period.label+' · '+active.length+' 个目标在推进 · '+count.toLocaleString('zh-CN')+
+    <Head icon="net" solid title="群与成员" sub={period.label+' · '+active.length+' 个目标在推进 · '+count.toLocaleString('zh-CN')+
       ' 个群'+(l.far?' · 全部历史':' · '+links+' 条群间消息')}/>
-    <Section title="此刻在动" right={<button className="lk" onClick={()=>go({page:'groups'})}>全部群</button>}>
+    <div className="team-actions">
+      <button onClick={()=>open('search')} data-tip="搜索团队（⌘K）"><Icon name="search"/>搜索团队</button>
+      <button onClick={()=>go({page:'groups'})}><Icon name="users"/>全部群</button>
+      {!!all.goals.length&&<button onClick={()=>go(historyOf(all))}><Icon name="layers"/>目标历史</button>}
+    </div>
+    <Section title="群间消息">
       <List rows={hot} size={4} empty={l.far?'选择目标查看群与连线':'当前范围内还没有群间消息'}
         render={e=><LinkRow key={edgeId(e.source,e.target)} edge={e}/>}/>
-      <p className="hint">选中连线可以查看原消息和回复。</p>
     </Section>
     <Section title="消息板"><List rows={l.far?network.goals:active} size={5} empty="还没有目标" filter={g=>g.status}
       render={g=><BoardRow key={g.id} goal={g}/>}/></Section>
@@ -192,7 +227,7 @@ export function Overview(){
     </Section>
     <Section title="成果与能力"><Outcomes/></Section>
     <Section title="资源与研究">
-      <Row icon="chart" label="按原任务汇总" sub={(tasks?tasks.total+' 项任务 · ':'')+'监控自身开销另列'} onClick={()=>open('resources')}/>
+      <Row icon="chart" label="按原任务汇总" sub={tasks?tasks.total+' 项任务':undefined} onClick={()=>open('resources')}/>
       <Row icon="flask" c="#5f6f88" label="研究区" sub="查看已公布的研究" badge={<Icon name="ext" size={13}/>}
         onClick={()=>window.monitor.openResearch().catch(report)}/>
     </Section>

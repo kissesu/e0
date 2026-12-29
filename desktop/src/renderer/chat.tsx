@@ -259,8 +259,8 @@ function useComposer() {
         else if(keys.length===1)open('review',keys[0].id)
         else go('personal')
       }}><i/><span>待决定 {count}</span></button>}
-      <button id="up" aria-label="发送" title={ready?'发送（回车）':'先输入内容'} className={'up'+(ready?' send':'')}
-        disabled={!ready||busy||closed} onClick={()=>{talk(true);send()}}><Icon name="send" size={17}/></button>
+      <button id="up" aria-label="发送" data-tip={ready?'发送（回车）':'发送'} className={'up'+(ready?' send':'')}
+        disabled={!ready||busy||closed} onClick={()=>{talk(true);send()}}><Icon name="send" size={23} weight={2.2}/></button>
     </div>
     <input ref={fileInput} aria-label="选择媒体" hidden type="file" multiple accept={accept}
       onChange={e=>{if(e.target.files?.length){talk(true);upload(e.target.files)} e.target.value=''}}/>
@@ -562,7 +562,7 @@ export function Chat() {
           <button onClick={() => list.all(true)}>全部展开</button>
           <button onClick={() => list.all(false)}>全部折叠</button>
         </div>}
-        <button className="fold" title="引用对象" disabled={isPast(goal)} aria-label="引用对象" onClick={()=>setPicker(true)}><Icon name="link"/></button>
+        <button className="fold" data-tip="引用对象" disabled={isPast(goal)} aria-label="引用对象" onClick={()=>setPicker(true)}><Icon name="link"/></button>
         <button className="fold" title="搜索对话" aria-label="搜索对话" onClick={search}><Icon name="search"/></button>
         <button className="fold" id="fold" aria-label="收起对话" disabled={!!discuss&&busy} onClick={()=>talk(false)}><Icon name="down"/></button>
       </div>

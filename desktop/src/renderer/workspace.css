@@ -128,8 +128,6 @@ dialog.layer::backdrop{background:#0f1e3a14}
 .settings .pnh>.btn{flex:none}
 .settings .cmp>div>pre{margin:0;max-height:44px}
 .settings .cmp details{font-size:12px;color:var(--mute)}
-.opt .t small{text-align:left}
-.opt .t b{overflow-wrap:anywhere}
 textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:vertical;margin:8px 0 18px}
 #card .cons{margin-top:12px}
 #card .dir .mono{color:var(--mute);user-select:text}
@@ -209,7 +207,6 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 #msgs .rc.done{opacity:0;transition:opacity .2s}
 #msgs .m:hover .rc.done,#msgs .m:focus-within .rc.done{opacity:1}
 /* 附件多于一行时可横向滚动，右侧计数固定不动。 */
-#tray{scrollbar-width:thin}
 #talk .trayn{position:sticky;right:0;margin-right:0;padding:4px 8px;border-radius:8px;background:#ffffffe6;box-shadow:-10px 0 12px #ffffffd9}
 
 #crumb .establish-link{flex:none;gap:4px;height:28px;margin-left:4px;padding:0 10px 0 8px;color:var(--acc);font-weight:600;background:#ffffffb3;border-radius:9px;box-shadow:inset 0 0 0 1px #fffe,0 2px 5px #1b3a700a}

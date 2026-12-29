@@ -236,7 +236,7 @@ export function BuildCard(){
       <Section title="换版后观察"><Row label="还没有开始" icon="layers" sub="新版本启用后开始计数"/></Section>
     </>}
     <div className="acts">
-      <button className="btn" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>在协作网络里查看 <Icon name="ext" size={13}/></button>
+      <button className="btn" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>查看版本记录 <Icon name="ext" size={13}/></button>
       {r&&<button className="btn" onClick={()=>go('run','e0-self',r.id)}>查看修复</button>}
     </div>
     {r&&<Section title="变更"><List rows={data?.receipts?.filter(v=>v.run===r.id)??[]} size={5}

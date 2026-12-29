@@ -416,7 +416,7 @@ test('观测区只按能力修订和完整构建号链接同一研究中的实�
   assert.deepEqual(opened[0],{ page:'compare',study_id:'研究一',experiment_id:'实验-对照' })
   const linksInCard=page.locator('#card button.row[title^="实验-"]')
   assert.equal(await linksInCard.count(),1)
-  await page.locator('#cmd').click()
+  await page.keyboard.press('Control+k')
   await button(page,'版本与成果').click()
   await page.locator('#card button[title="实验-跨轮"]').click()
   assert.deepEqual(opened[1],{ page:'rounds',study_id:'研究一',experiment_id:'实验-跨轮' })

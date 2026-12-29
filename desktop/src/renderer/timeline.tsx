@@ -285,7 +285,7 @@ export function TaskPage(){
           onClick={()=>go({page:'log',object_type:'flow',object_id:t.flow_id})}>{t.flow_id}</button>
           <span>实际构建</span><span>{t.build||'未知'}</span><span>同类误判</span><span>{data.recurrences??'未知'}</span>
           <span>模型用量</span><span>{data.usage?.total_tokens!=null?data.usage.total_tokens.toLocaleString('zh-CN')+' Token':'未上报'}
-            {data.usage?.attempts!==data.usage?.reported_attempts?' · 未计全':''}</span>
+            </span>
           <span>工作副本</span><span>{t.worktree||'未登记'}{t.worktree&&!!t.cleaned?' · 已清理':''}</span></div>
         {t.parent_id&&<Row label="上游任务" sub={t.parent_id} icon="route" onClick={()=>go({page:'task',task_id:t.parent_id})}/>}
         {data.source_message&&data.source_message.id!==data.original_message?.id&&<OpenWork goal={data.source_message.goal_id} message={data.source_message.id}>最新依据</OpenWork>}

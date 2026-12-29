@@ -6,4 +6,4 @@
 #pl .pi .times{display:flex;align-items:center;gap:5px;color:var(--acc)}
 #pl .pi.duplicate{padding-left:42px;font-size:13px}
 #pl .more2{display:block;margin:2px 12px 4px auto;color:var(--acc);font-size:12px;padding:5px 8px}
-#pl .more2:hover{text-decoration:underline}
+#pl .more2:hover{color:var(--accent-ink)}

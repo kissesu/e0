@@ -22,7 +22,7 @@ async function launch(t:TestContext,suite:'capabilities'|'board'){
   const {page,app,errors}=await prepare(t,suite)
   await begin(page)
   const {observer,shot:record}=await capture(app,page)
-  await button(page,'在观测区打开协作网络').click()
+  await button(page,'打开团队').click()
   const p=await observer()
   p.on('pageerror',e=>errors.push(e.message))
   const shot=(id:string)=>record(id,p)
@@ -34,7 +34,7 @@ test('全部历史、历史钻取和已复核能力',{timeout:120000},async t=>{
   const {page,p,shot,errors}=await launch(t,'capabilities')
   const card=p.locator('#card')
   try{
-    await p.locator('#brand button').filter({hasText:'全部历史'}).click()
+    await p.locator('#stage').dispatchEvent('wheel',{deltaY:2000,metaKey:true,clientX:380,clientY:305})
     await p.locator('#far[data-ready="true"][data-nodes="1006"]').waitFor()
     await card.locator('.cons').first().waitFor()
     await p.mouse.move(2,2)

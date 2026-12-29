@@ -96,7 +96,7 @@ for(const data of ['history','empty'])for(const [w,h] of [[1280,800],[1600,1000]
   assert.equal(work.talk.box.width,width)
   assert.equal(work.talk.small.width,width)
   assert.equal(work.coreSummary.overflow,0)
-  assert.equal(goals.created.length,4)
+  assert.deepEqual(goals.created.map(g=>g.from),['brand','search'])
   assert.deepEqual([six.crossing.hit,six.crossing.opened],['unit-2','unit-2'])
   assert.deepEqual([six.crossing.cardZ,six.crossing.canvasZ,six.crossing.pointerEvents],['1','0','none'])
   assert.equal(accounts.queriesBefore,accounts.queriesAfter)

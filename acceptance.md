@@ -667,3 +667,37 @@ E0_LOAD=all E0_SCREENS="$root/after-load" ./node_modules/.bin/tsx --test tests/l
 - 真实窗口回归中发现「接入模型」在已有成功回合时会把额度百分数截成省略号。修复断行后，四个入口都增加文字可见性检查。首次大日志测试只看模型表第一行，在历史库中误判。改为按对应模型名和请求数定位，保留五秒限时并核对最终 Token 合计。
 - 离线逐项检查 108 组对照，216 张图片的实际像素、文件摘要、库与场景对应关系全部匹配。放大、前后切换、窄窗和键盘操作通过。原有 58 屏、138 张图另用 `node scripts/verify-screens.mjs` 核验通过。
 - Rust 完成后，在 `desktop/` 执行 `npm run check`、`npm run build`、`./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。15 个文件、206 项全部通过，0 跳过。系统验证使用软件替身。提交前对照两套源码与测试共 307 份文件，内容与验收时一致。
+
+## 12 月 28 日实屏反馈与模型选择
+
+[界面对照](evidence/dec28-ui/index.html)的第 1 至 16 项按反馈排序。第 17 项是发送按钮，第 18 项是模型和思考深度，第 19 项是收起对话时的画布跳动。编号仅用于这份对照，不改变此前修复方案的编号。每页可切换历史库和空库、1280 × 800、1600 × 1000、1920 × 1080。旧版对照取自 `d157c40` 的界面并保留独立修复的画布定位。动效项单独给出修复前后的原始画面。
+
+所有业务画面均由真实 Electron 与 e0d 在隔离目录生成，客户端、账号和模型列表使用离线替身。历史库包含进行中的群、10 个已释放的群和多轮对话。空库从未建立业务目标的状态开始，两边都加入独立的用量测试记录。空库不伪造历史对话或群的释放记录。207 张实屏截图中有 75 张界面基线、120 张改后界面和 12 张收起对话过程的对照。另附图标总览与从构建产物提取的应用图标。[图片摘要和测量索引](evidence/dec28-ui/checks.json)与各组原始记录一起存放。
+
+| 范围 | 实测 |
+|---|---|
+| [建立目标](evidence/dec28-ui/index.html#1/history-1280/workspace/both) | 顶栏只有一个「新目标」，空目标占位和列表中的重复按钮已移除。保留搜索直达和「开始一件事」。 |
+| [模型账号](evidence/dec28-ui/index.html#2/history-1600/accounts/both) | 账号行保留套餐、可用模型数和额度。重新核对时保留已有值。移除检查格、成功标签和重复计费说明。 |
+| [用量与花费](evidence/dec28-ui/index.html#3/history-1280/price/both) | 以 [OpenAI 的价格与型号公告](https://community.openai.com/t/announcing-a-major-price-drop-for-5-6-terra-and-luna-and-fast-mode-for-5-6-sol/1388484)和 [ccusage 的历史映射](https://github.com/ccusage/ccusage/blob/main/docs/guide/codex/index.md)确定 `codex-auto-review` 的参考价格。输入 33,100,000、其中缓存读取 30,253,400、输出 41,900，按每百万 0.20、0.02、1.20 美元折算得 1.22 美元。只有有依据的项目计价，部分金额显示下限。合计行在六组尺寸下均完整可见。另在 1280 × 800 的历史样本复查两处用量面板，追加后分别用 1,574 与 1,165 毫秒显示。 |
+| [团队抽屉](evidence/dec28-ui/index.html#6/history-1920/team/both) | 头部保留四个页签和时间范围。详情宽度由 28.1%、25.2%、21.0% 统一到窗口的 44%。[已释放的群](evidence/dec28-ui/index.html#5/history-1280/released/both)直接进入清单，右边展示工作、交付和释放记录，切换第五条后可以返回原目标。 |
+| [控件](evidence/dec28-ui/index.html#12/history-1280/picker/after) | 7 位成员有 7 种背景与图标色。筛选菜单在实机展开后用键盘选择，结果为一位成员。核对可见控件的边框、下划线、隐藏滚动条和输入焦点。引用提示在悬停返回后立即可见。历史库中 12 行回复状态的右边缘一致。 |
+| [图标和发送按钮](evidence/dec28-ui/index.html#17/history-1280/chat/both) | 独立渲染 109 个操作图标和 e0 标志，未发现路径报错或超出视框。发送按键 36 像素，图标从 17 增至 23 像素。空白时禁用，输入草稿后颜色加深并启用。 |
+| [模型与思考深度](evidence/dec28-ui/index.html#18/history-1280/effort/both) | 参考 [Orca 的模型选择器](https://github.com/stablyai/orca/blob/3e914bf4dccfeee4ee3e1a89ab8a5d93ff0e049d/src/renderer/src/components/agent/AgentModelPickerSetup.tsx)。切换客户端、搜索、键盘换档及保存后回读通过。隔离宿主的配置为 `codex / gpt-6.3-astra / high`。面板 649 像素高，列表独立滚动 154 像素，外框未发生溢出。 |
+| [收起对话](evidence/dec28-ui/index.html#19/history-1280/collapse/both) | 六组原版的最大偏移为 92.7 至 262.2 像素。修复后 1,705 帧位置变化为零。整合界面后的另一次采样共 338 帧，每组画布变换矩阵均保持不变。输入条的回弹动效保留。 |
+
+### 复验方法
+
+在仓库根目录执行下列命令。脚本为六组界面各建临时目录，只截取隔离测试窗口。用 `E0_PICK` 指定单组，例如 `history-1280`。旧版需从独立的旧构建目录启动同一份测试，并设置 `E0_SCREEN_BEFORE=1`。原始屏幕结果包含各自的 `checks.json`。
+
+```sh
+root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
+(cd e0d && cargo build --locked --offline --bin e0d)
+(cd desktop && npm run check && npm run build && E0_SCREENS="$root" ./node_modules/.bin/tsx --test tests/interface-screen.ts)
+```
+
+### 本轮回归
+
+- 在 `e0d/` 依次核对格式、构建、Clippy，并执行一次 `cargo test --locked --offline --quiet --no-fail-fast`。26 组共 250 项通过、0 失败，13 项保留手动标记。子进程单独复核的项目只计一次。
+- 在 `desktop/` 执行 `npm run check`、`npm run build` 和一次 `./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。15 个文件共 209 项，首轮通过 204 项。5 项仍在匹配已移除的「已连接」徽标、旧图标的路径坐标、抽屉顶部的旧搜索按钮或思考档位尾部的英文原值。
+- 相应断言改为核对真实账号摘要、验证图标、键盘打开团队搜索、档位的中文显示和选中状态。只复跑这 4 个文件。卡片、渲染、研究 79 项和工作区 9 项全部通过，合并结果为 209 项通过、0 跳过。再次核对类型和 313 份代码与测试文件，全量启动后仅变动上述 4 份测试。
+- [图片与测量索引](evidence/dec28-ui/checks.json)中的 209 个文件逐一核对摘要，207 张实屏尺寸均匹配。验收页面在宽 390、1280 和 1920 像素下核对了首屏，全部 354 组可选画面均可达，另核对并排查看、键盘切换、原图放大和关闭。

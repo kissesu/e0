@@ -32,7 +32,7 @@ async function duringWarmup({p,shot,report}:Context,log:string){
     const result=new Promise(resolve=>{
       const checks:FrameRequestCallback[]=[]
       checks.push(()=>{
-        const body=document.querySelector<HTMLElement>('#card .sec:has(.p4)')?.innerText||''
+        const body=document.querySelector<HTMLElement>('#card #s-accounts, #card .sec:has(.p4)')?.innerText||''
         if(!/ChatGPT (plus|enterprise)/.test(body)||body.includes('核对中'))blank=true
         if(body.includes('ChatGPT enterprise')&&body.includes('37%')||performance.now()-start>8500)
           resolve({first,blank,ms:Math.round(performance.now()-start)})
@@ -45,7 +45,7 @@ async function duringWarmup({p,shot,report}:Context,log:string){
   const ready=await stat(file+'.running')
   await writeFile(file,account(false))
   const accountShot=async(name:string)=>{
-    const section=side.locator('.sec:has(.p4)').first()
+    const section=side.locator('#s-accounts, .sec:has(.p4)').first()
     await section.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
     await shot(name)
     assert(await section.evaluate(el=>{
@@ -103,10 +103,11 @@ async function automatic({p,app,rich,report,shot}:Context,service:Service){
   await p.locator('#usage').waitFor()
   await shot('priced')
   await p.keyboard.press('Escape')
-  await button(p,'在观测区打开协作网络').click()
+  await button(p,baseline?'在观测区打开协作网络':'打开团队').click()
   await p.locator('#drawer[data-open=true]').waitFor()
   const m=await observerPage(app)
-  await m.locator('#meter').click()
+  if(baseline)await m.locator('#meter').click()
+  else await m.locator('#card button.row').filter({hasText:'按原任务汇总'}).click()
   await m.locator('#usage').waitFor()
   await button(m,'按模型').click()
   await shot('priced-model',m)
@@ -152,7 +153,7 @@ async function direct({p,report,shot}:Context){
 async function preserve({p,app,report,shot}:Context,service:Service,goal_id:string,source:Source){
   await service.request('message.send',{text:'询问材料版本',goal_id,request_id:crypto.randomUUID(),media:[]})
   await waitForReceipt(()=>p.evaluate(async id=>(await window.e0.read({goal_id:''})).decisions.some(d=>d.goal_id===id),goal_id))
-  await button(p,'在观测区打开协作网络').click()
+  await button(p,baseline?'在观测区打开协作网络':'打开团队').click()
   await p.locator('#drawer[data-open=true]').waitFor()
   const m=await observerPage(app)
   await m.evaluate(s=>window.monitor.toCore({goal_id:'',discuss:true,references:[s.task_id,s.receipt]}),source)

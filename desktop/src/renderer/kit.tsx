@@ -6,6 +6,10 @@ import { Icon, Logo, type IconName } from './icons'
 
 export const color = { blue:'#2b64fa', violet:'#6a4ce2', green:'#1d9a62', orange:'#c97a12',
   gray:'#6c809e', red:'#c8463d', teal:'#0e9b95', ink:'#15243e', service:'#607aa6' }
+export function memberColor(role:string,id:string){
+  if(role==='ch')return ['#b65614','#ad4479','#017d98'][(Number(id.split('-').at(-1)) - 1)%3]??'#b65614'
+  return ({co:'#265ccd',re:'#7145cf',en:'#007f79',ve:'#29833e'} as Record<string,string>)[role]??color.gray
+}
 export const vars = (values: Record<string,string | number>) => values as CSSProperties
 export function Tile({ icon, c = color.blue, solid, size = '' }: {
   icon: IconName; c?: string; solid?: boolean; size?: 'lg' | 'xl' | 'sm' | 'xs' | ''
@@ -52,7 +56,7 @@ export function Back({title,onClick}: {title:string;onClick:()=>void}) {
 }
 export function Brand({name,children}:{name:string;children?:ReactNode}) {
   useLayoutEffect(()=>{document.title='e0 · '+name},[name])
-  return <><div id="frame" className="glass"/><div id="drag" aria-hidden="true"/><header id="brand"><Logo/><b>e0</b>
+  return <><div id="frame" className="glass"/><div id="drag" aria-hidden="true"/><header id="brand"><b aria-label="e0"><Logo size={34}/></b>
     <span className="wn">{name}</span><nav id="crumb" aria-label="当前范围">{children}</nav></header></>
 }
 export function Command({open, label='搜索或前往'}:{open:()=>void;label?:string}) {
@@ -90,7 +94,7 @@ export function Sheet({title,children,close,size='',light,lock}: {
   </dialog>
 }
 export function SheetBrand({step,extra}:{step?:number;extra?:ReactNode}) {
-  return <div className="sbrand"><Logo size={20}/>e0
+  return <div className="sbrand" aria-label="e0"><Logo size={31}/>
     {step && <span className="stepn">{[1,2,3].map(i=><i key={i} className={i<=step?'on':''}/>)}<span>{step} / 3</span></span>}
     {extra && <span className="stepn">{extra}</span>}</div>
 }

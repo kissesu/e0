@@ -85,7 +85,7 @@ export async function live({app,p,report,shot}:Context,log:string){
   await p.locator('.ehit[aria-label*="材料调查群"]').first().press('Enter')
   await p.locator('#card').getByText('内部核对已接收',{exact:false}).first().waitFor()
   await shot('live-reply')
-  await button(p.locator('#card'),'在协作网络中查看').first().click()
+  await button(p.locator('#card'),'在团队中查看').first().click()
   await p.locator('#drawer[data-open=true]').waitFor()
   const monitor=await observerPage(app)
   await monitor.locator('#def').waitFor()

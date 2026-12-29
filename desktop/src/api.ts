@@ -449,6 +449,7 @@ export interface DesktopStatus {
 
 export interface Spend {
   usd: number | null
+  priced_usd?:number|null
   subscription?: boolean
   subscription_usd?: number | null
   extra_usd?: number | null
@@ -464,7 +465,7 @@ export interface Meter {
   subscription_only?:boolean
   minutes: number[]
   hours: (Spend & { at: number; provider: Provider; model: string; selected_model?: string; requests: number; tokens: number | null
-    output:number|null; rates?:[number,number,number]|null
+    output:number|null; rates?:[number,number,number]|null; priced_as?:string|null
     cached: number | null; input: number | null })[]
   limits: { at: number; provider: Provider; account: string; duration?: number; reset: number; used: number; name: string }[]
 }

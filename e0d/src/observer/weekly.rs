@@ -56,6 +56,26 @@ fn reading(provider: &str, limits: &Value, at: i64) -> Option<Reading> {
     None
 }
 
+// Auto-review 按 OpenAI 2026-07-30 公告和 ccusage 的日期映射估算，不改变原始型号。
+// https://community.openai.com/t/1388484
+// https://github.com/ccusage/ccusage/blob/main/docs/guide/codex/index.md
+pub(super) fn pricing_model<'a>(provider: &str, model: &'a str, at: i64) -> &'a str {
+    if provider != "codex" {
+        return model;
+    }
+    match model {
+        "codex-auto-review" if at >= 1_785_369_600_000 => "gpt-5.6-luna",
+        "codex-auto-review" if at >= 1_772_668_800_000 => "gpt-5.4",
+        "codex-auto-review" if at >= 1_770_249_600_000 => "gpt-5.3-codex",
+        "codex-auto-review" if at >= 1_765_411_200_000 => "gpt-5.2-codex",
+        "codex-auto-review" => "gpt-5-codex",
+        "gpt-reserve" => "gpt-5.6-luna",
+        // https://github.com/junhoyeo/tokscale/issues/204
+        "gpt-5.3-codex-spark" => "gpt-5.3-codex",
+        _ => model,
+    }
+}
+
 // 以固定的标准短上下文文本单价比较各周。每百万 Token 的美元价依次为输入、缓存读取、输出。
 // https://developers.openai.com/api/docs/pricing/ 及各模型价格页，2026-12-27，12-28 复核 gpt-6.3-astra。
 // 仅按增量计价。缓存读取已含在 Codex 输入中，推理已含在输出中。
@@ -93,6 +113,14 @@ pub(super) fn rates(provider: &str, model: &str) -> Option<(f64, f64, f64)> {
     if provider != "codex" {
         return None;
     }
+    // 带日期的模型快照按同一型号的标准价估算。
+    let model = model
+        .split_at_checked(model.len().saturating_sub(11))
+        .filter(|(_, tail)| {
+            tail.starts_with('-')
+                && chrono::NaiveDate::parse_from_str(&tail[1..], "%Y-%m-%d").is_ok()
+        })
+        .map_or(model, |(base, _)| base);
     Some(match model {
         "gpt-6.3-astra" | "gpt-6.2-astra" => (8., 0.40, 40.),
         "gpt-6.2-sol" | "gpt-6.1-sol" => (2., 0.10, 10.),
@@ -100,7 +128,16 @@ pub(super) fn rates(provider: &str, model: &str) -> Option<(f64, f64, f64)> {
         "gpt-6-luna" => (0.10, 0.01, 0.50),
         "gpt-6-astra" => (10., 1., 50.),
         "gpt-6-sol" => (2., 0.20, 10.),
-        "gpt-5.6-sol" => (5., 0.50, 30.),
+        "gpt-5.6-sol" | "gpt-5.5" => (5., 0.50, 30.),
+        "gpt-5.5-pro" => (30., 30., 180.),
+        "gpt-5.4" => (2.5, 0.25, 15.),
+        "gpt-5.4-mini" => (0.75, 0.075, 4.5),
+        "gpt-5.4-nano" => (0.2, 0.02, 1.25),
+        "gpt-5.3-codex" | "gpt-5.2-codex" | "gpt-5.2" => (1.75, 0.175, 14.),
+        "gpt-5.1-codex-max" | "gpt-5.1-codex" | "gpt-5.1" | "gpt-5-codex" | "gpt-5" => {
+            (1.25, 0.125, 10.)
+        }
+        "gpt-5.1-codex-mini" | "gpt-5-mini" => (0.25, 0.025, 2.),
         "gpt-5.6-terra" => (2., 0.20, 12.),
         "gpt-5.6-luna" => (0.20, 0.02, 1.20),
         _ => return None,
@@ -209,16 +246,17 @@ pub(super) struct Charge {
 }
 
 impl Charge {
-    pub(super) fn new(provider: &str, model: &str, usage: &Value) -> Self {
+    pub(super) fn new(provider: &str, model: &str, usage: &Value, at: i64) -> Self {
         let billing = match field(usage, "billing") {
             "subscription" => Billing::Subscription,
             "extra" | "overage" => Billing::Extra,
             _ => Billing::Unassigned,
         };
-        let usd = estimate(provider, model, usage);
+        let price_id = pricing_model(provider, model, at);
+        let usd = estimate(provider, price_id, usage);
         let missing_model = (usd.is_none()
             && usage["delta"]["totalTokens"].is_u64()
-            && rates(provider, model).is_none())
+            && rates(provider, price_id).is_none())
         .then(|| format!("{provider}|{model}"));
         Self {
             usd,
@@ -232,6 +270,8 @@ impl Charge {
 #[derive(Clone, Default, serde::Serialize)]
 pub(super) struct Spend {
     pub(super) usd: Option<f64>,
+    // 旧记录无法估值时仍保留有依据的金额小计。
+    priced_usd: Option<f64>,
     subscription_usd: Option<f64>,
     extra_usd: Option<f64>,
     unassigned_usd: Option<f64>,
@@ -258,6 +298,9 @@ impl Spend {
             Billing::Unassigned => &mut self.unassigned_usd,
         };
         *part = part.zip(charge.usd).map(|(a, b)| a + b);
+        if let Some(cost) = charge.usd {
+            *self.priced_usd.get_or_insert(0.) += cost;
+        }
         self.usd = self.usd.zip(charge.usd).map(|(a, b)| a + b);
         if let Some(id) = &charge.missing_model {
             self.missing_models.insert(id.clone());
@@ -464,7 +507,7 @@ pub(super) fn read(db: &Connection, now: i64) -> Result<Value> {
                 row.get_ref(5)?.as_str()?,
                 &data["usage"],
             )?;
-            Some(Charge::new(&provider, model, &data["usage"]))
+            Some(Charge::new(&provider, model, &data["usage"], at))
         } else {
             None
         };
@@ -642,6 +685,27 @@ mod tests {
     }
 
     #[test]
+    fn review_prices_follow_the_request_date_without_changing_unrelated_models() {
+        let at = 1_785_369_600_000;
+        let raw = json!({"delta":{"inputTokens":2_000_000,"cachedInputTokens":1_000_000,
+            "outputTokens":1_000_000,"totalTokens":3_000_000}});
+        let review = |time| Charge::new("codex", "codex-auto-review", &raw, time);
+        let mut total = Spend::default();
+        total.add(&review(at - 1));
+        assert_eq!(total.usd, Some(17.75));
+        total.add(&review(at));
+        assert_eq!(total.usd, Some(19.17));
+        total.add(&Charge::new("claude", "codex-auto-review", &raw, at));
+        assert_eq!(total.usd, None);
+        assert_eq!(total.priced_usd, Some(19.17));
+        assert_eq!(
+            rates("codex", "gpt-5.4-mini-2026-03-17"),
+            Some((0.75, 0.075, 4.5))
+        );
+        assert_eq!(rates("codex", "gpt-5.4-unknown"), None);
+    }
+
+    #[test]
     fn subscription_and_extra_are_priced_without_guessing_missing_rates() {
         let raw =
             json!({"billing":"subscription","delta":{"totalTokens":40},"estimatedCostUSD":5.25});
@@ -665,6 +729,7 @@ mod tests {
             "claude",
             "default",
             &json!({"billing":"extra","delta":{"totalTokens":25}}),
+            NOW,
         ));
         let incomplete = report(&entries, NOW);
         assert!(incomplete["current"]["usd"].is_null());

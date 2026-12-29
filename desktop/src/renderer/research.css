@@ -212,7 +212,7 @@ body.res #rw { animation: fadeIn .22s both; overflow-wrap: anywhere; }
 body.res #crumb .cur { max-width: 34vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.res #crumb .cnt { margin-left: 8px; }
 body.res #rmain.drill { padding-inline: 10px; }
-.rwide { overflow-x: auto; scrollbar-width: thin; }
+.rwide { overflow-x: auto; scrollbar-width: none; }
 .rwide .vh,.rwide .vsq { min-width: 925px; }
 .rwide .vrow { width:100%; text-align:left; }
 .rwide .vrow:hover .vq { box-shadow: inset 0 0 0 1px #9fbdff; }
@@ -240,7 +240,7 @@ button.cond { width:100%; text-align:left; }
   .id { display:inline-block; vertical-align:middle; color:var(--mute); font:12px/1.5 var(--mono); }
   .lnk,.rc { color:var(--acc); font-weight:550; font-size:12.5px; }
   .rc { margin-left:5px; }
-  .lnk:hover,.rc:hover { text-decoration:underline; }
+  .lnk:hover,.rc:hover { color:var(--accent-ink); }
   .empty { text-align:center; padding:28px; color:var(--mute); }
   .icb { display:grid; place-items:center; width:30px; height:30px; margin-left:auto; border-radius:9px; }
   .icb:hover { background:#15243e0d; }

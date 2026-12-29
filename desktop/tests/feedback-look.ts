@@ -30,7 +30,7 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   const study=await studyOpening
   await study.locator('.app.research').waitFor()
   await p.bringToFront()
-  await button(p,'在观测区打开协作网络').click()
+  await button(p,'打开团队').click()
   await p.locator('#drawer[data-open=true]').waitFor()
   const monitor=await observerPage(app)
   await button(p,'收起观测区').click()
@@ -79,7 +79,7 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   samples.sheet=await surface(p,'.sbox')
   await shot('look-sheet')
   await button(p.getByRole('dialog',{name:'新目标'}),'取消').click()
-  await button(p,'在观测区打开协作网络').click()
+  await button(p,'打开团队').click()
   await p.locator('#drawer[data-open=true]').waitFor()
   samples.drawer=await surface(p,'#drawer')
   samples.observer=await surface(monitor,'#card')

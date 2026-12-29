@@ -6,7 +6,7 @@ import { join } from 'node:path'
 export function createIcon(project, stage, output) {
   const icons = readFileSync(join(project, 'src/renderer/icons.tsx'), 'utf8')
   const page = readFileSync(join(project, 'index.html'), 'utf8')
-  const mark = icons.match(/className="logo"[^>]*>([\s\S]*?)<\/svg>/)?.[1]
+  const mark = icons.match(/const brandPath='([^']+)'/)?.[1]
   const gradient = page.match(/<linearGradient id="e0g"[^>]*>[\s\S]*?<\/linearGradient>/)?.[0]
   if (!mark || !gradient) throw new Error('无法读取工作区标志或渐变')
 
@@ -16,8 +16,9 @@ export function createIcon(project, stage, output) {
   writeFileSync(vector, [
     '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">',
     '<defs>', gradient, '</defs>',
-    '<rect x="100" y="100" width="824" height="824" rx="184" fill="#fff" stroke="#e3e9f7" stroke-width="2"/>',
-    '<g transform="translate(218 218) scale(14)">', mark, '</g></svg>',
+    '<rect x="100" y="100" width="824" height="824" rx="186" fill="#fff"/>',
+    '<path transform="translate(197 197) scale(15)" d="',mark,'" fill="none" stroke="url(#e0g)"',
+    ' stroke-width="5.45" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   ].join(''))
 
   const png = join(stage, 'app.png')

@@ -392,7 +392,7 @@ export interface WeekAccount {
 }
 export interface MonitorViews {
   outputs:{artifacts:import('./api').Artifact[];uses?:{id:string;kind:string;at:number;task_id:string;member_id:string}[]}
-  mission:{released?:{id:string;bytes?:number}[];current:{goal:string;goal_rev:number;coordinator:string;progress:string;created_at:number};revisions:{
+  mission:{released?:{id:string;released_at?:number;bytes?:number}[];current:{goal:string;goal_rev:number;coordinator:string;progress:string;created_at:number};revisions:{
     rev:number;text:string;created_at:number;member_id:string;message_id:string;withdrawn:number
   }[]}
   overview: Observed

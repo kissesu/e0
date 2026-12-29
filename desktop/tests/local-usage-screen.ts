@@ -1,7 +1,7 @@
 // 三尺寸、两种数据库均用正常桌面入口。基线在旧工程目录运行本脚本，与新版共用相同的离线 CLI。
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {captureWindow,saveHistory,size} from './screen-kit'
 import {mkdir,writeFile,readFile,appendFile,rename,unlink,realpath} from 'node:fs/promises'
 import {join,resolve,dirname} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -15,21 +15,10 @@ import {loadTest} from './usage-load'
 const dir=resolve(process.env.E0_SCREENS||'')
 assert(dir.startsWith('/private/tmp/')||dir.startsWith('/tmp/'))
 const before=process.env.E0_SCREEN_BEFORE==='1'
-const fixture=process.env.E0_HISTORY_FIXTURE
 const sdk=fileURLToPath(new URL('./fixtures/usage-bridge.cjs',import.meta.url))
-const rowSelector='#card .sec:has(.p4)'
+const rowSelector=before?'#card .sec:has(.p4)':'#card #s-accounts'
 const controls=['entry','personal','core','model']
-const clauses=['.prov',rowSelector,rowSelector,'dialog .ogrp:first-of-type']
-const size=(w:number,h:number)=>[
-  "const electron=require('electron'),sized=Object.create(electron)",
-  "Object.defineProperty(sized,'BrowserWindow',{value:new Proxy(electron.BrowserWindow,{",
-  "construct(target,[options]){return new target({...options,enableLargerThanScreen:true,width:"+w+",height:"+h+"})}",
-  "})})",
-  "const Module=require('node:module'),load=Module._load",
-  "Module._load=function(name,owner,...rest){return name==='electron'&&owner.filename===__dirname+'/main.cjs'?sized:load.call(this,name,owner,...rest)}",
-  "electron.app.on('browser-window-created',(_,win)=>win.setContentSize("+w+","+h+"))",
-].join('\n')
-
+const clauses=['.prov',rowSelector,rowSelector,before?'dialog .ogrp:has(.client)':'dialog .model-account']
 async function more(app:ElectronApplication){
   const page=app.waitForEvent('window',{timeout:8500})
   await app.evaluate(({Menu})=>{
@@ -44,38 +33,20 @@ async function more(app:ElectronApplication){
 }
 
 async function quotaWatch(p:Page,index:number){
-  const cls=index===3?'dialog .ogrp:has(.client)':clauses[index]
+  const cls=clauses[index]
   const el=p.locator(cls).first()
   await el.getByText(/Claude team/).first().waitFor()
-  if(index<3){
-    const mark=el.locator('.p4').last().locator('div').nth(2)
-    assert.match(await mark.getAttribute('class')??'',/off/)
-  }
+  assert.doesNotMatch(await el.innerText(),/29\.1%/)
   await el.evaluate(n=>n.scrollIntoView({behavior:'instant',block:'center'}))
-  await p.evaluate(({cls,index})=>{
+  await p.evaluate(cls=>{
     const watcher=new MutationObserver(()=>{
       const container=document.querySelector<HTMLElement>(cls)
       if(!container?.innerText.includes('29.1%'))return
-      const markers=container.querySelectorAll<HTMLElement>('.p4')
-      const badge=markers[markers.length-1]?.children[2]
-      if(index!==3&&(!badge||badge.classList.contains('off')))return
       watcher.disconnect()
       requestAnimationFrame(()=>Reflect.set(window,'quotaAt',Date.now()))
     })
     watcher.observe(document.body,{subtree:true,characterData:true,attributes:true,childList:true})
-  },{cls,index})
-}
-
-async function captureWindow(app:ElectronApplication,p:Page,w:number,h:number,path:string){
-  const media=await (await app.browserWindow(p)).evaluate(win=>win.getMediaSourceId())
-  const id=media.match(/^window:(\d+):/)?.[1]
-  assert(id&&Number(id)>0)
-  const png=path+'.png'
-  execFileSync('/usr/sbin/screencapture',['-x','-o','-l',id,png])
-  const bytes=await readFile(png)
-  assert.equal(bytes.readUInt32BE(16)*h,bytes.readUInt32BE(20)*w)
-  execFileSync('/usr/bin/sips',['-s','format','jpeg','-s','formatOptions','92','--resampleHeightWidth',String(h),String(w),png,'--out',path])
-  await unlink(png)
+  },cls)
 }
 
 const summarize=(meter:Meter)=>{
@@ -94,14 +65,6 @@ const summarize=(meter:Meter)=>{
   const values=Object.values(model)
   return {requests:values.reduce((n,r)=>n+r.requests,0),tokens:values.reduce((n,r)=>n+r.tokens,0),
     usd:values.reduce((n,r)=>n+r.usd,0),model}
-}
-
-async function saveHistory(home:string){
-  const key=crypto.randomUUID()
-  await writeFile(join(home,'.history'),key,{mode:0o600})
-  const env={...process.env,E0_HISTORY_DIR:home,E0_HISTORY_KEY:key,E0_HISTORY_CASE:''}
-  if(fixture)execFileSync(fixture,['workspace_history','--ignored','--exact'],{env,stdio:'inherit'})
-  else execFileSync('cargo',['test','--offline','--locked','--test','feedback','workspace_history','--','--ignored','--exact'],{cwd:'../e0d',env,stdio:'inherit'})
 }
 
 for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,1080]]){
@@ -171,7 +134,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
       else assert(timings[i]!=null&&timings[i]>=0&&timings[i]<=1000)
       if(i===1||i===2)await page.locator(rowSelector).first().evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}))
       if(!before){
-        const summary=page.locator(i===3?'dialog .ogrp:has(.client)':clauses[i]).first().getByText(/29\.1%/).first()
+        const summary=page.locator(clauses[i]).first().getByText(/29\.1%/).first()
         const complete=await summary.evaluate(el=>{
           const text=document.createRange()
           text.selectNodeContents(el)
@@ -210,7 +173,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     await button(account,'重新核对').click()
     await account.getByText(/Claude max/).first().waitFor()
     assert.doesNotMatch(await account.innerText(),/29\.1%/)
-    assert.match(await account.locator('.p4').last().locator('div').nth(2).getAttribute('class')??'',/off/)
+    if(!before)assert.equal(await account.locator('.p4').count(),0)
     assert.equal(await probes(),count)
     report.switched=true
     await shot(p,'18-changed')
@@ -218,12 +181,13 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     // 同时保持工作区、抽屉用量面板打开，追加日志期间不手动刷新或切换界面。
     await p.keyboard.press('Escape')
     const second=await more(app)
-    await second.locator('#tr button').filter({hasText:'协作网络'}).click()
+    await button(second,before?'在观测区打开协作网络':'打开团队').click()
     const monitor=await observerPage(app)
     await second.locator('#drawer[data-open=true]').waitFor()
     await second.locator('#drawer-grip').press('Home')
     await monitor.waitForFunction(h=>Math.abs(innerHeight-h+80)<=1,h)
-    await monitor.locator('#meter').click()
+    if(before)await monitor.locator('#meter').click()
+    else await monitor.locator('#card button.row').filter({hasText:'按原任务汇总'}).click()
     await button(monitor,'按模型').click()
     await p.locator('#meter').click()
     const surfaces=[p,monitor]
@@ -234,9 +198,9 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
       assert.deepEqual(current,drawer)
       for(const page of surfaces){
         assert.equal(await page.locator('.ut.f span').nth(1).innerText(),String(current.requests))
-        const day=await page.locator('#mday').innerText()
         const price=current.usd<.01?'<$0.01':'$'+current.usd.toFixed(2)
-        assert.equal(day,price)
+        if(before||page===p)assert.equal(await page.locator('#mday').innerText(),price)
+        else assert.equal(await page.locator('#meter').count(),0)
         assert((await page.locator('#usage .meter-cost b').innerText()).includes(price))
         assert.equal(await page.locator('#usage .ut.r').count(),Object.keys(current.model).length)
         const fields=Object.values(current.model)

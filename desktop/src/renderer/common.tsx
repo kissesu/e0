@@ -13,7 +13,7 @@ export const accountLabel=(summary?:string)=>summary?.replace(/\S*@\S*/g,'').tri
 export function accountSummary(info?:Catalogue & {switched?:boolean}, models=false) {
   const quota=info?.limits?.primary??info?.limits?.secondary
   return [accountLabel(info?.account),info?.switched?'账号已切换':'',
-    models&&info?.models.length?info.models.filter(m=>m.id).length+' 个模型':'',quota?'额度已用 '+quota.usedPercent+'%':info?.quota_known?'额度已上报':info?.quota_failed?'额度未知':''
+    models&&info?.models.length?info.models.filter(m=>m.id).length+' 个模型':'',quota?'额度已用 '+quota.usedPercent+'%':''
   ].filter(Boolean).join(' · ')
 }
 export const isPast=(g?:{status:string})=>g?.status==='已完成'||g?.status==='已终止'

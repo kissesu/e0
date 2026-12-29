@@ -13,9 +13,9 @@ type Part=Metric|'input'|'output'|'cached'
 type Range=1|7|30
 // 每个客户端一组色：OpenAI 用蓝绿，Claude 用陶土橙，两组在色弱下仍能分开。
 const hues:Record<Provider,string[]>={codex:['#0072B2','#56B4E9','#009E73','#0B4F6C'],claude:['#D97757','#A8492B','#E9B096','#7A2E17']}
-const requests=(n:number|null)=>n==null?'未上报':n.toLocaleString('en-US')
+const requests=(n:number|null)=>n==null?'—':n.toLocaleString('en-US')
 function count(value:number|null){
-  if(value==null)return '未上报'
+  if(value==null)return '—'
   const n=Math.round(value)
   if(n<1000)return String(n)
   const scale=n>=1_000_000?1_000_000:1000
@@ -48,7 +48,7 @@ function compare(data:Meter,range:Range,rows:Hour[]){
   const prior=data.hours.filter(r=>r.at>=period(at,range*2)&&r.at<period(at,range))
   const before=range===1?data.yesterday:prior.length?sumSpend(prior):null
   const when=range===1?'昨天此时 ':'上期 '
-  if(!before)return when+'未观察'
+  if(!before)return ''
   const current=sum(rows,'usd')
   if(!before.usd||current==null)return when+amountLabel(before)
   const change=Math.round(100*(current/before.usd-1))
@@ -69,7 +69,7 @@ function summarize(rows:Hour[]){
     output:sum(rows,'output'),hit:share(cached,input,1)}
 }
 const modelKey=(r:Hour)=>r.provider+'|'+r.model
-const modelName=(r:Hour)=>r.model||clientName(r.provider)+' · 模型未上报'
+const modelName=(r:Hour)=>r.model||clientName(r.provider)
 function palette(rows:Hour[],history:Hour[]){
   // 取可切换范围内的同一份模型顺序，切换日期或改变用量不会给现有序列换色。
   const models=[...new Set(history.map(modelKey))].sort().reverse()
@@ -129,7 +129,7 @@ export function MeterButton({data,open}:{data?:Meter;open:()=>void}){
       </linearGradient></defs>
       {points.some(Boolean)&&<path d={spark+'V20H0Z'} fill="url(#meter-fill)"/>}
       <path d={spark} fill="none" strokeLinecap="round" stroke={points.some(Boolean)?color.blue:'#b1bfd5'} strokeWidth="1.5"/></svg>
-    <small>今日</small><b id="mday">{data?money(sum(today,'usd')):'—'}</b></button>
+    <small>今日</small><b id="mday">{data?amountLabel(sumSpend(today)):'—'}</b></button>
 }
 
 function Chart({models,metric,range,at,hot}:{models:Series;metric:Metric;range:Range;at:number;hot?:string}) {
@@ -181,21 +181,23 @@ function Chart({models,metric,range,at,hot}:{models:Series;metric:Metric;range:R
     })}</svg>
     {over!=null&&entries[over]&&<div className="chart-tip" style={{left:`calc(${edge/680*100}% + ${left?-8:8}px)`,translate:left?'-100%':'0'}}>
       <b>{entries[over].name}</b>{entries[over].items.toReversed().map(m=><div key={m.id}>
-        <i className="sq" style={vars({'--c':m.c})}/>{m.name}<span>{m.spend?amountLabel(m.spend,true):label(m.v,metric)}</span></div>)}
+        <i className="sq" style={vars({'--c':m.c})}/>{m.name}<span>{m.spend?amountLabel(m.spend):label(m.v,metric)}</span></div>)}
       <div className="sum">合计<span>{entries[over].summary}</span></div></div>}</div>
 }
 function Quota({data,id}:{data:Meter;id:Provider}) {
   const limits=data.limits.filter(l=>l.provider===id).sort((a,b)=>b.at-a.at)
   const account=limits[0]?.account
+  if(!limits.some(l=>l.account===account&&(l.duration===300||l.duration===10080)))return null
   return <div className="quota">
     <span className="who" title={account}><span className="tile sm brand"><ClientMark id={id} size={14}/></span>
       {clientName(id)} 订阅</span>
     {[300,10080].map((v,i)=>{
       const row=limits.find(l=>l.duration===v&&l.account===account)
+      if(!row)return null
       return <div className="qm" key={v}>
-        <small>{i?id==='codex'?'本周':'7 天':'5 小时窗口'}<b>{row?Math.round(row.used*10)/10+'%':'—'}</b></small>
-        <div className="qbar"><i style={{width:row?row.used+'%':'0'}}/></div>
-        <span title={row?stamp(row.reset)+' 重置':undefined}>{row?reset(data.as_of,row.reset):'客户端未上报'}</span></div>
+        <small>{i?id==='codex'?'本周':'7 天':'5 小时窗口'}<b>{Math.round(row.used*10)/10}%</b></small>
+        <div className="qbar"><i style={{width:row.used+'%'}}/></div>
+        <span title={stamp(row.reset)+' 重置'}>{reset(data.as_of,row.reset)}</span></div>
     })}
   </div>
 }
@@ -203,8 +205,7 @@ function ModelRows({m,total,hot,hover,opened,toggle}:{
   m:Series[number];total:number|null
   hot?:string;hover:(id?:string)=>void;opened:boolean;toggle:()=>void
 }){
-  const prices=m.entries.find(r=>r.rates)?.rates
-  const price=prices?'每百万 Token 的单价为输入 '+money(prices[0])+' · 缓存读取 '+money(prices[1])+' · 输出 '+money(prices[2]):'未登记模型标准单价'
+  const prices=new Map(m.entries.filter(r=>r.rates).map(r=>[r.priced_as,r.rates!]))
   const s=m.summary
   const ratio=share(s.usd,total)
   return <>
@@ -212,11 +213,13 @@ function ModelRows({m,total,hot,hover,opened,toggle}:{
       onClick={toggle} onPointerEnter={()=>hover(m.id)} onPointerLeave={()=>hover(undefined)}>
       <span className="mname"><i className="sq"/><ClientMark id={m.provider} size={12}/><span className="mono" title={m.name}>{m.name}</span><span className={'chev'+(opened?' on':'')}><Icon name="down" size={12}/></span></span>
       <span>{requests(s.requests)}</span><span>{count(s.input)}</span><span>{s.hit}</span>
-      <span>{count(s.output)}</span><span className={s.usd==null?'na':undefined}>{amountLabel(s,true)}</span><span className="share">
+      <span>{count(s.output)}</span><span className={s.usd==null?'na':undefined}>{amountLabel(s)}</span><span className="share">
         <i><b style={{width:ratio==='—'?0:ratio}}/></i>{ratio}</span></button>
     <div className={'uexp'+(opened?' open':'')} inert={!opened}><div>{opened&&<div className="in2">
-      <div className="price" title={basis}>{price} · {count(s.tokens)} Token</div>
-      <div className="price">{breakdown(s)}</div>
+      {[...prices].map(([alias,p])=><div className="price" key={alias??m.id}>
+        {alias&&<b>按 {alias} 估算 · </b>}每百万 Token　输入 ${p[0]} · 缓存读取 ${p[1]} · 输出 ${p[2]}
+      </div>)}
+      <div className="price">{[count(s.tokens)+' Token',breakdown(s)].filter(Boolean).join(' · ')}</div>
     </div>}</div></div>
   </>
 }
@@ -254,12 +257,12 @@ export function Usage({data,error,close,tabs,children,dates,focus}:{
       <Tile icon="gauge"/><b>{range===1?'今天还没有用量':'这段时间没有用量'}</b>
       <small>{history??'第一次对话后，这里按模型显示请求、Token、缓存命中和估算花费。'}</small></div>:<>
       <div className="kpis meter-kpis">
-        <div className="kpi meter-cost" title={basis}><b>花费 {money(total.usd)}</b>
-          <span>按官方单价折算</span><span>{breakdown(total)}</span></div>
-        <div className="kpi"><small>真实消耗</small><b>{count(total.tokens)}</b><span>输入 {count(total.input)} · 输出 {count(total.output)}</span></div>
+        <div className="kpi meter-cost" title={basis}><small>花费</small><b>{amountLabel(total)}</b>
+          {breakdown(total)&&<span>{breakdown(total)}</span>}</div>
+        <div className="kpi"><small>Token</small><b>{count(total.tokens)}</b><span>输入 {count(total.input)} · 输出 {count(total.output)}</span></div>
         <div className="kpi" title="同一次尝试只计一次"><small>请求</small><b>{requests(total.requests)}</b>
-          <span>{total.requests&&total.tokens!=null?'平均每次 '+count(Math.round(total.tokens/total.requests))+' Token':'未上报'}</span></div>
-        <div className="kpi"><small>缓存命中</small><b>{total.hit}</b><span>{saved==null?'缓存读取 '+count(total.cached):'缓存读取省下约 '+money(saved)}</span></div>
+          <span>{total.requests&&total.tokens!=null?'平均每次 '+count(Math.round(total.tokens/total.requests))+' Token':'—'}</span></div>
+        <div className="kpi"><small>缓存命中</small><b>{total.hit}</b><span>{saved==null?'读取 '+count(total.cached):'节省约 '+money(saved)}</span></div>
       </div>
       <Quota data={data} id="codex"/><Quota data={data} id="claude"/>
       <div className="uch"><div className="uch-h"><div className="seg sm" id="umetric">

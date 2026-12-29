@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Goal, Role, View, WorkGroup } from '../api'
 import { actions, memberSuffix, pending, roles, useWorkspace } from './common'
 import { Icon, type IconName } from './icons'
-import { color, Tile, vars } from './kit'
+import { memberColor, color, Tile, vars } from './kit'
 import { Face } from './profile'
 import { clientName, goalColor, groupLook as look } from './marks'
 import { LiveLine, memberTone, NodeHeader, Scene, type Delivery, type Frame, type Link, type NodeCard } from './scene'
@@ -38,7 +38,7 @@ function CoreNode() {
     <NodeHeader icon="hub" solid title="核心群" sub={(profile.name?'唯一与'+profile.name+'直接对话':'唯一直接对话的群')+' · '+members.length+' 名成员'}
       badge={<span className={'st '+(working?'live':'wait')}>{working?working+' 人在工作':'待命'}</span>}/>
     <LiveLine rows={rows}/>
-    <div className="roster">{members.map(m=><button key={m.id} className={'mt '+memberTone(rows,m.id,m.status)}
+    <div className="roster">{members.map(m=><button key={m.id} data-role={m.role} style={vars({'--person':memberColor(m.role,m.id)})} className={'mt '+memberTone(rows,m.id,m.status)}
       aria-label={roles[m.role]+' '+m.id} data-label={roles[m.role]+' '+m.id}
       data-hint={plainLine(rows?.find(r=>r.member_id===m.id)?.action??(rows?'待命':m.status))}
       onClick={()=>pick('member',undefined,m.id)}><Icon name={roleIcon[m.role]} size={13}/>
@@ -94,9 +94,9 @@ function GroupNode({group:g,paused}:{group:WorkGroup;paused:boolean}) {
         <span className="tag">{g.total>0&&<Icon name={g.done===g.total?'check':'dot'}/>}{g.total?g.done+' / '+g.total+' 项':'等待安排'}</span>}
     </div>
     <div className="more"><div><div className="mrow">{members.map(m=>
-      <span key={m.id} className={'tag '+memberTone(rows,m.id,m.status)} data-label={m.name+' · '+memberSuffix(g.id,m.id)}
+      <span key={m.id} data-role={m.role} style={vars({'--person':memberColor(m.role,m.id)})} className={'tag '+memberTone(rows,m.id,m.status)} data-label={m.name+' · '+memberSuffix(g.id,m.id)}
         data-hint={plainLine(rows?.find(r=>r.member_id===m.id)?.action??(m.status==='paused'?'已暂停':'待命'))}>
-        {roles[m.role].slice(0,2)} {memberSuffix(g.id,m.id)}</span>)}</div></div></div>
+        <Icon name={roleIcon[m.role]} size={12}/>{roles[m.role].slice(0,2)} {memberSuffix(g.id,m.id)}</span>)}</div></div></div>
   </>
 }
 
@@ -114,7 +114,7 @@ function useDeliveries(){
 }
 
 export function WorkspaceScene({zoomed}:{zoomed?:string}) {
-  const {view,route,pick,go,profile,chat,zoom,open}=useWorkspace()
+  const {view,route,pick,go,profile,chat,zoom}=useWorkspace()
   const deliveries=useDeliveries()
   const groups=view.collaboration?.groups??[]
   const services=groups.filter(g=>g.kind==='service'&&g.status!=='released')
@@ -192,5 +192,5 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
     }
   }
   return <Scene cursor={view.cursor} deliveries={deliveries} nodes={nodes} links={links} frames={frames} zoom={zoomed}
-    selected={selected} related={related} clear={()=>pick('now')} establish={()=>open('establish')}/>
+    selected={selected} related={related} clear={()=>pick('now')} workspace/>
 }

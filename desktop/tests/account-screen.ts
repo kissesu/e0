@@ -61,13 +61,13 @@ export async function accountScreens(p:Page,path:string,folder:string,before:boo
     // 确认启动预热已到达。整个取景期间不以 models.list 提前触发核对。
     if(!before)await delay(2300)
     const pre=await runs()
-    const both=before?'ChatGPT plus.*Claude 测试订阅':'ChatGPT plus.*26%.*已连接.*Claude 测试订阅.*已连接'
+    const both=before?'ChatGPT plus.*Claude 测试订阅':'ChatGPT plus.*26%.*Claude 测试订阅'
     await measure('account-entry',button(p,'继续'),'.prov',both)
     await button(p,'继续').click()
     await button(p,'稍后登记').click()
     await p.locator('dialog').waitFor({state:'hidden'})
     // 只测账号所在的整节。个人页另一节的「正在读取变更」与账号无关。
-    const details=before?'#card':'#card .sec:has(.p4)'
+    const details=before?'#card':'#card #s-accounts'
     await measure('account-personal',p.locator('.nd.me'),details,both)
     await p.locator('.nd.core .nh').click()
     const model=p.locator('#card #s-model')
@@ -93,7 +93,7 @@ export async function accountScreens(p:Page,path:string,folder:string,before:boo
       await card.getByText(/ChatGPT team.*53%/).first().waitFor()
       await writeFile(path+'.catalog',JSON.stringify({...sample,who:'丙',plan:'enterprise',used:71,title:'交接模型'}))
       await measure('account-recheck',button(card,'重新核对'),details,
-        'ChatGPT enterprise.*71%.*已连接.*Claude 测试订阅.*已连接',2500,'ChatGPT team.*53%.*已连接')
+        'ChatGPT enterprise.*71%.*Claude 测试订阅',2500,'ChatGPT team.*53%')
       assert.doesNotMatch(await card.innerText(),/ChatGPT (plus|team)|53%/)
       assert.equal(await runs(),pre+2)
       report.queriesAfterRecheck=await runs()

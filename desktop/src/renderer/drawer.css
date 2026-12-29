@@ -8,34 +8,45 @@
 body.work:has(.discuss-shade) #talk.open{z-index:47}
 #talk .continue-discussion{font-size:13px;white-space:nowrap;color:var(--acc);margin:0 6px}
 body.mon{background:transparent}
-body.mon #brand{left:20px;top:7px;max-width:calc(100% - 630px);gap:10px}
-body.mon #brand #crumb{margin-left:0;padding-left:0;border:0}
-#drawer-tabs{display:flex;align-items:center;gap:2px;flex:none;margin-right:6px}
-#drawer-tabs [role=tab]{height:34px;padding:0 14px;border-radius:10px;color:var(--ink2);font-size:14px;font-weight:550}
-#drawer-tabs [role=tab]:hover{background:#ffffff78}
-#drawer-tabs [aria-selected=true]{background:#fff;color:var(--acc);box-shadow:0 2px 8px #1b3a7010,inset 0 0 0 1px #e3eaf5}
-body.mon #cmd{position:relative;top:auto;left:auto;transform:none;width:clamp(148px,17vw,280px)}
-body.mon #cmd:active{transform:scale(.98)}
-body.mon #tr{right:20px;top:7px}
-body.mon #brand #crumb>.scope-links{display:flex;align-items:center;gap:3px;border-left:1px solid #9caec380;padding-left:14px;min-width:0}
-@media(max-width:1380px){
-  #drawer-tabs [role=tab]{padding:0 10px}
-  .mon #tr [aria-label="回到核心群"] span{display:none}
-  body.mon #brand{max-width:calc(100% - 580px)}
+body.mon{--side-width:clamp(400px,44vw,calc(100vw - 410px));--gutter:20px}
+body.mon:has(.team-directory){--side-width:55vw}
+body.mon #brand{left:var(--gutter);top:7px;max-width:calc(100% - 170px);gap:10px}
+body.mon #brand #crumb{margin-left:0;padding-left:0;border:0;min-width:0;gap:14px}
+body.mon #brand #crumb .bk{min-width:0;padding:5px 10px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;display:block}
+#drawer-tabs{display:flex;align-items:center;gap:2px;flex:none;background:#e8eff88c;border-radius:13px;padding:3px}
+#drawer-tabs [role=tab]{height:32px;padding:0 14px;border-radius:10px;color:var(--ink2);font-size:14px;font-weight:550;background:transparent}
+#drawer-tabs [role=tab]:hover{background:#ffffff80}
+#drawer-tabs [aria-selected=true]{background:#fff;color:var(--acc);box-shadow:0 2px 8px #1b3a7010}
+body.mon #tr{right:var(--gutter);top:7px}
+body.mon #tr #mrng{background:#ffffffbf;gap:7px}
+body.mon #card{right:var(--gutter);top:60px;bottom:var(--gutter);max-height:none;width:var(--side-width)}
+body.mon #card .in{min-height:0;flex:1;padding:clamp(18px,1.6vw,30px);mask-image:none}
+body.mon #card .kv.def{grid-template-columns:max-content minmax(0,1fr)}
+body.mon #mfoot{bottom:var(--gutter);left:var(--gutter);max-width:calc(100% - var(--side-width) - var(--gutter)*3)}
+body.mon #mfoot.compact{padding-inline:6px;background:none;backdrop-filter:none;box-shadow:none}
+body.mon #mfoot button{background:transparent}
+.team-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:16px}
+.team-actions button{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 12px;min-height:32px;background:#e9f1ff;color:var(--accent-ink);font-size:13px;font-weight:550;border-radius:10px}
+.team-actions button:hover{background:#d8e7ff}
+.team-directory{position:fixed;inset:60px calc(var(--side-width) + var(--gutter)*2) calc(var(--gutter) + 40px) var(--gutter);padding:18px 20px;overflow:auto;border-radius:22px;box-shadow:0 12px 34px #1b3a700a}
+.team-directory header{display:flex;align-items:center;gap:8px;margin:0 0 14px;color:var(--accent-ink)}
+.team-directory header h2{margin:0;font-weight:640;font-size:17px;white-space:nowrap;color:var(--ink)}
+.team-directory header span{background:#e4edff;color:var(--accent-ink);padding:1px 7px;border-radius:8px;font-size:12px}
+.team-directory header small{margin-left:auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.team-directory button.row{width:100%;height:auto;min-height:58px;gap:12px;padding:9px 12px;margin:4px 0;background:#f6f9feaa;border-radius:12px}
+.team-directory button.row:hover{background:#e9f0fa}
+.team-directory button.row.on{background:#dfeaff;color:var(--accent-ink)}
+.team-directory button.row .tile{width:32px;height:32px;box-shadow:none}
+.team-directory .row>svg{color:var(--mute)}
+@media(max-width:1060px){
+  body.mon{--gutter:14px;--side-width:46vw}
+  body.mon #mfoot .lg{display:none}
+  .team-directory{padding:14px}
+  .team-actions button{padding-inline:8px}
 }
-@media(max-width:1170px){
-  body.mon #meter svg,.mon #tr [aria-label="回到核心群"] span{display:none}
-  body.mon #brand{max-width:calc(100% - 456px)}
-  body.mon #cmd{width:145px}
-}
-@media(max-width:1020px){
-  body.mon #cmd{width:36px;padding:0;justify-content:center}
-  body.mon #cmd span,.mon #cmd kbd,.mon .scope-links span.cnt{display:none}
-  body.mon #brand{max-width:calc(100% - 330px)}
-}
-@media(max-width:910px){
-  .mon #crumb .scope-links button:first-child:not(.bk),.mon #tr #meter span,.mon #tr #mrng b,.mon .scope-links .cur{display:none}
-  #drawer-tabs [role=tab]{padding:0 8px}
-  body.mon #brand{left:12px;max-width:calc(100% - 264px)}
-  body.mon #tr{right:12px}
+@media(max-width:800px){
+  body.mon{--gutter:10px}
+  body.mon:has(.team-directory){--side-width:51vw}
+  body.mon #card .in{padding:14px}
+  #drawer-tabs [role=tab]{padding:0 9px}
 }

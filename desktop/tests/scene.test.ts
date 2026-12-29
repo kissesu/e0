@@ -19,7 +19,10 @@ before(async()=>{
       import {NetworkPage} from './network'
       import './design.css'
       import './workspace.css'
+      import './turns.css'
       import './monitor.css'
+      import './drawer.css'
+      import './controls.css'
       const root=createRoot(document.querySelector('#frame'))
       let options={},notify=()=>{}
       window.e0={subscribe:f=>{notify=f;return ()=>{notify=()=>{}}}}
@@ -57,7 +60,7 @@ before(async()=>{
         const observer={network,all:network,profile,go:emit,pick:emit,period:{label:'今天',to},location:{page:'network',far,zoom:zoomed}}
         root.render(<>{monitor?<Observer.Provider value={observer}><NetworkPage/></Observer.Provider>:
           <Store.Provider value={store}><WorkspaceScene zoomed={zoomed}/>{options.create&&<Establish close={()=>{}}/>}</Store.Provider>}
-          <aside id="card" style={{height:260}}/>{!monitor&&<div key={chat} id="talk"/>}</>)
+          <aside id="card" style={{height:260}}/>{!monitor&&<div key={chat} id="talk" className="surface"><div className="bar2"/></div>}</>)
       }
       window.display({})
     `}})
@@ -91,8 +94,7 @@ test('十个已释放群不占两个活跃群的位置，预设目标仍能进�
   assert.equal(await page.locator('.nd[data-k^="group-"]').count(),2)
   await page.getByRole('button',{name:'已释放 10 个群 ›'}).click()
   assert.equal(await page.getAttribute('body','data-called'),'["goalGroups","plan"]')
-  await page.getByRole('button',{name:'新目标'}).click()
-  assert.equal(await page.getAttribute('body','data-called'),'["establish"]')
+  assert.equal(await page.getByRole('button',{name:'新目标'}).count(),0)
   await display(page,{only:true})
   await page.getByRole('button',{name:'源码目录'}).click()
   assert.equal(await page.getAttribute('body','data-called'),'["grant","e0-self"]')
@@ -115,7 +117,7 @@ test('三档窗口中目标框按实测卡高包住所有行，放大目标和�
         const fail=cards.filter((c,i)=>c.left<frame.left||c.top<frame.top||c.right>frame.right||c.bottom>frame.bottom||
           cards.slice(i+1).some(d=>c.left<d.right&&c.right>d.left&&c.top<d.bottom&&c.bottom>d.top))
         const right=document.querySelector('#card')!.getBoundingClientRect().left,bottom=document.querySelector('#talk')?document.querySelector('#talk')!.getBoundingClientRect().top:innerHeight
-        const outside=[...document.querySelectorAll('.nd,.fl,.fr,.new-goal')].filter(el=>{
+        const outside=[...document.querySelectorAll('.nd,.fl,.fr')].filter(el=>{
           const r=el.getBoundingClientRect()
           return r.left<0||r.top<54||r.right>right||r.bottom>bottom
         })
@@ -140,7 +142,7 @@ test('观测区保留消息板和释放汇总卡，文字起点一致，副标�
   const page=await open(t)
   await display(page,{monitor:true})
   const contents=await page.locator('.nd[data-k="board:plan"],.nd[data-k="more:plan"]').evaluateAll(els=>els.map(el=>{
-    const title=el.querySelector('.tl b')!,label=el.querySelector('.st')!,sub=el.querySelector('small')!
+    const title=el.querySelector('.tl b')!,label=el.querySelector('.st,.tl>svg[data-icon="right"]')!,sub=el.querySelector('small')!
     const tile=el.querySelector<HTMLElement>('.tile')!
     return {text:el.textContent,x:Math.round((title.getBoundingClientRect().left-el.getBoundingClientRect().left)*el.clientWidth/el.getBoundingClientRect().width),
       aligned:Math.abs(title.getBoundingClientRect().top-label.getBoundingClientRect().top)<2,
@@ -149,7 +151,7 @@ test('观测区保留消息板和释放汇总卡，文字起点一致，副标�
   }))
   assert.equal(contents.length,2)
   assert.match(contents[0].text!,/消息板空本目标的群可读写/)
-  assert.match(contents[1].text!,/已释放的群 · 10 个远景查看这个目标的全部群与释放记录/)
+  assert.match(contents[1].text!,/^已释放的群 · 10 个查看交付与释放记录$/)
   for(const item of contents)assert.ok(item.aligned&&item.full&&item.x===68&&item.icon===40&&item.h>=72,JSON.stringify(item))
 })
 
@@ -417,6 +419,29 @@ test('状态着色区分工作、等待和空闲，实时行自动轮换且能�
   await card.locator('.now-line').filter({hasText:'在等复核'}).waitFor({timeout:6000})
   await card.locator('.now-line').hover()
   assert.match(await page.locator('#hov').innerText(),/en-2 在等复核/)
+})
+
+test('对话框正常展开和回弹收起时，画布每一帧都保持原位',async t=>{
+  const page=await open(t)
+  await display(page,{only:true,count:0})
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const result=await page.evaluate(async()=>{
+    const talk=document.getElementById('talk')!,world=document.getElementById('world')!
+    const initial=getComputedStyle(world).transform
+    const closed=talk.offsetHeight
+    let moving=0,drift=0
+    for(const open of [true,false]){
+      talk.classList.toggle('open',open)
+      do{
+        await new Promise(requestAnimationFrame)
+        if(!open&&talk.offsetHeight!==closed)moving++
+        if(getComputedStyle(world).transform!==initial)drift++
+      }while(talk.getAnimations().length)
+    }
+    return {moving,drift}
+  })
+  assert.ok(result.moving>0,'应保留输入条原有的收起动效')
+  assert.equal(result.drift,0,'对话开合期间不应带动画布')
 })
 
 test('展开对话时调整窗口再收起，画布重新占用可见区域',async t=>{

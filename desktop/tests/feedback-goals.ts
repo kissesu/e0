@@ -10,18 +10,15 @@ export async function goals({p,w,h,report,shot}:Context){
   const talk=p.locator('#talk.open')
   const created:unknown[]=[]
   const initial=await p.evaluate(async()=>(await window.e0.read({goal_id:''})).goals.length)
-  const routes=[['canvas','','请按清单逐项核对材料'],['brand','原件比对','对照收件清单和原件'],
-    ['list','整理说明','补齐材料的来源说明'],['search','核对附件','逐件检查附件能否打开']]
+  await shot('goal-entries')
+  assert.equal(await p.locator('.new-goal').count(),0)
+  await all.click()
+  await shot('goal-list')
+  assert.equal(await button(sidebar,'新目标').count(),0)
+  const routes=[['brand','','请按清单逐项核对材料'],['search','核对附件','逐件检查附件能否打开']]
   for(const [from,title,text] of routes){
-    if(from==='canvas'){
-      await shot('goal-entries')
-      await p.locator('.new-goal').click()
-    }else if(from==='brand')await button(top,'新目标').click()
-    else if(from==='list'){
-      await all.click()
-      await shot('goal-list')
-      await button(sidebar,'新目标').click()
-    }else{
+    if(from==='brand')await button(top,'新目标').click()
+    else{
       await p.locator('#cmd').click()
       await p.locator('#pq').fill('新目标')
       await shot('goal-search')

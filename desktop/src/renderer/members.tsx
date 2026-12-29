@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Collaboration, Config, Handoff } from '../api'
 import { actions, explain, Feedback, locate, roles, stamp, useWorkspace } from './common'
-import { color, Head, Pager, Row, Section } from './kit'
+import { color, memberColor, Head, Pager, Row, Section } from './kit'
 import { Chip, Icon } from './icons'
 import { effortLabel, goalColor, goalStatus, roleIcon } from './canvas'
 import { ChangeEntry, Changes, MemberGrid } from './activity'
@@ -141,10 +141,9 @@ function Configuration(){
       <div className="kv"><span>客户端</span><b className="client"><ClientMark id={provider} size={14}/>{clientName(provider)}</b><span>模型</span>
         <button className="lk mono" onClick={()=>open('usage',model?provider+'|'+model:'')}>{model||'自动选型'}</button>
         <span>{effort==='persistent'?'工作方式':'思考深度'}</span><b>{effortLabel(effort)||'默认'}</b></div>
-      <div className="acts"><button className="btn" onClick={()=>open('model')}>调整</button>
-        <small>群内成员共用，从下一项工作开始生效，已经开始的工作不受影响</small></div>
+      <div className="acts"><button className="btn" onClick={()=>open('model')}>调整</button></div>
     </Section>
-    <Section title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
+    <Section id="s-accounts" title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
       <Accounts mode="details"/>
     </Section>
   </>
@@ -224,7 +223,7 @@ export function MemberCard() {
   const sessions=view.collaboration?.sessions.filter(s=>s.member_id===id)??[]
   const current=view.tasks.find(t=>t.member_id===id&&actions.has(t.status))
   return <>
-    <Head c={member.role==='ch'?color.orange:color.blue} icon={roleIcon[member.role]} title={<>{roles[member.role]} <span className="idf">{id}</span></>}
+    <Head c={memberColor(member.role,id)} icon={roleIcon[member.role]} title={<>{roles[member.role]} <span className="idf">{id}</span></>}
       sub={<><button className="lk" onClick={()=>go('members')}>核心群</button> · {plainLine(current?.progress||member.status)}</>}/>
     <Section title="角色">
       <div className="quote"><Body text={sections?.[0].value||member.name} lines={3}/></div>
@@ -233,7 +232,7 @@ export function MemberCard() {
         <button className="chip acc" onClick={()=>open('config',id)}>编辑 AGENT.md</button></div>
       <Feedback error={error}/>
     </Section>
-    {target&&<Section title="跟进对象"><Row icon={roleIcon[target.role]} label={roles[target.role]+' '+target.id}
+    {target&&<Section title="跟进对象"><Row c={memberColor(target.role,target.id)} icon={roleIcon[target.role]} label={roles[target.role]+' '+target.id}
       sub="计划和完成声明会自动送到这里" onClick={()=>go('member',undefined,target.id)}/></Section>}
     <Section title="运行">
       <div className="kv"><span>登记成员</span><b>{id}</b><span>实际运行</span>

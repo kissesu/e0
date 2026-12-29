@@ -32,6 +32,9 @@ import './research.css'
 import './drawer.css'
 import {AppearanceRoot} from './appearance'
 import './appearance.css'
+import { installTips } from './tips'
+import './controls.css'
+import './model.css'
 
 type Layer={type:Overlay;item?:string;resumeStart?:boolean}
 type Place=Route&{scroll?:number;zoom?:string}
@@ -72,9 +75,9 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
       <button onClick={()=>pick('goals')} aria-label="全部目标"><span className="cur">全部目标</span><span className="cnt">{view.goals.length}</span></button>}
       <button className="establish-link" onClick={()=>open('establish')}><Icon name="plus" size={14}/>新目标</button></Brand>
     <Command open={()=>open('search')}/>
-    <div id="tr"><button className="pill" aria-label="在观测区打开协作网络"
+    <div id="tr"><button className="pill" aria-label="打开团队"
       onClick={()=>window.e0.openMonitor({}).catch(report)}>
-      <Icon name="net"/><span>协作网络</span><Icon name="up" size={13}/></button>
+      <Icon name="net"/><span>团队</span><Icon name="up" size={13}/></button>
       <MeterButton data={data} open={()=>open('usage')}/>
     </div>
     {usage!=null&&<Usage focus={usage} data={data} error={error} close={()=>open()}/>}
@@ -415,6 +418,7 @@ function App() {
     </div>
   </Store.Provider>
 }
+installTips()
 document.body.classList.add(window.research?'res':window.monitor?'mon':'work')
 createRoot(document.getElementById('root')!).render(
   <AppearanceRoot>{window.research ? <Research/> : window.monitor ? <Monitor/> : <App/>}</AppearanceRoot>,

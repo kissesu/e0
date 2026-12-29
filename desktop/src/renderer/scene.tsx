@@ -16,7 +16,7 @@ export type Frame=Target & {
 }
 interface Layout {
   frames:Frame[]; nodes:NodeCard[]; links:Link[]; deliveries?:Delivery[]; period?:string; cursor?:number
-  zoom?:string; selected?:string; related:Set<string>; clear:()=>void; far?:()=>void; establish?:()=>void
+  zoom?:string; selected?:string; related:Set<string>; clear:()=>void; far?:()=>void; workspace?:boolean
 }
 
 export function NodeHeader({icon,c,solid,title,sub,badge,hint,mono}:{
@@ -69,7 +69,8 @@ export function LiveLine({rows}:{rows?:MemberActivity[]}) {
 export function available(stage:HTMLElement){
   const width=stage.clientWidth,height=stage.clientHeight
   const card=document.getElementById('card')?.getBoundingClientRect()
-  const talk=document.getElementById('talk')?.getBoundingClientRect()
+  // 收起时外框仍在回弹，底部输入条始终占据收起后的实际位置。
+  const talk=document.querySelector('#talk.open, #talk:not(.open) .bar2')?.getBoundingClientRect()
   const foot=document.getElementById('mfoot')?.getBoundingClientRect()
   const status=document.querySelector('#state.show')?.getBoundingClientRect()
   const top=Math.max(60,(status?.bottom??0)+12)
@@ -104,13 +105,15 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
     const frame=zoom?[...field.querySelectorAll<HTMLElement>('.fr')].find(f=>f.dataset.k===zoom):undefined
     let k=1,k0=1,x=0,y=0,timer:number|undefined
     let drag:{x:number;y:number;left:number;top:number}|undefined
-    let manual=false
+    let manual=false,fittedOpen=false
+    let talk=document.getElementById('talk'),card=document.getElementById('card'),status=document.getElementById('state')
     const paint=()=>{
       field.style.transform='translate('+x.toFixed(2)+'px,'+y.toFixed(2)+'px) scale('+k.toFixed(5)+')'
       el.dispatchEvent(new Event('scene-move'))
     }
     const fit=()=>{
       const fit=fittedViewport(el,field,frame)
+      fittedOpen=!!talk?.classList.contains('open')
       k0=k=fit.k
       x=fit.x
       y=fit.y
@@ -129,10 +132,9 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
     if(!field.style.transform){
       field.style.transition='none';fit();void field.offsetWidth;field.style.transition=''
     }else fit()
-    let talk=document.getElementById('talk'),card=document.getElementById('card'),status=document.getElementById('state')
     const ro=new ResizeObserver(entries=>{
-      // 打开对话时保留原视角。用户调过窗口后再收起，重新利用刚让出的空间。
-      if(entries.every(e=>e.target===talk)&&talk?.classList.contains('open'))return
+      // 单独开合对话不移动画布。仅在展开期间重新适配过窗口时，收起后恢复一次全景。
+      if(entries.every(e=>e.target===talk)&&(!fittedOpen||talk?.classList.contains('open')))return
       if(!manual||entries.some(e=>e.target===el))fit()
     })
     ro.observe(el);ro.observe(field)
@@ -215,7 +217,7 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
   return shifted
 }
 
-export function Scene({frames,nodes,links,zoom,selected,related,clear,far,establish,deliveries,period,cursor}:Layout) {
+export function Scene({frames,nodes,links,zoom,selected,related,clear,far,workspace,deliveries,period,cursor}:Layout) {
   const stage=useRef<HTMLElement>(null), world=useRef<HTMLDivElement>(null)
   const [hover,show]=useState<{x:number;y:number;name:string;hint?:string}>()
   const tip=useRef<HTMLDivElement>(null)
@@ -226,11 +228,11 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,establ
     tip.current.style.left=Math.max(w/2+8,Math.min(innerWidth-w/2-8,hover.x))+'px'
   },[hover])
   const focus=frames.find(f=>f.id===zoom)
-  const selectedFrame=!!establish&&frames.some(f=>f.id===selected)
+  const selectedFrame=!!workspace&&frames.some(f=>f.id===selected)
   const shifted=useCamera(stage,world,focus?.id,selected,selectedFrame,far,()=>show(undefined))
   const prior=useRef(new Set(frames.map(f=>f.id)))
   useLayoutEffect(()=>{
-    if(establish&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
+    if(workspace&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
       for(const el of world.current!.querySelectorAll<HTMLElement>('.fr')){
         if(!prior.current.has(el.dataset.k!))el.animate([{opacity:0,transform:'translateY(16px) scale(.96)'},{opacity:1,transform:'none'}],
           {duration:420,easing:'cubic-bezier(.2,.8,.2,1)'})
@@ -243,7 +245,7 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,establ
   const node=(n:NodeCard)=>{
     const Element=n.button?'button':'div'
     return <Element key={n.id} data-k={n.id} data-anchor={n.id} className={'nd'+cls(n)}
-      aria-label={n.name} role={n.button?undefined:'button'} tabIndex={0} onClick={e=>{
+      aria-label={n.name} data-scene-tip={n.hint?true:undefined} role={n.button?undefined:'button'} tabIndex={0} onClick={e=>{
         if(!(e.target as HTMLElement).closest('button:not(.nd)'))n.pick()
       }} onDoubleClick={n.zoom} onKeyDown={e=>{if(e.target===e.currentTarget&&e.key==='Enter'&&!n.button)n.pick()}}
       onMouseOver={e=>{
@@ -282,7 +284,6 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,establ
               {f.cards.map(node)}
               {!!f.released&&<button className="release-entry" onClick={f.showGroups}>已释放 {f.released} 个群 ›</button>}
             </div>)}
-            {establish&&<button className="new-goal" onClick={establish}><span><Icon name="plus" size={17}/>新目标</span></button>}
           </div>
         </div>
       </div>

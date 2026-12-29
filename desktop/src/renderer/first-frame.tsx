@@ -11,7 +11,7 @@ function readLayout():Rect[] {
     const s=JSON.parse(localStorage.getItem(key)??'null')
     if(!(s?.width>0&&s?.height>0)||!Array.isArray(s.boxes))return []
     // macOS 可能在首个布局之后才将窗口收进当前显示器。按实际视口还原，兼容切换屏幕。
-    return s.boxes.filter((r:unknown)=>Array.isArray(r)&&r.length===5&&r.every(Number.isFinite))
+    return s.boxes.filter((r:unknown)=>Array.isArray(r)&&r.length===5&&r[4]!==2&&r.every(Number.isFinite))
       .map(([x,y,w,h,k]:Rect)=>[x*100/s.width,y*100/s.height,w*100/s.width,h*100/s.height,k])
   }catch{return []}
 }
@@ -26,9 +26,9 @@ export function useLayoutSnapshot(enabled:boolean){
       const fit=fittedViewport(stage,world)
       const origin=world.getBoundingClientRect()
       const ratio=fit.k/new DOMMatrixReadOnly(getComputedStyle(world).transform).a
-      const boxes=[...world.querySelectorAll('.fr,.nd,.new-goal')].map(el=>{
+      const boxes=[...world.querySelectorAll('.fr,.nd')].map(el=>{
         const {x,y,width,height}=el.getBoundingClientRect()
-        return [fit.x+(x-origin.x)*ratio,fit.y+(y-origin.y)*ratio,width*ratio,height*ratio,el.matches('.fr')?1:el.matches('.new-goal')?2:0]
+        return [fit.x+(x-origin.x)*ratio,fit.y+(y-origin.y)*ratio,width*ratio,height*ratio,el.matches('.fr')?1:0]
       }).filter(([x,y,w,h])=>w&&h&&x+w>0&&y+h>0&&x<innerWidth&&y<innerHeight)
       if(!boxes.length)return
       try{localStorage.setItem(key,JSON.stringify({width:innerWidth,height:innerHeight,boxes}))}
@@ -60,7 +60,7 @@ export function FirstFrame({problem,retry,status}:{problem:string;retry:()=>void
     <div id="cmd" className="pill" role="status"><Icon name="refresh"/>
       <span title={problem}>{problem?'暂时无法连接本机后台':status}</span>
       {problem&&<button className="lk" onClick={retry}>重新连接</button>}</div>
-    <div id="tr"><div className="pill"><Icon name="net"/>协作网络</div><div className="pill">用量</div></div>
+    <div id="tr"><div className="pill"><Icon name="net"/>团队</div><div className="pill">用量</div></div>
     <main id="stage" aria-busy="true" aria-label="工作区">
       {layout.length?layout.map(([left,top,width,height,kind],i)=><div key={i}
         className={'placeholder box'+kind} style={{left:left+'%',top:top+'%',width:width+'%',height:height+'%'}}>{!kind&&<Lines/>}</div>):

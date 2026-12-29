@@ -1,7 +1,7 @@
 import { Fragment,useEffect,useLayoutEffect,useRef,useState,type ReactNode } from 'react'
 import type { EdgeDetail,GroupDetail,NetGroup } from '../monitor-api'
 import { Icon } from './icons'
-import { color,Grow,Head,List,Row,Section,Tile } from './kit'
+import { color,memberColor,Grow,Head,List,Row,Section,Tile } from './kit'
 import { memberSuffix,stamp } from './common'
 import { stageName } from './activity'
 import { plainLine } from './body'
@@ -54,7 +54,7 @@ function Goal(){
   if(!g)return <p className="hint">未找到这个目标。</p>
   const groups=n.groups.filter(g=>g.goal_id===id)
   const past=isPast(g)
-  if(l.far){
+  if(l.far||l.directory==='history'){
     const freed=new Map(data?.released?.map(row=>[row.id,row.bytes]))
     const count=g.group_count+(g.released_count??0)
     return <>
@@ -65,11 +65,10 @@ function Goal(){
           const bytes=freed.get(v.id)
           return <Row key={v.id} icon="layers" c="#8a9bb5" label={v.name} title={v.id}
             sub={stateOf(v)+(bytes!=null?' · 回收 '+(bytes<1048576?bytes+' 字节':+(bytes/1048576).toFixed(2)+' MB'):'')}
-            onClick={()=>go({page:'groups',group_id:v.id,goal_id:id,label:v.name})}/>
+            onClick={()=>go({page:'groups',group_id:v.id,goal_id:id,label:v.name,directory:l.directory?'goal':undefined})}/>
         }}/>
       </Section>
-      <p className="hint">已释放的群保留摘要和首尾记录，原消息和成果仍可查到。</p>
-      <div className="acts">{!past&&<button className="btn" onClick={()=>go({page:'goal',goal_id:id,far:false,zoom:id})}>回到近景</button>}
+      <div className="acts">{!past&&<button className="btn" onClick={()=>go({page:'goal',goal_id:id,far:false,zoom:id})}>在团队中查看</button>}
         <OpenWork goal={id}>在工作区查看目标</OpenWork></div>
     </>
   }
@@ -133,16 +132,16 @@ function Release({data}:{data:GroupDetail}){
   const steps=[['交付',get('delivered')],['留存',get('retained')],['释放',get('cleanup_started')],['核对',verified]] as const
   const dirs=verified?.directories
   const bytes=verified?.bytes
+  const details:[string,ReactNode][]=[]
+  if(Array.isArray(dirs))details.push(['删除',dirs.length?<details><summary>{dirs.length} 个目录</summary>
+    {dirs.map(d=><div className="mono" key={d}>{d}</div>)}</details>:'没有待删除目录'])
+  if(bytes!=null)details.push(['回收空间',bytes>=1048576?(bytes/1048576).toFixed(2)+' MB':bytes.toLocaleString('zh-CN')+' 字节'])
+  if(verified)details.push(['核对',verified.verified?'成员会话已清除、接手登记已撤销'+
+    (verified.remaining!=null?' · 剩余跟踪进程 '+verified.remaining:''):'未核对'])
   return <Section title="释放记录" id="rel">
     <div className="steps4 two">{steps.map(([title,row])=>
       <div className={row?'on':''} key={title}><b>{title}</b>{row?<EventLink id={row.id}>{stamp(row.at)}</EventLink>:'未观察'}</div>)}</div>
-    <Fields rows={[
-      ['删除',Array.isArray(dirs)?dirs.length?<details><summary>{dirs.length} 个目录</summary>
-        {dirs.map(d=><div className="mono" key={d}>{d}</div>)}</details>:'没有待删除目录':'未上报目录'],
-      ['回收空间',bytes==null?'未上报':bytes>=1048576?(bytes/1048576).toFixed(2)+' MB':bytes.toLocaleString('zh-CN')+' 字节'],
-      ['核对',verified?.verified?'成员会话已清除、接手登记已撤销 · 剩余跟踪进程 '+verified.remaining:'未核对'],
-      ['溯源','原消息和记录仍可按群和任务查到。'],
-    ]}/>
+    {!!details.length&&<Fields rows={details}/>}
   </Section>
 }
 function Group(){
@@ -176,10 +175,15 @@ function Group(){
       {tasks?.tasks[0]?<TaskRow task={tasks.tasks[0]}/>:<small>当前范围没有任务</small>}
       {pct!=null&&<><div className="bar" style={{color:c}}><i style={{width:pct+'%'}}/></div><small>任务完成 {pct}% · {stateOf(g)}</small></>}
     </Section>}
+    {past&&<>
+      {(data.mission||data.lifecycle?.reason)&&<Section title="工作与交付">
+        {data.mission&&<p>{data.mission}</p>}{data.lifecycle?.reason&&<p>{data.lifecycle.reason}</p>}</Section>}
+      <Release data={data}/>
+    </>}
     <Section title="群定义" id="def">
       <Fields rows={[
         ['身份',identity],['类型',category+' · '+(data.temporary?'完成使命后释放':'长期存在')],
-        ['期限与使命',[data.mission,data.condition?'完成条件为'+data.condition:'',data.lifecycle?.reason].filter(Boolean).join(' · ')],
+        [past?'完成条件':'期限与使命',past?data.condition:[data.mission,data.condition?'完成条件为'+data.condition:'',data.lifecycle?.reason].filter(Boolean).join(' · ')],
         ['成员',flags],
         [service?'输入':'操作',service?'问题类型、相关记录、影响次数和复现步骤':past?'已结束':core?'与'+profile.name+'对话、分管目标、安排工作、检查与交付':'群内协作、提交成果、按授权使用工具'],
         ['工具和权限',core?'按目标授权和成员角色核对':service?'只收限定信号，不读取目标原始材料':
@@ -195,13 +199,11 @@ function Group(){
     {id==='problems'&&<SignalReport/>}
     <Section title={core?'成员与会话':'成员'} count={members.length}>
       <List rows={members} size={past?2:8} filter={m=>roleOf(m.role)} render={m=>
-        <Row key={m.id} icon={iconOf(m.role)} c={!span.to&&m.status==='工作中'?c:color.gray} label={roleOf(m.role)+' '+memberSuffix(id,m.id)}
+        <Row key={m.id} icon={iconOf(m.role)} c={memberColor(m.role,m.id)} label={roleOf(m.role)+' '+memberSuffix(id,m.id)}
           title={m.name+' · '+m.id} sub={[m.target?'检查 '+memberSuffix(id,m.target):'',past&&getVerified(data)?'已清除会话':
             '会话 '+(session(m.id)?.length??'未上报')].filter(Boolean).join(' · ')} badge={<Badge state={span.to?'未知':m.status}/>}
           onClick={()=>go({page:'member',member_id:m.id,group_id:id,goal_id:goal||undefined,label:m.name||m.id})}/>}/>
-      <p className="hint">名册只列已登记成员。模型内部的临时子代理不进名册。</p>
     </Section>
-    {past&&<Release data={data}/>}
     {core&&<Section title="定期体检"><List rows={survey?.health??[]} size={3} filter={r=>r.anomalies?'异常':'已抽查'}
       render={r=><Row key={r.message_id} icon="verify" c={color.teal} label={stamp(r.at)+' · '+(r.checker||'e0 抽查')}
         sub={[goalName(n,r.goal_id),r.response_ms!=null?r.response_ms+' ms':'响应未知',r.anomalies?.split(',').map(problemName).join('、')].filter(Boolean).join(' · ')}
@@ -230,7 +232,7 @@ function Member(){
   const sessions=data?.sessions?.filter(s=>s.member_id===id)??[]
   const goals=network.goals.filter(g=>g.coordinator===id)
   return <>
-    <Head icon={member?iconOf(member.role):'user'} title={(member?roleOf(member.role)+' ':'')+memberSuffix(group,id)}
+    <Head c={member&&memberColor(member.role,id)} icon={member?iconOf(member.role):'user'} title={(member?roleOf(member.role)+' ':'')+memberSuffix(group,id)}
       sub={<><button className="lk" onClick={()=>go({page:'groups',group_id:group,goal_id:l.goal_id})}>{data?.group?.name||groupName(network,group)}</button>
         {' · '+(span.to?'所选时段的状态未知':member?.status||'未登记')}</>}/>
     <Section title="身份"><Fields rows={[['编号',id],['名称',member?.name],['检查对象',member?.target||'无']]}/></Section>
