@@ -15,6 +15,11 @@ const after = (name, run) => {
 module.exports = {
   handle({request, answer, complete}) {
     if (request.method === 'account/read' && gate('发出前暂停')) return true
+    if (request.method === 'turn/interrupt' && gate('延迟中断回执')) {
+      answer({})
+      after('允许中断回执', () => complete(null, 'interrupted'))
+      return true
+    }
     if (request.method === 'turn/interrupt' && late) {
       answer({})
       complete('旧材料迟到的答复')
@@ -84,13 +89,18 @@ module.exports = {
       exhausted()
     } else if (text === '新建子任务后限额') {
       call('e0_task_create', {title:'恢复前创建的子任务',reason:'检查重复创建'},exhausted)
-    } else if (text === '恢复研究者') {
-      call('e0_member_state', {member:'re-1',status:'active',reason:'恢复接手'}, () => complete('已恢复成员'))
+    } else if (text === '恢复研究者' || text === '暂停研究者') {
+      call('e0_member_state', {member:'re-1',status:text === '恢复研究者' ? 'active' : 'paused',reason:text}, () => complete('已调整成员'))
     } else if (text === '已发出后失联' || text === '独立长任务' || text === '核对原件') {
       late = text === '核对原件'
       mark()
     } else if (text === '开始目标') {
       call('e0_goal_create', {name:'核验工作',goal:'对照材料'}, () => complete('目标已建立'))
+    } else if (text === '检查者先失败') {
+      call('e0_plan_submit', {text}, () => waitForPeer(false))
+    } else if (prompt.includes('检查者先失败')) {
+      mark()
+      after('确认检查失败', () => complete(null, 'failed', {message:'检查工作未通过'}))
     } else if (text === '检查者额度等待' || text === '产出者额度等待') {
       call('e0_plan_submit', {text}, () => waitForPeer(text === '产出者额度等待'))
     } else if (prompt.includes('额度等待')) {
@@ -115,6 +125,9 @@ module.exports = {
       call('e0_task_delegate', {member:'re-1',text:'检查修订附件',materials:[image.id]}, () => complete('已交接新材料'))
     } else if (text.startsWith('接手所委派') && prompt.includes('检查修订附件')) {
       complete('按新附件重验')
+    } else if (text.startsWith('接手所委派') && gate('工具未返回')) {
+      item('commandExecution', {id:'实际追加',command:'追加一行',cwd:p.cwd,status:'inProgress'}, 'started')
+      fs.appendFileSync(path.join(p.cwd, '次数.txt'), '执行\n')
     } else if (text.startsWith('接手所委派') || text === '下游独立核对') {
       attemptLateTool()
     } else if (text.includes('E0_SILENT')) {

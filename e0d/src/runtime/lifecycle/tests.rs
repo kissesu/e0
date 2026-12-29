@@ -659,7 +659,27 @@ fn disabled_assignee_and_checker_do_not_strand_the_group() -> Result<()> {
     change("disabled")?;
     assert_eq!(pending()?["n"], 0);
     let t = store.write(|db| {
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM events WHERE task_id=? AND kind='job.failed'",
+                [task]
+            )?["n"],
+            2
+        );
+        assert!(
+            !db.prepare("SELECT 1 FROM events WHERE task_id=? AND kind='task.failed'")?
+                .exists([task])?
+        );
         finish(db, &sender)?;
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM events WHERE task_id=? AND kind='task.failed'",
+                [task]
+            )?["n"],
+            1
+        );
         assert_eq!(
             one(
                 db,
@@ -775,6 +795,42 @@ fn unknown_turn_keeps_its_receipt_and_releases_the_unclaimed_tail() -> Result<()
 }
 
 #[test]
+fn paused_unissued_claim_waits_after_recovery() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.call(
+        &lab.core,
+        "e0_task_delegate",
+        json!({"member":"re-1","text":"领取后尚未发出"}),
+    )?;
+    let task = field(&lab.core, "id");
+    let store = &lab.host.store;
+    let pending = store.write(|db| {
+        let job = one(
+            db,
+            "SELECT id FROM jobs WHERE task_id=? AND kind='delegate'",
+            [task],
+        )?;
+        queue::claim(db, field(&job, "id"), false)
+    })?;
+    lab.call(
+        &lab.core,
+        "e0_member_state",
+        json!({"member":"re-1","status":"paused","reason":"暂停核对"}),
+    )?;
+    store.write(|db| {
+        finish(db, &lab.core)?;
+        assert!(queue::recover(db)?.is_empty());
+        let row=one(db,"SELECT t.state,t.progress,j.state job,a.state attempt FROM tasks t JOIN jobs j ON j.task_id=t.id
+                JOIN attempts a ON a.id=j.attempt_id WHERE a.id=?", [field(&pending,"attempt_id")])?;
+        assert_eq!(row["state"],"waiting");
+        assert!(field(&row,"progress").contains("成员已暂停"));
+        assert_eq!(row["job"],"queued");
+        assert_eq!(row["attempt"],"unissued");
+        Ok(())
+    })
+}
+
+#[test]
 fn disabled_member_answer_across_restart_is_kept_without_delivery() -> Result<()> {
     let lab = Lab::new()?;
     let store = &lab.host.store;
@@ -808,6 +864,14 @@ fn disabled_member_answer_across_restart_is_kept_without_delivery() -> Result<()
             )?;
             assert_eq!(answer["state"], "answered");
             assert_eq!(answer["output"], "停用前收到的答复");
+            assert_eq!(
+                one(
+                    db,
+                    "SELECT count(*) n FROM events WHERE attempt_id=? AND kind='job.failed'",
+                    [attempt]
+                )?["n"],
+                1
+            );
             assert_eq!(
                 one(
                     db,

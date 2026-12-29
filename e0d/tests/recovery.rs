@@ -90,6 +90,17 @@ impl Service {
             Ok(self.child.as_mut().unwrap().try_wait()?.is_some())
         })?;
         self.child = None;
+        // 每个隔离库在后台退出后核对全部任务，也覆盖更换修订、重复控制及恢复。
+        let counts = one(&self.db()?, "WITH endings AS (
+            SELECT task_id,seq,json_extract(data,'$.rev') rev,
+              CASE kind WHEN 'task.completed' THEN 'done' ELSE substr(kind,6) END state
+            FROM events WHERE kind IN ('task.completed','task.failed','task.stopped','task.unknown'))
+            SELECT (SELECT count(*) FROM tasks t LEFT JOIN endings e
+              ON e.seq=(SELECT max(seq) FROM endings WHERE task_id=t.id)
+              WHERE (t.state IN ('done','failed','stopped','unknown') AND e.rev IS NOT t.rev)
+                 OR (e.rev=t.rev AND e.state<>t.state)) mismatched,
+              (SELECT count(*) FROM (SELECT task_id,rev FROM endings GROUP BY task_id,rev HAVING count(*)>1)) duplicate", [])?;
+        assert_eq!(counts, json!({"mismatched":0,"duplicate":0}));
         Ok(())
     }
     fn crash(&mut self) -> Result<()> {
@@ -458,6 +469,16 @@ fn stop_or_terminate_interrupts_each_active_turn_in_the_tree_only() -> Result<()
         assert_eq!(s.rpc("work.control", control)?, response);
         s.wait(&task, "stopped")?;
         s.wait(&child, "stopped")?;
+        for id in [&task, &child] {
+            assert_eq!(
+                query(
+                    &db,
+                    "SELECT kind FROM events WHERE task_id=? AND kind IN ('task.stopped','task.failed')",
+                    [id]
+                )?,
+                [json!({"kind":"task.stopped"})]
+            );
+        }
         let interrupts = s.calls("turn/interrupt")?;
         assert_eq!(interrupts.len(), 3 * (index + 1));
         for a in prior {
@@ -919,6 +940,10 @@ fn quota_siblings(blocked: &str, other: &str) -> Result<()> {
         count("SELECT count(*) FROM events WHERE task_id=? AND kind='task.waiting'")?,
         1
     );
+    assert_eq!(
+        s.rpc("view.read", json!({"scope":"monitor","kind":"versions"}))?["waits"],
+        1
+    );
     assert_eq!(s.calls("turn/interrupt")?.len(), 0);
     assert_eq!(s.calls("turn/start")?.len(), 2);
     assert_eq!(
@@ -1012,6 +1037,182 @@ fn committed_answer_before_publication_is_delivered_once_after_restart() -> Resu
     Ok(())
 }
 
+fn pause_researcher(s: &Service) -> Result<String> {
+    let task = s.send("", "交研究者处理")?;
+    s.wait_for_receipts(&task, 1)?;
+    s.wait(&s.send("", "暂停研究者")?, "done")?;
+    until("原生回合收到中断", || {
+        Ok(!s.calls("turn/interrupt")?.is_empty())
+    })?;
+    Ok(task)
+}
+
+#[test]
+fn pause_member_mid_turn_keeps_task() -> Result<()> {
+    let mut s = Service::start()?;
+    let task = pause_researcher(&s)?;
+    let db = s.db()?;
+    let paused = s.wait(&task, "waiting")?;
+    assert!(field(&paused, "progress").contains("成员已暂停"));
+    assert_eq!(
+        one(
+            &db,
+            "SELECT state FROM jobs WHERE task_id=? AND member_id='re-1'",
+            [&task]
+        )?["state"],
+        "queued"
+    );
+    assert!(!db.prepare("SELECT 1 FROM events WHERE task_id=? AND kind IN ('task.failed','task.stopped','task.waiting','job.failed')")?.exists([&task])?);
+    assert_eq!(
+        s.rpc("view.read", json!({"scope":"monitor","kind":"versions"}))?["waits"],
+        0
+    );
+    let receipt = one(
+        &db,
+        "SELECT id FROM events WHERE task_id=? AND member_id='re-1' AND kind='receipt'",
+        [&task],
+    )?;
+    s.stop()?;
+    s.launch()?;
+    assert_eq!(s.rpc("status", json!({}))?["queued"], 1);
+    assert_eq!(s.rpc("study.progress", json!({}))?["ready"], 0);
+    s.wait(&s.send("", "恢复研究者")?, "done")?;
+    until("恢复后交付", || {
+        Ok(one(&db, "SELECT state FROM tasks WHERE id=?", [&task])?["state"] == "done")
+    })?;
+    s.wait(&task, "done")?;
+    let attempts = query(
+        &db,
+        "SELECT id,prior,state FROM attempts WHERE task_id=? AND member_id='re-1' ORDER BY rowid",
+        [&task],
+    )?;
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0]["state"], "waiting");
+    assert_eq!(attempts[1]["prior"], attempts[0]["id"]);
+    assert_eq!(attempts[1]["state"], "delivered");
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM handoffs WHERE task_id=? AND sender='re-1' AND recipient='co-1' AND kind='result'",
+            [&task]
+        )?["n"],
+        1
+    );
+    assert_eq!(
+        s.calls("turn/start")?
+            .iter()
+            .filter(|p| field(&p["input"][0], "text").contains(field(&receipt, "id")))
+            .count(),
+        1
+    );
+    s.stop()
+}
+
+#[test]
+fn pause_with_unconfirmed_effect_never_replays_it() -> Result<()> {
+    let mut s = Service::start()?;
+    fs::write(s.home.join("工具未返回"), "")?;
+    let task = pause_researcher(&s)?;
+    s.wait(&task, "waiting")?;
+    let before = s.calls("turn/start")?.len();
+    s.wait(&s.send("", "恢复研究者")?, "done")?;
+    let db = s.db()?;
+    until("恢复领取时判定工具结果未知", || {
+        Ok(one(&db, "SELECT state FROM tasks WHERE id=?", [&task])?["state"] == "unknown")
+    })?;
+    s.wait(&task, "unknown")?;
+    let history = s.rpc(
+        "view.read",
+        json!({"scope":"monitor","kind":"events","task_id":task,"event_kind":"task.unknown"}),
+    )?;
+    assert_eq!(history["events"][0]["title"], "任务结果未知");
+    assert_eq!(s.calls("turn/start")?.len(), before + 1, "只发送恢复指令");
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM attempts WHERE task_id=? AND member_id='re-1'",
+            [&task]
+        )?["n"],
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(s.root.join("work/core/次数.txt"))?,
+        "执行\n"
+    );
+    s.stop()
+}
+
+#[test]
+fn resume_before_interrupt_receipt_preserves_the_pause_reason() -> Result<()> {
+    let mut s = Service::start()?;
+    fs::write(s.home.join("延迟中断回执"), "")?;
+    let task = pause_researcher(&s)?;
+    s.wait(&s.send("", "恢复研究者")?, "done")?;
+    fs::write(s.home.join("允许中断回执"), "")?;
+    s.wait(&task, "done")?;
+    assert_eq!(
+        one(
+            &s.db()?,
+            "SELECT count(*) n FROM attempts WHERE task_id=? AND prior<>''",
+            [&task]
+        )?["n"],
+        1
+    );
+    s.stop()
+}
+
+#[test]
+fn failed_job_waits_for_the_last_delivery_before_failing_the_task() -> Result<()> {
+    let mut s = Service::start()?;
+    let task = s.send("", "检查者先失败")?;
+    s.wait_for_receipts(&task, 2)?;
+    let db = s.db()?;
+    fs::write(s.home.join("确认检查失败"), "")?;
+    until("检查工作失败", || {
+        Ok(db
+            .prepare("SELECT 1 FROM jobs WHERE task_id=? AND state='failed'")?
+            .exists([&task])?)
+    })?;
+    assert_eq!(
+        one(&db, "SELECT state FROM tasks WHERE id=?", [&task])?["state"],
+        "running"
+    );
+    let events = || {
+        query(
+            &db,
+            "SELECT kind FROM events WHERE task_id=? AND kind IN ('job.failed','task.failed','task.completed','turn.returned') ORDER BY seq",
+            [&task],
+        )
+    };
+    assert_eq!(events()?, [json!({"kind":"job.failed"})]);
+    let failure_count = || {
+        one(
+            &db,
+            "SELECT count(*) n FROM messages WHERE task_id=? AND kind='failure'",
+            [&task],
+        )
+    };
+    assert_eq!(failure_count()?["n"], 0);
+    let history = s.rpc(
+        "view.read",
+        json!({"scope":"monitor","kind":"events","task_id":task,"event_kind":"job.failed"}),
+    )?;
+    assert_eq!(history["events"][0]["title"], "工作失败");
+    fs::write(s.home.join("交付另一个回合"), "")?;
+    let failed = s.wait(&task, "failed")?;
+    assert!(field(&failed, "progress").contains("检查工作未通过"));
+    assert_eq!(failure_count()?["n"], 1);
+    assert_eq!(
+        events()?,
+        [
+            json!({"kind":"job.failed"}),
+            json!({"kind":"turn.returned"}),
+            json!({"kind":"task.failed"})
+        ]
+    );
+    s.stop()
+}
+
 #[test]
 fn disabling_member_during_a_turn_declines_its_last_tool_and_erases_the_session() -> Result<()> {
     let mut s = Service::start()?;
@@ -1040,6 +1241,23 @@ fn disabling_member_during_a_turn_declines_its_last_tool_and_erases_the_session(
                 == 1)
     })?;
     assert_eq!(s.calls("turn/interrupt")?[0]["turnId"], a["turn_id"]);
+    assert_eq!(s.wait(&task, "failed")?["progress"], "成员已停用");
+    assert_eq!(
+        one(
+            &db,
+            "SELECT state,result FROM jobs WHERE task_id=? AND member_id='re-1'",
+            [&task]
+        )?,
+        json!({"state":"failed","result":"成员已停用"})
+    );
+    assert_eq!(
+        query(
+            &db,
+            "SELECT kind FROM events WHERE task_id=? AND kind IN ('job.failed','task.failed','task.stopped') ORDER BY seq",
+            [&task]
+        )?,
+        [json!({"kind":"job.failed"}), json!({"kind":"task.failed"})]
+    );
     let refusals = s.calls("late-dispatch")?;
     assert_eq!(refusals.len(), 1);
     assert_eq!(refusals[0]["success"], false);

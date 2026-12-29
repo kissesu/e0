@@ -326,19 +326,16 @@ pub fn stop(db: &Connection, task: &str, why: &str) -> Result<()> {
 
 pub(crate) fn stop_by(db: &Connection, task: &str, why: &str, actor: &str) -> Result<()> {
     let affected=query(db,"WITH RECURSIVE tree(id) AS (SELECT id FROM tasks WHERE id=? UNION SELECT t.id FROM tasks t JOIN tree ON t.parent_id=tree.id)
-        SELECT id FROM tasks WHERE id IN tree AND state IN ('queued','running','waiting','claimed')",[task])?;
+        SELECT id FROM tasks WHERE id IN tree AND state IN ('queued','running','waiting')",[task])?;
     for t in affected {
         let key = field(&t, "id");
-        db.execute(
-            "UPDATE tasks SET state='stopped',rev=rev+1,updated_at=?,progress=? WHERE id=?",
-            params![now(), why, key],
-        )?;
         db.execute("UPDATE jobs SET state='stopped' WHERE task_id=? AND state IN ('running','queued','claimed','waiting')",[key])?;
         db.execute("UPDATE follows SET state='paused',rev=rev+1,pending='',observed='',error='复核已停止' WHERE pending=? AND state='active'",[key])?;
-        event(
+        crate::queue::finish_task(
             db,
-            "task.stopped",
             key,
+            crate::queue::TaskState::Stopped,
+            why,
             actor,
             json!({"why":why,"root":task}),
         )?;
@@ -425,10 +422,7 @@ fn invalidate_task(
         "SELECT state,member_id,rev,group_id,origin FROM tasks WHERE id=?",
         [task],
     )?;
-    if !matches!(
-        field(&t, "state"),
-        "running" | "queued" | "waiting" | "claimed"
-    ) {
+    if !matches!(field(&t, "state"), "running" | "queued" | "waiting") {
         return Ok(());
     }
     let last: String = db
@@ -502,7 +496,7 @@ fn goal_control(
     let active = || {
         query(
             db,
-            "SELECT id,public FROM tasks WHERE goal_id=? AND state IN('queued','running','waiting','claimed')",
+            "SELECT id,public FROM tasks WHERE goal_id=? AND state IN('queued','running','waiting')",
             [key],
         )
     };

@@ -308,7 +308,7 @@ pub fn timers(db: &Connection, at: i64) -> Result<usize> {
         let text = field(f, "text");
         let task = new_task(db, field(f, "goal_id"), "timer", field(f, "source"), text)?;
         db.execute(
-            "UPDATE tasks SET state='done',member_id='',build=?,follow_id=?,cleaned=1 WHERE id=?",
+            "UPDATE tasks SET member_id='',build=?,follow_id=?,cleaned=1 WHERE id=?",
             params![build(), key, task],
         )?;
         db.execute(
@@ -323,6 +323,14 @@ pub fn timers(db: &Connection, at: i64) -> Result<usize> {
             json!({"follow_id":key,"due_at":due,"next":next}),
         )?;
         message(db, &task, "", "reminder", text, json!({}))?;
+        crate::queue::finish_task(
+            db,
+            &task,
+            crate::queue::TaskState::Done,
+            "已完成",
+            "host",
+            json!({"follow_id":key}),
+        )?;
     }
     Ok(items.len())
 }
@@ -347,9 +355,7 @@ pub fn scan(store: &Store) -> Result<()> {
             db.execute("UPDATE tasks SET follow_id=?,follow_rev=? WHERE id=?",params![key,f["rev"].as_i64(),task])?;
             if body.is_err()||f["provider"]!=provider{
                 let msg=if provider!=field(&f,"provider"){"当前宿主不在这项关注原有的授权范围内".to_string()}else{format!("无法读取关注对象。{}",body.unwrap_err())};
-                fail(db,&task,&msg)?;
-                db.execute("UPDATE tasks SET state='failed',progress=? WHERE id=?",params![msg,task])?;
-                message(db,&task,"","failure",&msg,json!({}))?;
+                crate::queue::finish_task(db,&task,crate::queue::TaskState::Failed,&msg,"host",json!({"follow_id":key}))?;
                 return Ok(())
             }
             let body=body?;
@@ -380,8 +386,14 @@ pub(crate) fn invalidate(db: &Connection, task: &str, reason: &str, actor: &str)
         "UPDATE follows SET pending='',observed='',rev=rev+1 WHERE kind='watch' AND pending=?",
         [task],
     )?;
-    db.execute("UPDATE tasks SET rev=rev+1,state='stopped',updated_at=?,progress=? WHERE id=? AND origin='watch'",
-        params![now(),reason,task])?;
+    crate::queue::finish_task(
+        db,
+        task,
+        crate::queue::TaskState::Stopped,
+        reason,
+        actor,
+        json!({}),
+    )?;
     event(db, "watch.stale", task, actor, json!({"reason":reason}))?;
     Ok(())
 }

@@ -2,7 +2,7 @@
 pub(crate) mod retry;
 use crate::{db::*, ensemble};
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 // 调度和实验完成判断使用同一套领取条件，避免将失联回合的排队检查误判为在途。
@@ -113,46 +113,145 @@ pub fn returned(db: &Connection, job: &str, attempt: &str, text: &str) -> Result
     )?;
     Ok(true)
 }
+
+// 仅结算使用这些状态。已领取是工作的状态，任务在领取时已经进入运行中。
+const OPEN_TASKS: &str = "('queued','running','waiting')";
+const ACTIVE_JOBS: &str = "('claimed','running')";
+const PENDING_JOBS: &str = "('queued','waiting')";
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum TaskState {
+    Done,
+    Failed,
+    Stopped,
+    Unknown,
+}
+impl TaskState {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+enum JobState {
+    Queued,
+    Waiting,
+    Done,
+    Failed,
+    Stopped,
+    Unknown,
+}
+impl JobState {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Waiting => "waiting",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+enum AttemptState {
+    Waiting,
+    Delivered,
+    Failed,
+    Unknown,
+}
+impl AttemptState {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Delivered => "delivered",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 pub fn delivered(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
     if !current(db, job, attempt)? {
         return Ok(false);
     }
     let task: String = db.query_row("SELECT task_id FROM jobs WHERE id=?", [job], |r| r.get(0))?;
     let n = db.execute(
-        "UPDATE attempts SET state='delivered' WHERE id=? AND state='answered'",
-        [attempt],
+        "UPDATE attempts SET state=? WHERE id=? AND state='answered'",
+        [AttemptState::Delivered.as_str(), attempt],
     )?;
     ensure!(n == 1, "没有待交付的结果");
     db.execute(
-        "UPDATE jobs SET state='done',result=(SELECT output FROM attempts WHERE id=?) WHERE id=?",
-        params![attempt, job],
+        "UPDATE jobs SET state=?,result=(SELECT output FROM attempts WHERE id=?) WHERE id=?",
+        [JobState::Done.as_str(), attempt, job],
     )?;
-    if settle_blocked(db, &task)? {
-        return Ok(true);
-    }
-    let final_state=db.execute("UPDATE tasks SET state='done',updated_at=?,progress='已完成' WHERE id=? AND state='running'
-        AND NOT EXISTS(SELECT 1 FROM jobs WHERE task_id=tasks.id AND state IN('running','queued','claimed','waiting'))",
-        params![now(),task])?;
-    if final_state == 1 {
-        event(
-            db,
-            "task.completed",
-            &task,
-            "host",
-            json!({"attempt_id":attempt}),
-        )?;
-    }
+    settle(db, &task, attempt)?;
     Ok(true)
+}
+
+pub(crate) fn fail_job(db: &Connection, job: &str, code: &str, reason: &str) -> Result<()> {
+    let row = one(
+        db,
+        "SELECT id,task_id,member_id,attempt_id,rev FROM jobs WHERE id=?",
+        [job],
+    )?;
+    let attempt = field(&row, "attempt_id");
+    db.execute(
+        "UPDATE attempts SET ended_at=?,state=? WHERE id=?",
+        params![now(), AttemptState::Failed.as_str(), attempt],
+    )?;
+    record_failure(db, &row, code, reason)?;
+    settle(db, field(&row, "task_id"), attempt)
+}
+
+fn record_failure(db: &Connection, row: &Value, code: &str, reason: &str) -> Result<()> {
+    db.execute(
+        "UPDATE jobs SET state=?,result=?,retry_at=NULL WHERE id=?",
+        [JobState::Failed.as_str(), reason, field(row, "id")],
+    )?;
+    event(
+        db,
+        "job.failed",
+        field(row, "task_id"),
+        field(row, "member_id"),
+        json!({"job_id":row["id"],"attempt_id":row["attempt_id"],"rev":row["rev"],"reason":reason,"code":code}),
+    )?;
+    Ok(())
+}
+
+// 保留 attempt_id 供下一次领取写入 prior。waiting 尝试会参与 retry::steps 对账。
+pub(crate) fn requeue(
+    db: &Connection,
+    job: &str,
+    attempt: &str,
+    task: &str,
+    reason: &str,
+    retry_at: Option<i64>,
+) -> Result<()> {
+    db.execute(
+        "UPDATE attempts SET ended_at=?,state=? WHERE id=?",
+        params![now(), AttemptState::Waiting.as_str(), attempt],
+    )?;
+    db.execute(
+        "UPDATE jobs SET state=?,retry_at=?,result=? WHERE id=?",
+        params![JobState::Queued.as_str(), retry_at, reason, job],
+    )?;
+    settle(db, task, attempt)
 }
 
 // 成员永久停用后不再有领取机会。已发出的尝试等原生回执或恢复对账，已收到的答复只归档。
 pub(crate) fn retire_member(db: &Connection, member: &str) -> Result<()> {
     let pending = query(
         db,
-        "SELECT j.id,j.task_id,j.rev,j.attempt_id,a.state AS attempt_state FROM jobs j JOIN members m ON m.id=j.member_id
+        &format!("SELECT j.id,j.task_id,j.member_id,j.rev,j.attempt_id,a.state AS attempt_state FROM jobs j JOIN members m ON m.id=j.member_id
+         JOIN tasks t ON t.id=j.task_id AND t.rev=j.rev AND t.state IN {OPEN_TASKS}
          LEFT JOIN attempts a ON a.id=j.attempt_id
-         WHERE m.status='disabled' AND m.id=? AND (j.state IN ('queued','waiting')
-            OR (j.state IN ('running','claimed') AND a.state='answered'))",
+         WHERE m.status='disabled' AND m.id=? AND (j.state IN {PENDING_JOBS}
+            OR (j.state IN {ACTIVE_JOBS} AND a.state='answered'))"),
         [member],
     )?;
     let mut tasks = std::collections::BTreeSet::new();
@@ -164,10 +263,7 @@ pub(crate) fn retire_member(db: &Connection, member: &str) -> Result<()> {
         } else {
             "接手成员已停用，未派发这项工作。"
         };
-        db.execute(
-            "UPDATE jobs SET state='failed',result=?,retry_at=NULL WHERE id=?",
-            params![reason, field(row, "id")],
-        )?;
+        record_failure(db, row, "member_disabled", reason)?;
         event(
             db,
             if received {
@@ -179,24 +275,21 @@ pub(crate) fn retire_member(db: &Connection, member: &str) -> Result<()> {
             member,
             json!({"job_id":row["id"],"attempt_id":row["attempt_id"],"rev":row["rev"],"reason":reason}),
         )?;
-        if tasks.insert(task) && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND rev=?2 AND state IN ('running','waiting','queued')
-              AND NOT EXISTS(SELECT 1 FROM messages WHERE task_id=?1 AND kind='failure' AND text=?3))",
-            params![task,row["rev"].as_i64(),reason], |r|r.get::<_,bool>(0))? {
-            message(db,task,"","failure",reason,json!({}))?;
-        }
+        tasks.insert(task);
     }
     for task in tasks {
-        settle_blocked(db, task)?;
+        settle(db, task, "")?;
     }
     Ok(())
 }
 
 fn stop_pending_after_loss(db: &Connection, task: &str) -> Result<()> {
     let count = db.execute(
-        "UPDATE jobs SET state='stopped',retry_at=NULL WHERE task_id=?1
-          AND rev=(SELECT rev FROM tasks WHERE id=?1) AND state IN ('queued','waiting')",
-        [task],
+        &format!(
+            "UPDATE jobs SET state=?2,retry_at=NULL WHERE task_id=?1
+          AND rev=(SELECT rev FROM tasks WHERE id=?1) AND state IN {PENDING_JOBS}"
+        ),
+        [task, JobState::Stopped.as_str()],
     )?;
     if count > 0 {
         event(
@@ -210,52 +303,168 @@ fn stop_pending_after_loss(db: &Connection, task: &str) -> Result<()> {
     Ok(())
 }
 
-// 每个发出的回合各自对账。等同一修订的最后一个在途回合落盘，再决定任务的整体状态。
-pub fn settle_blocked(db: &Connection, task: &str) -> Result<bool> {
-    let status = one(
-        db,
-        "SELECT
-        count(*) FILTER (WHERE state IN ('claimed','running')) active,
-        max(CASE WHEN state='unknown' THEN result END) lost,
-        min(CASE WHEN state='queued' THEN retry_at END) retry_at,
-        count(*) FILTER(WHERE state='queued' AND retry_at IS NULL) runnable,
-        count(*) FILTER(WHERE state='waiting' AND kind='group_result') awaiting_group,
-        count(*) FILTER(WHERE state='waiting' AND EXISTS(SELECT 1 FROM attempts a WHERE a.id=jobs.attempt_id AND a.state='answered')) held_reply,
-        max(CASE WHEN state='failed' THEN result END) error
-        FROM jobs WHERE task_id=?1 AND rev=(SELECT rev FROM tasks WHERE id=?1)",
+#[derive(Default)]
+struct JobCounts {
+    active: i64,
+    lost: Option<String>,
+    runnable: i64,
+    paused: i64,
+    retry_at: Option<i64>,
+    held_reply: i64,
+    awaiting_group: i64,
+    error: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Wait {
+    Retry(i64),
+    Paused,
+    Reply,
+    Group,
+}
+
+#[derive(Debug, PartialEq)]
+enum Decision<'a> {
+    Continue,
+    Wait(Wait),
+    Complete,
+    Failed(&'a str),
+    Unknown(&'a str),
+}
+
+// 在途的回合各自落盘。失联优先撤回未派发工作，普通失败则要等其余工作交付。
+fn decide(jobs: &JobCounts) -> Decision<'_> {
+    if jobs.active > 0 {
+        Decision::Continue
+    } else if let Some(reason) = &jobs.lost {
+        Decision::Unknown(reason)
+    } else if jobs.runnable > 0 {
+        Decision::Continue
+    } else if let Some(at) = jobs.retry_at {
+        Decision::Wait(Wait::Retry(at))
+    } else if jobs.paused > 0 {
+        Decision::Wait(Wait::Paused)
+    } else if jobs.held_reply > 0 {
+        Decision::Wait(Wait::Reply)
+    } else if jobs.awaiting_group > 0 {
+        Decision::Wait(Wait::Group)
+    } else if let Some(reason) = &jobs.error {
+        Decision::Failed(reason)
+    } else {
+        Decision::Complete
+    }
+}
+
+pub fn settle(db: &Connection, task: &str, attempt: &str) -> Result<()> {
+    let jobs = db.query_row(
+        &format!(
+            "SELECT
+            count(*) FILTER (WHERE j.state IN {ACTIVE_JOBS}),
+            max(j.result) FILTER (WHERE j.state='unknown'),
+            count(*) FILTER (WHERE j.state='queued' AND j.retry_at IS NULL AND m.status<>'paused'),
+            count(*) FILTER (WHERE j.state='queued' AND j.retry_at IS NULL AND m.status='paused'),
+            min(j.retry_at) FILTER (WHERE j.state='queued'),
+            count(*) FILTER (WHERE j.state='waiting' AND a.state='answered'),
+            count(*) FILTER (WHERE j.state='waiting' AND j.kind='group_result'),
+            max(j.result) FILTER (WHERE j.state='failed')
+         FROM jobs j JOIN members m ON m.id=j.member_id LEFT JOIN attempts a ON a.id=j.attempt_id
+         WHERE j.task_id=?1 AND j.rev=(SELECT rev FROM tasks WHERE id=?1)"
+        ),
         [task],
+        |r| {
+            Ok(JobCounts {
+                active: r.get(0)?,
+                lost: r.get(1)?,
+                runnable: r.get(2)?,
+                paused: r.get(3)?,
+                retry_at: r.get(4)?,
+                held_reply: r.get(5)?,
+                awaiting_group: r.get(6)?,
+                error: r.get(7)?,
+            })
+        },
     )?;
-    if status["active"] != 0 {
-        return Ok(true);
-    }
-    if let Some(reason) = status["lost"].as_str() {
-        stop_pending_after_loss(db, task)?;
-        if db.execute("UPDATE tasks SET state='unknown',progress=?,updated_at=? WHERE id=? AND state='running'",params![reason,now(),task])?==1{
-            crate::follow::fail(db,task,reason)?;
-            message(db,task,"","failure",reason,json!({}))?;
+    match decide(&jobs) {
+        Decision::Continue => Ok(()),
+        Decision::Wait(wait) => {
+            let (progress, at) = match wait {
+                Wait::Retry(at) => (db.query_row(
+                    "SELECT result FROM jobs WHERE task_id=?1 AND rev=(SELECT rev FROM tasks WHERE id=?1)
+                     AND state='queued' AND retry_at=?2 ORDER BY rowid LIMIT 1",
+                    params![task,at], |r| r.get::<_,String>(0))?, Some(at)),
+                Wait::Paused => ("成员已暂停，等待恢复".into(), None),
+                Wait::Reply => ("成员已暂停，答复待交付".into(), None),
+                Wait::Group => ("等待委派结果".into(), None),
+            };
+            db.execute(
+                &format!(
+                    "UPDATE tasks SET state='waiting',progress=?,resume_at=?,updated_at=?
+                WHERE id=? AND state IN {OPEN_TASKS}"
+                ),
+                params![progress, at, now(), task],
+            )?;
+            Ok(())
         }
-        return Ok(true);
+        Decision::Complete => finish_task(
+            db,
+            task,
+            TaskState::Done,
+            "已完成",
+            "host",
+            json!({"attempt_id":attempt}),
+        ),
+        Decision::Failed(reason) => {
+            finish_task(db, task, TaskState::Failed, reason, "host", json!({}))
+        }
+        Decision::Unknown(reason) => {
+            stop_pending_after_loss(db, task)?;
+            finish_task(db, task, TaskState::Unknown, reason, "host", json!({}))
+        }
     }
-    if status["runnable"] != 0 {
-        return Ok(true);
+}
+
+// 任务终态与事件使用同一次更新返回的修订号。显式停止同时使旧领取失效。
+pub(crate) fn finish_task(
+    db: &Connection,
+    task: &str,
+    state: TaskState,
+    progress: &str,
+    actor: &str,
+    mut data: Value,
+) -> Result<()> {
+    let rev = db
+        .query_row(
+            &format!(
+                "UPDATE tasks SET state=?,progress=?,updated_at=?,resume_at=NULL,rev=rev+?
+        WHERE id=? AND state IN {OPEN_TASKS} RETURNING rev"
+            ),
+            params![
+                state.as_str(),
+                progress,
+                now(),
+                state == TaskState::Stopped,
+                task
+            ],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    let Some(rev) = rev else { return Ok(()) };
+    let kind = match state {
+        TaskState::Done => "task.completed",
+        TaskState::Failed => "task.failed",
+        TaskState::Stopped => "task.stopped",
+        TaskState::Unknown => "task.unknown",
+    };
+    data["rev"] = json!(rev);
+    if state != TaskState::Done {
+        data["reason"] = json!(progress);
     }
-    if let Some(retry_at) = status["retry_at"].as_i64() {
-        db.execute("UPDATE tasks SET state='waiting',progress=(SELECT result FROM jobs WHERE task_id=?1 AND state='queued' AND retry_at=?2 ORDER BY rowid LIMIT 1),resume_at=?2,updated_at=?3 WHERE id=?1 AND state='running'",params![task,retry_at,now()])?;
-        return Ok(true);
+    event(db, kind, task, actor, data)?;
+    if matches!(state, TaskState::Failed | TaskState::Unknown) {
+        crate::follow::fail(db, task, progress)?;
+        message(db, task, "", "failure", progress, json!({}))?;
     }
-    if status["held_reply"] != 0 {
-        db.execute("UPDATE tasks SET state='waiting',progress='成员已暂停，答复待交付',resume_at=NULL,updated_at=? WHERE id=? AND state='running'",params![now(),task])?;
-        return Ok(true);
-    }
-    if status["awaiting_group"] != 0 {
-        db.execute("UPDATE tasks SET state='waiting',progress='等待委派结果',updated_at=? WHERE id=? AND state='running'",params![now(),task])?;
-        return Ok(true);
-    }
-    if let Some(reason) = status["error"].as_str() {
-        db.execute("UPDATE tasks SET state='failed',progress=?,updated_at=?,resume_at=NULL WHERE id=? AND state IN ('running','waiting','queued')",params![reason,now(),task])?;
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(())
 }
 
 pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
@@ -266,12 +475,12 @@ pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
         return Ok(());
     }
     db.execute(
-        "UPDATE attempts SET state='unknown',ended_at=? WHERE id=?",
-        params![now(), attempt],
+        "UPDATE attempts SET state=?,ended_at=? WHERE id=?",
+        params![AttemptState::Unknown.as_str(), now(), attempt],
     )?;
     db.execute(
-        "UPDATE jobs SET state='unknown',result=? WHERE id=?",
-        params![reason, job],
+        "UPDATE jobs SET state=?,result=? WHERE id=?",
+        [JobState::Unknown.as_str(), reason, job],
     )?;
     event(
         db,
@@ -280,7 +489,7 @@ pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
         field(&j, "member_id"),
         json!({"attempt_id":attempt,"reason":reason}),
     )?;
-    settle_blocked(db, task)?;
+    settle(db, task, attempt)?;
     Ok(())
 }
 
@@ -310,6 +519,7 @@ pub fn recover(db: &Connection) -> Result<Vec<Value>> {
                     field(&j, "member_id"),
                     json!({"attempt_id":attempt,"job_id":job,"reason":"尚未发出"}),
                 )?;
+                settle(db, field(&j, "task_id"), attempt)?;
             }
             _ => unknown(
                 db,
@@ -323,7 +533,7 @@ pub fn recover(db: &Connection) -> Result<Vec<Value>> {
         "SELECT DISTINCT t.id FROM tasks t JOIN jobs j ON t.id=j.task_id AND j.rev=t.rev WHERE j.state='unknown' AND t.state='running'",
         [],
     )? {
-        settle_blocked(db, field(&task, "id"))?;
+        settle(db, field(&task, "id"), "")?;
     }
     for member in query(
         db,
@@ -344,10 +554,10 @@ pub(crate) fn hold_reply(
     attempt: &str,
 ) -> Result<bool> {
     let held = db.execute(
-        "UPDATE jobs SET state='waiting' WHERE id=? AND attempt_id=?
+        "UPDATE jobs SET state=? WHERE id=? AND attempt_id=?
         AND EXISTS(SELECT 1 FROM members m WHERE m.id=jobs.member_id AND m.status='paused')
         AND EXISTS(SELECT 1 FROM attempts a WHERE a.id=jobs.attempt_id AND a.state='answered')",
-        params![job, attempt],
+        [JobState::Waiting.as_str(), job, attempt],
     )?;
     if held == 0 {
         return Ok(false);
@@ -359,7 +569,7 @@ pub(crate) fn hold_reply(
         member,
         json!({"attempt_id":attempt,"job_id":job,"reason":"成员已暂停"}),
     )?;
-    settle_blocked(db, task)?;
+    settle(db, task, attempt)?;
     Ok(true)
 }
 
@@ -375,4 +585,47 @@ pub(crate) fn resume_reply(db: &Connection, job: &str, attempt: &str) -> Result<
     }
     db.execute("UPDATE tasks SET state='running',resume_at=NULL WHERE id=(SELECT task_id FROM jobs WHERE id=?)",[job])?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settlement_waits_for_active_turns_then_withdraws_unissued_work_on_loss() {
+        let mut jobs = JobCounts {
+            active: 1,
+            lost: Some("回合失联".into()),
+            runnable: 1,
+            error: Some("工作失败".into()),
+            ..Default::default()
+        };
+        assert_eq!(decide(&jobs), Decision::Continue);
+        jobs.active = 0;
+        assert_eq!(decide(&jobs), Decision::Unknown("回合失联"));
+        jobs.lost = None;
+        assert_eq!(decide(&jobs), Decision::Continue);
+        jobs.runnable = 0;
+        assert_eq!(decide(&jobs), Decision::Failed("工作失败"));
+        jobs.error = None;
+        assert_eq!(decide(&jobs), Decision::Complete);
+    }
+
+    #[test]
+    fn settlement_distinguishes_wait_reasons() {
+        let mut jobs = JobCounts {
+            retry_at: Some(1234),
+            ..Default::default()
+        };
+        assert_eq!(decide(&jobs), Decision::Wait(Wait::Retry(1234)));
+        jobs.retry_at = None;
+        jobs.paused = 1;
+        assert_eq!(decide(&jobs), Decision::Wait(Wait::Paused));
+        jobs.paused = 0;
+        jobs.held_reply = 1;
+        assert_eq!(decide(&jobs), Decision::Wait(Wait::Reply));
+        jobs.held_reply = 0;
+        jobs.awaiting_group = 1;
+        assert_eq!(decide(&jobs), Decision::Wait(Wait::Group));
+    }
 }

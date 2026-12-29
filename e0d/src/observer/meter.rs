@@ -259,7 +259,7 @@ pub(super) fn resources(db: &Connection, input: &Value) -> Result<Value> {
         UNION SELECT t.id,r.root FROM host.tasks t JOIN roots r ON t.parent_id=r.id)";
     let mut tasks=rows(db,&format!("{roots},
       impact AS (SELECT r.root,min(t.created_at) start,
-        max(CASE WHEN t.state IN ('queued','running','waiting','claimed') THEN ?2 ELSE t.updated_at END) end,
+        max(CASE WHEN t.state IN ('queued','running','waiting') THEN ?2 ELSE t.updated_at END) end,
         max(t.state='waiting' AND t.progress<>'等待委派结果') waiting
         FROM host.tasks t JOIN roots r ON r.id=t.id GROUP BY r.root),
       samples AS (SELECT r.root,

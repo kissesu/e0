@@ -201,6 +201,9 @@ fn direct_goal_missing_submission_gets_one_repair_then_stops() -> Result<()> {
             .is_err()
         );
         finish(db, root, &repair, false)?;
+        assert_eq!(one(db, "SELECT count(*) FILTER (WHERE kind='job.failed' AND json_extract(data,'$.code')='missing_understanding') jobs,
+             count(*) FILTER (WHERE kind='task.failed') tasks FROM events WHERE task_id=?", [task])?,
+            json!({"jobs":1,"tasks":1}));
         assert_eq!(one(db, "SELECT state,(SELECT count(*) FROM jobs WHERE task_id=?1) jobs,
             (SELECT count(*) FROM messages WHERE task_id=?1 AND kind='failure') failures,
             (SELECT count(*) FROM revisions WHERE goal_id=t.goal_id AND kind='understanding') records

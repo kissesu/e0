@@ -59,8 +59,8 @@ fn install(db: &Connection, root: &Path, frozen: &Value, disabled: &str) -> Resu
     }
     // 本地装载本身是一项宿主操作，外键只指向这次装载。没有收件、派发或模型回合。
     let task = id("LOAD");
-    db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,state,created_at,
-        updated_at,origin,snapshot,cleaned) VALUES(?,?,?,'core','host','','装载冻结材料','done',?,?,'study','',1)",
+    db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,created_at,
+        updated_at,origin,snapshot,cleaned) VALUES(?,?,?,'core','host','','装载冻结材料',?,?,'study','',1)",
         params![task,id("F"),goal,now,now])?;
     let mut installed = vec![];
     let mut excluded = disabled.is_empty();
@@ -133,6 +133,14 @@ fn install(db: &Connection, root: &Path, frozen: &Value, disabled: &str) -> Resu
             json!({"id":key,"digest":hash}),
         )?;
     }
+    crate::queue::finish_task(
+        db,
+        &task,
+        crate::queue::TaskState::Done,
+        "已装载冻结材料",
+        "host",
+        json!({}),
+    )?;
     Ok(installed)
 }
 

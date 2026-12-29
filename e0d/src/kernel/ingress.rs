@@ -224,10 +224,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
         ensure!(field(&t, "goal_id") == goal, "任务和当前对话不属于同一目标");
         // 引用关注时人类表达独立受理，不能把只读复核改派成普通工作。
         correcting = t["origin"] != "watch"
-            && matches!(
-                field(&t, "state"),
-                "queued" | "claimed" | "running" | "waiting"
-            );
+            && matches!(field(&t, "state"), "queued" | "running" | "waiting");
     }
     let title = if text.trim().is_empty() {
         attachments

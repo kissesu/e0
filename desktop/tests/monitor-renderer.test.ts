@@ -30,7 +30,7 @@ const task: MonitorTask = {
   group_id: 'core', member_id: 'co-1', parent_id: '', flow_id: 'flow-test', status: '已完成', created_at: at,
   updated_at: at + 180_000, rev: 1, goal_rev: 1, source: 'message', action_count: 1, receipt_count: 1,
 }
-const events: MonitorEvent[] = Array.from({ length: 180 }, (_, index) => {
+const history: MonitorEvent[] = Array.from({ length: 180 }, (_, index) => {
   const seq = index + 1
   const receipt = seq === 128
   return {
@@ -51,6 +51,8 @@ const posts: BoardPost[] = [thread, { ...thread, id:'post-2', status:'已接手'
   { ...thread, id:'post-5', kind:'发现', text:'发现消息边界', status:undefined, audience:[] }]
 async function start(t: TestContext, multi = false, improvement?:import('../src/api').Improvement) {
   const page = await open(t)
+  const events = history.slice()
+  const currentTask = {...task}
   const calls: MonitorQuery[] = []
   const business = { online: false, checks: 0 }
   const core: CoreNavigate[] = []
@@ -168,7 +170,7 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
       case 'notices': return { ...head, notices: [
         { message_id: 'notice', goal_id: goal, text: '待处理的提醒', kind: 'reminder', created_at: at },
       ] }
-      case 'tasks': return { ...head, tasks: [task], total: 1, has_more: false, children: [], artifacts: [],
+      case 'tasks': return { ...head, tasks: [currentTask], total: 1, has_more: false, children: [], artifacts: [],
         attempts: [{ id: 'at-test', member_id: task.member_id, created_at: at + 100, completed_at: at + 155_000,
           state: 'complete', provider: 'codex' }] }
       case 'events': {
@@ -201,7 +203,7 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
   const canvas = page.locator('#stage')
   await canvas.waitFor()
   await page.locator('.nd.core').waitFor()
-  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, artifacts, versions, accounts, business, hours, resources }
+  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, artifacts, versions, accounts, business, hours, resources, events, currentTask }
 }
 
 async function jump(page:Page,name:string){
@@ -319,6 +321,35 @@ async function taskDetail(page: Page) {
   await button(page,'执行记录').click()
   await page.locator('.cg[aria-current=true]').waitFor()
 }
+
+test('任务故事线只采用任务级结果，忽略工作失败、复测和纠正', async t => {
+  const {page,events} = await start(t)
+  for (const [i,kind] of ['task.completed','job.failed','verification.submitted','result.correction'].entries()) {
+    events[176+i]={...events[176+i],kind,summary:kind==='task.completed'?'整项任务已交付':'局部工作记录'}
+  }
+  await taskDetail(page)
+  assert.equal(await page.locator('#s-story .sn').last().locator('b').innerText(),'整项任务已交付')
+})
+
+test('任务故事线重开后不再引用上一修订的失败', async t => {
+  const {page,events,currentTask}=await start(t)
+  Object.assign(currentTask,{rev:2,status:'执行中',progress:'复查补充材料'})
+  events[177]={...events[177],kind:'task.failed',status:'确认失败',summary:'原件缺失'}
+  events[178]={...events[178],kind:'task.reopened'}
+  events[179]={...events[179],kind:'task.claimed'}
+  await taskDetail(page)
+  assert.equal(await page.locator('#s-story .sn').last().locator('b').innerText(),'复查补充材料')
+})
+
+test('任务故事线在重新领取后显示成员暂停，不沿用上一次的额度等待', async t => {
+  const {page,events,currentTask}=await start(t)
+  Object.assign(currentTask,{status:'等待资源',progress:'成员已暂停，等待恢复'})
+  events[177]={...events[177],kind:'task.waiting',status:'等待资源',summary:'额度已用尽'}
+  events[178]={...events[178],kind:'task.claimed',status:'已接手'}
+  events[179]={...events[179],kind:'turn.interrupted',status:'已取消'}
+  await taskDetail(page)
+  assert.equal(await page.locator('#s-story .sn').last().locator('b').innerText(),'成员已暂停，等待恢复')
+})
 
 test('长标题、长原文和长列表保留选中行，讨论只转交引用号，标注只发到监控侧', async t => {
   const { page, core, notes, calls } = await start(t)

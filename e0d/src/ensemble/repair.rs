@@ -196,7 +196,7 @@ fn reconsider(db: &Connection, a: &Actor, task: &str, correction: &str, note: &s
     let reason = format!("纠正 {correction}。{note}");
     match state.as_str() {
         "done" | "failed" => control::reopen(db, task, &a.member, &reason),
-        "queued" | "claimed" | "running" | "waiting" => {
+        "queued" | "running" | "waiting" => {
             control::invalidate_by(db, task, &reason, "", &a.member)
         }
         // 未知的外部效果及人类停止的工作只保留通知，绝不自动重发。

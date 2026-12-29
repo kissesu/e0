@@ -18,7 +18,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
     let info="WITH counters AS (
       SELECT group_id,count(*) members,json_group_array(DISTINCT role) roles FROM host.members WHERE (?3 IS NOT NULL OR status<>'disabled') AND (?3 IS NULL OR created_at<=?3) GROUP BY group_id
     ), activity AS (
-      SELECT group_id,count(*) total,count(*) FILTER (WHERE state='done') done,count(*) FILTER (WHERE updated_at>?3) changed_later,count(*) FILTER (WHERE state IN ('running','claimed')) active,
+      SELECT group_id,count(*) total,count(*) FILTER (WHERE state='done') done,count(*) FILTER (WHERE updated_at>?3) changed_later,count(*) FILTER (WHERE state='running') active,
          count(*) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') waiting
       FROM host.tasks WHERE (?1 IS NULL OR goal_id=?1) AND (?2 IS NULL OR updated_at>=?2)
          AND (?3 IS NULL OR created_at<=?3) GROUP BY group_id

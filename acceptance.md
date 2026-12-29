@@ -728,3 +728,14 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 (cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --no-fail-fast -- --test-threads=2)
 (cd desktop && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 ```
+
+## 12 月 29 日　任务结算与成员暂停恢复（T1）
+
+暂停中断保留先例，恢复时只接续已核对的工作，未决操作不重放。停用只使对应工作失败。任务终态统一结算，隔离库未发现状态与事件不符或同一修订重复结算。监控故事线以本次领取后的任务结果为准，单项工作失败不会提前唤醒观察阶段。
+
+使用替身复验
+```sh
+(cd e0d && cargo test --locked --offline --lib queue::tests:: && cargo test --locked --offline --test recovery --test direct_goal)
+(cd e0d && cargo test --locked --offline --lib observation_wakes_only_after_the_whole_task_fails)
+(cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-name-pattern=任务故事线 tests/monitor-renderer.test.ts)
+```

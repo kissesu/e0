@@ -114,7 +114,7 @@ pub(crate) fn live(db: &Connection, observer: bool, goal: Option<&str>) -> Resul
             coalesce(j.state,t.state) phase,j.kind,j.attempt_id,coalesce(a.created_at,j.created_at,t.created_at) since
         FROM {schema}tasks t LEFT JOIN {schema}jobs j ON j.task_id=t.id AND j.rev=t.rev AND j.state IN ('running','claimed')
         LEFT JOIN {schema}attempts a ON a.id=j.attempt_id
-        WHERE t.state IN ('running','claimed','waiting') AND (?1 IS NULL OR t.goal_id=?1)
+        WHERE t.state IN ('running','waiting') AND (?1 IS NULL OR t.goal_id=?1)
     ), ranked AS (
         SELECT a.*,row_number() OVER (PARTITION BY a.member_id ORDER BY a.phase='waiting',a.updated_at DESC,a.since DESC) rn
         FROM active a JOIN {schema}members m ON m.id=a.member_id JOIN {schema}groups g ON g.id=a.group_id

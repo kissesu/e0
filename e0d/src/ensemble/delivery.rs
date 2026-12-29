@@ -466,21 +466,7 @@ fn missing_understanding(db: &Connection, a: &Actor) -> Result<()> {
         )?;
     } else {
         let reason = "核心群补交后仍未完整记录目标理解，已停止本次工作。";
-        db.execute(
-            "UPDATE attempts SET state='failed',ended_at=? WHERE id=?",
-            params![now(), a.attempt],
-        )?;
-        db.execute(
-            "UPDATE jobs SET state='failed',result=? WHERE id=?",
-            params![reason, a.job],
-        )?;
-        crate::queue::settle_blocked(db, &a.task)?;
-        a.record(
-            db,
-            "task.failed",
-            json!({"reason":reason,"code":"missing_understanding"}),
-        )?;
-        crate::db::message(db, &a.task, "", "failure", reason, json!({}))?;
+        crate::queue::fail_job(db, &a.job, "missing_understanding", reason)?;
     }
     Ok(())
 }

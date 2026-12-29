@@ -86,7 +86,7 @@ impl Actor {
              FROM jobs j JOIN tasks t ON j.task_id=t.id
              JOIN members m ON m.id=j.member_id AND m.group_id=t.group_id
              JOIN groups g ON g.id=m.group_id LEFT JOIN goals p ON p.id=t.goal_id
-             WHERE j.id=? AND j.state IN ('claimed','running') AND t.state IN ('queued','claimed','running')
+             WHERE j.id=? AND j.state IN ('claimed','running') AND t.state IN ('queued','running')
                AND m.status='active' AND g.status='active' AND j.rev=t.rev
                AND (g.id='core' OR (t.goal_id<>'' AND g.goal_id=t.goal_id))
                AND (t.goal_id='' OR (p.state<>'terminated' AND p.goal_rev=t.goal_rev))",

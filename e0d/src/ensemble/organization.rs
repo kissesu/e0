@@ -274,7 +274,7 @@ pub(super) fn settle(db: &Connection) -> Result<()> {
         "SELECT l.*,g.creator,g.goal_id FROM group_lifecycle l JOIN groups g ON g.id=l.group_id
         WHERE l.stage='closing'
         AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.group_id=l.group_id AND t.public=0 AND
-            (t.state IN ('queued','claimed','running','waiting') OR (t.cleaned=0 AND t.build<>'')))
+            (t.state IN ('queued','running','waiting') OR (t.cleaned=0 AND t.build<>'')))
         AND NOT EXISTS(SELECT 1 FROM group_lifecycle c JOIN groups h ON h.id=c.group_id
             WHERE (c.steward=l.group_id OR h.creator=l.group_id) AND h.temporary=1 AND c.stage!='released')
         AND NOT EXISTS(SELECT 1 FROM group_delegations d WHERE d.returned_at IS NULL

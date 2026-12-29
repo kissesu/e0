@@ -5,7 +5,7 @@ pub(super) fn publish(db: &Connection, a: &Actor, post: &str) -> Result<String> 
     let at = now();
     let n=db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,parent_id,title,state,goal_rev,created_at,updated_at,origin,snapshot,build,provider,model,effort,model_rev,public,post_id)
         SELECT ?,flow_id,goal_id,group_id,'','',id,'消息板上的待接手工作','waiting',goal_rev,?,?,'board',snapshot,build,provider,model,effort,model_rev,1,?
-        FROM tasks WHERE id=? AND state IN ('claimed','queued','running')",
+        FROM tasks WHERE id=? AND state IN ('queued','running')",
         params![task,at,at,post,a.task])?;
     ensure!(n == 1, "当前工作不可发布公开任务");
     event(

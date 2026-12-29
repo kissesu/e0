@@ -88,7 +88,7 @@ pub(super) fn read(db: &Connection, goal: &str) -> Result<Value> {
         FROM events WHERE kind IN ('group.delivered','group.retained','group.cleanup_started','group.released') GROUP BY gid
       ), counts AS (
         SELECT group_id,count(*) total,count(*) FILTER (WHERE state='done') done,
-        count(*) FILTER (WHERE state IN ('running','claimed','queued')) active,
+        count(*) FILTER (WHERE state IN ('running','queued')) active,
         count(*) FILTER (WHERE state='waiting') waiting
         FROM tasks GROUP BY group_id)
         SELECT g.id,g.name,g.kind,g.goal_id,g.mission,g.exit_when,g.creator,g.status,g.temporary,g.created_at,g.workspace,
@@ -102,7 +102,7 @@ pub(super) fn read(db: &Connection, goal: &str) -> Result<Value> {
     let assignments=query(db,"SELECT t.id,t.goal_id,t.group_id,t.member_id,t.rev,t.public,t.goal_rev,
         t.created_at,t.updated_at,t.resume_at,t.provider,t.model,t.effort,
         CASE WHEN t.public=1 THEN '消息板上的待接手工作' ELSE t.title END title,
-        CASE t.state WHEN 'queued' THEN '待接手' WHEN 'claimed' THEN '已接手'
+        CASE t.state WHEN 'queued' THEN '待接手'
             WHEN 'running' THEN '执行中' WHEN 'waiting' THEN '等待资源' WHEN 'stopped' THEN '已取消'
             WHEN 'done' THEN '已完成' WHEN 'failed' THEN '确认失败' ELSE '结果未知' END status
         FROM tasks t WHERE t.goal_id=? AND (t.group_id<>'core' OR t.public=1 OR t.origin IN ('group','board'))

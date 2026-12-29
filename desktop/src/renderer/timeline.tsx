@@ -223,7 +223,9 @@ function Route({task:t,data,rows}:{task:MonitorTask;data:TaskList;rows:MonitorEv
     t.worktree?t.worktree+(t.cleaned?' · 已清理':''):''].filter(Boolean).join(' · '),onClick:receipt&&visit(receipt)})
   const intervene=rows.find(e=>e.kind==='result.correction'||e.member_id==='human'&&e.kind!=='message.received')
   if(intervene)steps.push({icon:'flag',kind:'ask',c:color.orange,label:profile.name+'介入',text:intervene.summary||eventTitle(intervene,profile.name),onClick:visit(intervene)})
-  const last=rows.find(e=>['verification.submitted','result.correction','task.completed','task.failed','task.waiting','task.stopped'].includes(e.kind))
+  const start=rows.find(e=>e.kind==='task.claimed'||e.kind==='task.reopened')
+  const last=rows.find(e=>e.seq>(start?.seq??0)&&(!e.status||e.status===t.status)&&
+    ['task.completed','task.failed','task.unknown','task.waiting','task.stopped'].includes(e.kind))
   steps.push({icon:'verify',label:t.status+' · '+stamp(t.updated_at),text:last?.summary||t.progress||last?.title||'尚未观察到结果',
     kind:/失败/.test(t.status)?'err':/待|复核/.test(t.status)?'ask':undefined,c:t.status==='已完成'?color.green:color.blue,onClick:last&&visit(last)})
   return <Story steps={steps}/>

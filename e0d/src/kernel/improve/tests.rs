@@ -84,6 +84,34 @@ impl Lab {
 }
 
 #[test]
+fn observation_wakes_only_after_the_whole_task_fails() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.start()?;
+    let store = &lab.store;
+    let last = store.write(|db| {
+        db.execute("UPDATE improvement_runs SET stage='observing',cleaned=1,since=(SELECT max(seq) FROM events)", [])?;
+        let task = ingress::new_task(db, "", "human", "", "并行工作")?;
+        let first = enqueue(db, &task, "re-1", "delegate", "先确认失败")?;
+        let last = enqueue(db, &task, "co-1", "human", "等待交付")?;
+        ensemble::capture(db, &store.root, &task)?;
+        queue::claim(db, &first, false)?;
+        let claim = queue::claim(db, &last, false)?;
+        queue::fail_job(db, &first, "failed", "检查未通过")?;
+        Ok(claim)
+    })?;
+    assert!(!needed(store)?);
+    store.write(|db| {
+        let job = field(&last, "job_id");
+        let attempt = field(&last, "attempt_id");
+        assert!(queue::returned(db, job, attempt, "已交付")?);
+        assert!(queue::delivered(db, job, attempt)?);
+        Ok(())
+    })?;
+    assert!(needed(store)?);
+    Ok(())
+}
+
+#[test]
 fn source_needs_signature_then_two_groups_verify_an_immutable_commit() -> Result<()> {
     let lab = Lab::new()?;
     let row = lab.start()?;

@@ -37,6 +37,7 @@ struct Running {
     task: String,
     attempt: String,
     cancel: Arc<AtomicBool>,
+    cancelled_by_pause: bool,
 }
 #[derive(Default)]
 struct Updates {
@@ -256,18 +257,23 @@ impl Runtime {
         }
     }
     pub fn cancel_invalid(&self) -> Result<()> {
-        let active = self.active.lock().unwrap();
+        let mut active = self.active.lock().unwrap();
         if active.is_empty() {
             return Ok(());
         }
         self.store.read(|db| {
-            for (job, r) in active.iter() {
-                let enabled: bool = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM members m JOIN groups g ON g.id=m.group_id WHERE m.id=? AND m.status='active' AND g.status='active')",
+            for (job, r) in active.iter_mut() {
+                if r.cancel.load(Ordering::Acquire) {
+                    continue;
+                }
+                let status: Option<String> = db.query_row(
+                    "SELECT m.status FROM members m JOIN groups g ON g.id=m.group_id WHERE m.id=? AND g.status='active'",
                     [&r.member],
                     |row| row.get(0),
-                )?;
-                if !enabled || !queue::current(db, job, &r.attempt)? {
+                ).optional()?;
+                if status.as_deref() != Some("active") || !queue::current(db, job, &r.attempt)? {
+                    // 恢复可能先于原生中断回执到达，不能只依赖结算时的成员状态。
+                    r.cancelled_by_pause = status.as_deref() == Some("paused");
                     r.cancel.store(true, Ordering::Release);
                 }
             }
@@ -301,7 +307,7 @@ impl Runtime {
                 if !allowed{
                     let reason="关注已失效或宿主已改变，未发送资料。";
                     db.execute("UPDATE jobs SET state='stopped' WHERE id=?",[job])?;
-                    db.execute("UPDATE tasks SET state='stopped',progress=? WHERE id=?",params![reason,task])?;
+                    queue::finish_task(db,task,queue::TaskState::Stopped,reason,"host",json!({}))?;
                     follow::fail(db,task,reason)?;
                     event(db,"watch.stale",task,"host",json!({"job_id":job,"reason":reason}))?;
                     message(db,task,"","failure",reason,json!({}))?;
@@ -333,6 +339,7 @@ impl Runtime {
                 task: field(&j, "id").into(),
                 attempt: field(&j, "attempt_id").into(),
                 cancel: cancel.clone(),
+                cancelled_by_pause: false,
             },
         );
         drop(running);
@@ -1214,6 +1221,7 @@ impl Runtime {
 
     fn failed(&self, j: &Value, error: &str) -> Result<()> {
         let job = field(j, "job_id");
+        let paused = self.active.lock().unwrap()[job].cancelled_by_pause;
         let task = field(j, "id");
         let member = field(j, "worker");
         let attempt = field(j, "attempt_id");
@@ -1229,8 +1237,17 @@ impl Runtime {
                 event(db,"turn.interrupted",task,member,json!({"attempt_id":attempt,"reason":reason}))?;
                 return Ok(())
             }
-            let state:String=db.query_row("SELECT state FROM attempts WHERE id=?",[attempt],|r|r.get(0))?;
+            let (state,status):(String,String)=db.query_row("SELECT a.state,m.status FROM attempts a JOIN members m ON m.id=a.member_id WHERE a.id=?",[attempt],|r|Ok((r.get(0)?,r.get(1)?)))?;
             let code:String=db.query_row("SELECT json_extract(data,'$.code') FROM events WHERE attempt_id=? AND kind='failed' ORDER BY seq DESC LIMIT 1",[attempt],|r|r.get(0)).optional()?.unwrap_or_default();
+            if code=="interrupted" || code.is_empty() && state=="prepared" {
+                if status=="disabled" {
+                    return queue::fail_job(db,job,"member_disabled","成员已停用")
+                }
+                if paused || status=="paused" {
+                    event(db,"turn.interrupted",task,member,json!({"job_id":job,"attempt_id":attempt,"reason":"成员已暂停"}))?;
+                    return queue::requeue(db,job,attempt,task,"成员已暂停",None)
+                }
+            }
             if code=="session_missing"&&state=="prepared"&&j["ephemeral"]==0{
                 let provider=field(j,"provider");
                 let missing:String=db.query_row("SELECT session_id FROM sessions WHERE member_id=? AND provider=? AND goal_id=?",params![member,provider,crate::goals::session_goal(j)],|r|r.get(0))?;
@@ -1250,26 +1267,14 @@ impl Runtime {
                     return queue::unknown(db,job,&format!("工具已经发出，结果未知。{reason}"))
                 }
                 let retry_at=queue::retry::resume_at(db,attempt,&code)?;
-                db.execute("UPDATE jobs SET state='queued',retry_at=?,result=? WHERE id=?",params![retry_at,reason,job])?;
-                queue::settle_blocked(db,task)?;
-                db.execute("UPDATE attempts SET ended_at=?,state='waiting' WHERE id=?",params![now(),attempt])?;
                 event(db,"task.waiting",task,member,json!({"attempt_id":attempt,"reason":reason,"retry_at":retry_at,"code":code}))?;
+                queue::requeue(db,job,attempt,task,&reason,Some(retry_at))?;
                 if !db.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE kind='failure' AND task_id=? AND text=?)",params![task,reason],|r|r.get::<_,bool>(0))?{
                     message(db,task,"","failure",&reason,json!({}))?;
                 }
                 return Ok(())
             }
-            let stopped=code=="interrupted";
-            let final_state=if stopped{"stopped"}else{"failed"};
-            db.execute("UPDATE attempts SET ended_at=?,state=? WHERE id=?",params![now(),final_state,attempt])?;
-            db.execute("UPDATE jobs SET state=?,result=? WHERE id=?",params![final_state,reason,job])?;
-            if !queue::settle_blocked(db,task)?{
-                db.execute("UPDATE tasks SET state=?,progress=?,updated_at=? WHERE id=?",params![final_state,reason,now(),task])?;
-            }
-            follow::fail(db,task,&reason)?;
-            event(db,"task.failed",task,member,json!({"attempt_id":attempt,"reason":reason,"code":code}))?;
-            if !stopped{message(db,task,"","failure",&reason,json!({}))?;}
-            Ok(())
+            queue::fail_job(db,job,&code,&reason)
         })
     }
 }

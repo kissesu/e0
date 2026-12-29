@@ -619,7 +619,7 @@ pub(super) fn capture_created(
         "INSERT OR IGNORE INTO config_snapshots(snapshot,group_id,member_id,rev)
          SELECT DISTINCT t.snapshot,t.group_id,?1,?2 FROM tasks t
          JOIN config_snapshots g ON g.snapshot=t.snapshot AND g.group_id=t.group_id AND g.member_id=''
-         WHERE t.group_id=?3 AND t.state IN ('queued','claimed','running','waiting')",
+         WHERE t.group_id=?3 AND t.state IN ('queued','running','waiting')",
         params![member,version["rev"].as_str(),actor.group],
     )?;
     event(

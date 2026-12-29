@@ -36,7 +36,7 @@ fn goals(db: &Connection) -> Result<Vec<Value>> {
             SELECT goal_id, max(updated_at) AS updated_at,
                    min(updated_at) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') AS waiting_since,
                    min(resume_at) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') AS resume_at,
-                   count(*) FILTER (WHERE state IN ('queued','running','claimed')) AS live,
+                   count(*) FILTER (WHERE state IN ('queued','running')) AS live,
                    count(*) FILTER (WHERE progress='复核中' AND state='running') AS reviewing
             FROM tasks WHERE goal_id<>'' GROUP BY goal_id
         )
@@ -82,7 +82,6 @@ fn tasks(db: &Connection) -> Result<Vec<Value>> {
             t.rev,t.title,substr(t.progress,1,480) AS progress,t.created_at,t.updated_at,t.resume_at,
             CASE t.state
               WHEN 'queued' THEN CASE WHEN t.origin='human' THEN '已收件' ELSE '待接手' END
-              WHEN 'claimed' THEN '已接手'
               WHEN 'running' THEN CASE
                 WHEN t.progress='已接手' THEN '已接手'
                 WHEN a.role IN ('ch','ve') THEN '复核中' ELSE '执行中' END

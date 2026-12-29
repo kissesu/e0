@@ -516,7 +516,7 @@ fn stale_review_cannot_retarget_another_artifact_and_unknown_jobs_are_not_replay
             "UPDATE jobs SET state='failed',result='失败' WHERE id=?",
             [field(&failed, "job_id")],
         )?;
-        queue::settle_blocked(db, field(&failed, "id"))?;
+        queue::settle(db, field(&failed, "id"), field(&failed, "attempt_id"))?;
         Ok(())
     })?;
     let counter = lab.call(

@@ -115,6 +115,16 @@ fn an_ablation_keeps_the_same_knowledge_without_the_removed_file_or_transcripts(
                 )?,
                 0
             );
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM tasks t JOIN events e ON e.task_id=t.id
+                     WHERE t.origin='study' AND t.state='done' AND e.kind='task.completed'
+                       AND json_extract(e.data,'$.rev')=t.rev",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                1
+            );
             Ok(())
         })?;
         let job = lab.next()?;

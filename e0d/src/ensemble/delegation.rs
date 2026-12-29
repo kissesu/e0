@@ -201,7 +201,7 @@ pub(super) fn send(
         db,
         "SELECT t.group_id,t.rev,t.dependencies FROM tasks t JOIN goals p ON t.goal_id=p.id
         WHERE t.id=? AND t.goal_id=? AND t.goal_rev=p.goal_rev AND t.public=0
-            AND t.state IN ('queued','claimed','running','waiting')",
+            AND t.state IN ('queued','running','waiting')",
         params![source, a.goal],
     )
     .context("只能委派或移交本目标尚未结束的任务")?;
@@ -352,7 +352,7 @@ pub(super) fn claim(db: &Connection, a: &Actor, args: &Value) -> Result<Value> {
     check_inbox(db, a)?;
     ensure!(row["state"] == "pending", "委派已接手");
     let source = field(&row, "source_task");
-    ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND rev=? AND state IN ('running','queued','waiting','claimed'))",
+    ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND rev=? AND state IN ('running','queued','waiting'))",
         params![source,row["source_rev"].as_i64()], |r|r.get::<_,bool>(0))?,"原任务已停止或修订发生变化");
     let key = field(&row, "id");
     db.execute(
@@ -385,9 +385,13 @@ fn transfer(db: &Connection, a: &Actor, row: &Value, data: &mut Value) -> Result
         params![old, a.goal],
     )?;
     board::transfer(db, old, &a.task, from, &a.group)?;
-    db.execute(
-        "UPDATE tasks SET state='stopped',progress='已移交',rev=rev+1,updated_at=? WHERE id=?",
-        params![now(), old],
+    crate::queue::finish_task(
+        db,
+        old,
+        crate::queue::TaskState::Stopped,
+        "已移交",
+        &a.member,
+        json!({"target_task":a.task}),
     )?;
     db.execute("UPDATE jobs SET state='stopped' WHERE task_id=? AND state IN ('running','queued','claimed','waiting')",[old])?;
     db.execute(
@@ -399,7 +403,7 @@ fn transfer(db: &Connection, a: &Actor, row: &Value, data: &mut Value) -> Result
         WHERE target_task=? AND mode='delegate' AND returned_at IS NULL",
         params![a.task,a.job,a.member,a.group,now(),old])?;
     db.execute("UPDATE tasks SET dependencies=(SELECT json_group_array(CASE WHEN value=?1 THEN ?2 ELSE value END)
-          FROM json_each(tasks.dependencies)) WHERE goal_id=?3 AND state IN ('running','queued','claimed','waiting')
+          FROM json_each(tasks.dependencies)) WHERE goal_id=?3 AND state IN ('running','queued','waiting')
           AND EXISTS(SELECT 1 FROM json_each(tasks.dependencies) WHERE value=?1)",params![old,a.task,a.goal])?;
     let workspace = one(
         db,
@@ -498,7 +502,7 @@ pub(super) fn settle(db: &Connection) -> Result<()> {
         if row["source_rev"] == row["current_rev"]
             && matches!(
                 field(&row, "source_state"),
-                "running" | "queued" | "waiting" | "claimed"
+                "running" | "queued" | "waiting"
             )
         {
             let job = field(&row, "return_job");

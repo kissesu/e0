@@ -468,8 +468,7 @@ pub(super) fn verify(store: &Store, row: &Value, stop: &AtomicBool) -> Result<bo
         db.execute("INSERT INTO goal_memory(id,goal_id,group_id,member_id,task_id,topic,text,scope,groups,verification,verdict,evidence,created_at)
             VALUES(?,'e0-self',?,?,?,?,?,'本次复跑条件','[]',?,'supported',?,?)",params![key,field(row,"check_group"),run.member,task,field(row,"cluster"),text,receipt,proof.to_string(),now()])?;
         event(db,"memory.written",task,&run.member,json!({"id":key,"verification":receipt,"topic":row["cluster"],"scope":"本次复跑条件","groups":[],"verdict":"supported","sha256":sha(&text)}))?;
-        db.execute("UPDATE tasks SET state='done',updated_at=?,progress='三类样本已独立复跑' WHERE id=?",params![now(),task])?;
-        event(db,"task.completed",task,"host",json!({"verification":receipt}))?;
+        crate::queue::finish_task(db,task,crate::queue::TaskState::Done,"三类样本已独立复跑","host",json!({"verification":receipt}))?;
         close_group(db,field(row,"check_group"),"独立验证回执与经验已经留存")?;
         let (stage,proposal)=if revision.protected {
             let proposal=approval::kernel(db,&manifest,&revision.diff,&run.member,"候选涉及受保护的宿主内核、授权、监控或评测")?;

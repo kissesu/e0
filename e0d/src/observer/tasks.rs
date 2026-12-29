@@ -33,7 +33,7 @@ const TASKS:&str="SELECT t.rowid position,t.id,t.goal_id,
      CASE bp.state WHEN 'pending' THEN '待接手' WHEN 'claimed' THEN '已接手' WHEN 'result' THEN '有结果'
          WHEN 'verified' THEN '已验证' ELSE '结果未知' END
      WHEN t.state='waiting' AND t.progress='等待委派结果' THEN '执行中'
-     ELSE CASE t.state WHEN 'queued' THEN '待接手' WHEN 'claimed' THEN '已接手'
+     ELSE CASE t.state WHEN 'queued' THEN '待接手'
      WHEN 'running' THEN CASE WHEN t.progress='已接手' THEN '已接手' WHEN m.role IN ('ve','ch') THEN '复核中' ELSE '执行中' END
      WHEN 'waiting' THEN '等待资源' WHEN 'stopped' THEN '已取消' WHEN 'done' THEN '已完成'
      WHEN 'failed' THEN '确认失败' ELSE '结果未知' END END status
