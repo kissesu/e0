@@ -27,22 +27,33 @@ test('系统启动代理只登记一次，关闭后不自动重新登记，后�
   const {mkdtemp,rm}=await import('node:fs/promises')
   const scratch=await mkdtemp(join(tmpdir(),'login-'))
   t.after(()=>rm(scratch,{recursive:true,force:true}))
-  let active=false
+  let status:Electron.LoginItemSettings['status']='not-found'
   const calls:boolean[]=[]
   const fake={
     isPackaged:true,
-    getLoginItemSettings:()=>({status:active?'enabled':'not-registered'}) as Electron.LoginItemSettings,
+    getLoginItemSettings:()=>({status}) as Electron.LoginItemSettings,
     setLoginItemSettings:(p:Electron.Settings)=>{
       assert.equal(p.type,'agentService')
       assert.equal(p.serviceName,'local.e0.guard.plist')
-      calls.push(active=!!p.openAtLogin)
+      calls.push(!!p.openAtLogin)
+      status=p.openAtLogin?'enabled':'not-registered'
     },
   }
   assert.equal(loginItem(fake,scratch),'enabled')
   assert.equal(loginItem(fake,scratch),'enabled')
+  status='requires-approval'
+  assert.equal(loginItem(fake,scratch),'requires-approval')
+  assert.throws(()=>loginItem({...fake,setLoginItemSettings:()=>{}},scratch,false),/无法更新登录启动项/)
   assert.equal(loginItem(fake,scratch,false),'not-registered')
   assert.equal(loginItem(fake,scratch),'not-registered')
+  status='not-found'
+  assert.equal(loginItem(fake,scratch),'not-found')
   assert.deepEqual(calls,[true,false])
+  await unlink(join(scratch,'login-agent'))
+  assert.throws(()=>loginItem({...fake,setLoginItemSettings:()=>{}},scratch),/无法更新登录启动项/)
+  status='not-registered'
+  assert.equal(loginItem(fake,scratch),'enabled')
+  assert.deepEqual(calls,[true,false,true])
   assert(awayFromMac('locked',1)&&awayFromMac('idle',1)&&awayFromMac('active',0))
   assert(!awayFromMac('active',1))
   assert(showingConversation('g',[{focused:true,conversation:'g'}]))
@@ -539,11 +550,13 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await liveFlow(t,mac,p,root,transcript)
   await reminder(p)
   for(const [unavailable,message] of [['sleep','Mac 睡着了'],['stopped','e0 没在运行']]){
-    await p.route('**/api/changes',r=>r.fulfill({json:{unavailable}}),{times:1})
+    // 刷新前的页面也在长轮询。保持不可用状态直到新页面显示提示，再恢复服务。
+    await p.route('**/api/changes',r=>r.fulfill({json:{unavailable}}))
     await p.reload()
     await p.locator('.offline').filter({hasText:message}).waitFor()
     assert(await button(p,'发送').isDisabled())
     await shot(p,unavailable==='sleep'?'20-睡眠提示-430':'20-停机提示-430')
+    await p.unroute('**/api/changes')
     await p.locator('.offline').waitFor({state:'hidden'})
   }
   await button(p,'这台手机').click()

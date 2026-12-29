@@ -14,11 +14,12 @@ export function loginItem(app:Pick<App,'isPackaged'|'getLoginItemSettings'|'setL
   const status=()=>app.getLoginItemSettings(agent).status
   const initial=status()
   if(enabled===undefined&&existsSync(seen))return initial
-  if(enabled!==undefined||initial==='not-registered'){
+  // macOS 首次查询尚无系统记录的代理也可能返回 not-found。登记后再判断是否缺失。
+  if(enabled!==undefined||initial==='not-registered'||initial==='not-found'){
     app.setLoginItemSettings({...agent,openAtLogin:enabled??true})
   }
   const result=status()
-  if(result==='not-found'||(enabled!==false&&result==='not-registered')||(enabled===false&&result==='enabled'))
+  if(enabled===false?result!=='not-registered':result==='not-found'||result==='not-registered')
     throw new Error('无法更新登录启动项。请在「系统设置 → 通用 → 登录项」中检查 e0。')
   writeFileSync(seen,'1',{mode:0o600})
   return result
