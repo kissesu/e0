@@ -873,11 +873,26 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
         row["trace"] = json!(artifact_trace(db, field(row, "task_id"), artifact)?);
     }
     let handoffs = handoffs(db, &Value::Null)?;
+    // 每家取最后一次保存的选择。切回任一页签时都用当前全局修订号保存。
+    let mut model_choices = json!({});
+    for choice in query(
+        db,
+        "SELECT json_extract(data,'$.provider') provider, json_extract(data,'$.model') model,
+                json_extract(data,'$.effort') effort, ? rev
+         FROM events WHERE seq IN (
+             SELECT max(seq) FROM events WHERE task_id='' AND kind='model.selected'
+             GROUP BY json_extract(data,'$.provider'))",
+        [s["model_rev"].as_i64()],
+    )? {
+        let provider = field(&choice, "provider").to_owned();
+        model_choices[provider] = choice;
+    }
     let mut view = json!({
       "model_warning":crate::kernel::egress::warning(db)?,
       "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
+      "model_choices":model_choices,
       "messages":messages,"has_more":more,"message_count":message_count,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration::read(db,goal)?,"members":members(db)?,
       "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db,None)?,"decisions":decisions(db,None)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs["rows"],"handoff_count":handoffs["total"],"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,

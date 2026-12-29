@@ -335,6 +335,7 @@ export interface View {
   default_grant: Grant
   default_rev: number
   model: ModelChoice
+  model_choices: Partial<Record<Provider, ModelChoice>>
   version?: Version
 }
 

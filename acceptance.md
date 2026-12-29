@@ -852,3 +852,15 @@ done)
 (cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly ./...)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 ```
+
+## 12 月 29 日　回合接续、按需复核与模型页签
+
+- Codex 遇到 `other` 时用原会话接续已确认的进度，连续再错才判失败并附原文。首轮或续跑有未决工具时均标为结果未知。
+- 提交计划和完成声明不再派检查者。主动请求仍交给配对检查者，带 `repair` 的修复仍由独立验证者复测。更新生成的能力说明时保留手写内容和旧快照。
+- 两个模型页签重开和宿主重启后分别显示各自最近保存的选择，实际使用最后保存的一家。未保存过的页签沿用目录默认值。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --jobs 2 --no-fail-fast -- --test-threads=2)
+(cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -count=1 ./...)
+(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+```

@@ -55,7 +55,7 @@ function fixture(rich: boolean): View {
   return { dataset: 'cards', cursor: 1, default_grant: grant, default_rev: 1, goal_id: '',
     goals: rich ? [{ id: goal, goal: '## **核对排期** EV-abc123def456', name: '多端交付'.repeat(14), goal_rev: 2, rev: 3,
       group_count: 2, member_count: 7, status: '推进中', grant, created_at: at, updated_at: at }] : [],
-    members: roster, model: { provider: 'claude', model: 'default', effort: 'high', rev: 1 },
+    members: roster, model: { provider: 'claude', model: 'default', effort: 'high', rev: 1 }, model_choices: {},
     revisions: rich ? [{ seq: 1, goal_id: goal, kind: 'understanding', text: '## 团队理解\n\n已知事实\n**正在复查**\n\n假设\n周五交付\n\n待确认问题\n是否逐项检查', created_at: at, rev: 1 }] : [],
     messages: [], follows: [], notices: [], tasks: [], artifacts: [], decisions: [], follows_paused: false,
     handoffs: rich ? handoffs.slice(0, 60) : [], has_more: false,

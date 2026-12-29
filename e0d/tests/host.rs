@@ -537,6 +537,30 @@ impl Host {
     }
 }
 #[test]
+fn model_choices_keep_each_clients_latest_save_across_restart() -> Result<()> {
+    let mut host = Host::new(false)?;
+    assert_eq!(
+        host.rpc("view.read", json!({}))?["model_choices"],
+        json!({})
+    );
+    host.select("codex", "", "low")?;
+    host.select("claude", "claude-unlisted", "default")?;
+    host.select("codex", "test", "high")?;
+    host.stop()?;
+    host.start()?;
+    let view = host.rpc("view.read", json!({}))?;
+    assert_eq!(
+        view["model_choices"],
+        json!({
+            "codex":{"provider":"codex","model":"test","effort":"high","rev":4},
+            "claude":{"provider":"claude","model":"claude-unlisted","effort":"default","rev":4}
+        })
+    );
+    assert_eq!(view["model"], view["model_choices"]["codex"]);
+    host.stop()
+}
+
+#[test]
 fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     let mut host = Host::new(false)?;
     let since = Instant::now();

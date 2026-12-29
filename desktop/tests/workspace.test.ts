@@ -400,6 +400,32 @@ test('按目标确认运行环境并在下一回合采用，关闭无需再签�
   assert.equal((await read(goal)).approval?.pending.length,0)
 })
 
+test('模型页签重开后各自保留上次保存的选择，只有最后保存的客户端生效', {timeout:60_000},async t=>{
+  const {page,dialog,read}=await launch(t)
+  const settings=()=>visit(page,'客户端、模型与思考深度')
+  const save=async()=>{
+    await dialog.locator('[data-effort="high"]').click()
+    await button(dialog,'保存').click()
+    await dialog.waitFor({state:'hidden'})
+  }
+  await settings()
+  await save()
+  await settings()
+  await button(dialog,'Claude').click()
+  await save()
+  await settings()
+  for(const provider of ['Claude','Codex']){
+    await button(dialog,provider).click()
+    await dialog.locator('[data-model=""].on').waitFor()
+    assert.equal(await dialog.locator('[data-effort].on').getAttribute('data-effort'),'high')
+    assert.equal(await dialog.locator('.rq b').first().innerText(),'Claude · 自动选型 · 高')
+  }
+  assert.deepEqual((await read()).model,{provider:'claude',model:'',effort:'high',rev:3})
+  await button(dialog,'保存').click()
+  await dialog.waitFor({state:'hidden'})
+  assert.deepEqual((await read()).model,{provider:'codex',model:'',effort:'high',rev:4})
+})
+
 test('Electron 选择 Claude 后使用该模型与档位执行，原生默认和切回 Codex 不串用', { timeout: 60_000 }, async t => {
   const { page, side, dialog, read, send, settled, claude } = await launch(t)
   const model=dialog.locator('[data-model]')

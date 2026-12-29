@@ -18,7 +18,7 @@ function defaults(source: Catalogue, rev: number): ModelChoice | undefined {
   const model = source.models.find(m => m.id === '') ?? source.models.find(m => m.default)
     ?? (source.models.length === 1 ? source.models[0] : undefined)
   if (!model) return
-  const effort = nativeEffort(model, source.provider === 'codex' && !model.id ? 'low' : undefined)
+  const effort = nativeEffort(model)
   return { provider: source.provider, model: model.id, effort, rev }
 }
 
@@ -30,7 +30,7 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
   const previous=useRef(new Map<string,string>())
   const [initial]=useState(view.model)
   const [provider, setProvider] = useState<Provider>(start==='codex'||start==='claude'?start:initial.provider)
-  const [choices, setChoices] = useState<Partial<Record<Provider, ModelChoice>>>({ [initial.provider]: initial })
+  const [choices, setChoices] = useState(view.model_choices)
   const { busy, run, error, setError } = useSubmit()
   useEffect(()=>connect(false,provider),[connect,provider])
   const source=accounts[provider]
@@ -168,7 +168,7 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
           <b>{label(persistent)}</b><i aria-hidden="true" className={'tog'+(working?' on':'')}/></button>}
         {effort?.description&&<small className="effort-note">{effort.description}</small>}
       </div>}
-      <div className="rq"><span>已保存</span><b>{[providers[initial.provider],initial.model||'自动选型',level(initial.effort)].join(' · ')}</b>
+      <div className="rq"><span>已保存</span><b>{[providers[view.model.provider],view.model.model||'自动选型',level(view.model.effort)].join(' · ')}</b>
         {last&&<><span>最近运行</span><b>{[providers[provider],last.model,last.effort&&level(last.effort)].filter(Boolean).join(' · ')}</b></>}
       </div>
       <Feedback error={issue||error}/>

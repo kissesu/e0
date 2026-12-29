@@ -26,6 +26,7 @@ function initial(): View {
   return {
     dataset: 'isolated', cursor: 1, goal_id: '', default_grant: grant, default_rev: 1,
     members, model: { provider: 'codex', model: '', effort: 'low', rev: 2 },
+    model_choices: { codex: { provider: 'codex', model: '', effort: 'low', rev: 2 } },
     goals: [], revisions: [], messages: [], follows: [], notices: [], tasks: [],
     artifacts: [], decisions: [], follows_paused: false, handoffs: [], has_more: false,
   }
@@ -887,6 +888,21 @@ test('编辑冲突后切换成员，合并或撤销只能处理本次编辑区�
   assert.equal(calls.saves.length,3)
 })
 
+test('从未保存过的 Codex 自动选型使用目录的默认思考深度', async t => {
+  const data = initial()
+  data.model = { provider:'codex',model:'',effort:'low',rev:1 }
+  data.model_choices = {}
+  const { page, calls } = await start(t, data)
+  calls.catalogue = {provider:'codex',account:'已登录',models:[
+    {id:'',name:'自动选型',efforts:levels,default_effort:'medium'},
+  ]}
+  await visit(page,'客户端、模型与思考深度')
+  const dialog = page.getByRole('dialog')
+  await button(dialog,'重新读取模型列表').click()
+  await dialog.getByText('选项说明 medium').waitFor()
+  assert.equal(await dialog.locator('[data-effort].on').getAttribute('data-effort'),'medium')
+})
+
 test('切换宿主按原生模型读取档位，切回保留草稿，未披露强度时只显示原生默认', async t => {
   const { page, calls, log } = await start(t)
   calls.catalogue = {
@@ -929,6 +945,7 @@ test('切换宿主按原生模型读取档位，切回保留草稿，未披露�
 test('未登录、客户端缺失和设置失效均保留原值，刷新后按原修订号保存', async t => {
   const data = initial()
   data.model = { provider: 'claude', model: 'saved', effort: 'high', rev: 17 }
+  data.model_choices = {claude:data.model}
   const { page, calls } = await start(t, data)
   calls.catalogue = {
     provider: 'claude', account: '未登录', available: false, models: [],
