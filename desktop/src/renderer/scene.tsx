@@ -107,6 +107,7 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
     let drag:{x:number;y:number;left:number;top:number}|undefined
     let manual=false,fittedOpen=false
     let talk=document.getElementById('talk'),card=document.getElementById('card'),status=document.getElementById('state')
+    let cardWidth=card?.offsetWidth
     const paint=()=>{
       field.style.transform='translate('+x.toFixed(2)+'px,'+y.toFixed(2)+'px) scale('+k.toFixed(5)+')'
       el.dispatchEvent(new Event('scene-move'))
@@ -133,8 +134,15 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
       field.style.transition='none';fit();void field.offsetWidth;field.style.transition=''
     }else fit()
     const ro=new ResizeObserver(entries=>{
-      // 单独开合对话不移动画布。仅在展开期间重新适配过窗口时，收起后恢复一次全景。
-      if(entries.every(e=>e.target===talk)&&(!fittedOpen||talk?.classList.contains('open')))return
+      // 右卡只占用横向空间。对话开合不移动画布，展开时适配过窗口才在收起后恢复全景。
+      const width=card?.offsetWidth
+      const changed=entries.some(({target})=>{
+        if(target===card)return width!==cardWidth
+        if(target===talk)return fittedOpen&&!talk?.classList.contains('open')
+        return true
+      })
+      cardWidth=width
+      if(!changed)return
       if(!manual||entries.some(e=>e.target===el))fit()
     })
     ro.observe(el);ro.observe(field)
@@ -142,7 +150,7 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
     if(card)ro.observe(card)
     if(status)ro.observe(status)
     if(frame)ro.observe(frame)
-    // 切换目标会重建对话和右卡，只重绑被替换的浮层，保留用户平移与缩放。
+    // 只在浮层节点被替换时重绑，后续窗口缩放和对话收起仍从当前节点读尺寸。
     const panels=new MutationObserver(()=>{
       const rebound=(before:HTMLElement|null,id:string)=>{
         const current=document.getElementById(id)

@@ -42,7 +42,7 @@ async function start(t: TestContext, state = initial(), hours:unknown[]=[]) {
   const log: { method: string; args: unknown }[] = []
   const staged: Media[] = []
   const blocked = new Map<string, Promise<void>>()
-  function hold(method: 'stage' | 'discard' | 'send') {
+  function hold(method: 'read' | 'stage' | 'discard' | 'send') {
     let release!: () => void
     blocked.set(method, new Promise<void>(resolve => { release = resolve }))
     return () => { blocked.delete(method); release() }
@@ -480,6 +480,66 @@ function goalData() {
   view.cursor = 3
   return view
 }
+
+test('慢读和连续切换对话时保留两侧面板、画布和各自的草稿',async t=>{
+  const data=goalData()
+  data.goals.push({...data.goals[0],id:'goal-b',name:'另一份核对'})
+  const {page,hold,calls}=await start(t,data)
+  await conversation(page)
+  const tabs=page.locator('#threads'),input=page.locator('#say')
+  await input.fill('总对话草稿')
+  const panels=await page.locator('#talk,#card .in,#say').elementHandles()
+  const transform=()=>page.locator('#world').evaluate(el=>el.style.transform)
+  const startAt=await transform()
+  const resume=hold('read')
+  await button(tabs,'本机验证').click()
+  await page.locator('#talk[aria-busy=true]').waitFor()
+  await page.locator('#msgs #msg-first').waitFor()
+  assert.equal(await input.inputValue(),'总对话草稿')
+  assert(await page.locator('#up').isDisabled())
+  assert.equal(await transform(),startAt)
+  await button(tabs,'总对话').click()
+  await input.fill('继续原来的草稿')
+  await button(tabs,'另一份核对').click()
+  resume()
+  await tabs.locator('[data-goal="goal-b"].on').waitFor()
+  assert.equal(await input.inputValue(),'')
+  await input.fill('单独的目标草稿')
+  await button(tabs,'本机验证').click()
+  await page.locator('#msgs #msg-ask').waitFor()
+  assert.equal(await input.inputValue(),'')
+  // 右卡内容增减与切换对话都不应重新计算画布比例。
+  await page.locator('#card').evaluate(el=>el.style.height='250px')
+  await page.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))))
+  assert.equal(await transform(),startAt)
+  await button(tabs,'总对话').click()
+  await tabs.locator('[data-goal=""].on').waitFor()
+  assert.equal(await input.inputValue(),'继续原来的草稿')
+  assert.equal(await transform(),startAt)
+  for(const panel of panels)assert(await panel.evaluate(el=>el.isConnected))
+  await button(tabs,'另一份核对').click()
+  await tabs.locator('[data-goal="goal-b"].on').waitFor()
+  assert.equal(await input.inputValue(),'单独的目标草稿')
+  await page.locator('#up').click()
+  await page.locator('.msg.me').first().waitFor()
+  assert.deepEqual(calls.sends.map(s=>[s.goal_id,s.text]),[['goal-b','单独的目标草稿']])
+})
+
+test('跨目标定位失败后保留原对话，重试时恢复目标内容',async t=>{
+  const {page}=await start(t,goalData())
+  await conversation(page)
+  await page.locator('#say').fill('原对话')
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('nav',{
+    detail:{goal_id:'goal-a',message_id:'missing'},
+  })))
+  await page.getByRole('alert').filter({hasText:'找不到这条对话消息'}).waitFor()
+  await page.locator('#threads [data-goal=""].on').waitFor()
+  assert.equal(await page.locator('#say').inputValue(),'原对话')
+  assert(await page.locator('#up').isEnabled())
+  await button(page.locator('#threads'),'本机验证').click()
+  await page.locator('#msgs #msg-ask').waitFor()
+  assert.equal(await page.locator('#say').inputValue(),'')
+})
 
 test('待拟名目标的画布、对话和卡片标题保留可读原意，编辑仍读原文',async t=>{
   const data=goalData()
