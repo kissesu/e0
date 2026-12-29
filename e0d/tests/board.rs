@@ -1655,22 +1655,21 @@ fn dispatch_replies(lab: &Lab) -> Result<Vec<Value>> {
     fs::write(
         base.join("read.cjs"),
         r#"
-const {spawnSync} = require('node:child_process')
 const {createHash} = require('node:crypto')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 let policy
 exports.handle = ({request:{method,params:p}}) => {
-  if (method==='thread/start'||method==='thread/resume') policy=p.config.permissions[p.permissions].filesystem
+  if (method==='thread/start'||method==='thread/resume') policy=p.fixtureSandbox.filesystem
 }
-exports.turn = ({p,item,complete}) => {
+exports.turn = ({p,item,complete,run}) => {
   const line=p.input[0].text.split('\n').find(s=>s.startsWith('[{')&&s.includes('"expected":'))
   if (!line) return false
   for (const file of JSON.parse(line)) {
     const dir=path.join(process.env.E0_FIXTURE_ROOT,'artifacts',file.id)
     assert.equal(path.dirname(file.path),dir)
     assert.equal(policy[dir],'read')
-    const out=spawnSync('/bin/cat',[file.path],{encoding:'utf8'})
+    const out=run('/bin/cat',file.path)
     assert.equal(out.status,0)
     assert.equal(createHash('sha256').update(out.stdout).digest('hex'),file.hash)
     item('commandExecution',{status:'completed',command:'cat '+file.path,cwd:p.cwd,exitCode:out.status,aggregatedOutput:out.stdout})
@@ -1822,7 +1821,7 @@ fn reply_archive_reaches_only_the_receiving_turn_and_its_verifier() -> Result<()
         if !matches!(field(call, "method"), "thread/start" | "thread/resume") {
             continue;
         }
-        let fs = &p["config"]["permissions"][field(p, "permissions")]["filesystem"];
+        let fs = &p["fixtureSandbox"]["filesystem"];
         assert_eq!(fs[root.to_str().unwrap()], "deny");
         assert!(fs[artifacts.to_str().unwrap()].is_null());
         assert!(fs[artifacts.join(&private).to_str().unwrap()].is_null());

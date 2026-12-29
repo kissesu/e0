@@ -56,7 +56,8 @@ function compare(lock,item,prepared,root,task,program,protect) {
         const p=JSON.parse(scoped[0].data)
         const local=path=>['work','drafts','trees'].some(area=>path.startsWith(join(root,area)+sep))
         return p.approval==='never' && p.overage===false && p.ephemeral===true &&
-          p.network===false && p.user_config===false && p.profile===JSON.parse(start.data).profile &&
+          p.network===false && !p.runtimes?.docker && !p.runtimes?.ios_simulator &&
+          p.user_config===false && p.profile===JSON.parse(start.data).profile &&
           local(p.cwd) && p.writable.every(path=>path.startsWith(join(root,'drafts')+sep)) &&
           [root,...protect].every(dir=>p.protected_hashes.includes(hash(dir)))
       })

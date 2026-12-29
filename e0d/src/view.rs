@@ -22,7 +22,11 @@ fn scrub(value: &mut Value) {
 fn grant(data: &Value) -> Result<Value> {
     let roots = data["roots"].as_array().context("授权缺少可写目录")?;
     ensure!(roots.iter().all(Value::is_string), "授权目录无效");
-    Ok(json!({"roots": roots}))
+    let mut result = json!({"roots":roots});
+    if data.get("runtimes").is_some() {
+        result["runtimes"] = json!(crate::native::Runtimes::read(data)?);
+    }
+    Ok(result)
 }
 
 fn goals(db: &Connection) -> Result<Vec<Value>> {

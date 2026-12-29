@@ -215,6 +215,7 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "board.withdrawn" => ("撤销接手登记", host, ""),
         "memory.written" => ("写入目标记忆", host, ""),
         "memory.read" => ("读取目标记忆", host, ""),
+        "goal.grant" => ("调整目标授权", host, ""),
         "goal.created" => ("建立目标", host, ""),
         "goal.understood" => ("记录目标理解", host, ""),
         "decision.requested" | "human.requested" => ("提出问题或提议", host, ""),
@@ -384,7 +385,13 @@ fn decorate(mut row: Value) -> Value {
         field(&data, "artifact_id"),
         field(&data, "id"),
     ];
-    if let Some(summary) = parts.into_iter().find(|s| !s.is_empty()) {
+    if matches!(kind, "turn.intent" | "goal.grant") && data["grant"]["roots"].is_array() {
+        let count = data["grant"]["roots"].as_array().unwrap().len();
+        let label = crate::native::Runtimes::read(&data["grant"])
+            .map(|r| r.label())
+            .unwrap_or("未知");
+        row["summary"] = json!(format!("额外可写目录 {count} 个 · 运行环境 {label}"));
+    } else if let Some(summary) = parts.into_iter().find(|s| !s.is_empty()) {
         row["summary"] = summary.chars().take(180).collect::<String>().into();
     }
     row["title"] = title.into();

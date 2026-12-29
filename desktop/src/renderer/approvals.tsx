@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { Approval, KeyResult } from '../api'
+import type { Approval, Grant, KeyResult } from '../api'
+import { environments } from './runtimes'
 import { explain, Feedback, memberName, useSubmit, useWorkspace, when } from './common'
 import { Icon } from './icons'
 import { color, List, Row, Section, Sheet, SheetBrand, Tile } from './kit'
@@ -8,7 +9,7 @@ export const kinds: Record<string,string> = {
   grant:'放宽授权', core_config:'核心群修改自己的配置', kernel:'修改 e0 内核', source:'指定 e0 源代码目录',
 }
 const original=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??'未登记'
-type GrantValue={roots?:string[]}
+type GrantValue=Partial<Grant>
 // 授权改动先用一句话讲清变了什么，原文差异放进折叠区。
 function grantSummary(before:unknown,after:unknown,scope:string):{changed:string[];kept:string[]}|undefined{
   if(!after||typeof after!=='object'||Array.isArray(after))return
@@ -20,6 +21,11 @@ function grantSummary(before:unknown,after:unknown,scope:string):{changed:string
   if(added.length)changed.push('允许'+scope+'写入 '+added.join('、'))
   if(removed.length)changed.push('不再允许写入 '+removed.join('、'))
   if(!added.length&&!removed.length)kept.push('可写目录')
+  for(const {id,name,detail} of environments) {
+    const was=!!b.runtimes?.[id],on=!!a.runtimes?.[id]
+    if(was!==on)changed.push(on?'为'+scope+'开启 '+name+'。'+detail:'为'+scope+'关闭 '+name)
+    else if(was)kept.push(name)
+  }
   return {changed,kept}
 }
 export function PendingChanges() {

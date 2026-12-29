@@ -149,7 +149,7 @@ async function run(user){
     frame({type:'user',parent_tool_use_id:'agent-one',message:{role:'user',content:[
       {type:'tool_result',tool_use_id:'cmd-1',content:'示例输出'}]},tool_use_result:summary})
     for(const [id,ret] of [['cmd-2',{...summary,exitCode:1}],['empty',null],['running',{...summary,backgroundTaskId:'pending'}]]){
-      const c={...cmd,tool_use_id:id}
+      const c={...cmd,tool_use_id:id,tool_input:{...cmd.tool_input,run_in_background:id==='running'}}
       await hook('PreToolUse',c)
       await hook('PostToolUse',{...c,tool_response:ret})
     }

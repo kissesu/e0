@@ -38,7 +38,8 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
     let prior = field(&row, "attempt_id");
     let attempt = id("AT");
     let at = now();
-    let grant = ensemble::effective_grant(db, field(&row, "goal_id"), field(&row, "group_id"))?;
+    let mut grant = ensemble::effective_grant(db, field(&row, "goal_id"), field(&row, "group_id"))?;
+    grant["runtimes"] = json!(crate::native::Runtimes::read(&grant)?);
     db.execute("UPDATE tasks SET provider=(SELECT provider FROM settings),model=(SELECT model FROM settings),effort=(SELECT effort FROM settings),
         model_rev=(SELECT model_rev FROM settings),build=? WHERE id=? AND provider=''",params![build(),task])?;
     let version = crate::versions::bind(db, task)?;

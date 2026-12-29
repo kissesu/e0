@@ -181,6 +181,21 @@ fn invalidate(db: &Connection, row: &Value, stage: &str, reason: &str) -> Result
     Ok(())
 }
 
+/// 修复者只可领取专用临时回合。收窄后丢弃旧候选，原问题由改进调度器按新范围重新领用。
+pub(super) fn revoke_task(db: &Connection, task: &str) -> Result<()> {
+    let key: String = db.query_row(
+        "SELECT id FROM improvement_runs WHERE fix_task=?1 OR check_task=?1",
+        [task],
+        |r| r.get(0),
+    )?;
+    invalidate(
+        db,
+        &load(db, &key)?,
+        "cancelled",
+        "授权已收窄，按新范围重新修复",
+    )
+}
+
 /// 目录撤销与阻止后续领取同一事务。正在运行的构建在轮询中取消，不依赖模型自行停下。
 pub(crate) fn revoke(db: &Connection) -> Result<()> {
     let rows = query(

@@ -40,6 +40,12 @@ pub(crate) fn official() -> Result<PathBuf> {
         .context("找不到本机 Claude Code 客户端")
 }
 fn program(input: &mut Value) -> Result<Command> {
+    #[cfg(e0_replay_tests)]
+    ensure!(
+        env::var_os("E0_CLAUDE_BRIDGE").map(PathBuf::from)
+            == Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude.cjs")),
+        "离线复跑只能使用 Claude 协议替身"
+    );
     #[cfg(debug_assertions)]
     if let Some(fixture) = env::var_os("E0_CLAUDE_BRIDGE") {
         ensure!(
@@ -212,7 +218,16 @@ pub fn run(
     let result = (|| -> Result<Outcome> {
         ensure!(!cancel.load(Ordering::Acquire), "回合已停止");
         let mut input = serde_json::to_value(&req)?;
+        code = "sandbox".into();
+        ensure!(
+            req.home.is_absolute() && req.home.ancestors().all(|p| !p.is_symlink()),
+            "成员目录不能经过链接"
+        );
+        fs::create_dir_all(&req.home)?;
+        let sandbox = crate::kernel::sandbox::Sandbox::member(&req, false)?;
+        input["command_sandbox"] = sandbox.claude();
         input["op"] = json!("run");
+        code = "start_failed".into();
         let mut bridge = Bridge::open(input)?;
         let mut interrupted = None;
         let mut identity = String::new();
@@ -271,6 +286,8 @@ pub fn run(
                     v["ephemeral"] = json!(req.ephemeral);
                     v["resumed"] = json!(req.session.is_some());
                     v["cwd"] = json!(req.cwd);
+                    v["sandbox"] = json!({"type":"externalSandbox","networkAccess":if req.network {"enabled"} else {"restricted"}});
+                    v["runtimes"] = json!(req.runtimes);
                     emit(clean(v))?;
                     ensure!(!cancel.load(Ordering::Acquire), "工作已停止");
                     code = "dispatch_unknown".into();

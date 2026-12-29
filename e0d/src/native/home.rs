@@ -128,7 +128,23 @@ impl Home {
         Ok(this)
     }
 
+    pub fn bind_executor(&self, config: &Path) -> Result<()> {
+        symlink(config, self.root.join("environments.toml")).context("无法绑定本回合的命令执行器")
+    }
+
     fn clear(&self) -> Result<()> {
+        let config = self.root.join("environments.toml");
+        if fs::read_link(&config).is_ok_and(|p| {
+            p.ends_with("environments.toml")
+                && p.parent().is_some_and(|dir| {
+                    dir.parent() == Some(crate::kernel::sandbox::temporary_root())
+                        && dir
+                            .file_name()
+                            .is_some_and(|v| v.as_encoded_bytes().starts_with(b"e0-command-"))
+                })
+        }) {
+            fs::remove_file(config)?;
+        }
         let mut marker = [0u8; AUTH.len()];
         let borrowed = self.lock.metadata()?.len() == AUTH.len() as u64 && {
             self.lock.read_exact_at(&mut marker, 0)?;

@@ -1,0 +1,43 @@
+(version 1)
+(deny default)
+
+; 进程、终端与硬件查询依据 Codex 0.180.0 的 seatbelt_base_policy.sbpl
+; 和 Chromium sandbox/policy/mac/common.sb 调整。后代继承同一份规则。
+(allow process-exec process-fork)
+(allow signal process-info* (target same-sandbox))
+(allow file-write-data (require-all (literal "/dev/null") (vnode-type CHARACTER-DEVICE)))
+(allow pseudo-tty)
+(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
+(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
+(allow file-ioctl (regex #"^/dev/ttys[0-9]+$"))
+(allow ipc-posix-sem)
+(allow ipc-posix-shm-read* ipc-posix-shm-write*
+  (ipc-posix-name-regex #"^/__KMP_REGISTERED_LIB_[0-9]+$"))
+(allow sysctl-read
+  (sysctl-name-prefix "hw.")
+  (sysctl-name-prefix "machdep.cpu.")
+  (sysctl-name-prefix "kern.os")
+  (sysctl-name-prefix "kern.proc.pid.")
+  (sysctl-name-prefix "kern.proc.pgrp.")
+  (sysctl-name "kern.argmax" "kern.hostname" "kern.maxfilesperproc" "kern.maxproc"
+               "kern.secure_kernel" "kern.sysv.semmns" "kern.usrstack64" "kern.version"
+               "sysctl.proc_cputype" "vm.loadavg"))
+(allow sysctl-write (sysctl-name "kern.grade_cputype"))
+(allow iokit-open (iokit-registry-entry-class "RootDomainUserClient"))
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")    ; 解析当前用户
+  (global-name "com.apple.system.opendirectoryd.membership") ; 解析用户组
+  (global-name "com.apple.bsd.dirhelper")                   ; 系统临时目录查询
+  (global-name "com.apple.PowerManagement.control"))         ; 电源状态
+
+; 即使以后增加窗口支持，也不借出打开应用、跨应用脚本或系统授权。
+(deny lsopen appleevent-send job-creation)
+(deny mach-lookup
+  (global-name "com.apple.pasteboard.1" "com.apple.pbs.fetch_services"
+               "com.apple.SecurityServer" "com.apple.securityd" "com.apple.securityd.xpc"
+               "com.apple.tccd" "com.apple.tccd.system" "com.apple.coreservices.appleevents"
+               "com.apple.lsd.open" "com.apple.hiservices-xpcservice" "com.apple.xpc.launchd" "com.apple.xpc.launchd.domain.user"
+               "com.apple.backgroundtaskmanagement.agent" "com.apple.screencapture.interactive"))
+; 文件描述符不能通过新的硬链接把授权外文件带回工作目录。
+(deny file-link)
+(allow system-socket (socket-domain AF_UNIX))

@@ -19,6 +19,12 @@ use std::{
 };
 
 pub(super) fn locate() -> Result<PathBuf> {
+    #[cfg(e0_replay_tests)]
+    anyhow::ensure!(
+        env::var_os("E0_CODEX_BIN").map(PathBuf::from)
+            == Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex.cjs")),
+        "离线复跑只能使用 Codex 协议替身"
+    );
     #[cfg(debug_assertions)]
     if let Some(path) = env::var_os("E0_CODEX_BIN") {
         let p = PathBuf::from(path);
@@ -104,15 +110,19 @@ impl Server {
     }
 
     pub fn connect_mode(root: Option<&Path>, isolated: bool) -> Result<Self> {
-        Self::open(root, isolated, None)
+        Self::open(
+            root.map(|path| Home::attach(path, isolated)).transpose()?,
+            isolated,
+            None,
+        )
     }
 
-    fn open(
-        root: Option<&Path>,
+    pub(super) fn open(
+        home: Option<Home>,
         isolated: bool,
         cancel_probe: Option<Arc<AtomicBool>>,
     ) -> Result<Self> {
-        let home = root.map(|path| Home::attach(path, isolated)).transpose()?;
+        let root = home.as_ref().map(|h| h.root.as_path());
         let mut cmd = Command::new(locate()?);
         cmd.args([
             "app-server",
@@ -151,6 +161,7 @@ impl Server {
             "OPENAI_BASE_URL",
             "CODEX_THREAD_ID",
             "CODEX_SQLITE_HOME",
+            "CODEX_EXEC_SERVER_URL",
             "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
             "REX_BLOCK",
             "REX_SESSION",
@@ -268,6 +279,25 @@ impl Server {
             }
         }
         Ok(replies.into_iter().flatten().collect())
+    }
+
+    pub fn update_settings(&mut self, session: &str, params: Value) -> Result<Value> {
+        let expected = |msg: &Value| {
+            msg["method"] == "thread/settings/updated" && msg["params"]["threadId"] == session
+        };
+        self.backlog.retain(|v| !expected(v));
+        self.rpc("thread/settings/update", params)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(index) = self.backlog.iter().position(expected) {
+                let mut msg = self.backlog.remove(index).unwrap();
+                return Ok(msg["params"]["threadSettings"].take());
+            }
+            let msg = self
+                .read(deadline.saturating_duration_since(Instant::now()))?
+                .context("Codex 没有确认沙箱设置")?;
+            self.backlog.push_back(msg);
+        }
     }
 
     pub fn next(&mut self) -> Result<Option<Value>> {

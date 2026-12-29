@@ -63,7 +63,12 @@ pub fn effective_grant(db: &Connection, goal: &str, group: &str) -> Result<Value
         return control::grants(db, goal);
     }
     let limits = scope(db, goal, group)?;
-    Ok(json!({"roots":limits["roots"]}))
+    let mut grant = json!({"roots":limits["roots"]});
+    // 运行环境按目标授权。工作群只继承同一目标的当前决定，创建群时不能自行打开。
+    if limits.get("runtimes").is_some() {
+        grant["runtimes"] = limits["runtimes"].clone();
+    }
+    Ok(grant)
 }
 
 fn restrict(db: &Connection, root: &Path, a: &Actor, request: &Value) -> Result<Value> {

@@ -269,11 +269,17 @@ fn kernel_paths_are_protected_and_runtime_paths_are_not() {
         "e0d/src/kernel/improve/check.rs",
         "e0d/src/kernel/record.rs",
         "e0d/src/kernel/native_policy.rs",
+        "e0d/src/kernel/sandbox/launch.c",
+        "e0d/src/kernel/sandbox/gui.sb",
+        "e0d/src/native/transport.rs",
+        "desktop/runtime/claude-tools.mjs",
+        "desktop/scripts/package.mjs",
         "e0d/src/kernel/codemode.rs",
         "e0d/src/lib.rs",
         "desktop/src/main.ts",
         "desktop/src/presence.ts",
         "desktop/src/renderer/approvals.tsx",
+        "desktop/src/renderer/runtimes.ts",
     ] {
         assert!(source::sensitive(path), "未识别宿主内核 {path}");
     }
@@ -288,6 +294,59 @@ fn kernel_paths_are_protected_and_runtime_paths_are_not() {
     ] {
         assert!(!source::sensitive(path), "误把群运行时当作内核 {path}");
     }
+}
+
+#[test]
+fn disabling_a_runtime_restarts_repairs_only_through_the_improvement_queue() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.store.write(|db| {
+        let grant = json!({"roots":[],"runtimes":{"docker":true,"ios_simulator":false}});
+        db.execute(
+            "UPDATE goals SET grant_json=? WHERE id=?",
+            params![grant.to_string(), GOAL],
+        )?;
+        Ok(())
+    })?;
+    let row = lab.start()?;
+    let store = &lab.store;
+    store.write(|db| {
+        let rev: i64 = db.query_row("SELECT rev FROM goals WHERE id=?", [GOAL], |r| r.get(0))?;
+        let job = one(db, "SELECT id FROM jobs WHERE kind='improve_fix'", [])?;
+        let job = field(&job, "id");
+        let claim = queue::claim(db, job, true)?;
+        assert_eq!(parsed(field(&claim, "grants"))["runtimes"]["docker"], true);
+        queue::begin(db, job, field(&claim, "attempt_id"))?;
+        control::apply(
+            db,
+            &store.root,
+            &json!({"action":"grant","id":GOAL,"rev":rev,"grant":{"runtimes":{"docker":false}}}),
+        )?;
+        assert_eq!(load(db, field(&row, "id"))?["stage"], "cancelled");
+        assert!(!queue::current(db, job, field(&claim, "attempt_id"))?);
+        assert_eq!(
+            single(db, "SELECT count(*) FROM jobs WHERE kind='reconsider'")?,
+            0
+        );
+        let retry = next(db, &store.root)?.context("未按新授权重新立项")?;
+        assert_ne!(retry["fix_task"], row["fix_task"]);
+        assert_eq!(retry["stage"], "preparing");
+        assert_eq!(retry["issue"], row["issue"]);
+        Ok(())
+    })
+}
+
+#[test]
+fn sandbox_build_script_is_frozen_before_replay() -> Result<()> {
+    let lab = Lab::new()?;
+    let row = lab.start()?;
+    let dir = environment::work(&lab.store.root, field(&row, "fix_group"));
+    fs::create_dir_all(dir.join("e0d/src/kernel/sandbox"))?;
+    fs::write(dir.join("e0d/src/kernel/sandbox/build.rs"), "fn main() {}")?;
+    repro(&dir)?;
+    let failed = finish_repair(&lab.store)?;
+    assert_eq!(failed["stage"], "failed");
+    assert!(field(&failed, "reason").contains("构建脚本"));
+    Ok(())
 }
 
 #[test]

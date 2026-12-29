@@ -161,6 +161,7 @@ impl Isolation {
     pub(crate) fn secure(&self, req: &mut native::Request, provider: &str) -> Result<()> {
         // 对照实验固定离线、只用订阅额度，条件可重复。这是实验条件，不是成员权限。
         req.network = false;
+        req.runtimes = native::Runtimes::default();
         req.allow_overage = false;
         ensure!(
             provider == "codex"

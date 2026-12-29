@@ -22,8 +22,10 @@ await Promise.all(steps)
 if (process.platform==='darwin' && existsSync('runtime/Presence.swift')) {
   const stage=await mkdtemp(join(tmpdir(),'e0-icon-'))
   try {
-    createIcon('.',stage,join(stage,'e0.icns'))
-    const bundle=buildPresence('.','dist',join(stage,'e0.icns'))
+    // 宿主离线复跑沿用已安装的图标。sips 自行写入系统临时区，不使用本回合的 TMPDIR。
+    const icon=process.env.E0_REUSE_APP_ICON || join(stage,'e0.icns')
+    if(!process.env.E0_REUSE_APP_ICON)createIcon('.',stage,icon)
+    const bundle=buildPresence('.','dist',icon)
     execFileSync('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',bundle])
   } finally { await rm(stage,{recursive:true,force:true}) }
 }

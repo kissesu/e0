@@ -291,7 +291,8 @@ pub(super) fn revision(root: &Path, base: &str, commit: &str) -> Result<Revision
             continue;
         }
         ensure!(
-            path.starts_with("e0d/src/") || path.starts_with("desktop/src/"),
+            (path.starts_with("e0d/src/") || path.starts_with("desktop/src/"))
+                && path != "e0d/src/kernel/sandbox/build.rs",
             "不能修改已有测试、构建脚本和依赖"
         );
         changed = true;
@@ -350,7 +351,20 @@ pub(super) fn sensitive(path: &str) -> bool {
     path.starts_with("e0d/src/kernel/")
         || matches!(
             path,
-            "e0d/src/lib.rs" | "e0d/src/main.rs" | "desktop/src/renderer/approvals.tsx"
+            "e0d/src/lib.rs"
+                | "e0d/src/main.rs"
+                | "desktop/src/renderer/approvals.tsx"
+                | "desktop/src/renderer/runtimes.ts"
+                | "e0d/Cargo.toml"
+                | "e0d/src/native.rs"
+                | "e0d/src/native/home.rs"
+                | "e0d/src/native/events.rs"
+                | "e0d/src/native/transport.rs"
+                | "e0d/src/claude.rs"
+                | "desktop/runtime/claude-tools.mjs"
+                | "desktop/runtime/claude.mjs"
+                | "desktop/runtime/claude-account.mjs"
+                | "desktop/scripts/package.mjs"
         )
         || path
             .strip_prefix("desktop/src/")

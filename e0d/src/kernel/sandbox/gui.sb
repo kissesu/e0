@@ -1,0 +1,34 @@
+; 按本机 Chrome、Electron 的启动及离屏绘制记录逐项放行。只注册本进程端口和 Chromium 子进程握手。
+(allow mach-lookup
+  (global-name "com.apple.windowserver.active")           ; AppKit 建立显示连接
+  (global-name "com.apple.CARenderServer")                ; Core Animation 提交图层
+  (global-name "com.apple.windowmanager.server")          ; 窗口布局
+  (global-name "com.apple.window_proxies")                ; 窗口代理
+  (global-name "com.apple.coreservices.launchservicesd")  ; 注册当前 GUI 进程，lsopen 仍禁止
+  (global-name "com.apple.lsd.mapdb")                     ; 查询应用标识和显示器适配信息
+  (global-name "com.apple.fonts")                         ; 字形与字体匹配
+  (global-name "com.apple.system.notification_center")    ; 显示设置变化通知
+  (xpc-service-name "com.apple.MTLCompilerService"))      ; Metal 着色器编译
+(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center")) ; 通知计数器
+(allow mach-register
+  (local-name "com.apple.tsm.portname")  ; 窗口的文本输入端口
+  (local-name "com.apple.coredrag")      ; 窗口的拖放端口
+  (local-name "com.apple.axserver"))     ; 窗口自身的辅助功能端口
+(allow mach-register mach-lookup
+  (global-name-regex #"^[-A-Za-z0-9._]+[.]MachPortRendezvousServer[.][0-9]+$") ; Chromium 渲染进程握手
+  (global-name-prefix "org.chromium.crashpad.child_port_handshake."))          ; Chromium 子进程启动握手
+(allow iokit-open
+  (iokit-user-client-class "IOSurfaceRootUserClient")   ; 离屏帧和跨进程纹理
+  (iokit-user-client-class "AGXDeviceUserClient")       ; Apple GPU 设备
+  (iokit-user-client-class "IOGPUDeviceUserClient"))    ; Metal 设备
+; Chromium 的进程锁和共享帧文件使用系统临时目录，不读取 TMPDIR。
+(define chromium-tmp (require-all user-temp
+  (regex #"^/private/var/folders/[^/]+/[^/]+/T/[.]?(com[.]google[.]Chrome|org[.]chromium[.]Chromium|com[.]github[.]Electron)[.][A-Za-z0-9]+(/|$)")))
+(allow file-read* file-write* chromium-tmp)
+(allow network-bind (local unix-socket chromium-tmp))
+(allow network-outbound (remote unix-socket chromium-tmp))
+; Chromium 的 IsVirtualMachine 对此查询进行强制检查，拒绝会直接终止浏览器。
+(allow sysctl-read (sysctl-name "kern.hv_vmm_present" "sysctl.proc_translated"))
+(allow sysctl-read (sysctl-name "kern.willshutdown" "kern.memorystatus_vm_pressure_level"
+                                "kern.maxfiles" "kern.num_files" "kern.iossupportversion")) ; 图形进程的资源、关机和兼容性检查
+(allow system-info (info-type "vfs.disk-space")) ; 浏览器缓存空间查询

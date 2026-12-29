@@ -212,6 +212,7 @@ impl<'a> Stream<'a> {
         &mut self,
         server: &mut Server,
         expected: Option<&str>,
+        isolated: bool,
     ) -> Result<(String, Value)> {
         let compacting = expected.is_none();
         let mut turn = expected.unwrap_or("").to_owned();
@@ -287,6 +288,16 @@ impl<'a> Stream<'a> {
                     self.publish(
                         json!({"kind":"limits","limits":limits,"identity":self.identity}),
                     )?;
+                    if isolated && catalog::exhausted(&limits) {
+                        self.set_code("quota");
+                        if !turn.is_empty() {
+                            server.request(
+                                "turn/interrupt",
+                                json!({"threadId":self.session,"turnId":turn}),
+                            )?;
+                        }
+                        bail!("研究区订阅额度已用尽，停止本次实验回合");
+                    }
                 }
                 continue;
             }

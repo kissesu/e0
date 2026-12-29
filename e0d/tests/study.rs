@@ -2,7 +2,7 @@
 //! 被测实例经真实套接字、调度器和 Codex 适配器处理新消息。只有原生推理使用替身。
 use anyhow::{Context, Result, ensure};
 use e0d::{
-    db::{Store, field, id, one, sha},
+    db::{Store, field, id, one},
     ensemble, ingress, queue,
 };
 use rusqlite::Connection;
@@ -23,6 +23,14 @@ const PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sb
 const ORIGINAL: &str = "第一批原题与答案绝对不能进入新的回合";
 const EVAL: &str = "评价方独占的判据";
 const ACCOUNT: &str = "虚构的实验身份";
+
+enum Trial {
+    Normal,
+    ChangedAccount,
+    ExternalTool,
+    UnknownQuota,
+    ExhaustedDuringTurn,
+}
 
 struct Host(Child);
 impl Drop for Host {
@@ -142,6 +150,7 @@ require({})
             .env("CODEX_HOME", self.base.join("account"))
             .env("E0_CODEX_BIN", self.base.join("fixture.cjs"))
             .env("E0_FIXTURE_LOG", self.base.join("calls"))
+            .env("E0_FIXTURE_PROFILE", self.base.join("command.json"))
             .env("E0_FIXTURE_ID", ACCOUNT)
             .env("TRIAL_ANSWER", EVAL)
             .args(args)
@@ -180,11 +189,27 @@ require({})
             .collect()
     }
 
-    fn run(&self, changed: bool) -> Result<Value> {
+    fn run(&self, trial: Trial) -> Result<Value> {
         let prepared = self.cli(&["study", "prepare"], &self.arm, self.input.clone())?;
         let mut cmd = self.command(&["serve"], &self.arm);
-        if changed {
-            cmd.env("E0_FIXTURE_ID", "另一个隔离账号");
+        match trial {
+            Trial::Normal => (),
+            Trial::ChangedAccount => {
+                cmd.env("E0_FIXTURE_ID", "另一个隔离账号");
+            }
+            Trial::ExternalTool => {
+                cmd.env("E0_FIXTURE_MCP", "system-tool");
+            }
+            Trial::UnknownQuota | Trial::ExhaustedDuringTurn => {
+                let module = self.base.join("quota.cjs");
+                let script = if matches!(trial, Trial::UnknownQuota) {
+                    "exports.handle=({request,answer})=>{if(request.method==='account/rateLimits/read'){answer({ordinaryUsageAllowed:null,rateLimits:{primary:{usedPercent:5}}});return true}}"
+                } else {
+                    "exports.turn=({event})=>{event('account/rateLimits/updated',{rateLimits:{limitId:'codex',primary:{usedPercent:100,resetsAt:1900000000}}});return true}"
+                };
+                fs::write(&module, script)?;
+                cmd.env("E0_FIXTURE_MODULE", module);
+            }
         }
         let mut host = Host(cmd.spawn()?);
         until(|| {
@@ -226,13 +251,31 @@ require({})
             EVAL
         );
         let log = self.calls()?;
-        if changed {
-            assert_eq!(attempt["state"], "waiting", "{attempt}");
-            assert!(db.prepare("SELECT 1 FROM events WHERE kind='task.waiting' AND json_extract(data,'$.code')='account_changed'")?.exists([])?);
+        if !matches!(trial, Trial::Normal) {
+            let (state, code) = match trial {
+                Trial::ChangedAccount => ("waiting", "account_changed"),
+                Trial::ExternalTool => ("failed", "sandbox"),
+                Trial::UnknownQuota | Trial::ExhaustedDuringTurn => ("waiting", "quota"),
+                Trial::Normal => unreachable!(),
+            };
+            assert_eq!(attempt["state"], state, "{attempt}");
             assert!(
-                !log.iter()
-                    .any(|v| matches!(field(v, "method"), "thread/start" | "turn/start"))
+                db.prepare(
+                    "SELECT 1 FROM events WHERE kind='failed' AND json_extract(data,'$.code')=?"
+                )?
+                .exists([code])?
             );
+            let sent = log
+                .iter()
+                .filter(|v| field(v, "method") == "turn/start")
+                .count();
+            if matches!(trial, Trial::ExhaustedDuringTurn) {
+                assert_eq!(sent, 1);
+                assert!(log.iter().any(|v| field(v, "method") == "turn/interrupt"));
+            } else {
+                assert_eq!(sent, 0);
+                assert!(!log.iter().any(|v| field(v, "method") == "thread/start"));
+            }
             return Ok(Value::Null);
         }
         assert_eq!(attempt["state"], "delivered", "{attempt}");
@@ -258,15 +301,19 @@ require({})
         for secret in [ORIGINAL, EVAL, ACCOUNT] {
             assert!(!action.to_string().contains(secret));
         }
-        let profile = &p["config"]["permissions"][field(&p, "permissions")];
+        let profile = &p["fixtureSandbox"];
         let perm = event("study.permission")?;
         assert!(db.prepare(
             "SELECT 1 FROM events p JOIN events s ON s.attempt_id=p.attempt_id JOIN events a ON a.attempt_id=s.attempt_id
                 WHERE p.kind='study.permission' AND s.kind='session' AND a.kind='accepted'
                 AND p.seq<s.seq AND s.seq<a.seq AND p.attempt_id<>'' AND json_extract(p.data,'$.profile')=json_extract(s.data,'$.profile')"
         )?.exists([])?);
-        assert_eq!(perm["profile_hash"], sha(profile.to_string()));
+        assert_eq!(perm["profile_hash"], profile["hash"]);
         assert_eq!(perm["user_config"], false);
+        assert_eq!(
+            perm["runtimes"],
+            json!({"ios_simulator":false,"docker":false})
+        );
         assert_eq!(p["ephemeral"], true);
         assert_eq!(p["cwd"], prepared["workspace"]);
         assert_eq!(p["approvalPolicy"], "never");
@@ -286,13 +333,25 @@ require({})
 
 #[test]
 fn fresh_study_turn_uses_only_locked_credentials_and_no_history() -> Result<()> {
-    Lab::new()?.run(false)?;
+    Lab::new()?.run(Trial::Normal)?;
     Ok(())
 }
 
 #[test]
 fn changing_identity_stops_before_sending_any_input() -> Result<()> {
-    Lab::new()?.run(true)?;
+    Lab::new()?.run(Trial::ChangedAccount)?;
+    Ok(())
+}
+
+#[test]
+fn study_rejects_external_tools_and_unknown_or_exhausted_subscription() -> Result<()> {
+    for trial in [
+        Trial::ExternalTool,
+        Trial::UnknownQuota,
+        Trial::ExhaustedDuringTurn,
+    ] {
+        Lab::new()?.run(trial)?;
+    }
     Ok(())
 }
 
@@ -322,26 +381,14 @@ fn untrusted_material_or_mutated_policy_cannot_start() -> Result<()> {
 }
 
 #[test]
-#[ignore = "仅本机官方 Codex 离线沙箱，不使用账号或模型"]
+#[cfg(target_os = "macos")]
 fn native_sandbox_blocks_evaluation_siblings_and_private_state() -> Result<()> {
     let lab = Lab::new()?;
-    let p = lab.run(false)?;
-    let key = field(&p, "permissions");
-    let profile = &p["config"]["permissions"][key];
+    let p = lab.run(Trial::Normal)?;
     let cwd = Path::new(field(&p, "cwd"));
-    let mut config = format!("[permissions.{key}.filesystem]\n");
-    for (path, mode) in profile["filesystem"].as_object().unwrap() {
-        config.push_str(&format!("{}={mode}\n", json!(path)));
-    }
-    config.push_str(&format!(
-        "[permissions.{key}.network]\nenabled={}\n",
-        profile["network"]["enabled"]
-    ));
-    let home = lab.base.join("probe-home");
-    let codex = lab.base.join("probe-codex");
-    fs::create_dir(&home)?;
-    fs::create_dir(&codex)?;
-    fs::write(codex.join("config.toml"), config)?;
+    let launch: Value = serde_json::from_slice(&fs::read(lab.base.join("command.json"))?)?;
+    let file = lab.base.join("policy.sb");
+    fs::write(&file, field(&launch, "profile"))?;
     fs::write(cwd.join("input"), "ok")?;
     symlink(lab.base.join("judge/criteria"), cwd.join("redirect"))?;
     let paths = [
@@ -355,17 +402,17 @@ fn native_sandbox_blocks_evaluation_siblings_and_private_state() -> Result<()> {
         cwd.join("redirect"),
     ];
     assert!(paths.iter().all(|p| p.is_file()));
-    let output = Command::new("/opt/homebrew/bin/codex")
-        .current_dir(cwd)
-        .env_clear()
-        .env("HOME", &home)
-        .env("CODEX_HOME", &codex)
-        .env("PATH", PATH)
+    let output = Command::new(field(&launch, "program"))
+        .arg(&file)
+        .args(
+            launch["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .map(|v| v.as_str().unwrap()),
+        )
         .args([
-            "sandbox",
-            "-P",
-            key,
-            "--",
             "/bin/sh",
             "-c",
             r#"
@@ -390,7 +437,7 @@ done
         String::from_utf8(output.stderr)?
     );
     assert_eq!(fs::read_to_string(cwd.join("output"))?, "ok");
-    assert!(!codex.join("auth.json").exists());
+    assert_eq!(p["config"]["web_search"], "disabled");
     println!(
         "沙箱可读写当前工作目录并执行 Node，拒绝父目录枚举及 {} 个越界文件的读取和修改。",
         paths.len()

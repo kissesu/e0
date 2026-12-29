@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { kinds } from './approvals'
+import { runtimeNames } from './runtimes'
 import type { ApprovalSummary, Decision, Media, Message, Task } from '../api'
 import {
   actions, ActionButton, currentTasks, day, Empty, roles, sizeText, explain, Feedback, locate, memberName,
@@ -320,6 +321,7 @@ function Proposal({ decision: d }: { decision: Decision }) {
     if (d.grant) {
       const before = current.roots.join('、')
       const after = d.grant.roots.join('、')
+      if (runtimeNames(current)!==runtimeNames(d.grant)) changes.push({label:'运行环境',before:runtimeNames(current),after:runtimeNames(d.grant)})
       if (before !== after) changes.push({ label: '可写目录', before: before || '无', after: after || '无' })
     }
   }
@@ -331,6 +333,7 @@ function Proposal({ decision: d }: { decision: Decision }) {
   }
   if (d.goal && d.approved_goal) approved('目标', d.goal, d.approved_goal)
   if (d.grant && d.approved_grant) {
+    approved('运行环境',runtimeNames(d.grant),runtimeNames(d.approved_grant))
     approved('可写目录', d.grant.roots.join('、') || '无', d.approved_grant.roots.join('、') || '无')
   }
   const modified = changes.some(c => c.approved != null)

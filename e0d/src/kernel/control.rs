@@ -1,4 +1,4 @@
-use crate::db::*;
+use crate::{db::*, native::Runtimes};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -38,8 +38,59 @@ pub fn check_scope(root: &Path, grant: &Value) -> Result<Value> {
             paths.push(canonical)
         }
     }
-    // 成员始终可以联网；能否超出订阅额度由各家账号后台决定，授权只管目录。
-    Ok(json!({"roots":paths}))
+    super::sandbox::check_grants(&paths)?;
+    let mut checked = json!({"roots":paths});
+    if grant.get("runtimes").is_some() {
+        checked["runtimes"] = json!(Runtimes::read(grant)?);
+    }
+    Ok(checked)
+}
+
+// 成员可只提议一项。补齐未修改的目录与运行环境后，再显示差异、签名和执行。
+fn requested_grant(goal: &str, before: &Value, request: &Value) -> Result<Value> {
+    ensure!(
+        request["roots"].is_array() || request["runtimes"].is_object(),
+        "请指定可写目录或运行环境"
+    );
+    let mut scope = request.clone();
+    if scope.get("roots").is_none() {
+        scope["roots"] = before["roots"].clone();
+    }
+    if before.get("runtimes").is_some() || scope.get("runtimes").is_some() {
+        let mut active = Runtimes::read(before)?;
+        if let Some(changes) = request.get("runtimes") {
+            let next = Runtimes::read(request)?;
+            if changes.get("ios_simulator").is_some() {
+                active.ios_simulator = next.ios_simulator;
+            }
+            if changes.get("docker").is_some() {
+                active.docker = next.docker;
+            }
+        }
+        ensure!(
+            !goal.is_empty() || active == Runtimes::default(),
+            "运行环境只能按目标开启"
+        );
+        scope["runtimes"] = json!(active);
+    }
+    Ok(scope)
+}
+
+pub(crate) fn grant_change(
+    root: &Path,
+    goal: &str,
+    before: &Value,
+    request: &Value,
+) -> Result<Value> {
+    let scope = requested_grant(goal, before, request)?;
+    let old = Runtimes::read(before)?;
+    let next = Runtimes::read(&scope)?;
+    // 单独关闭运行环境不能依赖外接盘仍然在线。保留已记录的目录，不重新解析链接。
+    // 真正派发时仍须核对所有目录的存在和真实位置。
+    if old != next && !next.expands(old) && before["roots"] == scope["roots"] {
+        return Ok(json!({"roots":before["roots"],"runtimes":next}));
+    }
+    check_scope(root, &scope)
 }
 
 fn revision(
@@ -97,7 +148,9 @@ pub(super) fn register_goal(
         "目标名称与目标不能为空"
     );
     let key = id("GOAL");
-    let grant = grants(db, "")?.to_string();
+    let mut grant = grants(db, "")?;
+    grant["runtimes"] = json!(Runtimes::default());
+    let grant = grant.to_string();
     db.execute(
         "INSERT INTO goals(id,name,goal,grant_json,origin_id,intent,created_at,updated_at)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
@@ -257,6 +310,12 @@ pub fn propose(db: &Connection, task: &str, member: &str, mut card: Value) -> Re
         }
         if card["grant"].is_object() {
             let before = grants(db, &goal)?;
+            card["grant"] = requested_grant(&goal, &before, &card["grant"])?;
+            let old = Runtimes::read(&before)?;
+            let new = Runtimes::read(&card["grant"])?;
+            if old != new {
+                changes.push(json!({"label":"运行环境","before":old.label(),"after":new.label()}));
+            }
             if before["roots"] != card["grant"]["roots"] {
                 let label = |v: &Value| {
                     let paths = v
@@ -397,6 +456,16 @@ pub fn invalidate_by(
     source: &str,
     actor: &str,
 ) -> Result<()> {
+    invalidate_task(db, task, reason, source, actor, None)
+}
+fn invalidate_task(
+    db: &Connection,
+    task: &str,
+    reason: &str,
+    source: &str,
+    actor: &str,
+    affected_worker: Option<&str>,
+) -> Result<()> {
     let t = one(
         db,
         "SELECT state,member_id,rev,group_id,origin FROM tasks WHERE id=?",
@@ -438,7 +507,8 @@ pub fn invalidate_by(
     let member = if field(&t, "group_id") == "core" {
         &crate::goals::owner(db, task)?
     } else {
-        field(&t, "member_id")
+        // 任务上的最后领取人可能只是并发检查者。收窄后交还实际持有旧权限的成员。
+        affected_worker.unwrap_or_else(|| field(&t, "member_id"))
     };
     enqueue(
         db,
@@ -557,7 +627,7 @@ fn goal_control(
         }
         "grant" => {
             let old = grants(db, key)?;
-            let new = check_scope(root, &input["grant"])?;
+            let new = grant_change(root, key, &old, &input["grant"])?;
             let body = new.to_string();
             if key.is_empty() {
                 db.execute(
@@ -571,16 +641,17 @@ fn goal_control(
                 )?;
             }
             revision(db, key, "grant", rev, &body, source, "")?;
-            let narrowed = old["roots"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|p| !new["roots"].as_array().unwrap().contains(p));
+            let narrowed = Runtimes::read(&old)?.expands(Runtimes::read(&new)?)
+                || old["roots"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| !new["roots"].as_array().unwrap().contains(p));
             if narrowed {
                 let jobs = query(
                     db,
-                    "SELECT t.id,t.group_id,j.grants FROM jobs j JOIN tasks t ON t.id=j.task_id
-                    WHERE t.goal_id=? AND j.state IN ('claimed','running')",
+                    "SELECT t.id,t.group_id,t.origin,j.grants,j.member_id worker FROM jobs j JOIN tasks t ON t.id=j.task_id
+                    WHERE t.goal_id=? AND j.state IN ('claimed','running') ORDER BY j.rowid",
                     [key],
                 )?;
                 let mut interrupted = std::collections::HashSet::new();
@@ -593,21 +664,33 @@ fn goal_control(
                         &old
                     };
                     let current = crate::ensemble::effective_grant(db, key, field(t, "group_id"))?;
-                    let changed = held["roots"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .any(|root| {
-                            !current["roots"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str)
-                                .any(|cap| Path::new(root).starts_with(cap))
-                        });
+                    let changed = Runtimes::read(held)?.expands(Runtimes::read(&current)?)
+                        || held["roots"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .any(|root| {
+                                !current["roots"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .any(|cap| Path::new(root).starts_with(cap))
+                            });
                     if changed && interrupted.insert(field(t, "id")) {
-                        invalidate(db, field(t, "id"), "授权已收窄，按当前范围接续", "")?;
+                        if t["origin"] == "improvement" {
+                            super::improve::revoke_task(db, field(t, "id"))?;
+                        } else {
+                            invalidate_task(
+                                db,
+                                field(t, "id"),
+                                "授权已收窄，按当前范围接续",
+                                "",
+                                "human",
+                                Some(field(t, "worker")),
+                            )?;
+                        }
                     }
                 }
             }

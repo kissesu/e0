@@ -22,7 +22,7 @@ use std::{
 };
 
 fn location(operation: &str) -> Result<PathBuf> {
-    Ok(Path::new("/tmp")
+    Ok(crate::kernel::sandbox::temporary_root()
         .canonicalize()?
         .join(format!("e0-probe-{operation}")))
 }

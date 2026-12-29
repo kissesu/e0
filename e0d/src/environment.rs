@@ -205,6 +205,13 @@ pub fn artifact_replacing(
 // 签名包绑定实际运行的 Git。开发目录和系统测试直接使用本机 Git。
 fn git_tool() -> Result<&'static Path> {
     let Some(expected) = option_env!("E0_GIT_SHA256") else {
+        // 复跑不能写系统 xcrun 的共享缓存，直接用构建清单已核对的同版 Git。
+        #[cfg(e0_replay_tests)]
+        return Ok(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../desktop/node_modules/dugite/git/bin/git"
+        )));
+        #[cfg(not(e0_replay_tests))]
         return Ok(Path::new("/usr/bin/git"));
     };
     static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

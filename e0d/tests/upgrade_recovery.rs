@@ -122,7 +122,7 @@ impl Lab {
     fn new() -> Result<Self> {
         let tmp = tempfile::Builder::new()
             .prefix("e0-restore-")
-            .tempdir_in("/tmp")?;
+            .tempdir_in(option_env!("E0_REPLAY_TMP").unwrap_or("/tmp"))?;
         let base = tmp.path().canonicalize()?;
         let app = base.join("installed.app");
         let manifest = package(&app)?;
@@ -352,7 +352,7 @@ fn probe_releases_its_copy_on_parent_eof_then_recovery_removes_it() -> Result<()
     let tmp = tempfile::Builder::new()
         .prefix(&format!("e0-probe-{op}"))
         .rand_bytes(0)
-        .tempdir_in("/tmp")?;
+        .tempdir_in(option_env!("E0_REPLAY_TMP").unwrap_or("/tmp"))?;
     let dir = tmp.path().canonicalize()?;
     lab.probe = Some(tmp);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;

@@ -3,6 +3,7 @@ name = "e0d"
 version = "0.1.0"
 edition = "2024"
 publish = false
+build = "src/kernel/sandbox/build.rs"
 
 [dependencies]
 argon2 = "0.5"

@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
@@ -28,6 +29,10 @@ function canonical(path){
 }
 
 export function permissions(req,ctx){
+  const {argv,protected:protectedDirs}=req.command_sandbox??{}
+  check(Array.isArray(argv)&&argv.length>=3&&argv.every(a=>typeof a==='string'&&!a.includes('\0'))&&
+    isAbsolute(argv[0])&&isAbsolute(argv[1])&&argv[2]===req.cwd&&Array.isArray(protectedDirs),
+    '缺少本回合的 e0 命令沙箱','sandbox')
   const writes=array([req.cwd,...req.writable_roots??[]]).map(directory)
   const reads=array(req.readable_roots).map(directory)
   const blocked=array(req.deny_roots).map(directory)
@@ -40,7 +45,6 @@ export function permissions(req,ctx){
   }
   check(!writes.some(w=>reads.some(r=>inside(w,r)||inside(r,w))),'授权与只读范围交叠','sandbox')
   const workspace=[ctx.cwd,...writes]
-  const protectedDirs=array([...blocked,...identities,join(ctx.env.HOME,'.claude.json')])
   const assets=identities.flatMap(p=>['skills','agents','plugins','commands','rules','bin'].map(d=>join(p,d)))
     .filter(p=>existsSync(p)&&!lstatSync(p).isSymbolicLink())
   const readOnly=[ctx.cwd,...reads]
@@ -56,14 +60,8 @@ export function permissions(req,ctx){
       disableBypassPermissionsMode:'disable'
     }
   }
-  const sandbox={
-    enabled:true,failIfUnavailable:true,allowUnsandboxedCommands:false,autoAllowBashIfSandboxed:true,
-    credentials:{preset:'standard'},
-    filesystem:{default:'deny',allowWrite:writes,denyWrite:readOnly,
-      denyRead:protectedDirs,allowRead:array([...workspace,...reads,...assets])},
-    network:{default:'deny',strictAllowlist:true,allowLocalBinding:false,allowAllUnixSockets:false,
-      ...(req.network?{allowedDomains:['*']}:{allowedDomains:[],deniedDomains:['*']})}
-  }
+  // 官方前缀还会包裹 stdio MCP，故只用已确认的阻断式钩子接管 Bash。
+  const sandbox={enabled:false}
   const written=p=>writes.some(w=>inside(p,w))
   function authorize(name,input,source){
     const allow=updatedInput=>({permissionDecision:'allow',updatedInput})
@@ -75,10 +73,16 @@ export function permissions(req,ctx){
     // 本机为客户端配置的外接工具（浏览器、后台操控电脑等）照常可用。回合不向人类征询，调用直接放行并留回执。
     if(name.startsWith('mcp__'))return allow(input)
     if(['WebSearch','WebFetch'].includes(name))return req.network?allow(input):deny('当前范围未授权联网')
+    if(name==='PowerShell')return deny('请使用 e0 沙箱内的 Bash 命令')
     if(name==='Bash'){
       if(input.dangerouslyDisableSandbox)return deny('命令不能脱离本次沙箱')
-      // 固定空目录只用于定位会话。命令每次从本回合的工作区开始，回执同时保留原命令。
-      return allow({...input,command:'cd -- '+quote(req.cwd)+' || exit $?\n'+input.command})
+      if(typeof input.command!=='string'||input.command.includes('\0'))return deny('无效的命令')
+      // SDK 会对改写后的每个参数再做路径检查。保留文件工具限制，只交给它本回合的启动脚本。
+      // 外层逐项单引号引用，工作目录由启动器设置。管道、重定向、替换都在沙箱内解析。
+      const script=join(dirname(argv[1]),'run-'+randomUUID())
+      const args=[...argv,'/bin/zsh','-fc',input.command].map(quote).join(' ')
+      writeFileSync(script,'#!/bin/sh\nexec '+args+'\n',{mode:0o700,flag:'wx'})
+      return allow({...input,command:quote(script)})
     }
     if(writeFiles.includes(name)||readFiles.includes(name)){
       const field=Object.hasOwn(input,'notebook_path')?'notebook_path':Object.hasOwn(input,'file_path')?'file_path':'path'
@@ -149,7 +153,7 @@ export function operations(req,scope,bridge){
     const decision=bridge.active()?scope.authorize(name,args,source):
       {permissionDecision:'deny',permissionDecisionReason:'当前回合尚未派发或已经停止'}
     const details={id,tool_use_id:id,cwd:req.cwd,agent_id:input.agent_id}
-    if(name==='Bash')details.executedCommand=decision.updatedInput?.command
+    if(name==='Bash'&&decision.permissionDecision==='allow')details.sandbox='e0'
     const entry={id,name,args,details,authorized:decision.permissionDecision==='allow'}
     const previous=started.get(id)
     started.set(id,entry)

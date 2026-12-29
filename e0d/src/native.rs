@@ -1,5 +1,6 @@
 //! 官方 Codex App Server 0.180.0，协议依据本机 generate-ts --experimental。
 //! 持久的是成员会话，进程可随回合退出。所有外部效果只看原生回执。
+pub use crate::kernel::sandbox::Runtimes;
 mod catalog;
 mod events;
 pub(crate) mod home;
@@ -90,7 +91,8 @@ use transport::Server;
 
 pub fn recover(data: &Path) -> Result<()> {
     process::recover(data)?;
-    home::recover(data)
+    home::recover(data)?;
+    crate::kernel::sandbox::recover(data)
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -101,6 +103,7 @@ pub struct Request {
     pub readable_roots: Vec<PathBuf>,
     pub deny_roots: Vec<PathBuf>,
     pub network: bool,
+    pub runtimes: Runtimes,
     pub allow_overage: bool,
     pub session: Option<String>,
     pub identity: Option<String>,
@@ -205,8 +208,16 @@ pub(crate) fn run_mode(
         if let Some(dir) = &temp {
             req.home = dir.path().to_owned()
         }
-        let mut server = Server::connect_mode(Some(&req.home), isolated)?;
+        code = "sandbox".into();
+        let home = home::Home::attach(&req.home, isolated)?;
         let scope = policy::Policy::new(&req, isolated)?;
+        let binary = transport::locate()?;
+        home.bind_executor(&scope.sandbox.codex(&binary)?)?;
+        let mut server = Server::open(Some(home), isolated, None)?;
+        let executor = server
+            .rpc("environment/info", json!({"environmentId":"e0"}))
+            .context("无法启动 e0 沙箱内的 Codex 命令执行器")?;
+        scope.verify_executor(&executor)?;
         let info = catalog::catalog(&mut server, true)?;
         emit(json!({"kind":"catalogue","value":crate::api::catalog_summary("codex",&info)}))?;
         code = "not_logged_in".into();
@@ -221,6 +232,10 @@ pub(crate) fn run_mode(
         );
         emit(json!({"kind":"identity","identity":identity,"limits":info["limits"]}))?;
         code = "quota".into();
+        ensure!(
+            !isolated || info["limits"]["ordinary"] == true,
+            "无法确认研究区可用的订阅额度，未提交回合"
+        );
         ensure!(
             req.allow_overage || !catalog::exhausted(&info["limits"]),
             "订阅额度不足，等待恢复或由人类决定是否使用付费超额"
@@ -260,12 +275,25 @@ pub(crate) fn run_mode(
         // 本机为客户端配置的外接工具照常可用。审批设为从不询问时，未放行的调用会被直接拒绝。
         let config = server.rpc(
             "config/read",
-            json!({"excludeOrigins":true,"cwd":scope.cwd}),
+            json!({"excludeOrigins":true,"cwd":scope.sandbox.cwd}),
         )?;
         let external: Vec<String> = config["config"]["mcp_servers"]
             .as_object()
-            .map(|servers| servers.keys().cloned().collect())
+            .map(|servers| {
+                servers
+                    .iter()
+                    .filter(|(_, s)| s["enabled"] != false)
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
             .unwrap_or_default();
+        if isolated {
+            code = "sandbox".into();
+            ensure!(
+                external.is_empty(),
+                "研究区客户端仍配置了外接工具，未提交回合"
+            );
+        }
         let params = scope.thread_params(&req, model, effort, &external)?;
         let thread = server
             .rpc(
@@ -295,6 +323,8 @@ pub(crate) fn run_mode(
         );
         code = "sandbox".into();
         scope.verify(&thread, model)?;
+        let settings = server.update_settings(&session, scope.settings(&session))?;
+        scope.verify_settings(&settings, model)?;
         if isolated {
             ensure!(
                 thread["reasoningEffort"] == effort,
@@ -304,15 +334,15 @@ pub(crate) fn run_mode(
         }
         emit(
             json!({"kind":"session","session":session,"model":thread["model"],"effort":thread["reasoningEffort"],
-                    "ephemeral":req.ephemeral,"resumed":resumed,"sandbox":thread["sandbox"],
-                    "profile":scope.id,"cwd":scope.cwd,"requested_model":req.model,"requested_effort":req.effort}),
+                    "ephemeral":req.ephemeral,"resumed":resumed,"sandbox":scope.policy,"runtimes":req.runtimes,
+                    "profile":scope.id,"cwd":scope.sandbox.cwd,"requested_model":req.model,"requested_effort":req.effort}),
         )?;
         let mut stream = events::Stream::new(
             &session, &identity, &req.tools, &cancel, &mut emit, &mut call, &mut code,
         );
         if req.compact && resumed {
             server.rpc("thread/compact/start", json!({"threadId":session}))?;
-            stream.collect(&mut server, None)?;
+            stream.collect(&mut server, None, isolated)?;
         }
         ensure!(!cancel.load(Ordering::Acquire), "工作已停止");
         stream.set_code("dispatch_unknown");
@@ -320,7 +350,8 @@ pub(crate) fn run_mode(
             "turn/start",
             json!({
                 "threadId":session,"input":input,"approvalPolicy":"never","model":model,
-                "cwd":scope.cwd,"runtimeWorkspaceRoots":[scope.cwd],"permissions":scope.id,
+                "cwd":scope.sandbox.cwd,"runtimeWorkspaceRoots":[scope.sandbox.cwd],"sandboxPolicy":scope.policy,
+                "environments":scope.environments,
                 "effort":effort,"summary":"auto"
             }),
         )?;
@@ -330,7 +361,7 @@ pub(crate) fn run_mode(
             .to_owned();
         stream.publish(json!({"kind":"accepted","session":session,"turn":turn,
             "images":if supports_images{req.images.len()}else{0},"model":model,"effort":effort}))?;
-        let (text, usage) = stream.collect(&mut server, Some(&turn))?;
+        let (text, usage) = stream.collect(&mut server, Some(&turn), isolated)?;
         Ok(Outcome {
             session,
             turn,

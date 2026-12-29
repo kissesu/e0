@@ -40,7 +40,7 @@ impl Service {
     fn start() -> Result<Self> {
         let dir = tempfile::Builder::new()
             .prefix("e0-recovery-")
-            .tempdir_in("/tmp")?;
+            .tempdir_in(option_env!("E0_REPLAY_TMP").unwrap_or("/tmp"))?;
         let home = dir.path().canonicalize()?;
         let root = home.join("store");
         fs::create_dir(home.join("codex"))?;
@@ -546,9 +546,9 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
     for turn in turns {
         let profile = sessions
             .iter()
-            .find(|session| session["permissions"] == turn["permissions"])
+            .find(|session| session["fixtureSandbox"]["hash"] == turn["fixtureSandbox"]["hash"])
             .context("回合未绑定本次授权")?;
-        let permission = &profile["config"]["permissions"][field(&turn, "permissions")];
+        let permission = &profile["fixtureSandbox"];
         let text = field(&turn["input"][0], "text");
         assert_eq!(turn["approvalPolicy"], "never");
         // 成员始终联网，授权收窄只影响目录。
@@ -1149,12 +1149,12 @@ fn watch_goal_change_restarts_only_a_readonly_review() -> Result<()> {
         .iter()
         .filter(|v| field(&v["input"][0], "text").contains("E0_SILENT"))
     {
-        let profile = field(req, "permissions");
+        let profile = &req["fixtureSandbox"]["hash"];
         let begin = threads
             .iter()
-            .find(|v| v["permissions"] == profile)
+            .find(|v| &v["fixtureSandbox"]["hash"] == profile)
             .context("缺少临时会话")?;
-        let scope = &begin["config"]["permissions"][profile];
+        let scope = &begin["fixtureSandbox"];
         assert_eq!(begin["ephemeral"], true);
         assert_eq!(
             scope["filesystem"][s.root.join("work/core").to_str().unwrap()],
@@ -1169,7 +1169,7 @@ fn watch_goal_change_restarts_only_a_readonly_review() -> Result<()> {
         );
         let text = field(&req["input"][0], "text");
         if text.contains("收窄范围后的材料") {
-            assert_eq!(scope["network"]["enabled"], false);
+            assert_eq!(scope["network"]["enabled"], true);
             assert!(text.contains("\"上次核对\":\"目标变化后的材料\""));
             assert!(text.contains("核对修改后的范围"));
         }

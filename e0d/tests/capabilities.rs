@@ -289,7 +289,7 @@ fn verifier_gets_only_its_requested_archive_read_only() -> Result<()> {
                 continue;
             }
             let p = &call["params"];
-            let fs = &p["config"]["permissions"][field(p, "permissions")]["filesystem"];
+            let fs = &p["fixtureSandbox"]["filesystem"];
             if p["cwd"] == json!(scratch) {
                 checked += 1;
                 assert_eq!(fs[archive.to_str().unwrap()], "read");

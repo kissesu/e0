@@ -174,9 +174,9 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"name":text,"goal":text}));
         op(Producers,false,"e0_goal_understanding","记录对当前目标的理解。人类直接新建时须分填 facts 事实、hypotheses 假设、questions 待确认问题，无此项写暂无。仅人类未命名时由分管协调者用 name 拟名。",&["text"],
             json!({"text":text,"facts":text,"hypotheses":text,"questions":text,"name":text}));
-        op(Producers,true,"e0_human_request","新想法供讨论，问题卡收集普通回复。只有变更目标或扩大授权时提交含依据和影响的提议卡。",&["kind","title","text"],
+        op(Producers,true,"e0_human_request","新想法供讨论，问题卡收集普通回复。只有变更目标或扩大授权时提交含依据和影响的提议卡。按目标请求开启运行环境时在 grant.runtimes 中将 ios_simulator 或 docker 设为 true，未提及的项目保留。",&["kind","title","text"],
             json!({"kind":{"type":"string","enum":["question","proposal","idea"]},"title":text,"text":text,"options":strings,"basis":text,
-                   "goal":text,"grant":fields(&["roots"],json!({"roots":strings}))}));
+                   "goal":text,"grant":fields(&[],json!({"roots":strings,"runtimes":fields(&[],json!({"ios_simulator":boolean,"docker":boolean}))}))}));
         op(Coordinator,true,"e0_timer_create","设置到期提醒。due_at 为 Unix 毫秒。周期重复填 interval_ms 或 daily，二者选一。",&["text","due_at"],
             json!({"text":text,"due_at":integer,"interval_ms":integer,"daily":boolean}));
         op(Coordinator,true,"e0_watch_create","对人类明确委托的文件持续关注，保存关注问题与对象。",&["text","path"],

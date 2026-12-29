@@ -116,7 +116,14 @@ fn scoped_pagination_literal_search_and_media_keep_original_order() -> Result<()
     );
     assert_eq!(within["goals"][0]["member_count"], 7);
     assert_eq!(within["goals"][0]["group_count"], 1);
-    assert_eq!(within["goals"][0]["grant"], within["default_grant"]);
+    assert_eq!(
+        within["goals"][0]["grant"]["roots"],
+        within["default_grant"]["roots"]
+    );
+    assert_eq!(
+        within["goals"][0]["grant"]["runtimes"],
+        json!({"ios_simulator":false,"docker":false})
+    );
     assert_eq!(within["goals"][0]["intent"], "work");
     assert_eq!(within["revisions"].as_array().unwrap().len(), 2);
     Ok(())
@@ -516,7 +523,10 @@ fn direct_goal_is_a_single_human_decision_with_origin_and_attachments() -> Resul
     assert_eq!(g["origin_id"], response["message_id"]);
     assert_eq!(g["origin"], p["text"]);
     assert_eq!(g["origin_conversation_id"], goal);
-    assert_eq!(g["grant"], json!({"roots":[]}));
+    assert_eq!(
+        g["grant"],
+        json!({"roots":[],"runtimes":{"ios_simulator":false,"docker":false}})
+    );
     assert_eq!(v["messages"][0]["author"], "human");
     assert_eq!(v["messages"][0]["media"][0]["id"], media["id"]);
     assert_eq!(inspect(&s, json!({"goal_id":""}))?["messages"], json!([]));

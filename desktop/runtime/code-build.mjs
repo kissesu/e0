@@ -9,7 +9,7 @@ export async function buildCode(dir){
   await mkdir(dir,{recursive:true})
   // SDK 根入口静态导入三个 Workers 基类，本地只用纯 JS 导出。禁止启动云端执行器。
   await build({absWorkingDir:cwd,entryPoints:['codemode.cjs'],outfile:join(dir,'codemode.cjs'),
-    platform:'node',target:'node22',bundle:true,format:'cjs',minify:true,legalComments:'eof',
+    preserveSymlinks:true,platform:'node',target:'node22',bundle:true,format:'cjs',minify:true,legalComments:'eof',
     plugins:[{name:'仅本机',setup(b){
       b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'workers',namespace:'local'}))
       b.onLoad({filter:/.*/,namespace:'local'},()=>({contents:

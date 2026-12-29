@@ -215,6 +215,8 @@ async function conversation(page:Page) {
 
 test('空工作区与窄窗口使用真实画板尺寸，卡片、输入和跳转均可达', async t => {
   const {page}=await start(t)
+  // 首次加载受 GPU 编译影响。先验证页面实际成帧，再计量控件响应。
+  assert.ok((await page.screenshot({timeout:15000})).length>0)
   assert.equal(await page.locator('#frame').evaluate(n=>n.getBoundingClientRect().width),1440)
   assert.equal(await page.locator('#card').evaluate(n=>n.getBoundingClientRect().width),404)
   assert.equal(await page.locator('#talk').evaluate(n=>n.getBoundingClientRect().width),560)
@@ -1681,4 +1683,49 @@ test('放大长标题目标时，工作区、全部目标与新目标不折行�
     })
     assert(metrics.every(n=>n<=0),JSON.stringify({width,metrics}))
   }
+})
+
+test('已有目标的运行环境默认关闭，独立开关保留可写目录和另一项', async t => {
+  const view=goalData()
+  const roots=['/tmp/核对材料']
+  view.goals[0].grant={roots}
+  const {page,calls}=await start(t,view)
+  await visit(page,'本机验证')
+  await page.locator('#s-auth').click()
+  const panel=page.locator('#s-runtimes')
+  const ios=panel.getByRole('switch',{name:'iOS 模拟器'})
+  const docker=panel.getByRole('switch',{name:'Docker'})
+  assert.equal(await ios.getAttribute('aria-checked'),'false')
+  assert.equal(await docker.getAttribute('aria-checked'),'false')
+  assert.match(await panel.innerText(),/在容器里运行任意程序/)
+  assert.ok((await page.locator('#s-dirs').boundingBox())!.y<(await panel.boundingBox())!.y)
+  await docker.click()
+  await panel.locator('[aria-label="Docker"][aria-checked="true"]').waitFor()
+  await ios.click()
+  await panel.locator('[aria-label="iOS 模拟器"][aria-checked="true"]').waitFor()
+  await docker.click()
+  await panel.locator('[aria-label="Docker"][aria-checked="false"]').waitFor()
+  const controls=calls.controls.filter(v=>v.action==='grant')
+  assert.deepEqual(controls.map(v=>v.id),['goal-a','goal-a','goal-a'])
+  assert.deepEqual(controls[2].grant,{roots,runtimes:{docker:false,ios_simulator:true}})
+})
+
+test('修改成员的运行环境提议时可拒绝 Docker 并保留模拟器',async t=>{
+  const view=goalData()
+  const card=view.decisions[1]
+  card.grant={roots:[],runtimes:{docker:true,ios_simulator:true}}
+  card.changes=[{label:'运行环境',before:'全部关闭',after:'iOS 模拟器、Docker'}]
+  const {page,calls}=await start(t,view)
+  await visit(page,'通知')
+  await page.getByText('待处理事项').click()
+  await page.locator('.msg.located .dec').waitFor()
+  await page.locator('#msg-decide .dif').getByText(/iOS 模拟器、Docker/).waitFor()
+  await button(page,'修改范围').click()
+  const dialog=page.getByRole('dialog')
+  await dialog.getByRole('switch',{name:'Docker'}).click()
+  await button(dialog,'批准').click()
+  await page.locator('.dec .chip').filter({hasText:'已批准'}).waitFor()
+  assert.equal(calls.controls[0].action,'approve')
+  assert.deepEqual(calls.controls[0].grant?.runtimes,{ios_simulator:true,docker:false})
+  assert.match(await page.locator('#msg-decide .dif').innerText(),/批准后 iOS 模拟器/)
 })

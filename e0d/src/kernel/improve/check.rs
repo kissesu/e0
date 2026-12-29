@@ -8,7 +8,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tempfile::{TempDir, tempdir};
+use tempfile::TempDir;
 
 pub(super) const APP: &str = "e0.app";
 
@@ -59,7 +59,10 @@ impl Output {
 impl<'a> Run<'a> {
     fn new(store: &'a Store, row: &'a Value, stop: &'a AtomicBool, revision: &str) -> Result<Self> {
         let source = source::authorized(store, row)?;
-        let workspace = tempdir()?;
+        // 复跑中的 IPC 也在副本内，短路径为 Unix 套接字保留足够空间。
+        let workspace = tempfile::Builder::new()
+            .prefix("e0-check-")
+            .tempdir_in("/private/tmp")?;
         let root = workspace.path();
         let tree = source::restore(&store.root, revision, root)?;
         let deps = source
@@ -131,71 +134,54 @@ impl<'a> Run<'a> {
             cargo.join("registry"),
             self.deps.clone(),
         ];
-        let quote = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
-        let mut profile = String::from(
-            "(version 1)(allow default)(deny network*)(deny file-write*)(deny file-read-data (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/private/var/root\"))",
-        );
-        for dir in [
-            "/usr",
-            "/System",
-            "/bin",
-            "/sbin",
-            "/Library",
-            "/private/etc",
-            "/private/var/db",
-            "/dev",
-            "/opt/homebrew",
-        ] {
-            paths.push(dir.into());
-        }
-        profile.push_str(&format!(
-            "(allow file-read-data (path-ancestors {}))",
-            quote(&root)
-        ));
-        for path in &paths {
-            profile.push_str(&format!("(allow file-read-data (subpath {}))", quote(path)));
-        }
-        if let Some(node) = node {
-            profile.push_str(&format!(
-                "(allow file-read-data (literal {}))",
-                quote(&node)
-            ));
-        }
+        paths.extend(node);
         if Path::new(bin).is_absolute() {
-            profile.push_str(&format!(
-                "(allow file-read-data (literal {}))",
-                quote(Path::new(bin))
-            ));
+            paths.push(bin.into());
         }
-        profile.push_str(&format!(
-            "(allow file-write* (subpath {}) (literal \"/dev/null\"))",
-            quote(&root)
-        ));
-        profile.push_str(&format!(
-            "(deny file-read* file-write* (subpath {}))",
-            quote(&self.store.root)
-        ));
+        let scope = crate::kernel::sandbox::Sandbox::replay(
+            &root,
+            &root.join(dir),
+            &self.store.root,
+            &paths,
+        )?;
         let mut out = tempfile::tempfile_in(&root)?;
         let mut err = tempfile::tempfile_in(&root)?;
-        let mut cmd = Command::new("/usr/bin/sandbox-exec");
-        cmd.env_clear()
-            .args(["-p", &profile, "/usr/bin/env", bin])
+        let mut cmd = scope.command();
+        cmd.arg(format!(
+            "PATH={}",
+            std::env::join_paths(tools)?
+                .to_str()
+                .context("复跑路径编码无效")?
+        ))
+        .arg(format!("HOME={}", lab.display()))
+        .arg(format!("TMPDIR={}", sandbox.display()))
+        .arg(format!("CARGO_HOME={}", cache.display()))
+        .arg(format!("RUSTUP_HOME={}", runtime.display()))
+        .args([
+            "CARGO_BUILD_JOBS=3",
+            "RUST_TEST_THREADS=2",
+            "CARGO_NET_OFFLINE=true",
+            "E0_BACKGROUND_TEST=1",
+        ])
+        .arg(format!(
+            "E0_REUSE_APP_ICON={}",
+            root.join("current.icns").display()
+        ))
+        .arg(format!("E0_SOURCE_TREE={}", self.tree))
+        .arg(format!("E0_SOURCE_COMMIT={}", self.revision))
+        .arg(format!(
+            "CLANG_MODULE_CACHE_PATH={}",
+            root.join("clang").display()
+        ))
+        .arg(format!(
+            "SWIFT_MODULECACHE_PATH={}",
+            root.join("swift").display()
+        ));
+        if bin == "cargo" {
+            cmd.arg(format!("E0_REPLAY_TMP={}", sandbox.display()));
+        }
+        cmd.arg(bin)
             .args(args)
-            .current_dir(root.join(dir))
-            .env("PATH", std::env::join_paths(tools)?)
-            .env("HOME", &lab)
-            .env("TMPDIR", &sandbox)
-            .env("CARGO_HOME", &cache)
-            .env("RUSTUP_HOME", runtime)
-            .env("CARGO_BUILD_JOBS", "3")
-            .env("RUST_TEST_THREADS", "2")
-            .env("CARGO_NET_OFFLINE", "true")
-            .env("E0_BACKGROUND_TEST", "1")
-            .env("E0_REUSE_APP_ICON", root.join("current.icns"))
-            .env("E0_SOURCE_TREE", &self.tree)
-            .env("E0_SOURCE_COMMIT", &self.revision)
-            .env("CLANG_MODULE_CACHE_PATH", root.join("clang"))
-            .env("SWIFT_MODULECACHE_PATH", root.join("swift"))
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
             .stderr(err.try_clone()?)

@@ -35,7 +35,7 @@ pub(super) fn context(db: &Connection, a: &Actor) -> Result<&'static str> {
     )?;
     Ok(
         if bound && !matches!(a.kind.as_str(), "watch" | "discussion") {
-            "\n需要复用已有方法时，可用 e0_ability_search 检索本次可用的能力。e0_ability_use 只选择修订，按返回的命令在原生沙箱中调用。"
+            "\n需要复用已有方法时，可用 e0_ability_search 检索本次可用的能力。e0_ability_use 只选择修订，按返回的命令在 e0 命令沙箱中调用。"
         } else {
             ""
         },

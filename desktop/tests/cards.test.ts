@@ -147,6 +147,8 @@ const noRaw = async (card: Locator) => assert.doesNotMatch(await card.innerText(
 
 for (const rich of [true, false]) test((rich ? '满员工作' : '全部待命') + '时核心群首屏九个摘要入口，三种尺寸无滚动', async t => {
   const { page, card } = await open(t, rich)
+  // 首次加载受 GPU 编译影响。先验证页面实际成帧，再计量控件响应。
+  assert.ok((await page.screenshot({timeout:15000})).length>0)
   await page.locator('.nd.core .nh').click()
   await card.locator('#s-config').getByText(/修订/).waitFor()
   await fits(page)

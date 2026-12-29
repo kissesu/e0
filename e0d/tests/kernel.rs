@@ -28,7 +28,7 @@ fn signed_change(
 fn setup() -> Result<(tempfile::TempDir, Store)> {
     let tmp = tempfile::Builder::new()
         .prefix("e0-kernel-")
-        .tempdir_in("/tmp")?;
+        .tempdir_in(option_env!("E0_REPLAY_TMP").unwrap_or("/tmp"))?;
     let store = Store::create(tmp.path())?;
     Ok((tmp, store))
 }
@@ -376,6 +376,67 @@ fn a_closed_editor_only_releases_its_own_unattached_media() -> Result<()> {
     assert_eq!(
         s.read(|db| one(db, "SELECT count(*) n FROM media_uploads", []))?["n"],
         0
+    );
+    Ok(())
+}
+
+#[test]
+fn runtime_proposals_are_goal_bound_signed_and_can_be_revoked_directly() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let task = send_text(&s, "模拟器调试")?;
+    let other = send_text(&s, "独立工作")?;
+    let shared = tempfile::tempdir()?;
+    let dir = shared.path().canonicalize()?;
+    s.write(|db| {
+        let task=field(&task,"task_id");
+        let goal=control::create_goal(db,task,"co-1","调试","使用本机运行环境")?;
+        let sibling=control::create_goal(db,field(&other,"task_id"),"co-1","另一目标","单独核对")?;
+        let closed=json!({"docker":false,"ios_simulator":false});
+        assert_eq!(control::grants(db,&goal)?["runtimes"],closed);
+        let change=|id:&str,rev:i64,grant:Value|json!({"action":"grant","id":id,"rev":rev,"grant":grant});
+        assert!(control::apply(db,&s.root,&change("",1,json!({"runtimes":{"docker":true}}))).is_err());
+        assert!(control::apply(db,&s.root,&change(&goal,1,json!({"runtimes":{"unknown":true}}))).is_err());
+        signed_change(db,&s.root,&change(&goal,1,json!({"roots":[dir],"runtimes":{"ios_simulator":true}})))?;
+        let before=control::grants(db,&goal)?;
+        let decision=control::propose(db,task,"co-1",json!({"kind":"proposal","title":"开启运行环境：Docker","text":"编译容器镜像","grant":{"runtimes":{"docker":true}}}))?;
+        let card=parsed(field(&one(db,"SELECT card FROM decisions WHERE id=?",[&decision])?,"card"));
+        let both=json!({"roots":[dir],"runtimes":{"ios_simulator":true,"docker":true}});
+        assert_eq!(card["changes"],json!([{"label":"运行环境","before":"iOS 模拟器","after":"iOS 模拟器、Docker"}]));
+        assert_eq!(card["grant"],both);
+        let pending=control::apply(db,&s.root,&json!({"action":"approve","id":decision,"rev":1}))?;
+        assert_eq!(pending["pending"],true);
+        let approval=one(db,"SELECT reason,change FROM proposals WHERE id=?",[field(&pending,"id")])?;
+        assert_eq!(approval["reason"],"开启运行环境：Docker");
+        let diff=parsed(field(&approval,"change"));
+        assert_eq!(diff["before"],before);
+        assert_eq!(diff["after"],both);
+        assert_eq!(control::grants(db,&goal)?,before);
+        let signed=approval::sign(db,&pending)?;
+        let mut changed=signed.clone();
+        changed["digest"]=json!("其他授权");
+        assert!(e0d::approval::approve(db,&s.root,&changed).is_err());
+        assert_eq!(control::grants(db,&goal)?,before);
+        e0d::approval::approve(db,&s.root,&signed)?;
+        assert_eq!(control::grants(db,&goal)?,both);
+        assert_eq!(control::grants(db,&sibling)?["runtimes"],closed);
+        // 已授权的外接盘离线也必须可以收窄。下次派发与重新开启仍要查验目录。
+        shared.close()?;
+        let response=control::apply(db,&s.root,&change(&goal,3,json!({"runtimes":{"docker":false}})))?;
+        assert_ne!(response["pending"],true);
+        assert_eq!(control::grants(db,&goal)?,before);
+        assert!(control::check_scope(&s.root,&before).is_err());
+        assert!(control::apply(db,&s.root,&change(&goal,4,both)).is_err());
+        assert!(e0d::approval::approve(db,&s.root,&signed).is_err());
+        Ok(())
+    })?;
+    let rows = e0d::observer::query(&s, &json!({"kind":"events"}))?;
+    assert!(
+        rows["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "goal.grant"
+                && field(r, "summary").contains("运行环境 iOS 模拟器、Docker"))
     );
     Ok(())
 }

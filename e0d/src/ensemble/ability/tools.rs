@@ -28,7 +28,7 @@ pub(super) fn catalog() -> Vec<Operation> {
         Everyone,
         false,
         "e0_ability_use",
-        "选择能力修订，给出用途和发现来源。返回命令须在当前原生沙箱中单独执行，实际调用以回执为准。",
+        "选择能力修订，给出用途和发现来源。返回命令须在本回合的 e0 命令沙箱中单独执行，实际调用以回执为准。",
         &["id", "reason"],
         json!({"id":text,"reason":text,"args":strings,"discovery":text,"choice":origin}),
     );

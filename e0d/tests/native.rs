@@ -155,16 +155,16 @@ fn quota_after_tool_keeps_the_reset_and_unfinished_actions() -> Result<()> {
     Ok(())
 }
 
-/// 本机外接工具照常交给成员并直接放行；权限表同时设为默认，客户端刷新登录重建配置时回合不会中途失败。
+/// 本机外接工具照常交给成员并直接放行；登录重建配置不再依赖客户端权限表。
 #[test]
-fn member_session_approves_external_tools_and_sets_default_permission() -> Result<()> {
+fn member_session_approves_external_tools_and_selects_e0_executor() -> Result<()> {
     let Some(dir) = env::var_os("E0_NATIVE_TEST_ROOT") else {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
         prepare(&root)?;
         let output = isolated(
             &root,
-            "member_session_approves_external_tools_and_sets_default_permission",
+            "member_session_approves_external_tools_and_selects_e0_executor",
         )?
         .env("E0_FIXTURE_MCP", "chrome-devtools,computer-use")
         .output()?;
@@ -182,10 +182,8 @@ fn member_session_approves_external_tools_and_sets_default_permission() -> Resul
             .find(|c| c["method"] == "thread/start")
             .expect("缺少会话启动请求");
         let config = &start["params"]["config"];
-        assert_eq!(
-            config["default_permissions"],
-            start["params"]["permissions"]
-        );
+        assert!(config.get("default_permissions").is_none());
+        assert_eq!(start["params"]["environments"][0]["environmentId"], "e0");
         assert_eq!(
             config["mcp_servers"],
             json!({"chrome-devtools":{"default_tools_approval_mode":"approve"},
@@ -385,13 +383,13 @@ fn fixture(root: &Path) -> Result<()> {
         assert_eq!(p["dynamicTools"][0]["name"], "e0_record_read");
         assert_eq!(p["dynamicTools"][0]["type"], "function");
         assert_eq!(p["allowProviderModelFallback"], false);
-        // 档位只传推理强度，不能顺带重写原生搜索、文件工具或子代理配置。
-        // 没有借用的外接工具时只多出默认权限一项。
-        assert_eq!(p["config"].as_object().unwrap().len(), 3);
-        assert_eq!(p["config"]["default_permissions"], p["permissions"]);
+        assert!(p["config"].get("permissions").is_none());
+        assert!(p["config"].get("default_permissions").is_none());
+        assert_eq!(p["config"]["features"]["shell_snapshot"], false);
+        assert_eq!(p["environments"][0]["environmentId"], "e0");
         assert!(p["config"]["model_reasoning_effort"].is_string());
         assert!(p.get("tools").is_none());
-        let scope = &p["config"]["permissions"][p["permissions"].as_str().unwrap()];
+        let scope = &p["fixtureSandbox"];
         assert_eq!(scope["network"]["enabled"], false);
         for (name, access) in [
             ("data", "deny"),
@@ -408,8 +406,11 @@ fn fixture(root: &Path) -> Result<()> {
         assert!(!p.to_string().contains("不应送达"));
         assert_eq!(p["summary"], "auto");
         assert_eq!(p["approvalPolicy"], "never");
-        assert!(p["permissions"].is_string());
-        assert!(p.get("sandboxPolicy").is_none());
+        assert!(p.get("permissions").is_none());
+        assert_eq!(
+            p["sandboxPolicy"],
+            json!({"type":"externalSandbox","networkAccess":"restricted"})
+        );
     }
     for effort in [
         "low",
@@ -515,8 +516,19 @@ fn lifecycle(root: &Path, phase: &str) -> Result<()> {
                     };
                     assert!(dir.join("auth.json").is_symlink());
                     assert!(dir.join("skills").is_symlink());
+                    let executor = fs::read_link(dir.join("environments.toml"))?;
+                    fs::write(
+                        root.join(format!("executor-{phase}")),
+                        executor.to_str().unwrap(),
+                    )?;
+                    if ephemeral {
+                        let old = fs::read_to_string(root.join("executor-persistent"))?;
+                        native::recover(&root.join("source"))?;
+                        assert!(Path::new(&old).is_file(), "其他实例不应回收本库的执行器");
+                    }
                     // 持有者自己不能清理在途目录。再模拟客户端刷新和后台非正常退出。
                     native::recover(&data)?;
+                    assert!(executor.is_file());
                     assert!(dir.join("config.toml").is_symlink());
                     fs::write(dir.join("refresh"), "模拟刷新")?;
                     fs::rename(dir.join("refresh"), dir.join("auth.json"))?;
@@ -529,8 +541,17 @@ fn lifecycle(root: &Path, phase: &str) -> Result<()> {
         bail!("未模拟到宿主中断")
     }
     assert_eq!(temporary()?.len(), 1);
+    let executors = ["persistent", "ephemeral"].map(|phase| {
+        std::path::PathBuf::from(
+            fs::read_to_string(root.join(format!("executor-{phase}"))).unwrap(),
+        )
+    });
+    // 第二个回合在持锁期间执行过一次恢复，只有第一个已退出的执行器应被移除。
+    assert!(!executors[0].parent().unwrap().exists());
+    assert!(executors[1].is_file());
     native::recover(&data)?;
     native::recover(&data)?;
+    assert!(executors.iter().all(|p| !p.parent().unwrap().exists()));
     assert!(temporary()?.is_empty());
     for name in ["config.toml", "auth.json", "skills", "plugins", "agents"] {
         assert!(!home.join(name).exists() && !home.join(name).is_symlink());
@@ -569,8 +590,7 @@ fn lifecycle(root: &Path, phase: &str) -> Result<()> {
             continue;
         }
         let params = &message["params"];
-        let fs =
-            &params["config"]["permissions"][params["permissions"].as_str().unwrap()]["filesystem"];
+        let fs = &params["fixtureSandbox"]["filesystem"];
         for name in [
             "data",
             "source",
@@ -582,7 +602,7 @@ fn lifecycle(root: &Path, phase: &str) -> Result<()> {
             assert_eq!(fs[root.join(name).to_str().unwrap()], "deny");
         }
         for name in ["skills", "agents", "plugins"] {
-            assert_eq!(fs[root.join("source").join(name).to_str().unwrap()], "read");
+            assert!(fs[root.join("source").join(name).to_str().unwrap()].is_null());
         }
     }
     let denied = Request {
@@ -719,5 +739,95 @@ fn codex_live() -> Result<()> {
             && !root.join("data/shared/forbidden.txt").exists(),
         "未证实授权边界"
     );
+    Ok(())
+}
+
+#[test]
+fn executor_is_required_and_runs_every_native_command_in_the_scope() -> Result<()> {
+    let name = "executor_is_required_and_runs_every_native_command_in_the_scope";
+    if let Some(dir) = env::var_os("E0_NATIVE_TEST_ROOT") {
+        let root = Path::new(&dir);
+        let mode = env::var("E0_FIXTURE_CASE")?;
+        let mut events = vec![];
+        let result = native::run(
+            request(root, "执行两条命令"),
+            Arc::default(),
+            |e| {
+                events.push(e);
+                Ok(())
+            },
+            |_, _, _| unreachable!(),
+        );
+        if mode == "commands" {
+            assert_eq!(result?.text, "仅在工作区生效");
+            assert_eq!(fs::read_to_string(root.join("data/draft/first"))?, "1");
+            assert_eq!(fs::read_to_string(root.join("data/draft/second"))?, "2");
+            assert!(!root.join("data/other/写入").exists());
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["kind"] == "session" && e["sandbox"]["type"] == "externalSandbox")
+            );
+        } else {
+            assert!(result.is_err());
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["kind"] == "failed" && e["code"] == "sandbox"),
+                "{events:?}"
+            );
+            assert!(!fs::read_to_string(root.join("calls.jsonl"))?.contains("\"turn/start\""));
+        }
+        return Ok(());
+    }
+    for mode in [
+        "commands",
+        "disabled",
+        "wrong_directory",
+        "local",
+        "wrong_policy",
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        prepare(&root)?;
+        let module = root.join("probe.cjs");
+        fs::write(
+            &module,
+            r#"
+const assert=require('node:assert/strict')
+const mode=process.env.E0_FIXTURE_CASE
+exports.handle=({request:{method,params},answer,reject,event})=>{
+  if(method==='environment/info'&&mode==='disabled'){reject('没有执行器');return true}
+  if(method==='environment/info'&&mode==='wrong_directory'){
+    answer({shell:{path:'/bin/zsh'},cwd:'file:///'});return true
+  }
+  if(method==='thread/settings/update'&&mode!=='commands'){
+    const settings={...params,model:'test',modelProvider:'openai'}
+    if(mode==='local')settings.environments=[{environmentId:'local',cwd:params.cwd}]
+    else settings.sandboxPolicy={type:'dangerFullAccess'}
+    answer({});event('thread/settings/updated',{threadSettings:settings});return true
+  }
+}
+exports.turn=({run,complete})=>{
+  for(const [file,value] of [['first',1],['second',2]]){
+    const output=run('/bin/zsh','-fc','[[ -z $E0_CLIENT_ONLY ]] && printf '+value+' > '+file+'; echo 拒绝 > ../other/写入; cat ../other/private.txt')
+    assert.equal(output.status,1)
+    assert.match(output.stderr,/permitted/i)
+    assert.equal(output.stdout,'')
+  }
+  complete('仅在工作区生效');return true
+}
+"#,
+        )?;
+        let out = isolated(&root, name)?
+            .env("E0_FIXTURE_MODULE", module)
+            .env("E0_FIXTURE_CASE", mode)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{mode} 未通过，{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     Ok(())
 }

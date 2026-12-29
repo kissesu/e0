@@ -3,7 +3,7 @@
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
-const {randomUUID} = require('node:crypto')
+const {randomUUID,createHash} = require('node:crypto')
 const {createInterface} = require('node:readline')
 const assert = require('node:assert/strict')
 if(process.argv[2]==='login'){
@@ -17,7 +17,32 @@ const home = process.env.CODEX_HOME
 const external = () => (process.env.E0_FIXTURE_MCP || '').split(',').filter(Boolean)
 const send = payload => process.stdout.write(JSON.stringify(payload) + '\n')
 const dynamic = process.env.E0_FIXTURE_MODULE ? require(process.env.E0_FIXTURE_MODULE) : null
-let session, turn, ephemeral, tools, pending, active
+let session, turn, ephemeral, tools, pending, active, executor, model
+// 测试记录取自实际将要运行的启动器和规则文件，不向协议请求中添加伪造的客户端权限。
+function sandbox() {
+  const config=fs.readFileSync(path.join(home,'environments.toml'),'utf8')
+  assert.match(config,/^default = "e0"\ninclude_local = true\n\[\[environments\]\]\nid = "e0"/)
+  const get=key=>JSON.parse(config.split('\n').find(l=>l.startsWith(key+' = ')).slice(key.length+3))
+  const args=get('args'),program=get('program')
+  assert.equal(path.basename(program),'e0-sandbox')
+  assert.deepEqual(args.slice(-3),['exec-server','--listen','stdio'])
+  const profile=fs.readFileSync(args[0],'utf8'),filesystem={}
+  assert.match(profile,/\(deny default\)/)
+  assert(!profile.includes('(allow default)'))
+  for(const line of profile.split('\n')){
+    const match=line.match(/^\((allow|deny) file-read\*( file-write\*| process-exec)? \(subpath (".*")\)\)$/)
+    if(!match)continue
+    const file=JSON.parse(match[3])
+    if(!file.startsWith('/private/tmp/e0-command-'))filesystem[file]=match[1]==='deny'?'deny':match[2]?'write':'read'
+  }
+  if(process.env.E0_FIXTURE_PROFILE)fs.writeFileSync(process.env.E0_FIXTURE_PROFILE,JSON.stringify({program,args:args.slice(0,-4),profile}))
+  const hash=createHash('sha256').update(profile).digest('hex')
+  const enabled=profile.includes('(allow network-outbound (remote ip "*:*"))')
+  const run=(...cmd)=>require('node:child_process').spawnSync(program,[...args.slice(0,-4),...cmd],
+    {encoding:'utf8',timeout:10000,env:{E0_CLIENT_ONLY:'仅在客户端'}})
+  const simulator=profile.includes('com.apple.CoreSimulator.CoreSimulatorService')
+  return {filesystem,hash,network:{enabled},simulator,cwd:get('cwd'),run}
+}
 function sessionPath(id) {
   assert.match(id, /^e0-test-[a-zA-Z0-9-]+$/)
   return path.join(home, id + '.json')
@@ -36,6 +61,8 @@ function respond(request) {
   const {id,method,params:p={}}=request
   const answer = result => send({id,result})
   const reject = message => send({id,error:{code:-32602,message}})
+  if(method==='environment/info')executor=sandbox()
+  if(executor&&['thread/start','thread/resume','turn/start'].includes(method))p.fixtureSandbox=executor
   if (process.env.E0_FIXTURE_LOG) fs.appendFileSync(process.env.E0_FIXTURE_LOG,JSON.stringify(request)+'\n')
   const checks=process.env.E0_FIXTURE_LOG+'.catalog'
   if(process.env.E0_FIXTURE_LOG&&fs.existsSync(checks)&&require('./accounts.cjs')({method,answer,reject},checks))return
@@ -50,6 +77,9 @@ function respond(request) {
       const model=process.env.E0_FIXTURE_MODEL || 'test'
       return answer({data:[{id:model,model,displayName:'本机测试模型',isDefault:true,defaultReasoningEffort:'low',supportedReasoningEfforts:opts,inputModalities:['text','image']}],nextCursor:null})
     }
+    case 'environment/info':
+      assert.equal(p.environmentId,'e0')
+      return answer({shell:{name:'zsh',path:'/bin/zsh'},cwd:require('node:url').pathToFileURL(executor.cwd).href})
     case 'config/read': {
       assert.equal(p.excludeOrigins,true)
       return answer({config:{mcp_servers:Object.fromEntries(external().map(n=>[n,{command:n}]))},origins:{},layers:null})
@@ -57,9 +87,11 @@ function respond(request) {
     case 'thread/start':
     case 'thread/resume': {
       assert.ok(home && path.isAbsolute(home))
-      // 真实客户端刷新登录后不带会话选择重建配置，只定义权限表会使回合中途失败。
-      if(p.config?.default_permissions!==p.permissions)
-        return reject('failed to load workspace requirements: config defines `[permissions]` profiles but does not set `default_permissions`')
+      model=p.model
+      assert.equal(p.permissions,undefined)
+      assert.equal(p.config.permissions,undefined)
+      assert.equal(p.config.default_permissions,undefined)
+      assert.deepEqual(p.environments,[{environmentId:'e0',cwd:executor.cwd,runtimeWorkspaceRoots:[executor.cwd]}])
       // 审批设为从不询问，未放行的外接工具调用会被拒绝。
       const blocked=external().filter(n=>p.config?.mcp_servers?.[n]?.default_tools_approval_mode!=='approve'||p.config.mcp_servers[n].enabled===false)
       if(blocked.length)return reject('MCP tool call requires approval, but approval policy is never: '+blocked.join(','))
@@ -73,12 +105,15 @@ function respond(request) {
         tools=(p.dynamicTools || []).flatMap(t=>t.type==='namespace'?t.tools:[t])
         if(!ephemeral)fs.writeFileSync(sessionPath(session),JSON.stringify({tools}))
       }
-      const profile=p.config?.permissions?.[p.permissions]
-      const writableRoots=Object.keys(profile.filesystem).filter(root=>root!==p.cwd&&profile.filesystem[root]==='write')
-      const sandbox={type:'workspaceWrite',writableRoots,networkAccess:profile.network.enabled,excludeTmpdirEnvVar:true,excludeSlashTmp:true}
-      return answer({thread:{id:session,ephemeral},model:p.model,reasoningEffort:p.config.model_reasoning_effort,
+      return answer({thread:{id:session,ephemeral,environments:p.environments},model:p.model,reasoningEffort:p.config.model_reasoning_effort,
         modelProvider:'openai',cwd:p.cwd,runtimeWorkspaceRoots:p.runtimeWorkspaceRoots,
-        approvalPolicy:p.approvalPolicy,sandbox,activePermissionProfile:{id:p.permissions}})
+        approvalPolicy:p.approvalPolicy,sandbox:{type:'readOnly',networkAccess:false}})
+    }
+    case 'thread/settings/update': {
+      assert.equal(p.threadId,session)
+      assert.deepEqual(p.sandboxPolicy,{type:'externalSandbox',networkAccess:executor.network.enabled?'enabled':'restricted'})
+      answer({})
+      return event('thread/settings/updated',{threadSettings:{...p,model,modelProvider:'openai'}})
     }
     case 'thread/delete': {
       if(!fs.existsSync(sessionPath(p.threadId)))return reject('thread not found')
@@ -95,11 +130,14 @@ function respond(request) {
       event('thread/compacted')
       return complete(null)
     case 'turn/start': {
+      assert.deepEqual(p.sandboxPolicy,{type:'externalSandbox',networkAccess:executor.network.enabled?'enabled':'restricted'})
+      assert.deepEqual(p.environments,[{environmentId:'e0',cwd:executor.cwd,runtimeWorkspaceRoots:[executor.cwd]}])
+      assert.equal(p.permissions,undefined)
       assert.equal(p.threadId,session)
       turn='turn-'+randomUUID();active=true
       answer({turn:{id:turn,status:'inProgress',items:[]}})
       event('turn/started',{turn:{id:turn,status:'inProgress',items:[]}})
-      if(dynamic?.turn?.({p,send,event,item,complete,session,turn,tools}))return
+      if(dynamic?.turn?.({p,send,event,item,complete,session,turn,tools,run:executor.run}))return
       const prompt=p.input[0].text
       if(prompt.includes('等待定向停止')) return
       if(prompt==='模拟遗留工具进程') {

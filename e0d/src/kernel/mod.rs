@@ -8,5 +8,6 @@ pub mod ingress;
 pub mod ipc;
 pub(crate) mod native_policy;
 pub mod record;
+pub(crate) mod sandbox;
 pub mod supervise;
 pub mod versions;

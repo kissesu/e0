@@ -14,13 +14,15 @@ fn start(store: &Store, group: &str, kind: &str) -> Result<Value> {
     store.write(|db| {
         let row = one(
             db,
-            "SELECT j.id,j.task_id FROM jobs j JOIN tasks t ON t.id=j.task_id
+            "SELECT j.id,j.task_id,m.role,p.state goal_state FROM jobs j JOIN tasks t ON t.id=j.task_id
+            JOIN members m ON m.id=j.member_id LEFT JOIN goals p ON p.id=t.goal_id
             WHERE t.group_id=? AND j.kind=? AND j.state='queued' ORDER BY j.rowid LIMIT 1",
             params![group, kind],
         )?;
         let job = field(&row, "id");
         ensemble::capture(db, &store.root, field(&row, "task_id"))?;
         let mut turn = queue::claim(db, job, false)?;
+        bind_workspace(db, &mut turn, &row)?;
         turn["context"] = ensemble::context(db, job)?.into();
         queue::begin(db, job, field(&turn, "attempt_id"))?;
         Ok(turn)
@@ -839,5 +841,79 @@ fn disabled_member_answer_across_restart_is_kept_without_delivery() -> Result<()
             Ok(())
         })?;
     }
+    Ok(())
+}
+
+#[test]
+fn closing_docker_rechecks_the_affected_task_and_preserves_independent_tasks() -> Result<()> {
+    let lab = Lab::new()?;
+    let store = &lab.host.store;
+    let group = lab.setup()?;
+    store.write(|db| {
+        let p = control::apply(
+            db,
+            &store.root,
+            &json!({"id":lab.goal,"rev":1,"action":"grant","grant":{"runtimes":{"docker":true}}}),
+        )?;
+        assert_eq!(p["pending"], true);
+        crate::approval::tests::sign_for_test(db, &store.root, &p)
+    })?;
+    lab.call(
+        &lab.core,
+        "e0_group_message",
+        json!({"group":group,"text":"检查容器接口"}),
+    )?;
+    let wide = start(store, &group, "group_message")?;
+    assert_eq!(parsed(field(&wide, "grants"))["runtimes"]["docker"], true);
+    lab.call(&wide, "e0_check_request", json!({"text":"核对容器草案"}))?;
+    let check = start(store, &group, "check")?;
+    assert_eq!(wide["id"], check["id"]);
+    assert_ne!(wide["worker"], check["worker"]);
+    assert_eq!(parsed(field(&check, "grants"))["runtimes"]["docker"], false);
+    let timeline = observer::query(store, &json!({"kind":"events"}))?;
+    assert!(
+        timeline["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["attempt_id"] == wide["attempt_id"]
+                && e["kind"] == "turn.intent"
+                && field(e, "summary").contains("运行环境 Docker"))
+    );
+    store.write(|db| {
+        let change = control::apply(
+            db,
+            &store.root,
+            &json!({"id":lab.goal,"rev":2,"action":"grant","grant":{"runtimes":{"docker":false}}}),
+        )?;
+        assert_ne!(change["pending"], true);
+        assert!(queue::current(
+            db,
+            field(&lab.core, "job_id"),
+            field(&lab.core, "attempt_id")
+        )?);
+        assert!(!queue::current(
+            db,
+            field(&wide, "job_id"),
+            field(&wide, "attempt_id")
+        )?);
+        assert!(!queue::returned(
+            db,
+            field(&wide, "job_id"),
+            field(&wide, "attempt_id"),
+            "旧结果"
+        )?);
+        assert!(!queue::returned(
+            db,
+            field(&check, "job_id"),
+            field(&check, "attempt_id"),
+            "按旧草案出具的检查意见"
+        )?);
+        Ok(())
+    })?;
+    let next = start(store, &group, "reconsider")?;
+    assert_eq!(next["id"], wide["id"]);
+    assert_eq!(next["worker"], wide["worker"]);
+    assert_eq!(parsed(field(&next, "grants"))["runtimes"]["docker"], false);
     Ok(())
 }

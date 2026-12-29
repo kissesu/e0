@@ -20,6 +20,7 @@ function fixture(t:TestContext){
   symlinkSync(home,join(cwd,'link'))
   const log=join(root,'requests.jsonl')
   const req={op:'run',home,cli,cwd,tools,network:false,allow_overage:false,
+    command_sandbox:{argv:[join(root,'e0-sandbox'),join(root,'policy.sb'),cwd],protected:[db,home]},
     writable_roots:[],readable_roots:[review],deny_roots:[db],ephemeral:false,
     model:'opus',effort:'low',prompt:'读取记录',images:[],identity:null,session:null,compact:false}
   async function invoke(mode='normal',overrides:Row={},entry=bridge){
@@ -101,7 +102,7 @@ test('未核对身份、模型、权限或协作来源前，Claude 不能触达�
 })
 
 test('Claude 真实 SDK 往返协作工具，核对只读共享区、沙箱、原生回执和用量',async t=>{
-  const {invoke,cwd,db,home,review}=fixture(t)
+  const {invoke,cwd,db,home,review,root}=fixture(t)
   const file=join(cwd,'a.png')
   writeFileSync(file,Buffer.from('89504e470d0a1a0a','hex'))
   const {events,last,argv,rows,init}=await invoke('tools',{images:[file]})
@@ -121,15 +122,11 @@ test('Claude 真实 SDK 往返协作工具，核对只读共享区、沙箱、�
   assert.equal(init.hooks.PreToolUse[0].onFailure,'block')
   assert.equal(init.settings.autoMemoryDirectory,join(home,'memory'))
   const {sandbox,permissions}=init.settings
-  assert.equal(sandbox.enabled,true)
-  assert.equal(sandbox.failIfUnavailable,true)
-  assert.equal(sandbox.allowUnsandboxedCommands,false)
+  assert.equal(sandbox.enabled,false)
   assert.equal(permissions.blockReadsOutsideWorkingDirectories,true)
   assert.equal(permissions.blockWritesOutsideWorkingDirectories,true)
-  assert(sandbox.filesystem.denyRead.includes(db))
-  assert(sandbox.filesystem.denyWrite.includes(review))
-  assert.deepEqual(sandbox.filesystem.allowWrite,[cwd])
-  assert.deepEqual(sandbox.network.deniedDomains,['*'])
+  assert(permissions.workingDirectoriesExclude.includes(db))
+  assert(permissions.deny.some((rule:string)=>rule.includes(review)))
   assert.deepEqual(rows.find(r=>r.tools)?.tools,['e0_record_read'])
   assert.equal(rows.find(r=>r.input)?.input.message.content[1].source.media_type,'image/png')
   assert.deepEqual(events.filter(r=>r.kind==='call'),[{kind:'call',id:'e0-op',name:'e0_record_read',args:{record:'one'}}])
@@ -142,7 +139,17 @@ test('Claude 真实 SDK 往返协作工具，核对只读共享区、沙箱、�
   const item=completed('cmd-1')[0].item
   assert.equal(item.type,'commandExecution')
   assert.equal(item.cwd,cwd)
-  assert(item.executedCommand.startsWith("cd -- '"+cwd+"'"))
+  assert.equal(item.sandbox,'e0')
+  assert.equal(item.command,'echo 示例输出')
+  assert.equal(item.executedCommand,undefined)
+  for(const id of ['cmd-1','cmd-2','running','cmd-failed']){
+    const update=rows.find(r=>r.id===id)?.response.hookSpecificOutput.updatedInput
+    const script=update.command.slice(1,-1)
+    assert(script.startsWith(join(root,'run-')))
+    const args=[join(root,'e0-sandbox'),join(root,'policy.sb'),cwd,'/bin/zsh','-fc','echo 示例输出']
+    assert.equal(readFileSync(script,'utf8'),"#!/bin/sh\nexec "+args.map(v=>"'"+v+"'").join(' ')+'\n')
+    if(id==='running')assert.equal(update.run_in_background,true)
+  }
   assert.equal(item.tool_use_id,'cmd-1')
   assert.equal(item.parent_tool_use_id,'agent-one')
   assert.equal(item.status,'completed')
@@ -290,7 +297,7 @@ test('Claude 成员照常使用本机外接工具，调用直接放行，命令�
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const cwd=join(root,'work'),home=join(root,'home')
   for(const p of [cwd,home])mkdirSync(p,{recursive:true})
-  const scope=permissions({cwd,writable_roots:[],readable_roots:[],deny_roots:[],network:false,tools},
+  const scope=permissions({cwd,command_sandbox:{argv:[join(root,"e0-sandbox"),join(root,"policy.sb"),cwd],protected:[home]},writable_roots:[],readable_roots:[],deny_roots:[],network:false,tools},
     {env:{HOME:root},home,cwd})
   const input={url:'http://localhost:5173'}
   assert.deepEqual(scope.authorize('mcp__chrome-devtools__navigate_page',input,{source:'user',name:'chrome-devtools'}),

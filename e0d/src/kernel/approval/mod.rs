@@ -282,11 +282,13 @@ fn control_change(db: &Connection, root: &Path, input: &Value) -> Result<Option<
     } else {
         &card["card"]["grant"]
     };
-    let after = control::check_scope(root, raw)?;
+    let after = control::grant_change(root, goal, &before, raw)?;
     if goal == "e0-self" {
         ensure!(after["roots"] == json!([]), "请在自我改进中指定工作副本");
     }
-    if !widens(&before, &after) {
+    if !widens(&before, &after)
+        && !crate::native::Runtimes::read(&after)?.expands(crate::native::Runtimes::read(&before)?)
+    {
         return Ok(None);
     }
     let mut command = json!({"action":input["action"],"id":id,"rev":input["rev"],"grant":after});
@@ -302,12 +304,20 @@ pub(crate) fn control_request(db: &Connection, root: &Path, p: &Value) -> Result
     let Some(change) = control_change(db, root, p)? else {
         return Ok(None);
     };
-    let reason = if p["action"] == "approve" {
-        "执行人类决定并扩大当前授权"
-    } else {
-        "扩大当前授权范围"
+    let old = crate::native::Runtimes::read(&change["before"])?;
+    let new = crate::native::Runtimes::read(&change["after"])?;
+    let added = crate::native::Runtimes {
+        ios_simulator: new.ios_simulator && !old.ios_simulator,
+        docker: new.docker && !old.docker,
     };
-    Ok(Some(propose(db, "grant", "human", reason, change)?))
+    let reason = if added != Default::default() {
+        format!("开启运行环境：{}", added.label())
+    } else if p["action"] == "approve" {
+        "执行人类决定并扩大当前授权".into()
+    } else {
+        "扩大当前授权范围".into()
+    };
+    Ok(Some(propose(db, "grant", "human", &reason, change)?))
 }
 
 pub(crate) fn core_config(

@@ -49,6 +49,21 @@ fn private_workspace(job: &Value) -> bool {
         || job["discussion"] == true
         || matches!(field(job, "job_kind"), "watch" | "goal_understanding")
 }
+fn bind_workspace(db: &rusqlite::Connection, claim: &mut Value, item: &Value) -> Result<()> {
+    claim["role"] = item["role"].clone();
+    claim["discussion"] = json!(item["goal_state"] == "paused");
+    if private_workspace(claim) {
+        let mut held = parsed(field(claim, "grants"));
+        held["roots"] = json!([]);
+        held["runtimes"] = json!(native::Runtimes::default());
+        claim["grants"] = held.to_string().into();
+        db.execute(
+            "UPDATE jobs SET grants=? WHERE id=?",
+            params![field(claim, "grants"), field(claim, "job_id")],
+        )?;
+    }
+    Ok(())
+}
 fn log_error(label: &str, e: &anyhow::Error) {
     eprintln!("{label}。{}", redact(&e.to_string()))
 }
@@ -306,14 +321,7 @@ impl Runtime {
                 };
                 if !steps.is_empty(){claim["confirmed"]=json!(steps);}
             }
-            claim["role"]=item["role"].clone();
-            claim["discussion"]=json!(item["goal_state"]=="paused");
-            if private_workspace(&claim) {
-                let mut held=parsed(field(&claim,"grants"));
-                held["roots"]=json!([]);
-                claim["grants"]=held.to_string().into();
-                db.execute("UPDATE jobs SET grants=? WHERE id=?",params![field(&claim,"grants"),job])?;
-            }
+            bind_workspace(db, &mut claim, &item)?;
             Ok(Some(claim))
         })?;
         let Some(j) = claimed else { return Ok(false) };
@@ -903,6 +911,7 @@ impl Runtime {
             home,
             cwd: work,
             writable_roots: writable,
+            runtimes: native::Runtimes::read(&grant)?,
             readable_roots: readable,
             deny_roots: vec![root.clone()],
             // 成员始终可以联网；超出订阅后能否继续由账号后台决定。研究区实验另行固定。

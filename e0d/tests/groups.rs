@@ -184,7 +184,10 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
     assert!(!context.contains("仅核心群可见"));
     assert!(field(&recv, "source").is_empty());
     assert_eq!(recv["snapshot"], core["snapshot"]);
-    assert_eq!(parsed(field(&recv, "grants")), json!({"roots":[shared]}));
+    assert_eq!(
+        parsed(field(&recv, "grants")),
+        json!({"roots":[shared],"runtimes":{"ios_simulator":false,"docker":false}})
+    );
     assert!(
         t.invoke(
             &recv,
@@ -883,7 +886,7 @@ fn isolated_app_server_receives_only_transferred_bytes_and_releases_real_group_r
     }
     let tmp = tempfile::Builder::new()
         .prefix("e0-group-")
-        .tempdir_in("/tmp")?;
+        .tempdir_in(option_env!("E0_REPLAY_TMP").unwrap_or("/tmp"))?;
     let home = tmp.path().canonicalize()?;
     let root = home.join("test");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

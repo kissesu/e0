@@ -2,7 +2,8 @@ import { useState } from 'react'
 import type { Decision, Grant, Intent, Goal, View } from '../api'
 import { ActionButton, Confirm, Feedback, isPast, locate, pending, roles, stamp, useSubmit, useWorkspace, when } from './common'
 import { Icon } from './icons'
-import { color, Head, List, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
+import { environments, runtimeNames } from './runtimes'
+import { color, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle, vars } from './kit'
 import { goalColor, goalStatus } from './canvas'
 import { ChangeEntry, Changes, stageName } from './activity'
 import { Body, plainLine } from './body'
@@ -11,6 +12,17 @@ import { problemName } from './improvement'
 import { GoalStory, TaskList, defaultWorkspaces, workFor } from './work'
 
 const kinds: Record<Intent, string> = { idea: '一个想法', question: '一个问题', work: '正在做的事' }
+
+function RuntimeOptions({grant,locked,update}: {grant:Grant;locked:boolean;update:(next:Grant)=>void}) {
+  return <Section title="运行环境" id="s-runtimes">
+    {environments.map(({id,name,detail})=>{
+      const on=grant.runtimes?.[id]===true
+      return <Row key={id} label={name} sub={detail} wrap
+        badge={<Toggle label={name} on={on} locked={locked}
+          change={()=>update({...grant,runtimes:{...grant.runtimes,[id]:!on}})}/>}/>
+    })}
+  </Section>
+}
 
 export function ScopeEditor({ goal: selected, proposal, close }: {
   goal?: Goal; proposal?: Decision; close: () => void
@@ -45,6 +57,7 @@ export function ScopeEditor({ goal: selected, proposal, close }: {
         {grant.roots.map(path=><div key={path} className="dir"><Icon name="folder"/><span className="p" title={path}>{path}</span>
           <button aria-label={'移除 '+path} className="ghost danger" onClick={()=>setGrant({...grant,roots:grant.roots.filter(r=>r!==path)})}>移除</button></div>)}
         {selected?.id!=='e0-self'&&<button className="btn" onClick={choose}><Icon name="plus" size={14}/>添加目录</button>}</Section>
+      {selected&&<RuntimeOptions grant={grant} locked={busy} update={setGrant}/>}
       <p className="hint">收窄立即生效，放宽需要在本机确认。</p>
     </>}
     <Feedback error={error}/>
@@ -234,14 +247,18 @@ export function GrantCard() {
       {error&&<div className="err" role="alert"><Icon name="warn" size={13}/><span>{error}</span></div>}
       {!preset&&<div className="acts"><button className="btn" disabled={locked} onClick={()=>choose()}><Icon name="plus" size={14}/>添加目录</button></div>}
     </Section>
+    {goal&&<RuntimeOptions grant={current} locked={locked} update={next=>run(()=>update(next))}/>}
     <Section title="不能写入的位置"><p className="quote" style={{fontSize:12.5}}>{preset?'原仓库、已安装的程序、':''}e0 的业务库、配置、其他成员的私有文件、记录和正在运行的构建。经父目录或符号链接绕进这些位置的目录也会被拒绝。</p></Section>
     <p className="hint">收窄立即生效，并中断超出新范围的回合。放宽要先看差异，再用指纹确认。</p>
     {proposals?.map(p=><div key={p.id}><Row icon="finger" label={plainLine(p.reason)} badge={<span className="lk">去确认</span>}
       onClick={()=>open('review',p.id)}/><Details values={{提议:p.id}}/></div>)}
     {!!history.length&&<details className="hint sources"><summary>授权来源与历史</summary>
       {current.roots.map(path=><p className="origin" key={path}>{path} · {origin(s=>s.roots.includes(path))}</p>)}
+      {goal&&environments.filter(e=>current.runtimes?.[e.id]).map(e=>
+        <p className="origin" key={e.id}>{e.name} · {origin(s=>!!s.runtimes?.[e.id])}</p>)}
       <CardList name="授权记录" rows={history} category={r=>r.grant?.roots.length?'有附加目录':'无附加目录'}
-        render={r=><div key={r.seq??r.rev}><p>a{r.rev} · {stamp(r.created_at)}<br/>{r.grant?.roots.join('、')||'无附加目录'}</p>
+        render={r=><div key={r.seq??r.rev}><p>a{r.rev} · {stamp(r.created_at)}<br/>{r.grant?.roots.join('、')||'无附加目录'}
+          {goal&&<><br/>运行环境 · {runtimeNames(r.grant)}</>}</p>
           <Details values={{来源:r.message_id,决定:view.decisions.find(d=>d.message_id===r.message_id)?.id}}/></div>}/>
     </details>}
   </>
@@ -288,8 +305,9 @@ export function GoalSettings(){
   const c=goalColor(g.id)
   const section=route.section
   const summary=[self?'预设目标':'',status,active.length+' 个群','建立于 '+stamp(g.created_at)].filter(Boolean).join(' · ')
-  const access=permit?'待确认':self?(source?'已指定源码目录':'未指定源码目录'):
+  const directories=permit?'待确认':self?(source?'已指定源码目录':'未指定源码目录'):
     g.grant.roots.length?g.grant.roots.length+' 个额外可写目录':'无额外可写目录'
+  const access=environments.some(e=>g.grant.runtimes?.[e.id])?directories+' · '+runtimeNames(g.grant):directories
   return <>
     {section?<div className="goal-section">
       <Head icon={self?'e0':'frame'} c={c} title={name} sub={summary}/>

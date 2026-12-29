@@ -159,13 +159,15 @@ function compile(git) {
   const lines = tool('cargo', ['build','--locked','--release','--bin','e0d',
     '--config','build.rustflags=' + JSON.stringify(flags),'--message-format=json-render-diagnostics'],
     {cwd:backend, env:{...process.env,E0_GIT_SHA256:git.git_hash}, stdio:['ignore','pipe','inherit']})
-  const target = lines.trim().split('\n').map(line => JSON.parse(line))
-    .find(row => row.reason === 'compiler-artifact' && row.target.name === 'e0d' && row.executable)
+  const artifacts = lines.trim().split('\n').map(line => JSON.parse(line))
+  const build = artifacts.find(row=>row.reason==='build-script-executed'&&row.package_id.includes('e0d#'))
+  if(!build)throw new Error('没有得到命令沙箱启动器')
+  const target = artifacts.find(row => row.reason === 'compiler-artifact' && row.target.name === 'e0d' && row.executable)
   if (!target) throw new Error('没有得到 e0d 正式构建')
-  return target.executable
+  return {executable:target.executable,launcher:join(build.out_dir,"e0-sandbox")}
 }
 
-function assemble(executable, revision, git) {
+function assemble({executable,launcher}, revision, git) {
   tool('/usr/bin/ditto', ['--norsrc','--noextattr','--noqtn',join(electron, 'Electron.app'), bundle])
   rebrand(contents, 'Electron', name, appId)
   for (const file of ['electron.icns','default_app.asar']) rmSync(join(resources, file))
@@ -183,6 +185,10 @@ function assemble(executable, revision, git) {
   tool(process.execPath,[join(project,'scripts/bridge.mjs'),join(resources,'runtime')],{cwd:project,stdio:'inherit'})
   if(!lstatSync(join(resources,'runtime','claude.mjs')).isFile())throw new Error('缺少 Claude 桥接程序')
   cpSync(join(project,'runtime/research'),join(resources,'runtime/research'),{recursive:true})
+  const sandbox=join(resources,'runtime/e0-sandbox')
+  copyFileSync(launcher,sandbox)
+  sign(sandbox)
+  tool('/usr/bin/codesign',['--verify','--strict',sandbox])
   renameSync(join(stage,'git'),join(resources,'runtime/git'))
   const presence = buildPresence(project, join(resources,'runtime'), join(resources,'e0.icns'))
   sign(presence)
