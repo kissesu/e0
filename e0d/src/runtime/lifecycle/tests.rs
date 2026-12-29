@@ -697,7 +697,7 @@ fn disabled_assignee_and_checker_do_not_strand_the_group() -> Result<()> {
     };
     delegate()?;
     let current = start(store, &group, "delegate")?;
-    lab.call(&current, "e0_plan_submit", json!({"text":"复核原件"}))?;
+    lab.call(&current, "e0_check_request", json!({"text":"复核原件"}))?;
     store.write(|db| finish(db, &current))?;
     delegate()?;
     let change = |state: &str| {
@@ -788,13 +788,13 @@ fn unknown_turn_keeps_its_receipt_and_releases_the_unclaimed_tail() -> Result<()
     )?;
     let turn = start(store, &group, "group_message")?;
     let task = field(&turn, "id");
-    lab.call(&turn, "e0_plan_submit", json!({"text":"核对结果"}))?;
+    lab.call(&turn, "e0_check_request", json!({"text":"核对结果"}))?;
     let t = store.write(|db| {
         queue::unknown(db, field(&turn, "job_id"), "效果未知，待核对")?;
         assert_eq!(
             one(
                 db,
-                "SELECT state FROM jobs WHERE task_id=? AND kind='review'",
+                "SELECT state FROM jobs WHERE task_id=? AND kind='check'",
                 [task]
             )?["state"],
             "stopped"
@@ -848,7 +848,7 @@ fn unknown_turn_keeps_its_receipt_and_releases_the_unclaimed_tail() -> Result<()
         assert_eq!(
             one(
                 db,
-                "SELECT state FROM jobs WHERE task_id=? AND kind='review'",
+                "SELECT state FROM jobs WHERE task_id=? AND kind='check'",
                 [task]
             )?["state"],
             "stopped"

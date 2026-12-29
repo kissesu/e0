@@ -233,7 +233,7 @@ export function MemberCard() {
       <Feedback error={error}/>
     </Section>
     {target&&<Section title="跟进对象"><Row targetColor={memberColor(target.role,target.id)} c={memberColor(target.role,target.id)} icon={roleIcon[target.role]} label={roles[target.role]+' '+target.id}
-      sub="计划和完成声明会自动送到这里" onClick={()=>go('member',undefined,target.id)}/></Section>}
+      sub="该成员可以按需请求复核计划和完成声明" onClick={()=>go('member',undefined,target.id)}/></Section>}
     <Section title="运行">
       <div className="kv"><span>登记成员</span><b>{id}</b><span>实际运行</span>
         <span>{last?[clientName(last.provider),last.model,last.effort?effortLabel(last.effort):'思考深度未上报'].join(' · '):'还没有运行记录'}</span>

@@ -1640,9 +1640,6 @@ fn releasing_a_delegate_keeps_unrelated_files_and_checks_the_released_source() -
     for job in [&restricted, &independent] {
         outputs.push(lab.submit(&contributor, job)?);
         lab.finish(job)?;
-        let review=lab.store.read(|db|one(db,"SELECT id FROM jobs WHERE kind='review' AND task_id=(SELECT task_id FROM jobs WHERE id=?)",[job]))?;
-        lab.start(field(&review, "id"))?;
-        lab.finish(field(&review, "id"))?;
     }
     lab.call(
         &parent,

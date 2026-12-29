@@ -48,11 +48,11 @@ pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Res
         Ok(text.replacen(&section, hint, 1))
     };
     // 共同规范随每次派发下达，续接旧快照也适用，不改写用户的群或成员配置。
-    let group = format!(
-        "{}\n\n{}",
-        instructions("", "")?,
-        crate::control::SYSTEM_DIALOG_RULE
-    );
+    let mut group = instructions("", "")?;
+    if !matches!(a.kind.as_str(), "improve_fix" | "health") {
+        group.push_str("\n改动大、涉及数据、权限或不可撤回的操作时请检查者或验证者复核，小而容易撤回的改动可以直接交付。");
+    }
+    let group = format!("{group}\n\n{}", crate::control::SYSTEM_DIALOG_RULE);
     let member = instructions(&a.member, &a.role)?;
     if a.kind == "improve_fix" {
         return Ok(format!(
@@ -129,9 +129,6 @@ fn request(
 ) -> Result<Value> {
     let prompt = match kind {
         "check" => "检查交来的草案，将具体疑点与依据反馈给请求者。",
-        "review" => {
-            "检查计划或完成声明，说明疑点、依据和缺口。发现影响结论的反例时用协作工具提出纠正。"
-        }
         "verify" => {
             "在自己的草稿区独立复核同一候选，依据原始要求重跑，提交复测方法、预期、实测、范围与缺口。"
         }
@@ -159,7 +156,7 @@ fn checker(db: &Connection, a: &Actor) -> Result<String> {
         params![a.group, a.member],
         |r| r.get(0),
     )
-    .context("对应检查者暂不可用")
+    .context("当前没有可接手的配对检查者")
 }
 
 fn requested_by(db: &Connection, a: &Actor) -> Result<(String, String, String)> {
@@ -279,9 +276,8 @@ pub(super) fn submit(
                 } else {
                     "result.submitted"
                 },
-                data.clone(),
+                data,
             )?;
-            data["conclusion"] = json!(entry);
             let mut response = json!({"id":entry,"artifact":artifact});
             if let Some(mut proposal) = repair {
                 proposal["artifact"] = json!(artifact);
@@ -309,22 +305,6 @@ pub(super) fn submit(
                     }
                 }
             }
-            if let Ok(recipient) = checker(db, a) {
-                let review = request(
-                    db,
-                    a,
-                    "review",
-                    &recipient,
-                    &data.to_string(),
-                    &artifact,
-                    &[],
-                )?;
-                response["review"] = review;
-            } else {
-                // 检查者暂停时保留未提交检查的事实，不能阻止工作或伪造检查结果。
-                a.record(db, "review.unavailable", json!({"cause":entry}))?;
-                response["review"] = json!({"status":"检查者暂不可用"});
-            }
             Ok(response)
         }
         "e0_check_request" => {
@@ -335,7 +315,7 @@ pub(super) fn submit(
         "e0_verify_request" => verify(db, root, a, member, text, artifact),
         "e0_correction" => {
             let mut correction = repair::declare(db, a, args)?;
-            if matches!(a.kind.as_str(), "check" | "review" | "verify") {
+            if matches!(a.kind.as_str(), "check" | "verify") {
                 let (recipient, artifact, _) = requested_by(db, a)?;
                 let note = Note {
                     kind: "correction",
@@ -372,7 +352,7 @@ fn awaiting_member(db: &Connection, job: &str) -> Result<bool> {
 }
 
 fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
-    if matches!(a.kind.as_str(), "review" | "check" | "verify") {
+    if matches!(a.kind.as_str(), "check" | "verify") {
         let (sender, artifact, original) = requested_by(db, a)?;
         let mut feedback = text.to_owned();
         if a.kind == "verify" {
@@ -392,20 +372,7 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
             params![a.group, sender],
             |r| r.get(0),
         )?;
-        let note = if a.kind != "review" || correction {
-            request(db, a, "feedback", &recipient, text, &artifact, &[])?
-        } else {
-            let key = Note {
-                kind: "feedback",
-                recipient: &recipient,
-                text,
-                target: "",
-                artifact: &artifact,
-                materials: &[],
-            }
-            .send(db, a)?;
-            json!({"id":key})
-        };
+        let note = request(db, a, "feedback", &recipient, text, &artifact, &[])?;
         a.record(db,"review.returned",json!({"id":note["id"],"request":original,"recipient":recipient,"requested_by":sender,"artifact":artifact,"correction":correction}))?;
         return Ok(false);
     }

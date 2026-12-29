@@ -113,6 +113,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       if(text==='已发出后断开')process.exit(3)
       if(text==='协作委派')return emit('call',{id:'h1',name:'e0_task_delegate',args:{member:'re-1',text:'核实原始答复'}})
       if(text==='停用研究者')return emit('call',{id:'disable',name:'e0_member_state',args:{member:'re-1',status:'disabled',reason:'工作已完成'}})
+      if(text==='主动检查')return emit('call',{id:'check',name:'e0_check_request',args:{text:'核对写入结果'}})
       if(text==='真实落盘'){
         fs.writeFileSync(join(req.cwd,'result.txt'),'核对通过')
         emit('receipt',{session,turn,stage:'completed',action:'command',item:{type:'commandExecution',command:'写入并回读 result.txt',cwd:req.cwd,exitCode:0,aggregatedOutput:fs.readFileSync(join(req.cwd,'result.txt'),'utf8')}})

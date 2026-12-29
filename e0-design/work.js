@@ -174,7 +174,7 @@ const OVERVIEW=()=>[['p1','co-1',3,decided?0:1,'今天 16:10'],['p2','co-1',1,0,
 function memberCard(id){const m=MEM[id],cfg=GROUPCFG.core,ss=SESS[id]||[],c=memOn(m)?'#2b64fa':m.st==='待证据'?'#c97a12':'#8a9bb5'
  return head(m.ic,c,memOn(m),`${m.role} <span class="idf">${m.id}</span>`,`<button class="lk" data-go="core">核心群</button> · ${m.st}${m.doing?'：'+m.doing:''}`)+
  sec('角色',`<p class="quote">${fmt(ROLE[id])}</p><div class="tags"><span class="chip">能力 ${2+id.length%3}</span><span class="chip">职责 ${1+id.length%2}</span><span class="chip">规范 ${3}</span><button class="chip acc" data-cfg="${CFG[id]?id:'ch-1'}">编辑 AGENT.md</button></div>`)+
- (m.follows?sec('跟进对象',`<button class="row" data-go="m:${m.follows}">${tile(MEM[m.follows].ic,'#2b64fa',0,'sm')}${grow(MEM[m.follows].role+' '+m.follows,'计划和完成声明会自动送到这里')}</button>`):'')+
+ (m.follows?sec('跟进对象',`<button class="row" data-go="m:${m.follows}">${tile(MEM[m.follows].ic,'#2b64fa',0,'sm')}${grow(MEM[m.follows].role+' '+m.follows,'该成员可以按需请求复核计划和完成声明')}</button>`):'')+
  sec('运行',`<div class="kv"><span>登记成员</span><b>${m.id}</b><span>实际运行</span><span style="color:var(--ink)">${cfg.host} · ${cfg.model} · ${cfg.effL}（沿用核心群）</span><span>临时子代理</span><span style="color:var(--ink)">${id==='en-1'?'2 个 · 模型内部派生，不进团队名册':'无'}</span></div>
   <div class="uh" style="margin-top:10px">会话 · 每个目标一个，总对话另用一个</div>${ss.map(([g,t,p])=>`<div class="row"><span class="grow"><b>${g}</b><small class="mono">${t}</small></span><span class="pct" style="color:${p>=85?'#9c5d08':'var(--ink2)'}">上下文 ${p}%</span></div>`).join('')||'<small>还没有会话</small>'}
   <p class="hint">上下文达到 90% 时，在下次续接前压缩；原话和决定仍可按消息号取回。</p>`)+

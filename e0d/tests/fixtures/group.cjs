@@ -62,8 +62,6 @@ module.exports = {
       assert.equal(fs.readFileSync(output.path,'utf8'),'{print $1}')
       call('e0_group_release',{group,reason:'工具已交回',tools:[output.id]},
         ()=>complete('已核对接收的工具文件'))
-    } else if (input.startsWith('检查计划或完成声明')) {
-      complete('已核对声明')
     } else complete(null,'failed',{message:'意外的工作类型 '+input})
     return true
   },

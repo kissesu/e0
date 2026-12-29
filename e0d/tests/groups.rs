@@ -375,10 +375,7 @@ fn delegation_waits_for_a_real_claim_and_returns_each_artifact_once_after_restar
         json!({"text":"核对实测结果","evidence":"本地文件","path":"复验.txt"}),
     )?;
     assert!(!t.finish(&job, "已提交结果")?);
-    t.settle()?;
-    assert_eq!(t.task(&core)?["state"], "waiting");
-    let reviewer = t.start(field(&job, "id"), "review")?;
-    assert!(!t.finish(&reviewer, "已核对")?);
+    assert_eq!(t.task(&job)?["state"], "done");
     let reloaded = Store::create(&t.store.root)?;
     reloaded.write(|db| ensemble::init(db, &reloaded.root))?;
     reloaded.write(ensemble::settle)?;
@@ -558,8 +555,6 @@ fn cascade_closes_children_first_retains_stable_artifacts_and_reassigns_persiste
     )?;
     let artifact = field(&submitted, "artifact");
     assert!(!t.finish(&parent, "已交付")?);
-    let reviewer = t.start(field(&parent, "id"), "review")?;
-    assert!(!t.finish(&reviewer, "已核对")?);
     assert!(
         t.invoke(
             &core,

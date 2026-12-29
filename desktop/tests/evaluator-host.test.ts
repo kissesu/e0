@@ -14,7 +14,7 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
   const root=join(temp,'state'),workspace=join(root,'work/core')
   const host=join(temp,'e0d'),fixtures=resolve('../e0d/tests/fixtures')
   const script=join(temp,'turn.cjs'),reader=join(temp,'reader.mjs')
-  const release=join(temp,'检查继续')
+  const release=join(temp,'协调者继续')
   const clientBinary=resolve('../e0d/target/debug/e0d')
   t.after(()=>rmSync(temp,{recursive:true,force:true}))
   copyFileSync(clientBinary,host)
@@ -32,8 +32,11 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     'exports.turn=({p,event,item,complete,send,session,turn})=>{',
     // 替身在续用时会先补送累计 999 的上一回合，本次仍只消费 7。
     "event('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:7},total:{totalTokens:1006},modelContextWindow:4000}})",
-    "if(!p.input[0].text.endsWith("+JSON.stringify(prompt)+")){",
-    "const wait=setInterval(()=>{if(fs.existsSync("+JSON.stringify(release)+")){clearInterval(wait);complete('已检查')}},30);return true}",
+    // 工程师已直接答复时，协调者仍在执行，读取器要等整项工作结束。
+    "if(p.input[0].text.endsWith("+JSON.stringify(prompt)+")){",
+    "next=()=>{const wait=setInterval(()=>{if(fs.existsSync("+JSON.stringify(release)+")){clearInterval(wait);complete('已交接')}},30)}",
+    "send({method:'item/tool/call',id:1,params:{threadId:session,turnId:turn,callId:'delegate',tool:'e0_task_delegate',",
+    "arguments:{member:'en-1',text:'核对并交付结果'}}});return true}",
     "const submit=n=>{const pathName='answer.json';const file=path.join(p.cwd,pathName)",
     "fs.writeFileSync(file,JSON.stringify({first:n,second:null}))",
     "item('fileChange',{changes:[{path:file,kind:{type:'add'}}],status:'completed'})",
@@ -95,7 +98,7 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     assert.equal(report.outcome_verified,true,JSON.stringify(report))
     assert.deepEqual(report.ability_successes,{})
     assert.equal(report.contribution,'independent')
-    assert(report.attempts>=2)
+    assert.equal(report.attempts,2)
     assert.equal(report.tokens,report.attempts*7)
     assert.equal(report.false_declarations,1)
     assert.deepEqual(report.errors,['断链'])

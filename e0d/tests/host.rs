@@ -333,7 +333,7 @@ fn handoffs_compaction_restart_release() -> Result<()> {
             "SELECT count(*) n FROM jobs WHERE member_id='ch-1' AND task_id=?",
             [file]
         )?["n"],
-        1
+        0
     );
     let v = host.done("复核")?;
     assert_eq!(
@@ -616,6 +616,13 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     assert_eq!(trace["member_id"], "co-1");
     assert_eq!(trace["action_id"], "command");
     assert_eq!(parsed(field(&trace, "data"))["item"]["exitCode"], 0);
+    assert!(
+        !host
+            .claude_requests()?
+            .iter()
+            .any(|f| field(f, "home").ends_with("ch-1"))
+    );
+    host.done("主动检查")?;
     let frames = host.claude_requests()?;
     let reviewer = frames
         .iter()

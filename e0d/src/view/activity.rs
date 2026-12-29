@@ -156,7 +156,7 @@ pub(crate) fn live(db: &Connection, observer: bool, goal: Option<&str>) -> Resul
                     "member.handoff" if !field(&body, "recipient").is_empty() => {
                         let recipient = member(field(&body, "recipient"));
                         match field(&body, "kind") {
-                            "check" | "review" => format!("刚把候选交给 {recipient} 检查"),
+                            "check" => format!("刚把候选交给 {recipient} 检查"),
                             "delegate" => format!("刚把任务交给 {recipient}"),
                             "result" => format!("刚把结果交给 {recipient}"),
                             _ => format!("刚向 {recipient} 同步进展"),
@@ -166,7 +166,7 @@ pub(crate) fn live(db: &Connection, observer: bool, goal: Option<&str>) -> Resul
                     "plan.submitted" => "刚提交计划".into(),
                     "result.submitted" => "刚提交工作结果".into(),
                     "verification.submitted" => "刚交回复核结果".into(),
-                    _ if matches!(field(&row, "kind"), "review" | "check" | "verify") => {
+                    _ if matches!(field(&row, "kind"), "check" | "verify") => {
                         "正在复核候选".into()
                     }
                     _ if !progress.is_empty() => phrase(progress),

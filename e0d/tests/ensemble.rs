@@ -337,7 +337,7 @@ fn new_member_uses_creation_revision_and_never_inherits_a_session() -> Result<()
 }
 
 #[test]
-fn only_the_paired_checker_gets_submissions_and_explicit_review_returns_to_sender() -> Result<()> {
+fn only_explicit_checks_reach_the_paired_checker_and_return_to_sender() -> Result<()> {
     let lab = Lab::new()?;
     for (member, checker) in [("co-1", "ch-1"), ("re-1", "ch-2"), ("en-1", "ch-3")] {
         let (task, co) = lab.task("核对计划")?;
@@ -360,27 +360,36 @@ fn only_the_paired_checker_gets_submissions_and_explicit_review_returns_to_sende
             "e0_plan_submit",
             json!({"text":"先重现实验"}),
         )?;
-        assert_eq!(plan["review"]["recipient"], checker);
-        let review = field(&plan["review"], "job_id");
-        assert!(lab.start(review)?.contains("先重现实验"));
-        assert!(
-            lab.invoke(
-                review,
-                "wrong",
-                "e0_result_submit",
-                json!({"text":"伪造结论","evidence":"无"})
-            )
-            .is_err()
-        );
-        assert!(!lab.finish(review, "计划未发现矛盾")?);
+        let checks = || {
+            lab.store.read(|db| {
+                Ok(db.query_row(
+                    "SELECT count(*) FROM jobs j JOIN members m ON m.id=j.member_id
+                     WHERE j.task_id=? AND m.role='ch'",
+                    [&task],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+        };
+        assert!(plan.get("review").is_none());
+        assert_eq!(checks()?, 0);
         let explicit = lab.invoke(
             &sender,
             "draft",
             "e0_check_request",
             json!({"text":"草案交接"}),
         )?;
+        assert_eq!(explicit["recipient"], checker);
         let check = field(&explicit, "job_id");
-        lab.start(check)?;
+        assert!(lab.start(check)?.contains("草案交接"));
+        assert!(
+            lab.invoke(
+                check,
+                "wrong",
+                "e0_result_submit",
+                json!({"text":"伪造结论","evidence":"无"})
+            )
+            .is_err()
+        );
         assert!(!lab.finish(&sender, "请先检查")?);
         assert!(!lab.finish(check, "补充反向用例")?);
         let feedback = lab.store.read(|db| {
@@ -393,14 +402,17 @@ fn only_the_paired_checker_gets_submissions_and_explicit_review_returns_to_sende
         assert_eq!(feedback["member_id"], member);
         let next = field(&feedback, "id");
         let context = lab.start(next)?;
-        assert!(context.contains("补充反向用例") && context.contains("计划未发现矛盾"));
+        assert!(context.contains("补充反向用例"));
+        assert!(context.contains("改动大、涉及数据、权限或不可撤回的操作时请检查者或验证者复核，小而容易撤回的改动可以直接交付。"));
         let declared = lab.invoke(
             next,
             "complete",
             "e0_result_submit",
             json!({"text":"已执行","evidence":"命令已退出"}),
         )?;
-        assert_eq!(declared["review"]["recipient"], checker);
+        assert!(declared.get("review").is_none());
+        assert_eq!(checks()?, 1);
+        assert!(lab.finish(next, "已执行")?);
     }
     Ok(())
 }
@@ -409,8 +421,9 @@ fn only_the_paired_checker_gets_submissions_and_explicit_review_returns_to_sende
 fn correction_and_stop_cannot_publish_a_late_answer() -> Result<()> {
     let lab = Lab::new()?;
     let (task, co) = lab.task("确认旧判断")?;
-    let plan = lab.invoke(&co, "plan", "e0_plan_submit", json!({"text":"认为已完成"}))?;
-    let review = field(&plan["review"], "job_id");
+    lab.invoke(&co, "plan", "e0_plan_submit", json!({"text":"认为已完成"}))?;
+    let request = lab.invoke(&co, "check", "e0_check_request", json!({"text":"核对计划"}))?;
+    let review = field(&request, "job_id");
     lab.start(review)?;
     lab.invoke(
         review,
@@ -762,7 +775,7 @@ fn verification_binds_the_replay_to_the_immutable_candidate_and_current_tree() -
         )?;
         let artifact = field(&submitted, "artifact");
         assert!(!artifact.is_empty());
-        assert_eq!(submitted["review"]["recipient"], "ch-1");
+        assert!(submitted.get("review").is_none());
         let verify = lab.invoke(
             &co,
             "ask",
@@ -908,13 +921,19 @@ fn role_and_revision_are_checked_again_when_a_pending_call_arrives() -> Result<(
         )?;
         let job = field(&delegated, "job_id");
         lab.start(job)?;
-        let submission = lab.invoke(
+        lab.invoke(
             job,
             "submit",
             "e0_plan_submit",
             json!({"text":"核对复验条件"}),
         )?;
-        let check = field(&submission["review"], "job_id");
+        let request = lab.invoke(
+            job,
+            "check",
+            "e0_check_request",
+            json!({"text":"核对复验条件"}),
+        )?;
+        let check = field(&request, "job_id");
         lab.start(check)?;
         if revoke == "grant" {
             grant(2, json!([]))?;
@@ -973,12 +992,12 @@ fn role_and_revision_are_checked_again_when_a_pending_call_arrives() -> Result<(
                 0
             );
             assert_eq!(
-                one(
+                query(
                     db,
-                    "SELECT count(*) n FROM member_calls WHERE job_id IN (?,?)",
+                    "SELECT call_id FROM member_calls WHERE job_id IN (?,?) ORDER BY call_id",
                     [job, check]
-                )?["n"],
-                1
+                )?,
+                [json!({"call_id":"check"}), json!({"call_id":"submit"})]
             );
             Ok(())
         })?;
@@ -1054,7 +1073,13 @@ fn capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_
     let lab = Lab::new()?;
     let member = "co-1";
     let before = lab.config(member)?;
-    let old = "# 原名称\n\n## 角色\n人类指定角色\n\n## 能力\n\n- 提交完成声明和可核对依据，自动送交检查。文件成果同时提供相对路径与名称。\n- 人类另行指定的能力说明\n\n## 职责\n人类指定职责\n\n## 规范\n人类指定规范\n";
+    let old = concat!(
+        "# 原名称\n\n## 角色\n人类指定角色\n\n## 能力\n\n",
+        "- 提交完成声明和可核对依据，自动送交检查。文件成果同时提供相对路径与名称。\n",
+        "- 提交行动计划或修订及其依据，自动送给对应检查者。\n",
+        "- 提交完成声明与依据，文件成果提供相对路径和名称。修复时用 repair 指明纠正号、根因、原失败条件和应保持的反向用例，自动交给检查者和独立验证者。\n",
+        "- 人类另行指定的能力说明\n\n## 职责\n人类指定职责\n\n## 规范\n人类指定规范\n",
+    );
     let legacy = lab.save(member, field(&before, "rev"), old)?;
     let draft = lab.save(member, field(&before, "rev"), &format!("{old}另一扇窗口\n"))?;
     let (_, running) = lab.task("既有工作")?;
@@ -1068,7 +1093,9 @@ fn capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_
     assert!(text.ends_with(old.split_once("## 职责").unwrap().1));
     assert!(text.contains("人类另行指定的能力说明"));
     assert!(text.contains("修复时用 repair"));
+    assert!(text.contains("e0_check_request 或 e0_verify_request"));
     assert!(!text.contains("文件成果同时提供相对路径"));
+    assert!(!text.contains("自动送给") && !text.contains("自动交给检查者"));
     assert!(lab.start(&running)?.contains(old));
     lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
     assert_eq!(lab.config(member)?["rev"], current["rev"]);

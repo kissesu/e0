@@ -152,13 +152,13 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"title":text,"reason":text,"member":text,"dependencies":strings}));
         op(Producers,false,"e0_task_reopen","用反例或纠正重开本群同目标中已结束的任务。",&["task","reason"],
             json!({"task":text,"reason":text}));
-        op(Producers,false,"e0_plan_submit","提交行动计划或修订及其依据，自动送给对应检查者。",&["text"],
+        op(Producers,false,"e0_plan_submit","提交行动计划或修订及其依据。可按需用 e0_check_request 请对应检查者复核。",&["text"],
             json!({"text":text,"reason":text}));
         let repair = fields(&["correction","cause_type","diagnosis","failure_case","regression_case"],json!({
             "correction":text,"cause_type":{"type":"string","enum":["understanding","plan","implementation","environment","evaluation"]},
             "diagnosis":text,"failure_case":text,"regression_case":text
         }));
-        op(Producers,false,"e0_result_submit","提交完成声明与依据，文件成果提供相对路径和名称。修复时用 repair 指明纠正号、根因、原失败条件和应保持的反向用例，自动交给检查者和独立验证者。",&["text","evidence"],
+        op(Producers,false,"e0_result_submit","提交完成声明与依据，文件成果提供相对路径和名称。可按需用 e0_check_request 或 e0_verify_request 请求复核。修复时用 repair 指明纠正号、根因、原失败条件和应保持的反向用例，由独立验证者自动复测。",&["text","evidence"],
             json!({"text":text,"evidence":text,"path":text,"name":text,"unresolved":text,"repair":repair}));
         op(Producers,false,"e0_check_request","将中途判断或草案送给本人的检查者，收到反馈后继续。",&["text"],json!({"text":text}));
         op(Producers,false,"e0_verify_request","请求独立复核具体候选及预期，收到复核反馈后继续。",&["text"],

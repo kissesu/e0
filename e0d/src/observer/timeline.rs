@@ -183,7 +183,7 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "member.handoff" => (
             match field(data, "kind") {
                 "delegate" => "委派任务",
-                "review" => "送交检查",
+                "check" => "送交检查",
                 "feedback" => "交回反馈",
                 "verify" => "请求复核",
                 "correction" => "交回反例",
@@ -243,7 +243,7 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "repair.submitted" => ("提交修复", host, ""),
         "correction.propagated" => ("通知受影响的工作", host, ""),
         "correction.verified" => ("通过修复复测", action, "确认成功"),
-        "verification.unavailable" | "review.unavailable" => ("缺少独立核对", host, "证据不足"),
+        "verification.unavailable" => ("缺少独立核对", host, "证据不足"),
         "record.read" => ("读取记录", host, ""),
         "timer.due" => ("提醒到期", host, ""),
         "watch.changed" => ("关注对象有变化", host, ""),

@@ -915,7 +915,7 @@ fn quota_siblings(blocked: &str, other: &str) -> Result<()> {
     fs::write(s.home.join("模拟额度耗尽"), "")?;
     let state = |member: &str| {
         one(&db,"SELECT a.state,j.retry_at,j.state job_state FROM attempts a JOIN jobs j ON j.id=a.job_id
-        WHERE a.task_id=? AND a.member_id=?",params![task,member])
+        WHERE a.task_id=? AND a.member_id=? AND j.kind<>'feedback'",params![task,member])
     };
     until("额度不足的成员独立进入等待", || {
         Ok(state(blocked)?["state"] == "waiting")
@@ -942,7 +942,7 @@ fn quota_siblings(blocked: &str, other: &str) -> Result<()> {
     if other == "co-1" {
         assert_eq!(
             count(
-                "SELECT count(*) FROM messages WHERE task_id=? AND kind='answer' AND text='独立核对完毕'"
+                "SELECT count(*) FROM jobs WHERE task_id=? AND kind='human' AND state='done' AND result='独立核对完毕'"
             )?,
             1
         );
@@ -961,7 +961,13 @@ fn quota_siblings(blocked: &str, other: &str) -> Result<()> {
         1
     );
     assert_eq!(s.calls("turn/interrupt")?.len(), 0);
-    assert_eq!(s.calls("turn/start")?.len(), 2);
+    // 主动请求检查时，检查者的回执还会单独派给产出者。原来的两份工作都不能重派。
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.task_id=? AND j.kind<>'feedback'"
+        )?,
+        2
+    );
     assert_eq!(
         s.wait(&task, "waiting")?["resume_at"],
         state(blocked)?["retry_at"]

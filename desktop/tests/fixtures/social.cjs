@@ -37,7 +37,6 @@ function run({ p, send, session, turn, complete, tools }) {
     complete(input === '请说明本次引用' ? '已收到讨论引用' : '已核对回复编号')
     return
   }
-  if (input.startsWith('检查计划或完成声明')) return complete('已核对声明')
   const raw = prompt.split('\n本目标的群间资料，').at(-1).split('\n')[1]
   assert.ok(raw?.startsWith('['), '意外输入 ' + input)
   const [message] = JSON.parse(raw)

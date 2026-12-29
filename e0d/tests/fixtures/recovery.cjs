@@ -105,12 +105,12 @@ module.exports = {
     } else if (text === '开始目标') {
       call('e0_goal_create', {name:'核验工作',goal:'对照材料'}, () => complete('目标已建立'))
     } else if (text === '检查者先失败') {
-      call('e0_plan_submit', {text}, () => waitForPeer(false))
+      call('e0_check_request', {text}, () => waitForPeer(false))
     } else if (prompt.includes('检查者先失败')) {
       mark()
       after('确认检查失败', () => complete(null, 'failed', {message:'检查工作未通过'}))
     } else if (text === '检查者额度等待' || text === '产出者额度等待') {
-      call('e0_plan_submit', {text}, () => waitForPeer(text === '产出者额度等待'))
+      call('e0_check_request', {text}, () => waitForPeer(text === '产出者额度等待'))
     } else if (prompt.includes('额度等待')) {
       waitForPeer(prompt.includes('检查者额度等待'))
     } else if (text === '派发并行核对') {

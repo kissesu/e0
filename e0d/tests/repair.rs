@@ -182,7 +182,6 @@ fn reopen_real_candidate_preserve_error_and_propagate_only_to_users_of_old_resul
         json!({"title":"独立调查","reason":"不同材料"}),
     )?;
     assert!(lab.finish(&owner, "判断已通过")?);
-    lab.finish(&lab.start(task, "review")?, "原检查未发现问题")?;
     let dependent = lab.start(field(&first, "id"), "autonomous")?;
     fs::write(lab.work.join("汇总.txt"), "新增为零")?;
     let report_artifact = lab.call(
@@ -191,7 +190,6 @@ fn reopen_real_candidate_preserve_error_and_propagate_only_to_users_of_old_resul
         json!({"path":"汇总.txt","text":"汇总","evidence":"使用上游结果"}),
     )?;
     lab.finish(&dependent, "汇总已交付")?;
-    lab.finish(&lab.start(field(&first, "id"), "review")?, "已检查汇总")?;
     for t in [&second, &unrelated] {
         lab.finish(&lab.start(field(t, "id"), "autonomous")?, "已交付")?;
     }
@@ -232,7 +230,7 @@ fn reopen_real_candidate_preserve_error_and_propagate_only_to_users_of_old_resul
     let (proof, _) = lab.run(&repair)?;
     let fixed = lab.submit(&repair, correction_id)?;
     assert_eq!(fixed["verify"]["recipient"], "ve-1");
-    assert_eq!(fixed["review"]["recipient"], "ch-1");
+    assert!(fixed.get("review").is_none());
     assert!(!lab.finish(&repair, "等待复测")?);
     let repair_data = lab.event(field(&fixed, "repair"))?;
     assert_eq!(repair_data["data"]["correction"], correction_id);
@@ -272,7 +270,6 @@ fn reopen_real_candidate_preserve_error_and_propagate_only_to_users_of_old_resul
     );
     assert_eq!(lab.event(field(&original, "id"))?, old_entry);
     lab.finish(&ve, "两种条件均已核对")?;
-    lab.finish(&lab.start(task, "review")?, "完成检查")?;
     let owner = lab.start(task, "feedback")?;
     assert!(field(&owner, "context").contains(&receipt));
     assert!(lab.finish(&owner, "已按原要求修复并复测")?);
@@ -427,7 +424,6 @@ fn preserve_human_categories_and_the_original_source_without_relabeling_new_work
     let original = lab.submit(&job, "")?;
     let task = field(&job, "id");
     lab.finish(&job, "已交付")?;
-    lab.finish(&lab.start(task, "review")?, "检查结束")?;
     for category in ["clarification", "new_requirement"] {
         let linked = lab.send(json!({"task_id":task,"text":"人类的补充","intent":category}))?;
         let mut args = json!({"task":task,"text":"人类新增的范围","evidence":"原委托没有这一项","category":"team_error"});
@@ -483,7 +479,12 @@ fn stale_review_cannot_retarget_another_artifact_and_unknown_jobs_are_not_replay
     let first = lab.send(json!({"text":"检查首版"}))?;
     let task = field(&first, "id");
     let submission = lab.submit(&first, "")?;
-    let review = lab.start(task, "review")?;
+    lab.call(
+        &first,
+        "e0_verify_request",
+        json!({"artifact":submission["artifact"],"text":"核对首版"}),
+    )?;
+    let review = lab.start(task, "verify")?;
     let another = lab.submit(&first, "")?;
     assert!(
         lab.call(

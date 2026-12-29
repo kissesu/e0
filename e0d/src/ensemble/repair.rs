@@ -71,17 +71,18 @@ fn conclusion(
     args: &Value,
     category: &str,
 ) -> Result<Value> {
-    // 交接时固定结论号，避免后发的检查把另一份同任务结论误标为错误。
-    let request = if matches!(a.kind.as_str(), "verify" | "review" | "check") {
+    let request = if matches!(a.kind.as_str(), "verify" | "check") {
         ensure!(task == a.task, "只能纠正当前送检任务");
-        one(db,"SELECT id,artifact,CASE WHEN json_valid(text) THEN json_extract(text,'$.conclusion') END conclusion
-                FROM handoffs WHERE target_job=? AND recipient=? AND task_id=?", params![a.job,a.member,task])?
+        one(
+            db,
+            "SELECT id,artifact
+                FROM handoffs WHERE target_job=? AND recipient=? AND task_id=?",
+            params![a.job, a.member, task],
+        )?
     } else {
         Value::Null
     };
-    let original = args["corrects"]
-        .as_str()
-        .unwrap_or_else(|| field(&request, "conclusion"));
+    let original = field(args, "corrects");
     let artifact = args["artifact"]
         .as_str()
         .unwrap_or_else(|| field(&request, "artifact"));
