@@ -1795,7 +1795,9 @@ fn egress_pauses_both_clients_without_retry_and_recovers_in_place() -> Result<()
     wait("香港暂停", &|| warning().contains("在 HK"))?;
     assert_eq!(claim()?["claimed"], false);
     for p in ["codex", "claude"] {
-        host.rpc("models.list", json!({"provider":p,"force":true}))?;
+        let catalogue = host.rpc("models.list", json!({"provider":p,"force":true}))?;
+        assert_eq!(catalogue["paused"], true);
+        assert_ne!(catalogue["checking"], true);
     }
     trace("", "")?;
     wait("回显无效", &|| warning().contains("无法核对"))?;

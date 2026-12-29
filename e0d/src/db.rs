@@ -12,7 +12,7 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) use crate::record::migrate;
-pub use crate::record::{SCHEMA_VERSION, event};
+pub use crate::record::event;
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()

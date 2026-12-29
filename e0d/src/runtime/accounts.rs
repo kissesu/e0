@@ -150,6 +150,14 @@ impl Runtime {
     fn refresh_models(self: &Arc<Self>, provider: &str, reason: Refresh) -> Result<Value> {
         let client = self.accounts.get(provider)?;
         let mut state = client.state.lock().unwrap();
+        // 出口暂停时保留上次的目录和核对时间，不让手动刷新一直转圈。
+        if let Some(reason) = crate::kernel::egress::paused(provider) {
+            let mut record = state.record.clone().unwrap_or_else(|| {
+                json!({"account":"暂停核对","provider":provider,"models":[],"available":false,"error":reason})
+            });
+            record["paused"] = json!(true);
+            return Ok(record);
+        }
         let record = state.record.clone().unwrap_or_else(
             || json!({"checking":true,"account":"","provider":provider,"models":[]}),
         );

@@ -188,7 +188,7 @@ function App() {
       window.e0.models(provider,force).then(value=>{
         if(value.checking||checks.current[provider]!==ticket)return
         if(value.provider!==provider)throw new Error('读到的模型列表不属于所选客户端，请刷新重试')
-        finish(value.checked_at??Date.now())
+        finish(value.paused?Date.now():value.checked_at??Date.now())
         identity(old=>{
           const previous=old[provider]
           const switched=!!(previous?.account_tag&&value.account_tag&&
@@ -385,7 +385,7 @@ function App() {
       if(event.kind==='models.updated'){connect(false,event.data.provider);return}
       if(event.kind==='reconnect'){system();connect();setProblem('')}
       if(event.kind==='approval.key_changed'||event.kind==='improvement.handoff')system()
-      if(event.kind==='model.selected'||event.kind==='model.changed'||event.kind==='task.waiting'&&['not_logged_in','account_changed'].includes(event.data.code??''))connect()
+      if(event.kind==='model.selected'||event.kind==='model.changed'||event.kind==='model.egress'||event.kind==='task.waiting'&&['not_logged_in','account_changed'].includes(event.data.code??''))connect()
       const task = event.task_id
       if (event.kind !== 'delta') return schedule()
       const chunk = event.data.delta

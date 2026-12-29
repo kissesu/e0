@@ -4,27 +4,28 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-pub const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
+
+pub(crate) fn supports(version: i64) -> bool {
+    matches!(version, 7 | SCHEMA_VERSION)
+}
 
 // 正式交接和确认回执共用同一写事务。未确认就退出时旧程序仍能接手。
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(
-        version == 0 || version == SCHEMA_VERSION,
+        version == 0 || supports(version),
         "当前运行版本不支持数据格式 {version}"
     );
     db.execute_batch(include_str!("record.sql"))?;
     db.execute_batch(include_str!("approval/schema.sql"))?;
-    // 原入口使用本地端口，旧域名的通行密钥、会话和订阅不能跨域迁移。
-    // 只在换版的交接事务里作废，历史审批的签名记录保留。
-    if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('phone_access') WHERE name='local_port')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )? {
+    // 第七版也有尚未启用手机访问的安装。旧域名的设备、会话及订阅不能跨域迁移。
+    // 只在交接事务里执行一次，历史审批签名不变。提交后旧程序必须拒绝接手。
+    if version == 7 {
         db.execute_batch(
-            "DELETE FROM phone_push; DELETE FROM phone_sessions; DELETE FROM phone_devices;
-            DELETE FROM phone_limits; DROP TABLE phone_access;",
+            "DROP TABLE IF EXISTS phone_push; DROP TABLE IF EXISTS phone_sessions;
+            DROP TABLE IF EXISTS phone_devices; DROP TABLE IF EXISTS phone_limits;
+            DROP TABLE IF EXISTS phone_access;",
         )?;
     }
     db.execute_batch(include_str!("phone/schema.sql"))?;

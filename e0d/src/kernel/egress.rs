@@ -336,6 +336,13 @@ impl Gate {
     }
 }
 
+pub(crate) fn paused(provider: &str) -> Option<String> {
+    match gate(provider).current()?.current()? {
+        Status::Ready => None,
+        status => Some(status.warning()),
+    }
+}
+
 pub(crate) fn accepting(provider: &str) -> bool {
     gate(provider).current().is_some_and(|r| r.allowed())
 }

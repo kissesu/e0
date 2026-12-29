@@ -25,7 +25,7 @@ const sign=path=>execFileSync('/usr/bin/codesign',['--force','--sign','-','--tim
 const verify=path=>execFileSync('/usr/bin/codesign',['--verify','--strict','--deep',path],{stdio:'pipe'})
 const marker=join(root,'upgrade.json')
 // 包括升级后的守护和失败回退在内，整个进程树都必须与本机客户端隔离。
-const env={HOME:sandbox,PATH:'/usr/bin:/bin',TMPDIR:sandbox}
+const env={HOME:sandbox,PATH:'/usr/bin:/bin',TMPDIR:sandbox,HTTPS_PROXY:'http://127.0.0.1:1'}
 const profile='(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))'
 const options={env,cwd:sandbox,encoding:'utf8',stdio:['pipe','pipe','pipe'],timeout:60_000}
 const args=(mode,params=[])=>[mode,...params,'--data',root]

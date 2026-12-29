@@ -36,7 +36,7 @@ async function boot(app, restricted=false) {
     '(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))',
   ].join(''))
   child = spawn(command[0],command.slice(1),{
-    env:{HOME:sandbox,PATH:'/usr/bin:/bin'},stdio:['ignore','ignore','inherit']
+    env:{HOME:sandbox,PATH:'/usr/bin:/bin',HTTPS_PROXY:'http://127.0.0.1:1'},stdio:['ignore','ignore','inherit']
   })
   await until(()=>{
     assert.equal(child.exitCode,null)
@@ -73,11 +73,11 @@ try {
     await until(()=>!(catalog=request('models.list',{provider})).checking)
     assert.equal(catalog.available,false)
     assert.deepEqual(catalog.models,[])
-    assert.equal(catalog.missing,true)
-    assert.equal(catalog.error,'未找到客户端')
+    assert.equal(catalog.paused,true)
+    assert.match(catalog.error,/无法核对模型请求的出口/)
   }
   await stop()
-  console.log('独立空库核对通过，系统 Git 不可执行，核心群 7 人，两个客户端均报告缺失')
+  console.log('独立空库核对通过，系统 Git 不可执行，核心群 7 人，离线时两家模型目录都暂停核对')
   root=join(sandbox,'state')
   const dataset = await boot(old)
   const message = {request_id:randomUUID(),text:'3 秒后提醒我核对升级记录',goal_id:'',media:[]}

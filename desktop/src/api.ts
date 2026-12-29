@@ -240,6 +240,7 @@ export interface ModelChoice {
 
 export interface Catalogue {
   checking?:boolean
+  paused?:boolean
   checked_at?:number
   limits?:Partial<Record<'primary'|'secondary',{usedPercent:number;resetsAt?:number;windowDurationMins?:number}>>|null
   logged_in?: boolean
