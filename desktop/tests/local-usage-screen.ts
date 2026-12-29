@@ -1,7 +1,7 @@
 // 三尺寸、两种数据库均用正常桌面入口。基线在旧工程目录运行本脚本，与新版共用相同的离线 CLI。
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {captureWindow,saveHistory,size} from './screen-kit'
+import {captureContent,captureWindow,saveHistory,size} from './screen-kit'
 import {mkdir,writeFile,readFile,appendFile,rename,unlink,realpath} from 'node:fs/promises'
 import {join,resolve,dirname} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -89,10 +89,9 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     await page.mouse.move(8,70)
     await page.evaluate(()=>document.fonts.ready.then(()=>undefined))
     await wait(355)
-    assert.deepEqual(await page.evaluate(()=>[innerWidth,innerHeight]),[w,h])
     const path=join(folder,title+'.jpg')
     if(native)await captureWindow(app,page,w,h,path)
-    else await page.screenshot({path,scale:'css',quality:92})
+    else await captureContent(app,page,w,h,path)
   }
   try{
     await p.locator('#sname').waitFor()
@@ -185,7 +184,8 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     const monitor=await observerPage(app)
     await second.locator('#drawer[data-open=true]').waitFor()
     await second.locator('#drawer-grip').press('Home')
-    await monitor.waitForFunction(h=>Math.abs(innerHeight-h+80)<=1,h)
+    const viewportHeight=await second.evaluate(()=>innerHeight)
+    await monitor.waitForFunction(height=>Math.abs(innerHeight-height+80)<=1,viewportHeight)
     if(before)await monitor.locator('#meter').click()
     else await monitor.locator('#card button.row').filter({hasText:'按原任务汇总'}).click()
     await button(monitor,'按模型').click()

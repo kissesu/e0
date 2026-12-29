@@ -8,6 +8,7 @@ const initial:Appearance={...defaultLook,picture:'lake'}
 const Preferences=createContext(initial)
 const colors=['#ffffff','#f2f6ff','#edf9fa','#f4f1ff','#fff1f2','#fff7e8']
 const frame=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()))
+const release=(src:string)=>{if(src.startsWith('blob:'))URL.revokeObjectURL(src)}
 
 // 背景先在内存里解码，再替换当前位图。拖动滑杆不会解码或再次传输图片。
 export function AppearanceRoot({children}:{children:ReactNode}){
@@ -15,23 +16,30 @@ export function AppearanceRoot({children}:{children:ReactNode}){
   useLayoutEffect(()=>{
     const api=window.research??window.monitor??window.e0
     const root=document.documentElement
-    let picture='',generation=0,waiting:Promise<void>|undefined,active=true
-    const apply=(value:Appearance)=>{
+    let picture='',visible='',waiting:Promise<void>|undefined,active=true
+    const apply=({data,...value}:Appearance)=>{
       const {bgColor,bgBlur,panelColor,panelAlpha,panelBlur}=value
       root.style.setProperty('--bg-color',bgColor)
       root.style.setProperty('--bg-blur',bgBlur+'px')
       root.style.setProperty('--panel-color',panelColor)
       root.style.setProperty('--panel-alpha',String(panelAlpha/100))
       root.style.setProperty('--panel-blur',panelBlur+'px')
-      const next=value.picture==='custom'?value.data||picture:value.picture==='lake'?'ice-lake.jpg':'none'
       show(value)
+      const next=value.picture==='custom'
+        ?data?URL.createObjectURL(new Blob([data.bytes],{type:data.type})):picture
+        :value.picture==='lake'?'ice-lake.jpg':'none'
       if(next===picture)return
+      // 正在解码的图片可能已被下一次选择替代。当前画面则保留到新图绘制完成。
+      if(picture!==visible)release(picture)
       picture=next
-      const id=++generation
       const update=(src:string)=>{
-        if(!active||generation!==id)return
+        if(!active||picture!==next)return
+        if(src!==next)release(next)
+        const previous=visible
+        visible=src
         root.dataset.picture=src==='none'?'none':src==='ice-lake.jpg'?'lake':'custom'
         root.style.setProperty('--bg-image',src==='none'?'none':'url("'+src+'")')
+        if(previous.startsWith('blob:'))void frame().then(frame).then(()=>release(previous))
       }
       if(next==='none'||window.monitor){update(next);waiting=undefined;return}
       const image=new Image()
@@ -42,14 +50,18 @@ export function AppearanceRoot({children}:{children:ReactNode}){
     void (async()=>{
       const value=await api.appearance?.().catch(()=>initial)
       if(!active)return
-      if(!generation)apply(value??initial)
+      if(!picture)apply(value??initial)
       await waiting
       // 真实节点或骨架以及背景至少提交一次绘制再请求主进程显示。
       await frame()
       await frame()
       if(active)await window.e0?.ready?.()
     })()
-    return ()=>{active=false;stop?.()}
+    return ()=>{
+      active=false;stop?.()
+      release(visible)
+      if(picture!==visible)release(picture)
+    }
   },[])
   return <Preferences.Provider value={look}>
     {!window.monitor&&<div id="backdrop" aria-hidden="true"/>}

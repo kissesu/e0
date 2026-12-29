@@ -51,5 +51,6 @@ export async function checkTone(button:Locator,tone:keyof typeof tones|[string,s
   },typeof tone==='string'?tones[tone]:tone)
   const label=await button.innerText()
   assert.deepEqual(result.actual,result.expected,label)
-  if(height)assert.equal(result.height,height+'px',label)
+  // 页面缩放会引入不足一个布局单位的舍入误差，例如 24px 读回 23.9977px。
+  if(height)assert.ok(Math.abs(parseFloat(result.height)-height)<.02,label+' 高度 '+result.height+'，预期 '+height+'px')
 }

@@ -187,7 +187,7 @@ pub(crate) fn confirm_in(
         evidence["dataset"] == store.dataset
             && evidence["build"] == build()
             && manifest["build"] == build(),
-        "服务实例、运行程序与交接数据不一致"
+        "宿主实例、运行程序与交接数据不一致"
     );
     ensure!(
         *manifest == supervise::manifest()?,
@@ -203,7 +203,7 @@ pub(crate) fn confirm_in(
             && live["directory"] == json!(store.root)
             && live["pid"] == std::process::id()
             && live["version"] == manifest["protocol"],
-        "当前进程不是已握手的服务实例"
+        "当前进程不是已握手的宿主实例"
     );
     let cursor = evidence["cursor"]
         .as_i64()
@@ -258,10 +258,10 @@ pub(crate) fn confirm_in(
         _ => "本机运行版本",
     };
     let id = if phase == "desktop" {
-        let (id, _) = latest(db)?.context("后台尚未确认当前运行版本")?;
+        let (id, _) = latest(db)?.context("宿主尚未确认当前运行版本")?;
         ensure!(evidence["desktop_loaded"]==true && db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM releases WHERE id=? AND json_extract(manifest,'$.build')=?)",
-                params![id,build()],|r|r.get::<_,bool>(0))?,"桌面程序与当前服务不匹配");
+                params![id,build()],|r|r.get::<_,bool>(0))?,"桌面程序与当前宿主不匹配");
         id
     } else {
         adopt(db, manifest, "", "host", &receipt, reason)?

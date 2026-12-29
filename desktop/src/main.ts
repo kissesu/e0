@@ -15,7 +15,7 @@ import { Service } from './client'
 import { Research } from './research'
 import { Monitor, checkSender, restrictPage } from './monitor'
 import { PersonalAppearance } from './appearance'
-import { present, testing } from './presentation'
+import { fitWindow, present, testing } from './presentation'
 
 const directory = !app.isPackaged && process.env.E0_DATA_DIR
   ? resolve(process.env.E0_DATA_DIR) : join(app.getPath('appData'), 'e0')
@@ -89,7 +89,7 @@ function releaseWorkspace(w:BrowserWindow) {
   uploads.delete(w)
   void Promise.allSettled(state.pending)
     .then(()=>service.request('media.release',{window_id:state.id}))
-    .catch(()=>{ /* 应用退出或服务失联时，由下一次独占启动回收。 */ })
+    .catch(()=>{ /* 应用退出或宿主失联时，由下一次独占启动回收。 */ })
 }
 
 const placement=join(profile,'window.json')
@@ -122,6 +122,7 @@ function workspace(target?:Navigate, background=false) {
     webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:!testing,
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
   })
+  fitWindow(w)
   windows.add(w)
   w.on('close',()=>{if(!quitting&&windows.size===1)saveBounds(w)})
   w.on('closed',()=>{windows.delete(w);releaseWorkspace(w)})
@@ -230,7 +231,7 @@ async function subscribe(start:Status,monitor:Monitor) {
       if(background==='stopping')updateBackground('stopped')
       else if(background!=='stopped') updateBackground(await transfer(directory)!=null?'upgrading':'disconnected')
       await delay(850)
-      // 明确停止服务后保留窗口，等待新版本握手，由用户打开应用时按需拉起。
+      // 明确停止宿主后保留窗口，等待新版本握手，由用户打开应用时按需拉起。
     }
   }
 }
@@ -290,7 +291,7 @@ function bind(connected:Promise<void>) {
       updateBackground('starting')
       try{await service.ensure();updateBackground('active')}
       catch(e){updateBackground('disconnected');throw e}
-    } else throw new Error('后台状态已改变')
+    } else throw new Error('宿主状态已改变')
   })
   relay('read','view.read')
   operation('openConfig',async(_w,{member_id})=>{

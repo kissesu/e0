@@ -6,7 +6,7 @@ export type Look=typeof defaultLook
 export type Picture='lake'|'none'|'custom'
 export interface Appearance extends Look {
   picture:Picture
-  data?:string
+  data?:{bytes:ArrayBuffer;type:string}
 }
 export type EditLook=Partial<Look>&{picture?:'lake'|'none';reset?:true}
 export interface AppearanceReader {

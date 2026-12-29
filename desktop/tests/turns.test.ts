@@ -198,11 +198,11 @@ test('长文按渲染行数截断，结构化答复和回执编号进入详情�
   assert.equal(await page.locator('body').getAttribute('data-opened'), id)
 })
 
-test('上边缘调高保留宽度，下限 320，重建组件沿用高度，收起回到一行', async t => {
+test('上边缘调高保留自适应宽度，下限 320，重建组件沿用高度，收起回到原输入条', async t => {
   const page = await open(t, [])
   const box = page.locator('#talk')
   const size = async () => (await box.boundingBox())!
-  assert.deepEqual(await size(), { x: 30, y: 60, width: 560, height: 720 })
+  assert.deepEqual(await size(), { x: 30, y: 60, width: 480, height: 720 })
   const grip = page.getByRole('separator', { name: '调整对话高度' })
   const start = (await grip.boundingBox())!
   await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
@@ -210,8 +210,10 @@ test('上边缘调高保留宽度，下限 320，重建组件沿用高度，收�
   await page.mouse.move(310, 700)
   await page.mouse.up()
   assert.equal((await size()).height, 320)
+  assert.equal((await size()).width, 480)
   await page.locator('#fold').click()
   assert.equal((await size()).height, 60)
+  assert.equal((await size()).width, 560)
   await page.reload()
   await page.addStyleTag({ content: css })
   await page.addScriptTag({ content: script })
@@ -269,14 +271,20 @@ test('三行预览及十二行边界按渲染高度计算，内嵌 JSON 拆成�
   assert.equal(await page.locator('#msgs iframe,#msgs img,#msgs a').count(), 0)
 })
 
-test('三种窗口展开都贴合上下边界，收起不改变宽度，最新轮自动跟随', async t => {
+test('展开对话按窗口宽度取三成并贴合上下边界，最新轮自动跟随', async t => {
   const page = await open(t, batch(1, 80))
-  for (const [width, height] of [[1280, 800], [1600, 1000], [1920, 1080]]) {
+  for (const [width, height, expected] of [[1280, 800, 480], [1440, 900, 480], [1600, 1000, 480],
+    [1920, 1080, 576], [2560, 1050, 720], [3840, 1080, 720]]) {
     await page.setViewportSize({ width, height })
-    await page.waitForFunction(h => document.querySelector('#talk')?.clientHeight === h - 80, height)
+    // 尺寸变化后，消息列表在 ResizeObserver 回调里跟到最底部。
+    await page.waitForFunction(h => {
+      const list = document.querySelector('#msgs')!
+      return document.querySelector('#talk')?.clientHeight === h - 80 &&
+        list.scrollHeight - list.scrollTop - list.clientHeight < 1
+    }, height)
     const box = (await page.locator('#talk').boundingBox())!
     assert.equal(box.y, 60)
-    assert.equal(box.width, 560)
+    assert.equal(box.width, expected)
     assert.ok(await page.locator('#msgs').evaluate(n => n.scrollWidth <= n.clientWidth))
     assert.ok(await page.locator('#msg-m323').evaluate(n =>
       n.getBoundingClientRect().bottom <= document.querySelector('.bar2')!.getBoundingClientRect().top))

@@ -36,7 +36,7 @@ impl Client {
     pub(crate) fn check_probe(&mut self, cancel: &AtomicBool) -> Result<()> {
         if cancel.load(Ordering::Acquire) {
             self.child.kill()?;
-            anyhow::bail!("后台核对已取消");
+            anyhow::bail!("账号核对已取消");
         }
         Ok(())
     }

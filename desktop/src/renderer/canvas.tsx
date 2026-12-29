@@ -77,8 +77,7 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
       pick:()=>pick('personal'),content:<><Face profile={profile} size="sm"/><b title={profile.name}>{profile.name||'…'}</b></>},
     {id:'core',cls:'core live-node',name:'核心群',c:color.blue,pick:()=>pick('members'),content:live('core')},
   ]
-  const links:Link[]=[{id:pair('me','core'),a:'me',b:'core',name:'与核心群的对话',c:color.blue,pick:()=>chat({goal_id:view.goal_id}),
-    busy:view.collaboration?.now?.some(m=>m.group_id==='core'&&m.state==='working')??view.tasks.some(t=>t.status==='执行中'&&!t.goal_id)}]
+  const links:Link[]=[{id:pair('me','core'),a:'me',b:'core',name:'与核心群的对话',c:color.blue,pick:()=>chat({goal_id:view.goal_id})}]
   const frames:Frame[]=[]
   const messages=new Map(view.collaboration?.links?.map(m=>[pair(m.source,m.target),m]))
   for(const g of visible){
@@ -93,35 +92,34 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
     if(!cards.length)cards.push({id:'scope:'+g.id,cls:'grp',c,name:preset?'源码目录':'目标与授权',pick:grant,zoom:focus,
       content:<GoalNode goal={g} c={c}/>})
     const name=preset?'改进 e0':plainLine(g.name)||'目标'
-    frames.push({id:g.id,c,name,cls:(preset?'preset ':'')+(paused?'paused':''),cards,columns:cards.length>1?2:1,
+    frames.push({id:g.id,c,name,cls:(preset?'preset ':'')+(paused?'paused':''),cards,columns:cards.length,
       pick:()=>pick('goal',g.id),zoom:focus,released:rows.length-active.length,showGroups:()=>go('goalGroups',g.id),
       source:preset&&active.length?grant:undefined,
       content:<><Tile icon={preset?'e0':'frame'} size="sm" c={c}/><span className="frame-name" title={name}>{name}</span>
         <small>{preset?'预设 · ':''}{goalStatus(g,view)} · {active.length} 个群</small>
         {preset&&<span className="frame-sub">用日常使用中发现的问题修复 e0</span>}</>})
   }
-  function connect(a:string,b:string,goal:string,name:string,c:string,fallback:()=>void,busy=false,horizontal?:boolean){
+  function connect(a:string,b:string,goal:string,name:string,c:string,fallback:()=>void,horizontal?:boolean){
     const id=pair(a,b),item=messages.get(id)
     const pick=item?()=>go('exchange',goal,JSON.stringify([item.source,item.target])):fallback
-    links.push({id,a,b,name,c,pick,horizontal,busy:item?.busy??busy,blocked:item?.blocked,hint:messageHint(item),
+    links.push({id,a,b,name,c,pick,horizontal,hint:messageHint(item),
       stamp:item?.last_seq??item?.at,count:item?.count,reverse:(item?.last_target??item?.target)===a})
   }
   for(const g of services){
     const show=()=>pick('group','',g.id)
     const name=plainLine(g.name)||'服务群'
-    nodes.push({id:g.id,cls:'grp service live-node',name,c:'#5f6f88',pick:show,content:live(g.id)})
-    connect(g.id,'core','',name+' 与核心群','#5f6f88',show,!!g.active,true)
+    nodes.push({id:g.id,cls:'grp service live-node',name,c:groupLook(g)[1],pick:show,content:live(g.id)})
+    connect(g.id,'core','',name+' 与核心群',groupLook(g)[1],show,true)
   }
   for(const f of frames)for(const card of f.cards){
     const group=groups.find(g=>g.id===card.id)
-    const busy=group?.status==='active'&&!!group.active&&!f.cls?.includes('paused')
-    connect('core',card.id,f.id,'核心群与'+(group?card.name:f.name),card.c,card.pick,busy)
+    connect('core',card.id,f.id,'核心群与'+(group?card.name:f.name),card.c,card.pick)
   }
   const displayed=new Set(frames.flatMap(f=>f.cards.map(c=>c.id)).concat(services.map(s=>s.id)))
   for(const m of messages.values()){
     if(!displayed.has(m.source)||!displayed.has(m.target)||m.source===m.target)continue
     const g=groups.find(group=>group.id===m.source)!
-    connect(m.source,m.target,g.goal_id,g.name+' 的群间交流',groupLook(g)[1],()=>pick('group',g.goal_id,g.id),m.busy)
+    connect(m.source,m.target,g.goal_id,g.name+' 的群间交流',groupLook(g)[1],()=>pick('group',g.goal_id,g.id))
   }
   let selected=({personal:'me',members:'core',member:'core',health:'core',follows:'core',group:route.item,
     goal:route.goal_id,goalGroups:route.goal_id,task:route.goal_id,artifacts:route.goal_id,grant:route.goal_id||'core',run:'e0-self',

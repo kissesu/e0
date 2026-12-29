@@ -511,7 +511,7 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   })
   await begin(mac)
   await checkKeys(mac,root,'enroll')
-  await mac.locator('#card .row').filter({hasText:'登录时启动后台'}).scrollIntoViewIfNeeded()
+  await mac.locator('#card .row').filter({hasText:'登录时启动宿主'}).scrollIntoViewIfNeeded()
   await delay(600)
   await shot(mac,'25-登录启动设置-Mac')
   await mac.locator('#card .row').filter({hasText:'手机访问'}).click()
@@ -538,7 +538,11 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
     await writeFile(join(component,file),'')
   }
   const qr=dialog.locator('img[alt="手机配对二维码"]')
-  const url=readCode(await qr.screenshot())
+  // 页面缩放后按元素的 CSS 坐标裁图会截掉部分二维码，直接识别桌面实际呈现的整帧。
+  await qr.evaluate((img:HTMLImageElement)=>img.decode())
+  const frame=await (await app.browserWindow(mac)).evaluate(async win=>
+    (await win.webContents.capturePage()).toPNG().toString('base64'))
+  const url=readCode(Buffer.from(frame,'base64'))
   await shot(mac,'20-配对入口-Mac')
   assert(url.startsWith(origin+'/#pair=')&&url.length>origin.length+40,'桌面二维码必须能读出两分钟的一次性地址')
   const local=new URL(await readFile(join(scratch,'e0d/target/debug/proxy'),'utf8'))

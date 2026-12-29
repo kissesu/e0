@@ -36,7 +36,7 @@ fn prepare(
                     work.join("e0d/Cargo.toml").is_file()
                         && work.join("desktop/package.json").is_file()
                         && work.join(".git").exists(),
-                    "请选择含后台、桌面和 Git 版本的 e0 源码目录"
+                    "请选择含宿主、桌面和 Git 版本的 e0 源码目录"
                 );
                 after["directory"] = json!(work);
             }

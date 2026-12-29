@@ -176,13 +176,9 @@ export function NetworkPage(){
     const detail:Location=boardGoal?{page:'board',group_id:a,goal_id:goal,label:title}:
       {page:'edge',goal_id:goal,source:a,target:b,label:title}
     const count=edge?.count||undefined
-    const active=n.now?.filter(m=>m.group_id===a||m.group_id===b)
-    const busy=active?.some(m=>m.state==='working')??edge?.busy??[left,right].some(g=>g?.status==='协作中')
-    const blocked=edge?.blocked||(!busy&&active?.some(m=>m.state==='waiting'))
     const dim=!!selected&&selected!==id&&selected!==a&&selected!==b&&selected!==goal
-    links.push({a,b,id,name:title,count,c:v.c,dim,stamp:edge?.last_seq,blocked,reverse:edge?.last_target===a,
+    links.push({a,b,id,name:title,count,c:v.c,dim,stamp:edge?.last_seq,reverse:edge?.last_target===a,
       horizontal:left?.kind==='service'||right?.kind==='service'?true:undefined,
-      busy:!period.to&&!isReleased(left)&&!isReleased(right)&&busy,
       hint:boardGoal?(count??0)+' 次发帖与接手 · '+period.label:messageHint(edge,period.label),pick:()=>go(detail)})
     if(selected===id||selected===a||selected===b){related.add(a);related.add(b)}
   }

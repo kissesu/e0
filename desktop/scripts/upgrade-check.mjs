@@ -77,16 +77,16 @@ async function start() {
 }
 async function shutdown(){
   if(status()) assert(cli('shutdown').stopping)
-  await until(()=>!existsSync(join(root,'instance.json'))&&!existsSync(join(root,'stopped.json')),'后台明确退出')
+  await until(()=>!existsSync(join(root,'instance.json'))&&!existsSync(join(root,'stopped.json')),'宿主明确退出')
   await sleep(650)
-  assert(!existsSync(join(root,'instance.json')),'显式关停后服务复活')
+  assert(!existsSync(join(root,'instance.json')),'显式关停后宿主重新运行')
   db?.close()
   db=undefined
 }
 const requiresApproval=()=>!!query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='approval_key'")
 let privateKey
 function authorize(target) {
-  // 兼容首轮安装包。新包只在本次新建的隔离库中替代首次设备登记，所有许可仍须后台验签。
+  // 兼容首轮安装包。新包只在本次新建的隔离库中替代首次设备登记，所有许可仍须宿主验签。
   if(!requiresApproval()) return
   assert.equal(dirname(realpathSync(target)),sandbox)
   const file=join(root,'e0.sqlite')
@@ -145,7 +145,7 @@ try {
   verify(next)
   const a=release(app)
   const b=release(next)
-  assert.notEqual(a.build,b.build,'需让后台实际构建不同')
+  assert.notEqual(a.build,b.build,'需让宿主实际构建不同')
   const original=await start()
   const schema=query('PRAGMA user_version').user_version
   const initial=request('1 小时后提醒我核对原始决定')
@@ -161,7 +161,7 @@ try {
     assert.deepEqual(send(initial),prior)
     noIntermediateFiles()
   })
-  console.log('桌面主程序占用时拒绝换版，原后台与进程均未被停止。')
+  console.log('桌面主程序占用时拒绝换版，原宿主与进程均未被停止。')
   if(requiresApproval()) {
     const denied=await launch(upgrade(next)).done
     assert.notEqual(denied.code,0)
@@ -222,7 +222,7 @@ try {
     noIntermediateFiles()
     console.log('跨格式迁移完成，旧包不能读取新库，已阻止降级。')
   } else {
-  // 只中断本脚本刚启动的升级器，不对后台或外部进程按名称发送信号。
+  // 只中断本脚本刚启动的升级器，不对宿主或外部进程按名称发送信号。
   const interrupted=launch(upgrade(backup))
   await until(()=>phase()==='exchanging'&&release(app).build===a.build,'已交换但未更新位置')
   assert(interrupted.child.kill('SIGKILL'))
@@ -304,7 +304,7 @@ try {
       noIntermediateFiles()
     })
     rmSync(go)
-    console.log('长回合期间重开原桌面，后台完成原工作后取消换版并恢复领取。')
+    console.log('长回合期间重开原桌面，宿主完成原工作后取消换版并恢复领取。')
     authorize(next)
     const activeJob=send(request('验证长回合'))
     await until(()=>accepted()===2,'替身开始下一项长回合')

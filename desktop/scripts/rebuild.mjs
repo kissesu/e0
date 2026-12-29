@@ -1,4 +1,4 @@
-// 用本机已登记的版本重建程序。默认核对后清理，指定 --app 时才移交后台。
+// 用本机已登记的版本重建程序。默认核对后清理，指定 --app 时才移交宿主。
 // 只还原程序。授权和业务记录始终取当前值，能力修订由群内的版本选择独立处理。
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -64,8 +64,8 @@ function rebuild() {
     }
     run('/usr/bin/codesign',['--verify','--strict','--deep',candidate])
     console.log('已核对原提交、源码、依赖、数据格式、桌面和桥接内容',values.version)
-    console.log('服务构建',actual.build,'原版本',meta.build)
-    assert(actual.build===meta.build,'服务内容与原版本不同，需按新候选重新验证')
+    console.log('宿主构建',actual.build,'原版本',meta.build)
+    assert(actual.build===meta.build,'宿主内容与原版本不同，需按新候选重新验证')
     if (installed) {
       const processes=execFileSync('/bin/ps',['-axo','comm='],{encoding:'utf8'}).split('\n')
       assert(!processes.includes(join(installed,'Contents/MacOS/e0')),'请在前台已关闭时移交程序')

@@ -160,7 +160,7 @@ export function RunFacts({run:r,data,inspect}:{run:Run;data:Improvement;inspect:
     </Section>
     <RunEvidence run={r} checks={data.checks} inspect={inspect}>
       <Section title="怎样换版">
-        <p className="quote">复跑全部通过后才允许换版；改到 e0 内核的还需要确认。关闭最后一个窗口后，后台换到新版本，核对无误后启用。</p>
+        <p className="quote">复跑全部通过后才允许换版；改到 e0 内核的还需要确认。关闭最后一个窗口后，宿主换到新版本，核对无误后启用。</p>
       </Section>
     </RunEvidence>
   </>
@@ -233,7 +233,7 @@ export function BuildCard(){
           <span>来源</span><span>从冻结的提交重新导出，不沿用修复群的目录</span></div>
         <p className="hint">这个构建还没有复跑记录。</p>
       </Section>
-      <Section title="怎样换版"><p className="quote">关闭最后一个窗口后，后台开始换版。新版本核对无误后，后续任务才会使用它。</p></Section>
+      <Section title="怎样换版"><p className="quote">关闭最后一个窗口后，宿主开始换版。新版本核对无误后，后续任务才会使用它。</p></Section>
       <Section title="换版后观察"><Row label="还没有开始" icon="layers" sub="新版本启用后开始计数"/></Section>
     </>}
     <div className="acts">

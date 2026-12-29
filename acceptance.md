@@ -20,7 +20,7 @@
 
 - `codex --version` 返回 0.180.0。按本机 `codex app-server generate-ts --experimental` 生成定义，临时定义不随应用分发。
 - `cd e0d && cargo test --test native --quiet` 通过离线协议用例，1 个真实用例默认跳过。已核对七档原值、工具不随档位减少、续接、压缩、删除、中断、身份变化、断线及回执。按本次暂存树复跑 `cargo test --locked --offline --quiet`，内核 6 项和协议 1 项通过。
-- `cd e0d && cargo test --test native codex_live -- --ignored --nocapture` 首次实测仅完成第一轮和第二进程压缩。原生命令退出 0，能写自己的草稿、能读共享候选、不能写共享候选、不能读别人的私有文件。压缩前补发的旧用量事件被错误地当成新回合，已停止该测试并删除临时会话，磁盘残留 0。修复后用本机 CLI 和本地响应替身复验旧用量先于压缩开始的顺序。完整真机续接在后台集成时复核。
+- `cd e0d && cargo test --test native codex_live -- --ignored --nocapture` 首次实测仅完成第一轮和第二进程压缩。原生命令退出 0，能写自己的草稿、能读共享候选、不能写共享候选、不能读别人的私有文件。压缩前补发的旧用量事件被错误地当成新回合，已停止该测试并删除临时会话，磁盘残留 0。修复后用本机 CLI 和本地响应替身复验旧用量先于压缩开始的顺序。完整真机续接在宿主集成时复核。
 - 真实首轮累计 36,610 Token，含缓存 18,164。压缩后 19,422 是上下文估算，未作为增量消耗。压缩费用未获确认。
 
 ### 3　核心群与持续运行
@@ -28,8 +28,8 @@
 | 范围 | 命令与可核对结果 |
 |---|---|
 | 七个初始成员、快照与修订 | `cd e0d && cargo test --test ensemble --offline` 12 项通过。并发编辑的草稿和原文保留，成员只能读取本人快照、来往消息与参与任务的回执，检查与复核分别到达对应成员，旧候选不能沿用新结论 |
-| 真实后台、替身客户端 | `cd e0d && cargo test --test host -- --nocapture` 2 项通过。独立进程通过 Unix 套接字接收消息。验证先交接后由研究者答复、协调者收件、停用清理、自动检查、复核回传、文件保存和回读、长任务与独立答复并行、停止只发给指定回合、无窗口时到期提醒、原生失联不盲重试 |
-| 真实后台、真实 Codex | `cd e0d && cargo test --test host live_restart_compact_and_read -- --ignored --nocapture` 通过，34.29 秒。两轮低档，中间明确停后台，在隔离数据目录触发待压缩条件并重启。断言同一线程号、压缩完成 1 次、取回原消息 1 次、随机校验词和决定原话相符。原生删除后文件数 0。自动触发阈值由替身 92/100 验证，未为填满上下文消耗真实回合。命令输出被终端压缩为测试结果，两轮具体用量未知，未重复调用 |
+| 真实宿主、替身客户端 | `cd e0d && cargo test --test host -- --nocapture` 2 项通过。独立进程通过 Unix 套接字接收消息。验证先交接后由研究者答复、协调者收件、停用清理、自动检查、复核回传、文件保存和回读、长任务与独立答复并行、停止只发给指定回合、无窗口时到期提醒、原生失联不盲重试 |
+| 真实宿主、真实 Codex | `cd e0d && cargo test --test host live_restart_compact_and_read -- --ignored --nocapture` 通过，34.29 秒。两轮低档，中间明确停宿主，在隔离数据目录触发待压缩条件并重启。断言同一线程号、压缩完成 1 次、取回原消息 1 次、随机校验词和决定原话相符。原生删除后文件数 0。自动触发阈值由替身 92/100 验证，未为填满上下文消耗真实回合。命令输出被终端压缩为测试结果，两轮具体用量未知，未重复调用 |
 | 从干净暂存树复验 | `cargo test --locked --offline --quiet` 21 项通过，2 个需真实订阅的用例默认跳过。均使用隔离测试根目录 |
 
 本机真实启动时同步原型助手的原生工具基准，成员工具以可核验的角色清单附加。独立新问题在同一成员已有在途回合时使用一次性会话，读取已提交历史，不覆盖该成员的持久会话。
@@ -46,7 +46,7 @@
 |---|---|
 | 工作区、真实数据 | `cd desktop && npm run check && npm run build && npm test`。真实 Electron 和隔离 e0d，App Server 使用替身。双窗口共用同一数据集，未登记窗口被拒。图片原件重开后逐字节一致，媒体状态随实际接收更新 |
 | 交互与人类介入 | `cd desktop && ./node_modules/.bin/tsx --test tests/workspace.test.ts tests/renderer.test.ts`。从 W1 建项，W2 处理问题、提议和委派，W3 改目标、撤回并收窄授权。三次派发的联网权限依次为关、开、关。720×540 下暂停、恢复、停止、终止可用。通知可定位原消息。配置双窗手动合并后仅消费对应草稿 |
-| 提醒与重连 | `cd desktop && ./node_modules/.bin/tsx --test tests/app.test.ts`。停止整个 Electron 前台，到期提醒一次落盘，前台重开仍是同一后台。强制结束隔离服务后重连到同数据集，显式 shutdown 后不重启。系统横幅是否被 macOS 允许显示不由该测试判定 |
+| 提醒与重连 | `cd desktop && ./node_modules/.bin/tsx --test tests/app.test.ts`。停止整个 Electron 前台，到期提醒一次落盘，前台重开仍是同一宿主。强制结束隔离宿主后重连到同数据集，显式 shutdown 后不重启。系统横幅是否被 macOS 允许显示不由该测试判定 |
 | 产生故障的边界 | `cd e0d && cargo test --locked --offline --test recovery`。真实独立进程和替身客户端。分别在未发出、命令回执后、回答已提交未发布、已发布时断开并重启。重复请求不增加交付，三人失联各记一次未知，任务不重复提醒。接收回答未发布情形由真实写入函数在隔离库中构造。任一方额度等待不再中断另一方，已失效工具及迟到答复不生效 |
 | 会话、草稿、私有笔记 | `cd e0d && cargo test --test host --test native --test view --offline`。成员笔记只回到本人下次工作，同任务其他成员不能检索，停用后清理。替身进程原子替换临时身份文件后强制退出，重启清除受管残留，同时保留仍有锁和未受管文件。子进程组长退出后回收组内遗留工具 |
 | 持续关注 | 恢复测试核对全局暂停、撤销、材料再次变化、文件消失和恢复，保留最后一次确认的基线。系统睡眠跨周期用隔离时钟模拟，未主动令本机睡眠 |
@@ -55,7 +55,7 @@
 
 通过 `cd desktop && node "$验收目录/shoot.mjs" --live` 使用 Playwright 驱动本机 Electron。首次在隔离目录由真实 Codex 低档建立“桌面切换验收”项目、记录人类反馈和当前理解，宿主受理一次本地提醒。真实两轮的 usage.delta.totalTokens 分别为 46,914 和 62,890，其中缓存输入 44,228 和 41,381。修正后复拍没有再次调用模型。用 `codex app-server --listen stdio:// --forced-login-method chatgpt` 在该成员独立目录调用 thread/delete，核对同号会话文件为 0。已停止该实例并删除临时数据与截图驱动。
 
-运行 `node desktop/scripts/compare.mjs evidence/workspace evidence/compare W1 W2 W3 F2` 可重建四张并排图。每张左侧是画板首屏，右侧是 1440×900 实机内容区。已按对照图修正长编号、版本列宽和聚焦时的原因框。D0、D1 用作导航与样式规范。
+当时并排核对了 W1、W2、W3 和 F2。每张左侧是画板首屏，右侧是 1440×900 实机内容区。已按对照图修正长编号、版本列宽和聚焦时的原因框。D0、D1 用作导航与样式规范。
 
 | 画面 | 实机差异及依据 |
 |---|---|
@@ -73,7 +73,7 @@
 | 核对点 | 命令和实际输出摘要 |
 |---|---|
 | 导入分支 | `cd e0d && cargo test --test migration --locked --offline --quiet`，7 项通过，覆盖原型持锁、WAL 一致性、未决动作、过期关注、配置和失败回滚。独立脚本核对 6 套临时源成功，逐项改坏 9 张表及配置共 10 次均拒绝 |
-| 打包 | `cd desktop && npm run package` 生成 macOS arm64 自签名应用。`codesign --verify --strict --deep` 通过，首装 e0d 构建摘要以 `7d417d1413d638d2` 开头。用精简 PATH 的安装包服务在独立目录发“进展”，两条消息、协调者答复、任务已完成 |
+| 打包 | `cd desktop && npm run package` 生成 macOS arm64 自签名应用。`codesign --verify --strict --deep` 通过，首装 e0d 构建摘要以 `7d417d1413d638d2` 开头。用精简 PATH 的安装包宿主在独立目录发“进展”，两条消息、协调者答复、任务已完成 |
 | 切换 | `pgrep -f '^[.]venv/bin/python -B personal/server[.]py$'` 与 `lsof -a -p 87379 -d cwd,1 -Fn` 核对本项目及原日志。7 项收件全部完成，发 SIGTERM 正常退出，确认旧锁不再持有。正式目录原先不存在 |
 | 备份与导入 | 应用包的 `Contents/Resources/e0d import --source "$src" --data "$dst" --plan "$PWD/e0-next.md"` 经 SQLite backup 取得一致副本。输出 verified 为真，队列和未知各 0，复用会话数 0，临时副本清除 |
 | 逐项复核 | `node --no-warnings desktop/scripts/verify-import.mjs "$src" "$dst"` 在首次启动前、清除旧数据前各成功一次。inbox 7，messages 10，inference 与 settings 各 1，media、notes、runs、timers、watch 各 0。5 项历史对话请求，暂停为否。8 份配置的能力段按工具更新，群角色仅替换指定原句。原库没有附件、偏好、提醒时间和关注基线可作非空真实样本，相关验收依据是隔离库 |
@@ -86,7 +86,7 @@
 
 | 架构验收项 | 证据与适用范围 |
 |---|---|
-| 人类介入 | 第 3、5 项。真实后台下的替身延迟、独立新消息、图文纠正、停止、旧答复和旧工具失效 |
+| 人类介入 | 第 3、5 项。真实宿主下的替身延迟、独立新消息、图文纠正、停止、旧答复和旧工具失效 |
 | 成员与配置 | 第 3、5、6 项。实际窗口并发冲突、按版本保留旧任务与本人配置、个人原稿迁移 |
 | 成员上下文 | 第 2、3、5 项。隔离、重启、压缩取回、原生删除、停用清理及回执保留分别验证 |
 | 思考与工具 | 登录后的真实目录返回 7 档，低档实际执行，全部档位的参数及工具无裁剪由协议替身逐项核对 |
@@ -146,9 +146,9 @@
 | 128 / 896 | 1,024 / 513 | 1,289 | 329.19 | 16.7 / 18.6 | 1.4 / 1.5 | 754.76 |
 | 1,007 / 7,049 | 12,084 / 4,029 | 14,107 | 645.08 | 16.7 / 18.6 | 2.1 / 1.5 | 49.39 |
 
-三档渲染进程工作集 188,704 / 185,776 / 191,472 KiB，共享 GPU 进程 107,504 / 109,808 / 127,856 KiB。宿主首屏前后分别 26,176 → 27,024、27,008 → 30,368、32,096 → 44,640 KiB。上下文丢失并重建后有效像素分别维持 32,971 / 97,459 / 106,454。最高档图响应 309,000 字节，未加载 33 MB 的长正文。真实停后台至出现离线提示 749.75 毫秒，同目录重新启动并追加两笔跟进控制至补齐 2,928.62 毫秒，最终积压与未知均为零。这项测量未运行数千个模型会话。
+三档渲染进程工作集 188,704 / 185,776 / 191,472 KiB，共享 GPU 进程 107,504 / 109,808 / 127,856 KiB。宿主首屏前后分别 26,176 → 27,024、27,008 → 30,368、32,096 → 44,640 KiB。上下文丢失并重建后有效像素分别维持 32,971 / 97,459 / 106,454。最高档图响应 309,000 字节，未加载 33 MB 的长正文。真实停宿主至出现离线提示 749.75 毫秒，同目录重新启动并追加两笔跟进控制至补齐 2,928.62 毫秒，最终积压与未知均为零。这项测量未运行数千个模型会话。
 
-**画面对照。** `node desktop/scripts/compare.mjs "$root/raw" "$root/pairs" O1 O3 O4 F1 F3`。设计稿在左，应用在右。所选业务记录都是第二步真实低档交付产生，未使用压力测试负载。设计稿中的导出按钮没有约定导出内容和行为，依要求省略。未实现的研究入口和无关标注不进入该版导航。
+**画面对照。** 当时核对了 O1、O3、O4、F1 和 F3。设计稿在左，应用在右。所选业务记录都是第二步真实低档交付产生，未使用压力测试负载。设计稿中的导出按钮没有约定导出内容和行为，依要求省略。未实现的研究入口和无关标注不进入该版导航。
 
 | 画面 | 核对 |
 |---|---|
@@ -160,7 +160,7 @@
 
 **并发、回归与安装。** `cargo test --lib --offline --locked` 在前 2,049 条的第一批提交后并发新增一条，最终对象、事件和游标都截止于第 2,050 条。修订后再跑发布版五种重放，业务摘要不变。暂存树的 `cargo clippy --all-targets --locked --offline -- -D warnings`、`cargo test --locked --offline --quiet` 通过 83 项，默认跳过 3 项真实与 2 项测量。另从最终桌面暂存树运行 `npm run check && npm run build && npm test`，36 项通过。隔离 Electron 验收启用 `E0_BACKGROUND_TEST=1`，窗口显示时不激活，系统指针事件穿透，测试交互在页面内完成，工作窗、第二窗口、监控和独立讨论均核对没有焦点。无头浏览器覆盖 720×540、长原文、筛选、时间范围、冻结数据和同号重试。
 
-`cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs` 通过。先停止旧桌面进程，再显式 `e0d shutdown`，核对目录锁释放，替换后 `codesign --verify --strict --deep` 和 `/usr/bin/open -g "$HOME/Applications/e0 Next.app" --args --background`。正式后台从 b955d4f82a29052f 切换为 905942f31185366d，历史第 42 条摘要一致，前后在途和排队均为零。隔离库跨期提醒、同号收件各一次，无模型派发。
+`cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs` 通过。先停止旧桌面进程，再显式 `e0d shutdown`，核对目录锁释放，替换后 `codesign --verify --strict --deep` 和 `/usr/bin/open -g "$HOME/Applications/e0 Next.app" --args --background`。正式宿主从 b955d4f82a29052f 切换为 905942f31185366d，历史第 42 条摘要一致，前后在途和排队均为零。隔离库跨期提醒、同号收件各一次，无模型派发。
 
 ### 9　多群协作
 
@@ -174,7 +174,7 @@
 
 这次真实交接由人类指定了组织分工，证明消息送达、读取以及观测投影。没有把读取当作工具复跑，也没有把该分工计为团队自主发现。
 
-**画面对照。** `npm run check && npm run build` 后通过 Playwright 连接隔离数据的实际 Electron。在 W1 点击群数、展开记录复核群、打开群间连线、查看原帖的读取页，再回到 O1。用 `node scripts/compare.mjs "$root/raw" "$root/pairs" O1 O2 W1` 并排。两个窗口都可见、未取得键盘焦点，系统鼠标穿透测试窗口，业务游标从头到尾保持 374。
+**画面对照。** `npm run check && npm run build` 后通过 Playwright 连接隔离数据的实际 Electron。在 W1 点击群数、展开记录复核群、打开群间连线、查看原帖的读取页，再回到 O1。当时并排核对了 O1、O2 和 W1。两个窗口都可见、未取得键盘焦点，系统鼠标穿透测试窗口，业务游标从头到尾保持 374。
 
 - [W1 多群项目](evidence/compare/W1-groups.png) · [O1 协作网络](evidence/compare/O1-groups.png) · [O2 群与连线](evidence/compare/O2.png)
 - [群及成员](evidence/monitor/Groups.png) · [消息板读取回执](evidence/monitor/Board.png)
@@ -205,7 +205,7 @@
 
 **第三步最终核对。** 用 `git checkout-index --all` 在独立目录导出本步变更，分离同一工作区中另一项尚未提交的周用量工作。执行 `cd e0d && cargo fmt --all -- --check --config reorder_modules=false && cargo clippy --all-targets --locked --offline -- -D warnings && cargo test --locked --offline --quiet`，119 项通过，5 项真实账号测试忽略。格式检查保留原模块顺序。执行 `cd desktop && npm run check && npm run build && npm test`，46 项通过。桌面端测试窗口显示时不占用前台、鼠标事件穿透，页面操作直接发给测试页面。
 
-**本机更新。** `cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs`。旧版、新版和重启后的新版在同一临时数据集握手，同号消息和到期提醒各一次，模型受理 0 次。正式包经 `codesign --verify --strict --deep` 核对。确认窗口无待发输入、无在途和排队任务后，关闭前台，执行旧版 `e0d shutdown`，等待实例和套接字释放，替换程序包并用 `/usr/bin/open -g "$HOME/Applications/e0 Next.app" --args --background` 启动。服务摘要从 `905942f31185366d` 切到 `ce9947de25a63b1e`。前 42 条记录的末条摘要保持原值，新增 4 次能力段同步。用 `sqlite3 -readonly` 按前后修订号比对，四份配置的角色、职责和规范原文均未改动。通过 `e0d status`、`e0d rpc view.read`、`e0d rpc models.list` 核对 10 条消息、七名成员、原模型与思考档位、两家登录信息和零在途。只读设计源三项摘要均一致。
+**本机更新。** `cd desktop && npm run package && node --no-warnings scripts/verify-upgrade.mjs`。旧版、新版和重启后的新版在同一临时数据集握手，同号消息和到期提醒各一次，模型受理 0 次。正式包经 `codesign --verify --strict --deep` 核对。确认窗口无待发输入、无在途和排队任务后，关闭前台，执行旧版 `e0d shutdown`，等待实例和套接字释放，替换程序包并用 `/usr/bin/open -g "$HOME/Applications/e0 Next.app" --args --background` 启动。宿主摘要从 `905942f31185366d` 切到 `ce9947de25a63b1e`。前 42 条记录的末条摘要保持原值，新增 4 次能力段同步。用 `sqlite3 -readonly` 按前后修订号比对，四份配置的角色、职责和规范原文均未改动。通过 `e0d status`、`e0d rpc view.read`、`e0d rpc models.list` 核对 10 条消息、七名成员、原模型与思考档位、两家登录信息和零在途。只读设计源三项摘要均一致。
 
 ## 第四步　让改进进入下一轮
 
@@ -218,7 +218,7 @@
 | 登记已验证的能力 | 人类指定“记录连续性核对”。实际任务 `T-b0526dffa6484b76` 的 `e0_ability_register` 采用成果 `A-42bc69afb02e4d60`。验证者的原例和正常样本回执为 `EV-b4d0671c74864218`、`EV-220a2d1559b544b1`，复核 `EV-aa939ecf59574313`。协调者登记 `EV-6e15f961469c4aef`，选用 `EV-83751b38fed14ac3` |
 | 默认版本与在途版本 | 记录 393 把新能力 `AB-f6667a12d9c74180` 纳入 `v0.1.0+426a8b2a4c28`。同一构建 `5be49d954f956127` 下，登记工作仍绑定 `v0.1.0+18bc0e94b75d`，随后领取的 `T-340bd6f8ef90457d` 使用新版 |
 | 第一次调用 | 导出 `SELECT seq,prev_hash,hash FROM events WHERE seq BETWEEN 375 AND 401 ORDER BY seq` 为 recent-ledger.json。检索、选用后原生命令回执 `EV-a7b39d1f2c544f90` 退出 1。Node.js 25.8.2 在解析入口父路径时收到 EPERM，保留失败记录。未扩大可读目录 |
-| 修复与受理 | 正常停止后台，换用开发构建 `d20dca7a727ee304`。回复原失败消息产生的 `T-cb5bb34ed4b042c3` 采用 `v0.1.0+5c6854588692`。使用同一成员会话复跑 `node --preserve-symlinks-main "$artifact/audit.mjs" recent-ledger.json`，回执 `EV-40c4392b63934398` 退出 0，输出“连续 27”。两次 shell 均有启动解析提示，未改用户 shell |
+| 修复与受理 | 正常停止宿主，换用开发构建 `d20dca7a727ee304`。回复原失败消息产生的 `T-cb5bb34ed4b042c3` 采用 `v0.1.0+5c6854588692`。使用同一成员会话复跑 `node --preserve-symlinks-main "$artifact/audit.mjs" recent-ledger.json`，回执 `EV-40c4392b63934398` 退出 0，输出“连续 27”。两次 shell 均有启动解析提示，未改用户 shell |
 | 独立核对 | `node --permission --allow-fs-read="$ledger" --allow-fs-read="$PWD/desktop/scripts/audit.mjs" desktop/scripts/audit.mjs "$ledger"` 同样输出“连续 27”。只核对相邻序号和摘要引用，不证明内容真实性。一次失败、一次成功和两个仅阅读成果说明的群分别显示。本次明确指定方法，不足以认定自主复用 |
 
 **用量。** 按 `SELECT task_id,sum(json_extract(data,'$.usage.delta.totalTokens')),sum(json_extract(data,'$.usage.delta.cachedInputTokens')) FROM events WHERE kind='usage' AND seq>374 GROUP BY task_id` 核对。三回合分别为 51,509、118,899、136,540 Token，共 306,948，含缓存 271,370。调用原生 `thread/delete` 后同号会话文件为零。截图中跨步骤用量有一个早先的中断回合缺报，已记录 1,653,088 Token，合计显示未知。
@@ -230,13 +230,13 @@
 | `cd e0d && cargo test --locked --offline --test capabilities --test versions` | 6 项能力、5 项版本通过。原件变化、错误调用者、其他尝试、晚到回执、未获准跨项目读取均不能冒充真实使用。授权收窄使在途选择失效。测试逐一核对禁用、弃用、恢复、版本按适用范围回落、早期默认时段保留、手工配置的八份修订、两个项目的计数和排空中的收件、停止与续接 |
 | `cargo test --locked --offline --lib an_unavailable_ability_index` | 人为使能力表不可查，原命令输出仍保留，另记未核对原因。候选失败与原版回退在同一事务。注入中断后原游标不变，重试两次只写一组失败与恢复 |
 | `cargo test --locked --offline --test supervise --test upgrade_recovery` | 真实签名临时包和 Unix 套接字，故障在隔离库构造。守护重启、明确停机、准备中断后的冷启、升级器退出后试运行副本清理、确认已写入但调度器未启动时按确认版本重新接手、恢复后不重复发出未知动作均通过。交接摘要不符时保留现场 |
-| 两次 `cd desktop && CARGO_BUILD_JOBS=1 CARGO_NET_OFFLINE=true node scripts/package.mjs`，随后 `node --no-warnings desktop/scripts/upgrade-check.mjs "$first" "$second" "$debug"` | 两份独立临时签名包的服务摘要前缀为 `a87fcbdda21e8ccf`、`e8e44aae1d518a5f`，交接位置 21。实测拒绝占用中的目标包、拒绝不兼容数据格式、同卷采用、交换后杀掉升级器再恢复、破坏桥后回退、排空期间又开旧程序时恢复原调度。原长回合和新任务由各自版本的替身客户端分别受理一次。占用用同包 Electron 的 Node 模式验证，没有操作用户窗口 |
+| 两次 `cd desktop && CARGO_BUILD_JOBS=1 CARGO_NET_OFFLINE=true node scripts/package.mjs`，随后 `node --no-warnings desktop/scripts/upgrade-check.mjs "$first" "$second" "$debug"` | 两份独立临时签名包的宿主摘要前缀为 `a87fcbdda21e8ccf`、`e8e44aae1d518a5f`，交接位置 21。实测拒绝占用中的目标包、拒绝不兼容数据格式、同卷采用、交换后杀掉升级器再恢复、破坏桥后回退、排空期间又开旧程序时恢复原调度。原长回合和新任务由各自版本的替身客户端分别受理一次。占用用同包 Electron 的 Node 模式验证，没有操作用户窗口 |
 | `cd desktop && ./node_modules/.bin/tsx --test tests/rebuild.test.ts` | 拒绝未采用、无可核实提交和清单被改写的版本。拒绝时不创建重建目录，不回显清单正文 |
 | `cd e0d && cargo test --locked --offline --test kernel --test ensemble --test view`，以及 `cd desktop && ./node_modules/.bin/tsx --test tests/app.test.ts tests/renderer.test.ts` | 关注授权前仅核对路径，获批后才读正文。关闭第二窗只释放其未提交的媒体，另一窗的已收附件重启后原文可读。渲染测试核对草稿归属、迟到回执与切页后新输入并存 |
 
 占用检查初版单测把 sleep 放入临时应用目录，macOS 弹出“隔离包.app”损坏提示。已移除该做法，改为核对测试进程自身和另一目录的同名普通文件。`cargo test --locked --offline --lib supervise::desktop` 通过。原临时目录已释放，正式应用 `codesign --verify --strict --deep` 通过，未修改系统安全设置。
 
-**画面。** 用 Playwright 通过 Electron 页面协议取真实窗口，`cd desktop && node scripts/compare.mjs "$raw" "$pairs" O5 O6 W1` 生成并排图。观测前后业务游标同为 464。原图与实机各为 1440×900，左为设计稿，右为实机。窗口可见、未取得焦点。
+**画面。** 用 Playwright 通过 Electron 页面协议取真实窗口，并排核对 O5、O6 和 W1。观测前后业务游标同为 464。原图与实机各为 1440×900，左为设计稿，右为实机。窗口可见、未取得焦点。
 
 - [O5 能力演化](evidence/compare/O5.png) 按登记、复核、分享、阅读和命令的实际时间及引用连线。没有早期独立提议凭据时标登记成员。未验证改善时保留未知。
 - [O6 版本与成果](evidence/compare/O6.png) 和[资源表格](evidence/monitor/O6Table.png) 展示宿主回执中的 Token。没有 GPU 小时记录。日常工作不推测人类贡献。画板高 1,000，按 900 高窗口滚动。没有架构依据的导出未加入。
@@ -244,9 +244,9 @@
 
 **第 10 节最终回归。** `git checkout-index --all` 单独导出选中的代码。`cargo fmt --all -- --check`、`cargo clippy --all-targets --locked --offline -- -D warnings` 和 `cargo test --locked --offline --quiet` 通过，Rust 141 项通过，另有 5 项需真实账号的用例未自动执行。`npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts` 通过 58 项。`npm run package && node --no-warnings scripts/verify-upgrade.mjs` 核对旧包、候选包与重启后的独立库，同号收件、到期提醒各 1 次，模型受理 0 次。
 
-**按原提交重建与本机核对。** 在 `b1fcd54` 的签名包空库中运行 `e0d serve --data "$state"`，确认八份修订和已采用的 `v0.1.0+6a6b768016aa`，明确停机后在仓库运行 `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+6a6b768016aa`。独立目录核对提交、文件、依赖、数据格式、Electron 内容和桥接程序通过，签名有效，两次服务摘要同为 `5c4bc2087fa9d2589175919a62b25dede30f68bef6b4a0caf1ee0687acf8fa4c`。这份独立核对包及空库已经清理。
+**按原提交重建与本机核对。** 在 `b1fcd54` 的签名包空库中运行 `e0d serve --data "$state"`，确认八份修订和已采用的 `v0.1.0+6a6b768016aa`，明确停机后在仓库运行 `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+6a6b768016aa`。独立目录核对提交、文件、依赖、数据格式、Electron 内容和桥接程序通过，签名有效，两次宿主摘要同为 `5c4bc2087fa9d2589175919a62b25dede30f68bef6b4a0caf1ee0687acf8fa4c`。这份独立核对包及空库已经清理。
 
-同期另一个工作会话在此提交之上加入用量页并更新了本机应用。用 `git merge-base --is-ancestor b1fcd54 309beb7`、`git rev-parse '309beb7^{tree}'`、`codesign --verify --strict --deep "$HOME/Applications/e0 Next.app"` 和包内 `e0d build`、`e0d status` 核对本机现有应用，保留较新的安装。实际服务 `e5c60ff6cd46b093`，原资料库的第 46 条摘要仍为 `836f5013d9f4…`。SQLite 只读核对 `events`、`config_revisions` 与 `release_loads`，四份配置除能力段外均相同，出现 started 与 desktop 两份装载回执。原 10 条消息、7 名成员和 gpt-6.3-astra / ultra 保留。两种宿主都已登录，Claude 目录 6 项。没有为测试向正式对话发消息。
+同期另一个工作会话在此提交之上加入用量页并更新了本机应用。用 `git merge-base --is-ancestor b1fcd54 309beb7`、`git rev-parse '309beb7^{tree}'`、`codesign --verify --strict --deep "$HOME/Applications/e0 Next.app"` 和包内 `e0d build`、`e0d status` 核对本机现有应用，保留较新的安装。实际宿主 `e5c60ff6cd46b093`，原资料库的第 46 条摘要仍为 `836f5013d9f4…`。SQLite 只读核对 `events`、`config_revisions` 与 `release_loads`，四份配置除能力段外均相同，出现 started 与 desktop 两份装载回执。原 10 条消息、7 名成员和 gpt-6.3-astra / ultra 保留。两种宿主都已登录，Claude 目录 6 项。没有为测试向正式对话发消息。
 
 ### 11　研究
 
@@ -302,8 +302,6 @@ ELECTRON_RUN_AS_NODE=1 "$nodebin" --no-warnings "$dir/runtime/research/run.mjs" 
 `cd desktop && npm run build` 后，使用 `E0_BACKGROUND_TEST=1 node --no-warnings "$temp/latest.mjs"` 及同一临时目录下的 `capture.mjs`、`groups.mjs`、`extra11.mjs`，通过 Electron 页面协议操作独立工作、观测和研究窗口。截图来自同一份隔离库，包含实际预试及其之前的任务。窗口均未取得焦点，前后业务游标 472，网络图使用 WebGL 2。临时脚本和库在验收后释放。对照工具保留在仓库中，运行时分别读取应用截图和只读画板。
 
 ```sh
-node scripts/compare.mjs "$temp/raw" "$temp/pairs" W1 W2 W3 F2 O5 O6 R1 R2
-node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 ```
 
 下表链接为左侧画板、右侧实机。用 Node 读取 PNG 的宽高字段，核到 14 张 2880×900 并排图、23 张 1440×900 实机原图。D0、D1 分别用于核对导航和视觉规范。下表同时说明画板与实机的差异。
@@ -339,7 +337,7 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 
 #### 安装前的交叉复核
 
-`e70ba28` 的签名候选通过空库启动、跨版接续、同卷交接、中断恢复、损坏回退。用 `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+ff20fde73ce4` 从该提交独立离线重建，服务摘要前后均为 `16faf482cabec4f9…`。此包只在隔离库验证，未换入个人应用。以下反例在安装前另行复现和修复。
+`e70ba28` 的签名候选通过空库启动、跨版接续、同卷交接、中断恢复、损坏回退。用 `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+ff20fde73ce4` 从该提交独立离线重建，宿主摘要前后均为 `16faf482cabec4f9…`。此包只在隔离库验证，未换入个人应用。以下反例在安装前另行复现和修复。
 
 | 命令 | 复现和复测 |
 |---|---|
@@ -362,11 +360,11 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 | 候选包 | 用独立索引执行 `git checkout-index --all --prefix="$dir/"`。在导出的 `desktop/` 执行 `npm run package && node --no-warnings scripts/verify-upgrade.mjs`。Electron 45.6.1，随包 Git 2.56.1。限制系统开发工具后空库建仓成功，七名成员齐全，准确报告两种客户端缺失。跨版再重启，同号收件和到期提醒各 1 次，模型受理 0 次 |
 | 离线重建 | `CARGO_BUILD_JOBS=2 node --no-warnings desktop/scripts/rebuild.mjs --data "$state" --version v0.1.0+ef1e4ff3d627`。独立 Git 存档重建，提交、源码、依赖、数据格式、桌面和桥接内容均通过核对。两次 e0d 的 SHA-256 同为 `003e85d725d7cbd1c7a8a805b73e04cabb656cb0077625b285650f541055aa84` |
 | 隔离换版 | `node --no-warnings desktop/scripts/upgrade-check.mjs "$app" "$candidate"`。桌面占用时拒绝替换，不兼容时旧实例继续收件。正常交接从 `d43777e62cd8505d` 到 `003e85d725d7cbd1`，位置 21。交换后中断能续接，损坏桥接时回退，原任务、提醒和同号响应完整 |
-| 正式换版 | 对正式包及候选包执行 `/usr/bin/codesign --verify --strict --deep`。核实旧桌面进程路径后发 SIGTERM 并等待退出。再次核对个人库与进程状态，执行旧包的 `"$bin" upgrade --data "$data" --app "$app" --candidate "$candidate"`。移交流程显式停止旧后台，在原位置 56 核对末条摘要，返回 `confirmed`、`reverted=false`。当时在途和排队均为 0，有在途工作的恢复证据来自隔离演练 |
+| 正式换版 | 对正式包及候选包执行 `/usr/bin/codesign --verify --strict --deep`。核实旧桌面进程路径后发 SIGTERM 并等待退出。再次核对个人库与进程状态，执行旧包的 `"$bin" upgrade --data "$data" --app "$app" --candidate "$candidate"`。移交流程显式停止旧宿主，在原位置 56 核对末条摘要，返回 `confirmed`、`reverted=false`。当时在途和排队均为 0，有在途工作的恢复证据来自隔离演练 |
 | 正式启动 | `/usr/bin/open -g "$app" --args --background`。同一新版实例先后写入 `confirmed`、`desktop` 两条加载回执。进程路径、握手、数据集、程序清单及签名均匹配。系统登记 `local.e0.next`，签名为本机临时签名。安装后 `"$bin" status --data "$data"` 返回位置 59，在途和排队均为 0 |
 | 个人数据 | 用 `node --no-warnings` 和 `node:sqlite` 只读事务比较换版前后的同一份库。前 56 条记录的顺序与摘要、10 条消息全文与次序、附件、7 名成员、授权和模型设置一致。执行 `PRAGMA quick_check` 和 `PRAGMA foreign_key_check` 通过。按落盘原文重算全部 59 条记录摘要，链条连续。8 份配置原文与当前修订一致，32 份历史修订摘要一致 |
 | 登录及界面数据 | 以 `"$bin" rpc models.list --data "$data"` 分别查询 Codex 和 Claude，均已登录。保留的 `gpt-6.3-astra` 和 `ultra` 组合在当前目录可用。用 `"$bin" rpc view.read --data "$data"` 核对工作区、研究区和观测区。个人库有一个核心群、零项目、零研究，未带入测试内容。缺少项目编号的消息板查询按约定被拒绝，无项目时页面显示“暂无项目”。网络、能力、版本、用量、事件、任务、通知均读至 59，积压和缺口均为 0，查询前后业务位置相同 |
-| 收尾 | 用 `lsof`、`ps`、`find` 确认独立目录没有在用进程、套接字和移交文件，清除临时包、验证库与临时索引。复查原型四处路径和原进程均不存在，未安装启动项。正式应用和后台正常运行，未安装测试服务 |
+| 收尾 | 用 `lsof`、`ps`、`find` 确认独立目录没有在用进程、套接字和移交文件，清除临时包、验证库与临时索引。复查原型四处路径和原进程均不存在，未安装启动项。正式应用和宿主正常运行，未安装测试服务 |
 
 表中 `app="$HOME/Applications/e0 Next.app"`，`bin="$app/Contents/Resources/e0d"`，`data="$HOME/Library/Application Support/e0-next"`。`dir`、`candidate` 和 `state` 分别指独立导出目录、候选包与隔离验证库。上述运行结果只覆盖本机，另一台没有开发环境的 Mac 尚未验证。
 
@@ -376,9 +374,9 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 
 ### M1　目标与旧库交接
 
-- 后台离线全量 179 项通过，7 项忽略。另增混合事件用例后 `cargo test --offline --locked --test observer` 6 项通过。交接事务恢复数据集校验后复跑 `--test supervise --test upgrade_recovery` 共 6 项通过。总对话建立工作群、委派、再建群，只生成同一条目标及首版修订，来源消息仍在总对话。
+- 宿主离线全量 179 项通过，7 项忽略。另增混合事件用例后 `cargo test --offline --locked --test observer` 6 项通过。交接事务恢复数据集校验后复跑 `--test supervise --test upgrade_recovery` 共 6 项通过。总对话建立工作群、委派、再建群，只生成同一条目标及首版修订，来源消息仍在总对话。
 - 桌面首跑 92/103。测试构造的原文没有按新字段顺序计算摘要，修正后 `./node_modules/.bin/tsx --test tests/evaluator.test.ts` 12 项通过。研究中途更改评价器触发事前锁定拒绝，重跑 `tests/research-host.test.ts` 1 项通过。类型检查、构建、格式及静态检查通过。均为临时数据和替身，真实订阅 0 次。
-- 通过 Python SQLite `Connection.backup` 分别复制个人业务库、索引和独立归档，复制配置，用 `e0d serve --data "$trial"` 升级副本。逐行比较原 62 条事件、10 条消息、7 名成员、5 个任务、1 条修订、设置及空媒体和决定表，均一致。0 个目标。SQLite `user_version` 从 1 升到 2，`quick_check` 与 `foreign_key_check` 通过。用 `rpc view.read` 查询工作区及监控 verify，68 条匹配、0 差异、0 缺失、0 积压。副本只跑后台，没有派发模型。
+- 通过 Python SQLite `Connection.backup` 分别复制个人业务库、索引和独立归档，复制配置，用 `e0d serve --data "$trial"` 升级副本。逐行比较原 62 条事件、10 条消息、7 名成员、5 个任务、1 条修订、设置及空媒体和决定表，均一致。0 个目标。SQLite `user_version` 从 1 升到 2，`quick_check` 与 `foreign_key_check` 通过。用 `rpc view.read` 查询工作区及监控 verify，68 条匹配、0 差异、0 缺失、0 积压。副本只跑宿主，没有派发模型。
 
 #### M1 安装复核
 
@@ -408,7 +406,7 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 ### M4　独立体检
 
 - **核心群负载的异常核对。** 在临时库执行 `cargo test --locked --offline --lib independent_review`。将一条已送达答复改到另一目标，另留一项到期未结承诺并前移收件时间，得到错投 1 条、两个答复各漏跟进和超时 1 条。错误内容没有进入另一目标的抽样或问题信号。检查者 `ch-1` 未参与被查答复，模拟回执引用同一目标已拒绝的决定，收到一条冲突信号。拒绝检查者操作其他成员工具。重复扫描 3 次，仍只有 1 个检查回合。
-- `cargo test --locked --offline --test host health_does_not -- --nocapture` 在真实后台和离线 App Server 替身下完成一次独立检查，原会话不出现检查答复，停止、重启及下一次普通问答后未重复派发。此次未检验真实模型识别含蓄语义冲突的准确率，真实订阅 0 次。
+- `cargo test --locked --offline --test host health_does_not -- --nocapture` 在真实宿主和离线 App Server 替身下完成一次独立检查，原会话不出现检查答复，停止、重启及下一次普通问答后未重复派发。此次未检验真实模型识别含蓄语义冲突的准确率，真实订阅 0 次。
 - 全量离线通过。Rust 186 项通过、8 项忽略，桌面 103 项通过。格式、静态检查、类型检查和构建通过。
 
 ### M5　确认、换钥与恢复
@@ -419,7 +417,7 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 - 在 `desktop/` 执行 `npm run check && npm run build`、`./node_modules/.bin/tsx --test tests/workspace.test.ts`。临时应用用软件签名程序替身，实跑 Electron、IPC 与 e0d，登记、显示一次、关面板重开、恢复、换钥、临时库及桌面数据扫描均通过。修复替身运行路径。首轮全量 Rust 189 项通过、8 项忽略，桌面 103/104。终止目标后按更新时间取第一项会读到另一目标，改为按目标编号核对，复跑工作区文件 5 项全过。
 - 硬件核对用 `xcrun swiftc` 编译、`codesign --force --sign -` 临时签名。执行 `e0-presence` 的 `check`、`generate`、`retire`。本机报告安全隔区、Touch ID 与机主验证均可用，实际生成 65 字节公钥和权限为 0600 的芯片密钥引用，随后删除。本人在场的登记、恢复和换钥后续已完成，见 [M7 真机核对](#真人验证与取消)。真实订阅 0 次。
 - 扩充授权判断后重跑全量，桌面 104 项全部通过，Rust 188 项通过、8 项忽略，另有一个关注恢复测试仍在使用原批准路径。改用先提议、后签名的夹具，重跑 `cargo test --locked --offline --test recovery` 22 项全部通过。格式、Clippy、类型检查及构建通过。
-- 通过临时索引 `git write-tree` 和 `git archive "$E0_SOURCE_TREE" e0d desktop` 导出候选，`npm run package` 构建。执行 `codesign --verify --strict --deep "$candidate"`、`codesign --verify --strict "$resources/runtime/e0-presence"`、`node --no-warnings scripts/verify-upgrade.mjs` 和 `node --no-warnings scripts/upgrade-check.mjs "$app" "$candidate"`。临时签名包空库及隔离跨版交接通过，后台从 `4a46f00f3ba85d2b` 到 `d985dfea1b0df544`，交接位置 21。旧包主动升级、重启后同号收件及提醒各一次，无法用旧包接管新格式。此项未更新个人安装。
+- 通过临时索引 `git write-tree` 和 `git archive "$E0_SOURCE_TREE" e0d desktop` 导出候选，`npm run package` 构建。执行 `codesign --verify --strict --deep "$candidate"`、`codesign --verify --strict "$resources/runtime/e0-presence"`、`node --no-warnings scripts/verify-upgrade.mjs` 和 `node --no-warnings scripts/upgrade-check.mjs "$app" "$candidate"`。临时签名包空库及隔离跨版交接通过，宿主从 `4a46f00f3ba85d2b` 到 `d985dfea1b0df544`，交接位置 21。旧包主动升级、重启后同号收件及提醒各一次，无法用旧包接管新格式。此项未更新个人安装。
 
 ### M6　自我改进
 
@@ -429,21 +427,21 @@ node scripts/compare.mjs "$temp/raw" "$temp/pairs" O1 O2 O3 O4 F1 F3
 - 修复群 `G-a10f223599ed4439` 只改了 `e0d/src/follow/parse.rs` 两行。宿主固定源码 `1bfb8dee0ecd` → `8d03a76dc1d8`。验证群 `G-5f3fc7d6192b410e` 的验证者按固定命令执行旧版 `e0d replay reminder.comma`，用 `node scripts/package.mjs` 生成新应用，再跑 `reminder.comma`、`reminder.interval`、来自成功记录的 `reminder.repeat`。写入一条目标记忆，实际交接至 `cbe24b2709fdcb9f`。换版前同类本机处理 0/1，换版后 `T-4bb735d6018846e0` 本机处理 1/1、模型接手 0 次、复发 0 次。两群均释放，工作目录和候选包均已清理。已将同一处修复纳入本次提交。
 - **真实订阅。** Codex low 两个业务回合，分别为旧版转交 `AT-c41e1bc08a114bc0` 75,086 和修复 `AT-9e2b9dfb22824d57` 80,103，均为 delivered。按 `usage.delta.totalTokens` 合计 155,189，含缓存。收集、验证、换版、回切和新版提醒没有模型回合。
 - **证据限制。** 首次运行在隔离库直接置为回退阶段，按原提交重建和交接至 `a059437ddc505a6b`，重新得到旧版未接手结果。脚本输出了最终状态和清理结果，外层 zsh 使用了只读变量 `status`，包装命令返回 1，未保存脚本退出码。首轮的旧版复现确实执行已安装的旧程序，但回执的源码编号错记为候选。保留原始回执字段，修正了验证器中的提交归属，并给后续演练增加了断言。
-- **复发触发回退。** 另用独立临时 Git 工作区，只在这个副本的 `e0d/src/follow/parse.rs` 两个表达式中删除 `(?:[，,]\s*)?`，提交为 `77026b818d09`，链接相同的离线 `desktop/node_modules` 并执行 `npm run package`。此目录为 `$fault`。从正常工作区执行 `node --no-warnings desktop/scripts/verify-improvement.mjs --offline "$fault" --inject-rollback`，脚本调用 `cargo test --locked --offline --lib offline_improvement_fixture -- --ignored --nocapture`。隔离的修复者、软件签名、初始输入及复发信号用替身。实际签名应用完成独立验证，复现回执指向原提交 `e7b84f2e427b`，构建及三类验证均指向候选 `9c6ea477304e`。换版后本机处理 1/1。停机时仅注入同类未接手信号。后台重启自行比较、记录退步、重建并回切。构建依次为 `c466b74650b4b308` → `185a3f17110651da` → `21ac5a5bd832b375`。两次确认交接、旧提交内容摘要、复发 1 次、原故障再现、同一数据集均已核对。退出码 0，原生回合 0 次。两轮[验收回执摘录](evidence/improvement/handoff.json)保留各自的提交、回执、时间、构建及用量，临时库及工作目录已清理。
-- **最终应用与数据。** 从待提交的 215 份后台、桌面源文件导出临时 Git 仓库建包，逐文件核对工作树。执行 `npm run package`、`codesign --verify --strict --deep "$candidate"`、`node --no-warnings scripts/verify-upgrade.mjs`、`"$candidate/Contents/Resources/e0d" replay reminder.comma` 和 `node --no-warnings scripts/upgrade-check.mjs "$app" "$candidate"`。M6 后台构建 `7f552071963c4001`。独立空库有一个核心群、七名核心成员、预设目标，未指定目录。桌面占用时不切换，格式不兼容时不中断收件。复制 M1 包与 M6 包实际同卷交接，位置 21，重启后同号收件和提醒各 1 次，模型受理 0 次。旧包不能接管新库。
+- **复发触发回退。** 另用独立临时 Git 工作区，只在这个副本的 `e0d/src/follow/parse.rs` 两个表达式中删除 `(?:[，,]\s*)?`，提交为 `77026b818d09`，链接相同的离线 `desktop/node_modules` 并执行 `npm run package`。此目录为 `$fault`。从正常工作区执行 `node --no-warnings desktop/scripts/verify-improvement.mjs --offline "$fault" --inject-rollback`，脚本调用 `cargo test --locked --offline --lib offline_improvement_fixture -- --ignored --nocapture`。隔离的修复者、软件签名、初始输入及复发信号用替身。实际签名应用完成独立验证，复现回执指向原提交 `e7b84f2e427b`，构建及三类验证均指向候选 `9c6ea477304e`。换版后本机处理 1/1。停机时仅注入同类未接手信号。宿主重启自行比较、记录退步、重建并回切。构建依次为 `c466b74650b4b308` → `185a3f17110651da` → `21ac5a5bd832b375`。两次确认交接、旧提交内容摘要、复发 1 次、原故障再现、同一数据集均已核对。退出码 0，原生回合 0 次。两轮[验收回执摘录](evidence/improvement/handoff.json)保留各自的提交、回执、时间、构建及用量，临时库及工作目录已清理。
+- **最终应用与数据。** 从待提交的 215 份宿主、桌面源文件导出临时 Git 仓库建包，逐文件核对工作树。执行 `npm run package`、`codesign --verify --strict --deep "$candidate"`、`node --no-warnings scripts/verify-upgrade.mjs`、`"$candidate/Contents/Resources/e0d" replay reminder.comma` 和 `node --no-warnings scripts/upgrade-check.mjs "$app" "$candidate"`。M6 宿主构建 `7f552071963c4001`。独立空库有一个核心群、七名核心成员、预设目标，未指定目录。桌面占用时不切换，格式不兼容时不中断收件。复制 M1 包与 M6 包实际同卷交接，位置 21，重启后同号收件和提醒各 1 次，模型受理 0 次。旧包不能接管新库。
 - Python `sqlite3.Connection.backup` 再次只读复制当前个人库、索引和归档及本机配置。用 `sandbox-exec` 限制临时包访问原应用、原数据目录和外网，在副本运行 `e0d serve --data "$trial"`、`e0d rpc view.read --data "$trial"`。格式从 2 升到 6，原 69 条事件、7 名成员、10 条消息、5 个任务、设置与修订逐行一致。一个核心群和一个服务群，唯一目标为「改进 e0」，源码未授权，体检、派发、模型尝试均为 0。SQLite 快速检查及外键检查通过，监控核对 82/82 条相同，无遗漏、无差异、无积压。完成后清理该副本，个人安装仍为 M1。
 - **提交前全量。** Rust 196 项通过、9 项忽略，桌面 104 项全部通过。格式、Clippy、类型检查和构建通过。忽略项包括需要单独临时签名应用和隔离目录的故障演练入口。
 - 最终复验包含等待交接时再次核对目录授权与目标状态的改动。再次对只还原逗号故障的隔离基版 `a750eebf285e` 执行上述 `--offline` 与 `--inject-rollback` 命令。运行 `IM-09e966f2811d48b7` 从 `0540ea13e9a247dd` 换至 `278e5e5dfb1a8a33`，在停机副本注入一次同类信号，自动重建回切至 `3e69995d5da6d668`。两群已释放，原生调用 0 次，命令退出码 0。
 
 ### M7　按新版设计重构桌面
 
-[逐屏对照](evidence/round2/index.html) · [截图清单与摘要](evidence/round2/screens.json) · [布局与负载实测](evidence/round2/measurements.json) · [交接和回退回执](evidence/round2/handoff.json) · [真机验证记录](evidence/round2/presence.json)
+本节记录当时的逐屏对照、布局与负载、交接回退和真机验证。旧画板已于 12 月 29 日撤下，当前界面验收依据见[设计说明](e0-design/设计说明.md)。
 
 #### 设计来源与实际运行
 
-- 接到 `M7_READY` 后，按工作树的 `e0-design.html`、`e0-design/设计说明.md` 和旁边的资源取景。设计稿依据架构提交 `7d8196f`。此处路径已随设计方更名，下列散列保留取景时的记录。当时的入口 SHA-256 为 `bc959852375e544147213c6237131a6ebf525492fc7d151c851f675ff89fc6d9`，`shots.js` 为 `ed384449166708b23b9424d2f3c2b901227abc1f6bf6689f3c084c37471c707a`。开始和交付前分别执行 `shasum -a 256`，两项一致。`shasum -a 256 -c .git/read-only.sha` 中只有设计入口仍指向交接前的文件，`git show HEAD:e0-design.html | shasum -a 256` 与旧值一致。保留设计方原件、资源和校验清单，未重新生成架构网页。
+- 接到 `M7_READY` 后，按当时的画板和设计说明取景。设计稿依据架构提交 `7d8196f`。当时的入口 SHA-256 为 `bc959852375e544147213c6237131a6ebf525492fc7d151c851f675ff89fc6d9`，画板清单脚本为 `ed384449166708b23b9424d2f3c2b901227abc1f6bf6689f3c084c37471c707a`。开始和交付前分别执行 `shasum -a 256`，两项一致。
 - 工作区、观测区、研究区分别接入桌面桥和宿主。设计稿的色值、图标、背景、布局与动效编入应用，运行时不加载画板脚本、示例数据和对照图片。用 `rg 'e0-design' src runtime index.html` 和脱离设计目录的独立签名包复核。
-- **取景。** 在 `desktop/` 执行下面的脚本。`shots` 指本轮私有临时目录。每组均启动 Electron 与独立 e0d，测试目录在后台退出后删除。`tests/desktop.ts` 复制当次实际调试程序，避免并行编译替换它的文件身份。下文分别注明模型回执、预置历史样本、故障和签名替身的范围。最终一轮按负载调整了执行顺序。
+- **取景。** 在 `desktop/` 执行下面的脚本。`shots` 指本轮私有临时目录。每组均启动 Electron 与独立 e0d，测试目录在宿主退出后删除。`tests/desktop.ts` 复制当次实际调试程序，避免并行编译替换它的文件身份。下文分别注明模型回执、预置历史样本、故障和签名替身的范围。最终一轮按负载调整了执行顺序。
 
 ```sh
 export E0_BACKGROUND_TEST=1 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=2
@@ -462,12 +460,12 @@ done
 
 - **覆盖。** 正式对照采用 1600 × 1000 的 CSS 像素，逐屏对比 A1–A5、W1–W29、O1–O19、R1–R4、D1。58 张参考图、56 张应用主图、24 张补图，共 138 张。W9 和 W10 由 macOS 绘制。两种验证方式都已由本人完成，对照页并列显示设计参照和真机核对结果，未采集系统验证窗口截图。W8 为真正送签前的差异。A4、W19、W20 的恢复码和输入框在取景时已经遮盖。
 - W24 的主图取自实际交接。首次工作区脚本另在停机副本设置移交标记，用于检查进度栏。O17 的主窗与讨论子视图分属不同渲染进程，分别以 Playwright 和 `WebContents.capturePage()` 截图，按窗口报告的边界和对齐方式合成。W26 的悬停层取自当前 Electron 合成帧，在取景前后核对可见性。设计和应用的主卡、侧栏、对话、弹层、搜索、顶栏边界按屏写入清单，保留实际条数、折行和空状态造成的差异。
-- **对照页。** 在 `desktop/` 执行 `node scripts/compare.mjs "$shots" ../evidence/round2` 及 `node scripts/verify-screens.mjs ../evidence/round2`。断网核对设计来源、每张图的摘要及尺寸，遍历 58 屏及补图，检查搜索、前后翻页、键盘、并排、分界滑动、透明叠图、原寸查看和 375 像素窄窗。原图以同尺寸 WebP 归档，同时登记原始 PNG 摘要。未将逐像素相同作为动态内容的验收条件。
+- **对照页。** 当时断网核对设计来源、每张图的摘要及尺寸，遍历 58 屏及补图，检查搜索、前后翻页、键盘、并排、分界滑动、透明叠图、原寸查看和 375 像素窄窗。原图以同尺寸 WebP 归档，同时登记原始 PNG 摘要。未将逐像素相同作为动态内容的验收条件。
 
 #### 修正与复核
 
-- **首次使用与工作区。** 空库先设置称呼和头像，账号状态、模型列表、额度、推理回执分开显示。离线客户端模拟登录失效和恢复，其他工作仍可执行。模型与档位来自实际目录，失效选项保留并禁止静默保存。重复修改配置时保留原稿、当前修订和待提交内容。工作区验证跟进、提醒、纠正、目标版本、收窄目录、授权提议、暂停、终止、按成员和目标分会话，以及显式停止和重新启动后台。
-- **取景后的调整。** 按画板修正群卡间距、跨群连线与实际收发方向、长名称换行、顶栏避让、聚焦后的画布位置、分栏看板、原帖回复曲线和各层返回。超长目标名原来溢出列表，已按自然断行处理，详情标题保留两行高度，可滚动查看全文。停止任务、暂停或终止目标、撤销源码目录、正常换钥和停止后台均在触发位置展示确认。将窗口改为 720 × 540，再改变目标修订，验证确认仍提交原修订，被拒后保留草稿。
+- **首次使用与工作区。** 空库先设置称呼和头像，账号状态、模型列表、额度、推理回执分开显示。离线客户端模拟登录失效和恢复，其他工作仍可执行。模型与档位来自实际目录，失效选项保留并禁止静默保存。重复修改配置时保留原稿、当前修订和待提交内容。工作区验证跟进、提醒、纠正、目标版本、收窄目录、授权提议、暂停、终止、按成员和目标分会话，以及显式停止和重新启动宿主。
+- **取景后的调整。** 按画板修正群卡间距、跨群连线与实际收发方向、长名称换行、顶栏避让、聚焦后的画布位置、分栏看板、原帖回复曲线和各层返回。超长目标名原来溢出列表，已按自然断行处理，详情标题保留两行高度，可滚动查看全文。停止任务、暂停或终止目标、撤销源码目录、正常换钥和停止宿主均在触发位置展示确认。将窗口改为 720 × 540，再改变目标修订，验证确认仍提交原修订，被拒后保留草稿。
 - **消息和媒体。** 核对回执、原消息定位、回复、纠正、引用、暂存、撤回、逐件失败和大小上限。媒体状态分别来自原件、交付回执和具名分析结果。已受理的音频元数据不能算作传过音频。修正旧断言后，`cargo test --offline --locked --test recovery` 的 22 项通过，检查了原始音频未进入模型输入、下一位成员没有收到该音频引用。演练录屏的下载文件与原件逐字节一致。
 - **观测与研究。** 群、成员、跨群消息、消息板、来龙去脉、成果与证据、能力、版本、用量、标注、释放记录和搜索均从正式查询路径读取。断开临时观测目录后，工作区仍可用，重连按序补读。研究窗口核对三版分配、条件不可比、跨轮结果和领域迁移。R3 是通过正式发布接口构造的隔离匿名阶段，日常批量盲评完成后才公开，截图没有向窗口提供未公开原题。
 - **用量。** 两个窗口共用按回执归集的数据，保留订阅内、缺报和计价三种情况。修正原来只取 31 天造成的上期少算。新增用例在修复前漏掉 45 天前的回执，修复后查到 1 条，75 天前的用量只进入历史累计。用 `cargo test --locked --offline --test observer`、`TZ=Asia/Kathmandu cargo test --locked --offline --test observer meter_includes_previous` 核对非整小时时区。桌面另用空库追加五个模型、两个账号的历史样本，30 天共 149 次尝试，上期 $1.25。检查同模型颜色、花费和 Token 的堆叠、缓存折算依据、图例、指针悬停合计、提示不挡柱形和使用者定位。没有单价依据时保留缓存读取量。金额仅为本机估算。
@@ -475,26 +473,26 @@ done
 #### 桌面负载与构建
 
 - **窗口。** 每次取景保存实际元素边界和原始 PNG。复核 1280 × 800、1600 × 1000 和 1920 × 1080 共 248 次，分别 79、90、79 次。中档另含打包应用 4 次与交接 7 次。三档顶栏相邻区域的最小间距分别为 15、42、202 像素。没有群卡重叠和额外横向裁切。可平移的画布、输入及原生媒体按各自的滚动方式检查。
-- **图形和断线。** 在 `desktop/` 执行 `node scripts/measure-network.mjs`。开发版 Electron 45.6.1，独立后台、临时历史数据和离线客户端。最大一档 1,007 群、7,044 名成员、12,072 条群消息、1 条人类消息，汇总为 4,025 条边。1440 × 900 窗口，首屏含建索引 1,992.01 毫秒。120 次滚轮输入，119 个绘制间隔的中位数为 17.9 毫秒，P95 为 21 毫秒。强制 WebGL 上下文丢失后 45.88 毫秒重绘，探针像素数恢复到 30,129。后台停止后 1,382 毫秒显示离线，重启后 7,908.71 毫秒同步新增记录。最终积压、缺失和未知均为 0。保留三轮原始计数，这些结果只代表本机本次运行。
-- **离线全量。** 在 `e0d/` 依次执行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --offline --locked -- -D warnings`、`cargo build --bin e0d --locked --offline`、`cargo test --locked --offline --no-fail-fast --quiet`。在 `desktop/` 执行 `npm run check`、`npm run build`、`./node_modules/.bin/tsc --noEmit --noUnusedLocals --noUnusedParameters`、`./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。首次全量暴露音频交付口径、订阅用量和长标题问题。修正并扩充共享用量查询后，后台 202 项通过、12 项忽略，桌面 112 项通过。再增加确认时修订已变化的用例，桌面全量 113 项通过。修复系统验证取消流程后再次执行桌面全量，116 项通过，0 项跳过。上面的截图、负载、换版和硬件能力探测另计。
+- **图形和断线。** 在 `desktop/` 执行 `node scripts/measure-network.mjs`。开发版 Electron 45.6.1，独立宿主、临时历史数据和离线客户端。最大一档 1,007 群、7,044 名成员、12,072 条群消息、1 条人类消息，汇总为 4,025 条边。1440 × 900 窗口，首屏含建索引 1,992.01 毫秒。120 次滚轮输入，119 个绘制间隔的中位数为 17.9 毫秒，P95 为 21 毫秒。强制 WebGL 上下文丢失后 45.88 毫秒重绘，探针像素数恢复到 30,129。宿主停止后 1,382 毫秒显示离线，重启后 7,908.71 毫秒同步新增记录。最终积压、缺失和未知均为 0。保留三轮原始计数，这些结果只代表本机本次运行。
+- **离线全量。** 在 `e0d/` 依次执行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --offline --locked -- -D warnings`、`cargo build --bin e0d --locked --offline`、`cargo test --locked --offline --no-fail-fast --quiet`。在 `desktop/` 执行 `npm run check`、`npm run build`、`./node_modules/.bin/tsc --noEmit --noUnusedLocals --noUnusedParameters`、`./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。首次全量暴露音频交付口径、订阅用量和长标题问题。修正并扩充共享用量查询后，宿主 202 项通过、12 项忽略，桌面 112 项通过。再增加确认时修订已变化的用例，桌面全量 113 项通过。修复系统验证取消流程后再次执行桌面全量，116 项通过，0 项跳过。上面的截图、负载、换版和硬件能力探测另计。
 - **应用包。** 用临时索引执行 `git write-tree`、`git archive "$tree" e0d desktop`，导出 254 份文件，在隔离 Git 仓库构建临时提交 `ce770326f4b92888`。在 `desktop/` 执行 `npm run package`、`codesign --verify --strict --deep "$candidate"`、`codesign --verify --strict "$candidate/Contents/Resources/runtime/e0-presence"`、`node --no-warnings scripts/verify-upgrade.mjs`。签名为本机临时签名。禁用系统 Git 后仍能建仓，核心群 7 名成员，缺少两个客户端时均正确报告。隔离交接 `4a46f00f3ba85d2b` → `cade247d67b57c51`，同号收件、到期提醒各 1 次，模型受理 0 次。候选 `source_hash` 前缀 `30e09df0caec04cc`，`desktop_hash` 前缀 `59c9db71018e6d8a`。用 `git ls-files -s -- e0d desktop` 比较两个仓库，254 份文件的标识、路径与模式均相同。
-- 用 `E0_SCREENS="$shots/packed-actual" ./node_modules/.bin/tsx tests/package-screens.ts "$candidate"` 真正打开隔离签名包。在 A1、A5、O1、R4 核对首次使用、工作区、观测区、研究区。核实后台和窗口从包内载入，业务消息 0 条。另在修复签名程序清理后用等价的新目录取景，和原取景版 `6611b7f3cc895e3d` 逐个比较 `app/dist` 文件，仅主进程 `main.cjs` 变化。用 `magick compare -metric AE` 比较前后两次实屏，A1、A5、R4 差异 0 像素，O1 差异 208 像素，均在左下角的同步时刻数字内。辅助程序 `check` 返回安全隔区、机主验证与 Touch ID 可用。执行 `e0d replay reminder.comma` 得到本机处理 1 次。
+- 用 `E0_SCREENS="$shots/packed-actual" ./node_modules/.bin/tsx tests/package-screens.ts "$candidate"` 真正打开隔离签名包。在 A1、A5、O1、R4 核对首次使用、工作区、观测区、研究区。核实宿主和窗口从包内载入，业务消息 0 条。另在修复签名程序清理后用等价的新目录取景，和原取景版 `6611b7f3cc895e3d` 逐个比较 `app/dist` 文件，仅主进程 `main.cjs` 变化。用 `magick compare -metric AE` 比较前后两次实屏，A1、A5、R4 差异 0 像素，O1 差异 208 像素，均在左下角的同步时刻数字内。辅助程序 `check` 返回安全隔区、机主验证与 Touch ID 可用。执行 `e0d replay reminder.comma` 得到本机处理 1 次。
 - **个人数据。** 用 Python `sqlite3.Connection.backup` 复制个人库，另复制配置和索引。用 `sandbox-exec` 禁止联网、访问原库和个人安装，运行候选的 `e0d serve --data "$state"`、`e0d rpc view.read --data "$state"`。`PRAGMA user_version` 从 2 升至 6，原 69 条事件、7 名成员、10 条消息、5 个任务、1 份设置、1 份修订逐行相同。迁移后 1 个核心群、1 个服务群、预设目标「改进 e0」。观测核对 82/82，差异、缺失、未核对、积压均为 0，无会话、派发和真实订阅。个人安装保留在 M1。
 - **带旧消息启动桌面。** 在本轮私有目录从 `tests/package-screens.ts` 派生一次性核对脚本，改用相同备份方式创建的临时目录，去掉取景与正文输出。执行 `desktop/node_modules/.bin/tsx "$snapshot/desktop/organic.mts" "$candidate"`。用 `HOME`、`CFFIXED_USER_HOME`、`TMPDIR` 绑定临时路径，核实 `app.isPackaged`、`app.getPath('userData')` 和 `process.resourcesPath`。从总对话读取 10 个带 `data-message` 的消息节点，编号与 `view.read` 一一匹配，10 个正文均非空。观测窗口查询 2 群。结束时仍为 10 条消息，0 个会话、派发和模型尝试。不保存个人对话截图和正文。
 
 #### 真人验证与取消
 
-**2026 年 12 月 28 日补验通过。** 本人在两份独立空库中完成 4 次系统验证。验证方式由本人逐轮确认。后台的验签结果、密钥代次和 `approval.key_changed` 事件数分别核对，未从签名或传感器状态推测输入方式。[逐步记录](evidence/round2/presence.json) 中的时间为 UTC，步骤时间取自首次读到该代次的时刻。
+**2026 年 12 月 28 日补验通过。** 本人在两份独立空库中完成 4 次系统验证。验证方式由本人逐轮确认。宿主的验签结果、密钥代次和 `approval.key_changed` 事件数分别核对，未从签名或传感器状态推测输入方式。逐步记录 中的时间为 UTC，步骤时间取自首次读到该代次的时刻。
 
 | 系统窗口 | 在 `desktop/` 运行的命令 | 结果 |
 |---|---|---|
-| [W9 · Touch ID](evidence/round2/index.html#W9) | `./node_modules/.bin/tsx tests/presence.live.ts` | 09:34:39–09:35:02，退出码 0。本人三次均使用指纹。首次登记为第 1 代。凭恢复码登记第 2 代，原来唯一挂起的联网提议作废，新恢复码与原码不同。用第 2 代密钥签署正常换钥，登记第 3 代。变更事件依次累计 1、2、3 条 |
-| [W10 · Mac 登录密码](evidence/round2/index.html#W10) | `./node_modules/.bin/tsx tests/presence.live.ts --enroll-only` | 09:36:59–09:37:25，退出码 0。本人在同一台有 Touch ID 的 Mac 上选择登录密码。使用另一份空库，只做首次登记，第 1 代、1 条变更事件。没有传感器时的自动切换尚未实测 |
+| W9 · Touch ID | `./node_modules/.bin/tsx tests/presence.live.ts` | 09:34:39–09:35:02，退出码 0。本人三次均使用指纹。首次登记为第 1 代。凭恢复码登记第 2 代，原来唯一挂起的联网提议作废，新恢复码与原码不同。用第 2 代密钥签署正常换钥，登记第 3 代。变更事件依次累计 1、2、3 条 |
+| W10 · Mac 登录密码 | `./node_modules/.bin/tsx tests/presence.live.ts --enroll-only` | 09:36:59–09:37:25，退出码 0。本人在同一台有 Touch ID 的 Mac 上选择登录密码。使用另一份空库，只做首次登记，第 1 代、1 条变更事件。没有传感器时的自动切换尚未实测 |
 
 - **签名链。** 本次使用 `63608f4` 的开发版 Electron、调试版 e0d 和真实安全隔区，模型客户端使用离线替身。执行 `codesign --verify --strict dist/e0-presence`、`codesign --verify --strict --deep "release/e0 Next.app"` 和 `cmp dist/e0-presence "release/e0 Next.app/Contents/Resources/runtime/e0-presence"` 均通过。两份辅助程序的 `shasum -a 256` 均为 `5792d2d5631c6bd4167fc78d03bd7e4e4ecf4bcbc7cef55073acd788b1e2b88b`。恢复使用同一台 Mac 新生成的第二把安全隔区密钥模拟换芯片。
 - **一次显示和清理。** 两轮都核对了恢复码格式、未勾选保存前不能完成、关面板后重新打开不再显示。递归扫描各自应用数据目录中的普通文件，未发现本轮发放的完整恢复码。检查结束后两份临时库、密钥引用和辅助进程均已清理。个人安装、个人密钥和授权未变。真实订阅 0 次。错误恢复码、限速、旧码复用和签名重放仍以 M5 的隔离试验为据。
 - **初次尝试。** 在 `desktop/` 用 `codesign --verify --strict dist/e0-presence` 后执行 `./node_modules/.bin/tsx tests/presence.live.ts`。真实安全隔区程序已启动。首次登记等待本人完成系统验证 120 秒后超时，进程退出码 1。临时库密钥代次仍是 0，未收到成功登记回执，没有进入恢复和轮换步骤。脚本删除了临时数据目录。W9 和 W10 不以模拟图片代替。
-- 超时清理时发现辅助程序还在等待。核对其进程号、文件路径和父进程后终止了这一条残留进程。增加隔离回归用例，在修复前复现应用退出后辅助程序未结束。修复后，工作区关闭、重载或渲染进程异常退出时中止本窗口发起的签名。应用退出时先清理未登记密钥再结束。已经投递的登记请求仍以后台回执为准。
+- 超时清理时发现辅助程序还在等待。核对其进程号、文件路径和父进程后终止了这一条残留进程。增加隔离回归用例，在修复前复现应用退出后辅助程序未结束。修复后，工作区关闭、重载或渲染进程异常退出时中止本窗口发起的签名。应用退出时先清理未登记密钥再结束。已经投递的登记请求仍以宿主回执为准。
 - 运行 `./node_modules/.bin/tsx --test --test-name-pattern="重载发起验证|系统验证期间" tests/workspace.test.ts`，3 项通过。分别在关闭工作区、退出应用时核对软件签名程序收到终止信号、未登记的密钥已删除、公钥代次为 0。在已有密钥下重载窗口，原密钥和挂起提议均保留，联网权限没有放宽。取消和正常轮换的用例均未操作个人密钥。修复后的取消流程只在签名替身上核对。
 
 #### 真机补验后的回归检查
@@ -502,7 +500,7 @@ done
 - 在 `e0d/` 执行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --offline --locked -- -D warnings` 和 `cargo test --locked --offline --no-fail-fast --quiet`。格式和 Clippy 通过，202 项通过、12 项忽略。
 - 在 `desktop/` 执行 `npm run check`、`./node_modules/.bin/tsc --noEmit --noUnusedLocals --noUnusedParameters`、`npm run build`，均通过。用 `./node_modules/.bin/tsx --test --test-name-pattern="单独核对一次系统验证|离线桌面登记" tests/workspace.test.ts` 复核完整流程和单次登记，2 项通过。单次登记使用离线签名替身，核实只保留一把密钥、没有提议或轮换、联网授权未变。
 - `./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts` 全量首跑 117 项，116 项通过。唯一失败是 `evaluator-host.test.ts` 中的只读连接准备查询时收到 `database is locked`。只给此测试的只读连接设置 `PRAGMA busy_timeout=3000`，保留原断言。随后连续 3 次执行 `./node_modules/.bin/tsx --test tests/evaluator-host.test.ts` 均通过，再次执行 `npm run check` 通过。没有重跑已通过的 116 项。
-- `node scripts/compare.mjs "$raw" "$panels" W9 W10` 重新读取两张设计参照，校验原图摘要后把真机记录和说明写入对照页。`node scripts/verify-screens.mjs ../evidence/round2` 断网遍历 58 屏，核对 138 张图、真机记录、两轮密钥代次、切换设计稿与并排模式、375 像素宽度下的显示。与 `63608f4` 比较，图像、几何数据和其余 56 屏条目保持不变。
+- 重新读取 W9 和 W10 的设计参照，校验原图摘要后把真机记录和说明写入对照页。当时断网遍历 58 屏，核对 138 张图、真机记录、两轮密钥代次、切换设计稿与并排模式、375 像素宽度下的显示。与 `63608f4` 比较，图像、几何数据和其余 56 屏条目保持不变。
 
 #### 更新、恢复与自动回退
 
@@ -518,8 +516,8 @@ E0_SCREENS="$shots/handoff-actual" node --no-warnings desktop/scripts/verify-imp
 ```
 
 - **跨版和同版交接。** 首次复用旧脚本，M7 拦住未签名候选，未到数据格式检查。更新脚本后，先单独核对未签名的内核变更会被拒绝。仅在新建的空库模拟首次登记软件公钥，逐个用 `approval.propose`、`approval.detail`、`approval.confirm` 签署清单，核对版本、内容和签名。没有直接写入许可。首轮调试包缺少同包 Git 绑定，重新按实际摘要编译。两轮脚本最终均退出 0。M1 跨格式交接位置 21，带签名的旧包也因格式不兼容被阻止回读。两份 M7 包交接位置 35。桌面占用和不兼容包均未停止原实例。交换后只中断临时升级进程，恢复时未重复领取。交换后破坏桥接文件触发原子回退，任务、提醒和同号收件保持一致。
-- **在途工作。** 两个替身长回合分别只受理 1 次。在原工作进行时重新打开桌面，原工作完成，换版取消并恢复领取。再次交接时，长回合在旧后台完成，切换中收到的新任务先排队再由新构建处理。实际应用清单、收件、交接和签名核对均走正式路径。
-- **自动采用与复发。** 隔离运行 `IM-7830bb1587244f4b`，软件签名只模拟一次指定源码目录，修复提交使用替身。两群分别处理，旧问题、正常样本、历史回放独立执行，实际构建和交接 `004fbaf6f3baf145` → `be1ad4989f79546b`。换版后同类任务 1/1 由本机接手，复发 0 次。另在停机副本注入一次同类复发信号，后台自动从原提交重建，回切到 `1b2c61876aed175a`。原始提醒在旧版再次未接手。两群与工作树均已清理。以上复测不计入 M6 的真实订阅记录。
+- **在途工作。** 两个替身长回合分别只受理 1 次。在原工作进行时重新打开桌面，原工作完成，换版取消并恢复领取。再次交接时，长回合在旧宿主完成，切换中收到的新任务先排队再由新构建处理。实际应用清单、收件、交接和签名核对均走正式路径。
+- **自动采用与复发。** 隔离运行 `IM-7830bb1587244f4b`，软件签名只模拟一次指定源码目录，修复提交使用替身。两群分别处理，旧问题、正常样本、历史回放独立执行，实际构建和交接 `004fbaf6f3baf145` → `be1ad4989f79546b`。换版后同类任务 1/1 由本机接手，复发 0 次。另在停机副本注入一次同类复发信号，宿主自动从原提交重建，回切到 `1b2c61876aed175a`。原始提醒在旧版再次未接手。两群与工作树均已清理。以上复测不计入 M6 的真实订阅记录。
 
 #### 架构新增四项与证据边界
 
@@ -538,7 +536,7 @@ M7 真实订阅调用 0 次。已另列 M3 和 M6 的实际调用、计量和证
 
 | 核对 | 实际执行和结果 |
 |---|---|
-| 名称和文档 | 标题、窗口、菜单、通知、首次使用、确认面板、辅助程序、版本行和本机后台改用 e0。包名、程序标识和数据根分别为 e0.app、local.e0 和 Application Support/e0。架构文件及插图改名。方案、设计稿、图谱和 output 未改动。设计稿首页与基线提交完全一致，旧只读摘要中的设计稿校验值早于设计方的同步提交，未自行重写该摘要。 |
+| 名称和文档 | 标题、窗口、菜单、通知、首次使用、确认面板、辅助程序、版本行和宿主改用 e0。包名、程序标识和数据根分别为 e0.app、local.e0 和 Application Support/e0。架构文件及插图改名。方案、设计稿、图谱和 output 未改动。设计稿首页与基线提交完全一致，旧只读摘要中的设计稿校验值早于设计方的同步提交，未自行重写该摘要。 |
 | Rust | 在 e0d 执行 `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 和 `cargo test --offline --no-fail-fast`。全量 204 项通过、1 项时序失败、12 项忽略。停用后等待独立的 member.cleaned 回执再断言会话和笔记已清理，`cargo test --offline --test host -- --test-threads=3` 9 项通过，3 项真实验收忽略。新增端到端 `cargo test --offline --test host both_clients_audit_each_code_mode_step` 通过。合计 206 个不同离线测试通过，格式和 Clippy 复查通过。 |
 | 桌面 | 在 desktop 先 `node scripts/build.mjs`，再 `npm run check`、`npm test`。全量 118 项中 116 通过，包清单断言和一次首窗提前关闭失败。清单加入编排程序和沙箱扩展，补测内存及无限循环。刷新构建后分别 `node_modules/.bin/tsx --test tests/claude-bridge.test.ts`、`node_modules/.bin/tsx --test tests/workspace.test.ts`，两文件各 9 项全部通过。未复现首窗提前关闭。 |
 | 授权和隔离 | `cargo test --offline --test ensemble code_mode_` 在独立 SQLite 库实测原文、留言、伪造身份、递归、越权、重复请求、暂停及取消。双客户端端到端使用协议替身，实际宿主、官方 SDK 和隔离执行器，逐条查到两条成功、一条拒绝。单独验证执行器不可用时保留直调。原生外接工具放行由既有离线测试覆盖，未做真实浏览器操作。 |
@@ -548,7 +546,7 @@ M7 真实订阅调用 0 次。已另列 M3 和 M6 的实际调用、计量和证
 
 ## 2026 年 12 月 28 日　桌面使用反馈
 
-本轮依据[最新修复方案](e0-design/修复方案-12-28.md)，设计稿入口为 [e0-design.html](e0-design.html)。冲突处使用方案规定。设计方提供的原稿保持原样。旧称仍见于设计方的样稿和需求原文，程序源码、架构和本轮说明均已更新。研究仍是独立窗口，保留「开始一件事」、原对话框宽度、观测区汇总节点和「空」字、「源码目录」、默认冰湖。设计规范 D1 只留在设计稿和以前的对照记录。
+12 月 28 日按当日方案验收。研究仍是独立窗口，保留「开始一件事」、当时的对话框宽度、观测区汇总节点和「空」字、「源码目录」、默认冰湖。当前[设计说明](e0-design/设计说明.md)指定正在改动的部分以[12 月 29 日修复方案](e0-design/修复方案-12-29.md)为准，通用规则见[设计规范](e0-design/设计规范.html)，其余界面沿用应用现状。
 
 [逐项前后截图、启动视频和采样帧](evidence/dec28/index.html)可离线查看。[测量记录](evidence/dec28/checks.json)给出各窗口的界面几何、请求次数、事件延迟和连线端点。基线为 `63e18f7` 的独立归档构建。两个版本均在真实 Electron 窗口和独立宿主上运行。每项使用 1280×800、1600×1000、1920×1080 三档窗口，分别使用空库和历史库，共 102 个条目与环境组合。空库从预设目标开始。历史库含 81 轮、405 条总对话消息、长目标名与长成员名、10 个已释放群、2 个在做的群和双客户端回执。实时群、六群穿线、新建目标等操作从对应初态独立开始。取景时使用受控客户端与临时用户目录，未用个人库或真实模型。
 
@@ -568,7 +566,7 @@ M7 真实订阅调用 0 次。已另列 M3 和 M6 的实际调用、计量和证
 | [12　外观](evidence/dec28/index.html#12/history-1600/5) | 测试冰湖、无图、四种文件格式、选择时恢复默认、背景与弹层模糊、颜色和透明度。七个位置同步，重启保持 |
 | [13　连线](evidence/dec28/index.html#13/history-1600/2) | 常规和六群专项合计 198 条保留连接逐条比对端点。每个历史库旧工作区另有 4 条指向已释放群的线，按第 4 项随卡归档。六群专项没有删线，穿过卡片时悬停和点击都命中卡片。连接层 z-index 为 0 且不响应指针，卡片为 1 |
 | [14　目标框](evidence/dec28/index.html#14/history-1600/2) | 工作区与观测区分别量取全景、多行、放大、展开成员时群卡相对目标框四边的距离，核对列宽和跨度 |
-| [15　设计规范](evidence/dec28/index.html#15/history-1600/1) | 核对个人页、导航和运行包。设计对照脚本仍可读取历史 D1 |
+| [15　设计规范](evidence/dec28/index.html#15/history-1600/1) | 核对个人页、导航和运行包，产品内已无设计规范入口。通用规则见[独立规范页](e0-design/设计规范.html) |
 | [16　节点](evidence/dec28/index.html#16/history-1280/0) | 消息板和已释放群汇总节点的图标均为 40×40 px，文字从 68 px 起，标签与标题顶端对齐，副标题完整 |
 | [17　模型账号](evidence/dec28/index.html#17/history-1600/0) | 24 次点击到完整内容后一帧用时 21–37 ms，核对次数没有增加。每组更换两次测试账号，模型面板与个人页现场核对 1762–1812 ms，保留原内容直到结果替换。三条 RPC 的固定时延为 1650、1350、5 ms。旧版接入页用时 2347–3254 ms，模型面板用时 3127–3162 ms，个人页在复用数据时为 21–31 ms，核心群尚无独立入口。该结果衡量离线客户端与真实宿主、界面协作，不代表个人账号网络延迟 |
 
@@ -602,7 +600,7 @@ done
 E0_ACCOUNT_SCREEN=1 E0_SCREENS="$root/final-account" ./node_modules/.bin/tsx --test --test-concurrency=1 tests/feedback-screen.ts
 ```
 
-原版另从 `git archive 63e18f7` 建立独立的桌面构建、后台和历史样本生成器。取景驱动在旧版 desktop 下运行，使用当前测试脚本的绝对路径，`E0_SCREEN_BEFORE=1`，`E0_HISTORY_FIXTURE` 指向按旧版数据格式编译的测试二进制，分别写入同一输出目录的 `before-wire`、`before-cross`、`before-account`。后两组分别增加 `E0_PART=cross`、`E0_ACCOUNT_SCREEN=1`。
+原版另从 `git archive 63e18f7` 建立独立的桌面构建、宿主和历史样本生成器。取景驱动在旧版 desktop 下运行，使用当前测试脚本的绝对路径，`E0_SCREEN_BEFORE=1`，`E0_HISTORY_FIXTURE` 指向按旧版数据格式编译的测试二进制，分别写入同一输出目录的 `before-wire`、`before-cross`、`before-account`。后两组分别增加 `E0_PART=cross`、`E0_ACCOUNT_SCREEN=1`。
 
 补充复验以 `git archive cdf4ba6` 独立构建，测试驱动和客户端使用当前版本。设置 `E0_PART=recheck`、`E0_RECHECK_BASE=1`、`E0_HISTORY_FIXTURE` 与 `E0_SCREENS="$root/rc-recheck"`，不设 `E0_SCREEN_BEFORE`。同样用 `E0_PART=structured` 写入 `$root/rc-structured`，比较拟名前的两种 JSON 输入。在当前 desktop 执行 `node scripts/verify-feedback.mjs "$root"`，核对连线接触的实际卡片、方向、版本间关系、窗口尺寸、启动采样、回执、账号耗时和补充复验结果。
 
@@ -612,7 +610,7 @@ E0_ACCOUNT_SCREEN=1 E0_SCREENS="$root/final-account" ./node_modules/.bin/tsx --t
 
 - 在 `e0d/` 依次执行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --locked --offline -- -D warnings` 和 `cargo test --locked --offline --quiet`。启动预热使观测与升级恢复两份测试原有的「客户端日志必须为空」断言失效。改为核对握手与账号、额度、模型查询的请求类型，并比较观测前后日志。重跑这两份文件及被中断的剩余文件后，合计 229 项通过，0 失败，13 项带手动标记。未启用真实订阅用例。
 - 在 `desktop/` 执行 `npm run check`、`npm run build`、`./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。15 个测试文件，199 项通过，0 失败，0 跳过。系统验证用临时目录中的软件替身。
-- 七组窗口验收各自 6/6 通过。图册离线逐一核对 519 个前后对照场景、793 张图片和 12 段视频，含 178 帧基线和 226 帧新版冷启动取样。重复帧复用同一图像，保留取样时刻。另用 `node scripts/verify-screens.mjs` 核对原有 58 屏、138 张图，历史设计对照不作为本轮外观标准。
+- 七组窗口验收各自 6/6 通过。图册离线逐一核对 519 个前后对照场景、793 张图片和 12 段视频，含 178 帧基线和 226 帧新版冷启动取样。重复帧复用同一图像，保留取样时刻。另核对了原有 58 屏、138 张图，历史设计对照不作为本轮外观标准。
 
 复审修正涉及共用的交付、账号核对和计量逻辑，因此重新执行全量。此轮使用的仍是临时用户目录、独立库和离线客户端。
 
@@ -665,7 +663,7 @@ E0_LOAD=all E0_SCREENS="$root/after-load" ./node_modules/.bin/tsx --test tests/l
 
 - 在 `e0d/` 执行 `cargo fmt --all -- --check`、`cargo build --locked --offline --bin e0d`、`cargo clippy --all-targets --locked --offline -- -D warnings`、`cargo test --locked --offline --quiet --no-fail-fast`。26 组共 249 项通过，0 失败，13 项保留手动标记。独立进程的单项结果仅计一次。未启用真实账号和模型用例。
 - 真实窗口回归中发现「接入模型」在已有成功回合时会把额度百分数截成省略号。修复断行后，四个入口都增加文字可见性检查。首次大日志测试只看模型表第一行，在历史库中误判。改为按对应模型名和请求数定位，保留五秒限时并核对最终 Token 合计。
-- 离线逐项检查 108 组对照，216 张图片的实际像素、文件摘要、库与场景对应关系全部匹配。放大、前后切换、窄窗和键盘操作通过。原有 58 屏、138 张图另用 `node scripts/verify-screens.mjs` 核验通过。
+- 离线逐项检查 108 组对照，216 张图片的实际像素、文件摘要、库与场景对应关系全部匹配。放大、前后切换、窄窗和键盘操作通过。原有 58 屏、138 张图当时也已核验通过。
 - Rust 完成后，在 `desktop/` 执行 `npm run check`、`npm run build`、`./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。15 个文件、206 项全部通过，0 跳过。系统验证使用软件替身。提交前对照两套源码与测试共 307 份文件，内容与验收时一致。
 
 ## 12 月 28 日实屏反馈与模型选择
@@ -715,11 +713,11 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 (cd e0d && cargo test --locked --offline --lib kernel::sandbox::tests:: -- --include-ignored --test-threads=1)
 ```
 
-复审后，授权按整份替换，关闭也检查目录。已删除超额授权，研究区核对实际订阅回执。沙箱在后台启动时自检一次，模拟失败后未派发回合。可用 `(cd e0d && cargo test --locked --offline --test kernel --test study)` 复验授权与研究区。
+复审后，授权按整份替换，关闭也检查目录。已删除超额授权，研究区核对实际订阅回执。沙箱在宿主启动时自检一次，模拟失败后未派发回合。可用 `(cd e0d && cargo test --locked --offline --test kernel --test study)` 复验授权与研究区。
 
 ## 12 月 29 日　T4 退役旧库兼容逻辑并统一关注保护路径
 
-- 正式库副本为第 7 版。未发现残留队列、缺表、过期接手登记或早期迁移残留，关注任务没有混入其他类型的工作，带成果的复核请求均有归档路径。空库和正式库副本均通过后台握手与一致性检查，副本已删除。
+- 正式库副本为第 7 版。未发现残留队列、缺表、过期接手登记或早期迁移残留，关注任务没有混入其他类型的工作，带成果的复核请求均有归档路径。空库和正式库副本均通过宿主握手与一致性检查，副本已删除。
 - 关注和命令沙箱共用受保护路径。凭据文件及其链接在生成确认卡前被拒绝，普通文件仍可确认并核对。已结束的关注不可重开为可写工作。
 - 复验使用本机临时数据和客户端替身，在仓库根目录依次执行。
 
@@ -742,7 +740,7 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 
 ## 12 月 29 日　复核摘要移出写事务（T2）
 
-- 复核请求、修正后的重验、提交复核与引用复核的群记忆和回复都在写事务外读取工作树。仍只排除 `.git`。在隔离后台复核 2 GB 工作树时，另一个连接在请求和提交阶段均在一秒内写入。
+- 复核请求、修正后的重验、提交复核与引用复核的群记忆和回复都在写事务外读取工作树。仍只排除 `.git`。在隔离宿主复核 2 GB 工作树时，另一个连接在请求和提交阶段均在一秒内写入。
 - 写锁等待期间改写嵌套文件后，复核记为过期、结论未知。换修订或切换工作树会拒绝派发，相同内容不误判为过期。
 
 ```sh
@@ -777,7 +775,7 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 
 ## 12 月 29 日　登录项、内置 Tailscale 和授权说明（第 25 至 27 条）
 
-- 独立签名的登录助手不包含主程序和图标，换图标后签名保持一致。隔离代理自动恢复异常退出的测试后台，明确停止后保持停止。未获准时可打开系统设置。
+- 独立签名的登录助手不包含主程序和图标，换图标后签名保持一致。隔离代理自动恢复异常退出的测试宿主，明确停止后保持停止。未获准时可打开系统设置。
 - 在仅能访问本机的测试网络中，用 tsnet 测试控制服务器、模拟的 Funnel 确认响应和临时证书核对登录、发布、重连和移除设备。另接入隔离宿主与浏览器，关闭后原网址不可达。
 - 核心群先送达说明，离席改发提问，其他群不能直发。隔离 Electron 冷启动、关闭全部窗口后收到提醒均只查权限，点击才申请。拒绝通知后两端都有设置指引。真实网络与系统授权留给机主。
 
@@ -825,4 +823,16 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 (cd desktop && out="$(mktemp -d /private/tmp/e0-buttons.XXXXXX)" && for t in screens teams-screens observer-screens feedback-screen research-host.test renderer.test phone.test; do
   mkdir -p "$out/$t" && E0_SCREENS="$out/$t" E0_PHONE_SHOTS="$out/$t" E0_PART=look E0_PICK='^empty-1600$' ./node_modules/.bin/tsx --test "tests/$t.ts" || exit 1
 done)
+```
+
+## 12 月 29 日　窗口、画布与自选背景
+
+- 按[方案第 28 至 32 条](e0-design/修复方案-12-29.md)，用初始工作区、多目标和单目标 15 群三组隔离数据验收五档窗口。抽屉、研究窗口和弹层随窗口缩放。右卡默认三分之一，另在 2560×1050 核对五分之二。
+- 右卡开合和改宽均保持群卡原位。直接点开会被遮挡的群时只横移。与 [Mac 样稿](e0-design/live.html) 并排核对人类卡、间距和连线，逐帧检查收发方向与恢复静止。
+- 个人页、登录设置、停止与重启统一称宿主。连续更换不同大小的 JPG、HEIC 和 PNG，核对实际背景、预览、抽屉与研究窗口，重启保留最后一张图。
+- 设计规则见[独立规范页](e0-design/设计规范.html)。已移除依赖旧画板的比对脚本，保留真实窗口测试。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --offline --locked --jobs 2 --no-fail-fast -- --test-threads=3)
+(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 ```

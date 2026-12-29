@@ -47,7 +47,7 @@ export class Service {
     const info: Identity = JSON.parse(await readFile(join(this.directory, 'instance.json'), 'utf8'))
     if (info.version !== 1 || info.directory !== this.directory || info.build !== this.build ||
         !info.dataset || !info.instance || !Number.isSafeInteger(info.pid)) {
-      throw new Error('后台版本或数据目录不匹配，请先停止原后台。')
+      throw new Error('宿主版本或数据目录不匹配，请先停止原宿主。')
     }
     return info
   }
@@ -63,12 +63,12 @@ export class Service {
         socket.write(JSON.stringify({ id, method: op, params: input }) + '\n')
       }
       socket.setEncoding('utf8')
-      socket.setTimeout(60_000, () => fail(new Error('等待本机后台超时')))
+      socket.setTimeout(60_000, () => fail(new Error('等待宿主超时')))
       socket.on('error', fail)
       socket.once('connect', () => send(1, 'hello', expected))
       socket.on('data', part => {
         line += part
-        if (line.length > 64 * 1024 * 1024) return fail(new Error('本机响应过大'))
+        if (line.length > 64 * 1024 * 1024) return fail(new Error('宿主响应过大'))
         if (!line.includes('\n')) return
         try {
           const response = JSON.parse(line)
@@ -76,7 +76,7 @@ export class Service {
           if (response.error) return fail(new Error(String(response.error)))
           if (!ready) {
             if (response.id !== 1 || Object.entries(expected).some(([k,v]) => response.result?.[k] !== v))
-              return fail(new Error('后台握手不匹配'))
+              return fail(new Error('宿主握手不匹配'))
             ready = true
             send(2, method, params)
           } else {
@@ -86,10 +86,10 @@ export class Service {
           }
         } catch (err) { fail(err as Error) }
       })
-      socket.once('close', () => reject(new Error('本机后台连接已断开')))
+      socket.once('close', () => reject(new Error('与宿主的连接已断开 · 正在重连')))
     })
   }
-  // 后台异常由同包守护进程恢复，旧窗口不能用失效的进程号决定重新启动。
+  // 宿主异常由同包守护进程恢复，旧窗口不能用失效的进程号决定重新启动。
   async reconnect(): Promise<void> {
     await this.request('status')
     await this.confirmDesktop()
@@ -117,7 +117,7 @@ export class Service {
       await sleep(100)
       try { await this.request('status'); return } catch { /* 另一个窗口可能先持有目录锁 */ }
     }
-    throw new Error('无法连接本机后台，请核对数据目录和运行版本。')
+    throw new Error('无法连接宿主，请核对数据目录和运行版本。')
   }
   close() { this.closed = true }
 }

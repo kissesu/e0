@@ -40,7 +40,7 @@ impl Gate {
 
     fn activate(&self, transfer: Option<&Transfer>) -> Result<Value> {
         let mut worker = self.worker.lock().unwrap();
-        ensure!(!self.stopping.load(Ordering::Acquire), "后台正在停止");
+        ensure!(!self.stopping.load(Ordering::Acquire), "宿主正在停止");
         if self.runtime.get().is_some() {
             return Ok(json!({"ready":true,"instance":self.instance}));
         }
@@ -84,7 +84,7 @@ impl Gate {
         let rt = Runtime::start_verified(store, plan, &self.manifest, &evidence)?;
         self.runtime
             .set(rt.clone())
-            .map_err(|_| anyhow::anyhow!("正在运行的服务不能再次启动"))?;
+            .map_err(|_| anyhow::anyhow!("正在运行的宿主不能再次启动"))?;
         rt.warm_models();
         *worker = Some(thread::spawn(move || rt.drive()));
         Ok(json!({"ready":true,"instance":self.instance}))
@@ -113,7 +113,7 @@ impl Gate {
             }
             return Ok(json!({"stopping":true}));
         }
-        ensure!(!self.stopping.load(Ordering::Acquire), "后台正在停止");
+        ensure!(!self.stopping.load(Ordering::Acquire), "宿主正在停止");
         if method == "upgrade.ready" {
             let rt = self.runtime.get();
             return Ok(
@@ -142,19 +142,19 @@ impl Gate {
             if method == "upgrade.confirm" {
                 ensure!(
                     p["instance"] == self.instance && self.handoff == transfer.operation,
-                    "换版确认对应其他后台"
+                    "换版确认对应其他宿主"
                 );
                 return self.activate(Some(&transfer));
             }
             ensure!(
                 transfer.previous == self.manifest,
-                "只有原服务可以处理排空请求"
+                "只有原宿主可以处理排空请求"
             );
-            let rt = self.runtime.get().context("原服务尚未启动")?;
+            let rt = self.runtime.get().context("原宿主尚未启动")?;
             rt.set_draining(method == "upgrade.drain");
             return Ok(json!({"drained":rt.drained()}));
         }
-        let rt = self.runtime.get().context("后台正在核对交接位置")?;
+        let rt = self.runtime.get().context("宿主正在核对交接位置")?;
         match method {
             "desktop.loaded" => {
                 ensure!(
@@ -163,7 +163,7 @@ impl Gate {
                         && !field(&self.manifest, "main_hash").is_empty()
                         && p["main_hash"] == self.manifest["main_hash"]
                         && p["desktop_hash"] == self.manifest["desktop_hash"],
-                    "桌面主入口、资源或后台实例不符"
+                    "桌面主入口、资源或宿主实例不符"
                 );
                 let proof = self.evidence("desktop", "", &frontier(root)?);
                 versions::confirm(&self.store, &self.manifest, &proof)?;
@@ -265,7 +265,7 @@ pub(super) fn serve(
     if let Some(worker) = gate.worker.lock().unwrap().take() {
         worker
             .join()
-            .map_err(|_| anyhow::anyhow!("调度服务异常结束"))?;
+            .map_err(|_| anyhow::anyhow!("宿主调度异常结束"))?;
     }
     started?;
     result

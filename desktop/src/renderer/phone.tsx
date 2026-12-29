@@ -18,8 +18,8 @@ export function LoginItem({notice=false}:{notice?:boolean}){
     if((!pending&&!failed)||dismissed===status)return null
     return <aside className="login-help" role="status" aria-label="登录启动提示">
       <Tile icon={pending?'lock':'power'} size="sm"/>
-      <div><b>{pending?'允许 e0 在后台运行':'登录启动登记未完成'}</b>
-        <p>{pending?'在「允许在后台运行」中开启 e0。下次登录 Mac 时，后台服务就能自动启动。':
+      <div><b>{pending?'允许登录时启动宿主':'登录启动登记未完成'}</b>
+        <p>{pending?'在系统设置的「登录项与扩展」中允许 e0 自动运行。下次登录 Mac 时，宿主会自动启动。':
           'macOS 未接受启动项。请检查是否有多份 e0，再重新登记。当前工作不受影响。'}</p>
         <div className="acts">{pending?settings:retry}{pending?retry:settings}</div>
         <Feedback error={error}/>
@@ -27,10 +27,10 @@ export function LoginItem({notice=false}:{notice?:boolean}){
       <button className="login-close" aria-label="稍后处理" onClick={()=>dismiss(status)}><Icon name="x" size={15}/></button>
     </aside>
   }
-  const sub=!status||status==='development'?'安装版可设置':pending?'请在登录项中允许 e0 在后台运行':
-    failed?'系统未接受登记，请核对已安装的 e0':active?'登录后在后台运行，不打开窗口':'登录后不自动启动'
-  return <><Row label="登录时启动后台" sub={sub} wrap icon="power" badge={status&&status!=='development'&&!failed&&
-    <button className="ghost vis" role="switch" aria-label="登录时启动后台" aria-checked={active} disabled={busy}
+  const sub=!status||status==='development'?'安装版可设置':pending?'请在登录项中允许 e0 自动启动宿主':
+    failed?'系统未接受登记，请核对已安装的 e0':active?'登录后宿主自动运行，不打开窗口':'登录后不自动启动宿主'
+  return <><Row label="登录时启动宿主" sub={sub} wrap icon="power" badge={status&&status!=='development'&&!failed&&
+    <button className="ghost vis" role="switch" aria-label="登录时启动宿主" aria-checked={active} disabled={busy}
       onClick={()=>run(()=>window.e0.loginItem(active?'disable':'enable'))}>{active?'关闭':'开启'}</button>}/>
     {(pending||failed)&&<div className="login-actions">{settings}{retry}</div>}
     <Feedback error={error}/></>

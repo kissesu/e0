@@ -120,12 +120,11 @@ export function Far(){
   const style={transform:`translate(${x}px,${y}px) scale(${zoom})`,transformOrigin:'0 0','--lz':Math.max(1,10/(11.5*zoom))} as React.CSSProperties
   const visible=boxes.filter(b=>x+(b.x+b.w)*zoom>0&&x+b.x*zoom<width&&y+(b.y+b.h)*zoom>0&&y+b.y*zoom<height)
   const goalByGroup=new Map(network.groups.map(g=>[g.id,g.goal_id||g.id]))
-  const latest=new Map<string,NetEdge>(),blocked=new Set<string>()
+  const latest=new Map<string,NetEdge>()
   for(const edge of network.edges)for(const endpoint of [edge.source,edge.target]){
     const goal=goalByGroup.get(endpoint)
     if(!goal||goal==='core')continue
     if((edge.last_seq??0)>(latest.get(goal)?.last_seq??0))latest.set(goal,edge)
-    if(edge.blocked)blocked.add(goal)
   }
   const select=(b:typeof boxes[number])=>{
     if(dragged.current)return
@@ -133,8 +132,8 @@ export function Far(){
     if(b.service)go({page:'groups',group_id:b.id,far:false})
     else go({page:'goal',goal_id:b.id,label:b.name,far:b.past,zoom:b.past?undefined:b.id})
   }
-  const links=visible.map(b=>({id:pair('core',b.id),a:'core',b:b.id,name:b.name,c:b.c,
-    busy:!!b.a&&!period.to,blocked:blocked.has(b.id),stamp:latest.get(b.id)?.last_seq,reverse:latest.get(b.id)?.last_target==='core',
+  const links=visible.map(b=>({id:pair('core',b.id),a:'core',b:b.id,name:b.name,c:latest.get(b.id)?.last_target==='core'?b.c:'#2b64fa',
+    stamp:latest.get(b.id)?.last_seq,reverse:latest.get(b.id)?.last_target==='core',
     dim:!!l.goal_id&&l.goal_id!==b.id,pick:()=>select(b)}))
   const mesh=useMesh(el,links,undefined,JSON.stringify([period.from,period.to]),network.cursor)
   return <>

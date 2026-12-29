@@ -65,17 +65,16 @@ export function LiveLine({rows}:{rows?:MemberActivity[]}) {
     onMouseEnter={()=>{hold.current=true}} onMouseLeave={()=>{hold.current=false}}>{activityText(m,stamp)}</div>
 }
 
-// 适配用未被浮层占用的矩形。世界坐标和画布本身不裁切，拖动可到达窗口四角。
+// 工作区详情浮在全景上。观测区有常驻分栏，由画布自己的内边距界定。
 export function available(stage:HTMLElement){
   const width=stage.clientWidth,height=stage.clientHeight
-  const card=document.getElementById('card')?.getBoundingClientRect()
   // 收起时外框仍在回弹，底部输入条始终占据收起后的实际位置。
   const talk=document.querySelector('#talk.open, #talk:not(.open) .bar2')?.getBoundingClientRect()
   const foot=document.getElementById('mfoot')?.getBoundingClientRect()
   const status=document.querySelector('#state.show')?.getBoundingClientRect()
   const top=Math.max(60,(status?.bottom??0)+12)
   const left=width<980?14:30
-  const right=(card?.width?card.left:width)-18
+  const right=width-parseFloat(getComputedStyle(stage).paddingRight)-18
   let bottom=Math.min(height-18,(foot?.top??height)-12)
   if(talk&&talk.height){
     if(talk.top-top<bottom-top&&talk.right+18<right&&talk.top-top<(bottom-top)*(right-talk.right-18)/(right-left))
@@ -90,7 +89,7 @@ export function fittedViewport(el:HTMLElement,field:HTMLElement,frame?:HTMLEleme
   const bounds=frame?{x:frame.offsetLeft-20,y:frame.offsetTop-42,w:frame.offsetWidth+40,h:frame.offsetHeight+62}
     :{x:0,y:0,w:field.offsetWidth,h:field.offsetHeight}
   const free=available(el)
-  const k=Math.min(free.w/bounds.w,free.h/bounds.h,frame?1.7:1.25)
+  const k=Math.min(free.w/bounds.w,free.h/bounds.h,frame?1.7:2)
   return {k,x:free.x+free.w/2-(bounds.x+bounds.w/2)*k,y:free.y+free.h/2-(bounds.y+bounds.h/2)*k}
 }
 
@@ -98,7 +97,8 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
   selected:string|undefined,selectedFrame:boolean,far:Layout['far'],hide:()=>void){
   const shifted=useRef(false)
   const toFar=useRef(far)
-  const center=useRef<(id:string)=>void>(()=>{})
+  const clicked=useRef<string|undefined>(undefined)
+  const center=useRef<(id:string,group:boolean)=>void>(()=>{})
   useLayoutEffect(()=>{toFar.current=far})
   useLayoutEffect(()=>{
     const el=stage.current!,field=world.current!
@@ -106,20 +106,43 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
     let k=1,k0=1,x=0,y=0,timer:number|undefined
     let drag:{x:number;y:number;left:number;top:number}|undefined
     let manual=false,fittedOpen=false
-    let talk=document.getElementById('talk'),card=document.getElementById('card'),status=document.getElementById('state')
+    let talk=document.getElementById('talk'),status=document.getElementById('state')
     const live=field.classList.contains('live-world')
-    let cardWidth=card?.offsetWidth
     const paint=()=>{
       field.style.transform='translate('+x.toFixed(2)+'px,'+y.toFixed(2)+'px) scale('+k.toFixed(5)+')'
       el.dispatchEvent(new Event('scene-move'))
     }
     const fit=()=>{
-      // 始终用展开尺寸决定全景是否收起，避免收起后卡片变矮又触发展开。
-      if(live)field.removeAttribute('data-compact')
+      // 先按展开高度排布。群多时让行列比接近窗口，宽屏也给小目标更多列。
+      if(live){
+        const ratio=el.clientWidth/el.clientHeight
+        const width=Math.max(1440,Math.round(900*ratio))
+        let count=0
+        for(const goal of field.querySelectorAll<HTMLElement>('.fr'))count=Math.max(count,Number(goal.style.getPropertyValue('--cols')))
+        const cols=Math.max(2+Math.ceil((width-1440)/328),Math.round(Math.sqrt(count*ratio)))
+        field.style.setProperty('--row-width',width+'px')
+        field.style.setProperty('--max-cols',String(cols))
+        field.removeAttribute('data-compact')
+        field.style.removeProperty('--spread')
+        // 高度限制了全景时，让目标横向换排。取面积不变时的宽度，避免纵向长列表一口气铺成单行。
+        if(!frame&&field.querySelector('.scene-goals>.fr+.fr')){
+          const free=available(el)
+          const room=Math.floor(Math.sqrt(field.offsetWidth*field.offsetHeight*free.w/free.h))
+          if(room>width)field.style.setProperty('--row-width',room+'px')
+        }
+      }
       let fit=fittedViewport(el,field,frame)
       if(live&&fit.k<.55){
         field.dataset.compact='true'
         fit=fittedViewport(el,field,frame)
+      }
+      // 超宽窗口的高度已经用满时，将剩余宽度分给头部和目标框之间的间距。
+      if(live&&!frame&&el.clientWidth*10>el.clientHeight*16){
+        const spread=Math.floor(available(el).w*.9/fit.k)
+        if(spread>field.offsetWidth){
+          field.style.setProperty('--spread',spread+'px')
+          fit=fittedViewport(el,field)
+        }
       }
       fittedOpen=!!talk?.classList.contains('open')
       k0=k=fit.k
@@ -128,11 +151,22 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
       manual=false
       paint()
     }
-    center.current=id=>{
-      if(!manual)return
+    center.current=(id,group)=>{
+      if(!group&&!manual)return
       const target=[...field.querySelectorAll<HTMLElement>('.fr,.nd')].find(n=>n.dataset.k===id)
       if(!target)return
-      const r=target.getBoundingClientRect(),free=available(el)
+      const r=target.getBoundingClientRect()
+      const panel=document.getElementById('card')?.getBoundingClientRect()
+      if(group){
+        // 只在画布上直接点开的群被详情挡住时平移。保留倍率、纵坐标与手动视角。
+        if(panel&&r.right>panel.left&&r.left<panel.right&&r.bottom>panel.top&&r.top<panel.bottom){
+          x-=r.right-panel.left
+          paint()
+        }
+        return
+      }
+      const free=available(el)
+      if(live&&panel)free.w=Math.min(free.w,panel.left-free.x-18)
       if(r.left<free.x||r.right>free.x+free.w)x+=free.x+(free.w-r.width)/2-r.left
       if(r.top<free.y||r.bottom>free.y+free.h)y+=free.y+(free.h-r.height)/2-r.top
       paint()
@@ -141,20 +175,12 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
       field.style.transition='none';fit();void field.offsetWidth;field.style.transition=''
     }else fit()
     const ro=new ResizeObserver(entries=>{
-      // 右卡只占用横向空间。对话开合不移动画布，展开时适配过窗口才在收起后恢复全景。
-      const width=card?.offsetWidth
-      const changed=entries.some(({target})=>{
-        if(target===card)return width!==cardWidth
-        if(target===talk)return fittedOpen&&!talk?.classList.contains('open')
-        return true
-      })
-      cardWidth=width
-      if(!changed)return
+      // 对话开合不移动画布，展开时适配过窗口才在收起后恢复全景。
+      if(!entries.some(({target})=>target!==talk||fittedOpen&&!talk?.classList.contains('open')))return
       if(!manual||entries.some(e=>e.target===el))fit()
     })
     ro.observe(el);ro.observe(field)
     if(talk)ro.observe(talk)
-    if(card)ro.observe(card)
     if(status)ro.observe(status)
     if(frame)ro.observe(frame)
     // 只在浮层节点被替换时重绑，后续窗口缩放和对话收起仍从当前节点读尺寸。
@@ -168,12 +194,6 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
         return current
       }
       talk=rebound(talk,'talk')
-      const previous=card
-      card=rebound(card,'card')
-      if(previous&&!card){
-        cardWidth=undefined
-        if(!manual)fit()
-      }
       const current=rebound(status,'state')
       if(status&&!current&&!manual)fit()
       status=current
@@ -234,8 +254,11 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
     }
   },[zoom])
   // 建立回执可能比工作区快照先到。新框实际出现时补定位，后续刷新保留手动平移。
-  useLayoutEffect(()=>{if(!zoom&&selected)center.current(selected)},[selected,zoom,selectedFrame])
-  return shifted
+  useLayoutEffect(()=>{
+    if(selected&&(selected===clicked.current||!zoom&&selectedFrame))center.current(selected,selected===clicked.current)
+    clicked.current=undefined
+  },[selected,zoom,selectedFrame])
+  return {shifted,clicked}
 }
 
 export function Scene({frames,nodes,links,zoom,selected,related,clear,far,workspace,deliveries,period,cursor}:Layout) {
@@ -249,9 +272,9 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
     tip.current.style.left=Math.max(w/2+8,Math.min(innerWidth-w/2-8,hover.x))+'px'
   },[hover])
   const focus=frames.find(f=>f.id===zoom)
-  const selectedFrame=!!workspace&&frames.some(f=>f.id===selected)
-  const shifted=useCamera(stage,world,focus?.id,selected,selectedFrame,far,()=>show(undefined))
   const prior=useRef(new Set(frames.map(f=>f.id)))
+  const selectedFrame=!!workspace&&!!selected&&!prior.current.has(selected)&&frames.some(f=>f.id===selected)
+  const {shifted,clicked}=useCamera(stage,world,focus?.id,selected,selectedFrame,far,()=>show(undefined))
   useLayoutEffect(()=>{
     if(workspace&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
       for(const el of world.current!.querySelectorAll<HTMLElement>('.fr')){
@@ -265,10 +288,14 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
   const cls=(f:Target)=>' '+(f.cls||'')+(related.has(f.id)?' rel':'')+(selected===f.id?' sel':'')
   const node=(n:NodeCard)=>{
     const Element=n.button?'button':'div'
+    const select=()=>{
+      if(workspace&&n.cls?.includes('live-node'))clicked.current=n.id
+      n.pick()
+    }
     return <Element key={n.id} data-k={n.id} data-anchor={n.id} className={'nd'+cls(n)}
       aria-label={n.name} data-scene-tip={n.hint?true:undefined} role={n.button?undefined:'button'} tabIndex={0} onClick={e=>{
-        if(!(e.target as HTMLElement).closest('button:not(.nd)'))n.pick()
-      }} onDoubleClick={n.zoom} onKeyDown={e=>{if(e.target===e.currentTarget&&e.key==='Enter'&&!n.button)n.pick()}}
+        if(!(e.target as HTMLElement).closest('button:not(.nd)'))select()
+      }} onDoubleClick={n.zoom} onKeyDown={e=>{if(e.target===e.currentTarget&&e.key==='Enter'&&!n.button)select()}}
       onMouseOver={e=>{
         const inner=(e.target as HTMLElement).closest<HTMLElement>('[data-hint]')
         if(!inner&&!n.hint){show(undefined);return}

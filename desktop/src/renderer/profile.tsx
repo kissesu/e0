@@ -162,16 +162,16 @@ export function Personal() {
       </Fragment>:<button className="btn pri" onClick={()=>open('enroll')}>登记签名密钥</button>}</div>
     </Section>
     <Section title="本机">
-      <Row label="本机后台" icon="power" c={color.teal} sub="e0 本机服务"  badge={<span className={'chip '+(running?'ok':'wait')}>
+      <Row label="宿主" icon="power" c={color.teal} badge={<span className={'chip '+(running?'ok':'wait')}>
         {desktop?stateNames[desktop.status]:'核对中'}</span>}/>
       <div className="kv"><span>数据目录</span><span className="mono">{desktop?.directory||'未知'}</span>
         <span>本机接口</span><span>仅当前 Mac 用户</span></div>
       <Details values={{构建:desktop?.build??view.version?.current??'未知'}}/>
-      <div className="acts">{running?<Confirm className="ghost danger" question="停止后台？" accept="停止后台"
-        detail="团队停止领取新工作，在途动作处理完后保存可恢复位置。关闭窗口不需要停止后台。"
-        action={async()=>{await window.e0.background('stop');system()}}>停止后台</Confirm>:
+      <div className="acts">{running?<Confirm className="ghost danger" question="停止宿主？" accept="停止宿主"
+        detail="团队停止领取新工作，在途动作处理完后保存可恢复位置。关闭窗口不需要停止宿主。"
+        action={async()=>{await window.e0.background('stop');system()}}>停止宿主</Confirm>:
         (desktop?.status==='stopped'||desktop?.status==='disconnected')&&
-        <ActionButton className="btn pri" action={async()=>{await window.e0.background('start');system()}}>启动后台</ActionButton>}
+        <ActionButton className="btn pri" action={async()=>{await window.e0.background('start');system()}}>启动宿主</ActionButton>}
         <button className="ghost" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>版本与换版</button></div>
     </Section>
   </>

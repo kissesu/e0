@@ -10,7 +10,7 @@ int main(int argc, const char *argv[]) {
             NSURL *resources = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
             NSURL *exe = [resources URLByAppendingPathComponent:@"e0d"];
             execl(exe.fileSystemRepresentation, "e0d", "guard", NULL);
-            perror("无法启动同包后台");
+            perror("无法启动同包宿主");
             return 1;
         }
         SMAppService *agent = [SMAppService agentServiceWithPlistName:@"local.e0.guard.plist"];

@@ -15,6 +15,17 @@ export const size=(w:number,h:number)=>[
   "electron.app.on('browser-window-created',(_,win)=>win.setContentSize("+w+","+h+"))",
 ].join('\n')
 
+// 页面缩放后，DOM 坐标仍是 CSS 像素。截图和目标尺寸按 Electron 内容区核对。
+export async function captureContent(app:ElectronApplication,p:Page,w:number,h:number,path:string){
+  const frame=await (await app.browserWindow(p)).evaluate(async win=>{
+    const [width,height]=win.getContentSize()
+    const image=await win.webContents.capturePage()
+    return {width,height,jpg:image.resize({width,height,quality:'best'}).toJPEG(92).toString('base64')}
+  })
+  assert.deepEqual([frame.width,frame.height],[w,h])
+  await writeFile(path,Buffer.from(frame.jpg,'base64'))
+}
+
 export async function captureWindow(app:ElectronApplication,p:Page,w:number,h:number,path:string){
   const media=await (await app.browserWindow(p)).evaluate(win=>win.getMediaSourceId())
   const id=media.match(/^window:(\d+):/)?.[1]

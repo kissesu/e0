@@ -9,6 +9,7 @@ import { mkdir,writeFile,readFile,copyFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Page } from 'playwright-core'
 import { desktop,button,begin,observerPage } from './desktop'
+import { captureContent,captureWindow } from './screen-kit'
 import { workspace,drawer,crossing } from './feedback-actions'
 import { live } from './feedback-live'
 import { look } from './feedback-look'
@@ -112,21 +113,15 @@ for(const rich of [true,false])for(const [w,h] of sizes){
       await checkButtons(page,name)
       const path=join(folder,name+'.jpg')
       const drawer=!before&&await p.locator('#drawer[data-open=true]').count()>0
-      if(drawer&&page!==p)assert.equal(facts.size[0],w)
-      else assert.deepEqual(facts.size,[w,h])
+      const scale=await (await app.browserWindow(drawer?p:page)).evaluate(win=>win.webContents.getZoomFactor())
+      assert.ok(Math.abs(facts.size[0]*scale-w)<=1)
+      if(!drawer||page===p)assert.ok(Math.abs(facts.size[1]*scale-h)<=1)
       report[name]=facts
       // Chromium 截图时会按系统光标重新发送 mousemove。悬停也取原生合成图，以免提示先被收起。
       if(hover||drawer&&(page===p||await page.locator('.monitor-app').count())){
         // WebContentsView 不包含在 page.screenshot 中。只取隔离主窗口，保留原生合成的全部图层。
-        const media=await (await app.browserWindow(p)).evaluate(win=>win.getMediaSourceId())
-        const windowId=media.match(/^window:(\d+):/)?.[1]
-        assert(windowId&&Number(windowId)>0)
-        const native=join(folder,name+'-window.png')
-        execFileSync('/usr/sbin/screencapture',['-x','-o','-l',windowId,native])
-        const png=await readFile(native)
-        assert.equal(png.readUInt32BE(16)*h,png.readUInt32BE(20)*w)
-        execFileSync('/usr/bin/sips',['-s','format','jpeg','-s','formatOptions','92','--resampleHeightWidth',String(h),String(w),native,'--out',path])
-      }else await page.screenshot({path,quality:90,scale:'css',animations:'disabled'})
+        await captureWindow(app,p,w,h,path)
+      }else await captureContent(app,page,w,h,path)
       await writeFile(join(folder,'checks.json'),JSON.stringify(report))
       console.log(id,name)
     }
@@ -139,7 +134,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
         await delay(30)
       }
       console.log('窗口实测',await app.evaluate(({screen,BrowserWindow})=>[screen.getAllDisplays().map(s=>s.workAreaSize),BrowserWindow.getAllWindows()[0].getContentSize()]))
-      assert.deepEqual(await p.evaluate(()=>[innerWidth,innerHeight]),[w,h])
+      assert.deepEqual(await (await app.browserWindow(p)).evaluate(win=>win.getContentSize()),[w,h])
       const stats=await p.evaluate(async()=>{
         const v=await window.e0.read({goal_id:''})
         return {goals:v.goals.length,groups:v.collaboration?.groups.filter(g=>g.status==='released').length,more:v.has_more,messages:v.messages.length}
@@ -213,7 +208,8 @@ for(const rich of [true,false])for(const [w,h] of sizes){
           report.windows=app.windows().length
         }
       }else{
-        const context={app,p,w,h,rich,report,shot}
+        // 拖动位置和元素边界都是页面坐标，截图则沿用上面的原生窗口尺寸。
+        const context={app,p,...await p.evaluate(()=>({w:innerWidth,h:innerHeight})),rich,report,shot}
         if(part==='recheck')await recheck(context,suite.service,suite.transcript)
         if(part==='structured')await structuredGoals(context,suite.transcript)
         if(part==='live')await live(context,suite.transcript)

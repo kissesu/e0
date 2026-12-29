@@ -366,7 +366,7 @@ impl Transfer {
                 }
                 Ok(self.call(root, expected, "upgrade.ready").ok())
             },
-            "接手服务握手",
+            "接手宿主握手",
         )?;
         let instance = required(&reply, "instance")?;
         ensure!(
@@ -462,7 +462,7 @@ impl Transfer {
             let expected = self.expected();
             wait(
                 || Ok(self.call(root, expected, "status").ok()),
-                "已确认服务恢复",
+                "已确认宿主恢复",
             )?;
         }
         Ok(

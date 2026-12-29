@@ -226,7 +226,7 @@ test('空工作区与窄窗口使用真实画板尺寸，卡片、输入和跳�
   assert.equal(await page.locator('#frame').evaluate(n=>n.getBoundingClientRect().width),1440)
   assert.equal(await page.locator('#card').count(),0)
   await button(page,'此刻').click()
-  assert.equal(await page.locator('#card').evaluate(n=>n.getBoundingClientRect().width),404)
+  assert.equal(await page.locator('#card').evaluate(n=>n.getBoundingClientRect().width),480)
   assert.equal(await page.locator('#talk').evaluate(n=>n.getBoundingClientRect().width),560)
   assert.equal(await page.locator('#brand .wn').textContent(),'工作区')
   await conversation(page)
@@ -491,7 +491,7 @@ function goalData() {
   return view
 }
 
-test('两次打开此刻都为右卡留出同样的画布空间，关闭恢复全景',async t=>{
+test('打开、加宽和关闭此刻与个人卡时画布保持原位和倍率',async t=>{
   const {page}=await start(t)
   const camera=()=>page.locator('#world').evaluate(async el=>{
     await new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))
@@ -501,13 +501,18 @@ test('两次打开此刻都为右卡留出同样的画布空间，关闭恢复�
   await button(page,'此刻').click()
   await page.locator('#card').waitFor()
   const open=await camera()
-  assert.notEqual(open,full)
+  assert.equal(open,full)
+  await page.locator('#card').evaluate(el=>el.style.width='40vw')
+  assert.equal(await camera(),full)
   await page.keyboard.press('Escape')
   await page.locator('#card').waitFor({state:'detached'})
   assert.equal(await camera(),full)
-  await button(page,'此刻').click()
+  await page.locator('.nd.me').click()
   await page.locator('#card').waitFor()
   assert.equal(await camera(),open)
+  await page.keyboard.press('Escape')
+  await page.locator('#card').waitFor({state:'detached'})
+  assert.equal(await camera(),full)
 })
 
 test('慢读和连续切换对话时保留两侧面板、画布和各自的草稿',async t=>{
@@ -1545,7 +1550,7 @@ test('按钮按用途着色，个人外观、选中项、目标跳转与顶栏�
   await checkTone(pick,'primary',32)
   await checkTone(remove,'normal',32)
   await checkTone(button(prefs,'恢复默认'),'normal',22)
-  await checkTone(button(page,'停止后台'),'danger')
+  await checkTone(button(page,'停止宿主'),'danger')
   await checkButtons(page,'个人与外观')
   await pick.hover()
   await checkTone(pick,'primaryHover')
@@ -1775,7 +1780,7 @@ test('抽屉讨论使用工作区，重试复用同号、取消复原，继续�
   await begin()
   assert.equal(await input.inputValue(),'')
   assert.match(await page.locator('#tray').innerText(),/来自成员的回执/)
-  assert.equal((await page.locator('#talk').boundingBox())!.width,560)
+  assert.equal((await page.locator('#talk').boundingBox())!.width,480)
   await input.fill('尚未发送')
   await input.press('Escape')
   await page.locator('.drawer-preview').waitFor({state:'hidden'})
@@ -1862,7 +1867,7 @@ test('等待恢复登录时状态提示避开加高后的对话和侧卡',async 
   await button(page,'此刻').click()
   await page.locator('#talkTile').click()
   await page.locator('#talk.open').waitFor()
-  for(const [width,height] of [[1600,1000],[1280,800],[1920,1080]]){
+  for(const [width,height] of [[1600,1000],[1280,800],[1440,900],[1920,1080],[2560,1050],[3840,1080]]){
     await page.setViewportSize({width,height})
     await page.waitForTimeout(610)
     const boxes=await page.evaluate(()=>{

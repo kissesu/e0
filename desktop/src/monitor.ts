@@ -3,7 +3,7 @@ import { app, BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import type { IpcMainInvokeEvent, WebContents, WebPreferences } from 'electron'
 import { join } from 'node:path'
 import type { Service } from './client'
-import { testing } from './presentation'
+import { fitWindow, testing } from './presentation'
 import type { MonitorNavigate } from './monitor-api'
 
 type Params = Record<string, unknown>
@@ -55,6 +55,18 @@ interface Panel {
   ready:boolean
   active:boolean
   waiting:boolean
+  frame?:{y:number;height:number}
+}
+
+// 页面按 CSS 像素报告抽屉，原生子视图的位置和大小使用窗口坐标。
+function placePanel({owner,view,frame}:Panel) {
+  if(!frame)return
+  const [width,height]=owner.getContentSize()
+  const scale=owner.webContents.getZoomFactor()
+  const min=Math.round(80*scale)
+  const y=Math.max(min,Math.min(height,Math.round(frame.y*scale)))
+  const h=Math.max(1,Math.min(height-min,Math.round((frame.y+frame.height)*scale)-y))
+  view.setBounds({x:0,y,width,height:h})
 }
 
 export class Monitor {
@@ -103,7 +115,7 @@ export class Monitor {
     bind('researchLinks',() => service.request('view.read',{scope:'research',links:true}))
     bind('query', p => {
       if (typeof p.kind !== 'string') throw new Error('缺少查询类型')
-      // 停机中仍会响应 status。固定查一次无引用的总对话定位，不读正文或拉起后台。
+      // 停机中仍会响应 status。固定查一次无引用的总对话定位，不读正文或拉起宿主。
       if (p.kind === 'business') return service.request<Destination>('view.read',{
         scope:'discussion',goal_id:'',references:[],
       }).then(answer => answer.goal_id === '' && answer.references?.length === 0, () => false)
@@ -170,15 +182,19 @@ export class Monitor {
     const panel:Panel={owner,view,route,active:false,ready:false,waiting:true}
     this.panels.set(owner,panel)
     const contents=view.webContents
+    fitWindow(owner,contents)
+    const resize=()=>placePanel(panel)
+    owner.on('resize',resize)
     restrictPage(contents)
     const [width,height]=owner.getContentSize()
     view.setBackgroundColor('#00000000')
-    view.setBounds({x:0,y:height,width,height:Math.max(1,Math.round(height*.78)-20)})
+    view.setBounds({x:0,y:height,width,height:Math.max(1,Math.round(height*.78-20*contents.getZoomFactor()))})
     owner.contentView.addChildView(view)
     view.setVisible(false)
     const release=()=>{
       if(this.panels.get(owner)!==panel)return
       this.panels.delete(owner)
+      owner.off('resize',resize)
       owner.off('closed',release)
       if(!owner.isDestroyed()){
         owner.webContents.off('did-start-navigation',release)
@@ -193,7 +209,7 @@ export class Monitor {
     contents.once('destroyed',release)
     contents.on('did-finish-load',()=>{
       if(!contents.isDestroyed())contents.send('monitor:navigate',panel.route)
-      // 服务不可用时也让人看到连接状态和重试入口。
+      // 宿主不可用时也让人看到连接状态和重试入口。
       setTimeout(()=>{panel.ready=true;this.reveal(panel)},1100).unref()
     })
     return contents.loadURL(this.page).catch(error=>{release();throw error})
@@ -211,10 +227,8 @@ export class Monitor {
       return
     }
     if(!Number.isFinite(p.y)||!Number.isFinite(p.height))throw new Error('抽屉位置无效')
-    const [width,height]=owner.getContentSize()
-    const y=Math.round(Math.max(80,Math.min(height,Number(p.y))))
-    const h=Math.max(1,Math.min(height-80,Math.round(Number(p.height))))
-    view.setBounds({x:0,y,width,height:h})
+    panel.frame={y:Number(p.y),height:Number(p.height)}
+    placePanel(panel)
     if(!panel.active){
       view.setVisible(true)
       panel.active=true

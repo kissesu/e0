@@ -110,9 +110,9 @@ test('十个已释放群不占两个活跃群的位置，预设目标仍能进�
   assert.match(await page.locator('.fl').innerText(),/用日常使用中发现的问题修复 e0/)
 })
 
-test('三档窗口中目标框按实测卡高包住所有行，放大目标和展开成员后仍无交叠',async t=>{
+test('五档窗口中目标框自适应列数并包住所有行，放大目标和展开成员后仍无交叠',async t=>{
   const page=await open(t)
-  for(const [width,height] of [[1280,800],[1600,1000],[1920,1080]]){
+  for(const [width,height,columns] of [[1280,800,3],[1440,900,3],[1920,1080,3],[2560,1050,5],[3840,1080,6]]){
     await page.setViewportSize({width,height})
     for(const monitor of [false,true])for(const zoomed of [null,'plan']){
       await display(page,{monitor,count:6,zoomed})
@@ -123,7 +123,8 @@ test('三档窗口中目标框按实测卡高包住所有行，放大目标和�
           .map(e=>e.getBoundingClientRect())
         const fail=cards.filter((c,i)=>c.left<frame.left||c.top<frame.top||c.right>frame.right||c.bottom>frame.bottom||
           cards.slice(i+1).some(d=>c.left<d.right&&c.right>d.left&&c.top<d.bottom&&c.bottom>d.top))
-        const right=document.querySelector('#card')!.getBoundingClientRect().left,bottom=document.querySelector('#talk')?document.querySelector('#talk')!.getBoundingClientRect().top:innerHeight
+        const right=document.body.classList.contains('mon')?document.querySelector('#card')!.getBoundingClientRect().left:innerWidth
+        const bottom=document.querySelector('#talk')?.getBoundingClientRect().top??innerHeight
         const outside=[...document.querySelectorAll('.nd,.fl,.fr')].filter(el=>{
           const r=el.getBoundingClientRect()
           return r.left<0||r.top<54||r.right>right||r.bottom>bottom
@@ -138,12 +139,62 @@ test('三档窗口中目标框按实测卡高包住所有行，放大目标和�
       })
       assert.deepEqual([sizes.top,sizes.left,sizes.bottomSpace],monitor?[54,20,20]:[47,16,22])
       assert.equal(sizes.width,width)
-      assert.equal(sizes.columns,monitor?520:672)
+      assert.equal(sizes.columns,monitor?520:16+328*columns)
       assert.ok(sizes.inside,JSON.stringify({width,monitor,zoomed}))
       assert.equal(sizes.expanded,!!zoomed)
       if(!zoomed)assert.equal(sizes.outside,0)
     }
   }
+})
+
+test('单个目标排满十五个群时，最宽一排也完整计入全景范围',async t=>{
+  const page=await open(t)
+  for(const [width,height] of [[1280,800],[1440,900],[1920,1080],[2560,1050],[3840,1080]]){
+    await page.setViewportSize({width,height})
+    await display(page,{only:true,count:15})
+    const frame=(await page.locator('.fr').first().boundingBox())!
+    const world=(await page.locator('#world').boundingBox())!
+    assert.ok(frame.x>=world.x-1&&frame.x+frame.width<=world.x+world.width+1)
+    assert.ok(frame.x>=0&&frame.x+frame.width<=width&&frame.y+frame.height<=height)
+  }
+})
+
+test('头部侧卡再高，人类卡到核心群的实际间距仍是 48 像素',async t=>{
+  const page=await open(t)
+  await page.addStyleTag({content:'.scene-services{min-height:320px}'})
+  await display(page,{count:2})
+  const distances=await page.evaluate(()=>{
+    const [core,me,head,service,goals]=['.nd.core','.nd.me','.scene-head','.nd.service','.scene-goals']
+      .map(key=>document.querySelector(key)!.getBoundingClientRect())
+    const scale=new DOMMatrix(getComputedStyle(document.querySelector('#world')!).transform).a
+    return [me.height,core.top-me.bottom,service.left-core.right,goals.top-head.bottom].map(v=>Math.round(v/scale))
+  })
+  assert.deepEqual(distances.slice(0,2),[60,48])
+  assert.ok(distances[2]>=56)
+  assert.equal(distances[3],80)
+})
+
+test('右卡只让直接点中的受遮挡群横移到边缘，保留画布倍率和纵坐标',async t=>{
+  const page=await open(t)
+  await display(page,{only:true,count:0})
+  const card=page.locator('#card'),group=page.locator('.nd.service')
+  await card.evaluate(el=>el.style.height='75vh')
+  const edge=(await card.boundingBox())!.x
+  const rect=async()=>(await group.boundingBox())!
+  const before=await rect()
+  assert.ok(before.x+before.width>edge)
+  await display(page,{selected:'problems'})
+  assert.deepEqual(await rect(),before,'从其他入口打开群不移动画布')
+  await display(page,{selected:null})
+  await card.evaluate(el=>el.style.display='none')
+  await group.click()
+  await card.evaluate(el=>el.style.display='')
+  await display(page,{selected:'problems'})
+  const after=await rect()
+  assert.ok(Math.abs(after.x+after.width-edge)<.02)
+  for(const key of ['y','width','height'] as const)assert.ok(Math.abs(after[key]-before[key])<.001)
+  await display(page,{selected:null})
+  assert.deepEqual(await rect(),after)
 })
 
 test('观测区保留消息板和释放汇总卡，文字起点一致，副标题完整',async t=>{
@@ -412,6 +463,49 @@ test('打开抽屉后才读到的指定目标仍按放大布局居中',async t=>
   const target=(await page.locator('.fr[data-k="plan"]').boundingBox())!
   const card=(await page.locator('#card').boundingBox())!
   assert.ok(Math.abs(target.x+target.width/2-(30+card.x-18)/2)<2)
+})
+
+test('十五个群保持全部连线，静止时没有光点，消息按发送方颜色沿原线移动',async t=>{
+  const page=await open(t)
+  await display(page,{only:true,count:15})
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  assert.equal(await page.locator('.ehit[data-from="core"][data-to^="group-"]').count(),15)
+  const ink=()=>page.locator('canvas.mesh').evaluate(c=>(c as HTMLCanvasElement).toDataURL())
+  const baseline=await ink()
+  await page.waitForTimeout(180)
+  assert.ok(await ink()===baseline)
+  const sender=await page.evaluate(()=>{
+    const ctx=document.querySelector<HTMLCanvasElement>('canvas.mesh')!.getContext('2d')!
+    const stroke=ctx.stroke.bind(ctx)
+    const lines:any[]=(window as any).lines=[]
+    ctx.stroke=()=>{
+      lines.push([ctx.strokeStyle,+ctx.lineWidth.toFixed(3),+ctx.globalAlpha.toFixed(3),ctx.getLineDash(),ctx.lineDashOffset])
+      stroke()
+    }
+    const node=document.querySelector<HTMLElement>('[data-k="group-0"]')!
+    node.style.setProperty('--c','#187c64')
+    const receiver=document.querySelector<HTMLElement>('[data-k="group-1"] .vgc')!
+    receiver.addEventListener('arrival',()=>receiver.dataset.arrived='yes',{once:true})
+    return node.style.getPropertyValue('--c')
+  })
+  await display(page,{seq:33})
+  await page.locator('[data-arrived="yes"]').waitFor()
+  const strokes=await page.evaluate(()=>(window as any).lines)
+  assert.deepEqual(strokes[0].slice(0,3),['#8ea5cc',1.6,1])
+  assert.deepEqual(strokes[1].slice(0,3),[sender,7,.16])
+  assert.deepEqual(strokes[2].slice(0,3),[sender,2.2,1])
+  const [segment,space]=strokes[2][3]
+  const length=await page.locator('.ehit[data-from="group-0"][data-to="group-1"]').evaluate(el=>(el as SVGPathElement).getTotalLength())
+  assert.ok(Math.abs(segment-Math.min(30,length*.45))<.1&&Math.abs(space-segment-length)<.2)
+  assert.ok(strokes[2][4]>strokes.at(-1)[4],'光段从发送方移向收件方')
+  const idle=await page.evaluate(()=>(window as any).lines.length)
+  await page.waitForTimeout(120)
+  assert.equal(await page.evaluate(()=>(window as any).lines.length),idle)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await display(page,{seq:40})
+  await page.waitForFunction(n=>(window as any).lines.length>n,idle)
+  const reduced=await page.evaluate(n=>(window as any).lines.slice(n),idle)
+  assert.ok(reduced.every(([style]:string[])=>style==='#8ea5cc'))
 })
 
 test('消息沿工作群间的直接连线到达指定群，连线数不变',async t=>{

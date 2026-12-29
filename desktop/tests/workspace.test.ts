@@ -279,7 +279,8 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await page.locator('.msg.located').filter({hasText:'交接'}).waitFor()
 
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setContentSize(720,540))
-  await page.waitForFunction(()=>innerWidth===720&&innerHeight===540)
+  await page.waitForFunction(()=>innerWidth===800&&innerHeight===600)
+  assert.equal(await (await app.browserWindow(page)).evaluate(win=>win.webContents.getZoomFactor()),.9)
   await visit(page,'全部目标')
   await side.locator('.goal-option').getByTitle('材料核对',{exact:true}).click()
   await button(side,'暂停目标').click()

@@ -94,7 +94,7 @@ pub fn handle(rt: &std::sync::Arc<Runtime>, method: &str, p: &Value) -> Result<V
     let s = &rt.store;
     let root = &s.root;
     if rt.stopping.load(Ordering::Acquire) && !matches!(method, "shutdown" | "status") {
-        bail!("后台正在停止")
+        bail!("宿主正在停止")
     }
     match method{
         "study.progress"=>return s.read(crate::queue::progress),

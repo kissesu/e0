@@ -3,12 +3,11 @@
 #talk.open.resizing{transition:none}
 /* 对话顶边与侧卡同高时，状态提示在两者间居中，不能截获收起和拖动操作。 */
 .app:has(#talk.open) #state.show{
-  --left-edge:602px;--right-edge:446px;
+  --left-edge:calc(var(--talk-width) + 42px);--right-edge:calc(var(--info-width) + 42px);
   left:var(--left-edge);right:var(--right-edge);transform:none;width:max-content;margin-inline:auto;
   max-width:calc(100% - var(--left-edge) - var(--right-edge));min-height:40px;height:auto;
   flex-wrap:wrap;justify-content:center;gap:5px 10px;padding:6px 10px
 }
-@media(max-width:1400px){.app:has(#talk.open) #state.show{--right-edge:402px}}
 @media(max-width:1199px){
   .app:has(#talk.open) #state.show{--left-edge:0px;--right-edge:0px;top:10px;max-width:calc(100% - 32px);white-space:normal}
 }

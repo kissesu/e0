@@ -1,6 +1,11 @@
 import {reader} from './appearance-preload'
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { WorkspaceAPI, Navigate } from './api'
+
+// 面板的最小、最大宽度按窗口计，内容仍随页面一起缩放。
+const scale = () => document.documentElement.style.setProperty('--page-scale', String(webFrame.getZoomFactor()))
+window.addEventListener('DOMContentLoaded', scale, {once:true})
+window.addEventListener('resize', scale)
 
 const listen = <T>(channel: string, fn: (data: T) => void) => {
   const handler = (_event: Electron.IpcRendererEvent, value: T) => fn(value)

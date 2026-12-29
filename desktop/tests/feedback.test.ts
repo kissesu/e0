@@ -83,6 +83,24 @@ test('真实观测抽屉使用只读隔离视图，收起重开记住页签，�
   await page.locator('#drawer[data-open=true]').waitFor()
   await monitor.getByRole('tab',{name:'能力',selected:true}).waitFor()
   assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),2)
+  const main=await app.browserWindow(page),study=await app.browserWindow(research)
+  const scales=()=>app.evaluate(({BrowserWindow})=>{
+    const windows=BrowserWindow.getAllWindows()
+    const owner=windows.find(w=>w.contentView.children.length)!
+    const view=owner.contentView.children[0] as Electron.WebContentsView
+    return [owner.webContents,view.webContents,windows.find(w=>w!==owner)!.webContents].map(c=>c.getZoomFactor())
+  })
+  const [width,height]=await main.evaluate(w=>w.getContentSize())
+  const initial=Math.max(.9,Math.min(1.5,width/1440,height/900))
+  await study.evaluate(w=>w.setContentSize(1200,760))
+  assert.deepEqual(await scales(),[initial,initial,.9])
+  await main.evaluate(w=>w.setContentSize(1280,720))
+  await page.waitForFunction(()=>Math.abs(innerWidth-1280/.9)<1)
+  await monitor.waitForFunction(()=>Math.abs(innerWidth-1280/.9)<1)
+  assert.deepEqual(await scales(),[.9,.9,.9])
+  const bounds=await main.evaluate(w=>w.contentView.children[0].getBounds())
+  assert.equal(bounds.width,1280)
+  assert.equal(bounds.y+bounds.height,720)
   await research.evaluate(()=>window.research.toCore({goal_id:''}))
   await page.locator('#drawer').waitFor({state:'hidden'})
   await page.locator('#talk.open').waitFor()
@@ -122,20 +140,42 @@ test('工作区首帧、个人外观、观测及研究只读共享，重启恢�
     await target.waitForFunction(()=>getComputedStyle(document.documentElement).getPropertyValue('--panel-blur').trim()==='18px')
   }
   const {join}=await import('node:path')
-  const {readFile,access}=await import('node:fs/promises')
-  const image=join(process.cwd(),'src/renderer/ice-lake.jpg')
-  await access(image)
-  await app.evaluate(({dialog},file)=>{
-    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]})
-  },image)
-  await button(prefs,'选择图片…').click()
-  await prefs.getByText('自选图片',{exact:true}).waitFor()
+  const {readFile,writeFile}=await import('node:fs/promises')
+  // JPEG 的注释段让第二张图转成文本时超过 CSS 变量上限，不必提交一份大图。
+  const image=join(root,'第二张.jpg')
+  const lake=await readFile(join(process.cwd(),'src/renderer/ice-lake.jpg'))
+  const note=Buffer.alloc(65537)
+  note.set([0xff,0xfe,0xff,0xff])
+  const large=Buffer.concat([lake.subarray(0,2),...Array(28).fill(note),lake.subarray(2)])
+  assert.ok(Math.ceil(large.length/3)*4>2*1024*1024)
+  await writeFile(image,large)
+  const surfaces=[page,study,monitor]
+  const painted=()=>{
+    const layer=document.getElementById('backdrop')
+    return layer?getComputedStyle(layer).backgroundImage:getComputedStyle(document.documentElement).getPropertyValue('--bg-image')
+  }
+  for(const file of [join(process.cwd(),'../assets/metr-agent-ensemble.png'),image]){
+    const previous=await Promise.all(surfaces.map(p=>p.evaluate(painted)))
+    await app.evaluate(({dialog},file)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]})
+    },file)
+    await button(prefs,'选择图片…').click()
+    await prefs.getByText('自选图片',{exact:true}).waitFor()
+    await Promise.all(surfaces.map((p,i)=>p.waitForFunction(old=>{
+      const layer=document.getElementById('backdrop')
+      const value=layer?getComputedStyle(layer).backgroundImage:getComputedStyle(document.documentElement).getPropertyValue('--bg-image')
+      return value.includes('blob:')&&value!==old
+    },previous[i])))
+    assert.equal(await prefs.locator('.look-preview').evaluate(el=>getComputedStyle(el).backgroundImage),await page.evaluate(painted))
+  }
   assert.ok(!(await readFile(join(root,'appearance','profile.json'),'utf8')).includes(image))
   const again=await restart()
   await again.page.locator('.nd.me').click()
   await again.page.locator('#appearance').getByText('自选图片',{exact:true}).waitFor()
   const reloaded=await again.page.evaluate(current)
-  assert.match(reloaded[1],/data:image\/jpeg/)
+  await again.page.waitForFunction(()=>getComputedStyle(document.getElementById('backdrop')!).backgroundImage.includes('blob:'))
+  assert.equal(await again.page.evaluate(painted),await again.page.locator('.look-preview').evaluate(el=>getComputedStyle(el).backgroundImage))
+  assert.deepEqual(await readFile(join(root,'appearance',JSON.parse(await readFile(join(root,'appearance','profile.json'),'utf8')).file)),large)
   assert.deepEqual(reloaded.slice(2),['12px','#d6e6ff','0.89','18px'])
   await button(again.page,'恢复默认').click()
   await again.page.locator('#appearance').getByText('冰湖',{exact:true}).waitFor()

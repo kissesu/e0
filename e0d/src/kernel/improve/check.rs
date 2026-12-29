@@ -211,7 +211,7 @@ impl<'a> Run<'a> {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
                 let _ = child.wait();
-                bail!("处理依据已变更、后台停止或命令超时");
+                bail!("处理依据已变更、宿主停止或命令超时");
             }
             thread::sleep(Duration::from_millis(250));
         };

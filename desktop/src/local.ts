@@ -12,7 +12,7 @@ export async function transfer(directory:string) {
     const index=({preparing:0,draining:0,waiting:0,stopping:1,exchanging:1,starting:2,
       reverting:1,restoring:2,confirmed:3,reverted:3} as Record<string,number>)[step]
     if(typeof index!=='number')return
-    // 只有进度和版本标识进入渲染进程。移交点和试运行材料留在后台。
+    // 只有进度和版本标识进入渲染进程。移交点和试运行材料留在宿主。
     const build=(v:unknown)=>typeof v==='string'&&/^[a-z0-9._+-]{1,128}$/i.test(v)?v:undefined
     return {step:index,phase:step,previousBuild:build(marker.previous?.build),candidateBuild:build(marker.next?.build),
       reverting:['reverting','restoring','reverted'].includes(step)}

@@ -33,18 +33,20 @@ async function geometry(page:Page,report:Context['report'],name:string,initial=t
         return {id:card.dataset.k,inset:[r.left-outer.left,r.top-outer.top,outer.right-r.right,outer.bottom-r.bottom],
           z:getComputedStyle(card).zIndex,more:card.querySelector('.more')?.getBoundingClientRect().height}
       })
-      return {id:frame.dataset.k,w:frame.offsetWidth,h:frame.offsetHeight,columns:getComputedStyle(frame).getPropertyValue('--cols'),cards}
+      const columns=getComputedStyle(frame).gridTemplateColumns.split(' ').length
+      return {id:frame.dataset.k,w:frame.offsetWidth,h:frame.offsetHeight,columns,cards}
     })
-    const right=document.getElementById('card')?.getBoundingClientRect().left??innerWidth
+    const live=!!stage.querySelector('.live-world')
+    const right=live?innerWidth:document.getElementById('card')?.getBoundingClientRect().left??innerWidth
     const hidden=[...stage.querySelectorAll<HTMLElement>('.nd,.fl,.fr')].filter(el=>{
       const r=el.getBoundingClientRect()
       return r.left<-.5||r.top<55||r.bottom>innerHeight+.5||r.right>right+.5
     }).map(n=>n.getAttribute('data-k')||n.className)
-    return {viewport:[innerWidth,innerHeight],stage:[rect.x,rect.y,rect.width,rect.height],hidden,
+    return {live,viewport:[innerWidth,innerHeight],stage:[rect.x,rect.y,rect.width,rect.height],hidden,
       mask:getComputedStyle(stage).maskImage,mesh:[css.position,css.zIndex,css.pointerEvents],ink,frames}
   })
   report[name+'Layout']=result
-  assert.deepEqual(result.stage,[0,0,...result.viewport])
+  assert(result.stage.every((n,i)=>Math.abs(n-[0,0,...result.viewport][i])<1))
   assert.equal(result.mask,'none')
   assert.deepEqual(result.mesh,['absolute','0','none'])
   assert(result.ink)
@@ -54,7 +56,7 @@ async function geometry(page:Page,report:Context['report'],name:string,initial=t
       assert(card.inset.every(x=>x>=-.4),JSON.stringify({frame:frame.id,card}))
       assert.equal(card.z,'1')
     }
-    if(frame.cards.length&&frame.columns)assert.equal(frame.w,Number(frame.columns)*248+24)
+    if(frame.cards.length)assert.equal(frame.w,result.live?frame.columns*328+16:frame.columns*248+24)
   }
   return result.frames
 }
@@ -95,10 +97,12 @@ export async function workspace(c:Context){
   }else assert.equal(await p.locator('.release-entry').count(),0)
   await p.locator('#talkTile').click()
   const talk=p.locator('#talk.open')
+  const expanded=()=>talk.evaluate(async el=>{await Promise.all(el.getAnimations().map(a=>a.finished))})
   if(rich){
     await button(p.locator('#threads'),'总对话').click()
     await talk.locator('.turn-summary').first().waitFor()
   }
+  await expanded()
   await shot('conversation')
   const box=(await talk.boundingBox())!
   assert(Math.abs(box.y-60)<1&&Math.abs(box.height-(h-80))<1,JSON.stringify(box))
@@ -125,12 +129,13 @@ export async function workspace(c:Context){
   }
   await drag(p,p.locator('.talk-resize'),h-390)
   const small=(await talk.boundingBox())!
-  assert.equal(small.height,320)
+  assert(Math.abs(small.height-320)<.02,JSON.stringify(small))
   assert.equal(small.width,box.width)
   await p.locator('#fold').click()
   await p.locator('#talkTile').click()
+  await expanded()
   await shot('short')
-  assert.equal((await talk.boundingBox())!.height,320)
+  assert(Math.abs((await talk.boundingBox())!.height-320)<.02)
   report.talk={box,small}
   await drag(p,p.locator('.talk-resize'),400-h)
   await p.locator('#fold').click()
@@ -279,9 +284,13 @@ export async function drawer(c:Context){
   async function shape(size:number){
     const box=(await pane.boundingBox())!
     const wanted=Math.round(size)
-    assert.deepEqual([box.x,box.y,box.width,box.height],[0,h-wanted,w,wanted])
-    const child=await (await app.browserWindow(p)).evaluate(win=>win.contentView.children[0].getBounds())
-    assert.deepEqual(child,{x:0,y:box.y+20,width:w,height:wanted-20})
+    const expected=[0,h-wanted,w,wanted]
+    assert([box.x,box.y,box.width,box.height].every((n,i)=>Math.abs(n-expected[i])<1))
+    const {child,scale}=await (await app.browserWindow(p)).evaluate(win=>({
+      child:win.contentView.children[0].getBounds(),scale:win.webContents.getZoomFactor()
+    }))
+    const y=Math.round((h-wanted+20)*scale)
+    assert.deepEqual(child,{x:0,y,width:Math.round(w*scale),height:Math.round(h*scale)-y})
     sizes.push(wanted)
   }
   await shape(.78*h)

@@ -1,26 +1,23 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
+import anime from '../live/anime.umd.min.cjs'
 import { pair } from './traffic'
 
 export interface Link {
   id:string;a:string;b:string;c:string;name:string;hint?:string;pick:()=>void
-  horizontal?:boolean;busy?:boolean;blocked?:boolean;dim?:boolean
+  horizontal?:boolean;dim?:boolean
   count?:number;stamp?:number;reverse?:boolean
 }
 export interface Delivery {seq:number;source:string;target:string}
 interface Wire extends Link {
   p:number[];distances:number[];length:number;start:HTMLElement;end:HTMLElement
 }
-interface Spark {id:string;target:string;time:number}
-const FLOW_PX=70, FLOW_GAP=64
-const rgba=(hex:string,alpha:number)=>{
-  const n=parseInt(hex.slice(1),16)
-  return 'rgba('+(n>>16&255)+','+(n>>8&255)+','+(n&255)+','+alpha+')'
-}
+interface Spark {id:string;target:string;time:number;duration?:number;arrived?:boolean}
+const ease=anime.cubicBezier(.45,0,.2,1)
 function bez(p:number[],t:number){
   const u=1-t,a=u*u*u,b=3*u*u*t,c=3*u*t*t,d=t*t*t
   return [a*p[0]+b*p[2]+c*p[4]+d*p[6],a*p[1]+b*p[3]+c*p[5]+d*p[7]]
 }
-// 只在重测时采样弧长。按实际像素推进，长短曲线上的光点速度、间隔一致。
+// 只在位置变化时采样弧长，用来计算数字位置和消息光的行程。
 function arc(p:number[]){
   const distances=[0]
   let [x,y]=p
@@ -44,22 +41,17 @@ function at({p,distances,length}:Wire,t:number){
 function trace(g:CanvasRenderingContext2D,p:number[]){
   g.beginPath();g.moveTo(p[0],p[1]);g.bezierCurveTo(p[2],p[3],p[4],p[5],p[6],p[7]);g.stroke()
 }
-const endOf=(p:number[],reverse=false)=>reverse?[p[0],p[1]]:[p[6],p[7]]
-function dot(g:CanvasRenderingContext2D,[x,y]:number[],r:number,c:string){
-  g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill()
-}
-
 function curve(a:DOMRect,b:DOMRect,horizontal:boolean,index:number,count:number){
   const span=horizontal?a.height:a.width
-  const fan=(index-(count-1)/2)*Math.min(8,Math.max(0,span-12)/Math.max(1,count-1))
+  const fan=count>1?(index/(count-1)-.5)*span*.7:0
   if(horizontal){
     const right=b.left>a.left
     const x=right?a.right:a.left,y=a.top+a.height/2+fan,u=right?b.left:b.right,v=b.top+b.height/2
     const dx=u-x
-    return [x,y,x+dx*.5,y,u-dx*.38,v,u,v]
+    return [x,y,x+dx*.5,y,u-dx*.5,v,u,v]
   }
   const x=a.left+a.width/2+fan,y=a.bottom,u=b.left+b.width/2,v=b.top,dy=v-y
-  return [x,y,x,y+dy*.5,u,v-dy*.38,u,v]
+  return [x,y,x,y+dy*.55,u,v-dy*.55,u,v]
 }
 
 // 只沿既有曲线挑选数字落点，不改形状、端点或命中范围。
@@ -78,13 +70,11 @@ function labelPoint(w:Wire,boxes:DOMRect[]){
 }
 
 function paint(g:CanvasRenderingContext2D,wires:Wire[],boxes:DOMRect[]){
-  g.lineCap='round'
+  g.strokeStyle='#a9bbd8'
+  g.lineWidth=1.6
   for(const w of wires){
-    const lit=w.busy||w.blocked,dim=w.dim ? .22 : 1
-    const alpha=lit ? .64 : .23
-    g.strokeStyle=rgba(w.c,alpha*dim);g.lineWidth=lit?1.25:.95
+    g.globalAlpha=.75*(w.dim ? .22 : 1)
     trace(g,w.p)
-    dot(g,endOf(w.p),1.6,rgba(w.c,Math.min(1,alpha*2.4)*dim))
   }
   for(const w of wires){
     if(!w.count)continue
@@ -97,14 +87,14 @@ function paint(g:CanvasRenderingContext2D,wires:Wire[],boxes:DOMRect[]){
   g.globalAlpha=1
 }
 
-// 近景和远景都在视口坐标中测量，缩放不会改变线宽、光点速度和命中区域。
+// 近景和远景都在视口坐标中测量，缩放不会改变线宽和命中区域。
 function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
   const g=canvas.getContext('2d')!
   const base=document.createElement('canvas'),ink=base.getContext('2d')!
   const reduced=matchMedia('(prefers-reduced-motion:reduce)')
   const wires=new Map<string,Wire>()
   let links:Link[]=[]
-  let motions:Animation[]=[],bursts:Spark[]=[],glows:Spark[]=[]
+  let motions:Animation[]=[],bursts:Spark[]=[]
   let raf=0,dirty=true,dpr=1
   let lastSeq=-1,range:string|undefined,cursor:number|undefined
   let observed=new Set<Element>()
@@ -156,7 +146,7 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
       const siblings=fans.get(key(e))!
       const p=curve(a,b,!!e.horizontal,siblings.indexOf(e),siblings.length)
       const distances=arc(p)
-      wires.set(e.id,{...e,c:e.blocked?'#c8463d':e.c,p,distances,length:distances.at(-1)!,
+      wires.set(e.id,{...e,p,distances,length:distances.at(-1)!,
         start:elements.get(e.a)!,end:elements.get(e.b)!})
       hits[i]?.setAttribute('data-from',e.a)
       hits[i]?.setAttribute('data-to',e.b)
@@ -164,7 +154,7 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
     })
     ink.setTransform(dpr,0,0,dpr,0,0)
     ink.clearRect(0,0,root.clientWidth,root.clientHeight)
-    paint(ink,[...wires.values()].sort((a,b)=>Number(!!a.busy)-Number(!!b.busy)),[...boxes.values()])
+    paint(ink,[...wires.values()],[...boxes.values()])
   }
   function flash(el:HTMLElement,c:string){
     const card=el.querySelector('.vgc')
@@ -173,14 +163,15 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
       if(!reduced.matches)card.querySelector('.vmsg')?.animate([{background:'#dce7ff'},{background:'#f2f5fa'}],{duration:900})
       return
     }
+    el.style.setProperty('--arrive',c)
+    if(reduced.matches)return
     const before=el.getAnimations({subtree:true}).find(a=>{
       const effect=a.effect as KeyframeEffect
       return effect?.target===el&&effect.pseudoElement==='::after'
     })
     const from=before?Number(getComputedStyle(el,'::after').opacity):0
     before?.cancel()
-    el.style.setProperty('--arrive',c)
-    const frames=reduced.matches?[{opacity:from},{opacity:.85}]:[{opacity:Math.max(from,.15)},{opacity:1,offset:.18},{opacity:0}]
+    const frames=[{opacity:Math.max(from,.15)},{opacity:1,offset:.18},{opacity:0}]
     el.animate(frames,{duration:700,easing:'cubic-bezier(.23,1,.32,1)',pseudoElement:'::after'})
   }
   function frame(time:number){
@@ -193,43 +184,40 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
     g.setTransform(1,0,0,1,0,0)
     g.clearRect(0,0,canvas.width,canvas.height);g.drawImage(base,0,0)
     g.setTransform(dpr,0,0,dpr,0,0)
-    let flowing=false
-    if(!reduced.matches)for(const w of wires.values()){
-      if(!w.busy||w.dim||w.blocked||!w.length)continue
-      flowing=true
-      for(let d=(time/1000*FLOW_PX+w.id.length*7)%FLOW_GAP;d<w.length;d+=FLOW_GAP){
-        const t=d/w.length
-        dot(g,at(w,t),1.6,rgba(w.c,.92*Math.min(1,t*6,(1-t)*6)))
-      }
-    }
     bursts=bursts.filter(s=>{
       const w=wires.get(s.id)
-      if(!w)return false
-      const t=Math.max(0,(time-s.time)/690)
-      if(t>=1||reduced.matches){
-        flash(s.target===w.a?w.start:w.end,w.c)
-        if(!reduced.matches)glows.push({...s,time})
-        return false
+      if(!w||!w.length)return false
+      const reverse=s.target===w.a
+      const sender=reverse?w.end:w.start
+      const color=sender.style.getPropertyValue('--c')||w.c
+      s.duration??=900+w.length*3
+      const t=Math.max(0,(time-s.time)/s.duration)
+      // 减少动态效果时立即交付，只短暂加深这条连线。
+      if(!s.arrived&&(t>=1||reduced.matches)){
+        flash(reverse?w.start:w.end,color)
+        s.arrived=true
       }
-      // 每帧用重新测量的路径绘亮线，飞行进度由消息开始时间决定。
-      g.strokeStyle=rgba(w.c,.73);g.lineWidth=2;trace(g,w.p)
-      const e=1-(1-t)**3
-      for(let i=0;i<10;i++){
-        const u=Math.max(0,e-i*.022)
-        dot(g,at(w,s.target===w.a?1-u:u),i?2.3-i*.17:3,rgba(w.c,(1-i/10)*.85))
+      if(t>=1||s.arrived&&time-s.time>=320)return false
+      g.save()
+      g.globalAlpha=w.dim ? .22 : 1
+      g.strokeStyle='#8ea5cc';g.lineWidth=1.6
+      trace(g,w.p)
+      if(!s.arrived){
+        // 和设计稿一样用一段虚线沿原曲线移动。重排只更新路径，消息的开始时间和方向不变。
+        const segment=Math.min(30,w.length*.45)
+        const progress=ease(t)
+        g.setLineDash([segment,w.length+segment])
+        g.lineDashOffset=segment-(w.length+segment)*(reverse?1-progress:progress)
+        g.strokeStyle=color
+        g.globalAlpha*=.16;g.lineWidth=7
+        trace(g,w.p)
+        g.globalAlpha=w.dim ? .22 : 1;g.lineWidth=2.2
+        trace(g,w.p)
       }
+      g.restore()
       return true
     })
-    glows=glows.filter(s=>{
-      const w=wires.get(s.id),t=(time-s.time)/650
-      if(!w||w.dim||t>=1||reduced.matches)return false
-      const [x,y]=endOf(w.p,s.target===w.a),e=1-(1-t)**3
-      g.strokeStyle=rgba(w.c,.75*(1-t));g.lineWidth=1.5
-      g.beginPath();g.arc(x,y,3+13*e,0,Math.PI*2);g.stroke()
-      dot(g,[x,y],3.2,rgba(w.c,.5*(1-e)))
-      return true
-    })
-    if(flowing||motions.length||bursts.length||glows.length)kick()
+    if(motions.length||bursts.length)kick()
   }
   function update(next:Link[],deliveries:Delivery[]=[],period?:string,revision?:number){
     const previous=cursor
@@ -240,10 +228,10 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
         const old=links[i]
         return edge.id===old.id&&edge.a===old.a&&edge.b===old.b&&edge.c===old.c&&edge.count===old.count&&
           edge.stamp===old.stamp&&edge.horizontal===old.horizontal&&edge.reverse===old.reverse&&
-          edge.busy===old.busy&&edge.blocked===old.blocked&&edge.dim===old.dim
+          edge.dim===old.dim
       })&&observed.size&&[...observed].every(el=>el.isConnected))return
     const time=performance.now()
-    if(range!==period){bursts=[];glows=[]}
+    if(range!==period)bursts=[]
     if(!document.hidden&&range===period&&links.length){
       const prior=new Map(links.map(e=>[e.id,e]))
       for(const e of next){

@@ -255,7 +255,7 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "session" => ("建立成员会话", host, ""),
         "identity" => ("核对账号身份", host, ""),
         _ if kind.starts_with("goal.") => ("目标变更", host, ""),
-        "version.loaded" => ("服务完成握手", version, ""),
+        "version.loaded" => ("宿主完成握手", version, ""),
         "version.desktop" => ("桌面已加载", version, ""),
         "version.adopted" => ("采用版本", version, ""),
         "version.failed" => ("版本核对失败", version, "确认失败"),

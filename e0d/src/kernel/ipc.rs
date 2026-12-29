@@ -44,7 +44,7 @@ impl Owner {
             .truncate(false)
             .custom_flags(libc::O_NOFOLLOW)
             .open(root.join("owner.lock"))?;
-        lock.try_lock().context("已有后台持有该数据目录")?;
+        lock.try_lock().context("已有宿主持有该数据目录")?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         Ok(Self { root, _lock: lock })
     }
@@ -216,7 +216,7 @@ pub fn request(root: &Path, method: &str, params: &Value) -> Result<Value> {
         info["version"] == VERSION
             && field(&info, "directory") == root.to_str().unwrap_or_default()
             && info["build"] == build(),
-        "后台与本机程序或数据目录不匹配"
+        "宿主与本机程序或数据目录不匹配"
     );
     let mut socket = UnixStream::connect(root.join("e0.sock"))?;
     let mut reader = BufReader::new(socket.try_clone()?);

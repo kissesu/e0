@@ -171,9 +171,9 @@ export async function trial({lock,item,program,env,root,protect,folder,cancelled
   try {
     if (!status()) {
       child=spawn(program,['serve','--data',root],{env,cwd:root,stdio:'ignore'})
-      child.on('error',()=>{exit='无法启动独立服务'})
-      child.on('exit',()=>{exit='独立服务已经退出'})
-      await until(()=>{assert(!exit,exit);return status()},'独立服务握手失败')
+      child.on('error',()=>{exit='无法启动独立宿主'})
+      child.on('exit',()=>{exit='独立宿主已经退出'})
+      await until(()=>{assert(!exit,exit);return status()},'独立宿主握手失败')
     }
     if (resumed) {
       // 只接续已收件的工作。宿主没有收件记录时不自行补发。
@@ -200,7 +200,7 @@ export async function trial({lock,item,program,env,root,protect,folder,cancelled
     }
   } finally {
     if (status()) call(['shutdown'])
-    await until(()=> (!child||exit) && !existsSync(join(root,'instance.json')) && !existsSync(join(root,'e0.sock')),'独立服务没有安全停止')
+    await until(()=> (!child||exit) && !existsSync(join(root,'instance.json')) && !existsSync(join(root,'e0.sock')),'独立宿主没有安全停止')
   }
   sealed(lock,program,item)
   const evidence=compare(lock,item,prepared,root,receipt.task_id,program,protect)

@@ -54,8 +54,8 @@ function titleOf(view:View,r:Route,who:string) {
 
 export function Background({state,start,details,data}:{state?:DesktopStatus;start:()=>void;details?:()=>void;data?:View['improvement']}) {
   if(!state||state.status==='active')return null
-  const labels={starting:'正在连接本机后台',stopping:'后台正在停止领取工作',stopped:'后台已停止 · 进度已保存',
-    disconnected:'本机后台连接已断开 · 正在重连',upgrading:'正在换版'}
+  const labels={starting:'正在连接宿主',stopping:'宿主正在停止领取工作',stopped:'宿主已停止 · 进度已保存',
+    disconnected:'与宿主的连接已断开 · 正在重连',upgrading:'正在换版'}
   const steps=['暂停接新工作','交给新版本','核对数据','新版本就绪']
   const changing=state.status==='upgrading'
   const target=changing?transferTarget(state,transferRun(data,state)):undefined
@@ -67,7 +67,7 @@ export function Background({state,start,details,data}:{state?:DesktopStatus;star
     {state.status==='upgrading'&&<div className="stp">{steps.map((s,i)=>
       <span key={s}><i className={state.phase==='preparing'?'':i===(state.step??0)?'cur':i<(state.step??0)?'on':''}/>{s}</span>)}</div>}
     {state.status==='upgrading'&&details&&<button className="lk" onClick={details}>换版详情</button>}
-    {['stopped','disconnected'].includes(state.status)&&<button className="op pri" onClick={start}>启动后台</button>}</div>
+    {['stopped','disconnected'].includes(state.status)&&<button className="op pri" onClick={start}>启动宿主</button>}</div>
 }
 // 未取得工作区数据时保留同一排控件，只在搜索位显示状态和重试。
 function WorkspaceHeader(props:{workspace:State;data?:Meter}|{workspace?:undefined;status:string;problem:string;retry:()=>void}){

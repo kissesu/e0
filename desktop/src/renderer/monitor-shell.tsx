@@ -72,17 +72,16 @@ function StatusBar(){
     {(disconnected||!!head.backlog)&&<div id="state" className="mon show" role="status">
       <Tile icon={disconnected?'unplug':'refresh'} c="#c97a12" size="sm"/>
       {disconnected?<><span title={'已断开 '+ago(now-disconnected)+'，恢复后按提交顺序补读，无法补齐的记录显示未知'}>
-        <b>与本机后台的连接断开</b> · 画面停在 {clock(head.synced_at)}
+        <b>与宿主的连接已断开 · 正在重连</b> · 画面停在 {clock(head.synced_at)}
         {available===true?'，团队仍在工作':available===false?'，工作区也未连接':''}</span>
-        <span className="stp"><i className="cur"/>正在重连</span>
         <button className="op" onClick={()=>window.monitor.toCore({goal_id:location.goal_id??''}).catch(report)}>去沟通</button></>:<b>{sync}</b>}
     </div>}
     <div id="mfoot" className={location.directory?'compact':''}>
       <button id="msync" className={'sync'+(disconnected?' off':head.backlog?' gap':'')} onClick={()=>open('check')}>
         <i/>{sync}{!!gaps.length&&<b> · {gaps.length} 段缺口</b>}</button>
-      {!location.directory&&<>{[['空闲','#34517b35'],['活跃 · 数字是条数','#34517baf'],['卡住','#d95652']].map(([label,color])=>
+      {!location.directory&&<>{([['群间联系','#a9bbd8',.75],['传递消息 · 数字是条数','#8ea5cc',1]] as const).map(([label,color,opacity])=>
         <span className="lg" key={label}><svg width="26" height="8" aria-hidden="true">
-          <path d="M1 4H25" stroke={color} strokeWidth="1.2"/></svg>{label}</span>)}
+          <path d="M1 4H25" stroke={color} strokeWidth="1.6" opacity={opacity}/></svg>{label}</span>)}
       <span className="lg"><i className="sq2"/>消息板</span></>}
     </div>
     {overlay==='check'&&<Pop id="sync-log" title="同步记录" close={()=>open()}>

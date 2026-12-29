@@ -1,4 +1,4 @@
-// 在独立目录中让两次安装包的后台先后接手同一项工作，不启动个人服务。
+// 在独立目录中让两次安装包的宿主先后接手同一项工作，不启动个人宿主。
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'

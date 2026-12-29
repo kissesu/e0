@@ -239,7 +239,7 @@ function useComposer(switching:boolean) {
       <button className="clip" id="clip" aria-label="附加文件、图片或录屏" title="附件" disabled={busy||closed}
         onClick={()=>fileInput.current?.click()}><Icon name="clip" size={17}/></button>
       <textarea id="say" rows={1} autoComplete="off" aria-label="发给核心群" ref={input}
-        placeholder={ended?'这个目标'+goal?.status+'，可以查看记录':closed?'后台已停止，启动后可以继续':!goal&&!view.tasks.length?'告诉核心群想做的事…':'和核心群说点什么…'}
+        placeholder={ended?'这个目标'+goal?.status+'，可以查看记录':closed?'宿主已停止，启动后可以继续':!goal&&!view.tasks.length?'告诉核心群想做的事…':'和核心群说点什么…'}
         value={draft.text} readOnly={ended||!!state.afterSend} onChange={e=>change({text:e.target.value})}
         onPaste={e=>{if(e.clipboardData.files.length){e.preventDefault();talk(true);upload(e.clipboardData.files)}}}
         onKeyDown={e=>{

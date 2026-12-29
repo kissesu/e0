@@ -67,7 +67,7 @@ function releaseScratch(folder,lock) {
   if(!existsSync(at)||!existsSync(read(at).root))return
   const root=workingArea(folder,lock)
   for(const {blind} of lock.roster){
-    for(const file of ['instance.json','e0.sock'])assert(!existsSync(join(root,blind,file)),'仍有独立服务在运行')
+    for(const file of ['instance.json','e0.sock'])assert(!existsSync(join(root,blind,file)),'仍有独立宿主在运行')
   }
   rmSync(root,{recursive:true})
 }

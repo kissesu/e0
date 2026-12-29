@@ -9,6 +9,7 @@ body.work:has(.discuss-shade) #talk.open{z-index:47}
 #talk .continue-discussion{font-size:13px;white-space:nowrap;color:var(--acc);margin:0 6px}
 body.mon{background:transparent}
 body.mon{--side-width:clamp(400px,44vw,calc(100vw - 410px));--gutter:20px}
+body.mon #stage{padding-right:calc(var(--side-width) + var(--gutter))}
 body.mon:has(.team-directory){--side-width:55vw}
 body.mon #brand{left:var(--gutter);top:7px;max-width:calc(100% - 170px);gap:10px}
 body.mon #brand #crumb{margin-left:0;padding-left:0;border:0;min-width:0;gap:14px}

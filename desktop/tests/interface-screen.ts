@@ -4,7 +4,7 @@ import {test} from 'node:test'
 import {desktop,begin,button,observerPage} from './desktop'
 import {join,resolve} from 'node:path'
 import {mkdir,writeFile} from 'node:fs/promises'
-import {captureWindow,saveHistory,size} from './screen-kit'
+import {captureContent,captureWindow,saveHistory,size} from './screen-kit'
 import {setTimeout as wait} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {fileURLToPath} from 'node:url'
@@ -40,7 +40,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     await wait(420)
     const path=join(folder,name+'.jpg')
     if(native)await captureWindow(app,p,w,h,path)
-    else await page.screenshot({path,scale:'css',quality:93})
+    else await captureContent(app,page,w,h,path)
     report.ui[name]=await page.evaluate(()=>{
       const active=[...document.querySelectorAll('button,input,textarea,select,[role=button]')].filter(n=>n.getBoundingClientRect().width)
       const problems=active.filter(n=>{
@@ -61,7 +61,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
   }
   await p.locator('.nd.core').waitFor()
   await p.locator('#talkTile').waitFor()
-  await p.waitForFunction(([w,h])=>innerWidth===w&&innerHeight===h,[w,h])
+  assert.deepEqual(await (await app.browserWindow(p)).evaluate(win=>win.getContentSize()),[w,h])
   await p.evaluate(()=>document.fonts.ready.then(()=>{}))
   await wait(950)
   const side=p.locator('#card')
@@ -157,7 +157,8 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
    report.compose=await p.locator('#say').evaluate(el=>({outline:getComputedStyle(el).outlineStyle,background:getComputedStyle(el).backgroundColor,disabled:document.querySelector('#up')!.hasAttribute('disabled'),color:getComputedStyle(document.querySelector('#up')!).color}))
    if(!before){
     assert.equal(report.compose.outline,'none')
-    assert.notEqual(report.send.color,report.compose.color)
+    assert.equal(report.send.color,'rgb(43, 100, 250)')
+    assert.equal(report.compose.color,'rgb(43, 100, 250)')
     assert.equal(report.compose.disabled,false)
    }
    if(rich){

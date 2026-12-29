@@ -22,7 +22,7 @@ function mime(bytes:Buffer){
 }
 function picture(data:Buffer){
   const kind=mime(data)
-  const value='data:image/'+kind+';base64,'+data.toString('base64')
+  const value={type:'image/'+kind,bytes:Uint8Array.from(data).buffer}
   return {value,kind,color:average(nativeImage.createFromBuffer(data))}
 }
 
@@ -33,7 +33,7 @@ export class PersonalAppearance {
   private lake=average(nativeImage.createFromPath(join(__dirname,'ice-lake.jpg')))
   private prefs:Appearance={...defaultLook,picture:'lake'}
   private file?:string
-  private data?:string
+  private data?:Appearance['data']
   private customColor?:string
   private recipients=new Set<WebContents>()
   private pending?:NodeJS.Timeout
@@ -77,7 +77,7 @@ export class PersonalAppearance {
     try{this.save()}
     catch{console.error('无法保存外观设置，请检查个人资料目录的可用空间。')}
   }
-  private change(prefs:Appearance,image?:{file:string;value:string;color:string}){
+  private change(prefs:Appearance,image?:ReturnType<typeof picture>&{file:string}){
     const previous=this.file
     const changed=previous!==(prefs.picture==='custom'?image?.file??previous:undefined)
     const last={prefs:this.prefs,data:this.data,color:this.customColor}

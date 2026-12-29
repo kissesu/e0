@@ -157,7 +157,7 @@ pub(super) fn inspect(app: &Path) -> Result<Value> {
             .output()?
             .status
             .success(),
-        "后台签名核对失败"
+        "宿主签名核对失败"
     );
     contents(app)
 }

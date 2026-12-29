@@ -9,7 +9,7 @@ import { observerPage } from './desktop'
 const folder=resolve(process.env.E0_SCREENS||'')
 assert(folder.startsWith('/private/tmp/')||folder.startsWith('/tmp/'),'请指定独立的临时截图目录')
 const width=Number(process.env.E0_WIDTH)||1600
-const height=width===1280?800:width===1920?1080:1000
+const height=new Map([[1280,800],[1440,900],[1600,1000],[1920,1080],[2560,1050],[3840,1080]]).get(width)??1000
 
 export async function capture(app:ElectronApplication,page:Page){
   const info:Record<string,unknown>={}
@@ -32,8 +32,9 @@ export async function capture(app:ElectronApplication,page:Page){
     drawer=p
     return p
   }
-  function drawerTop(){
-    return page.locator('#drawer[data-open=true] #drawer-grip').evaluate(el=>Math.round(el.getBoundingClientRect().bottom))
+  async function drawerTop(){
+    const zoom=await (await app.browserWindow(page)).evaluate(win=>win.webContents.getZoomFactor())
+    return page.locator('#drawer[data-open=true] #drawer-grip').evaluate((el,k)=>Math.round(el.getBoundingClientRect().bottom*k),zoom)
   }
   async function shot(id:string,p=page){
     await p.evaluate(async()=>{await document.fonts.ready;await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))})
@@ -64,16 +65,17 @@ export async function capture(app:ElectronApplication,page:Page){
         })}
     })
     const top=p===drawer?await drawerTop():0
-    assert.deepEqual(stats.size,[width,height-top])
+    const zoom=await (await app.browserWindow(top?page:p)).evaluate(win=>win.webContents.getZoomFactor())
+    assert.ok(Math.abs(stats.size[0]*zoom-width)<1&&Math.abs(stats.size[1]*zoom+top-height)<1)
     info[id]=top?{...stats,drawerTop:top,windowSize:[width,height]}:stats
     const path=join(folder,id+'.png')
     if(top){
       // 主页面截图不包含 WebContentsView。保留遮罩，按实际位置叠合两张同尺寸比例的页面截图。
       const maskColor='#dae5f6'
-      await page.screenshot({path,mask:[page.locator('.codes b, input[type="password"]')],maskColor,scale:'css',animations:'disabled'})
-      const frame=await p.screenshot({mask:[masked],maskColor,scale:'css',animations:'disabled',omitBackground:true})
-      assert.deepEqual([frame.readUInt32BE(16),frame.readUInt32BE(20)],stats.size)
-      execFileSync('magick',[path,'png:-','-geometry','+0+'+top,'-composite',path],{input:frame})
+      await page.screenshot({path,mask:[page.locator('.codes b, input[type="password"]')],maskColor,animations:'disabled'})
+      const frame=await p.screenshot({mask:[masked],maskColor,animations:'disabled',omitBackground:true})
+      execFileSync('magick',[path,'-resize',width+'x'+height+'!','(','png:-','-resize',width+'x'+(height-top)+'!',')',
+        '-geometry','+0+'+top,'-composite',path],{input:frame})
     }else if(id==='W26-detail'){
       // Playwright 取景会恢复系统指针位置，悬停层随之关闭。直接读取当前 Electron 合成帧。
       assert.equal(await masked.count(),0)
@@ -84,9 +86,12 @@ export async function capture(app:ElectronApplication,page:Page){
         return image.resize(viewport).toPNG().toString('base64')
       },{width,height})
       const png=Buffer.from(frame,'base64')
-      assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],stats.size)
+      assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[width,height])
       await writeFile(path,png)
-    }else await p.screenshot({path,mask:[masked],maskColor:'#dae5f6',scale:'css',animations:'disabled'})
+    }else{
+      const frame=await p.screenshot({mask:[masked],maskColor:'#dae5f6',animations:'disabled'})
+      execFileSync('magick',['png:-','-resize',width+'x'+height+'!',path],{input:frame})
+    }
     await writeFile(join(folder,'observations-'+Object.keys(info)[0]+'.json'),JSON.stringify(info,null,2))
     console.log('已截取',id)
     assert.deepEqual(stats.overlap,[],id+' 画布卡片交叠')

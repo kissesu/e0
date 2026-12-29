@@ -148,7 +148,7 @@ async function open(t: TestContext, rich = true) {
   return { page, state, card: page.locator('#card'), refresh, activity, monitors, queries, controls,history }
 }
 
-test('后台运行未授权时给出可关闭的引导，登记失败时只重试登记',async t=>{
+test('登录启动未授权时给出可关闭的引导，登记失败时只重试登记',async t=>{
   const {page}=await open(t)
   await page.setViewportSize({width:1280,height:800})
   await page.evaluate(()=>{
@@ -164,7 +164,7 @@ test('后台运行未授权时给出可关闭的引导，登记失败时只重�
     window.dispatchEvent(update)
   })
   const help=page.getByRole('status',{name:'登录启动提示'})
-  await help.getByText('允许 e0 在后台运行',{exact:true}).waitFor()
+  await help.getByText('允许登录时启动宿主',{exact:true}).waitFor()
   assert.equal(await page.locator('dialog[open]').count(),0)
   await checkButtons(page,'登录启动提示')
   await checkTone(help.getByRole('button',{name:'打开登录项'}),'primary',32)

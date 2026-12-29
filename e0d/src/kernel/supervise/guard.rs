@@ -1,4 +1,4 @@
-//! 守护者只持自己的锁，目录写锁终身由实际服务持有。
+//! 守护者只持自己的锁，目录写锁终身由实际宿主持有。
 use super::{bundle, channel::*, upgrade};
 use crate::db::id;
 use anyhow::{Context, Result, ensure};
@@ -56,7 +56,7 @@ pub(super) fn run(root: &Path, plan: Option<&Path>, mut handoff: String) -> Resu
             result?;
             return Ok(());
         }
-        // 准备阶段中断时恢复只清理副本。若机器刚启动，仍由本次打开程序拉起原服务。
+        // 准备阶段中断时恢复只清理副本。若机器刚启动，仍由本次打开程序拉起原宿主。
         if let Err(e) = result {
             eprintln!("已恢复原程序。{}", crate::db::redact(&e.to_string()));
         }
@@ -88,7 +88,7 @@ pub(super) fn run(root: &Path, plan: Option<&Path>, mut handoff: String) -> Resu
         if !handoff.is_empty() {
             command.arg("--handoff").arg(&handoff);
         }
-        let mut child = command.spawn().context("无法启动同包后台")?;
+        let mut child = command.spawn().context("无法启动同包宿主")?;
         let mut verified = None;
         let status = loop {
             if let Some(exit) = child.try_wait()? {
@@ -106,7 +106,7 @@ pub(super) fn run(root: &Path, plan: Option<&Path>, mut handoff: String) -> Resu
             {
                 verified = Some(info);
             }
-            // 升级器意外退出且原服务仍在等待时，由独立进程续接。
+            // 升级器意外退出且原宿主仍在等待时，由独立进程续接。
             // 不能在持有守护锁的线程内同步等待自身退出。
             if root.join(PENDING).exists()
                 && lock(&root, UPDATE)?.is_some()
@@ -132,7 +132,7 @@ pub(super) fn run(root: &Path, plan: Option<&Path>, mut handoff: String) -> Resu
         // 只有自己启动、已向该数据目录发布身份的异常实例才允许恢复。
         let previous = match verified {
             Some(info) => info,
-            None => read(&root.join("instance.json")).context("后台未完成启动握手")?,
+            None => read(&root.join("instance.json")).context("宿主未完成启动握手")?,
         };
         ensure!(
             previous["pid"] == child.id()

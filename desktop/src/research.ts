@@ -5,7 +5,7 @@ import type { Service } from './client'
 import type { ResearchNavigate, ResearchView } from './research-api'
 import { studyResults, type StudySummary } from './research-summary'
 import { checkSender, isolated, restrictPage } from './monitor'
-import { present } from './presentation'
+import { fitWindow, present } from './presentation'
 
 type Params = Record<string, unknown>
 function text(value: unknown) {
@@ -71,6 +71,7 @@ export class Research {
       title:'e0 · 研究',width:1440,height:900,minWidth:720,minHeight:540,useContentSize:true,
       backgroundColor:this.appearance.color,show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},webPreferences:isolated('research'),
     })
+    fitWindow(w)
     this.window = w
     restrictPage(w.webContents)
     w.webContents.on('did-finish-load', () => {
