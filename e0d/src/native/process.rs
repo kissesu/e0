@@ -26,12 +26,69 @@ pub fn verify_released(_: &Path, _: &str) -> Result<()> {
 
 pub(crate) struct Client {
     child: Child,
+    route: std::sync::Arc<crate::kernel::egress::Route>,
+    #[cfg(target_os = "macos")]
+    launch: Option<Vec<darwin::Instance>>,
     pub input: Option<ChildStdin>,
     #[cfg(target_os = "macos")]
     watcher: Option<tracker::Watcher>,
 }
 
 impl Client {
+    // 有的 Codex 安装入口是启动器。初始化握手后、配置命令执行器或提交任何输入前
+    // 记下实际客户端的进程身份，运行期间不把成员后来派生的工具纳入暂停范围。
+    #[cfg(target_os = "macos")]
+    pub(super) fn initialized(&mut self) -> Result<()> {
+        let Some((client, _)) = darwin::inspect(self.child.id() as i32)? else {
+            return Ok(());
+        };
+        let mut children = darwin::children(client)?;
+        let mut i = 0;
+        while i < children.len() {
+            children.extend(darwin::children(children[i])?);
+            i += 1;
+        }
+        self.launch = Some(children);
+        Ok(())
+    }
+
+    // 保持原会话和当前回合。Claude 的官方 CLI 由桥接程序直接派生。
+    // 不按名称或进程组发信号。每次发送前都由内核核对创建时间和账户。
+    pub(crate) fn pause(&self, cancel: &AtomicBool) -> Result<std::time::Duration> {
+        use std::time::{Duration, Instant};
+        if self.route.allowed() {
+            return Ok(Duration::ZERO);
+        }
+        let start = Instant::now();
+        #[cfg(target_os = "macos")]
+        let held = {
+            let Some((client, parent)) = darwin::inspect(self.child.id() as i32)? else {
+                return Ok(Duration::ZERO);
+            };
+            anyhow::ensure!(parent == std::process::id() as i32, "原生客户端归属已变更");
+            client.signal(libc::SIGSTOP)?;
+            let mut held = vec![client];
+            let children = match &self.launch {
+                Some(child) => child.clone(),
+                None => darwin::children(client)?,
+            };
+            for cli in children {
+                cli.signal(libc::SIGSTOP)?;
+                held.push(cli)
+            }
+            held
+        };
+        while !self.route.allowed() {
+            anyhow::ensure!(!cancel.load(Ordering::Acquire), "工作已停止");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        #[cfg(target_os = "macos")]
+        for process in held.into_iter().rev() {
+            process.signal(libc::SIGCONT)?
+        }
+        Ok(start.elapsed())
+    }
+
     // 仅后台账号核对持有此标记。直接子进程尚未交给 Drop 回收，不按进程名或进程组清理。
     pub(crate) fn check_probe(&mut self, cancel: &AtomicBool) -> Result<()> {
         if cancel.load(Ordering::Acquire) {
@@ -45,9 +102,14 @@ impl Client {
         command: &mut Command,
         home: Option<&Path>,
         provider: &str,
+        cancel: Option<&AtomicBool>,
     ) -> Result<(Self, ChildStdout)> {
+        let route = crate::kernel::egress::configure(command, provider, cancel)?;
         let mut child = command.spawn()?;
         let mut client = Self {
+            route,
+            #[cfg(target_os = "macos")]
+            launch: None,
             input: child.stdin.take(),
             child,
             #[cfg(target_os = "macos")]

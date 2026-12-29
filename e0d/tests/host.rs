@@ -48,6 +48,9 @@ impl Host {
             .stdin(Stdio::null());
         if !self.live {
             let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            if self.dir.path().join("trace").is_dir() {
+                command.env("E0_FIXTURE_TRACE", self.dir.path().join("trace"));
+            }
             command
                 .env("HOME", self.dir.path())
                 .env("CODEX_HOME", self.dir.path().join("codex"))
@@ -1734,4 +1737,107 @@ fn local_usage_reaches_both_meters_but_not_team_events_tasks_or_subscriptions() 
             .any(|e| e["kind"] == "meter.updated" && e["seq"] == 0 && e["data"] == json!({}))
     );
     Ok(())
+}
+
+#[test]
+fn egress_pauses_both_clients_without_retry_and_recovers_in_place() -> Result<()> {
+    let mut host = Host::new(false)?;
+    host.stop()?;
+    let dir = host.dir.path().join("trace");
+    fs::create_dir(&dir)?;
+    let proxy = "http://127.0.0.1:9080";
+    fs::write(dir.join("proxy"), proxy)?;
+    let trace = |c: &str, a: &str| -> Result<()> {
+        for (domain, code) in [("chatgpt.com", c), ("api.anthropic.com", a)] {
+            fs::write(dir.join(domain), format!("h={domain}\nloc={code}\n"))?;
+        }
+        Ok(())
+    };
+    trace("CN", "CN")?;
+    host.start()?;
+    let db = host.db()?;
+    let wait = |label: &str, condition: &dyn Fn() -> bool| -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !condition() {
+            ensure!(Instant::now() < deadline, "未等到{label}");
+            thread::sleep(Duration::from_millis(60));
+        }
+        Ok(())
+    };
+    let warning = || {
+        db.query_row("SELECT warning FROM model_egress", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    wait("两家都暂停", &|| warning().contains("在 CN"))?;
+    assert_eq!(
+        host.rpc("view.read", json!({}))?["model_warning"],
+        warning()
+    );
+    let claim = || {
+        host.rpc(
+            "notice.receipt",
+            json!({"message_id":"model.egress","warning":warning(),"receipt":"notified"}),
+        )
+    };
+    assert_eq!(claim()?["claimed"], true);
+    assert_eq!(claim()?["claimed"], false);
+    let task = host.send("网络不可用时排队")?;
+    let attempts = |id: &str| {
+        db.query_row("SELECT count(*) FROM attempts WHERE task_id=?", [id], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    host.done("记住：本地指令仍可用")?;
+    trace("HK", "HK")?;
+    wait("香港暂停", &|| warning().contains("在 HK"))?;
+    assert_eq!(claim()?["claimed"], false);
+    for p in ["codex", "claude"] {
+        host.rpc("models.list", json!({"provider":p,"force":true}))?;
+    }
+    trace("", "")?;
+    wait("回显无效", &|| warning().contains("无法核对"))?;
+    assert_eq!(attempts(&task), 0);
+    for name in ["codex.proxy", "claude.proxy"] {
+        assert!(!dir.join(name).exists(), "阻止了目录访问")
+    }
+    trace("US", "HK")?;
+    wait("分别核对", &|| {
+        warning().contains("Claude") && warning().contains("HK")
+    })?;
+    host.wait(&task, "done")?;
+    assert_eq!(attempts(&task), 1);
+    assert!(!dir.join("claude.proxy").exists());
+    trace("US", "US")?;
+    wait("两家恢复", &|| warning().is_empty())?;
+    for (name, model) in [("codex", "test"), ("claude", "claude-fixture")] {
+        host.select(name, model, "low")?;
+        let vars: Value = serde_json::from_slice(&fs::read(dir.join(format!("{name}.proxy")))?)?;
+        assert_eq!(vars, json!([proxy, proxy, proxy]));
+        let task = host.send("等待出口恢复")?;
+        wait("已启动客户端", &|| dir.join("running").is_file())?;
+        trace("CN", "CN")?;
+        wait("客户端暂停", &|| warning().contains("在 CN"))?;
+        thread::sleep(Duration::from_millis(400));
+        fs::write(dir.join("finish"), "")?;
+        thread::sleep(Duration::from_millis(650));
+        assert!(
+            !dir.join("completed").is_file(),
+            "{name} 暂停期间客户端继续工作"
+        );
+        assert_eq!(
+            one(&db, "SELECT state FROM tasks WHERE id=?", [&task])?["state"],
+            "running"
+        );
+        trace("US", "US")?;
+        host.wait(&task, "done")?;
+        assert!(dir.join("completed").is_file());
+        assert_eq!(attempts(&task), 1);
+        for f in ["running", "finish", "completed"] {
+            fs::remove_file(dir.join(f))?
+        }
+    }
+    host.stop()
 }

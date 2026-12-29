@@ -81,13 +81,15 @@ pub(crate) fn desktop(rt: &Runtime, p: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     rt.store.read(|db| {
-        if away && !query(db, SUBSCRIPTION, [])?.is_empty() {
-            return Ok(json!([]));
-        }
-        Ok(json!(pending(db)?))
+        let mut rows=query(db,"SELECT 'model.egress' message_id,'' goal_id,warning text,'egress' kind FROM model_egress WHERE desktop=1",[])?;
+        if !away || query(db,SUBSCRIPTION,[])?.is_empty(){rows.extend(pending(db)?)}
+        Ok(json!(rows))
     })
 }
 fn payload(row: &Value) -> Value {
+    if row["kind"] == "egress" {
+        return json!({"title":"e0 · 模型请求暂停","body":row["text"]});
+    }
     let sender = match field(row, "member_id") {
         "" | "host" => "e0",
         s => s,
@@ -104,8 +106,8 @@ fn payload(row: &Value) -> Value {
         "message_id":row["message_id"],"goal_id":row["goal_id"]})
 }
 
-pub(super) fn deliver(store: &Store, site: &Site) -> Result<()> {
-    send_with(store, site, |request| {
+pub(super) fn deliver(store: &Store, site: &Site, away: bool) -> Result<()> {
+    send_with(store, site, away, |request| {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(10)))
@@ -121,13 +123,17 @@ pub(super) fn deliver(store: &Store, site: &Site) -> Result<()> {
 pub(super) fn send_with(
     store: &Store,
     site: &Site,
+    away: bool,
     mut transport: impl FnMut(Request<Vec<u8>>) -> Result<u16>,
 ) -> Result<()> {
     let rows = store.read(|db| {
         if query(db, SUBSCRIPTION, [])?.is_empty() {
             return Ok(Vec::new());
         }
-        pending(db)
+        // 出口中断独立于普通消息的前台分流，Mac 和手机分别只领一次。
+        let mut rows=query(db,"SELECT 'model.egress' message_id,warning text,'egress' kind FROM model_egress WHERE phone=1",[])?;
+        if away {rows.extend(pending(db)?)}
+        Ok(rows)
     })?;
     for row in rows {
         let id = field(&row, "message_id");
@@ -136,7 +142,9 @@ pub(super) fn send_with(
             let builder=target(field(&sub,"endpoint"),field(&sub,"p256dh"),field(&sub,"auth"))?;
             let request=builder.with_vapid(&vapid(db)?,&site.origin()).build(serde_json::to_vec(&payload(&row))?)
                 .map_err(|_|anyhow::anyhow!("无法加密手机提醒"))?;
-            let claimed=db.execute("UPDATE outbox SET state='sending',receipt='push' WHERE message_id=? AND receiver='human' AND state='local'",[id])?;
+            let claimed=if row["kind"]=="egress" {
+                db.execute("UPDATE model_egress SET phone=0 WHERE phone=1 AND warning=?",[field(&row,"text")])?
+            }else{db.execute("UPDATE outbox SET state='sending',receipt='push' WHERE message_id=? AND receiver='human' AND state='local'",[id])?};
             Ok((claimed==1).then_some((request,sub)))
         })?;
         let Some((request, sub)) = claim else {

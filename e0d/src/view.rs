@@ -75,7 +75,7 @@ fn goals(db: &Connection) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
-fn tasks(db: &Connection) -> Result<Vec<Value>> {
+fn tasks(db: &Connection, goal: Option<&str>) -> Result<Vec<Value>> {
     query(db,
         "SELECT t.id,t.goal_id,t.group_id,coalesce(m.id,'') AS message_id,m.goal_id AS conversation_id,
             CASE WHEN t.state='queued' THEN '' ELSE t.member_id END AS member_id,
@@ -91,7 +91,8 @@ fn tasks(db: &Connection) -> Result<Vec<Value>> {
          FROM tasks t LEFT JOIN messages m ON m.id=t.source AND m.group_id='core'
            LEFT JOIN members a ON a.id=t.member_id
          WHERE t.group_id='core' AND t.public=0 AND t.origin NOT IN ('group','board')
-         ORDER BY t.updated_at DESC,t.rowid DESC", [])
+            AND (?1 IS NULL OR m.goal_id=?1 OR t.goal_id=?1)
+         ORDER BY t.updated_at DESC,t.rowid DESC", [goal])
 }
 
 fn members(db: &Connection) -> Result<Vec<Value>> {
@@ -109,7 +110,7 @@ fn members(db: &Connection) -> Result<Vec<Value>> {
     )
 }
 
-fn decisions(db: &Connection) -> Result<Vec<Value>> {
+fn decisions(db: &Connection, goal: Option<&str>) -> Result<Vec<Value>> {
     let mut rows = query(
         db,
         "SELECT d.id,d.goal_id,d.message_id,m.goal_id AS conversation_id,
@@ -125,8 +126,9 @@ fn decisions(db: &Connection) -> Result<Vec<Value>> {
             AND g.message_id=d.message_id AND g.goal_id=d.goal_id
          LEFT JOIN revisions a ON d.state='approved' AND a.kind='grant'
             AND a.message_id=d.message_id AND a.goal_id=d.goal_id
+         WHERE (?1 IS NULL OR m.goal_id=?1)
          ORDER BY d.created_at DESC,d.rowid DESC",
-        [],
+        [goal],
     )?;
     for row in &mut rows {
         // 卡片正文来自模型，不能用它覆盖宿主登记的决定号、状态、归属或修订。
@@ -201,7 +203,11 @@ const COMPLETED_RECEIPT: &str = "e.kind='receipt' AND json_extract(e.data,'$.sta
     AND json_extract(e.data,'$.item.type') IN ('commandExecution','fileChange','mcpToolCall',
        'webSearch','dynamicToolCall','tool_result')";
 
-fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool, Option<u64>)> {
+fn messages(
+    db: &Connection,
+    input: &Value,
+    after: Option<i64>,
+) -> Result<(Vec<Value>, bool, Option<u64>)> {
     let goal = field(input, "goal_id");
     let needle = field(input, "query").trim();
     let global = !needle.is_empty() && input["goal_id"].is_null();
@@ -219,6 +225,7 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool, Option<
             .context("找不到这条对话消息")?;
     }
     // 搜索关键词按字面匹配。没有 query 时由目标和 seq 索引直取单页。
+    let direction = if after.is_some() { "ASC" } else { "DESC" };
     let scope = if global { "1" } else { "m.goal_id=?1" };
     let filter = if needle.is_empty() {
         "1".to_owned()
@@ -266,11 +273,15 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool, Option<
                   ORDER BY c.seq DESC LIMIT 1
                 ) END correction_event,
                 (SELECT id FROM artifacts a WHERE a.message_id=m.id ORDER BY a.rowid DESC LIMIT 1) AS artifact_id
-         FROM messages m WHERE {scope} AND m.seq<?2 AND m.group_id='core'
+         FROM messages m WHERE {scope} AND m.seq<?2 AND m.seq>?5 AND m.group_id='core'
             AND m.role IN ('core','human','host') AND {filter}
-         ORDER BY m.seq DESC LIMIT ?4"
+         ORDER BY m.seq {direction} LIMIT ?4"
     );
-    let mut rows = query(db, &sql, params![goal, before, needle, PAGE + 1])?;
+    let mut rows = query(
+        db,
+        &sql,
+        params![goal, before, needle, PAGE + 1, after.unwrap_or(0)],
+    )?;
     let matched = count.then(|| {
         rows.first()
             .and_then(|row| row["matched"].as_u64())
@@ -287,9 +298,13 @@ fn messages(db: &Connection, input: &Value) -> Result<(Vec<Value>, bool, Option<
     // 不同对话共用消息序号。页间缺口要依据同一对话的真实上一条判断。
     if more {
         let previous = rows.pop().unwrap();
-        rows.last_mut().unwrap()["previous_seq"] = previous["seq"].clone();
+        if after.is_none() {
+            rows.last_mut().unwrap()["previous_seq"] = previous["seq"].clone();
+        }
     }
-    rows.reverse();
+    if after.is_none() {
+        rows.reverse();
+    }
 
     if !rows.is_empty() {
         let ids = json!(rows.iter().map(|r| field(r, "id")).collect::<Vec<_>>()).to_string();
@@ -565,31 +580,212 @@ fn handoffs(db: &Connection, input: &Value) -> Result<Value> {
     Ok(result)
 }
 
-// 只复用对话和目标所需的工作区字段。手机不能按 scope、kind 或任意对象号切换到其他视图。
-pub(crate) fn phone(db: &Connection, p: &Value) -> Result<Value> {
-    let goal = field(p, "goal_id");
-    let (messages, more, _) = messages(
-        db,
-        &json!({"goal_id":goal,"before":p["before"],"message_id":p["message_id"]}),
-    )?;
-    let mut goals = goals(db)?;
-    for g in &mut goals {
-        g.as_object_mut().unwrap().retain(|k, _| {
-            matches!(
-                k.as_str(),
-                "id" | "name" | "rev" | "status" | "progress" | "resume_at" | "group_count"
-            )
+// 手机只投影当前页面。决定和审批按对话归属过滤，其他目标只交付页签上的数量。
+fn phone_decisions(db: &Connection, goal: &str, data: &mut Value) -> Result<()> {
+    let mut marks = json!({});
+    for row in query(db,"WITH pending AS (
+        SELECT d.id,m.goal_id FROM decisions d JOIN messages m ON d.message_id=m.id
+        WHERE d.state='pending' AND d.kind<>'idea' AND m.group_id='core'
+    ), items AS (
+        SELECT goal_id FROM pending UNION ALL
+        SELECT coalesce(json_extract(change,'$.goal_id'),'') FROM proposals p WHERE p.state='pending'
+        AND NOT EXISTS(SELECT 1 FROM pending d WHERE d.id=json_extract(p.change,'$.decision.id'))
+    ) SELECT goal_id,count(*) n FROM items GROUP BY goal_id",[])?{
+        marks[field(&row,"goal_id")]=row["n"].clone();
+    }
+    data["marks"] = marks;
+    let rows = decisions(db, Some(goal))?;
+    let mut approval = crate::approval::summary(db)?;
+    for field_name in ["pending", "history"] {
+        approval[field_name].as_array_mut().unwrap().retain(|p| {
+            field(p, "goal_id") == goal
+                || p["decision_id"].is_string() && rows.iter().any(|d| d["id"] == p["decision_id"])
         });
     }
-    let active = activity::live(db, false, None)?;
-    let cards = activity::cards(db, &active)?;
-    let approvals = crate::approval::summary(db)?;
+    data["decisions"] = json!(rows);
+    data["approval"] = json!({"pending":approval["pending"],"history":approval["history"]});
+    Ok(())
+}
+
+pub(crate) fn phone(db: &Connection, p: &Value) -> Result<Value> {
+    if p["before"].is_number() {
+        let (page, more, _) = messages(
+            db,
+            &json!({"goal_id":field(p,"goal_id"),"before":p["before"]}),
+            None,
+        )?;
+        let mut data = json!({"messages":page,"has_more":more});
+        scrub(&mut data);
+        return Ok(data);
+    }
+    phone_delta(db, p, None)
+}
+
+// 首屏、切换页签和断线恢复时比对当前可见各类。平时只查涉及本页的类别，
+// 同一读事务内直接带回差量，客户端无需再跑一次来回。摘要在脱敏之后计算。
+pub(crate) fn phone_delta(db: &Connection, p: &Value, from: Option<i64>) -> Result<Value> {
+    let goal = field(p, "goal_id");
+    let live = p["live"] == true;
+    let filter = field(p, "filter");
+    let details = p["details"] == true;
     let cursor: i64 = db.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?;
-    let mut data = json!({"cursor":cursor,"goal_id":goal,"messages":messages,"has_more":more,
-        "decisions":decisions(db)?,"goals":goals,"tasks":tasks(db)?,
-        "approval":{"pending":approvals["pending"],"history":approvals["history"]},
-        "collaboration":{"now":active,"cards":cards}});
+    let first = from.is_none();
+    let mut status = first;
+    let (mut activity, mut work, mut choices, mut list) = (first, first, first, first);
+    if let Some(prev) = from {
+        let mut stmt =
+            db.prepare("SELECT DISTINCT kind,goal_id,group_id FROM events WHERE seq>? AND seq<=?")?;
+        let mut events = stmt.query(params![prev, cursor])?;
+        while let Some(event) = events.next()? {
+            let kind: String = event.get(0)?;
+            let target: String = event.get(1)?;
+            let group: String = event.get(2)?;
+            let visible = if live {
+                filter.is_empty() || filter == target
+            } else {
+                goal.is_empty() || goal == target
+            };
+            let family = kind.split('.').next().unwrap();
+            if kind == "model.egress" {
+                status = true;
+                continue;
+            }
+            if family == "phone" {
+                continue;
+            }
+            if matches!(
+                family,
+                "approval"
+                    | "decision"
+                    | "goal"
+                    | "grant"
+                    | "message"
+                    | "basis"
+                    | "correction"
+                    | "control"
+                    | "result"
+                    | "task"
+            ) {
+                choices = true;
+            }
+            if family == "goal" || details || live && visible {
+                list = true
+            }
+            if group == "core" && (!matches!(family, "receipt" | "command" | "usage" | "memory")) {
+                work = true
+            }
+            if visible || matches!(family, "goal" | "member" | "group") && target.is_empty() {
+                activity |= live
+                    || !matches!(
+                        family,
+                        "command" | "usage" | "memory" | "worktree" | "version" | "config"
+                    );
+            }
+        }
+    }
+    let mut data = json!({});
+    if status {
+        data["model_warning"] = json!(crate::kernel::egress::warning(db)?);
+    }
+    let mut changed = Vec::<String>::new();
+    let mut hashes = json!({});
+    let after = p["after"].as_i64();
+    if !live {
+        let (page, more, _) = messages(db, &json!({"goal_id":goal}), after)?;
+        if after.is_none() || !page.is_empty() {
+            data["messages"] = json!(page);
+            if after.is_some() {
+                data["more_new"] = json!(more)
+            } else {
+                data["has_more"] = json!(more)
+            }
+            changed.push("messages".into());
+        }
+        if work {
+            let mut rows = tasks(db, Some(goal))?;
+            for task in &mut rows {
+                task.as_object_mut().unwrap().retain(|k, _| {
+                    matches!(
+                        k.as_str(),
+                        "id" | "goal_id" | "message_id" | "member_id" | "status" | "updated_at"
+                    )
+                });
+            }
+            data["tasks"] = json!(rows);
+        }
+    }
+    if choices {
+        phone_decisions(db, goal, &mut data)?
+    }
+    if list {
+        if live || details {
+            let mut rows = goals(db)?;
+            for row in &mut rows {
+                row.as_object_mut().unwrap().retain(|k, _| {
+                    matches!(k.as_str(), "id" | "name" | "rev" | "status")
+                        || details && k == "progress"
+                });
+            }
+            data["goals"] = json!(rows);
+        } else {
+            data["goals"] = json!(query(
+                db,
+                "SELECT id,name FROM goals ORDER BY id='e0-self',updated_at DESC,rowid DESC",
+                []
+            )?);
+        }
+    }
+    if activity {
+        if live {
+            let mut cards = activity::cards(db, &activity::live(db, false, None)?)?;
+            if !filter.is_empty() {
+                cards.retain(|c| c["kind"] == "work" && c["goal_id"] == filter)
+            }
+            data["cards"] = json!(cards);
+        } else {
+            let mut active = activity::live(db, false, (!goal.is_empty()).then_some(goal))?;
+            for row in &mut active {
+                row.as_object_mut().unwrap().remove("output");
+            }
+            data["now"] = json!(active);
+            let mut roles = json!({});
+            for member in query(
+                db,
+                "SELECT id,role FROM members WHERE group_id='core' OR id IN (SELECT json_extract(value,'$.member_id') FROM json_each(?))",
+                [data["now"].to_string()],
+            )? {
+                roles[field(&member, "id")] = member["role"].clone();
+            }
+            data["roles"] = roles;
+        }
+    }
     scrub(&mut data);
+    for key in [
+        "model_warning",
+        "tasks",
+        "decisions",
+        "approval",
+        "marks",
+        "goals",
+        "cards",
+        "now",
+        "roles",
+    ] {
+        if data[key].is_null() {
+            continue;
+        }
+        let hash = crate::db::sha(serde_json::to_vec(&data[key])?);
+        if p["known"][key] == hash {
+            data.as_object_mut().unwrap().remove(key);
+        } else {
+            hashes[key] = json!(hash);
+            changed.push(key.to_owned());
+        }
+    }
+    data["changed"] = json!(changed);
+    data["known"] = hashes;
+    data["cursor"] = json!(cursor);
+    data["goal_id"] = json!(goal);
     Ok(data)
 }
 
@@ -639,7 +835,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
          FROM settings WHERE id=1",
         [],
     )?;
-    let (messages, more, message_count) = messages(db, input)?;
+    let (messages, more, message_count) = messages(db, input, None)?;
     let mut revisions = query(
         db,
         "SELECT r.seq,r.goal_id,r.kind,r.rev,r.text,r.created_at,m.id AS message_id,
@@ -678,11 +874,12 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     }
     let handoffs = handoffs(db, &Value::Null)?;
     let mut view = json!({
+      "model_warning":crate::kernel::egress::warning(db)?,
       "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
       "messages":messages,"has_more":more,"message_count":message_count,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration::read(db,goal)?,"members":members(db)?,
-      "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db)?,"decisions":decisions(db)?,"notices":notices(db)?,"artifacts":artifacts,
+      "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db,None)?,"decisions":decisions(db,None)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs["rows"],"handoff_count":handoffs["total"],"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });
     scrub(&mut view);

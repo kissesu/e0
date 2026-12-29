@@ -39,6 +39,17 @@ module.exports = {
       return true
     }
     if(input.startsWith('独立体检。')){complete('[]');return true}
+    if(input==='等待出口恢复'){
+      const dir=process.env.E0_FIXTURE_TRACE
+      fs.writeFileSync(dir+'/running','')
+      const timer=setInterval(()=>{
+        if(!fs.existsSync(dir+'/finish'))return
+        clearInterval(timer)
+        fs.writeFileSync(dir+'/completed','')
+        complete('出口恢复后继续')
+      },40)
+      return true
+    }
     if(input.includes('本次会话的校验词')){setTimeout(()=>complete('已记'),900);return true}
     if(input==='隔离编排')return call('e0_code',{code:`async()=>{
         const r=await codemode.e0_record_search({query:'隔离编排',kind:'message'})

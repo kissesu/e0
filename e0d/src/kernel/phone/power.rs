@@ -4,7 +4,8 @@ use super::*;
 unsafe extern "C" {
     fn e0_power_ac() -> i32;
     fn e0_phone_power(id: *mut u32, acquire: i32) -> i32;
-    fn e0_phone_watch(
+    fn e0_system_watch(
+        network: i32,
         state: *const std::ffi::c_void,
         event: extern "C" fn(*const std::ffi::c_void, i32) -> i32,
     ) -> i32;
@@ -43,7 +44,7 @@ pub(super) fn watch(app: &http::App) {
         sleeping: Arc::downgrade(&app.sleeping),
     };
     thread::spawn(move || {
-        if unsafe { e0_phone_watch(std::ptr::from_ref(&state).cast(), event) } != 0 {
+        if unsafe { e0_system_watch(0, std::ptr::from_ref(&state).cast(), event) } != 0 {
             eprintln!("无法订阅系统睡眠通知");
         }
     });

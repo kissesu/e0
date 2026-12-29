@@ -283,11 +283,11 @@ export interface Version {
 export type LoginStatus='development'|'enabled'|'requires-approval'|'disabled'|'failed'
 export type LoginAction='status'|'enable'|'disable'|'settings'
 export type NotificationAccess='default'|'granted'|'denied'|'failed'
-export type PhoneOperation='status'|'begin'|'cancel'|'disable'|'revoke'
+export type PhoneOperation='status'|'begin'|'cancel'|'disable'|'revoke'|'approve'
 export interface PhoneStatus {
   enabled:boolean;listening:boolean;awake:boolean;host:string;origin?:string;error:string
-  setup?:'connecting'|'login'|'funnel'|'approval'
-  pending?:{id:string;code?:string;name?:string;expires:number;enable_only:boolean;qr?:string}
+  setup?:{state:'installing'|'terminal'|'conflict'|'dns'|'certificate'|'connecting';records?:string[];preview?:string;digest?:string;message?:string}
+  pending?:{id:string;expires:number;qr:string}
   devices:{id:string;name:string;host:string;created_at:number}[]
 }
 export interface ApprovalSummary {
@@ -308,6 +308,7 @@ export interface ApprovalStatus {
 export interface KeyResult { invalidated?:number; revoked?:number; recovery_code?:string; generation?:number; rejected?:boolean; retry_at?:number }
 
 export interface View {
+  model_warning?:string
   login_waits?: {provider:Provider;total:number}[]
   collaboration?: Collaboration
   goal_state?: GoalState
@@ -440,8 +441,8 @@ export interface WorkspaceAPI extends AppearanceReader {
   notifications(action:'request'|'settings'|'status'):Promise<void>
   conversation(goal?:string):Promise<void>
   phone(action:PhoneOperation,id?:string):Promise<PhoneStatus>
-  openPhoneStep(step:'login'|'funnel'):Promise<void>
-  confirm(p:{action:'phone';id:string;code:string;name:string}|{action:'enroll'|'rotate'|'recover'|'approve';id?:string;digest?:string;recovery_code?:string}):Promise<KeyResult>
+  connectPhone(login:string,host:string):Promise<PhoneStatus>
+  confirm(p:{action:'phone';enable_only:boolean}|{action:'enroll'|'rotate'|'recover'|'approve';id?:string;digest?:string;recovery_code?:string}):Promise<KeyResult>
   reject(id:string): Promise<unknown>
   propose(p:{kind:string;rev:number;reason:string;value:unknown}):Promise<unknown>
   openConfig(member_id: string): Promise<void>

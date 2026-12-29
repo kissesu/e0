@@ -23,6 +23,7 @@ sha2 = "0.10"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
 webauthn-rs-core = "=0.6.3"

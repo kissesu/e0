@@ -20,10 +20,10 @@ fn fixture() -> Result<(tempfile::TempDir, Arc<Runtime>, SigningKey)> {
     })?;
     // 不启动调度、账户探测、用量索引或真实模型。守护线程只接触临时目录的同包组件替身。
     let rt = Runtime::new(store, Default::default())?;
-    let helper = dir.path().join("e0-funnel");
+    let helper = dir.path().join("e0-relay");
     fs::write(
         &helper,
-        include_str!("../../../tests/fixtures/phone-funnel.sh"),
+        include_str!("../../../tests/fixtures/phone-relay.sh"),
     )?;
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
     *rt.phone.helper.lock().unwrap() = Some(helper);
@@ -43,7 +43,11 @@ fn await_status(rt: &Arc<Runtime>, check: impl Fn(&Value) -> bool) -> Result<Val
 }
 
 fn begin(rt: &Arc<Runtime>) -> Result<Value> {
-    Phone::desktop(rt, "phone.begin", &Value::Null)?;
+    Phone::desktop(
+        rt,
+        "phone.setup",
+        &json!({"host":"phone.example.test","login":"test-server"}),
+    )?;
     await_status(rt, |s| s["listening"] == true)
 }
 
@@ -53,18 +57,37 @@ fn stopped(dir: &Path) -> Result<()> {
         fs::read_to_string(dir.join("stopped"))?
     );
     let proxy = fs::read_to_string(dir.join("proxy"))?;
-    assert!(std::net::TcpStream::connect(proxy.strip_prefix("http://").unwrap()).is_err());
+    assert!(!Path::new(&proxy).exists());
     Ok(())
 }
 
 #[test]
-fn staged_funnel_expires_and_denies_unsigned_changes() -> Result<()> {
-    let (dir, rt, _) = fixture()?;
+fn only_one_signed_pair_is_visible_and_expires() -> Result<()> {
+    use p256::ecdsa::{Signature, signature::Signer};
+    let (dir, rt, key) = fixture()?;
     let status = begin(&rt)?;
     assert_eq!(status["enabled"], false);
-    assert_eq!(status["origin"], "https://e0.example.ts.net");
+    assert!(status["pending"].is_null());
+    let start = now();
+    let challenge = Phone::desktop(&rt, "phone.challenge", &json!({}))?;
+    assert!(Phone::desktop(&rt, "phone.status", &Value::Null)?["pending"].is_null());
+    let confirm = |c: &Value| -> Result<Value> {
+        let sig: Signature = key.sign(&STANDARD.decode(required(c, "payload")?)?);
+        Phone::desktop(
+            &rt,
+            "phone.confirm",
+            &json!({"id":c["id"],"signature":STANDARD.encode(sig.to_bytes())}),
+        )
+    };
+    Phone::desktop(&rt, "phone.cancel", &Value::Null)?;
+    assert!(confirm(&challenge).is_err());
+    let next = Phone::desktop(&rt, "phone.challenge", &json!({}))?;
+    assert!(confirm(&challenge).is_err());
+    confirm(&next)?;
+    assert!(confirm(&next).is_err());
+    let status = Phone::desktop(&rt, "phone.status", &Value::Null)?;
     assert!(field(&status["pending"], "qr").starts_with("data:image/svg+xml"));
-    assert!(Phone::desktop(&rt, "phone.confirm", &json!({"code":"000000"})).is_err());
+    assert!(status["pending"]["expires"].as_i64().unwrap() >= start + 300_000);
     let app = rt
         .phone
         .state
@@ -75,111 +98,77 @@ fn staged_funnel_expires_and_denies_unsigned_changes() -> Result<()> {
         .unwrap()
         .app
         .clone();
-    let mut current = app.auth.pair.lock().unwrap();
-    let pair = current.as_mut().unwrap();
-    pair.expires = now() - 1;
-    drop(current);
-    assert!(!app.auth.pair_open("/pair/start", ""));
-    await_status(&rt, |s| s["listening"] == false)?;
+    app.auth.pair.lock().unwrap().as_mut().unwrap().expires = now() - 1;
+    assert!(Phone::desktop(&rt, "phone.status", &Value::Null)?["pending"].is_null());
+    Phone::desktop(&rt, "phone.disable", &Value::Null)?;
     stopped(dir.path())
 }
 
 #[test]
-fn login_and_funnel_links_are_only_available_for_the_current_step() -> Result<()> {
+fn same_preview_must_be_approved_before_dns_and_certificate() -> Result<()> {
     let (dir, rt, _) = fixture()?;
-    fs::write(dir.path().join("login"), "")?;
-    let status = Phone::desktop(&rt, "phone.status", &Value::Null)?;
-    assert!(status["setup"].is_null() && !dir.path().join("started").exists());
-    Phone::desktop(&rt, "phone.begin", &Value::Null)?;
-    for (name, path, flag) in [
-        ("login", "a", "authenticated"),
-        ("funnel", "admin", "approved"),
-    ] {
-        let status = await_status(&rt, |s| s["setup"] == name)?;
-        assert!(status["pending"].is_null() && status["listening"] == false);
-        assert!(!status.to_string().contains("e0-isolated"));
-        let url = Phone::desktop(&rt, "phone.link", &json!({"step":name}))?;
-        assert_eq!(
-            url["url"],
-            format!("https://login.tailscale.com/{path}/e0-isolated")
-        );
-        assert!(Phone::desktop(&rt, "phone.link", &json!({"step":"other"})).is_err());
-        fs::write(dir.path().join(flag), "")?;
-    }
-    let ready = await_status(&rt, |s| s["listening"] == true)?;
-    assert!(ready["pending"]["qr"].is_string() && ready["setup"].is_null());
-    assert!(Phone::desktop(&rt, "phone.link", &json!({"step":"login"})).is_err());
-    Phone::desktop(&rt, "phone.cancel", &Value::Null)?;
+    fs::write(dir.path().join("conflict"), "")?;
+    fs::write(dir.path().join("dns"), "")?;
+    Phone::desktop(
+        &rt,
+        "phone.setup",
+        &json!({"host":"phone.example.test","login":"test-server"}),
+    )?;
+    let status = await_status(&rt, |s| s["setup"]["state"] == "conflict")?;
+    assert!(field(&status["setup"], "preview").contains("443"));
+    assert!(Phone::desktop(&rt, "phone.approve", &json!({"digest":"other"})).is_err());
+    assert!(Phone::desktop(&rt, "phone.challenge", &json!({})).is_err());
+    Phone::desktop(&rt, "phone.approve", &json!({"digest":"test"}))?;
+    let step = await_status(&rt, |s| s["setup"]["state"] == "dns")?;
+    assert_eq!(step["setup"]["records"].as_array().unwrap().len(), 2);
+    assert!(step["pending"].is_null() && !step.to_string().contains("test-server"));
+    fs::write(dir.path().join("confirmed"), "")?;
+    let status = await_status(&rt, |s| s["listening"] == true)?;
+    assert_eq!(status["origin"], "https://phone.example.test");
+    let path = fs::read_to_string(dir.path().join("proxy"))?;
     assert_eq!(
-        fs::metadata(rt.store.root.join("tsnet"))?
+        fs::metadata(Path::new(&path).parent().unwrap())?
             .permissions()
             .mode()
             & 0o777,
         0o700
     );
+    assert_eq!(
+        fs::metadata(rt.store.root.join("phone"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    Phone::desktop(&rt, "phone.disable", &Value::Null)?;
     stopped(dir.path())
 }
 
 #[test]
-fn restart_reuses_port_and_renamed_host_requires_pairing() -> Result<()> {
-    for renamed in [false, true] {
-        let (dir, rt, _) = fixture()?;
-        let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-        rt.store.write(|db| {
-            db.execute(
-                "UPDATE phone_access SET enabled=1,host='e0.example.ts.net',local_port=?",
-                [port],
-            )?;
-            db.execute_batch(
-                "INSERT INTO phone_devices VALUES('d','测试机','e0.example.ts.net','c','{}',1);
-                INSERT INTO phone_sessions VALUES('s','d',9999999999999)",
-            )?;
-            Ok(())
-        })?;
-        if renamed {
-            fs::write(dir.path().join("host"), "new.example.ts.net")?;
-        } else {
-            fs::write(dir.path().join("watch"), "")?;
-        }
-        Phone::resume(&rt)?;
-        let status = await_status(&rt, |s| s["listening"] == true || s["enabled"] == false)?;
-        assert_eq!(status["devices"].as_array().unwrap().len(), 1);
-        assert_eq!(status["listening"], !renamed);
-        assert_eq!(status["enabled"], !renamed);
-        if renamed {
-            assert!(field(&status, "error").contains("重新配对"));
-            assert_eq!(
-                rt.store
-                    .read(|db| one(db, "SELECT count(*) n FROM phone_sessions", []))?["n"],
-                0
-            );
-        } else {
-            assert_eq!(
-                fs::read_to_string(dir.path().join("proxy"))?,
-                format!("http://127.0.0.1:{port}")
-            );
-            fs::write(dir.path().join("removed"), "")?;
-            let status = await_status(&rt, |s| s["setup"] == "login")?;
-            assert!(status["enabled"] == false && status["listening"] == false);
-            assert_eq!(
-                rt.store
-                    .read(|db| one(db, "SELECT count(*) n FROM phone_sessions", []))?["n"],
-                0
-            );
-            Phone::desktop(&rt, "phone.disable", &Value::Null)?;
-        }
-        stopped(dir.path())?;
-    }
-    Ok(())
-}
-
-#[test]
-fn invalid_funnel_host_does_not_open_a_pairing_window() -> Result<()> {
+fn upgrade_invalidates_the_previous_origin_only_once() -> Result<()> {
     let (dir, rt, _) = fixture()?;
-    fs::write(dir.path().join("host"), "outside.example.org")?;
-    Phone::desktop(&rt, "phone.begin", &Value::Null)?;
-    let s = await_status(&rt, |s| s["error"] != "")?;
-    assert!(s["pending"].is_null() && s["listening"] == false);
+    rt.store.write(|db|{
+        db.execute_batch("ALTER TABLE phone_access ADD COLUMN local_port INTEGER NOT NULL DEFAULT 0;
+            UPDATE phone_access SET enabled=1,host='old.example.test',vapid='old';
+            INSERT INTO phone_devices VALUES('a','一','old.example.test','c1','{}',1),('b','二','old.example.test','c2','{}',1);
+            INSERT INTO phone_push VALUES('endpoint','a','','',1);
+            INSERT INTO phone_sessions VALUES('token','b',1);
+            INSERT INTO phone_approvals VALUES('p','一');")?;
+        crate::record::migrate(db)?;
+        assert_eq!(one(db,"SELECT enabled,host,vapid FROM phone_access",[])?,json!({"enabled":0,"host":"","vapid":""}));
+        for table in ["phone_devices","phone_sessions","phone_push"]{
+            assert_eq!(one(db,&format!("SELECT count(*) n FROM {table}"),[])?["n"],0);
+        }
+        assert_eq!(one(db,"SELECT device_name FROM phone_approvals",[])?["device_name"],"一");
+        db.execute("UPDATE phone_access SET enabled=1,host='phone.example.test'",[])?;
+        crate::record::migrate(db)?;
+        assert_eq!(config(db)?["enabled"],1);
+        Ok(())
+    })?;
+    Phone::resume(&rt)?;
+    let s = await_status(&rt, |s| s["listening"] == true)?;
+    assert_eq!(s["origin"], "https://phone.example.test");
+    Phone::desktop(&rt, "phone.disable", &Value::Null)?;
     stopped(dir.path())
 }
 
@@ -189,16 +178,15 @@ fn reenable_requires_current_mac_signature_and_preserves_only_registration() -> 
     let (dir, rt, key) = fixture()?;
     rt.store.write(|db| {
         db.execute(
-            "INSERT INTO phone_devices VALUES('d','测试机','e0.example.ts.net','c','{}',1)",
+            "INSERT INTO phone_devices VALUES('d','测试机','phone.example.test','c','{}',1)",
             [],
         )?;
         Ok(())
     })?;
     let status = begin(&rt)?;
-    assert_eq!(status["origin"], "https://e0.example.ts.net");
-    let mut pair = status["pending"].clone();
-    assert_eq!(pair["enable_only"], true);
-    let challenge = Phone::desktop(&rt, "phone.challenge", &pair)?;
+    assert_eq!(status["origin"], "https://phone.example.test");
+    let challenge = Phone::desktop(&rt, "phone.challenge", &json!({"enable_only":true}))?;
+    let mut pair = json!({"id":challenge["id"]});
     assert!(Phone::desktop(&rt, "phone.confirm", &pair).is_err());
     let sig: Signature = key.sign(b"other");
     pair["signature"] = json!(STANDARD.encode(sig.to_bytes()));
@@ -219,7 +207,6 @@ fn reenable_requires_current_mac_signature_and_preserves_only_registration() -> 
         let row = config(db)?;
         Ok(Site {
             host: field(&row, "host").into(),
-            local: row["local_port"].as_u64().unwrap() as u16,
         })
     })?;
     let session = || rt.store.read(|db| auth::session(db, &local, "phone"));
@@ -244,7 +231,7 @@ fn failures_are_throttled_and_revocation_cascades() -> Result<()> {
         let next=auth::attempt::<()>(db,"login",||bail!("无效"))?.unwrap_err();
         assert!(next>=first+1000);
         assert_eq!(one(db,"SELECT count(*) n FROM events WHERE kind='phone.auth_failed'",[])?["n"],3);
-        db.execute_batch("INSERT INTO phone_devices VALUES('d','手机','e0.example.ts.net','c','{}',1);
+        db.execute_batch("INSERT INTO phone_devices VALUES('d','手机','phone.example.test','c','{}',1);
             INSERT INTO phone_sessions VALUES('token','d',1);INSERT INTO phone_push VALUES('endpoint','d','','',1);")?;
         auth::revoke(db,"d")?;
         assert_eq!(one(db,"SELECT (SELECT count(*) FROM phone_sessions)+(SELECT count(*) FROM phone_push) n",[])?["n"],0);
@@ -257,15 +244,14 @@ fn encrypted_reply_has_one_destination_and_no_progress_notification() -> Result<
     let (_dir, rt, key) = fixture()?;
     let store = &rt.store;
     let site = Site {
-        host: "e0.example.ts.net".into(),
-        local: 9999,
+        host: "phone.example.test".into(),
     };
     let secret = web_push_native::p256::SecretKey::from_slice(&key.to_bytes()).unwrap();
     let auth = [11u8; 16];
     store.write(|db|{
         push::init(db)?;
-        db.execute_batch("UPDATE phone_access SET enabled=1,host='e0.example.ts.net';
-            INSERT INTO phone_devices VALUES('d','手机','e0.example.ts.net','c','{}',1)")?;
+        db.execute_batch("UPDATE phone_access SET enabled=1,host='phone.example.test';
+            INSERT INTO phone_devices VALUES('d','手机','phone.example.test','c','{}',1)")?;
         let device=json!({"id":"d"});
         let mut sub=json!({"endpoint":"https://127.0.0.1/","keys":{"p256dh":B64.encode(key.verifying_key().to_encoded_point(false).as_bytes()),"auth":B64.encode(auth)}});
         assert!(push::subscribe(db,&device,&sub).is_err());
@@ -288,7 +274,7 @@ fn encrypted_reply_has_one_destination_and_no_progress_notification() -> Result<
     assert_eq!(push::desktop(&rt, &json!({"away":true}))?, json!([]));
     let mut calls = 0;
     for _ in 0..2 {
-        push::send_with(store, &site, |req| {
+        push::send_with(store, &site, true, |req| {
             calls += 1;
             assert_eq!(req.headers()["content-encoding"], "aes128gcm");
             let jwt = req.headers()["authorization"]
@@ -308,6 +294,21 @@ fn encrypted_reply_has_one_destination_and_no_progress_notification() -> Result<
     }
     assert_eq!(calls, 1);
     assert_eq!(push::desktop(&rt, &json!({"away":false}))?, json!([]));
+    for _ in 0..2 {
+        crate::kernel::egress::publish(&rt, "出口暂时不可用")?;
+        push::send_with(store, &site, false, |req| {
+            calls += 1;
+            let clear = web_push_native::decrypt(req.into_body(), &secret, &auth).unwrap();
+            let data: Value = serde_json::from_slice(&clear)?;
+            assert_eq!(data["body"], "出口暂时不可用");
+            Ok(201)
+        })?;
+    }
+    assert_eq!(calls, 2);
+    let pending = push::desktop(&rt, &json!({"away":true}))?;
+    assert_eq!(pending[0]["kind"], "egress");
+    crate::kernel::egress::publish(&rt, "")?;
+    assert_eq!(push::desktop(&rt, &json!({"away":true}))?, json!([]));
     Ok(())
 }
 

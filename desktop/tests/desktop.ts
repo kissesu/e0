@@ -1,5 +1,6 @@
 import { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { cp, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -62,6 +63,7 @@ export async function desktop(t: TestContext, fixture = 'workspace.cjs',
       HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,
       E0_CODEX_BIN: join(fixtureRoot,'codex.cjs'),
       E0_CLAUDE_BRIDGE: claudeBridge, E0_CLAUDE_LOG: claude,
+      ...(existsSync(join(scratch,'trace'))?{E0_FIXTURE_TRACE:join(scratch,'trace')}:{}),
       E0_FIXTURE_MODULE: resolve('tests/fixtures', fixture), E0_FIXTURE_LOG: transcript,
     } })
     const page = await app.firstWindow()

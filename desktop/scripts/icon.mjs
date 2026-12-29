@@ -8,6 +8,5 @@ export function prepareIcons(project, stage, dist) {
   const set = join(stage, 'e0.iconset')
   execFileSync('/usr/bin/iconutil', ['-c', 'iconset', '-o', set, icon])
   copyFileSync(join(set, 'icon_128x128.png'), join(dist, 'icon.png'))
-  copyFileSync(join(set, 'icon_512x512.png'), join(dist, 'phone-icon.png'))
   return icon
 }

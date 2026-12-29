@@ -6,6 +6,10 @@ const path = require('node:path')
 const {randomUUID,createHash} = require('node:crypto')
 const {createInterface} = require('node:readline')
 const assert = require('node:assert/strict')
+if(process.env.E0_FIXTURE_TRACE){
+  const base=process.env.E0_FIXTURE_TRACE
+  fs.writeFileSync(base+'/codex.proxy',JSON.stringify([process.env.HTTPS_PROXY,process.env.https_proxy,process.env.HTTP_PROXY]))
+}
 if(process.argv[2]==='login'){
   assert.deepEqual(process.argv.slice(2),['login'])
   assert.equal(process.env.OPENAI_API_KEY,undefined)

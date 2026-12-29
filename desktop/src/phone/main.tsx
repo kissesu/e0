@@ -1,9 +1,8 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Decision, LiveGroup } from '../api'
+import type { Decision } from '../api'
 import { confirmed, Diff, kinds, original } from '../live/diff'
-import { LiveCard } from '../live/live'
-import { Icon, Logo } from '../renderer/icons'
+import { Icon } from '../renderer/icons'
 import { Tile, jumpColor } from '../renderer/kit'
 import { goalColor } from '../renderer/marks'
 import { pending } from '../renderer/common'
@@ -13,35 +12,14 @@ import '../live/live.css'
 import './phone.css'
 import '../buttons.css'
 
-function Groups({view,filter}:{view:Snapshot;filter:string}){
-  const {cards}=view.collaboration
-  const list=useRef<HTMLDivElement>(null)
-  useLayoutEffect(()=>{
-    const group=query.get('group')
-    const target=group&&[...list.current!.querySelectorAll<HTMLElement>('[data-g]')].find(el=>el.dataset.g===group)
-    if(target)target.scrollIntoView({block:'center'})
-    else list.current!.scrollTop=0
-  },[filter])
-  const render=(c:LiveGroup)=><LiveCard group={c} key={c.id} phone index={cards.indexOf(c)}/>
-  const services=cards.filter(c=>c.kind==='service')
-  return <div className="lv" ref={list}>
-    {!filter&&cards.filter(c=>c.kind==='core').map(render)}
-    {view.goals.filter(g=>!filter||g.id===filter).map(g=>{
-      const work=cards.filter(c=>c.kind==='work'&&c.goal_id===g.id)
-      if(!filter&&!work.length)return null
-      return <Fragment key={g.id}><div className="gh"><Tile icon="frame" c={goalColor(g.id)} size="sm"/>{g.name}
-        <small>{g.status} · {work.length} 个群</small></div>
-        {work.map(render)}{!work.length&&<div className="empty">这个目标还没有在场的工作群</div>}</Fragment>
-    })}
-    {!filter&&!!services.length&&<><div className="gh"><Tile icon="inbox" c="#5f6f88" size="sm"/>服务群<small>不属于任何目标</small></div>{services.map(render)}</>}
-  </div>
-}
+const Groups=lazy(()=>import('./groups'))
+const icon=document.querySelector<HTMLLinkElement>('link[rel=icon]')!.href
 
 const operations={pause:'暂停',resume:'恢复',terminate:'终止'}
 type Operation=keyof typeof operations
 type Run=(action:()=>Promise<unknown>)=>void
 function Goals({view,select,close,run}:{view:Snapshot;select:(id:string)=>void;close:()=>void;run:Run}){
-  const [ask,set]=useState<{id:string;op:Operation}>()
+  const [ask,set]=useState<{id:string;rev:number;op:Operation}>()
   function act(g:PhoneGoal,op:Operation){
     run(async()=>{
       await api('control',{request_id:crypto.randomUUID(),action:op,id:g.id,rev:g.rev})
@@ -51,14 +29,14 @@ function Goals({view,select,close,run}:{view:Snapshot;select:(id:string)=>void;c
   return <div className="gs" role="dialog" aria-label="目标列表">
     <div className="grip"/><div className="hh"><b>目标</b><button onClick={close}>完成</button></div>
     {view.goals.map(g=>{
-      const action=ask?.id===g.id?ask.op:undefined
+      const action=ask?.id===g.id&&ask.rev===g.rev?ask.op:undefined
       return <div key={g.id} className={'gr'+(action?' ask':'')}><button className="t" {...jumpColor(goalColor(g.id))} onClick={()=>select(g.id)}>
-        <Tile icon="frame" c={goalColor(g.id)}/><span><b>{g.name}</b><small>{g.status}{g.progress&&g.progress!==g.status?' · '+g.progress:''}</small></span><span className="ext">›</span>
+        <Tile icon="frame" c={goalColor(g.id)}/><span><b>{g.name}</b><small>{view.details?g.status:'正在读取…'}{view.details&&g.progress&&g.progress!==g.status?' · '+g.progress:''}</small></span><span className="ext">›</span>
       </button>
-      {!['已终止','已完成'].includes(g.status)&&<>
+      {view.details&&!['已终止','已完成'].includes(g.status)&&<>
         <div className="acts">{g.status==='人工暂停'?<button className="op pri" onClick={()=>act(g,'resume')}>恢复</button>:
-          <button className="op plain" onClick={()=>set({id:g.id,op:'pause'})}>暂停</button>}
-          <button className="op danger" onClick={()=>set({id:g.id,op:'terminate'})}>终止</button></div>
+          <button className="op plain" onClick={()=>set({id:g.id,rev:g.rev,op:'pause'})}>暂停</button>}
+          <button className="op danger" onClick={()=>set({id:g.id,rev:g.rev,op:'terminate'})}>终止</button></div>
         {action&&<div className="cf">{action==='pause'?'暂停派发新工作，保留进度。之后可以恢复。':'中断所有在途和下游工作，保留已有成果与记录。终止后不能恢复。'}
           <div className="ops"><button className="op plain" onClick={()=>set(undefined)}>取消</button>
             <button className={'op '+(action==='terminate'?'danger':'ok')} onClick={()=>act(g,action)}>确认{operations[action]}</button></div></div>}
@@ -88,7 +66,7 @@ function Confirmation({review:r,view,close,run}:{review:Review|Decision;view:Sna
   const extra=Object.entries(r.change).filter(([key])=>!['before','after','diff'].includes(key))
   return <div className="cs" role="dialog" aria-label="确认改动"><div className="grip"/>
     <div className="hh"><b>确认改动</b><button onClick={close}>完成</button></div>
-    <div className="who">{r.author==='human'?'你':r.author} · {kinds[r.kind]}</div>
+    <div className="who">{r.author==='human'?'本人':r.author} · {kinds[r.kind]}</div>
     <div className="rs">{r.reason}</div>
     <div className="lbl">差异原文</div><Diff {...r.change}/>
     {!!extra.length&&<details><summary>相关内容</summary><pre>{original(Object.fromEntries(extra))}</pre></details>}
@@ -138,13 +116,28 @@ function Device({close,run}:{close:()=>void;run:Run}){
   </div>
 }
 
+function FirstVisit({run}:{run:Run}){
+  const standalone=matchMedia('(display-mode: standalone)').matches||(navigator as Navigator&{standalone?:boolean}).standalone
+  const key=standalone?'e0.noticesShown':'e0.shareShown'
+  const [show,set]=useState(()=>!localStorage.getItem(key)&&(!standalone||notificationPermission()==='default'))
+  useEffect(()=>{if(show&&!standalone)localStorage.setItem(key,'1')},[])
+  if(!show)return null
+  function dismiss(){localStorage.setItem(key,'1');set(false)}
+  return <aside className="first-visit" aria-label={standalone?'手机提醒':'添加到主屏幕'}>
+    {standalone?<><span>iPhone 会询问是否允许通知。点「允许」接收提醒，取消则不打开。</span>
+      <button className="op pri" onClick={()=>{dismiss();run(subscribe)}}>打开提醒</button></>:
+      <span>要在 iPhone 上收到提醒：点「分享」，选「添加到主屏幕」。</span>}
+    <button aria-label="关闭提示" onClick={dismiss}><Icon name="x" size={15}/></button>
+  </aside>
+}
+
 const blank:Draft={text:'',images:[]}
 function App(){
   const [goal,choose]=useState(query.get('goal')||'')
   const [live,setLive]=useState(query.has('live')||query.has('group'))
   const [filter,setFilter]=useState('')
-  const {view,offline,earlier}=useSession(goal)
   const [sheet,show]=useState<'goals'|'device'|Review|Decision>()
+  const {view,offline,earlier}=useSession(goal,live,live?filter:'',sheet==='goals')
   const [working,lock]=useState(false)
   const [error,fail]=useState('')
   const [drafts,set]=useState<Record<string,Draft>>({})
@@ -153,52 +146,53 @@ function App(){
   const change=(next:Draft)=>{request.current='';set(old=>({...old,[goal]:next}))}
   const close=()=>{show(undefined);fail('')}
   const select=(id:string)=>{close();query.delete('message');query.delete('group');choose(id);setLive(false)}
-  const run:Run=async action=>{
-    if(working)return
+  const running=useRef(false)
+  const run:Run=useCallback(async action=>{
+    if(running.current)return
+    running.current=true
     lock(true);fail('')
     try{await action()}catch(e){
       fail(e instanceof DOMException&&e.name==='NotAllowedError'?'验证已取消或超时。':
         e instanceof Error&&e.name==='Error'?e.message:'未完成，请检查网络后重试。')
-    }finally{lock(false)}
-  }
+    }finally{lock(false);running.current=false}
+  },[])
   async function send(){
     request.current||=crypto.randomUUID()
     const task=draft.reply&&view?.tasks.find(t=>t.id===draft.reply?.task_id&&t.goal_id===goal)
     await api('send',{request_id:request.current,goal_id:goal,reply_to:draft.reply?.id,task_id:task?.id,text:draft.text,images:draft.images})
     change(blank);select(goal)
   }
-  const review=async(subject:string|Decision)=>show(typeof subject==='string'?await api<Review>('review',{id:subject}):subject)
+  const review=useCallback(async(subject:string|Decision)=>show(typeof subject==='string'?await api<Review>('review',{id:subject}):subject),[])
+  const reply=useCallback((message:NonNullable<Draft['reply']>)=>{
+    request.current=''
+    set(old=>({...old,[goal]:{...old[goal]??blank,reply:message}}))
+    document.querySelector('textarea')?.focus()
+  },[goal])
   const selected=live?filter:goal
   useLayoutEffect(()=>{
     document.querySelector<HTMLElement>('.tab.on')?.scrollIntoView({block:'nearest',inline:'nearest'})
   },[selected,live])
-  const counts=new Map<string,number>()
-  if(view){
-    const add=(id:string)=>counts.set(id,(counts.get(id)??0)+1)
-    for(const d of view.decisions)if(pending(d.status))add(d.conversation_id??d.goal_id)
-    for(const p of view.approval.pending)
-      if(!p.decision_id||!view.decisions.some(d=>d.id===p.decision_id&&pending(d.status)))add(p.goal_id||'')
-  }
-  const total=[...counts.values()].reduce((a,b)=>a+b,0)
+  const counts=view?.marks??{}
+  const total=Object.values(counts).reduce((a,b)=>a+b,0)
   const flag=(n:number)=>n>0?<span className="n"><Icon name="flag" size={11}/>{n}</span>:null
   const locked=working||!!offline||!view||goal!==view.goal_id
   const tab=(id:string,name:string)=><button key={id} className={'tab'+(selected===id?' on':'')}
     {...jumpColor(id&&goalColor(id))} aria-pressed={selected===id} onClick={()=>live?setFilter(id):select(id)}>
-    {name}{!live&&flag(counts.get(id)??0)}</button>
+    {name}{!live&&flag(counts[id]??0)}</button>
   return <main className={'scr'+(live?' dyn':'')+(sheet?typeof sheet==='object'?' conf':' sheet':'')} aria-busy={working}>
     <div className="veil"/>
     {offline&&<div className="offline" role="status">{offline}</div>}
-    <header className="tb"><button className="logo-btn" aria-label="这台手机" onClick={()=>show('device')}><Logo size={26}/></button>
+    <header className="tb"><button className="logo-btn" aria-label="这台手机" onClick={()=>show('device')}><img className="logo" src={icon} width={26} height={26} alt="" draggable={false}/></button>
       <div className="seg"><button className={live?'':'on'} onClick={()=>setLive(false)}>对话{flag(total)}</button>
         <button className={live?'on':''} onClick={()=>setLive(true)}>动态</button></div>
       <button className="gbtn" onClick={()=>show('goals')}><Icon name="frame" size={16}/>目标</button>
     </header>
     <nav className="tabs">{tab('',live?'全部':'总对话')}{view?.goals.map(g=>tab(g.id,g.name))}</nav>
-    {view&&view.goal_id===goal?live?<Groups view={view} filter={filter}/>:<>
-      <Now view={view} key={'now-'+goal}/>
-      <Conversation key={goal} actions={{view,run,review,reply:m=>{
-        change({...draft,reply:m});document.querySelector('textarea')?.focus()
-      }}} earlier={earlier}/>
+    {view?.model_warning&&<div className="offline model-warning" role="status">{view.model_warning}</div>}
+    {view&&<FirstVisit run={run}/>}
+    {view&&view.goal_id===goal?live?<Suspense fallback={<div className="lv" role="status">正在打开动态…</div>}><Groups view={view} filter={filter}/></Suspense>:<>
+      <Now now={view.now} roles={view.roles} key={'now-'+goal}/>
+      <Conversation key={goal} actions={{view,run,review,reply}} earlier={earlier}/>
     </>:<div className="feed"/>}
     <Compose draft={draft} change={change} run={run} send={send} locked={locked}
       placeholder={goal?'在「'+(view?.goals.find(g=>g.id===goal)?.name??'目标')+'」说话':'和核心群说…'}/>

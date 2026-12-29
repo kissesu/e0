@@ -155,7 +155,7 @@ button{cursor:pointer;text-align:left;min-height:38px;border-radius:10px;transit
 button:disabled{opacity:.55;cursor:default}
 button:enabled:active{transition-duration:60ms}
 small{color:var(--mute)}b,strong{font-weight:650}
-.scr{position:relative;height:100%;max-width:680px;overflow:hidden;margin:auto;display:flex;flex-direction:column;background:#dce7f6 url(/ice-lake.jpg) center/cover;
+.scr{position:relative;height:100%;max-width:680px;overflow:hidden;margin:auto;display:flex;flex-direction:column;background:#dce7f6 var(--phone-lake) center/cover;
  padding:calc(env(safe-area-inset-top) + 6px) env(safe-area-inset-right) max(env(safe-area-inset-bottom),6px) env(safe-area-inset-left)}
 .scr>*{flex-shrink:0}
 .scr[aria-busy=true] button{pointer-events:none}
@@ -193,3 +193,6 @@ small{color:var(--mute)}b,strong{font-weight:650}
 @keyframes blink{50%{opacity:.35}}
 @media(max-width:365px){.seg button{padding:0 9px}.tb{gap:6px;padding:0 10px}.now .row{gap:5px}.feed{padding-left:10px;padding-right:10px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.first-visit{position:relative;display:flex;align-items:center;gap:8px;margin:0 12px 6px;padding:7px 8px 7px 12px;background:#f1f5faed;color:var(--ink2);border-radius:14px;font-size:13px;line-height:1.5}
+.first-visit span{flex:1}.first-visit button{flex:none;display:grid;place-items:center;min-width:38px;height:38px;border-radius:11px;font-size:13px}

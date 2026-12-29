@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod codemode;
 pub mod control;
+pub(crate) mod egress;
 pub(crate) mod improve;
 pub mod ingress;
 pub mod ipc;

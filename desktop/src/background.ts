@@ -34,11 +34,12 @@ export function notificationAccess(request=false):Promise<NotificationAccess|'de
 }
 
 // 前台已读不需要权限。后台未获准时既不构造通知，也不把消息记作已通知。
-export async function deliverNotices(pending:Notice[],windows:{focused:boolean;conversation?:string}[],
-  allowed:()=>Promise<boolean>,claim:(n:Notice,visible:boolean)=>Promise<boolean>,notify:(n:Notice)=>void){
+export type PendingNotice=Notice|{kind:'egress';message_id:'model.egress';goal_id:'';text:string}
+export async function deliverNotices(pending:PendingNotice[],windows:{focused:boolean;conversation?:string}[],
+  allowed:()=>Promise<boolean>,claim:(n:PendingNotice,visible:boolean)=>Promise<boolean>,notify:(n:PendingNotice)=>void){
   let granted:boolean|undefined
   for(const n of pending){
-    const visible=showingConversation(n.goal_id,windows)
+    const visible=n.kind!=='egress'&&showingConversation(n.goal_id,windows)
     if(!visible&&!(granted??=await allowed()))continue
     if(await claim(n,visible)&&!visible)notify(n)
   }

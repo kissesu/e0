@@ -67,13 +67,13 @@ fn package(app: &Path) -> Result<Value> {
     let pkg = br#"{"name":"e0","main":"dist/main.cjs","version":"0.1.0"}"#;
     let main = b"module.exports = {}";
     let bridge = b"export {}";
-    let funnel = include_bytes!("fixtures/phone-funnel.sh");
+    let relay = include_bytes!("fixtures/phone-relay.sh");
     fs::write(dir.join("app/package.json"), pkg)?;
     fs::write(dir.join("app/dist/main.cjs"), main)?;
     fs::write(dir.join("runtime/claude.mjs"), bridge)?;
-    fs::write(dir.join("runtime/e0-funnel"), funnel)?;
+    fs::write(dir.join("runtime/e0-relay"), relay)?;
     fs::set_permissions(
-        dir.join("runtime/e0-funnel"),
+        dir.join("runtime/e0-relay"),
         fs::Permissions::from_mode(0o700),
     )?;
     let manifest = json!({
@@ -81,8 +81,8 @@ fn package(app: &Path) -> Result<Value> {
         "source_hash":sha(b"test"),"lock_hash":sha(include_bytes!("../Cargo.lock")),
         "build":sha(fs::read(dir.join("e0d"))?),"main_hash":sha(main),
         "desktop_hash":sha(serde_json::to_vec(&[("dist/main.cjs",sha(main)),("package.json",sha(pkg))])?),
-        "funnel_hash":sha(funnel),
-        "bridge_hash":sha(serde_json::to_vec(&[("claude.mjs",sha(bridge)),("e0-funnel",sha(funnel))])?)
+        "relay_hash":sha(relay),
+        "bridge_hash":sha(serde_json::to_vec(&[("claude.mjs",sha(bridge)),("e0-relay",sha(relay))])?)
     });
     fs::write(dir.join("release.json"), serde_json::to_vec(&manifest)?)?;
     sign(app)?;

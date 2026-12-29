@@ -15,6 +15,8 @@ pub fn catalog(provider: &str) -> Result<Value> {
 }
 
 pub(crate) fn probe_catalog(provider: &str, cancel: Option<Arc<AtomicBool>>) -> Result<Value> {
+    ensure!(matches!(provider, "codex" | "claude"), "未识别的宿主");
+    crate::kernel::egress::check(provider)?;
     let native = match provider {
         "codex" => native::probe_catalog(cancel),
         "claude" => crate::claude::probe_catalog(cancel),
@@ -23,6 +25,9 @@ pub(crate) fn probe_catalog(provider: &str, cancel: Option<Arc<AtomicBool>>) -> 
     let native = match native {
         Ok(value) => value,
         Err(error) => {
+            if !crate::kernel::egress::accepting(provider) {
+                return Err(error);
+            }
             // 不保存客户端错误原文。任意上游文本都可能包含本机路径或凭据。
             let missing = matches!(
                 error.to_string().as_str(),
@@ -168,6 +173,10 @@ pub fn handle(rt: &std::sync::Arc<Runtime>, method: &str, p: &Value) -> Result<V
         "notice.receipt"=>{
             let state=field(p,"receipt");
             ensure!(matches!(state,"visible"|"notified"),"通知状态无效");
+            if p["message_id"]=="model.egress"{
+                let claimed=db.execute("UPDATE model_egress SET desktop=0 WHERE desktop=1 AND warning=?",[required(p,"warning")?])?;
+                return Ok(json!({"claimed":claimed==1}))
+            }
             let claimed=db.execute("UPDATE outbox SET state='acknowledged',receipt=? WHERE message_id=? AND receiver='human' AND state='local'",params![state,required(p,"message_id")?])?;
             Ok(json!({"claimed":claimed==1}))
         }

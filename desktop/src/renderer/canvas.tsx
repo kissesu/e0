@@ -10,7 +10,7 @@ import { NodeHeader, Scene, type Delivery, type Frame, type Link, type NodeCard 
 import { messageHint, pair } from './traffic'
 import { plainLine, plainSummary } from './body'
 
-export { roleIcon } from '../live/live'
+export { roleIcon } from '../live/activity'
 export const effortLabel=(v:string)=>({none:'不启用',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大推理',ultra:'超强推理',persistent:'持续工作',auto:'自动',default:'原生默认'} as Record<string,string>)[v]??v
 export { goalColor } from './marks'
 export const groupLook=(g:WorkGroup)=>look(g,g.status==='released')

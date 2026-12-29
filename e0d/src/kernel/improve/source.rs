@@ -351,7 +351,7 @@ pub(super) fn sensitive(path: &str) -> bool {
     path.starts_with("e0d/src/kernel/")
         || path.starts_with("desktop/src/phone/")
         || path.starts_with("desktop/src/live/")
-        || path.starts_with("desktop/runtime/funnel/")
+        || path.starts_with("desktop/runtime/relay/")
         || path == "desktop/src/renderer/phone.tsx"
         || matches!(
             path,

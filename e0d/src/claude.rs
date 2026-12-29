@@ -87,7 +87,7 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn open(mut input: Value) -> Result<Self> {
+    fn open(mut input: Value, cancel: Option<&AtomicBool>) -> Result<Self> {
         let mut cmd = program(&mut input)?;
         let home = Path::new(required(&input, "home")?);
         ensure!(
@@ -135,7 +135,7 @@ impl Bridge {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let (client, stream) = native::Client::spawn(&mut cmd, Some(home), "claude")
+        let (client, stream) = native::Client::spawn(&mut cmd, Some(home), "claude", cancel)
             .context("无法启动 Claude 桥接程序")?;
         let (tx, output) = sync_channel(64);
         thread::spawn(move || {
@@ -167,7 +167,7 @@ impl Bridge {
         }
     }
     fn control(input: Value, expected: &str, cancel: Option<&AtomicBool>) -> Result<Value> {
-        let mut process = Self::open(input)?;
+        let mut process = Self::open(input, None)?;
         let deadline = Instant::now() + Duration::from_secs(45);
         loop {
             ensure!(Instant::now() < deadline, "等待 Claude 客户端超时");
@@ -228,14 +228,15 @@ pub fn run(
         input["command_sandbox"] = sandbox.claude();
         input["op"] = json!("run");
         code = "start_failed".into();
-        let mut bridge = Bridge::open(input)?;
+        let mut bridge = Bridge::open(input, Some(&cancel))?;
         let mut interrupted = None;
         let mut identity = String::new();
         let mut session = String::new();
         let mut turn = String::new();
         let mut usage = Value::Null;
-        let deadline = Instant::now() + Duration::from_secs(80);
+        let mut deadline = Instant::now() + Duration::from_secs(80);
         loop {
+            deadline += bridge.client.pause(&cancel)?;
             if cancel.load(Ordering::Acquire) && interrupted.is_none() {
                 interrupted = Some(Instant::now());
                 bridge.send(&json!({"op":"interrupt"}))?;

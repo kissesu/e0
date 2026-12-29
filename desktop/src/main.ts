@@ -6,8 +6,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { realpath, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Event, LoginAction, LoginStatus, Notice, Navigate, NotificationAccess } from './api'
-import { awayFromMac, deliverNotices, loginItem, notificationAccess } from './background'
+import type { Event, LoginAction, LoginStatus, Navigate, NotificationAccess } from './api'
+import { type PendingNotice, awayFromMac, deliverNotices, loginItem, notificationAccess } from './background'
 import { presence } from './presence'
 import { inspect, keepCode, transfer } from './local'
 import type { DesktopStatus } from './api'
@@ -169,17 +169,17 @@ function away(){
   return awayFromMac(powerMonitor.getSystemIdleState(180),windows.size)
 }
 async function deliver() {
-  const pending=await service.request<Notice[]>('notices.pending',{away:away()})
+  const pending=await service.request<PendingNotice[]>('notices.pending',{away:away()})
   const blocked=await deliverNotices(pending,[...windows].map(w=>({
     focused:!w.isDestroyed()&&w.isFocused()&&w.isVisible(),conversation:conversations.get(w)})),
     ()=>checkNotifications(),
     async(n,visible)=>(await service.request<{claimed:boolean}>('notice.receipt',{
-      message_id:n.message_id,receipt:visible?'visible':'notified'})).claimed,
+      message_id:n.message_id,warning:n.kind==='egress'?n.text:undefined,receipt:visible?'visible':'notified'})).claimed,
     n=>{
-      const title={answer:'答复',reminder:'到期提醒',decision:'待决定',failure:'确认失败'}[n.kind]
+      const title={egress:'模型请求暂停',answer:'答复',reminder:'到期提醒',decision:'待决定',failure:'确认失败'}[n.kind]
       const notice=new Notification({title:'e0 · '+title,body:n.text.slice(0,130),silent:false})
       notifications.add(notice)
-      notice.once('click',()=>locate({message_id:n.message_id,goal_id:n.goal_id}))
+      notice.once('click',()=>locate(n.kind==='egress'?undefined:{message_id:n.message_id,goal_id:n.goal_id}))
       notice.once('close',()=>notifications.delete(notice))
       notice.show()
     })
@@ -219,7 +219,7 @@ async function subscribe(start:Status,monitor:Monitor) {
         if(event.kind==='meter.updated')monitor.refreshMeter()
         broadcast(event)
       }
-      if(batch.events.some(e=>e.kind==='message.delivered'))await deliver()
+      if(batch.events.some(e=>e.kind==='message.delivered'||e.kind==='model.egress'))await deliver()
       if(batch.events.some(e=>['improvement.verified','improvement.rebuilt','approval.applied','goal.resume'].includes(e.kind))) void yieldForUpgrade()
       cursor=batch.cursor
       offset=batch.offset
@@ -337,20 +337,16 @@ function bind(connected:Promise<void>) {
     if(action!=='status'&&action!=='request')throw Error('不支持的通知操作')
     if(await checkNotifications(action==='request'&&access==='default'))await deliver()
   })
-  operation('phone',(_w,p)=>{
-    if(typeof p.action!=='string'||!['status','begin','cancel','disable','revoke'].includes(p.action))
+  operation('phone',(w,p)=>{
+    if(typeof p.action!=='string'||!['status','begin','cancel','disable','revoke','approve'].includes(p.action))
       throw Error('不支持的手机访问操作。')
-    return service.request('phone.'+p.action,{id:p.id})
+    if(p.action==='approve'&&!testing&&(!w.isVisible()||!w.isFocused()))throw Error('请在当前窗口核对配置。')
+    return service.request('phone.'+p.action,p.action==='approve'?{digest:p.id}:{id:p.id})
   })
-  operation('phoneSetup',async(_w,{step})=>{
-    if(step!=='login'&&step!=='funnel')throw Error('无效的手机访问步骤')
-    // 只从受信的本机宿主读取本次官方地址，渲染层不能指定网址。
-    const link=await service.request<{url:string}>('phone.link',{step})
-    const url=new URL(link.url)
-    if(url.protocol!=='https:'||url.username||url.password||url.port||
-      !(url.hostname==='tailscale.com'||url.hostname.endsWith('.tailscale.com')))
-      throw Error('Tailscale 返回的授权地址无效')
-    await shell.openExternal(url.href)
+  operation('phoneSetup',(w,{login,host})=>{
+    if(!testing&&(!w.isVisible()||!w.isFocused()))throw Error('请在当前窗口连接服务器。')
+    if(typeof login!=='string'||typeof host!=='string')throw Error('请填写 SSH 登录和子域名。')
+    return service.request('phone.setup',{login,host})
   })
   relay('approval','approval.detail',['id'])
   relay('reject','approval.reject',['id'])

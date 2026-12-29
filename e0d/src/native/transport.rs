@@ -96,7 +96,8 @@ pub(super) fn version(root: &Path) -> Result<String> {
 }
 
 pub(super) struct Server {
-    client: Client,
+    pub(super) client: Client,
+    member: Option<Arc<AtomicBool>>,
     cancel_probe: Option<Arc<AtomicBool>>,
     output: Receiver<Result<Value>>,
     backlog: VecDeque<Value>,
@@ -106,13 +107,14 @@ pub(super) struct Server {
 
 impl Server {
     pub fn connect_probe(cancel: Option<Arc<AtomicBool>>) -> Result<Self> {
-        Self::open(None, false, cancel)
+        Self::open(None, false, cancel, None)
     }
 
     pub fn connect_mode(root: Option<&Path>, isolated: bool) -> Result<Self> {
         Self::open(
             root.map(|path| Home::attach(path, isolated)).transpose()?,
             isolated,
+            None,
             None,
         )
     }
@@ -121,6 +123,7 @@ impl Server {
         home: Option<Home>,
         isolated: bool,
         cancel_probe: Option<Arc<AtomicBool>>,
+        member: Option<Arc<AtomicBool>>,
     ) -> Result<Self> {
         let root = home.as_ref().map(|h| h.root.as_path());
         let mut cmd = Command::new(locate()?);
@@ -179,8 +182,8 @@ impl Server {
         }
         // 不让目标里的相对路径影响客户端发现、认证或目录读取。
         cmd.current_dir("/");
-        let (client, pipe) =
-            Client::spawn(&mut cmd, root, "codex").context("无法启动 Codex App Server")?;
+        let (client, pipe) = Client::spawn(&mut cmd, root, "codex", member.as_deref())
+            .context("无法启动 Codex App Server")?;
         let (tx, rx) = mpsc::sync_channel(64);
         thread::spawn(move || {
             for line in BufReader::new(pipe).lines() {
@@ -196,12 +199,15 @@ impl Server {
         let mut this = Self {
             client,
             cancel_probe,
+            member,
             output: rx,
             backlog: VecDeque::new(),
             id: 0,
             _home: home,
         };
         this.rpc("initialize",json!({"clientInfo":{"name":"e0","title":"e0","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
+        #[cfg(target_os = "macos")]
+        this.client.initialized()?;
         this.send(json!({"method":"initialized"}))?;
         Ok(this)
     }
@@ -237,17 +243,24 @@ impl Server {
         &mut self,
         calls: [(&str, Value); N],
     ) -> Result<Vec<Result<Value>>> {
+        if let Some(cancel) = &self.member {
+            self.client.pause(cancel)?;
+        }
         let mut pending = std::collections::HashMap::new();
         let mut replies: Vec<_> = (0..N).map(|_| None).collect();
         for (index, (method, params)) in calls.into_iter().enumerate() {
             pending.insert(self.request(method, params)?, (index, method));
         }
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut deadline = Instant::now() + Duration::from_secs(60);
         while !pending.is_empty() {
-            let mut wait = deadline.saturating_duration_since(Instant::now());
+            if let Some(cancel) = &self.member {
+                deadline += self.client.pause(cancel)?;
+            }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(75));
             if let Some(cancel) = &self.cancel_probe {
                 self.client.check_probe(cancel)?;
-                wait = wait.min(Duration::from_millis(75));
             }
             let Some(msg) = self.read(wait)? else {
                 if Instant::now() < deadline {

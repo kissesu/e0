@@ -193,6 +193,7 @@ impl Runtime {
                                 Ok(record) => {
                                     runtime.remember_models(&name, record, expected);
                                 }
+                                Err(_) if !crate::kernel::egress::accepting(&name) => {}
                                 Err(e) => super::log_error("无法核对客户端", &e),
                             }
                         }

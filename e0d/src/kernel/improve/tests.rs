@@ -301,7 +301,7 @@ fn kernel_paths_are_protected_and_runtime_paths_are_not() {
         "e0d/src/kernel/sandbox/gui.sb",
         "e0d/src/native/transport.rs",
         "desktop/runtime/claude-tools.mjs",
-        "desktop/runtime/funnel/main.go",
+        "desktop/runtime/relay/main.go",
         "desktop/runtime/Login.m",
         "desktop/runtime/Permissions.m",
         "desktop/scripts/build.mjs",

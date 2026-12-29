@@ -5,6 +5,10 @@ const {randomUUID,createHash}=require('node:crypto')
 const {join}=require('node:path')
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
+if(process.env.E0_FIXTURE_TRACE){
+  const base=process.env.E0_FIXTURE_TRACE
+  fs.writeFileSync(base+'/claude.proxy',JSON.stringify([process.env.HTTPS_PROXY,process.env.https_proxy,process.env.HTTP_PROXY]))
+}
 if(process.argv[2]==='auth'){
   assert.deepEqual(process.argv.slice(2),['auth','login','--claudeai'])
   assert.equal(process.env.ANTHROPIC_API_KEY,undefined)
@@ -76,6 +80,17 @@ createInterface({input:process.stdin}).on('line',line=>{
       if(!req.ephemeral)fs.appendFileSync(sessionFile(req.home,session),JSON.stringify({turn,text})+'\n')
       emit('accepted',{session,turn,images:req.images.length,model:req.model,effort:req.effort})
       if(req.compact)emit('compacted',{session,turn})
+      if(text==='等待出口恢复'){
+        const dir=process.env.E0_FIXTURE_TRACE
+        fs.writeFileSync(dir+'/running','')
+        const timer=setInterval(()=>{
+          if(!fs.existsSync(dir+'/finish'))return
+          clearInterval(timer)
+          fs.writeFileSync(dir+'/completed','')
+          complete('出口恢复后继续')
+        },40)
+        return true
+      }
       if(text.includes('本次会话的校验词'))return setTimeout(()=>complete('已记'),900)
       if(text==='隔离编排')return emit('call',{id:'batch',name:'e0_code',args:{code:`async()=>{
         const r=await codemode.e0_record_search({query:'隔离编排',kind:'message'})

@@ -2,13 +2,13 @@
 use super::*;
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, to_bytes},
     extract::State,
     http::{HeaderMap, Request, StatusCode, header::*},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use std::{net::TcpListener, sync::Weak};
+use std::sync::Weak;
 use tokio::sync::oneshot;
 
 #[derive(Clone)]
@@ -18,7 +18,7 @@ pub(super) struct App {
     pub auth: Arc<auth::Auth>,
     pub sleeping: Arc<std::sync::atomic::AtomicBool>,
 }
-pub(super) fn start(listener: TcpListener, app: App) -> Result<oneshot::Sender<()>> {
+pub(super) fn start(listener: UnixListener, app: App) -> Result<oneshot::Sender<()>> {
     listener.set_nonblocking(true)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -27,7 +27,7 @@ pub(super) fn start(listener: TcpListener, app: App) -> Result<oneshot::Sender<(
     let (stop, closed) = oneshot::channel();
     let socket = {
         let _guard = runtime.enter();
-        tokio::net::TcpListener::from_std(listener)?
+        tokio::net::UnixListener::from_std(listener)?
     };
     thread::Builder::new().name("e0-phone".into()).spawn(move||{
         runtime.block_on(async {
@@ -84,28 +84,64 @@ fn login(app: &App) -> Response {
         ),
         "gate",
         &gate,
-        120,
+        auth::WINDOW,
     )
 }
 
 fn asset(path: &str, csrf: &str) -> Result<Response> {
-    let (kind,name)=match path{
-        "/"=>return Ok(html(include_str!("index.html").replace("CSRF_VALUE",csrf),csrf)),
-        "/phone.js"=>("text/javascript","phone.js"),
-        "/phone.css"=>("text/css","phone.css"),
-        "/ice-lake.jpg"=>("image/jpeg","ice-lake.jpg"),
-        "/icon.png"=>("image/png","phone-icon.png"),
-        "/sw.js"=>return Ok(([(CONTENT_TYPE,"text/javascript")],include_str!("sw.js")).into_response()),
-        "/manifest.webmanifest"=>return Ok(([(CONTENT_TYPE,"application/manifest+json")],
-            r##"{"name":"e0","short_name":"e0","start_url":"/","scope":"/","display":"standalone","theme_color":"#edf3fa","background_color":"#edf3fa","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png"}]}"##).into_response()),
-        _=>return Ok(StatusCode::NOT_FOUND.into_response())
-    };
     let exe = std::env::current_exe()?;
     let dist = match crate::supervise::packaged(&exe) {
         Some(app) => app.join("Contents/Resources/app/dist"),
         None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/dist"),
     };
-    Ok(([(CONTENT_TYPE, kind)], std::fs::read(dist.join(name))?).into_response())
+    let files: Value = serde_json::from_slice(&std::fs::read(dist.join("phone-assets.json"))?)?;
+    if path == "/" {
+        let mut page = include_str!("index.html").replace("CSRF_VALUE", csrf);
+        for field in [
+            "script",
+            "style",
+            "icon",
+            "background",
+            "manifest",
+            "worker",
+        ] {
+            page = page.replace(
+                &format!("PHONE_{}", field.to_uppercase()),
+                required(&files, field)?,
+            )
+        }
+        let mut preload = String::new();
+        for name in files["preload"].as_array().context("缺少预加载列表")? {
+            preload.push_str(&format!(
+                r#"<link rel="modulepreload" href="/{}">"#,
+                name.as_str().context("预加载脚本无效")?
+            ));
+        }
+        return Ok(html(page.replace("PHONE_PRELOAD", &preload), csrf));
+    }
+    let name = path.trim_start_matches('/');
+    if !files["files"]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|n| n == name))
+    {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let kind = match name.rsplit('.').next().unwrap_or("") {
+        "js" => "text/javascript",
+        "css" => "text/css",
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "webmanifest" => "application/manifest+json",
+        _ => return Ok(StatusCode::NOT_FOUND.into_response()),
+    };
+    Ok((
+        [
+            (CONTENT_TYPE, kind),
+            (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        std::fs::read(dist.join("phone").join(name))?,
+    )
+        .into_response())
 }
 
 async fn handle(State(app): State<App>, request: Request<Body>) -> Response {
@@ -113,16 +149,19 @@ async fn handle(State(app): State<App>, request: Request<Body>) -> Response {
         .await
         .unwrap_or_else(|status| status.into_response());
     let headers = response.headers_mut();
-    headers.insert(CACHE_CONTROL, "no-store".parse().unwrap());
+    headers
+        .entry(CACHE_CONTROL)
+        .or_insert("no-store".parse().unwrap());
     headers.insert(REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert(X_FRAME_OPTIONS, "DENY".parse().unwrap());
     response
 }
 
-// 在读游标之前订阅，写入恰好发生在两步之间也不会漏报。等待期间不占线程或数据库事务。
-async fn changes(rt: &Runtime, app: &App, cursor: i64) -> Result<Value> {
-    let until = tokio::time::Instant::now() + Duration::from_secs(12);
+// 先订阅再查游标，跨过查询与等待之间的写入。只有可见内容变化才结束长轮询。
+// 在同一响应中送回类别与补读的字段，服务器内部跳过的序号不会提前交给手机。
+async fn changes(rt: &Runtime, app: &App, p: &Value, mut cursor: i64) -> Result<Value> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(22);
     loop {
         let notified = rt.phone.changed.notified();
         if app.sleeping.load(Ordering::Acquire) {
@@ -131,16 +170,28 @@ async fn changes(rt: &Runtime, app: &App, cursor: i64) -> Result<Value> {
         if rt.stopping.load(Ordering::Acquire) {
             return Ok(json!({"unavailable":"stopped"}));
         }
-        let latest = rt.store.read(|db| {
-            Ok(
-                db.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| {
-                    r.get::<_, i64>(0)
-                })?,
-            )
-        })?;
-        if latest != cursor || tokio::time::timeout_at(until, notified).await.is_err() {
-            return Ok(json!({"changed":latest!=cursor}));
+        let (first,messages):(Option<i64>,bool)=rt.store.read(|db|Ok(db.query_row(
+            "SELECT (SELECT at FROM events WHERE seq>?1 ORDER BY seq LIMIT 1),
+             ?2 AND EXISTS(SELECT 1 FROM messages WHERE goal_id=?3 AND group_id='core' AND seq>?4 AND role IN ('human','core','host'))",
+             params![cursor,p["live"]!=true,field(p,"goal_id"),p["after"].as_i64().unwrap_or(0)],|r|Ok((r.get(0)?,r.get(1)?)))?))?;
+        if first.is_some() || messages {
+            // 从批次首条事件算起，已经在路上或断线期间经过的时间不重复等。
+            let elapsed = first.map_or(0, |at| now().saturating_sub(at).clamp(0, 500));
+            tokio::time::sleep(Duration::from_millis((500 - elapsed) as u64)).await;
+            let data = rt
+                .store
+                .read(|db| crate::view::phone_delta(db, p, Some(cursor)))?;
+            if data["changed"] != json!([]) {
+                return Ok(data);
+            }
+            cursor = data["cursor"].as_i64().unwrap();
+            if tokio::time::Instant::now() < until {
+                continue;
+            }
+        } else if tokio::time::timeout_at(until, notified).await.is_ok() {
+            continue;
         }
+        return Ok(json!({"cursor":cursor,"changed":[]}));
     }
 }
 
@@ -155,20 +206,18 @@ async fn exchange(app: App, req: Request<Body>) -> Result<Response, StatusCode> 
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let path = parts.uri.path().to_owned();
+    // 只有本次构建列出的带指纹资源可以在会话之外取得。这里既不查库也不续期。
+    if parts.method == "GET" && path != "/" && path != "/pair" {
+        return asset(&path, "").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let gate = cookie(&headers, "__Host-e0-gate=");
     let token = cookie(&headers, "__Host-e0-session=").to_owned();
     let csrf = sha(format!("e0.csrf.{token}"));
-    if parts.method == "GET" && path == "/" && token.is_empty() {
+    if parts.method == "GET" && (path == "/pair" || (path == "/" && token.is_empty())) {
         return Ok(login(&app));
     }
-    let pairing = matches!(
-        path.as_str(),
-        "/pair/start" | "/pair/finish" | "/pair/status"
-    );
+    let pairing = matches!(path.as_str(), "/pair/start" | "/pair/finish");
     let public = pairing || path == "/login";
-    if pairing && !app.auth.pair_open(&path, gate) {
-        return Err(StatusCode::NOT_FOUND);
-    }
     if !public {
         if token.is_empty()
             || rt
@@ -215,34 +264,89 @@ async fn exchange(app: App, req: Request<Body>) -> Result<Response, StatusCode> 
     if path == "/api/changes" {
         let p: Value = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
         let cursor = p["cursor"].as_i64().ok_or(StatusCode::BAD_REQUEST)?;
-        let signal = changes(&rt, &app, cursor)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if signal["unavailable"].is_string() {
-            return Ok(Json(signal).into_response());
-        }
-        rt.store
-            .write(|db| extend(db, &token))
+        // 长连接只在页面内容改变时交回 JSON。空白行既可保活也允许 fetch 监测掉线，
+        // 没有内容变化时不需要定期重发页面状态、摘要和游标。
+        let seconds = rt
+            .store
+            .read(|db| {
+                Ok(db.query_row(
+                    "SELECT (expires-?)/1000 FROM phone_sessions WHERE token=?",
+                    params![now(), sha(&token)],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
             .map_err(|_| StatusCode::UNAUTHORIZED)?;
-        return Ok(with_cookie(
-            Json(signal).into_response(),
-            "session",
-            &token,
-            auth::LIFE,
-        ));
+        let extend_session = seconds < auth::LIFE - 60;
+        if extend_session {
+            rt.store
+                .write(|db| extend(db, &token))
+                .map_err(|_| StatusCode::UNAUTHORIZED)?;
+        }
+        let mut response = if p["refresh"] == true {
+            Json(
+                rt.store
+                    .read(|db| crate::view::phone_delta(db, &p, None))
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+            )
+            .into_response()
+        } else {
+            let state = Some((app, p, cursor, token.clone()));
+            let stream = futures_util::stream::unfold(state, |state| async move {
+                let (app, p, cursor, token) = state?;
+                let rt = app.rt.upgrade()?;
+                let data = changes(&rt, &app, &p, cursor).await;
+                // 等待期间本机可能撤销这台设备。每次向手机写入前都重新核对。
+                let data = if rt
+                    .store
+                    .read(|db| auth::session(db, &app.site, &token))
+                    .is_err()
+                {
+                    json!({"unavailable":"revoked"})
+                } else {
+                    data.unwrap_or_else(|_| json!({"unavailable":"stopped"}))
+                };
+                if data["changed"] == json!([]) {
+                    let next = data["cursor"].as_i64()?;
+                    Some((
+                        Ok::<_, std::convert::Infallible>(Bytes::from_static(b"\n")),
+                        Some((app, p, next, token)),
+                    ))
+                } else {
+                    Some((Ok(Bytes::from(data.to_string())), None))
+                }
+            });
+            (
+                [(CONTENT_TYPE, "application/json")],
+                Body::from_stream(stream),
+            )
+                .into_response()
+        };
+        if extend_session {
+            response = with_cookie(response, "session", &token, auth::LIFE);
+        }
+        return Ok(response);
     }
     let gate = gate.to_owned();
     tokio::task::spawn_blocking(move||{
         if public {
             let op=if pairing {"pair"} else {"login"};
-            let result=rt.store.write(|db|auth::attempt(db,op,||{
-                let p:Value=serde_json::from_slice(&bytes)?;
-                if pairing {
-                    return Ok(Json(app.auth.pair(db,&app.site,&path,&gate,&p)?).into_response())
+            let p:Value=serde_json::from_slice(&bytes).map_err(|_|StatusCode::BAD_REQUEST)?;
+            let result=rt.store.write(|db|{
+                if pairing && !app.auth.available(&path,&gate,&p) {
+                    return Ok(Ok(StatusCode::CONFLICT.into_response()))
                 }
-                let session=app.auth.login(db,&app.site,&gate,&p)?;
-                Ok(with_cookie(Json(json!({"ok":true})).into_response(),"session",&session,auth::LIFE))
-            })).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+                auth::attempt(db,op,||{
+                    let (data,session)=if pairing{
+                        app.auth.pair(db,&app.site,&path,&gate,&p)?
+                    }else{
+                        (json!({"ok":true}),Some(app.auth.login(db,&app.site,&gate,&p)?))
+                    };
+                    let response=Json(data).into_response();
+                    Ok(if let Some(token)=session{
+                        with_cookie(with_cookie(response,"gate","",0),"session",&token,auth::LIFE)
+                    }else{response})
+                })
+            }).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
             return match result{
                 Ok(response)=>Ok(response),
                 Err(retry)=>Ok((StatusCode::TOO_MANY_REQUESTS,[(RETRY_AFTER,(((retry-now()).max(1)+999)/1000).to_string())]).into_response())

@@ -56,7 +56,7 @@ function source() {
   return {
     version:pkg.version, protocol:1, data_format:1,
     commit:gitId('E0_SOURCE_COMMIT','HEAD'), tree:gitId('E0_SOURCE_TREE','HEAD^{tree}'),
-    lock_hash:treeHash(root,[...locks,'desktop/runtime/funnel/go.mod','desktop/runtime/funnel/go.sum']),
+    lock_hash:treeHash(root,[...locks,'desktop/runtime/relay/go.mod','desktop/runtime/relay/go.sum']),
     source_hash:treeHash(root,[...locks,'e0d/Cargo.toml','e0d/src','desktop/package.json',
       'desktop/src','desktop/runtime','desktop/index.html','desktop/tsconfig.json',
       ...['build','package','icon','bridge','presence'].map(name=>'desktop/scripts/'+name+'.mjs')])
@@ -96,18 +96,26 @@ function sign(target) {
   tool('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', target])
 }
 
-function buildFunnel() {
-  const file=join(resources,'runtime/e0-funnel')
-  const options={cwd:join(project,'runtime/funnel'),env:{...process.env,GOENV:'off',GOWORK:'off'}}
-  tool('go',['build','-mod=readonly','-buildvcs=false','-trimpath','-tags=ts_omit_logtail,ts_omit_portmapper',
-    '-ldflags=-s -w -buildid=','-o',file,'.'],{...options,stdio:'inherit'})
+function buildRelay() {
+  const runtime=join(resources,'runtime')
+  const file=join(runtime,'e0-relay')
+  const options={cwd:join(project,'runtime/relay'),env:{...process.env,GOENV:'off',GOWORK:'off'}}
+  const flags=['build','-mod=readonly','-buildvcs=false','-trimpath','-ldflags=-s -w -buildid=','-o']
+  tool('go',[...flags,file,'.'],{...options,stdio:'inherit'})
   sign(file)
   tool('/usr/bin/codesign',['--verify','--strict',file])
-  const module=tool('go',['list','-m','-f','{{.Dir}}','tailscale.com'],options).trim()
-  const licenses=join(resources,'runtime/tailscale-licenses')
+  for(const arch of ['amd64','arm64']){
+    tool('go',[...flags,join(runtime,'relay-linux-'+arch),'./server'],
+      {...options,env:{...options.env,GOOS:'linux',GOARCH:arch,CGO_ENABLED:'0'},stdio:'inherit'})
+  }
+  const licenses=join(runtime,'relay-licenses')
   mkdirSync(licenses)
-  copyFileSync(join(module,'LICENSE'),join(licenses,'LICENSE'))
-  for(const name of ['apple.md','tailscale.md'])copyFileSync(join(module,'licenses',name),join(licenses,name))
+  const deps=tool('go',['list','-deps','-f','{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}','.'],options)
+  for(const line of new Set(deps.trim().split('\n'))){
+    const split=line.indexOf(' ')
+    copyFileSync(join(line.slice(split+1),'LICENSE'),join(licenses,line.slice(0,split).replaceAll('/','-')))
+  }
+  copyFileSync(join(tool('go',['env','GOROOT'],options).trim(),'LICENSE'),join(licenses,'go'))
   return sha(readFileSync(file))
 }
 
@@ -191,7 +199,7 @@ function compile(git) {
   symlinkSync(join(project, 'src'), join(stage, 'src'))
   symlinkSync(join(project, 'index.html'), join(stage, 'index.html'))
   tool(process.execPath, [join(project, 'scripts/build.mjs')], {cwd:stage, stdio:'inherit'})
-  for (const file of ['index.html','main.cjs','preload.cjs','monitor-preload.cjs','research-preload.cjs','renderer.js','renderer.css','ice-lake.jpg','phone.js','phone.css']) {
+  for (const file of ['index.html','main.cjs','preload.cjs','monitor-preload.cjs','research-preload.cjs','renderer.js','renderer.css','ice-lake.jpg','phone-assets.json']) {
     if (!lstatSync(join(stage, 'dist', file)).isFile()) throw new Error('缺少桌面资源 ' + file)
   }
   // Rust 的错误位置会内嵌源文件名，打包时移除本机用户目录前缀。
@@ -235,10 +243,10 @@ function assemble({executable,launcher}, revision, git) {
   tool('/usr/bin/codesign',['--verify','--strict',presence])
   signFrameworks()
   buildLogin()
-  const funnel_hash=buildFunnel()
+  const relay_hash=buildRelay()
   sign(join(resources,'e0d'))
   if (JSON.stringify(source())!==JSON.stringify(revision)) throw new Error('构建期间源码或依赖已改变')
-  const manifest={ ...revision, ...git, funnel_hash,
+  const manifest={ ...revision, ...git, relay_hash,
     build:sha(readFileSync(join(resources,'e0d'))),
     main_hash:sha(readFileSync(join(app,pkg.main))),
     desktop_hash:treeHash(app),

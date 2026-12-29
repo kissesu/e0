@@ -39,13 +39,15 @@ export async function device(service:Service,key:string) {
 
 export async function presence(service:Service, p:Record<string,unknown>, signal:AbortSignal) {
   if(p.action==='phone'){
-    const {id,code,name}=p
-    if(typeof id!=='string'||typeof code!=='string'||typeof name!=='string')throw Error('请先核对这台手机。')
-    const pair={id,code,name}
-    const {public_key,payload}=await service.request<{public_key:string;payload:string}>('phone.challenge',pair)
-    const {signature}=await invoke(service,{operation:'sign',action:'phone',publicKey:public_key,payload,proposal:code},signal)
-    signal.throwIfAborted()
-    return await service.request('phone.confirm',{...pair,signature})
+    const {id,public_key,payload}=await service.request<{id:string;public_key:string;payload:string}>('phone.challenge',{enable_only:p.enable_only===true})
+    try{
+      const {signature}=await invoke(service,{operation:'sign',action:'phone',publicKey:public_key,payload,proposal:p.enable_only?'enable':'add'},signal)
+      signal.throwIfAborted()
+      return await service.request('phone.confirm',{id,signature})
+    }catch(e){
+      await service.request('phone.cancel',{})
+      throw e
+    }
   }
   if(p.action==='approve') {
     if(typeof p.id!=='string'||typeof p.digest!=='string') throw new Error('缺少已展示的提议。')

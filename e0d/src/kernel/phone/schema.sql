@@ -1,7 +1,7 @@
--- 配对码与登录挑战只活在当前监听实例中。库中仅保存会话令牌的摘要。
+-- 配对凭证与登录挑战只活在当前监听实例中。库中仅保存会话令牌的摘要。
 CREATE TABLE IF NOT EXISTS phone_access(
  id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 0,
- host TEXT NOT NULL DEFAULT '',local_port INTEGER NOT NULL DEFAULT 0,
+ host TEXT NOT NULL DEFAULT '',
  vapid TEXT NOT NULL DEFAULT ''
 );
 INSERT OR IGNORE INTO phone_access(id) VALUES(1);

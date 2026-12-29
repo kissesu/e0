@@ -763,7 +763,7 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 
 - 隔离宿主、Electron、移动视口和虚拟验证器通过配对与撤销、双端确认、提醒分流、回执同步、离线补读和画布边界验收。双窗口用例定位到隐藏群卡后，改为在对话正文核对答复，已重跑通过。
 - 保留已安装版的窗口位置、对话和草稿切换行为。关闭右卡时清除占用宽度，复测连续开合时的画布位置。另在隔离库核对配置、源码目录与内核差异的手机签名及重放拒绝。
-- Tailscale、签名、模型和推送使用替身。独立签名的 Electron 测试包复现 macOS 首次查询返回 `not-found`，修正后实测代理登记、拉起替身及撤销，重读未重开。电源断言实际申请和释放。蜂窝网络、面容、系统通知、登录重启和合盖留给本人真机验收。
+- 当时的手机入口、签名、模型和推送使用替身。独立签名的 Electron 测试包复现 macOS 首次查询返回 `not-found`，修正后实测代理登记、拉起替身及撤销，重读未重开。电源断言实际申请和释放。蜂窝网络、面容、系统通知、登录重启和合盖留给本人真机验收。
 
 ```sh
 export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
@@ -773,17 +773,15 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 (cd desktop && E0_SCREENS="$(mktemp -d /private/tmp/e0-live.XXXXXX)" E0_PICK='^empty-1600$' E0_PART=live ./node_modules/.bin/tsx --test tests/feedback-screen.ts)
 ```
 
-## 12 月 29 日　登录项、内置 Tailscale 和授权说明（第 25 至 27 条）
+## 12 月 29 日　登录项和授权说明（第 25、27 条）
 
 - 独立签名的登录助手不包含主程序和图标，换图标后签名保持一致。隔离代理自动恢复异常退出的测试宿主，明确停止后保持停止。未获准时可打开系统设置。
-- 在仅能访问本机的测试网络中，用 tsnet 测试控制服务器、模拟的 Funnel 确认响应和临时证书核对登录、发布、重连和移除设备。另接入隔离宿主与浏览器，关闭后原网址不可达。
 - 核心群先送达说明，离席改发提问，其他群不能直发。隔离 Electron 冷启动、关闭全部窗口后收到提醒均只查权限，点击才申请。拒绝通知后两端都有设置指引。真实网络与系统授权留给机主。
 
 ```sh
 export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 (cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --no-fail-fast -- --test-threads=2)
 (cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
-(cd desktop/runtime/funnel && d="$(mktemp -d /private/tmp/e0-tsnet.XXXXXX)" && trap 'rm -rf -- "$d"' EXIT && go test -race -tags ts_omit_logtail,ts_omit_portmapper -c -o "$d/test" && env -i HOME="$d" TMPDIR="$d" PATH=/usr/bin:/bin /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*") (remote unix-socket))' "$d/test")
 ```
 
 ## 12 月 29 日　采用黑底神经脉冲 E₀ 图标
@@ -797,19 +795,6 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 (cd desktop && npm run package && cmp src/e0.icns release/e0.app/Contents/Resources/e0.icns && cmp src/e0.icns release/e0.app/Contents/Resources/runtime/e0-presence.app/Contents/Resources/e0.icns)
 ```
 
-## 12 月 29 日　手机访问首次连接
-
-- 在开启系统代理的 Mac 上，旧组件以空环境启动后 48 秒仍无登录入口。新组件按目标地址读取系统代理，本机回环直连。
-- 限制组件只能连接本机 HTTPS 代理端口。用旧组件启动后取消，再用新组件沿用同一个临时状态目录，能取得官方登录入口。
-- 隔离桌面使用真实组件。只阻断该组件的网络，等待连接超时，恢复网络后再次点「开启并配对」，约 6 秒出现「登录 Tailscale」。取消后可再次开启。未登录、未发布公网入口。
-- 登录、设备审批、允许 Funnel 和已连接状态不受连接计时影响。转发与撤销用本机测试控制服务验证。
-
-```sh
-(cd desktop/runtime/funnel && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -tags ts_omit_logtail,ts_omit_portmapper ./...)
-(cd e0d && cargo build --locked --offline --bin e0d)
-(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test tests/phone.test.ts)
-```
-
 ## 12 月 29 日　按用途区分按钮与工作区顶栏（第 33 条）
 
 - 工作区、个人外观、观测区、研究窗口和手机共用按钮用途色与焦点环。登录启动助手没有独立窗口，登记提示和权限入口在工作区验收。手机登录页在未认证时独立加载。
@@ -818,7 +803,6 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 
 ```sh
 (cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --no-fail-fast -- --test-threads=2)
-(cd desktop/runtime/funnel && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -tags ts_omit_logtail,ts_omit_portmapper ./...)
 (cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 (cd desktop && out="$(mktemp -d /private/tmp/e0-buttons.XXXXXX)" && for t in screens teams-screens observer-screens feedback-screen research-host.test renderer.test phone.test; do
   mkdir -p "$out/$t" && E0_SCREENS="$out/$t" E0_PHONE_SHOTS="$out/$t" E0_PART=look E0_PICK='^empty-1600$' ./node_modules/.bin/tsx --test "tests/$t.ts" || exit 1
@@ -854,6 +838,17 @@ done)
 
 ```sh
 (cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --jobs 2 --no-fail-fast -- --test-threads=2)
-(cd desktop/runtime/funnel && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -tags ts_omit_logtail,ts_omit_portmapper ./...)
 (cd desktop && npm run build && npm run check && E0_BACKGROUND_TEST=1 E0_SCREENS="$(mktemp -d /private/tmp/e0-look.XXXXXXXX)" ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+```
+
+## 12 月 29 日　手机中转、配对、增量读取和模型出口
+
+- 系统 ssh 只连接本机替身。隔离 Linux 验证安装、更新、网站配置预览与回滚。模拟签发验证账号限制，中转抓取不到业务明文。
+- 隔离窗口验证先确认再配对、一次登记直接登录、撤销、提醒与断线补读。首次下载低于 300 KB，复开只取首页和快照。五群每分钟 300 条无关事件时对话页没有新增请求，原连接保活的压缩响应体共 24 字节。
+- 匿名回显替身验证 CN、HK、未知地区暂停，US 恢复原回合。真实服务器首次安装、DNS、蜂窝计时、Safari 滚动和系统授权留待本人真机验收。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --jobs 2 --no-fail-fast -- --test-threads=2)
+(cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly ./...)
+(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 ```

@@ -66,70 +66,78 @@ export function PhoneSettings({close}:{close:()=>void}){
   const [state,set]=useState<PhoneStatus>()
   const {busy,run,error,setError}=useSubmit()
   const key=view.approval?.key.public_key
+  const [login,setLogin]=useState('')
+  const [host,setHost]=useState('')
   const pair=state?.pending
   const setup=state?.setup
   const ready=key&&desktop?.keyAvailable!==false
-  const known=state?.devices.some(d=>d.host===state.host)
+  const resume=state&&!state.enabled&&state.devices.some(d=>d.host===state.host)
   useEffect(()=>{void run(async()=>set(await window.e0.phone('status')))},[])
   useEffect(()=>{
     if(!state||busy)return
     let active=true
     const timer=setInterval(()=>{
       window.e0.phone('status').then(v=>{if(active)set(v)},e=>{if(active)setError(explain(e))})
-    },pair||setup?700:3500)
+    },pair||setup?500:3500)
     return ()=>{active=false;clearInterval(timer)}
   },[busy,!!state,!!pair,!!setup])
   const cancel=async()=>set(await window.e0.phone('cancel'))
   const leave=()=>pair||setup&&!state?.enabled?run(async()=>{await cancel();close()}):close()
   const sign=()=>run(async()=>{
-    if(!pair?.code)return
-    await window.e0.confirm({action:'phone',id:pair.id,code:pair.code,name:pair.name??''})
+    await window.e0.confirm({action:'phone',enable_only:!!resume})
     set(await window.e0.phone('status'))
   })
+  const labels={installing:'正在安装中转程序',terminal:'等待系统 ssh 完成登录',conflict:'需要为现有网站添加分流配置',
+    dns:'等待 DNS 记录生效',certificate:'正在申请 HTTPS 证书',connecting:'正在连接中转服务器'}
   return <Sheet title="手机访问" size="mid" lock={busy} close={leave}>
     <SheetBrand extra="设置"/><h1><Tile icon="globe" size="sm" solid/>手机访问</h1>
     <div className="phone-access">
-      <div className="phone-state"><b>{state?.enabled?(state.listening?'已开启':'入口未连通'):pair?'正在配对':setup?'正在连接':'未开启'}</b>
+      <div className="phone-state" role="status"><b>{pair?'等待扫码':setup?labels[setup.state]:state?.enabled?(state.listening?'已开启':'入口未连通'):state?.listening?'中转已就绪':'未开启'}</b>
         <span>{state?.awake?'已接电，正在防止闲置睡眠':'当前未阻止闲置睡眠'}</span></div>
       {pair?<div className="phone-pair">
-        {pair.enable_only?<><b>重新开启手机访问</b><p>通过系统验证后，已登记的设备可重新登录。取消则保持关闭。</p></>:
-          pair.code?<><b>{pair.name}</b><strong>{pair.code}</strong>
-          <p>核对 iPhone 上的设备名和六位码。一致再通过系统验证登记这台手机，取消则不登记。</p></>:
-          pair.qr?<>{!!state?.devices.length&&!known&&<p role="alert">e0 的地址已变化，原通行密钥不能用于新地址，请重新配对。</p>}
-            <img src={pair.qr} alt="手机配对二维码" width="216" height="216"/><b>用 iPhone 相机扫码</b>
-            <p>在 Safari 中创建通行密钥，之后核对两处的六位码。</p></>:<b>等待手机创建通行密钥</b>}
-        <small>剩余 {Math.max(0,Math.ceil((pair.expires-Date.now())/1000))} 秒 · 仅本次有效</small>
+        <img src={pair.qr} alt="手机配对二维码" width="216" height="216"/><b>用 iPhone 相机扫码</b>
+        <p>在 Safari 中点「创建通行密钥」。二维码仅可用一次，请勿共享屏幕或转发。</p>
       </div>:state&&<>
-        {setup?<div className="phone-pair" role="status">
-          {setup==='connecting'?<b>正在连接 e0 自带的 Tailscale</b>:
-           setup==='approval'?<p>等待网络管理员批准 e0 这台设备。批准后这里会自动更新。</p>:<>
-            <b>{setup==='login'?'让 e0 加入你的网络':'允许从外网访问手机页'}</b>
-            <p>{setup==='login'?'在浏览器中登录 Tailscale。e0 会成为一台独立设备，只保管自己的设备密钥。':
-              '在 Tailscale 确认页允许 HTTPS 和 Funnel。公网只能打开登录页，进入 e0 需要通行密钥。'}</p>
-            <button className={setup==='login'?'btn pri':'btn ok'} disabled={busy} onClick={()=>run(()=>window.e0.openPhoneStep(setup))}>
-              {setup==='login'?'登录 Tailscale':'允许 Funnel'}</button>
+        {setup?<div className="relay-step">
+          {setup.state==='terminal'&&<p>请在终端完成登录。核对主机指纹后再输入 yes，按提示输入密码。取消会停止设置。</p>}
+          {setup.state==='conflict'&&<>
+            <pre>{setup.preview}</pre>
+            <p>确认后会修改以上服务器配置并重载网站服务。需要服务器管理员密码时，在终端按提示输入。取消不修改网站。</p>
+            <div className="acts"><button className="btn ok" disabled={busy} onClick={()=>run(async()=>set(await window.e0.phone('approve',setup.digest)))}>同意并继续</button></div>
           </>}
+          {setup.state==='dns'&&<>
+            <p>在域名的 DNS 控制台添加以下记录。只需设置一次，生效后 e0 会自动申请证书。</p>
+            {setup.records?.map(line=><pre key={line}>{line}</pre>)}
+            {setup.message&&<Feedback error={setup.message}/>}
+          </>}
+        </div>:!state.host?<div className="relay-form">
+          <p>用已备案域名下的独立子域名访问 e0。服务器只转发加密数据，HTTPS 在 Mac 上解密。</p>
+          <label>服务器的 SSH 登录<input className="inp" value={login} autoComplete="off" spellCheck={false} placeholder="用户@地址，或本机 SSH 配置里的名字" onChange={e=>setLogin(e.target.value)}/></label>
+          <label>给 e0 用的子域名<input className="inp" value={host} autoComplete="off" spellCheck={false} placeholder="phone.example.com" onChange={e=>setHost(e.target.value)}/></label>
+          <p>e0 会用本机的 ssh 登录 Linux 服务器，安装中转程序并设为开机启动。系统可能打开终端或密码框。首次登录请核对主机指纹，相符再输入 yes。按提示输入 SSH 密钥口令、登录密码或服务器管理员密码。取消会停止设置。</p>
+          <p className="hint">e0 不保存 SSH 密钥、密码或 DNS 账号。网站需要改动时会先列出配置，等本人确认。</p>
+          <div className="acts"><button className="btn pri" disabled={busy||!host.trim()||!login.trim()}
+            onClick={()=>run(async()=>{set(await window.e0.connectPhone(login.trim(),host.trim()));setLogin('')})}>连接服务器</button></div>
         </div>:<>
-          {state.origin?<div className="phone-address">{state.origin}</div>:
-            <p>用 iPhone 的 Safari 访问 e0。Mac 和 iPhone 都不用另装应用。</p>}
-          {!ready&&<p>配对需要先在本机{key?'恢复':'登记'}签名密钥。</p>}
+          <div className="phone-address">{state.origin||'https://'+state.host}</div>
+          {state.listening&&(!ready?<p>配对需要先在本机{key?'恢复':'登记'}签名密钥。</p>:resume?
+            <p>Mac 会弹出 Touch ID。按指纹后，已登记的设备可重新登录。取消则保持关闭。</p>:
+            <p>Mac 会弹出 Touch ID。按指纹确认后 5 分钟内，第一台扫码的手机可以查看对话、发消息和确认改动。取消则不生成二维码。</p>)}
           <div className="acts">
-            {!ready?<button className="btn pri" disabled={busy} onClick={()=>open(key?'recover':'enroll')}>{key?'恢复密钥':'登记签名密钥'}</button>:
-              <button className="btn pri" disabled={busy} onClick={()=>run(async()=>set(await window.e0.phone('begin')))}>
-                {state.enabled?(state.listening?'添加手机':'重新连接'):known?'重新开启':'开启并配对'}</button>}
+            {!state.listening?<button className="btn pri" disabled={busy} onClick={()=>run(async()=>set(await window.e0.phone('begin')))}>重新连接</button>:
+              !ready?<button className="btn pri" disabled={busy} onClick={()=>open(key?'recover':'enroll')}>{key?'恢复密钥':'登记签名密钥'}</button>:
+              <button className="btn pri" disabled={busy} onClick={sign}>{resume?'重新开启':'添加手机'}</button>}
           </div>
         </>}
-        {!!state?.devices.length&&<><h3>已登记的设备</h3>{state.devices.map(d=><Row key={d.id} icon="key" label={d.name}
-          sub={when(d.created_at)+(d.host!==state.host?' · 需要重新配对':'')} badge={<button className="ghost vis danger" disabled={busy}
-            onClick={()=>run(async()=>set(await window.e0.phone('revoke',d.id)))}>撤销</button>}/>)}</>}
-        {!setup&&<p className="hint">关闭入口后所有设备退出，保留登记。撤销设备会同时取消它的提醒。接电时 e0 会防止闲置睡眠，合盖仍会睡眠。</p>}
       </>}
+      {!!state?.devices.length&&<><h3>已登记的设备</h3>{state.devices.map(d=><Row key={d.id} icon="key" label={d.name}
+        sub={when(d.created_at)} badge={<button className="ghost vis danger" disabled={busy}
+          onClick={()=>run(async()=>set(await window.e0.phone('revoke',d.id)))}>撤销</button>}/>)}</>}
+      {state?.host&&!setup&&!pair&&<p className="hint">关闭入口后所有设备退出，保留登记。撤销设备会同时取消它的提醒。接电时 e0 会防止闲置睡眠，合盖仍会睡眠。</p>}
       <Feedback error={error||state?.error}/>
     </div>
     <div className="sact">
-      {pair?<><button className="secondary" disabled={busy} onClick={()=>run(cancel)}>取消配对</button>
-        <span className="sp"/>{pair.code&&<button className="primary ok" disabled={busy} onClick={sign}>
-          {pair.enable_only?'用 Touch ID 开启':'核对一致，用 Touch ID 确认'}</button>}</>:
+      {pair?<button className="secondary" disabled={busy} onClick={()=>run(cancel)}>取消配对</button>:
         <>{state?.enabled&&<button className="secondary danger" disabled={busy}
           onClick={()=>run(async()=>set(await window.e0.phone('disable')))}>关闭手机访问</button>}
           <span className="sp"/><button className="secondary" disabled={busy} onClick={leave}>

@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { chmod, copyFile, mkdir, readFile, writeFile, access, unlink } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { createServer } from 'node:https'
+import { constants, createGzip, gzipSync } from 'node:zlib'
+import { createHash, X509Certificate } from 'node:crypto'
 import { request } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -16,7 +18,7 @@ import { checkKeys } from './keys'
 import { checkButtons,checkTone } from './buttons'
 import { awayFromMac, deliverNotices, loginItem, showingConversation } from '../src/background'
 
-const origin='https://e0.example.ts.net'
+const origin='https://phone.example.test'
 const output=process.env.E0_PHONE_SHOTS
 async function shot(page:Page,name:string){
   await checkButtons(page,name)
@@ -119,15 +121,33 @@ test('冷启动和关窗后收到系统授权说明时只查通知状态，回�
   assert.deepEqual((await trace()).filter(step=>step!=='查询'),['申请'])
 })
 
-async function browser(t:TestContext,scratch:string,port:number){
-  // 本机 TLS 替代 Funnel，保留原 Host 和 Origin。测试证书只给本次临时 Chrome 使用。
+async function browser(t:TestContext,scratch:string,socketPath:string){
+  // 本机 TLS 替代中转，保留原 Host 和 Origin。测试证书只给本次临时 Chrome 使用。
   const cert=join(scratch,'certificate.pem'),key=join(scratch,'fixture.pem')
-  execFileSync('/usr/bin/openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=e0.example.ts.net',
+  execFileSync('/usr/bin/openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=phone.example.test',
     '-keyout',key,'-out',cert],{stdio:'ignore'})
+  const transfers:{path:string;bytes:number;cache:string;cookie:boolean}[]=[]
   const server=createServer({cert:await readFile(cert),key:await readFile(key)},(req,res)=>{
-    const target=request({hostname:'127.0.0.1',port,path:req.url,headers:req.headers,method:req.method},reply=>{
-      res.writeHead(reply.statusCode!,reply.headers)
-      reply.pipe(res)
+    const target=request({socketPath,path:req.url,headers:req.headers,method:req.method},reply=>{
+      if(req.url==='/api/changes'&&!reply.headers['content-length']&&reply.statusCode===200){
+        res.writeHead(200,{...reply.headers,'content-encoding':'gzip'})
+        reply.pipe(createGzip({flush:constants.Z_SYNC_FLUSH})).pipe(res)
+        return
+      }
+      const data:Buffer[]=[]
+      reply.on('data',chunk=>data.push(chunk))
+      reply.on('end',()=>{
+        const raw=Buffer.concat(data)
+        const zip=/^(text\/(javascript|css)|application\/(json|manifest\+json))/.test(reply.headers['content-type']??'')
+        const payload=zip?gzipSync(raw):raw
+        const headers={...reply.headers}
+        if(zip)headers['content-encoding']='gzip'
+        delete headers['transfer-encoding']
+        headers['content-length']=String(payload.length)
+        transfers.push({path:req.url!,bytes:payload.length,cache:headers['cache-control']!,cookie:!!headers['set-cookie']})
+        res.writeHead(reply.statusCode!,headers)
+        res.end(payload)
+      })
     })
     target.on('error',()=>{res.writeHead(502);res.end()})
     res.on('close',()=>target.destroy())
@@ -136,10 +156,13 @@ async function browser(t:TestContext,scratch:string,port:number){
   await new Promise<void>(done=>server.listen(0,'127.0.0.1',done))
   const address=server.address()
   assert(address&&typeof address==='object')
+  // 忽略所有证书错误会让 Chrome 跳过图片缓存。只让这个测试进程信任这次生成的证书。
+  const spki=new X509Certificate(await readFile(cert)).publicKey.export({type:'spki',format:'der'})
+  const pin=createHash('sha256').update(spki).digest('base64')
   const chrome=await chromium.launch({channel:'chrome',headless:true,env:{HOME:scratch,TMPDIR:scratch,PATH:'/usr/bin:/bin'},
-    args:['--no-proxy-server','--disable-background-networking','--host-resolver-rules=MAP e0.example.ts.net:443 127.0.0.1:'+address.port+', MAP * ~NOTFOUND, EXCLUDE localhost']})
+    args:['--ignore-certificate-errors-spki-list='+pin,'--no-proxy-server','--disable-background-networking','--host-resolver-rules=MAP phone.example.test:443 127.0.0.1:'+address.port+', MAP * ~NOTFOUND, EXCLUDE localhost']})
   const close=async()=>{try{await chrome.close()}finally{server.closeAllConnections();server.close()}}
-  const context=await chrome.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'zh-CN'})
+  const context=await chrome.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'zh-CN'})
   const p=await context.newPage()
   p.setDefaultTimeout(6500)
   const errors:string[]=[]
@@ -149,7 +172,7 @@ async function browser(t:TestContext,scratch:string,port:number){
   await cdp.send('WebAuthn.enable')
   const {authenticatorId}=await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{
     protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  return {p,cdp,authenticatorId,context,close}
+  return {p,cdp,authenticatorId,context,close,transfers,chrome}
 }
 
 function readCode(bytes:Buffer){
@@ -364,7 +387,7 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
     await send('请核实这条回复')
     await p.locator('article.me .qt').filter({hasText:'按第二版核对'}).waitFor()
     await shot(p,'21-引用-430')
-    await p.locator('input[type=file]').setInputFiles(resolve('dist/phone-icon.png'))
+    await p.locator('input[type=file]').setInputFiles(resolve('dist/icon.png'))
     await p.locator('.pictures img').waitFor()
     await send('附上核对图片')
     await p.locator('img.picture').waitFor()
@@ -443,13 +466,13 @@ async function reminder(p:Page){
     Object.defineProperty(window,'PushManager',{value:Object})
     Object.defineProperty(navigator,'serviceWorker',{value:{
       async getRegistration(){return undefined},
-      async register(url:string){if(url!=='/sw.js')throw Error(url)},
+      async register(url:string){if(!/^\/sw-[a-f0-9]+\.js$/.test(url))throw Error(url)},
       ready:Promise.resolve({pushManager:{async subscribe(opts:PushSubscriptionOptions){
         if(!opts.userVisibleOnly||opts.applicationServerKey?.byteLength!==65)throw Error('推送密钥错误')
         return {toJSON(){return {endpoint:'https://push.invalid/test'}}}
       }}}),
     }})
-    return (await fetch('/sw.js')).text()
+    return (await fetch(document.querySelector<HTMLMetaElement>('meta[name=worker]')!.content)).text()
   })
   await button(p,'这台手机').click()
   await p.getByText(/系统通知框点/).waitFor()
@@ -492,23 +515,26 @@ async function reminder(p:Page){
   await shot(p,'23-提醒回到原对话-430')
 }
 
+async function simulateRegion(dir:string,loc:string){
+  for(const name of ['chatgpt.com','api.anthropic.com'])await writeFile(join(dir,'trace',name),'h='+name+'\nloc='+loc+'\n')
+}
+
 test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读与撤销',{timeout:160000},async t=>{
   let cleanup=async()=>{}
   t.after(()=>cleanup())
   const {app,page:mac,root,transcript}=await desktop(t,'phone.cjs',async dir=>{
-    const helper=join(dir,'e0d/target/debug/e0-funnel')
+    await mkdir(join(dir,'trace'))
+    await simulateRegion(dir,'US')
+    const helper=join(dir,'e0d/target/debug/e0-relay')
     await mkdir(dirname(helper),{recursive:true})
-    await copyFile(resolve('../e0d/tests/fixtures/phone-funnel.sh'),helper)
+    await copyFile(resolve('../e0d/tests/fixtures/phone-relay.sh'),helper)
     await chmod(helper,0o700)
-    await writeFile(join(dirname(helper),'login'),'')
+    for(const step of ['conflict','dns'])await writeFile(join(dirname(helper),step),'')
   })
   const scratch=dirname(root)
   const component=join(scratch,'e0d/target/debug')
   const metrics=await mac.context().newCDPSession(mac)
   await metrics.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false})
-  await app.evaluate(({shell})=>{
-    shell.openExternal=async url=>{process.env.E0_TEST_EXTERNAL=url}
-  })
   await begin(mac)
   await checkKeys(mac,root,'enroll')
   await mac.locator('#card .row').filter({hasText:'登录时启动宿主'}).scrollIntoViewIfNeeded()
@@ -516,38 +542,47 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await shot(mac,'25-登录启动设置-Mac')
   await mac.locator('#card .row').filter({hasText:'手机访问'}).click()
   const dialog=mac.getByRole('dialog')
-  await button(dialog,'开启并配对').waitFor()
+  const connect=button(dialog,'连接服务器')
+  await connect.waitFor()
   await assert.rejects(access(join(component,'started')))
-  await button(dialog,'开启并配对').click()
-  for(const [label,file,path,shotName] of [
-    ['登录 Tailscale','authenticated','a','26-登录引导-Mac'],
-    ['允许 Funnel','approved','admin','26-允许发布-Mac'],
-  ]){
-    const action=button(dialog,label)
-    await action.waitFor()
-    assert.equal(await button(dialog,label==='登录 Tailscale'?'允许 Funnel':'登录 Tailscale').count(),0)
-    assert.equal(await dialog.getByRole('img',{name:'手机配对二维码'}).count(),0)
-    await mac.mouse.move(2,2)
-    await checkTone(action,label==='登录 Tailscale'?'primary':'confirm')
-    await shot(mac,shotName)
-    await action.hover()
-    await checkTone(action,label==='登录 Tailscale'?'primaryHover':'confirmHover')
-    await action.click()
-    await mac.waitForFunction(()=>!document.querySelector('#sheet .phone-pair button:disabled'))
-    assert.equal(await app.evaluate(()=>process.env.E0_TEST_EXTERNAL),'https://login.tailscale.com/'+path+'/e0-isolated')
-    await writeFile(join(component,file),'')
-  }
+  await dialog.getByLabel('服务器的 SSH 登录').fill('test-server')
+  await dialog.getByLabel('给 e0 用的子域名').fill(new URL(origin).host)
+  await checkTone(connect,'primary')
+  await shot(mac,'34-连接服务器-Mac')
+  await connect.click()
+  const approveSite=button(dialog,'同意并继续')
+  await approveSite.waitFor()
+  assert.equal(await dialog.locator('pre').count(),1)
+  await checkTone(approveSite,'confirm')
+  await shot(mac,'34-已有网站确认-Mac')
+  await approveSite.click()
+  await dialog.getByText(/CAA 0 issue/).waitFor()
+  assert.equal(await dialog.locator('pre').count(),2)
+  await shot(mac,'34-DNS设置-Mac')
+  await writeFile(join(component,'confirmed'),'')
+  const add=button(dialog,'添加手机')
+  await add.waitFor()
+  await checkTone(add,'primary')
+  assert.equal(await dialog.locator('img[alt="手机配对二维码"]').count(),0)
+  await shot(mac,'35-添加手机前-Mac')
+  const missing=join(root,'missing-signature')
+  await writeFile(missing,'')
+  await assert.rejects(mac.evaluate(()=>window.e0.confirm({action:'phone',enable_only:false})),/signature|签名/)
+  await unlink(missing)
+  const unsigned=await mac.evaluate(()=>window.e0.phone('status'))
+  assert(!unsigned.enabled&&!unsigned.pending&&!unsigned.devices.length)
+  await add.click()
   const qr=dialog.locator('img[alt="手机配对二维码"]')
   // 页面缩放后按元素的 CSS 坐标裁图会截掉部分二维码，直接识别桌面实际呈现的整帧。
   await qr.evaluate((img:HTMLImageElement)=>img.decode())
   const frame=await (await app.browserWindow(mac)).evaluate(async win=>
     (await win.webContents.capturePage()).toPNG().toString('base64'))
   const url=readCode(Buffer.from(frame,'base64'))
-  await shot(mac,'20-配对入口-Mac')
-  assert(url.startsWith(origin+'/#pair=')&&url.length>origin.length+40,'桌面二维码必须能读出两分钟的一次性地址')
-  const local=new URL(await readFile(join(scratch,'e0d/target/debug/proxy'),'utf8'))
-  assert.equal(local.hostname,'127.0.0.1')
-  const {p,cdp,authenticatorId,context,close}=await browser(t,scratch,Number(local.port))
+  await shot(mac,'35-配对二维码-Mac')
+  assert(url.startsWith(origin+'/pair#pair=')&&url.length>origin.length+40,'桌面二维码必须能读出一次性地址')
+  const local=await readFile(join(component,'proxy'),'utf8')
+  assert(local.startsWith('/private/tmp/e0-phone-'))
+  const {p,cdp,authenticatorId,context,close,transfers,chrome}=await browser(t,scratch,local)
   cleanup=close
   const res=await p.goto(origin)
   assert.equal(res?.status(),200)
@@ -558,35 +593,77 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   for(const path of ['/api/view','/api/changes','/api/review','/api/control','/api/send','/api/confirm','/api/revoke','/api/subscribe','/rpc']){
     assert.equal(await post(p,path),401,path)
   }
-  for(const path of ['/phone.js','/manifest.webmanifest','/sw.js','/icon.png']){
-    assert.equal(await p.evaluate(async path=>(await fetch(path)).status,path),401)
+  for(const path of ['/phone.js','/manifest.webmanifest','/sw.js','/icon.png','/phone-assets.json','/main.cjs']){
+    assert.equal(await p.evaluate(async path=>(await fetch(path)).status,path),404)
   }
+  const calls:string[]=[]
+  p.on('request',req=>{if(req.url().includes('/pair/')||req.url().endsWith('/login'))calls.push(new URL(req.url()).pathname)})
   await p.goto(url)
-  await p.reload()
-  await button(p,'创建通行密钥').click()
-  await p.waitForFunction(()=>document.querySelector('strong')?.textContent||document.querySelector('small')?.textContent)
-  const code=await p.locator('strong').textContent()
-  assert(code&&/^\d{6}$/.test(code),await p.locator('small').innerText())
-  await dialog.getByText(code,{exact:true}).waitFor()
-  assert.equal(await p.locator('h1').textContent(),'iPhone')
-  await shot(p,'20-配对-390')
-  await shot(mac,'20-核对码-Mac')
-  const status=await mac.evaluate(()=>window.e0.phone('status'))
-  assert(!status.enabled&&!status.devices.length&&status.pending?.code===code)
-  await assert.rejects(mac.evaluate(id=>window.e0.confirm({action:'phone',id,name:'iPhone',code:'不一致'}),status.pending.id),/不一致/)
-  const missing=join(root,'missing-signature')
-  await writeFile(missing,'')
-  await assert.rejects(mac.evaluate(pair=>window.e0.confirm({action:'phone',...pair}),{id:status.pending.id,name:'iPhone',code}),/signature|签名/)
-  await unlink(missing)
-  assert.equal((await mac.evaluate(()=>window.e0.phone('status'))).devices.length,0)
-  await button(dialog,'核对一致，用 Touch ID 确认').click()
-  await button(p,'前往登录').click()
-  await button(p,'登录').waitFor()
-  assert.equal(await post(p,'/pair/start',{token:url.split('=')[1]}),404)
-  await button(p,'登录').click()
+  const pair=button(p,'创建通行密钥')
+  await p.waitForFunction(()=>!document.querySelector('button')?.disabled)
+  await checkTone(pair,'primary',38)
+  await shot(p,'35-存储通行密钥')
+  transfers.length=0
+  await pair.click()
   await p.locator('.tb').waitFor()
+  assert.deepEqual(calls,['/pair/start','/pair/finish'])
   const logo=p.locator('.logo-btn img.logo')
-  assert.equal(await logo.evaluate(async (img:HTMLImageElement)=>{await img.decode();return img.naturalWidth}),512)
+  assert.equal(await logo.evaluate(async (img:HTMLImageElement)=>{await img.decode();return img.naturalWidth}),180)
+  await p.getByText(/要在 iPhone 上收到提醒/).waitFor()
+  await shot(p,'35-添加到主屏幕')
+  const cold=transfers.filter(row=>!row.path.startsWith('/pair/'))
+  const bytes=cold.reduce((n,row)=>n+row.bytes,0)
+  assert(cold.some(x=>x.path==='/api/view'))
+  assert(cold.some(x=>x.path.startsWith('/lake-')))
+  for(const x of cold){
+    if(x.path==='/'||x.path.startsWith('/api/'))assert.equal(x.cache,'no-store')
+    else{
+      assert.match(x.path,/^\/[a-z]+-[\da-z]+\.(css|js|png|jpg|webmanifest)$/i)
+      assert.equal(x.cache,'public, max-age=31536000, immutable')
+      assert(!x.cookie&&!x.path.startsWith('/home-'))
+    }
+  }
+  assert(bytes<=300000,'手机冷启动传输 '+bytes)
+  t.diagnostic('首次进入对话传输 '+bytes+' 字节，含页面与快照，静态资源 '+cold.filter(x=>!x.cookie).length+' 项')
+  const warm:number[]=[]
+  for(let i=0;i<3;i++){
+    transfers.length=0
+    const start=Date.now()
+    await p.goto(origin)
+    await p.locator('.now').waitFor()
+    warm.push(Date.now()-start)
+    await delay(300)
+    assert.deepEqual(transfers.filter(x=>x.path!=='/api/changes').map(x=>x.path),['/','/api/view'])
+    assert.equal(await p.locator('.first-visit').count(),0)
+  }
+  t.diagnostic('本机模拟中转三次复开到对话显示 '+warm.join('、')+' 毫秒')
+  const home=await context.newPage()
+  await home.addInitScript(()=>{
+    Object.defineProperty(navigator,'standalone',{value:true})
+    Object.defineProperty(window,'Notification',{value:{permission:'default',async requestPermission(){
+      localStorage.setItem('asked',String(Number(localStorage.getItem('asked'))+1))
+      return this.permission='denied'
+    }}})
+  })
+  await home.goto(origin)
+  await home.getByText(/iPhone 会询问是否允许通知/).waitFor()
+  assert.equal(await home.evaluate(()=>localStorage.getItem('asked')),null)
+  await shot(home,'35-主屏幕首次打开')
+  await button(home,'打开提醒').click()
+  await home.locator('.first-visit').waitFor({state:'hidden'})
+  await home.reload()
+  await home.locator('.now').waitFor()
+  assert.equal(await home.locator('.first-visit').count(),0)
+  assert.equal(await home.evaluate(()=>localStorage.getItem('asked')),'1')
+  await home.close()
+  const second=await chrome.newPage({viewport:{width:390,height:844},isMobile:true})
+  await second.goto(url)
+  await second.getByText('这张二维码已用过，请在 Mac 上点「添加手机」重新生成。').waitFor({timeout:4000})
+  await shot(second,'35-二维码已用过')
+  await second.close()
+  const status=await mac.evaluate(()=>window.e0.phone('status'))
+  assert(status.enabled&&!status.pending&&status.devices.length===1&&status.devices[0].name==='iPhone')
+  await dialog.getByText('iPhone',{exact:true}).waitFor()
   const cookies=await context.cookies()
   const cookie=cookies.find(c=>c.name==='__Host-e0-session')
   assert(cookie?.secure&&cookie.httpOnly&&cookie.sameSite==='Strict'&&cookie.expires>Date.now()/1000+29*86400)
@@ -594,11 +671,18 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await shot(mac,'25-手机访问与电源-Mac')
   await button(dialog,'完成').click()
   await mac.keyboard.press('Escape')
+  await simulateRegion(scratch,'CN')
+  for(const page of [mac,p]){
+    await page.locator('.model-warning').filter({hasText:'模型请求的出口在 CN，不在服务商支持的地区。成员已暂停调用模型，出口恢复后自动继续。'}).waitFor()
+    await shot(page,page===mac?'38-出口暂停-Mac':'38-出口暂停-手机')
+  }
+  await simulateRegion(scratch,'US')
+  for(const page of [mac,p])await page.locator('.model-warning').waitFor({state:'hidden'})
   assert.equal(await post(p,'/api/view',{},'wrong-csrf'),403)
   const csrf=await p.locator('meta[name=csrf]').getAttribute('content')
   const wrongOrigin=await new Promise<number|undefined>((resolve,reject)=>{
-    const req=request({hostname:local.hostname,port:local.port,path:'/api/view',method:'POST',headers:{
-      Host:new URL(origin).host,Origin:'https://other.example.ts.net',Cookie:cookie.name+'='+cookie.value,
+    const req=request({socketPath:local,path:'/api/view',method:'POST',headers:{
+      Host:new URL(origin).host,Origin:'https://other.example.test',Cookie:cookie.name+'='+cookie.value,
       'X-E0-CSRF':csrf!,'Content-Type':'application/json',
     }},res=>{res.resume();resolve(res.statusCode)})
     req.on('error',reject)
@@ -687,5 +771,5 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   const off=await mac.evaluate(()=>window.e0.phone('disable'))
   assert(!off.enabled&&!off.listening&&!off.setup&&!off.devices.length)
   assert.equal(await readFile(join(component,'started'),'utf8'),await readFile(join(component,'stopped'),'utf8'))
-  await assert.rejects(fetch(local))
+  await assert.rejects(access(local))
 })

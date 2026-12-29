@@ -220,13 +220,14 @@ impl<'a> Stream<'a> {
         let mut turn = expected.unwrap_or("").to_owned();
         let mut frame = Frame::default();
         let mut interrupted = None;
-        let awaiting_start = Instant::now();
+        let mut awaiting_start = Instant::now();
         self.set_code(if compacting {
             "compact_failed"
         } else {
             "turn_unknown"
         });
         loop {
+            awaiting_start += server.client.pause(&self.cancel)?;
             if turn.is_empty() {
                 ensure!(!self.cancel.load(Ordering::Acquire), "工作已停止");
                 ensure!(

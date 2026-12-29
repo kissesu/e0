@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
-    net::TcpListener,
+    os::unix::net::UnixListener,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -15,13 +15,13 @@ use std::{
 };
 
 mod auth;
-mod funnel;
 mod http;
 mod power;
 pub(crate) mod push;
+mod relay;
 #[cfg(test)]
 mod tests;
-use funnel::{Funnel, Site, Step};
+use relay::{Relay, Site};
 
 struct Running {
     app: http::App,
@@ -31,7 +31,7 @@ struct Running {
 }
 #[derive(Default)]
 struct State {
-    funnel: Option<Funnel>,
+    relay: Option<Relay>,
     server: Option<Running>,
     error: String,
 }
@@ -46,7 +46,7 @@ pub(crate) struct Phone {
 }
 
 fn config(db: &Connection) -> Result<Value> {
-    one(db, "SELECT enabled,host,local_port FROM phone_access", [])
+    one(db, "SELECT enabled,host FROM phone_access", [])
 }
 impl Phone {
     pub(crate) fn away_from_mac(&self) -> bool {
@@ -55,12 +55,12 @@ impl Phone {
 
     pub fn resume(rt: &Arc<Runtime>) -> Result<()> {
         let mut state = rt.phone.state.lock().unwrap();
-        if state.funnel.is_some() || rt.stopping.load(Ordering::Acquire) {
+        if state.relay.is_some() || rt.stopping.load(Ordering::Acquire) {
             return Ok(());
         }
         let row = rt.store.read(config)?;
         if row["enabled"] == 1
-            && let Err(e) = Self::start(rt, &mut state, &row)
+            && let Err(e) = Self::start(rt, &mut state, field(&row, "host"), "")
         {
             state.error = e.to_string();
             Self::retry(rt);
@@ -68,7 +68,7 @@ impl Phone {
         Ok(())
     }
 
-    // 只恢复已经签名开启的入口。用户关闭、改名或撤销访问后，不再启动组件。
+    // 只恢复已经签名开启的入口。本人关闭后不再启动组件。
     fn retry(rt: &Arc<Runtime>) {
         let weak = Arc::downgrade(rt);
         thread::spawn(move || {
@@ -81,81 +81,54 @@ impl Phone {
         });
     }
 
-    fn start(rt: &Arc<Runtime>, state: &mut State, row: &Value) -> Result<()> {
-        let port = if row["enabled"] == 1 {
-            row["local_port"].as_u64().unwrap() as u16
-        } else {
-            0
-        };
-        state.funnel = Some(Funnel::start(rt, port)?);
+    fn start(rt: &Arc<Runtime>, state: &mut State, host: &str, login: &str) -> Result<()> {
+        ensure!(state.relay.is_none(), "中转正在运行");
+        state.relay = Some(Relay::start(rt, host, login)?);
         state.error.clear();
         Ok(())
     }
 
-    fn advance(rt: &Arc<Runtime>, state: &mut State, step: Step) -> Result<()> {
-        let row = rt.store.read(config)?;
-        let enabled = row["enabled"] == 1;
-        match &step {
-            Step::Ready { host } => {
-                ensure!(
-                    host.ends_with(".ts.net")
-                        && host.split('.').all(|label| !label.is_empty()
-                            && label
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || c == b'-')),
-                    "Tailscale 返回的手机地址无效"
-                );
-                if enabled && field(&row, "host") != host {
-                    Self::close(rt, state)?;
-                    bail!("e0 的 ts.net 地址已变化，请重新配对");
-                }
-                let listener = state.funnel.as_ref().unwrap().listener.try_clone()?;
-                let site = Site {
-                    host: host.clone(),
-                    local: listener.local_addr()?.port(),
-                };
-                Self::listen(rt, state, listener, site, enabled)?;
+    fn advance(rt: &Arc<Runtime>, state: &mut State, step: Value) -> Result<()> {
+        let relay = state.relay.as_mut().unwrap();
+        match required(&step, "state")? {
+            "installed" => {
+                rt.store.write(|db| {
+                    db.execute(
+                        "UPDATE phone_access SET host=? WHERE enabled=0 AND host<>?",
+                        params![relay.site.host, relay.site.host],
+                    )?;
+                    push::init(db)
+                })?;
             }
-            Step::Renamed => {
-                Self::close(rt, state)?;
-                bail!("e0 的 ts.net 地址已变化，请重新配对");
+            "ready" if state.server.is_none() => {
+                let row = rt.store.read(config)?;
+                ensure!(row["host"] == relay.site.host, "中转地址和登记不一致");
+                let listener = relay.listener.try_clone()?;
+                let site = relay.site.clone();
+                Self::listen(rt, state, listener, site, row["enabled"] == 1)?;
             }
-            Step::Error => bail!("连接 Tailscale 失败，请检查网络后重试"),
-            _ => {
-                // 设备被移除、权限被收回时，撤销会话，仍由这个组件等待本人重新登录。
-                if enabled || state.server.is_some() {
-                    Self::disconnect(rt, state)?
-                }
-            }
+            "error" => bail!("{}", field(&step, "message")),
+            "ready" | "installing" | "terminal" | "conflict" | "dns" | "certificate"
+            | "connecting" => (),
+            _ => bail!("中转返回了未知状态"),
         }
-        state.funnel.as_mut().unwrap().step = step;
-        state.error.clear();
+        state.error = if step["state"] == "ready" {
+            field(&step, "message").to_owned()
+        } else {
+            String::new()
+        };
+        state.relay.as_mut().unwrap().step = step;
         Ok(())
     }
 
     fn listen(
         rt: &Arc<Runtime>,
         state: &mut State,
-        listener: TcpListener,
+        listener: UnixListener,
         site: Site,
         enabled: bool,
     ) -> Result<()> {
         let auth = auth::Auth::new(&site)?;
-        if !enabled {
-            let enable_only = rt.store.write(|db| {
-                db.execute(
-                    "UPDATE phone_access SET host=?,local_port=? WHERE enabled=0",
-                    params![site.host, site.local],
-                )?;
-                push::init(db)?;
-                Ok(db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM phone_devices WHERE host=?)",
-                    [&site.host],
-                    |r| r.get::<_, bool>(0),
-                )?)
-            })?;
-            *auth.pair.lock().unwrap() = Some(auth::Pair::new(enable_only));
-        }
         let app = http::App {
             rt: Arc::downgrade(rt),
             auth: Arc::new(auth),
@@ -192,19 +165,10 @@ impl Phone {
                     if pair.as_ref().is_some_and(|p| p.expires <= now()) {
                         *pair = None
                     }
-                    let expire = !server.enabled && pair.is_none();
-                    drop(pair);
-                    if expire {
-                        if let Err(e) = Self::close(&rt, &mut state) {
-                            state.error = e.to_string()
-                        }
-                        break;
-                    }
                     server.enabled
                 };
                 if enabled
-                    && rt.phone.away_from_mac()
-                    && let Err(e) = push::deliver(&rt.store, &app.site)
+                    && let Err(e) = push::deliver(&rt.store, &app.site, rt.phone.away_from_mac())
                 {
                     rt.phone.state.lock().unwrap().error = e.to_string();
                 }
@@ -230,7 +194,7 @@ impl Phone {
 
     fn close(rt: &Runtime, state: &mut State) -> Result<()> {
         Self::disconnect(rt, state)?;
-        state.funnel = None;
+        state.relay = None;
         state.error.clear();
         Ok(())
     }
@@ -240,52 +204,57 @@ impl Phone {
         let store = &rt.store;
         match method {
             "phone.status" => (),
-            "phone.link" => {
-                // 浏览器链接只交给本机桌面主进程，短期登录地址不进入界面快照、数据库或事件。
-                let link = match state.funnel.as_ref().map(|f| &f.step) {
-                    Some(Step::Login { url }) if p["step"] == "login" => url,
-                    Some(Step::Funnel { url }) if p["step"] == "funnel" => url,
-                    _ => bail!("登录步骤已变化，请刷新"),
-                };
-                return Ok(json!({"url":link}));
-            }
-            "phone.begin" => {
-                let row=store.read(|db|one(db,"SELECT a.enabled,a.local_port,k.public_key FROM phone_access a CROSS JOIN approval_key k",[]))?;
+            "phone.setup" => {
+                let host = required(p, "host")?.trim().to_ascii_lowercase();
+                let login = required(p, "login")?.trim();
+                ensure!(!login.is_empty(), "请填入 SSH 登录");
                 ensure!(
-                    !field(&row, "public_key").is_empty(),
-                    "请先在本机登记确认密钥"
+                    store.read(config)?["enabled"] == 0,
+                    "请先关闭原来的手机访问"
                 );
-                if let Some(server) = &state.server {
-                    ensure!(server.enabled, "配对已在进行");
-                    *server.app.auth.pair.lock().unwrap() = Some(auth::Pair::new(false));
-                } else if state.funnel.is_none() {
-                    Self::start(rt, &mut state, &row)?
-                }
+                Self::start(rt, &mut state, &host, login)?;
+            }
+            "phone.approve" => state
+                .relay
+                .as_mut()
+                .context("没有待确认的配置")?
+                .approve(required(p, "digest")?)?,
+            "phone.begin" => {
+                let row = store.read(config)?;
+                Self::start(rt, &mut state, field(&row, "host"), "")?;
             }
             "phone.challenge" | "phone.confirm" => {
+                ensure!(
+                    state
+                        .relay
+                        .as_ref()
+                        .is_some_and(|r| r.step["state"] == "ready"),
+                    "请等中转连接完成"
+                );
                 let server = state.server.as_mut().context("手机入口未开启")?;
                 let site = &server.app.site;
-                let response = store.write(|db| {
+                if method == "phone.challenge" {
+                    let pair = auth::Pair::new(p["enable_only"] == true);
+                    let signing = store.read(|db| pair.signing(db, site))?;
+                    *server.app.auth.pair.lock().unwrap() = Some(pair);
+                    return Ok(signing);
+                }
+                store.write(|db| {
                     let mut current = server.app.auth.pair.lock().unwrap();
                     let pair = current.as_mut().context("配对已过期")?;
-                    if method == "phone.challenge" {
-                        return pair.signing(db, site, p);
-                    }
                     pair.confirm(db, site, p)?;
-                    Ok(json!({"enabled":true}))
+                    if pair.enable_only {
+                        *current = None
+                    }
+                    Ok(())
                 })?;
-                if method == "phone.confirm" {
-                    server.app.auth.pair.lock().unwrap().as_mut().unwrap().done = true;
-                    server.enabled = true;
-                    server.power.sync(true)?;
-                    rt.notify();
-                }
-                return Ok(response);
+                server.enabled = true;
+                server.power.sync(true)?;
+                rt.notify();
+                return Ok(json!({"enabled":true}));
             }
             "phone.cancel" => {
-                if let Some(server) = &state.server
-                    && server.enabled
-                {
+                if let Some(server) = &state.server {
                     *server.app.auth.pair.lock().unwrap() = None;
                 } else if store.read(config)?["enabled"] == 0 {
                     Self::close(rt, &mut state)?
@@ -300,12 +269,12 @@ impl Phone {
         }
         store.read(|db|{
             let server=state.server.as_ref();
-            let pending=if let Some(s)=server {
-                s.app.auth.pair.lock().unwrap().as_ref().map(|p|p.summary(db,&s.app.site)).transpose()?
-            }else{None};
+            let pending=server.and_then(|s|s.app.auth.pair.lock().unwrap().as_ref().and_then(|p|p.summary()));
             let row=config(db)?;
-            let devices=query(db,"SELECT id,name,host,created_at FROM phone_devices ORDER BY created_at",[])?;
-            Ok(json!({"enabled":row["enabled"]==1,"listening":server.is_some(),"setup":state.funnel.as_ref().and_then(Funnel::setup),
+            let devices=query(db,"SELECT id,name,host,created_at FROM phone_devices ORDER BY created_at DESC,rowid DESC",[])?;
+            let step=state.relay.as_ref().map(|r|&r.step);
+            let listening=step.is_some_and(|s|s["state"]=="ready");
+            Ok(json!({"enabled":row["enabled"]==1,"listening":listening,"setup":step.filter(|_|!listening),
                 "awake":server.is_some_and(|s|s.power.held()),"origin":server.map(|s|s.app.site.origin()),"host":row["host"],
                 "devices":devices,"pending":pending,"error":state.error}))
         })

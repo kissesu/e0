@@ -198,13 +198,38 @@ pub fn control(db: &Connection, p: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Option<String>> {
+pub(crate) enum LocalCommand<'a> {
+    Note(&'a str),
+    Watch(&'a str),
+    Progress,
+    Reminder(Value),
+}
+pub(crate) fn command<'a>(text: &'a str, plan: &Path) -> Result<Option<LocalCommand<'a>>> {
     let line = text.trim();
-    let at = now();
     if let Some(note) = line
         .strip_prefix("记住：")
         .or_else(|| line.strip_prefix("记住:"))
     {
+        return Ok(Some(LocalCommand::Note(note)));
+    }
+    if !plan.as_os_str().is_empty()
+        && let Some(q) = line
+            .strip_prefix("关注方案：")
+            .or_else(|| line.strip_prefix("关注方案:"))
+    {
+        return Ok(Some(LocalCommand::Watch(q)));
+    }
+    if matches!(line.trim_end_matches(['？', '?', '。']), "进展" | "进度") {
+        return Ok(Some(LocalCommand::Progress));
+    }
+    Ok(parse::reminder(line, now())?.map(LocalCommand::Reminder))
+}
+
+pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Option<String>> {
+    let Some(operation) = command(text, plan)? else {
+        return Ok(None);
+    };
+    if let LocalCommand::Note(note) = operation {
         create(
             db,
             task,
@@ -213,11 +238,7 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         )?;
         return Ok(Some("已记住。".into()));
     }
-    if !plan.as_os_str().is_empty()
-        && let Some(q) = line
-            .strip_prefix("关注方案：")
-            .or_else(|| line.strip_prefix("关注方案:"))
-    {
+    if let LocalCommand::Watch(q) = operation {
         create(
             db,
             task,
@@ -226,7 +247,7 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         )?;
         return Ok(Some(String::new()));
     }
-    if matches!(line.trim_end_matches(['？', '?', '。']), "进展" | "进度") {
+    if let LocalCommand::Progress = operation {
         let goal: String =
             db.query_row("SELECT goal_id FROM tasks WHERE id=?", [task], |r| r.get(0))?;
         let f = one(
@@ -267,8 +288,8 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
         }
         return Ok(Some(reply));
     }
-    let Some(spec) = parse::reminder(line, at)? else {
-        return Ok(None);
+    let LocalCommand::Reminder(spec) = operation else {
+        unreachable!()
     };
     create(db, task, &crate::goals::owner(db, task)?, &spec)?;
     let time = Local

@@ -15,6 +15,18 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     );
     db.execute_batch(include_str!("record.sql"))?;
     db.execute_batch(include_str!("approval/schema.sql"))?;
+    // 原入口使用本地端口，旧域名的通行密钥、会话和订阅不能跨域迁移。
+    // 只在换版的交接事务里作废，历史审批的签名记录保留。
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('phone_access') WHERE name='local_port')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        db.execute_batch(
+            "DELETE FROM phone_push; DELETE FROM phone_sessions; DELETE FROM phone_devices;
+            DELETE FROM phone_limits; DROP TABLE phone_access;",
+        )?;
+    }
     db.execute_batch(include_str!("phone/schema.sql"))?;
     db.execute_batch(include_str!("../problems.sql"))?;
     db.execute_batch(include_str!("improve/schema.sql"))?;

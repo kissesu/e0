@@ -437,6 +437,7 @@ function App() {
     <div className="app">
       <WorkspaceBar meter={meter} usage={type==="usage"?item??"":undefined}/>
       <WorkspaceScene zoomed={zoomed}/>
+      {view.model_warning&&<div role="status" className="model-warning">{view.model_warning}</div>}
       {route.page!=='canvas'&&<Card identity={[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
         reverse={reverse} scroll={route.scroll} back={back}>
         {route.page==='now'&&<Now/>}

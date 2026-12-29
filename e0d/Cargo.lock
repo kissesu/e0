@@ -803,6 +803,7 @@ dependencies = [
  "base64 0.22.1",
  "cc",
  "chrono",
+ "futures-util",
  "libc",
  "p256 0.13.2",
  "qrcode",

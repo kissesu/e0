@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import type { Decision, Media, Message } from '../api'
 import { confirmed } from '../live/diff'
-import { Elapsed, roleIcon } from '../live/live'
+import { Elapsed, roleIcon } from '../live/activity'
 import { Body, plainLine } from '../renderer/body'
 import { memberSuffix, pending } from '../renderer/common'
 import { Icon } from '../renderer/icons'
@@ -16,20 +16,19 @@ type ChatActions={
 type Picture={name:string;type:string;data:string}
 export type Draft={text:string;reply?:Message;images:Picture[]}
 
-export function Now({view}:{view:Snapshot}){
+export const Now=memo(function Now({now,roles}:Pick<Snapshot,'now'|'roles'>){
   const [open,toggle]=useState(false)
-  const rows=view.collaboration.now.filter(a=>!view.goal_id||a.goal_id===view.goal_id)
+  const rows=now.slice()
     .sort((a,b)=>b.since-a.since)
-  const roster=view.collaboration.cards.flatMap(g=>g.members)
   if(!rows.length)return <div className="now"><div className="idle"><b className="lb">此刻</b>没有成员在做</div></div>
   return <button className={'now'+(open?' open':'')} aria-expanded={open} onClick={()=>toggle(!open)}>
     {rows.map((a,i)=><span className="row" key={a.member_id}>
-      {!i&&<b className="lb">此刻</b>}<Tile size="xs" icon={roleIcon[roster.find(m=>m.id===a.member_id)?.role??'co']}/>
+      {!i&&<b className="lb">此刻</b>}<Tile size="xs" icon={roleIcon[roles[a.member_id]??'co']}/>
       <b>{memberSuffix(a.group_id,a.member_id)}</b><span className="d">{a.action}</span><Elapsed activity={a}/>
       {!i&&rows.length>1&&<span className="mo">{open?'收起':'+'+(rows.length-1)}</span>}
     </span>)}
   </button>
-}
+})
 
 function Image({media:m}:{media:Media}){
   const [src,set]=useState('')
@@ -46,7 +45,7 @@ function Proposal({row,actions:a}:{row:Exclude<Row,Message>;actions:ChatActions}
   return <div className={'dec '+(!row.state?'prop':row.state==='applied'?'done':'void')} data-proposal={row.id}>
     <div className="q">{row.reason}</div>
     {row.state?<div className={row.state==='applied'?'done-l':'void-l'}>{row.state==='applied'?confirmed(row):row.state==='rejected'?'已不采纳':'已作废'}</div>:
-      <><small>{row.author==='human'?'你':row.author} · {time(row.created_at)} · 需确认后生效</small>
+      <><small>{row.author==='human'?'本人':row.author} · {time(row.created_at)} · 需确认后生效</small>
       <div className="ops"><button className="op pri" onClick={()=>a.run(()=>a.review(row.id))}><Icon name="scan" size={15}/>去确认</button>
         <button className="op plain" onClick={()=>a.run(()=>api('reject',{id:row.id}))}>不采纳</button></div></>}
   </div>
@@ -83,10 +82,10 @@ function Entry({row:m,actions:a}:{row:Row;actions:ChatActions}){
   const {view}=a
   const source=m.reply_to&&view.messages.find(row=>row.id===m.reply_to)
   const decision=view.decisions.find(d=>d.message_id===m.id)
-  const member=view.collaboration.cards.find(g=>g.id==='core')?.members.find(mb=>mb.id===m.member_id)
+  const role=m.member_id&&view.roles[m.member_id]
   const me=m.author==='human'
   return <article className={'m'+(me?' me':'')} data-message={m.id}>
-    {!me&&<div className="mh"><span className="ri"><Icon name={member?roleIcon[member.role]:'hub'}/></span>
+    {!me&&<div className="mh"><span className="ri"><Icon name={role?roleIcon[role]:'hub'}/></span>
       <b>{m.member_id||(m.author==='host'?'宿主':'核心群')}</b>{time(m.created_at)}
       <button aria-label="引用回复" onClick={()=>a.reply(m)}><Icon name="quote" size={14}/></button></div>}
     {me&&source&&<div className="qt">{plainLine(source.text)}</div>}
@@ -104,7 +103,7 @@ function Round({turn:t,latest,actions:a,anchor}:{turn:Turn;latest:boolean;action
   const status=stateText(t,true,Date.now())
   return <section data-round={t.id} data-target={targeted||undefined}>
     {(!latest||!open)&&<button className={'round'+(open?' open':'')} aria-expanded={open} onClick={()=>toggle(!open)}>
-      <span className="l1"><b>{t.human?'你':'核心群'}</b><span>{plainLine(t.first.text)||'图片'}</span></span>
+      <span className="l1"><b>{t.human?'本人':'核心群'}</b><span>{plainLine(t.first.text)||'图片'}</span></span>
       <span className="l2"><Icon name={open?'down':'right'} size={13}/>{t.replies} 条回复 · <span className={t.state==='done'?'ok':''}>{status}</span> · {time(t.first.created_at)}</span>
     </button>}
     {open&&<>
@@ -118,7 +117,7 @@ function Round({turn:t,latest,actions:a,anchor}:{turn:Turn;latest:boolean;action
   </section>
 }
 
-export function Conversation({actions:a,earlier}:{actions:ChatActions;earlier:()=>Promise<void>}){
+export const Conversation=memo(function Conversation({actions:a,earlier}:{actions:ChatActions;earlier:()=>Promise<void>}){
   const feed=useRef<HTMLDivElement>(null)
   const {view}=a
   const messages=new Set(view.messages.map(m=>m.id))
@@ -139,7 +138,12 @@ export function Conversation({actions:a,earlier}:{actions:ChatActions;earlier:()
     {turns.map(t=><Round turn={t} key={t.id} latest={t.id===last} anchor={anchor} actions={a}/>)}
     {!turns.length&&!lead.length&&<div className="empty"><Tile icon="hub" c="#2b64fa"/>和核心群说说要做的事</div>}
   </div>
-}
+},(before,after)=>{
+  const a=before.actions,b=after.actions
+  return a.run===b.run&&a.reply===b.reply&&a.review===b.review&&before.earlier===after.earlier&&
+    a.view.messages===b.view.messages&&a.view.tasks===b.view.tasks&&a.view.has_more===b.view.has_more&&
+    a.view.decisions===b.view.decisions&&a.view.approval===b.view.approval&&a.view.roles===b.view.roles
+})
 
 function picture(f:File):Promise<Picture>{
   return new Promise((resolve,reject)=>{

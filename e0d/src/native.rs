@@ -70,6 +70,7 @@ pub fn login(provider: &str) -> anyhow::Result<()> {
     ] {
         command.env_remove(name);
     }
+    crate::kernel::egress::configure(&mut command, provider, None)?;
     Err(command.exec().into())
 }
 
@@ -212,7 +213,7 @@ pub(crate) fn run_mode(
         let scope = policy::Policy::new(&req, isolated)?;
         let binary = transport::locate()?;
         home.bind_executor(&scope.sandbox.codex(&binary)?)?;
-        let mut server = Server::open(Some(home), isolated, None)?;
+        let mut server = Server::open(Some(home), isolated, None, Some(cancel.clone()))?;
         let executor = server
             .rpc("environment/info", json!({"environmentId":"e0"}))
             .context("无法启动 e0 沙箱内的 Codex 命令执行器")?;

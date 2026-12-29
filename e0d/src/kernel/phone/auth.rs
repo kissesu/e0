@@ -15,7 +15,7 @@ use webauthn_rs_core::{
 };
 
 pub(super) const LIFE: i64 = 30 * 86400;
-const WINDOW: i64 = 120_000;
+pub(super) const WINDOW: i64 = 300;
 pub(super) fn random() -> String {
     let mut bytes = [0; 32];
     OsRng.fill_bytes(&mut bytes);
@@ -24,7 +24,7 @@ pub(super) fn random() -> String {
 
 pub(super) struct Auth {
     web: WebauthnCore,
-    // 只保留在两分钟内打开过登录页的浏览器挑战，不把凭据列表发到公网。
+    // 只保留在五分钟内打开过登录页的浏览器挑战，不把凭据列表发到公网。
     gates: Mutex<VecDeque<(String, i64)>>,
     pub pair: Mutex<Option<Pair>>,
 }
@@ -34,124 +34,99 @@ pub(super) struct Pair {
     token: String,
     id: String,
     gate: String,
-    name: String,
     registration: Option<RegistrationState>,
-    credential: Option<Credential>,
-    enable_only: bool,
-    pub done: bool,
+    pub enable_only: bool,
+    generation: i64,
+    qr: Option<String>,
 }
 
 impl Pair {
     pub fn new(enable_only: bool) -> Self {
         Self {
-            expires: now() + WINDOW,
+            expires: now() + WINDOW * 1000,
             token: random(),
             id: id("PHONE"),
             gate: String::new(),
-            name: String::new(),
             registration: None,
-            credential: None,
             enable_only,
-            done: false,
+            generation: 0,
+            qr: None,
         }
     }
-    pub fn active(&self) -> bool {
-        !self.done && self.expires > now()
+    pub fn summary(&self) -> Option<Value> {
+        self.qr
+            .as_ref()
+            .filter(|_| self.expires > now())
+            .map(|qr| json!({"id":self.id,"expires":self.expires,"qr":qr}))
     }
-    fn payload(&self, db: &Connection, site: &Site) -> Result<String> {
-        ensure!(
-            self.active() && (self.enable_only || self.credential.is_some()),
-            "配对已失效或还没收到手机公钥"
-        );
+    pub fn signing(&self, db: &Connection, site: &Site) -> Result<Value> {
+        ensure!(self.qr.is_none() && self.expires > now(), "配对已失效");
         let key = one(
             db,
-            "SELECT dataset,approval_key.generation FROM settings CROSS JOIN approval_key",
+            "SELECT dataset,approval_key.generation,public_key FROM settings CROSS JOIN approval_key",
             [],
         )?;
-        let credential = self.credential.as_ref().map(|c| (&c.cred_id, &c.cred));
-        Ok(STANDARD.encode(serde_json::to_vec(&(
-            "e0.phone.v1",
-            key,
-            site.origin(),
-            site.local,
-            &self.id,
-            &self.token,
-            self.expires,
-            &self.name,
-            credential,
-        ))?))
-    }
-    pub fn summary(&self, db: &Connection, site: &Site) -> Result<Value> {
-        if !self.active() {
-            return Ok(Value::Null);
-        }
-        let mut info = json!({"id":self.id,"expires":self.expires,"enable_only":self.enable_only});
-        if self.credential.is_some() || self.enable_only {
-            info["name"] = json!(self.name);
-            info["code"] = json!(self.code(db, site)?);
-        } else if self.gate.is_empty() {
-            let url = format!("{}/#pair={}", site.origin(), self.token);
-            let svg = qrcode::QrCode::new(url.as_bytes())?
-                .render::<qrcode::render::svg::Color>()
-                .min_dimensions(216, 216)
-                .build();
-            info["qr"] = json!(format!(
-                "data:image/svg+xml;base64,{}",
-                STANDARD.encode(svg)
-            ));
-        }
-        Ok(info)
-    }
-    fn code(&self, db: &Connection, site: &Site) -> Result<String> {
-        let digest = sha(self.payload(db, site)?);
-        Ok(format!(
-            "{:06}",
-            u64::from_str_radix(&digest[..12], 16)? % 1_000_000
-        ))
-    }
-    pub fn signing(&self, db: &Connection, site: &Site, p: &Value) -> Result<Value> {
         ensure!(
-            p["id"] == self.id && p["code"] == self.code(db, site)? && p["name"] == self.name,
-            "设备名或核对码不一致"
+            !field(&key, "public_key").is_empty(),
+            "请先在本机登记确认密钥"
         );
-        let key = one(db, "SELECT public_key FROM approval_key", [])?;
-        Ok(json!({"payload":self.payload(db,site)?,"public_key":required(&key,"public_key")?}))
+        let payload = STANDARD.encode(serde_json::to_vec(&(
+            "e0.phone.v2",
+            &key["dataset"],
+            &key["generation"],
+            site.origin(),
+            &self.id,
+            sha(&self.token),
+            self.expires,
+            self.enable_only,
+        ))?);
+        Ok(
+            json!({"id":self.id,"generation":key["generation"],"public_key":key["public_key"],"payload":payload}),
+        )
     }
-    pub fn confirm(&self, db: &Connection, site: &Site, p: &Value) -> Result<()> {
-        let signing = self.signing(db, site, p)?;
+    pub fn confirm(&mut self, db: &Connection, site: &Site, p: &Value) -> Result<()> {
+        ensure!(p["id"] == self.id, "配对已变化");
+        let signing = self.signing(db, site)?;
         approval::verify(
             required(&signing, "public_key")?,
             required(&signing, "payload")?,
             required(p, "signature")?,
         )?;
-        if let Some(c) = &self.credential {
-            db.execute("INSERT INTO phone_devices(id,name,host,credential_id,credential,created_at) VALUES(?,?,?,?,?,?)",
-                params![self.id,self.name,site.host,B64.encode(&c.cred_id),serde_json::to_string(c)?,now()])?;
-            event(
-                db,
-                "phone.registered",
-                "",
-                "human",
-                json!({"device_id":self.id,"name":self.name,"fingerprint":sha(serde_json::to_vec(&c.cred)?)}),
-            )?;
-        } else {
+        if self.enable_only {
             ensure!(
                 db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM phone_devices WHERE host=?)",
                     [&site.host],
-                    |row| row.get::<_, bool>(0)
+                    |r| r.get::<_, bool>(0)
                 )?,
                 "请先登记新手机"
             );
+        } else {
+            let url = format!("{}/pair#pair={}", site.origin(), self.token);
+            let svg = qrcode::QrCode::new(url.as_bytes())?
+                .render::<qrcode::render::svg::Color>()
+                .min_dimensions(216, 216)
+                .build();
+            self.generation = signing["generation"].as_i64().unwrap();
+            self.qr = Some(format!(
+                "data:image/svg+xml;base64,{}",
+                STANDARD.encode(svg)
+            ));
         }
         ensure!(
             db.execute(
-                "UPDATE phone_access SET enabled=1 WHERE host=? AND local_port=?",
-                params![site.host, site.local]
+                "UPDATE phone_access SET enabled=1 WHERE host=?",
+                [&site.host]
             )? == 1,
-            "发布地址有变化"
+            "手机地址已变化"
         );
-        event(db, "phone.enabled", "", "human", json!({"host":site.host}))?;
+        event(
+            db,
+            "phone.enabled",
+            "",
+            "human",
+            json!({"host":site.host,"pair":self.id,"expires":self.expires,"enable_only":self.enable_only}),
+        )?;
         Ok(())
     }
 }
@@ -162,7 +137,7 @@ impl Auth {
             "e0",
             &site.host,
             vec![site.origin().parse()?],
-            Duration::from_secs(90),
+            Duration::from_secs(WINDOW as u64),
             Some(false),
             Some(false),
         );
@@ -178,7 +153,7 @@ impl Auth {
         if gates.len() >= 512 {
             gates.pop_front();
         }
-        gates.push_back((token.clone(), now() + WINDOW));
+        gates.push_back((token.clone(), now() + WINDOW * 1000));
         token
     }
     pub fn consume(&self, token: &str) -> Result<()> {
@@ -190,11 +165,17 @@ impl Auth {
         gates.remove(index);
         Ok(())
     }
-    pub fn pair_open(&self, op: &str, gate: &str) -> bool {
-        self.pair.lock().unwrap().as_ref().is_some_and(|pair| {
-            !pair.enable_only
-                && pair.expires > now()
-                && (!pair.done || (op == "/pair/status" && pair.gate == gate))
+    // 在同一写事务中先判断是否已被抢先使用，再走鉴权限速。
+    pub fn available(&self, op: &str, gate: &str, p: &Value) -> bool {
+        self.pair.lock().unwrap().as_ref().is_some_and(|q| {
+            q.qr.is_some()
+                && q.expires > now()
+                && p["token"] == q.token
+                && (if op == "/pair/start" {
+                    q.gate.is_empty()
+                } else {
+                    q.gate == gate
+                })
         })
     }
     pub fn pair(
@@ -204,48 +185,39 @@ impl Auth {
         op: &str,
         gate: &str,
         p: &Value,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<String>)> {
         let mut pending = self.pair.lock().unwrap();
-        let pair = pending.as_mut().context("未开启配对")?;
-        ensure!(!pair.enable_only && pair.expires > now(), "配对已过期");
-        if op == "/pair/status" {
-            ensure!(
-                !gate.is_empty() && pair.gate == gate && pair.credential.is_some(),
-                "不是这次配对"
-            );
-            return Ok(json!({"done":pair.done}));
-        }
-        ensure!(!pair.done, "配对已使用");
+        let pair = pending.as_mut().context("配对已过期")?;
+        ensure!(
+            pair.expires > now() && pair.qr.is_some() && p["token"] == pair.token,
+            "配对已失效"
+        );
+        ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM approval_key CROSS JOIN phone_access WHERE generation=? AND host=? AND enabled=1)",
+            params![pair.generation,site.host],|r|r.get::<_,bool>(0))?,"本机确认密钥已变化");
         if op == "/pair/start" {
-            ensure!(
-                pair.token == required(p, "token")? && pair.gate.is_empty(),
-                "配对码无效"
-            );
+            ensure!(pair.gate.is_empty(), "这张二维码已用过");
             self.consume(gate)?;
-            let name = required(p, "name")?.trim();
-            ensure!(
-                !name.is_empty()
-                    && name.chars().count() <= 36
-                    && !name.chars().any(char::is_control),
-                "设备名无效"
-            );
             let builder = self
                 .web
-                .new_challenge_register_builder(pair.id.as_bytes(), name, name)?
+                .new_challenge_register_builder(pair.id.as_bytes(), "iPhone", "iPhone")?
                 .credential_algorithms(vec![COSEAlgorithm::ES256])
                 .user_verification_policy(UserVerificationPolicy::Required)
                 .require_resident_key(true);
             let (challenge, state) = self.web.generate_challenge_register(builder)?;
             pair.registration = Some(state);
             pair.gate = gate.into();
-            pair.name = name.into();
-            return Ok(serde_json::to_value(challenge)?);
+            return Ok((serde_json::to_value(challenge)?, None));
         }
         ensure!(
             op == "/pair/finish" && !gate.is_empty() && pair.gate == gate,
             "配对不符"
         );
-        let state = pair.registration.take().context("配对码已使用")?;
+        let name = required(p, "name")?.trim();
+        ensure!(
+            !name.is_empty() && name.chars().count() <= 36 && !name.chars().any(char::is_control),
+            "设备名无效"
+        );
+        let state = pair.registration.take().context("这张二维码已用过")?;
         let reply: RegisterPublicKeyCredential = serde_json::from_value(p["credential"].clone())?;
         let credential = self.web.register_credential(&reply, &state, None)?;
         ensure!(
@@ -254,8 +226,18 @@ impl Auth {
                 && reply.type_ == "public-key",
             "未完成用户验证"
         );
-        pair.credential = Some(credential);
-        Ok(json!({"code":pair.code(db,site)?,"name":pair.name}))
+        db.execute("INSERT INTO phone_devices(id,name,host,credential_id,credential,created_at) VALUES(?,?,?,?,?,?)",
+            params![pair.id,name,site.host,B64.encode(&credential.cred_id),serde_json::to_string(&credential)?,now()])?;
+        event(
+            db,
+            "phone.registered",
+            "",
+            "human",
+            json!({"device_id":pair.id,"name":name,"fingerprint":sha(serde_json::to_vec(&credential.cred)?)}),
+        )?;
+        let session = Self::create_session(db, &pair.id)?;
+        *pending = None;
+        Ok((json!({"ok":true}), Some(session)))
     }
 
     fn verify(&self, device: &Value, challenge: &str, input: &Value, login: bool) -> Result<()> {
@@ -288,19 +270,16 @@ impl Auth {
             params![required(input, "rawId")?, site.host],
         )?;
         self.verify(&device, gate, input, true)?;
+        Self::create_session(db, required(&device, "id")?)
+    }
+    fn create_session(db: &Connection, id: &str) -> Result<String> {
         let token = random();
         db.execute("DELETE FROM phone_sessions WHERE expires<=?", [now()])?;
         db.execute(
             "INSERT INTO phone_sessions(token,device_id,expires) VALUES(?,?,?)",
-            params![sha(&token), field(&device, "id"), now() + LIFE * 1000],
+            params![sha(&token), id, now() + LIFE * 1000],
         )?;
-        event(
-            db,
-            "phone.login",
-            "",
-            "human",
-            json!({"device_id":device["id"]}),
-        )?;
+        event(db, "phone.login", "", "human", json!({"device_id":id}))?;
         Ok(token)
     }
     pub fn approve(

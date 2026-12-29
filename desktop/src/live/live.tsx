@@ -1,25 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { LiveGroup, LiveMember, MemberActivity, Role } from '../api'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { LiveGroup, LiveMember } from '../api'
 import { memberSuffix } from '../renderer/common'
-import { Icon, type IconName } from '../renderer/icons'
+import { Icon } from '../renderer/icons'
 import { memberColor, Tile, vars } from '../renderer/kit'
 import { groupLook } from '../renderer/marks'
 import anime from './anime.umd.min.cjs'
 
-export const roleIcon:Record<Role,IconName>={co:'route',re:'search',en:'code',ve:'shieldok',ch:'scan'}
+import { Elapsed, roleIcon } from './activity'
+
 const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches
 const clock=(ts:number)=>new Date(ts).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
 const tone=(m:LiveMember)=>m.status==='paused'?'pause':!m.activity?'idle':m.activity.state==='working'?'do':'wait'
-
-export function Elapsed({activity:a}:{activity:MemberActivity}){
-  const [now,tick]=useState(Date.now)
-  useEffect(()=>{
-    const timer=setInterval(()=>tick(Date.now()),1000)
-    return ()=>clearInterval(timer)
-  },[])
-  const s=Math.max(0,Math.floor((now-a.since)/1000))
-  return <span className={'vtm '+(a.state==='waiting'?'wait':'do')}><i/>{a.state==='waiting'?'已 '+Math.max(1,Math.round(s/60))+' 分':Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}</span>
-}
 
 function Roll({value,dp=0}:{value:number;dp?:number}){
   const el=useRef<HTMLElement>(null)
@@ -40,8 +31,9 @@ function Action({text}:{text:string}){
   useLayoutEffect(()=>{
     const node=el.current!
     node.textContent=text
-    if(first.current||reduced()||!node.offsetWidth){first.current=false;return}
-    const a=anime.animate(node,{textContent:anime.scrambleText({text,chars:'░▒',cursor:'▒',settleDuration:190,revealRate:Math.max(90,text.length*3)})})
+    // 手机已经合并半秒内的回执。保留整行进场，让内容直接可读，避免在滚动时逐字重排。
+    if(first.current||reduced()||node.closest('.vfold')||!node.offsetWidth){first.current=false;return}
+    const a=anime.animate(node,{textContent:anime.scrambleText({text,chars:'░▒',cursor:'▒',settleDuration:105,revealRate:Math.max(160,text.length*6)})})
     return ()=>a.cancel()
   },[text])
   return <span className="va" title={text} ref={el}/>

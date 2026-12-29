@@ -6,12 +6,15 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#edf3fa">
 <meta name="csrf" content="CSRF_VALUE">
-<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-<link rel="apple-touch-icon" href="/icon.png">
-<link rel="icon" href="/icon.png">
-<link rel="stylesheet" href="/phone.css">
+<link rel="manifest" href="/PHONE_MANIFEST" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="/PHONE_ICON">
+<link rel="icon" href="/PHONE_ICON">
+<link rel="stylesheet" href="/PHONE_STYLE">
+<meta name="worker" content="/PHONE_WORKER">
+<style>:root{--phone-lake:url("/PHONE_BACKGROUND")}</style>
+PHONE_PRELOAD
 <title>e0</title>
 </head>
 <body>
-<div id="root"></div><script defer src="/phone.js"></script></body>
+<div id="root"></div><script type="module" src="/PHONE_SCRIPT"></script></body>
 </html>

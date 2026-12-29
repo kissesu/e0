@@ -295,12 +295,20 @@ impl Runtime {
             return Ok(false);
         }
         let claimed=self.store.write(|db|{
-            let Some(item)=query(db,"SELECT j.id,j.kind,j.task_id,j.member_id,m.role,t.group_id,t.goal_id,t.worktree,t.origin,t.provider,
+            let Some(item)=query(db,"SELECT j.id,j.kind,j.task_id,j.member_id,m.role,t.group_id,t.goal_id,t.worktree,t.origin,t.source,j.prompt,coalesce(nullif(t.provider,''),(SELECT provider FROM settings)) provider,
                 coalesce(p.state,'active') goal_state FROM jobs j JOIN tasks t ON t.id=j.task_id JOIN members m ON j.member_id=m.id
                 JOIN groups g ON m.group_id=g.id LEFT JOIN goals p ON p.id=t.goal_id WHERE j.id=? AND j.state='queued'
                 AND t.group_id=g.id AND m.status='active' AND g.status='active' AND t.rev=j.rev AND t.state IN('queued','running','waiting')",[job])?.pop() else{return Ok(None)};
             let member=field(&item,"member_id");
             let task=field(&item,"task_id");
+            // 暂停期间保留队列、成员和重试次数。纯本机指令仍由宿主处理。
+            if !crate::kernel::egress::accepting(field(&item,"provider")) {
+                let local=item["group_id"]=="core" && item["kind"]=="human" && item["goal_state"]=="active"
+                    && !matches!(follow::command(field(&item,"prompt"),&self.plan),Ok(None))
+                    && control::initial_goal(db,task,"human",member)?.is_none()
+                    && !db.query_row("SELECT EXISTS(SELECT 1 FROM media WHERE message_id=?)",[field(&item,"source")],|r|r.get::<_,bool>(0))?;
+                if !local{return Ok(None)}
+            }
             let busy=running.values().any(|r|r.member==member&&r.goal==crate::goals::session_goal(&item));
             let independent=item["kind"]=="human"&&item["origin"]=="human"&&!running.values().any(|r|r.task==task);
             if busy&&!independent{return Ok(None)}
@@ -404,6 +412,7 @@ impl Runtime {
     }
 
     pub fn drive(self: &Arc<Self>) {
+        crate::kernel::egress::watch(self);
         let usage = self.index_usage();
         let mut scan = Instant::now();
         let mut maintenance = Instant::now();
