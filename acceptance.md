@@ -701,3 +701,16 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 - 在 `desktop/` 执行 `npm run check`、`npm run build` 和一次 `./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。15 个文件共 209 项，首轮通过 204 项。5 项仍在匹配已移除的「已连接」徽标、旧图标的路径坐标、抽屉顶部的旧搜索按钮或思考档位尾部的英文原值。
 - 相应断言改为核对真实账号摘要、验证图标、键盘打开团队搜索、档位的中文显示和选中状态。只复跑这 4 个文件。卡片、渲染、研究 79 项和工作区 9 项全部通过，合并结果为 209 项通过、0 跳过。再次核对类型和 313 份代码与测试文件，全量启动后仅变动上述 4 份测试。
 - [图片与测量索引](evidence/dec28-ui/checks.json)中的 209 个文件逐一核对摘要，207 张实屏尺寸均匹配。验收页面在宽 390、1280 和 1920 像素下核对了首屏，全部 354 组可选画面均可达，另核对并排查看、键盘切换、原图放大和关闭。
+
+## 12 月 28 日　统一命令沙箱与按目标授权运行环境
+
+- Codex 0.180.0 用实验性的 `exec-server --listen stdio` 承接原生命令和补丁。与旧版命名权限做固定响应对照，两边均可写工作区、拒绝越界、可用外接工具，首次请求的工具定义均为 6,499 字节。新版禁止选择本地执行器。未更换工具，未据此推断模型质量或用量变化。
+- Claude 的命令前缀也会作用于外接工具，改由 `PreToolUse` 只包装前后台 Bash。两家各一次真实小模型回合均在工作区写入成功，越权写入失败，沙箱外 Code Mode 返回 42。
+- 模拟器与 Docker 默认关闭，按目标确认后分别可用，关闭无需签名。实测到模拟器服务查询，本机没有 iOS 运行时。研究区与改进复跑保持离线。
+- 截屏、启动外部应用和受保护目录访问均被拒。调试初期 Chrome 和 env 各生成一份诊断，修正后 Chrome、Electron 及浏览器套件验收期间没有新增报告。Rust、桌面回归和类型检查通过。
+
+在无客户端沙箱的 macOS 桌面会话中复验，以下命令不调用真实模型。
+```sh
+(cd desktop && node scripts/build.mjs && npm run check)
+(cd e0d && cargo test --locked --offline --lib kernel::sandbox::tests:: -- --include-ignored --test-threads=1)
+```
