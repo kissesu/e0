@@ -70,16 +70,7 @@ impl Lab {
         })
     }
     fn call(&self, job: &Value, name: &str, args: Value) -> Result<Value> {
-        self.store.write(|db| {
-            ensemble::call(
-                db,
-                &self.store.root,
-                field(job, "job_id"),
-                &db::id("C"),
-                name,
-                &args,
-            )
-        })
+        ensemble::prepare_call(&self.store, field(job, "job_id"), &db::id("C"), name, &args)?.run()
     }
     fn event(&self, id: &str) -> Result<Value> {
         self.store.read(|db| {
@@ -566,6 +557,33 @@ fn submitting_a_successor_without_a_repair_cannot_bypass_the_original_counterexa
         "需要修正"
     );
     assert_eq!(lab.count(field(&owner, "id"), "correction.verified")?, 0);
+    Ok(())
+}
+
+#[test]
+fn unreadable_tree_keeps_the_repair_without_issuing_a_verification() -> Result<()> {
+    let lab = Lab::new()?;
+    let owner = lab.send(json!({"text":"核对新增记录"}))?;
+    let first = lab.submit(&owner, "")?;
+    let correction = lab.call(
+        &owner,
+        "e0_correction",
+        json!({
+            "artifact":first["artifact"], "text":"遗漏新决定", "evidence":"新增为零"
+        }),
+    )?;
+    fs::write(lab.work.join("区分.awk"), FIXED)?;
+    let _socket = std::os::unix::net::UnixListener::bind(lab.work.join("临时套接字"))?;
+    let fixed = lab.submit(&owner, field(&correction, "id"))?;
+    assert_eq!(fixed["verify"]["status"], "证据不足");
+    assert_eq!(fixed["verify"]["reason"], "候选包含无法复核的文件类型");
+    assert_eq!(
+        lab.artifact(field(&fixed, "artifact"))?["supersedes"],
+        first["artifact"]
+    );
+    let task = field(&owner, "id");
+    assert_eq!(lab.count(task, "verification.requested")?, 0);
+    assert_eq!(lab.count(task, "verification.unavailable")?, 1);
     Ok(())
 }
 

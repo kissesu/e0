@@ -59,8 +59,7 @@ impl Lab {
     }
 
     fn request(&self, job: &str, call: &str, tool: &str, args: Value) -> Result<Value> {
-        self.store
-            .write(|db| ensemble::call(db, &self.store.root, job, call, tool, &args))
+        ensemble::prepare_call(&self.store, job, call, tool, &args)?.run()
     }
 
     fn group(&self, name: &str) -> Result<String> {
@@ -682,6 +681,68 @@ fn parallel_claims_notify_actual_participants_and_goal_change_invalidates_eviden
             .iter()
             .all(|v| v["task_id"] != second["task"])
     );
+    Ok(())
+}
+
+#[test]
+fn memory_and_board_replies_use_the_verified_tasks_tree() -> Result<()> {
+    let lab = Lab::new()?;
+    let group = lab.group("复核群")?;
+    let work = lab.work(&[&group])?;
+    let first = lab.accept(&work, &group)?;
+    let job = field(&first, "job");
+    let dir = lab.store.root.join("trees").join(field(&first, "task"));
+    fs::create_dir_all(dir.join("node_modules/pkg"))?;
+    let file = dir.join("node_modules/pkg/index.js");
+    fs::write(&file, "原文件")?;
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE tasks SET worktree=id WHERE id=?",
+            [field(&first, "task")],
+        )?;
+        Ok(())
+    })?;
+    let ask = lab.call(job, "e0_verify_request", json!({"text":"只复核工作树"}))?;
+    let verifier = field(&ask, "job_id");
+    lab.start(verifier)?;
+    lab.command(verifier, "cat \"$1\"", file.to_str().unwrap())?;
+    let proof = lab.call(
+        verifier,
+        "e0_verification_submit",
+        json!({
+        "method":"读取文件","expected":"原文件","observed":"原文件",
+        "scope":"工作树","gaps":"无","verdict":"supported"}),
+    )?;
+    assert_eq!(proof["verdict"], "supported");
+    let other = lab.contact(&group)?;
+    let memory = json!({"topic":"输入","scope":"依赖目录","text":"确认原文件",
+        "groups":[group],"verification":proof["id"]});
+    let reply = json!({"post":work["id"],"text":"复核通过","verification":proof["id"]});
+    let first_write =
+        ensemble::prepare_call(&lab.store, &other, "first", "e0_memory_write", &memory)?;
+    // 重写相同内容和新增 .git 管理文件都不改变复核依据。
+    fs::write(&file, "原文件")?;
+    fs::create_dir(dir.join(".git"))?;
+    fs::write(dir.join(".git/HEAD"), "内部记录")?;
+    first_write.run()?;
+    lab.call(job, "e0_board_reply", reply.clone())?;
+    let pending = ensemble::prepare_call(&lab.store, &other, "later", "e0_memory_write", &memory)?;
+    fs::write(file, "新文件")?;
+    assert!(
+        pending
+            .run()
+            .unwrap_err()
+            .to_string()
+            .contains("复核后候选已更改")
+    );
+    assert!(
+        lab.call(job, "e0_board_reply", reply)
+            .unwrap_err()
+            .to_string()
+            .contains("复核后候选已更改")
+    );
+    assert_eq!(lab.count("memory.written")?, 1);
+    assert_eq!(lab.count("board.result")?, 1);
     Ok(())
 }
 

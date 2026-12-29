@@ -799,12 +799,21 @@ pub fn cleanup(store: &Store, t: &Value) -> Result<()> {
 }
 
 fn tree_hash(dir: &Path) -> Result<String> {
+    hash_entries(dir, |_, _| {})
+}
+
+fn hash_entries(dir: &Path, mut seen: impl FnMut(&Path, &fs::Metadata)) -> Result<String> {
     let mut sum = Sha256::new();
-    visit(dir, dir, &mut sum)?;
+    visit(dir, dir, &mut sum, &mut seen)?;
     Ok(format!("{:x}", sum.finalize()))
 }
 
-fn visit(folder: &Path, base: &Path, sum: &mut Sha256) -> Result<()> {
+fn visit(
+    folder: &Path,
+    base: &Path,
+    sum: &mut Sha256,
+    seen: &mut impl FnMut(&Path, &fs::Metadata),
+) -> Result<()> {
     let mut entries = fs::read_dir(folder)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|item| item.file_name());
     for entry in entries {
@@ -813,12 +822,13 @@ fn visit(folder: &Path, base: &Path, sum: &mut Sha256) -> Result<()> {
         }
         let p = entry.path();
         let meta = p.symlink_metadata()?;
+        seen(&p, &meta);
         let name = p.strip_prefix(base)?.as_os_str().as_encoded_bytes();
         sum.update(name.len().to_be_bytes());
         sum.update(name);
         if meta.is_dir() {
             sum.update(b"D");
-            visit(&p, base, sum)?;
+            visit(&p, base, sum, seen)?;
         } else if meta.is_symlink() {
             sum.update(b"L");
             sum.update(sha(fs::read_link(&p)?.as_os_str().as_encoded_bytes()));
@@ -833,12 +843,73 @@ fn visit(folder: &Path, base: &Path, sum: &mut Sha256) -> Result<()> {
     Ok(())
 }
 
-pub fn tree_digest(db: &Connection, root: &Path, task: &str) -> Result<String> {
-    let t = one(
+pub(crate) fn tree_record(db: &Connection, task: &str) -> Result<Value> {
+    one(
         db,
-        "SELECT id,group_id,worktree FROM tasks WHERE id=?",
+        "SELECT id,rev,group_id,worktree,cleaned FROM tasks WHERE id=?",
         [task],
-    )?;
+    )
+}
+
+pub fn tree_digest(db: &Connection, root: &Path, task: &str) -> Result<String> {
+    let t = tree_record(db, task)?;
     check(root, &t)?;
     tree_hash(&candidate(root, &t))
+}
+
+// 仅保留本次读取的身份和变更时间，目录也参与核对，以发现新增、移除和重命名。
+pub(crate) struct ReviewTree {
+    pub record: Value,
+    pub hash: Result<String>,
+    entries: Vec<(PathBuf, fs::Metadata)>,
+}
+
+impl ReviewTree {
+    pub fn read(root: &Path, record: Value) -> Self {
+        let mut entries = Vec::new();
+        let hash = check(root, &record).and_then(|_| {
+            let dir = candidate(root, &record);
+            entries.push((dir.clone(), dir.symlink_metadata()?));
+            hash_entries(&dir, |p, meta| entries.push((p.to_owned(), meta.clone())))
+        });
+        Self {
+            record,
+            hash,
+            entries,
+        }
+    }
+
+    fn unchanged(&self) -> Result<bool> {
+        for (path, old) in &self.entries {
+            let current = match path.symlink_metadata() {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e.into()),
+            };
+            if current.dev() != old.dev()
+                || current.ino() != old.ino()
+                || current.ctime() != old.ctime()
+                || current.ctime_nsec() != old.ctime_nsec()
+                || current.mtime() != old.mtime()
+                || current.mtime_nsec() != old.mtime_nsec()
+                || current.len() != old.len()
+                || current.mode() != old.mode()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // 时间变化只触发重读，是否过期仍比较原来的内容摘要。持续变动时交由成员重试。
+    pub fn refresh(&mut self, root: &Path) -> Result<()> {
+        if self.hash.is_ok() && !self.unchanged()? {
+            *self = Self::read(root, self.record.clone());
+            ensure!(
+                self.hash.is_err() || self.unchanged()?,
+                "复核依据已变更，请重试"
+            );
+        }
+        Ok(())
+    }
 }

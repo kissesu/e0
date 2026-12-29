@@ -56,16 +56,14 @@ impl Lab {
         })
     }
     fn call(&self, actor: &Value, tool: &str, params: Value) -> Result<Value> {
-        self.host.store.write(|db| {
-            ensemble::call(
-                db,
-                &self.host.store.root,
-                field(actor, "job_id"),
-                &id("op"),
-                tool,
-                &params,
-            )
-        })
+        ensemble::prepare_call(
+            &self.host.store,
+            field(actor, "job_id"),
+            &id("op"),
+            tool,
+            &params,
+        )?
+        .run()
     }
     fn setup(&self) -> Result<String> {
         let result=self.call(&self.core,"e0_group_create",json!({"name":"核对群","mission":"复跑交接内容","work_scope":"当前目标","reason":"独立检查","temporary":true,"exit_when":"交回结果"}))?;

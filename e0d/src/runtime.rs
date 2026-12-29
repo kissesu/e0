@@ -1016,9 +1016,12 @@ impl Runtime {
                 }
                 Ok(())
             };
-            let answer = self.store.write(|db| {
+            let before = |db: &rusqlite::Connection| {
                 ensure!(queue::current(db, job, attempt)?, "任务依据已变更");
-                ensure!(self.study.is_none()||name!="e0_watch_create","试验范围不含持续读取外部文件");
+                ensure!(
+                    self.study.is_none() || name != "e0_watch_create",
+                    "试验范围不含持续读取外部文件"
+                );
                 ensure!(!cancel.load(Ordering::Acquire), "回合已收到中断");
                 if j["discussion"] == true || kind == "watch" {
                     ensure!(
@@ -1026,13 +1029,17 @@ impl Runtime {
                         "本次只允许查询已授权记录"
                     );
                 }
-                let mut result=ensemble::call(db, root, job, call_id, name, &args)?;
-                audit(db,true)?;
+                Ok(())
+            };
+            let after = |db: &rusqlite::Connection, result: &mut Value| {
+                audit(db, true)?;
                 if let Some(pause)=query(db,"SELECT json_extract(data,'$.reason') AS reason FROM events e JOIN goals p ON p.id=e.goal_id WHERE p.state='paused' AND e.kind IN ('goal.pause','project.pause') AND p.id=? ORDER BY e.seq DESC LIMIT 1",[field(j,"goal_id")])?.first(){
                     result["goal_control"]=json!({"status":"人工暂停","reason":pause["reason"],"instruction":"安全收束在途工作，保存已确认进度，不开始新工作。"});
                 }
-                Ok(result)
-            });
+                Ok(())
+            };
+            let answer = ensemble::prepare_call(&self.store, job, call_id, name, &args)
+                .and_then(|call| call.write(before, after));
             if parent.is_some() && answer.is_err() {
                 self.store.write(|db| audit(db, false))?;
             }

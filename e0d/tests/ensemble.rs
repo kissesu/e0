@@ -60,8 +60,7 @@ impl Lab {
         })
     }
     fn invoke(&self, job: &str, id: &str, tool: &str, args: Value) -> Result<Value> {
-        self.store
-            .write(|db| ensemble::call(db, &self.store.root, job, id, tool, &args))
+        ensemble::prepare_call(&self.store, job, id, tool, &args)?.run()
     }
     fn config(&self, member: &str) -> Result<Value> {
         self.store
@@ -659,6 +658,90 @@ fn goal_creation_tasks_proposals_and_reminders_are_real_records() -> Result<()> 
         1
     );
     assert!(!lab.finish(&co, "问题卡不应重复发布")?);
+    Ok(())
+}
+
+#[test]
+fn verification_rechecks_the_tree_between_hash_and_write() -> Result<()> {
+    let lab = Lab::new()?;
+    let root = environment::work(&lab.store.root, "core");
+    let builds = root.join("target/debug");
+    fs::create_dir_all(&builds)?;
+    let file = builds.join("候选");
+    fs::write(&file, "旧版")?;
+    let (task, co) = lab.task("复核构建目录中的候选")?;
+    let args = json!({"text":"检查产物"});
+    let ask = lab.invoke(&co, "ask", "e0_verify_request", args.clone())?;
+    let job = field(&ask, "job_id");
+    lab.start(job)?;
+    lab.store.write(|db| {
+        db.execute("UPDATE jobs SET attempt_id='test' WHERE id=?", [job])?;
+        event(
+            db,
+            "receipt",
+            &task,
+            "ve-1",
+            json!({"attempt_id":"test","stage":"completed",
+            "item":{"type":"commandExecution","exitCode":0}}),
+        )
+    })?;
+    let verdict = json!({"method":"重跑","expected":"旧版","observed":"旧版",
+        "scope":"产物","gaps":"无","verdict":"supported"});
+    let call =
+        ensemble::prepare_call(&lab.store, job, "check", "e0_verification_submit", &verdict)?;
+    // 另一个连接在摘要完成后占用写锁。原地等长覆盖不改变根目录时间或任务修订。
+    let result = thread::scope(|scope| -> Result<_> {
+        let pending = lab.store.write(|db| {
+            let submit = scope.spawn(move || call.run());
+            db.execute("UPDATE tasks SET progress='核对中' WHERE id=?", [&task])?;
+            thread::sleep(std::time::Duration::from_millis(50));
+            fs::write(&file, "新版")?;
+            Ok(submit)
+        })?;
+        pending.join().unwrap()
+    })?;
+    assert_eq!(result["stale"], true);
+    assert_eq!(result["verdict"], "unknown");
+    let reported = lab.store.read(|db| {
+        one(
+            db,
+            "SELECT json_extract(data,'$.current_hash') hash FROM events
+             WHERE task_id=? AND kind='verification.submitted'",
+            [&task],
+        )
+    })?;
+    assert_eq!(
+        reported["hash"],
+        lab.store
+            .read(|db| environment::tree_digest(db, &lab.store.root, &task))?
+    );
+    // 已提交的请求按请求号取回，即使工作树已被收走也不再读取。
+    fs::remove_dir_all(&root)?;
+    assert_eq!(lab.invoke(&co, "ask", "e0_verify_request", args)?, ask);
+    Ok(())
+}
+
+#[test]
+fn verification_rejects_changed_task_or_worktree_before_dispatch() -> Result<()> {
+    for change in ["worktree=id", "rev=rev+1"] {
+        let lab = Lab::new()?;
+        let (task, co) = lab.task("邀请验证者")?;
+        let args = json!({"text":"请重跑"});
+        let call = ensemble::prepare_call(&lab.store, &co, "ask", "e0_verify_request", &args)?;
+        lab.store.write(|db| {
+            db.execute(&format!("UPDATE tasks SET {change} WHERE id=?"), [&task])?;
+            Ok(())
+        })?;
+        assert!(call.run().unwrap_err().to_string().contains("依据已变更"));
+        assert_eq!(
+            lab.store.read(|db| one(
+                db,
+                "SELECT count(*) n FROM jobs WHERE task_id=? AND kind='verify'",
+                [&task]
+            ))?["n"],
+            0
+        );
+    }
     Ok(())
 }
 

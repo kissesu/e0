@@ -13,6 +13,7 @@ mod tools;
 
 pub(crate) use claims::refresh_claims;
 pub(crate) use inbox::reply_materials;
+pub(super) use memory::proof_record;
 
 pub(super) fn catalog() -> Vec<catalog::Operation> {
     tools::operations()

@@ -103,9 +103,11 @@ pub struct Store {
     pub dataset: String,
 }
 
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub fn open(root: &Path) -> Result<Connection> {
     let db = Connection::open(root.join("e0.sqlite"))?;
-    db.busy_timeout(Duration::from_secs(10))?;
+    db.busy_timeout(BUSY_TIMEOUT)?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA recursive_triggers=ON;")?;
     Ok(db)
 }

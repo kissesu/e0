@@ -67,16 +67,7 @@ impl Lab {
         self.send(&self.goal, "核查本次数据")
     }
     fn invoke(&self, job: &Value, call: &str, name: &str, args: Value) -> Result<Value> {
-        self.store.write(|db| {
-            ensemble::call(
-                db,
-                &self.store.root,
-                field(job, "job_id"),
-                call,
-                name,
-                &args,
-            )
-        })
+        ensemble::prepare_call(&self.store, field(job, "job_id"), call, name, &args)?.run()
     }
     fn call(&self, job: &Value, name: &str, args: Value) -> Result<Value> {
         self.invoke(job, &id("tool"), name, args)

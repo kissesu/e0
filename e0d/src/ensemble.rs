@@ -1,11 +1,16 @@
-//! 群内及群间协作。调用者持有宿主的短事务，任何成员操作都从本次派发反查身份。
+//! 群内及群间协作。先在事务外读取复核材料，写入时从本次派发反查身份。
 use crate::db::{
-    child, clean, enqueue, event, field, id, now, one, parsed, query, redact, sha as hash,
+    BUSY_TIMEOUT, Store, child, clean, enqueue, event, field, id, now, one, open, parsed, query,
+    redact, sha as hash,
 };
+use crate::environment::{ReviewTree, tree_record};
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 mod ability;
 mod board;
@@ -77,6 +82,8 @@ struct Actor {
     role: String,
     attempt: String,
     rev: i64,
+    // 复核可以引用同群的另一任务。读取失败也交给原来的复核入口处理，修正提交仍能保留候选。
+    tree: Option<(String, Result<String>)>,
 }
 
 impl Actor {
@@ -103,10 +110,19 @@ impl Actor {
                     role: r.get(7)?,
                     attempt: r.get(8)?,
                     rev: r.get(9)?,
+                    tree: None,
                 })
             },
         )
         .context("任务、成员或已生效的依据不再允许本次调用")
+    }
+    fn tree_hash(&self, task: &str) -> Result<&str> {
+        let (_, digest) = self
+            .tree
+            .as_ref()
+            .filter(|(id, _)| id == task)
+            .context("复核依据已变更，请重试")?;
+        digest.as_deref().map_err(|err| anyhow::anyhow!("{err}"))
     }
     fn record(&self, db: &Connection, kind: &str, mut data: Value) -> Result<String> {
         data["attempt_id"] = json!(self.attempt);
@@ -139,21 +155,15 @@ pub(crate) fn understanding_only(tools: &mut Vec<Value>, needs_name: bool) {
     }
 }
 
-pub fn call(
+fn authorize(
     db: &Connection,
-    root: &Path,
     job_id: &str,
     call_id: &str,
     name: &str,
     args: &Value,
-) -> Result<Value> {
+) -> Result<(Actor, &'static catalog::Operation)> {
     ensure!(!call_id.trim().is_empty(), "工具调用缺少请求号");
-    let name = if name == "problem.report" {
-        "e0_problem_report"
-    } else {
-        name
-    };
-    let mut actor = Actor::resolve(db, job_id)?;
+    let actor = Actor::resolve(db, job_id)?;
     ensure!(
         !matches!(actor.kind.as_str(), "health" | "improve_fix"),
         "本回合不接受额外的协作操作"
@@ -168,6 +178,154 @@ pub fn call(
         .find(|op| op.name == name && op.allows(&actor.group, &actor.role, &grant))
         .context("该角色无权执行这项操作")?;
     op.validate(args)?;
+    Ok((actor, op))
+}
+
+pub struct PreparedCall<'a> {
+    store: &'a Store,
+    job: &'a str,
+    id: &'a str,
+    name: &'a str,
+    args: &'a Value,
+    tree: Option<ReviewTree>,
+}
+
+pub fn prepare_call<'a>(
+    store: &'a Store,
+    job: &'a str,
+    id: &'a str,
+    name: &'a str,
+    args: &'a Value,
+) -> Result<PreparedCall<'a>> {
+    let mut call = PreparedCall {
+        store,
+        job,
+        id,
+        name,
+        args,
+        tree: None,
+    };
+    let proof = match name {
+        "e0_verify_request" | "e0_verification_submit" => None,
+        "e0_result_submit" if args.get("repair").is_some() => None,
+        "e0_memory_write" | "e0_board_reply" if args.get("verification").is_some() => {
+            Some(field(args, "verification"))
+        }
+        _ => return Ok(call),
+    };
+    let record = store.read(|db| {
+        let (actor, _) = authorize(db, job, id, name, args)?;
+        // 重放已受理的请求不依赖仍有工作树，指纹和回执在写事务里照常核对。
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM member_calls WHERE job_id=? AND call_id=?)",
+            params![job, id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        let task = if let Some(key) = proof {
+            let row = board::proof_record(db, &actor, key)?;
+            let data = parsed(field(&row, "data"));
+            if !field(&data["candidate"], "id").is_empty() {
+                return Ok(None);
+            }
+            field(&row, "task_id").to_owned()
+        } else {
+            actor.task
+        };
+        Ok(Some(tree_record(db, &task)?))
+    })?;
+    call.tree = record.map(|row| ReviewTree::read(&store.root, row));
+    Ok(call)
+}
+
+impl PreparedCall<'_> {
+    pub fn run(self) -> Result<Value> {
+        self.write(|_| Ok(()), |_, _| Ok(()))
+    }
+
+    pub(crate) fn write(
+        self,
+        before: impl FnOnce(&Connection) -> Result<()>,
+        after: impl FnOnce(&Connection, &mut Value) -> Result<()>,
+    ) -> Result<Value> {
+        let Self {
+            store,
+            job,
+            id,
+            name,
+            args,
+            tree,
+        } = self;
+        let run = |db: &Connection, digest| {
+            before(db)?;
+            let mut value = call_with_tree(db, &store.root, job, id, name, args, digest)?;
+            after(db, &mut value)?;
+            Ok(value)
+        };
+        let Some(mut tree) = tree else {
+            return store.write(|db| run(db, None));
+        };
+        let task = field(&tree.record, "id").to_owned();
+        let mut db = open(&store.root)?;
+        let mut remaining = BUSY_TIMEOUT;
+        loop {
+            tree.refresh(&store.root)?;
+            // 核对文件后不能带着旧摘要排队等写锁。遇到争用先等锁空出，再到事务外重新核对。
+            db.busy_timeout(Duration::ZERO)?;
+            match db.transaction_with_behavior(TransactionBehavior::Immediate) {
+                Ok(tx) => {
+                    tx.busy_timeout(BUSY_TIMEOUT)?;
+                    ensure!(
+                        tree_record(&tx, &task)? == tree.record,
+                        "复核依据已变更，请重试"
+                    );
+                    let value = run(&tx, Some((task, tree.hash)))?;
+                    tx.commit()?;
+                    return Ok(value);
+                }
+                Err(err)
+                    if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                        && !remaining.is_zero() => {}
+                Err(err) => return Err(err.into()),
+            }
+            db.busy_timeout(remaining)?;
+            let start = Instant::now();
+            db.transaction_with_behavior(TransactionBehavior::Immediate)?
+                .rollback()?;
+            remaining = remaining.saturating_sub(start.elapsed());
+        }
+    }
+}
+
+// 已持有事务的内部调用仅能使用不需要读工作树的操作。
+pub fn call(
+    db: &Connection,
+    root: &Path,
+    job_id: &str,
+    call_id: &str,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
+    call_with_tree(db, root, job_id, call_id, name, args, None)
+}
+
+fn call_with_tree(
+    db: &Connection,
+    root: &Path,
+    job_id: &str,
+    call_id: &str,
+    name: &str,
+    args: &Value,
+    tree: Option<(String, Result<String>)>,
+) -> Result<Value> {
+    let name = if name == "problem.report" {
+        "e0_problem_report"
+    } else {
+        name
+    };
+    let (mut actor, op) = authorize(db, job_id, call_id, name, args)?;
+    actor.tree = tree;
     let fingerprint = hash(serde_json::to_vec(&(name, args))?);
     if let Some((saved, result)) = db
         .query_row(

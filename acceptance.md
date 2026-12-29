@@ -739,3 +739,12 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 (cd e0d && cargo test --locked --offline --lib observation_wakes_only_after_the_whole_task_fails)
 (cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-name-pattern=任务故事线 tests/monitor-renderer.test.ts)
 ```
+
+## 12 月 29 日　复核摘要移出写事务（T2）
+
+- 复核请求、修正后的重验、提交复核与引用复核的群记忆和回复都在写事务外读取工作树。仍只排除 `.git`。在隔离后台复核 2 GB 工作树时，另一个连接在请求和提交阶段均在一秒内写入。
+- 写锁等待期间改写嵌套文件后，复核记为过期、结论未知。换修订或切换工作树会拒绝派发，相同内容不误判为过期。
+
+```sh
+(cd e0d && cargo test --locked --offline --test ensemble --test repair --test board --test capabilities --test environment)
+```

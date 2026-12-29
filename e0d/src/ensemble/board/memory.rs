@@ -1,5 +1,4 @@
 use super::*;
-use crate::environment;
 
 // 成果索引允许更新状态，认定原件时只信创建回执中的编号、摘要和实际提交修订。
 pub(super) fn current_artifact(
@@ -33,8 +32,8 @@ fn artifact(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result<Value>
 }
 
 // 只共享复核可追溯的结论和证据位置。其他群不能借目标记忆读取原生会话或草稿。
-fn proof(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result<Value> {
-    let row=one(db,"SELECT e.data,e.task_id,e.member_id,e.at FROM events e
+pub(in crate::ensemble) fn proof_record(db: &Connection, a: &Actor, key: &str) -> Result<Value> {
+    one(db,"SELECT e.data,e.task_id,e.member_id,e.at FROM events e
         JOIN tasks t ON t.id=e.task_id JOIN goals p ON p.id=t.goal_id
         JOIN members m ON m.id=e.member_id AND m.group_id=e.group_id
         WHERE e.id=? AND e.kind='verification.submitted' AND m.role='ve' AND e.group_id=? AND e.goal_id=?
@@ -43,15 +42,16 @@ fn proof(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result<Value> {
           AND json_extract(e.data,'$.verdict') IN ('supported','contradicted')
           AND NOT EXISTS(SELECT 1 FROM events c WHERE c.task_id=t.id AND c.seq>e.seq AND c.kind IN ('result.correction','repair.submitted')
               AND coalesce(json_extract(c.data,'$.artifact'),'')=coalesce(json_extract(e.data,'$.artifact'),''))",
-        params![key,a.group,a.goal]).context("缺少本群同一版本的有效独立复核")?;
+        params![key,a.group,a.goal]).context("缺少本群同一版本的有效独立复核")
+}
+
+fn proof(db: &Connection, root: &Path, a: &Actor, key: &str) -> Result<Value> {
+    let row = proof_record(db, a, key)?;
     let data = parsed(field(&row, "data"));
     let task = field(&row, "task_id");
     let candidate = field(&data["candidate"], "id");
     if candidate.is_empty() {
-        ensure!(
-            data["tree_hash"] == environment::tree_digest(db, root, task)?,
-            "复核后候选已更改"
-        );
+        ensure!(data["tree_hash"] == a.tree_hash(task)?, "复核后候选已更改");
     } else {
         let item = artifact(db, root, a, candidate)?;
         ensure!(

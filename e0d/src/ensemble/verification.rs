@@ -124,7 +124,7 @@ pub(super) fn lock(db: &Connection, root: &Path, a: &Actor, artifact: &str) -> R
         [&a.task],
     )?;
     let mut basis = json!({"rev":a.rev,"goal_rev":task["goal_rev"],"source":task["source"],
-        "artifact":artifact,"tree_hash":environment::tree_digest(db,root,&a.task)?});
+        "artifact":artifact,"tree_hash":a.tree_hash(&a.task)?});
     if !artifact.is_empty() {
         let candidate = one(
             db,
@@ -224,7 +224,7 @@ pub(super) fn submit(
         field(&result["candidate"], "id") == artifact,
         "复核对象与请求不一致"
     );
-    let current = environment::tree_digest(db, root, &a.task)?;
+    let current = a.tree_hash(&a.task)?;
     let changed=db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE task_id=?1 AND seq>?2 AND
             ((kind='result.correction' AND json_extract(data,'$.category')='team_error' AND json_extract(data,'$.artifact')=?3)
              OR (kind='repair.submitted' AND json_extract(data,'$.artifact')=?3)))",params![a.task,seq,artifact],|r|r.get::<_,bool>(0))?;

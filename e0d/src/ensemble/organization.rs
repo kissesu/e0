@@ -367,6 +367,7 @@ pub(crate) fn improvement_group(
         task: task.into(),
         rev: row["rev"].as_i64().context("任务修订不存在")?,
         snapshot: field(&row, "snapshot").into(),
+        tree: None,
     };
     let (title, mission, work, exit, worker) = if check {
         (
