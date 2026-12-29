@@ -1260,7 +1260,11 @@ impl Runtime {
                 return Ok(())
             }
             let (state,status):(String,String)=db.query_row("SELECT a.state,m.status FROM attempts a JOIN members m ON m.id=a.member_id WHERE a.id=?",[attempt],|r|Ok((r.get(0)?,r.get(1)?)))?;
-            let code:String=db.query_row("SELECT json_extract(data,'$.code') FROM events WHERE attempt_id=? AND kind='failed' ORDER BY seq DESC LIMIT 1",[attempt],|r|r.get(0)).optional()?.unwrap_or_default();
+            let failure_code = |id: &str| -> Result<String> {
+                Ok(db.query_row("SELECT json_extract(data,'$.code') FROM events WHERE attempt_id=? AND kind='failed' ORDER BY seq DESC LIMIT 1",
+                    [id], |r|r.get(0)).optional()?.unwrap_or_default())
+            };
+            let code = failure_code(attempt)?;
             if code=="interrupted" || code.is_empty() && state=="prepared" {
                 if status=="disabled" {
                     return queue::fail_job(db,job,"member_disabled","成员已停用")
@@ -1284,9 +1288,18 @@ impl Runtime {
             if matches!(code.as_str(),"turn_unknown"|"dispatch_unknown")||code.is_empty()&&matches!(state.as_str(),"accepted"|"sent"){
                 return queue::unknown(db,job,&format!("回合失联，结果未知。{reason}"))
             }
-            if matches!(code.as_str(),"quota"|"usageLimitExceeded"|"not_logged_in"|"account_changed"|"rateLimitExceeded"|"model_unavailable"|"resume_failed"|"server_overloaded") {
+            let other = j["provider"] == "codex" && code == "other";
+            if other || matches!(code.as_str(),"quota"|"usageLimitExceeded"|"not_logged_in"|"account_changed"|"rateLimitExceeded"|"model_unavailable"|"resume_failed"|"server_overloaded") {
                 if queue::retry::steps(db,task,job)?.is_none() {
                     return queue::unknown(db,job,&format!("工具已经发出，结果未知。{reason}"))
+                }
+                if other {
+                    // prior 只指向这份工作的上一次尝试。未决工具优先于连续失败判定。
+                    let prior = field(j,"prior");
+                    if !prior.is_empty() && failure_code(prior)? == code {
+                        return queue::fail_job(db,job,&code,&format!("Codex 回合出错，已自动续跑一次仍失败。{reason}"))
+                    }
+                    return queue::requeue(db,job,attempt,task,"Codex 回合出错，正在自动续跑",None)
                 }
                 let retry_at=queue::retry::resume_at(db,attempt,&code)?;
                 event(db,"task.waiting",task,member,json!({"attempt_id":attempt,"reason":reason,"retry_at":retry_at,"code":code}))?;

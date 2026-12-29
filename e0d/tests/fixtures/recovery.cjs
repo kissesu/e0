@@ -72,7 +72,15 @@ module.exports = {
       mark()
     }
     const exhausted = () => complete(null, 'failed', {codexErrorInfo:'usageLimitExceeded', message:'订阅额度已用尽'})
-    if (text === '执行后限额' || text === '等待工具时限额' || text === '后台命令未结束时限额' || text === '命令结果缺失时限额') {
+    const pendingOnRetry = prompt.includes('续跑时工具发出后出错')
+    if (text === '首次回合出错' || text === '连续回合出错' || text === '工具发出后出错' || pendingOnRetry) {
+      if (text === '首次回合出错' || text === '续跑时工具发出后出错') mark()
+      else if (text === '工具发出后出错' || pendingOnRetry) {
+        item('mcpToolCall', {id:'写入',server:'测试',tool:'追加',status:'inProgress'}, 'started')
+        fs.appendFileSync(path.join(p.cwd, '次数.txt'), '执行\n')
+      }
+      complete(null, 'failed', {codexErrorInfo:'other', message:'failed to load workspace requirements: invalid input parameter'})
+    } else if (text === '执行后限额' || text === '等待工具时限额' || text === '后台命令未结束时限额' || text === '命令结果缺失时限额') {
       // 仅在临时共享工作环境内写入。按命令执行次数计数，不用模型的自述判断是否重放。
       const data = {id:'实际追加',command:'追加一行',cwd:p.cwd}
       item('commandExecution', {...data,status:'inProgress'}, 'started')

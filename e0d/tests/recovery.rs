@@ -1552,6 +1552,73 @@ fn queued_watch_does_not_send_a_replaced_snapshot() -> Result<()> {
 }
 
 #[test]
+fn codex_other_retries_once_on_the_same_thread_unless_a_tool_is_pending() -> Result<()> {
+    let original = "failed to load workspace requirements: invalid input parameter";
+    for (text, state, turns) in [
+        ("首次回合出错", "done", 2),
+        ("连续回合出错", "failed", 2),
+        ("工具发出后出错", "unknown", 1),
+        ("续跑时工具发出后出错", "unknown", 2),
+    ] {
+        let mut s = Service::start()?;
+        let task = s.send("", text)?;
+        let result = s.wait(&task, state)?;
+        let calls = s.calls("turn/start")?;
+        assert_eq!(calls.len(), turns);
+        assert_eq!(s.calls("thread/start")?.len(), 1);
+        assert_eq!(s.calls("thread/resume")?.len(), turns - 1);
+        assert!(calls.iter().all(|c| c["threadId"] == calls[0]["threadId"]));
+        let db = s.db()?;
+        let errors = query(
+            &db,
+            "SELECT json_extract(data,'$.message') message FROM events WHERE task_id=?
+             AND kind='failed' AND json_extract(data,'$.code')='other'",
+            [&task],
+        )?;
+        assert_eq!(errors.len(), turns - usize::from(state == "done"));
+        assert!(errors.iter().all(|e| e["message"] == original));
+        let failures = query(
+            &db,
+            "SELECT text FROM messages WHERE task_id=? AND kind='failure'",
+            [&task],
+        )?;
+        assert_eq!(failures.len(), usize::from(state != "done"));
+        match state {
+            "done" => {
+                assert!(field(&calls[1]["input"][0], "text").contains("从已确认的进度接续"));
+                assert_eq!(
+                    one(
+                        &db,
+                        "SELECT text FROM messages WHERE task_id=? AND kind='answer'",
+                        [&task]
+                    )?["text"],
+                    "已完成核对"
+                );
+            }
+            "failed" => {
+                assert_eq!(
+                    failures[0]["text"],
+                    format!("Codex 回合出错，已自动续跑一次仍失败。{original}")
+                );
+                assert_eq!(
+                    one(&db, "SELECT state FROM jobs WHERE task_id=?", [&task])?["state"],
+                    "failed"
+                );
+            }
+            _ => {
+                assert!(field(&result, "progress").contains("结果未知"));
+                assert_eq!(
+                    fs::read_to_string(s.root.join("work/core/次数.txt"))?,
+                    "执行\n"
+                );
+            }
+        }
+        s.stop()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn quota_with_unconfirmed_action_is_not_replayed_after_restart() -> Result<()> {
     for text in [
         "等待工具时限额",

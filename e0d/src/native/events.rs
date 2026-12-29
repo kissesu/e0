@@ -442,10 +442,12 @@ impl<'a> Stream<'a> {
                         if status == "interrupted" {
                             bail!("原生回合已中断")
                         }
-                        bail!(
-                            "Codex {info} · {}",
-                            redact(error["message"].as_str().unwrap_or("回合失败"))
-                        )
+                        let message = redact(error["message"].as_str().unwrap_or("回合失败"));
+                        if info == "other" {
+                            // 宿主根据同一工作的尝试记录说明是否已续跑，失败事件保留原文。
+                            bail!("{message}")
+                        }
+                        bail!("Codex 回合出错（{info}）。{message}")
                     }
                     ensure!(interrupted.is_none(), "回合结束时工作已停止，结果待核对");
                     if frame.compacted {
