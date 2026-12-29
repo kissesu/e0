@@ -5,7 +5,7 @@ import { Icon } from './icons'
 import { color, Grow, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
 import { Details } from './cards'
 import {AppearanceCard} from './appearance'
-import { LoginItem } from './phone'
+import { LoginItem, MacNotifications } from './phone'
 import { PendingChanges } from './approvals'
 import { ClientTile, clientApp, clientName } from './marks'
 import { Changes } from './activity'
@@ -135,6 +135,7 @@ export function Personal() {
     <Section title="设置">
       <Row label="手机访问" icon="globe" sub="配对 iPhone、管理设备与休眠" onClick={()=>open('phone')}/>
       <LoginItem/>
+      <MacNotifications/>
     </Section>
     <AppearanceCard/>
     <Section id="s-accounts" title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
@@ -149,7 +150,7 @@ export function Personal() {
       {lost&&<p className="hint">这台 Mac 上的确认密钥已不可用，可以用恢复码登记一把新的。恢复码也找不到时，需要确认的改动会一直等待，其他工作照常进行；核心群配置仍可用本机编辑器修改。</p>}
       <div className="acts">{enrolled?<Fragment>
         {!lost&&<Confirm className="ghost" question="更换签名密钥？" accept="用旧密钥签名换钥"
-          detail="用当前密钥确认后换成一把新密钥，恢复码不变。还没确认的改动需要用新密钥重新确认。"
+          detail="在系统验证框中确认后换成新密钥，恢复码不变，尚未确认的改动需要重新确认。取消则保留当前密钥。"
           action={async()=>{
             const result=await window.e0.confirm({action:'rotate'})
             if(result.rejected)throw new Error('本机验证没有通过，密钥没有更换。')

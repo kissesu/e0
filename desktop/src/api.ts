@@ -279,10 +279,13 @@ export interface Version {
 }
 
 // 状态由宿主按 D1 提供中文名称。消息按顺序升序，before 排除自身。
-export type LoginStatus='development'|'enabled'|'requires-approval'|'not-registered'|'not-found'
+export type LoginStatus='development'|'enabled'|'requires-approval'|'disabled'|'failed'
+export type LoginAction='status'|'enable'|'disable'|'settings'
+export type NotificationAccess='default'|'granted'|'denied'|'failed'
 export type PhoneOperation='status'|'begin'|'cancel'|'disable'|'revoke'
 export interface PhoneStatus {
-  enabled:boolean;listening:boolean;published:boolean;awake:boolean;host:string;origin?:string;error:string
+  enabled:boolean;listening:boolean;awake:boolean;host:string;origin?:string;error:string
+  setup?:'connecting'|'login'|'funnel'|'approval'
   pending?:{id:string;code?:string;name?:string;expires:number;enable_only:boolean;qr?:string}
   devices:{id:string;name:string;host:string;created_at:number}[]
 }
@@ -432,10 +435,11 @@ export interface WorkspaceAPI extends AppearanceReader {
   send(params: Send): Promise<{ message_id: string; task_id: string; goal_id?: string }>
   control(params: Control): Promise<unknown>
   approval(id:string): Promise<Approval>
-  loginItem(enabled?:boolean):Promise<LoginStatus>
+  loginItem(action:LoginAction):Promise<LoginStatus>
+  notifications(action:'request'|'settings'|'status'):Promise<void>
   conversation(goal?:string):Promise<void>
   phone(action:PhoneOperation,id?:string):Promise<PhoneStatus>
-  checkPhone():Promise<{host:string;origin:string}>
+  openPhoneStep(step:'login'|'funnel'):Promise<void>
   confirm(p:{action:'phone';id:string;code:string;name:string}|{action:'enroll'|'rotate'|'recover'|'approve';id?:string;digest?:string;recovery_code?:string}):Promise<KeyResult>
   reject(id:string): Promise<unknown>
   propose(p:{kind:string;rev:number;reason:string;value:unknown}):Promise<unknown>
@@ -457,6 +461,9 @@ declare global {
 
 export interface DesktopStatus {
   directory: string; build: string; status:'active'|'stopped'|'starting'|'stopping'|'upgrading'|'disconnected'
+  loginItem?: LoginStatus
+  notifications?: NotificationAccess
+  noticesBlocked?: boolean
   exchange?: number; keyAvailable?: boolean; verification?: string; step?:number
   previousBuild?:string; candidateBuild?:string; reverting?:boolean; phase?:string
 }

@@ -261,6 +261,12 @@ body.work #brand .wn{flex:none;white-space:nowrap}
 }
 
 /* 手机登记只在本机设置里显示一次性二维码与核对码。 */
+.login-help{position:fixed;top:65px;right:22px;z-index:6;display:flex;align-items:flex-start;gap:12px;width:min(378px,calc(100% - 40px));padding:16px 13px 16px 17px;border-radius:18px;box-shadow:0 1px 5px #173e720f,0 12px 42px #173e7229;background:white;color:var(--ink);font-size:14px;line-height:1.45}
+.login-help p{margin:5px 0 11px;font-size:13px;line-height:1.55;color:var(--ink2)}
+.login-close{display:grid;place-items:center;width:26px;height:26px;flex-shrink:0;color:var(--mute);border-radius:50%;background:#edf2f8}
+.login-actions,.login-help .acts{display:flex;align-items:center;gap:14px}
+.login-actions{padding:4px 0 10px 45px}
+.login-help .btn,.login-actions .btn{height:31px;padding:0 12px;border-radius:10px;font-size:13px}
 .phone-access{font-size:14px;line-height:1.65;color:var(--ink2);overflow-wrap:anywhere}
 .phone-access .phone-state{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--mute);margin:12px 0}
 .phone-state b{color:var(--ink);font-size:15px}

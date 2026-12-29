@@ -6,8 +6,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { realpath, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Event, Notice, Navigate } from './api'
-import { awayFromMac, loginItem, showingConversation } from './background'
+import type { Event, LoginAction, LoginStatus, Notice, Navigate, NotificationAccess } from './api'
+import { awayFromMac, deliverNotices, loginItem, notificationAccess } from './background'
 import { presence } from './presence'
 import { inspect, keepCode, transfer } from './local'
 import type { DesktopStatus } from './api'
@@ -30,6 +30,23 @@ app.setName('e0')
 nativeTheme.themeSource='light'
 let quitting=false
 let background:DesktopStatus['status']='starting'
+let loginState:LoginStatus='development'
+async function updateLogin(action:LoginAction|'startup'){
+  if(!app.isPackaged||process.env.CFFIXED_USER_HOME)return 'development'
+  let next:LoginStatus
+  try{next=await loginItem(profile,action)}
+  catch(e){
+    console.error('登录启动项操作失败',e)
+    if(action==='settings')throw Error('无法打开系统设置。请进入「通用 → 登录项与扩展」。')
+    if(action==='disable')throw Error('未能撤销登录启动项，请重新检查。')
+    next='failed'
+  }
+  if(action!=='settings'&&loginState!==next){
+    loginState=next
+    broadcast({seq:0,kind:'desktop.login',data:{status:next}})
+  }
+  return loginState
+}
 function updateBackground(status:DesktopStatus['status']) {
   if(background===status)return
   background=status
@@ -40,6 +57,21 @@ let appearance:PersonalAppearance
 const starting=new WeakMap<BrowserWindow,{show:()=>void;ready:Promise<void>}>()
 const windows=new Set<BrowserWindow>()
 const notifications=new Set<Notification>()
+let access:NotificationAccess|undefined
+let noticesBlocked=false
+async function checkNotifications(request=false) {
+  if(process.env.CFFIXED_USER_HOME)return false
+  const next=await notificationAccess(request).catch(e=>{
+    console.error('无法查询通知权限',e)
+    return 'failed' as const
+  })
+  if(next==='development')return false
+  if(next!==access){
+    access=next
+    broadcast({seq:0,kind:'desktop.notifications',data:{}})
+  }
+  return next==='granted'
+}
 
 // 暂存归属只由主进程生成。窗口关闭时等待本窗口已发出的上传和收件事务。
 const uploads=new WeakMap<BrowserWindow,{id:string;pending:Set<Promise<unknown>>}>()
@@ -138,21 +170,23 @@ function away(){
   return awayFromMac(powerMonitor.getSystemIdleState(180),windows.size)
 }
 async function deliver() {
-  if (testing) return
   const pending=await service.request<Notice[]>('notices.pending',{away:away()})
-  for(const n of pending) {
-    const visible=showingConversation(n.goal_id,[...windows].map(w=>({
-      focused:!w.isDestroyed()&&w.isFocused()&&w.isVisible(),conversation:conversations.get(w)})))
-    if(!visible&&!Notification.isSupported())continue
-    const result=await service.request<{claimed:boolean}>('notice.receipt',{message_id:n.message_id,receipt:visible?'visible':'notified'})
-    if(result.claimed&&!visible) {
+  const blocked=await deliverNotices(pending,[...windows].map(w=>({
+    focused:!w.isDestroyed()&&w.isFocused()&&w.isVisible(),conversation:conversations.get(w)})),
+    ()=>checkNotifications(),
+    async(n,visible)=>(await service.request<{claimed:boolean}>('notice.receipt',{
+      message_id:n.message_id,receipt:visible?'visible':'notified'})).claimed,
+    n=>{
       const title={answer:'答复',reminder:'到期提醒',decision:'待决定',failure:'确认失败'}[n.kind]
       const notice=new Notification({title:'e0 · '+title,body:n.text.slice(0,130),silent:false})
       notifications.add(notice)
       notice.once('click',()=>locate({message_id:n.message_id,goal_id:n.goal_id}))
       notice.once('close',()=>notifications.delete(notice))
       notice.show()
-    }
+    })
+  if(blocked!==noticesBlocked){
+    noticesBlocked=blocked
+    broadcast({seq:0,kind:'desktop.notifications',data:{}})
   }
 }
 
@@ -245,7 +279,7 @@ function bind(connected:Promise<void>) {
   operation('identify',(_w,p)=>monitor.identify(p))
   operation('openMonitor',(w,p)=>monitor.open(w,p))
   operation('drawerFrame',(w,p)=>monitor.position(w,p))
-  operation('system',()=>inspect(service,background))
+  operation('system',async()=>({...await inspect(service,background),loginItem:loginState,notifications:access,noticesBlocked}))
   operation('keepCode',(w,p)=>keepCode(w,service,p.action,p.code))
   operation('background',async(_w,p)=>{
     if(p.action==='stop' && background==='active'){
@@ -298,16 +332,37 @@ function bind(connected:Promise<void>) {
     if(typeof p.goal==='string')conversations.set(w,p.goal)
     else conversations.delete(w)
   })
-  operation('loginItem',(_w,p)=>loginItem(app,profile,typeof p.enabled==='boolean'?p.enabled:undefined))
+  operation('loginItem',(_w,{action})=>{
+    if(action!=='status'&&action!=='enable'&&action!=='disable'&&action!=='settings')
+      throw Error('不支持的登录启动操作')
+    return updateLogin(action)
+  })
+  operation('notifications',async(w,{action})=>{
+    if(!w.isVisible()||!w.isFocused())throw Error('请在当前窗口设置通知。')
+    if(action==='settings')return shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=local.e0')
+    if(action!=='status'&&action!=='request')throw Error('不支持的通知操作')
+    if(await checkNotifications(action==='request'&&access==='default'))await deliver()
+  })
   operation('phone',(_w,p)=>{
-    if(typeof p.action!=='string'||!['status','check','begin','cancel','disable','revoke'].includes(p.action))
+    if(typeof p.action!=='string'||!['status','begin','cancel','disable','revoke'].includes(p.action))
       throw Error('不支持的手机访问操作。')
     return service.request('phone.'+p.action,{id:p.id})
+  })
+  operation('phoneSetup',async(_w,{step})=>{
+    if(step!=='login'&&step!=='funnel')throw Error('无效的手机访问步骤')
+    // 只从受信的本机宿主读取本次官方地址，渲染层不能指定网址。
+    const link=await service.request<{url:string}>('phone.link',{step})
+    const url=new URL(link.url)
+    if(url.protocol!=='https:'||url.username||url.password||url.port||
+      !(url.hostname==='tailscale.com'||url.hostname.endsWith('.tailscale.com')))
+      throw Error('Tailscale 返回的授权地址无效')
+    await shell.openExternal(url.href)
   })
   relay('approval','approval.detail',['id'])
   relay('reject','approval.reject',['id'])
   relay('propose','approval.propose',['kind','reason'])
   operation('confirm',async (w,p)=>{
+    if(!testing&&(!w.isVisible()||!w.isFocused()))throw new Error('请在当前窗口确认。')
     if(confirming||quitting)throw new Error('另一窗口正在进行本机确认，或应用正在退出。')
     const controller=new AbortController()
     confirming={owner:w,controller}
@@ -380,17 +435,21 @@ async function run() {
   workspace(undefined,process.argv.includes('--background'))
   await connected
   const status=await service.request<Status>('status')
-  try{loginItem(app,profile)}
-  catch(e){dialog.showErrorBox('登录启动项未登记',String(e))}
-  if(!testing){
-    const pulse=()=>{
-      if(background==='active'&&!quitting)void service.request('notices.pending',{away:away(),pulse:true})
-        .catch(e=>console.error('无法同步桌面活动状态',e))
-    }
-    setInterval(pulse,3000).unref()
-    powerMonitor.on('lock-screen',pulse).on('unlock-screen',pulse).on('resume',pulse)
-    app.on('window-all-closed',pulse)
+  void updateLogin('startup')
+  await checkNotifications()
+  app.on('browser-window-focus',()=>{
+    if(loginState==='requires-approval')void updateLogin('status')
+    void checkNotifications().then(allowed=>{
+      if(allowed&&noticesBlocked&&background==='active')return deliver()
+    }).catch(e=>console.error('无法发送提醒',e))
+  })
+  const pulse=()=>{
+    if(background==='active'&&!quitting)void service.request('notices.pending',{away:away(),pulse:true})
+      .catch(e=>console.error('无法同步桌面活动状态',e))
   }
+  setInterval(pulse,3000).unref()
+  powerMonitor.on('lock-screen',pulse).on('unlock-screen',pulse).on('resume',pulse)
+  app.on('window-all-closed',pulse)
   await deliver()
   void subscribe(status,monitor)
   app.on('activate',()=>locate())
@@ -412,7 +471,6 @@ app.on('window-all-closed',()=>{
 })
 if(!app.requestSingleInstanceLock())app.quit()
 else run().catch(e=>{
-  if (testing) console.error('无法打开 e0',e instanceof Error?e.message:String(e))
-  else dialog.showErrorBox('无法打开 e0',e instanceof Error?e.message:String(e))
+  console.error('无法打开 e0',e instanceof Error?e.message:String(e))
   app.exit(1)
 })

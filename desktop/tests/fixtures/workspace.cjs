@@ -33,6 +33,11 @@ module.exports = {
       },'**已记录理解**。我会先核对材料。')
     }
     switch (input) {
+      case '说明系统弹窗':
+        if (!p.input[0].text.includes('共同规范 · 系统授权')) throw Error('缺少共同规范')
+        return call('e0_human_request',{
+          kind:'system',title:'核对资料目录',text:'系统会询问文件夹权限。只读核对清单，点允许继续，取消则跳过。',
+        },'已送达授权说明')
       case '整理一批长期材料':
         return call('e0_goal_create', {
           name: '材料核对', goal: '比对原文',

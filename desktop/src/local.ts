@@ -1,4 +1,4 @@
-import { app, clipboard, dialog, type BrowserWindow } from 'electron'
+import { app, dialog, type BrowserWindow } from 'electron'
 import { basename, dirname, join } from 'node:path'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
 import type { Service } from './client'
@@ -34,10 +34,7 @@ export async function inspect(service:Service,status:DesktopStatus['status']):Pr
 export async function keepCode(w:BrowserWindow,service:Service,action:unknown,code:unknown) {
   if(typeof code!=='string'||!/^[A-F0-9]{8}(-[A-F0-9]{8}){5}$/.test(code))throw new Error('恢复码格式无效')
   if(action==='copy'){
-    await clipboard.writeText(code)
-    setTimeout(()=>{
-      void clipboard.readText().then(current=>current===code?clipboard.clear():undefined).catch(()=>undefined)
-    },60_000).unref()
+    require(join(__dirname,'permissions.node')).copyCode(code)
     return true
   }
   if(action!=='save')throw new Error('请选择恢复码的保存方式')

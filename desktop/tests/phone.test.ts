@@ -1,4 +1,4 @@
-// 浏览器访问真实临时宿主。只替换 Tailscale、设备认证器、Mac 签名程序和模型。
+// 浏览器访问真实临时宿主。只替换同包组件、设备认证器、Mac 签名程序和模型。
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -13,9 +13,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type Page } from 'playwright-core'
 import { begin, button, desktop } from './desktop'
 import { checkKeys } from './keys'
-import { awayFromMac, loginItem, showingConversation } from '../src/background'
+import { awayFromMac, deliverNotices, loginItem, showingConversation } from '../src/background'
 
-const origin='https://mac.example.ts.net'
+const origin='https://e0.example.ts.net'
 const output=process.env.E0_PHONE_SHOTS
 async function shot(page:Page,name:string){
   if(!output)return
@@ -27,43 +27,100 @@ test('系统启动代理只登记一次，关闭后不自动重新登记，后�
   const {mkdtemp,rm}=await import('node:fs/promises')
   const scratch=await mkdtemp(join(tmpdir(),'login-'))
   t.after(()=>rm(scratch,{recursive:true,force:true}))
-  let status:Electron.LoginItemSettings['status']='not-found'
-  const calls:boolean[]=[]
-  const fake={
-    isPackaged:true,
-    getLoginItemSettings:()=>({status}) as Electron.LoginItemSettings,
-    setLoginItemSettings:(p:Electron.Settings)=>{
-      assert.equal(p.type,'agentService')
-      assert.equal(p.serviceName,'local.e0.guard.plist')
-      calls.push(!!p.openAtLogin)
-      status=p.openAtLogin?'enabled':'not-registered'
-    },
+  let status='disabled'
+  const calls:string[]=[]
+  const fake=async(action:string)=>{
+    calls.push(action)
+    if(action==='enable')status='enabled'
+    if(action==='disable')status='disabled'
+    return status
   }
-  assert.equal(loginItem(fake,scratch),'enabled')
-  assert.equal(loginItem(fake,scratch),'enabled')
+  assert.equal(await loginItem(scratch,'startup',fake),'enabled')
+  assert.equal(await loginItem(scratch,'startup',fake),'enabled')
   status='requires-approval'
-  assert.equal(loginItem(fake,scratch),'requires-approval')
-  assert.throws(()=>loginItem({...fake,setLoginItemSettings:()=>{}},scratch,false),/无法更新登录启动项/)
-  assert.equal(loginItem(fake,scratch,false),'not-registered')
-  assert.equal(loginItem(fake,scratch),'not-registered')
-  status='not-found'
-  assert.equal(loginItem(fake,scratch),'not-found')
-  assert.deepEqual(calls,[true,false])
+  assert.equal(await loginItem(scratch,'startup',fake),'requires-approval')
+  assert.equal(await loginItem(scratch,'settings',fake),'requires-approval')
+  await assert.rejects(loginItem(scratch,'disable',async()=>status),/撤销/)
+  assert.equal(await loginItem(scratch,'disable',fake),'disabled')
+  assert.equal(await loginItem(scratch,'startup',fake),'disabled')
+  assert.deepEqual(calls,['enable','status','status','settings','disable','status'])
   await unlink(join(scratch,'login-agent'))
-  assert.throws(()=>loginItem({...fake,setLoginItemSettings:()=>{}},scratch),/无法更新登录启动项/)
-  status='not-registered'
-  assert.equal(loginItem(fake,scratch),'enabled')
-  assert.deepEqual(calls,[true,false,true])
+  assert.equal(await loginItem(scratch,'startup',async()=>'disabled'),'failed')
+  assert.equal(await loginItem(scratch,'startup',fake),'enabled')
+  assert.equal(calls.at(-1),'enable')
   assert(awayFromMac('locked',1)&&awayFromMac('idle',1)&&awayFromMac('active',0))
   assert(!awayFromMac('active',1))
   assert(showingConversation('g',[{focused:true,conversation:'g'}]))
   assert(!showingConversation('g',[{focused:true},{focused:true,conversation:''},{focused:false,conversation:'g'}]))
 })
 
+test('桌面启动和关窗后不因收到消息申请权限，未获准不签收',async()=>{
+  const pending=[{goal_id:'g',message_id:'m',kind:'reminder' as const,created_at:1,text:'到期提醒'}]
+  const calls:string[]=[]
+  let granted=false
+  const deliver=(windows:{focused:boolean;conversation?:string}[])=>deliverNotices(pending,windows,
+    async()=>{calls.push('查询权限');return granted},
+    async(_,visible)=>{calls.push(visible?'已读':'已通知');return true},()=>calls.push('系统通知'))
+  assert(await deliver([{focused:false}]))
+  assert(await deliver([]))
+  assert(!await deliver([{focused:true,conversation:'g'}]))
+  assert.deepEqual(calls,['查询权限','查询权限','已读'])
+  granted=true
+  assert(!await deliver([]))
+  assert.deepEqual(calls.slice(-3),['查询权限','已通知','系统通知'])
+})
+
+test('冷启动和关窗后收到系统授权说明时只查通知状态，回到窗口点击后才申请',{timeout:43000},async t=>{
+  const {page,restart,service}=await desktop(t)
+  await begin(page)
+  const again=await restart(`
+    const {app,powerMonitor,dialog}=require('electron')
+    global.trace=[]
+    global.permission='default'
+    dialog.showErrorBox=()=>global.trace.push('错误弹窗')
+    powerMonitor.getSystemIdleState=()=>'active'
+    app.on('browser-window-created',(_,w)=>{w.isFocused=()=>true})
+    const bridge=require.resolve('./permissions.node')
+    require.cache[bridge]={loaded:true,exports:{notifications(request,reply){
+      global.trace.push(request?'申请':'查询')
+      if(request)global.permission='denied'
+      reply(global.permission)
+    }}}
+  `)
+  const trace=():Promise<string[]>=>again.app.evaluate(()=>Reflect.get(globalThis,'trace'))
+  await again.page.waitForFunction(async()=>(await window.e0.system()).notifications==='default')
+  const send=()=>service.request('message.send',{goal_id:'',request_id:crypto.randomUUID(),media:[],text:'说明系统弹窗'})
+  if(!await again.page.locator('#talk.open').count())await again.page.locator('#talkTile').click()
+  await send()
+  const body=again.page.locator('#talk .msg .tx')
+  await body.filter({hasText:'文件夹权限'}).waitFor()
+  await body.filter({hasText:'已送达授权说明'}).waitFor()
+  assert((await trace()).every(step=>step==='查询'))
+  await again.page.close()
+  assert.equal(await again.app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),0)
+  const before=(await trace()).length
+  await send()
+  const pending=()=>service.request<{kind:string;text:string}[]>('notices.pending')
+  for(let i=0;i<150;i++){
+    if((await pending()).some(row=>row.kind==='decision')&&(await trace()).length>before)break
+    await delay(80)
+  }
+  assert((await pending()).some(row=>row.kind==='decision'&&row.text.includes('文件夹权限')))
+  const closed=await trace()
+  assert(closed.length>before&&closed.every(step=>step==='查询'))
+  const next=again.app.waitForEvent('window')
+  await again.app.evaluate(({app})=>{app.emit('activate')})
+  const reopened=await next
+  const hint=reopened.getByRole('status',{name:'通知权限提示'})
+  await button(hint,'开启通知').click({timeout:8000})
+  await button(hint,'打开通知设置').waitFor({timeout:8000})
+  assert.deepEqual((await trace()).filter(step=>step!=='查询'),['申请'])
+})
+
 async function browser(t:TestContext,scratch:string,port:number){
   // 本机 TLS 替代 Funnel，保留原 Host 和 Origin。测试证书只给本次临时 Chrome 使用。
   const cert=join(scratch,'certificate.pem'),key=join(scratch,'fixture.pem')
-  execFileSync('/usr/bin/openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=mac.example.ts.net',
+  execFileSync('/usr/bin/openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=e0.example.ts.net',
     '-keyout',key,'-out',cert],{stdio:'ignore'})
   const server=createServer({cert:await readFile(cert),key:await readFile(key)},(req,res)=>{
     const target=request({hostname:'127.0.0.1',port,path:req.url,headers:req.headers,method:req.method},reply=>{
@@ -78,7 +135,7 @@ async function browser(t:TestContext,scratch:string,port:number){
   const address=server.address()
   assert(address&&typeof address==='object')
   const chrome=await chromium.launch({channel:'chrome',headless:true,env:{HOME:scratch,TMPDIR:scratch,PATH:'/usr/bin:/bin'},
-    args:['--no-proxy-server','--disable-background-networking','--host-resolver-rules=MAP mac.example.ts.net:443 127.0.0.1:'+address.port+', MAP * ~NOTFOUND, EXCLUDE localhost']})
+    args:['--no-proxy-server','--disable-background-networking','--host-resolver-rules=MAP e0.example.ts.net:443 127.0.0.1:'+address.port+', MAP * ~NOTFOUND, EXCLUDE localhost']})
   const close=async()=>{try{await chrome.close()}finally{server.closeAllConnections();server.close()}}
   const context=await chrome.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'zh-CN'})
   const p=await context.newPage()
@@ -371,12 +428,14 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
 
 // 宿主的加密和订阅验证在 Rust 里完成。这里跑真实页面和推送脚本，替换浏览器的系统弹窗和推送服务。
 async function reminder(p:Page){
-  await button(p,'这台手机').click()
-  await shot(p,'23-打开提醒-430')
   const script=await p.evaluate(async()=>{
-    Object.defineProperty(window,'Notification',{value:{async requestPermission(){return 'granted'}}})
+    Object.defineProperty(window,'Notification',{value:{permission:'default',async requestPermission(){
+      document.body.dataset.asked=(Number(document.body.dataset.asked||0)+1).toString()
+      return this.permission='denied'
+    }}})
     Object.defineProperty(window,'PushManager',{value:Object})
     Object.defineProperty(navigator,'serviceWorker',{value:{
+      async getRegistration(){return undefined},
       async register(url:string){if(url!=='/sw.js')throw Error(url)},
       ready:Promise.resolve({pushManager:{async subscribe(opts:PushSubscriptionOptions){
         if(!opts.userVisibleOnly||opts.applicationServerKey?.byteLength!==65)throw Error('推送密钥错误')
@@ -385,9 +444,23 @@ async function reminder(p:Page){
     }})
     return (await fetch('/sw.js')).text()
   })
+  await button(p,'这台手机').click()
+  await p.getByText(/系统通知框点/).waitFor()
+  await shot(p,'23-打开提醒-430')
+  assert.equal(await p.locator('body').getAttribute('data-asked'),null)
+  await button(p,'打开提醒').click()
+  await p.getByText(/设置 → 通知 → e0/).waitFor()
+  await shot(p,'27-通知被拒-430')
+  await button(p,'重新检查').click()
+  assert.equal(await p.locator('body').getAttribute('data-asked'),'1')
+  await p.evaluate(()=>{
+    Reflect.set(Notification,'permission','granted')
+    window.dispatchEvent(new Event('focus'))
+  })
   await p.route('**/api/subscribe',r=>r.fulfill({json:{subscribed:true}}),{times:1})
   await button(p,'打开提醒').click()
   await button(p,'已打开提醒').waitFor()
+  assert.equal(await p.locator('body').getAttribute('data-asked'),'1')
   await shot(p,'23-订阅完成-430')
   const listeners:Record<string,(e:object)=>void>={}
   let destination='',page=''
@@ -416,12 +489,19 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   let cleanup=async()=>{}
   t.after(()=>cleanup())
   const {app,page:mac,root,transcript}=await desktop(t,'phone.cjs',async dir=>{
-    const cli=join(dir,'e0d/target/debug/tailscale')
-    await mkdir(dirname(cli),{recursive:true})
-    await copyFile(resolve('../e0d/tests/fixtures/phone-tailscale.sh'),cli)
-    await chmod(cli,0o700)
+    const helper=join(dir,'e0d/target/debug/e0-funnel')
+    await mkdir(dirname(helper),{recursive:true})
+    await copyFile(resolve('../e0d/tests/fixtures/phone-funnel.sh'),helper)
+    await chmod(helper,0o700)
+    await writeFile(join(dirname(helper),'login'),'')
   })
   const scratch=dirname(root)
+  const component=join(scratch,'e0d/target/debug')
+  const metrics=await mac.context().newCDPSession(mac)
+  await metrics.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false})
+  await app.evaluate(({shell})=>{
+    shell.openExternal=async url=>{process.env.E0_TEST_EXTERNAL=url}
+  })
   await begin(mac)
   await checkKeys(mac,root,'enroll')
   await mac.locator('#card .row').filter({hasText:'登录时启动后台'}).scrollIntoViewIfNeeded()
@@ -429,7 +509,23 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await shot(mac,'25-登录启动设置-Mac')
   await mac.locator('#card .row').filter({hasText:'手机访问'}).click()
   const dialog=mac.getByRole('dialog')
+  await button(dialog,'开启并配对').waitFor()
+  await assert.rejects(access(join(component,'started')))
   await button(dialog,'开启并配对').click()
+  for(const [label,file,path,shotName] of [
+    ['登录 Tailscale','authenticated','a','26-登录引导-Mac'],
+    ['允许 Funnel','approved','admin','26-允许发布-Mac'],
+  ]){
+    const action=button(dialog,label)
+    await action.waitFor()
+    assert.equal(await button(dialog,label==='登录 Tailscale'?'允许 Funnel':'登录 Tailscale').count(),0)
+    assert.equal(await dialog.getByRole('img',{name:'手机配对二维码'}).count(),0)
+    await shot(mac,shotName)
+    await action.click()
+    await mac.waitForFunction(()=>!document.querySelector('#sheet .phone-pair button:disabled'))
+    assert.equal(await app.evaluate(()=>process.env.E0_TEST_EXTERNAL),'https://login.tailscale.com/'+path+'/e0-isolated')
+    await writeFile(join(component,file),'')
+  }
   const qr=dialog.locator('img[alt="手机配对二维码"]')
   const url=readCode(await qr.screenshot())
   await shot(mac,'20-配对入口-Mac')
@@ -547,6 +643,8 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await button(p.locator('.cs'),'完成').click()
   await button(dialog,'稍后').click()
   await mac.locator('#fold').click()
+  await metrics.send('Emulation.clearDeviceMetricsOverride')
+  await metrics.detach()
   await liveFlow(t,mac,p,root,transcript)
   await reminder(p)
   for(const [unavailable,message] of [['sleep','Mac 睡着了'],['stopped','e0 没在运行']]){
@@ -568,6 +666,7 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await button(p,'登录').click()
   assert.notEqual((await login).status(),200)
   const off=await mac.evaluate(()=>window.e0.phone('disable'))
-  assert(!off.enabled&&!off.listening&&!off.published&&!off.devices.length)
-  assert(!/8443 off|reset/.test(await readFile(join(scratch,'e0d/target/debug/calls'),'utf8')))
+  assert(!off.enabled&&!off.listening&&!off.setup&&!off.devices.length)
+  assert.equal(await readFile(join(component,'started'),'utf8'),await readFile(join(component,'stopped'),'utf8'))
+  await assert.rejects(fetch(local))
 })

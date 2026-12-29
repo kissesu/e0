@@ -12,7 +12,7 @@ button{color:white;background:#2b64fa;font-weight:600;border:0}button:disabled{o
 </style>
 <main>
 <svg width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 11V7q0-4 4-4h4m10 0h4q4 0 4 4v4m0 10v4q0 4-4 4h-4m-10 0H7q-4 0-4-4v-4M10 11v3m12-3v3m-6-3v6m-5 3q5 5 10 0"/></svg>
-<h1>使用通行密钥登录</h1><p>请在这台设备上验证身份。</p>
+<h1>使用通行密钥登录</h1><p>在系统提示中验证身份，登录这台设备。取消后仍停留在登录页。</p>
 <label hidden>设备名<input maxlength="36" value="iPhone"></label>
 <strong></strong><button>登录</button><small role="alert"></small>
 </main>
@@ -37,7 +37,7 @@ async function post(path,body){
 if(pair){
  history.replaceState(null,'','/')
  $('h1').textContent='配对这台手机'
- $('p').textContent='创建通行密钥后，在 Mac 上核对设备名和六位数字。'
+ $('p').textContent='在系统提示中创建通行密钥，用于登录和确认改动。取消则不配对。创建后请在 Mac 上核对设备名和六位数字。'
  $('label').hidden=false
  btn.textContent='创建通行密钥'
 }

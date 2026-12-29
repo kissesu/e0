@@ -132,14 +132,19 @@ export async function confirmChange(review:Review){
   }})
 }
 
+export function notificationPermission(){
+  return 'serviceWorker'in navigator&&'Notification'in window&&'PushManager'in window
+    ?Notification.permission:'unsupported'
+}
+
 export async function subscribe(){
-  if(!('serviceWorker'in navigator&&'Notification'in window&&'PushManager'in window))
-    throw Error('请在 iOS 16.4 或更新版本中添加到主屏幕，再从主屏幕打开。')
-  const permission=await Notification.requestPermission()
-  if(permission!=='granted')throw Error('请在系统设置里允许 e0 通知。')
+  const current=notificationPermission()
+  const permission=current==='default'?await Notification.requestPermission():current
+  if(permission!=='granted')return false
   const {vapid}=await api<{vapid:string}>('phone')
   await navigator.serviceWorker.register('/sw.js')
   const registration=await navigator.serviceWorker.ready
   const sub=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes(vapid)})
-  return api('subscribe',sub.toJSON())
+  await api('subscribe',sub.toJSON())
+  return true
 }

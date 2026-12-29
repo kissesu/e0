@@ -8,7 +8,7 @@ import { Tile } from '../renderer/kit'
 import { goalColor } from '../renderer/marks'
 import { pending } from '../renderer/common'
 import { Compose, Conversation, Now, type Draft } from './chat'
-import { api, confirmChange, query, subscribe, useSession, type PhoneGoal, type Review, type Snapshot } from './session'
+import { api, confirmChange, notificationPermission, query, subscribe, useSession, type PhoneGoal, type Review, type Snapshot } from './session'
 import '../live/live.css'
 import './phone.css'
 
@@ -93,27 +93,44 @@ function Confirmation({review:r,view,close,run}:{review:Review|Decision;view:Sna
     {!!extra.length&&<details><summary>相关内容</summary><pre>{original(Object.fromEntries(extra))}</pre></details>}
     <details className="sig"><summary>签名绑定本次提议、改动摘要和一次性随机数</summary>{r.id}<br/>{r.digest}</details>
     {resolved?<div className="done-l">{resolved.state==='applied'?confirmed(resolved):resolved.state==='rejected'?'已不采纳':'已作废'}</div>:
-      stale?<p>提议已改变，请重新打开。</p>:<div className="acts">
+      stale?<p>提议已改变，请重新打开。</p>:<>
+      <p className="sig">在系统提示中用通行密钥签署本次改动。取消后提议仍待确认。</p><div className="acts">
       <button className="nob" onClick={()=>run(()=>api('reject',{id:r.id}))}>不采纳</button>
-      <button className="fid" onClick={()=>run(()=>confirmChange(r))}><Icon name="scan" size={19}/>用面容确认</button></div>}
+      <button className="fid" onClick={()=>run(()=>confirmChange(r))}><Icon name="scan" size={19}/>用面容确认</button></div></>}
   </div>
 }
 
 function Device({close,run}:{close:()=>void;run:Run}){
   const [remove,ask]=useState(false),[done,set]=useState(false)
+  const [permission,check]=useState(notificationPermission)
+  const unavailable=permission==='unsupported',denied=permission==='denied'
   useEffect(()=>{
-    if('Notification'in window&&Notification.permission==='granted'&&'serviceWorker'in navigator){
+    const refresh=()=>check(notificationPermission())
+    window.addEventListener('focus',refresh)
+    document.addEventListener('visibilitychange',refresh)
+    return ()=>{
+      window.removeEventListener('focus',refresh)
+      document.removeEventListener('visibilitychange',refresh)
+    }
+  },[])
+  useEffect(()=>{
+    if(permission==='granted'){
       void run(async()=>{
         const registration=await navigator.serviceWorker.getRegistration()
         if(await registration?.pushManager.getSubscription())set((await api<{subscribed:boolean}>('phone')).subscribed)
       })
-    }
-  },[])
+    }else set(false)
+  },[permission])
   return <div className="gs" role="dialog" aria-label="这台手机">
     <div className="grip"/><div className="hh"><b>这台手机</b><button onClick={close}>完成</button></div>
-    <p>在 Safari 中轻点分享，选择「添加到主屏幕」，再从主屏幕打开 e0。离开 Mac 时，提醒会显示发送方和第一句。</p>
-    <button className="op pri" disabled={done} onClick={()=>run(async()=>{await subscribe();set(true)})}>
-      <Icon name="bell" size={16}/>{done?'已打开提醒':'打开提醒'}</button>
+    <p>{unavailable?'提醒需要 iOS 16.4 或更新版本。在 Safari 轻点「分享 → 添加到主屏幕」，再从主屏幕打开 e0。':
+      denied?'通知已关闭。请打开 iPhone「设置 → 通知 → e0」，开启「允许通知」后回到这里。':
+      permission==='default'?'离开 Mac 时，提醒会显示发送方和第一句。在系统通知框点「允许」接收提醒，不允许也能查看对话。':
+      '离开 Mac 时，提醒会显示发送方和第一句。'}</p>
+    <button className="op pri" disabled={done} onClick={()=>unavailable||denied?check(notificationPermission()):run(async()=>{
+      set(await subscribe());check(notificationPermission())
+    })}>
+      <Icon name="bell" size={16}/>{unavailable||denied?'重新检查':done?'已打开提醒':'打开提醒'}</button>
     <hr/>
     {remove&&<p>撤销后，这台手机会立即退出，推送也会停止。重新使用需要在 Mac 上配对。</p>}
     <button className="op revoke" onClick={()=>remove?run(async()=>{await api('revoke');location.replace('/')}):ask(true)}>{remove?'确认撤销':'撤销这台手机'}</button>

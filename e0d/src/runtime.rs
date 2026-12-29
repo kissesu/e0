@@ -1045,7 +1045,7 @@ impl Runtime {
                 Ok(())
             };
             let answer = ensemble::prepare_call(&self.store, job, call_id, name, &args)
-                .and_then(|call| call.write(before, after));
+                .and_then(|call| call.write(before, after, || !self.phone.away_from_mac()));
             if parent.is_some() && answer.is_err() {
                 self.store.write(|db| audit(db, false))?;
             }

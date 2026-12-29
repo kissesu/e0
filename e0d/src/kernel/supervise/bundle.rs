@@ -66,6 +66,21 @@ fn check_git(file: &Path, manifest: &Value) -> Result<()> {
     Ok(())
 }
 
+fn check_funnel(file: &Path, manifest: &Value) -> Result<()> {
+    // 回退时还要能核对未内置 tsnet 的原安装包。
+    if manifest.get("funnel_hash").is_none() && !file.try_exists()? {
+        return Ok(());
+    }
+    let metadata = file.symlink_metadata().context("缺少手机访问组件")?;
+    ensure!(
+        metadata.is_file()
+            && metadata.permissions().mode() & 0o111 != 0
+            && required(manifest, "funnel_hash")? == sha(fs::read(file)?),
+        "手机访问组件或摘要与登记不符"
+    );
+    Ok(())
+}
+
 fn contents(app: &Path) -> Result<Value> {
     let dir = app.join("Contents/Resources");
     ensure!(dir.canonicalize()? == dir, "应用的资源目录不能经过链接");
@@ -110,6 +125,7 @@ fn contents(app: &Path) -> Result<Value> {
         "程序、桌面或桥接内容与版本登记不符"
     );
     check_git(&dir.join("runtime/git/bin/git"), &manifest)?;
+    check_funnel(&dir.join("runtime/e0-funnel"), &manifest)?;
     Ok(manifest)
 }
 
@@ -155,6 +171,7 @@ pub fn manifest() -> Result<Value> {
     let exe = std::env::current_exe()?;
     let value = if let Some(app) = packaged(&exe) {
         let v = contents(app)?;
+        required(&v, "funnel_hash")?;
         ensure!(
             v["build"] == build() && v["protocol"] == 1 && v["data_format"] == 1,
             "当前程序与登记的构建或格式不符"
@@ -174,6 +191,23 @@ pub fn manifest() -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_component_must_match_the_signed_release() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("e0-funnel");
+        let meta = json!({"funnel_hash":sha("自带组件")});
+        check_funnel(&path, &json!({}))?;
+        assert!(check_funnel(&path, &meta).is_err());
+        fs::write(&path, "自带组件")?;
+        assert!(check_funnel(&path, &meta).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        check_funnel(&path, &meta)?;
+        assert!(check_funnel(&path, &json!({})).is_err());
+        fs::write(&path, "其他程序")?;
+        assert!(check_funnel(&path, &meta).is_err());
+        Ok(())
+    }
 
     #[test]
     fn git_entry_requires_complete_metadata_digest_and_executable_file() -> Result<()> {

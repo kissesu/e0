@@ -47,7 +47,12 @@ pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Res
         };
         Ok(text.replacen(&section, hint, 1))
     };
-    let group = instructions("", "")?;
+    // 共同规范随每次派发下达，续接旧快照也适用，不改写用户的群或成员配置。
+    let group = format!(
+        "{}\n\n{}",
+        instructions("", "")?,
+        crate::control::SYSTEM_DIALOG_RULE
+    );
     let member = instructions(&a.member, &a.role)?;
     if a.kind == "improve_fix" {
         return Ok(format!(

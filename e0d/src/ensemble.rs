@@ -241,13 +241,14 @@ pub fn prepare_call<'a>(
 
 impl PreparedCall<'_> {
     pub fn run(self) -> Result<Value> {
-        self.write(|_| Ok(()), |_, _| Ok(()))
+        self.write(|_| Ok(()), |_, _| Ok(()), || false)
     }
 
     pub(crate) fn write(
         self,
         before: impl FnOnce(&Connection) -> Result<()>,
         after: impl FnOnce(&Connection, &mut Value) -> Result<()>,
+        at_mac: impl FnOnce() -> bool,
     ) -> Result<Value> {
         let Self {
             store,
@@ -259,7 +260,7 @@ impl PreparedCall<'_> {
         } = self;
         let run = |db: &Connection, digest| {
             before(db)?;
-            let mut value = call_with_tree(db, &store.root, job, id, name, args, digest)?;
+            let mut value = dispatch(db, &store.root, (job, id), name, args, digest, at_mac())?;
             after(db, &mut value)?;
             Ok(value)
         };
@@ -307,17 +308,17 @@ pub fn call(
     name: &str,
     args: &Value,
 ) -> Result<Value> {
-    call_with_tree(db, root, job_id, call_id, name, args, None)
+    dispatch(db, root, (job_id, call_id), name, args, None, false)
 }
 
-fn call_with_tree(
+fn dispatch(
     db: &Connection,
     root: &Path,
-    job_id: &str,
-    call_id: &str,
+    (job_id, call_id): (&str, &str),
     name: &str,
     args: &Value,
     tree: Option<(String, Result<String>)>,
+    at_mac: bool,
 ) -> Result<Value> {
     let name = if name == "problem.report" {
         "e0_problem_report"
@@ -374,7 +375,7 @@ fn call_with_tree(
         actor.goal =
             crate::control::create_goal(db, &actor.task, &actor.member, &title, description)?;
     }
-    let response = execute(db, root, &actor, name, &args)?;
+    let response = execute(db, root, &actor, name, &args, at_mac)?;
     actor.record(
         db,
         "member.operation",
@@ -387,7 +388,14 @@ fn call_with_tree(
     Ok(response)
 }
 
-fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) -> Result<Value> {
+fn execute(
+    db: &Connection,
+    root: &Path,
+    a: &Actor,
+    name: &str,
+    args: &Value,
+    at_mac: bool,
+) -> Result<Value> {
     let text = field(args, "text");
     let member = field(args, "member");
     if matches!(
@@ -548,6 +556,23 @@ fn execute(db: &Connection, root: &Path, a: &Actor, name: &str, args: &Value) ->
                     args.get("goal").is_none() && args.get("grant").is_none(),
                     "普通回复不会改变目标或授权"
                 );
+            }
+            if args["kind"] == "system" {
+                // 说明须在对话正文中可见。只有离席提问才占用本轮答复。
+                if at_mac {
+                    let key =
+                        crate::db::message(db, &a.task, &a.member, "system", text, json!({}))?;
+                    return Ok(json!({"id":key,"wait_for_reply":false}));
+                }
+                let mut question = args.clone();
+                question["kind"] = json!("question");
+                let key = crate::control::propose(db, &a.task, &a.member, question)?;
+                a.record(
+                    db,
+                    "human.requested",
+                    json!({"id":key,"kind":"system","wait_for_reply":true}),
+                )?;
+                return Ok(json!({"id":key,"wait_for_reply":true}));
             }
             let key = crate::control::propose(db, &a.task, &a.member, args.clone())?;
             a.record(db, "human.requested", json!({"id":key,"kind":args["kind"]}))?;

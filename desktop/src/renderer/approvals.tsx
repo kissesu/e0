@@ -88,6 +88,8 @@ export function Review({id,close}:{id:string;close:()=>void}) {
     </>}
     {resolved?.state==='applied'&&<p role="status">{confirmed(resolved)}</p>}
     {stale&&resolved?.state!=='applied'&&<p role="alert">提议或密钥已改变，请重新查看差异。</p>}
+    {review&&!stale&&key?.public_key&&desktop?.keyAvailable!==false&&!busy&&<p className="hint">
+      在系统验证框中{desktop?.verification==='密码'?'输入登录密码':'按指纹'}，仅签署这次改动。取消后提议仍待确认。</p>}
     {busy&&<p role="status">请在系统弹出的窗口里完成验证。</p>}
     <Feedback error={error}/>
     <div className="sact">
@@ -203,6 +205,7 @@ export function Keys({mode,first,prev,close,done}:{
       <Facts lines={['每次确认都先显示差异原文','签名绑定改动摘要、提议号、一次性随机数、数据集、密钥代次和用途','没有指纹传感器时改用登录密码']}/>
     </>}
     {!recovery&&<Feedback error={error}/>}
+    {!busy&&<p className="hint">请在系统验证框中{desktop?.verification==='密码'?'输入登录密码':'按指纹'}，{recovery?'更换本机签名密钥':'登记本机签名密钥'}。取消不会改变现有登记。</p>}
     {busy&&<p role="status">请在 macOS 系统窗口完成验证</p>}
     <div className="sact"><button className="secondary" disabled={busy} onClick={first?prev:close}>{first?'上一步':'取消'}</button>
       <span className="sp"/>{first&&<button className="secondary" disabled={busy} onClick={close}>稍后登记</button>}

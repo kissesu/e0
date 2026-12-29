@@ -351,6 +351,7 @@ pub(super) fn sensitive(path: &str) -> bool {
     path.starts_with("e0d/src/kernel/")
         || path.starts_with("desktop/src/phone/")
         || path.starts_with("desktop/src/live/")
+        || path.starts_with("desktop/runtime/funnel/")
         || path == "desktop/src/renderer/phone.tsx"
         || matches!(
             path,
@@ -364,6 +365,9 @@ pub(super) fn sensitive(path: &str) -> bool {
                 | "e0d/src/native/events.rs"
                 | "e0d/src/native/transport.rs"
                 | "e0d/src/claude.rs"
+                | "desktop/runtime/Login.m"
+                | "desktop/runtime/Permissions.m"
+                | "desktop/scripts/build.mjs"
                 | "desktop/runtime/claude-tools.mjs"
                 | "desktop/runtime/claude.mjs"
                 | "desktop/runtime/claude-account.mjs"

@@ -774,3 +774,16 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 (cd desktop && E0_PHONE_SHOTS="$(mktemp -d /private/tmp/e0-phone.XXXXXX)" ./node_modules/.bin/tsx --test tests/phone.test.ts)
 (cd desktop && E0_SCREENS="$(mktemp -d /private/tmp/e0-live.XXXXXX)" E0_PICK='^empty-1600$' E0_PART=live ./node_modules/.bin/tsx --test tests/feedback-screen.ts)
 ```
+
+## 12 月 29 日　登录项、内置 Tailscale 和授权说明（第 25 至 27 条）
+
+- 独立签名的登录助手不包含主程序和图标，换图标后签名保持一致。隔离代理自动恢复异常退出的测试后台，明确停止后保持停止。未获准时可打开系统设置。
+- 在仅能访问本机的测试网络中，用 tsnet 测试控制服务器、模拟的 Funnel 确认响应和临时证书核对登录、发布、重连和移除设备。另接入隔离宿主与浏览器，关闭后原网址不可达。
+- 核心群先送达说明，离席改发提问，其他群不能直发。隔离 Electron 冷启动、关闭全部窗口后收到提醒均只查权限，点击才申请。拒绝通知后两端都有设置指引。真实网络与系统授权留给机主。
+
+```sh
+export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --no-fail-fast -- --test-threads=2)
+(cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+(cd desktop/runtime/funnel && d="$(mktemp -d /private/tmp/e0-tsnet.XXXXXX)" && trap 'rm -rf -- "$d"' EXIT && go test -race -tags ts_omit_logtail,ts_omit_portmapper -c -o "$d/test" && env -i HOME="$d" TMPDIR="$d" PATH=/usr/bin:/bin /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*") (remote unix-socket))' "$d/test")
+```

@@ -142,6 +142,77 @@ async function open(t: TestContext, rich = true) {
   return { page, state, card: page.locator('#card'), refresh, activity, monitors, queries, controls,history }
 }
 
+test('后台运行未授权时给出可关闭的引导，登记失败时只重试登记',async t=>{
+  const {page}=await open(t)
+  await page.setViewportSize({width:1280,height:800})
+  await page.evaluate(()=>{
+    let loginItem:'requires-approval'|'enabled'|'failed'='requires-approval'
+    const update=new CustomEvent('receive',{detail:{kind:'desktop.login'}})
+    window.e0.system=async()=>({status:'active',loginItem,build:'',directory:''})
+    window.e0.loginItem=async action=>{
+      document.body.dataset.loginAction=action
+      if(action==='status'||action==='enable'){loginItem='enabled';window.dispatchEvent(update)}
+      return loginItem
+    }
+    window.addEventListener('registration-failed',()=>{loginItem='failed';window.dispatchEvent(update)})
+    window.dispatchEvent(update)
+  })
+  const help=page.getByRole('status',{name:'登录启动提示'})
+  await help.getByText('允许 e0 在后台运行',{exact:true}).waitFor()
+  assert.equal(await page.locator('dialog[open]').count(),0)
+  if(process.env.E0_PHONE_SHOTS)await page.screenshot({path:process.env.E0_PHONE_SHOTS+'/25-后台运行授权-1280.png'})
+  await help.getByText('打开登录项').click()
+  assert.equal(await page.locator('body').getAttribute('data-login-action'),'settings')
+  await help.getByText('重新检查').click()
+  await help.waitFor({state:'hidden'})
+  await page.evaluate(()=>window.dispatchEvent(new Event('registration-failed')))
+  await help.getByRole('button',{name:'重新登记'}).click()
+  await help.waitFor({state:'hidden'})
+  assert.equal(await page.locator('body').getAttribute('data-login-action'),'enable')
+  await page.evaluate(()=>window.dispatchEvent(new Event('registration-failed')))
+  await help.getByRole('button',{name:'稍后处理'}).click()
+  await help.waitFor({state:'hidden'})
+  await page.locator('.nd.core .vhd').click()
+  await page.locator('#card #s-config').waitFor()
+})
+
+test('Mac 通知先说明用途，按钮触发授权，被拒后直达系统设置',async t=>{
+  const {page}=await open(t)
+  await page.setViewportSize({width:1280,height:800})
+  await page.evaluate(()=>{
+    let notifications:'default'|'denied'|'granted'='default',noticesBlocked=false
+    const update=new CustomEvent('receive',{detail:{kind:'desktop.notifications',data:{}}})
+    window.e0.system=async()=>({status:'active',notifications,noticesBlocked,build:'',directory:''})
+    window.e0.notifications=async action=>{
+      document.body.dataset.notifications=action
+      if(action==='request')notifications='denied'
+      window.dispatchEvent(update)
+    }
+    window.addEventListener('reminder',()=>{noticesBlocked=true;window.dispatchEvent(update)})
+    window.addEventListener('allowed',()=>{notifications='granted';window.dispatchEvent(update)})
+    window.dispatchEvent(update)
+  })
+  const help=page.getByRole('status',{name:'通知权限提示'})
+  assert.equal(await help.count(),0)
+  await page.evaluate(()=>window.dispatchEvent(new Event('reminder')))
+  await help.getByText(/macOS 通知框/).waitFor()
+  assert.equal(await page.locator('body').getAttribute('data-notifications'),null)
+  assert.equal(await page.locator('dialog[open]').count(),0)
+  if(process.env.E0_PHONE_SHOTS)await page.screenshot({path:process.env.E0_PHONE_SHOTS+'/27-通知说明-1280.png'})
+  await help.getByRole('button',{name:'开启通知'}).click()
+  await help.getByText(/系统设置 → 通知 → e0/).waitFor()
+  assert.equal(await page.locator('body').getAttribute('data-notifications'),'request')
+  await help.getByRole('button',{name:'稍后处理'}).click()
+  await page.locator('.nd.me').click()
+  const row=page.locator('#card .row').filter({hasText:'Mac 通知'})
+  await row.scrollIntoViewIfNeeded()
+  if(process.env.E0_PHONE_SHOTS)await page.screenshot({path:process.env.E0_PHONE_SHOTS+'/27-打开通知设置-1280.png'})
+  await row.getByRole('button',{name:'打开通知设置'}).click()
+  assert.equal(await page.locator('body').getAttribute('data-notifications'),'settings')
+  await page.evaluate(()=>window.dispatchEvent(new Event('allowed')))
+  await row.getByText(/已允许/).waitFor()
+})
+
 async function fits(page: Page) {
   for (const [width, height] of [[1280, 800], [1600, 1000], [1920, 1080]]) {
     await page.setViewportSize({ width, height })

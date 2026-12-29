@@ -100,6 +100,63 @@ impl Lab {
     }
 }
 
+#[test]
+fn system_dialog_explanation_precedes_the_action_and_asks_when_away() -> Result<()> {
+    let lab = Lab::new()?;
+    let rule = field(&lab.core, "context");
+    for word in [
+        "共同规范",
+        "管理员密码",
+        "系统 Touch ID",
+        "隐私权限",
+        "钥匙串",
+        "取消",
+        "答复同意",
+    ] {
+        assert!(rule.contains(word), "缺少 {word}");
+    }
+    let host = &lab.host;
+    let explain = |id: &str| {
+        let args = json!({"kind":"system","title":"查看文件夹","text":"系统会询问文件夹访问权限。核对清单只读取文件，点允许继续，取消就跳过。"});
+        ensemble::prepare_call(
+            &host.store,
+            field(&lab.core, "job_id"),
+            id,
+            "e0_human_request",
+            &args,
+        )?
+        .write(|_| Ok(()), |_, _| Ok(()), || !host.phone.away_from_mac())
+    };
+    let pulse = |away| api::handle(host, "notices.pending", &json!({"away":away,"pulse":true}));
+    assert!(host.phone.away_from_mac());
+    pulse(false)?;
+    let present = explain("present")?;
+    assert_eq!(present["wait_for_reply"], false);
+    let view = host.store.read(|db| crate::view::read(db, &json!({})))?;
+    assert!(
+        view["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == present["id"]
+                && m["kind"] == "system"
+                && field(m, "text").contains("只读取"))
+    );
+    assert_eq!(view["decisions"], json!([]));
+    pulse(true)?;
+    let away = explain("away")?;
+    assert_eq!(away["wait_for_reply"], true);
+    let pending = api::handle(host, "notices.pending", &json!({"away":true}))?;
+    assert_eq!(pending[0]["kind"], "decision");
+    pulse(false)?;
+    assert_eq!(explain("away")?, away);
+    let view = host.store.read(|db| crate::view::read(db, &json!({})))?;
+    assert_eq!(view["decisions"][0]["id"], away["id"]);
+    assert_eq!(view["decisions"][0]["kind"], "question");
+    assert_eq!(view["decisions"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
 fn direct_goal() -> Result<Lab> {
     let dir = tempfile::tempdir()?;
     let host = Runtime::new(Store::create(dir.path())?, PathBuf::new())?;
@@ -286,6 +343,15 @@ fn board_and_links_do_not_read_on_behalf_of_members() -> Result<()> {
     let job = start(&lab.host.store, &group, "board")?;
     assert_eq!(job["source"], "");
     assert!(!field(&job, "context").contains("原私人文字"));
+    assert!(field(&job, "context").contains("非核心群沿原委派交核心群转达"));
+    assert!(
+        lab.call(
+            &job,
+            "e0_human_request",
+            json!({"kind":"system","title":"系统授权","text":"不能直接发送"})
+        )
+        .is_err()
+    );
     lab.call(&job, "e0_board_read", json!({"post":event}))?;
     lab.call(
         &job,

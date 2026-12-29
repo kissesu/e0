@@ -1,27 +1,24 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { App } from 'electron'
-import type { LoginStatus } from './api'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import type { LoginAction, LoginStatus, Notice, NotificationAccess } from './api'
 
-const agent={type:'agentService',serviceName:'local.e0.guard.plist'} as const
+async function manage(action:LoginAction){
+  const helper=join(process.resourcesPath,'runtime/e0-login.app/Contents/MacOS/e0-login')
+  const {stdout}=await promisify(execFile)(helper,[action],{timeout:10000})
+  return stdout.trim()
+}
 
-// Electron 在 macOS 13 以上按 agentService 调用 SMAppService。首次运行后以系统状态为准，
-// 用户从「登录项」移除的服务不能在下一次打开窗口时又被登记。
-export function loginItem(app:Pick<App,'isPackaged'|'getLoginItemSettings'|'setLoginItemSettings'>,
-  profile:string,enabled?:boolean):LoginStatus{
-  if(!app.isPackaged||process.env.CFFIXED_USER_HOME)return 'development'
+// 首次成功登记以后只读系统状态，尊重用户关闭登录启动的选择。
+export async function loginItem(profile:string,action:LoginAction|'startup',invoke=manage):Promise<LoginStatus>{
   const seen=join(profile,'login-agent')
-  const status=()=>app.getLoginItemSettings(agent).status
-  const initial=status()
-  if(enabled===undefined&&existsSync(seen))return initial
-  // macOS 首次查询尚无系统记录的代理也可能返回 not-found。登记后再判断是否缺失。
-  if(enabled!==undefined||initial==='not-registered'||initial==='not-found'){
-    app.setLoginItemSettings({...agent,openAtLogin:enabled??true})
-  }
-  const result=status()
-  if(enabled===false?result!=='not-registered':result==='not-found'||result==='not-registered')
-    throw new Error('无法更新登录启动项。请在「系统设置 → 通用 → 登录项」中检查 e0。')
-  writeFileSync(seen,'1',{mode:0o600})
+  const command=action==='startup'?(existsSync(seen)?'status':'enable'):action
+  const result=await invoke(command)
+  if(result!=='enabled'&&result!=='disabled'&&result!=='requires-approval')throw Error('系统未返回登录项状态')
+  if(command==='disable'&&result!=='disabled')throw Error('未能撤销登录启动项')
+  if(command==='enable'&&result==='disabled')return 'failed'
+  if(command==='enable'||command==='disable')writeFileSync(seen,'1',{mode:0o600})
   return result
 }
 
@@ -30,4 +27,20 @@ export function awayFromMac(idle:string,openWindows:number){
 }
 export function showingConversation(goal:string,windows:{focused:boolean;conversation?:string}[]){
   return windows.some(w=>w.focused&&w.conversation===goal)
+}
+
+export function notificationAccess(request=false):Promise<NotificationAccess|'development'>{
+  return new Promise(resolve=>require(join(__dirname,'permissions.node')).notifications(request,resolve))
+}
+
+// 前台已读不需要权限。后台未获准时既不构造通知，也不把消息记作已通知。
+export async function deliverNotices(pending:Notice[],windows:{focused:boolean;conversation?:string}[],
+  allowed:()=>Promise<boolean>,claim:(n:Notice,visible:boolean)=>Promise<boolean>,notify:(n:Notice)=>void){
+  let granted:boolean|undefined
+  for(const n of pending){
+    const visible=showingConversation(n.goal_id,windows)
+    if(!visible&&!(granted??=await allowed()))continue
+    if(await claim(n,visible)&&!visible)notify(n)
+  }
+  return granted===false
 }

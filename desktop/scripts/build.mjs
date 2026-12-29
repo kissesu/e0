@@ -3,7 +3,8 @@ import { build } from 'esbuild'
 import { existsSync } from 'node:fs'
 import { mkdir, copyFile, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createIcon } from './icon.mjs'
 import { buildPresence } from './presence.mjs'
 
@@ -23,6 +24,14 @@ for(const name of ['main','preload','monitor-preload','research-preload']){
   if(existsSync('src/'+name+'.ts')) steps.push(build({...common,entryPoints:['src/'+name+'.ts'],outfile:'dist/'+name+'.cjs',platform:'node',format:'cjs',external:['electron']}))
 }
 await Promise.all(steps)
+if(process.platform==='darwin' && existsSync('src/main.ts')){
+  const source=fileURLToPath(new URL('../runtime/Permissions.m',import.meta.url))
+  const bridge='dist/permissions.node'
+  execFileSync('/usr/bin/xcrun',['clang','-mmacosx-version-min=13.0','-Os','-fobjc-arc',
+    '-bundle','-undefined','dynamic_lookup','-I',join(dirname(process.execPath),'../include/node'),
+    '-framework','AppKit','-framework','UserNotifications',source,'-o',bridge],{stdio:'inherit'})
+  execFileSync('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',bridge])
+}
 if (process.platform==='darwin' && existsSync('runtime/Presence.swift')) {
   const stage=await mkdtemp(join(tmpdir(),'e0-icon-'))
   try {

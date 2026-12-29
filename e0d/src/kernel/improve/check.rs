@@ -101,6 +101,7 @@ impl<'a> Run<'a> {
         let home =
             PathBuf::from(std::env::var_os("HOME").context("没有用户目录")?).canonicalize()?;
         let cargo = home.join(".cargo");
+        let go_modules = home.join("go/pkg/mod");
         let runtime = home.join(".rustup");
         let local = home.join(".local/bin");
         let node = local
@@ -132,9 +133,15 @@ impl<'a> Run<'a> {
             runtime.clone(),
             cargo.join("bin"),
             cargo.join("registry"),
+            go_modules.clone(),
             self.deps.clone(),
         ];
-        paths.extend(node);
+        if let Some(node) = node {
+            if let Some(prefix) = node.parent().and_then(Path::parent) {
+                paths.push(prefix.join("include/node"));
+            }
+            paths.push(node);
+        }
         if Path::new(bin).is_absolute() {
             paths.push(bin.into());
         }
@@ -156,6 +163,8 @@ impl<'a> Run<'a> {
         .arg(format!("HOME={}", lab.display()))
         .arg(format!("TMPDIR={}", sandbox.display()))
         .arg(format!("CARGO_HOME={}", cache.display()))
+        .arg(format!("GOMODCACHE={}", go_modules.display()))
+        .arg("GOPROXY=off")
         .arg(format!("RUSTUP_HOME={}", runtime.display()))
         .args([
             "CARGO_BUILD_JOBS=3",

@@ -21,17 +21,17 @@ mod power;
 pub(crate) mod push;
 #[cfg(test)]
 mod tests;
-use funnel::{Funnel, Site};
+use funnel::{Funnel, Site, Step};
 
 struct Running {
     app: http::App,
-    funnel: Funnel,
     _stop: tokio::sync::oneshot::Sender<()>,
     power: power::Power,
     enabled: bool,
 }
 #[derive(Default)]
 struct State {
+    funnel: Option<Funnel>,
     server: Option<Running>,
     error: String,
 }
@@ -42,120 +42,139 @@ pub(crate) struct Phone {
     pub changed: tokio::sync::Notify,
     pub desktop_until: AtomicI64,
     #[cfg(test)]
-    pub cli: Mutex<Option<std::path::PathBuf>>,
+    pub helper: Mutex<Option<std::path::PathBuf>>,
 }
 
 fn config(db: &Connection) -> Result<Value> {
-    one(
-        db,
-        "SELECT enabled,host,port,local_port,published FROM phone_access",
-        [],
-    )
+    one(db, "SELECT enabled,host,local_port FROM phone_access", [])
 }
 impl Phone {
-    fn inspect(&self) -> Result<Funnel> {
-        #[cfg(test)]
-        if let Some(cli) = self.cli.lock().unwrap().clone() {
-            return Funnel::inspect(cli);
-        }
-        Funnel::inspect(funnel::find()?)
+    pub(crate) fn away_from_mac(&self) -> bool {
+        self.desktop_until.load(Ordering::Acquire) < now()
     }
+
     pub fn resume(rt: &Arc<Runtime>) -> Result<()> {
-        let row = rt.store.read(config)?;
-        if row["enabled"] == 0 && row["published"] == 0 {
+        let mut state = rt.phone.state.lock().unwrap();
+        if state.funnel.is_some() || rt.stopping.load(Ordering::Acquire) {
             return Ok(());
         }
-        let weak = Arc::downgrade(rt);
-        // 登录项可能先于 Tailscale 启动。只在授权仍有效且没有监听器时重试。
-        thread::spawn(move || {
-            while let Some(rt) = weak.upgrade() {
-                if rt.stopping.load(Ordering::Acquire) {
-                    break;
-                }
-                let mut state = rt.phone.state.lock().unwrap();
-                let mut resume = || -> Result<()> {
-                    let row = rt.store.read(config)?;
-                    if row["enabled"] == 0 {
-                        if row["published"] == 1 {
-                            Self::close(&rt, &mut state)?
-                        }
-                    } else if state.server.is_none() {
-                        let cli = rt.phone.inspect()?;
-                        let site = Site::from_row(&row);
-                        if cli.host != site.host {
-                            Self::close(&rt, &mut state)?;
-                            bail!("Mac 的 ts.net 地址已变化，请重新配对")
-                        }
-                        Self::start(&rt, &mut state, cli, Some(site))?;
-                    }
-                    Ok(())
-                };
-                let Err(e) = resume() else { break };
-                if state.error != e.to_string() {
-                    state.error = e.to_string();
-                    eprintln!("恢复手机访问失败。{e}");
-                }
-                if !rt.store.read(config).is_ok_and(|row| row["enabled"] == 1) {
-                    break;
-                }
-                drop(state);
-                drop(rt);
-                thread::sleep(Duration::from_secs(10));
-            }
-        });
+        let row = rt.store.read(config)?;
+        if row["enabled"] == 1
+            && let Err(e) = Self::start(rt, &mut state, &row)
+        {
+            state.error = e.to_string();
+            Self::retry(rt);
+        }
         Ok(())
     }
 
-    fn start(
+    // 只恢复已经签名开启的入口。用户关闭、改名或撤销访问后，不再启动组件。
+    fn retry(rt: &Arc<Runtime>) {
+        let weak = Arc::downgrade(rt);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(10));
+            if let Some(rt) = weak.upgrade()
+                && let Err(e) = Self::resume(&rt)
+            {
+                rt.phone.state.lock().unwrap().error = e.to_string();
+            }
+        });
+    }
+
+    fn start(rt: &Arc<Runtime>, state: &mut State, row: &Value) -> Result<()> {
+        let port = if row["enabled"] == 1 {
+            row["local_port"].as_u64().unwrap() as u16
+        } else {
+            0
+        };
+        state.funnel = Some(Funnel::start(rt, port)?);
+        state.error.clear();
+        Ok(())
+    }
+
+    fn advance(rt: &Arc<Runtime>, state: &mut State, step: Step) -> Result<()> {
+        let row = rt.store.read(config)?;
+        let enabled = row["enabled"] == 1;
+        match &step {
+            Step::Ready { host } => {
+                ensure!(
+                    host.ends_with(".ts.net")
+                        && host.split('.').all(|label| !label.is_empty()
+                            && label
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || c == b'-')),
+                    "Tailscale 返回的手机地址无效"
+                );
+                if enabled && field(&row, "host") != host {
+                    Self::close(rt, state)?;
+                    bail!("e0 的 ts.net 地址已变化，请重新配对");
+                }
+                let listener = state.funnel.as_ref().unwrap().listener.try_clone()?;
+                let site = Site {
+                    host: host.clone(),
+                    local: listener.local_addr()?.port(),
+                };
+                Self::listen(rt, state, listener, site, enabled)?;
+            }
+            Step::Renamed => {
+                Self::close(rt, state)?;
+                bail!("e0 的 ts.net 地址已变化，请重新配对");
+            }
+            Step::Error => bail!("连接 Tailscale 失败，请检查网络后重试"),
+            _ => {
+                // 设备被移除、权限被收回时，撤销会话，仍由这个组件等待本人重新登录。
+                if enabled || state.server.is_some() {
+                    Self::disconnect(rt, state)?
+                }
+            }
+        }
+        state.funnel.as_mut().unwrap().step = step;
+        state.error.clear();
+        Ok(())
+    }
+
+    fn listen(
         rt: &Arc<Runtime>,
         state: &mut State,
-        cli: Funnel,
-        existing: Option<Site>,
+        listener: TcpListener,
+        site: Site,
+        enabled: bool,
     ) -> Result<()> {
-        let enabled = existing.is_some();
-        let listener = TcpListener::bind(("127.0.0.1", existing.as_ref().map_or(0, |s| s.local)))
-            .context("手机访问的本机端口无法监听，请检查占用情况")?;
-        let site = match existing {
-            Some(s) => s,
-            None => cli.choose(listener.local_addr()?.port())?,
-        };
+        let auth = auth::Auth::new(&site)?;
+        if !enabled {
+            let enable_only = rt.store.write(|db| {
+                db.execute(
+                    "UPDATE phone_access SET host=?,local_port=? WHERE enabled=0",
+                    params![site.host, site.local],
+                )?;
+                push::init(db)?;
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM phone_devices WHERE host=?)",
+                    [&site.host],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })?;
+            *auth.pair.lock().unwrap() = Some(auth::Pair::new(enable_only));
+        }
         let app = http::App {
             rt: Arc::downgrade(rt),
-            auth: Arc::new(auth::Auth::new(&site)?),
-            site: site.clone(),
+            auth: Arc::new(auth),
+            site,
             sleeping: Default::default(),
         };
-        let stop = http::start(listener, app.clone())?;
-        if !enabled {
-            rt.store.write(|db|{
-                db.execute("UPDATE phone_access SET host=?,port=?,local_port=?,published=1 WHERE enabled=0",params![site.host,site.port,site.local])?;
-                push::init(db)
-            })?;
-        }
-        if let Err(e) = cli.publish(&site, enabled) {
-            if !enabled {
-                cli.remove(&site)?;
-                rt.store
-                    .write(|db| Ok(db.execute("UPDATE phone_access SET published=0", [])?))?;
-            }
-            return Err(e);
-        }
         let mut power = power::Power::default();
         power.sync(enabled)?;
         state.server = Some(Running {
             app: app.clone(),
-            funnel: cli,
-            _stop: stop,
+            _stop: http::start(listener, app.clone())?,
             power,
             enabled,
         });
         #[cfg(target_os = "macos")]
         power::watch(&app);
-        state.error.clear();
         // 仅在提供手机入口期间运行。弱引用避免监听器阻碍后台停机和换版。
         let weak = Arc::downgrade(rt);
         thread::spawn(move || {
-            let mut tick = 0;
             while let Some(rt) = weak.upgrade() {
                 if rt.stopping.load(Ordering::Acquire) {
                     break;
@@ -183,34 +202,12 @@ impl Phone {
                     }
                     server.enabled
                 };
-                if enabled {
-                    if tick % 60 == 59 {
-                        match rt.phone.inspect() {
-                            Ok(f) if f.host != app.site.host => {
-                                let mut state = rt.phone.state.lock().unwrap();
-                                if state
-                                    .server
-                                    .as_ref()
-                                    .is_some_and(|s| Arc::ptr_eq(&s.app.auth, &app.auth))
-                                {
-                                    state.error = match Self::close(&rt, &mut state) {
-                                        Ok(_) => "Mac 的 ts.net 地址已变化，请重新配对".into(),
-                                        Err(e) => e.to_string(),
-                                    }
-                                }
-                                break;
-                            }
-                            Err(e) => rt.phone.state.lock().unwrap().error = e.to_string(),
-                            _ => (),
-                        }
-                    }
-                    if rt.phone.desktop_until.load(Ordering::Acquire) < now()
-                        && let Err(e) = push::deliver(&rt.store, &app.site)
-                    {
-                        rt.phone.state.lock().unwrap().error = e.to_string();
-                    }
+                if enabled
+                    && rt.phone.away_from_mac()
+                    && let Err(e) = push::deliver(&rt.store, &app.site)
+                {
+                    rt.phone.state.lock().unwrap().error = e.to_string();
                 }
-                tick += 1;
                 drop(rt);
                 thread::sleep(Duration::from_secs(1));
             }
@@ -218,27 +215,22 @@ impl Phone {
         Ok(())
     }
 
-    fn close(rt: &Runtime, state: &mut State) -> Result<()> {
-        let row = rt.store.write(|db| {
+    fn disconnect(rt: &Runtime, state: &mut State) -> Result<()> {
+        rt.store.write(|db| {
             db.execute("DELETE FROM phone_sessions", [])?;
-            let row = config(db)?;
-            db.execute("UPDATE phone_access SET enabled=0", [])?;
-            if row["enabled"] == 1 {
+            if db.execute("UPDATE phone_access SET enabled=0 WHERE enabled=1", [])? == 1 {
                 event(db, "phone.disabled", "", "human", json!({}))?;
             }
-            Ok(row)
+            Ok(())
         })?;
-        let cli = state.server.take().map(|s| s.funnel);
+        state.server = None;
         rt.notify();
-        if row["published"] == 1 {
-            let cli = match cli {
-                Some(v) => v,
-                None => rt.phone.inspect()?,
-            };
-            cli.remove(&Site::from_row(&row))?;
-            rt.store
-                .write(|db| Ok(db.execute("UPDATE phone_access SET published=0", [])?))?;
-        }
+        Ok(())
+    }
+
+    fn close(rt: &Runtime, state: &mut State) -> Result<()> {
+        Self::disconnect(rt, state)?;
+        state.funnel = None;
         state.error.clear();
         Ok(())
     }
@@ -247,53 +239,28 @@ impl Phone {
         let mut state = rt.phone.state.lock().unwrap();
         let store = &rt.store;
         match method {
-            "phone.check" => {
-                let cli = rt.phone.inspect()?;
-                let site = if let Some(server) = &state.server {
-                    ensure!(
-                        cli.host == server.app.site.host,
-                        "Mac 地址已变化，请关闭手机访问后重新配对"
-                    );
-                    server.app.site.clone()
-                } else {
-                    cli.choose(0)?
-                };
-                return Ok(json!({"origin":site.origin(),"host":site.host}));
-            }
             "phone.status" => (),
+            "phone.link" => {
+                // 浏览器链接只交给本机桌面主进程，短期登录地址不进入界面快照、数据库或事件。
+                let link = match state.funnel.as_ref().map(|f| &f.step) {
+                    Some(Step::Login { url }) if p["step"] == "login" => url,
+                    Some(Step::Funnel { url }) if p["step"] == "funnel" => url,
+                    _ => bail!("登录步骤已变化，请刷新"),
+                };
+                return Ok(json!({"url":link}));
+            }
             "phone.begin" => {
-                let row=store.read(|db|one(db,"SELECT a.enabled,a.published,k.public_key FROM phone_access a CROSS JOIN approval_key k",[]))?;
+                let row=store.read(|db|one(db,"SELECT a.enabled,a.local_port,k.public_key FROM phone_access a CROSS JOIN approval_key k",[]))?;
                 ensure!(
                     !field(&row, "public_key").is_empty(),
                     "请先在本机登记确认密钥"
                 );
-                if state.server.is_none() {
-                    let cli = rt.phone.inspect()?;
-                    if row["enabled"] == 1 {
-                        let site = Site::from_row(&store.read(config)?);
-                        if site.host == cli.host {
-                            Self::start(rt, &mut state, cli, Some(site))?
-                        } else {
-                            Self::close(rt, &mut state)?;
-                            Self::start(rt, &mut state, cli, None)?
-                        }
-                    } else {
-                        if row["published"] == 1 {
-                            Self::close(rt, &mut state)?
-                        }
-                        Self::start(rt, &mut state, cli, None)?;
-                    }
+                if let Some(server) = &state.server {
+                    ensure!(server.enabled, "配对已在进行");
+                    *server.app.auth.pair.lock().unwrap() = Some(auth::Pair::new(false));
+                } else if state.funnel.is_none() {
+                    Self::start(rt, &mut state, &row)?
                 }
-                let server = state.server.as_ref().unwrap();
-                let enable_only = !server.enabled
-                    && store.read(|db| {
-                        Ok(db.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM phone_devices WHERE host=?)",
-                            [&server.app.site.host],
-                            |r| r.get::<_, bool>(0),
-                        )?)
-                    })?;
-                *server.app.auth.pair.lock().unwrap() = Some(auth::Pair::new(enable_only));
             }
             "phone.challenge" | "phone.confirm" => {
                 let server = state.server.as_mut().context("手机入口未开启")?;
@@ -316,11 +283,12 @@ impl Phone {
                 return Ok(response);
             }
             "phone.cancel" => {
-                if let Some(server) = &state.server {
+                if let Some(server) = &state.server
+                    && server.enabled
+                {
                     *server.app.auth.pair.lock().unwrap() = None;
-                    if !server.enabled {
-                        Self::close(rt, &mut state)?
-                    }
+                } else if store.read(config)?["enabled"] == 0 {
+                    Self::close(rt, &mut state)?
                 }
             }
             "phone.disable" => Self::close(rt, &mut state)?,
@@ -337,7 +305,7 @@ impl Phone {
             }else{None};
             let row=config(db)?;
             let devices=query(db,"SELECT id,name,host,created_at FROM phone_devices ORDER BY created_at",[])?;
-            Ok(json!({"enabled":row["enabled"]==1,"listening":server.is_some(),"published":row["published"]==1,
+            Ok(json!({"enabled":row["enabled"]==1,"listening":server.is_some(),"setup":state.funnel.as_ref().and_then(Funnel::setup),
                 "awake":server.is_some_and(|s|s.power.held()),"origin":server.map(|s|s.app.site.origin()),"host":row["host"],
                 "devices":devices,"pending":pending,"error":state.error}))
         })

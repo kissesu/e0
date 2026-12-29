@@ -9,7 +9,7 @@ import {remember,type SectionName} from './palette'
 import { FirstFrame,useLayoutSnapshot } from './first-frame'
 import { Icon } from './icons'
 import { Brand, Card, Command, useKeys } from './kit'
-import { PhoneSettings } from './phone'
+import { LoginItem, MacNotifications, PhoneSettings } from './phone'
 import { Keys, Review } from './approvals'
 import { AccountSheet, loadProfile, Personal, ProfileSheet, providers } from './profile'
 import { Changes, Now } from './activity'
@@ -86,6 +86,8 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
     </div>
     {usage!=null&&<Usage focus={usage} data={data} error={error} close={()=>open()}/>}
     <Background state={desktop} data={view.improvement} details={()=>go('build','e0-self')} start={()=>window.e0.background('start').then(system).catch(report)}/>
+    {desktop?.status==='active'&&!wait&&(desktop.loginItem==='requires-approval'||desktop.loginItem==='failed'
+      ?<LoginItem notice/>:<MacNotifications notice/>)}
     {desktop?.status==='active' && wait && <div id="state" role="status" className="show">
       <Icon name="warn"/><b>{wait.provider==='codex'?'Codex':'Claude'} 登录待恢复</b>
       <span>{wait.total} 项工作在等，其他工作照常</span>
@@ -349,7 +351,7 @@ function App() {
       }, 70)
     }
     const unsubscribe = window.e0.subscribe(event => {
-      if(event.kind==='desktop.background'){system();return}
+      if(event.kind==='desktop.background'||event.kind==='desktop.login'||event.kind==='desktop.notifications'){system();return}
       if(event.kind==='meter.updated')return
       if(event.kind==='models.updated'){connect(false,event.data.provider);return}
       if(event.kind==='reconnect'){system();connect();setProblem('')}

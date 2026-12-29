@@ -56,7 +56,7 @@ function source() {
   return {
     version:pkg.version, protocol:1, data_format:1,
     commit:gitId('E0_SOURCE_COMMIT','HEAD'), tree:gitId('E0_SOURCE_TREE','HEAD^{tree}'),
-    lock_hash:treeHash(root,locks),
+    lock_hash:treeHash(root,[...locks,'desktop/runtime/funnel/go.mod','desktop/runtime/funnel/go.sum']),
     source_hash:treeHash(root,[...locks,'e0d/Cargo.toml','e0d/src','desktop/package.json',
       'desktop/src','desktop/runtime','desktop/index.html','desktop/tsconfig.json',
       ...['build','package','icon','bridge','presence'].map(name=>'desktop/scripts/'+name+'.mjs')])
@@ -94,6 +94,46 @@ function rebrand(dir, oldName, newName, identifier) {
 
 function sign(target) {
   tool('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', target])
+}
+
+function buildFunnel() {
+  const file=join(resources,'runtime/e0-funnel')
+  const options={cwd:join(project,'runtime/funnel'),env:{...process.env,GOENV:'off',GOWORK:'off'}}
+  tool('go',['build','-mod=readonly','-buildvcs=false','-trimpath','-tags=ts_omit_logtail,ts_omit_portmapper',
+    '-ldflags=-s -w -buildid=','-o',file,'.'],{...options,stdio:'inherit'})
+  sign(file)
+  tool('/usr/bin/codesign',['--verify','--strict',file])
+  const module=tool('go',['list','-m','-f','{{.Dir}}','tailscale.com'],options).trim()
+  const licenses=join(resources,'runtime/tailscale-licenses')
+  mkdirSync(licenses)
+  copyFileSync(join(module,'LICENSE'),join(licenses,'LICENSE'))
+  for(const name of ['apple.md','tailscale.md'])copyFileSync(join(module,'licenses',name),join(licenses,name))
+  return sha(readFileSync(file))
+}
+
+// 登录项由后台助手单独签名。桌面、e0d 和应用图标都留在助手之外，避免换版改变其签名。
+function buildLogin() {
+  const login=join(resources,'runtime/e0-login.app')
+  const dir=join(login,'Contents')
+  for (const folder of ['MacOS','Library/LaunchAgents']) mkdirSync(join(dir,folder),{recursive:true})
+  const info={CFBundleName:name,CFBundleDisplayName:name,CFBundleIdentifier:appId+'.login',
+    CFBundleExecutable:'e0-login',CFBundlePackageType:'APPL',CFBundleVersion:'1',
+    LSBackgroundOnly:true,LSMinimumSystemVersion:'13.0'}
+  tool('/usr/bin/plutil',['-convert','xml1','-o',join(dir,'Info.plist'),'-'],{input:JSON.stringify(info)})
+  tool('/usr/bin/xcrun',['clang','-mmacosx-version-min=13.0','-Os','-fobjc-arc','-framework','Foundation',
+    '-framework','ServiceManagement',join(project,'runtime/Login.m'),'-o',join(dir,'MacOS/e0-login')])
+  writeFileSync(join(dir,'Library/LaunchAgents/local.e0.guard.plist'),`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.e0.guard</string>
+  <key>BundleProgram</key><string>Contents/MacOS/e0-login</string>
+  <key>ProgramArguments</key><array><string>e0-login</string><string>guard</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+</dict></plist>
+`)
+  sign(login)
+  tool('/usr/bin/codesign',['--verify','--strict',login])
 }
 
 // 先签框架中的嵌套可执行文件和动态库，再签框架、辅助应用、宿主及最外层应用。
@@ -180,6 +220,7 @@ function assemble({executable,launcher}, revision, git) {
     name:pkg.name, productName:pkg.productName, version:pkg.version, main:pkg.main,
   }))
   cpSync(join(stage,'dist'), join(app,'dist'), {recursive:true})
+  tool('/usr/bin/codesign',['--verify','--strict',join(app,'dist/permissions.node')])
   copyFileSync(join(stage,'e0.iconset/icon_512x512.png'),join(app,'dist/phone-icon.png'))
   copyFileSync(executable, join(resources,'e0d'))
   tool(process.execPath,[join(project,'scripts/bridge.mjs'),join(resources,'runtime')],{cwd:project,stdio:'inherit'})
@@ -194,21 +235,11 @@ function assemble({executable,launcher}, revision, git) {
   sign(presence)
   tool('/usr/bin/codesign',['--verify','--strict',presence])
   signFrameworks()
-  const agents=join(contents,'Library/LaunchAgents')
-  mkdirSync(agents,{recursive:true})
-  writeFileSync(join(agents,'local.e0.guard.plist'),`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>local.e0.guard</string>
-  <key>BundleProgram</key><string>Contents/Resources/e0d</string>
-  <key>ProgramArguments</key><array><string>e0d</string><string>guard</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-</dict></plist>
-`)
+  buildLogin()
+  const funnel_hash=buildFunnel()
   sign(join(resources,'e0d'))
   if (JSON.stringify(source())!==JSON.stringify(revision)) throw new Error('构建期间源码或依赖已改变')
-  const manifest={ ...revision, ...git,
+  const manifest={ ...revision, ...git, funnel_hash,
     build:sha(readFileSync(join(resources,'e0d'))),
     main_hash:sha(readFileSync(join(app,pkg.main))),
     desktop_hash:treeHash(app),

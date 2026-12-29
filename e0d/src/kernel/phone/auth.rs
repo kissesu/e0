@@ -144,15 +144,14 @@ impl Pair {
                 "请先登记新手机"
             );
         }
-        ensure!(db.execute("UPDATE phone_access SET enabled=1 WHERE published=1 AND host=? AND port=? AND local_port=?",
-            params![site.host,site.port,site.local])?==1,"发布地址有变化");
-        event(
-            db,
-            "phone.enabled",
-            "",
-            "human",
-            json!({"host":site.host,"port":site.port}),
-        )?;
+        ensure!(
+            db.execute(
+                "UPDATE phone_access SET enabled=1 WHERE host=? AND local_port=?",
+                params![site.host, site.local]
+            )? == 1,
+            "发布地址有变化"
+        );
+        event(db, "phone.enabled", "", "human", json!({"host":site.host}))?;
         Ok(())
     }
 }
@@ -335,8 +334,8 @@ pub(super) fn review(db: &Connection, device: &Value, p: &Value) -> Result<Value
 pub(super) fn session(db: &Connection, site: &Site, token: &str) -> Result<Value> {
     ensure!(!token.is_empty(), "请登录");
     one(db,"SELECT d.id,d.name,d.credential_id,d.credential FROM phone_sessions s JOIN phone_devices d ON d.id=s.device_id
-        JOIN phone_access a ON a.host=d.host AND a.enabled=1 WHERE s.token=? AND s.expires>? AND a.host=? AND a.port=?",
-        params![sha(token),now(),site.host,site.port])
+        JOIN phone_access a ON a.host=d.host AND a.enabled=1 WHERE s.token=? AND s.expires>? AND a.host=?",
+        params![sha(token),now(),site.host])
 }
 pub(super) fn revoke(db: &Connection, id: &str) -> Result<Value> {
     ensure!(
