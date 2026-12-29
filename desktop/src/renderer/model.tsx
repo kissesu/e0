@@ -23,7 +23,7 @@ function defaults(source: Catalogue, rev: number): ModelChoice | undefined {
 }
 
 export function ModelSettings({ start, close }: { start?:string; close: () => void }) {
-  const {view,refresh,report,accounts,connect}=useWorkspace()
+  const {view,refresh,report,accounts,connect,limits,rechecking}=useWorkspace()
   const [query,filter]=useState('')
   const [highlight,point]=useState<string>()
   const list=useRef<HTMLDivElement>(null)
@@ -114,7 +114,7 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
         <div className="seg l" aria-label="客户端">{available.map(id=><button key={id} className={'client '+(provider===id?'on':'')} aria-pressed={provider===id}
           disabled={busy} onClick={()=>{if(id!==provider){setError('');setProvider(id);filter('');point(undefined)}}}>
           <ClientMark id={id} size={15}/>{providers[id]}</button>)}</div>
-        <small role="status">{accountSummary(source)}</small>
+        <small role="status">{accountSummary(source,false,limits)}</small>
       </div>
       <div className="model-find">
         <Icon name="search" size={17}/>
@@ -122,7 +122,7 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
           aria-controls="model-rows" aria-activedescendant={active?'model-'+rows.indexOf(active):undefined}
           onChange={e=>{filter(e.target.value);point(undefined)}} disabled={busy}/>
         {query&&<button aria-label="清除搜索" onClick={()=>{filter('');point(undefined)}}><Icon name="x" size={14}/></button>}
-        <button aria-label="重新读取模型列表" data-tip="重新读取模型列表" disabled={busy||source?.checking}
+        <button aria-label="重新读取模型列表" data-tip="重新读取模型列表" aria-busy={!!rechecking[provider]} disabled={busy||source?.checking||!!rechecking[provider]}
           onClick={()=>{setError('');connect(true,provider)}}><Icon name="refresh" size={16}/></button>
       </div>
       {source&&choice&&!model&&mismatch&&invalid(choice.model)}
@@ -163,9 +163,9 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
               className={effort===e?'on':''} disabled={locked} onClick={()=>change(e.id)}><b>{label(e)}</b></button>)}
           </div>
         </div>}
-        {persistent&&<button className={'effort-mode'+(working?' on':'')} role="switch" aria-checked={working}
+        {persistent&&<button className="effort-mode" role="switch" aria-checked={working}
           data-effort={persistent.id} disabled={locked||working&&!held} onClick={()=>change(working&&held?held.id:persistent.id)}>
-          <b>{label(persistent)}</b><i/></button>}
+          <b>{label(persistent)}</b><i aria-hidden="true" className={'tog'+(working?' on':'')}/></button>}
         {effort?.description&&<small className="effort-note">{effort.description}</small>}
       </div>}
       <div className="rq"><span>已保存</span><b>{[providers[initial.provider],initial.model||'自动选型',level(initial.effort)].join(' · ')}</b>

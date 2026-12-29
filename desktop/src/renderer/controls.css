@@ -1,4 +1,4 @@
-/* 三个桌面窗口共用的布局和表单控件。按钮用途色与手机共用 buttons.css。 */
+/* 工作区和抽屉共用的布局和表单控件。按钮用途色与手机共用 buttons.css。 */
 :root{--accent-ink:#154fc9;--control:rgb(237 243 252 / .45);--field:#edf2f9;--field-active:#e3edfc;--press:#d4e4ff;--key:#c8deff}
 *,::picker(select){scrollbar-width:none!important}
 *::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}
@@ -6,7 +6,7 @@ button,[role=button],button *{text-decoration:none!important}
 button,[role=button]{border:0!important}
 button{border-radius:8px;transition:background-color .15s var(--ease),color .15s var(--ease),filter .12s var(--ease)}
 #brand>b{display:flex;align-items:center}
-/* 目标标题跨在画布和目标框之间，固定浅底隔开壁纸和连线。 */
+/* 目标标题跨在画布和目标框之间，用实底隔开壁纸和连线。 */
 button.fl{--btn-bg:#f3f5f9;--btn-hover:#e8edf5;--btn-fg:var(--ink);--mute:var(--ink2);box-shadow:0 2px 10px #1b3a7012}
 button.fl:hover{box-shadow:0 5px 18px #1b3a7019}
 button.fl.sel{--btn-fg:var(--accent-ink);--btn-bg:#e0ecff;--btn-hover:#d5e5ff;box-shadow:0 6px 18px #2b64fa21}
@@ -23,7 +23,9 @@ button:is(.lk,.lnk,.more2,.body-more,.release-entry,.source-entry){
 button:is(.more2,.body-more){min-height:26px;padding-inline:9px;font-size:12.5px;border-radius:8px}
 button:is(.row,.card-entry,.turn-fold,.fold,.thr,.mc,.mt,.tag,.group-record,.note-summary,.more2,.bk):hover{transform:none}
 button:is(.row,.card-entry) .tile{box-shadow:none}
-button.row+button.row{margin-top:4px}
+/* 卡片内连续的记录各自留白，目标摘要菜单和成员网格由各自的 gap 排版。 */
+:is(.sec,.in,.pnb,.sheet-body,.sec>div,.pick-list)>:is(.row,.cg,.note-summary)+:is(.row,.cg,.note-summary){margin-top:6px}
+.sec>:is(.row,.cg,.group-record,.note-summary)+.more2{margin-top:8px}
 #talk #talkTile{color:#1858cf;background:#dbe9ff}
 #talk #talkTile:hover{background:#c9dfff}
 #talk #talkTile svg{width:19px;height:19px}
@@ -44,17 +46,17 @@ button.row+button.row{margin-top:4px}
 :is(.cq,.model-find,.fsel) :is(input,select){background:transparent!important}
 input[type=range],input[type=color]{outline:none!important;border:none!important}
 input[type=color]::-webkit-color-swatch{border:0!important}
-input[type=range]:focus-visible{accent-color:#0645c5}
+input[type=range]:focus-visible{outline:2px solid var(--switch-on)!important;outline-offset:2px;border-radius:12px}
 button.avo.on{position:relative;filter:none}
 button.avo.on::after{content:"";position:absolute;right:-2px;bottom:-2px;height:13px;width:13px;background:var(--acc);border-radius:50%;box-shadow:0 2px 6px #13449830}
 button.avo.on::before{content:"";position:absolute;z-index:1;right:1px;bottom:1.5px;width:7px;height:7px;background:white;clip-path:polygon(0 50%,15% 35%,40% 60%,85% 10%,100% 25%,40% 90%)}
 /* 菜单与选项都用网页绘制，保留方向键、首字母导航和屏幕阅读器语义。 */
 select,::picker(select){appearance:base-select}
 #card .card-controls select,.research .fsel select,select{align-items:center;gap:13px;border-radius:10px;background-color:var(--field);padding:6px 11px;cursor:pointer;color:var(--ink2);font-weight:540}
-#card .card-controls select:hover,select:hover{background-color:#e4ecfa}
-select::picker-icon{content:"";width:12px;height:12px;background:currentColor;clip-path:polygon(6% 30%,16% 20%,50% 54%,84% 20%,94% 30%,50% 75%);color:#627797;transition:rotate .16s var(--ease)}
+#card .card-controls select:hover,select:hover{background-color:var(--field-active)}
+select::picker-icon{content:"";width:12px;height:12px;background:currentColor;clip-path:polygon(6% 30%,16% 20%,50% 54%,84% 20%,94% 30%,50% 75%);color:var(--mute);transition:rotate .16s var(--ease)}
 select:open::picker-icon{rotate:180deg}
-::picker(select){border:0;border-radius:14px;background:rgb(from var(--panel-color) r g b / max(.92,var(--panel-alpha)));backdrop-filter:blur(var(--panel-blur)) saturate(140%);color:var(--ink);padding:5px;box-shadow:0 12px 32px #182c532d,0 2px 6px #0d2e5012;margin-block:5px;max-height:min(55vh,330px);min-width:max(anchor-size(width),132px);max-width:calc(100vw - 22px);overscroll-behavior:contain}
+::picker(select){border:0;border-radius:14px;background:rgb(from var(--surface-tone) r g b / max(.92,var(--panel-alpha)));backdrop-filter:blur(var(--panel-blur)) saturate(140%);color:var(--ink);padding:5px;box-shadow:0 12px 32px #182c532d,0 2px 6px #0d2e5012;margin-block:5px;max-height:min(55vh,330px);min-width:max(anchor-size(width),132px);max-width:calc(100vw - 22px);overscroll-behavior:contain}
 select option{display:flex;align-items:center;gap:12px;padding:7px 10px;min-height:32px;font:500 13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;border-radius:9px;cursor:pointer;color:var(--ink2);outline:none;background:none}
 select option:checked{background:#e4eeff;color:var(--accent-ink)}
 select option:is(:focus-visible,:hover){background:#d8e7fe;color:var(--accent-ink)}
@@ -75,7 +77,7 @@ select option:disabled{color:var(--faint)}
 :is(.mt,.tag)[data-role].wt::after{background:#db8215}
 #e0-tip{position:fixed;inset:auto;margin:0;max-width:min(340px,calc(100vw - 20px));padding:7px 10px;border:0;pointer-events:none;color:white;background:#15243eed;box-shadow:0 3px 12px #172c4e1a;border-radius:9px;font-size:12.5px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere;user-select:none}
 @media(prefers-reduced-transparency:reduce){
-  .surface,#card.surface,#talk,#talk.open,#drawer.surface,.research :is(.rpanel,.rcard,.card,dialog.modal),#peek,#mfoot,::picker(select){background:var(--panel-color);backdrop-filter:none}
+  .surface,#card.surface,#talk,#talk.open,#drawer.surface,.research :is(.rpanel,.rcard,.card,dialog.modal),#peek,#mfoot,::picker(select){background:var(--surface-tone);backdrop-filter:none}
 }
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}

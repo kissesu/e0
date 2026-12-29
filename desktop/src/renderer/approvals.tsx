@@ -29,12 +29,12 @@ function grantSummary(before:unknown,after:unknown,scope:string):{changed:string
 export function PendingChanges() {
   const {view,open}=useWorkspace()
   const pending=view.approval?.pending??[]
+  if(!pending.length)return null
   return <Section title="待确认的改动" count={pending.length} id="s-props">
-    <List rows={pending} filter={v=>kinds[v.kind]} size={5} empty="没有待确认的改动" render={p=>
+    <List rows={pending} filter={v=>kinds[v.kind]} size={5} render={p=>
       <Row key={p.id} label={kinds[p.kind]??p.kind} icon="finger" c={color.violet}
-        sub={p.id+' · '+p.reason+' · '+when(p.created_at)} badge={<span className="lk">去确认</span>}
+        sub={p.reason+' · '+when(p.created_at)} wrap badge={<span className="lk">去确认</span>}
         onClick={()=>open('review',p.id)}/>}/>
-    <p className="hint">核心群修改自己的配置、放宽授权或修改 e0 内核时，会先列出改动，等确认后生效。收紧类改动直接生效。</p>
   </Section>
 }
 

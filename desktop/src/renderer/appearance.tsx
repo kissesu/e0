@@ -2,11 +2,15 @@ import {createContext,useContext,useLayoutEffect,useState,type ReactNode} from '
 import {defaultLook,type Appearance,type EditLook} from '../appearance-api'
 import {useWorkspace} from './common'
 import {Icon} from './icons'
-import {Section} from './kit'
+import {Section,vars} from './kit'
 
 const initial:Appearance={...defaultLook,picture:'lake'}
 const Preferences=createContext(initial)
-const colors=['#ffffff','#f2f6ff','#edf9fa','#f4f1ff','#fff1f2','#fff7e8']
+// 保留原有配色值，深色预览和实际卡片用同一个颜色。
+const darkColors:Record<string,string>={
+  '#ffffff':'#212630','#f2f6ff':'#1e375b','#edf9fa':'#163e43',
+  '#f4f1ff':'#382d53','#fff1f2':'#492937','#fff7e8':'#48371e',
+}
 const frame=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()))
 const release=(src:string)=>{if(src.startsWith('blob:'))URL.revokeObjectURL(src)}
 
@@ -19,9 +23,11 @@ export function AppearanceRoot({children}:{children:ReactNode}){
     let picture='',visible='',waiting:Promise<void>|undefined,active=true
     const apply=({data,...value}:Appearance)=>{
       const {bgColor,bgBlur,panelColor,panelAlpha,panelBlur}=value
+      if(root.dataset.theme!==value.theme)root.dataset.theme=value.theme
       root.style.setProperty('--bg-color',bgColor)
       root.style.setProperty('--bg-blur',bgBlur+'px')
       root.style.setProperty('--panel-color',panelColor)
+      root.style.setProperty('--dark-panel',darkColors[panelColor]??'')
       root.style.setProperty('--panel-alpha',String(panelAlpha/100))
       root.style.setProperty('--panel-blur',panelBlur+'px')
       show(value)
@@ -41,7 +47,7 @@ export function AppearanceRoot({children}:{children:ReactNode}){
         root.style.setProperty('--bg-image',src==='none'?'none':'url("'+src+'")')
         if(previous.startsWith('blob:'))void frame().then(frame).then(()=>release(previous))
       }
-      if(next==='none'||window.monitor){update(next);waiting=undefined;return}
+      if(next==='none'||!window.e0){update(next);waiting=undefined;return}
       const image=new Image()
       image.src=next
       waiting=image.decode().then(()=>update(next),()=>update('ice-lake.jpg'))
@@ -64,7 +70,7 @@ export function AppearanceRoot({children}:{children:ReactNode}){
     }
   },[])
   return <Preferences.Provider value={look}>
-    {!window.monitor&&<div id="backdrop" aria-hidden="true"/>}
+    {window.e0&&<div id="backdrop" aria-hidden="true"/>}
     {children}
   </Preferences.Provider>
 }
@@ -75,9 +81,10 @@ export function AppearanceCard(){
   const [choosing,setChoosing]=useState(false)
   const change=(patch:EditLook)=>window.e0.editLook(patch).catch(report)
   const slider=(label:string,name:'bgBlur'|'panelBlur'|'panelAlpha')=>{
-    const opacity=name==='panelAlpha'
+    const opacity=name==='panelAlpha',min=opacity?55:0,max=opacity?100:40
     return <label className="look-slider"><span>{label}</span>
-      <input type="range" aria-label={label} min={opacity?55:0} max={opacity?100:40}
+      <input type="range" aria-label={label} min={min} max={max}
+        style={vars({'--filled':(prefs[name]-min)*100/(max-min)+'%'})}
         value={prefs[name]} onChange={e=>void change({[name]:e.currentTarget.valueAsNumber})}/>
       <output>{prefs[name]}{opacity?'%':' px'}</output></label>
   }
@@ -88,6 +95,10 @@ export function AppearanceCard(){
   }
   return <Section title="外观" id="appearance" right={<button className="r" onClick={()=>change({reset:true})}>恢复默认</button>}>
     <div className="look">
+      <div className="look-theme">主题<div className="seg" role="group" aria-label="主题">
+        {(['light','dark'] as const).map(theme=><button key={theme} type="button" aria-pressed={prefs.theme===theme}
+          onClick={()=>change({theme})}>{theme==='light'?'浅色':'深色'}</button>)}
+      </div></div>
       <div className="look-picture">
         <div className="look-preview" aria-hidden="true"/>
         <div><b>{prefs.picture==='none'?'纯色背景':prefs.picture==='lake'?'冰湖':'自选图片'}</b>
@@ -100,9 +111,9 @@ export function AppearanceCard(){
       <small>支持 JPG、PNG、WebP、HEIC，最大 20 MB</small>
       {slider('背景模糊','bgBlur')}
       <div className="look-panel"><span>弹层与卡片</span>
-        {colors.map((color,i)=><button key={color} aria-label={'弹层配色 '+(i+1)}
+        {Object.entries(darkColors).map(([color,dark],i)=><button key={color} aria-label={'弹层配色 '+(i+1)}
           aria-pressed={prefs.panelColor===color} onClick={()=>change({panelColor:color})}>
-          <i style={{backgroundColor:color}}/>{prefs.panelColor===color&&<Icon name="check" size={14}/>}</button>)}
+          <i style={{backgroundColor:prefs.theme==='dark'?dark:color}}/>{prefs.panelColor===color&&<Icon name="check" size={14}/>}</button>)}
         <input aria-label="自定义弹层背景色" type="color" title="自定义弹层背景色" value={prefs.panelColor}
           onChange={e=>change({panelColor:e.target.value})}/>
       </div>

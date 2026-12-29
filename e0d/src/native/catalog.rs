@@ -50,7 +50,9 @@ fn identity(raw: &Value) -> Value {
 }
 
 pub(super) fn snapshot(data: &Value) -> Value {
-    let lim = &data["rateLimits"];
+    let lim = data["rateLimitsByLimitId"]
+        .get("codex")
+        .unwrap_or(&data["rateLimits"]);
     let mut limits =
         json!({"ordinary":data["ordinaryUsageAllowed"],"spend_control":lim["spendControlReached"]});
     for key in ["primary", "secondary"] {
@@ -153,4 +155,16 @@ pub(super) fn exhausted(limits: &Value) -> bool {
                 .as_f64()
                 .is_some_and(|n| n >= 100.0)
         })
+}
+
+#[test]
+fn codex_snapshot_uses_both_windows_from_the_subscription() {
+    let limits = snapshot(&json!({
+        "rateLimits":{"limitId":"other","primary":{"usedPercent":99}},
+        "rateLimitsByLimitId":{"codex":{"limitId":"codex",
+            "primary":{"usedPercent":13,"windowDurationMins":300},
+            "secondary":{"usedPercent":45,"windowDurationMins":10080}}}
+    }));
+    assert_eq!(limits["primary"]["usedPercent"], 13);
+    assert_eq!(limits["secondary"]["usedPercent"], 45);
 }

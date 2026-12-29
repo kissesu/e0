@@ -749,6 +749,31 @@ fn core_handoffs_keep_full_text_filter_and_page() -> Result<()> {
 }
 
 #[test]
+fn human_changes_show_and_search_the_proposal_without_its_private_fields() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    s.write(|db| {
+        db.execute(
+            "INSERT INTO proposals(id,kind,author,reason,change,digest,nonce,generation,created_at)
+             VALUES('pr1','grant','human','开启运行环境：模拟器','{}','不展示摘要','不展示随机值',1,1)",
+            [],
+        )?;
+        for kind in ["approval.proposed", "approval.applied"] {
+            event(db, kind, "", "human", json!({"proposal_id":"pr1","payload":"不展示原文"}))?;
+        }
+        Ok(())
+    })?;
+    let recent = inspect(&s, json!({}))?;
+    let head = &recent["collaboration"]["changes"][0];
+    assert_eq!(head["reason"], "开启运行环境：模拟器");
+    let page = inspect(&s, json!({"kind":"changes","human":true,"query":"模拟器"}))?;
+    assert_eq!(page["total"], 2);
+    assert_eq!(&page["rows"][0], head);
+    assert_eq!(page["rows"][1]["proposal_kind"], "grant");
+    assert!(!page.to_string().contains("不展示"));
+    Ok(())
+}
+
+#[test]
 fn changes_page_counts_and_filters_before_the_global_preview_limit() -> Result<()> {
     let (_tmp, s) = setup()?;
     let initial = inspect(&s, json!({}))?["collaboration"]["changes"]

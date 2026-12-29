@@ -44,15 +44,17 @@ function image(path){
   check(type,'图片格式无法识别')
   return {type:'image',source:{type:'base64',media_type:'image/'+type,data:b.toString('base64')}}
 }
-// 只向本回合已核对身份的客户端取一次周读数。跳过历史扫描，缺少接口或回包均不等待。
-async function observeWeek(client,frame){
+// 仅成员回合复用已核对身份的这一次回包，两个窗口独立取值，不扫描会话。
+async function observeWindows(client,frame){
   try{
     const stats=await client.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({skipBehaviors:true})
-    const week=stats?.rate_limits?.seven_day
-    const usedPercent=week?.utilization_precise??week?.utilization
-    const resetsAt=Date.parse(week?.resets_at)
-    if(!stopped&&stats?.rate_limits_available&&Number.isFinite(usedPercent)&&Number.isFinite(resetsAt)){
-      frame('limits',{limits:{primary:{rateLimitType:'seven_day',usedPercent,resetsAt:Math.floor(resetsAt/1000)}}})
+    if(stopped||!stats?.rate_limits_available)return
+    for(const rateLimitType of ['five_hour','seven_day']){
+      const window=stats.rate_limits?.[rateLimitType]
+      const usedPercent=window?.utilization_precise??window?.utilization
+      const resetsAt=Date.parse(window?.resets_at)
+      if(Number.isFinite(usedPercent)&&Number.isFinite(resetsAt))
+        frame('limits',{limits:{primary:{rateLimitType,usedPercent,resetsAt:Math.floor(resetsAt/1000)}}})
     }
   }catch{ /* 额度观测不影响回合交付 */ }
 }
@@ -191,7 +193,7 @@ async function main(req){
         frame('accepted',{images:req.images.length,model:msg.model,effort:msg.effort??null,
           tools:msg.tools,agents:msg.agents,skills:msg.skills,plugins:msg.plugins?.map(p=>p.name),
           mcp_servers:msg.mcp_servers?.map(({name,source,status})=>({name,source,status})),version:msg.claude_code_version})
-        void observeWeek(current,frame)
+        void observeWindows(current,frame)
       }
     }else if(msg.type==='system'&&msg.subtype==='compact_boundary'){
       boundary=true

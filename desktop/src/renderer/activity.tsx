@@ -13,8 +13,8 @@ const named:Record<string,string>={
   'health.checked':'核对答复','health.assigned':'安排抽查','health.inconclusive':'体检未核清','health.reviewed':'完成独立体检',
   'config.saved':'更新配置','goal.created':'建立目标','goal.assigned':'调整分管','goal.pause':'暂停目标','goal.resume':'恢复目标',
   'goal.terminate':'终止目标','goal.rename':'修改目标名称','group.created':'建立群','group.released':'释放群','member.added':'增加成员',
-  'approval.proposed':'收到提议','approval.key_changed':'登记签名密钥','approval.applied':'确认生效',
-  'approval.rejected':'不采纳改动','approval.recovery_failed':'凭码恢复未通过','model.changed':'更换模型',
+  'approval.proposed':'收到提议','approval.key_changed':'登记签名密钥','approval.applied':'已确认',
+  'approval.rejected':'已拒绝','approval.recovery_failed':'凭码恢复未通过','model.changed':'更换模型',
   'approval.policy_changed':'调整授权或确认规则','model.selected':'调整模型与思考深度',
   'follow.created':'安排跟进','follow.pause':'暂停跟进','follow.resume':'恢复跟进','follow.revoke':'撤销跟进',
   'goal.sessions_deleted':'清除目标会话','goal.understood':'更新目标理解','goal.withdraw':'撤回目标版本',
@@ -29,6 +29,14 @@ const named:Record<string,string>={
   'improvement.verified':'独立复跑通过','improvement.assigned':'安排修复','improvement.rebuilt':'回退版本已构建',
 }
 export const changeName=(kind:string)=>named[kind]||kind
+type Change=Collaboration['changes'][number]
+const subjectKinds:Record<string,string>={kernel:'换版',grant:'授权',source:'源码目录',core_config:'核心群配置'}
+export function changeTitle(v:Change,goal?:string){
+  const subject=v.reason||v.proposal_kind&&kinds[v.proposal_kind]
+  if(subject)return changeName(v.kind)+' · '+plainLine(subject)
+  const member=v.member_id==='human'||v.member_id==='host'?'':memberSuffix(v.group_id,v.member_id||'')
+  return [changeName(v.kind),v.group_name,goal,member].map(s=>plainLine(s||'')).filter(Boolean).join(' · ')
+}
 type ChangeScope={type:'human'|'all';id?:never}|{type:'group'|'member'|'goal'|'task';id:string}
 const categories:Record<string,string>={health:'体检',member:'成员',group:'群',goal:'目标',config:'配置',model:'模型',improvement:'改进',approval:'确认',grant:'授权',follow:'跟进',release:'换版'}
 const choices=new Map(Object.entries(categories))
@@ -82,14 +90,14 @@ export function Changes(scope:ChangeScope) {
   const {data,error,loading,refresh}=useChanges(scope,filter)
   const total=data?.total??0
   const pages=Math.ceil(total/pageSize),page=Math.max(0,Math.min(filter.page,pages-1))
-  type Change=Collaboration['changes'][number]
-  const category=(v:Change)=>categories[v.kind.split('.')[0]]??'记录'
-  const title=(v:Change)=>[changeName(v.kind),view.goals.find(g=>g.id===v.goal_id)?.name,
-    v.member_id==='human'||v.member_id==='host'?'':memberSuffix(v.group_id,v.member_id||'')].map(s=>plainLine(s||'')).filter(Boolean).join(' · ')
-  const row=(v:Change)=><button key={v.id} className="cg" title={title(v)} onClick={()=>window.e0.openMonitor({event_id:v.id}).catch(report)}>
-    <span className="kd" style={vars({'--c':v.kind.startsWith('approval.')?color.violet:color.blue})}>{category(v)}</span>
-    <span className="ct">{title(v)}</span><small>{when(v.at)}</small></button>
-  return <Section title="变更" count={data?.total}>
+  const row=(v:Change)=>{
+    const title=changeTitle(v,view.goals.find(g=>g.id===v.goal_id)?.name)
+    const category=v.proposal_kind&&subjectKinds[v.proposal_kind]||categories[v.kind.split('.')[0]]||'记录'
+    return <button key={v.id} className="cg" title={title} onClick={()=>window.e0.openMonitor({event_id:v.id}).catch(report)}>
+      <span className="kd" style={vars({'--c':v.kind.startsWith('approval.')?color.violet:color.blue})}>{category}</span>
+      <span className="ct">{title}</span><small>{when(v.at)}</small></button>
+  }
+  return <Section title={scope.type==='human'?'我的操作与确认':'变更记录'} count={data?.total}>
     {all&&<Controls name="变更" filter={filter} change={change} choices={choices}/>}
     {data?.rows.slice(all?page*pageSize:0,all?(page+1)*pageSize:4).map(row)}
     {error?<button className="more2" title={error} onClick={refresh}>变更读取失败，重试</button>:

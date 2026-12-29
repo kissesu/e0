@@ -14,7 +14,7 @@ interface Series {
 }
 const groups: Group[] = ['continuous', 'fixed']
 const names = { continuous:'持续', fixed:'固定' }
-const colors = { continuous:'#235ae9', fixed:'#8a96a9' }
+const colors = { continuous:'var(--acc)', fixed:'var(--faint)' }
 const measures: Record<Metric,Series> = {
   done: { title:'真实独立完成率', sub:'独立完成的原始任务 / 分配的全部原始任务',
     value:m => m.assigned ? 100 * m.independent / m.assigned : null },
@@ -46,7 +46,7 @@ function Key({ group, point = false }: { group: Group; point?: boolean }) {
   return <svg width={point ? 22 : 18} height="10" viewBox="0 0 22 10">
     <line x1="1" x2="21" y1="5" y2="5" stroke={colors[group]} strokeWidth="2"
       strokeDasharray={group === 'fixed' ? '4 3' : undefined}/>
-    {point && <rect x="7.5" y="1.5" width="7" height="7" rx="2" fill={colors[group]} stroke="#fff" strokeWidth="1.5"/>}
+    {point && <rect x="7.5" y="1.5" width="7" height="7" rx="2" fill={colors[group]} stroke="var(--surface-tone)" strokeWidth="1.5"/>}
   </svg>
 }
 
@@ -95,12 +95,12 @@ function Trend({ metric, rows, step }: { metric: Metric; rows: ResearchRound[]; 
         <svg viewBox={'0 0 ' + width + ' ' + height} role="img" aria-label={title + ' · 持续改进与固定初始'}
           style={{ minWidth: width - 36 }}>
           {ticks.map(t => <g key={t}>
-            <line x1="40" x2={width - 64} y1={Y(t)} y2={Y(t)} stroke={t ? '#eef1f6' : '#c9d1dc'}/>
-            <text x="32" y={Y(t)+4} textAnchor="end" fontSize="11" fill="#6f7d93">{format(metric,t)}</text>
+            <line x1="40" x2={width - 64} y1={Y(t)} y2={Y(t)} stroke="var(--line)"/>
+            <text x="32" y={Y(t)+4} textAnchor="end" fontSize="11" fill="var(--mute)">{format(metric,t)}</text>
           </g>)}
           {rows.map((r,i) => <g key={r.round}>
-            <text x={X(i)} y="180" textAnchor="middle" fontSize="11" fontWeight="600" fill="#4f5e76">R{r.round}</text>
-            <text x={X(i)} y="194" textAnchor="middle" fontSize="10" style={{fontFamily:'var(--mono)'}} fill="#6f7d93">
+            <text x={X(i)} y="180" textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--ink2)">R{r.round}</text>
+            <text x={X(i)} y="194" textAnchor="middle" fontSize="10" style={{fontFamily:'var(--mono)'}} fill="var(--mute)">
               {r.continuous?.version && (r.continuous.version.match(/\+([0-9a-f]{7,})$/i)?.[0].slice(0,8) ??
                 shortId(r.continuous.version,8))}
             </text>
@@ -112,11 +112,11 @@ function Trend({ metric, rows, step }: { metric: Metric; rows: ResearchRound[]; 
               if(v==null)return null
               const size=key==='fixed'&&points.continuous[i]===v?13:8
               return <rect key={i} className="point" x={X(i)-size/2} y={Y(v)-size/2} width={size} height={size}
-                rx="2" fill={colors[key]} stroke="#fff" strokeWidth="2"/>
+                rx="2" fill={colors[key]} stroke="var(--surface-tone)" strokeWidth="2"/>
             })}
             {lastY[key] != null && <text x={X(last)+9} y={lastY[key]+4} fontSize="11.5" fontWeight="600"
-              fill={key === 'fixed' ? '#4f5e76' : '#17253a'}>{format(metric, points[key][last])}
-              <tspan fontWeight="400" fill="#4f5e76" dx="4">{names[key]}</tspan>
+              fill={key === 'fixed' ? 'var(--ink2)' : 'var(--ink)'}>{format(metric, points[key][last])}
+              <tspan fontWeight="400" fill="var(--ink2)" dx="4">{names[key]}</tspan>
             </text>}
           </g>)}
           {rows.map((r,i) => <g key={r.round} tabIndex={0} className={'xh' + (i === hover ? ' hov' : '')}
@@ -124,7 +124,7 @@ function Trend({ metric, rows, step }: { metric: Metric; rows: ResearchRound[]; 
             onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(undefined)}
             onFocus={() => setHover(i)} onBlur={() => setHover(undefined)}>
             <rect x={X(i) - spread/2} y="10" width={spread} height="188" fill="transparent"/>
-            <line className="xl" x1={X(i)} x2={X(i)} y1="12" y2="164" stroke="#9aa6b8"/>
+            <line className="xl" x1={X(i)} x2={X(i)} y1="12" y2="164" stroke="var(--faint)"/>
           </g>)}
         </svg>
       </div>

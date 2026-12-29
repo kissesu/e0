@@ -6,9 +6,9 @@ import { Card, Head, List, Pop, Row, Tile, useKeys } from './kit'
 import { Usage } from './meter'
 import { ago,clock,goalName,groupName,isPast,Observer,useObserver,useQuery,
   type Location,type Period } from './observation'
-import { NetworkPage, Overview } from './network'
+import { NetworkPage, Overview, Team } from './network'
 import { TaskPage, TaskPicker, LogPage, Output } from './timeline'
-import { Board } from './board'
+import { Board, BoardPanel } from './board'
 import { Groups } from './groups'
 import { Abilities } from './abilities'
 import { Versions } from './versions'
@@ -65,6 +65,7 @@ function StatusBar(){
     const retry=window.setInterval(test,5000)
     return ()=>{live=false;clearInterval(timer);clearInterval(retry)}
   },[disconnected])
+  const compact=!showGraph(location)
   const gaps=head.gaps??[]
   const sync=disconnected?'连接断开 · 画面停在 '+clock(head.synced_at):
     head.backlog?'正在补读 '+head.backlog+' 条事件':'已同步到 '+clock(head.synced_at)
@@ -76,10 +77,10 @@ function StatusBar(){
         {available===true?'，团队仍在工作':available===false?'，工作区也未连接':''}</span>
         <button className="op" onClick={()=>window.monitor.toCore({goal_id:location.goal_id??''}).catch(report)}>去沟通</button></>:<b>{sync}</b>}
     </div>}
-    <div id="mfoot" className={location.directory?'compact':''}>
+    <div id="mfoot" className={compact?'compact':''}>
       <button id="msync" className={'sync'+(disconnected?' off':head.backlog?' gap':'')} onClick={()=>open('check')}>
         <i/>{sync}{!!gaps.length&&<b> · {gaps.length} 段缺口</b>}</button>
-      {!location.directory&&<>{([['群间联系','#a9bbd8',.75],['传递消息 · 数字是条数','#8ea5cc',1]] as const).map(([label,color,opacity])=>
+      {!compact&&<>{([['群间联系','#a9bbd8',.75],['传递消息 · 数字是条数','#8ea5cc',1]] as const).map(([label,color,opacity])=>
         <span className="lg" key={label}><svg width="26" height="8" aria-hidden="true">
           <path d="M1 4H25" stroke={color} strokeWidth="1.6" opacity={opacity}/></svg>{label}</span>)}
       <span className="lg"><i className="sq2"/>消息板</span></>}
@@ -104,6 +105,7 @@ function Notices(){
 }
 function Contents(){
   const {location:l,network,previous,reverse,back}=useObserver()
+  if(l.page==='board'&&l.goal_id&&(l.panel||l.post_id))return <BoardPanel key={l.goal_id} goal={l.goal_id} initial={l.post_id} close={back}/>
   const id=JSON.stringify({...l,scroll:undefined})
   return <Card identity={id} scroll={l.scroll} reverse={reverse} previous={nameOf(network,previous)} back={back}>
     {l.page==='network'&&<Overview/>}
@@ -146,6 +148,7 @@ function Toolbar(){
       <nav id="crumb" aria-label="观测区">
         <div role="tablist" id="drawer-tabs" aria-label="观测页面">{tabs.map(([page,title])=>
           <button key={page} role="tab" aria-selected={current===page} onClick={()=>pick({page})}>{title}</button>)}</div>
+        {l.diagram&&!l.far&&!l.zoom&&!l.directory&&<button className="bk" onClick={()=>pick({...l,diagram:false})}><Icon name="list" size={14}/>成员列表</button>}
         {(l.far||l.zoom)&&<button className="bk" onClick={home}><Icon name="left" size={14}/>
           {l.zoom?goalName(all,l.zoom):'返回当前团队'}</button>}
       </nav>
@@ -166,7 +169,9 @@ function Toolbar(){
   </>
 }
 
-// 先取得目标聚合，再只取当前可见目标的群。远景保留聚合，钻取单个目标才读取其成员。
+const showGraph=(l:Location)=>!l.directory&&!!(l.diagram||l.far||l.zoom)
+
+// 先取得目标聚合，再读取可见目标。成员列表和单个目标的关系图需要成员数据。
 export function Surface(){
   const obs=useObserver()
   const {all,span,location:l}=obs
@@ -174,12 +179,13 @@ export function Surface(){
   const goals=range?.goals??all.goals
   const ids=goals.filter(g=>!isPast(g)).slice(0,12).map(g=>g.id)
   for(const id of [l.goal_id,l.zoom])if(id&&!ids.includes(id))ids.push(id)
-  const page=useQuery({kind:'network',visible_goals:['',...ids],...span,roster:!!l.zoom,boards:true})
+  const team=!l.directory&&!showGraph(l)
+  const page=useQuery({kind:'network',visible_goals:['',...ids],...span,roster:team||!!l.zoom,boards:true})
   const survey=useQuery({kind:'overview'})
   const network=page??range??all
   return <Observer.Provider value={{...obs,network,survey,all:range??all}}>
     <Toolbar/>
-    <NetworkPage/>
+    {team?<Team/>:<NetworkPage/>}
     <Contents/>
     <StatusBar/>
   </Observer.Provider>

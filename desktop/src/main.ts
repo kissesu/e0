@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, shell, Menu, nativeTheme, screen, type Rectangle } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, shell, Menu, screen, type Rectangle } from 'electron'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -12,7 +12,6 @@ import { presence } from './presence'
 import { inspect, keepCode, transfer } from './local'
 import type { DesktopStatus } from './api'
 import { Service } from './client'
-import { Research } from './research'
 import { Monitor, checkSender, restrictPage } from './monitor'
 import { PersonalAppearance } from './appearance'
 import { fitWindow, present, testing } from './presentation'
@@ -27,7 +26,6 @@ mkdirSync(profile,{recursive:true,mode:0o700})
 app.setPath('userData',profile)
 app.setPath('sessionData',profile)
 app.setName('e0')
-nativeTheme.themeSource='light'
 let quitting=false
 let background:DesktopStatus['status']='starting'
 let loginState:LoginStatus='development'
@@ -238,12 +236,7 @@ async function subscribe(start:Status,monitor:Monitor) {
 
 interface Media {name:string,type:string,data:string}
 function bind(connected:Promise<void>) {
-  const research:Research=new Research(service,page,appearance,locate,async to=>{
-    const owner=locate()
-    await starting.get(owner)?.ready
-    if(!owner.isDestroyed())await monitor.open(owner,to)
-  })
-  const monitor:Monitor=new Monitor(service,page,appearance,to=>research.open(to))
+  const monitor=new Monitor(service,page,appearance)
   const operation=(name:string,fn:(w:BrowserWindow,p:Record<string,unknown>)=>unknown)=>{
     ipcMain.handle('workspace:'+name,async(ev,p)=>{
       const window=BrowserWindow.fromWebContents(ev.sender)
@@ -276,7 +269,7 @@ function bind(connected:Promise<void>) {
   operation('appearance',w=>appearance.read(w.webContents))
   operation('editLook',(_w,p)=>appearance.edit(p))
   operation('choosePicture',w=>appearance.choose(w))
-  operation('openResearch',(_w,p)=>research.open(p))
+  operation('openResearch',(w,p)=>monitor.openResearch(w,p))
   operation('identify',(_w,p)=>monitor.identify(p))
   operation('openMonitor',(w,p)=>monitor.open(w,p))
   operation('drawerFrame',(w,p)=>monitor.position(w,p))

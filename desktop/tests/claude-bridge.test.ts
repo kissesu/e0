@@ -163,6 +163,7 @@ test('Claude 真实 SDK 往返协作工具，核对只读共享区、沙箱、�
   assert.equal(events.filter(e=>e.kind==='usage').length,1)
   assert.deepEqual(rows.filter(r=>'skip' in r),[{skip:true}])
   assert.deepEqual(events.filter(e=>e.kind==='limits').map(e=>e.limits),[
+    {primary:{rateLimitType:'five_hour',usedPercent:10,resetsAt:1893456000}},
     {primary:{rateLimitType:'seven_day',usedPercent:28.6,resetsAt:1893456000}},
   ])
   assert.equal(last.usage.delta.totalTokens,34)

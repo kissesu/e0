@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import type { NetGroup,NetGoal } from '../monitor-api'
 import { Icon } from './icons'
-import { stamp } from './common'
-import { memberColor, color,Head,List,Row,Section,Tile,vars } from './kit'
+import { memberSuffix,stamp } from './common'
+import { memberColor, color,Filter,Head,List,Row,Section,Tile,vars } from './kit'
 import { Face } from './profile'
 import { clientName } from './marks'
 import { effortLabel } from './canvas'
@@ -71,6 +72,49 @@ function BoardNode({goal:g}:{goal:NetGoal}){
   </>
 }
 // 历史按目标索引，释放记录按群索引。换行只更新右侧详情，保留左侧筛选和滚动位置。
+// 默认按群浏览成员和手头工作，查看连线时才绘制关系图。
+export function Team(){
+  const {location:l,network:n,go,profile}=useObserver()
+  const groups=n.groups.filter(g=>!isReleased(g))
+  const released=n.goals.filter(g=>g.released_count&&!isPast(g))
+  const [query,search]=useState('')
+  const term=query.trim().toLowerCase()
+  const matches=(...text:string[])=>text.join(' ').toLowerCase().includes(term)
+  const rows=groups.map(g=>{
+    const group=matches(g.name,g.id,goalName(n,g.goal_id))
+    const members=(g.members??[]).filter(m=>m.status!=='已停用'&&(group||matches(m.name,m.id,roleOf(m.role))))
+    return {g,members,group}
+  }).filter(row=>row.group||row.members.length)
+  const archive=released.filter(g=>matches(g.name,'已释放的群'))
+  return <section className="surface team-directory roster-list" aria-label="团队成员">
+    <header><Filter value={query} set={search} placeholder="查找群或成员"/>
+      <button className="btn" onClick={()=>go({...l,diagram:true})}><Icon name="net" size={15}/>关系图</button></header>
+    <div className="directory-scroll">
+      {rows.map(({g,members})=>{
+        const [icon,c]=look(g)
+        const info=[g.goal_id&&goalName(n,g.goal_id),g.member_count+' 名成员',g.task_count+' 项任务'].filter(Boolean).join(' · ')
+        return <section key={g.id} className="team-group">
+          <Row icon={icon} c={c} targetColor={c} label={g.name} sub={info} selected={l.page==='groups'&&l.group_id===g.id}
+            badge={<Icon name="right" size={14}/>} onClick={()=>go({page:'groups',goal_id:g.goal_id||undefined,group_id:g.id,label:g.name})}/>
+          {!!members.length&&<div className="team-people">{members.map(m=>{
+            const work=n.now?.find(job=>job.group_id===g.id&&job.member_id===m.id)
+            const who=memberSuffix(g.id,m.id)
+            const name=(m.name||roleOf(m.role))+' '+who
+            const action=work?.action||m.status
+            return <Row key={m.id} icon={iconOf(m.role)} c={memberColor(m.role,m.id)} label={name} sub={action}
+              title={name+' · '+action} selected={l.page==='member'&&l.member_id===m.id}
+              onClick={()=>go({page:'member',member_id:m.id,group_id:g.id,goal_id:g.goal_id||undefined,label:name})}/>
+          })}</div>}
+        </section>
+      })}
+      {!rows.length&&!archive.length&&<div className="hint">没有找到群或成员</div>}
+      {archive.map(g=><Row key={g.id} icon="layers" c={color.gray} label={g.name+' · 已释放 '+g.released_count+' 个群'}
+        badge={<Icon name="right" size={14}/>} onClick={()=>go({page:'goal',goal_id:g.id,directory:'released',label:g.name})}/>)}
+      {!term&&<Row icon="user" c={color.ink} label={profile.name+'与核心群的往来'} onClick={()=>go({page:'edge',source:'human',target:'core'})}/>}
+    </div>
+  </section>
+}
+
 function Directory(){
   const {all,network:n,location:l,go}=useObserver()
   const history=l.directory==='history'
@@ -116,7 +160,7 @@ export function NetworkPage(){
   const selected=l.page==='human'?'human':l.page==='edge'?edgeId(l.source??'',l.target??''):l.page==='board'?boardId(l.goal_id??''):
     l.page==='groups'||l.page==='member'?l.group_id:l.page==='network'?undefined:l.group_id??l.goal_id
   const related=new Set<string>(selected?[selected]:[])
-  const reset=()=>pick({page:'network'})
+  const reset=()=>pick({page:'network',diagram:true})
   const far=()=>go({page:'network',far:true})
   const groupCard=(g:NetGroup):NodeCard=>({
     id:g.id,cls:'grp'+(isReleased(g)?' past':'')+(g.kind==='service'?' service':''),c:look(g)[1],name:g.name,hint:stateOf(g),
@@ -226,7 +270,7 @@ export function Overview(){
     <Section title="成果与能力"><Outcomes/></Section>
     <Section title="资源与研究">
       <Row icon="chart" label="按原任务汇总" sub={tasks?tasks.total+' 项任务':undefined} onClick={()=>open('resources')}/>
-      <Row icon="flask" c="#5f6f88" label="研究区" sub="查看已公布的研究" badge={<Icon name="ext" size={13}/>}
+      <Row icon="flask" c="#5f6f88" label="研究区" sub="查看已公布的研究"
         onClick={()=>window.monitor.openResearch().catch(report)}/>
     </Section>
     <Section title="记录的一致性" right={<button className="lk" onClick={()=>go({page:'log'})}>变更与监控标注</button>}>

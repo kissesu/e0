@@ -27,11 +27,13 @@ test('观测区逐屏核对',{timeout:180000},async t=>{
   const {observer,shot:record}=await capture(app,page)
   await button(page,'打开团队').click()
   const p=await observer()
+  await button(p,'关系图').click()
   p.on('pageerror',e=>errors.push(e.message))
   const shot=(id:string)=>record(id,p)
   const card=p.locator('#card')
   const home=async()=>{
     await p.getByRole('tab',{name:'群与成员'}).click()
+    await button(p,'关系图').click()
     await card.locator('h2').filter({hasText:'群与成员'}).waitFor()
     await p.mouse.move(4,4)
   }

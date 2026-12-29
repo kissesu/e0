@@ -109,7 +109,7 @@ function Column({goal,query,category,stage,pick}:{goal:string;query:string;categ
 }
 
 
-function Panel({goal,initial,close}:{goal:string;initial?:string;close:()=>void}){
+export function BoardPanel({goal,initial,close}:{goal:string;initial?:string;close:()=>void}){
   const {location,profile,network,span}=useObserver()
   const [topic,pick]=useState(initial)
   const [query,search]=useState(''),[term,set]=useState(''),[category,filter]=useState('')
@@ -142,16 +142,14 @@ function Panel({goal,initial,close}:{goal:string;initial?:string;close:()=>void}
   </Pop>
 }
 export function Board(){
-  const {network,location:l,span,go,back}=useObserver()
+  const {network,location:l,span,go}=useObserver()
   const goal=l.goal_id
-  const [panel,open]=useState(!!l.panel||!!l.post_id)
-  const [topic,select]=useState(l.post_id)
   const data=useQuery(goal?{kind:'board',goal_id:goal,group_id:l.group_id,...span,include_replies:true,limit:8}:undefined)
   if(!goal)return <><Head icon="board" title="消息板" sub="每个目标一块"/><Section title="目标">
     <List rows={network.goals} render={g=><BoardRow key={g.id} goal={g}/>}/></Section></>
   const stats=board(network,goal)
   const title=l.group_id?groupName(network,l.group_id)+' · 消息板':'消息板'
-  const show=(id?:string)=>{select(id);open(true)}
+  const show=(post_id?:string)=>go({...l,panel:true,post_id})
   return <>
     <Head icon="board" c="#e39a2d" title={title} sub={<><button {...jumpColor(goalColor(goal))} className="lk"
       onClick={()=>go({page:'goal',goal_id:goal})}>{goalName(network,goal)}</button> · {data?.total??stats.posts} 帖</>}/>
@@ -160,6 +158,5 @@ export function Board(){
       badge={<Tag post={p}/>} onClick={()=>show(p.id)}/>)}{!data?.posts.length&&<small>{data?'还没有帖子':'正在读取'}</small>}</Section>
     <p className="hint">帖子发出后不再修改，回复和更正会发成新帖并指向原帖。多名成员可以同时接手一帖。</p>
     <div className="acts"><button className="btn pri" onClick={()=>show()}>展开消息板</button></div>
-    {panel&&<Panel goal={goal} initial={topic} close={()=>{open(false);if(l.panel||l.post_id)back()}}/>}
   </>
 }

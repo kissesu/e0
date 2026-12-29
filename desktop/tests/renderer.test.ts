@@ -1452,7 +1452,7 @@ test('已完成目标可查记录，归档任务和数百目标每次多显示�
   assert.equal(await panel.getByText('添加目录').isDisabled(),true)
 })
 
-test('观测在抽屉内定位，研究保留跨窗标志，键盘可选择',async t=>{
+test('观测和研究在抽屉内定位，不显示跨窗标志，键盘可选择',async t=>{
   const {page}=await start(t,goalData())
   await page.locator('#cmd').click()
   const query=page.locator('#pq')
@@ -1460,7 +1460,8 @@ test('观测在抽屉内定位，研究保留跨窗标志，键盘可选择',asy
   await page.locator('#pl .pi.on').getByText('团队').waitFor()
   assert.equal(await page.locator('#pl .pi.on .external').count(),0)
   await query.fill('研究')
-  await page.locator('#pl .pi.on .external').waitFor()
+  await page.locator('#pl .pi.on').getByText('研究',{exact:true}).waitFor()
+  assert.equal(await page.locator('#pl .pi.on .external').count(),0)
   await query.fill('定期体检')
   await page.locator('#pl .pi.on').getByText('定期体检').waitFor()
   assert.equal(await page.locator('#pl .pi.on .external').count(),0)
@@ -1632,7 +1633,7 @@ function searchData(){
   data.collaboration={groups:[],roster:[],runs:[],assignments:[],sessions:[],health:[],
     signals:{received:0,clusters:0,opened:0,today:0},
     changes:['goal.created','group.created'].map((kind,i)=>({kind,id:'change-'+i,at:at+i,
-      goal_id:'',group_id:'core',member_id:'co-1',task_id:''}))}
+      goal_id:'',group_id:'core',group_name:'核心群',member_id:'co-1',task_id:''}))}
   return data
 }
 
@@ -1650,7 +1651,8 @@ test('工作区搜索以唯一加载行加未加载消息计数，翻页后八�
   }
   await section.getByText('建立材料记录 0',{exact:true}).waitFor()
   assert.equal(await section.locator('.pg small').innerText(),'82')
-  assert.equal(await section.getByText('建立群',{exact:true}).count(),1)
+  assert.equal(await section.locator('.pi').count(),82)
+  assert.equal(await section.getByText('建立群 · 核心群 · co-1',{exact:true}).count(),1)
 })
 
 test('对话搜索仅列当前目标实际打开过的消息，输入后先五条再展开',async t=>{
@@ -1883,6 +1885,76 @@ test('同一任务收新补充时，先清除旧修订流，再按尝试显示�
   await delta('third','已完成')
   await page.getByText('新尝试已完成',{exact:true}).waitFor()
   assert.doesNotMatch(await page.locator('#msgs').innerText(),/被替代的一次尝试/)
+})
+
+test('已选中的改进 e0 能查看确认过的内容，与其他目标隔开',async t=>{
+  const state=goalData()
+  state.goals[0].name='修复排期与多端交付核对'
+  state.goals.push({...state.goals[0],id:'e0-self',name:'改进 e0',group_count:0})
+  const result={kind:'grant',author:'human',digest:'摘要',state:'applied',created_at:at,resolved_at:at}
+  state.approval={key:{generation:1,public_key:'',retry_at:0},policies:{source:{rev:1,value:{directory:''}}},pending:[],
+    history:[{...result,id:'ios',goal_id:'e0-self',reason:'开启运行环境：iOS 模拟器'},
+      {...result,id:'other',goal_id:'goal-a',reason:'另一个目标的设置'},
+      {...result,id:'update',kind:'kernel',reason:'修复画布标题的可读性'}]}
+  const {page}=await start(t,state)
+  await page.setViewportSize({width:1440,height:900})
+  await page.evaluate(()=>document.documentElement.style.setProperty('--page-scale',String(1600/1440)))
+  await conversation(page)
+  await page.locator('.turn-actions').waitFor()
+  const tab=page.locator('#threads [data-goal="e0-self"]')
+  assert.ok(await tab.evaluate(el=>el.getBoundingClientRect().right<=el.parentElement!.getBoundingClientRect().right+1))
+  await tab.click()
+  await page.locator('#threads .on[data-tip="查看改进内容"]').waitFor()
+  await page.locator('#say').fill('待发的改进建议')
+  await tab.click()
+  const card=page.locator('#card')
+  await card.getByText('改进内容',{exact:true}).waitFor()
+  assert.match(await card.innerText(),/开启运行环境：iOS 模拟器/)
+  assert.match(await card.innerText(),/修复画布标题的可读性/)
+  assert.doesNotMatch(await card.innerText(),/另一个目标的设置/)
+  assert.equal(await page.locator('#say').inputValue(),'待发的改进建议')
+})
+
+test('用量按客户端显示花费，账号与用量共享匹配身份的周和五小时读数',async t=>{
+  const hours=['codex','claude'].map((provider,i)=>({provider,model:provider+'-fixture',at:Date.now(),
+    input:100,output:20,cached:0,requests:1,usd:i+1,subscription_usd:i+1,extra_usd:0,unassigned_usd:0,tokens:120}))
+  const {page,event}=await start(t,initial(),hours)
+  await page.locator('#meter').click()
+  const pop=page.locator('#usage'),claude=pop.locator('[data-provider="claude"]'),codex=pop.locator('[data-provider="codex"]')
+  await claude.getByText('花费 $2.00',{exact:true}).waitFor()
+  assert.equal(await claude.locator('.qm').count(),0)
+  await codex.getByText('花费 $1.00',{exact:true}).waitFor()
+  const bounds=await pop.evaluate(node=>{
+    const rows=node.querySelectorAll('.ut.r')
+    return {bottom:innerHeight-node.getBoundingClientRect().bottom,top:node.getBoundingClientRect().top,
+      gap:rows[1].getBoundingClientRect().top-rows[0].getBoundingClientRect().bottom}
+  })
+  assert.ok(Math.abs(bounds.bottom-20)<1&&Math.abs(bounds.top-60)<1&&bounds.gap>=4,JSON.stringify(bounds))
+  await page.evaluate(()=>{
+    const meter=window.e0.meter,now=Date.now(),reset=now+3600000
+    window.e0.models=async provider=>({provider,models:[],account:'已登录',logged_in:true,account_tag:'当前',checked_at:now,
+      limits:{primary:{usedPercent:provider==='codex'?13:14,windowDurationMins:300,resetsAt:Math.floor(reset/1000)},
+        secondary:{usedPercent:72,resetsAt:Math.floor(reset/1000)}}})
+    window.e0.meter=async()=>({...await meter(),limits:[
+      {at:now-10,provider:'codex',account:'当前',duration:10080,used:45,reset,name:'secondary'},
+      {at:now-10,provider:'claude',account:'当前',duration:10080,used:46,reset,name:'primary'},
+      {at:now,provider:'claude',account:'旧',duration:10080,used:98,reset,name:'primary'},
+      {at:now,provider:'codex',account:'当前',duration:10080,used:99,reset:now-1,name:'primary'},
+    ]})
+  })
+  await event({kind:'models.updated',seq:2,data:{provider:'codex'}})
+  await event({kind:'models.updated',seq:3,data:{provider:'claude'}})
+  await event({kind:'meter.updated',seq:4,data:{}})
+  await claude.getByText('46%',{exact:true}).waitFor()
+  assert.match(await codex.innerText(),/5 小时\s*13%[\s\S]+本周\s*45%/)
+  assert.match(await claude.innerText(),/5 小时\s*14%[\s\S]+本周\s*46%/)
+  assert.equal(await pop.locator('.qm').count(),4)
+  await page.keyboard.press('Escape')
+  await page.locator('.nd.me').click()
+  const rows=page.locator('#s-accounts .row')
+  await rows.first().waitFor()
+  assert.match(await rows.nth(0).innerText(),/5 小时已用 13% · 本周已用 45%/)
+  assert.match(await rows.nth(1).innerText(),/5 小时已用 14% · 本周已用 46%/)
 })
 
 test('从配置进入用量时展开第十行之后的实际模型',async t=>{

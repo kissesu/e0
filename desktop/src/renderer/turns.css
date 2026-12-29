@@ -15,11 +15,14 @@
 #talk .talk-resize{position:absolute;inset:0 12px auto;height:10px;z-index:2;cursor:ns-resize;touch-action:none;display:grid;place-items:center}
 #talk .talk-resize::before{content:"";width:40px;height:3px;border-radius:3px;background:var(--faint);opacity:.46}
 #talk .talk-resize:is(:hover,:focus-visible)::before{background:var(--acc);opacity:.9}
-#talk .turn-actions{display:flex;gap:4px;align-items:center;flex:none;margin-inline:2px;color:var(--mute)}
+#talk .turn-actions{display:flex;gap:4px;align-items:center;flex:none;color:var(--mute)}
 #talk .turn-actions button{font-size:12px;white-space:nowrap;border-radius:7px;height:26px;padding:0 7px}
 #talk .turn-actions button:disabled{opacity:.45}
 #talk:has(.turn-actions) .thr{flex:none;max-width:5.4em;padding-inline:6px}
 #talk:has(.turn-actions) .thr.on{max-width:8em}
+/* 保留四个汉字和两侧留白。目标更多时沿用页签栏的横向滚动。 */
+#talk:has(.turn-actions) .thr[data-goal]:not([data-goal=""],[data-goal="e0-self"]){flex-shrink:1;min-width:calc(4em + 12px)}
+.thr.on svg{vertical-align:-1px;margin-left:3px}
 #msgs{overflow-anchor:none;overscroll-behavior:contain}
 #msgs .talk-turn{display:flow-root;min-width:0}
 #msgs .turn-summary{display:grid;grid-template-columns:minmax(0,1fr) auto 14px;column-gap:8px;margin:0 0 5px;height:32px}

@@ -11,6 +11,7 @@ ipcRenderer.on('research:navigate', (_event, target: ResearchNavigate) => {
 
 const research: ResearchAPI = {
   ...reader('research'),
+  close: () => ipcRenderer.invoke('research:close',{}),
   query: (target = {}) => ipcRenderer.invoke('research:query',target),
   openMonitor: (target = {}) => ipcRenderer.invoke('research:openMonitor',target),
   toCore: target => ipcRenderer.invoke('research:toCore',target),

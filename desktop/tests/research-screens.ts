@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { cp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { button, desktop } from './desktop'
+import { begin, button, desktop } from './desktop'
 import { capture } from './capture'
 
 // 此处仅在隔离副本发布一份已完成匿名评价的阶段报告。不改变正式命令在整批结束后才发布的规则。
@@ -27,12 +27,12 @@ function stage(){
 export async function studies(t:TestContext,source:string){
   await t.test('空库只读入口',async t=>{
     const {app,page}=await desktop(t)
-    const opened=app.waitForEvent('window')
+    await begin(page)
+    const {shot,observer}=await capture(app,page)
     await page.evaluate(()=>window.e0.openResearch())
-    const p=await opened
-    const {shot}=await capture(app,p)
+    const p=await observer('research')
     await p.getByText('还没有公布的研究').waitFor()
-    await shot('R4')
+    await shot('R4',p)
   })
   await t.test('真实公布报告和匿名阶段报告',async t=>{
     const {app,page,service,errors}=await desktop(t,'workspace.cjs',
@@ -41,36 +41,36 @@ export async function studies(t:TestContext,source:string){
     const report=stage()
     await service.request('research.lock',{request_id:crypto.randomUUID(),dataset,study_id:report.id,lock_hash:report.lock_hash})
     await service.request('research.publish',{request_id:crypto.randomUUID(),dataset,report})
-    const opened=app.waitForEvent('window')
+    await begin(page)
+    const {shot,observer}=await capture(app,page)
     await page.evaluate(()=>window.e0.openResearch())
-    const p=await opened
+    const p=await observer('research')
     p.on('pageerror',err=>errors.push(err.message))
-    const {shot}=await capture(app,p)
     const first=p.locator('.rcard').filter({hasText:'核对两次独立交付'})
     await first.waitFor()
     assert.equal(await p.locator('.rcard').count(),2)
     assert.match(await first.innerText(),/5 份分配/)
-    await shot('R1')
+    await shot('R1',p)
     await first.click()
     await p.locator('.vsq svg path').first().waitFor({state:'attached'})
     assert.equal(await p.locator('.vrow').count(),2)
     assert.match(await p.locator('.kpis').innerText(),/3 \/ 5/)
-    await shot('R2')
+    await shot('R2',p)
     await p.locator('.rloc button').filter({hasText:'定位目标'}).waitFor()
     await p.locator('.vrow').first().click()
     await p.locator('.mx').waitFor()
-    await shot('R2-comparison')
+    await shot('R2-comparison',p)
     await button(p,'跨轮评价').click()
     await p.locator('.sm4').waitFor()
-    await shot('R2-rounds')
+    await shot('R2-rounds',p)
     await button(p,'实验条件').click()
     await p.locator('.study-list').waitFor()
-    await shot('R2-conditions')
+    await shot('R2-conditions',p)
     await button(p,'全部研究').click()
     await p.locator('.rcard').filter({hasText:'跨轮评价'}).click()
     await p.locator('.anon').getByText('J-a4c1f').waitFor()
     assert.doesNotMatch(await p.locator('#rw').innerText(),/核对第一批记录|sample\.json|交付核对/)
     assert.equal(await p.locator('.vq,.rtb,.claims').count(),0)
-    await shot('R3')
+    await shot('R3',p)
   })
 }

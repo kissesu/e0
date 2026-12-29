@@ -302,6 +302,7 @@ export function GoalSettings(){
   const source=view.approval?.policies.source.value.directory
   const {preferences=[],commitments=[]}=view.goal_state??{}
   const runs=view.improvement?.runs??[]
+  const confirmed=self?view.approval?.history?.filter(p=>p.state==='applied'&&(p.goal_id===g.id||p.kind==='kernel'||p.kind==='source'))??[]:[]
   const name=plainLine(g.name)||'目标'
   const c=goalColor(g.id)
   const section=route.section
@@ -342,17 +343,21 @@ export function GoalSettings(){
               <Body text={u.text} understanding lines={3}/></div>}/></details>}
       </Section>}
       {section==='story'&&<GoalStory goal={g}/>}
-      {section==='runs'&&self&&<Section title="自我改进">
+      {section==='runs'&&self&&<><Section title="改进内容">
         <Row icon="inbox" label="问题收集群" sub="分类、去重、排序，证据足够时立项" onClick={()=>go('signals')}/>
         <CardList name="修复任务" rows={runs} empty={source?'还没有修复任务。':'未指定源码目录，先收集信号和立项。'}
           category={r=>stageName(r.stage)} render={r=>{
             const issue=view.improvement?.problems.find(p=>p.id===r.issue)
-            const label=issue?plainLine(issue.reproduce)||problemName(issue.code):'修复任务'
-            return <div key={r.id}><Row icon="e0" c={color.violet} label={label}
-              sub={stageName(r.stage)+' · '+when(r.updated_at)} onClick={()=>go('run',g.id,r.id)}/>
+            const subject=issue?[problemName(issue.code),plainLine(issue.reproduce)].filter(Boolean).join(' · '):'修复任务'
+            return <div key={r.id}><Row icon="e0" c={color.violet} label={subject} wrap
+              sub={[stageName(r.stage),plainLine(r.reason),when(r.updated_at)].filter(Boolean).join(' · ')} onClick={()=>go('run',g.id,r.id)}/>
               <Details values={{问题:r.issue,修复:r.id}}/></div>
           }}/>
-      </Section>}
+      </Section>
+      {!!confirmed.length&&<Section title="已确认的改动" count={confirmed.length}>
+        <List rows={confirmed} size={5} render={p=><div key={p.id} className="msgline">
+          <small>{stamp(p.resolved_at)}</small><Body text={p.reason} lines={3}/></div>}/>
+      </Section>}</>}
       {section==='tasks'&&<TaskList/>}
       {section==='outputs'&&<Section title="成果" id="s-out">
         <CardList name="成果" rows={artifacts} empty="尚未交付" category={a=>a.status} render={a=>

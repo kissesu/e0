@@ -3,17 +3,37 @@ import {
   type ReactNode, type ButtonHTMLAttributes,
 } from 'react'
 import type {
-  Catalogue, Control, DesktopStatus, Member, Navigate, Goal, Provider, Role, Task, View,
+  Catalogue, Control, DesktopStatus, Member, Meter, Navigate, Goal, Provider, Role, Task, View,
 } from '../api'
 import { Chip, Icon, type IconName } from './icons'
 import { Pop } from './kit'
 import { plainLine } from './body'
 
 export const accountLabel=(summary?:string)=>summary?.replace(/\S*@\S*/g,'').trim()||'核对中'
-export function accountSummary(info?:Catalogue & {switched?:boolean}, models=false) {
-  const quota=info?.limits?.primary??info?.limits?.secondary
+type WindowReading={duration?:number;used:number;reset?:number;at:number}
+// 账号核对与回合回执可能只更新其中一个窗口。仅在同一客户端、同一登录身份内逐个取最新读数。
+export function subscriptionWindows(provider:Provider,info?:Catalogue,history:Meter['limits']=[],at=Date.now()){
+  const rows:WindowReading[]=[]
+  if(info?.logged_in===false)return rows
+  const records=history.filter(r=>r.provider===provider&&r.reset>at)
+  const account=info?info.account_tag:records.toSorted((a,b)=>b.at-a.at)[0]?.account
+  if(account)rows.push(...records.filter(r=>r.account===account&&(r.duration===300||r.duration===10080)))
+  for(const part of Object.values(info?.limits??{})){
+    if(!part||!Number.isFinite(part.usedPercent))continue
+    const end=part.resetsAt
+    const reset=end&&end<1e12?end*1000:end
+    if(reset!=null&&reset<=at)continue
+    rows.push({duration:part.windowDurationMins,reset,used:part.usedPercent,at:info?.quota_updated_at??info?.checked_at??at})
+  }
+  rows.sort((a,b)=>b.at-a.at)
+  const windows=[300,10080].flatMap(duration=>rows.filter(r=>r.duration===duration).slice(0,1))
+  return windows.length?windows:rows.filter(r=>r.duration==null).slice(0,1)
+}
+export function accountSummary(info?:Catalogue & {switched?:boolean}, models=false,history?:Meter['limits']) {
+  const windows=info?subscriptionWindows(info.provider,info,history):[]
   return [accountLabel(info?.account),info?.switched?'账号已切换':'',
-    models&&info?.models.length?info.models.filter(m=>m.id).length+' 个模型':'',quota?'额度已用 '+quota.usedPercent+'%':''
+    models&&info?.models.length?info.models.filter(m=>m.id).length+' 个模型':'',
+    ...windows.map(row=>(row.duration===300?'5 小时':row.duration===10080?'本周':'额度')+'已用 '+Math.round(row.used*100)/100+'%')
   ].filter(Boolean).join(' · ')
 }
 export const isPast=(g?:{status:string})=>g?.status==='已完成'||g?.status==='已终止'
@@ -40,6 +60,8 @@ export interface State {
   system: () => void
   open: (type?:Overlay, item?:string) => void
   accounts: Partial<Record<Provider,Catalogue & {switched?:boolean}>>
+  limits?:Meter['limits']
+  rechecking:Partial<Record<Provider,number>>
   connect: (force?:boolean,provider?:Provider) => void
   signingIn?:Provider
   login: (provider:Provider) => Promise<void>

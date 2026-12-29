@@ -574,8 +574,13 @@ function Conversation({composer,switching}:{composer:ReturnType<typeof useCompos
     <div className="th" inert={!talking}>
       {discuss?<><div id="threads"><b className="ellipsis">和核心群讨论 · {goal?plainLine(goal.name)||'目标':'总对话'}</b></div>
         <button className="continue-discussion" disabled={busy} onClick={keep}>在工作区继续</button></>:
-      <div id="threads">{[{id:'',name:'总对话'},...threads.map(g=>({id:g.id,name:plainLine(g.name)||'目标'}))].map(t=>
-        <button key={t.id} {...jumpColor(t.id&&goalColor(t.id))} title={t.name} data-goal={t.id} aria-current={view.goal_id===t.id?'page':undefined} className={'thr'+(view.goal_id===t.id?' on':'')} onClick={()=>chat({goal_id:t.id})}>{t.name}</button>)}
+      <div id="threads">{[{id:'',name:'总对话'},...threads.map(g=>({id:g.id,name:plainLine(g.name)||'目标'}))].map(t=>{
+        const active=view.goal_id===t.id,details=active&&t.id==='e0-self'
+        return <button key={t.id} {...jumpColor(t.id&&goalColor(t.id))} data-goal={t.id} aria-current={active?'page':undefined}
+          data-tip={details?'查看改进内容':t.name} className={'thr'+(active?' on':'')}
+          onClick={()=>details?go('goal',t.id,undefined,'runs'):chat({goal_id:t.id})}>
+          {t.name}{details&&<Icon name="right" size={12}/>}</button>
+      })}
         {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
       </div>}
       {!!recent.size && <div className="turn-actions">

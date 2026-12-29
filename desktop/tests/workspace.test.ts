@@ -521,9 +521,8 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
     api:['annotate','appearance','context','drawer','onAppearance','onNavigate','openResearch','query','researchLinks','subscribe','toCore']
   })
   assert.equal((await buttonNames(page)).monitor,false)
-  const researchWindow=app.waitForEvent('window')
   await visit(monitor,'研究区')
-  const research=await researchWindow
+  const research=await observerPage(app,'research')
   research.on('pageerror',e=>errors.push(e.message))
   await research.locator('.cli').waitFor()
   assert(await inBackground(),'研究区验收不抢焦点')
@@ -531,14 +530,15 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
     operations:Object.keys(window.research).sort(),others:!!(window.e0||window.monitor||'discussion' in window),
     node:typeof window.require,ipc:'ipcRenderer' in window,studies:(await window.research.query()).studies,
   }))
-  assert.deepEqual(readOnly,{operations:['appearance','onAppearance','onNavigate','openMonitor','query','toCore'],others:false,
+  assert.deepEqual(readOnly,{operations:['appearance','close','onAppearance','onNavigate','openMonitor','query','toCore'],others:false,
     node:'undefined',ipc:false,studies:[]})
   assert.deepEqual(await monitor.evaluate(()=>window.monitor.researchLinks()),[])
   await page.evaluate(()=>window.e0.openResearch({page:'domains'}))
   await research.getByRole('heading',{name:'领域迁移',level:1}).waitFor()
-  assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),2,'重复导航复用已打开的研究窗口')
+  assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1,'重复导航复用抽屉中的研究视图')
   assert.equal(await stable(),before,'研究区查询没有写入业务事件')
-  await research.close()
+  await research.evaluate(()=>window.research.openMonitor({page:'network'}))
+  await page.locator('#drawer[aria-label=观测区]').waitFor()
   const head=await monitor.evaluate(()=>window.monitor.query({kind:'network'}))
   assert.equal(head.groups.filter(x=>x.id==='core').length,1)
   assert.equal(head.cursor,before)
@@ -703,6 +703,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   assert.deepEqual([link.source,link.target].sort(),[team.id,'core'].sort())
   assert.equal(link.count,3)
   const {source,target} = link
+  await button(monitor,'关系图').click()
   await monitor.locator('.ehit').and(monitor.getByRole('button',{name:/材料调查群 ⇄ 核心群|核心群 ⇄ 材料调查群/})).press('Enter')
   const edge = await monitor.evaluate(p => window.monitor.query({kind:'edge',...p}),{source,target,goal_id})
   assert.equal(edge.messages.length,3)

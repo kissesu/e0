@@ -24,6 +24,7 @@ async function launch(t:TestContext,suite:'capabilities'|'board'){
   const {observer,shot:record}=await capture(app,page)
   await button(page,'打开团队').click()
   const p=await observer()
+  await button(p,'关系图').click()
   p.on('pageerror',e=>errors.push(e.message))
   const shot=(id:string)=>record(id,p)
   p.setDefaultTimeout(12000)

@@ -174,7 +174,11 @@ export function Research() {
   useEffect(()=>{
     // Esc、⌘[ 和鼠标侧键与工作区一致：先关弹层，再回到上一级。
     const back=(event:KeyboardEvent)=>{
-      if(event.defaultPrevented||popup||!detail)return
+      if(event.defaultPrevented||popup)return
+      if(!detail){
+        if(event.key==='Escape'){event.preventDefault();void window.research.close().catch(report)}
+        return
+      }
       if(event.key==='Escape'||((event.metaKey||event.ctrlKey)&&event.key==='[')){event.preventDefault();up()}
     }
     const side=(event:MouseEvent)=>{if(event.button===3&&!popup&&detail){event.preventDefault();up()}}
@@ -197,9 +201,9 @@ export function Research() {
     <div id="tr">
       {drilling&&!!notices?.length&&<button className="pill" aria-label="通知" onClick={()=>setPopup('notices')}><Icon name="bell"/>{notices.length}</button>}
       <button className="pill" onClick={()=>window.research.openMonitor({page:'abilities'}).catch(report)}>
-        <Icon name="net"/><span>观测区</span><span className="ext"><Icon name="ext" size={13}/></span></button>
+        <Icon name="net"/><span>观测区</span></button>
       <button className="pill" onClick={()=>window.research.toCore({goal_id:''}).catch(report)}>
-        <Icon name="chat"/><span>工作区</span><span className="ext"><Icon name="ext" size={13}/></span></button>
+        <Icon name="chat"/><span>工作区</span></button>
     </div>
     <main id="rmain" className={drilling?'drill':''} ref={main}>
       {view&&results&&!detail?<div id="rw" className="rw" key="list">

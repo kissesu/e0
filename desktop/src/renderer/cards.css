@@ -4,8 +4,8 @@
 #card .card-summary .ch p .lk{max-width:calc(100% - 9em);vertical-align:bottom}
 #card .card-summary .ch .chip{flex:none}
 #card .card-summary .sec{margin-top:13px;padding-top:12px}
-#card .card-menu{border-top:1px solid var(--line);margin-top:14px;padding-top:6px}
-#card .card-entry{display:grid;grid-template-columns:17px auto minmax(0,1fr) 13px;align-items:center;gap:10px;width:calc(100% + 16px);margin-inline:-8px;padding-inline:8px;height:43px;border-radius:10px;transition:background .2s}
+#card .card-menu{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;border-top:1px solid var(--line);margin-top:14px;padding-top:6px}
+#card .card-entry{display:grid;grid-template-columns:17px auto minmax(0,1fr) 13px;align-items:center;gap:10px;width:calc(100% + 16px);margin-inline:-8px;padding-inline:8px;height:38px;border-radius:10px;transition:background .2s}
 #card .card-entry:hover{background:#2b64fa0d}
 #card .card-entry b{font-weight:600}
 #card .card-entry>svg{color:var(--mute)}
@@ -30,12 +30,12 @@
 #card .card-summary #s-now .pager{gap:8px;margin-left:auto;padding:0}
 #card .card-summary #s-now .pager button{padding-block:2px}
 @media(max-height:900px){
-  #card .card-entry{height:36px}
-  #card .doing{line-height:23px}
+  #card .card-entry{height:32px}
+  #card .card-summary :is(.doing,.note-summary){line-height:23px}
   #card .card-summary .sec{margin-top:10px;padding-top:9px}
   #card .card-menu{margin-top:10px;padding-top:5px}
 }
-#card .group-record{position:relative;width:calc(100% + 16px);margin:2px -8px;padding:9px 27px 9px 8px;border-radius:10px;display:grid;gap:3px;text-align:left}
+#card .group-record{position:relative;width:calc(100% + 16px);margin:3px -8px;padding:9px 27px 9px 8px;border-radius:10px;display:grid;gap:3px;text-align:left}
 #card .group-record:hover{background:#2b64fa0d}
 #card .group-record>span:first-child{display:flex;align-items:center;gap:8px}
 #card .group-record b{font-weight:600;flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -45,7 +45,7 @@
 #card .group-record .recorded{color:var(--ok)}
 #card .group-record>svg{position:absolute;right:6px;top:calc(50% - 7px);color:var(--mute)}
 #card #s-groups>.sec:first-of-type{margin-top:6px}
-#card .note-summary{display:flex;width:100%;align-items:center;gap:8px;font-size:13px;line-height:26px;border-radius:6px}
+#card .note-summary{display:flex;width:100%;align-items:center;gap:8px;padding:2px 8px;font-size:13px;line-height:26px;border-radius:6px}
 #card .note-summary:hover{background:#2b64fa0d}
 #card .note-summary b{font-size:12px;font-weight:600;max-width:25%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #card .note-summary span:not(.turn-role){flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink2)}

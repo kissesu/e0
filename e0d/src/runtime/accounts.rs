@@ -397,9 +397,9 @@ fn claude_quota(part: &Value) -> Option<Value> {
         return None;
     }
     let minutes = match field(part, "rateLimitType") {
-        "five_hour" => Some(300),
-        "seven_day" | "seven_day_opus" | "seven_day_sonnet" => Some(10080),
-        _ => None,
+        "five_hour" => 300,
+        "seven_day" => 10080,
+        _ => return None,
     };
     Some(
         json!({"primary":{"usedPercent":(ratio * 10000.0).round()/100.0,
@@ -411,6 +411,14 @@ fn claude_quota(part: &Value) -> Option<Value> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn model_specific_weekly_quota_is_not_the_subscription_window() {
+        let opus = json!({"rateLimitType":"seven_day_opus","utilization":0.81});
+        assert_eq!(claude_quota(&opus), None);
+        let week = json!({"rateLimitType":"seven_day","utilization":0.54});
+        assert_eq!(claude_quota(&week).unwrap()["primary"]["usedPercent"], 54.0);
+    }
 
     #[test]
     fn claude_limits_wait_for_a_matching_first_check_and_preserve_the_last_reading() -> Result<()> {

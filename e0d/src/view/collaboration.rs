@@ -2,14 +2,20 @@
 use super::*;
 use rusqlite::params_from_iter;
 
-const CHANGE_FIELDS: &str = "e.id,e.at,e.kind,e.goal_id,e.task_id,e.member_id,e.group_id";
+// 确认记录沿用提议中本人可见的说明。只取标题所需字段，不返回改动原文和签名材料。
+const CHANGE_SOURCE: &str = "events e LEFT JOIN proposals p
+    ON e.kind IN ('approval.proposed','approval.applied','approval.rejected')
+    AND p.id=json_extract(e.data,'$.proposal_id')";
+const CHANGE_FIELDS: &str = "e.id,e.at,e.kind,e.goal_id,e.task_id,e.member_id,e.group_id,
+    (SELECT name FROM groups WHERE id=e.group_id) group_name,
+    p.reason reason,p.kind proposal_kind";
 const CHANGE_KINDS: &str =
     "(e.kind GLOB 'goal.*' OR e.kind GLOB 'group.*' OR e.kind GLOB 'config.*'
     OR e.kind GLOB 'member.*' OR e.kind GLOB 'follow.*' OR e.kind GLOB 'approval.*'
     OR e.kind GLOB 'improvement.*' OR e.kind GLOB 'health.*' OR e.kind GLOB 'model.*'
     OR e.kind GLOB 'grant.*' OR e.kind GLOB 'release.*')";
 
-// 卡片按需查询。范围与查找先于计数和分页，明细与首页预览都只读公开的定位字段。
+// 卡片按需查询。范围与查找先于计数和分页，明细与首页预览都只读公开的摘要和定位字段。
 pub(super) fn changes(db: &Connection, input: &Value) -> Result<Value> {
     let mut filter = CHANGE_KINDS.to_owned();
     let mut args = Vec::<rusqlite::types::Value>::new();
@@ -33,7 +39,7 @@ pub(super) fn changes(db: &Connection, input: &Value) -> Result<Value> {
         filter.push_str(
             " AND (instr(lower(e.id||' '||e.kind||' '||e.member_id||' '||
             coalesce((SELECT name FROM goals WHERE id=e.goal_id),'')||' '||
-            coalesce((SELECT name FROM groups WHERE id=e.group_id),'')||' '||
+            coalesce((SELECT name FROM groups WHERE id=e.group_id),'')||' '||coalesce(p.reason,'')||' '||
             strftime('%m-%d %H:%M',e.at/1000,'unixepoch','localtime')),lower(?))>0
             OR e.kind IN (SELECT value FROM json_each(?))
             OR substr(e.kind,1,instr(e.kind,'.')-1) IN (SELECT value FROM json_each(?)))",
@@ -43,8 +49,13 @@ pub(super) fn changes(db: &Connection, input: &Value) -> Result<Value> {
         args.push(keys.clone().into());
         args.push(keys.into());
     }
+    let source = if term.is_empty() {
+        "events e"
+    } else {
+        CHANGE_SOURCE
+    };
     let total = db.query_row(
-        &format!("SELECT count(*) FROM events e WHERE {filter}"),
+        &format!("SELECT count(*) FROM {source} WHERE {filter}"),
         params_from_iter(&args),
         |row| row.get::<_, i64>(0),
     )?;
@@ -56,7 +67,7 @@ pub(super) fn changes(db: &Connection, input: &Value) -> Result<Value> {
     let mut rows = query(
         db,
         &format!(
-            "SELECT {CHANGE_FIELDS},e.seq FROM events e WHERE {filter} AND e.seq<?
+            "SELECT {CHANGE_FIELDS},e.seq FROM {CHANGE_SOURCE} WHERE {filter} AND e.seq<?
             ORDER BY e.seq DESC LIMIT ?"
         ),
         params_from_iter(&args),
@@ -147,7 +158,7 @@ pub(super) fn read(db: &Connection, goal: &str) -> Result<Value> {
     let changes = query(
         db,
         &format!(
-            "SELECT {CHANGE_FIELDS} FROM events e WHERE {CHANGE_KINDS} ORDER BY e.seq DESC LIMIT 100"
+            "SELECT {CHANGE_FIELDS} FROM {CHANGE_SOURCE} WHERE {CHANGE_KINDS} ORDER BY e.seq DESC LIMIT 100"
         ),
         [],
     )?;

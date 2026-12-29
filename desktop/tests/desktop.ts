@@ -115,16 +115,16 @@ export async function cleanedCursor(service: Service) {
 }
 
 // WebContentsView 在 Electron 中有独立页面和独立 preload，不产生 BrowserWindow。
-export async function observerPage(app:ElectronApplication){
+export async function observerPage(app:ElectronApplication,mode:'monitor'|'research'='monitor'){
   for(let step=0;step<120;step++){
     for(const p of app.context().pages()){
-      if(await p.evaluate(()=>!!window.monitor).catch(()=>false)){
+      if(await p.evaluate(key=>!!window[key],mode).catch(()=>false)){
         p.setDefaultTimeout(9000)
-        await p.locator('.monitor-app').waitFor()
+        await p.locator(mode==='monitor'?'.monitor-app':'.app.research').waitFor()
         return p
       }
     }
     await delay(60)
   }
-  throw new Error('找不到主窗口内的独立观测视图')
+  throw new Error('找不到主窗口内的抽屉视图')
 }

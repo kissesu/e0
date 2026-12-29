@@ -70,7 +70,8 @@ function labelPoint(w:Wire,boxes:DOMRect[]){
 }
 
 function paint(g:CanvasRenderingContext2D,wires:Wire[],boxes:DOMRect[]){
-  g.strokeStyle='#a9bbd8'
+  const dark=document.documentElement.dataset.theme==='dark'
+  g.strokeStyle=dark?'#859fbd':'#a9bbd8'
   g.lineWidth=1.6
   for(const w of wires){
     g.globalAlpha=.75*(w.dim ? .22 : 1)
@@ -81,7 +82,8 @@ function paint(g:CanvasRenderingContext2D,wires:Wire[],boxes:DOMRect[]){
     const [x,y]=labelPoint(w,boxes)
     g.globalAlpha=w.dim ? .22 : 1
     g.font='600 10.5px -apple-system,sans-serif';g.textAlign='center';g.textBaseline='middle'
-    g.strokeStyle='#ffffffd9';g.lineWidth=4;g.lineJoin='round';g.fillStyle='#3a4b66'
+    g.strokeStyle=dark?'#1d293df0':'#ffffffd9';g.lineWidth=4;g.lineJoin='round'
+    g.fillStyle=dark?'#e1ebfa':'#3a4b66'
     g.strokeText(String(w.count),x,y);g.fillText(String(w.count),x,y)
   }
   g.globalAlpha=1
@@ -106,6 +108,8 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
     move()
   }
   const ro=new ResizeObserver(move)
+  const theme=new MutationObserver(move)
+  theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']})
   function measure(){
     dirty=false
     dpr=Math.min(2,devicePixelRatio||1)
@@ -268,7 +272,7 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
   reduced.addEventListener('change',move)
   document.addEventListener('visibilitychange',move)
   return {update,dispose(){
-    ro.disconnect();cancelAnimationFrame(raf)
+    ro.disconnect();theme.disconnect();cancelAnimationFrame(raf)
     root.removeEventListener('scene-move',move)
     root.removeEventListener('scroll',move,true)
     root.removeEventListener('transitionrun',watch)

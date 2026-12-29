@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Meter, Provider } from '../api'
-import { explain, stamp, time } from './common'
+import { explain, stamp, time, subscriptionWindows, type State } from './common'
 import { color, List, Pop, Tile, vars } from './kit'
 import { Icon } from './icons'
 import { ClientMark, clientName } from './marks'
@@ -184,21 +184,20 @@ function Chart({models,metric,range,at,hot}:{models:Series;metric:Metric;range:R
         <i className="sq" style={vars({'--c':m.c})}/>{m.name}<span>{m.spend?amountLabel(m.spend):label(m.v,metric)}</span></div>)}
       <div className="sum">合计<span>{entries[over].summary}</span></div></div>}</div>
 }
-function Quota({data,id}:{data:Meter;id:Provider}) {
-  const limits=data.limits.filter(l=>l.provider===id).sort((a,b)=>b.at-a.at)
-  const account=limits[0]?.account
-  if(!limits.some(l=>l.account===account&&(l.duration===300||l.duration===10080)))return null
-  return <div className="quota">
-    <span className="who" title={account}><span className="tile sm brand"><ClientMark id={id} size={14}/></span>
-      {clientName(id)} 订阅</span>
-    {[300,10080].map((v,i)=>{
-      const row=limits.find(l=>l.duration===v&&l.account===account)
-      if(!row)return null
-      return <div className="qm" key={v}>
-        <small>{i?id==='codex'?'本周':'7 天':'5 小时窗口'}<b>{Math.round(row.used*10)/10}%</b></small>
-        <div className="qbar"><i style={{width:row.used+'%'}}/></div>
-        <span title={stamp(row.reset)+' 重置'}>{reset(data.as_of,row.reset)}</span></div>
-    })}
+function Quota({data,id,rows,accounts}:{data:Meter;id:Provider;rows:Hour[];accounts?:State['accounts']}) {
+  const entries=rows.filter(r=>r.provider===id)
+  const windows=accounts&&!accounts[id]?[]:subscriptionWindows(id,accounts?.[id],data.limits,Math.max(data.as_of,Date.now()))
+  if(!entries.length&&!windows.length)return null
+  const total=summarize(entries)
+  return <div className="quota" data-provider={id}>
+    <div className="who"><span className="tile sm brand"><ClientMark id={id} size={14}/></span>
+      <div>{clientName(id)}{windows.length?' 订阅':''}
+        {!!entries.length&&<small>花费 {amountLabel(total)}</small>}</div></div>
+    {windows.length?windows.map(row=><div className="qm" key={row.duration??'current'}>
+      <small>{row.duration===300?'5 小时':row.duration===10080?'本周':'额度已用'}<b>{Math.round(row.used*100)/100}%</b></small>
+      <div className="qbar"><i style={{width:row.used+'%'}}/></div>
+      {row.reset!=null&&<span title={stamp(row.reset)+' 重置'}>{reset(data.as_of,row.reset)}</span>}
+    </div>):<small>{count(total.tokens)} Token · {requests(total.requests)} 次请求</small>}
   </div>
 }
 function ModelRows({m,total,hot,hover,opened,toggle}:{
@@ -224,7 +223,8 @@ function ModelRows({m,total,hot,hover,opened,toggle}:{
   </>
 }
 
-export function Usage({data,error,close,tabs,children,dates,focus}:{
+export function Usage({data,error,close,tabs,children,dates,focus,accounts}:{
+  accounts?:State['accounts']
   focus?:string
   data?:Meter;error:string;close:()=>void;tabs?:ReactNode;children?:ReactNode;dates?:ReactNode
 }) {
@@ -244,6 +244,7 @@ export function Usage({data,error,close,tabs,children,dates,focus}:{
   const history=data&&(data.lifetime!=null||data.hours.length||data.lifetime_spend?.missing_models?.length||data.lifetime_spend?.missing_usage)
     ?<span title={data.lifetime_spend?breakdown(data.lifetime_spend):undefined}>
       历史累计 {amountLabel(data.lifetime_spend??{usd:data.lifetime})}</span>:null
+  const subscriptions=data&&(['codex','claude'] as const).map(id=><Quota key={id} data={data} id={id} rows={rows} accounts={accounts}/>)
   const missing=!!focus&&!!rows.length&&!matches.length
   useEffect(()=>{
     if(focus)document.querySelector('#utable .ut.r[aria-expanded="true"]')?.scrollIntoView({block:'nearest'})
@@ -253,9 +254,9 @@ export function Usage({data,error,close,tabs,children,dates,focus}:{
       title={basis}>估算</span>)}
       {!!data?.hours.length&&!children&&<div id="urange" className="seg">{([1,7,30] as const).map(i=>
         <button key={i} className={range===i?'on':''} onClick={()=>{span(i);hover(undefined)}}>{i===1?'今日':i+' 天'}</button>)}</div>}</div>
-    {children??(!data?<p role="status">{error||'正在核对用量'}</p>:!rows.length?<div className="uidle">
+    <div className="usage-body">{children??(!data?<p role="status">{error||'正在核对用量'}</p>:!rows.length?<>{subscriptions}<div className="uidle">
       <Tile icon="gauge"/><b>{range===1?'今天还没有用量':'这段时间没有用量'}</b>
-      <small>{history??'第一次对话后，这里按模型显示请求、Token、缓存命中和估算花费。'}</small></div>:<>
+      <small>{history??'第一次对话后，这里按模型显示请求、Token、缓存命中和估算花费。'}</small></div></>:<>
       <div className="kpis meter-kpis">
         <div className="kpi meter-cost" title={basis}><small>花费</small><b>{amountLabel(total)}</b>
           {breakdown(total)&&<span>{breakdown(total)}</span>}</div>
@@ -264,7 +265,7 @@ export function Usage({data,error,close,tabs,children,dates,focus}:{
           <span>{total.requests&&total.tokens!=null?'平均每次 '+count(Math.round(total.tokens/total.requests))+' Token':'—'}</span></div>
         <div className="kpi"><small>缓存命中</small><b>{total.hit}</b><span>{saved==null?'读取 '+count(total.cached):'节省约 '+money(saved)}</span></div>
       </div>
-      <Quota data={data} id="codex"/><Quota data={data} id="claude"/>
+      {subscriptions}
       <div className="uch"><div className="uch-h"><div className="seg sm" id="umetric">
         {(['usd','tokens','requests'] as const).map((k,i)=><button key={k} className={metric===k?'on':''}
           onClick={()=>set(k)}>{['花费','Token','请求'][i]}</button>)}</div>
@@ -285,5 +286,6 @@ export function Usage({data,error,close,tabs,children,dates,focus}:{
       </div>
       <div className="ufoot">{history}<span>{compare(data,range,rows)}</span></div>
     </>)}
+    </div>
   </Pop>
 }

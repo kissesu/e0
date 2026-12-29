@@ -109,6 +109,8 @@ dialog.layer::backdrop{background:#0f1e3a14}
 .body-table .tbl .right { text-align: right; }
 .body-text ul, .body-text ol { padding-left: 1.5em; white-space: normal; }
 .body-text ul { list-style-type: disc; }
+#usage .usage-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+#usage .utable .uexp+.ut.r{margin-top:6px}
 #usage .kpi span{white-space:normal;overflow-wrap:anywhere}
 @media(prefers-reduced-motion:no-preference){
   #usage .qbar i{animation:quota-in .9s var(--ease);transform-origin:left}
@@ -206,8 +208,7 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
   white-space:normal;overflow-wrap:anywhere;line-height:1.45;text-align:left}
 #palette .pi{height:auto;min-height:38px;padding-top:6px;padding-bottom:6px}
 #palette .pi small{text-align:right}
-#palette .pi .external{display:flex;flex:none;color:var(--mute)}
-#palette .pi span+.external{margin-left:auto}
+#pl .pi+.pi{margin-top:5px}
 .dir .p{min-width:0}
 /* 已完成的消息不常驻送达流程，悬停或聚焦时再显示。 */
 #msgs .rc.done{opacity:0;transition:opacity .2s}
@@ -217,18 +218,18 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 
 /* 中间为搜索留位。右侧按实际用量文字占宽，左侧只截断当前目标名。 */
 .workspace-bar{
-  --bar-muted:#4a5d77;
+  --bar-muted:#4a5d77;--bar-inset:20px;
   display:grid;grid-template-columns:minmax(0,1fr) clamp(210px,23vw,340px) minmax(max-content,1fr);
-  align-items:center;gap:clamp(12px,1.6vw,24px);position:fixed;inset:10px 20px auto;z-index:3;
+  align-items:center;gap:clamp(12px,1.6vw,24px);position:fixed;inset:10px var(--bar-inset) auto;z-index:3;
   pointer-events:none;font-size:13px;font-weight:540;color:var(--ink)
 }
 .workspace-bar :is(#brand,#cmd,#tr){position:static;pointer-events:auto;white-space:nowrap}
-/* 目标放大到顶栏下方或换了背景图时，给窗口标题和控件间隙留出清晰的阅读区。 */
-body:has(#stage .fr.expanded) .workspace-bar::before,:root:not([data-picture=lake]) .workspace-bar::before{
-  content:"";position:absolute;inset:-10px -20px -24px;z-index:-1;
-  background:#e4edf9a6;backdrop-filter:blur(14px);mask-image:linear-gradient(#000 62%,transparent)
-}
-.workspace-bar #brand{min-width:0;max-width:max-content;margin-left:70px;gap:9px}
+/* 标题和画布共用同一张背景，只有文字所在的控件铺底。 */
+:root:not([data-picture=lake]) .workspace-bar #brand .wn,
+:root:not([data-picture=lake]) .workspace-bar #crumb button{--btn-bg:#edf2f9eb;--btn-hover:#f6f9ff;background:var(--btn-bg)}
+:root:not([data-picture=lake]) .workspace-bar #crumb :is(.establish-link,.on){--btn-bg:#dfebff;--btn-fg:#154fc9}
+/* 系统窗口按钮不随页面缩放。绿灯右缘在第 82 点，标志从第 106 点开始，间隔 24 点。 */
+.workspace-bar #brand{min-width:0;max-width:max-content;margin-left:calc(106px / var(--page-scale,1) - var(--bar-inset));gap:9px}
 .workspace-bar #brand .wn{margin:0;flex:none}
 .workspace-bar #crumb{min-width:0;margin:0;border:none;gap:8px;padding:0;height:auto}
 .workspace-bar #crumb button{
@@ -252,14 +253,18 @@ body:has(#stage .fr.expanded) .workspace-bar::before,:root:not([data-picture=lak
 @media(max-width:1150px){
   .workspace-bar #mspark{display:none}
 }
+@media(max-width:1120px){
+  .workspace-bar #brand .wn{display:none}
+}
 @media(max-width:1060px){
-  .workspace-bar #brand .wn,.workspace-bar #meter .rt{display:none}
+  .workspace-bar #meter .rt{display:none}
 }
 @media(max-width:980px){
-  .workspace-bar{grid-template-columns:minmax(0,1fr) 38px minmax(max-content,1fr);gap:12px;inset-inline:14px}
+  .workspace-bar{grid-template-columns:minmax(0,1fr) 38px minmax(max-content,1fr);gap:12px;--bar-inset:14px}
   .workspace-bar #cmd{justify-content:center;padding:0}
   .workspace-bar #crumb button,.workspace-bar .view-tools button{padding-inline:8px;gap:4px}
   .workspace-bar #meter:disabled{padding-inline:10px}
+  .workspace-bar .connection:has(.op) #cmd svg{display:none}
 }
 .establish label{display:block;font-weight:600;margin-top:20px;font-size:14px}
 .establish label small{font-size:12px;color:var(--mute);font-weight:400}

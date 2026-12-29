@@ -140,10 +140,10 @@ export function Far(){
     <main id="stage" ref={el} className="farview" data-zoom={camera.zoom}>
       <canvas className="mesh" ref={mesh} aria-hidden="true"/>
       <svg width={wide} height={total} style={{...style,overflow:'visible'}} aria-hidden="true">
-        <rect width="140" height="40" x={wide/2-70} rx="12" fill="#ffffffee" stroke="#2b64fa" strokeWidth="1.5"/>
+        <rect width="140" height="40" x={wide/2-70} rx="12" fill="var(--far-active,#ffffffee)" stroke="var(--acc)" strokeWidth="1.5"/>
         {visible.map(b=><rect key={b.id} x={b.x} y={b.y} rx={14} width={b.w} height={b.h}
-          fill={b.id===hover||l.goal_id===b.id?'#ffffffde':'#ffffff94'}
-          stroke={b.id===hover||l.goal_id===b.id?'#2b64fa':'#ffffffd8'} strokeWidth="1.5"/>)}
+          fill={b.id===hover||l.goal_id===b.id?'var(--far-active,#ffffffde)':'var(--far-card,#ffffff94)'}
+          stroke={b.id===hover||l.goal_id===b.id?'var(--acc)':'var(--far-border,#ffffffd8)'} strokeWidth="1.5"/>)}
       </svg>
       <canvas ref={canvas} id="far" data-network="history" data-nodes={marks.length/8} data-edges={boxes.length} data-lost={lost} style={{width,height}} role="img" aria-label="全部历史群图谱"/>
       <div id="farl" style={style}>

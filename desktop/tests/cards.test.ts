@@ -510,6 +510,19 @@ test('交接翻到首批 60 条之后，不更改只读快照',async t=>{
   assert.equal(await card.locator('[role=alert]').count(),0)
 })
 
+test('个人卡分开显示提议和确认的具体内容，记录之间留有间距',async t=>{
+  const {page,card,history}=await open(t)
+  const item={...history.rows[0],member_id:'human',proposal_kind:'grant',reason:'开启运行环境：模拟器',goal_id:''}
+  history.rows=[{...item,kind:'approval.applied'},{...item,id:'proposed',kind:'approval.proposed'}]
+  await page.locator('.nd.me').click()
+  await card.locator('h3').filter({hasText:'我的操作与确认'}).waitFor()
+  const rows=card.locator('button.cg')
+  await rows.nth(1).waitFor()
+  assert.match(await rows.first().innerText(),/已确认 · 开启运行环境：模拟器/)
+  assert.match(await rows.last().innerText(),/收到提议 · 开启运行环境：模拟器/)
+  assert.ok(await rows.evaluateAll(items=>items[1].getBoundingClientRect().top-items[0].getBoundingClientRect().bottom)>=4)
+})
+
 test('模型账号先显示已有结果，重新核对未结束时也保留',async t=>{
   const {page,card}=await open(t)
   await page.locator('.nd.core .vhd').click()
@@ -525,6 +538,7 @@ test('模型账号先显示已有结果，重新核对未结束时也保留',asy
   assert.doesNotMatch(received.body,/核对中/)
   assert.equal(received.body.match(/已登录 · 1 个模型/g)?.length,2)
   await card.getByText('重新核对').click()
+  assert.ok(await card.getByText('正在刷新…').isDisabled())
   assert.equal(await card.locator('#s-accounts .row').filter({hasText:'已登录 · 1 个模型'}).count(),2)
   assert.doesNotMatch(await card.locator('#s-accounts').innerText(),/核对中|已连接/)
 })
@@ -575,6 +589,9 @@ test('当前概览和成员多的群仍隐藏编号，群内每名在做成员�
     since:at,action:'正在检查 '+(i+2),state:'working' as const})))
   await page.locator('.nd[data-k="'+work+'"] .vhd').click()
   await card.getByText('结论可靠',{exact:true}).waitFor()
+  const notes=card.locator('#s-discussion .note-summary')
+  assert.equal(await notes.count(),3)
+  assert.ok(await notes.evaluateAll(rows=>rows[1].getBoundingClientRect().top-rows[0].getBoundingClientRect().bottom>=5))
   await fits(page)
   await card.locator('#s-now').getByText('下一页').click()
   await card.getByText('正在检查 10',{exact:true}).waitFor()

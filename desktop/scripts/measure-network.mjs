@@ -308,6 +308,7 @@ async function measure(size){
     const cdp=await page.context().newCDPSession(page)
     await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:1,mobile:false})
     // 缩小关系图进入 WebGL 聚合视图。目标历史现在直接展示可检索的目标清单。
+    await page.getByRole('button',{name:'关系图',exact:true}).click()
     await page.locator('#stage .nd.core').waitFor()
     await page.locator('#stage').dispatchEvent('wheel',{deltaY:2000,metaKey:true,clientX:372,clientY:305})
     const visible=await ready(page,active)

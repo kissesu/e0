@@ -7,7 +7,7 @@ import { effortLabel, goalColor, goalStatus, roleIcon } from './canvas'
 import { ChangeEntry, Changes, MemberGrid } from './activity'
 import { ClientMark, ClientTile, clientName } from './marks'
 import { parts } from './config'
-import { Accounts } from './profile'
+import { Accounts,Recheck } from './profile'
 import { Body, plainLine } from './body'
 import { CardList, Controls, Details, Entry, useCardFilter } from './cards'
 import { Doing,RoleAvatar } from './turn-feed'
@@ -133,7 +133,7 @@ export function Health(){
 }
 
 function Configuration(){
-  const {view,open,connect}=useWorkspace()
+  const {view,open}=useWorkspace()
   const {model,effort,provider}=view.model
   return <>
     <Head icon="sliders" title="配置" sub="核心群 · 客户端、模型与思考深度"/>
@@ -143,7 +143,7 @@ function Configuration(){
         <span>{effort==='persistent'?'工作方式':'思考深度'}</span><b>{effortLabel(effort)||'默认'}</b></div>
       <div className="acts"><button className="btn" onClick={()=>open('model')}>调整</button></div>
     </Section>
-    <Section id="s-accounts" title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
+    <Section id="s-accounts" title="模型账号" right={<Recheck/>}>
       <Accounts mode="details"/>
     </Section>
   </>

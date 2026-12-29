@@ -98,7 +98,7 @@ export function ObserveSearch(){
     {section:'前往',title:'订阅用量',icon:'gauge',keywords:'Token 每日 每周 每月 历史 额度',run:()=>open('weekly')},
     {section:'前往',title:'变更与监控标注',icon:'log',keywords:'日志 原文 纠错 核对 事件',run:jump({page:'log'})},
     {section:'前往',title:'通知',icon:'bell',run:jump({page:'notices'})},
-    {section:'前往',title:'研究区',external:true,icon:'flask',run:()=>window.monitor.openResearch().catch(report)},
+    {section:'前往',title:'研究区',icon:'flask',run:()=>window.monitor.openResearch().catch(report)},
     {section:'前往',title:'回到核心群',icon:'chat',keywords:'工作区',run:()=>window.monitor.toCore({goal_id:l.goal_id??''}).catch(report)},
   )
   // 同一事件优先保留可直达原帖或群间消息的入口。交集总数也包括尚未加载的页。

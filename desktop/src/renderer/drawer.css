@@ -7,7 +7,9 @@
 .discuss-shade{z-index:46;background:#14274426}
 body.work:has(.discuss-shade) #talk.open{z-index:47}
 #talk .continue-discussion{font-size:13px;white-space:nowrap;color:var(--acc);margin:0 6px}
-body.mon{background:transparent}
+body.mon,body.res{background:transparent}
+body.res #brand{left:24px;top:7px}
+body.res #tr{right:24px;top:7px}
 body.mon{--side-width:clamp(400px,44vw,calc(100vw - 410px));--gutter:20px}
 body.mon #stage{padding-right:calc(var(--side-width) + var(--gutter))}
 body.mon:has(.team-directory){--side-width:55vw}
@@ -34,6 +36,12 @@ body.mon #mfoot.compact{padding-inline:6px;background:none;backdrop-filter:none;
 .team-directory button.row.on{background:#dfeaff;color:var(--accent-ink)}
 .team-directory button.row .tile{width:32px;height:32px;box-shadow:none}
 .team-directory .row>svg{color:var(--mute)}
+.roster-list header .cq{margin:0;flex:1;min-width:0}
+.roster-list header .btn{flex:none}
+.roster-list .team-group{margin-bottom:14px}
+.roster-list .team-people{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(184px,100%),1fr));gap:7px;margin-top:7px}
+.roster-list .team-people button.row{min-width:0;margin:0;gap:9px}
+.roster-list .team-people small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:1060px){
   body.mon{--gutter:14px;--side-width:46vw}
   body.mon #mfoot .lg{display:none}

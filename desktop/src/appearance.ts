@@ -1,4 +1,4 @@
-import {app,dialog,nativeImage,type BrowserWindow,type WebContents,type NativeImage} from 'electron'
+import {app,dialog,nativeImage,nativeTheme,type BrowserWindow,type WebContents,type NativeImage} from 'electron'
 import {mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {readFile,stat,unlink} from 'node:fs/promises'
 import {execFile} from 'node:child_process'
@@ -52,6 +52,7 @@ export class PersonalAppearance {
       }
       this.prefs={...preferences(p),picture:this.file?'custom':p.picture==='none'?'none':'lake'}
     }catch{/* 首次启动、格式错误或外部移除图片时使用默认冰湖。 */}
+    nativeTheme.themeSource=this.prefs.theme
     app.on('before-quit',()=>{if(this.pending)this.flush()})
   }
   get color(){
@@ -98,6 +99,7 @@ export class PersonalAppearance {
       }
       if(changed&&previous)void unlink(join(this.dir,previous)).catch(()=>{})
     }
+    if(last.prefs.theme!==prefs.theme)nativeTheme.themeSource=prefs.theme
     clearTimeout(this.pending)
     this.pending=setTimeout(()=>this.flush(),150)
     for(const target of this.recipients)if(!target.isDestroyed())
@@ -105,7 +107,7 @@ export class PersonalAppearance {
   }
   edit(patch:Record<string,unknown>){
     if(patch.reset===true||patch.picture!==undefined)this.selection++
-    if(patch.reset===true)return this.change({...defaultLook,picture:'lake'})
+    if(patch.reset===true)return this.change({...defaultLook,picture:this.prefs.picture,bgColor:this.prefs.bgColor})
     const picture=patch.picture??this.prefs.picture
     if(picture!=='lake'&&picture!=='none'&&!(picture==='custom'&&this.file))throw new Error('背景图无效')
     this.change({...preferences(patch,this.prefs),picture})

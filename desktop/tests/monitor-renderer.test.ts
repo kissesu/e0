@@ -49,7 +49,7 @@ const posts: BoardPost[] = [thread, { ...thread, id:'post-2', status:'已接手'
   { ...thread, id:'post-3', status:'有结果', text:'结果待核对' },
   { ...thread, id:'post-4', status:'已验证', text:'已核对原始证据' },
   { ...thread, id:'post-5', kind:'发现', text:'发现消息边界', status:undefined, audience:[] }]
-async function start(t: TestContext, multi = false, improvement?:import('../src/api').Improvement) {
+async function start(t: TestContext, multi = false, improvement?:import('../src/api').Improvement,diagram=true) {
   const page = await open(t)
   const events = history.slice()
   const currentTask = {...task}
@@ -201,8 +201,12 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
   ` })
   await page.goto(url)
   const canvas = page.locator('#stage')
-  await canvas.waitFor()
-  await page.locator('.nd.core').waitFor()
+  await page.locator('.roster-list').waitFor()
+  if(diagram){
+    await button(page,'关系图').click()
+    await canvas.waitFor()
+    await page.locator('.nd.core').waitFor()
+  }
   return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, artifacts, versions, accounts, business, hours, resources, events, currentTask }
 }
 
@@ -216,6 +220,24 @@ async function jump(page:Page,name:string){
 async function navigate(page:Page,detail:import('../src/monitor-api').MonitorNavigate){
   await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('nav',{detail})),detail)
 }
+
+test('团队默认列出群与成员，可检索并进入详情，关系图按需打开',async t=>{
+  const {page,canvas}=await start(t,true,undefined,false)
+  assert.equal(await canvas.count(),0)
+  const roster=page.locator('.roster-list')
+  await roster.getByText('核心群',{exact:true}).first().waitFor()
+  await roster.getByLabel('查找群或成员').fill('记录回放群')
+  await roster.getByText('记录回放群',{exact:true}).click()
+  await page.locator('#card h2').filter({hasText:'记录回放群'}).first().waitFor()
+  await roster.getByLabel('查找群或成员').fill('')
+  await roster.locator('.team-people button').first().click()
+  await page.locator('#card .back').waitFor()
+  await button(page,'关系图').click()
+  await canvas.waitFor()
+  await button(page,'成员列表').click()
+  await roster.waitFor()
+  assert.equal(await canvas.count(),0)
+})
 
 test('单一核心群命中成员和真实通信，近景可平移缩放和复位，远景使用 WebGL2',async t=>{
   const {page,canvas,calls}=await start(t)
@@ -545,7 +567,7 @@ test('从搜索定位较早事件，窄窗在任务、日志和网络之间切�
   await button(page,'来龙去脉').click()
   await page.getByRole('heading',{name:task.title}).waitFor()
   await page.locator('#brand button').first().click()
-  await page.locator('#stage .nd.core').waitFor()
+  await page.locator('.roster-list').waitFor()
   assert.ok(await page.locator('.monitor-app').evaluate(n => n.scrollWidth <= n.clientWidth))
 })
 
@@ -556,6 +578,7 @@ async function edge(page:Page) {
 async function showBoard(page:Page,name='验收组'){
   await jump(page,'消息板 · '+name)
   await page.locator('#panel .kan').waitFor()
+  assert.equal(await page.locator('#card').count(),0,'展开消息板时只保留一份内容')
 }
 
 test('多群只画实际通信，保留解散身份，组织时间线与成员跟进分开展示', async t => {

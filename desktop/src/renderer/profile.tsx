@@ -80,10 +80,10 @@ export function ProfileSheet({first,save,close}:{first:boolean;save:(p:Profile)=
 }
 
 function Account({id,info,mode}:{id:Provider;info?:Catalogue;mode:'start'|'compact'|'details'}) {
-  const {open,login,signingIn}=useWorkspace()
+  const {open,login,signingIn,limits}=useWorkspace()
   const logged=info?.logged_in??info?.account.startsWith('已登录')
   const ready=!!(info?.available&&logged&&info.models.length)
-  const summary=accountSummary(info,true)
+  const summary=accountSummary(info,true,limits)
   const status=!info||ready?null:
     <span className="chip wait">{!info.available?info.missing?'未安装':'核对失败':logged?'暂无模型':'待登录'}</span>
   const client=clientApp(id)
@@ -106,12 +106,25 @@ export function Accounts({mode='compact'}:{mode?:'compact'|'details'|'start'}) {
   const rows=providers.map(id=><Account key={id} id={id} mode={mode} info={accounts[id]}/>)
   return mode==='start'?<div className="prov">{rows}</div>:<>{rows}</>
 }
+export function Recheck({className='r'}:{className?:string}){
+  const {connect,rechecking,accounts}=useWorkspace()
+  const busy=providers.some(id=>rechecking[id])
+  const [requested,mark]=useState(false)
+  useEffect(()=>{
+    if(!requested||busy)return
+    const timer=setTimeout(()=>mark(false),1800)
+    return ()=>clearTimeout(timer)
+  },[requested,busy])
+  const failed=providers.some(id=>accounts[id]?.quota_failed||accounts[id]?.error)
+  return <button className={className} aria-live="polite" aria-busy={busy} disabled={busy} onClick={()=>{mark(true);connect(true)}}>
+    {busy?'正在刷新…':requested?failed?'核对失败，重试':'已核对':'重新核对'}
+  </button>
+}
 export function AccountSheet({prev,next}:{prev:()=>void;next:()=>void}) {
-  const {connect}=useWorkspace()
   return <Sheet title="接入模型" size="mid" lock close={prev}>
     <SheetBrand step={2}/><h1>接入模型</h1>
     <Accounts mode="start"/>
-    <div className="acts"><button className="ghost" onClick={()=>connect(true)}>重新核对</button></div>
+    <div className="acts"><Recheck className="ghost"/></div>
     <div className="sact"><button className="secondary" onClick={prev}>上一步</button><span className="sp"/>
       <button className="primary" onClick={next}>继续</button></div>
   </Sheet>
@@ -119,7 +132,7 @@ export function AccountSheet({prev,next}:{prev:()=>void;next:()=>void}) {
 
 const stateNames={active:'正常',stopped:'已停止',stopping:'正在停止',disconnected:'连接中断',upgrading:'正在换版',starting:'启动中'}
 export function Personal() {
-  const {profile,view,desktop,system,open,connect,report,refresh,toast}=useWorkspace()
+  const {profile,view,desktop,system,open,report,refresh,toast}=useWorkspace()
   const key=view.approval?.key
   const enrolled=!!key?.public_key
   const lost=enrolled&&desktop?.keyAvailable===false
@@ -138,7 +151,7 @@ export function Personal() {
       <MacNotifications/>
     </Section>
     <AppearanceCard/>
-    <Section id="s-accounts" title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
+    <Section id="s-accounts" title="模型账号" right={<Recheck/>}>
       <Accounts mode="details"/>
     </Section>
     <Section title="签名密钥" id="s-key">

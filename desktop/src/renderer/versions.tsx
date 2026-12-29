@@ -26,8 +26,8 @@ function UsageChart({ days }: { days: Usage[] }) {
   return <div className="v-chart chart">
     <svg width={width} height={138} role="img" aria-label="团队每日 Token 用量" viewBox={'0 0 '+width+' 138'}>
       {[0,tick,2*tick,3*tick].map(v => <g key={v}>
-        <line x1="54" x2={width-4} y1={y(v)} y2={y(v)} stroke={v ? '#eef1f6' : '#c9d1dc'}/>
-        <text x={46} y={y(v)+4} textAnchor="end" fontSize="11" fill="#6f7d93">{compact(v)}</text>
+        <line x1="54" x2={width-4} y1={y(v)} y2={y(v)} stroke="var(--line)"/>
+        <text x={46} y={y(v)+4} textAnchor="end" fontSize="11" fill="var(--mute)">{compact(v)}</text>
       </g>)}
       {days.map(({ at,tokens,reported,missing },i) => {
         const recorded = tokens ?? reported
@@ -38,10 +38,10 @@ function UsageChart({ days }: { days: Usage[] }) {
           <title>{label}</title>
           <rect x={cx-slot/2} y={26} width={slot} height={88} fill="transparent"/>
           {recorded != null ? <path d={'M'+(cx-bar/2)+' 114V'+(top+r)+'q0 -'+r+' '+r+' -'+r+'h'+
-            (bar-2*r)+'q'+r+' 0 '+r+' '+r+'V114z'} fill="#235ae9" opacity={tokens == null || sameDay(at,Date.now()) ? .5 : 1}/> : null}
-          {tokens == null && <text x={cx} y={recorded == null ? 108 : top-5} textAnchor="middle" fontSize="12" fill="#6f7d93">?</text>}
+            (bar-2*r)+'q'+r+' 0 '+r+' '+r+'V114z'} fill="var(--acc)" opacity={tokens == null || sameDay(at,Date.now()) ? .5 : 1}/> : null}
+          {tokens == null && <text x={cx} y={recorded == null ? 108 : top-5} textAnchor="middle" fontSize="12" fill="var(--mute)">?</text>}
           {(i === days.length-1 || (i % stride === 0 && days.length-1-i >= stride)) &&
-            <text x={Math.min(cx,width-17)} y={132} textAnchor="middle" fontSize="11" fill="#6f7d93">
+            <text x={Math.min(cx,width-17)} y={132} textAnchor="middle" fontSize="11" fill="var(--mute)">
               {sameDay(at,Date.now()) ? '今天' : date(at)}</text>}
         </g>
       })}

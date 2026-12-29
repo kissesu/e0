@@ -4,7 +4,7 @@ import { app, type BrowserWindow } from 'electron'
 export const testing = !app.isPackaged && !!process.env.E0_DATA_DIR && process.env.E0_BACKGROUND_TEST === '1'
 if (testing && process.platform === 'darwin') app.setActivationPolicy('accessory')
 
-// 主窗口与研究窗口分别按内容区缩放。抽屉沿用主窗口的比例，不能按抽屉自身高度再缩一次。
+// 抽屉沿用主窗口的比例，不能按抽屉自身高度再缩一次。
 export function fitWindow(window: BrowserWindow, contents = window.webContents) {
   contents.setZoomMode('isolated')
   const fit=()=>{

@@ -6,7 +6,7 @@ import { jumpColor, color, Grow, Head, List, Row, Section, Sheet, SheetBrand, Ti
 import {Body,plainLine,plainSummary} from './body'
 import { Palette, recentLinks, type Destination } from './palette'
 import { Story,type Step } from './story'
-import { changeName } from './activity'
+import { changeTitle } from './activity'
 import { goalColor, groupLook,roleIcon } from './canvas'
 import { kinds } from './approvals'
 import { problemName } from './improvement'
@@ -86,7 +86,7 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
       icon:'finger',run:()=>open('review',p.id),hint:kinds[p.kind]})
     for(const p of view.improvement?.problems??[])rows.push({section:'问题',title:problemName(p.code),id:p.id,icon:'signal',
       run:()=>go('issue','e0-self',p.id),hint:p.reproduce,keywords:p.code,...scope('e0-self')})
-    const visit=(title:string,icon:IconName,run:()=>void,hint?:string,external=false)=>rows.push({section:'前往',title,icon,run,hint,external})
+    const visit=(title:string,icon:IconName,run:()=>void,hint?:string)=>rows.push({section:'前往',title,icon,run,hint})
     visit('此刻','pulse',()=>go('now',''))
     visit('全部目标','frame',()=>go('goals'))
     visit('新目标','plus',()=>open('establish'))
@@ -106,8 +106,8 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
     visit('团队','net',()=>window.e0.openMonitor({page:'network'}).catch(report),'群与成员')
     visit('能力','hex',()=>window.e0.openMonitor({page:'abilities'}).catch(report),'观测区')
     visit('消息板','board',()=>window.e0.openMonitor({page:'board'}).catch(report),'观测区')
-    visit('研究','flask',()=>window.e0.openResearch({}).catch(report),'实验与对照',true)
-    for(const v of view.collaboration?.changes??[])rows.push({section:'对话',kind:'变更',goal:v.goal_id,groupTitle:goalName(v.goal_id),title:changeName(v.kind),id:v.id,
+    visit('研究','flask',()=>window.e0.openResearch({}).catch(report),'实验与对照')
+    for(const v of view.collaboration?.changes??[])rows.push({section:'对话',kind:'变更',goal:v.goal_id,groupTitle:goalName(v.goal_id),title:changeTitle(v),id:v.id,
       icon:'note',keywords:v.kind,hint:when(v.at),
       run:()=>window.e0.openMonitor({event_id:v.id}).catch(report)})
   }

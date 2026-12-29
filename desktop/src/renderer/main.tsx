@@ -92,14 +92,14 @@ function WorkspaceHeader(props:{workspace:State;data?:Meter}|{workspace?:undefin
       <span className="cur">全部目标</span>{w&&<span className="cnt">{w.view.goals.length}</span>}</button>}
     <button className="establish-link pri" disabled={!w} onClick={()=>w?.open('establish')}><Icon name="plus" size={14}/>新目标</button></Brand>
 }
-function WorkspaceBar({usage}:{usage?:string}) {
-  const {data,error}=useMeter('work')
+function WorkspaceBar({usage,meter}:{usage?:string;meter:ReturnType<typeof useMeter>}) {
+  const {data,error}=meter
   const workspace=useWorkspace()
   const {view,pick,go,open,desktop,signingIn,login,report,system}=workspace
   const wait=view.login_waits?.[0]
   return <>
     <WorkspaceHeader workspace={workspace} data={data}/>
-    {usage!=null&&<Usage focus={usage} data={data} error={error} close={()=>open()}/>}
+    {usage!=null&&<Usage focus={usage} data={data} accounts={workspace.accounts} error={error} close={()=>open()}/>}
     <Background state={desktop} data={view.improvement} details={()=>go('build','e0-self')} start={()=>window.e0.background('start').then(system).catch(report)}/>
     {desktop?.status==='active'&&!wait&&(desktop.loginItem==='requires-approval'||desktop.loginItem==='failed'
       ?<LoginItem notice/>:<MacNotifications notice/>)}
@@ -132,6 +132,8 @@ function App() {
   zoomRef.current=zoomed
   const [desktop,status]=useState<DesktopStatus>()
   const [accounts,identity]=useState<State['accounts']>({})
+  const [rechecking,checking]=useState<State['rechecking']>({})
+  const meter=useMeter('work')
   const [problem,setProblem]=useState('')
   const [banner,setBanner]=useState('')
   const [layer,popup]=useState<Layer|undefined>(()=>first?{type:'profile'}:undefined)
@@ -174,9 +176,19 @@ function App() {
     if(!only)lastRead.current=Date.now()
     for(const provider of only?[only]:providers){
       const ticket=++checks.current[provider]
+      if(force)checking(old=>({...old,[provider]:Date.now()}))
+      // 强制核对先收到旧记录，等宿主发布本次核对的时间再结束进度提示。
+      const finish=(at:number)=>checking(old=>{
+        const start=old[provider]
+        if(!start||at<start)return old
+        const next={...old}
+        delete next[provider]
+        return next
+      })
       window.e0.models(provider,force).then(value=>{
         if(value.checking||checks.current[provider]!==ticket)return
         if(value.provider!==provider)throw new Error('读到的模型列表不属于所选客户端，请刷新重试')
+        finish(value.checked_at??Date.now())
         identity(old=>{
           const previous=old[provider]
           const switched=!!(previous?.account_tag&&value.account_tag&&
@@ -185,10 +197,12 @@ function App() {
         })
       }).catch(err=>{
         if(checks.current[provider]!==ticket)return
-        identity(old=>old[provider]?old:{...old,[provider]:{provider,available:false,models:[],account:'无法读取',error:explain(err)}})
+        finish(Date.now())
+        if(force)report(err)
+        identity(old=>({...old,[provider]:{provider,available:false,models:[],account:'无法读取',...old[provider],error:explain(err)}}))
       })
     }
-  },[])
+  },[report])
   useEffect(()=>{
     system()
     connect()
@@ -405,7 +419,7 @@ function App() {
     retry={()=>window.e0.system().then(s=>s.status==='stopped'||s.status==='disconnected'?window.e0.background('start'):undefined)
       .then(()=>read()).then(()=>setProblem('')).catch(report)}/></FirstFrame>
   const context:State={
-    profile,desktop,system,accounts,connect,signingIn,login,talking,zoom,zoomed,toast,open,back,pick,
+    profile,desktop,system,accounts,connect,rechecking,limits:meter.data?.limits,signingIn,login,talking,zoom,zoomed,toast,open,back,pick,
     discuss:drawer.discuss?.destination.goal_id===view.goal_id?drawer.discuss:undefined,
     talk:opened=>!opened&&drawer.discuss?drawer.discuss.finish():talk(opened),
     view,goal:view.goals.find(p=>p.id===route.goal_id),route,go,chat,report,streams,refresh:read,
@@ -421,7 +435,7 @@ function App() {
   const {type,item}=layer??{}
   return <Store.Provider value={context}>
     <div className="app">
-      <WorkspaceBar usage={type==="usage"?item??"":undefined}/>
+      <WorkspaceBar meter={meter} usage={type==="usage"?item??"":undefined}/>
       <WorkspaceScene zoomed={zoomed}/>
       {route.page!=='canvas'&&<Card identity={[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
         reverse={reverse} scroll={route.scroll} back={back}>
@@ -447,7 +461,7 @@ function App() {
         {route.page==='changes'&&<Changes type="all"/>}
       </Card>}
       <Chat switching={!!pending}/>
-      <Drawer shown={drawer.shown} hide={drawer.hide} preview={drawer.preview} report={report}/>
+      <Drawer title={drawer.title} shown={drawer.shown} hide={drawer.hide} preview={drawer.preview} report={report}/>
       {type==='establish'&&<Establish close={close}/> }
       {(type==='newGoal'||layer?.resumeStart)&&<Start close={close}/>}
       {type==='model'&&<ModelSettings start={item} close={close}/>}

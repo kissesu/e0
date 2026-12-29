@@ -26,11 +26,10 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   const prefs=p.locator('#appearance')
   await prefs.scrollIntoViewIfNeeded()
   await shot('look')
-  const studyOpening=app.waitForEvent('window')
   await p.evaluate(()=>window.e0.openResearch({}))
-  const study=await studyOpening
-  await study.locator('.app.research').waitFor()
-  await p.bringToFront()
+  const study=await observerPage(app,'research')
+  await button(p,'收起研究').click()
+  await p.locator('#drawer').waitFor({state:'hidden'})
   await button(p,'打开团队').click()
   await p.locator('#drawer[data-open=true]').waitFor()
   const monitor=await observerPage(app)
@@ -87,10 +86,12 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   await shot('look-drawer',monitor)
   await button(p,'收起观测区').click()
   await p.locator('#drawer').waitFor({state:'hidden'})
+  await p.evaluate(()=>window.e0.openResearch({}))
+  await p.locator('#drawer[aria-label=研究][data-open=true]').waitFor()
   samples.research=await surface(study,'.rpanel:visible,.rcard:visible')
-  await study.bringToFront()
   await shot('look-research',study)
-  await p.bringToFront()
+  await button(p,'收起研究').click()
+  await p.locator('#drawer').waitFor({state:'hidden'})
   report.surfaces=samples
   assert.match(samples.sidebar[1],/blur\(18px\)/)
   assert.match(samples.sidebar[0],/0\.87/)
@@ -132,7 +133,6 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
       await same(1,initial[1])
     }
   }
-  await study.close()
   report.formats=results
   await checkTone(button(prefs,'恢复冰湖'),'normal',32)
   await shot('look-image')
@@ -154,8 +154,8 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   await next.locator('#appearance').scrollIntoViewIfNeeded()
   await shot('look-restart',next)
   await button(next.locator('#appearance'),'恢复默认').click()
-  await next.waitForFunction(()=>document.documentElement.dataset.picture==='lake')
   await delay(260)
-  assert.deepEqual(await variables(next),initial)
+  assert.equal(await next.evaluate(()=>document.documentElement.dataset.picture),'custom')
+  assert.deepEqual(await variables(next),[...restarted.slice(0,2),...initial.slice(2)])
   await shot('look-reset',next)
 }

@@ -21,11 +21,11 @@ export async function capture(app:ElectronApplication,page:Page){
     await p.emulateMedia({reducedMotion:'reduce'})
     p.setDefaultTimeout(7000)
   }
-  const opening=async()=>{
+  const opening=async(mode:'monitor'|'research'='monitor')=>{
     await page.locator('#drawer[data-open=true]').waitFor()
-    const p=await observerPage(app)
-    assert(await p.evaluate(()=>!!window.monitor&&!window.e0))
-    assert.equal(await (await app.browserWindow(page)).evaluate(w=>w.contentView.children.length),1)
+    const p=await observerPage(app,mode)
+    assert(await p.evaluate(key=>!!window[key]&&!window.e0,mode))
+    assert.equal(await (await app.browserWindow(page)).evaluate(w=>w.contentView.children.filter((v:Electron.View)=>v.getVisible()).length),1)
     // macOS 在小屏会截短原生窗口。两层沿用同一 CSS 像素比例，按把手下沿确定子视图的取景范围。
     await p.setViewportSize({width,height:height-await drawerTop()})
     await p.emulateMedia({reducedMotion:'reduce'})

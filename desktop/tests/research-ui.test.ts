@@ -157,6 +157,24 @@ test('三版结果逐项对应锁定条件，显示共同完成、缺报和未�
   assert.deepEqual(await page.evaluate(() => [!!window.e0, !!window.monitor]),[false,false])
 })
 
+test('研究抽屉切换深色时表格、卡片和跨轮图例一起变化',async t=>{
+  const {page}=await start(t)
+  const table=page.locator('.mx thead th').first()
+  const light=await table.evaluate(th=>getComputedStyle(th).backgroundColor)
+  await page.evaluate(()=>{document.documentElement.dataset.theme='dark'})
+  assert.notEqual(await table.evaluate(th=>getComputedStyle(th).backgroundColor),light)
+  await page.locator('.view-rounds').click()
+  const card=page.locator('.sm4 .smc').first()
+  const series=card.locator('[data-series=continuous]')
+  await series.locator('.point').first().waitFor()
+  assert.doesNotMatch(await card.evaluate(el=>getComputedStyle(el).boxShadow),/255, 255, 255, 0\.9/)
+  assert.equal(await series.locator('text').evaluate(el=>getComputedStyle(el).fill),await card.evaluate(el=>getComputedStyle(el).color))
+  const marker=series.locator('.point').first()
+  const dark=await marker.evaluate(el=>getComputedStyle(el).stroke)
+  await page.evaluate(()=>{document.documentElement.dataset.theme='light'})
+  assert.notEqual(await marker.evaluate(el=>getComputedStyle(el).stroke),dark)
+})
+
 test('跨轮按原题统计，复发无分母时断开折线，图表和表格使用同一轮实际数据', async t => {
   const { page } = await start(t)
   await page.locator('.view-rounds').click()

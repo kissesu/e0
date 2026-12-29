@@ -13,6 +13,7 @@ type Discussion=Extract<DrawerCommand,{kind:'discuss'}>
 
 export function useDrawer(chat:(to:Navigate)=>void,talk:(open:boolean)=>void,report:(err:unknown)=>void){
   const [shown,show]=useState(false)
+  const [title,setTitle]=useState('观测区')
   const [discussion,setDiscussion]=useState<Discussion>()
   const sequence=useRef(0)
   const active=useRef(false)
@@ -35,6 +36,7 @@ export function useDrawer(chat:(to:Navigate)=>void,talk:(open:boolean)=>void,rep
     if(command.kind==='page'){
       localStorage.setItem('e0.drawer.page',command.page)
     }else if(command.kind==='show'){
+      setTitle(command.mode==='research'?'研究':'观测区')
       leave(true)
     }else if(command.kind==='hide'){
       leave()
@@ -50,12 +52,12 @@ export function useDrawer(chat:(to:Navigate)=>void,talk:(open:boolean)=>void,rep
     }
   }),[chat,leave,report])
   const discuss=discussion&&{destination:discussion.destination,finish,preserve,keep:()=>{hide();talk(true)}}
-  return {shown,hide,leave,discuss,preview:discussion?.image}
+  return {title,shown,hide,leave,discuss,preview:discussion?.image}
 }
 
 // 伸缩由工作区驱动。顶边与独立视图共享同一帧的坐标，滑入滑出时视图保持最终高度。
-export function Drawer({shown,hide,preview,report}:{
-  shown:boolean;hide:()=>void;preview?:string;report:(err:unknown)=>void
+export function Drawer({title,shown,hide,preview,report}:{
+  title:string;shown:boolean;hide:()=>void;preview?:string;report:(err:unknown)=>void
 }){
   const [mounted,mount]=useState(false)
   const [height,setHeight]=useState(initial)
@@ -122,9 +124,9 @@ export function Drawer({shown,hide,preview,report}:{
   if(!mounted)return null
   return <>
     <div id="drawer-shade" ref={shade} onClick={hide}/>
-    <section id="drawer" className="surface" aria-label="观测区" ref={shell} data-open={settled&&shown}
+    <section id="drawer" className="surface" aria-label={title} ref={shell} data-open={settled&&shown}
       style={{height}} inert={!!preview}>
-      <button id="drawer-grip" aria-label="收起观测区" title="点击收起，拖动调整高度" aria-expanded={shown}
+      <button id="drawer-grip" aria-label={'收起'+title} title="点击收起，拖动调整高度" aria-expanded={shown}
         onPointerDown={e=>{
           if(e.button!==0)return
           e.currentTarget.setPointerCapture(e.pointerId)

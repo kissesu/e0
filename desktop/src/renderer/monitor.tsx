@@ -44,7 +44,7 @@ export function Monitor() {
     return ()=>clearInterval(timer)
   },[period.label,period.to,disconnected])
   const go=(next:Location,restore?:Partial<Location>)=>{
-    const frame={far:location.far,zoom:location.zoom,...next}
+    const frame={diagram:location.diagram,far:location.far,zoom:location.zoom,...next}
     if(frame.directory)frame.zoom=undefined
     if(frame.zoom&&frame.goal_id&&frame.zoom!==frame.goal_id)frame.zoom=undefined
     if(frame.far)frame.zoom=undefined

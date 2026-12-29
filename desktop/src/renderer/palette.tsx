@@ -7,7 +7,7 @@ import './palette.css'
 const sections=['目标','群','成员','对话','交付','问题','前往'] as const
 export type SectionName=typeof sections[number]
 export type Destination={section:SectionName;title:string;icon:IconName;id?:string;hint?:string;keywords?:string;
-  goal?:string;groupTitle?:string;released?:boolean;external?:boolean;c?:string;kind?:string;run:()=>void}
+  goal?:string;groupTitle?:string;released?:boolean;c?:string;kind?:string;run:()=>void}
 type Item=Destination&{series?:Destination[];fold?:string;child?:boolean}
 type Group={name:SectionName|'最近';total:number;entries:Item[]}
 type Pages=Partial<Record<SectionName,{remaining:number;next:{label:string;load?:()=>void;disabled?:boolean}[]}>>
@@ -156,8 +156,7 @@ export function Palette({rows,query,search,close,placeholder='搜索或前往',p
             onMouseMove={()=>setPosition(i)} onFocus={()=>setPosition(i)} onClick={()=>select(r)}>
             <Tile icon={r.icon} size="sm" c={r.c}/><span>{r.title}</span>
             {r.hint&&<small>{plainLine(r.hint)}</small>}
-            {r.series&&<small className="times">×{r.series.length} <Icon name={opened===r.fold?'up':'down'} size={13}/></small>}
-            {r.external&&<span className="external" title="在新窗口打开"><Icon name="ext" size={14}/></span>}</button>
+            {r.series&&<small className="times">×{r.series.length} <Icon name={opened===r.fold?'up':'down'} size={13}/></small>}</button>
         </Fragment>
       })}
       {g.limit===5&&g.total>5&&(g.entries.length>5||g.sources.length>0)?

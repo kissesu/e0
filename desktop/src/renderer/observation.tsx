@@ -25,6 +25,7 @@ export interface Location extends Omit<MonitorNavigate, 'page'> {
   category?:import('../monitor-api').Category
   zoom?:string
   far?:boolean
+  diagram?:boolean
   directory?:'history'|'released'|'goal'
   panel?:boolean
   page: 'human'|'member'|'goal'|'edge'|'output'|'notices'|'network' | 'weekly' | 'groups' | 'board' | 'tasks' | 'task' | 'log' | 'abilities' | 'versions'

@@ -1,6 +1,6 @@
 // 所有页面只接收颜色、效果和已复制的位图，文件路径始终留在主进程。
 export const defaultLook={
-  bgColor:'#e7eff8',bgBlur:30,panelColor:'#ffffff',panelAlpha:82,panelBlur:26,
+  theme:'light' as 'light'|'dark',bgColor:'#e7eff8',bgBlur:30,panelColor:'#ffffff',panelAlpha:82,panelBlur:26,
 }
 export type Look=typeof defaultLook
 export type Picture='lake'|'none'|'custom'
@@ -24,6 +24,8 @@ export function preferences(input:Record<string,unknown>,base:Look=defaultLook):
     if(typeof value!=='number'||!Number.isInteger(value)||value<low||value>high)throw new Error('外观数值超出范围')
     return value
   }
-  return {bgColor:color('bgColor'),bgBlur:number('bgBlur'),panelColor:color('panelColor'),
+  const theme=input.theme??base.theme
+  if(theme!=='light'&&theme!=='dark')throw new Error('主题无效')
+  return {theme,bgColor:color('bgColor'),bgBlur:number('bgBlur'),panelColor:color('panelColor'),
     panelAlpha:number('panelAlpha',55,100),panelBlur:number('panelBlur')}
 }

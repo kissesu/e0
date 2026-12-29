@@ -845,3 +845,15 @@ done)
 ```sh
 (cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-name-pattern='右卡高度不随|改进 e0 标题|打开、加宽' tests/renderer.test.ts)
 ```
+
+## 12 月 29 日　主题、团队抽屉与用量
+
+- 深浅主题在工作区、团队与研究抽屉中同步。标题栏沿用画布背景，恢复默认保留图片与背景色，弹层配色按当前主题预览。六档实窗对照了红绿灯间距、长目标标签、卡片留白和开关状态。
+- 「群与成员」先列成员和工作，关系图按需打开。消息板展开时收起同一份摘要。研究从主窗口底部打开，保留独立的只读权限。
+- 个人记录显示操作和处理结果。当前「改进 e0」标签可查看实际内容。花费面板与右卡上下对齐，按客户端列出花费。核对进度和两个时段的额度使用隔离账号验证。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --jobs 2 --no-fail-fast -- --test-threads=2)
+(cd desktop/runtime/funnel && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -tags ts_omit_logtail,ts_omit_portmapper ./...)
+(cd desktop && npm run build && npm run check && E0_BACKGROUND_TEST=1 E0_SCREENS="$(mktemp -d /private/tmp/e0-look.XXXXXXXX)" ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+```

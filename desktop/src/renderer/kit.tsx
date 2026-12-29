@@ -50,7 +50,7 @@ export function Check({ok,children}:{ok?:boolean;children:ReactNode}) {
     <Icon name={ok===undefined?'dot':ok?'check':'minus'} size={ok?15:13}/></span><span className="grow">{children}</span></div>
 }
 export function Toggle({on,change,label,locked}:{on:boolean;change:()=>void;label:string;locked?:boolean}) {
-  return <button className={'tog'+(on?' on':'')+(locked?' lock':'')} role="switch" aria-checked={on} aria-label={label}
+  return <button className={'tog'+(on?' on':'')} role="switch" aria-checked={on} aria-label={label}
     onClick={change} disabled={locked}/>
 }
 export function Back({title,onClick}: {title:string;onClick:()=>void}) {

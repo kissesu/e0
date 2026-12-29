@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import type { Service } from './client'
 import { fitWindow, testing } from './presentation'
 import type { MonitorNavigate } from './monitor-api'
+import type { ResearchNavigate } from './research-api'
+import { researchNavigation, researchReader } from './research'
 
 type Params = Record<string, unknown>
 type Destination = {goal_id: string; references: string[]; draft?:string; name?:string; labels?:Record<string,string>}
@@ -47,11 +49,13 @@ function navigation(p: Params): MonitorNavigate {
   }
   return to
 }
-// 一个工作区只持有自己的观测视图。渲染进程隔离，始终按主框架身份校验 IPC。
+// 同一工作区的两个抽屉页面各有独立的渲染进程、预加载脚本和 IPC 权限。
+type Mode='monitor'|'research'
 interface Panel {
   owner:BrowserWindow
   view:WebContentsView
-  route:MonitorNavigate
+  mode:Mode
+  route:MonitorNavigate|ResearchNavigate
   ready:boolean
   active:boolean
   waiting:boolean
@@ -71,11 +75,12 @@ function placePanel({owner,view,frame}:Panel) {
 
 export class Monitor {
   private panels=new Map<BrowserWindow,Panel>()
+  private views=new Set<Panel>()
   private profile: {name:string;color:number;image?:string}={name:'人类',color:0}
 
   refreshMeter() {
-    for(const {view} of this.panels.values()) {
-      if(!view.webContents.isDestroyed())view.webContents.send('monitor:meter')
+    for(const {view,mode} of this.views) {
+      if(mode==='monitor'&&!view.webContents.isDestroyed())view.webContents.send('monitor:meter')
     }
   }
 
@@ -85,11 +90,11 @@ export class Monitor {
     this.profile={name:name||'人类',color:typeof p.color==='number'&&Number.isInteger(p.color)?p.color:0,image}
   }
 
-  constructor(service: Service, private page: string, appearance:PersonalAppearance, openResearch: (p: Params) => void) {
-    const bind=(name:string,operation:(params:Params,panel:Panel)=>unknown)=>{
-      ipcMain.handle('monitor:'+name,(event,params)=>{
-        const panel=[...this.panels.values()].find(v=>v.view.webContents===event.sender)
-        if(!panel||panel.owner.isDestroyed())throw new Error('观测视图已关闭')
+  constructor(service: Service, private page: string, appearance:PersonalAppearance) {
+    const bind=(name:string,operation:(params:Params,panel:Panel)=>unknown,mode:Mode='monitor')=>{
+      ipcMain.handle(mode+':'+name,(event,params)=>{
+        const panel=[...this.views].find(v=>v.mode===mode&&v.view.webContents===event.sender)
+        if(!panel||panel.owner.isDestroyed())throw new Error('抽屉视图已关闭')
         checkSender(event,panel.view.webContents,page)
         if(!params||typeof params!=='object'||Array.isArray(params))throw new Error('参数无效')
         return operation(params,panel)
@@ -110,8 +115,16 @@ export class Monitor {
         this.reveal(panel)
       }
     })
-    bind('appearance',(_p,panel)=>appearance.read(panel.view.webContents))
-    bind('openResearch',openResearch)
+    for(const mode of ['monitor','research'] as const)bind('appearance',(_p,panel)=>appearance.read(panel.view.webContents),mode)
+    bind('openResearch',(p,{owner})=>this.openResearch(owner,p))
+    bind('query',researchReader(service),'research')
+    bind('openMonitor',(p,{owner})=>this.open(owner,p),'research')
+    bind('close',(_p,{owner})=>owner.webContents.send('workspace:drawer',{kind:'hide'}),'research')
+    bind('toCore',(p,{owner})=>{
+      const target={goal_id:id(p.goal_id),message_id:p.message_id===undefined?undefined:id(p.message_id)}
+      owner.webContents.send('workspace:drawer',{kind:'hide'})
+      owner.webContents.send('workspace:navigate',target)
+    },'research')
     bind('researchLinks',() => service.request('view.read',{scope:'research',links:true}))
     bind('query', p => {
       if (typeof p.kind !== 'string') throw new Error('缺少查询类型')
@@ -160,27 +173,49 @@ export class Monitor {
   }
 
   private reveal(panel:Panel){
-    if(!panel.waiting||panel.owner.isDestroyed()||this.panels.get(panel.owner)!==panel)return
+    if(!panel.waiting||panel.owner.isDestroyed()||!this.views.has(panel))return
     panel.waiting=false
-    panel.owner.webContents.send('workspace:drawer',{kind:'show'})
+    const {owner,mode}=panel
+    const current=this.panels.get(owner)
+    if(current!==panel){
+      this.panels.set(owner,panel)
+      if(current?.active){
+        current.view.setVisible(false)
+        current.active=false
+        this.position(owner,{visible:true,...current.frame})
+      }
+    }
+    owner.webContents.send('workspace:drawer',{kind:'show',mode})
   }
 
   open(owner:BrowserWindow,input:Params) {
     const route=navigation(input)
-    const previous=this.panels.get(owner)
+    const restore=!Object.keys(route).length&&input.restore?navigation({page:input.restore}):{}
+    return this.show(owner,'monitor',route,restore)
+  }
+
+  openResearch(owner:BrowserWindow,input:Params) {
+    return this.show(owner,'research',researchNavigation(input))
+  }
+
+  private show(owner:BrowserWindow,mode:Mode,route:Panel['route'],restore:MonitorNavigate={}) {
+    let previous:Panel|undefined
+    for(const item of this.views)if(item.owner===owner){
+      item.waiting=false
+      if(item.mode===mode)previous=item
+    }
     if(previous) {
-      if(Object.keys(route).length){
+      if(mode==='research'||Object.keys(route).length){
         previous.route=route
-        if(!previous.view.webContents.isLoadingMainFrame())previous.view.webContents.send('monitor:navigate',route)
+        if(!previous.view.webContents.isLoadingMainFrame())previous.view.webContents.send(mode+':navigate',route)
       }
       previous.waiting=true
       if(previous.ready)this.reveal(previous)
       return
     }
-    if(!Object.keys(route).length&&input.restore)route.page=navigation({page:input.restore}).page
-    const view=new WebContentsView({webPreferences:isolated('monitor')})
-    const panel:Panel={owner,view,route,active:false,ready:false,waiting:true}
-    this.panels.set(owner,panel)
+    const view=new WebContentsView({webPreferences:isolated(mode)})
+    const panel:Panel={owner,view,mode,route:{...restore,...route},active:false,ready:false,waiting:true}
+    this.views.add(panel)
     const contents=view.webContents
     fitWindow(owner,contents)
     const resize=()=>placePanel(panel)
@@ -192,14 +227,15 @@ export class Monitor {
     owner.contentView.addChildView(view)
     view.setVisible(false)
     const release=()=>{
-      if(this.panels.get(owner)!==panel)return
-      this.panels.delete(owner)
+      if(!this.views.delete(panel))return
+      const selected=this.panels.get(owner)===panel
+      if(selected)this.panels.delete(owner)
       owner.off('resize',resize)
       owner.off('closed',release)
       if(!owner.isDestroyed()){
         owner.webContents.off('did-start-navigation',release)
         owner.contentView.removeChildView(view)
-        owner.webContents.send('workspace:drawer',{kind:'hide'})
+        if(selected)owner.webContents.send('workspace:drawer',{kind:'hide'})
       }
       if(!contents.isDestroyed())contents.close()
     }
@@ -208,7 +244,8 @@ export class Monitor {
     contents.once('render-process-gone',release)
     contents.once('destroyed',release)
     contents.on('did-finish-load',()=>{
-      if(!contents.isDestroyed())contents.send('monitor:navigate',panel.route)
+      if(!contents.isDestroyed())contents.send(mode+':navigate',panel.route)
+      if(mode==='research'){panel.ready=true;this.reveal(panel);return}
       // 宿主不可用时也让人看到连接状态和重试入口。
       setTimeout(()=>{panel.ready=true;this.reveal(panel)},1100).unref()
     })

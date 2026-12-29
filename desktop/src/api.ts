@@ -244,6 +244,7 @@ export interface Catalogue {
   limits?:Partial<Record<'primary'|'secondary',{usedPercent:number;resetsAt?:number;windowDurationMins?:number}>>|null
   logged_in?: boolean
   account_tag?: string
+  quota_updated_at?:number
   quota_known?: boolean
   quota_failed?: boolean
   missing?: boolean
@@ -402,7 +403,7 @@ export interface ActivityPage {
   entries:ActivityEntry[]
   before?:{at:number;position?:number;id:string}|null
 }
-export type DrawerCommand = { kind:'hide'|'show' } |
+export type DrawerCommand = {kind:'hide'} | {kind:'show';mode:'monitor'|'research'} |
   {kind:'page';page:string} | {kind:'discuss';image:string;destination:Navigate & {labels?:Record<string,string>}}
 export interface WorkspaceAPI extends AppearanceReader {
   ready:()=>Promise<void>
@@ -543,7 +544,8 @@ export interface Collaboration {
     requested_provider: string; requested_model: string; requested_effort: string }[]
   health: { message_id: string; goal_id: string; at: number; response_ms?: number; review: string
     checker?: string; result?: string; anomalies?: string }[]
-  changes: { id: string; at: number; kind: string; goal_id: string; task_id: string; member_id: string; group_id: string }[]
+  changes: { id: string; at: number; kind: string; goal_id: string; task_id: string; member_id: string; group_id: string
+    group_name?: string | null; reason?: string | null; proposal_kind?: string | null }[]
   signals: { received: number; clusters: number; opened: number; today: number }
 }
 

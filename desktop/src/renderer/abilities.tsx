@@ -137,7 +137,7 @@ function Series({a,versions}:{a:Ability;versions:Ability[]}){
     </Section>
     <Changes filter={a.task_id?{task_id:a.task_id}:{goal_id:a.goal_id,category:'能力'}}/>
     <div className="acts">
-      {!!links?.length&&<button className="btn" onClick={()=>visit(links[0]).catch(report)}>看对照实验 <Icon name="ext" size={13}/></button>}
+      {!!links?.length&&<button className="btn" onClick={()=>visit(links[0]).catch(report)}>看对照实验</button>}
       <Discuss goal={a.goal_id} ids={a.task_id?[a.task_id]:[]}/>
     </div>
     <Section title="来源与调用" id="lineage">

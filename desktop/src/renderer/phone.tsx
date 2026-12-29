@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { LoginStatus, PhoneStatus } from '../api'
 import { explain, Feedback, useSubmit, useWorkspace, when } from './common'
-import { Row, Sheet, SheetBrand, Tile } from './kit'
+import { Row, Sheet, SheetBrand, Tile, Toggle } from './kit'
 import { Icon } from './icons'
 
 export function LoginItem({notice=false}:{notice?:boolean}){
@@ -30,8 +30,8 @@ export function LoginItem({notice=false}:{notice?:boolean}){
   const sub=!status||status==='development'?'安装版可设置':pending?'请在登录项中允许 e0 自动启动宿主':
     failed?'系统未接受登记，请核对已安装的 e0':active?'登录后宿主自动运行，不打开窗口':'登录后不自动启动宿主'
   return <><Row label="登录时启动宿主" sub={sub} wrap icon="power" badge={status&&status!=='development'&&!failed&&
-    <button className="ghost vis" role="switch" aria-label="登录时启动宿主" aria-checked={active} disabled={busy}
-      onClick={()=>run(()=>window.e0.loginItem(active?'disable':'enable'))}>{active?'关闭':'开启'}</button>}/>
+    <Toggle label="登录时启动宿主" on={active} locked={busy}
+      change={()=>run(()=>window.e0.loginItem(active?'disable':'enable'))}/>}/>
     {(pending||failed)&&<div className="login-actions">{settings}{retry}</div>}
     <Feedback error={error}/></>
 }
