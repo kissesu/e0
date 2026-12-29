@@ -61,6 +61,12 @@ export class Monitor {
   private panels=new Map<BrowserWindow,Panel>()
   private profile: {name:string;color:number;image?:string}={name:'人类',color:0}
 
+  refreshMeter() {
+    for(const {view} of this.panels.values()) {
+      if(!view.webContents.isDestroyed())view.webContents.send('monitor:meter')
+    }
+  }
+
   identify(p:Params) {
     const name=typeof p.name==='string'?p.name.trim().slice(0,12):''
     const image=typeof p.image==='string'&&p.image.length<512_000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p.image)?p.image:undefined

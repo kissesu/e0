@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>e0 · 额度与本机用量验收</title>
+  <link rel="stylesheet" href="report.css">
+  <script src="measurements.js" defer></script>
+  <script src="report.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><strong>e0</strong><span>12 月 28 日修复验收</span></div>
+      <nav><a href="../dec28/index.html">第 1 至 17 项</a><a href="checks.json">原始测量记录</a></nav>
+    </header>
+    <section class="title">
+      <div><h1>额度与本机用量</h1>
+        <p>真实 Electron 窗口，离线客户端与临时日志。两种数据库、三档尺寸，共 108 组对照。</p></div>
+      <div class="tabs" id="item" role="group" aria-label="验收项目">
+        <button value="18">18　Claude 额度</button><button value="19">19　本机用量</button>
+      </div>
+    </section>
+    <div id="rules">
+      <div class="tabs" id="db" role="group" aria-label="数据库">
+        <button value="history">历史库</button><button value="empty">空库起步</button>
+      </div>
+      <div class="tabs" id="size" role="group" aria-label="窗口大小">
+        <button value="1280">1280 × 800</button><button value="1600">1600 × 1000</button><button value="1920">1920 × 1080</button>
+      </div>
+    </div>
+    <div id="scenes" role="group" aria-label="截图场景"></div>
+    <section class="note" aria-live="polite"><h2 id="scene"></h2><p id="description"></p></section>
+    <div id="pair">
+      <figure><figcaption><b>改前</b><span>01f9c28</span></figcaption>
+        <button class="preview" title="放大改前截图"><img id="before" alt="改前"></button>
+      </figure>
+      <figure><figcaption><b>改后</b><span id="outcome"></span></figcaption>
+        <button class="preview" title="放大改后截图"><img id="after" alt="改后"></button>
+      </figure>
+    </div>
+    <section id="values" aria-label="所选组合的实测结果"></section>
+    <footer>
+      <p id="method"></p>
+      <p>用方向键查看相邻场景，点击图片查看大图。放大后按空格切换改前和改后，按 Esc 返回。</p>
+    </footer>
+  </main>
+  <dialog aria-label="放大对照">
+    <div class="dialoghead"><span id="focus"></span>
+      <div><button id="flip">切换前后</button><button id="scale">原寸</button><button id="close">关闭</button></div>
+    </div>
+    <div id="full"><img alt="放大截图" id="large"></div>
+  </dialog>
+</body>
+</html>

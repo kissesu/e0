@@ -11,6 +11,7 @@ pub mod kernel;
 pub(crate) use kernel::improve;
 pub use kernel::{approval, codemode, control, ingress, ipc, record, supervise, versions};
 mod health;
+mod local_usage;
 pub mod native;
 pub mod observer;
 pub mod problems;

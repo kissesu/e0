@@ -73,7 +73,7 @@ export const extras={
   W23:[['W23-stop','收束在途工作的确认','actual']],
   W29:[['W29-revoke','撤销源码目录前','actual']],
   W24:[['W24-checks','独立复跑中','handoff-actual'],['W24-adopted','新版本握手后','handoff-actual']],
-  W26:[['W26-week','七天用量和双订阅窗口','history-actual'],['W26-month','三十天与上期金额','history-actual'],['W26-detail','悬停逐模型合计','history-actual'],['W26-users','模型与使用者','actual']],
+  W26:[['W26-week','七天用量和双订阅窗口','history-actual'],['W26-month','三十天与上期金额','history-actual'],['W26-detail','悬停逐模型合计','history-actual'],['W26-users','模型单价与明细','actual']],
   O6:[['O6','拒收夹带原始材料的信号','mon-actual']],
   O9:[['O9-verified','已有验证回执的工作帖','history-actual']],
   O16:[['O16-group','原群、使命与完成条件','handoff-actual']],

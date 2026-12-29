@@ -13,9 +13,36 @@ pub(super) struct Revision {
     limits: u64,
 }
 
+struct Reading {
+    tag: String,
+    limits: Value,
+    at: i64,
+}
+
+impl Reading {
+    fn apply(self, record: &mut Value) -> bool {
+        if record["logged_in"] != true || record["account_tag"] != self.tag {
+            return false;
+        }
+        // 正式事件有时只更新状态。如果同一窗口的上次读数仍然有效，保留它。
+        let keep = self.limits.is_null()
+            && record["limits"]["primary"]["resetsAt"]
+                .as_i64()
+                .is_some_and(|end| end > self.at / 1000);
+        if !keep {
+            record["limits"] = self.limits;
+            record["quota_updated_at"] = json!(self.at);
+        }
+        record["quota_known"] = json!(true);
+        record["quota_failed"] = json!(false);
+        true
+    }
+}
+
 #[derive(Default)]
 struct State {
     record: Option<Value>,
+    early: Option<Reading>,
     refreshing: bool,
     manual: bool,
     pending: bool,
@@ -227,12 +254,20 @@ impl Runtime {
         if let Some(latest) = &state.record {
             let same = latest["account_tag"] == record["account_tag"];
             // 同一账号的新额度不能被较早发出的查询覆盖。旧账号的通知不能使新身份的查询作废。
-            if same && expected.limits != state.revision.limits {
+            // Claude 的按需核对只读登录状态和机型，不能用空额度覆盖已核实的回合读数。
+            let keep_claude = provider == "claude"
+                && record["logged_in"] == true
+                && record["account_tag"].is_string()
+                && latest["quota_known"] == true;
+            if same && (keep_claude || expected.limits != state.revision.limits) {
                 record["limits"] = latest["limits"].clone();
                 record["quota_known"] = latest["quota_known"].clone();
                 record["quota_failed"] = latest["quota_failed"].clone();
                 record["quota_updated_at"] = latest["quota_updated_at"].clone();
             }
+        }
+        if let Some(early) = state.early.take() {
+            early.apply(&mut record);
         }
         state.pending = false;
         state.revision.catalogue = expected.catalogue;
@@ -260,16 +295,40 @@ impl Runtime {
             super::log_error("无法保存客户端核对记录", &e)
         }
         // 只推送「哪个客户端更新了」。不改业务游标，观察者和模型上下文也不读取账户。
-        let mut updates = self.updates.lock().unwrap();
-        updates.offset += 1;
-        let offset = updates.offset;
-        updates.recent.push_back(
-            json!({"kind":"models.updated","seq":0,"offset":offset,"data":{"provider":provider}}),
-        );
-        if updates.recent.len() > 1024 {
-            updates.recent.pop_front();
+        self.ui_update("models.updated", json!({"provider":provider}));
+    }
+
+    pub(super) fn observe_limits(&self, provider: &str, identity: &str, raw: &Value) {
+        if identity.is_empty() || self.study.is_some() || self.stopping.load(Ordering::Acquire) {
+            return;
         }
-        self.signal.notify_all();
+        let Some(limits) = (match provider {
+            "codex" => Some(api::quota_summary(raw)).filter(|v| !v.is_null()),
+            "claude" => claude_quota(&raw["primary"]),
+            _ => None,
+        }) else {
+            return;
+        };
+        let client = self.accounts.get(provider).unwrap();
+        let _write = client.write.lock().unwrap();
+        let mut state = client.state.lock().unwrap();
+        let reading = Reading {
+            tag: sha(identity)[..8].to_owned(),
+            limits,
+            at: now(),
+        };
+        let Some(mut entry) = state.record.clone() else {
+            // 重启时队列可能先于首次核对恢复。只暂存摘要，核对成功且同号后再发布。
+            if provider == "claude" {
+                state.early = Some(reading)
+            }
+            return;
+        };
+        if !reading.apply(&mut entry) {
+            return;
+        }
+        state.revision.limits += 1;
+        self.publish_models(provider, entry, state);
     }
 
     pub(super) fn observe_account(self: &Arc<Self>, data: &Value, revision: Revision) {
@@ -283,65 +342,105 @@ impl Runtime {
         let client = &self.accounts.codex;
         let write = client.write.lock().unwrap();
         let mut state = client.state.lock().unwrap();
-        let record = match field(data, "kind") {
-            "limits" => {
-                let Some(mut entry) = state.record.clone() else {
-                    return;
-                };
-                let tag = sha(field(data, "identity"));
-                if entry["account_tag"] != tag[..8] {
-                    return;
-                }
-                let limits = api::quota_summary(&data["limits"]);
-                if limits.is_null() {
-                    return;
-                }
-                entry["limits"] = limits;
-                entry["quota_known"] = json!(true);
-                entry["quota_failed"] = json!(false);
-                entry["quota_updated_at"] = json!(now());
-                state.revision.limits += 1;
-                entry
+        if data["kind"] != "account" {
+            return;
+        }
+        let mut entry = api::catalog_summary(
+            "codex",
+            &json!({"account":data["account"],"available":true}),
+        );
+        if let Some(old) = &state.record {
+            // 旧会话晚到的通知不得把已经换好的账号改回去。
+            if old["account_tag"] != sha(field(data, "previous"))[..8]
+                && old["account_tag"] != entry["account_tag"]
+            {
+                return;
             }
-            "account" => {
-                let mut entry = api::catalog_summary(
-                    "codex",
-                    &json!({"account":data["account"],"available":true}),
-                );
-                if let Some(old) = &state.record {
-                    // 旧会话晚到的通知不得把已经换好的账号改回去。
-                    if old["account_tag"] != sha(field(data, "previous"))[..8]
-                        && old["account_tag"] != entry["account_tag"]
-                    {
-                        return;
-                    }
-                    if old["account_tag"] == entry["account_tag"] && entry["logged_in"] == true {
-                        for key in [
-                            "models",
-                            "quota_known",
-                            "quota_failed",
-                            "limits",
-                            "checked_at",
-                            "quota_updated_at",
-                        ] {
-                            entry[key] = old[key].clone()
-                        }
-                    }
+            if old["account_tag"] == entry["account_tag"] && entry["logged_in"] == true {
+                for key in [
+                    "models",
+                    "quota_known",
+                    "quota_failed",
+                    "limits",
+                    "checked_at",
+                    "quota_updated_at",
+                ] {
+                    entry[key] = old[key].clone()
                 }
-                if !entry["checked_at"].is_number() {
-                    state.revision.catalogue = state.begin().catalogue;
-                    entry["checked_at"] = json!(now());
-                }
-                state.pending = entry["logged_in"] == true && entry["models"] == json!([]);
-                entry
             }
-            _ => return,
-        };
+        }
+        if !entry["checked_at"].is_number() {
+            state.revision.catalogue = state.begin().catalogue;
+            entry["checked_at"] = json!(now());
+        }
+        state.pending = entry["logged_in"] == true && entry["models"] == json!([]);
         let probe = state.pending && !state.refreshing;
-        self.publish_models("codex", record, state);
+        self.publish_models("codex", entry, state);
         drop(write);
         if probe {
             let _ = self.refresh_models("codex", Refresh::Changed);
         }
+    }
+}
+
+// 只认正式 rate_limit_event。周窗口另有独立读数，不能用它代替成员回合的额度。
+fn claude_quota(part: &Value) -> Option<Value> {
+    let Some(ratio) = part["utilization"].as_f64() else {
+        // 正式事件可只给状态。点亮上报标记，不推算使用比例。
+        return matches!(
+            field(part, "status"),
+            "allowed" | "allowed_warning" | "rejected"
+        )
+        .then_some(Value::Null);
+    };
+    if !(0.0..=1.0).contains(&ratio) {
+        return None;
+    }
+    let minutes = match field(part, "rateLimitType") {
+        "five_hour" => Some(300),
+        "seven_day" | "seven_day_opus" | "seven_day_sonnet" => Some(10080),
+        _ => None,
+    };
+    Some(
+        json!({"primary":{"usedPercent":(ratio * 10000.0).round()/100.0,
+        "resetsAt":part["resetsAt"].as_i64(), "windowDurationMins": minutes}}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn claude_limits_wait_for_a_matching_first_check_and_preserve_the_last_reading() -> Result<()> {
+        for identity in ["甲", "乙"] {
+            let temp = tempfile::tempdir()?;
+            let host = Runtime::new(Store::create(&temp.path().join("账号"))?, PathBuf::new())?;
+            let client = &host.accounts.claude;
+            let revision = client.state.lock().unwrap().begin();
+            let event = json!({"primary":{"status":"allowed","rateLimitType":"five_hour","utilization":0.155,"resetsAt":1900000000}});
+            host.observe_limits("claude", "甲", &event);
+            assert!(client.state.lock().unwrap().record.is_none());
+            let record = api::catalog_summary(
+                "claude",
+                &json!({"available":true,"account":{"logged_in":true,"identity":identity}}),
+            );
+            assert!(host.remember_models("claude", record, revision));
+            let read = || client.state.lock().unwrap().record.clone().unwrap();
+            assert_eq!(read()["quota_known"], identity == "甲");
+            let status = json!({"primary":{"rateLimitType":"five_hour","status":"allowed","resetsAt":1900000000}});
+            host.observe_limits("claude", identity, &status);
+            let latest = read();
+            assert_eq!(latest["quota_known"], true);
+            if identity == "甲" {
+                assert_eq!(latest["limits"]["primary"]["usedPercent"], 15.5);
+            } else {
+                assert!(latest["limits"].is_null());
+            }
+            host.observe_limits("claude", identity, &json!({"primary":{"utilization":1.5}}));
+            assert_eq!(read(), latest);
+        }
+        Ok(())
     }
 }

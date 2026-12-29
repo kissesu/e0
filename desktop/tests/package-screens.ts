@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,writeFileSync,readFileSync,existsSync,mkdirSync,rmSync,realpathSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {homedir} from 'node:os'
+import {zstdCompressSync} from 'node:zlib'
 import {execFileSync,spawn} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
 import { _electron,type ElectronApplication } from 'playwright-core'
@@ -86,6 +87,39 @@ try{
   assert(await main.evaluate(w=>w.isFocused()),'研究链接未前置主窗口')
   assert.equal(await stage.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),2)
   console.log('从前台研究窗口点击观测区，主窗口已前置并定位能力页')
+  // 发布版没有替身开关。用隔离 HOME 的标准路径实测发布版索引、顶栏刷新与抽屉读数。
+  await button(page,'收起观测区').click()
+  await page.locator('#drawer').waitFor({state:'hidden'})
+  await page.locator('#meter').click()
+  await page.locator('#usage').waitFor()
+  assert.equal((await page.evaluate(()=>window.e0.meter())).hours.length,0)
+  const codex=join(scratch,'.codex/archived_sessions')
+  const claude=join(scratch,'.claude/projects/package/session/subagents')
+  mkdirSync(codex,{recursive:true})
+  mkdirSync(claude,{recursive:true})
+  const cursor=rpc('status').cursor
+  const started=Date.now()
+  const timestamp=new Date(started).toISOString()
+  const text=[{type:'session_meta',payload:{id:'package'}},{type:'turn_context',payload:{model:'gpt-6.2-sol'}},
+    {type:'event_msg',timestamp,payload:{type:'token_count',info:{total_token_usage:{total_tokens:50000},
+      last_token_usage:{input_tokens:40000,cached_input_tokens:12000,output_tokens:10000,total_tokens:50000}}}}]
+  writeFileSync(join(codex,'rollout-packed.jsonl.zst'),zstdCompressSync(text.map(v=>JSON.stringify(v)).join('\n')+'\n'))
+  const reply=JSON.stringify({type:'assistant',requestId:'package',cwd:scratch,timestamp,
+    message:{id:'answer',model:'claude-sonnet-4-6',usage:{input_tokens:11000,output_tokens:6000}}})+'\n'
+  writeFileSync(join(claude,'agent-1.jsonl'),reply+reply)
+  await page.waitForFunction(()=>document.querySelector('.ut.f span:nth-child(2)')?.textContent==='2',undefined,{timeout:5000})
+  const delay=Date.now()-started
+  assert(delay<=5000)
+  const meter=await page.evaluate(()=>window.e0.meter())
+  assert.equal(meter.hours.reduce((n,row)=>n+row.tokens!,0),67000)
+  await shot('W26-packed',page)
+  await page.keyboard.press('Escape')
+  await button(page,'在观测区打开协作网络').click()
+  await page.locator('#drawer[data-open=true]').waitFor()
+  const drawer=await p.evaluate(()=>window.monitor.query({kind:'meter'}))
+  assert.deepEqual(drawer.hours,meter.hours)
+  assert.equal(rpc('status').cursor,cursor)
+  console.log('签名包的顶栏自动刷新耗时（毫秒）',delay,'抽屉与顶栏均收到 67000 Token，事件游标未变')
   assert.deepEqual(errors,[])
   console.log('首次使用、工作区、观测区和研究区均已从包内打开，零业务消息。')
 }finally{

@@ -10,6 +10,9 @@ ipcRenderer.on('monitor:navigate', (_event, to: MonitorNavigate) => {
   else pending = to
 })
 
+// 只让渲染进程重读已有的只读查询，不传用量或工作区操作接口。
+ipcRenderer.on('monitor:meter',()=>window.dispatchEvent(new Event('meter-updated')))
+
 const monitor: MonitorAPI = {
   ...reader('monitor'),
   drawer: p => ipcRenderer.invoke('monitor:drawer',p),

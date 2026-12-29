@@ -464,7 +464,7 @@ export interface Meter {
   subscription_only?:boolean
   minutes: number[]
   hours: (Spend & { at: number; provider: Provider; model: string; selected_model?: string; requests: number; tokens: number | null
-    member_id:string; group_id:string; output:number|null; rates?:[number,number,number]|null
+    output:number|null; rates?:[number,number,number]|null
     cached: number | null; input: number | null })[]
   limits: { at: number; provider: Provider; account: string; duration?: number; reset: number; used: number; name: string }[]
 }

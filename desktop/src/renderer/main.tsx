@@ -77,9 +77,7 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
       <Icon name="net"/><span>协作网络</span><Icon name="up" size={13}/></button>
       <MeterButton data={data} open={()=>open('usage')}/>
     </div>
-    {usage!=null&&<Usage focus={usage} data={data} roster={view.members} groups={view.collaboration?.groups} error={error}
-      close={()=>open()} choose={(group,member)=>group==='core'||!group?go('member',undefined,member):
-        go('group',view.collaboration?.groups.find(g=>g.id===group)?.goal_id,group)}/>}
+    {usage!=null&&<Usage focus={usage} data={data} error={error} close={()=>open()}/>}
     <Background state={desktop} data={view.improvement} details={()=>go('build','e0-self')} start={()=>window.e0.background('start').then(system).catch(report)}/>
     {desktop?.status==='active' && wait && <div id="state" role="status" className="show">
       <Icon name="warn"/><b>{wait.provider==='codex'?'Codex':'Claude'} 登录待恢复</b>
@@ -321,6 +319,7 @@ function App() {
     }
     const unsubscribe = window.e0.subscribe(event => {
       if(event.kind==='desktop.background'){system();return}
+      if(event.kind==='meter.updated')return
       if(event.kind==='models.updated'){connect(false,event.data.provider);return}
       if(event.kind==='reconnect'){system();connect();setProblem('')}
       if(event.kind==='approval.key_changed'||event.kind==='improvement.handoff')system()

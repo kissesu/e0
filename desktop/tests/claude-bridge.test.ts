@@ -72,6 +72,7 @@ test('Claude 目录核对登录方式，保留模型原值和原生思考档位'
   assert.deepEqual(last.models[0].efforts.map((e:Row)=>e.id),['default'])
   assert.deepEqual(last.models[1].efforts.map((e:Row)=>e.id),['default','low','medium','high','xhigh','max'])
   assert(!rows.some(r=>r.input))
+  assert(!rows.some(r=>'skip' in r),'按需核对不得发出实验性的额度请求')
   for(const mode of ['offline','api']){
     const response=await invoke(mode,{op:'catalog'})
     assert.equal(response.last.account.logged_in,false)
@@ -296,4 +297,12 @@ test('Claude 成员照常使用本机外接工具，调用直接放行，命令�
     {permissionDecision:'allow',updatedInput:input})
   assert.equal(scope.authorize('mcp__e0__e0_other',{},{source:'user',name:'e0'}).permissionDecision,'deny')
   assert.equal(scope.authorize('Bash',{command:'ls',dangerouslyDisableSandbox:true}).permissionDecision,'deny')
+})
+
+test('Claude 正式额度在成员回合内推送，保留原生利用率和恢复时间',async t=>{
+  const {invoke}=fixture(t)
+  const {events}=await invoke('memberLimit')
+  const index=events.findIndex(e=>e.kind==='limits'&&e.limits.primary.rateLimitType==='five_hour')
+  assert(index>events.findIndex(e=>e.kind==='identity'))
+  assert.deepEqual(events[index].limits.primary,{status:'allowed',rateLimitType:'five_hour',utilization:0.291,resetsAt:1900001234})
 })

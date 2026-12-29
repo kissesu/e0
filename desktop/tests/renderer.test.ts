@@ -1596,6 +1596,8 @@ test('从配置进入用量时展开第十行之后的实际模型',async t=>{
   await page.locator('#card #s-model').click()
   await page.locator('#s-model button.lk.mono').click()
   await page.locator('#usage .ut.r[aria-expanded=true]').filter({hasText:'模型00'}).waitFor()
+  assert.equal(await page.locator('#usage .uexp.open .price').count(),2)
+  assert.doesNotMatch(await page.locator('#usage .uexp.open').innerText(),/使用者|co-1|核心群/)
   assert.equal(await page.locator('#usage').getByText(/还没有用量/).count(),0)
 })
 

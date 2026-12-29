@@ -12,6 +12,12 @@ const sensitive=['ELECTRON_RUN_AS_NODE','ANTHROPIC_API_KEY','CLAUDE_CODE_OAUTH_T
 if(sensitive.some(k=>process.env[k]!==undefined)){log({error:'子进程环境包含多余变量'});process.exit(42)}
 const user={email:'account@fixture.invalid',authMethod:'claude.ai',apiProvider:'firstParty',
   orgName:'独立测试组织',orgId:'org-fixture',subscriptionType:'team'}
+const local=mode==='localUsage'
+const model=local?'claude-sonnet-4-6':'claude-fixture'
+if(local&&fs.existsSync(path.join(HOME,'change-account'))){
+  user.email='other@fixture.invalid'
+  user.subscriptionType='max'
+}
 if(args[0]==='auth'&&args[1]==='status'&&args[2]==='--json'){
   send({...user,loggedIn:mode!=='offline',...(mode==='api'?{authMethod:'api_key'}:{})})
   process.exitCode=mode==='offline'?1:0
@@ -51,8 +57,8 @@ async function control({request_id,request}){
     log({initialize:request})
     reply({
       commands:[],agents:[],output_style:'default',available_output_styles:['default'],
-      models:[...(mode==='noDefault'?[]:[{value:'default',displayName:'当前默认',resolvedModel:'claude-fixture'}]),
-        {value:'opus',displayName:'可选模型',resolvedModel:'claude-fixture',supportedEffortLevels:['low','medium','high','xhigh','max']}],
+      models:[...(mode==='noDefault'?[]:[{value:'default',displayName:'当前默认',resolvedModel:model}]),
+        {value:'opus',displayName:'可选模型',resolvedModel:model,supportedEffortLevels:['low','medium','high','xhigh','max']}],
       account:{...user,apiKeySource:mode==='wrongBilling'?'apiKeyHelper':'none',organization:user.orgName,
         email:mode==='wrongIdentity'?'other@fixture.invalid':user.email},
       claude_code_version:'2.1.352',settings_applied:mode!=='badSettings',hooks_applied:true,
@@ -95,11 +101,25 @@ async function run(user){
     fs.writeFileSync(path.join(child,'agent-one.jsonl'),'{}\n')
     fs.appendFileSync(transcript,JSON.stringify({...user,sessionId:sid,cwd:process.cwd()})+'\n')
   }
-  frame({type:'system',subtype:'init',model:mode==='wrongModel'?'意外模型':'claude-fixture',
+  frame({type:'system',subtype:'init',model:mode==='wrongModel'?'意外模型':model,
     effort:mode==='wrongEffort'?'medium':flag('--effort'),tools:['Bash','Edit','Agent','WebSearch'],
     skills:['原生技能'],plugins:[{name:'原生插件',path:'不记录插件私有位置'}],mcp_servers:[{name:'本机服务',source:'user',status:'connected'}],
     agents:['general-purpose'],claude_code_version:'2.1.352',cwd:process.cwd(),permissionMode:'default'})
   if(mode==='wait')return
+  if(local){
+    const release=path.join(HOME,'release-limit')
+    log({waiting:true})
+    for(let i=0;i<1200&&!fs.existsSync(release);i++)await new Promise(resolve=>setTimeout(resolve,20))
+    if(!fs.existsSync(release))return result(false)
+    log({nativeAt:Date.now()})
+    frame({type:'rate_limit_event',rate_limit_info:{status:'allowed',rateLimitType:'five_hour',
+      utilization:0.291,resetsAt:Math.floor(Date.now()/1000)+14400,isUsingOverage:false}})
+    if(fs.existsSync(transcript))fs.appendFileSync(transcript,JSON.stringify({type:'assistant',cwd:process.cwd(),timestamp:new Date().toISOString(),
+      requestId:'isolated-request',sessionId:sid,message:{id:'isolated-reply',model,
+        usage:{input_tokens:13,cache_creation_input_tokens:7,cache_read_input_tokens:5,output_tokens:9}}})+'\n')
+  }
+  if(mode==='memberLimit')frame({type:'rate_limit_event',rate_limit_info:{status:'allowed',
+    rateLimitType:'five_hour',utilization:0.291,resetsAt:1900001234,isUsingOverage:false}})
   if(mode==='unusedOverage')frame({type:'rate_limit_event',rate_limit_info:{status:'allowed',
     rateLimitType:'five_hour',isUsingOverage:false,overageStatus:'rejected',overageResetsAt:1900002345}})
   if(mode==='midQuota'||mode==='midOverage'){

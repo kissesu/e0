@@ -930,7 +930,7 @@ test('版本表保留失败候选与旧版，完成但未归因的任务和缺�
 
 test('订阅金额贯穿今日、图表、模型、合计和历史，切到无用量日期仍可核对累计',async t=>{
   const {page,head,hours,update}=await start(t)
-  hours.push({provider:'codex',at:head.synced_at,model:'gpt-6.3-astra',group_id:'core',member_id:'co-1',
+  hours.push({provider:'codex',at:head.synced_at,model:'gpt-6.3-astra',
     requests:1,input:101000000,cached:98800000,output:218000,tokens:101218000,rates:[8,.4,40],
     subscription:true,usd:65.84,subscription_usd:65.84,extra_usd:0,unassigned_usd:0})
   head.cursor++
@@ -960,12 +960,12 @@ test('订阅金额贯穿今日、图表、模型、合计和历史，切到无�
   await pop.getByText('历史累计 $65.84').waitFor()
 })
 
-test('订阅用量按单价折算，按模型区分缺价与缺报，展开使用者可定位',async t=>{
-  const {page,head,network,update,hours}=await start(t,true)
-  const base={provider:'codex' as const,at:head.synced_at,model:'样本一',group_id:other,
+test('订阅用量按单价折算，按模型区分缺价与缺报，展开只显示单价和明细，不按使用者区分',async t=>{
+  const {page,head,update,hours}=await start(t,true)
+  const base={provider:'codex' as const,at:head.synced_at,model:'样本一',
     requests:1,input:100,cached:20,output:50,tokens:150,usd:.35,extra_usd:.35}
-  hours.push({...base,member_id:'re-2'},{...base,member_id:'en-2'},
-    {...base,member_id:'co-1',group_id:'core',provider:'claude',model:'样本二',subscription:true,usd:65.84,subscription_usd:65.84,extra_usd:0})
+  hours.push({...base},{...base},
+    {...base,provider:'claude',model:'样本二',subscription:true,usd:65.84,subscription_usd:65.84,extra_usd:0})
   head.cursor++
   await update(head)
   await page.locator('#meter').click()
@@ -977,18 +977,19 @@ test('订阅用量按单价折算，按模型区分缺价与缺报，展开使�
   assert.equal(await page.locator('#uchart .segment').count(),2)
   const row=page.locator('.ut.r').filter({hasText:'样本一'})
   await row.click()
-  const usage=page.locator('#usage .uu')
-  await usage.first().waitFor()
-  assert.equal(await usage.count(),1)
-  assert.match(await usage.innerText(),/记录回放群[\s\S]*100%/)
-  hours.push(...['co-1','en-1'].map(member_id=>({...base,model:'样本三',member_id,group_id:'core',usd:null,
+  const expanded=page.locator('#usage .uexp.open')
+  await expanded.getByText(/未登记模型标准单价.*300 Token/).waitFor()
+  assert.equal(await expanded.locator('.price').count(),2)
+  assert.doesNotMatch(await expanded.innerText(),/使用者|记录回放群|核心群/)
+  assert.equal(await expanded.locator('.uu').count(),0)
+  hours.push(...[1,2].map(()=>({...base,model:'样本三',usd:null,
     rates:null,missing_models:['codex|样本三']})))
   head.cursor++
   await update(head)
   await page.locator('.ut.f').filter({hasText:'未计全 · 1 个模型缺单价'}).waitFor()
   await page.locator('.ut.r').filter({hasText:'样本三'}).getByText('缺单价').waitFor()
-  await usage.click()
-  await page.locator('#card .ch').getByText(network.groups[1].name).waitFor()
+  await row.click()
+  assert.equal(await expanded.count(),0)
 })
 
 test('用量有缺报时保留核实的数字，合计只标未知', async t => {

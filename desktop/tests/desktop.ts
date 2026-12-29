@@ -16,7 +16,7 @@ export function button(page: Page | Locator, name: string) {
 }
 
 export async function desktop(t: TestContext, fixture = 'workspace.cjs',
-  prepare?:(scratch:string)=>Promise<void>) {
+  prepare?:(scratch:string)=>Promise<void>, claudeBridge=join(fixtureRoot,'claude.cjs')) {
   const scratch = await mkdtemp('/tmp/e0-workspace-')
   const root = join(scratch, 'data')
   const account = join(scratch, 'empty-account')
@@ -61,7 +61,7 @@ export async function desktop(t: TestContext, fixture = 'workspace.cjs',
       PATH: process.env.PATH ?? '/usr/bin:/bin',
       HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,
       E0_CODEX_BIN: join(fixtureRoot,'codex.cjs'),
-      E0_CLAUDE_BRIDGE: join(fixtureRoot,'claude.cjs'), E0_CLAUDE_LOG: claude,
+      E0_CLAUDE_BRIDGE: claudeBridge, E0_CLAUDE_LOG: claude,
       E0_FIXTURE_MODULE: resolve('tests/fixtures', fixture), E0_FIXTURE_LOG: transcript,
     } })
     const page = await app.firstWindow()
@@ -73,12 +73,13 @@ export async function desktop(t: TestContext, fixture = 'workspace.cjs',
     return {app,page}
   }
   // 冷启动检查保留隔离库与个人资料，关闭前后台，再启动同一套程序。
-  const restart = async (observer?:string)=>{
+  const restart = async (observer?:string, beforeStart?:()=>Promise<void>)=>{
     await app?.close()
     const running=()=>readFile(join(root,'instance.json')).then(()=>true,()=>false)
     if(await running())await service.request('shutdown')
     for(let i=0;i<120&&await running();i++)await delay(75)
     assert.equal(await running(),false,'原后台仍在运行')
+    await beforeStart?.()
     if (observer)await writeFile(join(dist,'observe-start.cjs'),observer+"\nrequire('./main.cjs')\n")
     return launch(observer?'observe-start.cjs':'main.cjs')
   }

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Meter, Provider } from '../api'
-import { explain, roles, stamp, time } from './common'
+import { explain, stamp, time } from './common'
 import { color, List, Pop, Tile, vars } from './kit'
 import { Icon } from './icons'
 import { ClientMark, clientName } from './marks'
@@ -10,9 +10,6 @@ import './spend.css'
 type Hour=Meter['hours'][number]
 type Metric='usd'|'tokens'|'requests'
 type Part=Metric|'input'|'output'|'cached'
-type Choose=(group:string,member:string)=>void
-type GroupNames={id:string;name:string}[]
-type Roster={id:string;name?:string;role:string}[]
 type Range=1|7|30
 // 每个客户端一组色：OpenAI 用蓝绿，Claude 用陶土橙，两组在色弱下仍能分开。
 const hues:Record<Provider,string[]>={codex:['#0072B2','#56B4E9','#009E73','#0B4F6C'],claude:['#D97757','#A8492B','#E9B096','#7A2E17']}
@@ -105,7 +102,7 @@ export function useMeter(source:'work'|'mon',cursor?:number) {
     let timer:number|undefined
     const debounce=()=>{if(!timer)timer=window.setTimeout(()=>{timer=undefined;void read()},400)}
     const stop=source==='work'?window.e0.subscribe(event=>{
-      if(['usage','limits','identity','reconnect'].includes(event.kind))debounce()
+      if(['usage','limits','identity','meter.updated','reconnect'].includes(event.kind))debounce()
     }):undefined
     void read()
     const interval=setInterval(read,60_000)
@@ -202,20 +199,10 @@ function Quota({data,id}:{data:Meter;id:Provider}) {
     })}
   </div>
 }
-function ModelRows({m,total,choose,groups,roster,hot,hover,opened,toggle}:{
-  groups:GroupNames;roster:Roster;m:Series[number];total:number|null;choose:Choose
+function ModelRows({m,total,hot,hover,opened,toggle}:{
+  m:Series[number];total:number|null
   hot?:string;hover:(id?:string)=>void;opened:boolean;toggle:()=>void
 }){
-  const user=(r:Hour)=>!r.group_id||r.group_id==='core'?'core:'+r.member_id:r.group_id
-  const rows=[...new Set(m.entries.map(user))].map(id=>{
-    const records=m.entries.filter(r=>user(r)===id)
-    const group=records[0].group_id||'core'
-    const member=group==='core'?records[0].member_id:''
-    const who=roster.find(s=>s.id===member)
-    const role=who&&(who.name||roles[who.role as keyof typeof roles])
-    const name=member?'核心群 · '+(role&&role!==member?role+' ':'')+member:groups.find(g=>g.id===group)?.name||group
-    return {id,member,group,name,totals:summarize(records)}
-  }).sort((a,b)=>(b.totals.tokens??-1)-(a.totals.tokens??-1))
   const prices=m.entries.find(r=>r.rates)?.rates
   const price=prices?'每百万 Token 的单价为输入 '+money(prices[0])+' · 缓存读取 '+money(prices[1])+' · 输出 '+money(prices[2]):'未登记模型标准单价'
   const s=m.summary
@@ -230,20 +217,13 @@ function ModelRows({m,total,choose,groups,roster,hot,hover,opened,toggle}:{
     <div className={'uexp'+(opened?' open':'')} inert={!opened}><div>{opened&&<div className="in2">
       <div className="price" title={basis}>{price} · {count(s.tokens)} Token</div>
       <div className="price">{breakdown(s)}</div>
-      <div className="uh">使用者</div>
-      <List rows={rows} filter={r=>r.group==='core'?'核心群':r.name} render={r=>{
-        const fraction=share(r.totals.tokens,s.tokens)
-        return <button className="uu" key={r.id} title={r.name} onClick={()=>choose(r.group,r.member)} style={vars({'--c':m.c})}>
-          <span className="nm">{r.name}</span><i className="ub"><b style={{width:fraction==='—'?0:fraction}}/></i>
-          <span>{count(r.totals.tokens)} Token</span><span className="pc">{fraction}</span></button>
-      }}/>
     </div>}</div></div>
   </>
 }
 
-export function Usage({data,error,close,choose,groups=[],roster=[],tabs,children,dates,focus}:{
-  groups?:GroupNames;roster?:Roster;focus?:string
-  data?:Meter;error:string;close:()=>void;choose:Choose;tabs?:ReactNode;children?:ReactNode;dates?:ReactNode
+export function Usage({data,error,close,tabs,children,dates,focus}:{
+  focus?:string
+  data?:Meter;error:string;close:()=>void;tabs?:ReactNode;children?:ReactNode;dates?:ReactNode
 }) {
   const [range,span]=useState<Range>(1)
   const [metric,set]=useState<Metric>('usd')
@@ -294,7 +274,7 @@ export function Usage({data,error,close,choose,groups=[],roster=[],tabs,children
       <div id="utable" className="utable">
         <div className="ut h">{['模型','请求','输入','缓存命中','输出','花费','占比'].map(k=><span key={k}>{k}</span>)}</div>
         <List key={matches[0]?.id} rows={models} focus={matches.length?models.indexOf(matches[0]):undefined} text={m=>m.name} size={10} filter={m=>m.entries[0].provider}
-          render={m=><ModelRows key={m.id} m={m} total={total.usd} choose={choose} groups={groups} roster={roster}
+          render={m=><ModelRows key={m.id} m={m} total={total.usd}
             hot={hot} hover={hover} opened={m.id===expanded} toggle={()=>toggle(m.id)}/>}/>
         <div className="ut f"><span>合计</span><span>{requests(total.requests)}</span><span>{count(total.input)}</span>
           <span>{total.hit}</span><span>{count(total.output)}</span>

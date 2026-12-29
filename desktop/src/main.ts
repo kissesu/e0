@@ -134,7 +134,7 @@ async function yieldForUpgrade() {
   if (ready?.exchange_ready && !quitting && !BrowserWindow.getAllWindows().length) app.quit()
 }
 type Batch=Status & {events:Event[],offset:number}
-async function subscribe(start:Status) {
+async function subscribe(start:Status,monitor:Monitor) {
   let {dataset,cursor}=start
   let offset=0
   let recovered=false
@@ -152,7 +152,10 @@ async function subscribe(start:Status) {
       }
       const batch:Batch=await service.request('events.subscribe',{dataset,cursor,offset})
       if(batch.dataset!==dataset){recovered=true;continue}
-      for(const event of batch.events)broadcast(event)
+      for(const event of batch.events){
+        if(event.kind==='meter.updated')monitor.refreshMeter()
+        broadcast(event)
+      }
       if(batch.events.some(e=>e.kind==='message.delivered'))await deliver()
       if(batch.events.some(e=>['improvement.verified','improvement.rebuilt','approval.applied','goal.resume'].includes(e.kind))) void yieldForUpgrade()
       cursor=batch.cursor
@@ -314,6 +317,7 @@ function bind(connected:Promise<void>) {
     const error=await shell.openPath(path)
     if(error)throw new Error(error)
   })
+  return monitor
 }
 
 async function run() {
@@ -332,12 +336,12 @@ async function run() {
     await service.request('media.release',{startup:true})
     updateBackground('active')
   })
-  bind(connected)
+  const monitor=bind(connected)
   workspace(undefined,process.argv.includes('--background'))
   await connected
   const status=await service.request<Status>('status')
   await deliver()
-  void subscribe(status)
+  void subscribe(status,monitor)
   app.on('activate',()=>locate())
   app.on('second-instance',()=>locate())
 }

@@ -151,6 +151,19 @@ impl Runtime {
         self.stopping.store(true, Ordering::Release);
         self.notify();
     }
+    // 界面刷新只推进内存偏移，不产生团队事件或要求业务调度重新领任务。
+    fn ui_update(&self, kind: &str, data: Value) {
+        let mut updates = self.updates.lock().unwrap();
+        updates.offset += 1;
+        let offset = updates.offset;
+        updates
+            .recent
+            .push_back(json!({"kind":kind,"seq":0,"offset":offset,"data":data}));
+        if updates.recent.len() > 1024 {
+            updates.recent.pop_front();
+        }
+        self.signal.notify_all();
+    }
     fn delta(&self, j: &Value, text: &str) {
         if j["group_id"] != "core"
             || matches!(field(j, "origin"), "group" | "board")
@@ -341,7 +354,37 @@ impl Runtime {
         Ok(runnable.iter().map(|j| field(j, "id").to_owned()).collect())
     }
 
+    fn index_usage(self: &Arc<Self>) -> Option<thread::JoinHandle<()>> {
+        if self.study.is_some() {
+            return None;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME")?)
+            .canonicalize()
+            .ok()?;
+        let root = &self.store.root;
+        // 研究、交接演练和任意 --data 副本不能因继承 HOME 而读取个人日志。
+        let official = root == &home.join("Library/Application Support/e0");
+        let isolated = cfg!(debug_assertions)
+            && home.starts_with("/private/tmp")
+            && root.starts_with(&home)
+            && std::env::var_os("E0_CLAUDE_BRIDGE").is_some();
+        if !official && !isolated {
+            return None;
+        }
+        let host = Arc::clone(self);
+        Some(thread::spawn(move || {
+            if crate::local_usage::run(&host.store.root, &home, &host.stopping, || {
+                host.ui_update("meter.updated", json!({}))
+            })
+            .is_err()
+            {
+                eprintln!("本机用量索引未能继续更新");
+            }
+        }))
+    }
+
     pub fn drive(self: &Arc<Self>) {
+        let usage = self.index_usage();
         let mut scan = Instant::now();
         let mut maintenance = Instant::now();
         let mut last = 0;
@@ -406,6 +449,12 @@ impl Runtime {
             let guard = self.updates.lock().unwrap();
             if guard.revision == revision {
                 let _res = self.signal.wait_timeout(guard, delay);
+            }
+        }
+        if let Some(usage) = usage {
+            usage.thread().unpark();
+            if usage.join().is_err() {
+                eprintln!("本机用量索引异常退出")
             }
         }
         if let Err(e) = self.maintain() {
@@ -876,16 +925,26 @@ impl Runtime {
         let mut line = String::new();
         let mut ordinary = false;
         let revision = self.codex_revision();
+        let mut claude_identity = String::new();
         let emit = |mut data: Value| {
+            // Claude 桥接在分派前核过身份，后续额度只认本回合的这次核对。
+            if provider == "claude" && data["kind"] == "identity" {
+                claude_identity = field(&data, "identity").to_owned();
+            }
+            if data["kind"] == "limits" {
+                let identity = if provider == "claude" {
+                    claude_identity.as_str()
+                } else {
+                    field(&data, "identity")
+                };
+                self.observe_limits(provider, identity, &data["limits"]);
+                data.as_object_mut().unwrap().remove("identity");
+            }
             // 只在普通额度已获确认且未启用付费额度时标为订阅内。
             if provider == "codex" {
                 if matches!(field(&data, "kind"), "catalogue" | "account") {
                     self.observe_account(&data, revision);
                     return Ok(());
-                }
-                if data["kind"] == "limits" {
-                    self.observe_account(&data, revision);
-                    data.as_object_mut().unwrap().remove("identity");
                 }
                 if data["kind"] == "identity" {
                     ordinary = data["limits"]["ordinary"] == true

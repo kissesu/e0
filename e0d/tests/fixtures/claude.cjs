@@ -84,6 +84,16 @@ createInterface({input:process.stdin}).on('line',line=>{
         catch{return original.text+'已核对'}
         throw Error('身份校验失败')
       }`}})
+      if(text==='周窗口样本')emit('limits',{session,turn,limits:{primary:{rateLimitType:'seven_day',usedPercent:23,resetsAt:1900000000}}})
+      if(text==='核对正式额度'||text==='等候正式额度'){
+        const push=()=>{
+          if(text==='等候正式额度'&&!fs.existsSync(process.env.E0_CLAUDE_LOG+'.release'))return setTimeout(push,15)
+          record({op:'rate_limit_event',at:Date.now()})
+          emit('limits',{session,turn,limits:{primary:{status:'allowed',rateLimitType:'five_hour',utilization:0.291,resetsAt:1900001234}}})
+          complete('收到额度')
+        }
+        return push()
+      }
       if(text==='等待中断')return
       if(text==='已发出后断开')process.exit(3)
       if(text==='协作委派')return emit('call',{id:'h1',name:'e0_task_delegate',args:{member:'re-1',text:'核实原始答复'}})

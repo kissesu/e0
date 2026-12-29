@@ -584,7 +584,11 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
         );
     }
     if input["kind"] == "meter" {
-        return crate::observer::meter(db, false);
+        return crate::observer::meter(
+            db,
+            false,
+            db.path().and_then(|p| std::path::Path::new(p).parent()),
+        );
     }
     let goal = field(input, "goal_id");
     if !goal.is_empty() {

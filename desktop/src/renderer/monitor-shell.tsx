@@ -123,7 +123,13 @@ function Contents(){
 function Toolbar(){
   const {location:l,all,pick,go,overlay,open,head,period,report,back,disconnected}=useObserver()
   const [days,range]=useState(1)
-  const meter=useQuery({kind:'meter'})
+  const [revision,refresh]=useState(0)
+  useEffect(()=>{
+    const update=()=>refresh(n=>n+1)
+    window.addEventListener('meter-updated',update)
+    return ()=>window.removeEventListener('meter-updated',update)
+  },[])
+  const meter=useQuery({kind:'meter'},revision)
   const active=all.goals.filter(g=>!isPast(g))
   const total=all.goals.reduce((n,p)=>n+p.group_count+(p.released_count??0),all.groups.filter(g=>!g.goal_id).length)
   const home=()=>pick({page:'network'})
@@ -163,12 +169,11 @@ function Toolbar(){
     </div>
     {(overlay==='range'||overlay==='dates')&&<Range/>}
     {overlay==='search'&&<ObserveSearch/>}
-    {(overlay==='resources'||overlay==='usage'||overlay==='weekly')&&<Usage data={meter} roster={all.groups.find(g=>g.id==='core')?.members} groups={all.groups} close={()=>open()} error={disconnected?'连接已断开':''}
+    {(overlay==='resources'||overlay==='usage'||overlay==='weekly')&&<Usage data={meter} close={()=>open()} error={disconnected?'连接已断开':''}
       dates={overlay==='resources'?<><span className="est">按原任务汇总</span>
         <div className="seg" id="urange">{[1,7,30].map(d=><button key={d} className={d===days?'on':''} onClick={()=>range(d)}>{d===1?'今日':d+' 天'}</button>)}</div></>:undefined}
       tabs={<div className="seg l" id="uview">{(['usage','resources','weekly'] as const).map((v,i)=>
-        <button key={v} className={v===overlay?'on':''} onClick={()=>open(v)}>{['按模型','按原任务','按订阅'][i]}</button>)}</div>}
-      choose={(group,member)=>go({page:member?'member':'groups',group_id:group||'core',member_id:member||undefined,goal_id:all.groups.find(g=>g.id===group)?.goal_id})}>
+        <button key={v} className={v===overlay?'on':''} onClick={()=>open(v)}>{['按模型','按原任务','按订阅'][i]}</button>)}</div>}>
       {overlay==='resources'?<Resources days={days}/>:overlay==='weekly'?<Weekly now={head.synced_at}/>:undefined}
     </Usage>}
   </>

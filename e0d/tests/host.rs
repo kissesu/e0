@@ -1535,3 +1535,207 @@ fn manual_check_during_automatic_expiry_replaces_old_claude_check() -> Result<()
     assert_eq!(fs::read_to_string(log)?.matches("\"catalog\"").count(), 2);
     Ok(())
 }
+
+#[test]
+fn claude_turn_quota_follows_verified_identity_across_probes_and_restart() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let list = |host: &Host| host.rpc("models.list", json!({"provider":"claude"}));
+    let probe = |host: &Host| -> Result<Value> {
+        let before = list(host)?;
+        host.rpc("models.list", json!({"provider":"claude","force":true}))?;
+        let start = Instant::now();
+        loop {
+            let record = list(host)?;
+            if record["checked_at"] != before["checked_at"] {
+                return Ok(record);
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(4),
+                "等待 Claude 核对超时"
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+    };
+    host.select("claude", "claude-fixture", "low")?;
+    let first = list(&host)?;
+    assert_eq!(first["quota_known"], false);
+    host.done("周窗口样本")?;
+    assert_eq!(list(&host)?["quota_known"], false);
+    host.done("核对正式额度")?;
+    let updated = list(&host)?;
+    assert_eq!(updated["quota_known"], true);
+    assert_eq!(updated["account_tag"], first["account_tag"]);
+    assert_eq!(
+        updated["limits"],
+        json!({"primary":{"usedPercent":29.1,"resetsAt":1900001234,"windowDurationMins":300}})
+    );
+    assert!(updated["quota_updated_at"].is_number());
+    assert_eq!(probe(&host)?["limits"], updated["limits"]);
+    host.stop()?;
+    host.start()?;
+    assert_eq!(list(&host)?["limits"], updated["limits"]);
+    assert_eq!(probe(&host)?["limits"], updated["limits"]);
+    let task = host.send("等候正式额度")?;
+    let start = Instant::now();
+    while !host
+        .claude_requests()?
+        .iter()
+        .any(|v| v["op"] == "run" && field(v, "prompt").ends_with("等候正式额度"))
+    {
+        ensure!(
+            start.elapsed() < Duration::from_secs(5),
+            "等待 Claude 派发超时"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(host.dir.path().join("claude.jsonl.changed"), "")?;
+    let changed = probe(&host)?;
+    assert_ne!(changed["account_tag"], first["account_tag"]);
+    assert_eq!(changed["quota_known"], false);
+    fs::write(host.dir.path().join("claude.jsonl.release"), "")?;
+    host.wait(&task, "done")?;
+    assert_eq!(
+        list(&host)?["quota_known"],
+        false,
+        "换号后旧回合的额度不应写入"
+    );
+    assert!(list(&host)?["limits"].is_null());
+    Ok(())
+}
+
+#[test]
+fn local_usage_reaches_both_meters_but_not_team_events_tasks_or_subscriptions() -> Result<()> {
+    use std::io::Write;
+    let host = Host::new(false)?;
+    let get = |kind: &str, scope: &str| host.rpc("view.read", json!({"kind":kind,"scope":scope}));
+    let cursor = host.rpc("status", json!({}))?["cursor"].clone();
+    let projects = host.dir.path().join(".claude/projects/isolated/subagents");
+    let sessions = host.dir.path().join(".codex/sessions/2026/12/28");
+    fs::create_dir_all(&projects)?;
+    fs::create_dir_all(&sessions)?;
+    let log = sessions.join("rollout-sample.jsonl");
+    let stamp = chrono::Utc::now().to_rfc3339();
+    let usage = |total: i64| {
+        json!({"timestamp":stamp,"type":"event_msg","payload":{"type":"token_count","info":{
+        "last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":20,"reasoning_output_tokens":10,"total_tokens":120},
+        "total_token_usage":{"total_tokens":total}}}})
+    };
+    let mut file = fs::File::create(&log)?;
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"session_meta","payload":{"id":"only-this-session"}})
+    )?;
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"turn_context","payload":{"model":"gpt-6.3-astra"}})
+    )?;
+    writeln!(file, "{}\n{}", usage(120), usage(120))?;
+    let message = |cwd: PathBuf, id: &str| {
+        json!({"type":"assistant","timestamp":stamp,"sessionId":if id=="e0" {"member-owned"}else{"test-session"},"cwd":cwd,
+        "requestId":id,"message":{"model":"claude-sonnet-4-6","content":"不得提取的对话内容","id":"message-id","usage":{
+            "input_tokens":11,"output_tokens":13,"cache_creation_input_tokens":7,"cache_read_input_tokens":9}}})
+    };
+    let sample = message(host.dir.path().join("elsewhere"), "request-id");
+    fs::write(
+        projects.join("agent-one.jsonl"),
+        format!("{sample}\n{sample}\n"),
+    )?;
+    fs::write(
+        projects.join("agent-e0.jsonl"),
+        format!("{}\n", message(host.root.join("work"), "e0")),
+    )?;
+    let wait = |count: u64| -> Result<Value> {
+        let start = Instant::now();
+        loop {
+            let meter = get("meter", "work")?;
+            let tokens = |v: &Value| {
+                v["hours"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["tokens"].as_u64().unwrap())
+                    .sum::<u64>()
+            };
+            if tokens(&meter) == count {
+                let drawer = get("meter", "monitor")?;
+                assert_eq!(meter["hours"], drawer["hours"]);
+                assert_eq!(meter["lifetime"], drawer["lifetime"]);
+                return Ok(meter);
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(5),
+                "用量未按时送达，期望 {count}，实际 {}",
+                tokens(&meter)
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let meter = wait(160)?;
+    let hours = meter["hours"].as_array().unwrap();
+    assert_eq!(hours.len(), 2);
+    let claude = hours
+        .iter()
+        .find(|row| row["provider"] == "claude")
+        .unwrap();
+    assert_eq!(
+        (
+            claude["input"].as_u64(),
+            claude["cached"].as_u64(),
+            claude["output"].as_u64()
+        ),
+        (Some(27), Some(9), Some(13))
+    );
+    assert_eq!(claude["requests"], 1);
+    assert!((meter["lifetime"].as_f64().unwrap() - 0.0013957).abs() < 1e-10);
+    writeln!(file, "{}", usage(240))?;
+    let appended = wait(280)?;
+    assert_eq!(
+        appended["minutes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_u64().unwrap())
+            .sum::<u64>(),
+        280
+    );
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"turn_context","payload":{"model":"gpt-not-priced"}})
+    )?;
+    writeln!(file, "{}", usage(360))?;
+    let unknown = wait(400)?;
+    assert_eq!(
+        unknown["lifetime_spend"]["missing_models"],
+        json!(["codex|gpt-not-priced"])
+    );
+    assert!(unknown["lifetime"].is_null());
+    assert!(
+        unknown["hours"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.get("member_id").is_none() && r.get("group_id").is_none())
+    );
+    assert_eq!(get("resources", "monitor")?["resources"], json!([]));
+    assert!(
+        !get("weekly", "monitor")?
+            .to_string()
+            .contains("gpt-6.3-astra")
+    );
+    assert_eq!(host.rpc("status", json!({}))?["cursor"], cursor);
+    let events = host.rpc(
+        "events.subscribe",
+        json!({"dataset":"测试","cursor":cursor,"offset":0}),
+    )?;
+    assert!(
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "meter.updated" && e["seq"] == 0 && e["data"] == json!({}))
+    );
+    Ok(())
+}

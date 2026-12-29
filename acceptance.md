@@ -622,3 +622,48 @@ E0_ACCOUNT_SCREEN=1 E0_SCREENS="$root/final-account" ./node_modules/.bin/tsx --t
 - 复审补测单行与多行标题边界后，只调整了人类直接建立目标时的临时名称与任务标题。新增一项测试覆盖单行、多行、代码块、数组、空标题和仅有内部编号的输入，检查原始意图、消息与工作提示逐字一致。重跑 `direct_goal` 7 项及 `direct_goal_repair` 3 项均通过，另通过格式检查、定向 Clippy、桌面类型检查与直接建立目标端到端用例。
 - 最终宿主的九组真实窗口各自 6/6 通过。四个入口有记录时均在 21–37 ms 显示，12 次主动换号用时 1762–1812 ms。另六次在后台慢查询期间换号，从首轮候选的 5859–6201 ms 降至 1781–1845 ms。
 - 离线逐项打开 17 个条目，检查两库三档共 102 个组合，核对 519 组主对照、66 组补充对照、925 张引用图片和 12 段视频。冷启动按显示窗口起的实际时间取样，原版 178 帧，修正版 228 帧。没有采集操作系统在窗口显示前的合成帧。
+
+## 2026 年 12 月 28 日　补充第 18、19 项
+
+[逐项截图对照](evidence/dec28-usage/index.html)和[原始测量记录](evidence/dec28-usage/checks.json)覆盖历史库和空库起步两种情况。每种库都在 1280 × 800、1600 × 1000、1920 × 1080 操作真实 Electron 应用。原版从 `01f9c28` 的独立归档构建。两版共用相同的取景脚本和离线 CLI。共 108 组场景、216 张截图，抽屉画面取自包含子视图的实际窗口。第 1 至 17 项的验收记录与[原图册](evidence/dec28/index.html)保持独立。
+
+### 18　Claude 额度
+
+- [同一次上报的四个入口](evidence/dec28-usage/index.html#18/history-1280/entry)同时等待一轮成员工作。原有 SDK 和桥接接收离线 CLI 的一条 `rate_limit_event`。从替身写出事件计时，到各窗口显示 29.1% 后的首帧为止。原版四处均未点亮。新版 24 次测量落在 32–86 毫秒。逐处检查文字范围，保证百分数未被截断。
+- [首次查看](evidence/dec28-usage/index.html#18/empty-1280/unused)不推算额度。[重新启动](evidence/dec28-usage/index.html#18/history-1600/restart)后同一账号保留读数。[换成另一账号](evidence/dec28-usage/index.html#18/empty-1920/changed)后清除旧额度。按需核对没有调用实验性额度接口。宿主还测了不同身份的迟到事件、先于首次核对到达的事件、只有状态的上报和无效比例。
+
+### 19　本机全部用量
+
+- [顶栏](evidence/dec28-usage/index.html#19/empty-1600/work)和[抽屉](evidence/dec28-usage/index.html#19/history-1600/drawer)同时保持打开，写入临时日志后不切页、不手动刷新。两次写入共测 24 次，从写入开始到新请求数出现耗时 107–1,749 毫秒。逐项核对输入、缓存读取、输出、请求、模型行、图表、今日与 7 天合计。展开后的[明细](evidence/dec28-usage/index.html#19/history-1280/drawer-detail)只显示单价和用量费用明细。
+- 成员回执增加 1 个请求、34 Token。临时目录中的同一轮记录不重复计入。另写入的普通日志、压缩帧和子代理多行回复共增加 4 个请求、3,210,000 Token。按现有官方标准单价折算为 14.488 美元，估算金额不代表实际账单。测试另外确认缺价时明确标出模型，金额不补零。
+
+| 假日志中的新增记录 | 输入（含缓存） | 缓存读取 | 输出 | 请求 | 估算美元 |
+|---|---:|---:|---:|---:|---:|
+| gpt-6.3-astra | 2,000,000 | 1,600,000 | 200,000 | 1 | 11.840 |
+| gpt-6.2-sol | 300,000 | 200,000 | 10,000 | 1 | 0.320 |
+| claude-sonnet-4-6 | 600,000 | 360,000 | 100,000 | 2 | 2.328 |
+
+- 压缩、归档、保留副本和[删除日志后重启](evidence/dec28-usage/index.html#19/empty-1280/kept)均不改变已收取的用量。独立索引使用私有权限，不保存路径、会话原始编号或正文。[原任务](evidence/dec28-usage/index.html#19/history-1920/tasks)和[订阅窗口](evidence/dec28-usage/index.html#19/history-1920/week)前后读数一致。团队事件游标不变。
+- 后台索引测试覆盖普通行、跨压缩帧的半行续读、会话续接、分叉和父子文件乱序到达、迟到的成员工作目录、同一回复补齐读数、旧日志删除、文件被替换、目录链接与硬链接边界、建库瞬间读取和非整点时区。检查临时数据库中没有测试正文、文件名、消息与请求原始编号。
+- [历史回填期间](evidence/dec28-usage/index.html#19/empty-1280/indexing)使用约 8.40 GB 解压后的 Codex 日志和 0.66 GB Claude 日志。六次都先收到较新的用量，回填中写入的增量在 909–1,780 毫秒内显示，并在读完第五笔前[打开新目标](evidence/dec28-usage/index.html#19/history-1600/active)。[回填结束](evidence/dec28-usage/index.html#19/history-1920/indexed)时两客户端分别增加 200,000 和 3,000 Token。填充内容可重复压缩，压缩文件实际约 1.20 MB，这组数字不能预测个人日志的建库时长。
+- 另一组独立压力测试让 4,096 份无关会话各有 32 笔相同的用量序列，另有一份持续写入的记录。首次实现逐笔查找所有相同读数，110 秒仍未完成。改成每批只查询一次祖先和后代。调试版两次测试均核对到 131,074 笔，重启追加后 131,075 笔。第二次使用桌面 Service 读取顶栏和抽屉，冷启动及重启后合计 32 次，耗时 40–62 毫秒，另行测量界面刷新延迟。
+
+### 隔离复验
+
+在仓库根目录使用离线依赖构建调试宿主与桌面。测试自动生成临时 HOME 和所需数据库，登录、额度与模型调用只走替身。另行测量前，旧版和当前版本各自编译 `feedback` 历史库生成器。在各自的 `desktop` 目录下运行同一份当前测试脚本，旧版另设 `E0_SCREEN_BEFORE=1`，`E0_HISTORY_FIXTURE` 指向旧版生成器的绝对路径。
+
+```sh
+root="$(mktemp -d /private/tmp/e0-usage-acceptance.XXXXXXXX)"
+(cd e0d && cargo build --offline --locked --bin e0d && cargo test --offline --locked --no-run --test feedback)
+cd desktop
+npm run check && npm run build
+E0_SCREENS="$root/after" ./node_modules/.bin/tsx --test tests/local-usage-screen.ts
+E0_LOAD=all E0_SCREENS="$root/after-load" ./node_modules/.bin/tsx --test tests/local-usage-screen.ts
+```
+
+### 第 18、19 项提交前回归
+
+- 在 `e0d/` 执行 `cargo fmt --all -- --check`、`cargo build --locked --offline --bin e0d`、`cargo clippy --all-targets --locked --offline -- -D warnings`、`cargo test --locked --offline --quiet --no-fail-fast`。26 组共 249 项通过，0 失败，13 项保留手动标记。独立进程的单项结果仅计一次。未启用真实账号和模型用例。
+- 真实窗口回归中发现「接入模型」在已有成功回合时会把额度百分数截成省略号。修复断行后，四个入口都增加文字可见性检查。首次大日志测试只看模型表第一行，在历史库中误判。改为按对应模型名和请求数定位，保留五秒限时并核对最终 Token 合计。
+- 离线逐项检查 108 组对照，216 张图片的实际像素、文件摘要、库与场景对应关系全部匹配。放大、前后切换、窄窗和键盘操作通过。原有 58 屏、138 张图另用 `node scripts/verify-screens.mjs` 核验通过。
+- Rust 完成后，在 `desktop/` 执行 `npm run check`、`npm run build`、`./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts`。15 个文件、206 项全部通过，0 跳过。系统验证使用软件替身。提交前对照两套源码与测试共 307 份文件，内容与验收时一致。

@@ -1,7 +1,8 @@
 //! 用已提交的用量增量按小时、模型汇总。一次尝试的多次上报只算一个请求。
 //! 账号只带身份摘要，不复用工作区的对话或工作目录。
 use super::*;
-use chrono::{Days, Local, TimeZone, Timelike};
+use crate::local_usage;
+use chrono::{Days, Local, TimeZone};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -18,7 +19,27 @@ struct Bucket {
     requests: u64,
 }
 
-pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
+fn charge(row: &local_usage::Summary) -> weekly::Charge {
+    let c = row.counts;
+    // 索引中均为含缓存的总输入，Claude 原生的缓存写入已并入普通输入。
+    let input = if row.provider == "claude" {
+        c.input - c.cached
+    } else {
+        c.input
+    };
+    weekly::Charge::new(
+        &row.provider,
+        &row.model,
+        &json!({"delta":{"totalTokens":c.tokens(),
+        "inputTokens":input,"cachedInputTokens":c.cached,"outputTokens":c.output}}),
+    )
+}
+
+pub(crate) fn meter(
+    db: &Connection,
+    observer: bool,
+    root: Option<&std::path::Path>,
+) -> Result<Value> {
     let mut models = weekly::Models::new(db, observer)?;
     let at = now();
     // 30 天视图还展示上一周期。多取一天，完整覆盖本地午夜和夏令时切换。
@@ -36,7 +57,7 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
         "events e JOIN attempts a ON a.id=e.attempt_id"
     };
     let mut statement = db.prepare(&format!(
-        "SELECT e.at,e.kind,a.id,a.provider,a.model,a.identity,e.data,a.member_id,e.group_id FROM {source}
+        "SELECT e.at,e.kind,a.id,a.provider,a.model,a.identity,e.data FROM {source}
         WHERE (e.kind='usage' OR (e.kind IN ('limits','identity') AND e.at>=?)) AND e.at<=? ORDER BY e.seq"
     ))?;
     let mut rows = statement.query(params![from, at])?;
@@ -114,17 +135,15 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
                 .add(&charge);
         }
         // 按本地整点归档，半小时和四分之一小时时区也不会把零点后的用量移到前一天。
-        let hour = time - i64::from(local.minute()) * 60_000 - time.rem_euclid(60_000);
-        let member: String = row.get(7)?;
-        let group: String = row.get(8)?;
+        let Some(hour) = local_usage::hour(time) else {
+            continue;
+        };
         let bucket: &mut Bucket = buckets
             .entry((
                 hour,
                 provider.clone(),
                 model.to_owned(),
                 selected.to_owned(),
-                member,
-                group,
                 usage["billing"] == "subscription",
             ))
             .or_default();
@@ -177,9 +196,45 @@ pub(crate) fn meter(db: &Connection, observer: bool) -> Result<Value> {
         }
         bucket.cost.add(&charge);
     }
-    let hours:Vec<_>=buckets.into_iter().map(|((time,provider,model,selected,member,group,_),b)| {
+    if let Some(root) = root {
+        let comparison = prior.and_then(|v| {
+            let start = v
+                .date_naive()
+                .and_hms_opt(0, 0, 0)?
+                .and_local_timezone(Local)
+                .earliest()?;
+            Some((start.timestamp_millis(), v.timestamp_millis()))
+        });
+        let totals = local_usage::read(root, from, at, comparison)?;
+        for (age, tokens) in totals.minutes {
+            let slot = &mut minutes[59 - age];
+            *slot = slot.saturating_add(tokens);
+        }
+        for row in totals.yesterday {
+            yesterday
+                .get_or_insert_with(weekly::Spend::default)
+                .add(&charge(&row));
+        }
+        for row in totals.older {
+            lifetime.add(&charge(&row))
+        }
+        for row in totals.hours {
+            let cost = charge(&row);
+            lifetime.add(&cost);
+            let b = buckets
+                .entry((row.hour, row.provider, row.model.clone(), row.model, false))
+                .or_default();
+            b.requests += row.requests;
+            b.tokens = b.tokens.saturating_add(row.counts.tokens());
+            b.input = b.input.saturating_add(row.counts.input);
+            b.cached = b.cached.saturating_add(row.counts.cached);
+            b.output = b.output.saturating_add(row.counts.output);
+            b.cost.add(&cost);
+        }
+    }
+    let hours:Vec<_>=buckets.into_iter().map(|((time,provider,model,selected,_),b)| {
         let mut row=json!({"at":time,"provider":provider,"model":model,"selected_model":selected,"rates":weekly::rates(&provider,&model),
-            "member_id":member,"group_id":group,"requests":b.requests,"tokens":(!b.missing_tokens).then_some(b.tokens),
+            "requests":b.requests,"tokens":(!b.missing_tokens).then_some(b.tokens),
             "cached":(!b.missing_cache).then_some(b.cached),"input":(!b.missing_input).then_some(b.input),"output":(!b.missing_output).then_some(b.output)});
         b.cost.attach(&mut row);
         row

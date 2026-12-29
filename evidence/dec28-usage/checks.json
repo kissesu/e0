@@ -1,0 +1,2230 @@
+{
+  "baseline": "01f9c28940ca87afd0b23401dd9c708fdcad11e3",
+  "scenes": [
+    "18-unused",
+    "18-entry",
+    "18-personal",
+    "18-core",
+    "18-model",
+    "18-restart",
+    "18-changed",
+    "19-first",
+    "19-work",
+    "19-drawer",
+    "19-detail",
+    "19-drawer-detail",
+    "19-tasks",
+    "19-week",
+    "19-kept",
+    "19-indexing",
+    "19-active",
+    "19-indexed"
+  ],
+  "runs": {
+    "history-1280": {
+      "before": {
+        "rich": true,
+        "w": 1280,
+        "h": 800,
+        "before": true,
+        "initial": {
+          "requests": 2,
+          "tokens": 101848000,
+          "usd": 67.84400000000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580000,
+              "output": 50000,
+              "cached": 180000,
+              "tokens": 630000,
+              "requests": 1,
+              "usd": 2.004
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "quota": {
+          "entry": null,
+          "personal": null,
+          "core": null,
+          "model": null
+        },
+        "member": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": null,
+        "first": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "appendMs": null,
+        "combined": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "load": {
+          "account": 2764,
+          "first": 3044,
+          "panel": 3178,
+          "added": 1053,
+          "active": 4386,
+          "complete": 4844,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202023
+        },
+        "images": {
+          "18-unused": "c9704b34194188f2e35cbc270a577f426673a1b1280c14970c48c19948a4e6b5",
+          "18-entry": "d0f6bdec8d8d896df300ffad77a330ba338a8b91f273b86deaa7293c532c8c1b",
+          "18-personal": "86aef4fab3da4202cac89d32134f4795200c140f72040e38c19ffca203f8837e",
+          "18-core": "55f7620b1c123c0503e4e69f6bd36da624e6ad2fbca50eed93f0beea8cf43f40",
+          "18-model": "397a56c7011fa8efbf4e819b02b2691bf1fdd24a7381ac941ea040afd7224032",
+          "18-restart": "e6d294f46800588c8372fe940d01bd417b991b67561d52fc72ab487f62bea7d0",
+          "18-changed": "94b5a6d7c86513be967f4a9de1f9f33f540f8e8ae30d50f7f9705557f6734fa9",
+          "19-first": "b7f772de2d92cd1fc919b80c1dacd39591780ac5c67a9bf9912da8d9f5c9c423",
+          "19-work": "2a9b19365c64f10bdc876c2d3843a3e77aa2b6a304b4e63a1f48e0c33056fdeb",
+          "19-drawer": "cdcf7e259aedce7adb49ffbce75b80702719a61e2b0c9e5107d1838a1b520253",
+          "19-detail": "2c3d0ac2e19bcf75c0ee8c70a417800bb0d6edc451f4448f7a51f88509a9dd04",
+          "19-drawer-detail": "86151a00fe7c9156aedeba173180b5d8b45ae2678a45aeda66226371aca3d069",
+          "19-tasks": "b7246eb7b8a6c78743a521ac02d960641411da40bbecedb0698be6065b66553c",
+          "19-week": "28cc51277952c9d6403c9602740d0b42b7383b20ca22adc42cde6e9729b3d8d0",
+          "19-kept": "16384b063379729b67f8c51f9e089e4820c04ba8b21b42de16f7f8b7ad41158d",
+          "19-indexing": "9cc5f512746fdf6bc4fd513212939a43e678ecbffe042ce186fbbbf01061bd8d",
+          "19-active": "9c016f1feb6881d5a36421288165ce7549fca819bb41668a7956e6bd165fa2a8",
+          "19-indexed": "da1a37d8d3f93f96de567d0b3fc12477ae09509eea7a25816c1a6b5674eaf62b"
+        }
+      },
+      "after": {
+        "rich": true,
+        "w": 1280,
+        "h": 800,
+        "before": false,
+        "initial": {
+          "requests": 2,
+          "tokens": 101848000,
+          "usd": 67.84400000000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580000,
+              "output": 50000,
+              "cached": 180000,
+              "tokens": 630000,
+              "requests": 1,
+              "usd": 2.004
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "quota": {
+          "entry": 52,
+          "personal": 32,
+          "core": 43,
+          "model": 41
+        },
+        "member": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": [
+          507,
+          107
+        ],
+        "first": {
+          "requests": 5,
+          "tokens": 104398034,
+          "usd": 80.8481965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 880025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 980034,
+              "requests": 3,
+              "usd": 3.1681965
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "appendMs": [
+          1520,
+          1136
+        ],
+        "combined": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "load": {
+          "account": 2793,
+          "first": 3267,
+          "panel": 4346,
+          "added": 1670,
+          "active": 6161,
+          "complete": 9451,
+          "opening": 2,
+          "beforeWrite": 2,
+          "afterWrite": 3,
+          "during": 4,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202027
+        },
+        "images": {
+          "18-unused": "6f78ce52b1623a2efe5fc5e7e2a62ff7c49b0a6ba8787c5c79a86cb5bf314a70",
+          "18-entry": "f8abb604701c6381484bdc7674314332ba96aaecd30587250132e3bd663eebd7",
+          "18-personal": "a439b88aac1ef723b7f48d00433a590e3ce04784ed2fc0fde21c583dc2a13371",
+          "18-core": "f98d734d7d1e5088aadda0942759fa12c2efaccbf81a260e24b1dee10306da8d",
+          "18-model": "7f8d4b34e51611beef1c51e0f0312ce000cc5459ade50dffca98e60cd5c83a0e",
+          "18-restart": "892497e897aa99bef1bdab3be704fb03ce7c21e564e8bbf11660ae2011d2627f",
+          "18-changed": "3838542c1ee9fc138c20d69d15b275f770ac673515274eba8e2e222ca59b703e",
+          "19-first": "eefeb9dc0859f3abc654b549f7de0e3854f5df618214af1b80ded4b666148619",
+          "19-work": "586b0623fc2732c87872079756da75d98edd8f52f5d2471a714d30e424d209fd",
+          "19-drawer": "7a22bb724f7e322b508886dcbb7000353cbbc4fe9a5f07af03c71f3647f9cada",
+          "19-detail": "fee37a1913c6bdb2bd7c20015505e27e0d196f74d0fe24c8847baf8685884317",
+          "19-drawer-detail": "26aa8637ff2257d5afe0fe4c803ddda42c253da834283f6ad5b02132b79ac535",
+          "19-tasks": "2a349ec2e8b4ad83a00d5a1d557f10a79d9713a0f2e537ad74c520ed70238e0e",
+          "19-week": "b7d3c1145164f7b1e71380dc6c174bb86f2ad8c46b694154e91291f9ae4f9f36",
+          "19-kept": "829deada0ae5b3d382bde81eaf003984850325b32916825fea32df6576fb173c",
+          "19-indexing": "d1bbc14e58c4e19a48ed108e698d6595cd1add5aedb73644fa96bafff9b49b2d",
+          "19-active": "6e9f32f7376b65ea0092a5bfeaf09b3fc7dcf42356eeeb8b7623f945509105fd",
+          "19-indexed": "0cfd4eb6159aeb6747ca827f74177222d9e5597866e3f46ffdc620935b32b429"
+        }
+      }
+    },
+    "history-1600": {
+      "before": {
+        "rich": true,
+        "w": 1600,
+        "h": 1000,
+        "before": true,
+        "initial": {
+          "requests": 2,
+          "tokens": 101848000,
+          "usd": 67.84400000000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580000,
+              "output": 50000,
+              "cached": 180000,
+              "tokens": 630000,
+              "requests": 1,
+              "usd": 2.004
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "quota": {
+          "entry": null,
+          "personal": null,
+          "core": null,
+          "model": null
+        },
+        "member": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": null,
+        "first": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "appendMs": null,
+        "combined": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "load": {
+          "account": 2739,
+          "first": 3043,
+          "panel": 4083,
+          "added": 1053,
+          "active": 5276,
+          "complete": 5749,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202027
+        },
+        "images": {
+          "18-unused": "c7d51c54582225ab566e23353c7d6b1e93db986883c8810042cbcfbe63fe2264",
+          "18-entry": "cd63305a6813f124d57ea1f60fb055fddce36d9b2e2a81bcb7c9fe11c993a0bd",
+          "18-personal": "ee4329f2e46f42836dc0a8655983e98b748bff1e9119d3e1557fd78d2f723c83",
+          "18-core": "70476167e5b18461a7de1b26b2557af4ea7f742956b6ac868d10090f2b48460a",
+          "18-model": "b4d7f60c048f4821b36fa4380f86eeb6823d49ccf969dd11c6fe644e5c388b52",
+          "18-restart": "77d20d21ded6e1b42482951cbadabfa0799e4fbce8260e45c89e45dc57ac46c4",
+          "18-changed": "de03c5fe23d058ad5ade673eaafcde5b51edb598a5027279fe6b66cdd21071f1",
+          "19-first": "cd5ddb17a5ebbee44da50fbbf84cdb2b7a9c747fd6de5c3bf4a6066446132b05",
+          "19-work": "996e9a033952dd7dad82c56fa36dcc58767e9837f3d658c8b5ed868519f83599",
+          "19-drawer": "0d626a43a42f69562ca6df9e3c7e5d3d29459daa9fafb0ab79e645b031977c66",
+          "19-detail": "a418ffc7925d024415f0b1b0abd0b0cdd5eaf66e285f7ef6befcf8aed7cdd563",
+          "19-drawer-detail": "7c56740c4c887eb496c8828c4f411449677ce9029f5b146cc261160a9d73f634",
+          "19-tasks": "4f8f5e90822acbf1bc47f2ce47ac33874ded0fb432344578d03761def390d0b6",
+          "19-week": "d6a4abf1f95753f16418ed76002af5f0cb42241b15363cc1e8308b4164f21f28",
+          "19-kept": "8b274902fc993cfc8456acc4508f407bf9843a1e0573b6647074054d3b4062a6",
+          "19-indexing": "c57460b971f9a822e622033ddc360e1b51102063c74bca0cea404ea14fd12817",
+          "19-active": "bc0c30866904133fccbdb2637caa60a02f19539db69d739400fa118dac252eb7",
+          "19-indexed": "156e4017817b47fffd5e88a5a9fb153981db30851398d6909c4459c2140b70bc"
+        }
+      },
+      "after": {
+        "rich": true,
+        "w": 1600,
+        "h": 1000,
+        "before": false,
+        "initial": {
+          "requests": 2,
+          "tokens": 101848000,
+          "usd": 67.84400000000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580000,
+              "output": 50000,
+              "cached": 180000,
+              "tokens": 630000,
+              "requests": 1,
+              "usd": 2.004
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "quota": {
+          "entry": 38,
+          "personal": 54,
+          "core": 45,
+          "model": 61
+        },
+        "member": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": [
+          1434,
+          1030
+        ],
+        "first": {
+          "requests": 5,
+          "tokens": 104398034,
+          "usd": 80.8481965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 880025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 980034,
+              "requests": 3,
+              "usd": 3.1681965
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "appendMs": [
+          1577,
+          1166
+        ],
+        "combined": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "load": {
+          "account": 2800,
+          "first": 3300,
+          "panel": 4341,
+          "added": 1665,
+          "active": 6167,
+          "complete": 9371,
+          "opening": 2,
+          "beforeWrite": 2,
+          "afterWrite": 4,
+          "during": 4,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202027
+        },
+        "images": {
+          "18-unused": "d02fb76364992fdf75eea72a3cce614e4c021203d0dc48243decfb16000b5be7",
+          "18-entry": "f67e2dbe9b01326047a6269899f468ec36c5dbd8e4b858a9d70f0c527002a16e",
+          "18-personal": "73b493823a15636bceb2550800f20cdeb1b5ec5586f2ca3b8ef47b8c5a29601c",
+          "18-core": "4c6d4675f67239951b090bef6ee43f1944eb66bcabfd424dbbcb08e6e26ab440",
+          "18-model": "1cb27449c9fc4a4ad9e5a07f33195ad03ca58d6ef3752f9045c3feab4750e4ff",
+          "18-restart": "dc8d8ed68f568be2e9f4baa635ba88741449277b1605f37f700dfc46bbaaa8da",
+          "18-changed": "16f018d3322614c5dedbf3ebe58895436af8d47c652d4154f105149044d516ed",
+          "19-first": "186e1c7383d776e5a9494b7aaed1f47d1a13d176f4e14eaeb57faf74c453b922",
+          "19-work": "93deb2c1c224399698c386c28ff7eed4cbe8fd5906282ce541743a9865cd2d7f",
+          "19-drawer": "d0841b51c6beb5d7b6fd9466ce6bd988672aabd78e8890baf8dda61e133ad92f",
+          "19-detail": "873b754a3d630db285ce134b52cbe94f6e76233e2ea2555d7d1ae222dc6a5e74",
+          "19-drawer-detail": "4ae3c757de2b12c054593df639b9ecbd8a3fe62ea2836936468780785934b596",
+          "19-tasks": "fe96f682cd965e848a32ebc225e917a8a690c47cf0238a178c25e937e6a80fcb",
+          "19-week": "904a0623271bb95baf564a444e632805c779ed613aa20d4f013f08f2ed19fe2a",
+          "19-kept": "a732201ebb381fc73cedc99e9ca250a987d9d7da88b8a754bfc74ada080dde9f",
+          "19-indexing": "c16258e7f380cef0d3ac177e5ff858f2844ddab6a13944cf2e810eab2837b5ba",
+          "19-active": "6b496b7cec93f7ccb7be273d99b56e2c31d48b39e73adc6dea279c50d806b257",
+          "19-indexed": "91dfe30b8d0b5b51bb54d3fa6ceb5784059517e4d2f07564cd8026c99ecae17d"
+        }
+      }
+    },
+    "history-1920": {
+      "before": {
+        "rich": true,
+        "w": 1920,
+        "h": 1080,
+        "before": true,
+        "initial": {
+          "requests": 2,
+          "tokens": 101848000,
+          "usd": 67.84400000000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580000,
+              "output": 50000,
+              "cached": 180000,
+              "tokens": 630000,
+              "requests": 1,
+              "usd": 2.004
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "quota": {
+          "entry": null,
+          "personal": null,
+          "core": null,
+          "model": null
+        },
+        "member": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": null,
+        "first": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "appendMs": null,
+        "combined": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "load": {
+          "account": 2747,
+          "first": 3041,
+          "panel": 4086,
+          "added": 1052,
+          "active": 5285,
+          "complete": 5757,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202028
+        },
+        "images": {
+          "18-unused": "d0d5f3e9358fd6ea8ee5beb275a9faf76e6ed0698c1fef8257726145c0c48138",
+          "18-entry": "81d5b0feb05af8e4b92adeb70d705f7aaa339939129762b645b5c34e16853c1e",
+          "18-personal": "0c47be2cd3cd343a603abdc42053109315764a64fcbd96a11fdbd713990a9a8c",
+          "18-core": "31510dfcd29bf572e903dd410ad60811230af1f7c1c61aca18fd0b7b8687f09d",
+          "18-model": "4022ae725aa97549b3d352091f2fe55fbef172b4a633c02042834a7128e508c9",
+          "18-restart": "a532f99f18d68ccd74bfe3fbda465348ab5cb2f397ffefc1e95c598411985c76",
+          "18-changed": "834c0c588b3607daa82718082b9b91dd1891d2ab022e67cb00b7a5913090c8ab",
+          "19-first": "92ca52b5ce09ed8c82850e09de3012446f9a8bfbf7c96704bae726140a741106",
+          "19-work": "7cd599896b8069d1fb3e3ba3f1c2b516f8277dd32d5c6b1f1148aab6d2b36288",
+          "19-drawer": "685d7c9226508772a65c98d62e3791a1cc1ddba4d55a145ce475107eda49cd15",
+          "19-detail": "9e4cc2446dfcf25c5b61c11bdbb09222736eba6f9622358f43d7d62916423b8b",
+          "19-drawer-detail": "52bf91cd7cc28a949cfe0fa480e7cfd1bb3658b11f5529e26e430ea198f4effb",
+          "19-tasks": "2a446b5435f33bc00b825ed8251bf1437a7b1c8d1fe2da7bb03ce86a6d09cff9",
+          "19-week": "de6176a5ae7e176e985b1535160a1cf1ec11bd8eb7f695947e1e55b858022989",
+          "19-kept": "7d206128b262b19a1efe46dc780f6ff93a50a08885a7a80e44462e114b8f2bd6",
+          "19-indexing": "fa3ae7d4f9c66124a879366d4b9bb86e93b389e62abbf0baacfce76721e2c3cf",
+          "19-active": "ca5eb102ea70156cda98a30d99d47f3f4cf79dcd4ec5810067de40cf7d053c2a",
+          "19-indexed": "0b1b319fabd6800b018d3153c46f3a885f0874a957f60857df485cac0d7ce06c"
+        }
+      },
+      "after": {
+        "rich": true,
+        "w": 1920,
+        "h": 1080,
+        "before": false,
+        "initial": {
+          "requests": 2,
+          "tokens": 101848000,
+          "usd": 67.84400000000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580000,
+              "output": 50000,
+              "cached": 180000,
+              "tokens": 630000,
+              "requests": 1,
+              "usd": 2.004
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "quota": {
+          "entry": 36,
+          "personal": 42,
+          "core": 34,
+          "model": 53
+        },
+        "member": {
+          "requests": 3,
+          "tokens": 101848034,
+          "usd": 67.84419650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 580025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 630034,
+              "requests": 2,
+              "usd": 2.0041965
+            },
+            "gpt-6.3-astra": {
+              "input": 101000000,
+              "output": 218000,
+              "cached": 98800000,
+              "tokens": 101218000,
+              "requests": 1,
+              "usd": 65.84
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": [
+          1121,
+          725
+        ],
+        "first": {
+          "requests": 5,
+          "tokens": 104398034,
+          "usd": 80.8481965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 880025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 980034,
+              "requests": 3,
+              "usd": 3.1681965
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "appendMs": [
+          1499,
+          1108
+        ],
+        "combined": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 7,
+          "tokens": 105058034,
+          "usd": 82.33219650000001,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 1180025,
+              "output": 150009,
+              "cached": 540005,
+              "tokens": 1330034,
+              "requests": 4,
+              "usd": 4.3321965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 103000000,
+              "output": 418000,
+              "cached": 100400000,
+              "tokens": 103418000,
+              "requests": 2,
+              "usd": 77.68
+            }
+          }
+        },
+        "load": {
+          "account": 2750,
+          "first": 3219,
+          "panel": 4275,
+          "added": 1665,
+          "active": 6118,
+          "complete": 9326,
+          "opening": 2,
+          "beforeWrite": 2,
+          "afterWrite": 3,
+          "during": 4,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202027
+        },
+        "images": {
+          "18-unused": "c0705524566989ba50bab44c77fca862706cd2e52b65e9d6a56c70e235697e3d",
+          "18-entry": "46fd37753497e3957d0d6fa5a2fb26494c7c30045637a9a5c229d567510a55e7",
+          "18-personal": "7341e00e0c3f066248beea8eed351ccac66a4250ba83fd72631076b9933ed699",
+          "18-core": "4dacdf190149f43030be3b1bd87d0754ab16c78233c4fb88ee116a4234d14a3f",
+          "18-model": "2b5ba8bcc9a81f1648bdd33a667a1e14710794f2ed867feba58d75819d363b56",
+          "18-restart": "5d6067c123e889096851f78476fc8b05c3fd61616eefd865b36bf346f230384d",
+          "18-changed": "a64c554dde56939078c2811ad4efde77dded9af796fc9b038fa9ba72b5a85876",
+          "19-first": "baa3e45e73cba596a88fc72d669b2442bb6302249ba02534252d6df9c4d7b464",
+          "19-work": "f5f9b49e14603d08932df93a50cbf13df2a1639fb9b2c55d12f07b4944fbaf26",
+          "19-drawer": "40f57cfcaee938c1419ff0a1e3a2f62a2227fb5ce5b74733d28472990f580648",
+          "19-detail": "078260150b81d403bc6020ea6958e429902d5eb517c44763aa5d11774c1bd6dc",
+          "19-drawer-detail": "31259f2e259cf6a19eeead3a5d2b253d6b2513893864071f77ff4f642d427706",
+          "19-tasks": "5a1dc67cdfe9ed5a4329433bf63623ad53b9f95a0307e4ad3d9c1dab5e64b13d",
+          "19-week": "84407d71508ce8b4c627aa03d28923bb90ec99e437be0cc2b26fa45dd8c5f6f2",
+          "19-kept": "d9654532e8ac9c4d16cd001d92384a3f72e636599adc0d77859882ee6caefe7d",
+          "19-indexing": "40dc544096b537961f1b5b8f599b2d8588d04978a4fa635b6adaf1b20afe607f",
+          "19-active": "4158bc197a71255cdff5fe6ff91eb5e69532e20a25a5ccdb838dc5c4379ab9ac",
+          "19-indexed": "43dc06ff3ad6989fa65db0ac15519e1ff6c5faecfd5ca833cd36bbbf1feb044d"
+        }
+      }
+    },
+    "empty-1280": {
+      "before": {
+        "rich": false,
+        "w": 1280,
+        "h": 800,
+        "before": true,
+        "initial": {
+          "requests": 0,
+          "tokens": 0,
+          "usd": 0,
+          "model": {}
+        },
+        "quota": {
+          "entry": null,
+          "personal": null,
+          "core": null,
+          "model": null
+        },
+        "member": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": null,
+        "first": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "appendMs": null,
+        "combined": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "load": {
+          "account": 2809,
+          "first": 3103,
+          "panel": 4093,
+          "added": 1053,
+          "active": 5274,
+          "complete": 5740,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202025
+        },
+        "images": {
+          "18-unused": "ea5cb279e5696f6dda7914f06db9587196dc79b5289fbb027952dd6c3d095ec5",
+          "18-entry": "78e9faba02f3d006e5831585ed82d7bba22c642f9b2d3a7788e1dd854a4bb798",
+          "18-personal": "74596bcc40574221d269cd62abfb87168710e8329c99ddb27fa9f95a9e9145bb",
+          "18-core": "68ccb27ab63b571023bd29d11d70a5a378fcdf51dd27b974fefa6679fee5be91",
+          "18-model": "7b499de9892904203e6e6b3bb2f66b93612307c4df17e1503db1aad51c696a9e",
+          "18-restart": "324f74d8c175974fb8000750782b321a47bebec31e045c240c4cc72a005b5bbf",
+          "18-changed": "f8ae2145ed949a979ff7871f98c5d4d2e6a8e61f4cd4f87be821fa1084d0d9a3",
+          "19-first": "54b929039f8eb4eab8e1bf9245166a47945dbe30e9d330c2a555dee0d768ed3b",
+          "19-work": "6469acc6397024da05aef9ad55679a55524d43fe80ad056f024c0cbaddc4e71d",
+          "19-drawer": "445d3f3f76b78b3855e5aa16d59809243f30c662c3a363731a976e33bcf52762",
+          "19-detail": "c7fe028fe281ee400ad37612b9c36ed314f2a5a2d2da3b271a63865fac8e997e",
+          "19-drawer-detail": "e9630b8a601ddd541bcf09fa20faa28495fe1a1a21ed4067b459bb894602f777",
+          "19-tasks": "41ee1d77d75c813f8580ec9ae084ee3733826aef543f88aae1520b67a17d2b09",
+          "19-week": "8ad2d3e8509f5cfcc8c35332ab1cf29dfeb3e6c83e56f0f0525dc2ce3b09822a",
+          "19-kept": "523f59c9b82efa8041bfa66b12130d9beb80b0e700985799752369ead81c6338",
+          "19-indexing": "bbd10e3959ba3e3cb21e1107d6dffd6eec930d2696627faf82ca7b5ddd0dc03f",
+          "19-active": "67f9a06278b0e64bf2ab7693908d76b1c90b672ea770a32c5ab574d1b76c57d4",
+          "19-indexed": "bbd10e3959ba3e3cb21e1107d6dffd6eec930d2696627faf82ca7b5ddd0dc03f"
+        }
+      },
+      "after": {
+        "rich": false,
+        "w": 1280,
+        "h": 800,
+        "before": false,
+        "initial": {
+          "requests": 0,
+          "tokens": 0,
+          "usd": 0,
+          "model": {}
+        },
+        "quota": {
+          "entry": 54,
+          "personal": 86,
+          "core": 59,
+          "model": 50
+        },
+        "member": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": [
+          1224,
+          842
+        ],
+        "first": {
+          "requests": 3,
+          "tokens": 2550034,
+          "usd": 13.004196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 300025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 350034,
+              "requests": 2,
+              "usd": 1.1641964999999999
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "appendMs": [
+          1749,
+          1372
+        ],
+        "combined": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "load": {
+          "account": 2743,
+          "first": 3155,
+          "panel": 4160,
+          "added": 1780,
+          "active": 6047,
+          "complete": 8727,
+          "opening": 2,
+          "beforeWrite": 2,
+          "afterWrite": 4,
+          "during": 4,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202023
+        },
+        "images": {
+          "18-unused": "ea5cb279e5696f6dda7914f06db9587196dc79b5289fbb027952dd6c3d095ec5",
+          "18-entry": "d0cc77abd09d0d8046eebb7eac6f09740aca806d98ba31819914e1b98ec512c5",
+          "18-personal": "23615ed10b50f91f10b87da318da3b24a32b144f934d8e37f4c28e4450f37f56",
+          "18-core": "0c0a5164d1d7abf1489f7765d93cfde2f503805fe8d43dec86ec02e7d1a5f73e",
+          "18-model": "468f1caa938692032451eaf625cf186bcc641e88b38c618f4d381756c4a1fa4a",
+          "18-restart": "9574e8cc7f4f1a59624ac7a25d15bf4527c6c30358315fe024170aa04f61955d",
+          "18-changed": "e04e5bb66310bea5eeb07678b27b2988dd4e1f02ee63854050cfea44141d7f78",
+          "19-first": "fd8e16e54bf669578e2d18fc1326d5cf8d7c74584fd7cc6455968918a7d7a847",
+          "19-work": "3b4c815c050c1bb1957c9a573be8b1804c776762b404009552541dd52c298fb1",
+          "19-drawer": "12e63559b3608e54d82b21cdf6b79194b07e54499c24589b65b2edc1ad9797a0",
+          "19-detail": "96a137652a7e97c26bd33d908677119e9d2d0eb6bd2597e8fcfebf6a61ad369b",
+          "19-drawer-detail": "cfdd575c9d13d6e235707939136a9534e31a56cf92fddd2bc07b0dd888845574",
+          "19-tasks": "2262a419c3c0d9f41a5197e2c6220ab825a7fc403b456672d7f69e09d00c2a97",
+          "19-week": "4c8494ef1bb5d127fea3e5803789aacbbc75214de3c759f8f17dc9eb5926f421",
+          "19-kept": "edab37352066df93cc1942022410ea0bc084a4b9b019d444fe20b75cfa8bdefd",
+          "19-indexing": "f782509c00c2ed6617b057cb545ffb22dda419c093e2b455ff4bc23ec28cb5a3",
+          "19-active": "ba161f2100c88829c06b0bd0bfa2bfeddecbc7eb7b08233194d87010bd578042",
+          "19-indexed": "1978db0f465387640cdd1a7ce3ab400eeaaabb04d0ff1e5bd3a30c4244cc119f"
+        }
+      }
+    },
+    "empty-1600": {
+      "before": {
+        "rich": false,
+        "w": 1600,
+        "h": 1000,
+        "before": true,
+        "initial": {
+          "requests": 0,
+          "tokens": 0,
+          "usd": 0,
+          "model": {}
+        },
+        "quota": {
+          "entry": null,
+          "personal": null,
+          "core": null,
+          "model": null
+        },
+        "member": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": null,
+        "first": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "appendMs": null,
+        "combined": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "load": {
+          "account": 2774,
+          "first": 3183,
+          "panel": 4184,
+          "added": 1053,
+          "active": 5379,
+          "complete": 5839,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202025
+        },
+        "images": {
+          "18-unused": "9178938bf9830f495e8c5edbe9ce5df418cb2edf1b0d1881d8ebae88ac572336",
+          "18-entry": "8e6320690cd219f894c20473477279808856c16f6d7884eb598ce4f129a853bc",
+          "18-personal": "775bd2e9767338dfe51576b0f6ec719875fcf33ea71b3d1d0dc4f26a36ea5193",
+          "18-core": "530446dbc0d967bd2835eab05db72676bcc28b17b95a754eef0d543e516ff3b6",
+          "18-model": "eff9ae84041200fa779c64a47ab3ab0f8d5e92aa7d50e382e41234f13bfd42f1",
+          "18-restart": "0f9087cc8c271a5b0bedf0529af804c369742f571dfc4ebea9b4e6284099829f",
+          "18-changed": "0e784cf3e7e7dff3ec1e9cef6a9522738439faba65b42bb9b5e515c7f946ff86",
+          "19-first": "4d754499f771c82fc77bf548933c6d8221f2e1cf52366d7724f9363f2ad16a28",
+          "19-work": "8a3d34e85adeb774c3a8204f70a3c924f3759f6c9c57e90ac6f733537286860f",
+          "19-drawer": "cd6b938e9e474d967f4ffa1185187a9babc5815b161350d75b4be18710a868d1",
+          "19-detail": "743af245c83eb5dce3d4bc78aa06b4cb6dc4358ec4a7e82472afa116164628d2",
+          "19-drawer-detail": "1eb09d675b4d19206f6313f01130b8f1201c548b5b6e99362a6cc95944a9dcfd",
+          "19-tasks": "7fc733d1fea4416f75beac1141bd9425c5779e31303336e1978f862d69c9c63c",
+          "19-week": "f29f34da119108e7133ee92cb0a360760d64e5b68f1a20c60ddb4661c067b78b",
+          "19-kept": "371d5a112ff8a1ee3c15812d0bc21defb9524f5048132aa59489ab6c200a2523",
+          "19-indexing": "0ec8cc8c6a0e6ac65410da6d7e0b19420b9e5d8a9fad996e28b81b22e605af61",
+          "19-active": "bcda937e3eb2b9c38df482c3da9a0891b270a3d847e1e08df68b657643222852",
+          "19-indexed": "8f73a851187bac2783d2f679fc32945676c15171fd754603affdad4da0ce6f26"
+        }
+      },
+      "after": {
+        "rich": false,
+        "w": 1600,
+        "h": 1000,
+        "before": false,
+        "initial": {
+          "requests": 0,
+          "tokens": 0,
+          "usd": 0,
+          "model": {}
+        },
+        "quota": {
+          "entry": 71,
+          "personal": 37,
+          "core": 51,
+          "model": 48
+        },
+        "member": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": [
+          1020,
+          631
+        ],
+        "first": {
+          "requests": 3,
+          "tokens": 2550034,
+          "usd": 13.004196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 300025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 350034,
+              "requests": 2,
+              "usd": 1.1641964999999999
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "appendMs": [
+          1711,
+          1312
+        ],
+        "combined": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "load": {
+          "account": 2739,
+          "first": 3169,
+          "panel": 5023,
+          "added": 909,
+          "active": 6044,
+          "complete": 8626,
+          "opening": 2,
+          "beforeWrite": 2,
+          "afterWrite": 4,
+          "during": 4,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202028
+        },
+        "images": {
+          "18-unused": "9178938bf9830f495e8c5edbe9ce5df418cb2edf1b0d1881d8ebae88ac572336",
+          "18-entry": "a547d3f79e2f0b315af41fd0a34723924d03b6eab35d5bb5a97f3a58de681078",
+          "18-personal": "875db918425aad3f8ec89e70744968b5032e71ac5e15ceed8334e0ea3a0e638e",
+          "18-core": "413eaa479adaf71c1faa963abe51b5ddc5a26c290f5511e1fcf086f278a0192b",
+          "18-model": "11f531c8aa2eaf32684fd5819578b0cc70d72900463a1c59d8baf2d66ac4cac6",
+          "18-restart": "f03557a1fa7392747780dff3996200afa4075a4fce4995c047adb14e3026aacb",
+          "18-changed": "002bd00847771225f8a50a8a895127ee045ea3417a07c90bc166453e273c58e2",
+          "19-first": "2f7c046ebd4f838e82245f871a0479336235de36837bb56c6523f196805ae9a6",
+          "19-work": "a8d4a92d5960991ae77bb811ed16715da1e2a6e33df95ddd60d66f090dcb30d1",
+          "19-drawer": "b9981a65a04bc542948347666210e422dc3bd98fbd8a2d823a1536a9289eee77",
+          "19-detail": "bd6f0a7461083d4cb1c92f6e625d166b9530d767899fac4291e585f2dca6b1f6",
+          "19-drawer-detail": "e9372037463246f4fdd7b749a8f2967f08b7637c5b0fd407dd9a5f7ad139e93d",
+          "19-tasks": "7cf162221f92f75d7d28c927bdf458e933e0ad444e85281cbd03b46c8b7f62ad",
+          "19-week": "951ff2cd2b832eb082a04f7424c2397de59599e5ca144d67d5d60db0bf57a0ae",
+          "19-kept": "4165545b0eef2608c51eb0996bbb57fc429b17d4a09603568b3c746b58bb7067",
+          "19-indexing": "cbd9be4f595cfd153fbcdaa767c5557f435c93805f6958257d64feb61bec30e6",
+          "19-active": "8e1fc6cc82bdb24e36fff9029ba68ac93465e88a174a6cd7b507bc1c16b7c7f0",
+          "19-indexed": "f2c3ffedb641d5f5d62cbc0a4e567501c7d87c27c29712b673ec127f145d1d36"
+        }
+      }
+    },
+    "empty-1920": {
+      "before": {
+        "rich": false,
+        "w": 1920,
+        "h": 1080,
+        "before": true,
+        "initial": {
+          "requests": 0,
+          "tokens": 0,
+          "usd": 0,
+          "model": {}
+        },
+        "quota": {
+          "entry": null,
+          "personal": null,
+          "core": null,
+          "model": null
+        },
+        "member": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": null,
+        "first": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "appendMs": null,
+        "combined": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "load": {
+          "account": 2878,
+          "first": 3337,
+          "panel": 5190,
+          "added": 1050,
+          "active": 6352,
+          "complete": 6814,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202025
+        },
+        "images": {
+          "18-unused": "8b20a087fc7f438803d9375a2c12d30f866886163a6626cc5efe11ec62fca370",
+          "18-entry": "88fcdfbc265f2251b466042ba967c96cbca05ec6aa8dc9a49d7e70c933de8de8",
+          "18-personal": "1a49c5f9307ab4a4f86ff996c1222eeea258f0db03248c20b674d0a3d54928fb",
+          "18-core": "02893cb7a512acb0ac72f78438839965f900e45310dc03d70356ccaaed31b5db",
+          "18-model": "53085d2eb3ccd1bec0c4a334200a47d1da8d0956fca2c49f843573fda29b9b3d",
+          "18-restart": "dd4ebee128c8487587f4c5b645f7654b1f6992ff930392567ff9740f21865961",
+          "18-changed": "d2db8a82d4197876cb0fe4318858dee10fc4d64bb6cd2bca84e5bd6fe5f12572",
+          "19-first": "53b4ed2ece00ecf2051c4fb4b378428f7344fdd9c81b5c1477145f12cd9bd1ae",
+          "19-work": "afb19df910eb013c694d7e21f6d9783d1b731c4bbd404859ea49118a2a94b491",
+          "19-drawer": "71eb11d8582bb0aa0629173441dece2aee515dd2be5cffcce0cc0c3a7dd78e29",
+          "19-detail": "2d37bb6d59080780c643c3dc96bae024b4d10ad3725fbcad1c6a90127baa4a38",
+          "19-drawer-detail": "44b1b19f33a07ffa0b848c63ef3738468a5e8393c4bab058a0a1d6b916f8c2e6",
+          "19-tasks": "e088e4852e0140a14fdd34996dee258d6f208760522ecbe3b2ec73f7cf732fb2",
+          "19-week": "d9ec65718c62bd8cb849276f33a8eca5bbb7cd7b512a8a5063498980f032948d",
+          "19-kept": "742068ed5ab72d898f879462d9f51dc260d9a2f69efc612db44589901f3f7b98",
+          "19-indexing": "e86e9c7f107ad85a25f863c1b719dad5de57312329bfb3df3f64988b1d27855d",
+          "19-active": "71b72edc91b6bd0b3ae273daf161866e3b990ae8e4ee5ec003447167b7b47f6d",
+          "19-indexed": "e86e9c7f107ad85a25f863c1b719dad5de57312329bfb3df3f64988b1d27855d"
+        }
+      },
+      "after": {
+        "rich": false,
+        "w": 1920,
+        "h": 1080,
+        "before": false,
+        "initial": {
+          "requests": 0,
+          "tokens": 0,
+          "usd": 0,
+          "model": {}
+        },
+        "quota": {
+          "entry": 34,
+          "personal": 51,
+          "core": 69,
+          "model": 43
+        },
+        "member": {
+          "requests": 1,
+          "tokens": 34,
+          "usd": 0.0001965,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 25,
+              "output": 9,
+              "cached": 5,
+              "tokens": 34,
+              "requests": 1,
+              "usd": 0.0001965
+            }
+          }
+        },
+        "switched": true,
+        "firstMs": [
+          1229,
+          849
+        ],
+        "first": {
+          "requests": 3,
+          "tokens": 2550034,
+          "usd": 13.004196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 300025,
+              "output": 50009,
+              "cached": 180005,
+              "tokens": 350034,
+              "requests": 2,
+              "usd": 1.1641964999999999
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "appendMs": [
+          1720,
+          1322
+        ],
+        "combined": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "noTeamWrites": true,
+        "afterRemoval": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "afterRestart": {
+          "requests": 5,
+          "tokens": 3210034,
+          "usd": 14.488196499999999,
+          "model": {
+            "claude-sonnet-4-6": {
+              "input": 600025,
+              "output": 100009,
+              "cached": 360005,
+              "tokens": 700034,
+              "requests": 3,
+              "usd": 2.3281965
+            },
+            "gpt-6.2-sol": {
+              "input": 300000,
+              "output": 10000,
+              "cached": 200000,
+              "tokens": 310000,
+              "requests": 1,
+              "usd": 0.32
+            },
+            "gpt-6.3-astra": {
+              "input": 2000000,
+              "output": 200000,
+              "cached": 1600000,
+              "tokens": 2200000,
+              "requests": 1,
+              "usd": 11.84
+            }
+          }
+        },
+        "load": {
+          "account": 2805,
+          "first": 3227,
+          "panel": 4231,
+          "added": 1725,
+          "active": 6082,
+          "complete": 8757,
+          "opening": 2,
+          "beforeWrite": 2,
+          "afterWrite": 4,
+          "during": 4,
+          "codexBytes": 8400142336,
+          "claudeBytes": 660602880,
+          "packed": 1202026
+        },
+        "images": {
+          "18-unused": "8b20a087fc7f438803d9375a2c12d30f866886163a6626cc5efe11ec62fca370",
+          "18-entry": "004cbd55fc380c467fe2435e9a58dc12c230daff6ab213b27f2f5cb9bca9efcf",
+          "18-personal": "c6866b8e420f7a1c0d1c04caf8c1ee441f7dff8fa58b38a09e50e42ebc5261c9",
+          "18-core": "cc119af215a67de11794bd3d767bc8d2106f05e34a887bfe7dabf76aa50a7704",
+          "18-model": "c5ad73460147d8e2d8001374b8b414d85d0b3a1c2578566cdbb3bbe0457e2031",
+          "18-restart": "ac66b3a13976ad5ca32b01e75aa21c235ea2f404ca65bc3d522dd775396477b9",
+          "18-changed": "02c0471ee6b688d6b6dcd8b645784ee6d5c342df084f80aeafbeeedfce04c1b8",
+          "19-first": "236381b75629bdb8036436f3e42898057a5b4288e61ca641c2dd55d80eb93a3a",
+          "19-work": "3afa0e3cde99f8ddbc7673158d67feb7a0ca9a71d5aebb0648634b9e43614223",
+          "19-drawer": "31547b165846d8a7713be323c28f896c49e0de37a51ae551525b5118cadd573f",
+          "19-detail": "9a5d2830fa8faa503edb81ee9084690971856bdaad92a1f7f7af20900662ac50",
+          "19-drawer-detail": "518b36db0fd254864224aba4a450a82a239f849f37e5f55ebc921d4c7edfb6fc",
+          "19-tasks": "e4a06b9e8dfd62c7880a943412caeeeb53a9f61719656f32e36036a57a36035d",
+          "19-week": "45eecd20d1d8dc01b60ff1de6f5b7a919f33a1ad1df1bd476394ebaffb6aa393",
+          "19-kept": "93057426cd087e0e684f82e95a2d8f49142968e8fa19bef08542c380fce299ad",
+          "19-indexing": "a798392cf29002ff591dc8532c4c09e95b82fbd5e99e25d18b1dbb361fffa379",
+          "19-active": "46a27b09bb76fb04efeb35144f49a77537277009a24834e5f46a70de7381acec",
+          "19-indexed": "5801697da28a9cb42f0a9a043a699135e952311b2aad1bf1384a9d8adcd676eb"
+        }
+      }
+    }
+  },
+  "files_under_desktop_e0d": 307,
+  "file_manifest_sha256": "e2b22b6125b2db00581584e649fd259d3625852a8cc9b3d56a08d624fcfc4828",
+  "many_files": {
+    "independent_sessions": 4096,
+    "events_per_session": 32,
+    "appended_sessions": 1,
+    "timings": [
+      "首次 已处理文件 959 → 1513 → 4097 新增延迟 1251 ms 共 131074 笔，合计 2097184 Token，启动至全部可用 12.56 秒",
+      "顶栏 8 次桌面读取（毫秒） 57, 48, 46, 55, 41, 44, 55, 45",
+      "观测抽屉 8 次桌面读取（毫秒） 52, 56, 60, 49, 59, 56, 55, 60",
+      "重启 已处理文件 4097 → 4097 → 4097 新增延迟 1237 ms 共 131075 笔，合计 2097200 Token，启动至全部可用 4.472 秒",
+      "顶栏 8 次桌面读取（毫秒） 52, 40, 54, 55, 43, 46, 43, 44",
+      "观测抽屉 8 次桌面读取（毫秒） 47, 62, 53, 61, 51, 55, 48, 54"
+    ]
+  }
+}
