@@ -305,8 +305,10 @@ button.cg:hover,div.cg:hover{background:#2b64fa0e}
 .note{display:flex;gap:8px;margin:2px 0 4px 54px;padding:7px 10px;border-radius:10px;background:#f4f1ff;color:#4a3a8f;font-size:12.5px;line-height:1.55}
 .note svg{flex:none;margin-top:2px;color:#7b62e0}
 .note small{color:#8a7cc0;display:block}
-.anbox{display:flex;gap:6px;margin:4px 0 6px 54px}
-.anbox input{flex:1;min-width:0;height:32px;padding:0 10px;border-radius:9px;background:#fff;box-shadow:inset 0 0 0 1.5px #c9bdf5;font-size:12.5px}
+.anbox{display:flex;align-items:center;gap:8px;margin:6px 0 8px 54px}
+.anbox.expanded{margin:8px 0 0}
+.anbox input{flex:1;min-width:0;height:34px;padding:0 12px;font-size:13px}
+.anbox .btn{flex:none;height:34px;margin:0}
 .gap{display:flex;align-items:center;gap:8px;margin:2px 0;padding:6px 10px;border-radius:10px;font-size:12px;color:var(--mute);background:repeating-linear-gradient(135deg,#f1f4f9 0 6px,#f8fafc 6px 12px)}
 /* 证据事实：分开记录 */
 .facts{display:flex;flex-direction:column;gap:2px}
@@ -741,7 +743,6 @@ body.mon #toast,body.res #toast{bottom:40px}
 
 /* 观测区：底部图例与同步状态、消息板节点、释放与远景 */
 #mfoot{position:fixed;left:40px;bottom:34px;z-index:3;display:flex;align-items:center;gap:16px;height:32px;padding:0 14px;border-radius:11px;box-shadow:inset 0 0 0 1px #ffffffd6,0 6px 18px #1b3a700f;font-size:12px;color:var(--mute);}
-#mfoot .sync{display:flex;align-items:center;gap:7px;color:var(--ink2);font-variant-numeric:tabular-nums}
 #mfoot .lg{display:flex;align-items:center;gap:6px;white-space:nowrap}
 #mfoot .sq2{width:12px;height:9px;border-radius:3px;background:#fff1dc;box-shadow:inset 0 0 0 1.5px #e39a2d}
 .nd.board{background:linear-gradient(165deg,#fffdf9f7,#fff9efe3)}

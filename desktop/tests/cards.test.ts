@@ -360,6 +360,14 @@ test('目标和群变更先限定范围再计数、翻页、查找和筛选，�
   assert.deepEqual(history.reads.map(q=>[q.goal_id,q.count_only]),[[goal,true]])
   await card.locator('#s-changes').click()
   await card.getByText(/修改目标名称/).waitFor()
+  const capacity=await card.locator('.change-list button.cg').count()
+  await page.setViewportSize({width:1920,height:1080})
+  await page.waitForFunction(n=>document.querySelectorAll('#card .change-list .cg').length>n,capacity)
+  assert.ok(await card.locator('.change-list').evaluate(el=>{
+    const last=el.lastElementChild!.getBoundingClientRect()
+    const gap=el.getBoundingClientRect().bottom-last.bottom
+    return el.children.length>10&&gap>=-1&&gap<40
+  }))
   await card.getByPlaceholder('查找变更').fill('交付')
   await card.getByText(/^交付 · /).waitFor()
   await card.getByLabel('筛选变更').selectOption({label:'成员'})
@@ -367,7 +375,10 @@ test('目标和群变更先限定范围再计数、翻页、查找和筛选，�
   await page.locator('.nd[data-k="'+work+'"] .vhd').click()
   await card.locator('#s-changes').getByText('65',{exact:true}).waitFor()
   await card.locator('#s-changes').click()
-  for(let i=0;i<6;i++)await card.getByRole('button',{name:'下一页'}).click()
+  const next=card.getByRole('button',{name:'下一页'})
+  const pages=Number((await card.locator('.pager span').innerText()).split('/')[1])
+  for(let i=1;i<pages;i++)await next.click()
+  assert.ok(await next.isDisabled())
   await card.getByText(/^交付 · /).click()
   assert.deepEqual(monitors.at(-1),{event_id:'EV-old-64'})
   assert.ok(history.reads.some(q=>q.group_id===work&&q.before===60))
@@ -510,12 +521,29 @@ test('交接翻到首批 60 条之后，不更改只读快照',async t=>{
   assert.equal(await card.locator('[role=alert]').count(),0)
 })
 
+test('没有理解记录时不把进度当成团队理解，授权记录显示具体操作',async t=>{
+  const {page,card,state,history}=await open(t)
+  state.revisions=[]
+  state.goals[0].progress='已完成'
+  history.rows=[{...history.rows[0],kind:'goal.grant'}]
+  await page.locator('.fl[data-k="plan"]').click()
+  await card.locator('#s-goal').waitFor()
+  assert.equal(await card.locator('#s-und').count(),0)
+  await card.locator('#s-changes').click()
+  await card.getByText(/调整目标授权/).waitFor()
+})
+
 test('个人卡分开显示提议和确认的具体内容，记录之间留有间距',async t=>{
   const {page,card,history}=await open(t)
   const item={...history.rows[0],member_id:'human',proposal_kind:'grant',reason:'开启运行环境：模拟器',goal_id:''}
   history.rows=[{...item,kind:'approval.applied'},{...item,id:'proposed',kind:'approval.proposed'}]
   await page.locator('.nd.me').click()
   await card.locator('h3').filter({hasText:'我的操作与确认'}).waitFor()
+  assert.equal(await card.locator('.av').count(),1)
+  const line=card.locator('.profile-line')
+  assert.ok((await line.locator('.av').boundingBox())!.width>=40)
+  assert.ok(await line.locator('h2').evaluate(n=>parseFloat(getComputedStyle(n).fontSize)>=18))
+  assert.ok(await line.evaluate(el=>[...el.children].every(child=>Math.abs(child.getBoundingClientRect().top+child.getBoundingClientRect().height/2-el.getBoundingClientRect().top-el.clientHeight/2)<1)))
   const rows=card.locator('button.cg')
   await rows.nth(1).waitFor()
   assert.match(await rows.first().innerText(),/已确认 · 开启运行环境：模拟器/)

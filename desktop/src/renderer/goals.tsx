@@ -289,7 +289,7 @@ export function GoalSettings(){
   const status=goalStatus(g,view)
   const revisions=view.revisions.filter(r=>r.goal_id===g.id)
   const history=revisions.filter(r=>r.kind==='goal')
-  const understanding=revisions.filter(r=>r.kind==='understanding')
+  const understanding=revisions.filter(r=>r.kind==='understanding'&&r.text.trim())
   const pendingItems=view.decisions.filter(d=>d.goal_id===g.id&&pending(d.status))
   const decisions=pendingItems.filter(d=>d.kind==='proposal'&&d.goal)
   const questions=pendingItems.filter(d=>d.kind==='question')
@@ -334,7 +334,7 @@ export function GoalSettings(){
         </Section>}
       </>}
       {section==='understanding'&&<Section id="s-und" title="团队的理解">
-        {understanding[0]?<Understanding text={understanding[0].text}/>:<Body text={g.progress||'暂无理解记录'} lines={3}/>}
+        {understanding[0]&&<Understanding text={understanding[0].text}/>}
         {!!questions.length&&<CardList name="待确认问题" rows={questions} category={d=>d.status} render={d=>
           <Row key={d.id} label={plainLine(d.title)} badge={<span className="lk">去回答</span>} onClick={()=>chat(locate(d))}/>}/>}
         {understanding.length>1&&<details className="hint"><summary>此前的理解</summary>
@@ -388,8 +388,8 @@ export function GoalSettings(){
       <div className="card-menu">
         <Entry id="s-goal" icon="target" label={'目标 v'+g.goal_rev} section="goal"
           value={decisions.length?decisions.length+' 项提议待决定':plainLine(g.goal)||'尚未形成目标'}/>
-        <Entry id="s-und" icon="note" label="团队的理解" section="understanding"
-          value={questions.length?questions.length+' 项待回答':plainLine(understanding[0]?.text||g.progress||'')||'暂无理解记录'}/>
+        {(understanding.length>0||questions.length>0)&&<Entry id="s-und" icon="note" label="团队的理解" section="understanding"
+          value={questions.length?questions.length+' 项待回答':plainLine(understanding[0].text)}/>}
         <Entry id="s-auth" icon="lock" label="授权" value={access} onClick={()=>go('grant',g.id)}/>
         <Entry id="s-story" icon="lineage" label="来龙去脉" section="story" value={g.coordinator?'分管 '+g.coordinator:'核心群'}/>
         {self&&<Entry id="s-runs" icon="e0" label="自我改进" section="runs" value={runs.length+' 项修复'}/>}

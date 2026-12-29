@@ -116,7 +116,7 @@ function saveBounds(w:BrowserWindow) {
 function workspace(target?:Navigate, background=false) {
   const w=new BrowserWindow({
     title:'e0',...workspaceBounds(),...minimum,useContentSize:true,
-    backgroundColor:appearance.color,show:false,titleBarStyle:'hidden',trafficLightPosition:{x:22,y:22},
+    backgroundColor:appearance.color,show:false,titleBarStyle:'hidden',
     webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:!testing,
       nodeIntegration:false,webSecurity:true,webviewTag:false,spellcheck:false}
   })

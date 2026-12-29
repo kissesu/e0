@@ -852,3 +852,13 @@ done)
 (cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly ./...)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 ```
+
+## 12 月 29 日　标题栏、卡片与团队记录的对齐
+
+- 五档独立实窗核对了系统按钮、标志、搜索框和工具栏的中心线。团队同步入口紧跟页签，两张卡片上下对齐，搜索与关系图、标注与提交分别同排。
+- 头像、称呼与修改入口合为一行。没有理解正文或待答问题时隐藏入口。变更记录按列表高度分页，保留筛选和阅读位置。查阅与调用记录保留文字内边距。
+- 构建、类型检查与相关定向检查通过。仅使用隔离数据及离线替身。桌面整套检查按反馈中止，启动超时的单个用例独立通过。
+
+```sh
+(cd desktop && npm run build && npm run check && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 --test-name-pattern='目标和群变更|没有理解记录|个人卡分开|团队默认列出|监控断开保留|长标题、长原文|版本表保留|目标入口关联|建立目标后保留|顶栏按实时|真实观测抽屉' tests/{cards,feedback,monitor-renderer,renderer}.test.ts)
+```

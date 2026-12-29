@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import type { Catalogue, Provider } from '../api'
 import { accountLabel,accountSummary, ActionButton, Confirm, Feedback, useSubmit, useWorkspace, type Profile } from './common'
 import { Icon } from './icons'
-import { color, Grow, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
+import { color, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
 import { Details } from './cards'
 import {AppearanceCard} from './appearance'
 import { LoginItem, MacNotifications } from './phone'
@@ -139,12 +139,12 @@ export function Personal() {
   const running=desktop?.status==='active'
   useEffect(()=>{system()},[system,key?.generation])
   return <>
-    <div className="ch"><Face profile={profile} size="lg"/><div><h2>{profile.name}</h2>
-      <p>只和核心群直接对话 · 决定目标、授权、暂停与终止</p></div></div>
+    <div className="ch profile-line"><Face profile={profile} size="lg"/>
+      <h2 title={profile.name}>{profile.name}</h2>
+      <button className="ghost vis" data-tip="修改称呼与头像" onClick={()=>open('profile')}>修改</button>
+    </div>
     <PendingChanges/>
     <Changes type="human"/>
-    <Section title="称呼与头像"><div className="row"><Face profile={profile} size="sm"/><Grow label={profile.name}
-      sub={profile.image?'本机图片':'首字头像'}/><button className="ghost vis" onClick={()=>open('profile')}>修改</button></div></Section>
     <Section title="设置">
       <Row label="手机访问" icon="globe" sub="配对 iPhone、管理设备与休眠" onClick={()=>open('phone')}/>
       <LoginItem/>

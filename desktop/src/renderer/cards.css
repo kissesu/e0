@@ -1,4 +1,14 @@
 /* 卡片沿用工作区的底色与字号。摘要行单行展示，完整内容在下一级。 */
+#card .profile-line .av{width:44px;height:44px;font-size:19px}
+#card .profile-line h2{display:block;flex:1;min-width:0;font-size:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#card .profile-line .ghost{height:30px;padding-inline:12px}
+#card .in:has(.change-list),#card .sec:has(>.change-list){display:flex;flex-direction:column;flex:1}
+#card .in:has(.change-list) .back{align-self:flex-start}
+#card .goal-section:has(.change-list){display:contents}
+#card .change-list{flex:1 0 34px;min-height:34px;overflow:auto;overscroll-behavior:contain}
+#card .change-list .cg{width:100%;margin-inline:0;padding-inline:10px}
+#card .change-list .ct{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#card .change-list+.pager{padding-bottom:0}
 #card .card-summary .ch h2{flex-wrap:nowrap}
 #card .card-summary .ch :is(h2>span:first-child,p),#card .card-summary .ch p .lk{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #card .card-summary .ch p .lk{max-width:calc(100% - 9em);vertical-align:bottom}

@@ -226,6 +226,19 @@ test('团队默认列出群与成员，可检索并进入详情，关系图按�
   assert.equal(await canvas.count(),0)
   const roster=page.locator('.roster-list')
   await roster.getByText('核心群',{exact:true}).first().waitFor()
+  for(const [width,height] of [[800,600],[1600,900]]){
+    await page.setViewportSize({width,height})
+    const box=(selector:string)=>page.locator(selector).evaluate(el=>{
+      const {top,bottom,left,right}=el.getBoundingClientRect()
+      return {top,bottom,left,right,mid:(top+bottom)/2}
+    })
+    const [tabs,sync,field,button,left,right]=await Promise.all(
+      ['#drawer-tabs','#msync','.roster-list .cq','.roster-list header .btn','.roster-list','#card'].map(box))
+    assert.ok(sync.left-tabs.right>=10&&Math.abs(sync.mid-tabs.mid)<1)
+    assert.ok(Math.abs(button.mid-field.mid)<1&&button.left-field.right>=6)
+    assert.ok(Math.abs(left.top-right.top)<1&&Math.abs(left.bottom-right.bottom)<1)
+    assert.equal(await page.locator('#mfoot').count(),0)
+  }
   await roster.getByLabel('查找群或成员').fill('记录回放群')
   await roster.getByText('记录回放群',{exact:true}).click()
   await page.locator('#card h2').filter({hasText:'记录回放群'}).first().waitFor()
@@ -378,6 +391,7 @@ test('长标题、长原文和长列表保留选中行，讨论只转交引用�
   await taskDetail(page)
   const selected=page.locator('.cg[aria-current=true] .ct')
   assert.match(await selected.innerText(),/运行命令/)
+  assert.ok(await selected.evaluate(el=>parseFloat(getComputedStyle(el).paddingLeft)>=10))
   assert.ok(await page.locator('#card .in').evaluate(n => {
     const box=n.getBoundingClientRect(),card=n.parentElement!.getBoundingClientRect()
     return n.scrollTop>0&&box.top-card.top>=12&&card.bottom-box.bottom>=12
@@ -397,6 +411,11 @@ test('长标题、长原文和长列表保留选中行，讨论只转交引用�
   const before=checks()
   await button(page,'重新核对').click()
   await page.getByLabel('监控标注',{exact:true}).fill('复核确认')
+  assert.ok(await page.locator('.anbox.expanded').evaluate(el=>{
+    const [field,action]=[...el.children].map(child=>child.getBoundingClientRect())
+    return Math.abs(field.left-el.closest('.sec')!.getBoundingClientRect().left)<1&&
+      Math.abs(field.top-action.top)<1&&Math.abs(field.bottom-action.bottom)<1
+  }))
   await button(page,'追加到监控侧').click()
   await page.locator('.note').waitFor()
   assert.equal(notes[0].event_id, 'event-128')
@@ -947,6 +966,10 @@ test('版本表保留失败候选与旧版，完成但未归因的任务和缺�
   abilities.push(capability())
   await jump(page,'版本与成果')
   await page.locator('.rerun').nth(3).waitFor()
+  assert.ok(await page.locator('#card .row>button.grow').first().evaluate(el=>{
+    const s=getComputedStyle(el)
+    return parseFloat(s.paddingLeft)>=10&&parseFloat(s.paddingTop)>=6
+  }))
   assert.equal(await page.locator('.rerun').count(),4)
   const current=page.locator('.rerun[data-current=true]')
   assert.equal(await current.count(),1)
