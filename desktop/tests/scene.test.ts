@@ -23,6 +23,7 @@ before(async()=>{
       import './monitor.css'
       import './drawer.css'
       import './controls.css'
+      import '../live/live.css'
       const root=createRoot(document.querySelector('#frame'))
       let options={},notify=()=>{}
       window.e0={subscribe:f=>{notify=f;return ()=>{notify=()=>{}}}}
@@ -43,8 +44,13 @@ before(async()=>{
         const links=[['group-0','group-1'],['core','group-0'],['group-1','core'],['group-0','group-7'],['group-0','group-4']].map(([source,target],i)=>
           ({source,target,count:history?1:3,at:i?8:seq,last_seq:i?8:seq,last_target:i?target:receivedBy,busy:i===0,blocked:false,latest:'交付清单已更新'}))
         const service={id:'problems',name:'问题收集群',kind:'service',goal_id:'',status:'active',members:[]}
-        const view={goals,tasks:[],decisions:[],members:[],model:{provider:'codex',effort:'high'},
-          collaboration:{groups:[...groups,service],roster:groups.flatMap(g=>g.members),links,now}}
+        const core={id:'core',kind:'core',goal_id:'',name:'核心群',status:'active',members:roster('core',4)}
+        const cards=[core,...groups.slice(0,count),service].map(g=>({total:0,done:0,tools:0,tokens:0,usd:0,...g,
+          quota:options.quota&&g.id==='group-1'?{step:'等待复核原件',resume_at:Date.now()+60000}:undefined,
+          members:g.members.map(m=>({...m,activity:now.find(a=>a.member_id===m.id),steps:Array.from({length:6},(_,i)=>'核对材料 '+i)})),
+          latest:g.id===receivedBy?{at:seq,seq,source:'group-0',target:receivedBy,sender:'en-1',text:'交付清单已更新 '+seq}:undefined}))
+        const view={goals,tasks:[],decisions:[],members:[],model:{provider:'codex',effort:'high'},cursor:seq,
+          collaboration:{groups:[...groups,service],cards,roster:groups.flatMap(g=>g.members),links,now}}
         const network={goals:defer?[]:goals,groups:[{id:'core',kind:'core',status:'待命',name:'核心群',member_count:0,task_count:0,goal_id:''},
           ...[...groups,service].map(g=>({...g,member_count:g.members.length,task_count:g.total,status:g.status==='released'?'已释放':'协作中'}))],
           cursor:options.cursor,edges:options.edges??links,now,boards:posts?[{goal_id:goal,posts,pending:posts,claimed:0,result:0,verified:0}]:[],activities:[]}
@@ -110,6 +116,7 @@ test('三档窗口中目标框按实测卡高包住所有行，放大目标和�
     await page.setViewportSize({width,height})
     for(const monitor of [false,true])for(const zoomed of [null,'plan']){
       await display(page,{monitor,count:6,zoomed})
+      if(!monitor&&zoomed)await page.locator('[data-k="group-0"] .vmr.do').click()
       const sizes=await page.evaluate(()=>{
         const frame=document.querySelector('.fr[data-k="plan"]')!.getBoundingClientRect(),first=document.querySelector('[data-k="group-0"]')!.getBoundingClientRect()
         const cards=[...document.querySelectorAll<HTMLElement>('.nd[data-k^="group-"],.nd[data-k="board:plan"],.nd[data-k="more:plan"]')]
@@ -125,12 +132,13 @@ test('三档窗口中目标框按实测卡高包住所有行，放大目标和�
         const last=[...box.querySelectorAll<HTMLElement>('.nd')].map(n=>n.offsetTop+n.offsetHeight)
         const bottomSpace=box.offsetHeight-Math.max(...last)
         const firstCard=box.querySelector<HTMLElement>('.nd')!
-        return {bottomSpace,top:firstCard.offsetTop,left:firstCard.offsetLeft,width:document.querySelector('#stage')!.getBoundingClientRect().width,inside:!fail.length,columns:Math.round(frame.width*232/first.width),
-          expanded:document.querySelector('.nd[data-k="group-0"] .more')!.getBoundingClientRect().height>0,outside:outside.length}
+        const more=firstCard.querySelector('.more,.vmr.open')
+        return {bottomSpace,top:firstCard.offsetTop,left:firstCard.offsetLeft,width:document.querySelector('#stage')!.getBoundingClientRect().width,inside:!fail.length,columns:Math.round(frame.width*firstCard.offsetWidth/first.width),
+          expanded:!!more?.getBoundingClientRect().height,outside:outside.length}
       })
-      assert.deepEqual([sizes.top,sizes.left,sizes.bottomSpace],[54,20,20])
+      assert.deepEqual([sizes.top,sizes.left,sizes.bottomSpace],monitor?[54,20,20]:[47,16,22])
       assert.equal(sizes.width,width)
-      assert.equal(sizes.columns,520)
+      assert.equal(sizes.columns,monitor?520:672)
       assert.ok(sizes.inside,JSON.stringify({width,monitor,zoomed}))
       assert.equal(sizes.expanded,!!zoomed)
       if(!zoomed)assert.equal(sizes.outside,0)
@@ -158,14 +166,14 @@ test('观测区保留消息板和释放汇总卡，文字起点一致，副标�
 test('群内实时行展示完整操作，连线只汇总有效消息并支持鼠标和键盘',async t=>{
   const page=await open(t)
   const node=page.locator('[data-k="group-0"]')
-  assert.match(await node.innerText(),/en-1 正在运行 cargo test · 2 分/)
+  assert.match(await node.locator('.vmr.do .vl').innerText(),/en-1\s*正在运行 cargo test\s*2:0\d/)
   const action='正在修改 desktop/src/renderer/scene.tsx'
   await display(page,{activity:action})
-  await node.locator('.now-line').hover()
+  await node.locator('.vmr.do').hover()
   assert.match(await page.locator('#hov').innerText(),/正在修改 desktop\/src\/renderer\/scene.tsx/)
   const links=page.locator('#edges .ehit')
   const endpoints=await links.evaluateAll(els=>els.map(el=>[el.getAttribute('data-from'),el.getAttribute('data-to')]))
-  assert.deepEqual(endpoints,[['me','core'],['problems','core'],['core','scope:e0-self'],['core','group-0'],['core','group-1']])
+  assert.deepEqual(endpoints,[['me','core'],['problems','core'],['core','scope:e0-self'],['core','group-0'],['core','group-1'],['group-0','group-1']])
   await links.and(page.getByRole('button',{name:/核心群.*核对群 0/})).press('Enter')
   assert.equal(await page.getAttribute('body','data-called'),JSON.stringify(['exchange','plan','["core","group-0"]']))
   await display(page,{monitor:true})
@@ -254,19 +262,23 @@ test('平移后建立新目标，选中先于快照时在新框入场时定位�
   assert.equal(await page.locator('#world').evaluate(n=>n.style.transform),moved)
 })
 
-test('新目标入场和消息到达时的卡片光晕，减少动态效果时只淡入一次',async t=>{
+test('新目标入场，群间消息到达时只更新消息行，减少动态效果时立即替换',async t=>{
   const page=await open(t)
   await display(page,{only:true,count:0})
   await page.emulateMedia({reducedMotion:'no-preference'})
   await display(page,{only:false,count:2})
   assert.ok(await page.locator('.fr[data-k="plan"]').evaluate(el=>el.getAnimations().some(a=>a.effect?.getTiming().duration===420)))
-  await page.evaluate(()=>(window as any).deliver({kind:'message.received',seq:1}))
-  await page.waitForFunction(()=>document.querySelector('.nd.core')?.getAnimations({subtree:true}).some(a=>
-    (a.effect as KeyframeEffect)?.pseudoElement==='::after'&&a.effect?.getTiming().duration===700))
+  const node=page.locator('.nd[data-k="group-1"]')
+  await node.locator('.vgc').evaluate(el=>el.addEventListener('arrival',()=>el.setAttribute('data-arrived','yes')))
+  await display(page,{seq:9})
+  assert.match(await node.locator('.vmsg').innerText(),/交付清单已更新 8/)
+  await page.setViewportSize({width:1390,height:900})
+  await node.locator('[data-arrived]').waitFor()
+  await node.locator('.vmsg [title="交付清单已更新 9"]').waitFor()
+  assert.equal(await node.evaluate(el=>el.getAnimations().length),0)
   await page.emulateMedia({reducedMotion:'reduce'})
-  await page.evaluate(()=>(window as any).deliver({kind:'message.delivered',member_id:'co-1',seq:2}))
-  await page.waitForFunction(()=>document.querySelector('.nd.me')?.getAnimations({subtree:true}).some(a=>
-    (a.effect as KeyframeEffect)?.pseudoElement==='::after'&&(a.effect as KeyframeEffect).getKeyframes().length===2))
+  await display(page,{seq:10})
+  assert.match(await node.locator('.vmsg').innerText(),/交付清单已更新 10/)
 })
 
 test('远景保持 WebGL 群聚合，在同一画线层呈现目标扇出',async t=>{
@@ -389,7 +401,7 @@ test('鼠标拖至右下角后卡片仍能交互，画布没有遮罩和裁切',
   await page.mouse.up()
   const after=(await card.boundingBox())!
   assert.ok(Math.abs(after.x+after.width-1595)<1&&Math.abs(after.y+after.height-995)<1)
-  await card.locator('.nh').click()
+  await card.locator('.vhd').click()
   assert.equal(await page.getAttribute('body','data-called'),'["group","plan","group-1"]')
 })
 
@@ -402,23 +414,46 @@ test('打开抽屉后才读到的指定目标仍按放大布局居中',async t=>
   assert.ok(Math.abs(target.x+target.width/2-(30+card.x-18)/2)<2)
 })
 
-test('没有直接连线的工作群收到消息时只点亮收件卡，连线数不变',async t=>{
+test('消息沿工作群间的直接连线到达指定群，连线数不变',async t=>{
   const page=await open(t)
-  await page.evaluate(()=>(window as any).deliver({kind:'group.message',seq:33,data:{from_group:'group-0',to_group:'group-1'}}))
-  await page.waitForFunction(()=>document.querySelector('[data-k="group-1"]')?.getAnimations({subtree:true}).some(a=>
-    (a.effect as KeyframeEffect)?.pseudoElement==='::after'&&(a.effect as KeyframeEffect).getTiming().duration===700))
-  assert.equal(await page.locator('#edges .ehit').count(),5)
+  await page.locator('.vgc').evaluateAll(els=>els.forEach(el=>el.addEventListener('arrival',()=>el.setAttribute('data-arrived','yes'))))
+  await display(page,{seq:33})
+  await page.locator('[data-arrived]').waitFor()
+  assert.deepEqual(await page.locator('[data-arrived]').evaluateAll(els=>els.map(e=>e.getAttribute('data-g'))),['group-1'])
+  assert.equal(await page.locator('#edges .ehit').count(),6)
 })
 
-test('状态着色区分工作、等待和空闲，实时行自动轮换且能查看完整操作',async t=>{
+test('等额度只列停下的步骤和恢复时间，缩小后只留一行动态，放大时恢复成员',async t=>{
+  const page=await open(t)
+  await display(page,{quota:true,zoomed:'plan'})
+  const waiting=page.locator('.vgc[data-g="group-1"]'),active=page.locator('.vgc[data-g="group-0"]')
+  assert.match(await waiting.locator('.vwait').innerText(),/停在等待复核原件 · \d+:\d+ 恢复/)
+  assert.equal(await waiting.locator('.vfull,.vbar,.vsummary').count(),0)
+  const zoom=async(deltaY:number)=>{
+    await page.locator('#stage').dispatchEvent('wheel',{ctrlKey:true,deltaY,clientX:540,clientY:300})
+    await display(page,{seq:deltaY+600})
+  }
+  await zoom(180)
+  assert(await active.locator('.vsummary').isVisible())
+  assert(await active.locator('.vfull').isHidden())
+  assert.equal(await active.evaluate(el=>el.getAnimations({subtree:true}).length),0)
+  await zoom(-180)
+  assert(await active.locator('.vsummary').isHidden())
+  assert(await active.locator('.vfull').isVisible())
+})
+
+test('工作、等待各占一行，空闲收在底部，点击展开最近六步',async t=>{
   const page=await open(t)
   await display(page,{zoomed:'plan'})
   const card=page.locator('.nd[data-k="group-0"]')
-  const colors=await card.locator('.mrow .tag').evaluateAll(els=>els.slice(0,3).map(el=>getComputedStyle(el).color))
-  assert.equal(new Set(colors).size,3)
-  await card.locator('.now-line').filter({hasText:'在等复核'}).waitFor({timeout:6000})
-  await card.locator('.now-line').hover()
-  assert.match(await page.locator('#hov').innerText(),/en-2 在等复核/)
+  assert.equal(await card.locator('.vidle [data-role]').count(),15)
+  assert.equal(await card.locator('.vmr.do').count(),1)
+  const waiting=card.locator('.vmr.wait')
+  await waiting.hover()
+  assert.match(await page.locator('#hov').innerText(),/en-2\s*在等复核/)
+  assert.equal(await waiting.locator('.vtl span:visible').count(),1)
+  await waiting.click()
+  assert.equal(await waiting.locator('.vtl span:visible').count(),6)
 })
 
 test('对话框正常展开和回弹收起时，画布每一帧都保持原位',async t=>{

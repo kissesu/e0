@@ -9,6 +9,7 @@ import {remember,type SectionName} from './palette'
 import { FirstFrame,useLayoutSnapshot } from './first-frame'
 import { Icon } from './icons'
 import { Brand, Card, Command, useKeys } from './kit'
+import { PhoneSettings } from './phone'
 import { Keys, Review } from './approvals'
 import { AccountSheet, loadProfile, Personal, ProfileSheet, providers } from './profile'
 import { Changes, Now } from './activity'
@@ -35,13 +36,14 @@ import './appearance.css'
 import { installTips } from './tips'
 import './controls.css'
 import './model.css'
+import '../live/live.css'
 
 type Layer={type:Overlay;item?:string;resumeStart?:boolean}
 type Place=Route&{scroll?:number;zoom?:string}
 function titleOf(view:View,r:Route,who:string) {
   if(r.section)return sectionTitles[r.section]
   const labels:Record<Page,string>={
-    goalGroups:'目标下的群',exchange:'群间交流',now:'此刻',personal:who,members:'核心群',member:r.item||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
+    goalGroups:'目标下的群',exchange:'群间交流',canvas:'画布',now:'此刻',personal:who,members:'核心群',member:r.item||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
     grant:'目标与授权',task:'任务',health:'定期体检',group:view.collaboration?.groups.find(g=>g.id===r.item)?.name||'群',
     issue:'问题',build:'版本与换版',run:'自我改进',signals:'问题信号',changes:'变更',decisions:'决策记录',artifacts:'交付成果',follows:'跟进与记忆',chat:'对话',
   }
@@ -75,7 +77,8 @@ function WorkspaceBar({zoomed,usage}:{zoomed?:string;usage?:string}) {
       <button onClick={()=>pick('goals')} aria-label="全部目标"><span className="cur">全部目标</span><span className="cnt">{view.goals.length}</span></button>}
       <button className="establish-link" onClick={()=>open('establish')}><Icon name="plus" size={14}/>新目标</button></Brand>
     <Command open={()=>open('search')}/>
-    <div id="tr"><button className="pill" aria-label="打开团队"
+    <div id="tr"><button className="pill now-entry" aria-label="此刻" onClick={()=>go('now')}><Icon name="pulse"/><span>此刻</span></button>
+      <button className="pill" aria-label="打开团队"
       onClick={()=>window.e0.openMonitor({}).catch(report)}>
       <Icon name="net"/><span>团队</span><Icon name="up" size={13}/></button>
       <MeterButton data={data} open={()=>open('usage')}/>
@@ -96,7 +99,7 @@ function combine(previous: Message[], latest: Message[]) {
 }
 
 function App() {
-  const [route,setRoute]=useState<Place>({page:'now',goal_id:''})
+  const [route,setRoute]=useState<Place>({page:'canvas',goal_id:''})
   const [history,stack]=useState<Place[]>([])
   const [reverse,setReverse]=useState(false)
   const [view,setView]=useState<View>()
@@ -211,12 +214,12 @@ function App() {
     if(desktop?.status!=='upgrading'){openedDuringTransfer.current=false;return}
     if(openedDuringTransfer.current||!view||first||layer)return
     openedDuringTransfer.current=true
-    if(active.current.page==='now'&&!talking)navigate({page:'build',goal_id:active.current.goal_id},'push')
+    if(['canvas','now'].includes(active.current.page)&&!talking)navigate({page:'build',goal_id:active.current.goal_id},'push')
   },[desktop?.status,view,first,layer,talking,navigate])
   const openThread=useCallback((to:Navigate)=>{
     const from=active.current
     const change=to.goal_id!==from.goal_id
-    const page=change&&['goal','goalGroups','exchange','grant','task','artifacts','group'].includes(from.page)?(to.goal_id?'goal':'now'):from.page
+    const page=change&&['goal','goalGroups','exchange','grant','task','artifacts','group'].includes(from.page)?(to.goal_id?'goal':'canvas'):from.page
     const preserve=page===from.page&&(!change||page==='members')
     navigate({page,item:page===from.page?from.item:undefined,section:preserve?from.section:undefined,lists:preserve?from.lists:undefined,...to},'thread')
     talk(true)
@@ -245,7 +248,7 @@ function App() {
       if(!canSwitch(place.goal_id))return
       stack(history.slice(0,-1));navigate(place,'pop')
     }else if(zoomed)zoom()
-    else pick('now')
+    else pick('canvas')
   }
   useKeys(()=>{
     if(drawer.discuss) {
@@ -353,7 +356,9 @@ function App() {
       if(drawer.leave())openThread(target)
     }
   },[first,layer,openThread,drawer.leave])
-  useLayoutSnapshot(!!view&&!talking&&!zoomed)
+  const conversation=talking&&!layer&&!drawer.shown&&view?.goal_id===route.goal_id?route.goal_id:undefined
+  useEffect(()=>{void window.e0.conversation(conversation).catch(report)},[conversation,report])
+  useLayoutSnapshot(!!view&&!talking&&!zoomed&&route.page==='canvas')
   if(!view)return <FirstFrame problem={problem} status={desktop?.status==='upgrading'?'正在换版':'正在连接本机后台'}
     retry={()=>window.e0.system().then(s=>s.status==='stopped'||s.status==='disconnected'?window.e0.background('start'):undefined)
       .then(()=>read()).then(()=>setProblem('')).catch(report)}/>
@@ -375,7 +380,7 @@ function App() {
     <div className="app">
       <WorkspaceBar zoomed={zoomed} usage={type==="usage"?item??"":undefined}/>
       <WorkspaceScene zoomed={zoomed}/>
-      {view.goal_id===route.goal_id&&<><Card identity={[route.page,route.goal_id,route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
+      {view.goal_id===route.goal_id&&<>{route.page!=='canvas'&&<Card identity={[route.page,route.goal_id,route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
         reverse={reverse} scroll={route.scroll} back={back}>
         {route.page==='now'&&<Now/>}
         {route.page==='personal'&&<Personal/>}
@@ -397,7 +402,7 @@ function App() {
         {route.page==='decisions'&&<Decisions/>}
         {route.page==='follows'&&<Follows/>}
         {route.page==='changes'&&<Changes type="all"/>}
-      </Card>
+      </Card>}
       <Chat key={view.goal_id+(drawer.discuss?'#discussion':'')}/></>}
       <Drawer shown={drawer.shown} hide={drawer.hide} preview={drawer.preview} report={report}/>
       {type==='establish'&&<Establish close={close}/> }
@@ -407,6 +412,7 @@ function App() {
       {type==='profile'&&<ProfileSheet first={first} close={close} save={p=>{
         saveProfile(p);if(first)open('accounts');else close()
       }}/>}
+      {type==='phone'&&<PhoneSettings close={close}/>}
       {type==='accounts'&&<AccountSheet prev={()=>open('profile')} next={()=>view.approval?.key.public_key?close():open('enroll')}/>}
       {(type==='enroll'||type==='recover')&&<Keys key={type} mode={type} first={first}
         prev={()=>open('accounts')} close={close} done={()=>{if(item&&type==='enroll')open('review',item);else close()}}/>}

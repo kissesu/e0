@@ -1,9 +1,16 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // 标志和渐变直接取自工作区。所有位图都是构建中间文件，不在资源目录留两份标志。
 export function createIcon(project, stage, output) {
+  const set = join(stage, 'e0.iconset')
+  // 隔离复跑只提供 current.icns，用同一份标志生成主屏幕图标。
+  if (process.env.E0_REUSE_APP_ICON) {
+    copyFileSync(process.env.E0_REUSE_APP_ICON, output)
+    execFileSync('/usr/bin/iconutil', ['-c', 'iconset', '-o', set, output])
+    return
+  }
   const icons = readFileSync(join(project, 'src/renderer/icons.tsx'), 'utf8')
   const page = readFileSync(join(project, 'index.html'), 'utf8')
   const mark = icons.match(/const brandPath='([^']+)'/)?.[1]
@@ -11,7 +18,6 @@ export function createIcon(project, stage, output) {
   if (!mark || !gradient) throw new Error('无法读取工作区标志或渐变')
 
   const vector = join(stage, 'e0.svg')
-  const set = join(stage, 'e0.iconset')
   mkdirSync(set)
   writeFileSync(vector, [
     '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">',

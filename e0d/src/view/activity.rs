@@ -122,6 +122,11 @@ pub(crate) fn live(db: &Connection, observer: bool, goal: Option<&str>) -> Resul
     )
     SELECT t.goal_id,t.group_id,t.member_id,t.phase,t.kind,t.since,t.progress,t.updated_at,
         e.at,e.kind event_kind,e.data,
+        CASE WHEN e.kind='receipt' AND json_extract(e.data,'$.item.type')='commandExecution' THEN (
+          SELECT json_extract(o.data,'$.line') FROM {schema}events o
+          WHERE o.kind='command.output' AND o.attempt_id=e.attempt_id AND o.action_id=e.action_id
+            AND o.seq>e.seq AND json_extract(o.data,'$.late') IS NOT 1 ORDER BY o.seq DESC LIMIT 1
+        ) END line,
         (SELECT d.recipient FROM {schema}group_delegations d WHERE d.source_task=t.id AND d.returned_at IS NULL ORDER BY d.rowid DESC LIMIT 1) waiting_for
     FROM ranked t LEFT JOIN {schema}events e ON e.seq=(
         SELECT r.seq FROM {schema}events r WHERE r.task_id=t.id AND r.member_id=t.member_id
@@ -175,10 +180,106 @@ pub(crate) fn live(db: &Connection, observer: bool, goal: Option<&str>) -> Resul
             } else {
                 &row["since"]
             };
-            json!({"goal_id":row["goal_id"],"group_id":row["group_id"],"member_id":row["member_id"],
-            "action":message,"since":since,"state":if waiting {"waiting"}else{"working"}})
+            let mut result=json!({"goal_id":row["goal_id"],"group_id":row["group_id"],"member_id":row["member_id"],
+            "action":message,"since":since,"state":if waiting {"waiting"}else{"working"}});
+            if !observer && !waiting && body["item"]["type"]=="commandExecution" {
+                let value=&body["item"]["aggregatedOutput"];
+                if let Some(text)=row["line"].as_str().or(value.as_str()).or(value["tail"].as_str()){
+                    let line=text.trim_end().rsplit(['\r','\n']).next().unwrap_or("");
+                    result["output"]=json!(redact(line).chars().take(280).collect::<String>());
+                }
+            }
+            result
         })
         .collect())
+}
+
+// 手机和 Mac 共用同一群卡投影。不传原始工具参数、凭据、执行目录或会话标识。
+pub(super) fn cards(db: &Connection, active: &[Value]) -> Result<Vec<Value>> {
+    let mut cards=query(db,"WITH counts AS (
+        SELECT group_id,count(*) total,count(*) FILTER(WHERE state='done') done,
+        count(*) FILTER(WHERE state IN ('running','queued')) working
+        FROM tasks GROUP BY group_id
+    ), tools AS (
+        SELECT group_id,count(DISTINCT CASE WHEN action_id='' THEN id ELSE attempt_id||':'||action_id END) calls
+        FROM events WHERE kind='receipt' AND at>=strftime('%s','now','localtime','start of day','utc')*1000
+        AND json_extract(data,'$.item.type') IN ('commandExecution','fileChange','webSearch','mcpToolCall','dynamicToolCall','imageView')
+        AND json_extract(data,'$.late') IS NOT 1 GROUP BY group_id
+    ) SELECT g.id,g.kind,g.goal_id,g.name,g.mission,coalesce(c.total,0) total,coalesce(c.done,0) done,
+        coalesce(c.working,0) working,coalesce(tools.calls,0) tools,
+        CASE WHEN p.state='paused' THEN 'paused' ELSE g.status END status
+        FROM groups g LEFT JOIN goals p ON p.id=g.goal_id LEFT JOIN counts c ON c.group_id=g.id
+        LEFT JOIN tools ON tools.group_id=g.id WHERE g.status<>'released'
+        ORDER BY g.kind='core' DESC,g.kind='service',g.goal_id,g.created_at,g.rowid",[])?;
+    let roster=query(db,"SELECT m.id,m.group_id,m.role,m.name,m.status FROM members m
+        JOIN groups g ON g.id=m.group_id WHERE g.status<>'released' AND m.status<>'disabled' ORDER BY m.rowid",[])?;
+    let quota=query(db,"SELECT t.group_id,t.title,t.resume_at FROM tasks t
+        JOIN events e ON e.seq=(SELECT max(seq) FROM events WHERE task_id=t.id AND kind='task.waiting')
+        WHERE t.state='waiting' AND t.resume_at IS NOT NULL
+        AND json_extract(e.data,'$.code') IN ('quota','usageLimitExceeded','rateLimitExceeded') ORDER BY t.resume_at",[])?;
+    let mut last=query(db,"WITH exchanges AS (
+        SELECT e.at,e.seq,e.member_id sender,json_extract(e.data,'$.from_group') source,
+          json_extract(e.data,'$.to_group') target,coalesce(nullif(m.text,''),p.text,h.text,json_extract(e.data,'$.text'),'') text
+        FROM events e LEFT JOIN group_messages m ON m.id=json_extract(e.data,'$.message_id')
+        LEFT JOIN board_posts p ON p.id=m.post_id LEFT JOIN handoffs h ON h.id=json_extract(e.data,'$.message_id')
+        WHERE e.kind='group.message'
+    ), notes AS (
+        SELECT source group_id,at,seq,sender,source,target,target recipient,text FROM exchanges UNION ALL
+        SELECT target,at,seq,sender,source,target,target,text FROM exchanges UNION ALL
+        SELECT t.group_id,h.created_at,0,h.sender,t.group_id,t.group_id,h.recipient,h.text
+        FROM handoffs h JOIN tasks t ON h.task_id=t.id WHERE h.kind<>'group_retention'
+    ), ranked AS (SELECT *,row_number() OVER (PARTITION BY group_id ORDER BY at DESC,seq DESC) rn FROM notes WHERE text<>'')
+    SELECT n.group_id,n.at,n.seq,n.sender,n.source,n.target,coalesce(g.name,n.recipient) recipient,n.text
+        FROM ranked n LEFT JOIN groups g ON g.id=n.recipient WHERE rn=1",[])?;
+    for row in &mut last {
+        row["text"] = json!(phrase(field(row, "text")));
+        row["sender"] = json!(member(field(row, "sender")));
+        if row["source"] == row["target"] {
+            row["recipient"] = json!(member(field(row, "recipient")))
+        }
+    }
+    let usage = crate::observer::group_usage(db)?;
+    for card in &mut cards {
+        let group = field(card, "id").to_owned();
+        let (tokens, usd) = usage.get(&group).copied().unwrap_or((0, Some(0.0)));
+        let mut members = Vec::new();
+        for m in roster.iter().filter(|m| m["group_id"] == group) {
+            let mut member = m.clone();
+            if let Some(current) = active
+                .iter()
+                .find(|a| a["member_id"] == m["id"] && a["group_id"] == group)
+            {
+                member["activity"] = current.clone();
+                let steps=query(db,"SELECT data FROM events WHERE member_id=? AND group_id=? AND kind='receipt'
+                    AND json_extract(data,'$.stage')='completed' AND json_extract(data,'$.late') IS NOT 1
+                    AND json_extract(data,'$.item.type') NOT IN ('reasoning','agentMessage','plan')
+                    ORDER BY seq DESC LIMIT 6",params![field(m,"id"),group])?;
+                member["steps"] = json!(
+                    steps
+                        .iter()
+                        .map(|step| {
+                            let data = parsed(field(step, "data"));
+                            action(&data["item"], "completed")
+                                .trim_start_matches("刚完成")
+                                .to_string()
+                        })
+                        .collect::<Vec<_>>()
+                );
+            }
+            members.push(member);
+        }
+        card["members"] = json!(members);
+        card["tokens"] = json!(tokens);
+        card["usd"] = json!(usd);
+        card["latest"] = json!(last.iter().find(|r| r["group_id"] == group));
+        if card["working"] == 0
+            && group != "core"
+            && let Some(row) = quota.iter().find(|r| r["group_id"] == group)
+        {
+            card["quota"] = json!({"step":phrase(field(row,"title")),"resume_at":row["resume_at"]});
+        }
+    }
+    Ok(cards)
 }
 
 // 图层只读取最近消息的摘要。点击时另外按此消息对的两个端点核对原文。

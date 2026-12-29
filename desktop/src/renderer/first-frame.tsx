@@ -66,8 +66,6 @@ export function FirstFrame({problem,retry,status}:{problem:string;retry:()=>void
         className={'placeholder box'+kind} style={{left:left+'%',top:top+'%',width:width+'%',height:height+'%'}}>{!kind&&<Lines/>}</div>):
         <div className="initial-layout">{[0,1,2,3].map(n=><div className="placeholder" key={n}><Lines/></div>)}</div>}
     </main>
-    <aside id="card" className="surface" aria-busy="true"><div className="in">
-      {[0,1,2,3,4].map(i=><Lines key={i}/>)}</div></aside>
     <section id="talk" className="surface" aria-busy="true">
       <div className="bar2"><Tile icon="chat" c="#2b64fa" solid/><Icon name="clip"/><span>告诉核心群想做的事…</span></div>
     </section>

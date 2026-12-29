@@ -28,6 +28,8 @@ struct Frame {
     started: HashSet<(String, String, String)>,
     seen: HashSet<(String, String, String)>,
     output: HashMap<String, String>,
+    changed: HashSet<String>,
+    line_at: Option<Instant>,
     summaries: HashMap<String, String>,
     answer: String,
     streamed: String,
@@ -242,6 +244,20 @@ impl<'a> Stream<'a> {
             if interrupted.is_some_and(|start| start.elapsed() > Duration::from_secs(8)) {
                 bail!("原生回合中断未确认，已回收专属进程并保留待核对的效果")
             }
+            // 即使输出在一阵密集写入后就停了，也要把最后一行交给画布。
+            if !frame.changed.is_empty()
+                && frame
+                    .line_at
+                    .is_none_or(|at| at.elapsed() >= Duration::from_millis(250))
+            {
+                frame.line_at = Some(Instant::now());
+                for id in frame.changed.drain() {
+                    if let Some(output) = frame.output.get(&id) {
+                        let line = output.trim_end().rsplit(['\r', '\n']).next().unwrap_or("");
+                        self.publish(json!({"kind":"command.output","action":id,"line":redact(line).chars().take(280).collect::<String>()}))?;
+                    }
+                }
+            }
             let Some(msg) = server.next()? else { continue };
             let Some(method) = msg["method"].as_str() else {
                 continue;
@@ -370,9 +386,11 @@ impl<'a> Stream<'a> {
                     }
                 }
                 "item/commandExecution/outputDelta" => {
+                    let id = bound(p, "itemId");
+                    frame.changed.insert(id.clone());
                     frame
                         .output
-                        .entry(bound(p, "itemId"))
+                        .entry(id)
                         .or_default()
                         .push_str(&bound(p, "delta"));
                 }

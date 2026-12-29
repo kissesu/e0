@@ -12,7 +12,7 @@ mod abilities;
 mod index;
 mod meter;
 mod network;
-pub(crate) use meter::meter;
+pub(crate) use meter::{group_usage, meter};
 mod proof;
 mod releases;
 mod social;

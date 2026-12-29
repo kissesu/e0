@@ -321,6 +321,15 @@ pub fn message(
         params![key,at,goal,task,group,member,role,redact(text),kind,reply,clean(card).to_string()])?;
     let intent = if matches!(kind, "failure" | "reminder" | "decision") {
         kind
+    } else if kind == "answer"
+        && role == "core"
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND role='human' AND group_id='core')",
+            [&reply],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        "answer"
     } else {
         "message"
     };

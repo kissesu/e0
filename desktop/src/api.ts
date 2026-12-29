@@ -227,7 +227,7 @@ export interface Notice {
   message_id: string
   goal_id: string
   created_at: number
-  kind: 'reminder' | 'failure' | 'decision'
+  kind: 'reminder' | 'failure' | 'decision' | 'answer'
   text: string
 }
 
@@ -279,7 +279,16 @@ export interface Version {
 }
 
 // 状态由宿主按 D1 提供中文名称。消息按顺序升序，before 排除自身。
+export type LoginStatus='development'|'enabled'|'requires-approval'|'not-registered'|'not-found'
+export type PhoneOperation='status'|'begin'|'cancel'|'disable'|'revoke'
+export interface PhoneStatus {
+  enabled:boolean;listening:boolean;published:boolean;awake:boolean;host:string;origin?:string;error:string
+  pending?:{id:string;code?:string;name?:string;expires:number;enable_only:boolean;qr?:string}
+  devices:{id:string;name:string;host:string;created_at:number}[]
+}
 export interface ApprovalSummary {
+  confirmed_by?:string
+  decision_id?:string
   id:string; kind:string; reason:string; author:string; digest:string; created_at:number; goal_id?:string
 }
 export interface Approval extends ApprovalSummary {
@@ -423,7 +432,11 @@ export interface WorkspaceAPI extends AppearanceReader {
   send(params: Send): Promise<{ message_id: string; task_id: string; goal_id?: string }>
   control(params: Control): Promise<unknown>
   approval(id:string): Promise<Approval>
-  confirm(p:{action:'enroll'|'rotate'|'recover'|'approve';id?:string;digest?:string;recovery_code?:string}):Promise<KeyResult>
+  loginItem(enabled?:boolean):Promise<LoginStatus>
+  conversation(goal?:string):Promise<void>
+  phone(action:PhoneOperation,id?:string):Promise<PhoneStatus>
+  checkPhone():Promise<{host:string;origin:string}>
+  confirm(p:{action:'phone';id:string;code:string;name:string}|{action:'enroll'|'rotate'|'recover'|'approve';id?:string;digest?:string;recovery_code?:string}):Promise<KeyResult>
   reject(id:string): Promise<unknown>
   propose(p:{kind:string;rev:number;reason:string;value:unknown}):Promise<unknown>
   openConfig(member_id: string): Promise<void>
@@ -492,13 +505,25 @@ export interface WorkGroup {
 
 export interface MemberActivity {
   member_id:string; group_id:string; goal_id:string; action:string; since:number; state:'working'|'waiting'
+  output?:string
 }
 export interface GroupLink {
   last_target?:string; last_seq?:number
   source:string; target:string; count:number; latest:string; at:number; busy:boolean; blocked:boolean
 }
 
+export interface LiveMember {
+  id:string; group_id:string; role:Role; name:string; status:string
+  activity?:MemberActivity; steps?:string[]
+}
+export interface LiveGroup {
+  id:string; kind:'core'|'work'|'service'; goal_id:string; name:string; mission:string; status:string
+  total:number; done:number; working:number; tools:number; tokens:number; usd:number|null
+  members:LiveMember[]; quota?:{step:string;resume_at:number}
+  latest:{at:number; seq:number; source:string; target:string; sender:string; recipient:string; text:string}|null
+}
 export interface Collaboration {
+  cards?:LiveGroup[]
   now?: MemberActivity[]
   links?: GroupLink[]
   groups: WorkGroup[]

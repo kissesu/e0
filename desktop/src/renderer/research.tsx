@@ -248,7 +248,7 @@ export function Research() {
     {popup === 'notices' && <Dialog title="通知" icon="bell" className="picker" onClose={close}>
       <div className="result-list">{notices?.map(n => <button className="result-row" key={n.message_id}
         onClick={() => window.research.toCore({ goal_id: n.goal_id, message_id: n.message_id }).then(close).catch(report)}>
-        <Chip state={{ reminder:'到期提醒', failure:'确认失败', decision:'待人类决定' }[n.kind]} small/>
+        <Chip state={{ answer:'答复',reminder:'到期提醒', failure:'确认失败', decision:'待人类决定' }[n.kind]} small/>
         <span className="ellipsis">{n.text}</span><time>{stamp(n.created_at)}</time>
       </button>)}{!notices?.length && <Empty>暂无通知</Empty>}</div>
     </Dialog>}

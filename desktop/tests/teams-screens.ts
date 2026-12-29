@@ -76,7 +76,7 @@ test('多个目标与分组并存时的工作区',{timeout:150000},async t=>{
   await original.locator('.tx.hl').waitFor()
   await page.mouse.move(2,2)
   await page.locator('#fold').click()
-  await page.locator('.nd.core .nh').click()
+  await page.locator('.nd.core .vhd').click()
   await card.locator('#s-config').getByText(/修订/).waitFor()
   await shot('W11')
   await card.locator('.mc').filter({hasText:'co-1'}).first().click()

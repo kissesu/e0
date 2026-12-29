@@ -674,7 +674,23 @@ fn offline_timer_waits_for_resume_and_is_delivered_exactly_once() -> Result<()> 
             == 1)
     })?;
     let notices = s.rpc("notices.pending", json!({}))?;
-    let notice = &notices[0];
+    let pending = notices.as_array().unwrap();
+    assert_eq!(pending.len(), 3);
+    for (answer, expected) in pending.iter().zip([&task, &other]) {
+        assert_eq!(answer["kind"], "answer");
+        assert_eq!(
+            one(
+                &db,
+                "SELECT task_id FROM messages WHERE id=?",
+                [required(answer, "message_id")?]
+            )?["task_id"],
+            *expected
+        );
+        let receipt = json!({"message_id":answer["message_id"],"receipt":"visible"});
+        assert_eq!(s.rpc("notice.receipt", receipt.clone())?["claimed"], true);
+        assert_eq!(s.rpc("notice.receipt", receipt)?["claimed"], false);
+    }
+    let notice = &notices[2];
     assert_eq!(notice["text"], "恢复后核对");
     assert_eq!(notice["kind"], "reminder");
     assert_eq!(

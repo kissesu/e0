@@ -19,10 +19,10 @@ export async function live({app,p,report,shot}:Context,log:string){
     }
     await access(log+'.ready')
     const team=p.locator('.nd.grp').filter({hasText:'材料调查群'})
-    await team.locator('.nh').click()
+    await team.locator('.vhd').click()
     const id=await team.getAttribute('data-k')
     assert(id)
-    await team.locator('.now-line').waitFor()
+    await team.locator('.vmr').first().waitFor()
     await p.locator('#s-now').waitFor()
     await shot('live-start')
     // 同一台机器上直接比较写入宿主事件与两个真实 DOM 行更新的时间。采样不触发刷新。
@@ -30,7 +30,7 @@ export async function live({app,p,report,shot}:Context,log:string){
       const at:Record<string,number>={}
       ;(window as any).receiptTimes=at
       const observer=new MutationObserver(()=>{
-        for(const [name,selector] of Object.entries({sidebar:'#s-now',node:'.nd[data-k="'+id+'"] .now-line'})){
+        for(const [name,selector] of Object.entries({sidebar:'#s-now',node:'.nd[data-k="'+id+'"] .vmr'})){
           if(!at[name]&&document.querySelector(selector)?.textContent?.includes('cargo test --test delivery'))at[name]=Date.now()
         }
         if(at.sidebar&&at.node)observer.disconnect()
@@ -45,7 +45,7 @@ export async function live({app,p,report,shot}:Context,log:string){
     assert(member)
     const times={node:at.node-member.since,sidebar:at.sidebar-member.since}
     report.timings={...times,received:member.since,painted:at,action:member.action}
-    await team.locator('.now-line').hover()
+    await team.locator('.vmr').first().hover()
     await p.locator('#hov').filter({hasText:'cargo test --test delivery'}).waitFor()
     await shot('live-receipt',p,true)
     assert.match(await p.locator('#hov').innerText(),/cargo test --test delivery/)
@@ -70,7 +70,7 @@ export async function live({app,p,report,shot}:Context,log:string){
     await p.locator('#card').getByText('仅交给目标群的核对请求',{exact:false}).first().waitFor()
     report.latest=link.latest
     await shot('live-pair')
-    await team.locator('.nh').click()
+    await team.locator('.vhd').click()
     await button(p.locator('#s-discussion'),'群内交流').click()
     const thought=p.locator('#card .thought').first()
     await thought.waitFor()

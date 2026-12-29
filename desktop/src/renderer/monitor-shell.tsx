@@ -99,7 +99,7 @@ function Notices(){
   return <><Head icon="bell" title="通知" sub="到期提醒、确认失败和待决定的事情"/>
     <List rows={data?.notices??[]} filter={n=>n.kind} empty={data?'暂无通知':'正在读取'}
       render={n=><Row key={n.message_id} icon="chat" wrap label={n.text}
-        sub={({reminder:'到期提醒',failure:'确认失败',decision:'等待决定'})[n.kind]+' · '+stamp(n.created_at)}
+        sub={({answer:'答复',reminder:'到期提醒',failure:'确认失败',decision:'等待决定'})[n.kind]+' · '+stamp(n.created_at)}
         onClick={()=>window.monitor.toCore({goal_id:n.goal_id,message_id:n.message_id}).catch(report)}/>}/>
   </>
 }

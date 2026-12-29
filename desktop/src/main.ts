@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell, Menu, nativeTheme } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, shell, Menu, nativeTheme } from 'electron'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -7,6 +7,7 @@ import { realpath, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Event, Notice, Navigate } from './api'
+import { awayFromMac, loginItem, showingConversation } from './background'
 import { presence } from './presence'
 import { inspect, keepCode, transfer } from './local'
 import type { DesktopStatus } from './api'
@@ -108,21 +109,26 @@ function broadcast(value:Event) {
   for (const w of windows) if(!w.isDestroyed())w.webContents.send('workspace:event',value)
 }
 
+const conversations=new WeakMap<BrowserWindow,string>()
+function away(){
+  return awayFromMac(powerMonitor.getSystemIdleState(180),windows.size)
+}
 async function deliver() {
   if (testing) return
-  const pending=await service.request<Notice[]>('notices.pending')
+  const pending=await service.request<Notice[]>('notices.pending',{away:away()})
   for(const n of pending) {
-    const visible=BrowserWindow.getAllWindows().some(w=>w.isFocused()&&w.isVisible())
-    if(!visible) {
-      if(!Notification.isSupported())continue
-      const title={reminder:'到期提醒',decision:'待决定',failure:'确认失败'}[n.kind]
+    const visible=showingConversation(n.goal_id,[...windows].map(w=>({
+      focused:!w.isDestroyed()&&w.isFocused()&&w.isVisible(),conversation:conversations.get(w)})))
+    if(!visible&&!Notification.isSupported())continue
+    const result=await service.request<{claimed:boolean}>('notice.receipt',{message_id:n.message_id,receipt:visible?'visible':'notified'})
+    if(result.claimed&&!visible) {
+      const title={answer:'答复',reminder:'到期提醒',decision:'待决定',failure:'确认失败'}[n.kind]
       const notice=new Notification({title:'e0 · '+title,body:n.text.slice(0,130),silent:false})
       notifications.add(notice)
       notice.once('click',()=>locate({message_id:n.message_id,goal_id:n.goal_id}))
       notice.once('close',()=>notifications.delete(notice))
       notice.show()
     }
-    await service.request('notice.receipt',{message_id:n.message_id,receipt:visible?'visible':'notified'})
   }
 }
 
@@ -264,6 +270,16 @@ function bind(connected:Promise<void>) {
   })
   relay('setModel','model.set',['provider','model','effort'])
   relay('send','message.send',['request_id','text','goal_id'])
+  operation('conversation',(w,p)=>{
+    if(typeof p.goal==='string')conversations.set(w,p.goal)
+    else conversations.delete(w)
+  })
+  operation('loginItem',(_w,p)=>loginItem(app,profile,typeof p.enabled==='boolean'?p.enabled:undefined))
+  operation('phone',(_w,p)=>{
+    if(typeof p.action!=='string'||!['status','check','begin','cancel','disable','revoke'].includes(p.action))
+      throw Error('不支持的手机访问操作。')
+    return service.request('phone.'+p.action,{id:p.id})
+  })
   relay('approval','approval.detail',['id'])
   relay('reject','approval.reject',['id'])
   relay('propose','approval.propose',['kind','reason'])
@@ -340,6 +356,17 @@ async function run() {
   workspace(undefined,process.argv.includes('--background'))
   await connected
   const status=await service.request<Status>('status')
+  try{loginItem(app,profile)}
+  catch(e){dialog.showErrorBox('登录启动项未登记',String(e))}
+  if(!testing){
+    const pulse=()=>{
+      if(background==='active'&&!quitting)void service.request('notices.pending',{away:away(),pulse:true})
+        .catch(e=>console.error('无法同步桌面活动状态',e))
+    }
+    setInterval(pulse,3000).unref()
+    powerMonitor.on('lock-screen',pulse).on('unlock-screen',pulse).on('resume',pulse)
+    app.on('window-all-closed',pulse)
+  }
   await deliver()
   void subscribe(status,monitor)
   app.on('activate',()=>locate())

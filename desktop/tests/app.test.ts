@@ -77,7 +77,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
     await button(page,'发送').click()
   }
   await post('交接')
-  await page.getByText('研究者独立答复',{exact:true}).first().waitFor()
+  await page.locator('.msg .tx').getByText('研究者独立答复',{exact:true}).first().waitFor()
   const row=await page.evaluate(()=>window.e0.read({goal_id:''}))
   assert.equal(row.messages.at(-1)?.member_id,'re-1')
   assert.equal(row.messages.at(-1)?.reply_to,row.messages[0].id)

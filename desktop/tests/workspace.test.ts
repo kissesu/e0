@@ -23,7 +23,7 @@ async function fold(page:Page){
 }
 async function member(page:Page,id:string){
   await fold(page)
-  await page.locator('.nd.core .nh').click()
+  await page.locator('.nd.core .vhd').click()
   await page.locator('#card #s-members').click()
   await page.locator('#card .mc').filter({hasText:id}).click()
 }
@@ -85,7 +85,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     await modal.locator('.primary').click()
     await modal.waitFor({state:'hidden'})
   }
-  await page.locator('.nd.core .nh').click()
+  await page.locator('.nd.core .vhd').click()
   assert.match(await page.locator('#s-config').innerText(),/GROUP.md/)
   await page.locator('#card #s-members').click()
   await page.locator('#s-members .mc').nth(6).waitFor()

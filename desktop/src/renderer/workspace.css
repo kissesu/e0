@@ -259,3 +259,14 @@ body.work #brand .wn{flex:none;white-space:nowrap}
   body.work .skeleton #cmd span{display:block}
   body.work .skeleton #cmd .lk{flex:none;white-space:nowrap}
 }
+
+/* 手机登记只在本机设置里显示一次性二维码与核对码。 */
+.phone-access{font-size:14px;line-height:1.65;color:var(--ink2);overflow-wrap:anywhere}
+.phone-access .phone-state{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--mute);margin:12px 0}
+.phone-state b{color:var(--ink);font-size:15px}
+.phone-access .phone-address{padding:9px 13px;background:#f0f5ff;border-radius:11px;user-select:text;font-size:13px;color:var(--acc)}
+.phone-access .phone-pair{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:14px 12px;background:#f2f6fc;border-radius:18px}
+.phone-pair img{border-radius:11px}.phone-pair strong{font-size:34px;letter-spacing:.16em;color:var(--ink);font-variant-numeric:tabular-nums}
+.phone-pair p{margin:0 0 4px;max-width:310px}.phone-pair b{font-size:16px;color:var(--ink)}
+.phone-access .acts{margin:14px 0;display:flex;gap:9px;align-items:center}.phone-access .hint{font-size:13px;color:var(--mute)}
+.phone-access h3{margin:16px 0 6px;font-size:14px}.phone-access .row{padding:7px 0}

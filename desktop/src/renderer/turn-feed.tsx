@@ -6,6 +6,7 @@ import { roleIcon } from './canvas'
 import { Icon } from './icons'
 import { Controls, useCardFilter } from './cards'
 import { memberColor, vars, Pager, Section } from './kit'
+import { isUpdate } from './turns'
 import './turns.css'
 
 // 工具回执和思路可能只带成员标识。群已释放时，名册里也可能不再有这个人。
@@ -69,8 +70,7 @@ export function Fold({ children, open, toggle, kind = '' }: {
   </button>
 }
 
-const updates = new Set(['update', 'progress', 'status', 'receipt', 'tool', 'task.claimed'])
-export function isUpdate(row: {kind?: string}) { return updates.has(row.kind ?? '') }
+
 
 // 单条仍然直接显示，只有相邻更新才合并，避免把中间的答复或检查意见吞掉。
 export function foldUpdates<T extends {kind?: string}>(rows: T[]) {

@@ -5,6 +5,7 @@ import { Icon } from './icons'
 import { color, Grow, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
 import { Details } from './cards'
 import {AppearanceCard} from './appearance'
+import { LoginItem } from './phone'
 import { PendingChanges } from './approvals'
 import { ClientTile, clientApp, clientName } from './marks'
 import { Changes } from './activity'
@@ -131,6 +132,10 @@ export function Personal() {
     <Changes type="human"/>
     <Section title="称呼与头像"><div className="row"><Face profile={profile} size="sm"/><Grow label={profile.name}
       sub={profile.image?'本机图片':'首字头像'}/><button className="ghost vis" onClick={()=>open('profile')}>修改</button></div></Section>
+    <Section title="设置">
+      <Row label="手机访问" icon="globe" sub="配对 iPhone、管理设备与休眠" onClick={()=>open('phone')}/>
+      <LoginItem/>
+    </Section>
     <AppearanceCard/>
     <Section id="s-accounts" title="模型账号" right={<button className="r" onClick={()=>connect(true)}>重新核对</button>}>
       <Accounts mode="details"/>
@@ -159,7 +164,7 @@ export function Personal() {
       <Row label="本机后台" icon="power" c={color.teal} sub="e0 本机服务"  badge={<span className={'chip '+(running?'ok':'wait')}>
         {desktop?stateNames[desktop.status]:'核对中'}</span>}/>
       <div className="kv"><span>数据目录</span><span className="mono">{desktop?.directory||'未知'}</span>
-        <span>访问</span><span>仅当前 Mac 用户</span></div>
+        <span>本机接口</span><span>仅当前 Mac 用户</span></div>
       <Details values={{构建:desktop?.build??view.version?.current??'未知'}}/>
       <div className="acts">{running?<Confirm className="ghost danger" question="停止后台？" accept="停止后台"
         detail="团队停止领取新工作，在途动作处理完后保存可恢复位置。关闭窗口不需要停止后台。"

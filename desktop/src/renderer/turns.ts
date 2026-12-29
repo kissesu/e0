@@ -1,8 +1,15 @@
 import type { ApprovalSummary, Decision, Message, Task, View } from '../api'
 import { actions, pending } from './common'
-import { isUpdate } from './turn-feed'
 
-export type Row = Message | (ApprovalSummary & { state?: string })
+const updates = new Set(['update', 'progress', 'status', 'receipt', 'tool', 'task.claimed'])
+export function isUpdate(row: {kind?: string}) { return updates.has(row.kind ?? '') }
+
+export type Row = Message | (ApprovalSummary & { state?: string; resolved_at?:number })
+type Conversation = Pick<View,'goal_id'|'tasks'|'decisions'|'messages'|'has_more'> & {
+  handoffs?:View['handoffs']
+  approval?:Pick<NonNullable<View['approval']>,'pending'|'history'>
+  collaboration?:Partial<Pick<NonNullable<View['collaboration']>,'runs'|'cards'>>
+}
 export interface Turn {
   id: string
   first: Message
@@ -51,7 +58,7 @@ function foldTurn(first: Message, earlier: boolean, rows: Row[], task: Task | un
 }
 
 // 消息序号是会话的权威顺序。搜索定位带回的页面可能与尾页不相邻，缺口两边不能拼成一轮。
-export function foldTurns(view: View) {
+export function foldTurns(view: Conversation) {
   const changes: Row[] = [...(view.approval?.pending ?? []), ...(view.approval?.history ?? [])]
     .filter(p => (p.goal_id || '') === view.goal_id).sort((a, b) => a.created_at - b.created_at)
   const tasks = new Map(view.tasks.map(t => [t.id, t]))
@@ -107,7 +114,7 @@ export function foldTurns(view: View) {
     if (!turn.task) continue
     const members=new Set<string>()
     if (turn.until==null && turn.task.member_id) members.add(turn.task.member_id)
-    for (const {id,at} of (workers.get(turn.task.id)??[]).toSorted((a,b)=>a.at-b.at)) {
+    for (const {id,at} of (workers.get(turn.task.id)??[]).slice().sort((a,b)=>a.at-b.at)) {
       if (turn.since!=null && at<turn.since || turn.until!=null && at>=turn.until) continue
       members.add(id)
     }

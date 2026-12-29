@@ -151,7 +151,7 @@ function compile(git) {
   symlinkSync(join(project, 'src'), join(stage, 'src'))
   symlinkSync(join(project, 'index.html'), join(stage, 'index.html'))
   tool(process.execPath, [join(project, 'scripts/build.mjs')], {cwd:stage, stdio:'inherit'})
-  for (const file of ['index.html','main.cjs','preload.cjs','monitor-preload.cjs','research-preload.cjs','renderer.js','renderer.css','ice-lake.jpg']) {
+  for (const file of ['index.html','main.cjs','preload.cjs','monitor-preload.cjs','research-preload.cjs','renderer.js','renderer.css','ice-lake.jpg','phone.js','phone.css']) {
     if (!lstatSync(join(stage, 'dist', file)).isFile()) throw new Error('缺少桌面资源 ' + file)
   }
   // Rust 的错误位置会内嵌源文件名，打包时移除本机用户目录前缀。
@@ -172,8 +172,7 @@ function assemble({executable,launcher}, revision, git) {
   rebrand(contents, 'Electron', name, appId)
   for (const file of ['electron.icns','default_app.asar']) rmSync(join(resources, file))
   // 自我改进的隔离构建复用当前签名包的标志，避免系统图像转换器在工作副本外写临时文件。
-  if(process.env.E0_REUSE_APP_ICON) copyFileSync(process.env.E0_REUSE_APP_ICON,join(resources,'e0.icns'))
-  else createIcon(project, stage, join(resources, 'e0.icns'))
+  createIcon(project, stage, join(resources, 'e0.icns'))
   for (const file of ['LICENSE','LICENSES.chromium.html']) copyFileSync(join(electron, file), join(resources,file))
   const app = join(resources, 'app')
   mkdirSync(app)
@@ -181,6 +180,7 @@ function assemble({executable,launcher}, revision, git) {
     name:pkg.name, productName:pkg.productName, version:pkg.version, main:pkg.main,
   }))
   cpSync(join(stage,'dist'), join(app,'dist'), {recursive:true})
+  copyFileSync(join(stage,'e0.iconset/icon_512x512.png'),join(app,'dist/phone-icon.png'))
   copyFileSync(executable, join(resources,'e0d'))
   tool(process.execPath,[join(project,'scripts/bridge.mjs'),join(resources,'runtime')],{cwd:project,stdio:'inherit'})
   if(!lstatSync(join(resources,'runtime','claude.mjs')).isFile())throw new Error('缺少 Claude 桥接程序')
@@ -194,6 +194,18 @@ function assemble({executable,launcher}, revision, git) {
   sign(presence)
   tool('/usr/bin/codesign',['--verify','--strict',presence])
   signFrameworks()
+  const agents=join(contents,'Library/LaunchAgents')
+  mkdirSync(agents,{recursive:true})
+  writeFileSync(join(agents,'local.e0.guard.plist'),`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.e0.guard</string>
+  <key>BundleProgram</key><string>Contents/Resources/e0d</string>
+  <key>ProgramArguments</key><array><string>e0d</string><string>guard</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+</dict></plist>
+`)
   sign(join(resources,'e0d'))
   if (JSON.stringify(source())!==JSON.stringify(revision)) throw new Error('构建期间源码或依赖已改变')
   const manifest={ ...revision, ...git,

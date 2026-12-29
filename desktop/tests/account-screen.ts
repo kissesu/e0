@@ -69,7 +69,7 @@ export async function accountScreens(p:Page,path:string,folder:string,before:boo
     // 只测账号所在的整节。个人页另一节的「正在读取变更」与账号无关。
     const details=before?'#card':'#card #s-accounts'
     await measure('account-personal',p.locator('.nd.me'),details,both)
-    await p.locator('.nd.core .nh').click()
+    await p.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
     const model=p.locator('#card #s-model')
     if(before){
       await model.scrollIntoViewIfNeeded()

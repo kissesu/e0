@@ -134,7 +134,7 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
     const paths=links.map(e=>{
       const a=boxes.get(e.a),b=boxes.get(e.b)
       if(!a||!b||e.horizontal!==undefined)return e
-      if(Math.abs(a.top-b.top)<.5)return {...e,horizontal:true}
+      if(a.top<b.bottom&&b.top<a.bottom)return {...e,horizontal:true}
       return a.top>b.top?{...e,a:e.b,b:e.a}:e
     })
     const fans=new Map<string,Link[]>()
@@ -167,6 +167,12 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
     paint(ink,[...wires.values()].sort((a,b)=>Number(!!a.busy)-Number(!!b.busy)),[...boxes.values()])
   }
   function flash(el:HTMLElement,c:string){
+    const card=el.querySelector('.vgc')
+    if(card){
+      card.dispatchEvent(new Event('arrival'))
+      if(!reduced.matches)card.querySelector('.vmsg')?.animate([{background:'#dce7ff'},{background:'#f2f5fa'}],{duration:900})
+      return
+    }
     const before=el.getAnimations({subtree:true}).find(a=>{
       const effect=a.effect as KeyframeEffect
       return effect?.target===el&&effect.pseudoElement==='::after'
@@ -198,13 +204,15 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
     }
     bursts=bursts.filter(s=>{
       const w=wires.get(s.id)
-      if(!w||w.dim)return false
-      const t=Math.max(0,(time-s.time)/820)
+      if(!w)return false
+      const t=Math.max(0,(time-s.time)/690)
       if(t>=1||reduced.matches){
         flash(s.target===w.a?w.start:w.end,w.c)
         if(!reduced.matches)glows.push({...s,time})
         return false
       }
+      // 每帧用重新测量的路径绘亮线，飞行进度由消息开始时间决定。
+      g.strokeStyle=rgba(w.c,.73);g.lineWidth=2;trace(g,w.p)
       const e=1-(1-t)**3
       for(let i=0;i<10;i++){
         const u=Math.max(0,e-i*.022)

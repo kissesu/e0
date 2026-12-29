@@ -5,10 +5,8 @@ import { explain, Feedback, memberName, useSubmit, useWorkspace, when } from './
 import { Icon } from './icons'
 import { color, List, Row, Section, Sheet, SheetBrand, Tile } from './kit'
 
-export const kinds: Record<string,string> = {
-  grant:'放宽授权', core_config:'核心群修改自己的配置', kernel:'修改 e0 内核', source:'指定 e0 源代码目录',
-}
-const original=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??'未登记'
+import { kinds, original, Diff, confirmed } from '../live/diff'
+export { kinds, Diff } from '../live/diff'
 type GrantValue=Partial<Grant>
 // 授权改动先用一句话讲清变了什么，原文差异放进折叠区。
 function grantSummary(before:unknown,after:unknown,scope:string):{changed:string[];kept:string[]}|undefined{
@@ -41,24 +39,6 @@ export function PendingChanges() {
 }
 
 // 只折叠共同的前后缀，正文逐行按原顺序保留，避免长配置做平方级比对。
-export function Diff({before,after,diff}:{before:unknown;after:unknown;diff?:string}) {
-  const left=original(before).split('\n'), right=original(after).split('\n')
-  let prefix=0, suffix=0
-  while(prefix<left.length && left[prefix]===right[prefix])prefix++
-  while(suffix<Math.min(left.length,right.length)-prefix && left.at(-suffix-1)===right.at(-suffix-1))suffix++
-  const lines=[
-    ...left.slice(0,prefix).map(s=>' '+s),
-    ...left.slice(prefix,left.length-suffix).map(s=>'-'+s),
-    ...right.slice(prefix,right.length-suffix).map(s=>'+'+s),
-    ...left.slice(left.length-suffix).map(s=>' '+s)]
-  return <div className="diff" tabIndex={0} aria-label="差异原文">
-    {(diff?diff.split('\n'):lines).map((line,i)=>{
-      const sign=line[0], type=sign==='+'?'a':sign==='-'?'d':sign==='@'?'h':'c'
-      return <div key={i} className={type}><i>{i+1}</i><em>{type==='a'||type==='d'?sign:''}</em>
-        <span>{type==='h'||(diff&&type==='c'&&sign!==' ')?line:line.slice(1)}</span></div>
-    })}</div>
-}
-
 export function Review({id,close}:{id:string;close:()=>void}) {
   const {view,refresh,profile,open,desktop,toast}=useWorkspace()
   const {busy,run,error,setError}=useSubmit()
@@ -69,6 +49,7 @@ export function Review({id,close}:{id:string;close:()=>void}) {
     window.e0.approval(id).then(v=>{if(present)show(v)},e=>{if(present)setError(explain(e))})
     return ()=>{present=false}
   },[id])
+  const resolved=view.approval?.history?.find(p=>p.id===id)
   const stale=!!review&&(!view.approval?.pending.some(p=>p.id===id&&p.digest===review.digest)||review.public_key!==key?.public_key)
   const human=review?.author==='human'
   const submit=(yes:boolean)=>run(async()=>{
@@ -105,7 +86,8 @@ export function Review({id,close}:{id:string;close:()=>void}) {
         <span>数据集</span><span className="mono">{view.dataset}</span>
         <span>密钥</span><span>第 {review.generation} 把 · 只用于这一次批准</span></div></details>
     </>}
-    {stale&&<p role="alert">提议或密钥已改变，请重新查看差异。</p>}
+    {resolved?.state==='applied'&&<p role="status">{confirmed(resolved)}</p>}
+    {stale&&resolved?.state!=='applied'&&<p role="alert">提议或密钥已改变，请重新查看差异。</p>}
     {busy&&<p role="status">请在系统弹出的窗口里完成验证。</p>}
     <Feedback error={error}/>
     <div className="sact">

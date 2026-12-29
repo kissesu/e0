@@ -73,7 +73,7 @@ async function main(){
     await p.locator('#s-run details.rerun details summary').last().click()
     await p.locator('#s-run details.rerun details[open] .lk').last().click()
     await p.locator('#card h3').filter({hasText:'原始记录'}).waitFor()
-    await p.locator('.nd.grp[data-k="problems"] .nh').click()
+    await p.locator(before?'.nd.grp[data-k="problems"] .nh':'.nd.grp[data-k="problems"] .vhd').click()
     await p.locator('#card').getByText('去重后',{exact:true}).waitFor()
     await p.mouse.move(0,0)
     await shot('O6')

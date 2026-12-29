@@ -15,6 +15,10 @@ const steps=[]
 if(existsSync('src/renderer/main.tsx')){
   steps.push(build({...common,entryPoints:['src/renderer/main.tsx'],outfile:'dist/renderer.js',platform:'browser',loader:{'.jpg':'file'},assetNames:'[name]',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}}))
 }
+if(existsSync('src/phone/main.tsx')){
+  steps.push(build({...common,entryPoints:['src/phone/main.tsx'],outfile:'dist/phone.js',platform:'browser',target:'safari16.4',external:['/ice-lake.jpg'],
+    minify:true,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}}))
+}
 for(const name of ['main','preload','monitor-preload','research-preload']){
   if(existsSync('src/'+name+'.ts')) steps.push(build({...common,entryPoints:['src/'+name+'.ts'],outfile:'dist/'+name+'.cjs',platform:'node',format:'cjs',external:['electron']}))
 }
@@ -23,8 +27,9 @@ if (process.platform==='darwin' && existsSync('runtime/Presence.swift')) {
   const stage=await mkdtemp(join(tmpdir(),'e0-icon-'))
   try {
     // 宿主离线复跑沿用已安装的图标。sips 自行写入系统临时区，不使用本回合的 TMPDIR。
-    const icon=process.env.E0_REUSE_APP_ICON || join(stage,'e0.icns')
-    if(!process.env.E0_REUSE_APP_ICON)createIcon('.',stage,icon)
+    const icon=join(stage,'e0.icns')
+    createIcon('.',stage,icon)
+    await copyFile(join(stage,'e0.iconset/icon_512x512.png'),'dist/phone-icon.png')
     const bundle=buildPresence('.','dist',icon)
     execFileSync('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',bundle])
   } finally { await rm(stage,{recursive:true,force:true}) }

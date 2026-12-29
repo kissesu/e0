@@ -10,6 +10,7 @@ import { Chip, Icon } from './icons'
 import { vars, color } from './kit'
 import { Body, plainLine } from './body'
 import { ActivityFeed, Fold, Members, UpdateFold, foldUpdates } from './turn-feed'
+import { confirmed } from '../live/diff'
 import { foldTurns, stateText, type Row, type Turn } from './turns'
 import { TalkResize, useTurnList } from './talk-layout'
 import { accept, Files, stage, maximumSize } from './media'
@@ -360,7 +361,7 @@ function Proposal({ decision: d }: { decision: Decision }) {
   </div>
 }
 
-function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string}}){
+function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string;resolved_at?:number}}){
   const {profile,view,open,refresh,chat}=useWorkspace()
   const {error,run,busy}=useSubmit()
   const human=p.author==='human'
@@ -370,7 +371,7 @@ function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string}}){
     <div className="mh"><span className="ri"><Icon name="finger"/></span><b>{name}</b> · {time(p.created_at)}
       <span className="mact"><button onClick={()=>chat({goal_id:p.goal_id||'',references:[p.id]})}>引用</button></span></div>
     <div className={'dec '+(!p.state?'prop':p.state==='applied'?'done':'void')}>
-      <div className="kind" title={p.id}><Icon name="finger" size={13}/>{p.state?result:'等待确认'}</div>
+      <div className="kind" title={p.id}><Icon name="finger" size={13}/>{p.state==='applied'?confirmed(p)+(p.kind==='kernel'?' · '+result:''):p.state?result:'等待确认'}</div>
       <div className="q"><Body text={p.reason} lines={12}/></div>
       {!p.state&&<>
         <div className="dif"><div><span>改动对象</span><div>{kinds[p.kind]||p.kind}</div></div>

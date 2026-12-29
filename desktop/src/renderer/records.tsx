@@ -11,7 +11,7 @@ import { groupLook,roleIcon } from './canvas'
 import { kinds } from './approvals'
 import { problemName } from './improvement'
 
-const labels = { reminder:'到期提醒',failure:'确认失败',decision:'等待决定' }
+const labels = { answer:'答复',reminder:'到期提醒',failure:'确认失败',decision:'等待决定' }
 export function Notices({close}:{close:()=>void}) {
   const {view,chat}=useWorkspace()
   return <Sheet title="通知" size="mid" close={close}><SheetBrand/><h1>通知</h1>

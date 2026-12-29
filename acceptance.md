@@ -748,3 +748,16 @@ root=$(mktemp -d /private/tmp/e0-interface-XXXXXX)
 ```sh
 (cd e0d && cargo test --locked --offline --test ensemble --test repair --test board --test capabilities --test environment)
 ```
+
+## 12 月 29 日　手机访问与实时动态（第 20 至 25 条）
+
+- 隔离宿主、Electron、移动视口和虚拟验证器通过配对与撤销、双端确认、提醒分流、回执同步、离线补读和画布边界验收。双窗口用例定位到隐藏群卡后，改为在对话正文核对答复，已重跑通过。
+- Tailscale、签名、模型、推送和登录项使用替身。电源断言在本机实际申请和释放。蜂窝网络、面容、系统通知、登录重启和合盖留给本人真机验收。
+
+```sh
+export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
+(cd e0d && cargo fmt --all -- --check && cargo clippy --locked --offline --all-targets -- -D warnings && cargo build --locked --offline --bin e0d && cargo test --locked --offline --no-fail-fast -- --test-threads=2)
+(cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+(cd desktop && E0_PHONE_SHOTS="$(mktemp -d /private/tmp/e0-phone.XXXXXX)" ./node_modules/.bin/tsx --test tests/phone.test.ts)
+(cd desktop && E0_SCREENS="$(mktemp -d /private/tmp/e0-live.XXXXXX)" E0_PICK='^empty-1600$' E0_PART=live ./node_modules/.bin/tsx --test tests/feedback-screen.ts)
+```

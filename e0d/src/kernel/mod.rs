@@ -7,6 +7,7 @@ pub(crate) mod improve;
 pub mod ingress;
 pub mod ipc;
 pub(crate) mod native_policy;
+pub(crate) mod phone;
 pub mod record;
 pub(crate) mod sandbox;
 pub mod supervise;

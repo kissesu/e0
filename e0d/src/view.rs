@@ -565,6 +565,34 @@ fn handoffs(db: &Connection, input: &Value) -> Result<Value> {
     Ok(result)
 }
 
+// 只复用对话和目标所需的工作区字段。手机不能按 scope、kind 或任意对象号切换到其他视图。
+pub(crate) fn phone(db: &Connection, p: &Value) -> Result<Value> {
+    let goal = field(p, "goal_id");
+    let (messages, more, _) = messages(
+        db,
+        &json!({"goal_id":goal,"before":p["before"],"message_id":p["message_id"]}),
+    )?;
+    let mut goals = goals(db)?;
+    for g in &mut goals {
+        g.as_object_mut().unwrap().retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "id" | "name" | "rev" | "status" | "progress" | "resume_at" | "group_count"
+            )
+        });
+    }
+    let active = activity::live(db, false, None)?;
+    let cards = activity::cards(db, &active)?;
+    let approvals = crate::approval::summary(db)?;
+    let cursor: i64 = db.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?;
+    let mut data = json!({"cursor":cursor,"goal_id":goal,"messages":messages,"has_more":more,
+        "decisions":decisions(db)?,"goals":goals,"tasks":tasks(db)?,
+        "approval":{"pending":approvals["pending"],"history":approvals["history"]},
+        "collaboration":{"now":active,"cards":cards}});
+    scrub(&mut data);
+    Ok(data)
+}
+
 pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     if input["kind"] == "changes" {
         let mut result = collaboration::changes(db, input)?;

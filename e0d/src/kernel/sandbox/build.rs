@@ -9,6 +9,12 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=src/kernel/sandbox/launch.c");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/kernel/phone/power.c");
+        println!("cargo:rustc-link-lib=framework=IOKit");
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        cc::Build::new()
+            .file("src/kernel/phone/power.c")
+            .compile("e0power");
         let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("e0-sandbox");
         let status = Command::new("/usr/bin/clang")
             .args([

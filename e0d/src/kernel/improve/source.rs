@@ -349,6 +349,9 @@ fn inline_tests(text: &str) -> Option<&str> {
 // 宿主内核集中在 e0d/src/kernel。另含声明内核模块的入口、桌面主进程与签名辅助程序，以及显示待签差异的确认页。
 pub(super) fn sensitive(path: &str) -> bool {
     path.starts_with("e0d/src/kernel/")
+        || path.starts_with("desktop/src/phone/")
+        || path.starts_with("desktop/src/live/")
+        || path == "desktop/src/renderer/phone.tsx"
         || matches!(
             path,
             "e0d/src/lib.rs"

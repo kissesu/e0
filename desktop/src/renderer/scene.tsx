@@ -107,12 +107,19 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
     let drag:{x:number;y:number;left:number;top:number}|undefined
     let manual=false,fittedOpen=false
     let talk=document.getElementById('talk'),card=document.getElementById('card'),status=document.getElementById('state')
+    const live=field.classList.contains('live-world')
     const paint=()=>{
       field.style.transform='translate('+x.toFixed(2)+'px,'+y.toFixed(2)+'px) scale('+k.toFixed(5)+')'
       el.dispatchEvent(new Event('scene-move'))
     }
     const fit=()=>{
-      const fit=fittedViewport(el,field,frame)
+      // 始终用展开尺寸决定全景是否收起，避免收起后卡片变矮又触发展开。
+      if(live)field.removeAttribute('data-compact')
+      let fit=fittedViewport(el,field,frame)
+      if(live&&fit.k<.55){
+        field.dataset.compact='true'
+        fit=fittedViewport(el,field,frame)
+      }
       fittedOpen=!!talk?.classList.contains('open')
       k0=k=fit.k
       x=fit.x
@@ -153,7 +160,9 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
         return current
       }
       talk=rebound(talk,'talk')
+      const previous=card
       card=rebound(card,'card')
+      if(previous&&!card&&!manual)fit()
       const current=rebound(status,'state')
       if(status&&!current&&!manual)fit()
       status=current
@@ -171,6 +180,7 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
         const before=k,mx=e.clientX,my=e.clientY
         k=Math.max(k0*.35,Math.min(2.4,before*Math.exp(-e.deltaY*.01)))
         if(toFar.current&&k<k0*.64){toFar.current();return}
+        if(live&&(k<.55||k>before&&k>.58))field.toggleAttribute('data-compact',k<.55)
         x=mx-(mx-x)*k/before;y=my-(my-y)*k/before
       }else{x-=e.deltaX;y-=e.deltaY}
       paint()
@@ -255,6 +265,15 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
         show({x:rect.x+rect.width/2,y:rect.y,name:inner?.dataset.label||n.name,hint:inner?.dataset.hint??n.hint})
       }} onMouseLeave={()=>show(undefined)} style={vars({'--c':n.c})}>{n.content}</Element>
   }
+  const left=workspace&&frames.length>2?frames.find(f=>f.cards.length===1&&f.cards[0].cls?.includes('live-node')):undefined
+  const frame=(f:Frame)=><div key={f.id} data-k={f.id} className={'fr'+cls(f)+(f.id===zoom?' expanded':'')}
+    style={vars({'--cols':f.columns,'--c':f.c})}>
+    <button className={'fl'+cls(f)} data-k={f.id} data-anchor={f.id} onClick={f.pick} onDoubleClick={f.zoom} title={f.name}>
+      {f.content}</button>
+    {f.source&&<button className="source-entry" onClick={f.source}>源码目录</button>}
+    {f.cards.map(node)}
+    {!!f.released&&<button className="release-entry" onClick={f.showGroups}>已释放 {f.released} 个群 ›</button>}
+  </div>
   // 框的留白可选择目标，但不拦截下层连线。实体卡片直接接收指针。
   const background=(e:React.MouseEvent,double=false)=>{
     if(shifted.current||(e.target as Element).closest('.nd,button,.ehit'))return
@@ -269,21 +288,15 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
   return <>
     <main id="stage" ref={stage} onClick={e=>background(e)} onDoubleClick={e=>background(e,true)} onMouseLeave={()=>show(undefined)}>
       <canvas className="mesh" ref={canvas} aria-hidden="true"/>
-      <div id="world" ref={world} className={(related.size?'focus ':'')+(focus?'zoomed':'')}>
+      <div id="world" ref={world} className={(workspace?'live-world ':'')+(related.size?'focus ':'')+(focus?'zoomed':'')}>
         <div id="nodes">
           <div className="scene-head">
             {nodes.filter(n=>!n.cls?.includes('service')).map(node)}
+            {left&&frame(left)}
             <div className="scene-services">{nodes.filter(n=>n.cls?.includes('service')).map(node)}</div>
           </div>
           <div className="scene-goals">
-            {frames.map(f=><div key={f.id} data-k={f.id} className={'fr'+cls(f)+(f.id===zoom?' expanded':'')}
-              style={vars({'--cols':f.columns,'--c':f.c})}>
-              <button className={'fl'+cls(f)} data-k={f.id} data-anchor={f.id} onClick={f.pick} onDoubleClick={f.zoom} title={f.name}>
-                {f.content}</button>
-              {f.source&&<button className="source-entry" onClick={f.source}>源码目录</button>}
-              {f.cards.map(node)}
-              {!!f.released&&<button className="release-entry" onClick={f.showGroups}>已释放 {f.released} 个群 ›</button>}
-            </div>)}
+            {frames.filter(f=>f!==left).map(frame)}
           </div>
         </div>
       </div>

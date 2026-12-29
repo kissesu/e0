@@ -133,7 +133,8 @@ fn handle(mut socket: UnixStream, info: &Value, request: Handler) -> Result<()> 
     socket.set_read_timeout(None)?;
     while let Some(r) = receive(&mut reader)? {
         let method = field(&r, "method");
-        let result = if matches!(method, "approval.key_start" | "approval.key_finish")
+        let result = if (matches!(method, "approval.key_start" | "approval.key_finish")
+            || method.starts_with("phone."))
             && !desktop_peer(&socket)
         {
             Err(anyhow::anyhow!("登记和恢复密钥必须由本机桌面发起"))

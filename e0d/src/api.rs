@@ -109,9 +109,8 @@ pub fn handle(rt: &std::sync::Arc<Runtime>, method: &str, p: &Value) -> Result<V
         "monitor.annotate"=>return crate::observer::annotate(s,p),
         "view.read" if p["scope"]=="discussion"=>return s.read(|db|crate::references::discussion(db,p)),
         "view.read"=>return s.read(|db|crate::view::read(db,p)),
-        "notices.pending"=>return s.read(|db|Ok(json!(query(db,"SELECT o.message_id,m.goal_id,m.text,o.kind FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.state='local' AND o.receiver='human' AND m.group_id='core' AND m.role IN ('host','core')
-            AND (o.kind IN ('reminder','failure') OR (o.kind='decision' AND EXISTS(SELECT 1 FROM decisions d
-            WHERE d.message_id=m.id AND d.kind IN ('proposal','question') AND d.state='pending'))) ORDER BY o.rowid",[])?))),
+        name if name.starts_with("phone.")=>return crate::kernel::phone::Phone::desktop(rt,name,p),
+        "notices.pending"=>return crate::kernel::phone::push::desktop(rt,p),
         "events.subscribe"=>return rt.subscribe(p),
         "media.result"=>return s.read(|db|{
             let result=one(db,"SELECT r.result,json_extract(e.data,'$.sha256') AS digest
@@ -169,8 +168,8 @@ pub fn handle(rt: &std::sync::Arc<Runtime>, method: &str, p: &Value) -> Result<V
         "notice.receipt"=>{
             let state=field(p,"receipt");
             ensure!(matches!(state,"visible"|"notified"),"通知状态无效");
-            db.execute("UPDATE outbox SET state='acknowledged',receipt=? WHERE message_id=? AND receiver='human'",params![state,required(p,"message_id")?])?;
-            Ok(Value::Null)
+            let claimed=db.execute("UPDATE outbox SET state='acknowledged',receipt=? WHERE message_id=? AND receiver='human' AND state='local'",params![state,required(p,"message_id")?])?;
+            Ok(json!({"claimed":claimed==1}))
         }
         _=>bail!("未注册的本机操作")
     })?;

@@ -134,7 +134,7 @@ export async function workspace(c:Context){
   report.talk={box,small}
   await drag(p,p.locator('.talk-resize'),400-h)
   await p.locator('#fold').click()
-  await p.locator('.nd.core .nh').click()
+  await p.locator('.nd.core .vhd').click()
   await side.locator('#s-now').waitFor()
   await shot('core')
   const summary=side.locator('.card-summary')
@@ -205,7 +205,7 @@ export async function workspace(c:Context){
     assert.equal(await p.locator('#brand .wn').evaluate(el=>el.scrollHeight-el.clientHeight),0)
     const zoom=await geometry(p,report,'zoom',false)
     assert(zoom.find(f=>f.id==='plan')?.cards.every(r=>r.more&&r.more>0))
-    await p.locator('.nd[data-k="unit-0"] .nh').click()
+    await p.locator('.nd[data-k="unit-0"] .vhd').click()
     await side.locator('#s-now').waitFor()
     await shot('group')
     assert.equal(await side.locator('.in').evaluate(el=>el.scrollHeight-el.clientHeight),0)
@@ -370,7 +370,7 @@ export async function drawer(c:Context){
     await closed()
   }
   if(rich){
-    await p.locator('.nd[data-k="unit-0"] .nh').click()
+    await p.locator('.nd[data-k="unit-0"] .vhd').click()
     await p.locator('#card').getByRole('button',{name:/在团队中查看/}).first().click()
     await p.locator('#drawer[data-open=true]').waitFor()
     await monitor.locator('#card').getByText('修复工作区布局',{exact:false}).first().waitFor()

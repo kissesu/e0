@@ -15,6 +15,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     );
     db.execute_batch(include_str!("record.sql"))?;
     db.execute_batch(include_str!("approval/schema.sql"))?;
+    db.execute_batch(include_str!("phone/schema.sql"))?;
     db.execute_batch(include_str!("../problems.sql"))?;
     db.execute_batch(include_str!("improve/schema.sql"))?;
     db.execute_batch(include_str!("../schema.sql"))?;

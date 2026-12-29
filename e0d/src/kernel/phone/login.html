@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>登录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#15243e;background:radial-gradient(ellipse at top left,#d9eafa,transparent 60%),#eff4fb;font:15px/1.55 -apple-system,BlinkMacSystemFont,sans-serif;display:grid;min-height:100dvh;place-items:center;padding:24px}
+main{width:min(100%,350px);padding:26px 22px;background:#ffffffdc;border:1px solid white;border-radius:22px;box-shadow:0 14px 44px #17428212}
+svg{color:#2b64fa}h1{margin:14px 0 4px;font-size:23px}p{color:#526684;margin:6px 0 20px}input,button{width:100%;font:inherit;border-radius:12px;padding:0 12px;height:44px}input{font-size:16px;background:#f3f6fa;border:1px solid #d4e0ef;margin:6px 0 18px}
+button{color:white;background:#2b64fa;font-weight:600;border:0}button:disabled{opacity:.6}strong{display:block;font-size:32px;letter-spacing:.18em;text-align:center;color:#2453cc}small{display:block;color:#9c4e1b;margin-top:10px}small:empty{display:none}
+</style>
+<main>
+<svg width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 11V7q0-4 4-4h4m10 0h4q4 0 4 4v4m0 10v4q0 4-4 4h-4m-10 0H7q-4 0-4-4v-4M10 11v3m12-3v3m-6-3v6m-5 3q5 5 10 0"/></svg>
+<h1>使用通行密钥登录</h1><p>请在这台设备上验证身份。</p>
+<label hidden>设备名<input maxlength="36" value="iPhone"></label>
+<strong></strong><button>登录</button><small role="alert"></small>
+</main>
+<script nonce="GATE_VALUE">
+const gate='GATE_VALUE', pair=new URLSearchParams(location.hash.slice(1)).get('pair')
+const $=s=>document.querySelector(s),btn=$('button')
+const bytes=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
+const b64=v=>btoa(String.fromCharCode(...new Uint8Array(v))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+function pack(key){
+ const response={}
+ for(const k of ['clientDataJSON','attestationObject','authenticatorData','signature','userHandle'])if(key.response[k])response[k]=b64(key.response[k])
+ return {id:key.id,rawId:b64(key.rawId),type:key.type,response}
+}
+async function post(path,body){
+ const res=await fetch(path,{method:'POST',headers:{'X-e0-CSRF':gate,'Content-Type':'application/json'},body:JSON.stringify(body)})
+ if(!res.ok){
+  if(!pair){btn.textContent='刷新登录页';btn.onclick=()=>location.reload()}
+  throw new Error(res.status===429?'验证未通过，请在 '+res.headers.get('Retry-After')+' 秒后重试。':pair?'配对未完成，请在 Mac 上重新扫码。':'验证失败，请刷新后重试。')
+ }
+ return res.json()
+}
+if(pair){
+ history.replaceState(null,'','/')
+ $('h1').textContent='配对这台手机'
+ $('p').textContent='创建通行密钥后，在 Mac 上核对设备名和六位数字。'
+ $('label').hidden=false
+ btn.textContent='创建通行密钥'
+}
+btn.onclick=async()=>{
+ btn.disabled=true
+ $('small').textContent=''
+ try{
+  if(!pair){
+   const key=await navigator.credentials.get({publicKey:{challenge:bytes(gate),rpId:location.hostname,userVerification:'required',timeout:90000}})
+   await post('/login',{credential:pack(key)})
+   location.reload()
+   return
+  }
+  const {publicKey}=await post('/pair/start',{name:$('input').value,token:pair})
+  publicKey.challenge=bytes(publicKey.challenge)
+  publicKey.user.id=bytes(publicKey.user.id)
+  const key=await navigator.credentials.create({publicKey})
+  const {name,code}=await post('/pair/finish',{credential:pack(key)})
+  $('h1').textContent=name
+  $('label').hidden=btn.hidden=true
+  $('p').textContent='请核对 Mac 上的设备名和数字。完全一致后，再在 Mac 上按 Touch ID。'
+  $('strong').textContent=code
+  for(;;){
+   await new Promise(r=>setTimeout(r,750))
+   if((await post('/pair/status',{})).done)break
+  }
+  $('h1').textContent='已配对'
+  $('strong').textContent=''
+  $('p').textContent='登录后，在 Safari 里点「分享」再选「添加到主屏幕」。从主屏幕进入 e0，点左上角标志就能打开提醒。'
+  btn.textContent='前往登录'
+  btn.disabled=btn.hidden=false
+  btn.onclick=()=>location.reload()
+ }catch(e){
+  $('small').textContent=e.name==='NotAllowedError'?'验证已取消或超时。请重新打开页面。':e.message
+  btn.disabled=false
+ }
+}
+</script>
+</html>

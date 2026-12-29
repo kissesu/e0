@@ -29,7 +29,7 @@ fn key(raw: &str) -> Result<VerifyingKey> {
     VerifyingKey::from_sec1_bytes(&bytes).map_err(|_| anyhow::anyhow!("P-256 公钥无效"))
 }
 
-fn verify(public: &str, payload: &str, signature: &str) -> Result<()> {
+pub(super) fn verify(public: &str, payload: &str, signature: &str) -> Result<()> {
     let public = key(public)?;
     let sig = Signature::from_slice(&STANDARD.decode(signature).context("签名编码无效")?)
         .map_err(|_| anyhow::anyhow!("签名格式不正确"))?;
@@ -105,7 +105,7 @@ fn propose(
     Ok(json!({"pending":true,"id":id,"digest":digest}))
 }
 
-fn detail(db: &Connection, id: &str) -> Result<Value> {
+pub(super) fn detail(db: &Connection, id: &str) -> Result<Value> {
     let mut row = one(
         db,
         "SELECT id,kind,author,reason,change,digest,nonce,generation,created_at FROM proposals
@@ -130,12 +130,14 @@ fn detail(db: &Connection, id: &str) -> Result<Value> {
 pub(crate) fn summary(db: &Connection) -> Result<Value> {
     let pending = query(
         db,
-        "SELECT id,kind,author,reason,digest,created_at,coalesce(json_extract(change,'$.goal_id'),'') goal_id FROM proposals WHERE state='pending' ORDER BY rowid",
+        "SELECT id,kind,author,reason,digest,created_at,coalesce(json_extract(change,'$.goal_id'),'') goal_id,
+          json_extract(change,'$.decision.id') decision_id FROM proposals WHERE state='pending' ORDER BY rowid",
         [],
     )?;
     let history = query(
         db,
-        "SELECT id,kind,author,reason,digest,created_at,state,resolved_at,
+        "SELECT id,kind,author,reason,digest,created_at,state,resolved_at,json_extract(change,'$.decision.id') decision_id,
+        (SELECT device_name FROM phone_approvals WHERE proposal_id=proposals.id) AS confirmed_by,
         coalesce(json_extract(change,'$.goal_id'),'') goal_id FROM proposals
         WHERE state<>'pending' ORDER BY resolved_at DESC LIMIT 100",
         [],
@@ -164,6 +166,17 @@ pub fn approve(db: &Connection, root: &Path, p: &Value) -> Result<Value> {
         field(&row, "payload"),
         required(p, "signature")?,
     )?;
+    apply_signed(db, root, &row, None)
+}
+
+// 两个入口各自验签，依据复核、应用、记账和一次性消费提议只走同一事务。
+pub(super) fn apply_signed(
+    db: &Connection,
+    root: &Path,
+    row: &Value,
+    phone: Option<(&str, &str)>,
+) -> Result<Value> {
+    let id = required(row, "id")?;
     ensure!(
         db.execute(
             "UPDATE proposals SET state='applied',resolved_at=? WHERE id=? AND state='pending'",
@@ -172,7 +185,7 @@ pub fn approve(db: &Connection, root: &Path, p: &Value) -> Result<Value> {
         "提议已失效"
     );
     let change = &row["change"];
-    let result = match field(&row, "kind") {
+    let result = match field(row, "kind") {
         "grant" => {
             let input = &change["input"];
             ensure!(
@@ -189,20 +202,24 @@ pub fn approve(db: &Connection, root: &Path, p: &Value) -> Result<Value> {
                 member,
                 required(change, "rev")?,
                 required(change, "after")?,
-                field(&row, "author"),
+                field(row, "author"),
             )?;
             ensure!(result["conflict"] != true, "核心群配置已改变，请重新提议");
             json!({"rev":result["rev"]})
         }
         kind => policy::apply(db, root, kind, change, id)?,
     };
-    event(
-        db,
-        "approval.applied",
-        "",
-        "human",
-        json!({"proposal_id":id,"kind":row["kind"],"digest":row["digest"],"generation":row["generation"]}),
-    )?;
+    let mut evidence = json!({"proposal_id":id,"kind":row["kind"],"digest":row["digest"],"generation":row["generation"],"method":"Touch ID"});
+    if let Some((device, name)) = phone {
+        db.execute(
+            "INSERT INTO phone_approvals(proposal_id,device_name) VALUES(?,?)",
+            params![id, name],
+        )?;
+        evidence["device_id"] = json!(device);
+        evidence["device_name"] = json!(name);
+        evidence["method"] = json!("WebAuthn");
+    }
+    event(db, "approval.applied", "", "human", evidence)?;
     Ok(json!({"id":id,"applied":true,"result":result}))
 }
 

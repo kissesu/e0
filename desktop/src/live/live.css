@@ -1,0 +1,88 @@
+/* 手机与 Mac 画布共用。 */
+.vgc{position:relative;border-radius:18px;background:#ffffffdb;box-shadow:inset 0 0 0 1px #ffffff,0 12px 32px #1b3a7016;z-index:3;padding:11px 14px 9px}
+.vhd{display:flex;align-items:center;gap:10px}
+.vnm{display:flex;flex-direction:column;min-width:0;line-height:1.3}
+.vnm b{font-size:15px;font-weight:700;white-space:nowrap}
+.vnm small{font-size:12.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vpc{margin-left:auto;flex:none;text-align:right;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums}
+.vpc.acc{color:var(--acc);font-size:13px}
+.vpc.ask{color:#9c5d08;font-size:12.5px;font-weight:640;background:#fff0d9;border-radius:7px;padding:2px 8px;display:flex;align-items:center;gap:4px}
+.vbar{position:relative;height:3px;border-radius:2px;background:#15243e10;margin:10px 0 4px;overflow:hidden}
+.vbar i{position:relative;overflow:hidden;display:block;height:100%;border-radius:2px;background:var(--gc);transition:width .9s var(--ease)}
+.vsh{position:absolute;left:0;top:0;bottom:0;width:45%;background:linear-gradient(90deg,transparent,#ffffffee,transparent);transform:translateX(-120%)}
+.vbar i.vzero{position:static;overflow:visible;transition:none}.vzero .vsh{background:linear-gradient(90deg,transparent,var(--gc),transparent);opacity:.45}
+.vwait{display:flex;align-items:center;gap:6px;margin:10px 0 2px;padding:7px 10px;border-radius:11px;background:#fff6e8;color:#8a5a12;font-size:12.5px}
+.vrows{display:flex;flex-direction:column;margin-top:4px}
+.lgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;margin-top:6px}
+/* 成员一行：在做什么、已用多久；下面是命令的最新输出和刚做完的一步 */
+.vmr{display:block;width:calc(100% + 12px);margin:0 -6px;padding:6px 6px 6px;border-radius:12px;text-align:left;transition:background .25s}
+.vmr:hover{background:#2b64fa0b}
+.vl{display:flex;align-items:flex-start;gap:8px;min-width:0;font-size:13.5px;line-height:1.45}
+.vl .tile.xs{margin-top:1px}
+.vl b{flex:none;font-weight:680;font-size:13px}
+.va{flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
+.vmr.open .va{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.vtm{flex:none;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:5px;margin-top:1px}
+.vtm i{width:6px;height:6px;border-radius:1.5px;background:var(--acc);animation:blink 1.1s steps(2) infinite}
+.vmr.wait .va{color:var(--ink2)}.vmr.wait .vtm i{background:#9aa9bf;animation:none}
+.vmr.ask .va{color:#9c5d08}.vmr.ask .vtm i{background:var(--ask);animation:none}
+.vo{display:block;margin:4px 0 0 26px;padding:3px 8px;border-radius:7px;background:#0f1b2e0b;font:11.5px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:#3a4b66;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vtl{display:flex;flex-direction:column;margin:3px 0 0 26px}
+.vtl span{display:flex;align-items:center;gap:5px;font-size:12px;line-height:1.55;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vtl span svg{flex:none;color:var(--ok)}
+.vtl span+span{display:none}.vmr.open .vtl span+span{display:flex}
+.vidle{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:12px;color:var(--mute)}
+.vidle>span,.vidle>button{display:flex;align-items:center;gap:5px;height:24px;padding:0 8px 0 3px;border-radius:8px;background:#15243e08}
+/* 群里刚说了什么 */
+.vmsg{display:flex;align-items:baseline;gap:5px;margin-top:6px;padding:7px 9px;border-radius:11px;background:#f2f5fa;font-size:12.5px;color:var(--ink2);min-width:0}
+.vmsg b{flex:none;font-weight:650;color:var(--ink)}
+.vmsg em{flex:none;font-style:normal;color:var(--mute)}
+.vmsg span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vmsg small{margin-left:auto;flex:none;padding-left:6px;font-size:11.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.vft b{font-weight:inherit}
+.vft{display:flex;gap:12px;margin-top:7px;font-size:11.5px;color:var(--mute);font-variant-numeric:tabular-nums}
+/* 收起的群卡（手机）：标题、成员状态方块、进度，下面只露一行最新动态；点开看全部 */
+.vgc.vfold{padding:0}
+.vgc.vfold .vhd{width:100%;padding:12px 12px 0 14px;text-align:left}
+.vgc.vfold .vbar{margin:10px 14px 0}
+.vgc.vfold .vpc{margin-left:10px}
+.vst{margin-left:auto;flex:none;display:flex;gap:3px}
+.vst i{width:7px;height:7px;border-radius:2px;background:#cdd6e4}
+.vst i.do{background:var(--acc)}.vst i.wait{background:#9aa9bf}.vst i.ask{background:var(--ask)}
+.vst i.idle,.vst i.pause{background:transparent;box-shadow:inset 0 0 0 1.2px #c3cddc}
+.vchev{flex:none;margin-left:6px;color:var(--faint);display:grid;place-items:center;transition:transform .35s var(--ease)}
+.vgc.vfold.open .vchev{transform:rotate(90deg)}
+.vlive{position:relative;height:28px;margin:7px 14px 10px;overflow:hidden}
+.vlr{position:absolute;left:0;right:0;top:0;height:28px;display:flex;align-items:center;gap:7px;min-width:0;font-size:14px}
+.vlr b{flex:none;font-weight:680;font-size:13.5px}
+.vlr em{flex:none;font-style:normal;color:var(--mute);font-size:13px}
+.vlr .va{flex:1;min-width:0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.vlr small{flex:none;font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.vlr .vtm.wait i{background:#9aa9bf;animation:none}.vlr .vtm.ask i{background:var(--ask);animation:none}
+.vmi{width:18px;height:18px;border-radius:6px;flex:none;display:grid;place-items:center;color:var(--mute);background:#15243e0a}
+.vgc.vfold .vfull{display:none;overflow:clip;padding:2px 14px 10px}
+.vgc.vfold.open .vfull{display:block}.vgc.vfold.open .vlive{display:none}
+
+.vnm b,.vmsg b,.vmsg em,.vlr b,.vlr em,.vl b{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vmsg b,.vmsg em,.vlr b,.vlr em,.vl b{max-width:27%}
+.vmsg .va{flex:1;display:block}.vmsg small{color:var(--mute)}
+.vmr{min-width:0;overflow:hidden}.vmr.open .vtl span,.vmr.open .vo{white-space:pre-wrap;overflow-wrap:anywhere}
+.vft{flex-wrap:wrap;row-gap:4px;align-items:center}.vft .lk{margin-left:auto;font-size:11.5px}
+.vidle>button:hover{background:#2b64fa14;color:var(--acc)}
+.vwait{overflow-wrap:anywhere}.vgc.vfold .vwait{margin:8px 14px 12px}
+.vsummary,.vfold.open .vsummary{display:none}.vfold .vsummary{display:block;cursor:pointer}
+.vpc b{font-weight:inherit}.vst{max-width:24%;flex-wrap:wrap;justify-content:flex-end}
+.vfold .vst{max-width:18%}.vfold .vmr{min-height:38px}
+.live-world #nodes{gap:52px}.live-world .scene-head{gap:20px 26px}
+.live-world .nd.me{min-height:34px;padding:5px 13px 5px 5px;gap:8px;border-radius:12px}
+.live-world .nd.me b{font-size:13.5px}
+.live-world .scene-head>.fr{grid-column:1;grid-row:2;justify-self:end}
+.live-world .core{width:640px}.live-world .scene-services .nd{width:336px}
+.live-world .scene-goals{max-width:1380px;gap:52px 18px}
+.live-world .fr{grid-template-columns:repeat(var(--cols),312px);padding:47px 16px 22px}
+.live-world .live-node{padding:0;border-radius:18px}.live-world .vgc{background:transparent;box-shadow:none}
+.live-world[data-compact] .vfull{display:none}.live-world[data-compact] .vsummary{display:block}
+.live-world[data-compact] .vlive{margin:5px 0 0}.live-world[data-compact] .vnm small{display:none}
+.live-world .vgc .tile.xs{width:18px;height:18px;border-radius:6px}
+@media(prefers-reduced-motion:reduce){.vgc *{animation:none!important;transition:none!important}}
+@media(max-width:1050px){#tr .now-entry span{display:none}}

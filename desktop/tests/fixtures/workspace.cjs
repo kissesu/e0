@@ -62,6 +62,10 @@ module.exports = {
         return call('e0_human_request', {
           kind: 'question', title: '选用哪一版？', text: '收到两份原文。', options: ['第一版', '第二版'],
         }, '等待回答')
+      case '提议缩小核对范围':
+        return call('e0_human_request', {
+          kind:'proposal',title:'只比对第二轮',text:'缩小本次对照范围。',basis:'第一轮已经复核。',goal:'只核对第二轮的导出记录',
+        }, '等待决定')
       case '提议对照线上资料':
         return call('e0_human_request', {
           kind: 'proposal', title: '写入资料目录', text: '需要把同步版本写入资料目录。',

@@ -15,7 +15,8 @@ if (req.operation==='generate'){
   writeFileSync(path(pub),privateKey.export({format:'pem',type:'pkcs8'}),{mode:0o600})
   reply({publicKey:pub})
 }else if(req.operation==='sign'){
-  if(existsSync(join(req.directory,'..','hold-sign'))){
+  if(req.action==='phone'&&existsSync(join(req.directory,'..','missing-signature')))reply({signature:''})
+  else if(existsSync(join(req.directory,'..','hold-sign'))){
     process.once('SIGTERM',()=>{writeFileSync(join(req.directory,'cancelled'),'');process.exit(1)})
     setTimeout(()=>process.exit(1),12000)
     writeFileSync(join(req.directory,'waiting'),'')

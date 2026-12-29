@@ -73,7 +73,11 @@ async function start(t: TestContext, state = initial(), hours:unknown[]=[]) {
         const messages = filtered.slice(-size)
         if (filtered.length > size) messages[0] = { ...messages[0], previous_seq: filtered.at(-size-1)?.seq }
         const artifacts = state.artifacts.map(a => a.id === args.artifact_id ? a : { ...a, trace: undefined })
-        return { ...state, goal_id, messages, artifacts, has_more: filtered.length > messages.length }
+        const collaboration=state.collaboration??{groups:[],roster:[],sessions:[],health:[],runs:[],assignments:[],changes:[]}
+        const cards=[{id:'core',kind:'core',goal_id:'',name:'核心群',members:state.members.map(m=>({...m,group_id:'core'}))},
+          ...collaboration.groups.map(g=>({...g,members:collaboration.roster.filter(m=>m.group_id===g.id)}))]
+          .map(g=>({tools:0,tokens:0,usd:0,total:0,...g}))
+        return { ...state,collaboration:{...collaboration,cards}, goal_id, messages, artifacts, has_more: filtered.length > messages.length }
       }
       case 'send': {
         const body = value as Send
@@ -153,6 +157,7 @@ async function start(t: TestContext, state = initial(), hours:unknown[]=[]) {
   await page.addInitScript({ content: `
     localStorage.setItem('e0.profile',JSON.stringify({name:'清禾',color:0}))
     window.e0 = {
+      conversation:async()=>{}, loginItem:async()=>'development',
       system: async()=>({status:'active',build:'test-local',key:{registered:false,available:false}}),
       attempts: async()=>[],
       meter: async()=>({as_of:Date.now(),minutes:[],hours:${JSON.stringify(hours)},limits:[],lifetime:null}),
@@ -218,6 +223,8 @@ test('空工作区与窄窗口使用真实画板尺寸，卡片、输入和跳�
   // 首次加载受 GPU 编译影响。先验证页面实际成帧，再计量控件响应。
   assert.ok((await page.screenshot({timeout:15000})).length>0)
   assert.equal(await page.locator('#frame').evaluate(n=>n.getBoundingClientRect().width),1440)
+  assert.equal(await page.locator('#card').count(),0)
+  await button(page,'此刻').click()
   assert.equal(await page.locator('#card').evaluate(n=>n.getBoundingClientRect().width),404)
   assert.equal(await page.locator('#talk').evaluate(n=>n.getBoundingClientRect().width),560)
   assert.equal(await page.locator('#brand .wn').textContent(),'工作区')
@@ -262,7 +269,9 @@ test('搜索和对话输入有内边距，失焦后保留浅底，核心群和�
   assert.notEqual(active.bg,idle.bg)
   assert.equal(active.outline,'none')
   assert.equal(active.border,'none')
-  const tiles=page.locator('.nd.core .nh .tile,#card .ch .tile')
+  assert.equal(await page.locator('#card').count(),0)
+  await button(page,'此刻').click()
+  const tiles=page.locator('.nd.core .vhd .tile,#card .ch .tile')
   assert.equal(await tiles.count(),2)
   assert.ok(await tiles.evaluateAll(nodes=>nodes.every(n=>{
     const s=getComputedStyle(n)
@@ -1664,7 +1673,7 @@ test('从配置进入用量时展开第十行之后的实际模型',async t=>{
     at:Date.now(),selected_model:i?'另外':'default',input:100,output:20,cached:0,requests:1,
     usd:.1,subscription_usd:.1,extra_usd:0,unassigned_usd:0,tokens:120,rates:[5,.5,25],member_id:'co-1',group_id:'core'}))
   const {page}=await start(t,data,hours)
-  await page.locator('.nd.core .nh').click()
+  await page.locator('.nd.core .vhd').click()
   await page.locator('#card #s-model').click()
   await page.locator('#s-model button.lk.mono').click()
   await page.locator('#usage .ut.r[aria-expanded=true]').filter({hasText:'模型00'}).waitFor()
@@ -1679,6 +1688,7 @@ test('等待恢复登录时状态提示避开加高后的对话和侧卡',async 
   data.login_waits=[{provider:'codex',total:1}]
   const {page}=await start(t,data)
   await page.locator('#state.show').waitFor()
+  await button(page,'此刻').click()
   await page.locator('#talkTile').click()
   await page.locator('#talk.open').waitFor()
   for(const [width,height] of [[1600,1000],[1280,800],[1920,1080]]){

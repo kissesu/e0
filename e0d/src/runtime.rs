@@ -19,6 +19,7 @@ mod accounts;
 mod lifecycle;
 
 pub struct Runtime {
+    pub(crate) phone: crate::kernel::phone::Phone,
     study: Option<crate::study::Isolation>,
     group_io: AtomicBool,
     improvement_io: AtomicBool,
@@ -124,6 +125,7 @@ impl Runtime {
         })?;
         let accounts = accounts::Checks::load(&store, study.is_none())?;
         let service = Arc::new(Self {
+            phone: Default::default(),
             accounts,
             study,
             store,
@@ -144,11 +146,15 @@ impl Runtime {
                 field(&j, "output"),
             )?;
         }
+        if confirmation.is_some() && service.study.is_none() {
+            crate::kernel::phone::Phone::resume(&service)?;
+        }
         Ok(service)
     }
     pub fn notify(&self) {
         self.updates.lock().unwrap().revision += 1;
         self.signal.notify_all();
+        self.phone.changed.notify_waiters();
     }
     // 升级与领取在同一把锁里排序。长回合继续提交回执，套接字仍接受收件和控制。
     pub fn set_draining(&self, draining: bool) {

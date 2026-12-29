@@ -36,6 +36,33 @@ fn charge(row: &local_usage::Summary) -> weekly::Charge {
     )
 }
 
+// 群卡和用量面板共用同一套增量、实际模型及价格口径，不读取个人客户端索引。
+pub(crate) fn group_usage(db: &Connection) -> Result<BTreeMap<String, (u64, Option<f64>)>> {
+    let mut models = weekly::Models::new(db, false)?;
+    let mut costs: BTreeMap<String, (u64, weekly::Spend)> = BTreeMap::new();
+    let mut stmt=db.prepare("SELECT e.group_id,e.at,a.id,a.provider,a.model,e.data FROM events e
+        JOIN attempts a ON a.id=e.attempt_id JOIN groups g ON g.id=e.group_id AND g.status<>'released'
+        WHERE e.kind='usage' AND e.at>=strftime('%s','now','localtime','start of day','utc')*1000 ORDER BY e.seq")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let provider = r.get_ref(3)?.as_str()?;
+        let usage = &parsed(r.get_ref(5)?.as_str()?)["usage"];
+        let model = models.model_id(
+            r.get_ref(2)?.as_str()?,
+            provider,
+            r.get_ref(4)?.as_str()?,
+            usage,
+        )?;
+        let (tokens, cost) = costs.entry(r.get(0)?).or_default();
+        *tokens += usage["delta"]["totalTokens"].as_u64().unwrap_or(0);
+        cost.add(&weekly::Charge::new(provider, model, usage, r.get(1)?));
+    }
+    Ok(costs
+        .into_iter()
+        .map(|(id, (n, c))| (id, (n, c.usd)))
+        .collect())
+}
+
 pub(crate) fn meter(
     db: &Connection,
     observer: bool,

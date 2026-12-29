@@ -103,10 +103,10 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     const personal=await more(app)
     await personal.locator('.nd.me').click()
     const core=await more(app)
-    await core.locator('.nd.core .nh').click()
+    await core.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
     await core.locator('#s-model').click()
     const model=await more(app)
-    await model.locator('.nd.core .nh').click()
+    await model.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
     await model.locator('#s-model').click()
     await button(model.locator('#card'),'调整').click()
     const pages=[p,personal,core,model]

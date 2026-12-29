@@ -153,7 +153,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
         await p.locator('#talkTile').click()
         await shot('conversation')
         await p.locator('#fold').click()
-        await p.locator('.nd.core .nh').click()
+        await p.locator('.nd.core .vhd').click()
         await shot('core')
         await p.locator('.nd.me').click()
         await shot('personal')
@@ -184,7 +184,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
         if(rich) {
           await p.locator('.fl[data-k="plan"]').dblclick()
           await shot('zoom')
-          await p.locator('.nd[data-k="unit-0"] .nh').click()
+          await p.locator('.nd[data-k="unit-0"] .vhd').click()
           await shot('group')
           await button(p.locator('#brand'),'全部目标').click()
         }
@@ -229,7 +229,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
       }
       const frames=JSON.parse(await readFile(join(startup,'frames.json'),'utf8'))
       assert(frames.length>=2)
-      if(!before)assert.deepEqual(frames.filter((f:{stage:boolean;card:boolean;talk:boolean;loading:boolean})=>!f.stage||!f.card||!f.talk||f.loading),[])
+      if(!before)assert.deepEqual(frames.filter((f:{stage:boolean;card:boolean;talk:boolean;loading:boolean})=>!f.stage||f.card||!f.talk||f.loading),[])
       await copyFile(join(startup,frames[0].path),join(folder,'first.jpg'))
       report.frames=frames.length
       await writeFile(join(folder,'checks.json'),JSON.stringify(report,null,2))

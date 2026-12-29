@@ -77,6 +77,7 @@ pub(super) fn changes(db: &Connection, input: &Value) -> Result<Value> {
 
 pub(super) fn read(db: &Connection, goal: &str) -> Result<Value> {
     let active = activity::live(db, false, None)?;
+    let cards = activity::cards(db, &active)?;
     let links = activity::links(db, &active)?;
     let groups=query(db, "WITH phases AS (
         SELECT coalesce(json_extract(data,'$.group_id'),group_id) gid,
@@ -155,7 +156,7 @@ pub(super) fn read(db: &Connection, goal: &str) -> Result<Value> {
         (SELECT count(*) FROM problems WHERE goal_id='e0-self') opened,
         (SELECT count(*) FROM problem_signals WHERE created_at>=strftime('%s','now','localtime','start of day','utc')*1000) today",[])?;
     Ok(
-        json!({"now":active,"links":links,"groups":groups,"assignments":assignments,"roster":roster,"sessions":sessions,"runs":runs,"health":health,"changes":changes,"signals":counts}),
+        json!({"now":active,"cards":cards,"links":links,"groups":groups,"assignments":assignments,"roster":roster,"sessions":sessions,"runs":runs,"health":health,"changes":changes,"signals":counts}),
     )
 }
 
