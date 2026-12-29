@@ -569,6 +569,8 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   assert.equal(await post(p,'/pair/start',{token:url.split('=')[1]}),404)
   await button(p,'登录').click()
   await p.locator('.tb').waitFor()
+  const logo=p.locator('.logo-btn img.logo')
+  assert.equal(await logo.evaluate(async (img:HTMLImageElement)=>{await img.decode();return img.naturalWidth}),512)
   const cookies=await context.cookies()
   const cookie=cookies.find(c=>c.name==='__Host-e0-session')
   assert(cookie?.secure&&cookie.httpOnly&&cookie.sameSite==='Strict'&&cookie.expires>Date.now()/1000+29*86400)

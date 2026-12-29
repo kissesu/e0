@@ -1,6 +1,8 @@
 :root{--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--ink-2:var(--ink2);--plane:#edf2fa}
 #root,.app{height:100%}
-.palette{position:absolute}
+.logo{flex:none;vertical-align:middle}
+.tile:has(>.logo){background:none;box-shadow:none}
+.tile>.logo{width:100%;height:100%}
 button:disabled{opacity:.58}
 [hidden]{display:none!important}
 dialog{color:inherit;border:none;font:inherit;text-align:inherit}

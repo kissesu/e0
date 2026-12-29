@@ -51,6 +51,10 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   page.setDefaultTimeout(9_000)
   await page.waitForSelector('.app')
   await begin(page)
+  const logo=page.locator('#brand img.logo')
+  assert.equal(await logo.evaluate(async (img:HTMLImageElement)=>{await img.decode();return img.naturalWidth}),128)
+  const preset=page.locator('.fl.preset .tile img.logo').first()
+  assert(await preset.evaluate(img=>img.clientWidth===img.parentElement!.clientWidth),'改进 e0 使用完整图标')
   const background=()=>client!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().every(w=>w.isVisible()&&!w.isFocused()))
   assert(await background(),'测试窗口应在后台显示')
   const base=await page.evaluate(async()=>({

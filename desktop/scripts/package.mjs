@@ -5,7 +5,7 @@ import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createIcon } from './icon.mjs'
+import { prepareIcons } from './icon.mjs'
 import { buildPresence } from './presence.mjs'
 
 if (process.platform !== 'darwin') throw new Error('此打包命令需要 macOS')
@@ -211,8 +211,8 @@ function assemble({executable,launcher}, revision, git) {
   tool('/usr/bin/ditto', ['--norsrc','--noextattr','--noqtn',join(electron, 'Electron.app'), bundle])
   rebrand(contents, 'Electron', name, appId)
   for (const file of ['electron.icns','default_app.asar']) rmSync(join(resources, file))
-  // 自我改进的隔离构建复用当前签名包的标志，避免系统图像转换器在工作副本外写临时文件。
-  createIcon(project, stage, join(resources, 'e0.icns'))
+  const icon = prepareIcons(project, stage, join(stage, 'dist'))
+  copyFileSync(icon, join(resources, 'e0.icns'))
   for (const file of ['LICENSE','LICENSES.chromium.html']) copyFileSync(join(electron, file), join(resources,file))
   const app = join(resources, 'app')
   mkdirSync(app)
@@ -221,7 +221,6 @@ function assemble({executable,launcher}, revision, git) {
   }))
   cpSync(join(stage,'dist'), join(app,'dist'), {recursive:true})
   tool('/usr/bin/codesign',['--verify','--strict',join(app,'dist/permissions.node')])
-  copyFileSync(join(stage,'e0.iconset/icon_512x512.png'),join(app,'dist/phone-icon.png'))
   copyFileSync(executable, join(resources,'e0d'))
   tool(process.execPath,[join(project,'scripts/bridge.mjs'),join(resources,'runtime')],{cwd:project,stdio:'inherit'})
   if(!lstatSync(join(resources,'runtime','claude.mjs')).isFile())throw new Error('缺少 Claude 桥接程序')

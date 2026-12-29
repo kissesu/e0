@@ -1,12 +1,8 @@
-// 在 24 格画板上绘制。圆头笔画、局部浅填色和实心节点在 13–20 像素下仍可分辨。
-const brandPath='M3 21H20.5C20.5 15 17 11 12 11C7 11 3 15 3 21C3 27 6 31 12 31C23 31 19 8 30 8C36 8 39 14 39 20C39 26 36 32 30 32C28 32 27 31 26 30'
-
 export function Logo({ size = 26 }: { size?: number }) {
-  return <svg className="logo" width={size} height={size} viewBox="0 0 42 42" aria-hidden="true">
-    <path d={brandPath} fill="none" stroke="url(#e0g)" strokeWidth="5.45" strokeLinecap="round" strokeLinejoin="round"/>
-  </svg>
+  return <img className="logo" src="./icon.png" width={size} height={size} alt="" draggable={false}/>
 }
 
+// 在 24 格画板上绘制。圆头笔画、局部浅填色和实心节点在 13–20 像素下仍可分辨。
 const bead=(cx:number,cy:number,r=1.55)=><circle cx={cx} cy={cy} r={r} stroke="none" fill="currentColor"/>
 const wash={fill:'currentColor',fillOpacity:.13}
 const ring=(cx=12,cy=12,r=8.7)=><circle cx={cx} cy={cy} r={r}/>

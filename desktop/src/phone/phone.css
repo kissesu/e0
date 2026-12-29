@@ -163,7 +163,7 @@
 html,body,#root{margin:0;height:100%;overflow:hidden;overscroll-behavior:none}
 html{background:#edf3fa;-webkit-text-size-adjust:100%}
 body{position:fixed;left:0;right:0;top:0;height:100dvh;color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
-.palette{position:absolute}svg{flex:none;vertical-align:middle}
+svg,.logo{flex:none;vertical-align:middle}
 button,textarea{appearance:none;color:inherit;background:none;font:inherit;border:none;padding:0;border-radius:0;touch-action:manipulation}
 button{cursor:pointer;text-align:left}button:disabled{opacity:.55;cursor:default}
 button:focus-visible{outline:2px solid var(--acc)}button:active{filter:brightness(.94)}

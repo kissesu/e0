@@ -787,3 +787,14 @@ export PATH="$(dirname "$(node -p process.execPath)"):$PATH"
 (cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 (cd desktop/runtime/funnel && d="$(mktemp -d /private/tmp/e0-tsnet.XXXXXX)" && trap 'rm -rf -- "$d"' EXIT && go test -race -tags ts_omit_logtail,ts_omit_portmapper -c -o "$d/test" && env -i HOME="$d" TMPDIR="$d" PATH=/usr/bin:/bin /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*") (remote unix-socket))' "$d/test")
 ```
+
+## 12 月 29 日　采用黑底神经脉冲 E₀ 图标
+
+- 应用和本人验证窗口使用同一份 ICNS，工作区和手机分别读取其中的 128、512 像素原图。离线复跑导出的图标与常规构建一致。
+- 空库及历史库在 1280×800、1600×1000、1920×1080 下实测主窗口、研究窗口与「改进 e0」角标。手机页在隔离浏览器中用两种宽度核对，未连接个人手机。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d)
+(cd desktop && npm run check && npm run build && ./node_modules/.bin/tsx --test --test-concurrency=1 tests/app.test.ts tests/phone.test.ts)
+(cd desktop && npm run package && cmp src/e0.icns release/e0.app/Contents/Resources/e0.icns && cmp src/e0.icns release/e0.app/Contents/Resources/runtime/e0-presence.app/Contents/Resources/e0.icns)
+```
