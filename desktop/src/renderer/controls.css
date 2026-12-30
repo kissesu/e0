@@ -24,7 +24,7 @@ button:is(.more2,.body-more){min-height:26px;padding-inline:9px;font-size:12.5px
 button:is(.row,.card-entry,.turn-fold,.fold,.thr,.mc,.mt,.tag,.group-record,.note-summary,.more2,.bk):hover{transform:none}
 button:is(.row,.card-entry) .tile{box-shadow:none}
 /* 卡片内连续的记录各自留白，目标摘要菜单和成员网格由各自的 gap 排版。 */
-:is(.sec,.in,.pnb,.sheet-body,.sec>div,.pick-list)>:is(.row,.cg,.note-summary)+:is(.row,.cg,.note-summary){margin-top:6px}
+:is(.sec,.in,.pnb,.sheet-body,.sec>div,.pick-list)>:is(.row,.cg,.note-summary,.repeated)+:is(.row,.cg,.note-summary,.repeated){margin-top:6px}
 .sec>:is(.row,.cg,.group-record,.note-summary)+.more2{margin-top:8px}
 #talk #talkTile{color:#1858cf;background:#dbe9ff}
 #talk #talkTile:hover{background:#c9dfff}

@@ -542,9 +542,15 @@ button.rr{width:100%;transition:background .2s}button.rr:hover{background:#2b64f
 .rr .na{color:var(--mute);font-size:12px}
 .rr.f .nm small{white-space:normal}
 .rr.f{border-top:1px solid #e3eaf5;border-radius:0;margin-top:4px;font-weight:620}
-#toast{position:fixed;left:50%;bottom:104px;transform:translate(-50%,10px);padding:9px 16px;border-radius:12px;background:#15243ef0;color:#fff;font-size:13px;opacity:0;transition:opacity .25s,transform .4s var(--spring);pointer-events:none;z-index:95;white-space:nowrap}
+/* 提示从顶部落下，按类别着色：完成用绿，告知用蓝，出错用红。 */
+#toast{position:fixed;left:50%;top:58px;transform:translate(-50%,-10px);display:flex;align-items:center;gap:8px;padding:9px 14px;border-radius:12px;
+  --t:var(--acc);background:color-mix(in srgb,var(--t) 12%,#fffffff7);color:var(--ink);box-shadow:inset 3px 0 0 var(--t),0 10px 30px #0b173024;
+  font-size:13px;opacity:0;transition:opacity .25s,transform .4s var(--spring);pointer-events:none;z-index:95;white-space:nowrap}
+#toast.ok{--t:var(--ok)}#toast.err{--t:var(--err)}
+#toast>svg{flex:none;color:var(--t)}
 #toast.show{opacity:1;transform:translate(-50%,0)}
-body.mon #toast,body.res #toast{bottom:40px}
+body.mon #toast,body.res #toast{top:16px}
+.app:has(#state.show) #toast{top:118px}
 
 /* 大面板：消息板、规范与配置 */
 #panel.settings{left:50%;top:60px;width:min(1180px,calc(100% - 60px));height:calc(100% - 88px);margin-left:calc(min(1180px,calc(100% - 60px)) / -2);display:flex;flex-direction:column;overflow:hidden}

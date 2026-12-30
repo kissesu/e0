@@ -69,9 +69,8 @@ dialog.layer::backdrop{background:#0f1e3a14}
 .compose-error{position:absolute;z-index:4;bottom:54px;left:14px;right:14px;display:flex;justify-content:space-between;background:#fff2ef;border-radius:12px;padding:8px 12px}
 .lnk,.lnk:hover{color:var(--acc);font-weight:570}
 #toast{max-width:75vw;overflow-wrap:anywhere}
-/* 提示条是深底，关闭按钮用浅灰胶囊的底色。 */
 #toast.show button{
-  --btn-bg:#e9edf3c2;--btn-hover:#e3e8f0eb;pointer-events:auto;margin-left:10px;
+  --btn-bg:#e9edf3c2;--btn-hover:#e3e8f0eb;pointer-events:auto;margin-left:2px;
   width:24px;height:24px;padding:0;display:inline-grid;place-items:center;vertical-align:middle;border-radius:7px
 }
 #toast[role=alert]{white-space:normal;pointer-events:auto}

@@ -6,7 +6,8 @@ import { available } from './scene'
 import { packet } from './waterfall'
 
 export interface Box {x:number;y:number;w:number;h:number}
-type Spot=Box&{side:'left'|'right'|'top'|'bottom'}
+// room 是卡片向下可以长到的高度。内容变多时卡片随之变高，到这里才滚动。
+type Spot=Box&{side:'left'|'right'|'top'|'bottom';room:number}
 const clamp=(x:number,a:number,b:number)=>Math.max(a,Math.min(x,b))
 const overlap=(a:Box,b:Box)=>Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x))*
   Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y))
@@ -16,17 +17,19 @@ function chooseSpot(stage:HTMLElement,world:HTMLElement,source:HTMLElement,card:
   const free=available(stage),origin=world.getBoundingClientRect(),k=origin.width/world.offsetWidth
   const left=(free.x-origin.x)/k,right=left+free.w/k,top=(free.y-origin.y)/k,bottom=top+free.h/k
   const a=rect(source),gap=56
-  const w=Math.min(400,right-left),h=Math.min(520,card.offsetHeight,bottom-top)
-  const x=clamp(a.x+(a.w-w)/2,left,right-w),y=clamp(a.y-10,top,bottom-h)
+  const w=Math.min(400,right-left),h=Math.min(card.offsetHeight,bottom-top),reach=Math.min(680,bottom-top)
+  const x=clamp(a.x+(a.w-w)/2,left,right-w),y=clamp(a.y-10,top,bottom-reach)
   const candidates:Spot[]=[]
   const wr=Math.min(w,right-a.x-a.w-gap),wl=Math.min(w,a.x-gap-left)
   const hb=Math.min(h,bottom-a.y-a.h-gap),ht=Math.min(h,a.y-gap-top)
-  if(wr>0)candidates.push({side:'right',x:Math.max(left,a.x+a.w+gap),y,w:wr,h})
-  if(wl>0)candidates.push({side:'left',x:Math.min(right,a.x-gap)-wl,y,w:wl,h})
-  if(hb>0)candidates.push({side:'bottom',x,y:Math.max(top,a.y+a.h+gap),w,h:hb})
-  if(ht>0)candidates.push({side:'top',x,y:Math.min(bottom,a.y-gap)-ht,w,h:ht})
+  const below=Math.max(top,a.y+a.h+gap)
+  if(wr>0)candidates.push({side:'right',x:Math.max(left,a.x+a.w+gap),y,w:wr,h,room:bottom-y})
+  if(wl>0)candidates.push({side:'left',x:Math.min(right,a.x-gap)-wl,y,w:wl,h,room:bottom-y})
+  if(hb>0)candidates.push({side:'bottom',x,y:below,w,h:hb,room:bottom-below})
+  // 在群卡上方时卡底贴着连线，高度固定为打开时的内容高度。
+  if(ht>0)candidates.push({side:'top',x,y:Math.min(bottom,a.y-gap)-ht,w,h:ht,room:ht})
   // 手动放到群卡占满窗口时，右侧仍然可随画布一起拖进来。
-  if(!candidates.length)candidates.push({side:'right',x:a.x+a.w+gap,y,w,h})
+  if(!candidates.length)candidates.push({side:'right',x:a.x+a.w+gap,y,w,h,room:bottom-y})
   // 本人卡很小，按它自身被遮住的比例计分，避免用整张本人卡换取少压一小块动态。
   const obstacles=[...world.querySelectorAll<HTMLElement>('.nd,.tf:not([hidden])')].filter(e=>e!==source).map(e=>{
     const b=rect(e)
@@ -42,8 +45,11 @@ function chooseSpot(stage:HTMLElement,world:HTMLElement,source:HTMLElement,card:
   const best=candidates.sort((a,b)=>score(a)-score(b))[0]
   if(best.w<w){
     card.style.width=best.w+'px'
-    best.h=Math.min(520,card.offsetHeight,bottom-top)
-    best.y=clamp(a.y-10,top,bottom-best.h)
+    best.h=Math.min(card.offsetHeight,bottom-top)
+    if(best.side==='left'||best.side==='right'){
+      best.y=clamp(a.y-10,top,bottom-reach)
+      best.room=bottom-best.y
+    }
   }
   return best
 }
@@ -90,7 +96,7 @@ export function CanvasDetail({anchor,member,rowY,world,stage,children,previous,i
       e.setAttribute('x',String(x-3.5));e.setAttribute('y',String(y-3.5))
     }
     if(first){
-      Object.assign(box.style,{left:b.x+'px',top:b.y+'px',width:b.w+'px',height:b.h+'px'})
+      Object.assign(box.style,{left:b.x+'px',top:b.y+'px',width:b.w+'px'},b.side==='top'?{height:b.h+'px'}:{maxHeight:b.room+'px'})
       const chat=document.querySelector('#talk.open')?.getBoundingClientRect()
       if(chat){
         const r=box.getBoundingClientRect()

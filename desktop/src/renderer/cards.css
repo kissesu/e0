@@ -10,6 +10,9 @@
 #card .repeated summary{display:flex;align-items:center;gap:8px;cursor:pointer}
 #card .repeated summary::-webkit-details-marker{display:none}
 #card .repeated[open] summary svg{transform:rotate(180deg)}
+#card .repeated{width:100%}
+#card .repeated>.cg+.cg{margin-top:4px}
+#card .repeated[open]>summary{margin-bottom:4px}
 #card .repeated[open]{border-left:2px solid var(--line);padding-left:8px}
 #card .change-list .ct{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #card .change-list+.pager{padding-bottom:0}
@@ -39,6 +42,10 @@
 #card .handoff{margin:12px 0 18px;font-size:13px;line-height:1.6}
 #card .handoff .activity-by b{white-space:normal}
 #card .body-details{user-select:text}
+/* 行下的「详情」与行内文字左对齐，整条记录之间留出比行与详情之间更大的距离。 */
+#card .row+.body-details{margin:2px 0 0 42px}
+#card .row:has(>.tile.sm)+.body-details{margin-left:34px}
+#card div:has(>.row+.body-details)+:is(div,.hint){margin-top:10px}
 #card .handoff .lk{display:flex;align-items:center;gap:4px;max-width:100%;font-size:12px;margin-top:5px;white-space:nowrap}
 #card .handoff .lk span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #card .card-summary #s-now .pager{gap:8px;margin-left:auto;padding:0}

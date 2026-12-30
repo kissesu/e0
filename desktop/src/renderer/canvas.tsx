@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Goal, LiveGroup, LiveMember, LiveStep, View, WorkGroup } from '../api'
 import { memberSuffix, pending, time, useWorkspace, type Route } from './common'
-import { Icon } from './icons'
 import { roleIcon } from '../live/activity'
 import { color, Tile } from './kit'
 import { Face } from './profile'
@@ -33,7 +32,9 @@ export function groupStatus(g:WorkGroup) {
 }
 
 // 画布按花名册留位。工具输出、状态切换和面板开关均不参与群卡尺寸计算。
-const heightOf=(g:LiveGroup)=>62+27*Math.max(1,g.members.length)
+// 成员行高 27，行与行之间留 4。
+const ROW=31
+const heightOf=(g:LiveGroup)=>58+ROW*Math.max(1,g.members.length)
 const style=(b:Box)=>({left:b.x,top:b.y,width:b.w,height:b.h})
 const core='core'
 function layout(view:View,cards:LiveGroup[]){
@@ -76,7 +77,6 @@ function layout(view:View,cards:LiveGroup[]){
   block(permanent)
   block(temporary)
   const source=view.goals.some(g=>g.id==='e0-self')&&!view.approval?.policies.source.value.directory
-  const start=!view.goals.some(g=>g.id!=='e0-self')
   if(source){
     boxes.set('source',{x:1150,y,w:394,h:44})
     y+=104
@@ -91,7 +91,6 @@ function layout(view:View,cards:LiveGroup[]){
   regions.set(core,{x:600,y:Math.round((height-h)/2),h,columns:2,lines:7})
   boxes.set(core,{x:230,y:Math.round((height-heightOf(main))/2),w:290,h:heightOf(main)})
   boxes.set('me',{x:40,y:Math.round((height-104)/2),w:120,h:104})
-  if(start)boxes.set('start',{x:190,y:boxes.get(core)!.y+heightOf(main)+34,w:370,h:44})
   return {width:feedX+738,height,boxes,regions,released,permanent,groups:[main,...permanent,...temporary]}
 }
 
@@ -125,7 +124,7 @@ export function memberState(m:LiveMember,group:LiveGroup,steps:LiveStep[]){
 export function WorkspaceScene({zoomed,children,previous,identity,scroll}:{
   zoomed?:string;children?:ReactNode;previous?:string;identity?:string;scroll?:number
 }){
-  const {view,route,pick,go,open,profile,zoom}=useWorkspace()
+  const {view,route,pick,go,profile,zoom}=useWorkspace()
   const cards=view.collaboration?.cards??[]
   const stage=useRef<HTMLElement>(null),world=useRef<HTMLDivElement>(null)
   const plan=useMemo(()=>layout(view,cards),[view])
@@ -211,7 +210,7 @@ export function WorkspaceScene({zoomed,children,previous,identity,scroll}:{
       </div>
       {!!g.total&&!isCore&&<div className="group-progress"><i style={{width:g.done/g.total*100+'%',background:c}}/></div>}
       <div className="people">{visible.map(({m,label,since},i)=>{
-        rows.set(m.id,box.y+53+i*27+13.5)
+        rows.set(m.id,box.y+53+i*ROW+13.5)
         return <button key={m.id} data-member={m.id} className={'vcr'+(since==null?' idle':'')+
           (member===m.id?' sel':'')+(lit?.rows.has(m.id)?' lit':'')} onClick={()=>toggle(g.id,m.id)}>
           <Tile icon={roleIcon[m.role]} size="xs" c="#8a9bb5"/><b>{memberSuffix(g.id,m.id)}</b>
@@ -235,8 +234,6 @@ export function WorkspaceScene({zoomed,children,previous,identity,scroll}:{
       {boxes.has('source')&&<div className={'nd prompt preset'+cls('source')} data-anchor="source" style={style(boxes.get('source')!)}>
         <button onClick={()=>go('goal','e0-self')}>改进 e0 · 指定源码目录后开始</button>
         <button className="btn sm pri" onClick={()=>go('grant','e0-self')}>指定目录</button></div>}
-      {boxes.has('start')&&<div className="nd prompt" style={style(boxes.get('start')!)}>
-        在左下角告诉核心群想做的事<button className="btn sm pri" onClick={()=>open('establish')}><Icon name="plus" size={13}/>新目标</button></div>}
       {!!released.length&&<div className={'nd recycled'+cls('released')} data-anchor="released" style={style(boxes.get('released')!)}>
         <div><b>已回收的群</b><em>已回收</em><small>{released.length} 个</small></div>
         <div className="recycled-list">{released.map(g=><button key={g.id} onClick={()=>go('group',g.goal_id,g.id)}>

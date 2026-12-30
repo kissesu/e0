@@ -156,7 +156,7 @@ export function Monitor() {
     <div className="app monitor-app" key={head.dataset} data-cursor={head.cursor} data-dataset={head.dataset}
       data-note-cursor={head.note_cursor} data-backlog={head.backlog} data-disconnected={!!disconnected}>
       <Surface/>
-      {error&&<div role="alert" id="toast" className="show">{error}
+      {error&&<div role="alert" id="toast" className="show err"><Icon name="alert" size={15}/>{error}
         <button aria-label="关闭提示" onClick={()=>setError('')}><Icon name="x" size={14}/></button>
       </div>}
     </div>

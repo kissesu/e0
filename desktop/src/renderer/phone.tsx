@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { LoginStatus, PhoneStatus } from '../api'
 import { explain, Feedback, useSubmit, useWorkspace, when } from './common'
-import { Card, Head, Row, Tile, Toggle, useModal } from './kit'
+import { Card, color, Head, Row, Tile, Toggle, useModal } from './kit'
 import { Icon } from './icons'
 
 export function LoginItem({notice=false}:{notice?:boolean}){
@@ -96,7 +96,7 @@ export function PhoneEntry(){
   },[online])
   const ready=!!view.approval?.key.public_key&&desktop?.keyAvailable!==false
   const label=!online?'宿主未连接':error?'未能读取进度':state?progress(state,ready):'正在读取进度'
-  return <Row label="手机访问" icon="scan" c="#5f6f88" sub={label} badge={<Icon name="right" size={15}/>} onClick={()=>go('settings','','phone')}/>
+  return <Row label="手机访问" icon="scan" c={color.green} sub={label} badge={<Icon name="right" size={15}/>} onClick={()=>go('settings','','phone')}/>
 }
 
 export function PhoneSettings(){

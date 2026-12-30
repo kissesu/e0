@@ -255,7 +255,7 @@ export function Research() {
         <span className="ellipsis">{n.text}</span><time>{stamp(n.created_at)}</time>
       </button>)}{!notices?.length && <Empty>暂无通知</Empty>}</div>
     </Dialog>}
-    {error && <div role="alert" id="toast" className="show"><Icon name="alert" size={15}/>{error}
+    {error && <div role="alert" id="toast" className="show err"><Icon name="alert" size={15}/>{error}
       <button className="icb" aria-label="关闭提示" onClick={() => setError('')}><Icon name="x" size={14}/></button>
     </div>}
   </div>

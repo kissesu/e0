@@ -47,6 +47,7 @@ body.mon #frame{background:none}
   .glass{background:none}
   :is(.pop,.sbox,#peek,#state,.study-tip,.login-help){box-shadow:var(--surface-edge)}
   .gl-issue,.spend-scroll th,.login-close,#drop{background:#253249;color:var(--ink)}
+  #toast{background:color-mix(in srgb,var(--t) 20%,#141c2bf5)}
   #state .step-icon,#toast.show button{--btn-bg:#364964;--btn-fg:var(--ink);--btn-hover:#475c78;background:var(--btn-bg);color:var(--btn-fg)}
   &[data-picture=lake] .glass{background:linear-gradient(145deg,#142237c4,#101c33a6)}
   :is(.surface,#card.surface,#talk,#talk.open,#drawer.surface,.rcard,.rpanel,.research .review .card,.look,#mfoot){box-shadow:var(--surface-edge)}

@@ -157,18 +157,18 @@ export function Settings(){
   const login=desktop?.loginItem
   const status=lost?'密钥不可用':enrolled?'已登记':'未登记'
   useEffect(()=>{system()},[system,key?.generation])
-  const entry=(id:string,icon:Parameters<typeof Row>[0]['icon'],sub:string)=>
-    <Row label={settingTitles[id]} icon={icon} c="#5f6f88" sub={sub}
+  const entry=(id:string,icon:Parameters<typeof Row>[0]['icon'],c:string,sub:string)=>
+    <Row label={settingTitles[id]} icon={icon} c={c} sub={sub}
       badge={<Icon name="right" size={15}/>} onClick={()=>go('settings','',id)}/>
   if(!route.item)return <div id="s-settings">
     <Head icon="sliders" c="#5f6f88" title="设置" sub="这台 Mac 上的 e0"/>
     <div className="sec">
-      {entry('appearance','image',appearance)}
+      {entry('appearance','image','#ad4479',appearance)}
       <PhoneEntry/>
-      {entry('s-accounts','cpu',providers.map(p=>clientName(p)+' '+accountLabel(accounts[p]?.account)).join(' · '))}
-      {entry('s-key','key',status)}
-      {entry('s-host','power',[state,(desktop?.build||view.version?.current)?.slice(0,10)].filter(Boolean).join(' · '))}
-      {entry('login','refresh',login?({enabled:'已开启',disabled:'已关闭',development:'安装版可设置',failed:'登记未完成','requires-approval':'等待允许'})[login]:'核对中')}
+      {entry('s-accounts','cpu',color.blue,providers.map(p=>clientName(p)+' '+accountLabel(accounts[p]?.account)).join(' · '))}
+      {entry('s-key','key',color.violet,status)}
+      {entry('s-host','power',color.teal,[state,(desktop?.build||view.version?.current)?.slice(0,10)].filter(Boolean).join(' · '))}
+      {entry('login','refresh',color.orange,login?({enabled:'已开启',disabled:'已关闭',development:'安装版可设置',failed:'登记未完成','requires-approval':'等待允许'})[login]:'核对中')}
     </div>
   </div>
   if(route.item==='appearance')return <AppearanceCard/>

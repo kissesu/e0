@@ -140,7 +140,7 @@ function App() {
   const [rechecking,checking]=useState<State['rechecking']>({})
   const meter=useMeter('work')
   const [problem,setProblem]=useState('')
-  const [banner,setBanner]=useState('')
+  const [banner,setBanner]=useState<{text:string;kind:'ok'|'info'}>()
   const [layer,popup]=useState<Layer|undefined>(()=>first?{type:'profile'}:undefined)
   const [streams,setStreams]=useState<State['streams']>(new Map())
   const active=useRef(route)
@@ -150,9 +150,9 @@ function App() {
     detailPages.has(to.page)&&loadedDetail.current!==to.goal_id
   const report=useCallback((reason:unknown)=>setProblem(explain(reason)),[])
   const toastTimer=useRef<number|undefined>(undefined)
-  const toast=useCallback((message:string)=>{
-    clearTimeout(toastTimer.current);setBanner(message)
-    toastTimer.current=window.setTimeout(()=>setBanner(''),2800)
+  const toast=useCallback((text:string,kind:'ok'|'info'='ok')=>{
+    clearTimeout(toastTimer.current);setBanner({text,kind})
+    toastTimer.current=window.setTimeout(()=>setBanner(undefined),2800)
   },[])
   const open:State['open']=useCallback((type,item)=>popup(type?{type,item}:undefined),[])
   const close=()=>{if(first)setup(false);open()}
@@ -250,6 +250,10 @@ function App() {
     }
     if(to.page==='settings'&&to.item&&mode==='push'&&(page!=='settings'||item)){
       stack(places=>[...places,{page:'settings',goal_id:''}])
+    }
+    // 直接打开目标的某一节时，返回先回到这个目标的总览，暂停和终止在总览里。
+    if(to.page==='goal'&&to.section&&mode==='push'&&!(page==='goal'&&goal_id===to.goal_id&&!current.section)){
+      stack(places=>[...places,{page:'goal',goal_id:to.goal_id}])
     }
     const next={...to,thread:thread??current.thread,lists:to.lists??new Map()}
     if(mode!=='thread'||goalCards.has(current.page))setReverse(mode==='pop')
@@ -500,7 +504,8 @@ function App() {
       {type==='review'&&item&&<Review id={item} close={close}/>}
       {type==='notices'&&<Notices close={close}/>}
       {(type==='search'||type==='conversation')&&<Search local={type==='conversation'} close={close}/>}
-      {(problem||banner)&&<div id="toast" role={problem?'alert':'status'} className="show">{problem||banner}
+      {(problem||banner)&&<div id="toast" role={problem?'alert':'status'} className={'show '+(problem?'err':banner!.kind)}>
+        <Icon name={problem?'alert':banner!.kind==='ok'?'check':'info'} size={15}/>{problem||banner!.text}
         {problem&&<button aria-label="关闭提示" onClick={()=>setProblem('')}><Icon name="x" size={14}/></button>}</div>}
     </div>
   </Store.Provider>

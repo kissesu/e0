@@ -65,7 +65,7 @@ export interface State {
   connect: (force?:boolean,provider?:Provider) => void
   signingIn?:Provider
   login: (provider:Provider) => Promise<void>
-  toast: (message:string) => void
+  toast: (message:string, kind?:'ok'|'info') => void
   discuss?:{destination:Navigate & {labels?:Record<string,string>};finish:()=>void;keep:()=>void;preserve?:{current:(()=>void)|undefined}}
   talking: boolean
   talk: (open:boolean) => void
