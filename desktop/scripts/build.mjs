@@ -37,12 +37,11 @@ async function buildPhone(){
   try{
     const iconset=join(dir,'e0.iconset')
     execFileSync('/usr/bin/iconutil',['-c','iconset','-o',iconset,process.env.E0_REUSE_APP_ICON||'src/e0.icns'])
-    const small=join(dir,'small.png'),lake=join(dir,'lake.jpg')
-    execFileSync('/usr/bin/sips',['-Z','180',join(iconset,'icon_256x256.png'),'--out',small])
-    execFileSync('/usr/bin/sips',['-c','992','640','-s','format','jpeg','-s','formatOptions','65','src/renderer/ice-lake.jpg','--out',lake])
-    const icon=asset('icon','png',readFileSync(small))
+    // 不在构建时处理图片：sips 会写系统临时目录，自我改进的复跑沙箱不允许。
+    // 图标直接取图标集里的原图，手机背景是预先裁好的 src/phone/lake.jpg。
+    const icon=asset('icon','png',readFileSync(join(iconset,'icon_256x256.png')))
     const big=asset('home','png',readFileSync(join(iconset,'icon_512x512.png')))
-    const background=asset('lake','jpg',readFileSync(lake))
+    const background=asset('lake','jpg',readFileSync('src/phone/lake.jpg'))
     const manifest=asset('manifest','webmanifest',JSON.stringify({name:'e0',short_name:'e0',start_url:'/',scope:'/',display:'standalone',
       theme_color:'#edf3fa',background_color:'#edf3fa',icons:[{src:'/'+big,sizes:'512x512',type:'image/png'}]}))
     const worker=asset('sw','js',readFileSync('src/phone/sw.js'))
