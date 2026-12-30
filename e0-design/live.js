@@ -32,11 +32,11 @@ function build(){const u=U();G={
  g1:{name:'记录复核群',ic:'shield',c:'#0f9f9a',sub:'原条件复跑与记录核对',goal:'p1',prog:.72,
   m:[M('ve-2','验证者','do','正在运行 原条件复跑 · 第 2 轮',72,['比对 27 条摘要 · 第 14、15 条不一致','读取 exports/0.3/ledger.jsonl'],'rerun'),
    M('en-2','工程师','do','正在修改 export/restore.py',41,['定位 恢复时写入旧摘要的位置','读取 export/restore.py']),
-   M('ch-4','检查者','wait','在等 en-2 的补丁',190)],
+   M('ch-4','检查者','wait','在等 en-2 的补丁',190,['读取 原条件复跑第 1 轮的结果'])],
   msg:['ve-2','en-2','第 9 条也缺，补丁要一起覆盖','15:38'],tools:41,tok:.48,usd:.97},
  g2:{name:'回归维护群',ic:'loop',c:'#7b5cff',sub:'整理旧版记录样本',goal:'p1',prog:.38,ask:'联网',
   m:[M('re-2','研究者','do','正在比对 本机 0.2 版样本',64,['列出 samples/0.2 · 27 条记录']),
-   M('en-3','工程师','ask','在等'+u+'决定：联网下载 0.3 版样本',720)],
+   M('en-3','工程师','ask','在等'+u+'决定：联网下载 0.3 版样本',720,['列出 要补的 0.3 版样本 · 27 条'])],
   msg:['re-2','en-3','本机只有 0.2 版样本，0.3 版要联网下载','15:31'],tools:12,tok:.15,usd:.31},
  g4:{name:'修复群 · P-31',ic:'code',c:'#d9558b',sub:'恢复记录误计为新发起',goal:'p3',prog:.86,
   m:[M('en-5','工程师','do','正在运行 cargo test -p e0d recover',38,['修改 e0d/src/recover.rs · +31 −9','读取 e0d/src/ledger.rs'],'cargo'),
@@ -109,7 +109,7 @@ function foot(k){const g=G[k];roll(sub(k,'[data-n="tools"]'),g.tools,0);roll(sub
  if(g.prog!=null&&!g.ask){const p=sub(k,'[data-p]'),b=sub(k,'[data-b]'),to=Math.round(g.prog*100);if(b)b.style.width=g.prog*100+'%'
   if(p){const from=parseInt(p.textContent)||to,o={v:from};A&&from!==to?A.animate(o,{v:to,duration:900,ease:'out(3)',onUpdate:()=>{p.textContent=Math.round(o.v)+'%'}}):p.textContent=to+'%'}}
  H.money&&H.money()}
-function done(k,id,step,a,out,st){const g=G[k],m=g.m.find(x=>x.id===id);m.tl.unshift(step);m.tl.length=Math.min(m.tl.length,6);m.a=a;m.t=0;m.st=st||'do';m.out=out||null;m.oi=0
+function done(k,id,step,a,out,st){const g=G[k],m=g.m.find(x=>x.id===id);const i=m.tl.indexOf(step);if(i>=0)m.tl.splice(i,1);m.tl.unshift(step);m.tl.length=Math.min(m.tl.length,8);m.a=a;m.t=0;m.st=st||'do';m.out=out||null;m.oi=0
  g.tools+=1+Math.floor(Math.random()*3);g.tok+=.01+Math.random()*.02;g.usd+=.01+Math.random()*.03;if(g.prog!=null&&!g.ask&&g.prog<.97)g.prog+=.01
  g.ev={m:id};row(k,id);foot(k);swapLive(k)}
 function state(k,id,st,a){const m=G[k].m.find(x=>x.id===id);m.st=st;m.a=a;m.t=0;G[k].ev={m:id};row(k,id);swapLive(k)}
@@ -118,7 +118,7 @@ function setMsg(k,msg,news){const g=G[k];g.msg=msg;const e=sub(k,'[data-msg]');i
 const inner=(k,w,to,tx)=>setMsg(k,[w,to,tx,hm()],true)
 function send(from,to,w,tx){setMsg(from,[w,G[to].name,tx,hm()],false);const fin=()=>{setMsg(to,[w,G[to].name,tx,hm()],true)};H.flow?H.flow(from,to,G[from].c,fin):setTimeout(fin,700)}
 function beats(){const u=U();return [
- ()=>{send('core','g1','co-1','第 9 条一起核对，按原条件复跑');done('core','co-1','发出委派：第 9 条一起核对','在等记录复核群接手',null,'wait')},
+ ()=>{send('core','g1','co-1','第 9 条一起核对，按原条件复跑');done('core','co-1','发出委派给记录复核群：第 9 条一起核对','在等记录复核群接手',null,'wait')},
  ()=>done('g1','en-2','修改 export/restore.py · +18 −4','正在运行 pytest tests/test_restore.py','pytest'),
  ()=>{inner('g1','en-2','ch-4','补丁好了，请检查');setTimeout(()=>state('g1','ch-4','do','正在检查 en-2 的补丁'),1100)},
  ()=>done('g4','en-5','cargo test · 14 项通过','正在打包 候选 0.4.3-r2'),
@@ -149,5 +149,5 @@ const isOpen=k=>OPENC.has(k)
 /* 页面渲染完卡片后调用：启动扫光和呼吸；进入时卡片依次浮上来 */
 const animateCards=()=>{for(const k in G)motion(k)}
 const enter=els=>play(els,{translateY:[16,0],opacity:[0,1],delay:A?A.stagger(55):0,duration:560,ease:'out(3)',onComplete:()=>els.forEach(e=>{e.style.removeProperty('transform');e.style.removeProperty('opacity')})})
-return {init(h){H=h||{};build();return G},cardHTML,total,hms,start,toggleRow,toggleCard,isOpen,animateCards,enter,GL,tile}
+return {init(h){H=h||{};build();return G},cardHTML,total,hms,start,toggleRow,toggleCard,isOpen,animateCards,enter,GL,tile,RI,OUT}
 })()
