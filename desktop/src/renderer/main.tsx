@@ -4,7 +4,7 @@ import type { DesktopStatus, Message, Meter, Navigate, Provider, View } from '..
 import { Establish } from './establish'
 import { ModelSettings } from './model'
 import { ConfigPanel } from './config'
-import { actions, explain, Store, useWorkspace, type Overlay, type Page, type Route, type State } from './common'
+import { actions, decisionsForUser, explain, memberName, Store, useWorkspace, type Overlay, type Page, type Route, type State } from './common'
 import {remember,type SectionName} from './palette'
 import { FirstFrame,useLayoutSnapshot } from './first-frame'
 import { Icon } from './icons'
@@ -20,8 +20,8 @@ import { Exchange, GoalGroups, GroupCard, TaskCard } from './work'
 import { sectionTitles } from './cards'
 import { plainLine } from './body'
 import { BuildCard, ImprovementCard, ProblemCard, Signals, transferRun, transferTarget, transferText } from './improvement'
-import { GrantCard, GoalSettings, Goals, Start } from './goals'
-import { Artifacts, Decisions, Follows, Notices, Search } from './records'
+import { GrantCard, GoalSettings, Goals } from './goals'
+import { Artifacts, Decisions, Follows, Notices, Search, workspaceLinks } from './records'
 import { MemberCard, Members, Health } from './members'
 import { Drawer,useDrawer } from './drawer'
 import { Monitor } from './monitor'
@@ -39,13 +39,18 @@ import './model.css'
 import '../live/live.css'
 import '../buttons.css'
 
-type Layer={type:Overlay;item?:string;resume?:'newGoal'|'phone'}
-type Place=Route&{scroll?:number;zoom?:string}
+type Layer={type:Overlay;item?:string;resume?:'phone'}
+type Place=Route&{scroll?:number}
+type Destination=Place&{thread:Navigate}
+const detailPages=new Set<Page>(['goal','task','group','grant'])
 const goalCards=new Set<Page>(['goal','goalGroups','exchange','grant','task','artifacts','group'])
 function titleOf(view:View,r:Route,who:string) {
+  if(r.page==='members'&&r.section==='roster')return '核心群成员'
+  if(r.page==='members'&&r.section==='handoffs')return '核心群交接'
+  if(r.section==='changes')return '变更记录'
   if(r.section)return sectionTitles[r.section]
   const labels:Record<Page,string>={
-    goalGroups:'目标下的群',exchange:'群间交流',canvas:'画布',now:'此刻',personal:who,members:'核心群',member:r.item||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
+    goalGroups:'目标下的群',exchange:'群间交流',canvas:'画布',now:'实时',personal:who,members:'核心群',member:memberName(view.members,r.item)||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
     grant:'目标与授权',task:'任务',health:'定期体检',group:view.collaboration?.groups.find(g=>g.id===r.item)?.name||'群',
     issue:'问题',build:'版本与换版',run:'自我改进',signals:'问题信号',changes:'变更',decisions:'决策记录',artifacts:'交付成果',follows:'跟进与记忆',chat:'对话',
   }
@@ -80,7 +85,7 @@ function WorkspaceHeader(props:{workspace:State;data?:Meter}|{workspace?:undefin
     </div>}
     <div id="tr">
       <div className="view-tools" role="group" aria-label="工作区视图">
-        <button className="pill now-entry" disabled={!w} aria-label="此刻" aria-current={w?.route.page==='now'} onClick={()=>w?.go('now')}><Icon name="pulse"/>此刻</button>
+        <button className="pill now-entry" disabled={!w} aria-label="实时" aria-current={w?.route.page==='now'} onClick={()=>w?.pick('now')}><Icon name="pulse"/>实时{w?.inbox.total?<span className="cnt">{w.inbox.total}</span>:null}</button>
         <button className="pill" disabled={!w} aria-label="打开团队" onClick={()=>w&&window.e0.openMonitor({}).catch(w.report)}><Icon name="net"/>团队</button>
       </div>
       <MeterButton data={w?props.data:undefined} open={w&&(()=>w.open('usage'))}/>
@@ -100,7 +105,7 @@ function WorkspaceBar({usage,meter}:{usage?:string;meter:ReturnType<typeof useMe
   return <>
     <WorkspaceHeader workspace={workspace} data={data}/>
     {usage!=null&&<Usage focus={usage} data={data} accounts={workspace.accounts} error={error} close={()=>open()}/>}
-    <Background state={desktop} data={view.improvement} details={()=>go('build','e0-self')} start={()=>window.e0.background('start').then(system).catch(report)}/>
+    <Background state={desktop} data={view.improvement} details={()=>go('build')} start={()=>window.e0.background('start').then(system).catch(report)}/>
     {desktop?.status==='active'&&!wait&&(desktop.loginItem==='requires-approval'||desktop.loginItem==='failed'
       ?<LoginItem notice/>:<MacNotifications notice/>)}
     {desktop?.status==='active' && wait && <div id="state" role="status" className="show">
@@ -117,8 +122,8 @@ function combine(previous: Message[], latest: Message[]) {
 }
 
 function App() {
-  const [route,setRoute]=useState<Place>({page:'canvas',goal_id:''})
-  const [pending,setPending]=useState<Place>()
+  const [route,setRoute]=useState<Destination>({page:'canvas',goal_id:'',thread:{goal_id:''}})
+  const [pending,setPending]=useState<Destination>()
   const requested=pending??route
   const [history,stack]=useState<Place[]>([])
   const [reverse,setReverse]=useState(false)
@@ -128,8 +133,6 @@ function App() {
   const [first,setup]=useState(()=>!profile.name)
   const [talking,talk]=useState(false)
   const [zoomed,setZoom]=useState<string>()
-  const zoomRef=useRef<string|undefined>(undefined)
-  zoomRef.current=zoomed
   const [desktop,status]=useState<DesktopStatus>()
   const [accounts,identity]=useState<State['accounts']>({})
   const [rechecking,checking]=useState<State['rechecking']>({})
@@ -140,6 +143,9 @@ function App() {
   const [streams,setStreams]=useState<State['streams']>(new Map())
   const active=useRef(route)
   const last=useRef<View|undefined>(undefined)
+  const loadedDetail=useRef('')
+  const needsRead=(to:Destination)=>last.current?.goal_id!==to.thread.goal_id||
+    detailPages.has(to.page)&&loadedDetail.current!==to.goal_id
   const report=useCallback((reason:unknown)=>setProblem(explain(reason)),[])
   const toastTimer=useRef<number|undefined>(undefined)
   const toast=useCallback((message:string)=>{
@@ -148,7 +154,7 @@ function App() {
   },[])
   const open:State['open']=useCallback((type,item)=>popup(parent=>{
     if(!type)return
-    const resume=parent?.type==='newGoal'||parent?.type==='phone'?parent.type:parent?.resume
+    const resume=parent?.type==='phone'?parent.type:parent?.resume
     return {type,item,resume:['review','enroll','recover'].includes(type)?resume:undefined}
   }),[])
   const close=()=>{if(first)setup(false);open(layer?.resume)}
@@ -218,7 +224,7 @@ function App() {
     return ()=>clearInterval(timer)
   },[desktop?.status,moving,system])
 
-  const navigate=useCallback((to:Place,mode:'root'|'push'|'pop'|'thread')=>{
+  const navigate=useCallback((to:Place,mode:'root'|'push'|'pop'|'thread',thread?:Navigate)=>{
     const current=active.current
     const groups:Partial<Record<Page,SectionName>>={goal:'目标',task:'目标',group:'群',members:'群',
       member:'成员',artifacts:'交付',issue:'问题',follows:'目标'}
@@ -226,24 +232,26 @@ function App() {
     if(section)remember(last.current?.dataset,section,to.page==='members'?'core':to.page==='goal'?to.goal_id:to.item)
     const {page,goal_id,item}=current
     if(mode==='root')stack([])
+    if(mode!=='thread'&&to.page===page&&to.item===item&&to.section===current.section&&to.goal_id===goal_id){
+      const box=document.querySelector('#card .in')
+      if(box)box.scrollTop=to.scroll??0
+      if(page==='personal'&&item)document.getElementById(item)?.scrollIntoView({block:'start'})
+    }
     // 窄窗展开的对话会遮挡卡片。导航到卡片时收起，草稿、附件和引用继续保留。
     if(mode!=='thread'){
       const chatBox=document.querySelector('#talk.open')?.getBoundingClientRect()
       const card=document.querySelector('#card')?.getBoundingClientRect()
-      if(chatBox&&(!card||chatBox.right>card.left))talk(false)
+      if(chatBox&&chatBox.right>(card?.left??innerWidth*2/3-20))talk(false)
     }
-    if(mode==='push'&&(page!==to.page||item!==to.item||goal_id!==to.goal_id||current.section!==to.section)){
+    if(mode==='push'&&page!=='canvas'&&!(page==='now'&&to.page==='now')&&(page!==to.page||item!==to.item||goal_id!==to.goal_id||current.section!==to.section)){
       const scroll=document.querySelector('#card .in')?.scrollTop
-      stack(places=>[...places.slice(-63),{page,goal_id,item,section:current.section,lists:current.lists,scroll,zoom:zoomRef.current}])
+      stack(places=>[...places.slice(-63),{page,goal_id,item,section:current.section,lists:current.lists,scroll}])
     }
-    // 放大某个目标时去往另一个目标，画布、顶栏和详情一起换过去；返回时恢复原来的放大。
-    if(mode==='pop'){if(zoomRef.current)setZoom((to as Place).zoom||zoomRef.current)}
-    else if(zoomRef.current&&to.goal_id&&to.goal_id!==zoomRef.current)setZoom(to.goal_id)
-    const next={...to,lists:to.lists??new Map()}
+    const next={...to,thread:thread??current.thread,lists:to.lists??new Map()}
     if(mode!=='thread'||goalCards.has(current.page))setReverse(mode==='pop')
     active.current=next
-    // 跨目标时保留上一个完整工作区，等对话和卡片的数据到齐再一起切换。
-    if(last.current?.goal_id===next.goal_id){
+    // 卡片只改变详情范围。全局页（包括宿主交接期间的换版卡）无需切换或重新读取对话。
+    if(!needsRead(next)){
       setPending(undefined)
       setRoute(next)
     }else setPending(next)
@@ -256,40 +264,31 @@ function App() {
     openedDuringTransfer.current=true
     if(['canvas','now'].includes(active.current.page)&&!talking)navigate({page:'build',goal_id:active.current.goal_id},'push')
   },[desktop?.status,view,first,layer,talking,navigate])
-  const openThread=useCallback((to:Navigate)=>{
-    const from=active.current
-    const change=to.goal_id!==from.goal_id
-    const page=change&&goalCards.has(from.page)?(to.goal_id?'goal':'canvas'):from.page
-    const preserve=page===from.page&&(!change||!goalCards.has(page))
-    navigate({page,item:page===from.page?from.item:undefined,section:preserve?from.section:undefined,lists:preserve?from.lists:undefined,...to},'thread')
-    talk(true)
-    if(change)setZoom(z=>z&&to.goal_id||undefined)
+  const openThread=useCallback((to:Navigate,expand=true)=>{
+    navigate(active.current,'thread',to)
+    if(expand)talk(true)
   },[navigate])
-  // 抽屉自己发起讨论时刚写入目标和引用，不能再执行离开讨论的逻辑。
   const drawer=useDrawer(openThread,talk,report)
   const finishDiscussion=drawer.discuss?.finish
-  const canSwitch=(id:string)=>id===active.current.goal_id||!drawer.discuss||drawer.leave()
-  const chat:State['chat']=to=>{if(canSwitch(to.goal_id))openThread(to)}
+  const chat:State['chat']=(to,expand)=>{
+    if(to.goal_id===active.current.thread.goal_id||!drawer.discuss||drawer.leave())openThread(to,expand)
+  }
   const go:State['go']=(page,goal_id=active.current.goal_id,item,section)=>{
-    if(!canSwitch(goal_id))return
-    if(page==='chat')return openThread({goal_id})
+    if(page==='chat')return chat({goal_id})
+    if(drawer.discuss&&!drawer.leave())return
     navigate({page,goal_id,item,section},'push')
   }
-  const pick:State['pick']=(page,goal_id=active.current.goal_id,item)=>{
-    if(canSwitch(goal_id))navigate({page,goal_id,item},'root')
-  }
+  const pick:State['pick']=(page,goal_id=active.current.goal_id,item)=>navigate({page,goal_id,item},'root')
   const zoom=(id?:string)=>{
-    if(id&&!canSwitch(id))return
     setZoom(id)
-    if(id)navigate({page:'goal',goal_id:id},'root')
+    if(id)pick('canvas',id)
   }
   const back=()=>{
     if(history.length){
       const place=history.at(-1)!
-      if(!canSwitch(place.goal_id))return
       stack(history.slice(0,-1));navigate(place,'pop')
-    }else if(zoomed)zoom()
-    else pick('canvas')
+    }else if(route.page!=='canvas')pick('canvas')
+    else if(zoomed)zoom()
   }
   useKeys(()=>{
     if(drawer.discuss) {
@@ -304,17 +303,19 @@ function App() {
   // 一次只读取当前对话的分页。旧窗口迟到的快照不能覆盖新目标或较新的提交。
   const read = useCallback(async (before?: number) => {
     const to = active.current
-    const goal_id = to.goal_id
-    const switching = last.current?.goal_id !== goal_id
+    const {goal_id,message_id}=to.thread
+    const detail_goal_id=detailPages.has(to.page)?to.goal_id:goal_id
+    const switching = needsRead(to)
     if (switching && before != null) return
-    const outdated = () => active.current.goal_id !== goal_id || (switching && active.current !== to)
-    let snapshot = await window.e0.read({ goal_id, before })
+    const outdated = () => active.current.thread.goal_id!==goal_id || active.current!==to&&
+      (switching||detailPages.has(active.current.page)&&active.current.goal_id!==detail_goal_id)
+    let snapshot = await window.e0.read({ goal_id, detail_goal_id, before })
     if (outdated()) return
     const old = last.current
     const cached = old?.goal_id === goal_id && old.dataset === snapshot.dataset &&
-      old.messages.some(m => m.id === to.message_id)
-    if (!before && to.message_id && !cached && !snapshot.messages.some(m => m.id === to.message_id)) {
-      const page = await window.e0.read({ goal_id, message_id: to.message_id })
+      old.messages.some(m => m.id === message_id)
+    if (!before && message_id && !cached && !snapshot.messages.some(m => m.id === message_id)) {
+      const page = await window.e0.read({ goal_id, detail_goal_id, message_id })
       if (outdated()) return
       if (page.dataset === snapshot.dataset) {
         snapshot = { ...page, messages: combine(snapshot.messages, page.messages) }
@@ -323,7 +324,7 @@ function App() {
     const known = last.current
     const same = known?.goal_id === goal_id && known.dataset === snapshot.dataset
     if (same) {
-      const stale = snapshot.cursor < known.cursor
+      const stale = loadedDetail.current===detail_goal_id && snapshot.cursor < known.cursor
       const gotEarlier = (snapshot.messages[0]?.seq ?? Infinity) <= (known.messages[0]?.seq ?? Infinity)
       snapshot = {
         ...(stale ? known : snapshot),
@@ -331,6 +332,7 @@ function App() {
         has_more: gotEarlier ? snapshot.has_more : known.has_more,
       }
     }
+    loadedDetail.current=detail_goal_id
     last.current = snapshot
     if (switching) {
       setRoute(to)
@@ -344,12 +346,15 @@ function App() {
     })
   }, [])
 
+  const previousThread=useRef<Navigate>(route.thread)
   useEffect(() => {
-    if (last.current?.goal_id !== requested.goal_id ||
-        (requested.message_id && !last.current?.messages.some(m => m.id === requested.message_id))) {
+    const changed=requested.thread!==previousThread.current
+    previousThread.current=requested.thread
+    if (needsRead(requested) ||
+        (changed && requested.thread.message_id && !last.current?.messages.some(m => m.id === requested.thread.message_id))) {
       read().catch(err => {
         if (active.current !== requested) return
-        if (last.current?.goal_id !== requested.goal_id) {
+        if (needsRead(requested)) {
           active.current = route
           setPending(undefined)
           finishDiscussion?.()
@@ -389,7 +394,7 @@ function App() {
       const task = event.task_id
       if (event.kind !== 'delta') return schedule()
       const chunk = event.data.delta
-      if (!task || !chunk || event.goal_id !== active.current.goal_id) return
+      if (!task || !chunk || event.goal_id !== active.current.thread.goal_id) return
       const current=last.current?.tasks.find(t=>t.id===task)
       if(current&&event.task_rev!=null&&event.task_rev<current.rev)return
       const rev=event.task_rev??current?.rev
@@ -412,7 +417,7 @@ function App() {
       if(drawer.leave())openThread(target)
     }
   },[first,layer,openThread,drawer.leave])
-  const conversation=talking&&!layer&&!drawer.shown&&view?.goal_id===route.goal_id?route.goal_id:undefined
+  const conversation=talking&&!layer&&!drawer.shown&&view?.goal_id===route.thread.goal_id?route.thread.goal_id:undefined
   useEffect(()=>{void window.e0.conversation(conversation).catch(report)},[conversation,report])
   useLayoutSnapshot(!!view&&!talking&&!zoomed&&route.page==='canvas')
   if(!view)return <FirstFrame><WorkspaceHeader problem={problem} status={desktop?.status==='upgrading'?'正在换版':'正在连接宿主'}
@@ -422,7 +427,7 @@ function App() {
     profile,desktop,system,accounts,connect,rechecking,limits:meter.data?.limits,signingIn,login,talking,zoom,zoomed,toast,open,back,pick,
     discuss:drawer.discuss?.destination.goal_id===view.goal_id?drawer.discuss:undefined,
     talk:opened=>!opened&&drawer.discuss?drawer.discuss.finish():talk(opened),
-    view,goal:view.goals.find(p=>p.id===route.goal_id),route,go,chat,report,streams,refresh:read,
+    view,inbox:decisionsForUser(view),goal:view.goals.find(p=>p.id===route.goal_id),route,thread:route.thread,go,chat,report,streams,refresh:read,
     search:()=>open('conversation'),loadEarlier:read,
     control:async action=>{
       const response=await window.e0.control({request_id:crypto.randomUUID(),...action}) as {pending?:boolean;id?:string}|undefined
@@ -431,17 +436,24 @@ function App() {
       else toast('已更新')
     },
   }
+  drawer.visit.current=target=>{
+    if(typeof target==='string')workspaceLinks(profile.name).find(([name])=>name===target)?.[2](context)
+    else if(view.goals.some(g=>g.id===target.goal_id))go('goal',target.goal_id)
+    else go('goals')
+  }
   const previous=history.at(-1)
   const {type,item}=layer??{}
   return <Store.Provider value={context}>
-    <div className="app">
+    <div className="app" onClickCapture={e=>{
+      if(drawer.shown&&!drawer.discuss&&(e.target as Element).closest('.workspace-bar button'))drawer.hide()
+    }}>
       <WorkspaceBar meter={meter} usage={type==="usage"?item??"":undefined}/>
       <WorkspaceScene zoomed={zoomed}/>
       {view.model_warning&&<div role="status" className="model-warning">{view.model_warning}</div>}
       {route.page!=='canvas'&&<Card identity={[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
-        reverse={reverse} scroll={route.scroll} back={back}>
+        reverse={reverse} scroll={route.scroll} anchor={route.page==='personal'?route.item:undefined} back={back} close={()=>pick('canvas')}>
         {route.page==='now'&&<Now/>}
-        {route.page==='personal'&&<Personal/>}
+        {route.page==='personal'&&<Personal phoneOpen={type==='phone'}/>}
         {route.page==='members'&&<Members/>}
         {route.page==='member'&&<MemberCard/>}
         {route.page==='health'&&<Health/>}
@@ -461,10 +473,9 @@ function App() {
         {route.page==='follows'&&<Follows/>}
         {route.page==='changes'&&<Changes type="all"/>}
       </Card>}
-      <Chat switching={!!pending}/>
+      <Chat switching={!!pending&&pending.thread.goal_id!==view.goal_id}/>
       <Drawer title={drawer.title} shown={drawer.shown} hide={drawer.hide} preview={drawer.preview} report={report}/>
       {type==='establish'&&<Establish close={close}/> }
-      {(type==='newGoal'||layer?.resume==='newGoal')&&<Start close={close}/>}
       {type==='model'&&<ModelSettings start={item} close={close}/>}
       {type==='config'&&<ConfigPanel start={item} close={close}/>}
       {type==='profile'&&<ProfileSheet first={first} close={close} save={p=>{

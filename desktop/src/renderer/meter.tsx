@@ -122,7 +122,7 @@ export function MeterButton({data,open}:{data?:Meter;open?:()=>void}){
   }).join(' '):'M1 15H57'
   const today=data?.hours.filter(r=>r.at>=period(data.as_of,1))??[]
   return <button id="meter" className={'pill'+(!data?.hours.length&&!points.some(Boolean)?' empty':'')} onClick={open} disabled={!open} aria-label="用量与花费">
-    {!open?'用量':<><span className="rt" id="mrt">实时 {data?count(points.at(-1)??null):'—'}/分</span>
+    {!open?'用量':<><span className="rt" id="mrt">{data?count(points.at(-1)??null):'—'}/分</span>
     <svg id="mspark" width="58" height="20" aria-hidden="true">
       <defs><linearGradient id="meter-fill" x1="0" y1="0" x2="0" y2="1">
         <stop stopColor={color.blue} stopOpacity=".22"/><stop offset="1" stopColor={color.blue} stopOpacity="0"/>
@@ -253,7 +253,8 @@ export function Usage({data,error,close,tabs,children,dates,focus,accounts}:{
     <div className="uhd"><b>{tabs?'资源':'用量与花费'}</b>{tabs}{dates??(!!data?.hours.length&&<span className="est"
       title={basis}>估算</span>)}
       {!!data?.hours.length&&!children&&<div id="urange" className="seg">{([1,7,30] as const).map(i=>
-        <button key={i} className={range===i?'on':''} onClick={()=>{span(i);hover(undefined)}}>{i===1?'今日':i+' 天'}</button>)}</div>}</div>
+        <button key={i} className={range===i?'on':''} onClick={()=>{span(i);hover(undefined)}}>{i===1?'今日':i+' 天'}</button>)}</div>}
+      <button className="close-card" aria-label="关闭用量" onClick={close}><Icon name="x"/></button></div>
     <div className="usage-body">{children??(!data?<p role="status">{error||'正在核对用量'}</p>:!rows.length?<>{subscriptions}<div className="uidle">
       <Tile icon="gauge"/><b>{range===1?'今天还没有用量':'这段时间没有用量'}</b>
       <small>{history??'第一次对话后，这里按模型显示请求、Token、缓存命中和估算花费。'}</small></div></>:<>

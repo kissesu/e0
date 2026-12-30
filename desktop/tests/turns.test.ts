@@ -16,7 +16,7 @@ before(async () => {
     stdin: { resolveDir: dir, loader: 'tsx', contents: `
       import { createRoot } from 'react-dom/client'
       import { Chat } from './chat'
-      import { Store } from './common'
+      import { Store, decisionsForUser } from './common'
       import { ActivityFeed } from './turn-feed'
       import { Body } from './body'
       import './design.css'
@@ -25,7 +25,7 @@ before(async () => {
       const root = createRoot(document.querySelector('#frame'))
       const members = ['co','en','ve','ch'].map(role => ({role,id:role+'-1',name:'',status:'可接手'}))
       const view = {dataset:'test',goal_id:'',cursor:1,messages:[],goals:[],members,tasks:[],decisions:[],artifacts:[]}
-      const store = {view,profile:{name:'清禾'},route:{goal_id:''},talking:true,streams:new Map(),
+      const store = {view,profile:{name:'清禾'},route:{page:'canvas',goal_id:''},thread:{goal_id:''},talking:true,streams:new Map(),
         chat:route=>window.show({route}),talk:talking=>window.show({talking}),
         report:reason=>{throw reason},loadEarlier:async before=>{
           if (window.hold) await new Promise(resolve=>{window.release=resolve})
@@ -34,7 +34,7 @@ before(async () => {
         }}
       window.e0 = {openMonitor:async q=>document.body.dataset.opened=q.event_id}
       window.show = ({route,talking,older,activity,feed,body,streams,...patch})=>{
-        if (route) store.route=route
+        if (route) store.thread=route
         if (talking!==undefined) store.talking=talking
         if (older) window.older=older
         if (streams) store.streams=new Map(streams)
@@ -42,7 +42,7 @@ before(async () => {
           {entries:activity.entries.filter((e,i)=>!q.before||e.at<q.before.at||
             e.at===q.before.at&&i+1<(q.before.position??Number.MAX_SAFE_INTEGER)),before:activity.older&&{id:'cut',at:100}}
         Object.assign(view,patch)
-        root.render(<Store.Provider value={{...store,view:{...view}}}>
+        root.render(<Store.Provider value={{...store,inbox:decisionsForUser(view),view:{...view}}}>
           <Chat/>{feed&&<section id="group"><ActivityFeed query={feed}/></section>}
           {body&&<section id="preview" style={{width:300}}><Body text={body} lines={3}/></section>}
         </Store.Provider>)

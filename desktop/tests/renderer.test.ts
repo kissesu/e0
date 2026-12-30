@@ -226,7 +226,7 @@ test('空工作区与窄窗口使用真实画板尺寸，卡片、输入和跳�
   assert.ok((await page.screenshot({timeout:15000})).length>0)
   assert.equal(await page.locator('#frame').evaluate(n=>n.getBoundingClientRect().width),1440)
   assert.equal(await page.locator('#card').count(),0)
-  await button(page,'此刻').click()
+  await button(page,'实时').click()
   assert.equal(await page.locator('#card').evaluate(n=>n.getBoundingClientRect().width),480)
   assert.equal(await page.locator('#talk').evaluate(n=>n.getBoundingClientRect().width),560)
   assert.equal(await page.locator('#brand .wn').textContent(),'工作区')
@@ -254,7 +254,7 @@ test('空工作区与窄窗口使用真实画板尺寸，卡片、输入和跳�
   await page.locator('#panel').waitFor()
 })
 
-test('搜索和对话输入有内边距，失焦后保留浅底，核心群和此刻使用浅底图标',async t=>{
+test('搜索和对话输入有内边距，失焦后保留浅底，核心群和实时使用浅底图标',async t=>{
   const {page}=await start(t)
   const say=page.locator('#say')
   await say.blur()
@@ -272,7 +272,7 @@ test('搜索和对话输入有内边距，失焦后保留浅底，核心群和�
   assert.equal(active.outline,'none')
   assert.equal(active.border,'none')
   assert.equal(await page.locator('#card').count(),0)
-  await button(page,'此刻').click()
+  await button(page,'实时').click()
   const tiles=page.locator('.nd.core .vhd .tile,#card .ch .tile')
   assert.equal(await tiles.count(),2)
   assert.ok(await tiles.evaluateAll(nodes=>nodes.every(n=>{
@@ -492,6 +492,125 @@ function goalData() {
   return view
 }
 
+test('点画布或关闭目标卡不改变发送对象，输入条和顶部用同一套对话草稿',async t=>{
+  const data=goalData()
+  for(let i=1;i<=3;i++)data.goals.push({...data.goals[0],id:'g-'+i,name:'另一目标 '+i})
+  const {page,calls,log}=await start(t,data)
+  await page.setViewportSize({width:2560,height:1050})
+  const text=page.locator('#say'),destination=page.locator('#destination')
+  await text.fill('总对话草稿')
+  await page.locator('.fl[data-k="goal-a"]').click()
+  await page.locator('#card .goal-title').waitFor()
+  const read=log.filter(row=>row.method==='read').at(-1)?.args as {goal_id:string;detail_goal_id:string}
+  assert.equal(read.goal_id,'')
+  assert.equal(read.detail_goal_id,'goal-a')
+  await page.locator('#cmd').click()
+  await page.locator('#pq').fill('授权')
+  const grant=page.locator('#pl').getByTitle('目标与授权',{exact:true})
+  assert.match(await grant.innerText(),/本机验证/)
+  await grant.click()
+  await page.locator('#card .ch').getByText('本机验证',{exact:true}).waitFor()
+  await button(page,'关闭卡片').click()
+  assert.equal(await destination.innerText(),'总对话')
+  assert.equal(await text.inputValue(),'总对话草稿')
+  await text.press('Enter')
+  await page.locator('.msg.me').filter({hasText:'总对话草稿'}).waitFor()
+  await destination.click()
+  await page.locator('#thread-list [data-goal="goal-a"]').click()
+  await page.locator('#threads .on[data-goal="goal-a"]').waitFor()
+  assert.equal(await destination.innerText(),'本机验证')
+  await text.fill('目标草稿')
+  await button(page.locator('#threads'),'总对话').click()
+  await page.locator('#destination span').getByText('总对话').waitFor()
+  assert.equal(await text.inputValue(),'')
+  await page.locator('#threads .more').click()
+  await page.locator('#thread-list [data-goal="goal-a"]').click()
+  await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>('#say')?.value==='目标草稿')
+  await text.press('Enter')
+  await page.locator('.msg.me').filter({hasText:'目标草稿'}).waitFor()
+  assert.deepEqual(calls.sends.map(s=>[s.goal_id,s.text]),[['','总对话草稿'],['goal-a','目标草稿']])
+})
+
+test('待决定把提问和确认分组，签名提议与对应的对话决定只计一次',async t=>{
+  const data=goalData()
+  data.approval={key:{generation:1,public_key:'test',retry_at:0},policies:{source:{rev:1,value:{directory:''}}},
+    pending:[{id:'review',decision_id:'card-b',goal_id:'goal-a',author:'co-1',kind:'grant',reason:'扩大范围',created_at:at,digest:'test'}]}
+  const {page,event}=await start(t,data)
+  const ask=page.locator('#askchip'),nav=page.locator('.now-entry .cnt'),list=page.locator('#s-pend')
+  assert.equal(await ask.innerText(),'待决定 2')
+  assert.equal(await nav.innerText(),'2')
+  await ask.click()
+  assert.deepEqual(await list.locator('h4').allTextContents(),['要回答','要本人确认'])
+  assert.equal(await list.locator('.row').count(),2)
+  assert.equal(await list.getByText('扩大范围',{exact:true}).count(),1)
+  data.decisions[0].status='已完成'
+  data.cursor++
+  await event({kind:'receipt',data:{}} as Event)
+  await ask.filter({hasText:'待决定 1'}).waitFor()
+  assert.equal(await nav.innerText(),'1')
+  assert.equal(await list.locator('.row').count(),1)
+  await page.locator('.nd.me').click()
+  await page.locator('#card').getByText('待决定 1',{exact:true}).click()
+  await list.getByText('要本人确认').waitFor()
+  data.approval.pending=[]
+  data.decisions[1].status='已批准'
+  data.cursor++
+  await event({kind:'receipt',data:{}} as Event)
+  await ask.waitFor({state:'detached'})
+  assert.equal(await nav.count(),0)
+  await list.getByText('没有待决定的事').waitFor()
+})
+
+test('搜索覆盖工作区和团队入口，空结果不会直接发消息',async t=>{
+  const {page,calls}=await start(t,goalData())
+  await page.locator('#cmd').click()
+  const field=page.locator('#pq'),links=page.locator('#pl [data-section="前往"]')
+  for(const [term,title] of Object.entries({手机:'手机访问',iPhone:'手机访问',扫码:'手机访问',待确认:'待决定',待决定:'待决定',
+    设置:'设置',主题:'外观',深色:'外观',背景:'外观',全部成果:'交付成果',签名密钥:'签名密钥',宿主:'宿主与版本',
+    登录时启动:'登录时启动宿主',全部群:'群与连线',目标历史:'目标历史',按原任务汇总:'资源',研究区:'研究',
+    版本与换版:'版本与换版',版本记录与成果:'版本记录与成果',实时:'实时'})){
+    await field.fill(term)
+    await links.getByTitle(title,{exact:true}).waitFor()
+  }
+  for(const term of ['开始一件事','观测区','此刻']){
+    await field.fill(term)
+    await page.locator('#pl').getByText('没有找到').waitFor()
+    assert.equal(await links.count(),0)
+    assert(await button(page,'发给核心群').isVisible())
+  }
+  assert.equal(calls.sends.length,0)
+  await field.fill('设置')
+  await field.press('Enter')
+  await page.locator('#s-settings').waitFor()
+  assert.equal(await page.locator('#card .back').count(),0)
+})
+
+test('全部目标按状态和活动时间排序，摘要和名称进入同一页，返回保留查找内容和位置',async t=>{
+  const data=goalData()
+  const first=data.goals[0]
+  data.goals.unshift(...Array.from({length:13},(_,i)=>({...first,name:'记录 '+i,id:'item-'+i,updated_at:at+i,
+    status:i<10?'已终止':i===12?'人工暂停':'推进中',progress:'已完成'})))
+  const {page}=await start(t,data)
+  await button(page,'全部目标').click()
+  const rows=page.locator('.goal-option')
+  assert.deepEqual((await rows.locator('.grow b').allTextContents()).slice(0,4),['本机验证','记录 11','记录 10','记录 12'])
+  assert.match(await rows.nth(1).innerText(),/上次任务已完成/)
+  const filter=page.locator('#card input').first()
+  await filter.fill('记录')
+  const target=rows.nth(5)
+  const sub=target.locator('small').first()
+  const name=await target.locator('b').first().innerText()
+  await sub.scrollIntoViewIfNeeded()
+  const scroll=()=>page.locator('#card .in').evaluate(n=>n.scrollTop)
+  const before=await scroll()
+  await sub.click()
+  await page.locator('#card .goal-title').filter({hasText:name}).waitFor()
+  await button(page,'返回全部目标').click()
+  await filter.waitFor()
+  assert.equal(await filter.inputValue(),'记录')
+  assert.equal(await scroll(),before)
+})
+
 test('右卡高度不随内容变化，对话展开、调节高度和收起时底边始终对齐',async t=>{
   const {page}=await start(t)
   const check=async()=>{
@@ -501,7 +620,7 @@ test('右卡高度不随内容变化，对话展开、调节高度和收起时�
     })
     assert.deepEqual(bounds,[60,20,0])
   }
-  await button(page,'此刻').click()
+  await button(page,'实时').click()
   await check()
   await page.locator('.nd.me').click()
   const content=page.locator('#card .in')
@@ -535,14 +654,14 @@ test('改进 e0 标题在深色背景和个人卡聚焦时保留实底与清晰�
   await check()
 })
 
-test('打开、加宽和关闭此刻与个人卡时画布保持原位和倍率',async t=>{
+test('打开、加宽和关闭实时与个人卡时画布保持原位和倍率',async t=>{
   const {page}=await start(t)
   const camera=()=>page.locator('#world').evaluate(async el=>{
     await new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))
     return el.style.transform
   })
   const full=await camera()
-  await button(page,'此刻').click()
+  await button(page,'实时').click()
   await page.locator('#card').waitFor()
   const open=await camera()
   assert.equal(open,full)
@@ -692,16 +811,14 @@ test('交付和复核保留正文，编号进详情，命令与路径保持原�
 test('目标入口关联当前工作，授权和目标编辑指向正确版本，暂停保留原因', async t => {
   const { page, calls } = await start(t, goalData())
   await button(page, '全部目标').click()
-  await visit(page,'开始一件事')
-  await button(page, '正在做的事').click()
-  await button(page, '关联目标或任务').click()
-  await page.getByText('本机验证',{exact:true}).last().click()
-  await page.getByRole('textbox',{name:'开始一件事'}).fill('补充检查')
-  await button(page, '交给核心群').click()
-  await page.locator('.msg.me .bub').getByText('补充检查').or(page.locator('.msg.me .bub').filter({hasText:'补充检查'})).first().waitFor()
-  assert.equal(calls.sends.at(-1)?.intent, 'work')
-  assert.equal(calls.sends.at(-1)?.goal_id, 'goal-a')
-  assert.equal(calls.sends.at(-1)?.reference, 'goal-a')
+  await page.locator('#destination').click()
+  await page.locator('#thread-list button[data-goal="goal-a"]').click()
+  await page.locator('#destination span').getByText('本机验证',{exact:true}).waitFor()
+  await page.locator('#say').fill('补充检查')
+  await page.locator('#say').press('Enter')
+  await page.locator('.msg.me .bub').filter({hasText:'补充检查'}).waitFor()
+  assert.equal(calls.sends.at(-1)?.goal_id,'goal-a')
+  assert.equal(calls.sends.at(-1)?.reference,undefined)
   await page.locator('#fold').click()
   await visit(page,'本机验证')
   await page.locator('#s-und').click()
@@ -933,7 +1050,7 @@ test('切换宿主按原生模型读取档位，切回保留草稿，未披露�
   await button(dialog, 'Claude').click()
   await dialog.getByText('由官方客户端选择').waitFor()
   assert.deepEqual(log.filter(e => e.method === 'models').map(e => e.args), [
-    'codex','claude', // 此刻卡片核对两个模型账号
+    'codex','claude', // 实时卡片核对两个模型账号
     'codex','claude','codex','claude',
   ])
   assert.deepEqual(calls.model, [])
@@ -1405,7 +1522,7 @@ test('W1 从真实群数进入对应目标的观测窗口，不误进沟通', as
   data.goals[0].member_count = 12
   const { page, log } = await start(t, data)
   await button(page, '全部目标').click()
-  await button(page, '3 群 · 12 人').click()
+  await button(page, '3 个工作群 + 核心群 · 12 人').click()
   assert.ok(await page.locator('.goal-option').isVisible())
   assert.deepEqual(log.find(c => c.method === 'openMonitor')?.args, { page: 'groups', goal_id: 'goal-a' })
 })
@@ -1416,16 +1533,17 @@ test('W1 默认与保留版本来自宿主，与目标上一次实际运行的�
   state.goals[0].build = state.version.retained[0]
   const { page, log, calls } = await start(t,state)
   await button(page,'全部目标').click()
-  assert.equal(await page.locator('#versions b span').getAttribute('title'), state.version.current)
-  assert.equal(await page.locator('#versions small span[title]').getAttribute('title'), state.version.retained.join('、'))
+  assert.equal(await page.locator('#versions').count(),0)
   assert.equal(await page.locator('.goal-option .mono').first().getAttribute('title'),state.version.retained[0])
   await page.setViewportSize({ width:780, height:580 })
   assert.ok(await page.locator('#card .in').evaluate(el => el.scrollWidth <= el.clientWidth))
-  await page.locator('#versions .r').click()
+  await visit(page,'版本与换版')
   await page.locator('#s-run').waitFor()
   assert.equal(await page.locator('.facts .fact').count(),6)
-  await page.keyboard.press('Escape')
-  await page.locator('#versions .row').click()
+  assert.equal(await page.locator('.build-summary .mono').first().getAttribute('title'),state.version.current)
+  await page.locator('#card .body-details summary').first().click()
+  assert.ok((await page.locator('#card .body-details').first().innerText()).includes(state.version.retained.join('、')))
+  await button(page,'查看版本记录与成果').click()
   assert.deepEqual(log.find(c => c.method === 'openMonitor')?.args,{ page:'versions' })
   assert.deepEqual(calls.sends,[])
 })
@@ -1459,6 +1577,9 @@ test('已完成目标可查记录，归档任务和数百目标每次多显示�
   assert.equal(await tasks.locator('.row').count(),35)
   await tasks.getByPlaceholder('查找任务').fill('核查内容 100')
   assert.equal(await tasks.locator('.row').count(),1)
+  assert.equal(await page.locator('#say').isEditable(),true)
+  await page.locator('#destination').click()
+  await page.locator('#thread-list button[data-goal="'+original.id+'"]').click()
   await conversation(page)
   assert.equal(await page.locator('#say').isEditable(),false)
   assert.equal(await page.locator('#msgs .ops .op,#msgs .mact .reply').count(),0)
@@ -1547,7 +1668,7 @@ test('新目标直接建立并携带原话、名称与附件，失败重试不�
 })
 async function checkHeader(page:Page){
   const bar=page.locator('.workspace-bar')
-  await checkTone(bar.locator('#brand .wn'),'normal',30)
+  assert.equal(await bar.locator('#brand .wn').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)')
   assert.equal(await bar.locator('#brand .wn').evaluate(el=>getComputedStyle(el).boxShadow),'none')
   await checkTone(button(bar,'全部目标'),'normal',30)
   await checkTone(button(bar,'新目标'),'primary',30)
@@ -1776,8 +1897,15 @@ for(const mode of ['待决定','跨目标引用'])test('抽屉讨论通过'+mode
   await input.fill('讨论草稿')
   await page.locator('#talk input[type=file]').setInputFiles({name:'核对.png',mimeType:'image/png',buffer:Buffer.alloc(22)})
   await button(page,'移除 核对.png').waitFor()
-  if(mode==='待决定')await page.locator('#askchip').click()
-  else await page.locator('#msg-first .qt.msg-ref').click()
+  if(mode==='待决定'){
+    await page.locator('#askchip').click()
+    await page.locator('#s-pend .row').first().click()
+  }else{
+    await page.locator('#msg-first .qt.msg-ref').click()
+    await page.locator('#s-task').waitFor()
+    assert.equal(await page.locator('#destination span').innerText(),'总对话')
+    await page.locator('#threads [data-goal="goal-a"]').click()
+  }
   await page.locator('#msg-ask').waitFor({state:'attached'})
   assert.equal(await page.locator('.drawer-preview').count(),0)
   assert.equal(await page.locator('#tray .att.ref').count(),0)
@@ -1821,6 +1949,7 @@ test('抽屉讨论上传中或合并超限时原地保留，允许修正后再�
   assert(!log.some(x=>x.method==='discard'))
   await button(page,'移除 附件6.png').click()
   await page.locator('#askchip').click()
+  await page.locator('#s-pend .row').first().click()
   await page.locator('#msg-ask').waitFor()
   assert.equal(await page.locator('.drawer-preview').count(),0)
 })
@@ -1996,7 +2125,7 @@ test('等待恢复登录时状态提示避开加高后的对话和侧卡',async 
   data.login_waits=[{provider:'codex',total:1}]
   const {page}=await start(t,data)
   await page.locator('#state.show').waitFor()
-  await button(page,'此刻').click()
+  await button(page,'实时').click()
   await page.locator('#talkTile').click()
   await page.locator('#talk.open').waitFor()
   for(const [width,height] of [[1600,1000],[1280,800],[1440,900],[1920,1080],[2560,1050],[3840,1080]]){
@@ -2004,10 +2133,12 @@ test('等待恢复登录时状态提示避开加高后的对话和侧卡',async 
     await page.waitForTimeout(610)
     const boxes=await page.evaluate(()=>{
       const [panel,talk,card,fold]=['#state','#talk','#card','#fold'].map(s=>document.querySelector(s)!.getBoundingClientRect())
-      return {left:panel.left,right:panel.right,min:talk.right,max:card.left,
+      const cmd=document.getElementById('cmd')!.getBoundingClientRect()
+      return {left:panel.left,right:panel.right,min:talk.right,max:card.left,offset:(panel.left+panel.right-cmd.left-cmd.right)/2,
         hit:!!document.elementFromPoint(fold.x+fold.width/2,fold.y+fold.height/2)?.closest('#fold')}
     })
     assert(boxes.hit&&boxes.left>=boxes.min&&boxes.right<=boxes.max,JSON.stringify(boxes))
+    assert(Math.abs(boxes.offset)<1,JSON.stringify(boxes))
   }
   await page.locator('#fold').click()
   await page.locator('#talk.open').waitFor({state:'hidden'})

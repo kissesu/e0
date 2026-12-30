@@ -73,6 +73,12 @@ fn scoped_pagination_literal_search_and_media_keep_original_order() -> Result<()
         Ok(p)
     })?;
     let latest = inspect(&s, json!({"goal_id":""}))?;
+    let card = inspect(&s, json!({"goal_id":"","detail_goal_id":goal}))?;
+    assert_eq!(card["messages"], latest["messages"]);
+    assert_eq!(card["goal_id"], "");
+    assert_eq!(card["revisions"][0]["goal_id"], goal);
+    assert!(inspect(&s, json!({"detail_goal_id":"不存在"})).is_err());
+    assert!(inspect(&s, json!({"detail_goal_id":3})).is_err());
     let rows = latest["messages"].as_array().unwrap();
     assert_eq!(rows.len(), 60);
     assert_eq!(rows[0]["text"], "材料_05");
@@ -115,7 +121,7 @@ fn scoped_pagination_literal_search_and_media_keep_original_order() -> Result<()
         within["goals"][0]["created_at"]
     );
     assert_eq!(within["goals"][0]["member_count"], 7);
-    assert_eq!(within["goals"][0]["group_count"], 1);
+    assert_eq!(within["goals"][0]["group_count"], 0);
     assert_eq!(
         within["goals"][0]["grant"]["roots"],
         within["default_grant"]["roots"]

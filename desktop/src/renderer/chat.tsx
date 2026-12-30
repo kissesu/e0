@@ -4,10 +4,10 @@ import { runtimeNames } from './runtimes'
 import type { ApprovalSummary, Decision, Media, Message, Task } from '../api'
 import {
   actions, ActionButton, currentTasks, day, Empty, roles, sizeText, explain, Feedback, locate, memberName,
-  isPast, pending, sameDay, Stop, time, useSubmit, useWorkspace,
+  isPast, pending, sameDay, Stop, time, useSubmit, useConversation,
 } from './common'
 import { Chip, Icon } from './icons'
-import { vars, color, jumpColor } from './kit'
+import { vars, color, jumpColor, Pop } from './kit'
 import { goalColor } from './marks'
 import { Body, plainLine } from './body'
 import { ActivityFeed, Fold, Members, UpdateFold, foldUpdates } from './turn-feed'
@@ -47,7 +47,7 @@ interface Composer {
 }
 const drafts = new Map<string, Composer>()
 function useComposer(switching:boolean) {
-  const { view, route:current, refresh, report, talking, talk, goal, open, chat, go, desktop, discuss } = useWorkspace()
+  const { view, inbox, route:current, refresh, report, talking, talk, goal, open, chat, go, desktop, discuss } = useConversation()
   const route=discuss?.destination??current
   const key = JSON.stringify([view.dataset, view.goal_id])
   const transient=!!discuss
@@ -199,9 +199,9 @@ function useComposer(switching:boolean) {
     return ()=>{save.current=undefined}
   })
   const tray=Boolean(state.staging?.length||draft.media.length||draft.reply_to||draft.task_id||references.length)
-  const asks=view.decisions.filter(d=>d.kind!=='idea'&&pending(d.status))
-  const keys=view.approval?.pending??[]
-  const count=asks.length+keys.length
+  const {questions,changes,proposals,total}=inbox
+  const [anchor,chooseThread]=useState<HTMLElement>()
+  const destination=goal?plainLine(goal.name)||'目标':'总对话'
   const closed=ended||desktop?.status==='stopped'||desktop?.status==='stopping'
   const toggle=talking?'收起对话':'展开对话'
   const response=draft.reply_to&&view.messages.find(m=>m.id===draft.reply_to)
@@ -238,6 +238,16 @@ function useComposer(switching:boolean) {
         onClick={()=>talk(!talking)}><Icon name="chat" size={17}/></button>
       <button className="clip" id="clip" aria-label="附加文件、图片或录屏" title="附件" disabled={busy||closed}
         onClick={()=>fileInput.current?.click()}><Icon name="clip" size={17}/></button>
+      <button id="destination" aria-label={'发送到'+destination} title={destination} disabled={transient}
+        aria-haspopup="dialog" aria-expanded={!!anchor} onClick={e=>chooseThread(e.currentTarget)}>
+        <span>{destination}</span><Icon name="down" size={12}/></button>
+      {anchor&&<Pop id="thread-list" title="切换对话" anchor={anchor} close={()=>chooseThread(undefined)}>
+        {[{id:'',name:'总对话'},...view.goals].map(g=>
+          <button key={g.id} data-goal={g.id} aria-current={g.id===view.goal_id?'page':undefined}
+            onClick={()=>{chooseThread(undefined);chat({goal_id:g.id},false)}}>
+            <Icon name={g.id===view.goal_id?'check':'chat'} size={15}/><span>{plainLine(g.name)||'目标'}</span>
+            {'status' in g&&isPast(g)&&<small>{g.status}</small>}</button>)}
+      </Pop>}
       <textarea id="say" rows={1} autoComplete="off" aria-label="发给核心群" ref={input}
         placeholder={ended?'这个目标'+goal?.status+'，可以查看记录':closed?'宿主已停止，启动后可以继续':!goal&&!view.tasks.length?'告诉核心群想做的事…':'和核心群说点什么…'}
         value={draft.text} readOnly={ended||!!state.afterSend} onChange={e=>change({text:e.target.value})}
@@ -257,11 +267,11 @@ function useComposer(switching:boolean) {
             if(!busy&&!closed){talk(true);send()}
           }
         }}/>
-      {!!count&&<button id="askchip" onClick={()=>{
-        if(asks.length)chat(locate(asks[0]))
-        else if(keys.length===1)open('review',keys[0].id)
-        else go('personal')
-      }}><i/><span>待决定 {count}</span></button>}
+      {!!total&&<button id="askchip" onClick={()=>{
+        if(total>1)go('now',undefined,'pending')
+        else if(questions.length||changes.length)chat(locate(questions[0]??changes[0]))
+        else open('review',proposals[0].id)
+      }}><i/><span>待决定 {total}</span></button>}
       <button id="up" aria-label="发送" data-tip={ready?'发送（回车）':'发送'} className={'up'+(ready?' send':'')}
         disabled={switching||!ready||busy||closed} onClick={()=>{talk(true);send()}}><Icon name="send" size={23} weight={2.2}/></button>
     </div>
@@ -276,16 +286,16 @@ function useComposer(switching:boolean) {
         return appendLinks(previous,[link.id])
       })}/>}
   </>
-  return {field, keep,busy, sent, upload, depth, setDrag, drag, tray, setPicker, reply}
+  return {field, keep,busy, sent, upload, depth, setDrag, drag, tray, setPicker, reply, chooseThread}
 }
 
 function Question({ decision: d, reply }: { decision: Decision; reply: () => void }) {
-  const { refresh, report, goal } = useWorkspace()
+  const { refresh, report, goal } = useConversation()
   const [selected, setSelected] = useState('')
   const [request, setRequest] = useState(() => crypto.randomUUID())
   const { busy, run, error } = useSubmit()
   return <div className="dec">
-    <div className="q"><Chip state={pending(d.status) ? '理解存疑' : d.status}/><Body text={d.title} lines={12}/></div>
+    <div className="q"><Chip state={pending(d.status) ? '待决定' : d.status}/><Body text={d.title} lines={12}/></div>
     {pending(d.status)&&!isPast(goal) ? <div className="ops">
       {d.options?.map((option,i) => <button key={option} className={'op'+(selected===option?' on':!i&&!selected?' pri':'')}
         aria-pressed={selected === option} disabled={busy} onClick={() => {
@@ -311,7 +321,7 @@ function Question({ decision: d, reply }: { decision: Decision; reply: () => voi
 }
 
 function Proposal({ decision: d }: { decision: Decision }) {
-  const { control, go, view } = useWorkspace()
+  const { control, go, view } = useConversation()
   const goal = view.goals.find(p => p.id === d.goal_id)
   const [edit, setEdit] = useState(false)
   const { busy, run, error } = useSubmit()
@@ -342,7 +352,7 @@ function Proposal({ decision: d }: { decision: Decision }) {
   const decide = (action: 'approve' | 'reject') => run(() => control({ action, id: d.id, rev: d.rev }))
   const waiting=pending(d.status)
   return <div className={'dec'+(waiting?'':d.status==='已批准'?' done':' void')}>
-    <div className="q"><Body text={d.title} lines={12}/><details className="body-details"><summary>详情</summary>{d.id}</details>{!waiting&&<Chip state={d.status}/>}</div>
+    <div className="q">{waiting&&<Chip state="待决定"/>}<Body text={d.title} lines={12}/><details className="body-details"><summary>详情</summary>{d.id}</details>{!waiting&&<Chip state={d.status}/>}</div>
     <div className="dif">
       {changes.map((row,i)=><div key={i}><span>{row.label}</span>
         <div>{row.before||'无'} → {row.after}{modified&&<b> · 批准后 {row.approved??row.after}</b>}</div></div>)}
@@ -363,7 +373,7 @@ function Proposal({ decision: d }: { decision: Decision }) {
 }
 
 function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string;resolved_at?:number}}){
-  const {profile,view,open,refresh,chat}=useWorkspace()
+  const {profile,view,open,refresh,chat}=useConversation()
   const {error,run,busy}=useSubmit()
   const human=p.author==='human'
   const name=human?profile.name:memberName(view.members,p.author)
@@ -372,7 +382,7 @@ function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string;resolved_at?
     <div className="mh"><span className="ri"><Icon name="finger"/></span><b>{name}</b> · {time(p.created_at)}
       <span className="mact"><button onClick={()=>chat({goal_id:p.goal_id||'',references:[p.id]})}>引用</button></span></div>
     <div className={'dec '+(!p.state?'prop':p.state==='applied'?'done':'void')}>
-      <div className="kind" title={p.id}><Icon name="finger" size={13}/>{p.state==='applied'?confirmed(p)+(p.kind==='kernel'?' · '+result:''):p.state?result:'等待确认'}</div>
+      <div className="kind" title={p.id}><Icon name="finger" size={13}/>{p.state==='applied'?confirmed(p)+(p.kind==='kernel'?' · '+result:''):p.state?result:'待决定'}</div>
       <div className="q"><Body text={p.reason} lines={12}/></div>
       {!p.state&&<>
         <div className="dif"><div><span>改动对象</span><div>{kinds[p.kind]||p.kind}</div></div>
@@ -389,7 +399,7 @@ function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string;resolved_at?
 
 function Entry({message:m,reply,task,decision,process,showReceipt,collapse}:{message:Message;reply:(correction?:boolean)=>void
   task?:Task;decision?:Decision;process?:ReactNode;showReceipt?:boolean;collapse?:()=>void}) {
-  const {view,chat,go,profile,route,report,open,goal}=useWorkspace()
+  const {view,chat,go,profile,route,report,open,goal}=useConversation()
   const human=m.author==='human',core=m.author==='core'
   const source=m.reply_to ? view.messages.find(row=>row.id===m.reply_to) : undefined
   const refs=referencesOf(m)
@@ -479,7 +489,7 @@ function TurnState({ turn, short = false }: { turn: Turn; short?: boolean }) {
 }
 
 export function Chat({switching=false}:{switching?:boolean}) {
-  const { view, goal, talking, talk, discuss } = useWorkspace()
+  const { view, goal, talking, talk, discuss } = useConversation()
   const composer = useComposer(switching)
   const { field, busy, upload, depth, setDrag, drag, tray } = composer
   return <section id="talk" aria-label="与核心群的对话" aria-busy={busy||switching} className={'surface'+(talking?' open':'')+(tray?' tray':'')+(drag?' drag':'')}
@@ -505,8 +515,8 @@ export function Chat({switching=false}:{switching?:boolean}) {
 
 // 切换时只重置本次对话的折叠与滚动状态，保留外框、调整手柄和输入区。
 function Conversation({composer,switching}:{composer:ReturnType<typeof useComposer>;switching:boolean}) {
-  const { view, go, streams, search, goal, talking, talk, chat, discuss } = useWorkspace()
-  const { keep, busy, sent, setPicker, reply } = composer
+  const { view, go, streams, search, goal, talking, talk, chat, discuss } = useConversation()
+  const { keep, busy, sent, setPicker, reply, chooseThread } = composer
   const { turns, lead, recent, tasks, sources, decisions } = useMemo(() => foldTurns(view), [view])
   const list = useTurnList(turns, recent, sent)
   const live = new Map(currentTasks(view).filter(t => streams.has(t.id)).map(t => [t.id, t]))
@@ -581,7 +591,7 @@ function Conversation({composer,switching}:{composer:ReturnType<typeof useCompos
           onClick={()=>details?go('goal',t.id,undefined,'runs'):chat({goal_id:t.id})}>
           {t.name}{details&&<Icon name="right" size={12}/>}</button>
       })}
-        {pages.length>threads.length&&<button className="thr more" onClick={()=>go('goals')}>全部</button>}
+        {pages.length>threads.length&&<button className="thr more" aria-haspopup="dialog" onClick={e=>chooseThread(e.currentTarget)}>全部</button>}
       </div>}
       {!!recent.size && <div className="turn-actions">
         <button onClick={() => list.all(true)}>全部展开</button>
@@ -589,7 +599,7 @@ function Conversation({composer,switching}:{composer:ReturnType<typeof useCompos
       </div>}
       <button className="fold" data-tip="引用对象" disabled={switching||isPast(goal)} aria-label="引用对象" onClick={()=>setPicker(true)}><Icon name="link"/></button>
       <button className="fold" title="搜索对话" aria-label="搜索对话" onClick={search}><Icon name="search"/></button>
-      <button className="fold" id="fold" aria-label="收起对话" disabled={!!discuss&&busy} onClick={()=>talk(false)}><Icon name="down"/></button>
+      <button className="fold" id="fold" aria-label="收起对话" disabled={!!discuss&&busy} onClick={()=>talk(false)}><Icon name="x"/></button>
     </div>
     <div id="msgs" ref={list.list} aria-label="对话记录" inert={!talking||switching} aria-hidden={!talking}
       onScroll={list.onScroll}>

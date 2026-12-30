@@ -4,9 +4,37 @@ body.work{
  --info-width:max(360px / var(--page-scale,1),100vw / 3);
  --talk-width:clamp(480px / var(--page-scale,1),30vw,720px / var(--page-scale,1))
 }
-body.work #card{width:var(--info-width)}
+body.work :is(#card,#usage){width:var(--info-width)}
+.close-card{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:9px;margin-left:auto}
+#card>.close-card{position:absolute;right:14px;top:14px;z-index:2}
+#card:has(>.close-card) .in>:first-child:is(.back,.ch),#card:has(>.close-card) .in>:first-child>.ch:first-child{margin-right:34px}
+#card:has(>.close-card) .in>.back{max-width:calc(100% - 34px)}
+#s-pend h4{margin:10px 0 6px;color:var(--mute);font-size:12px}
+#destination{display:flex;align-items:center;min-width:0;flex:0 0 auto;max-width:26%;gap:4px;border-radius:10px;height:34px;padding:0 8px;font-size:13px}
+#destination span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#destination svg{flex:none}
+@media(max-width:920px){
+ #talk .bar2{gap:4px;padding:0 6px}
+ #talk #destination{max-width:23%;gap:2px;padding:0 4px}
+ #talk #askchip{padding:0 4px;gap:3px}
+ #talk #askchip i{display:none}
+}
+#thread-list{padding:7px;width:min(330px,85vw);max-height:min(50vh,440px);overflow:auto;display:grid;gap:4px}
+#thread-list button{padding:9px;border-radius:10px;text-align:left;display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}
+#thread-list :is(svg,small){flex:none}
+#thread-list small{margin-left:auto;color:var(--mute)}
+#thread-list button[aria-current=page]{--btn-fg:var(--acc);font-weight:650}
 body.work #talk.open{width:var(--talk-width)}
-@media(min-width:981px){body.work #state{left:calc((100% - var(--info-width) - 18px) / 2)}}
+/* 以搜索框为中心等距留出两侧空间。面板开合不改变提示高度和画布范围。 */
+body.work #state.show{
+  left:50%;width:max-content;max-width:calc(100% - 2 * max(var(--talk-width),var(--info-width)) - 84px);
+  min-height:40px;height:auto;white-space:normal;flex-wrap:wrap;justify-content:center;gap:5px 10px;padding:6px 10px
+}
+@media(max-width:1199px){
+  body.work #state.show{max-width:calc(100% - 32px);top:58px}
+  body.work .app:has(#state.show) :is(#card,#usage){top:142px}
+  body.work .app:has(#state.show) #talk.open{max-height:calc(100vh - 162px)}
+}
 .logo{flex:none;vertical-align:middle}
 .tile:has(>.logo){background:none;box-shadow:none}
 .tile>.logo{width:100%;height:100%}
@@ -80,7 +108,7 @@ dialog.layer::backdrop{background:#0f1e3a14}
 }
 @media(max-width:980px){
  #brand>b,#brand .wn,#cmd span,#cmd kbd,#meter small,#tr .ext{display:none}
- #card{right:20px}
+ #card,#usage{right:20px}
  #talk{width:calc(100% - var(--info-width) - 48px);left:16px}
  body.work:has(#card) #talk.open{max-width:calc(100% - var(--info-width) - 48px)}
  #cmd,body.mon #cmd{width:38px;padding:0;justify-content:center;left:36%}
@@ -202,6 +230,8 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 .file-preview .vid{width:100%;height:100%;border-radius:14px}
 .file-preview .vid svg{width:28px;height:28px}
 
+.goal-option{cursor:pointer}
+.goal-option:hover{background:#2b64fa0d}
 .goal-option .grow>button{max-width:100%;padding:3px 7px;border-radius:7px;font-size:13.5px;line-height:1.45;text-align:left}
 .goal-title{overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .row .grow>b,.goal-option .grow>button>b,.row .grow>small,.rr .nm b,.rr .nm small,.dir .p,#palette .pi span:not(.tile),#palette .pi small{
@@ -225,19 +255,19 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 }
 .workspace-bar :is(#brand,#cmd,#tr){position:static;pointer-events:auto;white-space:nowrap}
 /* 标题和画布共用同一张背景，只有文字所在的控件铺底。 */
-:root:not([data-picture=lake]) .workspace-bar #brand .wn,
 :root:not([data-picture=lake]) .workspace-bar #crumb button{--btn-bg:#edf2f9eb;--btn-hover:#f6f9ff;background:var(--btn-bg)}
 :root:not([data-picture=lake]) .workspace-bar #crumb :is(.establish-link,.on){--btn-bg:#dfebff;--btn-fg:#154fc9}
 /* 系统窗口按钮不随页面缩放。绿灯右缘在第 82 点，标志从第 106 点开始，间隔 24 点。 */
 .workspace-bar #brand{min-width:0;max-width:max-content;margin-left:calc(106px / var(--page-scale,1) - var(--bar-inset));gap:8px}
 .workspace-bar #brand>b{margin-right:4px}
-.workspace-bar #brand .wn{display:flex;align-items:center;margin:0;flex:none;height:30px;padding-inline:10px;border-radius:10px;font-size:13px}
+.workspace-bar #brand .wn{display:flex;align-items:center;margin:0;flex:none;height:30px;padding:0 4px;font-size:13px}
 .workspace-bar #crumb{min-width:0;margin:0;border:none;gap:8px;padding:0;height:auto}
 .workspace-bar #crumb button{
   justify-content:center;gap:4px;flex:none;height:30px;padding:0 10px;border-radius:10px;font-weight:600
 }
 .workspace-bar #crumb .cur{color:inherit;font-weight:inherit}
 .workspace-bar #crumb>.cur{max-width:220px;color:var(--ink);font-weight:600}
+.workspace-bar .now-entry .cnt{font-size:12px;font-weight:650}
 .workspace-bar #crumb .cnt{font-size:12px;margin:0;color:var(--bar-muted)}
 .workspace-bar #crumb .establish-link{padding:0 11px 0 9px}
 .workspace-bar .pill{font-size:14px;gap:8px}

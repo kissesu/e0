@@ -117,7 +117,7 @@ async function automatic({p,app,rich,report,shot}:Context,service:Service){
     else assert.equal(Math.round((meter.lifetime??0)*100)/100,gap)
   }
   await m.keyboard.press('Escape')
-  await button(p,'收起观测区').click()
+  await button(p,'收起团队').click()
   await p.locator('#drawer').waitFor({state:'hidden'})
   return source
 }

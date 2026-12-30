@@ -55,7 +55,7 @@ fn goals(db: &Connection) -> Result<Vec<Value>> {
                  WHERE goal_id=p.id AND public=0 AND progress<>'' AND updated_at>=p.updated_at
                  ORDER BY updated_at DESC,rowid DESC LIMIT 1),substr(p.progress,1,180)) AS progress,
                (SELECT count(*) FROM groups g
-                 WHERE (g.id='core' OR g.goal_id=p.id) AND g.status<>'released') AS group_count,
+                 WHERE g.kind='work' AND g.goal_id=p.id AND g.status<>'released') AS group_count,
                (SELECT count(*) FROM members a JOIN groups g ON g.id=a.group_id
                  WHERE (g.id='core' OR g.goal_id=p.id) AND g.status<>'released'
                    AND a.status<>'disabled') AS member_count,
@@ -818,13 +818,15 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
         );
     }
     let goal = field(input, "goal_id");
-    if !goal.is_empty() {
+    // 卡片可以查看另一个目标的修订和分工，消息仍按当前对话分页。
+    let detail = match input.get("detail_goal_id") {
+        Some(v) => v.as_str().context("详情目标编号应为字符串")?,
+        None => goal,
+    };
+    let goals = goals(db)?;
+    for id in [goal, detail] {
         ensure!(
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM goals WHERE id=?)",
-                [goal],
-                |r| r.get::<_, bool>(0)
-            )?,
+            id.is_empty() || goals.iter().any(|g| g["id"] == id),
             "找不到目标"
         );
     }
@@ -842,7 +844,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
                 m.goal_id AS conversation_id,nullif(r.member_id,'') AS member_id,r.withdrawn
          FROM revisions r LEFT JOIN messages m ON m.id=r.message_id AND m.group_id='core'
          WHERE r.goal_id=? ORDER BY r.seq DESC",
-        [goal],
+        [detail],
     )?;
     for r in &mut revisions {
         r["withdrawn"] = json!(r["withdrawn"] == 1);
@@ -893,7 +895,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
       "model_choices":model_choices,
-      "messages":messages,"has_more":more,"message_count":message_count,"goals":goals(db)?,"goal_state":crate::goals::state(db,goal)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration::read(db,goal)?,"members":members(db)?,
+      "messages":messages,"has_more":more,"message_count":message_count,"goals":goals,"goal_state":crate::goals::state(db,detail)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration::read(db,goal,detail)?,"members":members(db)?,
       "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db,None)?,"decisions":decisions(db,None)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs["rows"],"handoff_count":handoffs["total"],"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });

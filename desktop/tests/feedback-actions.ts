@@ -80,7 +80,7 @@ export async function workspace(c:Context){
   assert.equal(await p.locator('.nd.past').count(),0)
   if(rich){
     assert.equal(await plan.locator('.nd').count(),2)
-    assert.match(await plan.locator('.fl').innerText(),/2 个群/)
+    assert.match(await plan.locator('.fl').innerText(),/2 个工作群 \+ 核心群/)
     assert.equal(await plan.locator('.release-entry').count(),1)
     await plan.locator('.release-entry').filter({hasText:'已释放 10 个群'}).click()
     const rows=side.locator('.group-record')
@@ -276,7 +276,7 @@ export async function drawer(c:Context){
   const boundary=await monitor.evaluate(()=>({workspace:'e0' in window,node:'require' in window,
     write:['send','confirm','stage','control','saveConfig'].filter(k=>k in window.monitor),
     tabs:[...document.querySelectorAll('[role=tab]')].map(n=>n.textContent)}))
-  assert.deepEqual(boundary,{workspace:false,node:false,write:[],tabs:['群与成员','消息板','能力','版本']})
+  assert.deepEqual(boundary,{workspace:false,node:false,write:[],tabs:['群与成员','消息板','能力','版本记录与成果']})
   const count=()=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length)
   assert.equal(await count(),1)
   report.boundary=boundary
@@ -346,7 +346,7 @@ export async function drawer(c:Context){
     await monitor.getByRole('tab',{name:'群与成员'}).click()
   }
   const tab=(name:string)=>monitor.getByRole('tab',{name,exact:true,selected:true})
-  for(const [name,file] of [['消息板','board'],['能力','abilities'],['版本','versions']]){
+  for(const [name,file] of [['消息板','board'],['能力','abilities'],['版本记录与成果','versions']]){
     await monitor.getByRole('tab',{name,exact:true}).click()
     await tab(name).waitFor()
     await shot(file,monitor)
@@ -357,7 +357,7 @@ export async function drawer(c:Context){
   await monitor.keyboard.press('Escape')
   await closed()
   await start()
-  await tab('版本').waitFor()
+  await tab('版本记录与成果').waitFor()
   await shape(.5*h)
   await drag(p,handle,.13*h)
   await shape(.4*h)
@@ -372,7 +372,7 @@ export async function drawer(c:Context){
   report.heights=sizes
   await handle.click()
   await closed()
-  for(const [query,expected] of [['消息板','消息板'],['能力','能力'],['版本与换版','版本'],['团队','群与成员']]){
+  for(const [query,expected] of [['消息板','消息板'],['能力','能力'],['版本记录与成果','版本记录与成果'],['团队','群与成员']]){
     await p.locator('#cmd').click()
     await p.locator('#pq').fill(query)
     await p.locator('#pl [data-section="前往"] .pi').getByText(query,{exact:true}).first().click()
@@ -411,9 +411,11 @@ export async function drawer(c:Context){
   await p.locator('#drawer[aria-label=研究][data-open=true]').waitFor()
   await shot('research',research)
   assert.equal(await count(),1)
-  button(research,'观测区').click()
+  await button(research,'返回工作区').click()
+  await closed()
+  await button(p,'打开团队').click()
   await p.locator('#drawer[data-open=true]').waitFor()
-  await tab('能力').waitFor()
+  await tab('群与成员').waitFor()
   await shot('return',monitor)
   assert.equal(await count(),1)
   await p.evaluate(()=>window.e0.openResearch())

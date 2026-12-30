@@ -27,7 +27,6 @@ export interface Location extends Omit<MonitorNavigate, 'page'> {
   far?:boolean
   diagram?:boolean
   directory?:'history'|'released'|'goal'
-  panel?:boolean
   page: 'human'|'member'|'goal'|'edge'|'output'|'notices'|'network' | 'weekly' | 'groups' | 'board' | 'tasks' | 'task' | 'log' | 'abilities' | 'versions'
   source?: string
   target?: string
@@ -44,6 +43,19 @@ export function historyOf(n:Network):Location{
 }
 export interface Period { from?:number;to?:number;label:string }
 export type Popup = 'search'|'range'|'resources'|'usage'|'weekly'|'dates'|'check'
+export const teamLinks:[title:string,icon:IconName,target:(n:Network)=>Location|Popup,keywords?:string][]=[
+  ['搜索团队','search',()=>'search','查找群或成员'],
+  ['目标历史','layers',historyOf,'已释放 结束 终止'],
+  ['群与连线','users',()=>({page:'groups'}),'全部群 组织 交接 角色'],
+  ['关系图','net',()=>({page:'network',diagram:true})],
+  ['所有任务','list',()=>({page:'tasks'}),'来龙去脉 全部任务'],
+  ['成果与证据链','doc',()=>({page:'output'})],
+  ['资源','chart',()=>'resources','按原任务汇总 用量 花费 等待 耗时 未上报'],
+  ['订阅用量','gauge',()=>'weekly','Token 每日 每周 每月 历史 额度 按订阅'],
+  ['变更与监控标注','log',()=>({page:'log'}),'日志 原文 纠错 核对 事件'],
+  ['时间范围','clock',()=>'range','自定范围'],
+  ['同步记录','refresh',()=>'check','已同步 断开'],
+]
 export interface Observation {
   previous?:Location
   reverse?:boolean

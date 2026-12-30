@@ -18,9 +18,12 @@ export function goalStatus(g:Goal,view:View) {
   if(g.status==='人工暂停')return '已暂停'
   if(g.status==='已终止'||g.status==='已完成')return g.status
   if(g.id==='e0-self'&&!view.approval?.policies.source.value.directory)return '未指定目录'
-  if(view.decisions.some(d=>d.goal_id===g.id&&pending(d.status)))return '待决定'
+  if(view.decisions.some(d=>d.goal_id===g.id&&d.kind!=='idea'&&pending(d.status))||
+    view.approval?.pending.some(p=>p.goal_id===g.id))return '待决定'
   return g.status
 }
+export const taskProgress=(progress:string)=>/^(已完成|已取消|确认失败|已暂停|已接手|待接手|已收件|复核中|排队中|执行中|等待资源|待决定|核对成果|推进中|进行中|结果未知)$/.test(progress)?'上次任务'+progress:progress
+export const groupCount=(g:Pick<Goal,'group_count'>)=>g.group_count+' 个工作群 + 核心群'
 export function groupStatus(g:WorkGroup) {
   if(g.status==='released')return '已释放'
   if(g.status==='paused')return '已暂停'
@@ -59,7 +62,7 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
   const deliveries=useDeliveries()
   const groups=view.collaboration?.groups??[]
   const services=groups.filter(g=>g.kind==='service'&&g.status!=='released')
-  const visible=view.goals.filter(g=>g.id===zoomed||g.id===route.goal_id||!['已终止','已完成'].includes(g.status)||
+  const visible=view.goals.filter(g=>g.id===zoomed||!['已终止','已完成'].includes(g.status)||
     groups.some(m=>m.goal_id===g.id&&m.status!=='released'))
   function live(id:string){
     const card=view.collaboration?.cards?.find(c=>c.id===id)
@@ -96,7 +99,7 @@ export function WorkspaceScene({zoomed}:{zoomed?:string}) {
       pick:()=>pick('goal',g.id),zoom:focus,released:rows.length-active.length,showGroups:()=>go('goalGroups',g.id),
       source:preset&&active.length?grant:undefined,
       content:<><Tile icon={preset?'e0':'frame'} size="sm" c={c}/><span className="frame-name" title={name}>{name}</span>
-        <small>{preset?'预设 · ':''}{goalStatus(g,view)} · {active.length} 个群</small>
+        <small>{preset?'预设 · ':''}{goalStatus(g,view)} · {groupCount(g)}</small>
         {preset&&<span className="frame-sub">用日常使用中发现的问题修复 e0</span>}</>})
   }
   function connect(a:string,b:string,goal:string,name:string,c:string,fallback:()=>void,horizontal?:boolean){

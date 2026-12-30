@@ -33,7 +33,7 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   await button(p,'打开团队').click()
   await p.locator('#drawer[data-open=true]').waitFor()
   const monitor=await observerPage(app)
-  await button(p,'收起观测区').click()
+  await button(p,'收起团队').click()
   await p.locator('#drawer').waitFor({state:'hidden'})
   const targets=[p,study,monitor]
   const changes:string[][]=[]
@@ -84,7 +84,7 @@ export async function look({p,app,report,shot}:Context,root:string,relaunch:()=>
   samples.drawer=await surface(p,'#drawer')
   samples.observer=await surface(monitor,'#card')
   await shot('look-drawer',monitor)
-  await button(p,'收起观测区').click()
+  await button(p,'收起团队').click()
   await p.locator('#drawer').waitFor({state:'hidden'})
   await p.evaluate(()=>window.e0.openResearch({}))
   await p.locator('#drawer[aria-label=研究][data-open=true]').waitFor()

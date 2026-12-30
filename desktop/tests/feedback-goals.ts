@@ -93,9 +93,7 @@ export async function goals({p,w,h,report,shot}:Context){
   report.created=created
   await p.locator('#cmd').click()
   await p.locator('#pq').fill('开始一件事')
-  await p.locator('#pl [data-section="前往"] .pi').filter({hasText:'开始一件事'}).first().click()
-  const old=p.getByRole('dialog',{name:'开始一件事'})
-  await button(old,'交给核心群').waitFor()
-  await shot('start-unchanged')
-  await button(old,'取消').click()
+  await p.getByText('没有找到',{exact:true}).waitFor()
+  await shot('start-removed')
+  await p.keyboard.press('Escape')
 }

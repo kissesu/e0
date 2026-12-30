@@ -127,7 +127,7 @@ test('三版结果逐项对应锁定条件，显示共同完成、缺报和未�
   const { page, calls } = await start(t)
   const matrix = page.locator('.mx')
   assert.deepEqual(await matrix.locator('thead .ab').allTextContents(), ['A','B','C'])
-  assert.match(await page.locator('#tr').innerText(),/观测区[\s\S]*工作区/)
+  await button(page,'返回工作区').waitFor()
   assert.equal(await page.locator('#brand .wn').innerText(),'研究区')
   assert.match(await matrix.locator('tr').filter({ hasText:'计算' }).innerText(), /未知.*2,950/s)
   assert.match(await matrix.locator('tr').filter({ hasText:'共同完成' }).innerText(), /未解决.*独立完成.*共同完成/s)
@@ -396,7 +396,7 @@ test('切回已缓存的研究时忽略迟到的查询，页面切换和重新�
   assert.equal(await page.locator('.prj').getAttribute('title'),'研究一')
 })
 
-test('观测区只按能力修订和完整构建号链接同一研究中的实验', async t => {
+test('团队只按能力修订和完整构建号链接同一研究中的实验', async t => {
   const page = await isolated(t)
   const links: ResearchLink[] = [
     { study_id:'研究一', experiment_id:'实验-对照', page:'compare', title:'对照实验结论',
@@ -435,7 +435,8 @@ test('观测区只按能力修订和完整构建号链接同一研究中的实�
   const linksInCard=page.locator('#card button.row[title^="实验-"]')
   assert.equal(await linksInCard.count(),1)
   await page.keyboard.press('Control+k')
-  await button(page,'版本与成果').click()
+  await page.locator('#pq').fill('版本记录与成果')
+  await page.locator('#pl .pi').getByText('版本记录与成果',{exact:true}).click()
   await page.locator('#card button[title="实验-跨轮"]').click()
   assert.deepEqual(opened[1],{ page:'rounds',study_id:'研究一',experiment_id:'实验-跨轮' })
   assert.equal(await linksInCard.count(),2)

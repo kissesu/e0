@@ -5,9 +5,9 @@ import { memberSuffix,stamp } from './common'
 import { memberColor, color,Filter,Head,List,Row,Section,Tile,vars } from './kit'
 import { Face } from './profile'
 import { clientName } from './marks'
-import { effortLabel } from './canvas'
+import { effortLabel, groupCount } from './canvas'
 import { goalName,historyOf,isPast,isReleased,short,useObserver,useQuery,type Location } from './observation'
-import { board,boardId,BoardRow,columns,edgeId,goalHue,iconOf,LinkRow,look,roleOf,stateOf,TaskRow } from './net-parts'
+import { board,boardCount,boardId,BoardRow,columns,edgeId,goalHue,iconOf,LinkRow,look,roleOf,stateOf,TaskRow } from './net-parts'
 import { LiveLine,memberTone,NodeHeader,Scene,type Frame,type Link,type NodeCard } from './scene'
 import { Far } from './far'
 import { Integrity } from './timeline'
@@ -67,7 +67,7 @@ function BoardNode({goal:g}:{goal:NetGoal}){
   const {network}=useObserver()
   const s=board(network,g.id)
   return <>
-    <NodeHeader icon="board" c="#e39a2d" title="消息板" sub="本目标的群可读写" badge={<span className="st">{s.posts?s.posts+' 帖':'空'}</span>}/>
+    <NodeHeader icon="board" c="#e39a2d" title="消息板" sub={boardCount(s)} badge={<span className="st">待接手 {s.pending}</span>}/>
     {!!s.posts&&<div className="bk4">{columns.map(([k,t,c])=><span key={k} style={vars({'--c':c})}><b>{s[k]}</b>{t}</span>)}</div>}
   </>
 }
@@ -130,7 +130,7 @@ function Directory(){
     <div className="directory-scroll">
       {history?<List always incremental size={30} rows={all.goals} placeholder="查找目标" text={g=>g.name+' '+g.id}
         filter={g=>g.status} render={g=><Row key={g.id} targetColor={goalHue(g)} icon={g.id==='e0-self'?'e0':'frame'} c={goalHue(g)} label={g.name}
-          selected={g.id===l.goal_id} sub={g.status+' · '+g.group_count+' 个群 · 已释放 '+(g.released_count??0)}
+          selected={g.id===l.goal_id} sub={g.status+' · '+groupCount(g)+' · 已释放 '+(g.released_count??0)}
           onClick={()=>go({page:'goal',goal_id:g.id,label:g.name,directory:'history'})}/>}/>:
         <List always incremental size={30} rows={groups} placeholder="查找群" text={g=>g.name+' '+g.id+' '+g.roles?.join(' ')}
           filter={released?undefined:stateOf} render={g=><Row key={g.id} targetColor={look(g)[1]} icon={look(g)[0]} c={look(g)[1]} label={g.name}
@@ -190,7 +190,7 @@ export function NetworkPage(){
     const preset=g.id==='e0-self',name=preset?'改进 e0':g.name
     const full=cols===2&&chosen.length%cols===0
     cards.push({id:boardId(g.id),cls:'board'+(full?' wide':''),name:name+'消息板',c:'#e39a2d',
-      pick:()=>go({page:'board',goal_id:g.id}),zoom:()=>go({page:'board',goal_id:g.id,panel:true}),content:<BoardNode goal={g}/>})
+      pick:()=>go({page:'board',goal_id:g.id}),zoom:()=>go({page:'board',goal_id:g.id}),content:<BoardNode goal={g}/>})
     if(overflow.length){
       const key=overflow.some(t=>!isReleased(t))?'其他群':'已释放的群'
       const first=overflow[0],released=key==='已释放的群'
@@ -280,7 +280,7 @@ export function Overview(){
       <div className="kv"><span>读取</span><span>观测不会打扰团队工作</span>
         <span>窗口开销</span><span>CPU {client?.cpu!=null?client.cpu.toFixed(1)+'%':'未上报'} · 内存 {client?.memory!=null?Math.round(client.memory/1024)+' MB':'未上报'}</span>
         <span>标注</span><span>{head.note_cursor??0} 条 · 只保存在监控侧</span></div>
-      <Row icon="bell" label="通知" sub="到期提醒、确认失败、等待决定" onClick={()=>go({page:'notices'})}/>
+      <Row icon="bell" label="通知" sub="到期提醒、确认失败、待决定" onClick={()=>go({page:'notices'})}/>
     </Section>
   </>
 }

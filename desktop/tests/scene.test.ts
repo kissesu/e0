@@ -174,7 +174,7 @@ test('头部侧卡再高，人类卡到核心群的实际间距仍是 48 像素'
   assert.equal(distances[3],80)
 })
 
-test('右卡只让直接点中的受遮挡群横移到边缘，保留画布倍率和纵坐标',async t=>{
+test('直接点到被右卡遮住的群也不改变画布位置与倍率',async t=>{
   const page=await open(t)
   await display(page,{only:true,count:0})
   const card=page.locator('#card'),group=page.locator('.nd.service')
@@ -191,13 +191,12 @@ test('右卡只让直接点中的受遮挡群横移到边缘，保留画布倍�
   await card.evaluate(el=>el.style.display='')
   await display(page,{selected:'problems'})
   const after=await rect()
-  assert.ok(Math.abs(after.x+after.width-edge)<.02)
-  for(const key of ['y','width','height'] as const)assert.ok(Math.abs(after[key]-before[key])<.001)
+  assert.deepEqual(after,before)
   await display(page,{selected:null})
   assert.deepEqual(await rect(),after)
 })
 
-test('观测区保留消息板和释放汇总卡，文字起点一致，副标题完整',async t=>{
+test('团队保留消息板和释放汇总卡，文字起点一致，副标题完整',async t=>{
   const page=await open(t)
   await display(page,{monitor:true})
   const contents=await page.locator('.nd[data-k="board:plan"],.nd[data-k="more:plan"]').evaluateAll(els=>els.map(el=>{
@@ -209,7 +208,8 @@ test('观测区保留消息板和释放汇总卡，文字起点一致，副标�
       icon:tile.offsetWidth,h:el.clientHeight}
   }))
   assert.equal(contents.length,2)
-  assert.match(contents[0].text!,/消息板空本目标的群可读写/)
+  assert.match(contents[0].text!,/^消息板待接手 0/)
+  assert.equal(await page.locator('.nd[data-k="board:plan"] small').innerText(),'0 个主帖 · 0 条回复与更正')
   assert.match(contents[1].text!,/^已释放的群 · 10 个查看交付与释放记录$/)
   for(const item of contents)assert.ok(item.aligned&&item.full&&item.x===68&&item.icon===40&&item.h>=72,JSON.stringify(item))
 })
@@ -408,7 +408,7 @@ test('远景异步补齐旧消息时不误播，超过上次游标的新消息�
   assert.notEqual(await arrived(),'')
 })
 
-test('观测区在矮抽屉中完整适配，放大目标后仍能点中工作群',async t=>{
+test('团队在矮抽屉中完整适配，放大目标后仍能点中工作群',async t=>{
   const page=await open(t)
   for(const height of [604,300]){
     await page.setViewportSize({width:1280,height})

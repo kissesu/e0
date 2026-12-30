@@ -2,7 +2,7 @@ import { useCallback,useEffect,useState } from 'react'
 import type { MonitorHead, MonitorNavigate, MonitorResult } from '../monitor-api'
 import { explain } from './common'
 import { Icon,Logo } from './icons'
-import { mergeNetwork,Observer,type Location,type Period,type Popup } from './observation'
+import { mergeNetwork,teamLinks,Observer,type Location,type Period,type Popup } from './observation'
 import {remember} from './palette'
 import { relative,Surface } from './monitor-shell'
 
@@ -63,19 +63,26 @@ export function Monitor() {
     let live = true
     let retry: number | undefined
     let unsubscribe: (() => void) | undefined
-    // 从工作区直接打开的页面也能返回群与成员。
-    const enter=(next:Location)=>{pick(next);if(next.page!=='network')history([{page:'network'}])}
+    let pending:MonitorNavigate|undefined
+    let snapshot:MonitorResult<'network'>|undefined
     const navigate = (to: MonitorNavigate) => {
-      if(to.page)enter({...to,page:to.page,panel:to.page==='board'&&!!to.goal_id})
-      else if(to.task_id)enter({...to,page:'task'})
-      else if(to.event_id)enter({...to,page:'log'})
-      else if(to.group_id)enter({...to,page:'groups'})
-      else if(to.goal_id)enter({...to,page:'goal',zoom:to.goal_id})
+      pending=undefined
+      if(to.entry){
+        if(!snapshot){pending=to;return}
+        const target=teamLinks.find(([title])=>title===to.entry)?.[2](snapshot)
+        if(!target)return report('未找到这个团队入口')
+        if(typeof target==='string')open(target)
+        else pick(target)
+      }
+      else if(to.page)pick({...to,page:to.page})
+      else if(to.task_id)pick({...to,page:'task'})
+      else if(to.event_id)pick({...to,page:'log'})
+      else if(to.group_id)pick({...to,page:'groups'})
+      else if(to.goal_id)pick({...to,page:'goal',zoom:to.goal_id})
       else pick({page:'network'})
     }
     const off = window.monitor.onNavigate(navigate)
     let latest: MonitorHead | undefined
-    let snapshot: MonitorResult<'network'> | undefined
     let loading = false
     const connect = async () => {
       if (loading || !live) return
@@ -96,6 +103,7 @@ export function Monitor() {
         if (!snapshot) setError('')
         snapshot = snapshot ? { ...page, ...mergeNetwork(snapshot, page) } : page
         setNetwork(snapshot)
+        if(pending)navigate(pending)
         if (!latest || latest.cursor <= page.cursor) setHead(page)
         setDisconnected(undefined)
         if (!unsubscribe) {

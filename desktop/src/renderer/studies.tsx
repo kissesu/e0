@@ -160,13 +160,13 @@ function Locate({results,sources=[],report}:{results:Results;sources?:ResearchVi
   const goals=[...new Set(sources.map(t=>t.goal_id).filter(Boolean))]
   return <div className="rpanel"><PanelTitle icon="route" c="#5f84c4">定位</PanelTitle>
     <div className="rloc">{[...abilities].map(([id,name])=>
-      <button key={id} className="btn" onClick={()=>window.research.openMonitor({page:'abilities',ability_id:id}).catch(report)}>在观测区查看{name||'被检能力'} ↗</button>)}
-      {!abilities.size&&<button className="btn" onClick={()=>window.research.openMonitor({page:'abilities'}).catch(report)}>在观测区查看能力 ↗</button>}
-      {sources.length?sources.map(t=><button key={t.task_id} className="btn" onClick={()=>window.research.openMonitor(t).catch(report)}>在观测区查看 {t.task_id} ↗</button>):
-        <button className="btn" onClick={()=>window.research.openMonitor({page:'versions'}).catch(report)}>在观测区查看版本 ↗</button>}
+      <button key={id} className="btn" onClick={()=>window.research.openMonitor({page:'abilities',ability_id:id}).catch(report)}>在团队查看{name||'被检能力'} ↗</button>)}
+      {!abilities.size&&<button className="btn" onClick={()=>window.research.openMonitor({page:'abilities'}).catch(report)}>在团队查看能力 ↗</button>}
+      {sources.length?sources.map(t=><button key={t.task_id} className="btn" onClick={()=>window.research.openMonitor(t).catch(report)}>在团队查看 {t.task_id} ↗</button>):
+        <button className="btn" onClick={()=>window.research.openMonitor({page:'versions'}).catch(report)}>在团队查看版本 ↗</button>}
       {goals.length?goals.map(goal_id=><button key={goal_id} title={goal_id} className="btn" {...jumpColor(goalColor(goal_id))}
-        onClick={()=>window.research.toCore({goal_id}).catch(report)}>在工作区定位目标{goals.length>1?' '+goal_id:''} ↗</button>):
-        <button className="btn" onClick={()=>window.research.toCore({goal_id:''}).catch(report)}>在工作区查看目标 ↗</button>}
+        onClick={()=>window.research.toCore({goal_id,card:true}).catch(report)}>在工作区定位目标{goals.length>1?' '+goal_id:''} ↗</button>):
+        <button className="btn" onClick={()=>window.research.toCore({goal_id:'',card:true}).catch(report)}>在工作区查看目标 ↗</button>}
     </div></div>
 }
 export function Study({view,results,go,report}:{view:ResearchView;results:Results;go:Go;report:(reason:unknown)=>void}){

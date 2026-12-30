@@ -190,7 +190,7 @@ export function TaskPicker(){
   const [limits,change]=useState<number[]>([])
   const data=useQuery({kind:'tasks',goal_id:l.goal_id,group_id:l.group_id,member_id:l.member_id,before:limits.at(-1),query:query||undefined,...span,limit:60})
   return <>
-    <Head icon="route" title="来龙去脉" sub={[goalName(network,l.goal_id),l.group_id?groupName(network,l.group_id):null,l.member_id,
+    <Head icon="route" title={l.goal_id||l.member_id||l.group_id?'来龙去脉':'所有任务'} sub={[goalName(network,l.goal_id),l.group_id?groupName(network,l.group_id):null,l.member_id,
       data?data.total+' 项任务':'正在读取'].filter(Boolean).join(' · ')}/>
     <Section title="任务" right={(l.goal_id||l.group_id||l.member_id)&&<button className="lk" onClick={()=>go({page:'tasks'})}>全部范围</button>}>
       <Filter value={query} set={q=>{search(q);change([])}} placeholder="搜索任务、成员或群"/>

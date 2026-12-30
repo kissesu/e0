@@ -887,3 +887,16 @@ done)
 (cd e0d && cargo build --locked --offline --bin e0d)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-name-pattern='手机访问先配好服务器|手机与 Mac 配对' tests/phone.test.ts)
 ```
+
+## 12 月 30 日　整体前端第 41 至 51 条
+
+- 在 2560×1050 的隔离工作区核对收件对话、草稿和实际收件。看卡不切换对话，开关面板保持画布原位。双击按现有画布同时容纳核心群与目标框。
+- 待决定分组并同步计数，实时只列在做的群。核对搜索入口、研究返回位置、顶栏一次点击、在途优先和连续变更跨页折叠。
+- 工作群与核心群分列，目标和子任务状态分开，消息板分别核对主帖、回复与更正、待接手。核对群定义、空成员卡和顶部提示。
+- 用替身核对手机访问各阶段、停机和交接期间的换版入口。设置、宿主与版本、手机访问暂在个人卡，不触发系统授权。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --jobs 2 --no-fail-fast -- --test-threads=2)
+(cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -count=1 ./...)
+(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts)
+```

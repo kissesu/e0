@@ -1218,6 +1218,12 @@ fn observation_uses_source_bodies_without_creating_reads_or_wakeups() -> Result<
     };
     let before = prior()?;
     let observe = |args: &Value| e0d::observer::query(&lab.store, args);
+    let overview = observe(&json!({"kind":"network","goal_id":read["goal_id"],"boards":true}))?;
+    let board = &overview["boards"][0];
+    assert_eq!(board["posts"], 1);
+    assert_eq!(board["replies"], 1);
+    assert_eq!(board["pending"], 0);
+    assert_eq!(board["claimed"], 1);
     let thread = observe(&json!({"kind":"board","goal_id":read["goal_id"],"post_id":post["id"]}))?;
     assert_eq!(thread["post"]["text"], body);
     assert_eq!(thread["post"]["status"], "已接手");

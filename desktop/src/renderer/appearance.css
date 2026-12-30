@@ -58,7 +58,7 @@ body.mon #frame{background:none}
     --btn-hover:color-mix(in srgb,var(--target) 31%,transparent)
   }
   .workspace-bar{--bar-muted:var(--mute)}
-  .workspace-bar #brand .wn,.workspace-bar #crumb button,button.pill,#state{
+  .workspace-bar #crumb button,button.pill,#state{
     --btn-bg:#1d283ae8;--btn-hover:#2d3b50;--btn-fg:var(--ink2);background:var(--btn-bg);color:var(--ink2)
   }
   .workspace-bar #crumb :is(.establish-link,.on),.workspace-bar #crumb button[aria-current=true]{--btn-bg:#1d365c;--btn-fg:#a8caff;--btn-hover:#274775}

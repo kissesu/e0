@@ -1,17 +1,18 @@
 import { Fragment, useEffect, useState } from 'react'
 import type { Artifact, ArtifactEntry, Follow, View } from '../api'
-import { ActionButton, explain, Feedback, Id, locate, memberName, newest, pending, roles, stamp, useSubmit, useWorkspace, when } from './common'
+import { type CardSection, type State, ActionButton, explain, Feedback, Id, locate, memberName, newest, pending, roles, stamp, useSubmit, useWorkspace, when } from './common'
 import { Chip, Icon, type IconName } from './icons'
 import { jumpColor, color, Grow, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle } from './kit'
 import {Body,plainLine,plainSummary} from './body'
+import { teamLinks } from './observation'
 import { Palette, recentLinks, type Destination } from './palette'
 import { Story,type Step } from './story'
 import { changeTitle } from './activity'
-import { goalColor, groupLook,roleIcon } from './canvas'
+import { goalColor, goalStatus, groupCount, groupLook,roleIcon } from './canvas'
 import { kinds } from './approvals'
 import { problemName } from './improvement'
 
-const labels = { answer:'答复',reminder:'到期提醒',failure:'确认失败',decision:'等待决定' }
+const labels = { answer:'答复',reminder:'到期提醒',failure:'确认失败',decision:'待决定' }
 export function Notices({close}:{close:()=>void}) {
   const {view,chat}=useWorkspace()
   return <Sheet title="通知" size="mid" close={close}><SheetBrand/><h1>通知</h1>
@@ -22,9 +23,57 @@ export function Notices({close}:{close:()=>void}) {
   </Sheet>
 }
 
+// 查看另一目标时，“授权”等详情入口遵循正在看的卡片，收件对话独立保留。
+function targetGoal({route,view}:State){
+  if(route.page==='members'||route.page==='member')return ''
+  return ['goal','goalGroups','group','task','grant','exchange','artifacts'].includes(route.page)?route.goal_id:view.goal_id
+}
+const personal=(id:string)=>(w:State)=>w.go('personal','',id)
+type Shortcut=[title:string,icon:IconName,enter:(w:State)=>void,hint?:string,keywords?:string]
+// 团队只能请求打开这里列出的页面，不能从只读视图传入操作或业务参数。
+export const workspaceLinks=(name:string,thread?:string,grantName?:string):Shortcut[]=>[
+  ['实时','pulse',w=>w.go('now',''),'在做、刚交付、跟进'],
+  ['待决定','inbox',w=>w.go('now','','pending'),'实时','待确认 要回答 要本人确认'],
+  ['全部目标','frame',w=>w.go('goals')],
+  ['新目标','plus',w=>w.open('establish')],
+  ['打开对话','chat',w=>w.talk(true),thread,'总对话 核心群 切换对话'],
+  ['搜索对话','search',w=>w.open('conversation'),thread],
+  ['个人','user',w=>w.go('personal'),name,'个人卡 我的操作与确认'],
+  ['称呼与头像','user',w=>w.open('profile'),name,'修改称呼与头像 修改头像'],
+  ['设置','sliders',personal('s-settings'),name],
+  ['手机访问','scan',w=>w.open('phone'),'设置','iPhone 扫码 连接手机 管理设备'],
+  ['登录时启动宿主','power',personal('s-settings'),'设置','开机启动 自动启动'],
+  ['Mac 通知','bell',personal('s-settings'),'设置','通知权限'],
+  ['外观','image',personal('appearance'),'设置','主题 背景 深色 浅色 跟随系统 弹层配色'],
+  ['模型账号','cpu',personal('s-accounts'),name,'查看账号 重新登录 重新核对 Codex Claude'],
+  ['签名密钥','finger',personal('s-key'),name,'本机确认密钥 登记签名密钥 更换密钥 用恢复码登记 Touch ID'],
+  ['宿主与版本','power',personal('s-host'),name,'本机 启动宿主 停止宿主 数据目录'],
+  ['核心群成员','users',w=>w.go('members','',undefined,'roster'),'核心群'],
+  ['分管与进度','route',w=>w.go('members','',undefined,'assign'),'核心群'],
+  ['配置','sliders',w=>w.go('members','',undefined,'model'),'核心群','模型设置 客户端与模型'],
+  ['规范','doc',w=>w.go('members','',undefined,'config'),'核心群'],
+  ['核心群交接','merge',w=>w.go('members','',undefined,'handoffs')],
+  ['变更记录','log',w=>w.go('members','',undefined,'changes'),'核心群与各目标'],
+  ['规范与配置','doc',w=>w.open('config'),'GROUP.md · AGENT.md'],
+  ['客户端、模型与思考深度','sliders',w=>w.open('model'),'核心群'],
+  ['目标与授权','lock',w=>w.go('grant',targetGoal(w)),grantName,'调整授权 额外可写目录 运行环境 授权来源与历史'],
+  ['跟进与记忆','clock',w=>w.go('follows'),'提醒、持续关注、偏好','全部跟进与记忆 新提案'],
+  ['定期体检','scan',w=>w.go('health')],
+  ['用量与花费','gauge',w=>w.open('usage'),undefined,'用量表 资源用量 今日花费 按模型'],
+  ['决策记录','flag',w=>w.go('decisions')],
+  ['交付成果','box',w=>w.go('artifacts',''),undefined,'全部成果'],
+  ['问题信号','signal',w=>w.go('signals'),undefined,'问题收集群'],
+  ['自我改进','e0',w=>w.go('goal','e0-self',undefined,'runs'),'改进 e0','改进内容 修复任务 已确认的改动 独立复跑'],
+  ['源码目录','lock',w=>w.go('grant','e0-self'),'改进 e0','指定源码目录'],
+  ['通知','inbox',w=>w.open('notices')],
+  ['版本与换版','box',w=>w.go('build'),'换版详情 · 宿主与版本','怎样换版 换版许可 候选版本'],
+]
+
 const recentMessages=recentLinks<{goal_id:string;message_id:string}>()
 export function Search({local,close}:{local:boolean;close:()=>void}) {
-  const {view,chat,go,open,profile,refresh,report}=useWorkspace()
+  const workspace=useWorkspace()
+  const {view,chat,go,open,profile,refresh,report,desktop,route}=workspace
+  const online=!desktop||desktop.status==='active'
   const [query, setQuery] = useState('')
   const [remote, setRemote] = useState<View>()
   const [error, setError] = useState('')
@@ -41,7 +90,7 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
   useEffect(() => {
     setRemote(undefined)
     setError('')
-    if (!term) return
+    if (!term||!online) return
     let live = true
     const timer = window.setTimeout(() => {
       window.e0.read({ goal_id: local ? view.goal_id : undefined, query: term })
@@ -49,7 +98,7 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
         .catch(err => { if (live) setError(explain(err)) })
     }, 160)
     return () => { live = false; clearTimeout(timer) }
-  }, [term, local, view.goal_id, view.dataset])
+  }, [term, local, view.goal_id, view.dataset, online])
   const rows:Destination[]=[]
   const request=useSubmit()
   const [key,reset]=useState(()=>crypto.randomUUID())
@@ -58,7 +107,7 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
     const scope=(goal:string)=>({goal,groupTitle:goalName(goal)})
     rows.push({section:'群',title:'核心群',id:'core',icon:'hub',run:()=>go('members'),hint:'常驻',keywords:'成员 配置 跟进'})
     for(const g of view.goals)rows.push({section:'目标',title:g.name,id:g.id,goal:g.id,icon:'frame',run:()=>go('goal',g.id),
-      hint:g.status,keywords:g.goal})
+      hint:goalStatus(g,view)+' · '+groupCount(g),keywords:g.goal})
     const groups=new Map(view.collaboration?.groups.map(g=>[g.id,g]))
     for(const g of groups.values()){
       const [icon,c]=groupLook(g)
@@ -79,34 +128,61 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
     for(const a of view.artifacts)rows.push({section:'交付',title:a.name,id:a.id,icon:'box',
       run:()=>go('artifacts',a.goal_id,a.id),hint:a.status,keywords:a.hash,...scope(a.goal_id)})
     for(const d of view.decisions)rows.push({section:'问题',kind:'decision',title:d.title,id:d.id,icon:'flag',
-      run:()=>chat(locate(d)),hint:d.status,keywords:d.text,...scope(d.goal_id)})
+      run:()=>chat(locate(d)),hint:pending(d.status)?'待决定':d.status,keywords:d.text,...scope(d.goal_id)})
     for(const f of view.follows)rows.push({section:'目标',kind:'follow',title:f.text,id:f.id,icon:f.kind==='watch'?'eye':'clock',
       run:()=>go('follows',f.goal_id,f.id),hint:f.status,...scope(f.goal_id)})
     for(const p of view.approval?.pending??[])rows.push({section:'问题',kind:'review',title:p.reason,id:p.id,
       icon:'finger',run:()=>open('review',p.id),hint:kinds[p.kind]})
     for(const p of view.improvement?.problems??[])rows.push({section:'问题',title:problemName(p.code),id:p.id,icon:'signal',
       run:()=>go('issue','e0-self',p.id),hint:p.reproduce,keywords:p.code,...scope('e0-self')})
-    const visit=(title:string,icon:IconName,run:()=>void,hint?:string)=>rows.push({section:'前往',title,icon,run,hint})
-    visit('此刻','pulse',()=>go('now',''))
-    visit('全部目标','frame',()=>go('goals'))
-    visit('新目标','plus',()=>open('establish'))
-    visit('开始一件事','plus',()=>open('newGoal'))
-    visit('个人','user',()=>go('personal'),profile.name+' · 签名密钥、宿主')
-    visit('规范与配置','doc',()=>open('config'),'GROUP.md · AGENT.md')
-    visit('客户端、模型与思考深度','sliders',()=>open('model'),'核心群')
-    visit('目标与授权','lock',()=>go('grant'),goalName(view.goal_id))
-    visit('跟进与记忆','clock',()=>go('follows'),'提醒、持续关注、偏好')
-    visit('定期体检','scan',()=>go('health'))
-    visit('用量与花费','gauge',()=>open('usage'))
-    visit('决策记录','flag',()=>go('decisions'))
-    visit('交付成果','box',()=>go('artifacts'))
-    visit('问题信号','signal',()=>go('signals'))
-    visit('通知','inbox',()=>open('notices'))
-    visit('版本与换版','layers',()=>window.e0.openMonitor({page:'versions'}).catch(report),'观测区')
-    visit('团队','net',()=>window.e0.openMonitor({page:'network'}).catch(report),'群与成员')
-    visit('能力','hex',()=>window.e0.openMonitor({page:'abilities'}).catch(report),'观测区')
-    visit('消息板','board',()=>window.e0.openMonitor({page:'board'}).catch(report),'观测区')
-    visit('研究','flask',()=>window.e0.openResearch({}).catch(report),'实验与对照')
+    const visit=(title:string,icon:IconName,run:()=>void,hint?:string,keywords?:string)=>rows.push({section:'前往',title,icon,run,hint,keywords})
+    const target=targetGoal(workspace)
+    for(const [title,icon,enter,hint,keywords] of workspaceLinks(profile.name,goalName(view.goal_id),goalName(target)))
+      visit(title,icon,()=>enter(workspace),hint,keywords)
+    for(const [title,icon,,keywords] of teamLinks)
+      visit(title,icon,()=>window.e0.openMonitor({entry:title}).catch(report),'团队',keywords)
+    visit('版本记录与成果','layers',()=>window.e0.openMonitor({page:'versions'}).catch(report),'团队')
+    visit('团队','net',()=>window.e0.openMonitor({page:'network'}).catch(report),'群与成员','成员列表')
+    visit('能力','hex',()=>window.e0.openMonitor({page:'abilities'}).catch(report),'团队','能力目录 真实调用记录')
+    visit('消息板','board',()=>window.e0.openMonitor({page:'board'}).catch(report),'团队','工作帖 待接手 主帖 回复与更正')
+    visit('研究','flask',()=>window.e0.openResearch({}).catch(report),'实验与对照','研究区 领域迁移 全部研究')
+    const goal=view.goals.find(g=>g.id===target)??view.goals.find(g=>g.status==='推进中')??view.goals[0]
+    if(goal){
+      const section=(key:CardSection)=>()=>go('goal',goal.id,undefined,key)
+      visit('任务','route',section('tasks'),goal.name,'任务列表 当前任务')
+      visit('目标 v'+goal.goal_rev,'target',section('goal'),goal.name,'目标版本 版本记录')
+      visit('成果','box',section('outputs'),goal.name)
+      visit('来龙去脉','lineage',section('story'),goal.name)
+      visit('团队的理解','note',section('understanding'),goal.name)
+      visit('目标下的群','users',()=>go('goalGroups',goal.id),goal.name,'工作群 释放记录')
+      visit('承诺','clock',section('commitments'),goal.name)
+      visit('偏好','flag',section('preferences'),goal.name)
+      visit('目标变更','log',section('changes'),goal.name,'变更记录')
+    }
+    const groupName=(id:string)=>id==='core'?'核心群':groups.get(id)?.name||'群'
+    for(const {source,target} of view.collaboration?.links??[]){
+      const group=groups.get(source)??groups.get(target)
+      if(group)visit('群间交流 · '+groupName(source)+' ⇄ '+groupName(target),'swap',
+        ()=>go('exchange',group.goal_id,JSON.stringify([source,target])),goalName(group.goal_id),'群间往来 群间消息')
+    }
+    for(const group of groups.values()){
+      const section=(key:CardSection)=>()=>go('group',group.goal_id,group.id,key)
+      const current=route.page==='group'&&route.item===group.id
+      if(group.status==='released'){
+        visit('释放记录 · '+group.name,'archive',section('release'),goalName(group.goal_id))
+        if(!current)continue
+      }
+      visit('群内交流 · '+group.name,'chat',section('discussion'))
+      visit('使命 · '+group.name,'flag',section('mission'))
+      if(current){
+        visit('群成员','users',section('roster'),group.name)
+        visit('群变更','log',section('changes'),group.name)
+        if(group.kind!=='service'){
+          visit('群配置','sliders',section('model'),group.name)
+          visit('群任务','route',section('tasks'),group.name)
+        }
+      }
+    }
     for(const v of view.collaboration?.changes??[])rows.push({section:'对话',kind:'变更',goal:v.goal_id,groupTitle:goalName(v.goal_id),title:changeTitle(v),id:v.id,
       icon:'note',keywords:v.kind,hint:when(v.at),
       run:()=>window.e0.openMonitor({event_id:v.id}).catch(report)})
@@ -123,12 +199,12 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
   return <Palette dataset={view.dataset} local={local} rows={rows} query={query} search={s=>{setQuery(s);reset(crypto.randomUUID());request.setError('')}} close={close}
     placeholder={local?'搜索对话':'搜索或前往'} error={error||request.error}
     pages={{对话:{remaining,next:remote?.has_more?[{label:'查看更早的消息',disabled:request.busy,load:()=>void request.run(earlier)}]:[]}}}
-    empty={local&&!term?<div className="hint">尚无最近打开的消息</div>:term&&!remote?<div className="hint">正在查找对话</div>:<div className="hint">没有匹配的记录
-      {term&&<button className="btn" disabled={request.busy} onClick={()=>request.run(async()=>{
+    empty={local&&!term?<div className="hint">尚无最近打开的消息</div>:term&&online&&!remote&&!error?<div className="hint">正在查找对话</div>:<div className="hint"><div>没有找到</div>
+      {term&&online&&<button className="btn" disabled={request.busy} onClick={()=>request.run(async()=>{
         const goal_id=local?view.goal_id:''
         const sent=await window.e0.send({request_id:key,goal_id,text:query,media:[]})
         chat({goal_id,message_id:sent.message_id});refresh().catch(report)
-      })}>把这句话发给核心群</button>}</div>}/>
+      })}>发给核心群</button>}</div>}/>
 }
 
 export function Decisions(){
@@ -137,7 +213,7 @@ export function Decisions(){
   return <>
     <Head icon="flag" title="决策记录" sub={rows.filter(d=>pending(d.status)).length+' 项待决定'}/>
     <Section title="提议与问题" count={rows.length}>
-      <List rows={rows} always size={8} filter={d=>d.status} placeholder="查找问题、依据或回答" render={d=>
+      <List rows={rows} always size={8} filter={d=>pending(d.status)?'待决定':d.status} placeholder="查找问题、依据或回答" render={d=>
         <Row key={d.id} label={plainLine(d.title)||'提议与问题'} wrap sub={[plainSummary(d.text),plainSummary(d.answer||''),stamp(d.created_at)].filter(Boolean).join(' · ')}
           badge={<Chip state={d.status}/>} onClick={()=>chat(locate(d))}/>}/>
     </Section>

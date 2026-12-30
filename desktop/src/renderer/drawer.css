@@ -1,3 +1,4 @@
+.app:has(#drawer:not([inert])) .workspace-bar{z-index:45}
 #drawer-shade,.discuss-shade{position:fixed;inset:0;z-index:44;background:#00000014;-webkit-app-region:no-drag}
 #drawer{position:fixed;z-index:45;bottom:0;left:0;right:0;overflow:hidden;transform:translateY(100%);border-radius:22px 22px 0 0;box-shadow:0 -8px 44px #102a511c,inset 0 1px 0 #fffe;-webkit-app-region:no-drag;will-change:transform}
 #drawer-grip{position:absolute;inset:0 0 auto;height:20px;display:grid;place-items:center;cursor:ns-resize;touch-action:none}

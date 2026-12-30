@@ -47,7 +47,7 @@ export async function checkKeys(page:Page,root:string,scope:'full'|'enroll'='ful
   const shared=join(root,'..','资料')
   await mkdir(shared,{recursive:true})
   await page.evaluate(dir=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{roots:[dir]}}),shared)
-  await page.locator('#s-props .lk').waitFor()
+  await page.locator('#card').getByText('待决定 1',{exact:true}).waitFor()
   verify((await read()).pending.length===1)
   await button('用恢复码登记').click()
   // 由页面本地填入本次临时库的码。不要用会在错误日志中回显参数的 fill。

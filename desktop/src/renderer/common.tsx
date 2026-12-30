@@ -53,7 +53,7 @@ export type Action = WithoutId<Control>
 
 export interface Profile { name:string; color:number; image?:string }
 export type Overlay = 'phone' | 'profile' | 'accounts' | 'enroll' | 'recover' | 'review' | 'search' |
-  'conversation' | 'notices' | 'model' | 'config' | 'usage' | 'establish' | 'newGoal'
+  'conversation' | 'notices' | 'model' | 'config' | 'usage' | 'establish'
 export interface State {
   profile: Profile
   desktop?: DesktopStatus
@@ -77,7 +77,9 @@ export interface State {
   goal?: Goal
   route: Route
   go: (page: Page, goal_id?: string, item?: string, section?:CardSection) => void
-  chat: (to: Navigate) => void
+  inbox: ReturnType<typeof decisionsForUser>
+  thread: Navigate
+  chat: (to: Navigate, expand?:boolean) => void
   refresh: () => Promise<void>
   control: (action: Action) => Promise<void>
   search: () => void
@@ -93,6 +95,12 @@ export function useWorkspace() {
   return state
 }
 
+// 卡片和输入框可同时查看不同的目标。草稿、回复定位和滚动都跟随对话。
+export function useConversation(){
+  const w=useWorkspace()
+  return {...w,route:w.thread,goal:w.view.goals.find(g=>g.id===w.view.goal_id)}
+}
+
 export const roles: Record<Role, string> = {
   co: '协调者', re: '研究者', en: '工程师', ve: '验证者', ch: '检查者',
 }
@@ -104,6 +112,15 @@ export function locate(row: { goal_id: string; conversation_id?: string; message
   return { goal_id: row.conversation_id ?? row.goal_id, message_id: row.message_id || undefined }
 }
 export const pending = (state: string) => state === '待人类决定' || state === '待你决定'
+export function decisionsForUser(view:View) {
+  const proposals=view.approval?.pending??[]
+  // 一项对话提议进入本人签名环节后，保留可直接核对差异的入口，只计一次。
+  const signing=new Set(proposals.map(p=>p.decision_id))
+  const rows=view.decisions.filter(d=>pending(d.status)&&!signing.has(d.id))
+  const questions=rows.filter(d=>d.kind==='question')
+  const changes=rows.filter(d=>d.kind==='proposal')
+  return {questions,changes,proposals,total:questions.length+changes.length+proposals.length}
+}
 export const newest = <T extends { created_at: number }>(rows: T[]) =>
   rows.toSorted((a, b) => b.created_at - a.created_at)
 
@@ -160,8 +177,10 @@ export function Empty({ children }: { children: string }) {
 }
 
 export function explain(reason: unknown) {
-  return (reason instanceof Error ? reason.message : String(reason))
+  const message=(reason instanceof Error ? reason.message : String(reason))
     .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+  if(/(?:ENOENT|ECONNREFUSED).*\/(?:instance\.json|e0\.sock)\b/.test(message))return '宿主暂时未连接，请在启动或换版完成后重试。'
+  return message
 }
 
 export function useSubmit() {

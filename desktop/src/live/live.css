@@ -86,4 +86,3 @@
 .live-world[data-compact] .vlive{margin:5px 0 0}.live-world[data-compact] .vnm small{display:none}
 .live-world .vgc .tile.xs{width:18px;height:18px;border-radius:6px}
 @media(prefers-reduced-motion:reduce){.vgc *{animation:none!important;transition:none!important}}
-@media(max-width:1050px){#tr .now-entry span{display:none}}

@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, readFile, realpath, stat, writeFile, readdir } from 'node:fs/promises'
+import { chmod, mkdir, readFile, realpath, stat, unlink, writeFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { type Page } from 'playwright-core'
@@ -20,6 +20,12 @@ async function conversation(page:Page) {
 async function fold(page:Page){
   if(await page.locator('#talk.open').count())await page.locator('#fold').click()
   await page.locator('#talkTile').waitFor()
+}
+async function switchThread(page:Page,name:string){
+  if(await page.locator('#destination span').innerText()===name)return
+  await page.locator('#destination').click()
+  await page.locator('#thread-list').getByText(name,{exact:true}).click()
+  await page.locator('#destination span').getByText(name,{exact:true}).waitFor()
 }
 async function member(page:Page,id:string){
   await fold(page)
@@ -130,41 +136,34 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await dialog.locator('[data-effort=low]').click()
   await button(dialog,'保存').click()
   await dialog.waitFor({state:'hidden'})
-  await button(page,'全部目标').click()
-  await visit(page,'开始一件事')
-  await button(page,'正在做的事').click()
-  const start=page.getByRole('textbox',{name:'开始一件事'})
+  const start=page.locator('#say')
   await start.fill('整理一批长期材料')
-  const initialScope=button(page,'核心群默认授权')
-  const scope=page.getByRole('dialog',{name:'调整授权'})
-  await initialScope.click()
-  assert.equal(await scope.getByRole('switch').count(),0,'总对话只管目录，运行环境只能按目标打开')
-  await button(scope,'添加目录').click()
-  await scope.getByText(shared).waitFor()
-  await button(scope,'保存').click()
+  await page.locator('.nd.core .vhd').click()
+  await side.locator('#s-auth').click()
+  assert.equal(await side.getByRole('switch').count(),0,'总对话只管目录，运行环境只能按目标打开')
+  await button(side,'添加目录').click()
   await confirmGrant('')
-  await initialScope.waitFor()
+  await side.locator('#s-dirs').getByText(shared).waitFor()
   assert.deepEqual((await read()).default_grant.roots,[shared])
-  await initialScope.click()
-  await button(scope,'移除 '+shared).click()
-  await button(scope,'保存').click()
-  await scope.waitFor({state:'hidden'})
+  await button(side,'移除').click()
+  await side.locator('#s-dirs .dir').filter({hasText:shared}).waitFor({state:'detached'})
   assert.deepEqual((await read()).default_grant.roots,[])
   assert.equal(await start.inputValue(),'整理一批长期材料')
-  await button(page,'交给核心群').click()
+  await start.press('Enter')
   await page.locator('.msg strong').filter({hasText:'已建立目标'}).waitFor()
   const first = await settled('', v => v.goals.some(g => g.id !== 'e0-self'))
   const goal = first.goals.find(g => g.name === '材料核对')!.id
   assert.equal(first.model.model, 'test')
   assert.equal(first.goals.find(g => g.id === goal)!.origin_id, first.messages[0].id)
   assert.equal(first.goals.find(g => g.id === goal)!.origin_at, first.messages[0].created_at)
-  assert.equal(first.goals.find(g => g.id === goal)!.intent, 'work')
+  assert.equal(await page.locator('#destination span').innerText(),'总对话')
   assert.equal(first.tasks[0].conversation_id, '')
   const focus=async()=>{
     await fold(page)
     await page.locator('.fl').filter({hasText:'材料核对'}).click()
     await side.locator('.goal-title').getByText('材料核对').or(side.locator('.goal-title').filter({hasText:'材料核对'})).first().waitFor()
     assert.equal(await side.locator('.goal-title').getAttribute('title'),'材料核对')
+    await switchThread(page,'材料核对')
   }
   await focus()
   await send('说明现有判断')
@@ -299,20 +298,15 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   const hanging=page.locator('.msg.me').filter({hasText:'挂起长任务'}).first()
   await hanging.locator('.rc').filter({hasText:/[^待]接手/}).waitFor()
   const task=(await read(goal)).tasks.find(t=>t.title==='挂起长任务')!
-  await visit(page,'开始一件事')
-  await button(page,'正在做的事').click()
-  await button(page,'关联目标或任务').click()
+  await button(page,'引用对象').click()
   await page.getByLabel('搜索对象或 ID').fill(task.id)
-  await page.getByRole('dialog',{name:'关联目标或任务'}).getByText('挂起长任务',{exact:true}).click()
-  await button(page,'材料核对授权').click()
-  assert.equal(await scope.getByText(shared).count(),0)
-  await button(scope,'取消').click()
+  await page.getByRole('dialog',{name:'引用对象'}).getByText('挂起长任务',{exact:true}).click()
   await start.fill('只讨论关联材料')
-  await button(page,'交给核心群').click()
-  await page.locator('.msg.located').filter({hasText:'只讨论关联材料'}).waitFor()
-  const receiptToggle=page.locator('.msg.located .process')
+  await start.press('Enter')
+  const linkedTurn=page.locator('.msg.me').filter({hasText:'只讨论关联材料'}).first()
+  const receiptToggle=linkedTurn.locator('.process')
   if(await receiptToggle.getAttribute('aria-expanded')!=='true')await receiptToggle.click()
-  await page.locator('.msg.located .rc').getByText('已完成').waitFor()
+  await linkedTurn.locator('.rc').getByText('已完成').waitFor()
   const linked = await read(goal)
   const discussion = linked.messages.find(m => m.text === '只讨论关联材料')!
   assert.equal(discussion.reference, task.id)
@@ -345,6 +339,43 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.notEqual(profiles[0].filesystem[shared], 'write')
   assert.ok(profiles.some(p => p.filesystem[shared] === 'write'), '扩大授权后的下一回合须使用新权限')
   assert.notEqual(profiles.at(-1).filesystem[shared], 'write')
+})
+
+test('从总对话在停机及交接期间打开同一张换版卡，不依赖宿主实例文件', {timeout:60_000},async t=>{
+  const {page,side,dialog,root}=await launch(t)
+  const state=page.locator('#state'),me=page.locator('.nd.me')
+  const check=async()=>{
+    await side.locator('#s-run').waitFor()
+    assert.equal(await side.locator('h2').first().innerText(),'版本与换版')
+    assert.equal(await side.locator('.facts .fact').count(),6)
+    assert.equal(await page.locator('#destination span').innerText(),'总对话')
+    assert.doesNotMatch(await page.locator('body').innerText(),/ENOENT|ECONNREFUSED|instance\.json|e0\.sock/)
+    await button(side,'关闭卡片').click()
+  }
+  await me.click()
+  await button(side,'停止宿主').click()
+  await button(dialog,'停止宿主').click()
+  await state.filter({hasText:'宿主已停止'}).waitFor({timeout:15000})
+  await button(side,'版本与换版').click()
+  await check()
+  await visit(page,'版本与换版')
+  await check()
+  const flag=join(root,'upgrade.json')
+  await writeFile(flag,JSON.stringify({step:'starting'}),{flag:'wx'})
+  try {
+    await me.click()
+    await button(state,'换版详情').click()
+    await check()
+    await visit(page,'版本与换版')
+    await check()
+    await me.click()
+    await button(side,'版本与换版').click()
+    await check()
+  } finally {
+    await unlink(flag)
+  }
+  await button(state,'启动宿主').click()
+  await state.waitFor({state:'hidden',timeout:15000})
 })
 
 test('按目标确认运行环境并在下一回合采用，关闭无需再签名', {timeout:60_000},async t=>{
@@ -387,6 +418,8 @@ test('按目标确认运行环境并在下一回合采用，关闭无需再签�
     const calls=(await readFile(transcript,'utf8')).trim().split('\n').map(l=>JSON.parse(l))
     return calls.filter(c=>c.method==='turn/start').at(-1).params.fixtureSandbox
   }
+  assert.equal(await page.locator('#destination span').innerText(),'总对话')
+  await switchThread(page,'材料核对')
   await send('继续核对')
   await settled(goal)
   assert.equal((await lastScope()).simulator,true)
@@ -547,7 +580,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
     api:['annotate','appearance','context','drawer','onAppearance','onNavigate','openResearch','query','researchLinks','subscribe','toCore']
   })
   assert.equal((await buttonNames(page)).monitor,false)
-  await visit(monitor,'研究区')
+  await visit(monitor,'研究')
   const research=await observerPage(app,'research')
   research.on('pageerror',e=>errors.push(e.message))
   await research.locator('.cli').waitFor()
@@ -564,7 +597,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1,'重复导航复用抽屉中的研究视图')
   assert.equal(await stable(),before,'研究区查询没有写入业务事件')
   await research.evaluate(()=>window.research.openMonitor({page:'network'}))
-  await page.locator('#drawer[aria-label=观测区]').waitFor()
+  await page.locator('#drawer[aria-label=团队]').waitFor()
   const head=await monitor.evaluate(()=>window.monitor.query({kind:'network'}))
   assert.equal(head.groups.filter(x=>x.id==='core').length,1)
   assert.equal(head.cursor,before)
@@ -677,7 +710,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   assert(raw.includes(source.receipt))
   assert(!raw.includes(note.text))
   assert(!JSON.stringify(v).includes(note.text))
-  await button(page,'收起观测区').click()
+  await button(page,'收起团队').click()
   await page.locator('#drawer').waitFor({state:'hidden'})
   assert.equal(await chat.inputValue(),'继续编辑内容')
   await open()
@@ -685,7 +718,7 @@ test('监控只读、标注隔离、真实断线补读与工作区讨论弹层',
   await page.evaluate(()=>window.e0.openMonitor({page:'board'}))
   await page.locator('.drawer-preview').waitFor({state:'hidden'})
   await monitor.getByRole('tab',{name:'消息板',selected:true}).waitFor()
-  await button(page,'收起观测区').click()
+  await button(page,'收起团队').click()
   await page.locator('#drawer').waitFor({state:'hidden'})
   await conversation(page)
   assert.equal(await chat.inputValue(),'继续编辑内容\n去观测之前另存这段话')
@@ -703,7 +736,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   const baseline = await cleanedCursor(service)
   const before = await read(goal_id)
   const goal = before.goals.find(p => p.id === goal_id)!
-  assert.equal(goal.group_count,2)
+  assert.equal(goal.group_count,1)
   assert.ok(goal.member_count > 7)
   assert.deepEqual((await read()).messages.map(m => m.text), ['持续整理复核材料','已建立材料复核目标'])
   assert.deepEqual(before.messages,[])
@@ -712,7 +745,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   assert.ok(journal.includes('收到目标消息板通知') && journal.includes('内部核对已接收'))
   await fold(page)
   await button(page,'全部目标').click()
-  await button(page, goal.group_count + ' 群 · ' + goal.member_count + ' 人').click()
+  await button(page, goal.group_count + ' 个工作群 + 核心群 · ' + goal.member_count + ' 人').click()
   await page.locator('#drawer[data-open=true]').waitFor()
   const monitor = await observerPage(app)
   monitor.setDefaultTimeout(12_000)
@@ -765,7 +798,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   const after = await settled(goal_id,v => v.messages.some(m => m.text === '已收到讨论引用'))
   assert.deepEqual(after.messages.map(m => m.text), ['请说明本次引用','已收到讨论引用'])
   assert.deepEqual(after.messages[0].references,[post])
-  await button(monitor.locator('#panel'),'关闭').click()
+  await monitor.locator('#card .back').click()
   await monitor.locator('#card .lm').filter({hasText:reply.text}).click()
   await discuss(reply.id,'请核实这条回复')
   const last = await settled(goal_id,v => v.messages.some(m => m.text === '已核对回复编号'))
@@ -780,7 +813,7 @@ test('群间通信和定向消息板贯通 W1、O2、F1，内部文字不进入�
   }
   assert.equal((await monitor.evaluate(p => window.monitor.query({kind:'board',...p}),
     {goal_id,post_id:post})).reads?.length,1)
-  await button(page,'收起观测区').click()
+  await button(page,'收起团队').click()
   await page.locator('#drawer').waitFor({state:'hidden'})
   await conversation(page)
   await page.locator('.ref-details summary').nth(1).waitFor()
@@ -844,7 +877,8 @@ test('重载发起验证的工作区会取消签名，已登记密钥和未生�
   const shared=join(root,'..','资料')
   await mkdir(shared,{recursive:true})
   await page.evaluate(dir=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{roots:[dir]}}),shared)
-  await page.locator('#s-props .lk').click()
+  await page.locator('#card').getByText('待决定 1',{exact:true}).click()
+  await page.locator('#s-pend .row').filter({hasText:'放宽授权'}).click()
   await dialog.locator('details.sec-d').filter({hasText:'签名详情'}).waitFor()
   const initial=(await read()).approval!
   assert.equal(initial.key.generation,1)

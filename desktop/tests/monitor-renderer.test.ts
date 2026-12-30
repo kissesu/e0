@@ -165,7 +165,7 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
           verifications:[{ ...action, status:'已验证', references:['receipt-4'] }] }
       }
       case 'weekly': return { ...head, as_of:head.synced_at, accounts }
-      case 'network': return { ...head, ...network,boards:network.boards??(multi?[{goal_id:goal,posts:5,pending:1,claimed:1,result:1,verified:1}]:[]), groups: q.to ?
+      case 'network': return { ...head, ...network,boards:network.boards??(multi?[{goal_id:goal,posts:5,replies:0,pending:1,claimed:1,result:1,verified:1}]:[]), groups: q.to ?
         network.groups.map(g => ({ ...g, status: '未知', task_count: 1 })) : network.groups }
       case 'notices': return { ...head, notices: [
         { message_id: 'notice', goal_id: goal, text: '待处理的提醒', kind: 'reminder', created_at: at },
@@ -524,9 +524,9 @@ test('同目标同名的原帖与通知合并，展开提示类型，非首页�
   assert.equal(await group.locator('.duplicate').count(),2)
   await group.locator('.duplicate').filter({hasText:'帖子'}).click()
   await page.locator('#pq').waitFor({state:'hidden'})
-  const board=page.getByRole('dialog',{name:'消息板'})
+  const board=page.locator('#card #panel')
   await board.waitFor()
-  await board.getByRole('button',{name:'关闭',exact:true}).click()
+  await page.locator('#card .back').click()
   await board.waitFor({state:'hidden'})
   await open()
   const last=page.locator('#pl [data-section="最近"]')
@@ -597,7 +597,9 @@ async function edge(page:Page) {
 async function showBoard(page:Page,name='验收组'){
   await jump(page,'消息板 · '+name)
   await page.locator('#panel .kan').waitFor()
-  assert.equal(await page.locator('#card').count(),0,'展开消息板时只保留一份内容')
+  assert.equal(await page.locator('#card #panel').count(),1)
+  assert.equal(await page.getByRole('dialog',{name:'消息板'}).count(),0)
+  assert.equal(await page.getByRole('tab',{name:'消息板',selected:true}).count(),1)
 }
 
 test('多群只画实际通信，保留解散身份，组织时间线与成员跟进分开展示', async t => {
@@ -615,8 +617,13 @@ test('多群只画实际通信，保留解散身份，组织时间线与成员�
   assert.deepEqual(await members.evaluateAll(els=>els.map(el=>el.getAttribute('title')!.split(' · ')[1])),['co-2','ve-2','ch-5'].map(s=>other+'-'+s))
   assert.match(await members.last().innerText(),/检查 co-2/)
   assert.ok(await members.evaluateAll(els=>els.every(el=>el.scrollWidth<=el.clientWidth)))
-  await page.locator('#def summary').filter({hasText:'隔离测试'}).click()
-  await page.getByText('/private/tmp/隔离测试',{exact:true}).waitFor()
+  const definition=page.locator('#def')
+  assert.match(await definition.locator('.kv').innerText(),/记录回放群/)
+  assert(!(await definition.innerText()).includes(other))
+  assert(!(await definition.innerText()).includes('/private/tmp/隔离测试'))
+  await definition.getByText('详情',{exact:true}).click()
+  await definition.getByText('群编号 '+other,{exact:true}).waitFor()
+  await definition.getByText('工作环境 /private/tmp/隔离测试',{exact:true}).waitFor()
   await edge(page)
   await page.locator('.links button').filter({hasText:/原消息|回复的帖子/}).click()
   await page.locator('.lm.on').filter({hasText:'原消息'}).waitFor()
@@ -711,7 +718,7 @@ test('消息板四栏、原文、更正与读取回执只读，定向正文不�
   assert.deepEqual(core,[{goal_id:goal,discuss:true,references:['post-4']}])
   assert.deepEqual(notes,[])
   assert.ok(calls.filter(q=>q.kind==='board').every(q=>q.goal_id===goal))
-  await drawer.locator('.bkb').click()
+  await page.locator('#card .back').click()
   await page.getByLabel('按标题查找帖子').fill('边界')
   await page.locator('.kan .post').first().waitFor({state:'hidden'})
   await drawer.getByText('发现消息边界').click()
@@ -807,7 +814,7 @@ test('切换目标时清除消息板选择，不向新目标发送旧帖编号',
   network.goals.push({...network.goals[0],id:'another',name:'另一个目标'})
   head.cursor++
   await update(head)
-  await page.locator('#panel').getByRole('button',{name:'关闭',exact:true}).click()
+  await page.locator('#card .back').click()
   await showBoard(page,'另一个目标')
   await page.getByText('没有符合的帖子').waitFor()
   assert.equal(await page.locator('#panel .thd').count(),0)
@@ -964,7 +971,7 @@ test('版本表保留失败候选与旧版，完成但未归因的任务和缺�
   Object.assign(versions,results())
   versions.versions.push({ id:release, text:'首次采用', status:'保留对照', from:at-172_800_000, to:at-86_400_000 })
   abilities.push(capability())
-  await jump(page,'版本与成果')
+  await jump(page,'版本记录与成果')
   await page.locator('.rerun').nth(3).waitFor()
   assert.ok(await page.locator('#card .row>button.grow').first().evaluate(el=>{
     const s=getComputedStyle(el)
@@ -1076,7 +1083,7 @@ test('订阅用量按单价折算，按模型区分缺价与缺报，展开只�
 test('用量有缺报时保留核实的数字，合计只标未知', async t => {
   const { page, versions } = await start(t)
   Object.assign(versions,results(),{usage:[{at,reported:28750,missing:1}]})
-  await jump(page,'版本与成果')
+  await jump(page,'版本记录与成果')
   await page.locator('.v-chart').waitFor()
   assert.equal(await page.locator('.rs6 b').first().innerText(),'未知')
   assert.equal(await page.locator('.v-chart .bar path').count(),1)

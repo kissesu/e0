@@ -5,8 +5,7 @@ import { Icon } from './icons'
 import { color, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
 import { Details } from './cards'
 import {AppearanceCard} from './appearance'
-import { LoginItem, MacNotifications } from './phone'
-import { PendingChanges } from './approvals'
+import { LoginItem, MacNotifications, PhoneEntry } from './phone'
 import { ClientTile, clientApp, clientName } from './marks'
 import { Changes } from './activity'
 
@@ -131,8 +130,8 @@ export function AccountSheet({prev,next}:{prev:()=>void;next:()=>void}) {
 }
 
 const stateNames={active:'正常',stopped:'已停止',stopping:'正在停止',disconnected:'连接中断',upgrading:'正在换版',starting:'启动中'}
-export function Personal() {
-  const {profile,view,desktop,system,open,report,refresh,toast}=useWorkspace()
+export function Personal({phoneOpen}:{phoneOpen:boolean}) {
+  const {profile,view,desktop,system,open,report,refresh,toast,inbox,go}=useWorkspace()
   const key=view.approval?.key
   const enrolled=!!key?.public_key
   const lost=enrolled&&desktop?.keyAvailable===false
@@ -143,10 +142,11 @@ export function Personal() {
       <h2 title={profile.name}>{profile.name}</h2>
       <button className="ghost vis" data-tip="修改称呼与头像" onClick={()=>open('profile')}>修改</button>
     </div>
-    <PendingChanges/>
+    <Row label={'待决定 '+inbox.total} icon="inbox" badge={<Icon name="right" size={14}/>}
+      onClick={()=>go('now',undefined,'pending')}/>
     <Changes type="human"/>
-    <Section title="设置">
-      <Row label="手机访问" icon="scan" sub="扫码连接 iPhone、管理设备" onClick={()=>open('phone')}/>
+    <Section title="设置" id="s-settings">
+      <PhoneEntry opened={phoneOpen}/>
       <LoginItem/>
       <MacNotifications/>
     </Section>
@@ -174,7 +174,7 @@ export function Personal() {
         <button className={lost?'btn pri':'ghost'} onClick={()=>open('recover')}>用恢复码登记</button>
       </Fragment>:<button className="btn pri" onClick={()=>open('enroll')}>登记签名密钥</button>}</div>
     </Section>
-    <Section title="本机">
+    <Section title="宿主与版本" id="s-host">
       <Row label="宿主" icon="power" c={color.teal} badge={<span className={'chip '+(running?'ok':'wait')}>
         {desktop?stateNames[desktop.status]:'核对中'}</span>}/>
       <div className="kv"><span>数据目录</span><span className="mono">{desktop?.directory||'未知'}</span>
@@ -185,7 +185,7 @@ export function Personal() {
         action={async()=>{await window.e0.background('stop');system()}}>停止宿主</Confirm>:
         (desktop?.status==='stopped'||desktop?.status==='disconnected')&&
         <ActionButton className="btn pri" action={async()=>{await window.e0.background('start');system()}}>启动宿主</ActionButton>}
-        <button className="ghost" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>版本与换版</button></div>
+        <button className="ghost" onClick={()=>go('build')}>版本与换版</button></div>
     </Section>
   </>
 }

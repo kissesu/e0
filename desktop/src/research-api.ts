@@ -4,6 +4,7 @@ import type { MonitorNavigate } from './monitor-api'
 
 export type ResearchPage = 'compare' | 'rounds' | 'domains' | 'conditions'
 export interface ResearchNavigate {
+  fromTeam?: string
   page?: ResearchPage
   study_id?: string
   experiment_id?: string
@@ -146,7 +147,7 @@ export interface ResearchAPI extends AppearanceReader {
   query(target?: ResearchNavigate): Promise<ResearchView>
   close(): Promise<void>
   onNavigate(listener: (target: ResearchNavigate) => void): () => void
-  toCore(target: { goal_id: string; message_id?: string }): Promise<void>
+  toCore(target: { goal_id: string; message_id?: string; card?: boolean }): Promise<void>
   openMonitor(target?: MonitorNavigate): Promise<void>
 }
 declare global {

@@ -86,7 +86,7 @@ pub(super) fn changes(db: &Connection, input: &Value) -> Result<Value> {
     Ok(result)
 }
 
-pub(super) fn read(db: &Connection, goal: &str) -> Result<Value> {
+pub(super) fn read(db: &Connection, goal: &str, detail: &str) -> Result<Value> {
     let active = activity::live(db, false, None)?;
     let cards = activity::cards(db, &active)?;
     let links = activity::links(db, &active)?;
@@ -117,8 +117,8 @@ pub(super) fn read(db: &Connection, goal: &str) -> Result<Value> {
         CASE t.state WHEN 'queued' THEN '待接手'
             WHEN 'running' THEN '执行中' WHEN 'waiting' THEN '等待资源' WHEN 'stopped' THEN '已取消'
             WHEN 'done' THEN '已完成' WHEN 'failed' THEN '确认失败' ELSE '结果未知' END status
-        FROM tasks t WHERE t.goal_id=? AND (t.group_id<>'core' OR t.public=1 OR t.origin IN ('group','board'))
-        ORDER BY t.updated_at DESC,t.rowid DESC",[goal])?;
+        FROM tasks t WHERE t.goal_id IN (?,?) AND (t.group_id<>'core' OR t.public=1 OR t.origin IN ('group','board'))
+        ORDER BY t.updated_at DESC,t.rowid DESC",[goal,detail])?;
     let roster = query(
         db,
         "SELECT id,role,name,group_id,checks target,status FROM members WHERE group_id<>'core' ORDER BY rowid",

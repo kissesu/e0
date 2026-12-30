@@ -212,13 +212,22 @@ export function BuildCard(){
   const taking=desktop?.status==='upgrading'
   const r=route.item?data?.runs.find(row=>row.id===route.item):
     taking?transferRun(data,desktop):data?.runs[0]
-  const current=taking?desktop.previousBuild||view.version?.current:desktop?.build||view.version?.current
+  const current=taking?desktop.previousBuild||view.version?.current:view.version?.current||desktop?.build
   const target=taking?transferTarget(desktop,r):r?.new_build
   const step=taking?transferText(desktop):undefined
+  const next=step||(desktop?.status==='stopped'?'先启动宿主，再继续核对版本。':
+    !r?'暂无待换的版本。':r.stage==='awaiting'?'在待决定里核对改动并确认换版。':
+    r.stage==='ready'?'关闭最后一个窗口后开始换版。':
+    r.stage==='failed'||r.stage==='stopped'?'本次已停止，保留当前版本。':stageName(r.stage))
   const inspect=(event_id:string)=>window.e0.openMonitor({event_id}).catch(report)
   return <>
-    <Head icon="box" c={color.blue} title="版本与换版" sub={taking?'正在交接':'当前版本正在运行'}/>
-    <Details values={{当前构建:current,候选构建:target}}/>
+    <Head icon="box" c={color.blue} title="版本与换版" sub={taking?'正在交接':desktop?.status==='stopped'?'宿主已停止':'当前版本正在运行'}/>
+    <div className="kv build-summary">
+      <span>当前版本</span><span className="mono" title={current}>{current?.slice(0,14)||'未上报'}</span>
+      <span>候选版本</span><span className="mono" title={target}>{target?.slice(0,14)||'暂无'}</span>
+      <span>下一步</span><span>{next}</span>
+    </div>
+    <Details values={{当前版本:current,当前构建:desktop?.build,候选构建:target,保留版本:view.version?.retained.join('、')}}/>
     {data&&r?<RunFacts run={r} data={data} inspect={inspect}/>:<>
       <Section title="分别记录的事实">
         <div className="facts">{[
@@ -237,7 +246,7 @@ export function BuildCard(){
       <Section title="换版后观察"><Row label="还没有开始" icon="layers" sub="新版本启用后开始计数"/></Section>
     </>}
     <div className="acts">
-      <button className="btn" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>查看版本记录 <Icon name="ext" size={13}/></button>
+      <button className="btn" onClick={()=>window.e0.openMonitor({page:'versions'}).catch(report)}>查看版本记录与成果 <Icon name="ext" size={13}/></button>
       {r&&<button className="btn" onClick={()=>go('run','e0-self',r.id)}>查看修复</button>}
     </div>
     {r&&<Section title="变更"><List rows={data?.receipts?.filter(v=>v.run===r.id)??[]} size={5}

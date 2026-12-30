@@ -43,6 +43,7 @@ function list(input: unknown): string[] {
 }
 function navigation(p: Params): MonitorNavigate {
   const to: MonitorNavigate = {}
+  if(typeof p.entry==='string')to.entry=p.entry
   if (p.page === 'network' || p.page === 'groups' || p.page === 'board' || p.page === 'abilities' || p.page === 'versions') to.page = p.page
   for (const key of ['goal_id','task_id','event_id','group_id','ability_id'] as const) {
     if (p[key] !== undefined) to[key] = id(p[key])
@@ -55,6 +56,7 @@ interface Panel {
   owner:BrowserWindow
   view:WebContentsView
   mode:Mode
+  label?:string
   route:MonitorNavigate|ResearchNavigate
   ready:boolean
   active:boolean
@@ -108,25 +110,31 @@ export class Monitor {
       return {profile:this.profile,cpu:info?.cpu.percentCPUUsage,memory:info?.memory.workingSetSize}
     })
     bind('drawer',(p,panel)=>{
-      if(p.close===true)panel.owner.webContents.send('workspace:drawer',{kind:'hide'})
+      if(p.close===true)panel.owner.webContents.send('workspace:drawer',{kind:'hide',visit:typeof p.visit==='string'?p.visit:undefined})
       else {
         const page=navigation(p).page
-        if(!page)throw new Error('未知的观测页面')
+        if(!page)throw new Error('未知的团队页面')
+        if(typeof p.label==='string')panel.label=p.label
         panel.owner.webContents.send('workspace:drawer',{kind:'page',page})
         panel.ready=true
         this.reveal(panel)
       }
     })
     for(const mode of ['monitor','research'] as const)bind('appearance',(_p,panel)=>appearance.read(panel.view.webContents),mode)
-    bind('openResearch',(p,{owner})=>this.openResearch(owner,p))
+    bind('openResearch',(p,{owner,label})=>this.show(owner,'research',{...researchNavigation(p),fromTeam:label||'团队'}))
     bind('query',researchReader(service),'research')
     bind('openMonitor',(p,{owner})=>this.open(owner,p),'research')
     bind('close',(_p,{owner})=>owner.webContents.send('workspace:drawer',{kind:'hide'}),'research')
-    bind('toCore',(p,{owner})=>{
-      const target={goal_id:id(p.goal_id),message_id:p.message_id===undefined?undefined:id(p.message_id)}
+    const toWorkspace=(p:Record<string,unknown>,{owner}:Panel)=>{
+      const goal_id=id(p.goal_id)
+      if(p.card===true){
+        owner.webContents.send('workspace:drawer',{kind:'hide',visit:{goal_id}})
+        return
+      }
       owner.webContents.send('workspace:drawer',{kind:'hide'})
-      owner.webContents.send('workspace:navigate',target)
-    },'research')
+      owner.webContents.send('workspace:navigate',{goal_id,message_id:p.message_id===undefined?undefined:id(p.message_id)})
+    }
+    bind('toCore',toWorkspace,'research')
     bind('researchLinks',() => service.request('view.read',{scope:'research',links:true}))
     bind('query', p => {
       if (typeof p.kind !== 'string') throw new Error('缺少查询类型')
@@ -151,14 +159,10 @@ export class Monitor {
       })
     })
     bind('toCore',async (p,panel)=>{
-      const goal_id=id(p.goal_id)
       const references=list(p.references??[])
+      if(!p.discuss&&!references.length)return toWorkspace(p,panel)
+      const goal_id=id(p.goal_id)
       const owner=panel.owner
-      if(!p.discuss&&!references.length) {
-        owner.webContents.send('workspace:drawer',{kind:'hide'})
-        owner.webContents.send('workspace:navigate',{goal_id,message_id:p.message_id===undefined?undefined:id(p.message_id)})
-        return
-      }
       const target=await service.request<Destination>('view.read',{scope:'discussion',goal_id,references})
       if(!panel.active||this.panels.get(owner)!==panel)return
       if(p.discuss!==true){

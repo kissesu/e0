@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { begin,button,cleanedCursor,desktop } from './desktop'
 import { capture } from './capture'
 
-test('观测区逐屏核对',{timeout:180000},async t=>{
+test('团队逐屏核对',{timeout:180000},async t=>{
   const {app,page,service,root,transcript,errors}=await desktop(t,'observer.cjs')
   await begin(page)
   const queue=async(text:string,goal_id='')=>{
@@ -72,13 +72,13 @@ test('观测区逐屏核对',{timeout:180000},async t=>{
     await shot('O7')
     await home()
     await p.locator('.nd.board[data-k="board:'+goal.id+'"]').click()
-    await button(p,'展开消息板').click()
+    await p.getByRole('tab',{name:'消息板',selected:true}).waitFor()
     await p.locator('.plist .post').first().waitFor()
     await shot('O8')
     await p.locator('.post').filter({hasText:'内部原件标记'}).first().click()
     await p.locator('.thd .post').first().waitFor()
     await shot('O9')
-    await button(p.locator('#panel'),'关闭').click()
+    await p.locator('#card .back').click()
     await home()
     await p.locator('#card button.row').filter({hasText:'按原任务汇总'}).click()
     await p.locator('#usage button.rr').first().waitFor()

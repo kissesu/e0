@@ -89,7 +89,7 @@ export function Outcomes({goal}:{goal?:string}){
       onClick={()=>go({page:'output',goal_id:goal??a?.goal_id,artifact_id:a?.id})}/>
     <Row icon="hex" c={color.violet} label={b?.name||'能力目录'} sub={b?b.status+' · 调用 '+calls.length+' 次':'查看接入、调用与效果'}
       onClick={()=>go({page:'abilities',goal_id:goal??b?.goal_id,ability_id:b?.id,group_id:b?.events.find(e=>e.kind==='build')?.group_id})}/>
-    <Row icon="box" c={color.blue} label={r?'e0 · '+candidateName(survey?.improvement,r):'版本与成果'}
+    <Row icon="box" c={color.blue} label={r?'e0 · '+candidateName(survey?.improvement,r):'版本记录与成果'}
       sub={r?stageName(r.stage):'可运行版本、对照与用量'} onClick={()=>go({page:'versions',goal_id:goal??(r?'e0-self':undefined),build:r?.id})}/>
   </>
 }
@@ -145,7 +145,7 @@ export function Versions(){
   const r=l.build?data?.runs.find(r=>r.id===l.build):data?.runs[0]
   const current=d?.versions.find(b=>b.id===d.version?.current&&b.to==null)
   return <>
-    <Head icon="box" c={color.blue} title={<>e0 <span className="idf">{r?candidateName(data,r)+' · '+stageName(r.stage):'版本与成果'}</span></>}
+    <Head icon="box" c={color.blue} title={<>e0 <span className="idf">{r?candidateName(data,r)+' · '+stageName(r.stage):'版本记录与成果'}</span></>}
       sub={<>{r?.fix_group&&<><button {...jumpColor(groupHue(network,r.fix_group))} className="lk" onClick={()=>go({page:'groups',goal_id:'e0-self',group_id:r.fix_group})}>
         {groupName(network,r.fix_group)}</button> · </>}{current?'正在运行 · '+(plainLine(current.text)||'当前默认版本'):'当前版本未上报'}</>}/>
     <Details values={{当前版本:current?.id,当前构建:current?.build,修复记录:r?.id,问题编号:r?.issue,候选构建:r?.new_build}}/>

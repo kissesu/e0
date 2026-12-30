@@ -65,7 +65,7 @@ function Handoffs({id}:{id?:string}){
   const data=loaded??{rows:local,total:query||member?local.length:view.handoff_count??local.length}
   const pages=Math.ceil(data.total/size),current=Math.max(0,Math.min(filter.page,pages-1))
   return <Section title="交接" count={data.total} id="s-handoffs">
-    <Controls name="交接" filter={filter} change={change} choices={choices} label={id?'筛选交接目标':'筛选交接成员'}/>
+    {(!!data.total||!!filter.query||!!filter.kind)&&<Controls name="交接" filter={filter} change={change} choices={choices} label={id?'筛选交接目标':'筛选交接成员'}/>}
     {data.rows.slice(current*size,current*size+size).map(h=>{
       const task=view.tasks.find(t=>t.id===h.task_id)
       const goal=view.goals.find(g=>g.id===h.goal_id)
@@ -78,7 +78,7 @@ function Handoffs({id}:{id?:string}){
         </button>
       </div>
     })}
-    {needsHost&&!error?<p className="hint">正在读取交接</p>:!data.total&&<p className="hint">{query||member?'没有找到符合条件的记录':'暂无交接'}</p>}
+    {needsHost&&!error?<p className="hint">正在读取交接</p>:!data.total&&<p className="hint">{query||filter.kind?'没有找到符合条件的记录':'暂无交接'}</p>}
     <Feedback error={error}/>
     <Pager page={current} pages={pages} set={page=>change({page})}/>
   </Section>

@@ -18,13 +18,11 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
     let info="WITH counters AS (
       SELECT group_id,count(*) members,json_group_array(DISTINCT role) roles FROM host.members WHERE (?3 IS NOT NULL OR status<>'disabled') AND (?3 IS NULL OR created_at<=?3) GROUP BY group_id
     ), activity AS (
-      SELECT group_id,count(*) total,count(*) FILTER (WHERE state='done') done,count(*) FILTER (WHERE updated_at>?3) changed_later,count(*) FILTER (WHERE state='running') active,
-         count(*) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') waiting
+      SELECT group_id,count(*) total,count(*) FILTER (WHERE state='done') done,count(*) FILTER (WHERE updated_at>?3) changed_later,count(*) FILTER (WHERE state='running') active
       FROM host.tasks WHERE (?1 IS NULL OR goal_id=?1) AND (?2 IS NULL OR updated_at>=?2)
          AND (?3 IS NULL OR created_at<=?3) GROUP BY group_id
     ), groups_view AS (
       SELECT g.id,g.name,g.goal_id,g.kind,g.temporary,g.creator,CASE WHEN a.changed_later>0 THEN NULL ELSE coalesce(a.done,0) END done,coalesce(c.members,0) member_count,coalesce(a.total,0) task_count,c.roles,
-         coalesce(a.waiting,0) waiting,
          CASE WHEN g.status='released' AND (?3 IS NULL OR EXISTS (
               SELECT 1 FROM host.group_lifecycle l WHERE l.group_id=g.id AND l.stage='released' AND l.updated_at<=?3
             )) THEN '已解散'
@@ -35,16 +33,31 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
       LEFT JOIN host.goals p ON p.id=g.goal_id
       WHERE (g.id='core' OR ?1 IS NULL OR g.goal_id=?1) AND (?3 IS NULL OR g.created_at<=?3)
     ) ";
-    let goals=rows(db,&format!("{info}
+    let goals=rows(db,&format!("{info}, work AS (
+         SELECT goal_id,count(*) FILTER(WHERE state IN ('queued','running')) live,
+            count(*) FILTER(WHERE state='running' AND progress='复核中') reviewing,
+            count(*) FILTER(WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') waiting
+         FROM host.tasks WHERE ?3 IS NULL AND goal_id<>'' AND (?1 IS NULL OR goal_id=?1)
+            AND state IN ('queued','running','waiting') GROUP BY goal_id
+       ), pending AS (
+         SELECT d.goal_id FROM host.decisions d JOIN host.messages m ON m.id=d.message_id
+            WHERE d.state='pending' AND d.kind<>'idea' AND m.group_id='core'
+         UNION ALL SELECT json_extract(change,'$.goal_id') FROM host.proposals WHERE state='pending'
+       )
        SELECT p.id,p.name,p.goal_rev,p.coordinator,count(g.id) FILTER(WHERE g.status<>'已解散') group_count,
           count(g.id) FILTER(WHERE g.status='已解散') released_count,
           coalesce(sum(g.member_count) FILTER (WHERE g.status<>'已解散'),0) member_count,
           count(g.id) FILTER (WHERE g.status='协作中') active_count,
-          CASE WHEN ?3 IS NOT NULL THEN '未知' WHEN p.state='paused' THEN '人工暂停'
+          CASE WHEN ?3 IS NOT NULL THEN '未知' WHEN p.state='paused' THEN '已暂停'
            WHEN p.state='terminated' THEN '已终止' WHEN p.state='done' THEN '已完成'
-           WHEN sum(g.waiting)>0 AND count(g.id) FILTER (WHERE g.status='协作中')=0 THEN '等待资源'
+           WHEN p.id='e0-self' AND NOT EXISTS (SELECT 1 FROM host.approval_policy
+              WHERE kind='source' AND json_extract(body,'$.directory')<>'') THEN '未指定目录'
+           WHEN p.id IN (SELECT goal_id FROM pending) THEN '待决定'
+           WHEN w.live=0 AND w.waiting>0 THEN '等待资源'
+           WHEN w.live>0 AND w.live=w.reviewing THEN '核对成果'
            ELSE '推进中' END status
-       FROM host.goals p LEFT JOIN groups_view g ON g.goal_id=p.id AND g.id<>'core'
+       FROM host.goals p LEFT JOIN groups_view g ON g.goal_id=p.id AND g.kind='work'
+       LEFT JOIN work w ON w.goal_id=p.id
        WHERE (?1 IS NULL OR p.id=?1) AND (?3 IS NULL OR p.created_at<=?3)
        GROUP BY p.id ORDER BY p.created_at,p.id"),params![goal,from,to])?;
     let groups = rows(
@@ -60,13 +73,14 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
     )?;
     let boards = rows(
         db,
-        "SELECT p.goal_id,count(*) posts,
+        "SELECT p.goal_id,count(*) FILTER (WHERE p.id=p.root_post) posts,
+        count(*) FILTER (WHERE p.id<>p.root_post) replies,
         count(*) FILTER (WHERE b.state='pending') pending,
         count(*) FILTER (WHERE b.state='claimed') claimed,
         count(*) FILTER (WHERE b.state='result') result,
         count(*) FILTER (WHERE b.state='verified') verified
         FROM host.board_posts p LEFT JOIN host.board_public b ON p.id=b.post_id
-        WHERE p.id=p.root_post AND (?1 IS NULL OR p.goal_id=?1) AND (?2 IS NULL OR p.created_at>=?2)
+        WHERE (?1 IS NULL OR p.goal_id=?1) AND (?2 IS NULL OR p.created_at>=?2)
         AND (?3 IS NULL OR p.created_at<=?3) GROUP BY p.goal_id",
         params![goal, from, to],
     )?;

@@ -25,14 +25,15 @@ export function stateOf(g:NetGroup){
   return isReleased(g)?'已释放':g.status==='暂时空闲'?'待命':g.status
 }
 export function board(n:Network,id:string) {
-  return n.boards?.find(b=>b.goal_id===id)??{goal_id:id,posts:0,pending:0,claimed:0,result:0,verified:0}
+  return n.boards?.find(b=>b.goal_id===id)??{goal_id:id,posts:0,replies:0,pending:0,claimed:0,result:0,verified:0}
 }
+export const boardCount=({posts,replies}:{posts:number;replies:number})=>posts+' 个主帖 · '+replies+' 条回复与更正'
 export function BoardRow({goal:g,full}:{goal:NetGoal;full?:boolean}){
   const {network,go}=useObserver(),stats=board(network,g.id)
   const sub=columns.slice(0,full?4:2).map(([key,title])=>title+' '+stats[key]).join(' · ')
-  return <Row icon="board" c="#e39a2d" label={full?'消息板 · '+stats.posts+' 帖':g.name}
-    sub={stats.posts?(full?'':stats.posts+' 帖 · ')+sub:'还没有帖子'} badge={<span className="lk">展开</span>}
-    onClick={()=>go({page:'board',goal_id:g.id,panel:true})}/>
+  return <Row icon="board" c="#e39a2d" label={full?'消息板 · '+boardCount(stats):g.name}
+    sub={stats.posts||stats.replies?(full?'':boardCount(stats)+' · ')+sub:'还没有帖子'} badge={<span className="lk">展开</span>}
+    onClick={()=>go({page:'board',goal_id:g.id})}/>
 }
 export function TaskRow({task:t}:{task:MonitorTask}){
   const {go,network}=useObserver()
@@ -60,9 +61,9 @@ export function Discuss({goal='',ids=[],children='讨论'}:{goal?:string;ids?:st
   return <button className="ghost" disabled={!!disconnected} onClick={()=>window.monitor.toCore({
     goal_id:goal,references:ids.filter(Boolean),discuss:true}).catch(report)}><Icon name="chat" size={14}/>{children}</button>
 }
-export function OpenWork({goal='',message,children='在工作区打开'}:{goal?:string;message?:string;children?:ReactNode}){
+export function OpenWork({goal='',message,card,children='在工作区打开'}:{goal?:string;message?:string;card?:boolean;children?:ReactNode}){
   const {report}=useObserver()
-  return <button className="ghost" {...jumpColor(message?undefined:goal?goalColor(goal):color.blue)} onClick={()=>window.monitor.toCore({goal_id:goal,message_id:message}).catch(report)}>
+  return <button className="ghost" {...jumpColor(message?undefined:goal?goalColor(goal):color.blue)} onClick={()=>window.monitor.toCore({goal_id:goal,message_id:message,card}).catch(report)}>
     {children} <Icon name="ext" size={13}/></button>
 }
 // restore 写进返回记录，查看完再回来时停在原来的帖子或列表位置。

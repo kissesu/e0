@@ -65,7 +65,7 @@ export function CardList<T>({name,rows,render,category,text,size=10,empty='暂�
   const pages=Math.ceil(matches.length/size),page=Math.min(filter.page,Math.max(0,pages-1))
   const visible=matches.slice(page*size,(page+1)*size)
   return <>
-    <Controls name={name} filter={filter} change={change} choices={choices}/>
+    {(!!rows.length||!!filter.query||!!filter.kind)&&<Controls name={name} filter={filter} change={change} choices={choices}/>}
     {group?group(visible,render):visible.map(render)}
     {!visible.length&&<div className="hint">{query||filter.kind?'没有找到符合条件的记录':empty}</div>}
     <Pager page={page} pages={pages} set={page=>change({page})}/>

@@ -55,7 +55,7 @@ async function main(){
     await page.evaluate(()=>window.e0.openMonitor({page:'versions'}))
     const p=await observer()
     const shot=(id:string)=>work(id,p)
-    await p.getByRole('tab',{name:'版本',selected:true}).waitFor()
+    await p.getByRole('tab',{name:'版本记录与成果',selected:true}).waitFor()
     const data=await p.evaluate(()=>window.monitor.query({kind:'overview'}))
     const fix=data.improvement!.runs[0]
     assert.equal(fix.stage,'observing')

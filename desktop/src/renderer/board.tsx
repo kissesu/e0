@@ -1,26 +1,24 @@
-import { goalColor } from './marks'
 import { useEffect,useLayoutEffect,useRef,useState } from 'react'
 import type { BoardAction,BoardPost } from '../monitor-api'
 import { memberSuffix,stamp,time } from './common'
-import { jumpColor, color,Filter,Head,List,Pop,Row,Section,Tile,vars } from './kit'
-import { Icon } from './icons'
-import { board,BoardRow,columns,Discuss,EventLink,groupHue,look,TaskLink } from './net-parts'
+import { color,Filter,Head,List,Row,Section,Tile,vars } from './kit'
+import { boardCount,BoardRow,columns,Discuss,EventLink,groupHue,look,TaskLink } from './net-parts'
 import { goalName,groupName,short,useObserver,useQuery,type Location } from './observation'
 import { Connectors } from './story'
 
-const kinds=[['','全部'],['work','待接手的工作'],['discovery','发现'],['help','求助'],['result','成果分享'],['reply','回复与更正']]
+const kinds=[['','全部'],['work','工作帖'],['discovery','发现'],['help','求助'],['result','成果分享'],['reply','回复与更正']]
 const replies=(p:BoardPost)=>p.reply_to||p.corrects||p.root_post&&p.root_post!==p.id
-function kind(p:BoardPost){return p.corrects?'更正':replies(p)?'回复':p.kind}
+function kind(p:BoardPost){return p.corrects?'更正':replies(p)?'回复':p.kind==='待接手的工作'?'工作帖':p.kind}
 function Tag({post:p}:{post:BoardPost}){
   const type=kind(p)
-  return <span className="kd" style={vars({'--c':({更正:color.red,回复:color.gray,求助:color.orange,发现:color.blue,成果分享:color.green,待接手的工作:color.violet})[type]})}>{type}</span>
+  return <span className="kd" style={vars({'--c':({更正:color.red,回复:color.gray,求助:color.orange,发现:color.blue,成果分享:color.green,工作帖:color.violet})[type]})}>{type}</span>
 }
 function Post({post:p,pick}:{post:BoardPost;pick:(id:string)=>void}){
   const {network}=useObserver()
   const g=network.groups.find(g=>g.id===p.group_id)
   const [icon,c]=g?look(g):['users',color.gray] as const
   return <button data-post={p.id} className={'post'+(p.corrects?' corr':'')} title={p.id+' · '+p.text} onClick={()=>pick(p.id)}>
-    <span className="ph">{kind(p)==='待接手的工作'?<Tile icon={icon} c={c} size="xs"/>:<Tag post={p}/>}
+    <span className="ph">{kind(p)==='工作帖'?<Tile icon={icon} c={c} size="xs"/>:<Tag post={p}/>}
       <span>{groupName(network,p.group_id)}</span><small>{time(p.at)}</small></span>
     <span className="pt">{p.text}</span>
     <span className="pf">{p.status&&<span>{p.status}</span>}<span className="sp"/>
@@ -41,7 +39,7 @@ function Receipts({title,rows=[],restore}:{title:string;rows?:BoardAction[];rest
   </Section>
 }
 
-function Thread({id,goal,pick,close,back}:{id:string;goal:string;pick:(id:string)=>void;close:()=>void;back:()=>void}){
+function Thread({id,goal,pick}:{id:string;goal:string;pick:(id:string)=>void}){
   const {network,go,report}=useObserver()
   const data=useQuery({kind:'board',goal_id:goal,post_id:id})
   const p=data?.post
@@ -49,13 +47,12 @@ function Thread({id,goal,pick,close,back}:{id:string;goal:string;pick:(id:string
   const refs=Array.from(new Set(p?.references))
   const selected=useRef<HTMLDivElement>(null)
   useLayoutEffect(()=>{if(posts.length>2)selected.current?.scrollIntoView({block:'nearest'})},[p?.id])
-  if(!p)return <div className="pnh"><span>正在读取帖子</span><button className="x" aria-label="关闭" onClick={close}><Icon name="x"/></button></div>
+  if(!p)return <div className="pnh"><span>正在读取帖子</span></div>
   return <>
     <div className="pnh">
-      <button className="bkb" onClick={back}><Icon name="left" size={15}/>消息板</button>
       <div className="topic"><h2 title={p.text}><Tag post={p}/><span>{p.text.split('\n')[0]}</span></h2>
         <p>{groupName(network,p.group_id)} 发给{p.audience?.length?p.audience.map(k=>groupName(network,k)).join('、'):'全部群'} · {stamp(p.at)}</p>
-      </div><button className="x" aria-label="关闭" onClick={close}><Icon name="x"/></button>
+      </div>
     </div>
     <div className="pnb"><div className="pgrid"><div>
       <div className="thd"><Connectors replies version={posts.length}/>{posts.map((r,i)=>
@@ -70,19 +67,19 @@ function Thread({id,goal,pick,close,back}:{id:string;goal:string;pick:(id:string
             {r.corrects&&<button className="lk" title={r.corrects} onClick={()=>pick(r.corrects!)}>查看被更正的帖子</button>}
             {r.reply_to&&r.reply_to!==r.corrects&&<button className="lk" title={r.reply_to} onClick={()=>pick(r.reply_to!)}>查看回复的帖子</button>}
             {r.origin&&r.origin!==r.id&&<button className="lk" title={r.origin} onClick={()=>pick(r.origin!)}>查看来源</button>}
-            {[...new Set([r.task_id,r.public_task_id])].map(t=>t&&<TaskLink key={t} id={t} goal={goal} restore={{panel:true,post_id:id}}>相关任务</TaskLink>)}
-            <EventLink id={r.event_id} restore={{panel:true,post_id:id}}>查看事件</EventLink>{r.id!==p.id&&<button className="lk" onClick={()=>pick(r.id)}>查看这条</button>}
+            {[...new Set([r.task_id,r.public_task_id])].map(t=>t&&<TaskLink key={t} id={t} goal={goal} restore={{post_id:id}}>相关任务</TaskLink>)}
+            <EventLink id={r.event_id} restore={{post_id:id}}>查看事件</EventLink>{r.id!==p.id&&<button className="lk" onClick={()=>pick(r.id)}>查看这条</button>}
           </div>
         </div>)}</div>
       {!!refs.length&&<Section title="引用">{refs.map(ref=><Row key={ref} label={ref} icon="link" c={color.gray}
         onClick={p.artifact===ref?()=>go({page:'output',goal_id:goal,artifact_id:ref}):
           posts.some(r=>r.id===ref)?()=>pick(ref):()=>window.monitor.toCore({goal_id:goal,references:[ref]}).catch(report)} wrap/>)}</Section>}
-      {!!data?.verifications?.length&&<Receipts title="结果与验证" rows={data.verifications} restore={{panel:true,post_id:id}}/>}
+      {!!data?.verifications?.length&&<Receipts title="结果与验证" rows={data.verifications} restore={{post_id:id}}/>}
       <div className="acts"><Discuss goal={goal} ids={[id]}>带着这条帖子讨论</Discuss></div>
     </div><div>
-      <Receipts title="接手登记" rows={data?.claims} restore={{panel:true,post_id:id}}/>
-      <Receipts title="读过" rows={data?.reads?.filter(r=>!r.post_id||r.post_id===id)} restore={{panel:true,post_id:id}}/>
-      <Receipts title="调用过" rows={data?.calls} restore={{panel:true,post_id:id}}/>
+      <Receipts title="接手登记" rows={data?.claims} restore={{post_id:id}}/>
+      <Receipts title="读过" rows={data?.reads?.filter(r=>!r.post_id||r.post_id===id)} restore={{post_id:id}}/>
+      <Receipts title="调用过" rows={data?.calls} restore={{post_id:id}}/>
     </div></div></div>
   </>
 }
@@ -109,24 +106,26 @@ function Column({goal,query,category,stage,pick}:{goal:string;query:string;categ
 }
 
 
-export function BoardPanel({goal,initial,close}:{goal:string;initial?:string;close:()=>void}){
-  const {location,profile,network,span}=useObserver()
-  const [topic,pick]=useState(initial)
+function BoardPage({goal}:{goal:string}){
+  const {location,network,span,go}=useObserver()
+  const topic=location.post_id
   const [query,search]=useState(''),[term,set]=useState(''),[category,filter]=useState('')
-  const back=()=>pick(undefined)
   const body=useRef<HTMLDivElement>(null)
   const saved=useRef(0)
-  const open=(id:string)=>{if(!topic)saved.current=body.current?.scrollTop??0;pick(id)}
+  const open=(post_id:string)=>{
+    if(!topic)saved.current=body.current?.scrollTop??0
+    go({page:'board',goal_id:goal,group_id:location.group_id,post_id})
+  }
   useEffect(()=>{const timer=setTimeout(()=>set(query.trim()),140);return ()=>clearTimeout(timer)},[query])
   useLayoutEffect(()=>{if(!topic&&body.current)body.current.scrollTop=saved.current},[topic])
   const data=useQuery({kind:'board',goal_id:goal,group_id:location.group_id,query:term||undefined,...span,include_replies:true,limit:1})
   const counts=data?.counts??[]
-  return <Pop id="panel" title="消息板" close={topic?back:close}>
-    {topic&&<Thread key={topic} id={topic} pick={open} goal={goal} close={close} back={back}/>}
+  const replies=counts.find(r=>r.category==='reply')?.n??0
+  return <section id="panel" aria-label="消息板">
+    {topic&&<Thread key={topic} id={topic} pick={open} goal={goal}/>}
     <div className="pnh" hidden={!!topic}><Tile icon="board" c="#e39a2d"/>
       <div><h2>消息板 · {goalName(network,goal)}</h2>
-        <p>每个目标一块 · 帖子发出后不再修改，回复和更正会发成新帖并指向原帖</p></div>
-      <button className="x" aria-label="关闭" onClick={close}><Icon name="x"/></button>
+        <p>{location.group_id&&groupName(network,location.group_id)+' · '}{data&&boardCount({posts:data.total-replies,replies})}</p></div>
     </div>
     <div className="pnb" ref={body} hidden={!!topic}>
       <div className="bbar"><Filter placeholder="按标题查找帖子" value={query} set={search}/>
@@ -134,29 +133,16 @@ export function BoardPanel({goal,initial,close}:{goal:string;initial?:string;clo
           {label}<small>{id?counts.find(r=>r.category===id)?.n??0:data?.total}</small></button>)}</div>
       </div>
       {(!category||category==='work')&&<>
-        <h3 className="bh">待接手的工作 <small>接手只是登记，不排他</small></h3>
+        <h3 className="bh">工作帖 <small>接手只是登记，不排他</small></h3>
         <div className="kan">{columns.map(c=><Column key={c[0]+term} goal={goal} category="work" query={term} stage={c} pick={open}/>)}</div>
       </>}
       {category!=='work'&&<Column key={category+':'+term} goal={goal} category={category||'other'} query={term} pick={open}/>}
     </div>
-  </Pop>
+  </section>
 }
 export function Board(){
-  const {network,location:l,span,go}=useObserver()
-  const goal=l.goal_id
-  const data=useQuery(goal?{kind:'board',goal_id:goal,group_id:l.group_id,...span,include_replies:true,limit:8}:undefined)
-  if(!goal)return <><Head icon="board" title="消息板" sub="每个目标一块"/><Section title="目标">
+  const {network,location:l}=useObserver()
+  if(l.goal_id)return <BoardPage key={l.goal_id} goal={l.goal_id}/>
+  return <><Head icon="board" title="消息板" sub="每个目标一块"/><Section title="目标">
     <List rows={network.goals} render={g=><BoardRow key={g.id} goal={g}/>}/></Section></>
-  const stats=board(network,goal)
-  const title=l.group_id?groupName(network,l.group_id)+' · 消息板':'消息板'
-  const show=(post_id?:string)=>go({...l,panel:true,post_id})
-  return <>
-    <Head icon="board" c="#e39a2d" title={title} sub={<><button {...jumpColor(goalColor(goal))} className="lk"
-      onClick={()=>go({page:'goal',goal_id:goal})}>{goalName(network,goal)}</button> · {data?.total??stats.posts} 帖</>}/>
-    <Section title="待接手的工作"><div className="trio quad">{columns.map(([k,t])=><div key={k}><small>{t}</small><b>{stats[k]}</b></div>)}</div></Section>
-    <Section title="最近的帖子">{data?.posts.map(p=><Row key={p.id} label={p.text} sub={groupName(network,p.group_id)+' · '+stamp(p.at)}
-      badge={<Tag post={p}/>} onClick={()=>show(p.id)}/>)}{!data?.posts.length&&<small>{data?'还没有帖子':'正在读取'}</small>}</Section>
-    <p className="hint">帖子发出后不再修改，回复和更正会发成新帖并指向原帖。多名成员可以同时接手一帖。</p>
-    <div className="acts"><button className="btn pri" onClick={()=>show()}>展开消息板</button></div>
-  </>
 }

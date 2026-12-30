@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Approval, Grant, KeyResult } from '../api'
 import { environments } from './runtimes'
-import { explain, Feedback, memberName, useSubmit, useWorkspace, when } from './common'
+import { explain, Feedback, memberName, useSubmit, useWorkspace } from './common'
 import { Icon } from './icons'
-import { color, List, Row, Section, Sheet, SheetBrand, Tile } from './kit'
+import { color, Sheet, SheetBrand, Tile } from './kit'
 
 import { kinds, original, Diff, confirmed } from '../live/diff'
 export { kinds, Diff } from '../live/diff'
@@ -26,18 +26,6 @@ function grantSummary(before:unknown,after:unknown,scope:string):{changed:string
   }
   return {changed,kept}
 }
-export function PendingChanges() {
-  const {view,open}=useWorkspace()
-  const pending=view.approval?.pending??[]
-  if(!pending.length)return null
-  return <Section title="待确认的改动" count={pending.length} id="s-props">
-    <List rows={pending} filter={v=>kinds[v.kind]} size={5} render={p=>
-      <Row key={p.id} label={kinds[p.kind]??p.kind} icon="finger" c={color.violet}
-        sub={p.reason+' · '+when(p.created_at)} wrap badge={<span className="lk">去确认</span>}
-        onClick={()=>open('review',p.id)}/>}/>
-  </Section>
-}
-
 // 只折叠共同的前后缀，正文逐行按原顺序保留，避免长配置做平方级比对。
 export function Review({id,close}:{id:string;close:()=>void}) {
   const {view,refresh,profile,open,desktop,toast}=useWorkspace()

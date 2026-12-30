@@ -33,6 +33,33 @@ impl Lab {
     }
 }
 #[test]
+fn team_goal_labels_follow_the_workspace_without_exposing_the_source_directory() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.store.write(|db| {
+        db.execute("INSERT INTO goals(id,name,goal,grant_json,origin_id,created_at,updated_at)
+            VALUES('e0-self','改进 e0','测试','{}','',?1,?1)", [now()])?;
+        Ok(())
+    })?;
+    let current = || lab.query(json!({"kind":"network","goal_id":"e0-self"}));
+    let preset = &current()?["goals"][0];
+    assert_eq!(preset["status"], "未指定目录");
+    assert_eq!(preset["group_count"], 0);
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE approval_policy SET body=? WHERE kind='source'",
+            [json!({"directory":"/示例目录"}).to_string()],
+        )?;
+        Ok(())
+    })?;
+    let ready = current()?;
+    assert_eq!(ready["goals"][0]["status"], "推进中");
+    assert!(!ready.to_string().contains("示例目录"));
+    let past = lab.query(json!({"kind":"network","to":now()}))?;
+    assert_eq!(past["goals"][0]["status"], "未知");
+    Ok(())
+}
+
+#[test]
 fn only_real_messages_create_edges_and_core_is_unique() -> Result<()> {
     let lab = Lab::new()?;
     let empty = lab.query(json!({"kind":"network"}))?;

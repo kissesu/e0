@@ -61,33 +61,35 @@ export function LiveLine({rows}:{rows?:MemberActivity[]}) {
   },[count])
   if(!rows?.length)return null
   const m=rows[index%count]
-  return <div className={'now-line '+m.state} data-label="此刻" data-hint={activityText(m,stamp)}
+  return <div className={'now-line '+m.state} data-label="实时" data-hint={activityText(m,stamp)}
     onMouseEnter={()=>{hold.current=true}} onMouseLeave={()=>{hold.current=false}}>{activityText(m,stamp)}</div>
 }
 
-// 工作区详情浮在全景上。观测区有常驻分栏，由画布自己的内边距界定。
+// 工作区详情浮在全景上。团队有常驻分栏，由画布自己的内边距界定。
 export function available(stage:HTMLElement){
   const width=stage.clientWidth,height=stage.clientHeight
-  // 收起时外框仍在回弹，底部输入条始终占据收起后的实际位置。
-  const talk=document.querySelector('#talk.open, #talk:not(.open) .bar2')?.getBoundingClientRect()
+  // 工作区只预留固定的输入条。浮动对话和右卡的尺寸不参与全景适配。
+  const bar=document.querySelector('#talk .bar2')?.getBoundingClientRect()
   const foot=document.getElementById('mfoot')?.getBoundingClientRect()
   const status=document.querySelector('#state.show')?.getBoundingClientRect()
   const top=Math.max(60,(status?.bottom??0)+12)
   const left=width<980?14:30
   const right=width-parseFloat(getComputedStyle(stage).paddingRight)-18
-  let bottom=Math.min(height-18,(foot?.top??height)-12)
-  if(talk&&talk.height){
-    if(talk.top-top<bottom-top&&talk.right+18<right&&talk.top-top<(bottom-top)*(right-talk.right-18)/(right-left))
-      return {x:talk.right+18,y:top,w:right-talk.right-18,h:Math.max(1,bottom-top)}
-    bottom=Math.min(bottom,talk.top-16)
-  }
+  const bottom=Math.min(height-18,(foot?.top??height)-12,bar?bar.top-16:height)
   return {x:left,y:top,w:Math.max(1,right-left),h:Math.max(1,bottom-top)}
 }
 
 // 首帧和真实画布共用全景的缩放及居中计算。人工平移只影响当前视图。
 export function fittedViewport(el:HTMLElement,field:HTMLElement,frame?:HTMLElement){
-  const bounds=frame?{x:frame.offsetLeft-20,y:frame.offsetTop-42,w:frame.offsetWidth+40,h:frame.offsetHeight+62}
-    :{x:0,y:0,w:field.offsetWidth,h:field.offsetHeight}
+  let bounds={x:0,y:0,w:field.offsetWidth,h:field.offsetHeight}
+  if(frame){
+    const core=field.classList.contains('live-world')&&field.querySelector<HTMLElement>('.nd.core')
+    const left=Math.min(frame.offsetLeft,core?core.offsetLeft:Infinity)
+    const top=Math.min(frame.offsetTop-22,core?core.offsetTop:Infinity)
+    const right=Math.max(frame.offsetLeft+frame.offsetWidth,core?core.offsetLeft+core.offsetWidth:0)
+    const bottom=Math.max(frame.offsetTop+frame.offsetHeight,core?core.offsetTop+core.offsetHeight:0)
+    bounds={x:left-20,y:top-20,w:right-left+40,h:bottom-top+40}
+  }
   const free=available(el)
   const k=Math.min(free.w/bounds.w,free.h/bounds.h,frame?1.7:2)
   return {k,x:free.x+free.w/2-(bounds.x+bounds.w/2)*k,y:free.y+free.h/2-(bounds.y+bounds.h/2)*k}
@@ -97,16 +99,15 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
   selected:string|undefined,selectedFrame:boolean,far:Layout['far'],hide:()=>void){
   const shifted=useRef(false)
   const toFar=useRef(far)
-  const clicked=useRef<string|undefined>(undefined)
-  const center=useRef<(id:string,group:boolean)=>void>(()=>{})
+  const center=useRef<(id:string)=>void>(()=>{})
   useLayoutEffect(()=>{toFar.current=far})
   useLayoutEffect(()=>{
     const el=stage.current!,field=world.current!
     const frame=zoom?[...field.querySelectorAll<HTMLElement>('.fr')].find(f=>f.dataset.k===zoom):undefined
     let k=1,k0=1,x=0,y=0,timer:number|undefined
     let drag:{x:number;y:number;left:number;top:number}|undefined
-    let manual=false,fittedOpen=false
-    let talk=document.getElementById('talk'),status=document.getElementById('state')
+    let manual=false
+    let status=document.getElementById('state')
     const live=field.classList.contains('live-world')
     const paint=()=>{
       field.style.transform='translate('+x.toFixed(2)+'px,'+y.toFixed(2)+'px) scale('+k.toFixed(5)+')'
@@ -144,29 +145,18 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
           fit=fittedViewport(el,field)
         }
       }
-      fittedOpen=!!talk?.classList.contains('open')
       k0=k=fit.k
       x=fit.x
       y=fit.y
       manual=false
       paint()
     }
-    center.current=(id,group)=>{
-      if(!group&&!manual)return
-      const target=[...field.querySelectorAll<HTMLElement>('.fr,.nd')].find(n=>n.dataset.k===id)
+    center.current=id=>{
+      if(!manual)return
+      const target=[...field.querySelectorAll<HTMLElement>('.fr')].find(n=>n.dataset.k===id)
       if(!target)return
       const r=target.getBoundingClientRect()
-      const panel=document.getElementById('card')?.getBoundingClientRect()
-      if(group){
-        // 只在画布上直接点开的群被详情挡住时平移。保留倍率、纵坐标与手动视角。
-        if(panel&&r.right>panel.left&&r.left<panel.right&&r.bottom>panel.top&&r.top<panel.bottom){
-          x-=r.right-panel.left
-          paint()
-        }
-        return
-      }
       const free=available(el)
-      if(live&&panel)free.w=Math.min(free.w,panel.left-free.x-18)
       if(r.left<free.x||r.right>free.x+free.w)x+=free.x+(free.w-r.width)/2-r.left
       if(r.top<free.y||r.bottom>free.y+free.h)y+=free.y+(free.h-r.height)/2-r.top
       paint()
@@ -175,28 +165,18 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
       field.style.transition='none';fit();void field.offsetWidth;field.style.transition=''
     }else fit()
     const ro=new ResizeObserver(entries=>{
-      // 对话开合不移动画布，展开时适配过窗口才在收起后恢复全景。
-      if(!entries.some(({target})=>target!==talk||fittedOpen&&!talk?.classList.contains('open')))return
       if(!manual||entries.some(e=>e.target===el))fit()
     })
     ro.observe(el);ro.observe(field)
-    if(talk)ro.observe(talk)
     if(status)ro.observe(status)
     if(frame)ro.observe(frame)
-    // 只在浮层节点被替换时重绑，后续窗口缩放和对话收起仍从当前节点读尺寸。
     const panels=new MutationObserver(()=>{
-      const rebound=(before:HTMLElement|null,id:string)=>{
-        const current=document.getElementById(id)
-        if(before!==current){
-          if(before)ro.unobserve(before)
-          if(current)ro.observe(current)
-        }
-        return current
-      }
-      talk=rebound(talk,'talk')
-      const current=rebound(status,'state')
-      if(status&&!current&&!manual)fit()
-      status=current
+      const next=document.getElementById('state')
+      if(status===next)return
+      if(status)ro.unobserve(status)
+      status=next
+      if(status)ro.observe(status)
+      else if(!manual)fit()
     })
     if(el.parentElement)panels.observe(el.parentElement,{childList:true})
     const wheel=(e:WheelEvent)=>{
@@ -255,10 +235,9 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
   },[zoom])
   // 建立回执可能比工作区快照先到。新框实际出现时补定位，后续刷新保留手动平移。
   useLayoutEffect(()=>{
-    if(selected&&(selected===clicked.current||!zoom&&selectedFrame))center.current(selected,selected===clicked.current)
-    clicked.current=undefined
+    if(!zoom&&selected&&selectedFrame)center.current(selected)
   },[selected,zoom,selectedFrame])
-  return {shifted,clicked}
+  return shifted
 }
 
 export function Scene({frames,nodes,links,zoom,selected,related,clear,far,workspace,deliveries,period,cursor}:Layout) {
@@ -274,7 +253,7 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
   const focus=frames.find(f=>f.id===zoom)
   const prior=useRef(new Set(frames.map(f=>f.id)))
   const selectedFrame=!!workspace&&!!selected&&!prior.current.has(selected)&&frames.some(f=>f.id===selected)
-  const {shifted,clicked}=useCamera(stage,world,focus?.id,selected,selectedFrame,far,()=>show(undefined))
+  const shifted=useCamera(stage,world,focus?.id,selected,selectedFrame,far,()=>show(undefined))
   useLayoutEffect(()=>{
     if(workspace&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
       for(const el of world.current!.querySelectorAll<HTMLElement>('.fr')){
@@ -288,14 +267,10 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
   const cls=(f:Target)=>' '+(f.cls||'')+(related.has(f.id)?' rel':'')+(selected===f.id?' sel':'')
   const node=(n:NodeCard)=>{
     const Element=n.button?'button':'div'
-    const select=()=>{
-      if(workspace&&n.cls?.includes('live-node'))clicked.current=n.id
-      n.pick()
-    }
     return <Element key={n.id} data-k={n.id} data-anchor={n.id} className={'nd'+cls(n)}
       aria-label={n.name} data-scene-tip={n.hint?true:undefined} role={n.button?undefined:'button'} tabIndex={0} onClick={e=>{
-        if(!(e.target as HTMLElement).closest('button:not(.nd)'))select()
-      }} onDoubleClick={n.zoom} onKeyDown={e=>{if(e.target===e.currentTarget&&e.key==='Enter'&&!n.button)select()}}
+        if(!(e.target as HTMLElement).closest('button:not(.nd)'))n.pick()
+      }} onDoubleClick={n.zoom} onKeyDown={e=>{if(e.target===e.currentTarget&&e.key==='Enter'&&!n.button)n.pick()}}
       onMouseOver={e=>{
         const inner=(e.target as HTMLElement).closest<HTMLElement>('[data-hint]')
         if(!inner&&!n.hint){show(undefined);return}

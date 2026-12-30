@@ -7,7 +7,7 @@ import { stageName } from './activity'
 import { plainLine } from './body'
 import { Details } from './cards'
 import { problemName } from './improvement'
-import { effortLabel } from './canvas'
+import { effortLabel, groupCount, taskProgress } from './canvas'
 import { goalColor, clientName } from './marks'
 import { goalName,groupName,isReleased,isPast,useObserver,useQuery } from './observation'
 import { groupHue, Badge,BoardRow,Discuss,edgeId,EventLink,goalHue,iconOf,LinkRow,look,OpenWork,roleOf,stateOf,TaskLink,TaskRow } from './net-parts'
@@ -29,9 +29,10 @@ function GroupList(){
   const data=useQuery({kind:'network',goal_id:l.goal_id,...span})
   const groups=data?.groups??[]
   const edges=data?.edges??[]
+  const goal=n.goals.find(g=>g.id===l.goal_id)
   const primary=groups.filter(g=>!isReleased(g)),past=groups.filter(isReleased)
   return <>
-    <Head icon="users" title="群与连线" sub={goalName(n,l.goal_id)+' · '+primary.length+' 个群 · 已释放 '+past.length}/>
+    <Head icon="users" title="群与连线" sub={goalName(n,l.goal_id)+' · '+(goal?groupCount(goal):primary.length+' 个群')+' · 已释放 '+past.length}/>
     {n.goals.length>1&&<Section title="按目标查看" right={l.goal_id&&<button className="lk" onClick={()=>go({page:'groups'})}>全部目标</button>}>
       <List rows={n.goals} size={4} render={g=><Row targetColor={goalColor(g.id)} key={g.id} label={g.name} icon="frame"
         selected={l.goal_id===g.id} sub={g.status} onClick={()=>go({page:'groups',goal_id:g.id,label:g.name})}/>}/>
@@ -59,8 +60,8 @@ function Goal(){
     const count=g.group_count+(g.released_count??0)
     return <>
       <Head icon="layers" c={goalHue(g)} title={g.name}
-        sub={g.status+' · '+count+' 个群 · '+(g.active_count?g.active_count+' 个在运行':g.released_count===count&&count?'全部已释放':'暂无运行中的群')}/>
-      <Section title="群" count={count}>
+        sub={g.status+' · '+groupCount(g)+' · 已释放 '+(g.released_count??0)+' · '+(g.active_count?g.active_count+' 个在运行':g.released_count===count&&count?'全部已释放':'暂无运行中的群')}/>
+      <Section title={g.released_count?"群（含已释放）":"群"} count={count}>
         <List incremental rows={groups} filter={stateOf} placeholder="查找群" empty={count?'正在读取':'暂无群'} render={v=>{
           const bytes=freed.get(v.id)
           return <Row targetColor={look(v)[1]} key={v.id} icon="layers" c="#8a9bb5" label={v.name} title={v.id}
@@ -69,20 +70,20 @@ function Goal(){
         }}/>
       </Section>
       <div className="acts">{!past&&<button {...jumpColor(goalColor(id))} className="btn" onClick={()=>go({page:'goal',goal_id:id,far:false,zoom:id})}>在团队中查看</button>}
-        <OpenWork goal={id}>在工作区查看目标</OpenWork></div>
+        <OpenWork goal={id} card>在工作区查看目标</OpenWork></div>
     </>
   }
   const zoom=l.zoom===id
   const drill=()=>go({page:'goal',goal_id:id,far:false,zoom:zoom?undefined:id})
   return <>
     <Head icon={id==='e0-self'?'e0':'frame'} c={goalHue(g)} title={g.name}
-      sub={[id==='e0-self'?'预设目标':'目标',g.goal_rev?'v'+g.goal_rev:'',g.status,groups.length+' 个群'].filter(Boolean).join(' · ')}/>
+      sub={[id==='e0-self'?'预设目标':'目标',g.goal_rev?'v'+g.goal_rev:'',g.status,groupCount(g)].filter(Boolean).join(' · ')}/>
     {!past&&data&&<Section title="目标版本">
       {data.revisions.length?<List rows={data.revisions} filter={r=>r.withdrawn?'已撤回':r.rev===data.current.goal_rev?'现行':'历史'}
         render={r=><div key={r.rev} className={'row'+(r.withdrawn||r.rev!==data.current.goal_rev?' off':'')}>
           <span className="idf">v{r.rev}</span><Grow label={r.text} wrap sub={[r.withdrawn?'已撤回':r.rev===data.current.goal_rev?'现行':'历史',
             stamp(r.created_at),r.member_id].filter(Boolean).join(' · ')}/></div>}/>:<Row wrap label={data.current.goal} sub={stamp(data.current.created_at)}/>}
-      {data.current.progress&&<p className="hint">{data.current.progress}</p>}
+      {data.current.progress&&<p className="hint">{taskProgress(data.current.progress)}</p>}
       <Row icon="route" label={'协调者 '+data.current.coordinator} onClick={()=>go({page:'member',member_id:data.current.coordinator,group_id:'core',goal_id:id})}/>
     </Section>}
     <Section title="群" count={groups.length}>
@@ -96,7 +97,7 @@ function Goal(){
     <Section title="成果"><Outcomes goal={id}/></Section>
     <Changes filter={{goal_id:id}}/>
     <div className="acts"><button className="ghost" onClick={drill}>{zoom?'回到全部':'放大查看'}</button>
-      <Discuss goal={id} ids={[id]}/><OpenWork goal={id}/></div>
+      <Discuss goal={id} ids={[id]}/><OpenWork goal={id} card>在工作区查看目标</OpenWork></div>
   </>
 }
 function SignalReport(){
@@ -161,7 +162,8 @@ function Group(){
   const model=core?survey?.stats:data.model
   const permission=(v?:number)=>v==null?'未登记':v?'开':'关'
   const creator=g.creator||data.creator
-  const identity=[creator==='human'?'由'+profile.name+'设立':creator?'由'+groupName(n,creator)+'创建':'',
+  const creatorName=creator==='core'?'核心群':n.groups.find(t=>t.id===creator)?.name
+  const identity=[creator==='human'?'由'+profile.name+'设立':creatorName?'由'+creatorName+'创建':'',
     data.created_at&&stamp(data.created_at)].filter(Boolean).join(' · ')
   const scope=service?'不属于任何目标':core?'唯一与'+profile.name+'直接沟通':goalName(n,goal)
   const flags=members.map(m=>roleOf(m.role)+' '+memberSuffix(id,m.id)).join('、')
@@ -188,13 +190,12 @@ function Group(){
         [service?'输入':'操作',service?'问题类型、相关记录、影响次数和复现步骤':past?'已结束':core?'与'+profile.name+'对话、分管目标、安排工作、检查与交付':'群内协作、提交成果、按授权使用工具'],
         ['工具和权限',core?'按目标授权和成员角色核对':service?'只收限定信号，不读取目标原始材料':
           '可联网 · 按群授权写入目录'],
-        ['工作环境',data.workspace?<details><summary>{data.workspace.split('/').filter(Boolean).at(-1)}{past&&getVerified(data)?' · 已删除':''}</summary>
-          <span className="mono">{data.workspace}</span></details>:service?'隔离服务环境':'未登记'],
+        ['工作环境',data.workspace?g.name+(past&&getVerified(data)?' · 已删除':''):service?'隔离服务环境':'未登记'],
         ['记忆和消息板',service?'读不到任何目标的资料、记忆和消息板':core?'按当前目标分别读取':
           scope+' · 读取'+permission(data.board_read)+' · 发布'+permission(data.board_write)],
         ['状态',past?'已释放':span.to?'未知':data.status==='paused'?'暂停':stateOf(g)],
       ]}/>
-      <Details values={{群编号:g.id}}/>
+      <Details values={{群编号:g.id,工作环境:data.workspace,创建群编号:creator?.startsWith('G-')?creator:undefined}}/>
     </Section>
     {id==='problems'&&<SignalReport/>}
     <Section title={core?'成员与会话':'成员'} count={members.length}>
@@ -286,7 +287,7 @@ function Messages(){
     }catch(e){report(e)}finally{wait(false)}
   }
   useEffect(()=>{if(data&&l.message_id&&!busy)void locate(l.message_id)},[!!data,l.message_id])
-  const post=(id:string,goal:string)=>go({page:'board',goal_id:goal,post_id:id,panel:true})
+  const post=(id:string,goal:string)=>go({page:'board',goal_id:goal,post_id:id})
   return <>
     <Head icon={human?'chat':'swap'} c={human?color.ink:'#5f84c4'} title={title}
       sub={(data?.total??'—')+' 条消息 · '+(l.message_id?'全部':period.label)+(!more&&rows.length?' · 首条 '+stamp(rows.at(-1)!.at):'')}/>

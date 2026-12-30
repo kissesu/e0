@@ -61,6 +61,44 @@ export function MacNotifications({notice=false}:{notice?:boolean}){
   return <><Row label="Mac 通知" icon="bell" wrap sub={sub} badge={action}/><Feedback error={error}/></>
 }
 
+const setupLabels={installing:'正在设置服务器',terminal:'等待 SSH 登录',conflict:'需要确认分流配置',
+  dns:'等域名解析',certificate:'正在申请 HTTPS 证书',connecting:'正在连接中转服务器'}
+function progress(state:PhoneStatus,ready:boolean){
+  if(state.setup)return setupLabels[state.setup.state]
+  if(state.pending)return '等待 iPhone 扫码'
+  if(!state.host)return '未设置'
+  const count=state.devices.filter(d=>d.host===state.host).length
+  if(!state.enabled&&count)return '手机访问已关闭'
+  if(state.enabled&&!state.listening)return '入口未连通'
+  if(state.error&&!state.listening)return '连接失败'
+  if(count)return '已连接 '+count+' 台 iPhone'
+  return ready?'可以扫码连接':'等待登记或恢复签名密钥'
+}
+
+export function PhoneEntry({opened}:{opened:boolean}){
+  const {view,desktop,open}=useWorkspace()
+  const [state,set]=useState<PhoneStatus>()
+  const [error,fail]=useState('')
+  const online=!desktop||desktop.status==='active'
+  useEffect(()=>{
+    if(!online||opened)return
+    let live=true,timer:number
+    const read=async()=>{
+      try{
+        const current=await window.e0.phone('status')
+        if(!live)return
+        set(current);fail('')
+        if(current.setup||current.pending)timer=window.setTimeout(read,1000)
+      }catch(e){if(live)fail(explain(e))}
+    }
+    void read()
+    return ()=>{live=false;clearTimeout(timer)}
+  },[online,opened])
+  const ready=!!view.approval?.key.public_key&&desktop?.keyAvailable!==false
+  const label=!online?'宿主未连接':error?'未能读取进度':state?progress(state,ready):'正在读取进度'
+  return <Row label="手机访问" icon="scan" sub={label} onClick={()=>open('phone')}/>
+}
+
 export function PhoneSettings({close}:{close:()=>void}){
   const {view,desktop,open}=useWorkspace()
   const [state,set]=useState<PhoneStatus>()
@@ -104,13 +142,10 @@ export function PhoneSettings({close}:{close:()=>void}){
     setConnecting(false)
     if(state?.listening&&ready&&!state.enabled)void sign()
   },[connecting,busy,state])
-  const labels={installing:'正在安装中转程序',terminal:'等待系统 ssh 完成登录',conflict:'需要为现有网站添加分流配置',
-    dns:'等待 DNS 记录生效',certificate:'正在申请 HTTPS 证书',connecting:'正在连接中转服务器'}
   return <Sheet title="手机访问" size="mid" lock={busy} close={leave}>
     <SheetBrand extra="设置"/><h1><Tile icon="scan" size="sm"/>手机访问</h1>
     <div className="phone-access">
-      {state&&!pair&&<div className="phone-state" role="status"><b>{setup?labels[setup.state]:state.enabled?(state.listening?'已开启':'入口未连通'):
-        !state.host?'手机经自己的服务器连到这台 Mac。':resume?'手机访问已关闭':'用 iPhone 扫码连接'}</b></div>}
+      {state&&!pair&&<div className="phone-state" role="status"><b>{progress(state,!!ready)}</b></div>}
       {pair?<div className="phone-pair">
         <img src={pair.qr} alt="手机配对二维码" width="216" height="216"/><b>用 iPhone 相机扫码</b>
         <p>在 Safari 中点「创建通行密钥」。二维码仅可用一次，请勿共享屏幕或转发。</p>
@@ -128,6 +163,7 @@ export function PhoneSettings({close}:{close:()=>void}){
             {setup.message&&<Feedback error={setup.message}/>}
           </>}
         </div>:!state.host?<div className="relay-form">
+          <p>手机经自己的服务器连到这台 Mac。</p>
           <label>服务器的 SSH 登录<input className="inp" value={login} autoComplete="off" spellCheck={false} placeholder="用户@地址，或本机 SSH 配置里的名字" onChange={e=>setLogin(e.target.value)}/></label>
           <label>给 e0 用的子域名<input className="inp" value={host} autoComplete="off" spellCheck={false} placeholder="phone.example.com" onChange={e=>setHost(e.target.value)}/></label>
           <p>先不用解析。连上服务器后，e0 会列出要加的两条 DNS 记录。</p>

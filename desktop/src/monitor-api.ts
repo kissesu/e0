@@ -6,6 +6,7 @@ import type { Spend, MemberActivity } from './api'
 export type LogType = 'flow' | 'task' | 'group' | 'action'
 export type Category = '组织' | '计划' | '能力' | '纠错' | '成果'
 export interface MonitorNavigate {
+  entry?:string
   page?: 'network' | 'groups' | 'board' | 'abilities' | 'versions'
   ability_id?: string
   goal_id?: string
@@ -15,6 +16,7 @@ export interface MonitorNavigate {
 }
 export interface CoreNavigate {
   goal_id: string
+  card?: boolean
   message_id?: string
   references?: string[]
   discuss?: boolean
@@ -79,7 +81,7 @@ export interface NetGroup {
   merged_into?: string
 }
 export interface NetEdge { blocked_message?:boolean; source: string; target: string; count: number; last_seq?: number; last_target?: string; latest?: string; busy?: boolean; blocked?: boolean }
-export interface BoardStats {goal_id:string;posts:number;pending:number;claimed:number;result:number;verified:number}
+export interface BoardStats {goal_id:string;posts:number;replies:number;pending:number;claimed:number;result:number;verified:number}
 export interface Observed {
   rejections?:{category:'raw_material'|'invalid_format'|'unverified'|'unknown';total:number}[]
   stats:{provider:import('./api').Provider;model:string;effort:string;session_count:number;
@@ -445,7 +447,7 @@ export interface MonitorQuery<K extends QueryKind = QueryKind> extends MonitorNa
 }
 export type MonitorResult<K extends QueryKind = QueryKind> = MonitorHead & MonitorViews[K]
 export interface MonitorAPI extends AppearanceReader {
-  drawer(request:{close:true}|{page:'network'|'board'|'abilities'|'versions'}):Promise<void>
+  drawer(request:{close:true;visit?:string}|{label?:string;page:'network'|'board'|'abilities'|'versions'}):Promise<void>
   openResearch(to?: ResearchNavigate): Promise<void>
   context(): Promise<{ profile: import('./renderer/common').Profile; cpu?:number; memory?:number }>
   researchLinks(): Promise<ResearchLink[]>

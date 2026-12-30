@@ -340,6 +340,8 @@ test('开始清理不算作释放，群列表与记录的释放时间一致',asy
   for(const n of [7,8]){
     const row=card.locator('.group-record').filter({hasText:'排期群 '+n})
     const expected=n===7?'06-02 09:45':'未记录'
+    // 群列表可以在宿主刷新完成前打开，等这一行收到新快照。
+    await row.locator('.steps [title="'+expected+'"]').filter({hasText:'释放'}).waitFor()
     assert.equal(await row.locator('.steps').getByText('释放',{exact:true}).getAttribute('title'),expected)
     await row.click()
     await card.getByText('释放记录',{exact:true}).first().waitFor()
@@ -352,7 +354,7 @@ test('开始清理不算作释放，群列表与记录的释放时间一致',asy
 test('目标和群变更先限定范围再计数、翻页、查找和筛选，核心群保留全部目标',async t=>{
   const {page,card,state,monitors,history,refresh}=await open(t)
   const latest=state.collaboration!.changes.map(r=>({...r,goal_id:'other',group_id:'other',task_id:'other',member_id:'co-1'}))
-  const early=state.collaboration!.changes.slice(0,65).map((r,i)=>({...r,id:'EV-old-'+i,kind:i===64?'group.delivered':'member.handoff'}))
+  const early=state.collaboration!.changes.slice(0,65).map((r,i)=>({...r,id:'EV-old-'+i,kind:i===64?'group.delivered':i%2?'member.handoff':'member.operation'}))
   history.rows=[...latest,{...early[0],id:'EV-goal',kind:'goal.rename',group_id:'core',member_id:'human'},...early]
   state.collaboration!.changes=latest
   await page.locator('.fl[data-k="plan"]').click()
@@ -376,8 +378,7 @@ test('目标和群变更先限定范围再计数、翻页、查找和筛选，�
   await card.locator('#s-changes').getByText('65',{exact:true}).waitFor()
   await card.locator('#s-changes').click()
   const next=card.getByRole('button',{name:'下一页'})
-  const pages=Number((await card.locator('.pager span').innerText()).split('/')[1])
-  for(let i=1;i<pages;i++)await next.click()
+  for(let i=0;i<20&&await next.isEnabled();i++)await next.click()
   assert.ok(await next.isDisabled())
   await card.getByText(/^交付 · /).click()
   assert.deepEqual(monitors.at(-1),{event_id:'EV-old-64'})
@@ -394,6 +395,22 @@ test('目标和群变更先限定范围再计数、翻页、查找和筛选，�
   state.collaboration!.changes=history.rows.slice(0,100)
   await refresh()
   await card.locator('#s-changes').getByText('167',{exact:true}).waitFor()
+})
+
+test('连续清理记录跨宿主分页合并，展开后可以定位原事件', async t=>{
+  const {page,card,monitors,history}=await open(t)
+  const row=history.rows[0]
+  const cleaned=Array.from({length:63},(_,i)=>({...row,id:'clean-'+i,member_id:work+'-ve-'+i,kind:'member.cleaned'}))
+  history.rows=[...cleaned,{...row,id:'change',kind:'member.operation'},{...cleaned[0],id:'later'}]
+  await page.locator('.nd.core .vhd').click()
+  await card.locator('#s-changes').click()
+  const run=card.locator('.repeated')
+  await run.getByText('63 次').waitFor()
+  assert.equal(await run.count(),1)
+  assert.equal(await card.locator('.change-list>button.cg').count(),2)
+  await run.locator('summary').click()
+  await run.locator('button.cg').last().click()
+  assert.deepEqual(monitors.at(-1),{event_id:'clean-62'})
 })
 
 test('目标首屏保留改名和控制，目标、理解、任务、成果、群、授权逐层可达并可返回', async t => {
@@ -594,7 +611,7 @@ test('进入当前目标的原话，目标改名、修改和撤回仍带当前�
   await page.locator('#msg-origin.located').waitFor()
 })
 
-test('来龙去脉定位另一个目标的原话，并同步变更目标卡片',async t=>{
+test('来龙去脉定位另一个对话的原话，卡片保留正在查阅的目标',async t=>{
   const {state,page,card}=await open(t)
   const other='original'
   state.goals.push({...state.goals[0],id:other,name:'原始排期'})
@@ -604,13 +621,29 @@ test('来龙去脉定位另一个目标的原话，并同步变更目标卡片',
   await card.locator('#s-story').click()
   await card.getByText('逐项检查',{exact:true}).click()
   await page.locator('#msg-origin.located').waitFor()
-  await card.locator('.ch').getByText('原始排期',{exact:true}).waitFor()
-  await card.locator('#s-story').waitFor()
+  assert.equal(await page.locator('#destination span').innerText(),'原始排期')
+  assert.equal(await card.locator('.ch h2').innerText(),state.goals[0].name)
+  await card.locator('.story').waitFor()
+})
+
+test('实时只列正在工作的群，计数和状态与画布相同，等待和已完成不混入',async t=>{
+  const {state,page,card,refresh}=await open(t)
+  await page.locator('.now-entry').click()
+  const doing=card.locator('.sec').filter({hasText:'在做'})
+  await doing.getByText('界面复核群',{exact:true}).waitFor()
+  assert.match(await doing.innerText(),/推进中 · 2 个工作群 \+ 核心群/)
+  assert.match(await page.locator('.fl[data-k="plan"]').innerText(),/推进中 · 2 个工作群 \+ 核心群/)
+  assert.doesNotMatch(await doing.innerText(),/排期群|已完成|待命/)
+  const data=state.collaboration!
+  for(const member of data.now!)member.state='waiting'
+  await refresh()
+  await doing.getByText('当前没有在途工作').waitFor()
+  assert.equal(await doing.locator('.row').count(),0)
 })
 
 test('当前概览和成员多的群仍隐藏编号，群内每名在做成员都能查到',async t=>{
   const {state,page,card}=await open(t)
-  await page.getByRole('button',{name:'此刻',exact:true}).click()
+  await page.getByRole('button',{name:'实时',exact:true}).click()
   await noRaw(card)
   const data=state.collaboration!
   data.now!.push(...Array.from({length:9},(_,i)=>({group_id:work,goal_id:goal,member_id:work+'-en-'+(i+2),

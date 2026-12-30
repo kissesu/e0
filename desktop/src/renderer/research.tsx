@@ -69,6 +69,7 @@ export function Research() {
   const [view, setView] = useState<ResearchView>()
   const [error, setError] = useState('')
   const [popup, setPopup] = useState<Popup>()
+  const [fromTeam, setFromTeam] = useState<string>()
   const request = useRef(0)
   const pending = useRef(false)
   const currentStudy = useRef<string | undefined>(undefined)
@@ -91,6 +92,7 @@ export function Research() {
     setError('')
   }, [])
   const close = () => setPopup(undefined)
+  const leave=()=>void (fromTeam?window.research.openMonitor({}):window.research.close()).catch(report)
   // 空库返回空串。首份报告公布后，空串不能覆盖宿主选中的真实编号。
   const studyId = to.study_id || view?.study_id
   const go = (target: ResearchNavigate) => {
@@ -106,7 +108,8 @@ export function Research() {
   }
   const inspect = (id = '') => setPopup({ record: id })
   useEffect(() => {
-    const off = window.research.onNavigate(target => {
+    const off = window.research.onNavigate(({fromTeam,...target}) => {
+      setFromTeam(fromTeam)
       const next = { ...target, study_id: target.study_id || currentStudy.current }
       navigate(next)
       void read(next)
@@ -175,13 +178,9 @@ export function Research() {
     // Esc、⌘[ 和鼠标侧键与工作区一致：先关弹层，再回到上一级。
     const back=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||popup)return
-      if(!detail){
-        if(event.key==='Escape'){event.preventDefault();void window.research.close().catch(report)}
-        return
-      }
-      if(event.key==='Escape'||((event.metaKey||event.ctrlKey)&&event.key==='[')){event.preventDefault();up()}
+      if(event.key==='Escape'||((event.metaKey||event.ctrlKey)&&event.key==='[')){event.preventDefault();detail?up():leave()}
     }
-    const side=(event:MouseEvent)=>{if(event.button===3&&!popup&&detail){event.preventDefault();up()}}
+    const side=(event:MouseEvent)=>{if(event.button===3&&!popup){event.preventDefault();detail?up():leave()}}
     window.addEventListener('keydown',back)
     window.addEventListener('mouseup',side)
     return ()=>{window.removeEventListener('keydown',back);window.removeEventListener('mouseup',side)}
@@ -200,10 +199,10 @@ export function Research() {
     </Brand>
     <div id="tr">
       {drilling&&!!notices?.length&&<button className="pill" aria-label="通知" onClick={()=>setPopup('notices')}><Icon name="bell"/>{notices.length}</button>}
-      <button className="pill" onClick={()=>window.research.openMonitor({page:'abilities'}).catch(report)}>
-        <Icon name="net"/><span>观测区</span></button>
-      <button className="pill" onClick={()=>window.research.toCore({goal_id:''}).catch(report)}>
-        <Icon name="chat"/><span>工作区</span></button>
+      <button className="pill" onClick={leave} aria-label={'返回'+(fromTeam||'工作区')}>
+        <Icon name="left"/><span>{fromTeam||'工作区'}</span></button>
+      {fromTeam&&<button className="pill" onClick={()=>window.research.close().catch(report)}>
+        <Icon name="chat"/><span>工作区</span></button>}
     </div>
     <main id="rmain" className={drilling?'drill':''} ref={main}>
       {view&&results&&!detail?<div id="rw" className="rw" key="list">
@@ -252,7 +251,7 @@ export function Research() {
     {popup === 'notices' && <Dialog title="通知" icon="bell" className="picker" onClose={close}>
       <div className="result-list">{notices?.map(n => <button className="result-row" key={n.message_id}
         onClick={() => window.research.toCore({ goal_id: n.goal_id, message_id: n.message_id }).then(close).catch(report)}>
-        <Chip state={{ answer:'答复',reminder:'到期提醒', failure:'确认失败', decision:'待人类决定' }[n.kind]} small/>
+        <Chip state={{ answer:'答复',reminder:'到期提醒', failure:'确认失败', decision:'待决定' }[n.kind]} small/>
         <span className="ellipsis">{n.text}</span><time>{stamp(n.created_at)}</time>
       </button>)}{!notices?.length && <Empty>暂无通知</Empty>}</div>
     </Dialog>}

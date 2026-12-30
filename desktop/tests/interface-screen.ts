@@ -256,7 +256,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     await shot('board',m,true)
     await m.getByRole('tab',{name:'能力'}).click()
     await shot('abilities',m,true)
-    await m.getByRole('tab',{name:'版本'}).click()
+    await m.getByRole('tab',{name:'版本记录与成果'}).click()
     await shot('versions',m,true)
    }
    await m.keyboard.press('Escape')

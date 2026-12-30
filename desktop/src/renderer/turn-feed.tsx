@@ -43,7 +43,7 @@ export function Doing({rows}:{rows:MemberActivity[]}){
     return ()=>clearInterval(timer)
   },[active])
   const size=7,pages=Math.ceil(rows.length/size),current=Math.max(0,Math.min(page,pages-1))
-  return <Section title="此刻" id="s-now" right={<Pager page={current} pages={pages} set={select}/>}>
+  return <Section title="实时" id="s-now" right={<Pager page={current} pages={pages} set={select}/>}>
     {!active&&<p className="hint">都在待命</p>}
     {rows.slice(current*size,current*size+size).map(m=>{
       const seconds=Math.max(0,Math.floor((Date.now()-m.since)/1000))

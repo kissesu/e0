@@ -12,10 +12,10 @@ import { Body,plainLine } from './body'
 import { CardList,Details,Entry,useCardFilter } from './cards'
 import { ActivityFeed,Doing,RoleAvatar } from './turn-feed'
 
-export const defaultWorkspaces=(view:View)=>(view.collaboration?.groups??[])
-  .filter(g=>g.workspace&&g.goal_id===view.goal_id&&g.kind==='work'&&g.status!=='released')
-export const workFor=(view:View)=>[...view.tasks,...(view.collaboration?.assignments??[])]
-  .filter(t=>t.goal_id===view.goal_id).sort((a,b)=>b.updated_at-a.updated_at)
+export const defaultWorkspaces=(view:View,id:string)=>(view.collaboration?.groups??[])
+  .filter(g=>g.workspace&&g.goal_id===id&&g.kind==='work'&&g.status!=='released')
+export const workFor=(view:View,id:string)=>[...view.tasks,...(view.collaboration?.assignments??[])]
+  .filter(t=>t.goal_id===id).sort((a,b)=>b.updated_at-a.updated_at)
 export function GoalStory({goal:g}:{goal:Goal}) {
   const {view,go,chat,profile,report}=useWorkspace()
   const steps:Step[]=[]
@@ -23,7 +23,7 @@ export function GoalStory({goal:g}:{goal:Goal}) {
     onClick:()=>chat({goal_id:g.origin_conversation_id??'',message_id:g.origin_id})})
   steps.push({icon:'target',label:'目标 v'+g.goal_rev,text:plainLine(g.goal||g.name),
     onClick:()=>go('goal',g.id,undefined,'goal')})
-  const task=workFor(view)[0]
+  const task=workFor(view,g.id)[0]
   if(task)steps.push({icon:'route',c:color.teal,label:'负责 · '+(memberSuffix(task.group_id||'',task.member_id||'')||
     plainLine(view.collaboration?.groups.find(m=>m.id===task.group_id)?.name||'')||g.coordinator||'核心群'),text:plainLine(task.title),
     onClick:()=>go('task',g.id,task.id)})
@@ -38,10 +38,11 @@ export function GoalStory({goal:g}:{goal:Goal}) {
     <Story steps={steps}/></Section>
 }
 export function TaskList({group}:{group?:string}) {
-  const {view,go}=useWorkspace()
+  const {view,go,route}=useWorkspace()
   const [filter,change]=useCardFilter('任务')
   const choice=Number(filter.kind),query=filter.query.trim().toLowerCase()
-  const tasks=workFor(view).filter(t=>!group||t.group_id===group)
+  const tasks=workFor(view,route.goal_id).filter(t=>!group||t.group_id===group)
+    .sort((a,b)=>Number(a.status==='已完成')-Number(b.status==='已完成'))
   const filters=[tasks,tasks.filter(t=>t.status!=='已完成'),tasks.filter(t=>t.public),tasks.filter(t=>t.status==='已完成')]
   const matches=query?filters[choice].filter(t=>JSON.stringify(t).toLowerCase().includes(query)):filters[choice]
   const limit=5+filter.page*30
@@ -62,7 +63,7 @@ export function TaskList({group}:{group?:string}) {
 
 export function TaskCard() {
   const {view,goal,route,go,chat,report}=useWorkspace()
-  const t=workFor(view).find(t=>t.id===route.item)
+  const t=workFor(view,route.goal_id).find(t=>t.id===route.item)
   const [rows,set]=useState<Attempt[]>()
   const [error,issue]=useState('')
   useEffect(()=>{
@@ -111,7 +112,7 @@ export function GroupCard(){
   const [icon,c]=groupLook(g)
   const service=g.kind==='service',released=g.status==='released'
   const roster=view.collaboration?.roster.filter(m=>m.group_id===g.id)??[]
-  const tasks=workFor(view).filter(t=>t.group_id===g.id)
+  const tasks=workFor(view,route.goal_id).filter(t=>t.group_id===g.id)
   const current=tasks.find(t=>actions.has(t.status))??tasks[0]
   const model=tasks.find(t=>t.provider)
   const percent=g.total?Math.round(g.done/g.total*100):undefined

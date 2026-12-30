@@ -3,10 +3,12 @@ import { Icon } from './icons'
 import { stamp } from './common'
 import type {MonitorResult} from '../monitor-api'
 import { Palette,recentLinks,type Destination } from './palette'
-import { eventTitle,historyOf,isPast,isReleased,logFor,useObserver,useQuery,type Location } from './observation'
+import { groupCount } from './canvas'
+import { eventTitle,teamLinks,isPast,isReleased,logFor,useObserver,useQuery,type Location } from './observation'
 import { color } from './kit'
 import { iconOf,look,roleOf } from './net-parts'
 import { problemName } from './improvement'
+import { workspaceLinks } from './records'
 import { stageName } from './activity'
 import { plainLine } from './body'
 
@@ -63,13 +65,13 @@ export function ObserveSearch(){
         run:jump({page:'member',group_id:g.id,member_id:m.id,goal_id:g.goal_id||undefined,label:title})})
     }
   }
-  for(const g of n.goals)rows.push({section:'目标',id:g.id,goal:g.id,title:g.name,hint:g.status,icon:'frame',
+  for(const g of n.goals)rows.push({section:'目标',id:g.id,goal:g.id,title:g.name,hint:g.status+' · '+groupCount(g),icon:'frame',
     keywords:'目标 放大',run:jump({page:'goal',goal_id:g.id,label:g.name,far:isPast(g),zoom:isPast(g)?undefined:g.id})})
   for(const g of n.goals)rows.push({section:'对话',kind:'board',id:'board:'+g.id,goal:g.id,title:'消息板 · '+g.name,icon:'board',c:'#e39a2d',
-    keywords:'帖子 接手 读过 调用',run:jump({page:'board',goal_id:g.id,panel:true})})
+    keywords:'帖子 接手 读过 调用',run:jump({page:'board',goal_id:g.id})})
   for(const e of hits.rows)addMatch({section:'对话',kind:e.post_id?'帖子':'群间消息',...scope(e.goal_id),title:e.text||(e.post_id?'消息板帖子':'群间消息'),id:e.id,icon:'chat',
     hint:stamp(e.at),keywords:term},
-    e.post_id?{page:'board',goal_id:e.goal_id,post_id:e.post_id,panel:true}:
+    e.post_id?{page:'board',goal_id:e.goal_id,post_id:e.post_id}:
       e.source&&e.target?{page:'edge',goal_id:e.goal_id,source:e.source,target:e.target,message_id:e.message_id,event_id:e.id}:
       {page:'log',event_id:e.id})
   for(const t of tasks.rows)addMatch({section:'目标',kind:'task',title:t.title,id:t.id,icon:'route',...scope(t.goal_id),
@@ -88,19 +90,22 @@ export function ObserveSearch(){
   }
   rows.push(
     {section:'前往',title:'群与成员',icon:'net',keywords:'团队',run:()=>pick({page:'network'})},
-    {section:'前往',title:'目标历史',icon:'layers',keywords:'历史 已释放 结束 终止',run:jump(historyOf(network))},
-    {section:'前往',title:'群与连线',icon:'users',keywords:'组织 交接 角色',run:jump({page:'groups'})},
-    {section:'前往',title:'所有任务',icon:'list',hint:'来龙去脉',run:jump({page:'tasks'})},
-    {section:'前往',title:'成果与证据链',icon:'doc',run:jump({page:'output'})},
+    {section:'前往',title:'消息板',icon:'board',keywords:'工作帖 待接手',run:jump({page:'board'})},
     {section:'前往',title:'能力',icon:'hex',keywords:'版本 演化 传播 复测',run:jump({page:'abilities'})},
-    {section:'前往',title:'版本与成果',icon:'layers',keywords:'候选 升级 换版 自我改进 交付 回退',run:jump({page:'versions'})},
-    {section:'前往',title:'资源',icon:'chart',hint:'按原任务汇总',keywords:'用量 花费 等待 耗时 未上报',run:()=>open('resources')},
-    {section:'前往',title:'订阅用量',icon:'gauge',keywords:'Token 每日 每周 每月 历史 额度',run:()=>open('weekly')},
-    {section:'前往',title:'变更与监控标注',icon:'log',keywords:'日志 原文 纠错 核对 事件',run:jump({page:'log'})},
+    {section:'前往',title:'版本记录与成果',icon:'layers',keywords:'候选 自我改进 交付 回退',run:jump({page:'versions'})},
     {section:'前往',title:'通知',icon:'bell',run:jump({page:'notices'})},
-    {section:'前往',title:'研究区',icon:'flask',run:()=>window.monitor.openResearch().catch(report)},
+    {section:'前往',title:'研究',icon:'flask',keywords:'研究区',run:()=>window.monitor.openResearch().catch(report)},
     {section:'前往',title:'回到核心群',icon:'chat',keywords:'工作区',run:()=>window.monitor.toCore({goal_id:l.goal_id??''}).catch(report)},
   )
+  for(const [title,icon,target,keywords] of teamLinks)rows.push({section:'前往',title,icon,keywords,run:()=>{
+    const to=target(network)
+    if(typeof to==='string')open(to)
+    else go(to)
+  }})
+  if(query.trim()&&window.monitor.drawer)for(const [title,icon,,hint,keywords] of workspaceLinks(profile.name)){
+    if(title!=='通知')rows.push({section:'前往',title,icon,hint:hint||'工作区',keywords,
+      run:()=>window.monitor.drawer({close:true,visit:title}).catch(report)})
+  }
   // 同一事件优先保留可直达原帖或群间消息的入口。交集总数也包括尚未加载的页。
   const found=new Set(hits.rows.map(e=>e.id))
   const changes=events.rows.filter(e=>!found.has(e.id))
@@ -115,6 +120,6 @@ export function ObserveSearch(){
       对话:{remaining:pending,next:[{label:'继续查找群间消息和帖子',load:hits.more},{label:'继续查找变更',load:events.more}]},
     }:{}}
     empty={loading?<p className="hint">正在查找</p>:disconnected?<p className="hint">连接断开，只能查找已加载的对象。</p>:
-      <button className="pi" onClick={()=>{open();window.monitor.toCore({goal_id:l.goal_id??'',references:[],discuss:true,draft:query}).catch(report)}}>
-        带着「{query}」和核心群讨论 <Icon name="ext" size={14}/></button>}/>
+      <><div className="hint">没有找到</div><button className="pi" onClick={()=>{open();window.monitor.toCore({goal_id:l.goal_id??'',references:[],discuss:true,draft:query}).catch(report)}}>
+        带着「{query}」和核心群讨论 <Icon name="ext" size={14}/></button></>}/>
 }

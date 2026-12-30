@@ -13,10 +13,11 @@ type Discussion=Extract<DrawerCommand,{kind:'discuss'}>
 
 export function useDrawer(chat:(to:Navigate)=>void,talk:(open:boolean)=>void,report:(err:unknown)=>void){
   const [shown,show]=useState(false)
-  const [title,setTitle]=useState('观测区')
+  const [title,setTitle]=useState('团队')
   const [discussion,setDiscussion]=useState<Discussion>()
   const sequence=useRef(0)
   const active=useRef(false)
+  const visit=useRef<((title:string|{goal_id:string})=>void)|undefined>(undefined)
   const preserve=useRef<(()=>void)|undefined>(undefined)
   const hide=useCallback(()=>{sequence.current++;active.current=false;show(false);setDiscussion(undefined)},[])
   // 来自独立窗口或回执的导航不能当成主动取消讨论。
@@ -36,10 +37,10 @@ export function useDrawer(chat:(to:Navigate)=>void,talk:(open:boolean)=>void,rep
     if(command.kind==='page'){
       localStorage.setItem('e0.drawer.page',command.page)
     }else if(command.kind==='show'){
-      setTitle(command.mode==='research'?'研究':'观测区')
+      setTitle(command.mode==='research'?'研究':'团队')
       leave(true)
     }else if(command.kind==='hide'){
-      leave()
+      if(leave()&&command.visit)visit.current?.(command.visit)
     }else if(command.kind==='discuss'&&active.current){
       const ticket=++sequence.current
       const image=new Image()
@@ -52,7 +53,7 @@ export function useDrawer(chat:(to:Navigate)=>void,talk:(open:boolean)=>void,rep
     }
   }),[chat,leave,report])
   const discuss=discussion&&{destination:discussion.destination,finish,preserve,keep:()=>{hide();talk(true)}}
-  return {title,shown,hide,leave,discuss,preview:discussion?.image}
+  return {title,shown,hide,leave,visit,discuss,preview:discussion?.image}
 }
 
 // 伸缩由工作区驱动。顶边与独立视图共享同一帧的坐标，滑入滑出时视图保持最终高度。

@@ -42,7 +42,7 @@ test('多个目标与分组并存时的工作区',{timeout:150000},async t=>{
   await submit('询问材料版本',second.id)
   await submit('提议对照线上资料',first.id)
   const card=page.locator('#card')
-  await button(page,'此刻').click()
+  await button(page,'实时').click()
   await card.locator('#s-pend').getByText('选用哪一版？').waitFor()
   await card.locator('#s-pend .row').nth(1).waitFor()
   await page.locator('.nd.grp').filter({hasText:'记录复核群'}).waitFor()

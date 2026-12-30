@@ -67,12 +67,18 @@ export function Command({open,label='搜索或前往'}:{open?:()=>void;label?:st
   return <button id="cmd" className="pill" disabled={!open} onClick={open} aria-label={label}>
     <Icon name={open?'search':'refresh'}/><span>{label}</span>{open&&<kbd>⌘K</kbd>}</button>
 }
-export function Card({children,identity,previous,back,reverse,scroll}: {
-  children: ReactNode; identity:string; previous?:string; back?:()=>void;reverse?:boolean;scroll?:number
+export function Card({children,identity,previous,back,reverse,scroll,anchor,close}: {
+  children: ReactNode; identity:string; previous?:string; back?:()=>void;reverse?:boolean;scroll?:number;anchor?:string;close?:()=>void
 }) {
   const ref=useRef<HTMLDivElement>(null)
-  useLayoutEffect(()=>{if(ref.current)ref.current.scrollTop=scroll??0},[identity])
+  useLayoutEffect(()=>{
+    const box=ref.current
+    if(!box)return
+    box.scrollTop=scroll??0
+    if(anchor&&scroll==null)document.getElementById(anchor)?.scrollIntoView({block:'start'})
+  },[identity,anchor,scroll])
   return <aside id="card" className={'surface swap '+(reverse?'bk':previous?'fwd':'')} aria-live="polite">
+    {close&&<button className="close-card" aria-label="关闭卡片" onClick={close}><Icon name="x"/></button>}
     <div ref={ref} key={identity} className="in">{previous && back && <Back title={previous} onClick={back}/>}
       {children}</div></aside>
 }
@@ -163,10 +169,10 @@ export function Filter({value,set,placeholder}:{value:string;set:(s:string)=>voi
   return <div className="cq"><Icon name="search" size={14}/><input aria-label={placeholder} placeholder={placeholder}
     value={value} onChange={e=>set(e.target.value)}/>{value && <button aria-label="清除" onClick={()=>set('')}><Icon name="x" size={13}/></button>}</div>
 }
-export function Pager({page,pages,set}:{page:number;pages:number;set:(p:number)=>void}) {
+export function Pager({page,pages,set,more}:{page:number;pages:number;more?:boolean;set:(p:number)=>void}) {
   if(pages<2)return null
   return <div className="pager"><button disabled={page<=0} onClick={()=>set(page-1)}>上一页</button>
-    <span>{page+1} / {pages}</span><button disabled={page>=pages-1} onClick={()=>set(page+1)}>下一页</button></div>
+    <span>{more?'第 '+(page+1)+' 页':page+1+' / '+pages}</span><button disabled={page>=pages-1} onClick={()=>set(page+1)}>下一页</button></div>
 }
 // remember 给定时，查找词、分类和展开量在离开后保留，从详情返回时原样恢复。
 const remembered=new Map<string,{query:string;kind:string;page:number}>()

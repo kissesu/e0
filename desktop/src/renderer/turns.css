@@ -1,16 +1,6 @@
 /* 对话的宽度、输入条和附件层继续使用工作区的尺寸。 */
 #talk.open{height:min(var(--talk-height,100vh),100vh - 80px)}
 #talk.open.resizing{transition:none}
-/* 对话顶边与侧卡同高时，状态提示在两者间居中，不能截获收起和拖动操作。 */
-.app:has(#talk.open) #state.show{
-  --left-edge:calc(var(--talk-width) + 42px);--right-edge:calc(var(--info-width) + 42px);
-  left:var(--left-edge);right:var(--right-edge);transform:none;width:max-content;margin-inline:auto;
-  max-width:calc(100% - var(--left-edge) - var(--right-edge));min-height:40px;height:auto;
-  flex-wrap:wrap;justify-content:center;gap:5px 10px;padding:6px 10px
-}
-@media(max-width:1199px){
-  .app:has(#talk.open) #state.show{--left-edge:0px;--right-edge:0px;top:10px;max-width:calc(100% - 32px);white-space:normal}
-}
 @media(prefers-reduced-motion:reduce){#talk.surface,#talk.surface .th,#talk.surface #msgs{transition:none}}
 #talk .talk-resize{position:absolute;inset:0 12px auto;height:10px;z-index:2;cursor:ns-resize;touch-action:none;display:grid;place-items:center}
 #talk .talk-resize::before{content:"";width:40px;height:3px;border-radius:3px;background:var(--faint);opacity:.46}

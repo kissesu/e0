@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { Message } from '../api'
 import type { Turn } from './turns'
-import { useWorkspace } from './common'
+import { useConversation } from './common'
 
 const heightKey = 'e0.talk.height'
 const maximum = () => Math.max(320, innerHeight - 80)
@@ -52,7 +52,7 @@ const nearEnd = (node: HTMLElement) => node.scrollHeight - node.scrollTop - node
 const turnId = (id: string) => 'turn-' + id
 
 export function useTurnList(turns: Turn[], recent: Set<string>, sent: RefObject<boolean>) {
-  const { view, route, talking, streams, loadEarlier, report } = useWorkspace()
+  const { view, route, talking, streams, loadEarlier, report } = useConversation()
   const list = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const located = useRef<{route:typeof route; turn:string} | null>(null)

@@ -7,6 +7,10 @@
 #card .goal-section:has(.change-list){display:contents}
 #card .change-list{flex:1 0 34px;min-height:34px;overflow:auto;overscroll-behavior:contain}
 #card .change-list .cg{width:100%;margin-inline:0;padding-inline:10px}
+#card .repeated summary{display:flex;align-items:center;gap:8px;cursor:pointer}
+#card .repeated summary::-webkit-details-marker{display:none}
+#card .repeated[open] summary svg{transform:rotate(180deg)}
+#card .repeated[open]{border-left:2px solid var(--line);padding-left:8px}
 #card .change-list .ct{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #card .change-list+.pager{padding-bottom:0}
 #card .card-summary .ch h2{flex-wrap:nowrap}

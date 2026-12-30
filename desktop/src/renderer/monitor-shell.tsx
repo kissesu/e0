@@ -8,7 +8,7 @@ import { ago,clock,goalName,groupName,isPast,Observer,useObserver,useQuery,
   type Location,type Period } from './observation'
 import { NetworkPage, Overview, Team } from './network'
 import { TaskPage, TaskPicker, LogPage, Output } from './timeline'
-import { Board, BoardPanel } from './board'
+import { Board } from './board'
 import { Groups } from './groups'
 import { Abilities } from './abilities'
 import { Versions } from './versions'
@@ -18,11 +18,12 @@ import { ObserveSearch } from './observe-search'
 
 const names:Record<Location['page'],string>={
   network:'群与成员',goal:'目标',groups:'群与连线',board:'消息板',task:'来龙去脉',tasks:'所有任务',member:'成员',
-  human:'人类',edge:'群间消息',log:'变更与监控标注',output:'成果与证据链',versions:'版本',abilities:'能力',weekly:'订阅用量',notices:'通知',
+  human:'人类',edge:'群间消息',log:'变更与监控标注',output:'成果与证据链',versions:'版本记录与成果',abilities:'能力',weekly:'订阅用量',notices:'通知',
 }
 function nameOf(n:Network,l?:Location){
   if(!l)return undefined
   if(l.label)return l.label
+  if(l.page==='board'&&l.goal_id)return l.post_id?'帖子':'消息板 · '+goalName(n,l.goal_id)
   if(l.page==='goal')return goalName(n,l.goal_id)
   if(l.page==='groups'&&l.group_id)return groupName(n,l.group_id)
   return names[l.page]
@@ -94,14 +95,13 @@ function Notices(){
   return <><Head icon="bell" title="通知" sub="到期提醒、确认失败和待决定的事情"/>
     <List rows={data?.notices??[]} filter={n=>n.kind} empty={data?'暂无通知':'正在读取'}
       render={n=><Row key={n.message_id} icon="chat" wrap label={n.text}
-        sub={({answer:'答复',reminder:'到期提醒',failure:'确认失败',decision:'等待决定'})[n.kind]+' · '+stamp(n.created_at)}
+        sub={({answer:'答复',reminder:'到期提醒',failure:'确认失败',decision:'待决定'})[n.kind]+' · '+stamp(n.created_at)}
         onClick={()=>window.monitor.toCore({goal_id:n.goal_id,message_id:n.message_id}).catch(report)}/>}/>
   </>
 }
 function Contents(){
   const {location:l,network,previous,reverse,back}=useObserver()
-  if(l.page==='board'&&l.goal_id&&(l.panel||l.post_id))return <BoardPanel key={l.goal_id} goal={l.goal_id} initial={l.post_id} close={back}/>
-  const id=JSON.stringify({...l,scroll:undefined})
+  const id=JSON.stringify({...l,scroll:undefined,post_id:l.page==='board'?undefined:l.post_id})
   return <Card identity={id} scroll={l.scroll} reverse={reverse} previous={nameOf(network,previous)} back={back}>
     {l.page==='network'&&<Overview/>}
     {['groups','goal','human','member','edge'].includes(l.page)&&<Groups/>}
@@ -117,7 +117,7 @@ function Contents(){
   </Card>
 }
 function Toolbar(){
-  const {location:l,all,pick,overlay,open,head,period,report,back,disconnected}=useObserver()
+  const {location:l,all,pick,overlay,open,head,period,report,back,previous,disconnected}=useObserver()
   const [days,range]=useState(1)
   const [revision,refresh]=useState(0)
   useEffect(()=>{
@@ -127,23 +127,25 @@ function Toolbar(){
   },[])
   const meter=useQuery(overlay==='resources'||overlay==='usage'||overlay==='weekly'?{kind:'meter'}:undefined,revision)
   const home=()=>pick({page:'network'})
-  const tabs=[['network','群与成员'],['board','消息板'],['abilities','能力'],['versions','版本']] as const
+  const tabs=[['network','群与成员'],['board','消息板'],['abilities','能力'],['versions','版本记录与成果']] as const
   const current=l.page==='board'||l.page==='abilities'||l.page==='versions'?l.page:'network'
+  const label=nameOf(all,l)
   const sync=disconnected?'连接断开 · 画面停在 '+clock(head.synced_at):
     head.backlog?'正在补读 '+head.backlog+' 条事件':'已同步到 '+clock(head.synced_at)
   useEffect(()=>{
-    document.title='e0 · 观测区'
-    void window.monitor.drawer?.({page:current}).catch(report)
-  },[current,report])
+    document.title='e0 · 团队'
+    void window.monitor.drawer?.({page:current,label}).catch(report)
+  },[current,label,report])
   useKeys(back,()=>open('search'),()=>{
     if(overlay)open()
+    else if(l.page==='board'&&l.goal_id&&previous)back()
     else if(window.monitor.drawer)void window.monitor.drawer({close:true}).catch(report)
     else back()
   })
   return <>
     <header id="brand">
-      <nav id="crumb" aria-label="观测区">
-        <div role="tablist" id="drawer-tabs" aria-label="观测页面">{tabs.map(([page,title])=>
+      <nav id="crumb" aria-label="团队">
+        <div role="tablist" id="drawer-tabs" aria-label="团队页面">{tabs.map(([page,title])=>
           <button key={page} role="tab" aria-selected={current===page} onClick={()=>pick({page})}>{title}</button>)}</div>
         <button id="msync" className={'sync'+(disconnected?' off':head.backlog?' gap':'')} onClick={()=>open('check')}>
           <i/><span>{sync}{!!head.gaps?.length&&<b> · {head.gaps.length} 段缺口</b>}</span></button>

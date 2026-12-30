@@ -406,7 +406,7 @@ export interface ActivityPage {
   entries:ActivityEntry[]
   before?:{at:number;position?:number;id:string}|null
 }
-export type DrawerCommand = {kind:'hide'} | {kind:'show';mode:'monitor'|'research'} |
+export type DrawerCommand = {kind:'hide';visit?:string|{goal_id:string}} | {kind:'show';mode:'monitor'|'research'} |
   {kind:'page';page:string} | {kind:'discuss';image:string;destination:Navigate & {labels?:Record<string,string>}}
 export interface WorkspaceAPI extends AppearanceReader {
   ready:()=>Promise<void>
@@ -427,7 +427,7 @@ export interface WorkspaceAPI extends AppearanceReader {
   identify(profile:{ name:string;color:number;image?:string }):Promise<void>
   openMonitor(to?: MonitorNavigate): Promise<void>
   read(params: {
-    goal_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
+    goal_id?: string; detail_goal_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
   }): Promise<View>
   subscribe(listener: (event: Event) => void): () => void
   onNavigate(listener: (to: Navigate) => void): () => void

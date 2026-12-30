@@ -113,7 +113,7 @@ function Series({a,versions}:{a:Ability;versions:Ability[]}){
     return false
   }
   const past=['已暂停','已弃用','保留对照'].includes(a.status)
-  const show=(e:AbilityStep)=>go(e.post_id&&e.goal_id?{page:'board',post_id:e.post_id,goal_id:e.goal_id,panel:true}:
+  const show=(e:AbilityStep)=>go(e.post_id&&e.goal_id?{page:'board',post_id:e.post_id,goal_id:e.goal_id}:
     {page:'log',event_id:e.event_id})
   return <>
     <Head icon="hex" c="#7b5cff" title={<>{a.name} <span className="idf" title={a.id}>{short(a.id)}</span></>}

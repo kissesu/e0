@@ -70,7 +70,7 @@ test('消息板各阶段与回复回执',{timeout:90000},async t=>{
   const {p,shot,errors}=await launch(t,'board')
   const card=p.locator('#card'),panel=p.locator('#panel')
   await p.locator('.nd.board[aria-label="跨群复现消息板"]').click()
-  await button(card,'展开消息板').click()
+  await p.getByRole('tab',{name:'消息板',selected:true}).waitFor()
   const kan=panel.locator('.kan .kc')
   // 四列独立查询，末列可能先返回。
   const expected=[2,1,1,5]
@@ -86,7 +86,7 @@ test('消息板各阶段与回复回执',{timeout:90000},async t=>{
   await panel.locator('.sec').filter({hasText:'读过'}).getByText(/已读取/).nth(1).waitFor()
   await p.mouse.move(2,2)
   await shot('O9')
-  await panel.locator('.bkb').click()
+  await card.locator('.back').click()
   await kan.last().locator('.post').first().click()
   await panel.locator('.pgrid').getByText(/已验证 ·/).waitFor()
   await panel.locator('.pgrid').getByText(/已接手 ·/).waitFor()
