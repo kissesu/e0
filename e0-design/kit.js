@@ -87,7 +87,7 @@ const P={
  dot:'<rect x="9" y="9" width="6" height="6" rx="1.2"/>'
 }
 const ic=(n,w)=>sv(P[n]||P.dot,w)
-const LOGO=(w=26)=>`<svg width="${w}" height="${w}" viewBox="0 0 42 42" aria-hidden="true"><defs><linearGradient id="lg0" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7aa5ff"/><stop offset="1" stop-color="#2b64fa"/></linearGradient></defs><path fill="url(#lg0)" d="M20 2Q21 1 23 2L39 11Q41 12 41 14V19L23 9Q21 8 20 9L8 16V28L2 25V14Q2 12 4 11Z"/><path fill="#174cd6" d="M12 18 21 13 40 23 40 29 22 40Q21 41 19 40L2 30 2 26 21 35 34 27 21 20 16 23 26 28 21 31 12 26Z"/></svg>`
+const LOGO=(w=26)=>`<img src="logo/E₀/E₀-应用图标.png" width="${w}" height="${w}" alt="" draggable="false" style="flex:none;vertical-align:middle">`
 
 /* ---------- 称呼与头像：所有界面都用这里的称呼，不出现第二人称 ---------- */
 const GR=['linear-gradient(145deg,#6b9bff,#2b54d8)','linear-gradient(145deg,#3fd0bd,#0f8f88)','linear-gradient(145deg,#b39dff,#6a4ce2)','linear-gradient(145deg,#ffbd6b,#e0761f)','linear-gradient(145deg,#ff9cbf,#e24d8b)','linear-gradient(145deg,#5a6884,#1d2840)']

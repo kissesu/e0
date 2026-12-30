@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>e0 · 画布实时版样稿</title>
+<link rel="stylesheet" href="design.css">
+<link rel="stylesheet" href="live.css">
+<style>
+/* 画布实时版样稿：画布本身就是「此刻」。每张群卡直接写出每名成员正在做什么、刚做完什么、群里刚说了什么。 */
+body{overflow:auto;user-select:auto}
+.vpage{min-height:100%;display:flex;flex-direction:column;align-items:center;padding:24px 0 48px;gap:26px}
+.vfit{position:relative;flex:none}
+.vwin{position:absolute;left:0;top:0;width:1440px;height:900px;transform-origin:0 0;border-radius:26px;overflow:hidden;background:#172640 url("ice-lake.jpg") center/cover;box-shadow:0 40px 100px #0a1a3a66,inset 0 0 0 1px #ffffff55}
+.vveil{position:absolute;inset:0;background:linear-gradient(170deg,#eef3fbd9,#f6f8fde3 45%,#f1f5fbde);backdrop-filter:blur(28px) saturate(150%);-webkit-backdrop-filter:blur(28px) saturate(150%)}
+/* 顶栏：沿用现有设计 */
+.vtb{position:absolute;left:0;right:0;top:0;height:64px;display:flex;align-items:center;gap:10px;padding:0 20px 0 26px;z-index:6}
+.vbrand{display:flex;align-items:center;gap:8px;font-weight:760;font-size:19px}
+.vchip{height:24px;padding:0 9px;border-radius:7px;background:#15243e0d;font-size:13px;display:flex;align-items:center;color:var(--ink2)}
+.vsep{width:1px;height:18px;background:#15243e1f;margin:0 4px}
+.vgl{font-size:14px;font-weight:640}.vgl small{margin-left:6px;color:var(--mute);font-weight:500;font-size:13px}
+.vnew{height:30px;padding:0 10px;border-radius:9px;color:var(--acc);font-size:14px;font-weight:600;display:flex;align-items:center;gap:4px;background:#2b64fa12}
+.vsearch{position:absolute;left:50%;transform:translateX(-50%);width:340px;height:38px;border-radius:12px;background:#e9edf3c2;-webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);box-shadow:0 3px 12px #1b3a700f;display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--mute);font-size:14px}
+.vsearch kbd{margin-left:auto;font:12px/1 -apple-system,sans-serif;padding:4px 6px;border-radius:6px;background:#15243e0d;color:var(--mute)}
+.vright{margin-left:auto;display:flex;gap:10px}
+.vpill{height:38px;padding:0 14px;border-radius:12px;background:#e9edf3c2;-webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);box-shadow:0 3px 12px #1b3a700f;display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink2);white-space:nowrap}
+.vpill b{color:var(--ink);font-weight:700;font-variant-numeric:tabular-nums}
+.vpill small{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.vpill polyline{fill:none;stroke:var(--acc);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+/* 画布 */
+.vcv{position:absolute;left:0;right:0;top:64px;bottom:0;transform:scale(.9);transform-origin:50% 0}   /* 卡片之间按设计留足距离，全景和应用里一样整体缩放到放得下 */
+#wires{position:absolute;left:0;top:0;z-index:2;overflow:visible;pointer-events:none}
+#wires path.w{fill:none;stroke:#a9bbd8;stroke-width:1.6;opacity:.75;transition:stroke .3s,opacity .3s,stroke-width .3s}
+#wires path.w.hot{stroke:#8ea5cc;opacity:1}
+.vfr{position:absolute;border-radius:24px;background:#ffffff2e;box-shadow:inset 0 0 0 1.5px #ffffffa8}
+.vfl{position:absolute;left:16px;top:-15px;height:30px;padding:0 12px 0 6px;border-radius:10px;background:#ffffffeb;box-shadow:0 4px 14px #1b3a7014;display:flex;align-items:center;gap:7px;font-size:13px;font-weight:680;white-space:nowrap;z-index:3}
+.vfl small{font-weight:500;color:var(--mute);font-size:12.5px}
+.vhu{position:absolute;left:0;right:0;margin:0 auto;width:max-content;top:14px;height:60px;padding:0 22px 0 10px;border-radius:18px;background:#ffffffdb;box-shadow:inset 0 0 0 1px #fff,0 12px 32px #1b3a7016;display:flex;align-items:center;gap:12px;font-size:17px;font-weight:660;z-index:3}
+.vav{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;color:#fff;font-size:16px;background:linear-gradient(145deg,#2fc1b0,#0f9f9a)}
+.vcv .vgc{position:absolute}
+/* 对话胶囊与同步状态：沿用现有设计 */
+.vcap{position:absolute;left:30px;bottom:22px;width:560px;height:56px;border-radius:18px;background:#ffffffe3;box-shadow:inset 0 0 0 1px #fff,0 12px 34px #1b3a7020;display:flex;align-items:center;gap:10px;padding:0 12px 0 10px;z-index:5;font-size:14px;color:var(--mute)}
+.vcap .tile{--c:var(--acc)}
+.vcap .vask{margin-left:auto;height:28px;padding:0 10px;border-radius:9px;background:#fff0d9;color:#9c5d08;font-size:13px;font-weight:640;display:flex;align-items:center;gap:6px}
+.vsync{position:absolute;right:28px;bottom:28px;display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink2);z-index:5;font-variant-numeric:tabular-nums}
+.vsync i{width:7px;height:7px;border-radius:2px;background:var(--ok)}
+/* 说明 */
+.vnotes{width:min(1440px,calc(100vw - 48px));padding:26px 30px 18px;border-radius:24px;background:linear-gradient(140deg,#ffffffde,#ffffffb3);box-shadow:inset 0 0 0 1.5px #ffffffe0,0 24px 60px #0f2a5a26;backdrop-filter:blur(30px) saturate(150%);-webkit-backdrop-filter:blur(30px) saturate(150%)}
+.vnotes h1{margin:0 0 4px;font-size:20px;font-weight:720;letter-spacing:-.3px}
+.vnotes .sub{margin:0 0 18px;color:var(--ink2);font-size:13.5px;line-height:1.6}
+.vnotes ol{margin:0;padding:0;list-style:none;counter-reset:n;columns:3;column-gap:34px}
+.vnotes li{position:relative;break-inside:avoid;padding:0 0 12px 30px;font-size:13.5px;line-height:1.6;color:var(--ink2)}
+.vnotes li b{color:var(--ink)}
+.vnotes li::before{counter-increment:n;content:counter(n);position:absolute;left:0;top:1px;width:20px;height:20px;border-radius:6px;background:#2b64fa14;color:var(--acc);font-size:12px;font-weight:700;display:grid;place-items:center}
+</style>
+</head>
+<body>
+<script src="kit.js"></script>
+<script src="data.js"></script>
+<div class="vpage">
+ <div class="vfit"><div class="vwin">
+  <div class="vveil"></div>
+  <div class="vtb" id="vtb"></div>
+  <div class="vcv" id="cv">
+   <svg id="wires" width="1440" height="836" viewBox="0 0 1440 836"><g id="wl"></g><g id="pk"></g></svg>
+  </div>
+ </div></div>
+ <div class="vnotes">
+  <h1>画布实时版样稿</h1>
+  <p class="sub">画布本身就是「此刻」：不用点开，每张群卡直接写出每名成员正在做什么、刚做完什么，群里刚说了什么。下面是样稿里正在发生的事，约 2 秒一步，循环播放。</p>
+  <ol>
+   <li><b>右侧面板默认收起</b>：原来的「此刻」列表和画布重复，收起后画布用满整个窗口。点群卡仍从右侧出卡片，和现在一样。</li>
+   <li><b>一名成员一行</b>：写他正在做什么、已用多久。这句话由宿主按工具回执的类型用固定规则生成，比如正在运行、修改、读取、检查、在等，不调用模型。</li>
+   <li><b>命令输出</b>：成员在跑命令时，下面一行滚动显示最新的输出。</li>
+   <li><b>刚做完的一步</b>：动作下方写刚做完的一步，带对勾。点成员行展开完整的一句话和最近 6 步，再点收起。</li>
+   <li><b>状态颜色</b>：在做是闪动的蓝方块，在等是灰色，等{U}决定是橙色。空闲和暂停的成员收在卡片底部，各占一个小标签。</li>
+   <li><b>群里刚说了什么</b>：卡片底部写群里最新的一条消息，新消息到达时闪一下。</li>
+   <li><b>群间消息</b>：消息沿连线流到对方，连线跟着变亮；到达后对方卡片底部换成这条消息。</li>
+   <li><b>用量</b>：卡片底部写工具调用次数、Token 和花费，跟着回合实时累加，顶栏的今日花费是各群之和。</li>
+   <li><b>不占地方的群</b>：已释放的群不上画布；等额度的群收成小卡，只写停在哪一步、几点恢复。</li>
+   <li><b>数据来源</b>：消息、工具回执和推理摘要本来就允许人类查看，见文档「每个成员独享的上下文」一节。新回执到达后 1 秒内更新卡片。</li>
+   <li><b>群多的时候</b>：画布照常缩放、平移。缩小到看不清时，每张卡只留一行最新动态。</li>
+   <li><b>样稿范围</b>：顶栏和对话胶囊沿用现有设计，样稿里不响应点击。手机端用同一套群卡，竖着排成列表。</li>
+  </ol>
+ </div>
+</div>
+<script src="anime.umd.min.js"></script>
+<script src="live.js"></script>
+<script>
+'use strict';(()=>{
+PROFILE=DEMO_PROFILE
+$('.vnotes').innerHTML=$('.vnotes').innerHTML.replaceAll('{U}',U())
+const G=LIVE.init({flow:(a,b,col,fin)=>{let p=$(`#w-${a}-${b}`),rev=false;if(!p){p=$(`#w-${b}-${a}`);rev=true}packet(p,rev,col,fin)},changed:()=>layout(),tick:()=>{$('#sync').textContent='已同步到 '+LIVE.hms()},money:()=>{$('#usd').textContent=LIVE.total()}})
+const POS={core:[430,122,580],sv:[1066,140,330],g3:[58,146,300],g1:[60,490,300],g2:[380,490,300],g4:[760,490,300],g5:[1080,490,300]}
+const WIRES=[['hu','core'],['core','g1',.15],['core','g2',.38],['core','g4',.62],['core','g5',.85],['g3','core'],['core','sv'],['g1','g2'],['g4','g5']]
+const tile=LIVE.tile
+$('#vtb').innerHTML=`<span class="vbrand">${LOGO(26)}e0</span><span class="vchip">工作区</span><span class="vsep"></span><span class="vgl">全部目标<small>3</small></span><span class="vnew">${ic('plus',14)}新目标</span>`+
+ `<span class="vsearch">${ic('search',16)}搜索或前往<kbd>⌘K</kbd></span>`+
+ `<span class="vright"><span class="vpill">${ic('net',16)}团队</span><span class="vpill"><small>实时</small><small id="rate">18.4K/分</small><svg width="84" height="22"><polyline id="spk"/></svg><small>今日</small><b id="usd">${LIVE.total()}</b></span></span>`
+const cv=$('#cv')
+cv.insertAdjacentHTML('beforeend',`<div class="vhu" id="c-hu"><span class="vav">${U()[0]}</span>${U()}</div>`)
+for(const k in LIVE.GL){const f=LIVE.GL[k];cv.insertAdjacentHTML('beforeend',`<div class="vfr" id="f-${k}"><span class="vfl">${tile('frame',f.c,'sm')}${f.name}<small>${f.st} · ${Object.values(G).filter(g=>g.goal===k).length} 个群</small></span></div>`)}
+for(const k in POS){const [x,y,w]=POS[k];cv.insertAdjacentHTML('beforeend',`<div class="vgc" id="c-${k}" data-g="${k}" style="left:${x}px;top:${y}px;width:${w}px">${LIVE.cardHTML(k,k==='core'?'grid':'rows')}</div>`)}
+$('.vwin').insertAdjacentHTML('beforeend',`<div class="vcap">${tile('spark','#2b64fa','')}${ic('clip',18)}<span>在「记录连续性核对」里和核心群说点什么…</span><span class="vask">${ic('flag',12)}待决定 2</span>${ic('up',16)}</div><div class="vsync"><i></i><span id="sync">已同步到 15:40:00</span></div>`)
+/* 目标框包住里面的群卡；连线画在卡片底下 */
+const R=id=>{const e=$('#c-'+id);return {x:e.offsetLeft,y:e.offsetTop,w:e.offsetWidth,h:e.offsetHeight}}
+function frames(){for(const k in LIVE.GL){const rs=Object.keys(G).filter(i=>G[i].goal===k).map(R),x=Math.min(...rs.map(r=>r.x))-16,y=Math.min(...rs.map(r=>r.y))-16,X=Math.max(...rs.map(r=>r.x+r.w))+16,Y=Math.max(...rs.map(r=>r.y+r.h))+16;Object.assign($('#f-'+k).style,{left:x+'px',top:y+'px',width:X-x+'px',height:Y-y+'px'})}}
+const HOT={}   // 正在走消息的连线；画布重排会重画连线，靠它保住「变亮」
+function wires(){$('#wl').innerHTML=WIRES.map(([a,b,fr])=>{const A=R(a),B=R(b);let d
+ if(a==='hu'||fr!=null){const x1=a==='hu'?A.x+A.w/2:A.x+A.w*fr,y1=A.y+A.h,x2=B.x+B.w/2,y2=B.y,dy=(y2-y1)*.55;d=`M${x1} ${y1}C${x1} ${y1+dy} ${x2} ${y2-dy} ${x2} ${y2}`}
+ else{const x1=A.x+A.w,y1=A.y+Math.min(A.h,B.h)/2,x2=B.x,y2=B.y+Math.min(A.h,B.h)/2,dx=(x2-x1)*.5;d=`M${x1} ${y1}C${x1+dx} ${y1} ${x2-dx} ${y2} ${x2} ${y2}`}
+ return `<path class="w${HOT[`w-${a}-${b}`]?' hot':''}" id="w-${a}-${b}" d="${d}"/>`}).join('')}
+function layout(){frames();wires()}
+/* 群间消息：一段光沿连线流过去，跟着曲线弯，最后滑进卡片底下 */
+function packet(path,rev,color,cb){const NS='http://www.w3.org/2000/svg',L=path.getTotalLength(),seg=Math.min(30,L*.45)
+ const mk=(w,o)=>{const p=document.createElementNS(NS,'path');Object.entries({d:path.getAttribute('d'),class:'pz',stroke:color,'stroke-width':w,opacity:o,'stroke-dasharray':`${seg} ${L+seg}`}).forEach(([n,v])=>p.setAttribute(n,v));$('#pk').appendChild(p);return p}
+ const glow=mk(7,.16),core=mk(2.2,1),kf=rev?[{strokeDashoffset:-L},{strokeDashoffset:seg}]:[{strokeDashoffset:seg},{strokeDashoffset:-L}],opt={duration:900+L*3,easing:'cubic-bezier(.45,0,.2,1)',fill:'forwards'}
+ const id=path.id;HOT[id]=(HOT[id]||0)+1;glow.animate(kf,opt);const an=core.animate(kf,opt);path.classList.add('hot')
+ an.onfinish=()=>{glow.remove();core.remove();const cur=document.getElementById(id)||path;if(!--HOT[id]){delete HOT[id];cur.classList.remove('hot')}cb()}}
+const SP=Array.from({length:28},(_,i)=>9+5*Math.sin(i/2.6)+Math.random()*4)
+function spark(){const v=Math.max(3,Math.min(19,SP.at(-1)+(Math.random()-.45)*5));SP.push(v);SP.shift();$('#spk').setAttribute('points',SP.map((y,i)=>`${i*3},${21-y}`).join(' '));$('#rate').textContent=(12+v*.5).toFixed(1)+'K/分'}
+spark();setInterval(spark,1500)
+document.addEventListener('click',e=>{const b=e.target.closest('.vmr');if(b)LIVE.toggleRow(b)})
+function fit(){const s=Math.min(1,(innerWidth-48)/1440,(innerHeight-48)/900);$('.vwin').style.transform=`scale(${s})`;Object.assign($('.vfit').style,{width:1440*s+'px',height:900*s+'px'})}
+addEventListener('resize',fit);fit();layout();LIVE.animateCards();LIVE.enter([...cv.querySelectorAll('.vhu,.vfr,.vgc')]);LIVE.start()
+})()
+</script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>e0 · 设计规范</title>
+<link rel="stylesheet" href="design.css">
+</head>
+<body>
+<!-- e0 设计规范：当前唯一的视觉规则页。样稿见 live.html（画布与群卡）和 phone.html（手机）。 -->
+<script src="kit.js"></script>
+<script>
+function spec(){document.body.className='viewer'+(STILL?' still':'');document.title='e0 · 设计规范'
+ const sw=(n,v,d)=>`<div class="sw" style="--c:${v}"><i></i><b>${n}</b><code>${v}</code><br><small>${d}</small></div>`
+ document.body.innerHTML=`<div id="vw" class="spec"><div class="vtop">${LOGO(30)}<b>e0</b><span class="idf">设计规范</span></div>
+ <p class="vsub">e0 当前的视觉与交互规则。样稿见 <code>live.html</code>（画布与实时群卡）和 <code>phone.html</code>（手机）；正在做的改动以 <code>修复方案-12-29.md</code> 为准；其余界面以应用现状为准。示例数据只用于说明。</p>
+ <div class="vsec"><h2>颜色</h2><p>界面底色默认是冰湖背景上的半透明白，背景图、背景色和弹层颜色可在「个人 → 外观」里换；状态色只表达状态，并且总配文字或图标</p></div>
+ <div class="swg">${sw('墨','#15243e','正文、标题')+sw('次墨','#3a4b66','次要文字')+sw('静音','#6c809e','说明、时间')+sw('淡','#9aa9bf','占位、禁用')+sw('线','#e3eaf5','分隔')+sw('强调','#2b64fa','主操作、选中、进行中')+sw('完成','#1d9a62','通过、已生效')+sw('待决定','#c97a12','需要人类决定、等待')+sw('等待','#5f6f88','暂停、等待资源')+sw('错误','#c8463d','被推翻、失败、纠正')+sw('紫','#6a4ce2','指纹、版本、能力')}</div>
+ <div class="rule"><ul><li>模型系列色固定按顺序分配，不随排名变化：#257de0、#f47230、#00b894、#f2a600、#8b5cf6</li></ul></div>
+ <div class="vsec"><h2>文字</h2><p>系统字体（-apple-system、PingFang SC）；数字等宽对齐</p></div>
+ <div class="rule"><ul><li>正文 13–14px，行高 1.5–1.65；卡片标题 17px；目标与群名 14px 650</li><li>原始标识（模型、思考深度、会话号、路径）用等宽字体，旁边配中文说明</li><li>中文自然断行：长句用 <code>word-break: keep-all; overflow-wrap: anywhere</code>，不在词中间折断</li></ul></div>
+ <div class="vsec"><h2>部件</h2><p>对象就是入口；不做菜单。卡片 + 贝塞尔连线，不用圆形。图标块一律浅色底配彩色图标，不用实心深色底</p></div>
+ <div class="demo">${['xs','sm','','lg','xl'].map(c=>tile('spark','#2b64fa',0,c)).join('')}${chip('完成','ok')}${chip('待决定','ask')}${chip('等待','wait')}${chip('被推翻','err')}${chip('进行中','acc')}${chip('指纹','vio')}${chip('未知','unk')}${kdB('决定','#1d9a62')}${kdB('纠正','#c8463d')}${kdB('交接','#6f8fd8')}${tog(true)}${tog(false)}<span class="idf">T-117</span></div>
+ <div style="height:12px"></div>
+ <div class="demo"><button class="btn pri" style="margin:0">主操作</button><button class="btn" style="margin:0">默认</button><button class="btn ok" style="margin:0">确认</button><button class="btn warn" style="margin:0">危险</button><button class="ghost vis">行内操作</button><button class="lk" style="--c:#2b64fa">核心群</button><button class="lk" style="--c:#e39a2d">打包群</button><button class="lk" style="--c:#0f9f9a">记录连续性核对</button><button class="lk">任务 T-117</button></div>
+ <div class="rule"><ul><li>按钮一律无描边的浅色底，按用途分色：默认浅灰；主操作浅蓝，一组里最多一个；确认浅绿；危险浅红</li><li>跳到对象时也用浅色按钮，颜色取对象自己的颜色；任务、帖子、回执这类没有自身颜色的对象用默认浅灰</li><li>不用深色实心、白底和描边按钮，也不用蓝字链接</li><li>头像和状态标记都是圆角方形；消息旁不放头像；界面上没有波形，也没有未读角标</li></ul></div>
+ <div style="height:12px"></div>
+ <div class="demo topbar"><span class="tb-brand">${LOGO(30)}<span class="wn">工作区</span><span class="cur">全部目标</span><button class="btn pri est">${ic('plus',14)}新目标</button></span><span class="pill wide">${ic('search',16)}搜索或前往<kbd>⌘K</kbd></span><span class="pill wide">${ic('refresh',16)}正在连接宿主</span><span class="pill">${ic('net',16)}团队</span><span class="pill">用量</span></div>
+ <div class="rule"><ul><li>顶栏的胶囊用浅灰毛玻璃（#e9edf3c2，背景模糊 18px），只留投影，不用白底，不加内描边</li><li>「新目标」是顶栏的主操作，用浅蓝按钮，加号和文字居中对齐；「工作区」这类所在位置的标签用浅灰底，不加描边</li><li>启动、换版和断线时的顶栏，与正式顶栏用同一套部件，不另外仿画</li></ul></div>
+ <div style="height:12px"></div>
+ <div class="demo col" style="max-width:420px">${sec('卡片分区',`<button class="row">${tile('shield','#0f9f9a',0,'sm')}${grow('记录复核群','原条件复跑与记录核对')}<span class="pct">72%</span></button>${yes(true,'联网 · 只对本目标')}${yes(false,'付费超额')}${yes(null,'自主复用 · 未知')}`,{n:3})}
+  <div class="sec"><h3>来龙去脉</h3><div class="story"><svg class="sv" aria-hidden="true"></svg>${[['chat','#3a4b66','原话','帮我看看导出的记录有没有断档'],['route','#0f9f9a','负责','记录复核群复跑'],['flag','#c8463d','纠正','第 14 条和第 15 条之间的摘要不对']].map((n,i)=>`<button class="sn${i%2?' r':''}${i===2?' err':''}">${tile(n[0],n[1],0,'sm')}<span class="tt"><small>${n[2]}</small><b>${n[3]}</b></span></button>`).join('')}</div></div></div>
+ <div class="vsec"><h2>交互</h2><p>点什么讲什么，逐层返回</p></div>
+ <div class="rule"><ul><li>画布对象、卡片里的对象都能点；看起来能点的必须能点</li><li>下钻一定能返回：卡片顶部「返回」、Esc、⌘[、鼠标侧键</li><li>⌘K 搜索或前往；⌘ + 滚轮缩放，滚轮和拖动平移</li><li>收窄授权立即生效；放宽和其他四类改动先看差异，再用指纹确认；其余操作直接生效，用提示条告知结果</li><li>列表先给几条，再按 30 条一页展开，并写明共多少条</li><li>媒体可选择、拖入、粘贴；每条最多 6 件、合计 32 MiB</li></ul></div>
+ <div class="vsec"><h2>动效</h2><p>灵动但不打扰；系统要求减少动态效果时全部关闭</p></div>
+ <div class="rule"><ul><li>连线平时静止，一律是中性的浅蓝灰细线（#a9bbd8，1.6px，不透明度 0.75），不按群、目标或状态分色；有消息时这条线加深，一团发送方颜色的光沿线从发送方流到接收方，到达时卡片轻弹。样稿见 live.html</li><li>卡片切换 0.42–0.45s，前进从右进、返回从左进；弹簧曲线 <code>cubic-bezier(.3,1.35,.5,1)</code> 只用在小部件</li><li>进行中的进度条有流光；等待的状态点闪烁；静态截图（?shot）关闭全部动效</li></ul></div>
+ <div class="vsec"><h2>文案</h2><p>直接、具体、不写防御性说明</p></div>
+ <div class="rule"><ul><li>界面不出现第二人称，称呼一律用首次设置的称呼</li><li>本机的 e0d 一律叫「宿主」，不叫后台或服务</li><li>宿主、模型和思考深度同时写原始标识和中文说明，请求值和实际值分开写</li><li>不知道就写「未知」「未上报」「无法核对」，不写 0</li><li>只有真实阻塞才出现状态条；不放未读角标；不写“请注意”类提醒</li><li>先后关系用卡片和贝塞尔曲线表达，不排成按时刻展开的轴线</li><li>账号只显示身份摘要和订阅类型，不显示邮箱</li></ul></div>
+ </div>`
+ requestAnimationFrame(()=>drawLinks($('#vw')))}
+
+
+spec()
+</script>
+</body>
+</html>

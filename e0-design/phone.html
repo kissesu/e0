@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>e0 · 手机端样稿 · 对话与动态</title>
+<link rel="stylesheet" href="design.css">
+<link rel="stylesheet" href="live.css">
+<style>
+/* 手机端样稿：经自己的服务器中转打开、添加到主屏幕的 e0。沿用桌面的冰湖、玻璃和圆角方块，正文放大到 15px。 */
+.stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:60px}
+.device{width:414px;height:868px;border-radius:64px;padding:12px;background:linear-gradient(145deg,#27324a,#0b111c);box-shadow:0 40px 90px #0a1a3a5c,inset 0 0 0 1.5px #46526e;flex:none}
+.scr{position:relative;width:390px;height:844px;border-radius:52px;overflow:hidden;background:#172640 url("ice-lake.jpg") center/cover}
+.scr .veil{position:absolute;inset:0;background:linear-gradient(180deg,#eef3fbd9,#f7f9fdf2 40%,#f7f9fdf5);backdrop-filter:blur(24px) saturate(140%);-webkit-backdrop-filter:blur(24px) saturate(140%)}
+.island{position:absolute;left:50%;top:11px;width:124px;height:36px;border-radius:18px;background:#05080f;transform:translateX(-50%);z-index:9}
+.sb{position:absolute;left:0;right:0;top:0;height:50px;display:flex;align-items:center;justify-content:space-between;padding:4px 34px 0 40px;font-weight:640;font-size:16px;color:var(--ink);z-index:8}
+.sb .r{display:flex;align-items:center;gap:6px}
+.bars{display:flex;align-items:flex-end;gap:2px;height:12px}.bars i{width:3px;border-radius:1px;background:var(--ink)}
+.bat{width:25px;height:12px;border-radius:4px;box-shadow:inset 0 0 0 1.3px #15243e9a;padding:2px;display:flex}.bat i{width:70%;border-radius:2px;background:var(--ink)}
+/* 顶栏 */
+.tb{position:absolute;left:0;right:0;top:52px;height:48px;display:flex;align-items:center;gap:9px;padding:0 14px 0 18px;z-index:5}
+.gbtn{margin-left:auto;height:36px;padding:0 11px 0 9px;border-radius:11px;display:flex;align-items:center;gap:5px;font-size:13.5px;font-weight:600;color:var(--ink2);background:#15243e0f}
+.gbtn:active{transform:scale(.94)}
+/* 对话切换 */
+.tabs{position:absolute;left:0;right:0;top:104px;height:36px;display:flex;gap:6px;padding:0 14px;overflow-x:auto;scrollbar-width:none;z-index:5}
+.tabs::-webkit-scrollbar{display:none}
+.tab{height:32px;padding:0 13px;border-radius:10px;font-size:14px;color:var(--mute);white-space:nowrap;flex:none;background:#15243e0d;transition:background .2s,color .2s}
+.tab.on{background:#2b64fa17;color:var(--acc);font-weight:640}
+.tab .n{display:inline-flex;align-items:center;gap:2px;margin-left:6px;font-size:11.5px;color:#9c5d08;background:#fff0d9;border-radius:5px;padding:0 5px;line-height:18px;text-align:center;font-weight:600}
+/* 此刻 */
+.now{position:absolute;left:12px;right:12px;top:146px;padding:7px 10px 7px 12px;border-radius:15px;background:#ffffffc7;box-shadow:inset 0 0 0 1px #ffffffee,0 6px 20px #1b3a7012;z-index:5}
+.now .row{display:flex;align-items:center;gap:8px;height:24px;font-size:13.5px;min-width:0}
+.now .row b{font-weight:640;flex:none}
+.now .row .d{min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.now .lb{flex:none;font-size:12.5px;font-weight:700;color:var(--ink);width:30px}
+.now .row+.row{padding-left:38px;display:none}.now.open .row+.row{display:flex}
+.now .mo{flex:none;height:24px;padding:0 8px;border-radius:8px;background:#2b64fa12;color:var(--acc);font-size:12.5px;font-weight:640;margin-left:2px}
+.now.open .mo{background:#15243e0d;color:var(--mute)}
+.now .row em{font-style:normal;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:5px;flex:none}
+.now .row em i{width:6px;height:6px;border-radius:1.5px;background:var(--acc);animation:blink 1.1s steps(2) infinite}
+.now .idle{font-size:13.5px;color:var(--mute);height:24px;display:flex;align-items:center;gap:8px}
+.now .tile.xs{--c:var(--acc)}
+/* 消息区 */
+.feed{position:absolute;left:0;right:0;top:var(--top,200px);bottom:96px;overflow-y:auto;padding:14px 16px 14px;scrollbar-width:none;z-index:4;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 16px,#000 calc(100% - 12px),transparent);mask-image:linear-gradient(180deg,transparent 0,#000 16px,#000 calc(100% - 12px),transparent)}
+.feed::-webkit-scrollbar{display:none}
+.scr .m .tx{font-size:15px;line-height:1.62;padding-left:24px}
+.scr .m.me .bub{font-size:15px;max-width:84%;padding:9px 14px;border-radius:17px 17px 6px 17px}
+.scr .mh{font-size:12.5px}.scr .mh b{font-size:13.5px}
+.scr .rc{max-width:100%;font-size:12px}
+.scr .dec{margin:10px 0 0 24px;padding:13px 14px;border-radius:16px}
+.scr .dec .q{font-size:15px}
+.scr .dec small{display:block;margin:-4px 0 10px;font-size:12.5px;color:var(--ink2)}
+.scr .op{height:38px;padding:0 15px;border-radius:12px;font-size:14px}
+.scr .dif{font-size:13px}
+.scr .dif>div>span:first-child{width:3.2em}
+.done-l{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:600;color:var(--ok)}
+.void-l{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:600;color:var(--mute)}
+/* 折叠的轮次与过程 */
+.round{display:block;width:100%;margin-bottom:10px;padding:9px 12px 8px;border-radius:13px;background:#15243e0a}
+.round .l1{display:flex;gap:6px;font-size:14px;min-width:0}.round .l1 b{flex:none;font-weight:640}
+.round .l1 span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.round .l2{display:flex;align-items:center;gap:6px;margin-top:2px;font-size:12.5px;color:var(--mute)}
+.round .l2 .ok{color:var(--ok);font-weight:600}
+.round.open{background:#15243e12}
+.round .more{display:none;margin-top:8px;padding:8px 0 2px 12px;border-left:2px solid #dbe5f3;font-size:13.5px;color:var(--ink2);line-height:1.6;text-align:left}
+.round.open .more{display:block}
+.proc{display:flex;align-items:center;gap:7px;width:100%;margin:2px 0 12px;padding:7px 10px;border-radius:12px;background:#2b64fa0f;font-size:13.5px;color:var(--ink2)}
+.proc .ts{display:flex;gap:3px}
+.proc .ts .tile.xs{--c:var(--acc)}
+.proc .cur{color:var(--acc);font-weight:640}
+.proc .chev{margin-left:auto;color:var(--mute);transition:transform .3s var(--ease)}
+.proc.open .chev{transform:rotate(90deg)}
+.steps{display:none;margin:-6px 0 14px 12px;padding:4px 0 2px 14px;border-left:2px solid #d6e2fa}
+.steps.show{display:block}
+.steps>div{display:flex;gap:8px;align-items:baseline;padding:4px 0;font-size:13.5px;color:var(--ink2)}
+.steps>div b{flex:none;font-weight:640;color:var(--ink)}
+.steps>div small{margin-left:auto;flex:none;font-size:12px}
+.steps .live{color:var(--acc)}
+/* 输入 */
+.compose{position:absolute;left:10px;right:10px;bottom:34px;min-height:56px;padding:8px 8px 8px 6px;border-radius:20px;background:#ffffffe6;box-shadow:inset 0 0 0 1px #ffffff,0 12px 34px #1b3a7024;display:flex;align-items:flex-end;gap:4px;z-index:6}
+.compose .clipb{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;color:var(--mute);flex:none}
+.compose .in{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;min-height:40px}
+.compose .rep{display:none;align-items:center;gap:7px;margin:0 0 4px;padding:4px 8px;border-radius:9px;background:#f1f5fb;font-size:12.5px;color:var(--ink2)}
+.compose .rep i{width:3px;align-self:stretch;border-radius:2px;background:#9fb3d3}
+.compose .rep span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compose .rep button{margin-left:auto;color:var(--mute);display:grid;place-items:center}
+.compose.reply .rep{display:flex}
+.compose input{height:40px;font-size:15.5px;width:100%}
+.compose input::placeholder{color:#8a9bb5}
+.compose .send{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;color:var(--acc);background:#2b64fa17;flex:none}
+.home{position:absolute;left:50%;bottom:9px;width:136px;height:5px;border-radius:3px;background:#15243ecc;transform:translateX(-50%);z-index:7}
+/* 目标列表：从底部升起，暂停和终止在这里 */
+.scrim{position:absolute;inset:0;background:#0d1a3330;opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s;z-index:10}
+.gs{position:absolute;left:8px;right:8px;bottom:8px;padding:10px 16px 26px;border-radius:30px 30px 44px 44px;background:#fbfdfffa;box-shadow:0 -10px 40px #1b3a7030;transform:translateY(105%);transition:transform .45s var(--spring);z-index:11}
+.scr.sheet .scrim,.scr.conf .scrim{opacity:1;visibility:visible;transition:opacity .25s}
+.scr.sheet .gs{transform:none}
+.gs .grip,.cs .grip{width:40px;height:5px;border-radius:3px;background:#cfd9e8;margin:0 auto 10px}
+.gs .hh{display:flex;align-items:center;margin-bottom:6px}.gs .hh b{font-size:17px;font-weight:700}
+.gs .hh button{margin-left:auto;font-size:14px;color:var(--acc);font-weight:600;height:32px;padding:0 4px}
+.gr{padding:10px 0;border-bottom:1px solid #edf2f9}.gr:last-child{border:0}
+.gr .t{display:flex;align-items:center;gap:10px;width:100%}
+.gr .t .tile{--c:var(--gc)}
+.gr .t>span:nth-child(2){display:flex;flex-direction:column;min-width:0;flex:1;line-height:1.35}
+.gr .t b{font-size:15px;font-weight:640}
+.gr .t small{font-size:12.5px}
+.gr .t .ext{color:var(--faint);font-size:20px;line-height:1}
+.gr .acts{display:flex;gap:8px;margin:8px 0 0 42px}
+.gr .acts button{height:34px;padding:0 13px;border-radius:11px;font-size:13.5px;font-weight:600;box-shadow:inset 0 0 0 1px #dbe4f1;background:#fff}
+.gr .acts button.dg{color:var(--err)}
+.gr .cf{display:none;margin:8px 0 0 42px;padding:10px 12px;border-radius:12px;background:#f4f7fc;font-size:13px;color:var(--ink2);line-height:1.55}
+.gr.ask .cf{display:block}.gr.ask .acts{display:none}
+.gr .cf .ops{display:flex;gap:8px;margin-top:8px}
+.gr .cf .ops button{height:34px;padding:0 13px;border-radius:11px;font-size:13.5px;font-weight:600;box-shadow:inset 0 0 0 1px #dbe4f1;background:#fff}
+.gr .cf .ops button.go{background:var(--acc);color:#fff;box-shadow:none}.gr .cf .ops button.go.dg{background:var(--err)}
+/* 五类改动的确认：先看差异原文，再用面容签名 */
+.cs{position:absolute;left:8px;right:8px;bottom:8px;padding:10px 18px 30px;border-radius:30px 30px 44px 44px;background:#fbfdfffa;box-shadow:0 -10px 40px #1b3a7030;transform:translateY(105%);transition:transform .45s var(--spring);z-index:11}
+.scr.conf .cs{transform:none}
+.cs .hh{display:flex;align-items:center}.cs .hh b{font-size:17px;font-weight:700}
+.cs .hh button{margin-left:auto;font-size:14px;color:var(--acc);font-weight:600;height:32px;padding:0 4px}
+.cs .who{font-size:12.5px;color:var(--mute);margin-bottom:10px}
+.cs .rs{font-size:14.5px;line-height:1.6}
+.cs .lbl{font-size:12.5px;font-weight:640;color:var(--ink2);margin:14px 0 6px}
+.cs .raw{padding:10px 12px;border-radius:12px;background:#fff;box-shadow:inset 0 0 0 1px #dde6f6;font:12.5px/1.75 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-all;color:var(--ink2)}
+.cs .raw .a{color:var(--ok)}
+.cs .sig{margin-top:10px;font-size:12px;color:var(--mute);line-height:1.6}
+.cs .acts{display:flex;gap:10px;margin-top:16px}
+.cs .acts button{height:46px;border-radius:14px;font-size:15px;font-weight:640}
+.cs .acts .nob{flex:none;white-space:nowrap;padding:0 18px;background:#fff;box-shadow:inset 0 0 0 1px #dbe4f1;color:var(--ink2)}
+.cs .acts .fid{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;color:#fff;background:var(--acc);box-shadow:0 8px 20px #2b64fa38}
+.cs .acts button:active{transform:scale(.97)}
+/* 面容 ID 提示由 iOS 绘制，这里只画样子 */
+.hud{position:absolute;left:50%;top:50%;width:156px;height:156px;margin:-78px 0 0 -78px;border-radius:34px;background:#f2f4f8f0;backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);box-shadow:0 24px 70px #0a1a3a45;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--ink);font-size:14px;font-weight:600;opacity:0;transform:scale(.88);transition:opacity .2s,transform .3s var(--spring);pointer-events:none;z-index:20}
+.scr.fid .hud{opacity:1;transform:none}
+/* 两个视图：对话和动态 */
+.seg{display:flex;padding:3px;border-radius:12px;background:#15243e0f;gap:2px}
+.seg button{height:30px;padding:0 15px;border-radius:9px;font-size:14px;font-weight:600;color:var(--mute);transition:background .2s,color .2s}
+.seg button.on{background:#2b64fa17;color:var(--acc)}
+.lv{position:absolute;left:0;right:0;top:146px;bottom:96px;overflow-y:auto;padding:4px 12px 16px;z-index:4;scrollbar-width:none;display:none;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 12px,#000 calc(100% - 12px),transparent);mask-image:linear-gradient(180deg,transparent 0,#000 12px,#000 calc(100% - 12px),transparent)}
+.lv::-webkit-scrollbar{display:none}
+.scr.dyn .lv{display:block}.scr.dyn .feed,.scr.dyn .now{display:none}
+.lv .gh{display:flex;align-items:center;gap:7px;margin:14px 4px 8px;font-size:13.5px;font-weight:680}
+.lv .gh small{font-weight:500;color:var(--mute);font-size:12.5px}
+.lv .vgc{margin-bottom:10px}
+.lv .vl{font-size:14.5px}.lv .vl b{font-size:14px}.lv .vnm b{font-size:16px}.lv .vmsg{font-size:13px}
+/* 旁注 */
+.notes{width:400px;padding:26px 28px 24px;border-radius:24px;background:linear-gradient(140deg,#ffffffd9,#ffffffa8);box-shadow:inset 0 0 0 1.5px #ffffffe0,0 24px 60px #0f2a5a26;backdrop-filter:blur(30px) saturate(150%);-webkit-backdrop-filter:blur(30px) saturate(150%);flex:none}
+.notes h1{margin:0 0 4px;font-size:20px;font-weight:720;letter-spacing:-.3px}
+.notes .sub{margin:0 0 16px;color:var(--ink2);font-size:13.5px;line-height:1.6}
+.notes ol{margin:0;padding:0;list-style:none;counter-reset:n}
+.notes li{position:relative;padding:0 0 11px 30px;font-size:13.5px;line-height:1.6;color:var(--ink2)}
+.notes li b{color:var(--ink)}
+.notes li::before{counter-increment:n;content:counter(n);position:absolute;left:0;top:1px;width:20px;height:20px;border-radius:6px;background:#2b64fa14;color:var(--acc);font-size:12px;font-weight:700;display:grid;place-items:center}
+</style>
+</head>
+<body>
+<script src="kit.js"></script>
+<script src="anime.umd.min.js"></script>
+<script src="live.js"></script>
+<div class="stage">
+ <div class="device"><div class="scr" id="scr">
+  <div class="veil"></div><div class="island"></div>
+  <div class="sb"><span>15:40</span><span class="r"><span class="bars"><i style="height:4px"></i><i style="height:6px"></i><i style="height:9px"></i><i style="height:12px"></i></span><span class="bat"><i></i></span></span></div>
+  <div class="tb" id="tb"></div>
+  <div class="tabs" id="tabs"></div>
+  <div class="now" id="now"></div>
+  <div class="feed" id="feed"></div>
+  <div class="lv" id="lv"></div>
+  <div class="compose" id="cmp">
+   <button class="clipb" aria-label="添加图片或文件" data-phclip></button>
+   <div class="in"><div class="rep"><i></i><span id="reptx"></span><button data-phunrep aria-label="取消回复"></button></div><input id="say" placeholder="和核心群说点什么…" autocomplete="off"></div>
+   <button class="send" aria-label="发送" data-phsend></button>
+  </div>
+  <div class="home"></div>
+  <div class="scrim" data-phclose></div>
+  <div class="gs" id="gs"></div>
+  <div class="cs" id="cs"></div><div class="hud" id="hud"></div>
+  <input type="file" id="pick" accept="image/*,.pdf,.txt,.md" multiple hidden>
+ </div></div>
+ <div class="notes">
+  <h1>手机端样稿 · 对话与动态</h1>
+  <p class="sub">经自己的服务器中转打开，扫码配对后添加到主屏幕。顶部切换「对话」和「动态」。</p>
+  <ol>
+   <li><b>两个视图</b>：「对话」和核心群说话、回答提问和提议；「动态」按目标列出所有群，默认收起，每张只露一行最新动态；有新动态时这一行滑动换新、新文字从左到右解码出来；有人在做的群，进度条上有一道光来回扫，标题里在做的方块依次呼吸。动效都用 anime.js。点群卡展开，内容和 Mac 画布上的一样。暂停和终止在右上角的目标列表里。</li>
+   <li><b>按轮折叠</b>：只展开最新一轮，更早的轮次各收成一行；团队的过程收成一行，点开看每一步。</li>
+   <li><b>此刻</b>：默认一行，点「+2」展开每名在做的成员，写正在做什么和已用时间，跟着回执实时刷新。</li>
+   <li><b>待决定</b>：旗标加数量标在对话标签上，和桌面一样不放未读角标，也不另放浮动条；打开对话直接停在最新一轮的开头。</li>
+   <li><b>提问</b>：在手机上直接回答，或者点「回复…」带着引用写几句。</li>
+   <li><b>五类改动</b>：先看差异原文，再用面容确认。宿主核对的签名内容和 Mac 指纹确认相同：提议号、改动摘要、一次性随机数。手机的通行密钥在 Mac 上扫码配对时按一次指纹登记。面容提示由 iOS 绘制，这里只画样子。</li>
+   <li><b>连接状态</b>：连得上时不放任何标记。Mac 睡着或 e0 没在运行时，顶部一行写明原因和内容停在几点，输入框暂不能发送。</li>
+   <li><b>提醒</b>：Mac 锁屏或几分钟没人操作时推到手机，点开直接到对应的卡片。</li>
+   <li><b>尺寸</b>：正文 15 px，按钮高 38 px，单手拇指能点到。</li>
+  </ol>
+ </div>
+</div>
+<script>
+'use strict';(()=>{
+PROFILE=DEMO_PROFILE
+P.face='<path d="M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5"/><path d="M9 9.3v1.4M15 9.3v1.4M12 9.3v3.9h-.9"/><path d="M9.2 15.7c1.6 1.2 4 1.2 5.6 0"/>'
+const big=n=>`<svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">${P[n]}</svg>`
+const mem={'co-1':['route','协调者'],'re-1':['search','研究者'],'en-1':['code','工程师'],'ve-1':['verify','验证者']}
+const T={
+ all:{name:'总对话',now:[['co-1','安排记录核对的复核','2 分']],items:[
+  {k:'round',u:'今天先把记录核对做完，其他的往后排',s:'2 条回复',st:'已交付',at:'09:12',more:'co-1：记录核对排在最前，桌面更新等额度恢复后接着做。'},
+  {k:'tm',m:'co-1',at:'15:20',tag:'主动',tx:'桌面更新在等额度，约 16:10 恢复，之后从第 3 步接着做，不需要重发。'}]},
+ p1:{name:'记录连续性核对',now:[['ve-1','原条件复跑第二轮','6 分'],['re-1','比对两次导出的截图','3 分'],['en-1','把导出脚本的修复交给记录复核群','刚刚']],items:[
+  {k:'round',u:'导出的记录能判断顺序吗？',s:'5 条回复',st:'已交付',at:'13:10',more:'co-1：能判断顺序。27 条里第 14、15 条的摘要同时缺失，衔接在这里断开。'},
+  {k:'round',u:'第 14、15 条的摘要不对，先查导出脚本',s:'3 条回复',st:'已交付',at:'14:52',more:'en-1：导出脚本在恢复路径上写入了旧摘要，修复交给记录复核群检查。'},
+  {k:'me',at:'15:34',tx:'0.2 版的导出也有同样的缺口吗？'},
+  {k:'proc',ms:['co-1','re-1','ve-1'],lead:'co-1 等 3 名成员',min:6,steps:[['co-1','拆成两步：先查 0.2 版，再找原因','15:34'],['re-1','0.2 版同样缺第 14、15 条的摘要','15:36'],['ve-1','原条件复跑第二轮','在做']]},
+  {k:'tm',m:'co-1',at:'15:38',tx:'0.2 版同样缺第 14、15 条的摘要，和 0.3 版是同一个原因：恢复时重复写入了旧摘要。另外第 9 条也缺。'},
+  {k:'q',id:'q1',m:'co-1',q:'第 9 条要一起核对吗？',d:'在现有授权内，多花约 10 分钟。',ops:['一起核对','先不管']},
+  {k:'prop',id:'P-9',by:'co-1',kind:'放宽授权',q:'提议 P-9 · 放宽授权',d:'对照 0.3 版，需要读取它的导出目录。',rows:[['对象','记录复核群的可读目录'],['增加','<span class="mono">~/Documents/exports/0.3</span>（只读）']],diff:'<span class="a">+ 可读  ~/Documents/exports/0.3</span><br>  可写  ~/…/e0/groups/g1/work（不变）<br>  联网  不允许（不变）'}]},
+ p2:{name:'桌面更新',now:[],idle:'没有成员在做 · 等额度恢复，约 16:10',items:[
+  {k:'round',u:'新版装好以后，在途的工作能接上吗？',s:'4 条回复',st:'已交付',at:'13:40',more:'co-1：能接上。签名包已生成，装好后从已确认的进度继续。'},
+  {k:'tm',m:'co-1',at:'15:02',tx:'额度用完，停在第 3 步。约 16:10 恢复后从这一步继续。'}]},
+ p3:{name:'改进 e0',now:[['ve-1','复跑候选 0.4.3','12 分']],items:[
+  {k:'round',u:'提醒漏发的问题修好了吗？',s:'6 条回复',st:'已交付',at:'昨天',more:'co-1：修好了。同类提醒在本机处理 1 次，复发 0 次。'},
+  {k:'tm',m:'co-1',at:'14:30',tx:'候选 0.4.3 已通过独立复跑，下次空闲时自动换版。'}]}}
+let cur='p1'
+const done={},voided={},signed={}
+const pend=id=>T[id].items.filter(x=>(x.k==='q'&&!done[x.id])||(x.k==='prop'&&!voided[x.id]&&!signed[x.id])).length
+const pendAll=()=>Object.keys(T).reduce((s,k)=>s+pend(k),0)
+function head(){$('#tb').innerHTML=`${LOGO(24)}<div class="seg">${[['chat','对话'],['live','动态']].map(([k,n])=>`<button class="${MODE===k?'on':''}" data-phmode="${k}">${n}</button>`).join('')}</div><button class="gbtn" aria-label="目标" data-phgoals>${ic('frame',16)}目标</button>`}
+function tabs(){if(MODE==='live'){$('#tabs').innerHTML=[['all','全部'],...LORD.map(k=>[k,LIVE.GL[k].name])].map(([k,n])=>`<button class="tab ${k===LF?'on':''}" data-phlf="${k}">${n}</button>`).join('');return}
+ $('#tabs').innerHTML=Object.entries(T).map(([k,t])=>`<button class="tab ${k===cur?'on':''}" data-phtab="${k}">${t.name}${pend(k)?`<span class="n">${ic('flag',11)}${pend(k)}</span>`:''}</button>`).join('')}
+function now(){const t=T[cur],n=t.now.length
+ $('#now').classList.remove('open')
+ $('#now').innerHTML=n?t.now.map(([m,d,a],i)=>`<div class="row">${i?'':'<b class="lb">此刻</b>'}<span class="tile xs">${ic(mem[m][0],11)}</span><b>${m}</b><span class="d">${d}</span><em><i></i>${a}</em>${!i&&n>1?`<button class="mo" data-phnow>+${n-1}</button>`:''}</div>`).join(''):`<div class="idle"><b class="lb">此刻</b>${t.idle||'没有成员在做'}</div>`
+ requestAnimationFrame(()=>{const r=$('#now').getBoundingClientRect(),s=$('#scr').getBoundingClientRect();$('#feed').style.setProperty('--top',(r.bottom-s.top+6)+'px')})}
+function mh(m,at,tag){return `<div class="mh"><span class="ri">${ic(mem[m][0],14)}</span><b>${m}</b>${mem[m][1]} · ${at}${tag?`<span class="kt" style="--c:#6a4ce2">${tag}</span>`:''}</div>`}
+function item(x){
+ if(x.k==='round')return `<button class="round" data-phround><div class="l1"><b>${U()}</b><span>${x.u}</span></div><div class="l2">› ${x.s} · <span class="ok">${x.st}</span> · ${x.at}</div><div class="more">${x.more}</div></button>`
+ if(x.k==='me')return `<div class="m me"><div class="bub">${x.tx}</div><div class="rc"><span><i></i>已收到</span><span class="sep">·</span><span><i></i>co-1 接手</span><span class="sep">·</span><span><i class="cur"></i>在做</span><span class="sep">·</span><span>${x.at}</span></div></div>`
+ if(x.k==='proc')return `<button class="proc" data-phproc><span class="ts">${x.ms.map(m=>`<span class="tile xs">${ic(mem[m][0],11)}</span>`).join('')}</span>${x.lead} · <span class="cur">在做</span> · 已 ${x.min} 分<span class="chev">›</span></button><div class="steps">${x.steps.map(([m,t,a])=>`<div><b>${m}</b><span>${t}</span><small class="${a==='在做'?'live':''}">${a}</small></div>`).join('')}</div>`
+ if(x.k==='tm')return `<div class="m">${mh(x.m,x.at,x.tag)}<div class="tx">${x.tx}</div></div>`
+ if(x.k==='q'){if(done[x.id])return `<div class="dec done" id="c-${x.id}"><div class="done-l">${ic('check',16)}已回答：${done[x.id]}</div></div>`
+  return `<div class="dec" id="c-${x.id}"><div class="q">${x.q}</div><small>${x.d}</small><div class="ops">${x.ops.map((o,i)=>`<button class="op ${i?'':'pri'}" data-phans="${x.id}|${o}">${o}</button>`).join('')}<button class="op plain" data-phrep="${x.m}：${x.q}">回复…</button></div></div>`}
+ if(x.k==='prop'){if(voided[x.id])return `<div class="dec void" id="c-${x.id}"><div class="void-l">${ic('x',16)}${x.id} 已不采纳</div></div>`
+  if(signed[x.id])return `<div class="dec done" id="c-${x.id}"><div class="done-l">${ic('check',16)}${x.id} 已确认生效 · iPhone 面容 · ${signed[x.id]}</div></div>`
+  return `<div class="dec prop" id="c-${x.id}"><div class="q">${x.q}</div><small>${x.d}</small><div class="dif">${x.rows.map(([a,b])=>`<div><span>${a}</span><span>${b}</span></div>`).join('')}</div><div class="ops"><button class="op pri" data-phconf="${x.id}">${ic('face',15)}去确认</button><button class="op plain" data-phvoid="${x.id}">不采纳</button></div></div>`}
+ return ''}
+function feed(keep){const f=$('#feed'),top=f.scrollTop;f.innerHTML=T[cur].items.map(item).join('')
+ if(keep){f.scrollTop=top;return}
+ requestAnimationFrame(()=>{const last=[...f.querySelectorAll('.m.me')].pop();f.scrollTop=last?last.offsetTop-74:f.scrollHeight})}
+/* 动态：所有群此刻在做什么，按目标分组，卡片和 Mac 画布共用 live.js */
+let MODE=Q.has('live')?'live':'chat',LF='all'
+const LORD=['p1','p2','p3'],LG=LIVE.init({flow:(a,b,col,fin)=>setTimeout(fin,600)})
+function liveList(){const card=k=>`<div class="vgc vfold${LIVE.isOpen(k)?' open':''}" data-g="${k}">${LIVE.cardHTML(k,'fold')}</div>`
+ const sec=k=>{const f=LIVE.GL[k],ks=Object.keys(LG).filter(i=>LG[i].goal===k);return `<div class="gh">${LIVE.tile('frame',f.c,'sm')}${f.name}<small>${f.st} · ${ks.length} 个群</small></div>`+ks.map(card).join('')}
+ $('#lv').innerHTML=LF==='all'?card('core')+LORD.map(sec).join('')+`<div class="gh">${LIVE.tile('inbox','#5f6f88','sm')}服务群<small>不属于任何目标</small></div>`+card('sv'):sec(LF)
+ LIVE.animateCards();LIVE.enter([...$('#lv').children])}
+function all(keep){$('#scr').classList.toggle('dyn',MODE==='live');head();tabs();if(MODE==='live'){liveList();return}now();feed(keep)}
+const G={p1:{c:'#0f9f9a',st:'推进中',sub:'3 名成员在做 · 2 项待决定'},p2:{c:'#e39a2d',st:'等待额度',sub:'约 16:10 恢复'},p3:{c:'#6a4ce2',st:'推进中',sub:'候选 0.4.3 等换版'}}
+const CF={pause:['暂停','停止派发新工作，在途工作在安全步骤收束，进度保留。之后由'+U()+'恢复。'],stop:['终止','中断全部在途和下游工作，之后不会重开。已有成果、未决状态和记录保留。']}
+let ASK=null
+function goals(){$('#gs').innerHTML=`<div class="grip"></div><div class="hh"><b>目标</b><button data-phclose>完成</button></div>`+Object.entries(G).map(([k,g])=>{const end=g.st==='已暂停'||g.st==='已终止',a=ASK&&ASK[0]===k?ASK[1]:null
+ return `<div class="gr ${a?'ask':''}"><button class="t" data-phopen="${k}"><span class="tile sm" style="--gc:${g.c}">${ic('frame',13)}</span><span><b>${T[k].name}</b><small>${g.st}${g.sub&&!end?' · '+g.sub:''}</small></span><span class="ext">›</span></button>`+
+ (g.st==='已终止'?'':`<div class="acts">${g.st==='已暂停'?`<button data-phresume="${k}">恢复</button>`:`<button data-phctl="${k}|pause">暂停</button>`}<button class="dg" data-phctl="${k}|stop">终止</button></div>`)+
+ (a?`<div class="cf">${CF[a][1]}<div class="ops"><button class="go ${a==='stop'?'dg':''}" data-phdo="${k}|${a}">${CF[a][0]}</button><button data-phctl="">取消</button></div></div>`:'')+`</div>`}).join('')}
+function sheet(on){$('#scr').classList.toggle('sheet',on);if(on){ASK=null;goals()}}
+const findP=id=>Object.values(T).flatMap(t=>t.items).find(i=>i.id===id)
+function conf(id){$('#scr').classList.toggle('conf',!!id);if(!id)return;const x=findP(id)
+ $('#cs').innerHTML=`<div class="grip"></div><div class="hh"><b>确认提议 ${x.id}</b><button data-phcx>取消</button></div><div class="who">${x.kind} · ${x.by} 提出 · 15:39</div><div class="rs">${x.d}</div><div class="lbl">差异原文</div><div class="raw">${x.diff}</div><div class="sig">签名内容：提议号 ${x.id} · 改动摘要 <span class="mono">3f9a…c21</span> · 一次性随机数</div><div class="acts"><button class="nob" data-phvoid="${x.id}">不采纳</button><button class="fid" data-phfid="${x.id}">${ic('face',19)}用面容确认</button></div>`}
+function fid(id){const h=$('#hud');h.innerHTML=big('face')+'<span>面容 ID</span>';$('#scr').classList.add('fid')
+ setTimeout(()=>{h.innerHTML=big('check')+'<span>面容 ID</span>'},900)
+ setTimeout(()=>{$('#scr').classList.remove('fid');signed[id]='15:42';conf(null);all(true)},1500)}
+$('.clipb').innerHTML=ic('clip',19);$('.send').innerHTML=ic('up',19);$('.compose .rep button').innerHTML=ic('x',13)
+document.addEventListener('click',e=>{const fb=e.target.closest('[data-fold]');if(fb){LIVE.toggleCard(fb.dataset.fold);return}
+ const vb=e.target.closest('.vmr');if(vb){LIVE.toggleRow(vb);return}
+ const t=e.target.closest('[data-phmode],[data-phlf],[data-phtab],[data-phround],[data-phproc],[data-phans],[data-phrep],[data-phunrep],[data-phconf],[data-phcx],[data-phfid],[data-phvoid],[data-phsend],[data-phgoals],[data-phclose],[data-phopen],[data-phctl],[data-phdo],[data-phclip],[data-phnow],[data-phresume]');if(!t)return;const d=t.dataset
+ if(d.phmode){MODE=d.phmode;all()}
+ else if(d.phlf){LF=d.phlf;tabs();liveList();$('#lv').scrollTop=0}
+ else if(d.phtab){cur=d.phtab;all()}
+ else if(d.phgoals!=null)sheet(true)
+ else if(d.phclose!=null){sheet(false);conf(null)}
+ else if(d.phopen){cur=d.phopen;sheet(false);all()}
+ else if(d.phctl!=null){ASK=d.phctl?d.phctl.split('|'):null;goals()}
+ else if(d.phdo){const[k,a]=d.phdo.split('|');G[k].st=a==='pause'?'已暂停':'已终止';ASK=null;goals()}
+ else if(d.phclip!=null)$('#pick').click()
+ else if(d.phnow!=null){$('#now').classList.toggle('open');t.textContent=$('#now').classList.contains('open')?'收起':'+'+(T[cur].now.length-1);requestAnimationFrame(()=>{const r=$('#now').getBoundingClientRect(),q=$('#scr').getBoundingClientRect();$('#feed').style.setProperty('--top',(r.bottom-q.top+6)+'px')})}
+ else if(d.phresume){G[d.phresume].st='推进中';goals()}
+ else if(d.phround!=null)t.classList.toggle('open')
+ else if(d.phproc!=null){t.classList.toggle('open');t.nextElementSibling.classList.toggle('show')}
+ else if(d.phans){const[id,o]=d.phans.split('|');done[id]=o+' · 15:41';all(true)}
+ else if(d.phrep){$('#reptx').textContent='回复 '+d.phrep;$('#cmp').classList.add('reply');$('#say').focus()}
+ else if(d.phunrep!=null)$('#cmp').classList.remove('reply')
+ else if(d.phconf)conf(d.phconf)
+ else if(d.phcx!=null)conf(null)
+ else if(d.phfid)fid(d.phfid)
+ else if(d.phvoid){voided[d.phvoid]=1;conf(null);all(true)}
+ else if(d.phsend!=null){const v=$('#say').value.trim();if(!v)return;T[cur].items.push({k:'me',at:'15:41',tx:esc(v)});$('#say').value='';$('#cmp').classList.remove('reply');feed()}})
+all()
+LIVE.start()
+if(Q.has('sheet'))sheet(true)
+if(Q.has('conf'))conf('P-9')
+})()
+</script>
+</body>
+</html>

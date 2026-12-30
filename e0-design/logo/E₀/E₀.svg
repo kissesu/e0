@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256" role="img">
+  <title>E₀</title>
+  <defs>
+    <linearGradient id="spectrum" x1=".62" y1=".015" x2=".36" y2=".995">
+      <stop stop-color="#8558EF"/><stop offset=".25" stop-color="#2268ED"/>
+      <stop offset=".48" stop-color="#009CCB"/><stop offset=".82" stop-color="#00AC96"/>
+      <stop offset="1" stop-color="#039683"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#fff"/><stop offset=".16" stop-color="#F2FFFF" stop-opacity=".86"/>
+      <stop offset=".42" stop-color="#68FFFB" stop-opacity=".52"/><stop offset="1" stop-color="#77FAFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spark">
+      <stop stop-color="white"/><stop offset=".23" stop-color="#D7FFFF" stop-opacity=".91"/>
+      <stop offset="1" stop-color="#64FFFF" stop-opacity="0"/>
+    </radialGradient>
+    <path id="branches" d="M11 100C11 90 19 85 20 70C21 33 39 16 78 16H120C140 16 146 10 157 10A18 18 0 1 1 157 46C146 46 140 40 120 40H78C53 40 45 52 45 71Q45 90 68 90H82C100 90 107 82 118 82A18 18 0 1 1 118 118C107 118 100 110 82 110H68Q45 110 45 129C45 148 53 160 78 160H111C133 160 143 172 153 172C167 172 167 136 201 136C228 136 246 156 246 188C246 220 228 241 201 241C168 241 162 184 130 184H78C39 184 21 167 20 130C19 115 11 110 11 100ZM201 157C186 157 177 170 177 188C177 206 186 220 201 220C216 220 225 206 225 188C225 170 216 157 201 157Z" fill-rule="evenodd" clip-rule="evenodd"/>
+    <clipPath id="outline"><use xlink:href="#branches"/></clipPath>
+  </defs>
+  <use xlink:href="#branches" fill="url(#spectrum)"/>
+  <g clip-path="url(#outline)">
+
+    <path d="M157 28C132 28 107 24 78 28C45 32 29 43 31 100C27 152 46 171 78 172C100 173 143 170 165 182C173 163 182 145 201 146C222 147 235 163 235 189C235 216 222 231 201 230C177 229 165 211 165 182M31 100C62 97 94 105 118 100" fill="none" stroke="#D5FFFF" stroke-width="1.55" stroke-opacity="0.76"/>
+    <path d="M157 28C124 17 105 35 78 28C49 21 28 50 31 68C35 83 31 100 31 100C47 127 18 147 62 168C97 188 125 154 165 182C172 145 207 134 226 166C239 188 231 223 203 231C176 239 177 200 165 182M31 100Q75 84 118 100" fill="none" stroke="#fff" stroke-width="1" stroke-opacity="0.46"/>
+    <path d="M157 28C133 40 118 24 78 28C47 28 29 49 33 71Q36 87 31 100Q53 110 82 102Q104 95 118 100M31 100C15 161 47 171 78 172C113 175 112 184 132 177S151 181 165 182C166 218 184 233 205 230C239 218 246 177 221 151Q194 136 180 151Q170 162 165 182" fill="none" stroke="#fff" stroke-width="0.78" stroke-opacity="0.47"/>
+    <circle cx="122" cy="27" r="3.7" fill="url(#spark)"/>
+    <circle cx="78" cy="28" r="5.3" fill="url(#spark)"/>
+    <circle cx="39" cy="49" r="3.9" fill="url(#spark)"/>
+    <circle cx="33" cy="71" r="3.1" fill="url(#spark)"/>
+    <circle cx="86" cy="102" r="4.3" fill="url(#spark)"/>
+    <circle cx="33" cy="138" r="4.0" fill="url(#spark)"/>
+    <circle cx="65" cy="171" r="3.4" fill="url(#spark)"/>
+    <circle cx="116" cy="172" r="3.8" fill="url(#spark)"/>
+    <circle cx="181" cy="155" r="3.5" fill="url(#spark)"/>
+    <circle cx="201" cy="146" r="4.8" fill="url(#spark)"/>
+    <circle cx="235" cy="189" r="5.0" fill="url(#spark)"/>
+    <circle cx="201" cy="230" r="4.3" fill="url(#spark)"/>
+    <circle cx="173" cy="215" r="3.1" fill="url(#spark)"/>
+    <circle cx="157" cy="28" r="22" fill="url(#light)"/>
+    <circle cx="157" cy="28" r="3.9" fill="#FFF"/>
+    <circle cx="31" cy="100" r="25" fill="url(#light)"/>
+    <circle cx="31" cy="100" r="4.4" fill="#FFF"/>
+    <circle cx="118" cy="100" r="21" fill="url(#light)"/>
+    <circle cx="118" cy="100" r="3.75" fill="#FFF"/>
+    <circle cx="165" cy="182" r="24" fill="url(#light)"/>
+    <circle cx="165" cy="182" r="4.5" fill="#FFF"/>
+  </g>
+</svg>
