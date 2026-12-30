@@ -69,7 +69,9 @@ function placePanel({owner,view,frame}:Panel) {
   const scale=owner.webContents.getZoomFactor()
   const min=Math.round(80*scale)
   const y=Math.max(min,Math.min(height,Math.round(frame.y*scale)))
-  const h=Math.max(1,Math.min(height-min,Math.round((frame.y+frame.height)*scale)-y))
+  // 缩放后 innerHeight 会丢失小数。底边至少贴住原生窗口，下滑时仍可移出窗口。
+  const bottom=Math.max(height,Math.round((frame.y+frame.height)*scale))
+  const h=Math.max(1,Math.min(height-min,bottom-y))
   view.setBounds({x:0,y,width,height:h})
 }
 
