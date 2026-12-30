@@ -124,29 +124,13 @@ impl Policy {
         Ok(())
     }
 
-    pub fn verify(&self, thread: &Value, model: &str) -> Result<()> {
-        ensure!(
-            thread["model"] == model && thread["modelProvider"] == "openai",
-            "原生客户端实际模型或供应商与选择不符"
-        );
-        ensure!(
-            thread["approvalPolicy"] == "never"
-                && thread["thread"]["environments"] == self.environments,
-            "Codex 未选定本次 e0 命令执行器"
-        );
-        ensure!(
-            thread["cwd"] == json!(self.sandbox.cwd)
-                && thread["runtimeWorkspaceRoots"] == json!([self.sandbox.cwd]),
-            "原生客户端返回了其他工作目录"
-        );
-        Ok(())
-    }
-
     pub fn settings(&self, session: &str) -> Value {
         json!({"threadId":session,"approvalPolicy":"never","environments":self.environments,
             "sandboxPolicy":self.policy,"cwd":self.sandbox.cwd})
     }
 
+    /// 只核对设置更新后 Codex 实际采用的设置。0.180 续接会话时，
+    /// thread/resume 的返回会附带 local 执行器、清空工作区根目录，不能作为依据。
     pub fn verify_settings(&self, settings: &Value, model: &str) -> Result<()> {
         ensure!(
             settings["model"] == model

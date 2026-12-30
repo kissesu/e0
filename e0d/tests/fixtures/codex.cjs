@@ -109,8 +109,11 @@ function respond(request) {
         tools=(p.dynamicTools || []).flatMap(t=>t.type==='namespace'?t.tools:[t])
         if(!ephemeral)fs.writeFileSync(sessionPath(session),JSON.stringify({tools}))
       }
-      return answer({thread:{id:session,ephemeral,environments:p.environments},model:p.model,reasoningEffort:p.config.model_reasoning_effort,
-        modelProvider:'openai',cwd:p.cwd,runtimeWorkspaceRoots:p.runtimeWorkspaceRoots,
+      // 同 0.180 实测：续接时返回值附带 local 执行器并清空工作区根目录，设置更新后才收窄为 e0。
+      const resumed=Boolean(p.threadId)
+      return answer({thread:{id:session,ephemeral,environments:resumed?[...p.environments,{...p.environments[0],environmentId:'local'}]:p.environments},
+        model:p.model,reasoningEffort:p.config.model_reasoning_effort,
+        modelProvider:'openai',cwd:p.cwd,runtimeWorkspaceRoots:resumed?[]:p.runtimeWorkspaceRoots,
         approvalPolicy:p.approvalPolicy,sandbox:{type:'readOnly',networkAccess:false}})
     }
     case 'thread/settings/update': {

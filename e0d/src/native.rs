@@ -324,7 +324,6 @@ pub(crate) fn run_mode(
             "原生会话持久化设置不符"
         );
         code = "sandbox".into();
-        scope.verify(&thread, model)?;
         let settings = server.update_settings(&session, scope.settings(&session))?;
         scope.verify_settings(&settings, model)?;
         if isolated {

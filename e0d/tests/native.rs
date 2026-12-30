@@ -205,6 +205,44 @@ fn member_session_approves_external_tools_and_selects_e0_executor() -> Result<()
     Ok(())
 }
 
+/// 续接已有会话的第二回合同样选定 e0 执行器并完成。
+#[test]
+fn resumed_session_selects_e0_executor() -> Result<()> {
+    let Some(dir) = env::var_os("E0_NATIVE_TEST_ROOT") else {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        prepare(&root)?;
+        let output = isolated(&root, "resumed_session_selects_e0_executor")?.output()?;
+        ensure!(
+            output.status.success(),
+            "续接会话测试失败\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let calls = fs::read_to_string(root.join("calls.jsonl"))?;
+        assert!(calls.contains("\"thread/resume\""));
+        return Ok(());
+    };
+    let root = Path::new(&dir);
+    let first = native::run(
+        request(root, "普通回合"),
+        Arc::default(),
+        |_| Ok(()),
+        |_, _, _| bail!("不应调用工具"),
+    )?;
+    let next = native::run(
+        Request {
+            session: Some(first.session.clone()),
+            ..request(root, "普通回合")
+        },
+        Arc::default(),
+        |_| Ok(()),
+        |_, _, _| bail!("不应调用工具"),
+    )?;
+    assert_eq!(next.session, first.session);
+    assert_eq!(next.text, "已收到");
+    Ok(())
+}
+
 fn fixture(root: &Path) -> Result<()> {
     let catalog = native::catalog()?;
     assert_eq!(catalog["account"]["logged_in"], true);
