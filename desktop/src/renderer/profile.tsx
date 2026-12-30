@@ -146,7 +146,7 @@ export function Personal() {
     <PendingChanges/>
     <Changes type="human"/>
     <Section title="设置">
-      <Row label="手机访问" icon="globe" sub="配对 iPhone、管理设备与休眠" onClick={()=>open('phone')}/>
+      <Row label="手机访问" icon="scan" sub="扫码连接 iPhone、管理设备" onClick={()=>open('phone')}/>
       <LoginItem/>
       <MacNotifications/>
     </Section>

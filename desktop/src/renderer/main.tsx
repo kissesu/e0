@@ -39,7 +39,7 @@ import './model.css'
 import '../live/live.css'
 import '../buttons.css'
 
-type Layer={type:Overlay;item?:string;resumeStart?:boolean}
+type Layer={type:Overlay;item?:string;resume?:'newGoal'|'phone'}
 type Place=Route&{scroll?:number;zoom?:string}
 const goalCards=new Set<Page>(['goal','goalGroups','exchange','grant','task','artifacts','group'])
 function titleOf(view:View,r:Route,who:string) {
@@ -148,10 +148,10 @@ function App() {
   },[])
   const open:State['open']=useCallback((type,item)=>popup(parent=>{
     if(!type)return
-    const resumeStart=['review','enroll','recover'].includes(type)&&(parent?.type==='newGoal'||parent?.resumeStart)
-    return {type,item,resumeStart}
+    const resume=parent?.type==='newGoal'||parent?.type==='phone'?parent.type:parent?.resume
+    return {type,item,resume:['review','enroll','recover'].includes(type)?resume:undefined}
   }),[])
-  const close=()=>{if(first)setup(false);open(layer?.resumeStart?'newGoal':undefined)}
+  const close=()=>{if(first)setup(false);open(layer?.resume)}
   const generation=useRef(0)
   const system=useCallback(()=>{
     const thisCall=++generation.current
@@ -464,7 +464,7 @@ function App() {
       <Chat switching={!!pending}/>
       <Drawer title={drawer.title} shown={drawer.shown} hide={drawer.hide} preview={drawer.preview} report={report}/>
       {type==='establish'&&<Establish close={close}/> }
-      {(type==='newGoal'||layer?.resumeStart)&&<Start close={close}/>}
+      {(type==='newGoal'||layer?.resume==='newGoal')&&<Start close={close}/>}
       {type==='model'&&<ModelSettings start={item} close={close}/>}
       {type==='config'&&<ConfigPanel start={item} close={close}/>}
       {type==='profile'&&<ProfileSheet first={first} close={close} save={p=>{

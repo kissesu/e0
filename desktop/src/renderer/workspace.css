@@ -313,7 +313,7 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 .phone-pair img{border-radius:11px}
 .relay-form label{display:block;color:var(--ink);font-weight:600;margin:12px 0}
 .relay-form .inp{display:block;margin-top:6px;font-weight:400}
-.relay-step pre{padding:12px 14px;background:#f2f6fc;border-radius:12px;white-space:pre-wrap;word-break:break-word;font:13px/1.65 ui-monospace,monospace;user-select:text;color:var(--ink);max-height:36vh;overflow:auto}
+.relay-step pre{padding:12px 14px;background:var(--field);border-radius:12px;white-space:pre-wrap;word-break:break-word;font:13px/1.65 ui-monospace,monospace;user-select:text;color:var(--ink);max-height:36vh;overflow:auto}
 .phone-pair p{margin:0 0 4px;max-width:310px}.phone-pair b{font-size:16px;color:var(--ink)}
 .phone-access .acts{margin:14px 0;display:flex;gap:9px;align-items:center}.phone-access .hint{font-size:13px;color:var(--mute)}
 .phone-access h3{margin:16px 0 6px;font-size:14px}.phone-access .row{padding:7px 0}

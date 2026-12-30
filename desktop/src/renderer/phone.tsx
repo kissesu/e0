@@ -68,10 +68,13 @@ export function PhoneSettings({close}:{close:()=>void}){
   const key=view.approval?.key.public_key
   const [login,setLogin]=useState('')
   const [host,setHost]=useState('')
+  const [connecting,setConnecting]=useState(false)
   const pair=state?.pending
   const setup=state?.setup
   const ready=key&&desktop?.keyAvailable!==false
   const resume=state&&!state.enabled&&state.devices.some(d=>d.host===state.host)
+  const background=!connecting&&!state?.enabled&&!!state?.host&&
+    (setup?.state==='dns'||setup?.state==='certificate'||setup?.state==='connecting')
   useEffect(()=>{void run(async()=>set(await window.e0.phone('status')))},[])
   useEffect(()=>{
     if(!state||busy)return
@@ -81,19 +84,33 @@ export function PhoneSettings({close}:{close:()=>void}){
     },pair||setup?500:3500)
     return ()=>{active=false;clearInterval(timer)}
   },[busy,!!state,!!pair,!!setup])
-  const cancel=async()=>set(await window.e0.phone('cancel'))
-  const leave=()=>pair||setup&&!state?.enabled?run(async()=>{await cancel();close()}):close()
+  const cancel=async()=>{
+    setConnecting(false)
+    set(await window.e0.phone('cancel'))
+  }
+  const stop=()=>run(async()=>{await cancel();close()})
+  const leave=()=>pair||setup&&!state?.enabled&&!background?stop():close()
   const sign=()=>run(async()=>{
     await window.e0.confirm({action:'phone',enable_only:!!resume})
     set(await window.e0.phone('status'))
   })
+  const connect=()=>run(async()=>{
+    set(await window.e0.phone('begin'))
+    setConnecting(!state?.enabled)
+  })
+  // 只接续本人刚点击的操作。后台配置完成或重新打开面板时不主动请求指纹。
+  useEffect(()=>{
+    if(!connecting||busy||setup?.state==='connecting')return
+    setConnecting(false)
+    if(state?.listening&&ready&&!state.enabled)void sign()
+  },[connecting,busy,state])
   const labels={installing:'正在安装中转程序',terminal:'等待系统 ssh 完成登录',conflict:'需要为现有网站添加分流配置',
     dns:'等待 DNS 记录生效',certificate:'正在申请 HTTPS 证书',connecting:'正在连接中转服务器'}
   return <Sheet title="手机访问" size="mid" lock={busy} close={leave}>
-    <SheetBrand extra="设置"/><h1><Tile icon="globe" size="sm" solid/>手机访问</h1>
+    <SheetBrand extra="设置"/><h1><Tile icon="scan" size="sm"/>手机访问</h1>
     <div className="phone-access">
-      <div className="phone-state" role="status"><b>{pair?'等待扫码':setup?labels[setup.state]:state?.enabled?(state.listening?'已开启':'入口未连通'):state?.listening?'中转已就绪':'未开启'}</b>
-        <span>{state?.awake?'已接电，正在防止闲置睡眠':'当前未阻止闲置睡眠'}</span></div>
+      {state&&!pair&&<div className="phone-state" role="status"><b>{setup?labels[setup.state]:state.enabled?(state.listening?'已开启':'入口未连通'):
+        !state.host?'手机经自己的服务器连到这台 Mac。':resume?'手机访问已关闭':'用 iPhone 扫码连接'}</b></div>}
       {pair?<div className="phone-pair">
         <img src={pair.qr} alt="手机配对二维码" width="216" height="216"/><b>用 iPhone 相机扫码</b>
         <p>在 Safari 中点「创建通行密钥」。二维码仅可用一次，请勿共享屏幕或转发。</p>
@@ -111,37 +128,36 @@ export function PhoneSettings({close}:{close:()=>void}){
             {setup.message&&<Feedback error={setup.message}/>}
           </>}
         </div>:!state.host?<div className="relay-form">
-          <p>用已备案域名下的独立子域名访问 e0。服务器只转发加密数据，HTTPS 在 Mac 上解密。</p>
           <label>服务器的 SSH 登录<input className="inp" value={login} autoComplete="off" spellCheck={false} placeholder="用户@地址，或本机 SSH 配置里的名字" onChange={e=>setLogin(e.target.value)}/></label>
           <label>给 e0 用的子域名<input className="inp" value={host} autoComplete="off" spellCheck={false} placeholder="phone.example.com" onChange={e=>setHost(e.target.value)}/></label>
-          <p>e0 会用本机的 ssh 登录 Linux 服务器，安装中转程序并设为开机启动。系统可能打开终端或密码框。首次登录请核对主机指纹，相符再输入 yes。按提示输入 SSH 密钥口令、登录密码或服务器管理员密码。取消会停止设置。</p>
-          <p className="hint">e0 不保存 SSH 密钥、密码或 DNS 账号。网站需要改动时会先列出配置，等本人确认。</p>
+          <p>先不用解析。连上服务器后，e0 会列出要加的两条 DNS 记录。</p>
+          <p className="hint">连接将安装中转程序并设为开机启动。如弹出终端，请核对主机指纹后按提示登录，取消会停止设置。</p>
           <div className="acts"><button className="btn pri" disabled={busy||!host.trim()||!login.trim()}
             onClick={()=>run(async()=>{set(await window.e0.connectPhone(login.trim(),host.trim()));setLogin('')})}>连接服务器</button></div>
         </div>:<>
-          <div className="phone-address">{state.origin||'https://'+state.host}</div>
-          {state.listening&&(!ready?<p>配对需要先在本机{key?'恢复':'登记'}签名密钥。</p>:resume?
+          {state.enabled&&<div className="phone-address">{state.origin||'https://'+state.host}</div>}
+          {(!state.enabled||state.listening)&&(!ready?<p>配对需要先在本机{key?'恢复':'登记'}签名密钥。</p>:resume?
             <p>Mac 会弹出 Touch ID。按指纹后，已登记的设备可重新登录。取消则保持关闭。</p>:
-            <p>Mac 会弹出 Touch ID。按指纹确认后 5 分钟内，第一台扫码的手机可以查看对话、发消息和确认改动。取消则不生成二维码。</p>)}
+            <p>用 Touch ID 确认后显示二维码，取消则不生成。5 分钟内，第一台扫码的手机可查看对话、发消息和确认改动。</p>)}
           <div className="acts">
-            {!state.listening?<button className="btn pri" disabled={busy} onClick={()=>run(async()=>set(await window.e0.phone('begin')))}>重新连接</button>:
+            {state.enabled&&!state.listening?<button className="btn pri" disabled={busy} onClick={connect}>重新连接</button>:
               !ready?<button className="btn pri" disabled={busy} onClick={()=>open(key?'recover':'enroll')}>{key?'恢复密钥':'登记签名密钥'}</button>:
-              <button className="btn pri" disabled={busy} onClick={sign}>{resume?'重新开启':'添加手机'}</button>}
+              <button className="btn pri" disabled={busy} onClick={state.listening?sign:connect}><Icon name="finger" size={16}/>{resume?'重新开启':'添加手机'}</button>}
           </div>
         </>}
       </>}
       {!!state?.devices.length&&<><h3>已登记的设备</h3>{state.devices.map(d=><Row key={d.id} icon="key" label={d.name}
         sub={when(d.created_at)} badge={<button className="ghost vis danger" disabled={busy}
           onClick={()=>run(async()=>set(await window.e0.phone('revoke',d.id)))}>撤销</button>}/>)}</>}
-      {state?.host&&!setup&&!pair&&<p className="hint">关闭入口后所有设备退出，保留登记。撤销设备会同时取消它的提醒。接电时 e0 会防止闲置睡眠，合盖仍会睡眠。</p>}
       <Feedback error={error||state?.error}/>
     </div>
     <div className="sact">
       {pair?<button className="secondary" disabled={busy} onClick={()=>run(cancel)}>取消配对</button>:
         <>{state?.enabled&&<button className="secondary danger" disabled={busy}
           onClick={()=>run(async()=>set(await window.e0.phone('disable')))}>关闭手机访问</button>}
-          <span className="sp"/><button className="secondary" disabled={busy} onClick={leave}>
-            {setup&&!state?.enabled?'取消连接':'完成'}</button></>}
+          {setup&&!state?.enabled&&<button className="secondary" disabled={busy} onClick={stop}>取消连接</button>}
+          <span className="sp"/>{(!setup||state?.enabled||background)&&<button className="secondary" disabled={busy} onClick={close}>
+            {background?'后台继续':'完成'}</button>}</>}
     </div>
   </Sheet>
 }

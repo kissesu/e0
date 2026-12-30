@@ -875,3 +875,15 @@ done)
 (cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -count=1 ./...)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts)
 ```
+
+## 12 月 29 日　预先配置手机访问与扫码配对
+
+- 在隔离桌面核对了网站配置预览和 DNS 记录的深浅色。等待解析时关闭面板，宿主继续准备。重新打开不申请授权。已配置的 Mac 只点一次「添加手机」即可接通并发起签名，登记本机密钥后会回到手机访问。
+- 用替身签名和虚拟通行密钥核对扫码直达对话、重复扫码拒绝、撤销与关闭。正式中转另用真实域名核对了两台权威 DNS、证书和原网站分流。
+- 本人已在当前安装版添加手机，桌面截图显示入口已开启、设备已登记，本人反馈实际访问流畅。匿名访问公网首页返回 HTTP 200 和通行密钥登录页，TLS 1.3 证书与 Mac 上的证书一致。
+- 本人用 iPhone Chrome 配对并添加到主屏幕后，Chrome 可访问，主屏入口一度提示 iPhone 尚未接入互联网。在 Safari 重新登录后本人反馈恢复。排查时 Mac 通过系统网络库访问首页和全部手机静态资源成功，未能确定当时的失败原因。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d)
+(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-name-pattern='手机访问先配好服务器|手机与 Mac 配对' tests/phone.test.ts)
+```

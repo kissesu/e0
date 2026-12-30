@@ -519,17 +519,58 @@ async function simulateRegion(dir:string,loc:string){
   for(const name of ['chatgpt.com','api.anthropic.com'])await writeFile(join(dir,'trace',name),'h='+name+'\nloc='+loc+'\n')
 }
 
+async function prepareRelay(dir:string){
+  await mkdir(join(dir,'trace'))
+  await simulateRegion(dir,'US')
+  const helper=join(dir,'e0d/target/debug/e0-relay')
+  await mkdir(dirname(helper),{recursive:true})
+  await copyFile(resolve('../e0d/tests/fixtures/phone-relay.sh'),helper)
+  await chmod(helper,0o700)
+  return dirname(helper)
+}
+
+async function waitForRelay(page:Page){
+  for(let i=0;i<100;i++){
+    const state=await page.evaluate(()=>window.e0.phone('status'))
+    assert.equal(state.error,'')
+    if(state.listening)return
+    await delay(50)
+  }
+  assert.fail('等待隔离中转就绪超时')
+}
+
+test('手机访问先配好服务器，登记本机密钥后回到扫码入口',async t=>{
+  const {page}=await desktop(t,'phone.cjs',async dir=>{await prepareRelay(dir)})
+  await begin(page)
+  await page.evaluate(host=>window.e0.connectPhone('test-server',host),new URL(origin).host)
+  await waitForRelay(page)
+  await page.evaluate(()=>window.e0.phone('disable'))
+  await page.locator('.nd.me').click()
+  await page.locator('#card .row').filter({hasText:'手机访问'}).click()
+  const dialog=page.getByRole('dialog')
+  await button(dialog,'登记签名密钥').click()
+  await button(dialog,'取消').click()
+  await button(dialog,'登记签名密钥').click()
+  await dialog.locator('.primary').click()
+  await dialog.getByRole('checkbox').click()
+  await button(dialog,'完成').click()
+  await button(dialog,'添加手机').waitFor()
+  assert.equal(await dialog.locator('input,.phone-pair,.codes').count(),0)
+  await button(dialog,'添加手机').click()
+  await dialog.getByAltText('手机配对二维码').waitFor()
+  await button(dialog,'取消配对').click()
+  await button(dialog,'关闭手机访问').click()
+  await button(dialog,'添加手机').waitFor()
+  const status=await page.evaluate(()=>window.e0.phone('status'))
+  assert(!status.enabled&&!status.listening&&!status.pending&&!status.devices.length)
+})
+
 test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读与撤销',{timeout:160000},async t=>{
   let cleanup=async()=>{}
   t.after(()=>cleanup())
   const {app,page:mac,root,transcript}=await desktop(t,'phone.cjs',async dir=>{
-    await mkdir(join(dir,'trace'))
-    await simulateRegion(dir,'US')
-    const helper=join(dir,'e0d/target/debug/e0-relay')
-    await mkdir(dirname(helper),{recursive:true})
-    await copyFile(resolve('../e0d/tests/fixtures/phone-relay.sh'),helper)
-    await chmod(helper,0o700)
-    for(const step of ['conflict','dns'])await writeFile(join(dirname(helper),step),'')
+    const path=await prepareRelay(dir)
+    for(const step of ['conflict','dns'])await writeFile(join(path,step),'')
   })
   const scratch=dirname(root)
   const component=join(scratch,'e0d/target/debug')
@@ -540,7 +581,8 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await mac.locator('#card .row').filter({hasText:'登录时启动宿主'}).scrollIntoViewIfNeeded()
   await delay(600)
   await shot(mac,'25-登录启动设置-Mac')
-  await mac.locator('#card .row').filter({hasText:'手机访问'}).click()
+  const phone=mac.locator('#card .row').filter({hasText:'手机访问'})
+  await phone.click()
   const dialog=mac.getByRole('dialog')
   const connect=button(dialog,'连接服务器')
   await connect.waitFor()
@@ -558,8 +600,21 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await approveSite.click()
   await dialog.getByText(/CAA 0 issue/).waitFor()
   assert.equal(await dialog.locator('pre').count(),2)
+  for(const theme of ['dark','light']){
+    await mac.evaluate(value=>{document.documentElement.dataset.theme=value},theme)
+    for(const record of await dialog.locator('pre').all())await checkTone(record,['var(--field)','var(--ink)'])
+  }
   await shot(mac,'34-DNS设置-Mac')
+  await button(dialog,'后台继续').click()
+  await dialog.waitFor({state:'hidden'})
+  assert.equal((await mac.evaluate(()=>window.e0.phone('status'))).setup?.state,'dns')
+  await phone.click()
+  await dialog.getByText(/CAA 0 issue/).waitFor()
+  await mac.keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden'})
   await writeFile(join(component,'confirmed'),'')
+  await waitForRelay(mac)
+  await phone.click()
   const add=button(dialog,'添加手机')
   await add.waitFor()
   await checkTone(add,'primary')
@@ -571,6 +626,14 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await unlink(missing)
   const unsigned=await mac.evaluate(()=>window.e0.phone('status'))
   assert(!unsigned.enabled&&!unsigned.pending&&!unsigned.devices.length)
+  // 服务器已经配置，但中转未运行。打开面板不授权，添加手机一次就接通并签名。
+  await button(dialog,'完成').click()
+  await mac.evaluate(()=>window.e0.phone('disable'))
+  await phone.click()
+  await add.waitFor()
+  assert.equal(await dialog.locator('input,.phone-address,.phone-pair').count(),0)
+  assert.equal(await button(dialog,'重新连接').count(),0)
+  assert(!(await mac.evaluate(()=>window.e0.phone('status'))).listening)
   await add.click()
   const qr=dialog.locator('img[alt="手机配对二维码"]')
   // 页面缩放后按元素的 CSS 坐标裁图会截掉部分二维码，直接识别桌面实际呈现的整帧。

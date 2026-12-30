@@ -112,7 +112,7 @@ body.mon #frame{background:none}
   .dec,.pv2,.cond,.sprev,.codes,.post{box-shadow:inset 0 0 0 1px var(--line)}
   .dec.prop,.dec.void,.dec .q,.post,.post.corr,.trio>div,.conf,.prm,.diff,.diff .h,.xtra pre,pre.raw{background:var(--plane);color:var(--ink)}
   .dec .q{background:none}
-  .sbox>.sact:last-child{background:transparent}
+  .sbox>.sact:last-child{background:transparent;box-shadow:0 -1px 0 var(--line)}
   .sbox .codes span,.team-directory header span,.seg2,.fsel,.input,select:hover,.card-controls select:hover,#talk .trayn{background:var(--field);color:var(--ink2)}
   select option:is(:hover,:checked,:focus-visible){background:var(--press)}
   .chart-tip,.study-tip{background:#1a2334;color:var(--ink)}
