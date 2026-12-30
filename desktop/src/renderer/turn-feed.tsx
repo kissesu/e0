@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { ActivityEntry, ActivityPage, ActivityQuery, MemberActivity, Role, View } from '../api'
+import type { ActivityEntry, ActivityPage, ActivityQuery, LiveGroup, LiveMember, Role, View } from '../api'
 import { Body, plainLine } from './body'
 import { memberSuffix, roles, time, useWorkspace } from './common'
-import { roleIcon } from './canvas'
-import { Icon } from './icons'
+import { clockText, memberState, roleIcon } from './canvas'
+import { feedSteps } from './waterfall'
+import { Chip, Icon } from './icons'
 import { Controls, useCardFilter } from './cards'
-import { memberColor, vars, Pager, Section } from './kit'
+import { Head, memberColor, vars, Pager, Row, Section, Tile } from './kit'
 import { isUpdate } from './turns'
 import './turns.css'
 
@@ -33,27 +34,72 @@ export function RoleAvatar({ id, size = 16 }: { id: string; size?: number }) {
   </span>
 }
 
-export function Doing({rows}:{rows:MemberActivity[]}){
-  const [,tick]=useState(0)
-  const [page,select]=useState(0)
-  const active=rows.length>0
+export function CardSettings({children}:{children:ReactNode}){
+  return <details className="card-settings"><summary><Icon name="right" size={13}/>设置</summary>
+    <div className="card-menu">{children}</div></details>
+}
+
+function useClock(active:boolean){
+  const [now,tick]=useState(Date.now)
   useEffect(()=>{
     if(!active)return
-    const timer=window.setInterval(()=>tick(n=>n+1),1000)
+    const timer=window.setInterval(()=>tick(Date.now()),1000)
     return ()=>clearInterval(timer)
   },[active])
-  const size=7,pages=Math.ceil(rows.length/size),current=Math.max(0,Math.min(page,pages-1))
-  return <Section title="实时" id="s-now" right={<Pager page={current} pages={pages} set={select}/>}>
-    {!active&&<p className="hint">都在待命</p>}
-    {rows.slice(current*size,current*size+size).map(m=>{
-      const seconds=Math.max(0,Math.floor((Date.now()-m.since)/1000))
-      const action=plainLine(m.action)||'正在处理任务'
-      return <div key={m.member_id} className={'doing '+m.state} title={action}>
-        <RoleAvatar id={m.member_id}/><b>{memberSuffix(m.group_id,m.member_id)}</b>
-        <span>{action}</span><small>{seconds<60?seconds+' 秒':Math.floor(seconds/60)+' 分'}</small>
-      </div>
-    })}
-  </Section>
+  return now
+}
+
+export function GroupActivity({id}:{id:string}){
+  const {view,go,route}=useWorkspace()
+  const all=view.collaboration?.cards??[]
+  const group=all.find(g=>g.id===id)!
+  const steps=feedSteps(view,all)
+  const asks=steps.filter(s=>s.group_id===id&&s.tone==='ask')
+  const members=group.members.map(m=>({m,...memberState(m,group,steps)}))
+  const busy=members.filter(p=>p.since!=null)
+  const now=useClock(!!busy.length)
+  const usage=[group.tools?'工具 '+group.tools+' 次':'',group.tokens?group.tokens.toLocaleString()+' Token':'',
+    group.usd?'$'+group.usd.toFixed(2):''].filter(Boolean)
+  return <>
+    {!!asks.length&&<Section title="待决定" count={asks.length}>{asks.map(s=>
+      <Row key={s.id} label={plainLine(s.text)} icon="flag" badge="去回答" onClick={()=>go('now','','pending')}/>)}</Section>}
+    <Section title="在做" count={busy.length} id="s-now">
+      {busy.map(({m,label,since,action})=>
+        <button key={m.id} className="doing" title={action} onClick={()=>go('member',group.goal_id,m.id)}>
+          <Tile icon={roleIcon[m.role]} c="#8a9bb5" size="xs"/><b>{memberSuffix(id,m.id)}</b>
+          <span>{plainLine(action||label)}</span><small data-clock>{clockText(since!,now)}</small></button>)}
+      {['待命','暂停'].map(label=>{
+        const rest=members.filter(p=>p.label===label)
+        return !!rest.length&&<p className="standby" key={label}>{rest.length} 人{label}　{rest.map(p=>memberSuffix(id,p.m.id)).join('、')}</p>
+      })}
+      {!members.length&&<p className="hint">目前没有成员</p>}
+      {group.quota&&<p className="hint">{group.quota.step} · {time(group.quota.resume_at)} 恢复</p>}
+    </Section>
+    <Section title="群里刚说的" id="s-discussion" right={<button className="r" onClick={()=>go(route.page,route.goal_id,route.item,'discussion')}>
+      查看全部 <Icon name="right" size={12}/></button>}>
+      <ActivityFeed query={{goal_id:group.goal_id,group_id:id}} card="summary"/>
+    </Section>
+    {!!usage.length&&<Section title="今天用量"><p className="daily-use">{usage.join('　·　')}</p></Section>}
+  </>
+}
+
+export function MemberActivityCard({group,member}:{group:LiveGroup;member:LiveMember}){
+  const {view}=useWorkspace()
+  const id=member.id
+  const steps=feedSteps(view,view.collaboration?.cards??[])
+  const {action,label,since}=memberState(member,group,steps)
+  const now=useClock(since!=null)
+  const running=steps.find(s=>s.member_id===id&&s.finished_at==null&&s.tone!=='ask')
+  const output=running?.output??member.activity?.output
+  return <>
+    <Head icon={roleIcon[member.role]} c="#8a9bb5" title={memberSuffix(group.id,id)}
+      sub={plainLine(group.name)+' · '+roles[member.role]} extra={<Chip state={label==='在做'?'工作中':label} label={label}/>}/>
+    {action&&<Section title={label} right={since!=null&&<small data-clock>{clockText(since,now)}</small>}>
+      <p className="member-action">{action}</p>
+      {running?.command&&<pre className="member-output">$ {running.command}</pre>}</Section>}
+    {output&&<Section title="命令输出"><pre className="member-output">{output}</pre></Section>}
+    <ActivityFeed query={{goal_id:group.goal_id,group_id:group.id}} card="member" member={member}/>
+  </>
 }
 
 export function Members({ ids }: { ids: string[] }) {
@@ -168,24 +214,52 @@ function ActivityRows({ rows,lines=12 }: { rows: ActivityEntry[];lines?:number }
   })
 }
 
-interface FeedProps { query: ActivityQuery; compact?: boolean; since?: number;card?:'list'|'summary' }
+interface FeedProps { query: ActivityQuery; compact?: boolean; since?: number;card?:'list'|'summary'|'member'; member?:LiveMember }
 
-function ActivitySummary({rows}:{rows:ActivityEntry[]}) {
-  const {go,route,view}=useWorkspace()
-  return foldUpdates(rows).slice(-3).map(group=>{
-    const note=group.at(-1)!
-    const who=speaker(view,note.sender,note.source)
-    const line=note.kind==='reasoning'?'思路':plainLine(note.text)||activityKinds[note.kind]||'查看消息'
-    return <button className="note-summary" key={note.id} title={line}
-      onClick={()=>go(route.page,route.goal_id,route.item,'discussion')}>
-      <RoleAvatar id={note.sender}/><b>{who||'团队'}</b>
-      {group.length>1&&<small>{group.length} 条更新</small>}
-      <span>{line}</span><small>{time(note.at)}</small>
-    </button>
+function ActivitySummary({rows,group,member}:{rows:ActivityEntry[];group:string;member?:LiveMember}){
+  const {go,view}=useWorkspace()
+  const recent=view.collaboration?.feed?.filter(s=>s.tone==='say'&&(s.group_id===group||s.target===group))??[]
+  const messages=[...recent.map(s=>({id:s.id,text:s.text,at:s.at,sender:s.member_id,recipient:s.recipient||'',target:s.target,source:s.group_id})),
+    ...rows.filter(r=>!['tool','reasoning'].includes(r.kind))].sort((a,b)=>b.at-a.at)
+  const latest=view.collaboration?.cards?.find(g=>g.id===group)?.latest
+  if(latest&&!messages.some(m=>m.at===latest.at))messages.push({...latest,id:'latest'})
+  const seen=new Set<string>()
+  const notes=messages.filter(m=>{
+    if(member&&![m.sender,m.recipient].includes(member.id))return false
+    const key=m.text.trim()
+    if(seen.has(key))return false
+    seen.add(key)
+    return true
+  }).slice(0,3)
+  const done=member?rows.filter(r=>r.sender===member.id&&r.kind==='tool'&&!r.text.startsWith('正在')).reverse():[]
+  const steps:{text:string;count:number}[]=[]
+  for(const line of (done.length?done.slice(0,6).map(r=>r.text):member?.steps??[])){
+    const last=steps.at(-1)
+    if(last?.text===line)last.count++
+    else steps.push({text:line,count:1})
+  }
+  const open=(source?:string,target?:string)=>{
+    const other=source===group?target:source
+    const g=view.collaboration?.groups.find(g=>g.id===(group==='core'?other:group))
+    const pair=other&&other!==group&&view.collaboration?.links?.find(l=>
+      l.source===source&&l.target===target||l.source===target&&l.target===source)
+    if(pair&&g)go('exchange',g.goal_id,JSON.stringify([pair.source,pair.target]))
+    else if(group==='core')go('members','',undefined,'discussion')
+    else go('group',g?.goal_id,group,'discussion')
+  }
+  const entries=notes.map(note=>{
+    const recipient=note.recipient?speaker(view,note.recipient,note.target):
+      view.collaboration?.cards?.find(g=>g.id===note.target)?.name
+    return <button className="note-summary" key={note.id} title={note.text} onClick={()=>open(note.source,note.target)}>
+      <b>{speaker(view,note.sender,note.source)||'团队'}</b>{recipient&&<small>→ {recipient}</small>}
+      <span>{plainLine(note.text)}</span><small>{time(note.at)}</small></button>
   })
+  return member?<>{!!steps.length&&<Section title="刚做完">{steps.map((s,i)=>
+    <div key={i} className="recent-step"><Icon name="check" size={13}/><span>{s.text}</span>{s.count>1&&<small>{s.count} 次</small>}</div>)}</Section>}
+    {!!entries.length&&<Section title="相关的消息">{entries}</Section>}</>:<>{entries.length?entries:<small>暂无交流</small>}</>
 }
 
-function ActivityTimeline({ query, compact, since, card }: FeedProps) {
+function ActivityTimeline({ query, compact, since, card, member }: FeedProps) {
   const { view } = useWorkspace()
   const [page, setPage] = useState<ActivityPage>()
   const [error, setError] = useState(false)
@@ -235,7 +309,7 @@ function ActivityTimeline({ query, compact, since, card }: FeedProps) {
       anchor.current = null
     }
   }, [page])
-  if (!window.e0.activity) return null
+  if (!window.e0.activity&&!card) return null
   const rows=page?.entries??[]
   const filtered=card==='list'?rows.filter(e=>(!filter.kind||filter.kind===e.kind)&&
     (!search||[e.text,e.sender,e.recipient,activityKinds[e.kind]].join(' ').toLowerCase().includes(search))):rows
@@ -247,17 +321,17 @@ function ActivityTimeline({ query, compact, since, card }: FeedProps) {
   return <div className="activity-feed" ref={first}>
     {card==='list'&&<Controls name="交流" label="筛选交流类型" filter={filter} change={change} choices={options}/>}
     {error && <button className="more2" onClick={() => retry(attempt + 1)}>活动读取失败，重试</button>}
-    {card!=='summary'&&page?.before&&!searching&&(since == null || page.before.at >= since) &&
+    {card!=='summary'&&!member&&page?.before&&!searching&&(since == null || page.before.at >= since) &&
       <button className="more2" disabled={loading} onClick={()=>{
         if(card==='list')change({page:pages})
         more.current=true
         request(n=>n+1)
       }}>查看更早的活动</button>}
-    {card==='summary'?<ActivitySummary rows={rows}/>:card==='list'?<>
+    {card==='summary'||member?<ActivitySummary rows={rows} group={query.group_id!} member={member}/>:card==='list'?<>
       <ActivityRows rows={blocks.slice(Math.max(0,end-10),end).flat()} lines={3}/>
       <Pager page={index} pages={pages} set={page=>change({page})}/>
     </>:<ActivityRows rows={since == null ? rows : rows.filter(e => e.at >= since)}/>}
-    {!compact && !error && !filtered.length && <small>{!page||loading?'正在读取交流':searching?'没有找到符合条件的记录':'暂无交流'}</small>}
+    {!compact && !member && card!=='summary' && !error && !filtered.length && <small>{!page||loading?'正在读取交流':searching?'没有找到符合条件的记录':'暂无交流'}</small>}
   </div>
 }
 

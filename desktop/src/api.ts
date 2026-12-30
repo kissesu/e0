@@ -127,6 +127,7 @@ export interface Message {
 }
 
 export interface Decision {
+  member_id?: string
   id: string
   goal_id: string
   conversation_id?: string
@@ -533,7 +534,13 @@ export interface LiveGroup {
   members:LiveMember[]; quota?:{step:string;resume_at:number}
   latest:{at:number; seq:number; source:string; target:string; sender:string; recipient:string; text:string}|null
 }
+export interface LiveStep {
+  id:string; group_id:string; member_id:string; at:number; finished_at?:number
+  tone:'run'|'look'|'edit'|'check'|'wait'|'ask'|'say'; text:string
+  command?:string; output?:string; result?:string; target?:string; recipient?:string
+}
 export interface Collaboration {
+  feed?:LiveStep[]
   cards?:LiveGroup[]
   now?: MemberActivity[]
   links?: GroupLink[]

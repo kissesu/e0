@@ -10,7 +10,7 @@ import { parts } from './config'
 import { Accounts,Recheck } from './profile'
 import { Body, plainLine } from './body'
 import { CardList, Controls, Details, Entry, useCardFilter } from './cards'
-import { Doing,RoleAvatar } from './turn-feed'
+import { ActivityFeed,CardSettings,GroupActivity,MemberActivityCard,RoleAvatar } from './turn-feed'
 
 function useFile(id:string) {
   const [file,set]=useState<Config>()
@@ -64,7 +64,7 @@ function Handoffs({id}:{id?:string}){
   },[key,loaded,needsHost])
   const data=loaded??{rows:local,total:query||member?local.length:view.handoff_count??local.length}
   const pages=Math.ceil(data.total/size),current=Math.max(0,Math.min(filter.page,pages-1))
-  return <Section title="交接" count={data.total} id="s-handoffs">
+  return <Section title="交接记录" count={data.total} id="s-handoffs">
     {(!!data.total||!!filter.query||!!filter.kind)&&<Controls name="交接" filter={filter} change={change} choices={choices} label={id?'筛选交接目标':'筛选交接成员'}/>}
     {data.rows.slice(current*size,current*size+size).map(h=>{
       const task=view.tasks.find(t=>t.id===h.task_id)
@@ -115,7 +115,7 @@ export function Health(){
   const goal=(h:Sample)=>plainLine(view.goals.find(g=>g.id===h.goal_id)?.name||'总对话')
   const anomalies=health.flatMap(h=>h.anomalies?.split(',')??[]).filter(c=>dimensions.some(d=>d[0]===c))
   return <>
-    <Head icon="pulse" title="定期体检" sub="抽查核心群近期的答复，对照原问题、当时的决定和记录复核"/>
+    <Head icon="pulse" title="定期检查" sub="抽查核心群近期的答复，对照原问题、当时的决定和记录复核"/>
     <Section title="最近一次">
       {sample?<><Row label={title(sample)} icon="scan" sub={'「'+goal(sample)+'」 · 对照记录复核 '+rows.length+' 条答复'} wrap/>
         <Examination rows={rows}/></>:<p className="hint">暂无体检记录。没有新答复时不消耗模型回合。</p>}
@@ -136,7 +136,7 @@ function Configuration(){
   const {view,open}=useWorkspace()
   const {model,effort,provider}=view.model
   return <>
-    <Head icon="sliders" title="配置" sub="核心群 · 客户端、模型与思考深度"/>
+    <Head icon="sliders" title="客户端与模型" sub="核心群 · 客户端、模型与思考深度"/>
     <Section title="客户端、模型与思考深度" id="s-model">
       <div className="kv"><span>客户端</span><b className="client"><ClientMark id={provider} size={14}/>{clientName(provider)}</b><span>模型</span>
         <button className="lk mono" onClick={()=>open('usage',model?provider+'|'+model:'')}>{model||'自动选型'}</button>
@@ -168,8 +168,8 @@ export function Members(){
       <CurrentWork/>
     </>
     case 'assign':return <>
-      <Head icon="route" title="分管与进度" sub={'核心群 · '+goals.length+' 个目标'}/>
-      <Section title="分管" id="s-assign">
+      <Head icon="route" title="负责的目标" sub={'核心群 · '+goals.length+' 个目标'}/>
+      <Section title="负责的目标" id="s-assign">
         <CardList name="分管目标" rows={goals} category={g=>g.coordinator||'未分管'} empty="暂无分管的目标" render={g=>{
           const state=view.goal_state?.overview.find(a=>a.id===g.id)
           const status=goalStatus(g,view)
@@ -189,29 +189,43 @@ export function Members(){
         <Feedback error={error}/>
       </Section>
     </>
-    case 'handoffs':return <><Head icon="merge" title="核心群交接" sub="成员间的计划、检查意见与结果"/><Handoffs/></>
+    case 'discussion':return <><Head icon="chat" title="群内交流" sub="核心群"/><ActivityFeed query={{goal_id:'',group_id:'core'}} card="list"/></>
+    case 'handoffs':return <><Head icon="merge" title="交接记录" sub="成员间的计划、检查意见与结果"/><Handoffs/></>
     case 'changes':return <><Head icon="log" title="变更记录" sub="核心群与各目标"/><Changes type="all"/></>
   }
   return <div className="card-summary">
     <Head icon="hub" solid title="核心群" extra={<Chip state={busy.length?'工作中':'待命'}/>}
       sub={members.length+' 名成员 · '+busy.length+' 人在做'}/>
-    <Doing rows={busy}/>
-    <div className="card-menu">
+    <GroupActivity id="core"/>
+    <CardSettings>
       <Entry id="s-members" icon="users" label="成员" value={members.length} section="roster"/>
-      <Entry id="s-assign" icon="route" label="分管" value={goals.length+' 个目标'} section="assign"/>
-      <Entry id="s-model" icon="sliders" label="配置" value={[clientName(provider),model||'自动选型',effortLabel(effort)||'默认'].join(' · ')}
+      <Entry id="s-assign" icon="route" label="负责的目标" value={goals.length+' 个目标'} section="assign"/>
+      <Entry id="s-model" icon="sliders" label="客户端与模型" value={[clientName(provider),model||'自动选型',effortLabel(effort)||'默认'].join(' · ')}
         section="model" hint="客户端、模型、思考深度与模型账号"/>
       <Entry id="s-auth" icon="lock" label="授权" value={roots.length?roots.length+' 个额外可写目录':'无额外可写目录'} onClick={()=>go('grant','')}/>
       <Entry id="s-config" icon="doc" label="规范" value={error?'GROUP.md 读取失败':rev} section="config"/>
       <Entry id="s-follows" icon="clock" label="跟进" value={follow.length+' 项'} onClick={()=>go('follows')}/>
-      <Entry id="s-health" icon="pulse" label="体检" value={rows.length?stamp(rows[0].at)+' · '+verified+'/'+rows.length:'暂无记录'} onClick={()=>go('health')}/>
-      <Entry id="s-handoffs" icon="merge" label="交接" value={view.handoff_count??view.handoffs.length} section="handoffs"/>
+      <Entry id="s-health" icon="pulse" label="定期检查" value={rows.length?stamp(rows[0].at)+' · '+verified+'/'+rows.length:'暂无记录'} onClick={()=>go('health')}/>
+      <Entry id="s-handoffs" icon="merge" label="交接记录" value={view.handoff_count??view.handoffs.length} section="handoffs"/>
       <ChangeEntry type="all"/>
-    </div>
+    </CardSettings>
   </div>
 }
 
-export function MemberCard() {
+export function MemberCard(){
+  const {view,route,go}=useWorkspace()
+  const group=view.collaboration?.cards?.find(g=>g.members.some(m=>m.id===route.item))
+  const member=group?.members.find(m=>m.id===route.item)
+  if(!group||!member)return <p className="hint">未找到该成员。</p>
+  const core=group.id==='core'
+  return <>
+    <MemberActivityCard group={group} member={member}/>
+    <CardSettings>{core?<CoreMember/>:<><Row label="成员" sub={plainLine(member.name)}/>
+      <Entry icon="cpu" label="客户端与模型" value={plainLine(group.name)} onClick={()=>go('group',group.goal_id,group.id,'model')}/></>}</CardSettings>
+  </>
+}
+
+function CoreMember() {
   const {view,route,go,open,chat}=useWorkspace()
   const id=route.item??''
   const member=view.members.find(m=>m.id===id)
@@ -221,10 +235,7 @@ export function MemberCard() {
   const target=view.members.find(m=>m.id===member.target)
   const last=view.collaboration?.runs.find(r=>r.member_id===id&&r.model)
   const sessions=view.collaboration?.sessions.filter(s=>s.member_id===id)??[]
-  const current=view.tasks.find(t=>t.member_id===id&&actions.has(t.status))
   return <>
-    <Head c={memberColor(member.role,id)} icon={roleIcon[member.role]} title={<>{roles[member.role]} <span className="idf">{id}</span></>}
-      sub={<><button {...jumpColor(color.blue)} className="lk" onClick={()=>go('members')}>核心群</button> · {plainLine(current?.progress||member.status)}</>}/>
     <Section title="角色">
       <div className="quote"><Body text={sections?.[0].value||member.name} lines={3}/></div>
       <div className="tags">{sections?.slice(1).map(s=><span key={s.title} className="chip" title={plainLine(s.value)}>

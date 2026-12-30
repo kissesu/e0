@@ -421,7 +421,9 @@ fn artifact_history_is_scoped_and_only_requested_native_evidence_is_shown() -> R
     let summary = inspect(&store, json!({}))?;
     assert!(summary["artifacts"][0]["trace"].is_null());
     assert_eq!(summary["artifacts"][0]["supersedes"], "old");
+    assert!(summary["collaboration"]["feed"].as_array().unwrap().iter().any(|s| s["command"] == "run-tests"));
     let detail = inspect(&store, json!({"artifact_id":"new"}))?;
+    assert!(detail["collaboration"].is_null());
     assert!(detail["artifacts"][1]["trace"].is_null());
     assert!(!detail.to_string().contains("不应发送"));
     let trace = &detail["artifacts"][0]["trace"];

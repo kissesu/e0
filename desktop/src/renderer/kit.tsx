@@ -84,7 +84,7 @@ export function Card({children,identity,previous,back,reverse,scroll,anchor,clos
 }
 
 // 原生对话框提供焦点圈定和关闭后的焦点恢复，系统签名框始终由 macOS 创建。
-function useModal(ref: RefObject<HTMLDialogElement|null>) {
+export function useModal(ref: RefObject<HTMLDialogElement|null>) {
   useLayoutEffect(()=>{
     const el=ref.current!
     el.showModal()
@@ -133,9 +133,9 @@ export function Pop({id,title,children,close,style,cls='',anchor}:{
     onCancel={e=>{e.preventDefault();close()}} onClick={e=>{if(e.target===ref.current)close()}}>
     <div id={id} style={style} className={'surface pop show '+cls}>{children}</div></dialog>
 }
-export function useKeys(back:()=>void,search?:()=>void,escape?:()=>void) {
-  const next=useRef({back,search,escape})
-  useLayoutEffect(()=>{next.current={back,search,escape}})
+export function useKeys(back:()=>void,search?:()=>void,escape?:()=>void,settings?:()=>void) {
+  const next=useRef({back,search,escape,settings})
+  useLayoutEffect(()=>{next.current={back,search,escape,settings}})
   useEffect(()=>{
     const returnOne=()=>{
       const dialog=Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).at(-1)
@@ -147,6 +147,7 @@ export function useKeys(back:()=>void,search?:()=>void,escape?:()=>void) {
       const mod=e.metaKey||e.ctrlKey
       if(mod && e.key==='['){e.preventDefault();returnOne();return}
       if(document.querySelector('dialog[open]'))return
+      if(e.metaKey&&e.key===','&&next.current.settings){e.preventDefault();next.current.settings();return}
       if(mod && e.key.toLowerCase()==='k' && next.current.search){e.preventDefault(); next.current.search()}
       if(e.key==='Escape'){
         if(next.current.escape){e.preventDefault();next.current.escape();return}

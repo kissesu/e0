@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { LoginStatus, PhoneStatus } from '../api'
 import { explain, Feedback, useSubmit, useWorkspace, when } from './common'
-import { Row, Sheet, SheetBrand, Tile, Toggle } from './kit'
+import { Card, Head, Row, Tile, Toggle, useModal } from './kit'
 import { Icon } from './icons'
 
 export function LoginItem({notice=false}:{notice?:boolean}){
@@ -75,13 +75,13 @@ function progress(state:PhoneStatus,ready:boolean){
   return ready?'可以扫码连接':'等待登记或恢复签名密钥'
 }
 
-export function PhoneEntry({opened}:{opened:boolean}){
-  const {view,desktop,open}=useWorkspace()
+export function PhoneEntry(){
+  const {view,desktop,go}=useWorkspace()
   const [state,set]=useState<PhoneStatus>()
   const [error,fail]=useState('')
   const online=!desktop||desktop.status==='active'
   useEffect(()=>{
-    if(!online||opened)return
+    if(!online)return
     let live=true,timer:number
     const read=async()=>{
       try{
@@ -93,14 +93,16 @@ export function PhoneEntry({opened}:{opened:boolean}){
     }
     void read()
     return ()=>{live=false;clearTimeout(timer)}
-  },[online,opened])
+  },[online])
   const ready=!!view.approval?.key.public_key&&desktop?.keyAvailable!==false
   const label=!online?'宿主未连接':error?'未能读取进度':state?progress(state,ready):'正在读取进度'
-  return <Row label="手机访问" icon="scan" sub={label} onClick={()=>open('phone')}/>
+  return <Row label="手机访问" icon="scan" c="#5f6f88" sub={label} badge={<Icon name="right" size={15}/>} onClick={()=>go('settings','','phone')}/>
 }
 
-export function PhoneSettings({close}:{close:()=>void}){
-  const {view,desktop,open}=useWorkspace()
+export function PhoneSettings(){
+  const {view,desktop,open,back:close,pick}=useWorkspace()
+  const modal=useRef<HTMLDialogElement>(null)
+  useModal(modal)
   const [state,set]=useState<PhoneStatus>()
   const {busy,run,error,setError}=useSubmit()
   const key=view.approval?.key.public_key
@@ -127,7 +129,11 @@ export function PhoneSettings({close}:{close:()=>void}){
     set(await window.e0.phone('cancel'))
   }
   const stop=()=>run(async()=>{await cancel();close()})
-  const leave=()=>pair||setup&&!state?.enabled&&!background?stop():close()
+  const leave=(exit=close)=>{
+    if(busy)return
+    if(pair||setup&&!state?.enabled&&!background)void run(async()=>{await cancel();exit()})
+    else exit()
+  }
   const sign=()=>run(async()=>{
     await window.e0.confirm({action:'phone',enable_only:!!resume})
     set(await window.e0.phone('status'))
@@ -142,9 +148,11 @@ export function PhoneSettings({close}:{close:()=>void}){
     setConnecting(false)
     if(state?.listening&&ready&&!state.enabled)void sign()
   },[connecting,busy,state])
-  return <Sheet title="手机访问" size="mid" lock={busy} close={leave}>
-    <SheetBrand extra="设置"/><h1><Tile icon="scan" size="sm"/>手机访问</h1>
-    <div className="phone-access">
+  return <dialog ref={modal} id="sheet" className="show phone-panel" aria-label="手机访问"
+    onCancel={e=>{e.preventDefault();leave()}} onClick={e=>{if(e.target===modal.current)leave()}}>
+    <Card identity="phone" previous="设置" back={()=>leave()} close={()=>leave(()=>pick('canvas'))}>
+    <Head icon="scan" title="手机访问" sub="这台 Mac 上的 e0"/>
+    <div className={'phone-access'+(busy?' lock':'')}>
       {state&&!pair&&<div className="phone-state" role="status"><b>{progress(state,!!ready)}</b></div>}
       {pair?<div className="phone-pair">
         <img src={pair.qr} alt="手机配对二维码" width="216" height="216"/><b>用 iPhone 相机扫码</b>
@@ -195,5 +203,6 @@ export function PhoneSettings({close}:{close:()=>void}){
           <span className="sp"/>{(!setup||state?.enabled||background)&&<button className="secondary" disabled={busy} onClick={close}>
             {background?'后台继续':'完成'}</button>}</>}
     </div>
-  </Sheet>
+    </Card>
+  </dialog>
 }

@@ -900,3 +900,15 @@ done)
 (cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -count=1 ./...)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=2 tests/*.test.ts)
 ```
+
+## 12 月 30 日　工作区画布、设置和详情（第 52、53、55 条）
+
+- 第 52 条按 2560×1050 与样稿并排核对空闲与工作中两态。群多时按编制分列，单段曲线、五种联动、双击聚焦和动态原位展开通过。宿主用回执和群消息生成每步内容，单份成果详情不附带其他任务的动态。
+- 第 53 条核对设置与个人卡，顶栏、⌘,、⌘K 和二级返回通过。手机进度、登录启动和换版入口用替身验证。
+- 第 55 条核对群、成员、本人详情和返回。隔离宿主连续发回执，反复点卡及逐张停留 40 秒，群卡和已开详情位置稳定，动态不互压，成员换行时连线跟随。
+
+```sh
+(cd e0d && cargo build --locked --offline --bin e0d && cargo test --locked --offline --jobs 2 --no-fail-fast -- --test-threads=2)
+(cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -count=1 ./...)
+(cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
+```

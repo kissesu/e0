@@ -18,6 +18,10 @@ export async function checkKeys(page:Page,root:string,scope:'full'|'enroll'='ful
   const dialog=page.getByRole('dialog')
   const read=()=>page.evaluate(()=>window.e0.read({goal_id:''})).then(v=>v.approval!)
   const verify=(ok:boolean)=>{if(!ok) throw new Error('密钥或一次显示约束未通过。')}
+  const keys=async()=>{
+    await button('设置').click()
+    await page.locator('#s-settings').getByText('签名密钥',{exact:true}).click()
+  }
   const issued=async()=>{
     const done=button('完成')
     await done.or(dialog.getByRole('alert')).waitFor()
@@ -30,13 +34,13 @@ export async function checkKeys(page:Page,root:string,scope:'full'|'enroll'='ful
     await dialog.getByRole('checkbox').click()
     await done.click()
     await dialog.waitFor({state:'hidden'})
-    await page.locator('.nd.core').click()
     await page.locator('.nd.me').click()
+    await keys()
     verify(!(await page.locator('body').innerText()).includes(code))
     verify(await page.locator('.codes').count()===0)
     return code
   }
-  await page.locator('.nd.me').click()
+  await keys()
   await button('登记签名密钥').click()
   await dialog.locator('.primary').click()
   const code=await issued()
@@ -47,8 +51,10 @@ export async function checkKeys(page:Page,root:string,scope:'full'|'enroll'='ful
   const shared=join(root,'..','资料')
   await mkdir(shared,{recursive:true})
   await page.evaluate(dir=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{roots:[dir]}}),shared)
+  await page.locator('.nd.me').click()
   await page.locator('#card').getByText('待决定 1',{exact:true}).waitFor()
   verify((await read()).pending.length===1)
+  await keys()
   await button('用恢复码登记').click()
   // 由页面本地填入本次临时库的码。不要用会在错误日志中回显参数的 fill。
   await pasteCode(page,code)

@@ -75,6 +75,11 @@ export function AppearanceRoot({children}:{children:ReactNode}){
   </Preferences.Provider>
 }
 
+export function useAppearanceLabel(){
+  const {theme,picture}=useContext(Preferences)
+  return (theme==='dark'?'深色':'浅色')+' · '+({lake:'冰湖',none:'纯色',custom:'自选图片'})[picture]
+}
+
 export function AppearanceCard(){
   const prefs=useContext(Preferences)
   const {report}=useWorkspace()

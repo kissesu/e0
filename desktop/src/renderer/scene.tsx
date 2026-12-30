@@ -12,11 +12,11 @@ interface Target {
 }
 export type NodeCard=Target & {button?:boolean;zoom?:()=>void}
 export type Frame=Target & {
-  zoom:()=>void;cards:NodeCard[];columns:number;released?:number;showGroups?:()=>void;source?:()=>void
+  zoom:()=>void;cards:NodeCard[];columns:number
 }
 interface Layout {
   frames:Frame[]; nodes:NodeCard[]; links:Link[]; deliveries?:Delivery[]; period?:string; cursor?:number
-  zoom?:string; selected?:string; related:Set<string>; clear:()=>void; far?:()=>void; workspace?:boolean
+  zoom?:string; selected?:string; related:Set<string>; clear:()=>void; far?:()=>void
 }
 
 export function NodeHeader({icon,c,solid,title,sub,badge,hint,mono}:{
@@ -83,82 +83,37 @@ export function available(stage:HTMLElement){
 export function fittedViewport(el:HTMLElement,field:HTMLElement,frame?:HTMLElement){
   let bounds={x:0,y:0,w:field.offsetWidth,h:field.offsetHeight}
   if(frame){
-    const core=field.classList.contains('live-world')&&field.querySelector<HTMLElement>('.nd.core')
-    const left=Math.min(frame.offsetLeft,core?core.offsetLeft:Infinity)
-    const top=Math.min(frame.offsetTop-22,core?core.offsetTop:Infinity)
-    const right=Math.max(frame.offsetLeft+frame.offsetWidth,core?core.offsetLeft+core.offsetWidth:0)
-    const bottom=Math.max(frame.offsetTop+frame.offsetHeight,core?core.offsetTop+core.offsetHeight:0)
-    bounds={x:left-20,y:top-20,w:right-left+40,h:bottom-top+40}
+    const margin=frame.hasAttribute('data-focus')?30:20
+    const label=frame.hasAttribute('data-focus')?0:22
+    bounds={x:frame.offsetLeft-margin,y:frame.offsetTop-margin-label,w:frame.offsetWidth+margin*2,h:frame.offsetHeight+margin*2+label}
   }
   const free=available(el)
-  const k=Math.min(free.w/bounds.w,free.h/bounds.h,frame?1.7:2)
+  const k=Math.min(free.w/bounds.w,free.h/bounds.h,frame?1.7:field.classList.contains('columns')?1:2)
   return {k,x:free.x+free.w/2-(bounds.x+bounds.w/2)*k,y:free.y+free.h/2-(bounds.y+bounds.h/2)*k}
 }
 
-function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElement|null>,zoom:string|undefined,
-  selected:string|undefined,selectedFrame:boolean,far:Layout['far'],hide:()=>void){
+export function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElement|null>,zoom:string|undefined,
+  far?:Layout['far'],hide?:()=>void){
   const shifted=useRef(false)
   const toFar=useRef(far)
-  const center=useRef<(id:string)=>void>(()=>{})
   useLayoutEffect(()=>{toFar.current=far})
   useLayoutEffect(()=>{
     const el=stage.current!,field=world.current!
-    const frame=zoom?[...field.querySelectorAll<HTMLElement>('.fr')].find(f=>f.dataset.k===zoom):undefined
+    const frame=zoom?[...field.querySelectorAll<HTMLElement>('.fr,[data-focus]')].find(f=>(f.dataset.focus??f.dataset.k)===zoom):undefined
     let k=1,k0=1,x=0,y=0,timer:number|undefined
     let drag:{x:number;y:number;left:number;top:number}|undefined
     let manual=false
     let status=document.getElementById('state')
-    const live=field.classList.contains('live-world')
     const paint=()=>{
       field.style.transform='translate('+x.toFixed(2)+'px,'+y.toFixed(2)+'px) scale('+k.toFixed(5)+')'
       el.dispatchEvent(new Event('scene-move'))
     }
     const fit=()=>{
-      // 先按展开高度排布。群多时让行列比接近窗口，宽屏也给小目标更多列。
-      if(live){
-        const ratio=el.clientWidth/el.clientHeight
-        const width=Math.max(1440,Math.round(900*ratio))
-        let count=0
-        for(const goal of field.querySelectorAll<HTMLElement>('.fr'))count=Math.max(count,Number(goal.style.getPropertyValue('--cols')))
-        const cols=Math.max(2+Math.ceil((width-1440)/328),Math.round(Math.sqrt(count*ratio)))
-        field.style.setProperty('--row-width',width+'px')
-        field.style.setProperty('--max-cols',String(cols))
-        field.removeAttribute('data-compact')
-        field.style.removeProperty('--spread')
-        // 高度限制了全景时，让目标横向换排。取面积不变时的宽度，避免纵向长列表一口气铺成单行。
-        if(!frame&&field.querySelector('.scene-goals>.fr+.fr')){
-          const free=available(el)
-          const room=Math.floor(Math.sqrt(field.offsetWidth*field.offsetHeight*free.w/free.h))
-          if(room>width)field.style.setProperty('--row-width',room+'px')
-        }
-      }
-      let fit=fittedViewport(el,field,frame)
-      if(live&&fit.k<.55){
-        field.dataset.compact='true'
-        fit=fittedViewport(el,field,frame)
-      }
-      // 超宽窗口的高度已经用满时，将剩余宽度分给头部和目标框之间的间距。
-      if(live&&!frame&&el.clientWidth*10>el.clientHeight*16){
-        const spread=Math.floor(available(el).w*.9/fit.k)
-        if(spread>field.offsetWidth){
-          field.style.setProperty('--spread',spread+'px')
-          fit=fittedViewport(el,field)
-        }
-      }
+      const fit=fittedViewport(el,field,frame)
       k0=k=fit.k
       x=fit.x
       y=fit.y
       manual=false
-      paint()
-    }
-    center.current=id=>{
-      if(!manual)return
-      const target=[...field.querySelectorAll<HTMLElement>('.fr')].find(n=>n.dataset.k===id)
-      if(!target)return
-      const r=target.getBoundingClientRect()
-      const free=available(el)
-      if(r.left<free.x||r.right>free.x+free.w)x+=free.x+(free.w-r.width)/2-r.left
-      if(r.top<free.y||r.bottom>free.y+free.h)y+=free.y+(free.h-r.height)/2-r.top
       paint()
     }
     if(!field.style.transform){
@@ -181,24 +136,24 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
     if(el.parentElement)panels.observe(el.parentElement,{childList:true})
     const wheel=(e:WheelEvent)=>{
       if(!e.ctrlKey&&!e.metaKey){
+        if((e.target as Element).closest('.canvas-detail,.tf.open,.recycled-list'))return
         const cell=(e.target as Element).closest<HTMLElement>('.mrow.one')
         if(cell&&cell.scrollWidth>cell.clientWidth&&Math.abs(e.deltaX)>Math.abs(e.deltaY))return
       }
       e.preventDefault()
-      manual=true;hide()
+      manual=true;hide?.()
       field.style.transition='none'
       if(e.ctrlKey||e.metaKey){
         const before=k,mx=e.clientX,my=e.clientY
         k=Math.max(k0*.35,Math.min(2.4,before*Math.exp(-e.deltaY*.01)))
         if(toFar.current&&k<k0*.64){toFar.current();return}
-        if(live&&(k<.55||k>before&&k>.58))field.toggleAttribute('data-compact',k<.55)
         x=mx-(mx-x)*k/before;y=my-(my-y)*k/before
       }else{x-=e.deltaX;y-=e.deltaY}
       paint()
       clearTimeout(timer);timer=window.setTimeout(()=>{field.style.transition=''},120)
     }
     const down=(e:PointerEvent)=>{
-      if(e.button!==0||(e.target as Element).closest('.nd,button,.ehit'))return
+      if(e.button!==0||(e.target as Element).closest('.nd,button,.ehit,.tf,.canvas-detail'))return
       shifted.current=false;drag={x:e.clientX,y:e.clientY,left:x,top:y}
     }
     const move=(e:PointerEvent)=>{
@@ -233,14 +188,10 @@ function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTMLDivElem
       window.removeEventListener('pointercancel',up)
     }
   },[zoom])
-  // 建立回执可能比工作区快照先到。新框实际出现时补定位，后续刷新保留手动平移。
-  useLayoutEffect(()=>{
-    if(!zoom&&selected&&selectedFrame)center.current(selected)
-  },[selected,zoom,selectedFrame])
   return shifted
 }
 
-export function Scene({frames,nodes,links,zoom,selected,related,clear,far,workspace,deliveries,period,cursor}:Layout) {
+export function Scene({frames,nodes,links,zoom,selected,related,clear,far,deliveries,period,cursor}:Layout) {
   const stage=useRef<HTMLElement>(null), world=useRef<HTMLDivElement>(null)
   const [hover,show]=useState<{x:number;y:number;name:string;hint?:string}>()
   const tip=useRef<HTMLDivElement>(null)
@@ -251,18 +202,7 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
     tip.current.style.left=Math.max(w/2+8,Math.min(innerWidth-w/2-8,hover.x))+'px'
   },[hover])
   const focus=frames.find(f=>f.id===zoom)
-  const prior=useRef(new Set(frames.map(f=>f.id)))
-  const selectedFrame=!!workspace&&!!selected&&!prior.current.has(selected)&&frames.some(f=>f.id===selected)
-  const shifted=useCamera(stage,world,focus?.id,selected,selectedFrame,far,()=>show(undefined))
-  useLayoutEffect(()=>{
-    if(workspace&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
-      for(const el of world.current!.querySelectorAll<HTMLElement>('.fr')){
-        if(!prior.current.has(el.dataset.k!))el.animate([{opacity:0,transform:'translateY(16px) scale(.96)'},{opacity:1,transform:'none'}],
-          {duration:420,easing:'cubic-bezier(.2,.8,.2,1)'})
-      }
-    }
-    prior.current=new Set(frames.map(f=>f.id))
-  },[frames])
+  const shifted=useCamera(stage,world,focus?.id,far,()=>show(undefined))
   const canvas=useMesh(stage,links,deliveries,period,cursor)
   const cls=(f:Target)=>' '+(f.cls||'')+(related.has(f.id)?' rel':'')+(selected===f.id?' sel':'')
   const node=(n:NodeCard)=>{
@@ -278,14 +218,11 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
         show({x:rect.x+rect.width/2,y:rect.y,name:inner?.dataset.label||n.name,hint:inner?.dataset.hint??n.hint})
       }} onMouseLeave={()=>show(undefined)} style={vars({'--c':n.c})}>{n.content}</Element>
   }
-  const left=workspace&&frames.length>2?frames.find(f=>f.cards.length===1&&f.cards[0].cls?.includes('live-node')):undefined
   const frame=(f:Frame)=><div key={f.id} data-k={f.id} className={'fr'+cls(f)+(f.id===zoom?' expanded':'')}
     style={vars({'--cols':f.columns,'--c':f.c})}>
     <button className={'fl'+cls(f)} data-k={f.id} data-anchor={f.id} onClick={f.pick} onDoubleClick={f.zoom} title={f.name}>
       {f.content}</button>
-    {f.source&&<button className="source-entry" onClick={f.source}>源码目录</button>}
     {f.cards.map(node)}
-    {!!f.released&&<button className="release-entry" onClick={f.showGroups}>已释放 {f.released} 个群 ›</button>}
   </div>
   // 框的留白可选择目标，但不拦截下层连线。实体卡片直接接收指针。
   const background=(e:React.MouseEvent,double=false)=>{
@@ -301,15 +238,14 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,worksp
   return <>
     <main id="stage" ref={stage} onClick={e=>background(e)} onDoubleClick={e=>background(e,true)} onMouseLeave={()=>show(undefined)}>
       <canvas className="mesh" ref={canvas} aria-hidden="true"/>
-      <div id="world" ref={world} className={(workspace?'live-world ':'')+(related.size?'focus ':'')+(focus?'zoomed':'')}>
+      <div id="world" ref={world} className={(related.size?'focus ':'')+(focus?'zoomed':'')}>
         <div id="nodes">
           <div className="scene-head">
             {nodes.filter(n=>!n.cls?.includes('service')).map(node)}
-            {left&&frame(left)}
             <div className="scene-services">{nodes.filter(n=>n.cls?.includes('service')).map(node)}</div>
           </div>
           <div className="scene-goals">
-            {frames.filter(f=>f!==left).map(frame)}
+            {frames.map(frame)}
           </div>
         </div>
       </div>

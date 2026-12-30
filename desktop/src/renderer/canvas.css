@@ -1,0 +1,107 @@
+/* 五列在同一个世界坐标系内。群卡内只更新文字，成员行高和动态连线的起点相同。 */
+#world.columns .nd{position:absolute;z-index:2;min-height:0;padding:10px 12px 9px;cursor:pointer;transition:box-shadow .2s,opacity .2s}
+#world.columns .nd.me{padding:16px 8px 14px;flex-direction:column;gap:8px;border-radius:18px}
+.columns .nd.me .av{width:44px;height:44px;border-radius:13px;font-size:18px}
+.columns .nd.me b{max-width:100%;font-size:15px;font-weight:660}
+#world.columns .nd:is(.preset,.recycled){background:#ffffffa3;box-shadow:0 6px 18px #1b3a700b}
+#world.columns .nd.sel{box-shadow:0 0 0 2px var(--acc),0 12px 32px #1b3a7016}
+.columns .vhd{height:38px}
+.columns .vhd .vnm{flex:1;min-width:0}
+.columns .vnm b{display:flex;align-items:center;min-width:0;font-size:15px}
+.columns .vnm b span,.columns .vnm button,.columns .vcr b,.columns .recycled-list :is(b,span){min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.columns .vnm button{--btn-bg:#15243e08;--btn-fg:var(--mute);--btn-hover:#15243e0b;max-width:100%;align-self:flex-start;text-align:left;padding:0;font-size:12.5px}
+.columns :is(.vnm,.recycled) em{display:inline-block;margin-left:6px;padding:0 6px;line-height:18px;border-radius:6px;font-size:11px;font-weight:620;background:#5f6f8817;color:var(--ink2);font-style:normal;flex:none}
+.columns .group-progress{height:3px;position:absolute;top:49px;left:12px;right:12px;border-radius:2px;background:#15243e10;overflow:hidden}
+.columns .group-progress i{display:block;height:100%;transition:width .9s var(--ease)}
+.columns .people{margin-top:5px}
+.columns .vcr{display:flex;align-items:center;gap:7px;width:calc(100% + 12px);margin:0 -6px;height:27px;padding:0 6px;border-radius:9px;--btn-bg:#15243e08;--btn-hover:#2b64fa0b;--btn-fg:var(--ink2);text-align:left;font-size:12.5px}
+.columns .vcr b{color:var(--ink);font-weight:680;flex-shrink:1}
+.columns .vcr>span{flex:none}
+.columns .vcr .vtm{margin:0 0 0 auto}
+.columns .vtm.wait i{background:var(--faint);animation:none}
+.columns .vcr.idle{--btn-fg:var(--faint)}
+.columns .vcr.idle b{color:var(--mute);font-weight:600}
+.columns .vcr:is(.sel,.lit){--btn-bg:#2b64fa17;--btn-hover:#2b64fa22}
+.columns .people .standby{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute);margin:3px 0 0 1px;white-space:nowrap}
+.columns .people .standby span{min-width:0;overflow:hidden;text-overflow:ellipsis;background:#c97a1214;color:var(--ask);padding:2px 6px;border-radius:6px}
+#world.columns .prompt{display:flex;align-items:center;gap:12px;justify-content:space-between;padding:6px 10px;color:var(--ink2);font-size:13px;cursor:default}
+.columns .prompt button:first-child:not(.pri){--btn-bg:#15243e08;--btn-fg:var(--mute);padding:4px}
+.columns .recycled>div:first-child,.columns .recycled-list button{display:flex;align-items:center;height:26px;font-size:12.5px;color:var(--ink2)}
+.columns .recycled small{margin-left:auto;flex:none;color:var(--faint);font-size:11.5px}
+.columns .recycled-list{overflow:auto;overscroll-behavior:contain;max-height:104px}
+.columns .recycled-list button{gap:6px;width:100%;padding:0;--btn-bg:#15243e08;--btn-fg:var(--mute)}
+.columns .recycled-list b{font-weight:620;color:var(--ink2)}
+.columns .recycled-list .tile{flex:none}
+
+/* 底层画主线和动态线，单独的上层只画详情连线。 */
+.flow-wires,.branch{position:absolute;left:0;top:0;overflow:visible;fill:none;stroke-linecap:round;pointer-events:none}
+.flow-wires{z-index:1}
+.flow-wires :is(.wire,.thin){stroke:#a9bbd8;stroke-width:1.6;opacity:.75;transition:opacity .2s,stroke .2s}
+.flow-wires .thin{stroke-width:.9;opacity:.8}
+.flow-wires .end{fill:#93a7c8}
+.flow-wires .ehit{stroke-width:12;vector-effect:non-scaling-stroke}
+.flow-wires .ehit:hover{stroke:#2b64fa14}
+.columns.focus .flow-wires :is(.wire,.thin,.end):not(.lit){opacity:.1}
+.columns.focus .flow-wires path.lit{stroke:#7690c0;stroke-width:1.8;opacity:1}
+.columns.focus .tf:not(.lit){opacity:.28}
+.columns.focus .nd.rel:has(.lit) .vcr:not(.lit){opacity:.44}
+.branch{z-index:5}
+.branch>path:not(.packet){stroke:#2b64fa;stroke-width:2;opacity:.7}
+.branch rect{fill:#2b64fa}
+
+/* 动态卡的高度由正文决定。展开保留闭合时的位置，可以盖住下面的卡。 */
+.columns .tf{position:absolute;display:flex;flex-direction:column;gap:4px;z-index:3;pointer-events:auto;border-radius:12px;padding:8px 10px 7px;font-size:12px;line-height:1.4;background:#dfe7f3a8;box-shadow:0 4px 14px #1b3a700a;cursor:pointer;transition:opacity .25s,box-shadow .25s}
+.columns .tf.settle{transition:top .45s cubic-bezier(.3,1.12,.5,1),opacity .25s,box-shadow .25s}
+.columns .tf.running{box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 45%,#ffffff80),0 0 14px color-mix(in srgb,var(--tone) 16%,transparent)}
+.columns .tf.ask{background:#fbecd2c8}
+.columns .tf.leaving{opacity:0!important;pointer-events:none}
+.columns .tf:is(:hover,.lit){box-shadow:0 0 0 1.5px #7690c0,0 6px 14px #1b3a7018}
+.columns .tf .hd,.columns .tf .ft{display:flex;align-items:center;gap:6px;height:18px;white-space:nowrap}
+.columns .tf .hd{color:var(--tone)}
+.columns .tf .lb{padding:1px 6px;border-radius:7px;font-size:10.5px;font-weight:650;background:color-mix(in srgb,var(--tone) 12%,transparent)}
+.columns .tf time,.columns .tf .elapsed{margin-left:auto;font-size:10.5px;font-variant-numeric:tabular-nums}
+.columns .tf time{color:var(--mute)}
+.columns .tf .bd{font-size:12.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+.columns .tf:not(.open) .bd:not(.mono){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--lines);overflow:hidden}
+.columns .tf .bd.mono{background:#ffffff8c;border-radius:8px;padding:4px 8px;color:var(--ink2)}
+.columns .tf .bd :is(code,pre){display:block;margin:0;font:11px/16px var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.columns .tf:not(.open) .bd code{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.columns .tf:not(.open) .bd pre{max-height:calc((var(--lines) - 1) * 16px);overflow:hidden;display:flex;flex-direction:column;justify-content:end;white-space:pre}
+.columns .tf .ft{gap:5px;font-size:11px;color:var(--mute)}
+.columns .tf .ft span:not(.tile){overflow:hidden;text-overflow:ellipsis}
+.columns .tf .ft .tile{width:16px;height:16px;border-radius:5px}
+.columns .tf .answer{--btn-bg:#fbe3bd;--btn-fg:#8a5a12;flex:none;margin-left:auto;height:22px;padding:0 9px;border-radius:8px;font-size:11.5px;font-weight:650}
+.columns .tf.open{z-index:7;background:#eef3faf7;box-shadow:0 0 0 1px #fff,0 22px 54px #1b3a7030;user-select:text}
+.columns .tf.open .bd{max-height:340px;overflow:auto;overscroll-behavior:contain;flex:none}
+#world #card.canvas-detail{position:absolute;top:0;left:0;right:auto;bottom:auto;z-index:6;pointer-events:auto;width:400px;max-height:520px;min-height:0;--card-inset:18px;padding-block:10px 8px;background:#fff;box-shadow:inset 0 0 0 1px #fff,0 26px 64px #1b3a7033,0 4px 14px #1b3a7014;border-radius:20px}
+#world #card .in{flex:auto;overflow-anchor:none}
+#world #card .ch:not(.profile-line) h2{font-size:17px;overflow-wrap:anywhere}
+#world #card .ch{padding-right:26px}
+#world #card .sec{margin-top:12px;padding-top:11px}
+#world #card .close-card{top:12px;right:12px}
+#world #card .in>:first-child{margin-right:0}
+[data-theme=dark] #world.columns .nd:is(.preset,.recycled),[data-theme=dark] #world #card.canvas-detail{background:#212c3d;box-shadow:var(--surface-edge)}
+[data-theme=dark] .columns .tf{background:#2b3d57c7}
+[data-theme=dark] .columns .tf.open{background:#293a53}
+[data-theme=dark] .columns .tf.ask{background:#574224dc}
+[data-theme=dark] .columns .tf .bd.mono{background:#0a182e5c}
+[data-theme=dark] .columns .tf .hd{color:color-mix(in srgb,var(--tone) 65%,white)}
+@media(prefers-reduced-motion:reduce){
+  #world.columns,#world.columns *{transition:none!important;animation:none!important}
+}
+#world .card-settings{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+#world .card-settings summary{display:flex;gap:4px;align-items:center;font-size:12px;font-weight:600;list-style:none}
+#world .card-settings summary::-webkit-details-marker{display:none}
+#world .card-settings[open]>summary svg{transform:rotate(90deg)}
+#world #card .card-settings .card-menu{border:none;margin-top:5px}
+#world #card .doing{width:100%;padding:3px 6px;border-radius:9px;text-align:left;--btn-bg:#15243e08;--btn-hover:#2b64fa0d}
+#world #card .doing small{color:var(--acc)}
+#world #card .doing>span.tile{flex:none}
+#world #card .standby{margin-top:6px;font-size:12.5px;overflow-wrap:anywhere}
+#world #card .daily-use{font-size:12.5px;color:var(--ink2);font-variant-numeric:tabular-nums}
+#world #card .note-summary{margin:5px 0 0;--btn-bg:var(--plane);padding:4px 9px;line-height:20px}
+#world #card .member-action{margin:0;font-size:15px;font-weight:620;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+#world #card .member-output{padding:9px 11px;background:#15243e0a;border-radius:11px;font:12px/1.6 var(--mono);color:var(--ink2);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+#world #card .recent-step{display:flex;align-items:baseline;gap:6px;padding:3px 0;color:var(--ink2);font-size:13px;overflow-wrap:anywhere}
+#world #card .recent-step svg{flex:none;color:var(--ok)}
+#world #card .recent-step small{flex:none;margin-left:auto;color:var(--mute)}

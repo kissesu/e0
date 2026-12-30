@@ -1,16 +1,18 @@
-import { useEffect, useState } from 'react'
-import type { Goal, View, WorkGroup } from '../api'
-import { actions, pending, useWorkspace } from './common'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { Goal, LiveGroup, LiveMember, LiveStep, View, WorkGroup } from '../api'
+import { memberSuffix, pending, time, useWorkspace, type Route } from './common'
 import { Icon } from './icons'
-import { LiveCard } from '../live/live'
-import { color, Tile, vars } from './kit'
+import { roleIcon } from '../live/activity'
+import { color, Tile } from './kit'
 import { Face } from './profile'
-import { goalColor, groupLook as look } from './marks'
-import { NodeHeader, Scene, type Delivery, type Frame, type Link, type NodeCard } from './scene'
-import { messageHint, pair } from './traffic'
-import { plainLine, plainSummary } from './body'
+import { groupLook as look } from './marks'
+import { useCamera } from './scene'
+import { plainLine } from './body'
+import { CanvasDetail, type Box } from './canvas-detail'
+import { Flow, feedSteps, related, type Selection, type Region } from './waterfall'
+import './canvas.css'
 
-export { roleIcon } from '../live/activity'
+export { roleIcon }
 export const effortLabel=(v:string)=>({none:'不启用',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大推理',ultra:'超强推理',persistent:'持续工作',auto:'自动',default:'原生默认'} as Record<string,string>)[v]??v
 export { goalColor } from './marks'
 export const groupLook=(g:WorkGroup)=>look(g,g.status==='released')
@@ -30,122 +32,220 @@ export function groupStatus(g:WorkGroup) {
   return g.active?'协作中':g.waiting?'等待资源':g.total&&g.total===g.done?'已完成':'待命'
 }
 
-function GoalNode({goal:g,c}:{goal:Goal;c:string}) {
-  const {view}=useWorkspace()
-  const preset=g.id==='e0-self'
-  const dir=view.approval?.policies.source.value.directory
-  const status=goalStatus(g,view)
-  const task=view.tasks.find(t=>t.goal_id===g.id&&actions.has(t.status))
-  const progress=g.progress&&!/^(已完成|推进中|已暂停|待决定|进行中)$/.test(g.progress.trim())?g.progress:g.goal
-  return <>
-    <NodeHeader icon={preset?'folder':'target'} c={c} title={preset?'源码目录':plainLine(task?.title||'')||'目标与授权'}
-      sub={preset?(dir||'指定后才能改进 e0'):plainSummary(progress||'')} mono={preset&&!!dir}
-      badge={<span className={'st '+(preset&&dir?'':'wait')}>{preset?(dir?'已指定':'未指定'):status}</span>}/>
-    <div className="nf">{preset&&!dir?<span className="tag" style={vars({'--tc':c})}><Icon name="plus" size={12}/>指定目录</span>
-      :<span>{preset?'按运行版本导出工作副本':(g.coordinator||'核心群')+' · 目标 v'+g.goal_rev}</span>}</div>
-  </>
-}
-
-function useDeliveries(){
-  const [items,set]=useState<Delivery[]>([])
-  useEffect(()=>window.e0.subscribe(({kind,seq,member_id})=>{
-    if(document.hidden)return
-    const [source,target]=kind==='message.received'?['me','core']:
-      kind==='message.delivered'&&member_id&&member_id!=='host'?['core','me']:[]
-    if(source&&target&&source!==target)set(previous=>[...previous.slice(-11),{seq,source,target}])
-  }),[])
-  return items
-}
-
-export function WorkspaceScene({zoomed}:{zoomed?:string}) {
-  const {view,route,pick,go,profile,chat,zoom}=useWorkspace()
-  const deliveries=useDeliveries()
+// 画布按花名册留位。工具输出、状态切换和面板开关均不参与群卡尺寸计算。
+const heightOf=(g:LiveGroup)=>62+27*Math.max(1,g.members.length)
+const style=(b:Box)=>({left:b.x,top:b.y,width:b.w,height:b.h})
+const core='core'
+function layout(view:View,cards:LiveGroup[]){
   const groups=view.collaboration?.groups??[]
-  const services=groups.filter(g=>g.kind==='service'&&g.status!=='released')
-  const visible=view.goals.filter(g=>g.id===zoomed||!['已终止','已完成'].includes(g.status)||
-    groups.some(m=>m.goal_id===g.id&&m.status!=='released'))
-  function live(id:string){
-    const card=view.collaboration?.cards?.find(c=>c.id===id)
-    if(!card)return null
-    const counts=view.collaboration?.signals
-    const run=view.improvement?.runs.find(r=>r.fix_group===id||r.check_group===id)
-    const sub=id==='core'&&profile.name?'唯一与'+profile.name+'直接对话 · '+card.members.length+' 名成员':
-      id==='problems'&&counts?'服务群 · 今日 '+counts.today+' 条信号 · '+counts.clusters+' 个问题':undefined
-    return <LiveCard group={card} sub={sub} index={view.collaboration!.cards!.indexOf(card)}
-      openMember={id==='core'?member=>pick('member',undefined,member):undefined}
-      extra={run&&<button className="lk" onClick={()=>go('run',card.goal_id,run.id)}>{run.check_group===id?'独立复跑':'查看修复'}</button>}/>
-  }
-  const nodes:NodeCard[]=[
-    {id:'me',button:true,cls:'me',name:(profile.name?profile.name+' · ':'')+'称呼与个人',c:color.ink,
-      pick:()=>pick('personal'),content:<><Face profile={profile} size="sm"/><b title={profile.name}>{profile.name||'…'}</b></>},
-    {id:'core',cls:'core live-node',name:'核心群',c:color.blue,pick:()=>pick('members'),content:live('core')},
-  ]
-  const links:Link[]=[{id:pair('me','core'),a:'me',b:'core',name:'与核心群的对话',c:color.blue,pick:()=>chat({goal_id:view.goal_id})}]
-  const frames:Frame[]=[]
-  const messages=new Map(view.collaboration?.links?.map(m=>[pair(m.source,m.target),m]))
-  for(const g of visible){
-    const rows=groups.filter(m=>m.kind==='work'&&m.goal_id===g.id)
-    const active=rows.filter(m=>m.status!=='released')
-    const preset=g.id==='e0-self',paused=g.status==='人工暂停',c=goalColor(g.id)
-    const focus=()=>zoom(g.id),grant=()=>pick('grant',g.id)
-    const cards:NodeCard[]=active.map(group=>{
-      return {id:group.id,cls:'grp live-node'+(paused?' paused':''),c:groupLook(group)[1],name:plainLine(group.name)||'工作群',hint:plainSummary(group.mission),
-        pick:()=>pick('group',g.id,group.id),zoom:focus,content:live(group.id)}
-    })
-    if(!cards.length)cards.push({id:'scope:'+g.id,cls:'grp',c,name:preset?'源码目录':'目标与授权',pick:grant,zoom:focus,
-      content:<GoalNode goal={g} c={c}/>})
-    const name=preset?'改进 e0':plainLine(g.name)||'目标'
-    frames.push({id:g.id,c,name,cls:(preset?'preset ':'')+(paused?'paused':''),cards,columns:cards.length,
-      pick:()=>pick('goal',g.id),zoom:focus,released:rows.length-active.length,showGroups:()=>go('goalGroups',g.id),
-      source:preset&&active.length?grant:undefined,
-      content:<><Tile icon={preset?'e0':'frame'} size="sm" c={c}/><span className="frame-name" title={name}>{name}</span>
-        <small>{preset?'预设 · ':''}{goalStatus(g,view)} · {groupCount(g)}</small>
-        {preset&&<span className="frame-sub">用日常使用中发现的问题修复 e0</span>}</>})
-  }
-  function connect(a:string,b:string,goal:string,name:string,c:string,fallback:()=>void,horizontal?:boolean){
-    const id=pair(a,b),item=messages.get(id)
-    const pick=item?()=>go('exchange',goal,JSON.stringify([item.source,item.target])):fallback
-    links.push({id,a,b,name,c,pick,horizontal,hint:messageHint(item),
-      stamp:item?.last_seq??item?.at,count:item?.count,reverse:(item?.last_target??item?.target)===a})
-  }
-  for(const g of services){
-    const show=()=>pick('group','',g.id)
-    const name=plainLine(g.name)||'服务群'
-    nodes.push({id:g.id,cls:'grp service live-node',name,c:groupLook(g)[1],pick:show,content:live(g.id)})
-    connect(g.id,'core','',name+' 与核心群',groupLook(g)[1],show,true)
-  }
-  for(const f of frames)for(const card of f.cards){
-    const group=groups.find(g=>g.id===card.id)
-    connect('core',card.id,f.id,'核心群与'+(group?card.name:f.name),card.c,card.pick)
-  }
-  const displayed=new Set(frames.flatMap(f=>f.cards.map(c=>c.id)).concat(services.map(s=>s.id)))
-  for(const m of messages.values()){
-    if(!displayed.has(m.source)||!displayed.has(m.target)||m.source===m.target)continue
-    const g=groups.find(group=>group.id===m.source)!
-    connect(m.source,m.target,g.goal_id,g.name+' 的群间交流',groupLook(g)[1],()=>pick('group',g.goal_id,g.id))
-  }
-  let selected=({personal:'me',members:'core',member:'core',health:'core',follows:'core',group:route.item,
-    goal:route.goal_id,goalGroups:route.goal_id,task:route.goal_id,artifacts:route.goal_id,grant:route.goal_id||'core',run:'e0-self',
-    build:'e0-self',issue:'e0-self',signals:'problems'} as Record<string,string|undefined>)[route.page]
-  if(route.page==='exchange')selected=links.find(e=>{
-    const item=messages.get(e.id)
-    return item&&JSON.stringify([item.source,item.target])===route.item
-  })?.id
-  const related=new Set<string>()
-  if(selected){
-    related.add(selected);related.add('core')
-    const goal=frames.find(f=>f.id===selected)
-    for(const e of links){
-      if(e.a===selected||e.b===selected||e.id===selected||goal?.cards.some(n=>n.id===e.b)){
-        related.add(e.a);related.add(e.b)
-      }else e.dim=true
+  const byId=new Map(groups.map(g=>[g.id,g]))
+  const resident=(g:LiveGroup)=>g.kind==='service'||byId.get(g.id)?.temporary===0
+  const main=cards.find(g=>g.id===core)!
+  const permanent=cards.filter(g=>g.id!==core&&resident(g))
+  // 宿主按目标、建群时间排列。同一目标的群在列内相邻，只有放不下时才换列。
+  const temporary=cards.filter(g=>g.id!==core&&!resident(g))
+  const released=groups.filter(g=>g.status==='released').sort((a,b)=>(b.released_at??0)-(a.released_at??0))
+  const boxes=new Map<string,Box>(),regions=new Map<string,Region>()
+  const span=(list:LiveGroup[])=>list.reduce((sum,g)=>sum+heightOf(g)+34,0)
+  const count=permanent.length+temporary.length
+  // 样稿的六张群卡占一列。按编制预留高度，大群提前分列，避免窄长的画布。
+  const lanes=Math.max(1,Math.min(Math.ceil(Math.sqrt(count)),Math.ceil(Math.max(count/6,(span(permanent)+span(temporary))/1100))))
+  const feedX=1500+(lanes-1)*334
+  let y=0
+  const block=(list:LiveGroup[])=>{
+    if(!list.length)return
+    const top=y
+    let remaining=span(list),columns=Math.min(lanes,list.length),x=1150,used=0,h=220
+    const area={x:feedX,y:top,h,columns:3,lines:4}
+    for(const [i,g] of list.entries()){
+      const height=heightOf(g)
+      if(used&&columns>1&&(used+height/2>remaining/columns||list.length-i<columns)){
+        remaining-=used
+        columns--
+        used=0
+        x+=334
+      }
+      boxes.set(g.id,{x,y:top+used,w:300,h:height})
+      regions.set(g.id,area)
+      used+=height+34
+      h=Math.max(h,used-34)
     }
-    if(selected==='core')for(const g of visible)related.add(g.id)
-    if(route.goal_id&&!['me','core'].includes(selected)){
-      related.add(route.goal_id);related.add('scope:'+route.goal_id)
-      if(selected===route.goal_id)for(const g of groups)if(g.goal_id===route.goal_id)related.add(g.id)
+    area.h=h
+    y=top+h+60
+  }
+  block(permanent)
+  block(temporary)
+  const source=view.goals.some(g=>g.id==='e0-self')&&!view.approval?.policies.source.value.directory
+  const start=!view.goals.some(g=>g.id!=='e0-self')
+  if(source){
+    boxes.set('source',{x:1150,y,w:394,h:44})
+    y+=104
+  }
+  if(released.length){
+    const h=44+Math.min(4,released.length)*26
+    boxes.set('released',{x:1150,y,w:300,h})
+    y+=h+60
+  }
+  const height=Math.max(640,y-60,heightOf(main)+120)
+  const h=Math.min(height-20,Math.max(620,Math.ceil(main.members.length/2)*108))
+  regions.set(core,{x:600,y:Math.round((height-h)/2),h,columns:2,lines:7})
+  boxes.set(core,{x:230,y:Math.round((height-heightOf(main))/2),w:290,h:heightOf(main)})
+  boxes.set('me',{x:40,y:Math.round((height-104)/2),w:120,h:104})
+  if(start)boxes.set('start',{x:190,y:boxes.get(core)!.y+heightOf(main)+34,w:370,h:44})
+  return {width:feedX+738,height,boxes,regions,released,permanent,groups:[main,...permanent,...temporary]}
+}
+
+export function detailAnchor(route:Route,view:View){
+  const cards=view.collaboration?.cards??[]
+  switch(route.page){
+    case 'members':return core
+    case 'member':return cards.find(g=>g.members.some(m=>m.id===route.item))?.id??core
+    case 'personal':return 'me'
+    case 'group':return cards.some(g=>g.id===route.item)?route.item:
+      view.collaboration?.groups.some(g=>g.id===route.item&&g.status==='released')?'released':core
+    case 'grant':case 'goal':{
+      if(!route.goal_id)return core
+      return cards.find(g=>g.goal_id===route.goal_id)?.id??
+        (route.goal_id==='e0-self'&&!view.approval?.policies.source.value.directory?'source':core)
     }
   }
-  return <Scene cursor={view.cursor} deliveries={deliveries} nodes={nodes} links={links} frames={frames} zoom={zoomed}
-    selected={selected} related={related} clear={()=>pick('canvas')} workspace/>
+}
+
+export function clockText(since:number,now:number){
+  const seconds=Math.max(0,Math.floor((now-since)/1000))
+  return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
+}
+export function memberState(m:LiveMember,group:LiveGroup,steps:LiveStep[]){
+  const current=steps.find(a=>a.member_id===m.id&&a.group_id===group.id&&a.finished_at==null)
+  if(current?.tone==='ask')return {label:'待决定',since:current.at,action:current.text}
+  if(m.activity)return {label:m.activity.state==='waiting'?'在等':'在做',since:current?.at??m.activity.since,
+    action:current?.text??m.activity.action}
+  return {label:m.status==='paused'||group.status==='paused'?'暂停':'待命'}
+}
+export function WorkspaceScene({zoomed,children,previous,identity,scroll}:{
+  zoomed?:string;children?:ReactNode;previous?:string;identity?:string;scroll?:number
+}){
+  const {view,route,pick,go,open,profile,zoom}=useWorkspace()
+  const cards=view.collaboration?.cards??[]
+  const stage=useRef<HTMLElement>(null),world=useRef<HTMLDivElement>(null)
+  const plan=useMemo(()=>layout(view,cards),[view])
+  const {groups,boxes,regions,released,permanent}=plan
+  const focus=zoomed&&(regions.has(zoomed)?zoomed:groups.find(g=>g.goal_id===zoomed)?.id)
+  const shifted=useCamera(stage,world,focus)
+  const [now,tick]=useState(Date.now)
+  const [chosen,select]=useState<Selection>()
+  const [expanded,expand]=useState<LiveStep>()
+  const anchor=detailAnchor(route,view)
+  const member=route.page==='member'?route.item:undefined
+  const steps=useMemo(()=>feedSteps(view,groups),[view])
+  const current=expanded&&regions.has(expanded.group_id)?steps.find(s=>s.id===expanded.id)??expanded:undefined
+  const selection=anchor?{group:anchor,member}:chosen
+  const lit=related(selection,groups,current&&!steps.includes(current)?[current,...steps]:steps)
+  const close=()=>{select(undefined);expand(undefined);pick('canvas')}
+  const clear=()=>{select(undefined);expand(undefined)}
+  useLayoutEffect(()=>{if(route.page!=='canvas')clear()},[route.page])
+  useEffect(()=>{
+    if(!steps.length&&!view.collaboration?.now?.length)return
+    const timer=setInterval(()=>tick(Date.now()),250)
+    return ()=>clearInterval(timer)
+  },[!!steps.length,!!view.collaboration?.now?.length])
+  useEffect(()=>{
+    if(!selection)return
+    const key=(e:KeyboardEvent)=>{
+      if(e.key!=='Escape'||e.isComposing||document.querySelector('dialog[open],#drawer.show'))return
+      e.preventDefault();close()
+    }
+    const outside=(e:PointerEvent)=>{
+      if(current&&!(e.target as Element).closest('.tf.open'))clear()
+    }
+    window.addEventListener('keydown',key,true)
+    document.addEventListener('pointerdown',outside,true)
+    return ()=>{window.removeEventListener('keydown',key,true);document.removeEventListener('pointerdown',outside,true)}
+  })
+  const toggle=(id:string,who?:string)=>{
+    if(anchor===id&&who===member&&['personal','group','member','members'].includes(route.page)&&!route.section)return close()
+    clear()
+    const g=groups.find(g=>g.id===id)
+    if(who){
+      const enter=anchor===id&&['members','group','member'].includes(route.page)?go:pick
+      enter('member',g?.goal_id,who)
+    }else if(id==='me')pick('personal')
+    else if(id===core)pick('members','')
+    else pick('group',g?.goal_id,id)
+  }
+  const choose=(s:Selection,step?:LiveStep)=>{
+    if(route.page!=='canvas')pick('canvas')
+    const again=!!chosen&&chosen.wire===s.wire&&chosen.step===s.step&&chosen.group===s.group
+    select(again?undefined:s);expand(again?undefined:step)
+  }
+  const cls=(id:string)=>(anchor===id?' sel':'')+(lit?.nodes.has(id)?' rel':'')
+  const nameOf=(id:string)=>plainLine(view.goals.find(g=>g.id===id)?.name||'')
+  const rows=new Map<string,number>()
+  const groupCards=groups.map(g=>{
+    const isCore=g.id===core,service=g.kind==='service',resident=isCore||permanent.includes(g)
+    const [icon,c]=isCore?['hub' as const,color.blue]:look(g,false)
+    const box=boxes.get(g.id)!
+    const people=g.members.map(m=>({m,...memberState(m,g,steps)}))
+    const visible=people.filter(p=>isCore||p.since!=null)
+    const active=people.filter(p=>p.since!=null).length
+    const title=plainLine(g.name)
+    const waiting=people.some(p=>p.label==='待决定')
+    const idle=['待命','暂停'].flatMap(label=>{
+      const count=people.filter(p=>p.label===label).length
+      return count?[count+' 人'+label]:[]
+    }).join(' · ')
+    const quota=g.quota&&('停在'+g.quota.step+' · '+time(g.quota.resume_at)+' 恢复')
+    const preset=service||g.goal_id==='e0-self'
+    const sub=isCore?'唯一与'+profile.name+'直接对话':service?'服务群 · 今日 '+(view.collaboration?.signals?.today??0)+' 条信号':nameOf(g.goal_id)
+    return <div key={g.id} data-k={g.id} data-anchor={g.id} role="button" tabIndex={0} aria-label={title}
+      className={'nd vgc '+(isCore?'core':'grp')+(service?' service':'')+(preset?' preset':'')+cls(g.id)}
+      style={style(box)} onClick={e=>{if(!(e.target as Element).closest('button'))toggle(g.id)}}
+      onDoubleClick={e=>{if(!(e.target as Element).closest('button')){clear();zoom(g.id)}}}
+      onKeyDown={e=>{if(e.target===e.currentTarget&&e.key==='Enter')toggle(g.id)}}>
+
+      <div className="vhd"><Tile icon={icon} solid={isCore} c={preset?'#8a9bb5':c} size="sm"/>
+        <span className="vnm"><b><span title={title}>{title}</span><em>{resident?'常驻':'临时'}</em></b>
+          {g.goal_id?<button title={sub} onClick={()=>go('goal',g.goal_id)}>{sub}</button>:<small title={sub}>{sub}</small>}</span>
+        {quota&&!idle?<span className="vpc ask" title={quota}>{time(g.quota!.resume_at)} 恢复</span>:isCore?<span className="vpc acc">{active} 人在工作</span>:waiting?<span className="vpc ask">待决定</span>:
+          g.total>0&&<span className="vpc">{Math.round(g.done/g.total*100)}%</span>}
+      </div>
+      {!!g.total&&!isCore&&<div className="group-progress"><i style={{width:g.done/g.total*100+'%',background:c}}/></div>}
+      <div className="people">{visible.map(({m,label,since},i)=>{
+        rows.set(m.id,box.y+53+i*27+13.5)
+        return <button key={m.id} data-member={m.id} className={'vcr'+(since==null?' idle':'')+
+          (member===m.id?' sel':'')+(lit?.rows.has(m.id)?' lit':'')} onClick={()=>toggle(g.id,m.id)}>
+          <Tile icon={roleIcon[m.role]} size="xs" c="#8a9bb5"/><b>{memberSuffix(g.id,m.id)}</b>
+          <span>{label}</span>{since!=null&&<span className={'vtm'+(label==='在做'?'':' wait')} data-clock><i/>{clockText(since,now)}</span>}
+        </button>
+      })}{!isCore&&idle&&<div className="standby">{idle}{quota&&<span title={quota}>{quota}</span>}</div>}</div>
+    </div>
+  })
+  return <main id="stage" ref={stage} onClick={e=>{
+    if(!shifted.current&&!(e.target as Element).closest('.nd,button,.ehit,.tf,.canvas-detail'))close()
+  }}>
+    <div id="world" ref={world} className={'columns'+(lit?' focus':'')} style={{width:plan.width,height:plan.height}}>
+      <button data-k="me" data-anchor="me" className={'nd me'+cls('me')} aria-label={profile.name+' · 称呼与个人'}
+        style={style(boxes.get('me')!)} onClick={()=>toggle('me')}><Face profile={profile}/><b title={profile.name}>{profile.name}</b></button>
+      {groupCards}
+      {groups.map(g=>{
+        const a=boxes.get(g.id)!,r=regions.get(g.id)!
+        return <div key={g.id} data-focus={g.id} style={{position:'absolute',left:a.x,top:Math.min(a.y,r.y),
+          width:r.x+r.columns*236-10-a.x,height:Math.max(a.y+a.h,r.y+r.h)-Math.min(a.y,r.y)}}/>
+      })}
+      {boxes.has('source')&&<div className={'nd prompt preset'+cls('source')} data-anchor="source" style={style(boxes.get('source')!)}>
+        <button onClick={()=>go('goal','e0-self')}>改进 e0 · 指定源码目录后开始</button>
+        <button className="btn sm pri" onClick={()=>go('grant','e0-self')}>指定目录</button></div>}
+      {boxes.has('start')&&<div className="nd prompt" style={style(boxes.get('start')!)}>
+        在左下角告诉核心群想做的事<button className="btn sm pri" onClick={()=>open('establish')}><Icon name="plus" size={13}/>新目标</button></div>}
+      {!!released.length&&<div className={'nd recycled'+cls('released')} data-anchor="released" style={style(boxes.get('released')!)}>
+        <div><b>已回收的群</b><em>已回收</em><small>{released.length} 个</small></div>
+        <div className="recycled-list">{released.map(g=><button key={g.id} onClick={()=>go('group',g.goal_id,g.id)}>
+          <Tile icon="box" size="xs" c="#8a9bb5"/><b>{plainLine(g.name)}</b><span>{nameOf(g.goal_id)}</span>
+          {g.released_at&&<small>{new Date(g.released_at).toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'})} 回收</small>}</button>)}</div>
+      </div>}
+      <Flow {...{world,groups,regions,boxes,rows,steps,now,lit,choose}} expanded={current}/>
+      {anchor&&children&&<CanvasDetail key={anchor} rowY={member?rows.get(member):undefined}
+        {...{anchor,member,previous,identity,scroll,world,stage,close}}>{children}</CanvasDetail>}
+    </div>
+  </main>
 }

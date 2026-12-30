@@ -2,9 +2,9 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import type { Catalogue, Provider } from '../api'
 import { accountLabel,accountSummary, ActionButton, Confirm, Feedback, useSubmit, useWorkspace, type Profile } from './common'
 import { Icon } from './icons'
-import { color, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
+import { color, Head, Row, Section, Sheet, SheetBrand, Tile, vars } from './kit'
 import { Details } from './cards'
-import {AppearanceCard} from './appearance'
+import {AppearanceCard,useAppearanceLabel} from './appearance'
 import { LoginItem, MacNotifications, PhoneEntry } from './phone'
 import { ClientTile, clientApp, clientName } from './marks'
 import { Changes } from './activity'
@@ -130,13 +130,8 @@ export function AccountSheet({prev,next}:{prev:()=>void;next:()=>void}) {
 }
 
 const stateNames={active:'正常',stopped:'已停止',stopping:'正在停止',disconnected:'连接中断',upgrading:'正在换版',starting:'启动中'}
-export function Personal({phoneOpen}:{phoneOpen:boolean}) {
-  const {profile,view,desktop,system,open,report,refresh,toast,inbox,go}=useWorkspace()
-  const key=view.approval?.key
-  const enrolled=!!key?.public_key
-  const lost=enrolled&&desktop?.keyAvailable===false
-  const running=desktop?.status==='active'
-  useEffect(()=>{system()},[system,key?.generation])
+export function Personal(){
+  const {profile,open,inbox,go}=useWorkspace()
   return <>
     <div className="ch profile-line"><Face profile={profile} size="lg"/>
       <h2 title={profile.name}>{profile.name}</h2>
@@ -145,19 +140,49 @@ export function Personal({phoneOpen}:{phoneOpen:boolean}) {
     <Row label={'待决定 '+inbox.total} icon="inbox" badge={<Icon name="right" size={14}/>}
       onClick={()=>go('now',undefined,'pending')}/>
     <Changes type="human"/>
-    <Section title="设置" id="s-settings">
-      <PhoneEntry opened={phoneOpen}/>
-      <LoginItem/>
-      <MacNotifications/>
-    </Section>
-    <AppearanceCard/>
+  </>
+}
+
+export const settingTitles:Record<string,string>={
+  appearance:'外观',phone:'手机访问','s-accounts':'模型账号','s-key':'签名密钥','s-host':'宿主与版本',login:'登录时启动',
+}
+export function Settings(){
+  const {route,accounts,view,desktop,system,open,report,refresh,toast,go}=useWorkspace()
+  const appearance=useAppearanceLabel()
+  const key=view.approval?.key
+  const enrolled=!!key?.public_key
+  const lost=enrolled&&desktop?.keyAvailable===false
+  const running=desktop?.status==='active'
+  const state=desktop?stateNames[desktop.status]:'核对中'
+  const login=desktop?.loginItem
+  const status=lost?'密钥不可用':enrolled?'已登记':'未登记'
+  useEffect(()=>{system()},[system,key?.generation])
+  const entry=(id:string,icon:Parameters<typeof Row>[0]['icon'],sub:string)=>
+    <Row label={settingTitles[id]} icon={icon} c="#5f6f88" sub={sub}
+      badge={<Icon name="right" size={15}/>} onClick={()=>go('settings','',id)}/>
+  if(!route.item)return <div id="s-settings">
+    <Head icon="sliders" c="#5f6f88" title="设置" sub="这台 Mac 上的 e0"/>
+    <div className="sec">
+      {entry('appearance','image',appearance)}
+      <PhoneEntry/>
+      {entry('s-accounts','cpu',providers.map(p=>clientName(p)+' '+accountLabel(accounts[p]?.account)).join(' · '))}
+      {entry('s-key','key',status)}
+      {entry('s-host','power',[state,(desktop?.build||view.version?.current)?.slice(0,10)].filter(Boolean).join(' · '))}
+      {entry('login','refresh',login?({enabled:'已开启',disabled:'已关闭',development:'安装版可设置',failed:'登记未完成','requires-approval':'等待允许'})[login]:'核对中')}
+    </div>
+  </div>
+  if(route.item==='appearance')return <AppearanceCard/>
+  if(route.item==='login')return <Section title="登录时启动"><LoginItem/></Section>
+  if(route.item==='s-accounts')return (
     <Section id="s-accounts" title="模型账号" right={<Recheck/>}>
       <Accounts mode="details"/>
     </Section>
+  )
+  if(route.item==='s-key')return (
     <Section title="签名密钥" id="s-key">
       <Row label="本机确认密钥" sub={desktop?.verification==='密码'?'用 Mac 登录密码确认':'用 Touch ID 确认 · 没有指纹时用登录密码'}
         icon={desktop?.verification==='密码'?'lock':'finger'} c={color.violet}
-        badge={<span className={'chip '+(lost?'err':enrolled?'ok':'wait')}>{lost?'密钥不可用':enrolled?'已登记':'未登记'}</span>}/>
+        badge={<span className={'chip '+(lost?'err':enrolled?'ok':'wait')}>{status}</span>}/>
       {enrolled && <div className="kv"><span>密钥</span><span>第 {key.generation} 把 · <span className="mono" title={key.public_key}>{key.public_key.slice(0,8)}…{key.public_key.slice(-6)}</span></span>
         <span>恢复码</span><span>本机只留校验值，无法从中还原</span></div>}
       {lost&&<p className="hint">这台 Mac 上的确认密钥已不可用，可以用恢复码登记一把新的。恢复码也找不到时，需要确认的改动会一直等待，其他工作照常进行；核心群配置仍可用本机编辑器修改。</p>}
@@ -174,9 +199,11 @@ export function Personal({phoneOpen}:{phoneOpen:boolean}) {
         <button className={lost?'btn pri':'ghost'} onClick={()=>open('recover')}>用恢复码登记</button>
       </Fragment>:<button className="btn pri" onClick={()=>open('enroll')}>登记签名密钥</button>}</div>
     </Section>
+  )
+  return <>
     <Section title="宿主与版本" id="s-host">
       <Row label="宿主" icon="power" c={color.teal} badge={<span className={'chip '+(running?'ok':'wait')}>
-        {desktop?stateNames[desktop.status]:'核对中'}</span>}/>
+        {state}</span>}/>
       <div className="kv"><span>数据目录</span><span className="mono">{desktop?.directory||'未知'}</span>
         <span>本机接口</span><span>仅当前 Mac 用户</span></div>
       <Details values={{构建:desktop?.build??view.version?.current??'未知'}}/>
@@ -186,6 +213,7 @@ export function Personal({phoneOpen}:{phoneOpen:boolean}) {
         (desktop?.status==='stopped'||desktop?.status==='disconnected')&&
         <ActionButton className="btn pri" action={async()=>{await window.e0.background('start');system()}}>启动宿主</ActionButton>}
         <button className="ghost" onClick={()=>go('build')}>版本与换版</button></div>
+      <MacNotifications/>
     </Section>
   </>
 }

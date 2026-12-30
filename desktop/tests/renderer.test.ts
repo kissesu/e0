@@ -77,7 +77,7 @@ async function start(t: TestContext, state = initial(), hours:unknown[]=[], minu
         const artifacts = state.artifacts.map(a => a.id === args.artifact_id ? a : { ...a, trace: undefined })
         const collaboration=state.collaboration??{groups:[],roster:[],sessions:[],health:[],runs:[],assignments:[],changes:[]}
         const cards=[{id:'core',kind:'core',goal_id:'',name:'核心群',members:state.members.map(m=>({...m,group_id:'core'}))},
-          ...collaboration.groups.map(g=>({...g,members:collaboration.roster.filter(m=>m.group_id===g.id)}))]
+          ...collaboration.groups.filter(g=>g.status!=='released').map(g=>({...g,members:collaboration.roster.filter(m=>m.group_id===g.id)}))]
           .map(g=>({tools:0,tokens:0,usd:0,total:0,...g}))
         return { ...state,collaboration:{...collaboration,cards}, goal_id, messages, artifacts, has_more: filtered.length > messages.length }
       }
@@ -161,7 +161,8 @@ async function start(t: TestContext, state = initial(), hours:unknown[]=[], minu
     window.e0 = {
       conversation:async()=>{}, loginItem:async()=>'development',
       system: async()=>({status:'active',build:'test-local',key:{registered:false,available:false}}),
-      attempts: async()=>[],
+      attempts: async()=>[],activity:async()=>({entries:[]}),
+      phone:async()=>({host:'',devices:[],enabled:false}),
       meter: async()=>({as_of:Date.now(),minutes:${JSON.stringify(minutes)},hours:${JSON.stringify(hours)},limits:[],lifetime:null}),
       read: async q => Object.freeze(await window.host('read', q)),
       subscribe: fn => {
@@ -236,7 +237,10 @@ test('空工作区与窄窗口使用真实画板尺寸，卡片、输入和跳�
   await page.locator('#fold').click()
   await button(page,'全部目标').click()
   await page.getByPlaceholder('查找目标').waitFor()
-  assert.equal(await button(page,'新目标').count(),1)
+  assert.equal(await button(page,'新目标').count(),2)
+  await page.locator('#world .prompt').filter({hasText:'在左下角告诉核心群想做的事'}).getByRole('button',{name:'新目标'}).click()
+  await page.locator('#sheet').waitFor()
+  await page.keyboard.press('Escape')
   assert.equal(await page.locator('.new-goal').count(),0)
   await button(page.locator('#brand'),'新目标').click()
   await page.locator('#sheet').waitFor()
@@ -492,14 +496,22 @@ function goalData() {
   return view
 }
 
+function addGroup(data:View,name='本机验证群'){
+  data.collaboration={groups:[{id:'validation',kind:'work',goal_id:data.goals[0].id,name,
+    created_at:at,total:1,done:0,active:0,waiting:0,mission:'核对',exit_when:'已交付',creator:'co-1',
+    temporary:1,status:'active'}],roster:[],runs:[],assignments:[],sessions:[],health:[],changes:[],
+    signals:{received:0,clusters:0,opened:0,today:0}}
+}
+
 test('点画布或关闭目标卡不改变发送对象，输入条和顶部用同一套对话草稿',async t=>{
   const data=goalData()
+  addGroup(data)
   for(let i=1;i<=3;i++)data.goals.push({...data.goals[0],id:'g-'+i,name:'另一目标 '+i})
   const {page,calls,log}=await start(t,data)
   await page.setViewportSize({width:2560,height:1050})
   const text=page.locator('#say'),destination=page.locator('#destination')
   await text.fill('总对话草稿')
-  await page.locator('.fl[data-k="goal-a"]').click()
+  await page.locator('.nd.grp .vnm button').click()
   await page.locator('#card .goal-title').waitFor()
   const read=log.filter(row=>row.method==='read').at(-1)?.args as {goal_id:string;detail_goal_id:string}
   assert.equal(read.goal_id,'')
@@ -561,13 +573,47 @@ test('待决定把提问和确认分组，签名提议与对应的对话决定�
   await list.getByText('没有待决定的事').waitFor()
 })
 
+test('设置从顶栏、⌘, 和 ⌘K 直达，六个二级页都能返回且不与画布详情共存',async t=>{
+  const {page}=await start(t)
+  const titles=['外观','手机访问','模型账号','签名密钥','宿主与版本','登录时启动']
+  await page.locator('.nd.me').click()
+  await page.locator('#world #card').waitFor()
+  await page.keyboard.press('Meta+,')
+  const rows=page.locator('#s-settings .row')
+  await rows.first().waitFor()
+  assert.equal(await page.locator('#world #card').count(),0)
+  assert.equal(await rows.count(),titles.length)
+  const targets=['#appearance','.phone-access','#s-accounts','#s-key','#s-host','#card .row']
+  for(const [i,title] of titles.entries()){
+    const row=rows.nth(i)
+    await row.getByText(title,{exact:true}).waitFor()
+    assert.ok((await row.locator('small').innerText()).length>0)
+    for(const search of [false,true]){
+      if(search){
+        await page.keyboard.press('Meta+k')
+        await page.locator('#pq').fill(title)
+        await page.locator('#pl [data-section="前往"]').getByTitle(title,{exact:true}).click()
+      }else await row.click()
+      await page.locator(targets[i]).first().waitFor()
+      await button(page,'返回设置').click()
+      await rows.first().waitFor()
+    }
+  }
+  await page.locator('.nd.core .vhd').click()
+  await page.locator('#world #card').waitFor()
+  assert.equal(await rows.count(),0)
+  await button(page,'设置').click()
+  await rows.first().waitFor()
+  assert.equal(await page.locator('#world #card').count(),0)
+})
+
 test('搜索覆盖工作区和团队入口，空结果不会直接发消息',async t=>{
   const {page,calls}=await start(t,goalData())
   await page.locator('#cmd').click()
   const field=page.locator('#pq'),links=page.locator('#pl [data-section="前往"]')
   for(const [term,title] of Object.entries({手机:'手机访问',iPhone:'手机访问',扫码:'手机访问',待确认:'待决定',待决定:'待决定',
     设置:'设置',主题:'外观',深色:'外观',背景:'外观',全部成果:'交付成果',签名密钥:'签名密钥',宿主:'宿主与版本',
-    登录时启动:'登录时启动宿主',全部群:'群与连线',目标历史:'目标历史',按原任务汇总:'资源',研究区:'研究',
+    登录时启动:'登录时启动',全部群:'群与连线',目标历史:'目标历史',按原任务汇总:'资源',研究区:'研究',
     版本与换版:'版本与换版',版本记录与成果:'版本记录与成果',实时:'实时'})){
     await field.fill(term)
     await links.getByTitle(title,{exact:true}).waitFor()
@@ -622,11 +668,13 @@ test('右卡高度不随内容变化，对话展开、调节高度和收起时�
   }
   await button(page,'实时').click()
   await check()
-  await page.locator('.nd.me').click()
+  await button(page,'设置').click()
   const content=page.locator('#card .in')
-  await content.locator('#s-accounts').waitFor()
+  await content.locator('#s-settings').waitFor()
   await check()
-  assert.ok(await content.evaluate(el=>{el.scrollTop=el.scrollHeight;return el.scrollTop>0}))
+  await content.getByText('外观',{exact:true}).click()
+  await content.locator('#appearance').waitFor()
+  await check()
   await conversation(page)
   await check()
   await page.locator('.talk-resize').press('End')
@@ -636,22 +684,19 @@ test('右卡高度不随内容变化，对话展开、调节高度和收起时�
   await check()
 })
 
-test('改进 e0 标题在深色背景和个人卡聚焦时保留实底与清晰文字',async t=>{
+test('改进 e0 只展示未指定源码目录的提示，个人卡聚焦时调淡，直接进入目录设置',async t=>{
   const state=goalData()
   state.goals[0].id='e0-self'
   const {page}=await start(t,state)
   await page.locator('#backdrop').evaluate(el=>{el.style.background='#162b21'})
-  const label=page.locator('.fl.preset')
-  const check=async()=>{
-    await checkTone(label,['#f3f5f9','#15243e'])
-    assert.equal(await label.evaluate(el=>getComputedStyle(el).opacity),'1')
-    const colors=await label.locator('small,.frame-sub').evaluateAll(els=>els.map(el=>getComputedStyle(el).color))
-    assert.deepEqual(colors,['rgb(58, 75, 102)','rgb(58, 75, 102)'])
-  }
-  await check()
+  const hint=page.locator('.prompt.preset')
+  assert.equal(await page.locator('.fr').count(),0)
+  assert.match(await hint.innerText(),/改进 e0 · 指定源码目录后开始/)
+  await checkTone(button(hint,'指定目录'),'primary')
   await page.locator('.nd.me').click()
-  await page.locator('#world.focus .fl:not(.rel)').waitFor()
-  await check()
+  await page.locator('#world.focus .prompt.preset:not(.rel)').waitFor()
+  await button(hint,'指定目录').click()
+  await page.locator('#world #card #s-src').waitFor()
 })
 
 test('打开、加宽和关闭实时与个人卡时画布保持原位和倍率',async t=>{
@@ -743,14 +788,15 @@ test('跨目标定位失败后保留原对话，重试时恢复目标内容',asy
 test('待拟名目标的画布、对话和卡片标题保留可读原意，编辑仍读原文',async t=>{
   const data=goalData()
   const g=data.goals[0]
+  addGroup(data)
   g.name='**催款清单**'
   g.goal='## 明日提交\n找出缺项'
   const {page}=await start(t,data)
   const scene=page.locator('#world')
   assert.match(await scene.innerText(),/催款清单/)
-  assert.match(await scene.innerText(),/明日提交/)
+  assert.equal(await scene.locator('.fr').count(),0)
   assert.doesNotMatch(await scene.innerText(),/\*\*|## /)
-  await scene.locator('.frame-name').click()
+  await scene.locator('.nd.grp .vnm button').click()
   await page.locator('#card .goal-title').waitFor()
   assert.doesNotMatch(await page.locator('#card').innerText(),/\*\*|## /)
   assert.equal(await page.locator('#threads [data-goal="goal-a"]').textContent(),'催款清单')
@@ -1600,12 +1646,12 @@ test('观测和研究在抽屉内定位，不显示跨窗标志，键盘可选�
   await query.fill('研究')
   await page.locator('#pl .pi.on').getByText('研究',{exact:true}).waitFor()
   assert.equal(await page.locator('#pl .pi.on .external').count(),0)
-  await query.fill('定期体检')
-  await page.locator('#pl .pi.on').getByText('定期体检').waitFor()
+  await query.fill('定期检查')
+  await page.locator('#pl .pi.on').getByText('定期检查').waitFor()
   assert.equal(await page.locator('#pl .pi.on .external').count(),0)
   await query.press('Enter')
   await page.locator('#pq').waitFor({state:'hidden'})
-  await page.locator('#card').getByText('定期体检',{exact:true}).first().waitFor()
+  await page.locator('#card').getByText('定期检查',{exact:true}).first().waitFor()
 })
 
 test('变更目标修订时保留正在确认的原版本，窄窗重排后仍能核对和取消', async t=>{
@@ -1673,7 +1719,7 @@ async function checkHeader(page:Page){
   await checkTone(button(bar,'全部目标'),'normal',30)
   await checkTone(button(bar,'新目标'),'primary',30)
   const pills=await bar.locator('button.pill').all()
-  assert.equal(pills.length,4)
+  assert.equal(pills.length,5)
   for(const pill of pills){
     await checkTone(pill,await pill.getAttribute('id')==='cmd'?'command':'glass',38)
     assert.match(await pill.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(18px\)/)
@@ -1726,14 +1772,15 @@ test('按钮按用途着色，个人外观、选中项、目标跳转与顶栏�
   await page.emulateMedia({reducedMotion:'reduce'})
   await checkButtons(page,'工作区')
   await checkHeader(page)
-  await page.locator('.nd.me').click()
+  await visit(page,'宿主与版本')
+  await checkTone(button(page,'停止宿主'),'danger')
+  await visit(page,'外观')
   const prefs=page.locator('#appearance')
   const pick=button(prefs,'选择图片…'),remove=button(prefs,'不使用图片')
   await checkTone(pick,'primary',32)
   await checkTone(remove,'normal',32)
   await checkTone(button(prefs,'恢复默认'),'normal',22)
-  await checkTone(button(page,'停止宿主'),'danger')
-  await checkButtons(page,'个人与外观')
+  await checkButtons(page,'设置与外观')
   await pick.hover()
   await checkTone(pick,'primaryHover')
   await remove.hover()
@@ -1758,6 +1805,9 @@ test('按钮按用途着色，个人外观、选中项、目标跳转与顶栏�
 test('个人卡片不向使用者提供设计规范页',async t=>{
   const {page}=await start(t)
   await page.locator('.nd.me').click()
+  await page.locator('#world #card .profile-line').waitFor()
+  assert.doesNotMatch(await page.locator('#card').innerText(),/外观|手机访问|模型账号|签名密钥|宿主与版本|登录时启动|设计规范/)
+  await visit(page,'宿主与版本')
   await page.locator('#card').getByText('版本与换版',{exact:true}).waitFor()
   assert.equal(await page.getByText('设计规范',{exact:true}).count(),0)
 })
@@ -1904,6 +1954,7 @@ for(const mode of ['待决定','跨目标引用'])test('抽屉讨论通过'+mode
     await page.locator('#msg-first .qt.msg-ref').click()
     await page.locator('#s-task').waitFor()
     assert.equal(await page.locator('#destination span').innerText(),'总对话')
+    await conversation(page)
     await page.locator('#threads [data-goal="goal-a"]').click()
   }
   await page.locator('#msg-ask').waitFor({state:'attached'})
@@ -2096,7 +2147,7 @@ test('用量按客户端显示花费，账号与用量共享匹配身份的周�
   assert.match(await claude.innerText(),/5 小时\s*14%[\s\S]+本周\s*46%/)
   assert.equal(await pop.locator('.qm').count(),4)
   await page.keyboard.press('Escape')
-  await page.locator('.nd.me').click()
+  await visit(page,'模型账号')
   const rows=page.locator('#s-accounts .row')
   await rows.first().waitFor()
   assert.match(await rows.nth(0).innerText(),/5 小时已用 13% · 本周已用 45%/)
@@ -2111,6 +2162,7 @@ test('从配置进入用量时展开第十行之后的实际模型',async t=>{
     usd:.1,subscription_usd:.1,extra_usd:0,unassigned_usd:0,tokens:120,rates:[5,.5,25],member_id:'co-1',group_id:'core'}))
   const {page}=await start(t,data,hours)
   await page.locator('.nd.core .vhd').click()
+  await page.locator('#card .card-settings>summary').click()
   await page.locator('#card #s-model').click()
   await page.locator('#s-model button.lk.mono').click()
   await page.locator('#usage .ut.r[aria-expanded=true]').filter({hasText:'模型00'}).waitFor()
@@ -2147,11 +2199,12 @@ test('等待恢复登录时状态提示避开加高后的对话和侧卡',async 
 test('顶栏按实时用量和长目标名分配空间，搜索两侧的操作不遮挡',async t=>{
   const data=goalData()
   data.goals[0].name='修复排期与多端交付核对 · 本周桌面工作区实际体验回访'.repeat(4)
+  addGroup(data,data.goals[0].name)
   const {page}=await start(t,data,[{at,usd:240.98}],[230000,894000])
   await page.locator('#mday').filter({hasText:'240.98'}).waitFor()
   assert.match(await page.locator('#mrt').innerText(),/894K/)
   await check()
-  await page.locator('.fr .fl').first().dblclick()
+  await page.locator('.nd.grp .vhd b').dblclick()
   await page.locator('#crumb .bk').waitFor()
   await check()
   async function check(){

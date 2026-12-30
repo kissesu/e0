@@ -28,7 +28,7 @@ function targetGoal({route,view}:State){
   if(route.page==='members'||route.page==='member')return ''
   return ['goal','goalGroups','group','task','grant','exchange','artifacts'].includes(route.page)?route.goal_id:view.goal_id
 }
-const personal=(id:string)=>(w:State)=>w.go('personal','',id)
+const setting=(id?:string)=>(w:State)=>w.go('settings','',id)
 type Shortcut=[title:string,icon:IconName,enter:(w:State)=>void,hint?:string,keywords?:string]
 // 团队只能请求打开这里列出的页面，不能从只读视图传入操作或业务参数。
 export const workspaceLinks=(name:string,thread?:string,grantName?:string):Shortcut[]=>[
@@ -40,25 +40,25 @@ export const workspaceLinks=(name:string,thread?:string,grantName?:string):Short
   ['搜索对话','search',w=>w.open('conversation'),thread],
   ['个人','user',w=>w.go('personal'),name,'个人卡 我的操作与确认'],
   ['称呼与头像','user',w=>w.open('profile'),name,'修改称呼与头像 修改头像'],
-  ['设置','sliders',personal('s-settings'),name],
-  ['手机访问','scan',w=>w.open('phone'),'设置','iPhone 扫码 连接手机 管理设备'],
-  ['登录时启动宿主','power',personal('s-settings'),'设置','开机启动 自动启动'],
-  ['Mac 通知','bell',personal('s-settings'),'设置','通知权限'],
-  ['外观','image',personal('appearance'),'设置','主题 背景 深色 浅色 跟随系统 弹层配色'],
-  ['模型账号','cpu',personal('s-accounts'),name,'查看账号 重新登录 重新核对 Codex Claude'],
-  ['签名密钥','finger',personal('s-key'),name,'本机确认密钥 登记签名密钥 更换密钥 用恢复码登记 Touch ID'],
-  ['宿主与版本','power',personal('s-host'),name,'本机 启动宿主 停止宿主 数据目录'],
+  ['设置','sliders',setting(),'这台 Mac 上的 e0'],
+  ['手机访问','scan',setting('phone'),'设置','iPhone 扫码 连接手机 管理设备'],
+  ['登录时启动','power',setting('login'),'设置','登录时启动宿主 开机启动 自动启动'],
+  ['Mac 通知','bell',setting('s-host'),'设置','通知权限'],
+  ['外观','image',setting('appearance'),'设置','主题 背景 深色 浅色 跟随系统 弹层配色'],
+  ['模型账号','cpu',setting('s-accounts'),'设置','查看账号 重新登录 重新核对 Codex Claude'],
+  ['签名密钥','finger',setting('s-key'),'设置','本机确认密钥 登记签名密钥 更换密钥 用恢复码登记 Touch ID'],
+  ['宿主与版本','power',setting('s-host'),'设置','本机 启动宿主 停止宿主 数据目录'],
   ['核心群成员','users',w=>w.go('members','',undefined,'roster'),'核心群'],
-  ['分管与进度','route',w=>w.go('members','',undefined,'assign'),'核心群'],
-  ['配置','sliders',w=>w.go('members','',undefined,'model'),'核心群','模型设置 客户端与模型'],
+  ['负责的目标','route',w=>w.go('members','',undefined,'assign'),'核心群'],
+  ['客户端与模型','sliders',w=>w.go('members','',undefined,'model'),'核心群','模型设置 客户端与模型'],
   ['规范','doc',w=>w.go('members','',undefined,'config'),'核心群'],
-  ['核心群交接','merge',w=>w.go('members','',undefined,'handoffs')],
+  ['交接记录','merge',w=>w.go('members','',undefined,'handoffs')],
   ['变更记录','log',w=>w.go('members','',undefined,'changes'),'核心群与各目标'],
   ['规范与配置','doc',w=>w.open('config'),'GROUP.md · AGENT.md'],
   ['客户端、模型与思考深度','sliders',w=>w.open('model'),'核心群'],
   ['目标与授权','lock',w=>w.go('grant',targetGoal(w)),grantName,'调整授权 额外可写目录 运行环境 授权来源与历史'],
   ['跟进与记忆','clock',w=>w.go('follows'),'提醒、持续关注、偏好','全部跟进与记忆 新提案'],
-  ['定期体检','scan',w=>w.go('health')],
+  ['定期检查','scan',w=>w.go('health')],
   ['用量与花费','gauge',w=>w.open('usage'),undefined,'用量表 资源用量 今日花费 按模型'],
   ['决策记录','flag',w=>w.go('decisions')],
   ['交付成果','box',w=>w.go('artifacts',''),undefined,'全部成果'],

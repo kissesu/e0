@@ -11,9 +11,9 @@ import { Icon } from './icons'
 import { Brand, Card, Command, useKeys } from './kit'
 import { LoginItem, MacNotifications, PhoneSettings } from './phone'
 import { Keys, Review } from './approvals'
-import { AccountSheet, loadProfile, Personal, ProfileSheet, providers } from './profile'
+import { AccountSheet, loadProfile, Personal, ProfileSheet, providers, Settings, settingTitles } from './profile'
 import { Changes, Now } from './activity'
-import { WorkspaceScene } from './canvas'
+import { WorkspaceScene, detailAnchor } from './canvas'
 import { MeterButton, Usage, useMeter } from './meter'
 import { Chat } from './chat'
 import { Exchange, GoalGroups, GroupCard, TaskCard } from './work'
@@ -39,20 +39,20 @@ import './model.css'
 import '../live/live.css'
 import '../buttons.css'
 
-type Layer={type:Overlay;item?:string;resume?:'phone'}
+type Layer={type:Overlay;item?:string}
 type Place=Route&{scroll?:number}
 type Destination=Place&{thread:Navigate}
 const detailPages=new Set<Page>(['goal','task','group','grant'])
 const goalCards=new Set<Page>(['goal','goalGroups','exchange','grant','task','artifacts','group'])
 function titleOf(view:View,r:Route,who:string) {
   if(r.page==='members'&&r.section==='roster')return '核心群成员'
-  if(r.page==='members'&&r.section==='handoffs')return '核心群交接'
+  if(r.page==='members'&&r.section==='handoffs')return '交接记录'
   if(r.section==='changes')return '变更记录'
   if(r.section)return sectionTitles[r.section]
   const labels:Record<Page,string>={
-    goalGroups:'目标下的群',exchange:'群间交流',canvas:'画布',now:'实时',personal:who,members:'核心群',member:memberName(view.members,r.item)||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
-    grant:'目标与授权',task:'任务',health:'定期体检',group:view.collaboration?.groups.find(g=>g.id===r.item)?.name||'群',
-    issue:'问题',build:'版本与换版',run:'自我改进',signals:'问题信号',changes:'变更',decisions:'决策记录',artifacts:'交付成果',follows:'跟进与记忆',chat:'对话',
+    goalGroups:'目标下的群',exchange:'群间交流',canvas:'画布',now:'实时',settings:settingTitles[r.item??'']||'设置',personal:who,members:'核心群',member:memberName(view.members,r.item)||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
+    grant:'目标与授权',task:'任务',health:'定期检查',group:view.collaboration?.groups.find(g=>g.id===r.item)?.name||'群',
+    issue:'问题',build:'版本与换版',run:'自我改进',signals:'问题信号',changes:'变更记录',decisions:'决策记录',artifacts:'交付成果',follows:'跟进与记忆',chat:'对话',
   }
   return plainLine(labels[r.page])||'上一级'
 }
@@ -77,7 +77,7 @@ export function Background({state,start,details,data}:{state?:DesktopStatus;star
 // 未取得工作区数据时保留同一排控件，只在搜索位显示状态和重试。
 function WorkspaceHeader(props:{workspace:State;data?:Meter}|{workspace?:undefined;status:string;problem:string;retry:()=>void}){
   const w=props.workspace
-  const title=w?.zoomed&&plainLine(w.view.goals.find(g=>g.id===w.zoomed)?.name||'')
+  const title=w?.zoomed&&plainLine(w.view.collaboration?.cards?.find(g=>g.id===w.zoomed)?.name||w.view.goals.find(g=>g.id===w.zoomed)?.name||'')
   const tools=<>
     {w?<Command open={()=>w.open('search')}/>:<div className="connection" role="status" title={props.problem}>
       <Command label={props.problem?'无法连接宿主':props.status}/>
@@ -87,6 +87,8 @@ function WorkspaceHeader(props:{workspace:State;data?:Meter}|{workspace?:undefin
       <div className="view-tools" role="group" aria-label="工作区视图">
         <button className="pill now-entry" disabled={!w} aria-label="实时" aria-current={w?.route.page==='now'} onClick={()=>w?.pick('now')}><Icon name="pulse"/>实时{w?.inbox.total?<span className="cnt">{w.inbox.total}</span>:null}</button>
         <button className="pill" disabled={!w} aria-label="打开团队" onClick={()=>w&&window.e0.openMonitor({}).catch(w.report)}><Icon name="net"/>团队</button>
+        <button className="pill" disabled={!w} aria-label="设置" aria-keyshortcuts="Meta+," aria-current={w?.route.page==='settings'}
+          onClick={()=>w?.pick(w.route.page==='settings'&&!w.route.item?'canvas':'settings')}><Icon name="sliders"/>设置</button>
       </div>
       <MeterButton data={w?props.data:undefined} open={w&&(()=>w.open('usage'))}/>
     </div>
@@ -112,7 +114,7 @@ function WorkspaceBar({usage,meter}:{usage?:string;meter:ReturnType<typeof useMe
       <Icon name="warn"/><b>{wait.provider==='codex'?'Codex':'Claude'} 登录待恢复</b>
       <span>{wait.total} 项工作在等，其他工作照常</span>
       <button className="op pri" disabled={!!signingIn} onClick={()=>login(wait.provider)}>{signingIn?'请在浏览器登录':'重新登录'}</button>
-      <button className="lk" onClick={()=>pick('personal')}>查看账号</button></div>}
+      <button className="lk" onClick={()=>go('settings','','s-accounts')}>查看账号</button></div>}
   </>
 }
 function combine(previous: Message[], latest: Message[]) {
@@ -152,12 +154,8 @@ function App() {
     clearTimeout(toastTimer.current);setBanner(message)
     toastTimer.current=window.setTimeout(()=>setBanner(''),2800)
   },[])
-  const open:State['open']=useCallback((type,item)=>popup(parent=>{
-    if(!type)return
-    const resume=parent?.type==='phone'?parent.type:parent?.resume
-    return {type,item,resume:['review','enroll','recover'].includes(type)?resume:undefined}
-  }),[])
-  const close=()=>{if(first)setup(false);open(layer?.resume)}
+  const open:State['open']=useCallback((type,item)=>popup(type?{type,item}:undefined),[])
+  const close=()=>{if(first)setup(false);open()}
   const generation=useRef(0)
   const system=useCallback(()=>{
     const thisCall=++generation.current
@@ -231,11 +229,13 @@ function App() {
     const section=groups[to.page]
     if(section)remember(last.current?.dataset,section,to.page==='members'?'core':to.page==='goal'?to.goal_id:to.item)
     const {page,goal_id,item}=current
-    if(mode==='root')stack([])
+    if(mode==='root'||mode==='push'&&page==='canvas'){
+      const group=to.page==='member'&&last.current?.collaboration?.cards?.find(g=>g.members.some(m=>m.id===to.item))
+      stack(group?[group.id==='core'?{page:'members',goal_id:''}:{page:'group',goal_id:group.goal_id,item:group.id}]:[])
+    }
     if(mode!=='thread'&&to.page===page&&to.item===item&&to.section===current.section&&to.goal_id===goal_id){
       const box=document.querySelector('#card .in')
       if(box)box.scrollTop=to.scroll??0
-      if(page==='personal'&&item)document.getElementById(item)?.scrollIntoView({block:'start'})
     }
     // 窄窗展开的对话会遮挡卡片。导航到卡片时收起，草稿、附件和引用继续保留。
     if(mode!=='thread'){
@@ -243,9 +243,13 @@ function App() {
       const card=document.querySelector('#card')?.getBoundingClientRect()
       if(chatBox&&chatBox.right>(card?.left??innerWidth*2/3-20))talk(false)
     }
-    if(mode==='push'&&page!=='canvas'&&!(page==='now'&&to.page==='now')&&(page!==to.page||item!==to.item||goal_id!==to.goal_id||current.section!==to.section)){
+    const switching=page===to.page&&(page==='now'||page==='member'&&!current.section&&!to.section)
+    if(mode==='push'&&page!=='canvas'&&!switching&&(page!==to.page||item!==to.item||goal_id!==to.goal_id||current.section!==to.section)){
       const scroll=document.querySelector('#card .in')?.scrollTop
       stack(places=>[...places.slice(-63),{page,goal_id,item,section:current.section,lists:current.lists,scroll}])
+    }
+    if(to.page==='settings'&&to.item&&mode==='push'&&(page!=='settings'||item)){
+      stack(places=>[...places,{page:'settings',goal_id:''}])
     }
     const next={...to,thread:thread??current.thread,lists:to.lists??new Map()}
     if(mode!=='thread'||goalCards.has(current.page))setReverse(mode==='pop')
@@ -281,7 +285,7 @@ function App() {
   const pick:State['pick']=(page,goal_id=active.current.goal_id,item)=>navigate({page,goal_id,item},'root')
   const zoom=(id?:string)=>{
     setZoom(id)
-    if(id)pick('canvas',id)
+    if(id)pick('canvas')
   }
   const back=()=>{
     if(history.length){
@@ -297,7 +301,10 @@ function App() {
     else if(drawer.shown)drawer.hide()
     else if(talking)talk(false)
     else back()
-  },()=>{if(!drawer.shown)open('search')})
+  },()=>{if(!drawer.shown)open('search')},undefined,()=>{
+    if(drawer.shown)drawer.hide()
+    pick('settings')
+  })
 
   const deferred=useRef<Navigate|undefined>(undefined)
   // 一次只读取当前对话的分页。旧窗口迟到的快照不能覆盖新目标或较新的提交。
@@ -443,17 +450,13 @@ function App() {
   }
   const previous=history.at(-1)
   const {type,item}=layer??{}
-  return <Store.Provider value={context}>
-    <div className="app" onClickCapture={e=>{
-      if(drawer.shown&&!drawer.discuss&&(e.target as Element).closest('.workspace-bar button'))drawer.hide()
-    }}>
-      <WorkspaceBar meter={meter} usage={type==="usage"?item??"":undefined}/>
-      <WorkspaceScene zoomed={zoomed}/>
-      {view.model_warning&&<div role="status" className="model-warning">{view.model_warning}</div>}
-      {route.page!=='canvas'&&<Card identity={[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')} previous={previous&&titleOf(view,previous,profile.name)}
-        reverse={reverse} scroll={route.scroll} anchor={route.page==='personal'?route.item:undefined} back={back} close={()=>pick('canvas')}>
+  const onCanvas=detailAnchor(route,view)
+  const cardId=[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')
+  const navigation={identity:cardId,previous:previous&&titleOf(view,previous,profile.name),scroll:route.scroll}
+  const content=<>
         {route.page==='now'&&<Now/>}
-        {route.page==='personal'&&<Personal phoneOpen={type==='phone'}/>}
+        {route.page==='settings'&&<Settings/>}
+        {route.page==='personal'&&<Personal/>}
         {route.page==='members'&&<Members/>}
         {route.page==='member'&&<MemberCard/>}
         {route.page==='health'&&<Health/>}
@@ -472,7 +475,17 @@ function App() {
         {route.page==='decisions'&&<Decisions/>}
         {route.page==='follows'&&<Follows/>}
         {route.page==='changes'&&<Changes type="all"/>}
-      </Card>}
+  </>
+  return <Store.Provider value={context}>
+    <div className="app" onClickCapture={e=>{
+      if(drawer.shown&&!drawer.discuss&&(e.target as Element).closest('.workspace-bar button'))drawer.hide()
+    }}>
+      <WorkspaceBar meter={meter} usage={type==="usage"?item??"":undefined}/>
+      <WorkspaceScene zoomed={zoomed} {...navigation}>{onCanvas&&content}</WorkspaceScene>
+      {route.page==='settings'&&route.item==='phone'?!type&&<PhoneSettings/>:!onCanvas&&route.page!=='canvas'&&
+        <Card {...navigation} reverse={reverse} back={back} close={()=>pick('canvas')}>{content}</Card>}
+      {view.model_warning&&<div role="status" className="model-warning">{view.model_warning}</div>}
+
       <Chat switching={!!pending&&pending.thread.goal_id!==view.goal_id}/>
       <Drawer title={drawer.title} shown={drawer.shown} hide={drawer.hide} preview={drawer.preview} report={report}/>
       {type==='establish'&&<Establish close={close}/> }
@@ -481,7 +494,6 @@ function App() {
       {type==='profile'&&<ProfileSheet first={first} close={close} save={p=>{
         saveProfile(p);if(first)open('accounts');else close()
       }}/>}
-      {type==='phone'&&<PhoneSettings close={close}/>}
       {type==='accounts'&&<AccountSheet prev={()=>open('profile')} next={()=>view.approval?.key.public_key?close():open('enroll')}/>}
       {(type==='enroll'||type==='recover')&&<Keys key={type} mode={type} first={first}
         prev={()=>open('accounts')} close={close} done={()=>{if(item&&type==='enroll')open('review',item);else close()}}/>}

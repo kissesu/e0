@@ -53,8 +53,10 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   await begin(page)
   const logo=page.locator('#brand img.logo')
   assert.equal(await logo.evaluate(async (img:HTMLImageElement)=>{await img.decode();return img.naturalWidth}),128)
-  const preset=page.locator('.fl.preset .tile img.logo').first()
+  await button(page,'全部目标').click()
+  const preset=page.locator('#card .goal-option .tile img.logo').first()
   assert(await preset.evaluate(img=>img.clientWidth===img.parentElement!.clientWidth),'改进 e0 使用完整图标')
+  await page.keyboard.press('Escape')
   const background=()=>client!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().every(w=>w.isVisible()&&!w.isFocused()))
   assert(await background(),'测试窗口应在后台显示')
   const base=await page.evaluate(async()=>({

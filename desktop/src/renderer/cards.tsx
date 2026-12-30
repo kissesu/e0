@@ -5,7 +5,7 @@ import { Filter, Pager } from './kit'
 import './cards.css'
 
 export const sectionTitles:Record<CardSection,string>={
-  roster:'成员',assign:'分管与进度',model:'配置',config:'规范',handoffs:'交接',changes:'变更',mission:'使命',
+  roster:'成员',assign:'负责的目标',model:'客户端与模型',config:'规范',handoffs:'交接记录',changes:'变更记录',mission:'使命',
   release:'释放记录',discussion:'群内交流',tasks:'任务',goal:'目标',understanding:'团队的理解',story:'来龙去脉',
   outputs:'成果',runs:'自我改进',commitments:'承诺',preferences:'偏好',
 }

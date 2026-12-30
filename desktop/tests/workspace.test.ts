@@ -30,11 +30,13 @@ async function switchThread(page:Page,name:string){
 async function member(page:Page,id:string){
   await fold(page)
   await page.locator('.nd.core .vhd').click()
+  await page.locator('#card .card-settings>summary').click()
   await page.locator('#card #s-members').click()
   await page.locator('#card .mc').filter({hasText:id}).click()
 }
 async function editMember(page:Page,id='en-1'){
   await member(page,id)
+  await page.locator('#card .card-settings>summary').click()
   await button(page.locator('#card'),'编辑 AGENT.md').click()
   await page.getByLabel('规范',{exact:true}).waitFor()
 }
@@ -77,7 +79,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await app.evaluate(({ dialog }, dir) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [dir] })) as typeof dialog.showOpenDialog
   }, shared)
-  await page.locator('.nd.me').click()
+  await visit(page,'签名密钥')
   await button(page,'登记签名密钥').click()
   await dialog.locator('.primary').click()
   await dialog.locator('.codes').waitFor()
@@ -92,6 +94,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     await modal.waitFor({state:'hidden'})
   }
   await page.locator('.nd.core .vhd').click()
+  await page.locator('#card .card-settings>summary').click()
   assert.match(await page.locator('#s-config').innerText(),/GROUP.md/)
   await page.locator('#card #s-members').click()
   await page.locator('#s-members .mc').nth(6).waitFor()
@@ -139,6 +142,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   const start=page.locator('#say')
   await start.fill('整理一批长期材料')
   await page.locator('.nd.core .vhd').click()
+  await page.locator('#card .card-settings>summary').click()
   await side.locator('#s-auth').click()
   assert.equal(await side.getByRole('switch').count(),0,'总对话只管目录，运行环境只能按目标打开')
   await button(side,'添加目录').click()
@@ -160,7 +164,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(first.tasks[0].conversation_id, '')
   const focus=async()=>{
     await fold(page)
-    await page.locator('.fl').filter({hasText:'材料核对'}).click()
+    await visit(page,'材料核对')
     await side.locator('.goal-title').getByText('材料核对').or(side.locator('.goal-title').filter({hasText:'材料核对'})).first().waitFor()
     assert.equal(await side.locator('.goal-title').getAttribute('title'),'材料核对')
     await switchThread(page,'材料核对')
@@ -274,6 +278,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.match(await editor.inputValue(),/核对时保留出处/)
   await page.keyboard.press('Escape')
   await member(page,'re-1')
+  await side.locator('.card-settings>summary').click()
   await side.locator('#s-handoffs .handoff button.lk').first().click()
   await page.locator('.msg.located').filter({hasText:'交接'}).waitFor()
 
@@ -343,7 +348,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
 
 test('从总对话在停机及交接期间打开同一张换版卡，不依赖宿主实例文件', {timeout:60_000},async t=>{
   const {page,side,dialog,root}=await launch(t)
-  const state=page.locator('#state'),me=page.locator('.nd.me')
+  const state=page.locator('#state')
   const check=async()=>{
     await side.locator('#s-run').waitFor()
     assert.equal(await side.locator('h2').first().innerText(),'版本与换版')
@@ -352,7 +357,7 @@ test('从总对话在停机及交接期间打开同一张换版卡，不依赖�
     assert.doesNotMatch(await page.locator('body').innerText(),/ENOENT|ECONNREFUSED|instance\.json|e0\.sock/)
     await button(side,'关闭卡片').click()
   }
-  await me.click()
+  await visit(page,'宿主与版本')
   await button(side,'停止宿主').click()
   await button(dialog,'停止宿主').click()
   await state.filter({hasText:'宿主已停止'}).waitFor({timeout:15000})
@@ -363,12 +368,12 @@ test('从总对话在停机及交接期间打开同一张换版卡，不依赖�
   const flag=join(root,'upgrade.json')
   await writeFile(flag,JSON.stringify({step:'starting'}),{flag:'wx'})
   try {
-    await me.click()
+    await visit(page,'宿主与版本')
     await button(state,'换版详情').click()
     await check()
     await visit(page,'版本与换版')
     await check()
-    await me.click()
+    await visit(page,'宿主与版本')
     await button(side,'版本与换版').click()
     await check()
   } finally {
@@ -387,7 +392,7 @@ test('按目标确认运行环境并在下一回合采用，关闭无需再签�
   const goal=first.goals.find(g=>g.name==='材料核对')!.id
   const focus=async()=>{
     await fold(page)
-    await page.locator('.fl').filter({hasText:'材料核对'}).click()
+    await visit(page,'材料核对')
     await side.locator('#s-auth').click()
   }
   await focus()
@@ -854,7 +859,7 @@ for(const action of ['关闭工作区','退出应用'] as const) {
     const {app,page,root,service,dialog}=await launch(t)
     const keys=join(root,'approval-keys')
     await writeFile(join(root,'hold-sign'),'')
-    await page.locator('.nd.me').click()
+    await visit(page,'签名密钥')
     await button(page,'登记签名密钥').click()
     await dialog.locator('.primary').click()
     await waitForKeyFiles(keys,files=>files.includes('waiting')&&files.some(f=>f.endsWith('.test')))
@@ -868,7 +873,7 @@ for(const action of ['关闭工作区','退出应用'] as const) {
 
 test('重载发起验证的工作区会取消签名，已登记密钥和未生效的提议保留', {timeout:35_000}, async t=>{
   const {page,root,dialog,read}=await launch(t)
-  await page.locator('.nd.me').click()
+  await visit(page,'签名密钥')
   await button(page,'登记签名密钥').click()
   await dialog.locator('.primary').click()
   await dialog.locator('.codes').waitFor()
@@ -877,6 +882,7 @@ test('重载发起验证的工作区会取消签名，已登记密钥和未生�
   const shared=join(root,'..','资料')
   await mkdir(shared,{recursive:true})
   await page.evaluate(dir=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{roots:[dir]}}),shared)
+  await page.locator('.nd.me').click()
   await page.locator('#card').getByText('待决定 1',{exact:true}).click()
   await page.locator('#s-pend .row').filter({hasText:'放宽授权'}).click()
   await dialog.locator('details.sec-d').filter({hasText:'签名详情'}).waitFor()

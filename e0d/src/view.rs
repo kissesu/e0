@@ -113,7 +113,7 @@ fn members(db: &Connection) -> Result<Vec<Value>> {
 fn decisions(db: &Connection, goal: Option<&str>) -> Result<Vec<Value>> {
     let mut rows = query(
         db,
-        "SELECT d.id,d.goal_id,d.message_id,m.goal_id AS conversation_id,
+        "SELECT d.id,d.goal_id,d.message_id,m.goal_id AS conversation_id,m.member_id,
              d.kind,d.rev,d.created_at,d.card,nullif(d.answer,'') AS answer,
              g.text AS approved_goal,a.text AS approved_grant,
              CASE WHEN d.kind='idea' THEN '新想法'
@@ -889,13 +889,19 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
         let provider = field(&choice, "provider").to_owned();
         model_choices[provider] = choice;
     }
+    // 成果详情只取关联证据，不能混入画布上其他任务的命令和输出。
+    let collaboration = if artifact.is_empty() {
+        Some(collaboration::read(db, goal, detail)?)
+    } else {
+        None
+    };
     let mut view = json!({
       "model_warning":crate::kernel::egress::warning(db)?,
       "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
       "model_choices":model_choices,
-      "messages":messages,"has_more":more,"message_count":message_count,"goals":goals,"goal_state":crate::goals::state(db,detail)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration::read(db,goal,detail)?,"members":members(db)?,
+      "messages":messages,"has_more":more,"message_count":message_count,"goals":goals,"goal_state":crate::goals::state(db,detail)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration,"members":members(db)?,
       "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db,None)?,"decisions":decisions(db,None)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs["rows"],"handoff_count":handoffs["total"],"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });

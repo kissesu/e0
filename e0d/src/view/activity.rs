@@ -2,11 +2,13 @@
 use super::*;
 use std::collections::HashSet;
 
-fn phrase(text: &str) -> String {
+fn message_text(text: &str) -> String {
     // 群间委派外层包含交接信息，正文可能再次序列化。取出可读字段后才截取第一行。
     let mut content = text.trim().to_owned();
     while content.starts_with(['{', '[']) {
-        let body = parsed(&content);
+        let Ok(body) = serde_json::from_str::<Value>(&content) else {
+            break;
+        };
         let Some(next) = [
             "text",
             "summary",
@@ -22,6 +24,11 @@ fn phrase(text: &str) -> String {
         };
         content = next.trim().to_owned();
     }
+    redact(&content)
+}
+
+fn phrase(text: &str) -> String {
+    let content = message_text(text);
     let plain = content
         .lines()
         .next()
@@ -29,7 +36,7 @@ fn phrase(text: &str) -> String {
         .trim_start_matches(['#', '>', ' ', '-', '*'])
         .replace("**", "")
         .replace('`', "");
-    let mut summary: String = redact(&plain).chars().take(140).collect();
+    let mut summary: String = plain.chars().take(140).collect();
     if plain.chars().count() > 140 {
         summary.push('…');
     }
@@ -46,17 +53,24 @@ fn member(id: &str) -> &str {
     }
 }
 
-fn action(item: &Value, stage: &str) -> String {
-    // Claude 的 Completed 表示回执已经返回，后台命令可能仍在运行。
-    let verb = if item["status"] == "failed"
+fn failed(item: &Value) -> bool {
+    item["status"] == "failed"
         || item["isError"] == true
         || item["exitCode"].as_i64().is_some_and(|c| c != 0)
-    {
+}
+
+// Claude 的 Completed 表示回执已经返回，后台命令可能仍在运行。
+fn running(item: &Value, stage: &str) -> bool {
+    !failed(item) && (stage != "completed" || item["status"] == "inProgress")
+}
+
+fn action(item: &Value, stage: &str) -> String {
+    let verb = if failed(item) {
         "未能完成"
-    } else if stage == "completed" && item["status"] != "inProgress" {
-        "刚完成"
-    } else {
+    } else if running(item, stage) {
         "正在"
+    } else {
+        "刚完成"
     };
     let operation = match field(item, "type") {
         "commandExecution" => {
@@ -107,7 +121,7 @@ fn action(item: &Value, stage: &str) -> String {
 }
 
 // 同一位成员有多项等待工作时，正在执行的回合优先。限定当前修订和尝试，避免迟到回执串到下一次工作。
-pub(crate) fn live(db: &Connection, observer: bool, goal: Option<&str>) -> Result<Vec<Value>> {
+fn live_rows(db: &Connection, observer: bool, goal: Option<&str>) -> Result<Vec<Value>> {
     let schema = if observer { "host." } else { "" };
     let sql=format!("WITH active AS (
         SELECT t.id,t.goal_id,t.group_id,t.state,t.progress,t.updated_at,coalesce(j.member_id,t.member_id) member_id,
@@ -134,63 +148,70 @@ pub(crate) fn live(db: &Connection, observer: bool, goal: Option<&str>) -> Resul
           AND r.kind IN ('receipt','member.handoff','review.returned','plan.submitted','result.submitted','verification.submitted')
           AND json_extract(r.data,'$.late') IS NOT 1 ORDER BY r.seq DESC LIMIT 1)
     WHERE t.rn=1 ORDER BY t.since,t.member_id");
-    let active = query(db, &sql, [goal])?;
-    Ok(active
-        .into_iter()
-        .map(|row| {
-            let body = parsed(field(&row, "data"));
-            let waiting = row["phase"] == "waiting";
-            let progress = field(&row, "progress");
-            let target = member(field(&row, "waiting_for"));
-            let message = if waiting {
-                if !target.is_empty() {
-                    format!("在等 {target} 的结果")
-                } else if progress.is_empty() {
-                    "在等工作条件就绪".to_owned()
-                } else {
-                    phrase(progress)
-                }
-            } else {
-                match field(&row, "event_kind") {
-                    "receipt" => action(&body["item"], field(&body, "stage")),
-                    "member.handoff" if !field(&body, "recipient").is_empty() => {
-                        let recipient = member(field(&body, "recipient"));
-                        match field(&body, "kind") {
-                            "check" => format!("刚把候选交给 {recipient} 检查"),
-                            "delegate" => format!("刚把任务交给 {recipient}"),
-                            "result" => format!("刚把结果交给 {recipient}"),
-                            _ => format!("刚向 {recipient} 同步进展"),
-                        }
-                    }
-                    "review.returned" => "刚交回检查意见".into(),
-                    "plan.submitted" => "刚提交计划".into(),
-                    "result.submitted" => "刚提交工作结果".into(),
-                    "verification.submitted" => "刚交回复核结果".into(),
-                    _ if matches!(field(&row, "kind"), "check" | "verify") => {
-                        "正在复核候选".into()
-                    }
-                    _ if !progress.is_empty() => phrase(progress),
-                    _ => "刚接手任务".into(),
-                }
-            };
-            let since = if waiting {
-                &row["updated_at"]
-            } else if row["at"].is_number() {
-                &row["at"]
-            } else {
-                &row["since"]
-            };
-            let mut result=json!({"goal_id":row["goal_id"],"group_id":row["group_id"],"member_id":row["member_id"],
-            "action":message,"since":since,"state":if waiting {"waiting"}else{"working"}});
-            if !observer && !waiting && body["item"]["type"]=="commandExecution" {
-                let value=&body["item"]["aggregatedOutput"];
-                if let Some(text)=row["line"].as_str().or(value.as_str()).or(value["tail"].as_str()){
-                    let line=text.trim_end().rsplit(['\r','\n']).next().unwrap_or("");
-                    result["output"]=json!(redact(line).chars().take(280).collect::<String>());
+    query(db, &sql, [goal])
+}
+
+fn describe(row: &Value, observer: bool) -> Value {
+    let body = parsed(field(row, "data"));
+    let waiting = row["phase"] == "waiting";
+    let progress = field(row, "progress");
+    let target = member(field(row, "waiting_for"));
+    let message = if waiting {
+        if !target.is_empty() {
+            format!("在等 {target} 的结果")
+        } else if progress.is_empty() {
+            "在等工作条件就绪".to_owned()
+        } else {
+            phrase(progress)
+        }
+    } else {
+        match field(row, "event_kind") {
+            "receipt" => action(&body["item"], field(&body, "stage")),
+            "member.handoff" if !field(&body, "recipient").is_empty() => {
+                let recipient = member(field(&body, "recipient"));
+                match field(&body, "kind") {
+                    "check" => format!("刚把候选交给 {recipient} 检查"),
+                    "delegate" => format!("刚把任务交给 {recipient}"),
+                    "result" => format!("刚把结果交给 {recipient}"),
+                    _ => format!("刚向 {recipient} 同步进展"),
                 }
             }
-            result
-        })
+            "review.returned" => "刚交回检查意见".into(),
+            "plan.submitted" => "刚提交计划".into(),
+            "result.submitted" => "刚提交工作结果".into(),
+            "verification.submitted" => "刚交回复核结果".into(),
+            _ if matches!(field(row, "kind"), "check" | "verify") => "正在复核候选".into(),
+            _ if !progress.is_empty() => phrase(progress),
+            _ => "刚接手任务".into(),
+        }
+    };
+    let since = if waiting {
+        &row["updated_at"]
+    } else if row["at"].is_number() {
+        &row["at"]
+    } else {
+        &row["since"]
+    };
+    let mut result = json!({"goal_id":row["goal_id"],"group_id":row["group_id"],"member_id":row["member_id"],
+    "action":message,"since":since,"state":if waiting {"waiting"}else{"working"}});
+    if !observer && !waiting && body["item"]["type"] == "commandExecution" {
+        let value = &body["item"]["aggregatedOutput"];
+        if let Some(text) = row["line"]
+            .as_str()
+            .or(value.as_str())
+            .or(value["tail"].as_str())
+        {
+            let line = text.trim_end().rsplit(['\r', '\n']).next().unwrap_or("");
+            result["output"] = json!(redact(line).chars().take(280).collect::<String>());
+        }
+    }
+    result
+}
+
+pub(crate) fn live(db: &Connection, observer: bool, goal: Option<&str>) -> Result<Vec<Value>> {
+    Ok(live_rows(db, observer, goal)?
+        .iter()
+        .map(|r| describe(r, observer))
         .collect())
 }
 
@@ -280,6 +301,140 @@ pub(super) fn cards(db: &Connection, active: &[Value]) -> Result<Vec<Value>> {
         }
     }
     Ok(cards)
+}
+
+// 桌面一次读回刷新间隔内的每一步。长命令即使早于展示窗口，也沿当前任务和尝试取回。
+// 开始、输出、结束按尝试和动作配对，只把第一次回执的公开事件号交给画布。
+pub(super) fn desktop(db: &Connection) -> Result<(Vec<Value>, Vec<Value>)> {
+    let since = crate::db::now() - 21_000;
+    let rows = query(db, "WITH running AS (
+        SELECT j.attempt_id FROM jobs j JOIN tasks t ON t.id=j.task_id AND t.rev=j.rev
+        WHERE j.state IN ('claimed','running') AND t.state='running' AND j.attempt_id<>''
+    ), candidates AS (
+        SELECT seq FROM events WHERE seq>coalesce((SELECT seq FROM events WHERE at<?1 ORDER BY seq DESC LIMIT 1),0)
+          AND kind IN ('receipt','group.message','member.handoff','progress','plan.submitted','result.submitted',
+            'result.correction','review.returned','verification.submitted','verification.unavailable')
+        UNION SELECT e.seq FROM running r JOIN events e ON e.attempt_id=r.attempt_id
+          WHERE e.kind='receipt' AND e.at<?1 AND (json_extract(e.data,'$.stage')='started'
+            OR json_extract(e.data,'$.item.status')='inProgress')
+    )
+    SELECT e.id,e.seq,e.at,e.kind,e.member_id,e.group_id,e.data,
+        first.id first_id,first.at started,
+        e.attempt_id IN (SELECT attempt_id FROM running) live,
+        CASE WHEN e.kind='receipt' AND json_extract(e.data,'$.item.type')='commandExecution' THEN (
+            SELECT coalesce(json_extract(o.data,'$.tail'),json_extract(o.data,'$.line')) FROM events o
+            WHERE o.attempt_id=e.attempt_id AND o.action_id=e.action_id AND o.kind='command.output'
+              AND o.seq>coalesce(first.seq,e.seq) AND json_extract(o.data,'$.late') IS NOT 1
+            ORDER BY o.seq DESC LIMIT 1) END output,
+        coalesce(nullif(m.text,''),p.text,h.text) message
+    FROM candidates c JOIN events e ON e.seq=c.seq
+    LEFT JOIN events first ON first.seq=CASE WHEN e.kind='receipt' AND e.action_id<>'' THEN (
+        SELECT f.seq FROM events f WHERE f.attempt_id=e.attempt_id AND f.action_id=e.action_id
+          AND f.task_id=e.task_id AND f.kind='receipt' AND json_extract(f.data,'$.late') IS NOT 1
+        ORDER BY f.seq LIMIT 1) END
+    LEFT JOIN group_messages m ON e.kind='group.message' AND m.id=json_extract(e.data,'$.message_id') AND m.goal_id=e.goal_id
+    LEFT JOIN board_posts p ON p.id=m.post_id AND p.goal_id=e.goal_id
+    LEFT JOIN handoffs h ON e.kind='group.message' AND h.id=json_extract(e.data,'$.message_id') AND h.goal_id=e.goal_id
+    WHERE json_extract(e.data,'$.late') IS NOT 1 AND (first.seq IS NULL OR NOT EXISTS (
+        SELECT 1 FROM events f WHERE f.attempt_id=e.attempt_id AND f.action_id=e.action_id
+          AND f.task_id=e.task_id AND f.kind='receipt' AND f.seq>e.seq AND json_extract(f.data,'$.late') IS NOT 1))
+    ORDER BY e.seq DESC", [since])?;
+    let mut steps = Vec::new();
+    for mut row in rows {
+        let body = parsed(field(&row, "data"));
+        let mut step = json!({"id":row["id"],"at":row["at"],"finished_at":row["at"],
+            "group_id":row["group_id"],"member_id":row["member_id"]});
+        match field(&row, "kind") {
+            "receipt" => {
+                let item = &body["item"];
+                let tone = match field(item, "type") {
+                    "commandExecution" => "run",
+                    "fileChange" => "edit",
+                    "webSearch" | "imageView" => "look",
+                    "mcpToolCall" | "dynamicToolCall" => match field(item, "tool") {
+                        "e0_check_request"
+                        | "e0_verify_request"
+                        | "e0_review"
+                        | "e0_verify"
+                        | "e0_verification_submit" => "check",
+                        "e0_task_progress" | "e0_plan_submit" | "e0_result_submit" => "edit",
+                        _ => "look",
+                    },
+                    _ => continue,
+                };
+                let text = action(item, field(&body, "stage"));
+                if running(item, field(&body, "stage")) {
+                    if row["live"] != 1 {
+                        continue;
+                    }
+                    step.as_object_mut().unwrap().remove("finished_at");
+                }
+                if !row["first_id"].is_null() {
+                    step["id"] = row["first_id"].clone();
+                    step["at"] = row["started"].clone();
+                }
+                step["tone"] = json!(tone);
+                step["text"] = json!(text);
+                if tone == "run" {
+                    step["command"] = json!(redact(field(item, "command")));
+                    if step["finished_at"].is_number() {
+                        step["result"] = json!(match item["exitCode"].as_i64() {
+                            Some(code) if code != 0 => format!("失败 · 退出码 {code}"),
+                            _ if failed(item) => "失败".into(),
+                            _ => "已完成".into(),
+                        });
+                    }
+                    let output = &item["aggregatedOutput"];
+                    let lines = output
+                        .as_str()
+                        .or(output["tail"].as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(field(&row, "output"));
+                    if !lines.is_empty() {
+                        step["output"] = json!(crate::db::command_tail(lines));
+                    }
+                }
+            }
+            "member.handoff" | "group.message" => {
+                if row["kind"] == "group.message" {
+                    step["group_id"] = body["from_group"].clone();
+                    step["target"] = body["to_group"].clone();
+                }
+                step["recipient"] = body["recipient"].clone();
+                step["tone"] = json!("say");
+                let text = row["message"].as_str().unwrap_or(field(&body, "text"));
+                step["text"] = json!(message_text(text));
+            }
+            _ => {
+                row["payload"] = row["data"].take();
+                format_event(&mut row);
+                step["tone"] = json!(if row["kind"] == "check" {
+                    "check"
+                } else {
+                    "look"
+                });
+                step["text"] = row["text"].take();
+            }
+        }
+        if !field(&step, "text").trim().is_empty() {
+            steps.push(step);
+        }
+    }
+    // 没有回执的工作和资源等待也有真实的起点。已结束的回执不能在 20 秒后又变成进行中。
+    let mut active = Vec::new();
+    for row in live_rows(db, false, None)? {
+        let member = describe(&row, false);
+        let waiting = member["state"] == "waiting";
+        if waiting || row["event_kind"].is_null() {
+            steps.push(
+                json!({"id":format!("{}:{}",field(&member,"member_id"),member["since"]),
+                "member_id":member["member_id"],"group_id":member["group_id"],"at":member["since"],
+                "text":member["action"],"tone":if waiting {"wait"}else{"look"}}),
+            );
+        }
+        active.push(member);
+    }
+    Ok((active, steps))
 }
 
 // 图层只读取最近消息的摘要。点击时另外按此消息对的两个端点核对原文。

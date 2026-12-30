@@ -87,7 +87,7 @@ pub(super) fn changes(db: &Connection, input: &Value) -> Result<Value> {
 }
 
 pub(super) fn read(db: &Connection, goal: &str, detail: &str) -> Result<Value> {
-    let active = activity::live(db, false, None)?;
+    let (active, feed) = activity::desktop(db)?;
     let cards = activity::cards(db, &active)?;
     let links = activity::links(db, &active)?;
     let groups=query(db, "WITH phases AS (
@@ -167,7 +167,7 @@ pub(super) fn read(db: &Connection, goal: &str, detail: &str) -> Result<Value> {
         (SELECT count(*) FROM problems WHERE goal_id='e0-self') opened,
         (SELECT count(*) FROM problem_signals WHERE created_at>=strftime('%s','now','localtime','start of day','utc')*1000) today",[])?;
     Ok(
-        json!({"now":active,"cards":cards,"links":links,"groups":groups,"assignments":assignments,"roster":roster,"sessions":sessions,"runs":runs,"health":health,"changes":changes,"signals":counts}),
+        json!({"now":active,"feed":feed,"cards":cards,"links":links,"groups":groups,"assignments":assignments,"roster":roster,"sessions":sessions,"runs":runs,"health":health,"changes":changes,"signals":counts}),
     )
 }
 

@@ -263,14 +263,15 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
     await live.click()
     await p.locator('.vgc[data-g="isolated-3"]').waitFor()
     await mac.reload()
-    await mac.locator('[data-g="isolated-3"]').waitFor()
+    await mac.locator('[data-k="isolated-3"]').waitFor()
     assert.equal(await mac.locator('#card').count(),0)
-    assert.equal(await mac.locator('.fr').count(),3)
+    assert.equal(await mac.locator('.fr').count(),0)
     assert.equal(await mac.locator('.vgc').count(),7)
     await Promise.all([p,mac].map(page=>page.evaluate(()=>{
       const observer=new MutationObserver(()=>{
-        const el=document.querySelector('.vnm b[title="材料调查群"]')?.closest('.vgc')
-        if(el&&[...el.querySelectorAll<HTMLElement>('.va')].some(n=>n.offsetWidth&&n.textContent?.includes('cargo test --test delivery'))){
+        const el=document.querySelector('.vnm [title="材料调查群"]')?.closest<HTMLElement>('.vgc')
+        const lines=el?.dataset.k?document.querySelectorAll('.tf:not([hidden])[data-group="'+el.dataset.k+'"] code'):el?.querySelectorAll('.va')
+        if(lines&&[...lines].some(n=>n.clientWidth&&n.textContent?.includes('cargo test --test delivery'))){
           document.body.dataset.receipt=String(Date.now())
           observer.disconnect()
         }
@@ -281,7 +282,7 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
     await Promise.all([p,mac].map(async page=>{
       try{await page.waitForFunction(()=>!!document.body.dataset.receipt)}
       catch(e){
-        const line=await page.locator('.vgc:has(.vnm b[title="材料调查群"])').allInnerTexts()
+        const line=await page.locator('.vgc:has(.vnm [title="材料调查群"])').allInnerTexts()
         const events=db.prepare("SELECT seq,kind,member_id,action_id FROM events WHERE group_id=(SELECT id FROM groups WHERE name='材料调查群') ORDER BY seq DESC LIMIT 6").all()
         throw Error((page===mac?'Mac':'手机')+' 未见回执 '+JSON.stringify({line,events}),{cause:e})
       }
@@ -319,8 +320,8 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
     for(const [width,height] of [[1280,800],[1600,1000],[1920,1080]]){
       await session.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
       await delay(900)
-      const bounds=await mac.evaluate(()=>[...document.querySelectorAll<HTMLElement>('.fr .nd')].map(el=>{
-        const box=el.closest('.fr')!.getBoundingClientRect(),r=el.getBoundingClientRect()
+      const bounds=await mac.evaluate(()=>[...document.querySelectorAll<HTMLElement>('#world .nd')].map(el=>{
+        const box=el.closest('#world')!.getBoundingClientRect(),r=el.getBoundingClientRect()
         return {id:el.dataset.k,inside:r.left>=box.left&&r.right<=box.right+.5&&r.top>=box.top&&r.bottom<=box.bottom+.5,
           width:el.scrollWidth-el.clientWidth}
       }))
@@ -545,7 +546,7 @@ test('手机访问先配好服务器，登记本机密钥后回到扫码入口',
   await page.evaluate(host=>window.e0.connectPhone('test-server',host),new URL(origin).host)
   await waitForRelay(page)
   await page.evaluate(()=>window.e0.phone('disable'))
-  await page.locator('.nd.me').click()
+  await button(page,'设置').click()
   await page.locator('#card .row').filter({hasText:'手机访问'}).click()
   const dialog=page.getByRole('dialog')
   await button(dialog,'登记签名密钥').click()
@@ -560,6 +561,7 @@ test('手机访问先配好服务器，登记本机密钥后回到扫码入口',
   await dialog.getByAltText('手机配对二维码').waitFor()
   await button(dialog,'取消配对').click()
   await button(dialog,'关闭手机访问').click()
+  await button(dialog,'关闭手机访问').waitFor({state:'detached'})
   await button(dialog,'添加手机').waitFor()
   const status=await page.evaluate(()=>window.e0.phone('status'))
   assert(!status.enabled&&!status.listening&&!status.pending&&!status.devices.length)
@@ -578,9 +580,12 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await metrics.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false})
   await begin(mac)
   await checkKeys(mac,root,'enroll')
+  await button(mac,'设置').click()
+  await mac.locator('#s-settings').getByText('登录时启动',{exact:true}).click()
   await mac.locator('#card .row').filter({hasText:'登录时启动宿主'}).scrollIntoViewIfNeeded()
   await delay(600)
   await shot(mac,'25-登录启动设置-Mac')
+  await button(mac,'返回设置').click()
   const phone=mac.locator('#card .row').filter({hasText:'手机访问'})
   await phone.click()
   const dialog=mac.getByRole('dialog')

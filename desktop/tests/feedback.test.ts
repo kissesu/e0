@@ -140,12 +140,18 @@ test('真实观测抽屉使用只读隔离视图，收起重开记住页签，�
   await page.locator('#card h2').getByText('实时',{exact:true}).or(page.locator('#card h2').filter({hasText:'实时'})).first().waitFor()
 })
 
-test('工作区首帧、个人外观、观测及研究只读共享，重启恢复',{timeout:55000},async t=>{
+async function setting(page:import('playwright-core').Page,title:string){
+  await button(page,'设置').click()
+  await page.locator('#s-settings').getByText(title,{exact:true}).click()
+}
+
+test('工作区首帧、设置外观、观测及研究只读共享，重启恢复',{timeout:55000},async t=>{
   const {app,page,restart,root}=await desktop(t,'observer.cjs')
   await begin(page)
   assert.equal(await page.locator('.starting').count(),0)
   assert.equal(await page.locator('#backdrop').count(),1)
-  await page.locator('.nd.me').click()
+  await page.keyboard.press('Meta+,')
+  await page.locator('#s-settings').getByText('外观',{exact:true}).click()
   const prefs=page.locator('#appearance')
   await prefs.getByRole('button',{name:'不使用图片'}).click()
   await prefs.getByLabel('背景色',{exact:true}).fill('#93d1e7')
@@ -154,10 +160,12 @@ test('工作区首帧、个人外观、观测及研究只读共享，重启恢�
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark')
   assert.equal(await page.locator('.workspace-bar').evaluate(el=>getComputedStyle(el,'::before').content),'none')
   assert.equal(await page.locator('#backdrop').evaluate(el=>getComputedStyle(el).filter),'none')
+  await setting(page,'模型账号')
   const account=page.locator('#s-accounts .cmark[data-client=codex]')
   await account.waitFor()
   assert.equal(await account.evaluate(el=>getComputedStyle(el).fill),'rgb(245, 248, 254)')
   assert.equal(await page.locator('#card').evaluate(el=>getComputedStyle(el).colorScheme),'dark')
+  await setting(page,'外观')
   const swatches=prefs.locator('.look-panel button')
   const tones=await swatches.locator('i').evaluateAll(items=>items.map(el=>getComputedStyle(el).backgroundColor))
   assert.equal(new Set(tones).size,6)
@@ -172,7 +180,9 @@ test('工作区首帧、个人外观、观测及研究只读共享，重启恢�
   }
   await button(prefs,'恢复默认').click()
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
+  await setting(page,'模型账号')
   assert.equal(await account.evaluate(el=>getComputedStyle(el).fill),'rgb(13, 13, 13)')
+  await setting(page,'外观')
   assert.deepEqual(await page.evaluate(async()=>{const v=await window.e0.appearance();return [v.picture,v.bgColor,v.bgBlur]}),['none','#93d1e7',30])
   await prefs.getByLabel('背景模糊').fill('12')
   await button(prefs,'深色').click()
@@ -231,7 +241,7 @@ test('工作区首帧、个人外观、观测及研究只读共享，重启恢�
   }
   assert.ok(!(await readFile(join(root,'appearance','profile.json'),'utf8')).includes(image))
   const again=await restart()
-  await again.page.locator('.nd.me').click()
+  await setting(again.page,'外观')
   await again.page.locator('#appearance').getByText('自选图片',{exact:true}).waitFor()
   const reloaded=await again.page.evaluate(current)
   await again.page.waitForFunction(()=>getComputedStyle(document.getElementById('backdrop')!).backgroundImage.includes('blob:'))
@@ -314,7 +324,7 @@ test('后台数据迟到时用最后一次布局先画完整外框，首帧不�
     }:fn)
     app.once('browser-window-created',(_,win)=>win.once('show',()=>{
       global.info=win.webContents.executeJavaScript("([innerWidth,innerHeight,document.querySelector('#root').innerHTML.slice(0,160),localStorage.getItem('e0.workspace.layout')?.slice(0,50)])")
-      global.skeleton=win.webContents.executeJavaScript("[...document.querySelectorAll('.skeleton .box0')].map(el=>{const {x,y,width,height}=el.getBoundingClientRect();return [x,y,width,height]})")
+      global.skeleton=win.webContents.executeJavaScript("[...document.querySelectorAll('.skeleton .placeholder')].map(el=>{const {x,y,width,height}=el.getBoundingClientRect();return [x,y,width,height]})")
       global.firstFrame=win.webContents.executeJavaScript("['#stage','#brand','#backdrop','#card','#talk','.skeleton[data-cached=true]','.starting'].map(s=>!!document.querySelector(s))")
     }))
   `)
@@ -333,7 +343,7 @@ test('后台数据迟到时用最后一次布局先画完整外框，首帧不�
 })
 
 
-test('切换本机账号时沿用已有记录，完成后个人页和模型面板同步换成新账号',{timeout:46000},async t=>{
+test('切换本机账号时沿用已有记录，完成后设置页和模型面板同步换成新账号',{timeout:46000},async t=>{
   const {page,transcript}=await desktop(t,'workspace.cjs')
   const {writeFile,readFile}=await import('node:fs/promises')
   await page.locator('#sname').fill('清禾')
@@ -342,7 +352,7 @@ test('切换本机账号时沿用已有记录，完成后个人页和模型面�
   await page.locator('.pv2').filter({hasText:'ChatGPT plus'}).waitFor()
   await button(page,'继续').click()
   await button(page,'稍后登记').click()
-  await page.locator('.nd.me').click()
+  await setting(page,'模型账号')
   const get=()=>page.locator('#card').getByText(/ChatGPT (plus|team|enterprise)/).first()
   await get().waitFor()
   await writeFile(transcript+'.catalog',JSON.stringify({who:'甲',plan:'team',used:13,userMs:600}))
@@ -370,6 +380,7 @@ test('切换本机账号时沿用已有记录，完成后个人页和模型面�
   assert.notEqual(await page.evaluate(async()=>(await window.e0.models('codex')).account_tag),tag)
   await page.keyboard.press('Escape')
   await page.locator('.nd.core .vhd').click()
+  await page.locator('#card .card-settings>summary').click()
   await page.locator('#card #s-model').click()
   await page.locator('#card').getByText(/ChatGPT enterprise.*账号已切换.*7%/).waitFor({timeout:2500})
   assert.equal((await readFile(transcript,'utf8')).split('\n').filter(s=>s.includes('"account/read"')).length,4)

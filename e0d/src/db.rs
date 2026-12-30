@@ -49,6 +49,19 @@ pub fn redact(text: &str) -> String {
     });
     TOKEN.replace_all(text, "[已脱敏]").into_owned()
 }
+// 运行中和结束回执使用相同的输出窗口，先脱敏再按行取尾部。
+pub(crate) fn command_tail(text: &str) -> String {
+    let safe = redact(text);
+    let mut lines = safe
+        .trim_end()
+        .rsplit(['\r', '\n'])
+        .filter(|s| !s.is_empty())
+        .take(6)
+        .map(|s| s.chars().take(280).collect::<String>())
+        .collect::<Vec<_>>();
+    lines.reverse();
+    lines.join("\n")
+}
 pub fn clean(v: Value) -> Value {
     match v {
         Value::String(s) => {

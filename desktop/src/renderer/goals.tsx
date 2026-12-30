@@ -346,7 +346,7 @@ export function GoalSettings(){
           value={decisions.length?decisions.length+' 项提议待决定':plainLine(g.goal)||'尚未形成目标'}/>
         {(understanding.length>0||questions.length>0)&&<Entry id="s-und" icon="note" label="团队的理解" section="understanding"
           value={questions.length?questions.length+' 项待回答':plainLine(understanding[0].text)}/>}
-        <Entry id="s-auth" icon="lock" label="授权" value={access} onClick={()=>go('grant',g.id)}/>
+        <Entry id="s-auth" icon={self?'folder':'lock'} label={self?'源码目录':'目标与授权'} value={access} onClick={()=>go('grant',g.id)}/>
         <Entry id="s-story" icon="lineage" label="来龙去脉" section="story" value={g.coordinator?'分管 '+g.coordinator:'核心群'}/>
         {self&&<Entry id="s-runs" icon="e0" label="自我改进" section="runs" value={runs.length+' 项修复'}/>}
         <Entry id="s-task" icon="route" label="任务" section="tasks" value={workFor(view,g.id).length+' 项'}/>
@@ -358,7 +358,7 @@ export function GoalSettings(){
         <ChangeEntry type="goal" id={g.id}/>
       </div>
       {!ended&&<div className="acts">
-        <button className="ghost vis" onClick={()=>zoom(zoomed?undefined:g.id)}>{zoomed?'回到全部':'放大查看'}</button>
+        {!!active.length&&<button className="ghost vis" onClick={()=>zoom(zoomed?undefined:g.id)}>{zoomed?'回到全部':'放大查看'}</button>}
         <button className="ghost vis" onClick={()=>chat({goal_id:g.id,references:[g.id]})}>在对话里提</button>
         {paused?<ActionButton className="btn pri" action={()=>control({id:g.id,rev:g.rev,action:'resume'})}>恢复目标</ActionButton>:
           <Confirm className="ghost vis" question={'暂停「'+name+'」？'} accept="暂停" reason

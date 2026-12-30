@@ -254,8 +254,8 @@ impl<'a> Stream<'a> {
                 frame.line_at = Some(Instant::now());
                 for id in frame.changed.drain() {
                     if let Some(output) = frame.output.get(&id) {
-                        let line = output.trim_end().rsplit(['\r', '\n']).next().unwrap_or("");
-                        self.publish(json!({"kind":"command.output","action":id,"line":redact(line).chars().take(280).collect::<String>()}))?;
+                        let tail = crate::db::command_tail(output);
+                        self.publish(json!({"kind":"command.output","action":id,"line":tail.lines().next_back().unwrap_or(""),"tail":tail}))?;
                     }
                 }
             }

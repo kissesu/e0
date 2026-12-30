@@ -10,7 +10,7 @@ import { ChangeEntry,Changes } from './activity'
 import { SignalSummary } from './improvement'
 import { Body,plainLine } from './body'
 import { CardList,Details,Entry,useCardFilter } from './cards'
-import { ActivityFeed,Doing,RoleAvatar } from './turn-feed'
+import { ActivityFeed,CardSettings,GroupActivity,RoleAvatar } from './turn-feed'
 
 export const defaultWorkspaces=(view:View,id:string)=>(view.collaboration?.groups??[])
   .filter(g=>g.workspace&&g.goal_id===id&&g.kind==='work'&&g.status!=='released')
@@ -143,7 +143,7 @@ export function GroupCard(){
         render={m=>{
           const activity=rows.find(r=>r.member_id===m.id)
           return <Row key={m.id} lead={<RoleAvatar id={m.id}/>} label={(plainLine(m.name)||roles[m.role])+' · '+memberSuffix(g.id,m.id)}
-            wrap sub={activity?plainLine(activity.action):roles[m.role]}
+            wrap sub={activity?plainLine(activity.action):roles[m.role]} onClick={released?undefined:()=>go('member',g.goal_id,m.id)}
             badge={<Chip state={activity?activity.state==='working'?'工作中':'等待资源':status[m.status]||m.status}/>}/>
         }}/>
     </Section>}
@@ -168,19 +168,19 @@ export function GroupCard(){
       sub={service?'服务群 · 不属于任何目标 · 长期存在':<>
         <button {...jumpColor(goalColor(g.goal_id))} className="lk" title={plainLine(goal?.name||'所属目标')} onClick={()=>go('goal',g.goal_id)}>{plainLine(goal?.name||'所属目标')}</button>
         {' · '+(g.temporary?'临时':'长期')+'群 · '+roster.length+' 名成员'}</>}/>
-    {released?<div className="card-menu"><Entry id="s-release" icon="archive" label="释放记录" section="release"
-      value={g.released_at!=null?stamp(g.released_at):'释放时间未记录'}/></div>:<Doing rows={rows}/>}
+    {released?<><div className="card-menu"><Entry id="s-release" icon="archive" label="释放记录" section="release"
+      value={g.released_at!=null?stamp(g.released_at):'释放时间未记录'}/></div>
     <Section title={<button onClick={()=>go('group',g.goal_id,g.id,'discussion')}>群内交流</button>} id="s-discussion"
       right={<button className="r" onClick={()=>go('group',g.goal_id,g.id,'discussion')}>查看全部 <Icon name="right" size={12}/></button>}>
       <ActivityFeed query={query} card="summary"/>
-    </Section>
-    <div className="card-menu">
+    </Section></>:<GroupActivity id={g.id}/> }
+    <CardSettings>
       <Entry id="s-mission" icon="flag" label="使命" value={plainLine(g.mission)||'查看使命'} section="mission"/>
       {!service&&<Entry id="s-task" icon="route" label="任务" value={[current&&plainLine(current.title),g.done+'/'+g.total+' 项完成'].filter(Boolean).join(' · ')} section="tasks"/>}
       <Entry id="s-members" icon="users" label="成员" value={roster.length} section="roster"/>
-      {!service&&<Entry id="s-model" icon="cpu" label="配置" value={model?[client,modelName,model.effort&&effortLabel(model.effort)].filter(Boolean).join(' · '):'未上报'} section="model"/>}
+      {!service&&<Entry id="s-model" icon="cpu" label="客户端与模型" value={model?[client,modelName,model.effort&&effortLabel(model.effort)].filter(Boolean).join(' · '):'未上报'} section="model"/>}
       <ChangeEntry type="group" id={g.id}/>
-    </div>
+    </CardSettings>
     {service&&g.id==='problems'&&<SignalSummary/>}
     <div className="acts">{network}
       {!isPast(goal)&&<button className="ghost vis" onClick={()=>chat({goal_id:g.goal_id,references:[g.id]})}>在对话里提</button>}

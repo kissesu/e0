@@ -296,7 +296,7 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
   .workspace-bar #cmd{justify-content:center;padding:0}
   .workspace-bar #crumb button,.workspace-bar .view-tools button{padding-inline:8px;gap:4px}
   .workspace-bar #meter:disabled{padding-inline:10px}
-  .workspace-bar .connection:has(.op) #cmd svg{display:none}
+  .workspace-bar .connection #cmd svg{display:none}
 }
 .establish label{display:block;font-weight:600;margin-top:20px;font-size:14px}
 .establish label small{font-size:12px;color:var(--mute);font-weight:400}
@@ -306,8 +306,6 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 .goal-files .att{min-width:0;max-width:none}
 /* 首次启动只绘制真实外框与低对比骨架，状态固定在顶栏。 */
 .skeleton .placeholder{position:absolute;display:flex;align-items:center;border-radius:17px;background:#ffffffd6;overflow:hidden}
-.skeleton .box1,.skeleton .box2{border:1px solid #fff9;background:#ffffff30}
-.skeleton .box2{border-style:dashed}
 .skeleton .initial-layout{position:absolute;inset:80px min(38vw,452px) 118px 30px}
 .initial-layout .placeholder:nth-child(1){left:37%;width:26%;height:12%;top:5%}
 .initial-layout .placeholder:nth-child(2){left:22%;width:56%;height:25%;top:23%}
@@ -323,7 +321,7 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 .workspace-bar .connection #cmd{justify-content:center;min-width:0;opacity:1}
 .workspace-bar .connection #cmd span{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .workspace-bar .connection .op{flex:none;padding-inline:10px}
-@media(max-width:1120px){
+@media(max-width:1160px){
   .skeleton .workspace-bar{grid-template-columns:max-content minmax(0,270px) max-content;justify-content:space-between}
   .workspace-bar .connection #cmd{padding-inline:8px;gap:5px}
 }
@@ -347,3 +345,17 @@ textarea.inp{display:block;height:auto;padding:10px 14px;line-height:1.6;resize:
 .phone-pair p{margin:0 0 4px;max-width:310px}.phone-pair b{font-size:16px;color:var(--ink)}
 .phone-access .acts{margin:14px 0;display:flex;gap:9px;align-items:center}.phone-access .hint{font-size:13px;color:var(--mute)}
 .phone-access h3{margin:16px 0 6px;font-size:14px}.phone-access .row{padding:7px 0}
+
+#s-settings .row>svg{color:var(--faint)}
+#sheet.phone-panel{background:transparent;display:block}
+.phone-panel #card{position:absolute;bottom:20px}
+.phone-panel .sact{flex-wrap:wrap}
+@media(max-width:1160px){
+  .workspace-bar{grid-template-columns:minmax(0,1fr) clamp(138px,17vw,195px) max-content;gap:12px}
+  .workspace-bar .view-tools button{padding-inline:9px;gap:5px}
+}
+@media(max-width:980px){
+  .workspace-bar{grid-template-columns:minmax(0,1fr) 38px max-content}
+  .workspace-bar .view-tools button{padding-inline:7px;gap:4px}
+  .skeleton .workspace-bar .view-tools svg{display:none}
+}

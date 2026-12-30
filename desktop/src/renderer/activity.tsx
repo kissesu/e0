@@ -92,7 +92,7 @@ function useChanges({type,id}:ChangeScope,filter?:CardFilter,pageSize=10){
 
 export function ChangeEntry(scope:ChangeScope){
   const {data,error}=useChanges(scope)
-  return <Entry id="s-changes" icon="log" label="变更" section="changes"
+  return <Entry id="s-changes" icon="log" label={scope.type==='goal'?'变更':'变更记录'} section="changes"
     value={error?'读取失败':data?.total??'读取中'}/>
 }
 

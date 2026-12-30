@@ -655,6 +655,54 @@ fn unclaimed_work_is_not_reported_as_a_resource_shortage() -> Result<()> {
 }
 
 #[test]
+fn desktop_feed_pairs_receipts_and_keeps_each_public_message() -> Result<()> {
+    let lab = Lab::new()?;
+    let read = || lab.host.store.read(|db| {
+        let view = crate::view::read(db, &json!({}))?;
+        Ok(view["collaboration"]["feed"].as_array().unwrap().clone())
+    });
+    let send = |body| lab.host.record(&lab.core, &[], body);
+    assert!(read()?.iter().any(|s| s["member_id"] == "co-1" && s["finished_at"].is_null()));
+    let command = json!({"type":"commandExecution","command":"printf 20","status":"inProgress",
+        "cwd":"/tmp/private","arguments":{"private":"不应公开"}});
+    send(json!({"kind":"receipt","action":"cmd-1","stage":"started","item":command}))?;
+    send(json!({"kind":"command.output","action":"cmd-1","line":"三","tail":"一\n二\n三"}))?;
+    let first = read()?;
+    let run = first.iter().find(|s| s["tone"] == "run").unwrap();
+    assert!(run["finished_at"].is_null());
+    assert!(run["result"].is_null());
+    assert_eq!(run["output"], "一\n二\n三");
+    assert!(!run.to_string().contains("private"));
+    send(json!({"kind":"receipt","action":"cmd-1","stage":"completed","item":{
+        "type":"commandExecution","command":"printf 20","exitCode":0,
+        "aggregatedOutput":"跳过这一行\n1\n2\n3\n4\n5\npassword=secret_value"}}))?;
+    send(json!({"kind":"receipt","action":"cmd-2","stage":"completed","item":{
+        "type":"commandExecution","command":"printf 21","exitCode":1}}))?;
+    lab.host.store.write(|db| {
+        for text in ["交回核对意见", "[复核] 已补充命令输出"] {
+            crate::db::event(db,"group.message",field(&lab.core,"task_id"),"co-1",
+                json!({"from_group":"core","to_group":"problems","text":text}))?;
+        }
+        crate::db::event(db,"receipt",field(&lab.core,"task_id"),"co-1",
+            json!({"late":true,"item":{"type":"commandExecution","command":"迟到"}}))?;
+        Ok(())
+    })?;
+    let next = read()?;
+    let tools = next.iter().filter(|s| s["tone"] == "run").collect::<Vec<_>>();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[1]["id"], run["id"]);
+    assert!(tools[1]["finished_at"].is_number());
+    assert_eq!(tools[1]["result"], "已完成");
+    assert_eq!(tools[0]["result"], "失败 · 退出码 1");
+    assert_eq!(tools[1]["output"], "1\n2\n3\n4\n5\n[已脱敏]");
+    assert_eq!(tools[0]["text"], "未能完成运行 printf 21");
+    assert_eq!(next.iter().filter(|s| s["tone"]=="say" && s["target"]=="problems").count(),2);
+    assert!(next.iter().any(|s| s["text"] == "[复核] 已补充命令输出"));
+    assert!(!next.iter().any(|s| s["member_id"]=="co-1" && s["finished_at"].is_null()));
+    Ok(())
+}
+
+#[test]
 fn an_unavailable_ability_index_never_discards_native_receipts() -> Result<()> {
     let lab = Lab::new()?;
     lab.host.store.write(|db| {
