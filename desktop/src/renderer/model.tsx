@@ -55,8 +55,9 @@ export function ModelSettings({ start, close }: { start?:string; close: () => vo
   const save = () => run(async () => {
     if (!choice || !model || !effort || issue) return
     await window.e0.setModel(choice)
+    // 重开时从工作区快照初始化各页签，先读回刚保存的档位和修订号。
+    await refresh().catch(report)
     close()
-    refresh().catch(report)
   })
   const available = Object.keys(providers) as Provider[]
   const last=view.collaboration?.runs.find(run=>run.provider===provider&&source?.account_tag&&run.account_tag===source.account_tag&&run.model)

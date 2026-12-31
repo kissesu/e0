@@ -301,10 +301,12 @@ test('消息重试沿用请求号，引用原任务、流式显示与定向停�
   assert.equal(calls.sends[0].request_id, calls.sends[1].request_id)
   const entry = page.locator('.msg').first()
   assert.match(await entry.innerText(), /工程师 · en-1 接手/)
-  assert.match(await entry.innerText(), /正在运行复测/)
+  await entry.locator('.rc').getByText('执行中', { exact: true }).waitFor()
+  assert.doesNotMatch(await entry.innerHTML(), /正在运行复测/)
   const previous = log.length
   await event({ seq: 3, kind: 'delta', task_id: 'job-2', member_id: 'en-1', goal_id: '', data: { delta: '已检查第一项' } })
-  await page.getByText('已检查第一项').waitFor()
+  await page.locator('#msgs').getByText('正在整理回复', { exact: true }).waitFor()
+  assert.doesNotMatch(await page.locator('#msgs').innerText(), /已检查第一项/)
   assert.equal(log.length, previous)
   await button(entry, '回复').click()
   await composer.fill('加入反例')
@@ -322,7 +324,9 @@ test('消息重试沿用请求号，引用原任务、流式显示与定向停�
   await entry.getByText('已取消').waitFor()
   assert.equal(calls.controls[0].id, 'job-2')
   assert.equal(calls.controls[0].rev, 4)
-  assert.equal(await page.locator('.msg').getByText('正在运行复测').count(), 1)
+  assert.equal(await page.locator('#msgs').getByText('正在整理回复').count(), 0)
+  assert.equal(await page.locator('.msg.me .rc').getByText('执行中', { exact: true }).count(), 1)
+  assert.ok(await button(page.locator('.msg.me').nth(1), '停止').isVisible())
 })
 
 test('逐件暂存，超限时保留已选附件，标出未接收的文件并可用 Esc 清空',async t=>{
@@ -1137,6 +1141,38 @@ test('未登录、客户端缺失和设置失效均保留原值，刷新后按�
   await button(dialog, '保存').click()
   await dialog.waitFor({ state: 'hidden' })
   assert.deepEqual(calls.model, [{ ...data.model, effort: 'medium' }])
+})
+
+test('模型保存后等待读回再关闭，立即重开沿用新档位和修订号', async t => {
+  const {page,hold,calls,state}=await start(t)
+  const settings=()=>visit(page,'客户端、模型与思考深度')
+  const dialog=page.getByRole('dialog')
+  await settings()
+  await dialog.locator('[data-effort="high"]').click()
+  await page.evaluate(()=>{
+    const read=window.e0.read
+    window.e0.read=params=>{
+      performance.mark('保存后刷新工作区')
+      return read(params)
+    }
+  })
+  const resume=hold('read')
+  try {
+    await button(dialog,'保存').click()
+    await page.waitForFunction(()=>performance.getEntriesByName('保存后刷新工作区').length>0)
+    assert.deepEqual(calls.model,[{provider:'codex',model:'',effort:'high',rev:2}])
+    assert.ok(await dialog.isVisible(),'新配置还没读回就能重开旧页签')
+    assert.ok(await button(dialog,'保存').isDisabled())
+    state.model={...calls.model[0],rev:state.model.rev+1}
+    state.model_choices={codex:state.model}
+    state.cursor++
+  } finally { resume() }
+  await dialog.waitFor({state:'hidden'})
+  await settings()
+  assert.equal(await dialog.locator('[data-effort].on').getAttribute('data-effort'),'high')
+  await button(dialog,'保存').click()
+  await dialog.waitFor({state:'hidden'})
+  assert.deepEqual(calls.model[1],{provider:'codex',model:'',effort:'high',rev:3})
 })
 
 test('编辑时收到其他窗口的模型变更，保留打开时的修订号与未保存的草稿', async t => {
@@ -2055,29 +2091,35 @@ test('抽屉讨论使用工作区，重试复用同号、取消复原，继续�
 })
 
 
-test('同一任务收新补充时，先清除旧修订流，再按尝试显示最新文字',async t=>{
+test('同一任务收新补充时，清除旧修订流，只显示最新尝试的成员和状态',async t=>{
   const {page,event,state}=await start(t)
   await page.locator('#say').fill('首轮处理')
   await page.locator('#say').press('Enter')
   await receipt(page)
   const task=state.tasks[0]
-  const delta=(attempt_id:string,delta:string)=>event({seq:0,kind:'delta',goal_id:'',task_id:task.id,
-    member_id:'en-1',attempt_id,data:{delta}})
-  await delta('first','前一轮的临时进度')
-  await page.getByText('前一轮的临时进度').waitFor()
+  const delta=(attempt_id:string,member_id:string,delta:string,task_rev=task.rev)=>event({
+    seq:0,kind:'delta',goal_id:'',task_id:task.id,member_id,attempt_id,task_rev,data:{delta}})
+  const messages=page.locator('#msgs')
+  const stream=messages.locator('.fold-children .msg').filter({hasText:'正在整理回复'})
+  await delta('first','en-1','前一轮的临时进度')
+  await stream.getByText('工程师 · en-1',{exact:true}).waitFor()
+  assert.doesNotMatch(await messages.innerText(),/前一轮的临时进度/)
   task.rev++
   task.message_id='supplement'
   state.messages.push({id:'supplement',seq:++state.cursor,goal_id:'',task_id:task.id,
     author:'human',created_at:Date.now(),text:'补充要求'})
   await event({seq:state.cursor,kind:'message',task_id:task.id,data:{}})
   await receipt(page,1)
-  assert.doesNotMatch(await page.locator('#msgs').innerText(),/前一轮的临时进度/)
-  await delta('second','被替代的一次尝试')
-  await page.getByText('被替代的一次尝试').waitFor()
-  await delta('third','新尝试')
-  await delta('third','已完成')
-  await page.getByText('新尝试已完成',{exact:true}).waitFor()
-  assert.doesNotMatch(await page.locator('#msgs').innerText(),/被替代的一次尝试/)
+  assert.equal(await stream.count(),0)
+  await delta('second','re-1','被替代的一次尝试')
+  await stream.getByText(/re-1/).waitFor()
+  await delta('third','ve-1','新尝试')
+  await delta('third','ve-1','已完成')
+  await stream.getByText(/ve-1/).waitFor()
+  await delta('first','en-1','迟到的进度',task.rev-1)
+  assert.equal(await stream.count(),1)
+  assert.match(await messages.locator('.talk-turn').nth(1).innerText(),/验证者 · ve-1[\s\S]*正在整理回复/)
+  assert.doesNotMatch(await messages.innerText(),/前一轮的临时进度|被替代的一次尝试|新尝试|已完成|迟到的进度/)
 })
 
 test('已选中的改进 e0 能查看确认过的内容，与其他目标隔开',async t=>{
