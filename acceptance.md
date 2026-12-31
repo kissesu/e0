@@ -957,3 +957,11 @@ done)
 (cd e0d && cargo test --lib checklist::tests::improvement_upgrade_retires_old_runs_and_requeues_once -- --exact)
 (cd desktop && node scripts/build.mjs && npx tsc --noEmit && npx tsx --test --test-name-pattern='^(?:自我改进群卡和详情显示宿主立项、回复斜纹和四组清单，合并与生效按回执推进|问题卡按问题编号打开回退和已回收的原修复，返回后仍能查看两份清单)$' tests/cards.test.ts)
 ```
+
+## 12 月 31 日　换到 13da607 后启动代理仍未恢复
+
+- 换版后桌面已按新程序重新登记启动代理，launchd 仍以 EX_CONFIG 78 拒绝启动。登记里的签名约束 cdhash 为空，BTM 记下的校验值和新旧两版程序都对不上，重新登记不会刷新它。上面「换版后重新登记一次」的结论不成立，修法要改签名或登记方式，待本人决定。宿主守护进程由换版直接拉起，不受影响。
+
+```sh
+launchctl print gui/501/local.e0.guard | grep -E 'last exit code|cdhash' -A2
+```
