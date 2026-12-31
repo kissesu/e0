@@ -45,8 +45,8 @@ impl Operation {
             }
     }
 
-    pub fn spec(&self) -> Value {
-        json!({"name":self.name, "description":self.description, "inputSchema":self.schema})
+    pub fn spec(&self, name: &str) -> Value {
+        json!({"name":self.name, "description":self.description.replace("{{称呼}}",name), "inputSchema":self.schema})
     }
 
     pub fn validate(&self, args: &Value) -> Result<()> {
@@ -142,7 +142,7 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"project":text,"items":strings,"fix":boolean}));
         op(Coordinator,false,"e0_group_create","临时群须用开始工作返回的 item_id，填写 name、mission、work_scope、exit_when，长期群另需 reason。独立信号服务仅提交 kind=service 与 signal，授权只能缩小。",&[],
             json!({"item_id":text,"signal":crate::problems::schema()["code"],"kind":{"type":"string","enum":["work","service"]},"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
-        op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。核心群修改自身配置需填写 reason 并等待人类签名。",&["group"],
+        op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。核心群修改自身配置需填写 reason 并等待{{称呼}}签名。",&["group"],
             json!({"group":text,"member":text,"rev":text,"text":text,"draft_id":text,"reason":text}));
         op(Coordinator,false,"e0_task_delegate","先开始工作，再按 item_id 委派。派出后本回合结束，交回后由宿主唤醒。member 指本群研究者或工程师，跨群改用 group 和当前任务修订 rev，可附成果和依赖。",&["item_id","text"],
             json!({"item_id":text,"member":text,"group":text,"rev":integer,"text":text,"materials":strings,"dependencies":strings}));
@@ -175,21 +175,21 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"text":text,"evidence":text,"task":text,"artifact":text,"corrects":text,"trigger":text,
                 "category":{"type":"string","enum":["team_error","clarification","new_requirement"]},"previous":text,"affected_tasks":strings}));
         op(Verifier,false,"e0_verification_submit","提交独立复测，区分支持、矛盾和未知。修复复测需分别摘录原失败条件和反向用例的真实输出，填入 failure_observed 和 regression_observed。",&["method","expected","observed","scope","gaps","verdict"],
-            json!({"method":text,"expected":text,"observed":text,"scope":text,"gaps":text,"failure_observed":text,"regression_observed":text,"verdict":{"type":"string","enum":["supported","contradicted","unknown"]}}));
+            json!({"method":text,"expected":text,"observed":text,"scope":text,"gaps":text,"checks":{"type":"array","items":fields(&["item_id","observed"],json!({"item_id":text,"observed":text}))},"failure_observed":text,"regression_observed":text,"verdict":{"type":"string","enum":["supported","contradicted","unknown"]}}));
         op(Coordinator,true,"e0_goal_assign","将当前目标分配给一名已登记的核心协调者。",&["member"],json!({"member":text}));
         op(Producers,true,"e0_commitment","登记跟进承诺，提供 text 和 Unix 毫秒 due_at。兑现后仅提交已完成的 id。",&[],json!({"text":text,"due_at":integer,"id":text}));
-        op(Coordinator,true,"e0_goal_create","人类提出长期工作时建立目标。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],
+        op(Coordinator,true,"e0_goal_create","{{称呼}}提出长期工作时建立目标。目标沿用原始意图，不能自行改动目标或扩大授权。",&["name","goal"],
             json!({"name":text,"goal":text}));
-        op(Producers,false,"e0_goal_understanding","记录对当前目标的理解。人类直接新建时须分填 facts 事实、hypotheses 假设、questions 待确认问题，无此项写暂无。仅人类未命名时由分管协调者用 name 拟名。",&["text"],
+        op(Producers,false,"e0_goal_understanding","记录对当前目标的理解。{{称呼}}直接新建时须分填 facts 事实、hypotheses 假设、questions 待确认问题，无此项写暂无。仅{{称呼}}未命名时由分管协调者用 name 拟名。",&["text"],
             json!({"text":text,"facts":text,"hypotheses":text,"questions":text,"name":text}));
         op(Producers,true,"e0_human_request","新想法供讨论，问题卡收集普通回复。只有变更目标或扩大授权时提交含依据和影响的提议卡。授权整份替换，提交全部 grant.roots。仅目标可开运行环境，grant.runtimes 需同时填写 ios_simulator 和 docker，省略整组表示全部关闭。",&["kind","title","text"],
             json!({"kind":{"type":"string","enum":["question","proposal","idea","system"]},"title":text,"text":text,"options":strings,"basis":text,
                    "goal":text,"grant":fields(&["roots"],json!({"roots":strings,"runtimes":fields(&["ios_simulator","docker"],json!({"ios_simulator":boolean,"docker":boolean}))}))}));
         op(Coordinator,true,"e0_timer_create","设置到期提醒。due_at 为 Unix 毫秒。周期重复填 interval_ms 或 daily，二者选一。",&["text","due_at"],
             json!({"text":text,"due_at":integer,"interval_ms":integer,"daily":boolean}));
-        op(Coordinator,true,"e0_watch_create","对人类明确委托的文件持续关注，保存关注问题与对象。",&["text","path"],
+        op(Coordinator,true,"e0_watch_create","对{{称呼}}明确委托的文件持续关注，保存关注问题与对象。",&["text","path"],
             json!({"text":text,"path":text}));
-        op(Coordinator,true,"e0_preference_save","记录人类明确要求记住的偏好。",&["text"],
+        op(Coordinator,true,"e0_preference_save","记录{{称呼}}明确要求记住的偏好。",&["text"],
             json!({"text":text}));
         ops.extend(board::catalog());
         ops.extend(ability::catalog());

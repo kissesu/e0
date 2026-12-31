@@ -124,7 +124,7 @@ pub(super) fn declare(db: &Connection, a: &Actor, args: &Value) -> Result<Value>
     let category = if matches!(explicit, "team_error" | "clarification" | "new_requirement") {
         ensure!(
             args.get("category").is_none() || args["category"] == explicit,
-            "分类与人类明确标记不符"
+            "分类与原消息标记不符"
         );
         explicit
     } else {
@@ -143,7 +143,7 @@ pub(super) fn declare(db: &Connection, a: &Actor, args: &Value) -> Result<Value>
                 ],
                 |r| r.get(0),
             )
-            .context("澄清或新需求必须有对应的人类原文")?;
+            .context("澄清或新需求必须有对应的委托原文")?;
     }
     let original = conclusion(db, a, task, args, category)?;
     let artifact = field(&original, "artifact");
@@ -249,8 +249,8 @@ pub(super) fn context(db: &Connection, a: &Actor) -> Result<String> {
           [&a.task])?;
     for link in links {
         let data = parsed(field(&link, "data"));
-        notes.push(format!("人类关联任务 {}。原文 {}，补充 {}，分类 {}。按需用 e0_record_read 取回消息，区分新需求、澄清与团队误判。发现矛盾时用 e0_correction 提供原任务号及依据。",
-            field(&link,"task_id"),field(&data,"source"),field(&data,"trigger"),field(&data,"category")));
+        notes.push(format!("{}关联任务 {}。原文 {}，补充 {}，分类 {}。按需用 e0_record_read 取回消息，区分新需求、澄清与团队误判。发现矛盾时用 e0_correction 提供原任务号及依据。",
+            person(db)?,field(&link,"task_id"),field(&data,"source"),field(&data,"trigger"),field(&data,"category")));
     }
     for row in query(db,"SELECT id,kind,data FROM events e WHERE task_id=? AND
        ((kind='result.correction' AND json_extract(data,'$.category')='team_error'

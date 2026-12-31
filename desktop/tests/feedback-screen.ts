@@ -106,7 +106,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
           })
           return {from,to,source:line.dataset.from,target:line.dataset.to,label:line.getAttribute('aria-label')}
         })
-        return {size:[innerWidth,innerHeight],edges,elements:[...document.querySelectorAll('#brand,#cmd,#tr,#stage,.nd,.fl,.fr,#talk,#card,#sheet,#palette,#usage,#drawer')].map(el=>[el.id||el.className,el.getAttribute('data-k'),...['x','y','width','height'].map(k=>Math.round(el.getBoundingClientRect()[k as 'x']))]),
+        return {size:[innerWidth,innerHeight],edges,elements:[...document.querySelectorAll('#brand,#cmd,#tr,#stage,.flow-panel,.nd,.fl,.fr,#talk,#card,#sheet,#palette,#usage,#drawer')].map(el=>[el.id||el.className,el.getAttribute('data-k'),...['x','y','width','height'].map(k=>Math.round(el.getBoundingClientRect()[k as 'x']))]),
           cards:[...document.querySelectorAll<HTMLElement>('#card .in')].map(el=>[el.clientHeight,el.scrollHeight]),
           alerts:[...document.querySelectorAll('[role=alert]')].map(el=>el.textContent?.slice(0,100))}
       })
@@ -126,7 +126,7 @@ for(const rich of [true,false])for(const [w,h] of sizes){
       console.log(id,name)
     }
     try {
-      await p.locator('#stage .nd.core').waitFor()
+      await p.locator(before?'#stage .nd.core':'.home [data-k=core]').waitFor()
       await p.locator('#talkTile').waitFor()
       // 等待冷启动采样结束，避免较快的导航把打开目标的过渡混进启动序列。
       for(let n=0;n<100;n++){

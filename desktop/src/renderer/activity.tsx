@@ -177,7 +177,7 @@ export function GroupRow({g,i,summary}:{g:WorkGroup;i?:number;summary?:boolean})
       <Chip state={summary?'协作中':groupStatus(g)}/>}/>
 }
 export function Now() {
-  const {view,open,go,chat,talk,inbox:{questions,changes,proposals,total},route}=useWorkspace()
+  const {view,profile,open,go,chat,talk,inbox:{questions,changes,proposals,total},route}=useWorkspace()
   const working=view.collaboration?.now?.filter(m=>m.state==='working')??[]
   const active=(view.collaboration?.groups??[]).filter(g=>g.status!=='released')
   const work=active.filter(g=>g.status==='active'&&working.some(m=>m.group_id===g.id))
@@ -211,7 +211,7 @@ export function Now() {
         <button key={d.id} className="row" onClick={()=>chat(locate(d))}>
           <i className="dia"/><Grow label={plainLine(d.title)} sub={plainLine(d.text)}/><span className="lk">去回答</span>
         </button>)}</>}
-      {!!(changes.length+proposals.length)&&<><h4>要本人确认</h4>
+      {!!(changes.length+proposals.length)&&<><h4>要{profile.name}确认</h4>
         {changes.map(d=><button key={d.id} className="row" onClick={()=>chat(locate(d))}>
           <i className="dia acc"/><Grow label={plainLine(d.title)} sub={plainLine(d.text)}/><span className="lk">去确认</span>
         </button>)}

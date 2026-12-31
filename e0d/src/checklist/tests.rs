@@ -316,6 +316,21 @@ fn self_project_is_main_and_a_group_wakes_the_coordinator_once() -> Result<()> {
     )?;
     let target = field(&d, "target_task");
     let assigned = lab.claim(target, "group_delegate")?;
+    let workspace = lab
+        .store
+        .read(|db| view::read(db, &json!({"scope":"workspace"})))?;
+    let flow = &workspace["canvas"]["active"][0];
+    assert_eq!(flow["task_id"], task);
+    assert_eq!(flow["title"], "修复 e0 界面");
+    assert_eq!(flow["group_ids"], json!([group]));
+    assert!(flow["assigned_at"].is_i64());
+    assert!(
+        flow["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["group_id"] == group)
+    );
     assert_eq!(environment::candidate(root, &assigned), tree);
     lab.call(
         &assigned,
@@ -2348,5 +2363,375 @@ fn weekly_report_compares_other_completed_work_in_the_same_class_only() -> Resul
     );
     assert_eq!(report["totals"]["completed"], 5);
     assert_eq!(report["totals"]["answered"], 5);
+    Ok(())
+}
+
+#[test]
+fn display_name_is_bound_on_dispatch_without_editing_snapshots_or_messages() -> Result<()> {
+    let lab = Lab::new()?;
+    let set = |name: &str, initial: bool| {
+        lab.store.write(|db| {
+            control::apply(
+                db,
+                &lab.store.root,
+                &json!({"action":"profile","id":"human","name":name,"initial":initial}),
+            )
+        })
+    };
+    for name in ["  ", "换\n行", "名字长度不能超过十二个字符限制"] {
+        assert!(set(name, false).is_err());
+    }
+    assert_eq!(set("  清禾  ", true)?["name"], "清禾");
+    let msg = "材料原文中的 人类、本人、你、{{称呼}} 都不要改";
+    let co = lab.send(msg)?;
+    let snapshot = || {
+        lab.store
+            .read(|db| query(db, "SELECT rev,text FROM config_revisions ORDER BY rev", []))
+    };
+    let before = snapshot()?;
+    let context = |name: &str| -> Result<()> {
+        let prompt = lab
+            .store
+            .read(|db| ensemble::context(db, field(&co, "job_id")))?;
+        assert!(prompt.contains(&format!("直接与{name}协作")), "{prompt}");
+        assert!(prompt.contains(&format!("说明送达{name}后")));
+        assert!(prompt.contains("本人的检查者"));
+        assert!(!prompt.contains("{{称呼}}"));
+        let tools = lab.store.read(|db| ensemble::tools(db, "co-1"))?;
+        assert!(
+            json!(tools)
+                .to_string()
+                .contains(&format!("{name}提出长期工作"))
+        );
+        let state = lab
+            .store
+            .read(|db| view::read(db, &json!({"scope":"workspace"})))?;
+        assert_eq!(state["human_name"], name);
+        assert_eq!(state["messages"][0]["text"], msg);
+        let phone = lab.store.read(|db| view::phone(db, &json!({})))?;
+        assert_eq!(phone["human_name"], name);
+        assert_eq!(
+            lab.list(&co)?["groups"][2]["items"][0]["title"],
+            format!("回复 {name}")
+        );
+        Ok(())
+    };
+    context("清禾")?;
+    set("星遥", false)?;
+    assert_eq!(set("旧窗口", true)?["name"], "星遥");
+    context("星遥")?;
+    assert_eq!(before, snapshot()?);
+    Ok(())
+}
+
+impl Lab {
+    fn edit(&self, task: &str, mut input: Value) -> Result<Value> {
+        self.store.write(|db| {
+            input["id"] = task.into();
+            input["rev"] = one(db, "SELECT rev FROM tasks WHERE id=?", [task])?["rev"].clone();
+            control::apply(db, &self.store.root, &input)
+        })
+    }
+}
+
+#[test]
+fn extra_checks_require_output_from_this_verification_and_gate_a_queued_candidate() -> Result<()> {
+    let lab = Lab::new()?;
+    let co = lab.send("核对窄窗口")?;
+    let task = field(&co, "id");
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["改窗口"]}),
+    )?;
+    let writer = lab.dispatch(&co, &start["items"][0])?;
+    fs::write(
+        Path::new(field(&start, "worktree")).join("界面.txt"),
+        "窄窗口",
+    )?;
+    lab.finish(&writer, "交回")?;
+    let owner = lab.claim(task, "work_result")?;
+    lab.verify(&owner)?;
+    assert_eq!(lab.count("SELECT count(*) FROM work_merges")?, 1);
+    let candidate = lab.list(&co)?["candidate"].clone();
+    let input = json!({"action":"check_add","title":"窄窗口下也截一张"});
+    let dropped = lab.edit(task, input.clone())?;
+    assert_eq!(lab.count("SELECT count(*) FROM work_merges")?, 0);
+    lab.edit(
+        task,
+        json!({"action":"check_remove","item_id":dropped["id"]}),
+    )?;
+    assert_eq!(
+        lab.count("SELECT count(*) FROM jobs WHERE kind='feedback' AND state='queued'")?,
+        0
+    );
+    assert_eq!(lab.list(&co)?["merge"]["stage"], "queued");
+    assert_eq!(lab.list(&co)?["candidate"], candidate);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages WHERE kind='answer'")?,
+        1
+    );
+    let item = lab.edit(task, input.clone())?;
+    assert!(lab.edit(task, input).is_err());
+    assert_eq!(lab.count("SELECT count(*) FROM work_merges")?, 0);
+    let retry = lab.claim(task, "feedback")?;
+    assert!(field(&retry, "context").contains("窄窗口下也截一张"));
+    lab.call(
+        &retry,
+        "e0_verify_request",
+        json!({"text":"核对窄窗口截图"}),
+    )?;
+    lab.finish(&retry, "补验")?;
+    let v = lab.claim(task, "verify")?;
+    let receipt=lab.store.write(|db| event(db,"receipt",task,"ve-1",json!({
+        "attempt_id":v["attempt_id"],"stage":"completed","item":{"type":"commandExecution","exitCode":0,"stdout":"宽 800，无遮挡"}
+    })))?;
+    let mut report = json!({"method":"窄窗口截图","expected":"无遮挡","observed":"已截图","scope":"界面","gaps":"无","verdict":"supported"});
+    assert!(
+        lab.call(&v, "e0_verification_submit", report.clone())
+            .is_err()
+    );
+    report["checks"] = json!([{"item_id":item["id"],"observed":"没有出现的文字"}]);
+    assert!(
+        lab.call(&v, "e0_verification_submit", report.clone())
+            .is_err()
+    );
+    report["checks"][0]["observed"] = "宽 800，无遮挡".into();
+    lab.call(&v, "e0_verification_submit", report)?;
+    lab.finish(&v, "核对通过")?;
+    assert_eq!(lab.count("SELECT count(*) FROM work_merges")?, 1);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages WHERE kind='answer'")?,
+        1
+    );
+    let list = lab.list(&co)?;
+    let check = list["groups"][1]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == item["id"])
+        .unwrap();
+    assert!(check["completed_at"].is_i64());
+    lab.store.write(|db| {
+        let hash = one(db, "SELECT tree_hash FROM work_merges", [])?;
+        db.execute(
+            "UPDATE work_items SET proof=? WHERE kind='custom'",
+            [receipt],
+        )?;
+        assert_eq!(
+            check::missing(db, task, field(&hash, "tree_hash"))?.len(),
+            1
+        );
+        db.execute("UPDATE work_merges SET stage='sending'", [])?;
+        Ok(())
+    })?;
+    assert!(
+        lab.edit(
+            task,
+            json!({"action":"check_add","title":"不可插入正在推送的版本"})
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_check_added_after_the_report_keeps_the_producer_and_requests_supplemental_verification()
+-> Result<()> {
+    let lab = Lab::new()?;
+    let co = lab.send("核对即将交付的改动")?;
+    let task = field(&co, "id");
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["改界面"]}),
+    )?;
+    let writer = lab.dispatch(&co, &start["items"][0])?;
+    fs::write(
+        Path::new(field(&start, "worktree")).join("界面.txt"),
+        "第一版",
+    )?;
+    lab.finish(&writer, "已交回")?;
+    let candidate = lab.list(&co)?["candidate"].clone();
+    let owner = lab.claim(task, "work_result")?;
+    lab.call(&owner, "e0_verify_request", json!({"text":"核对文件"}))?;
+    lab.finish(&owner, "已交回")?;
+    let verifier = lab.claim(task, "verify")?;
+    lab.store.write(|db| event(db,"receipt",task,"ve-1",json!({
+        "attempt_id":verifier["attempt_id"],"stage":"completed","item":{"type":"commandExecution","exitCode":0}
+    })))?;
+    lab.call(&verifier,"e0_verification_submit",json!({
+        "method":"独立读取","expected":"第一版","observed":"第一版","scope":"界面","gaps":"无","verdict":"supported"
+    }))?;
+    lab.edit(task, json!({"action":"check_add","title":"检查深色界面"}))?;
+    lab.finish(&verifier, "验证通过")?;
+    let list = lab.list(&co)?;
+    assert_eq!(list["candidate"], candidate);
+    assert_eq!(list["groups"][0]["done"], 1);
+    assert!(list["merge"].is_null());
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages WHERE kind='answer'")?,
+        0
+    );
+    let retry = lab.claim(task, "feedback")?;
+    assert!(field(&retry, "context").contains("检查深色界面"));
+    assert!(field(&retry, "prompt").contains("保留本版候选"));
+    Ok(())
+}
+
+#[test]
+fn only_personal_checks_can_be_removed_and_confirmed_rules_follow_the_final_diff() -> Result<()> {
+    let lab = Lab::new()?;
+    let co = lab.send("分别调整界面与文档")?;
+    let task = field(&co, "id");
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["改登录页"]}),
+    )?;
+    let input = json!({"action":"check_add","title":"深色与浅色各截一张"});
+    let item = lab.edit(task, input.clone())?;
+    assert!(
+        lab.edit(
+            task,
+            json!({"action":"check_remove","item_id":lab.list(&co)?["groups"][1]["items"][0]["id"]})
+        )
+        .is_err()
+    );
+    lab.edit(task, json!({"action":"check_remove","item_id":item["id"]}))?;
+    let item = lab.edit(task, input)?;
+    let writer = lab.dispatch(&co, &start["items"][0])?;
+    let root = Path::new(field(&start, "worktree")).join("desktop/src/renderer");
+    fs::create_dir_all(&root)?;
+    fs::write(root.join("profile.tsx"), "新版")?;
+    lab.finish(&writer, "交回")?;
+    let preview = lab.list(&co)?["rule"].clone();
+    assert_eq!(preview["category"], "ui");
+    assert!(preview["checks"].to_string().contains("类型检查"));
+    let mut confirm = json!({"action":"check_rule","item_id":item["id"]});
+    assert!(lab.edit(task, confirm.clone()).is_err());
+    assert_eq!(lab.count("SELECT count(*) FROM work_rules")?, 0);
+    confirm["preview"] = preview;
+    lab.edit(task, confirm)?;
+    assert!(
+        lab.edit(task, json!({"action":"check_remove","item_id":item["id"]}))
+            .is_err()
+    );
+    // 变成规则时原委托的要求仍保留，后来的委托按最终差异选择。
+    lab.store
+        .write(|db| rules::generate(db, task, &["说明.md"]))?;
+    assert_eq!(
+        lab.count("SELECT count(*) FROM work_items WHERE kind='custom' AND owner='rule'")?,
+        1
+    );
+    let next = lab.send("另改聊天页")?;
+    let other = field(&next, "id");
+    lab.call(
+        &next,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["改聊天"]}),
+    )?;
+    let generated =
+        || lab.count("SELECT count(*) FROM work_items WHERE kind='custom' AND owner='rule'");
+    assert_eq!(generated()?, 1);
+    lab.store
+        .write(|db| rules::generate(db, other, &["desktop/src/renderer/chat.css"]))?;
+    assert_eq!(generated()?, 2);
+    lab.store
+        .write(|db| rules::generate(db, other, &["说明.md"]))?;
+    assert_eq!(generated()?, 1);
+    Ok(())
+}
+
+#[test]
+fn canvas_uses_the_original_message_open_checks_and_todays_completed_work() -> Result<()> {
+    let lab = Lab::new()?;
+    let canvas = || {
+        lab.store
+            .read(|db| Ok(view::read(db, &json!({"scope":"workspace"}))?["canvas"].clone()))
+    };
+    let question = lab.send("什么时候生效？")?;
+    let task = field(&question, "id");
+    assert_eq!(canvas()?["active"][0]["title"], "什么时候生效？");
+    lab.finish(&question, "确认后生效。")?;
+    let done = canvas()?;
+    assert!(done["active"].as_array().unwrap().is_empty());
+    assert_eq!(done["finished"][0]["mode"], "question");
+    assert!(done["finished"][0]["first_reply_ms"].is_i64());
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE messages SET at=at-172800000 WHERE task_id=?",
+            [task],
+        )?;
+        db.execute(
+            "UPDATE work_items SET completed_at=completed_at-172800000 WHERE list_id=?",
+            [task],
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(canvas()?["finished"], json!([]));
+    let co = lab.send("核对变更")?;
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["改右栏"]}),
+    )?;
+    let writer = lab.dispatch(&co, &start["items"][0])?;
+    let data = canvas()?;
+    let active = &data["active"][0];
+    assert_eq!(active["task_id"], co["id"]);
+    assert!(
+        active["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "en-1" && p["since"].is_i64())
+    );
+    assert_eq!(
+        active["items"].as_array().unwrap().len(),
+        lab.count("SELECT count(*) FROM work_items WHERE kind<>'reply'")? as usize + 1
+    );
+    assert!(active["assigned_at"].is_i64());
+    assert!(active["member_ms"].is_i64());
+    fs::write(
+        Path::new(field(&start, "worktree")).join("界面.txt"),
+        "已改",
+    )?;
+    lab.finish(&writer, "已交回")?;
+    lab.verify(&lab.claim(field(&co, "id"), "work_result")?)?;
+    assert!(canvas()?["batch"].is_null());
+    lab.store.write(|db| {
+        let id = field(&co, "id");
+        event(db, "merge.batch", id, "host", json!({"lists":[id]}))?;
+        event(
+            db,
+            "merge.progress",
+            id,
+            "host",
+            json!({"lists":[id],"phase":"宿主测试","step":2,"total":4}),
+        )?;
+        Ok(())
+    })?;
+    let queued = canvas()?;
+    assert_eq!(queued["batch"]["lists"], json!([co["id"]]));
+    assert_eq!(queued["batch"]["number"], 1);
+    assert_eq!(queued["batch"]["phase"], "宿主测试");
+    assert_eq!(queued["batch"]["step"], 2);
+    assert_eq!(queued["batch"]["total"], 4);
+    assert!(
+        queued["active"][0]["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "en-1" && p["state"] == "done")
+    );
+    assert_eq!(queued["active"][0]["merge"], "queued");
+    assert!(queued["active"][0]["first_reply_ms"].is_i64());
+    lab.store
+        .write(|db| preflight::block(db, field(&co, "id"), "temporary"))?;
+    let blocked = canvas()?;
+    assert!(blocked["active"][0]["blocked_at"].is_i64());
+    assert_eq!(blocked["active"][0]["blocked"], "temporary");
+    assert!(!blocked.to_string().contains("commandExecution"));
     Ok(())
 }

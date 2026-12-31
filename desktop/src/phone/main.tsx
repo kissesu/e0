@@ -66,7 +66,7 @@ function Confirmation({review:r,view,close,run}:{review:Review|Decision;view:Sna
   const extra=Object.entries(r.change).filter(([key])=>!['before','after','diff'].includes(key))
   return <div className="cs" role="dialog" aria-label="确认改动"><div className="grip"/>
     <div className="hh"><b>确认改动</b><button onClick={close}>完成</button></div>
-    <div className="who">{r.author==='human'?'本人':r.author} · {kinds[r.kind]}</div>
+    <div className="who">{r.author==='human'?view.human_name:r.author} · {kinds[r.kind]}</div>
     <div className="rs">{r.reason}</div>
     <div className="lbl">差异原文</div><Diff {...r.change}/>
     {!!extra.length&&<details><summary>相关内容</summary><pre>{original(Object.fromEntries(extra))}</pre></details>}

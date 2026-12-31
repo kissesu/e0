@@ -33,7 +33,7 @@ type Shortcut=[title:string,icon:IconName,enter:(w:State)=>void,hint?:string,key
 // 团队只能请求打开这里列出的页面，不能从只读视图传入操作或业务参数。
 export const workspaceLinks=(name:string,thread?:string,grantName?:string):Shortcut[]=>[
   ['实时','pulse',w=>w.go('now',''),'在做、刚交付、跟进'],
-  ['待决定','inbox',w=>w.go('now','','pending'),'实时','待确认 要回答 要本人确认'],
+  ['待决定','inbox',w=>w.go('now','','pending'),'实时','待确认 要回答 要'+name+'确认'],
   ['全部目标','frame',w=>w.go('goals')],
   ['新目标','plus',w=>w.open('establish')],
   ['打开对话','chat',w=>w.talk(true),thread,'总对话 核心群 切换对话'],

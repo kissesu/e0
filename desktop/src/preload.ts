@@ -38,6 +38,7 @@ const api: WorkspaceAPI = {
   activity: p => ipcRenderer.invoke('workspace:read',{...p,kind:'activity'}),
   attempts: (task_id,goal_id) => ipcRenderer.invoke('workspace:read',{kind:'attempts',task_id,goal_id}),
   meter: () => ipcRenderer.invoke('workspace:read',{kind:'meter'}),
+  checklist: task_id => ipcRenderer.invoke('workspace:read',{kind:'checklist',task_id}),
   read: p => ipcRenderer.invoke('workspace:read',p),
   subscribe: fn => listen('workspace:event',fn),
   onNavigate: fn => {

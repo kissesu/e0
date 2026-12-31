@@ -313,7 +313,28 @@ export interface ApprovalStatus {
 }
 export interface KeyResult { invalidated?:number; revoked?:number; recovery_code?:string; generation?:number; rejected?:boolean; retry_at?:number }
 
+export type CheckSection = 'do'|'check'|'deliver'|'clean'
+export interface WorkItem {
+  id:string; section:CheckSection; kind:string; title:string; reason:string; owner:string
+  created_at:number; completed_at?:number|null; proof?:string|null; commit_id?:string; review_at?:number; new_rule?:number
+}
+export interface RulePreview { category:string; scope:string; checks:string[] }
+export interface WorkFlow {
+  task_id:string; rev:number; goal_id:string; goal?:string; goal_state?:string; title:string; mode:'question'|'planning'|'code'|'fix'|'material'
+  group_ids:string[]; items:WorkItem[]
+  people:{id:string;group_id:string;kind:string;state:string;since:number}[]
+  started_at:number; taken_at?:number; assigned_at?:number; candidate_at?:number; queued_at?:number; decision_at?:number
+  first_reply_ms?:number|null; member_ms:number; finished_at?:number
+  blocked?:string; blocked_at?:number; reason?:string; merge?:string; rollout?:string
+}
+export interface WorkCanvas {
+  active:WorkFlow[]; finished:WorkFlow[]
+  batch?:{at:number;number:number;lists:string[];step?:number;total?:number;phase?:string}|null
+}
+
 export interface View {
+  canvas?: WorkCanvas
+  human_name: string
   model_warning?:string
   login_waits?: {provider:Provider;total:number}[]
   collaboration?: Collaboration
@@ -369,6 +390,10 @@ export interface Send {
 }
 
 export type Control = { request_id: string; id: string; rev?: number } & (
+  | { action:'check_add'; rev:number; title:string }
+  | { action:'check_remove'; rev:number; item_id:string }
+  | { action:'check_rule'; rev:number; item_id:string; preview:RulePreview }
+  | { action:'profile';name:string;initial?:boolean }
   | { action: 'pause' | 'terminate'; reason?: string }
   | { action: 'resume' | 'withdraw' | 'stop' | 'require_work' }
   | { action: 'goal' | 'rename'; text: string }
@@ -431,6 +456,7 @@ export interface WorkspaceAPI extends AppearanceReader {
   openResearch(to?: ResearchNavigate): Promise<void>
   identify(profile:{ name:string;color:number;image?:string }):Promise<void>
   openMonitor(to?: MonitorNavigate): Promise<void>
+  checklist(task_id:string):Promise<{rule?:RulePreview}>
   read(params: {
     goal_id?: string; detail_goal_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
   }): Promise<View>

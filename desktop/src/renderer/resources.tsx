@@ -1,3 +1,4 @@
+import { elapsed } from '../duration'
 import { useState } from 'react'
 import type { WorkLedger } from '../monitor-api'
 import { stamp } from './common'
@@ -6,12 +7,7 @@ import { goalName,short,useObserver,useQuery } from './observation'
 import { amountLabel,basis,breakdown,sumSpend } from './spend'
 
 const compact=new Intl.NumberFormat('en-US',{notation:'compact',maximumFractionDigits:2})
-export function duration(ms:number){
-  const h=Math.floor(ms/3600000),m=Math.floor(ms%3600000/60000)
-  if(h)return h+' 小时 '+m+' 分'
-  if(m)return m+' 分'
-  return Math.max(0,Math.round(ms/1000))+' 秒'
-}
+export {elapsed as duration} from '../duration'
 export function Resources({days}:{days:number}){
   const {network,client,go,head}=useObserver()
   const start=new Date(head.synced_at)
@@ -29,7 +25,7 @@ export function Resources({days}:{days:number}){
         onClick={()=>go({page:'task',task_id:r.id,goal_id:r.goal_id,group_id:r.group_id})}>
         <span className="nm"><b>{short(r.id)} {r.title}</b><small>{goalName(network,r.goal_id)} · 人工 {
           [r.corrections?r.corrections+' 次纠正':'',r.answered?r.answered+' 次决定':'',r.pending?'待决定 '+r.pending:''].filter(Boolean).join(' · ')||'无'}</small></span>
-        <span>{duration(r.elapsed)}{!!r.waiting&&<small className="tw">等待资源</small>}</span>
+        <span>{elapsed(r.elapsed)}{!!r.waiting&&<small className="tw">等待资源</small>}</span>
         <span>{r.tokens==null?<span className="na">—</span>:compact.format(r.tokens)}</span>
         <span title={breakdown(sumSpend([r]))||undefined}>{amountLabel(r)}</span>
         <span>{r.actions} 次</span></button>}/>
@@ -38,14 +34,6 @@ export function Resources({days}:{days:number}){
     <div className="rr f"><span className="nm"><b>合计</b></span><span/><span/>
       <span>{rows.length?amountLabel(total):'—'}</span><span/></div>
   </>
-}
-
-function elapsed(ms:number|null){
-  if(ms==null)return '—'
-  if(ms>0&&ms<1000)return '不到 1 秒'
-  const seconds=Math.floor(ms/1000)
-  return [Math.floor(seconds/3600)+' 小时',Math.floor(seconds/60)%60+' 分',seconds%60+' 秒']
-    .filter(s=>!s.startsWith('0 ')).join(' ')||'0 秒'
 }
 
 function counts(row:WorkLedger){
@@ -76,7 +64,7 @@ export function WorkWeek(){
       <div className="kpis">
         {([['平均首次回复',totals.first_reply_ms],['平均清单完成',totals.completed_ms],
           ['成员累计',totals.member_ms],['累计排队',totals.queue_ms]] as const)
-          .map(([label,value])=><div className="kpi" key={label}><small>{label}</small><b>{elapsed(value)}</b></div>)}
+          .map(([label,value])=><div className="kpi" key={label}><small>{label}</small><b>{value==null?'—':elapsed(value)}</b></div>)}
       </div>
       <div className="work-summary">{counts(totals)}</div>
       <p>按收件时间归周，包含子任务，统计至 {stamp(report.as_of)}。共享检查和安装包在合计中只算一次。</p>
@@ -87,7 +75,7 @@ export function WorkWeek(){
         empty={report?'这周还没有新委托':'正在读取'} render={r=><button className="work-entry" key={r.task_id}
           onClick={()=>go({page:'task',task_id:r.task_id,goal_id:r.goal_id,group_id:'core'})}>
           <span><b>{r.title}</b> <small>{modes[r.mode]} · {stamp(r.started_at)}</small></span>
-          {r.over_twice&&<strong className="over-twice">超过同类两倍 · 同类均值 {elapsed(r.peer_ms)}</strong>}
+          {r.over_twice&&r.peer_ms!=null&&<strong className="over-twice">超过同类两倍 · 同类均值 {elapsed(r.peer_ms)}</strong>}
           <span className="work-counts"><span>成员累计 {elapsed(r.member_ms)}</span><span>排队 {elapsed(r.queue_ms)}</span></span>
           <span className="work-counts"><span>{r.first_reply_ms==null?'尚未回复':'首次回复 '+elapsed(r.first_reply_ms)}</span>
             <span>{r.completed_ms==null?'清单未完成':'清单完成 '+elapsed(r.completed_ms)}</span></span>

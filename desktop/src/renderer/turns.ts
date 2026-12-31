@@ -1,3 +1,4 @@
+import { elapsed } from '../duration'
 import type { ApprovalSummary, Decision, Message, Task, View } from '../api'
 import { actions, pending } from './common'
 
@@ -154,15 +155,6 @@ export function foldTurns(view: Conversation) {
   }
   const recent = new Set(turns.filter(t => t.human).slice(-3).map(t => t.id))
   return { turns, lead, recent, tasks, sources, decisions }
-}
-
-export function elapsed(ms: number) {
-  const s = Math.max(0, Math.floor(ms / 1000))
-  if (s < 1) return '不到 1 秒'
-  if (s < 60) return s + ' 秒'
-  if (s < 3600) return Math.floor(s / 60) + ' 分'
-  const minutes = Math.floor(s / 60) % 60
-  return Math.floor(s / 3600) + ' 小时' + (minutes ? ' ' + minutes + ' 分' : '')
 }
 
 export function stateText(turn: Turn, short: boolean, now: number) {

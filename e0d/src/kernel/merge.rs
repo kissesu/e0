@@ -8,7 +8,7 @@ use crate::{
     improve::check::Replay,
 };
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -40,6 +40,9 @@ pub(crate) fn revoke(db: &Connection) -> Result<()> {
 }
 
 fn answer(db: &Connection, list: &str, goal: &str, text: &str) -> Result<String> {
+    if let Some(id) = db.query_row("SELECT proof FROM work_items WHERE list_id=? AND kind='reply' AND completed_at IS NOT NULL",[list],|r|r.get::<_,String>(0)).optional()?{
+        return Ok(id)
+    }
     let co = crate::goals::coordinator(db, goal)?;
     let reply = message(db, list, &co, "answer", text, json!({}))?;
     db.execute(
@@ -436,7 +439,21 @@ impl Backend for Host {
         } else if let Some(dir) = node {
             stages.push((dir, "npm", vec!["test"]));
         }
-        for (dir, bin, args) in stages {
+        let total = stages.len();
+        for (index, (dir, bin, args)) in stages.into_iter().enumerate() {
+            let phase = match (bin, args[0]) {
+                ("node", "scripts/build.mjs") => "构建桌面端",
+                ("cargo", "test") => "宿主测试",
+                ("cargo", "build") => "构建宿主",
+                ("node", _) => "桌面测试",
+                _ => "项目测试",
+            };
+            store.receipt(|db|{
+                current_items(db,items)?;
+                event(db,"merge.progress",field(row,"list_id"),"host",
+                    json!({"phase":phase,"step":index+1,"total":total,"lists":items.iter().map(|i|&i["list_id"]).collect::<Vec<_>>() }))?;
+                Ok(())
+            })?;
             let out = run.perform(dir, bin, &args, current)?;
             if !out.success() {
                 let text = format!(
@@ -714,6 +731,18 @@ pub(crate) fn process(
     if accepted.is_empty() {
         return Ok(true);
     }
+    store.receipt(|db| {
+        current_items(db, &accepted)?;
+        event(
+            db,
+            "merge.batch",
+            field(&accepted[0], "list_id"),
+            "host",
+            json!({
+            "lists":accepted.iter().map(|i|&i["list_id"]).collect::<Vec<_>>() }),
+        )?;
+        Ok(())
+    })?;
     let mut batch = Batch {
         store,
         repo,

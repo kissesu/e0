@@ -68,8 +68,8 @@ export async function accountScreens(p:Page,path:string,folder:string,before:boo
     await p.locator('dialog').waitFor({state:'hidden'})
     // 只测账号所在的整节。个人页另一节的「正在读取变更」与账号无关。
     const details=before?'#card':'#card #s-accounts'
-    await measure('account-personal',p.locator('.nd.me'),details,both)
-    await p.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
+    await measure('account-personal',p.locator(before?'.nd.me':'.home .me .face'),details,both)
+    await p.locator(before?'.nd.core .nh':'.home [data-k=core] .group-entry').click()
     const model=p.locator('#card #s-model')
     if(before){
       await model.scrollIntoViewIfNeeded()
@@ -88,7 +88,7 @@ export async function accountScreens(p:Page,path:string,folder:string,before:boo
       assert.doesNotMatch(await p.getByRole('dialog').innerText(),/ChatGPT plus|文档核对模型/)
       assert.equal(await runs(),pre+1)
       await button(p.getByRole('dialog'),'取消').click()
-      await p.locator('.nd.me').click()
+      await p.locator('.home .me .face').click()
       const card=p.locator('#card')
       await card.getByText(/ChatGPT team.*53%/).first().waitFor()
       await writeFile(path+'.catalog',JSON.stringify({...sample,who:'丙',plan:'enterprise',used:71,title:'交接模型'}))

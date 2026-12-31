@@ -33,12 +33,12 @@ export function accountSummary(info?:Catalogue & {switched?:boolean}, models=fal
   const windows=info?subscriptionWindows(info.provider,info,history):[]
   return [accountLabel(info?.account),info?.switched?'账号已切换':'',
     models&&info?.models.length?info.models.filter(m=>m.id).length+' 个模型':'',
-    ...windows.map(row=>(row.duration===300?'5 小时':row.duration===10080?'本周':'额度')+'已用 '+Math.round(row.used*100)/100+'%')
+    ...windows.map(row=>(row.duration===300?'5h':row.duration===10080?'本周':'额度')+'已用 '+Math.round(row.used*100)/100+'%')
   ].filter(Boolean).join(' · ')
 }
 export const isPast=(g?:{status:string})=>g?.status==='已完成'||g?.status==='已终止'
 
-export type Page = 'canvas' | 'now' | 'settings' | 'personal' | 'member' | 'group' | 'goalGroups' | 'exchange' | 'grant' | 'task' | 'health' | 'signals' | 'issue' | 'run' | 'build' | 'changes' | 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
+export type Page = 'canvas' | 'flow' | 'finished' | 'now' | 'settings' | 'personal' | 'member' | 'group' | 'goalGroups' | 'exchange' | 'grant' | 'task' | 'health' | 'signals' | 'issue' | 'run' | 'build' | 'changes' | 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
 export type CardSection = 'roster' | 'assign' | 'model' | 'config' | 'handoffs' | 'changes' | 'mission' |
   'release' | 'discussion' | 'tasks' | 'goal' | 'understanding' | 'story' | 'outputs' | 'runs' | 'commitments' | 'preferences'
 export type CardFilter = {query:string;kind:string;page:number}
@@ -69,8 +69,6 @@ export interface State {
   discuss?:{destination:Navigate & {labels?:Record<string,string>};finish:()=>void;keep:()=>void;preserve?:{current:(()=>void)|undefined}}
   talking: boolean
   talk: (open:boolean) => void
-  zoomed?:string
-  zoom: (id?:string) => void
   pick: (page:Page,goal_id?:string,item?:string) => void
   back: () => void
   view: View
@@ -111,7 +109,7 @@ export const currentTasks = (view: View) =>
 export function locate(row: { goal_id: string; conversation_id?: string; message_id?: string }): Navigate {
   return { goal_id: row.conversation_id ?? row.goal_id, message_id: row.message_id || undefined }
 }
-export const pending = (state: string) => state === '待人类决定' || state === '待你决定'
+export const pending = (state: string) => state === '待决定'
 export function decisionsForUser(view:View) {
   const proposals=view.approval?.pending??[]
   // 一项对话提议进入本人签名环节后，保留可直接核对差异的入口，只计一次。

@@ -1,3 +1,4 @@
+import { elapsed } from '../duration'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Approval, Grant, KeyResult } from '../api'
 import { environments } from './runtimes'
@@ -102,7 +103,7 @@ function Issued({result,done,recover}:{result:KeyResult;done:()=>void;recover:bo
   const title=recover?'新密钥已登记':'恢复码只显示这一次'
   const code=result.recovery_code!
   const keep=(action:'copy'|'save')=>run(async()=>{
-    if(await window.e0.keepCode(action,code))tell(action==='copy'?'已复制，1 分钟后清除':'已保存文本文件')
+    if(await window.e0.keepCode(action,code))tell(action==='copy'?'已复制，1m 后清除':'已保存文本文件')
   })
   return <Sheet title={title} size="mid" lock close={()=>{}}>
     <SheetBrand/><h1>{title}</h1>
@@ -186,8 +187,8 @@ export function Keys({mode,first,prev,close,done}:{
           }}/>)}
       </div></div>
       {(remaining>0||error)&&<div id="rerr" role="alert"><div className="err"><Icon name="clock"/>
-        <div>{remaining>0?'连续输错，请在 '+remaining+' 秒后重试。':error}
-          {remaining>0&&<small>每多错一次，等待时间翻倍，最长 1 小时。团队照常工作。</small>}</div></div></div>}
+        <div>{remaining>0?'连续输错，请在 '+elapsed(remaining*1000)+' 后重试。':error}
+          {remaining>0&&<small>每多错一次，等待时间翻倍，最长 1h。团队照常工作。</small>}</div></div></div>}
     </>:<>
       <p className="lead">核心群修改自己的配置、放宽授权或修改 e0 内核时，需要{profile.name}在这台 Mac 上确认。确认密钥由这台 Mac 生成并保管，无法导出。</p>
       <Facts lines={['每次确认都先显示差异原文','签名绑定改动摘要、提议号、一次性随机数、数据集、密钥代次和用途','没有指纹传感器时改用登录密码']}/>

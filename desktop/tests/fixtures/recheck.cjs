@@ -27,7 +27,7 @@ exports.turn=context=>{
     complete('自动选型已核实')
     return true
   }
-  if(text.includes('此目标已经由人类直接建立')&&text.includes('核对清单')){
+  if(text.includes('直接建立，无需再次创建。先调用 e0_goal_understanding')&&text.includes('核对清单')){
     const first=process.env.E0_FIXTURE_LOG+'.first'
     if(!fs.existsSync(first)){
       fs.writeFileSync(first,'已经交付原答复')

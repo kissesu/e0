@@ -1,3 +1,4 @@
+import { elapsed } from '../duration'
 import { createContext, Fragment, useContext, useLayoutEffect, useRef } from 'react'
 import type {
   ResearchClaim, ResearchDomain, ResearchExperiment, ResearchNavigate, ResearchRecord, ResearchTask, ResearchView,
@@ -27,11 +28,7 @@ export function useReview() {
 export const count = (value?: number | null) => value == null ? '未知' : value.toLocaleString('zh-CN')
 export function duration(ms?: number | null) {
   if (ms == null) return '未知'
-  if (ms < 1000) return ms + ' 毫秒'
-  if (ms < 60000) return +((ms / 1000).toFixed(1)) + ' 秒'
-  const s = Math.floor(ms / 1000), m = Math.floor(s / 60)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return m >= 60 ? Math.floor(m / 60) + ':' + pad(m % 60) + ':' + pad(s % 60) : m + ' 分 ' + s % 60 + ' 秒'
+  return ms>0&&ms<60_000?Number((ms/1000).toFixed(3))+'s':elapsed(ms)
 }
 export function shortId(id: string, max = 15) {
   return id.length > max ? id.slice(0,max-6) + '…' + id.slice(-5) : id

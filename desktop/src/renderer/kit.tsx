@@ -54,7 +54,7 @@ export function Toggle({on,change,label,locked}:{on:boolean;change:()=>void;labe
     onClick={change} disabled={locked}/>
 }
 export function Back({title,onClick}: {title:string;onClick:()=>void}) {
-  return <button className="back" onClick={onClick} aria-label={'返回'+title}><Icon name="left" size={14}/>{title}</button>
+  return <button className="back" onClick={onClick} aria-label={'返回'+title}><Icon name="left" size={14}/>{title==='画布'?'返回':title}</button>
 }
 export function Brand({name,children,tools}:{name:string;children?:ReactNode;tools?:ReactNode}) {
   useLayoutEffect(()=>{document.title='e0 · '+name},[name])

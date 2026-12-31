@@ -912,3 +912,14 @@ done)
 (cd desktop/runtime/relay && GOENV=off GOWORK=off GOPROXY=off go test -race -mod=readonly -count=1 ./...)
 (cd desktop && npm run check && npm run build && E0_BACKGROUND_TEST=1 ./node_modules/.bin/tsx --test --test-concurrency=1 tests/*.test.ts)
 ```
+
+## 12 月 31 日　宿主称呼、用时与流程画布（第 69、70 条）
+
+- 称呼在派发时展开，签署的规范和原话保持原文。旧称呼迁入、重开后读取和桌面、手机的 s / m / h 用时显示已用替身核对。
+- 工作区以[画布样稿](e0-design/画布.html)为准。四档窗口的群卡与清单、悬停、返回、归档查找和加减检查、确认规则均通过定向验证。全量由合入方另跑。
+
+```sh
+(cd e0d && cargo test --lib checklist::tests::display_name_is_bound_on_dispatch_without_editing_snapshots_or_messages -- --exact)
+(cd e0d && cargo test --lib checklist::tests::only_personal_checks_can_be_removed_and_confirmed_rules_follow_the_final_diff -- --exact)
+(cd desktop && node scripts/build.mjs && npx tsx --test --test-name-pattern='^(?:流程画布在四种窗口完整显示四群、十步和宿主进度，清单在右侧打开|事名悬停联动成员、群和宿主，已结束按原话或回收群名搜索，问答只走四步|清单逐项增删和确认同类规则，取消不落库，返回保留左栏)$' tests/cards.test.ts)
+```

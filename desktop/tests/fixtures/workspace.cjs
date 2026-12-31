@@ -19,9 +19,9 @@ module.exports = {
       } })
       return true
     }
-    if(p.input[0].text.includes('此目标已经由人类直接建立')){
+    if(p.input[0].text.includes('直接建立，无需再次创建。先调用 e0_goal_understanding')){
       const requested=p.input[0].text.includes('用 name 拟定')
-      const original=p.input[0].text.split('\n人类原话\n')[1]?.split('\n')[0]
+      const original=p.input[0].text.split(/\n[^\n]{1,24}原话\n/)[1]?.split('\n')[0]
       if(input==='仅首轮漏交理解'||input==='始终仅发普通回复'||original==='始终仅发普通回复'){
         complete('只有普通回复，未提交任何理解。')
         return true

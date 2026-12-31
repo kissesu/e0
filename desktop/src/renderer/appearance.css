@@ -69,16 +69,16 @@ body.mon #frame{background:none}
   .fr,.fr.paused{background:#151f3559;box-shadow:inset 0 0 0 1px #d2e5ff4d}
   button.fl{--btn-bg:#202d41;--btn-fg:var(--ink);--btn-hover:#2b3a52}
   button.fl.sel{--btn-bg:#1b3558;--btn-hover:#274775}
-  .nd,.nd.past,.nd.board,.vgc{background:linear-gradient(150deg,#222e41fa,#182231f5);box-shadow:var(--surface-edge)}
+  .nd,.nd.past,.nd.board{background:linear-gradient(150deg,#222e41fa,#182231f5);box-shadow:var(--surface-edge)}
   :is(button,[role=button]).nd.sel{background:#243c5e;box-shadow:inset 0 0 0 1px #689cec}
-  .tile:not(:has(.logo)),.kd,.vmi{background:color-mix(in srgb,var(--c,var(--acc)) 23%,#212c3c);color:color-mix(in srgb,var(--c,var(--acc)) 47%,white);box-shadow:none}
+  .tile:not(:has(.logo)),.kd{background:color-mix(in srgb,var(--c,var(--acc)) 23%,#212c3c);color:color-mix(in srgb,var(--c,var(--acc)) 47%,white);box-shadow:none}
   .tile.brand{background:#354154}
   .cmark[data-client=codex]{fill:#f5f8fe}
   .av{background-image:linear-gradient(#06163051,#06163016),var(--g)}
   .m.me .bub:not(.fix){background:linear-gradient(160deg,#2b63d6,#2353c3);box-shadow:none}
-  .vmsg,.nf .tag,.file-preview,.artifact-action,.phone-access :is(.phone-address,.phone-pair),.skeleton .placeholder{background:var(--plane);color:var(--ink2)}
-  .vmr.ask .va,.model-lost,.rr .tw,.nd .now-line.waiting,.vpc.ask{color:var(--ask)}
-  .model-lost,.vpc.ask,.thr .n,#askchip{background:#ffc37719;color:var(--ask)}
+  .nf .tag,.file-preview,.artifact-action,.phone-access :is(.phone-address,.phone-pair),.skeleton .placeholder{background:var(--plane);color:var(--ink2)}
+  .model-lost,.rr .tw,.nd .now-line.waiting{color:var(--ask)}
+  .model-lost,.thr .n,#askchip{background:#ffc37719;color:var(--ask)}
   :is(.sn,.sn.unk,.secc.ro,.secc textarea,.att .th2,.att.reply,.att.ref,.mdi .pv,.mdi.file .pv,.kc,.cbar,.sprev .pme,.sprev .pcore,.codes.void span,.vv.na,.rf,.bkb,.gsum,.steps4>div.unk,.att .pr,.gap,.mh .kt){
     background:var(--plane);color:var(--ink2);box-shadow:none
   }
@@ -104,7 +104,7 @@ body.mon #frame{background:none}
   .mc[data-role]>svg{background:#ffffff0b}
   .mc[data-role] .t>small,.nd .tl small,.pi.on small,.vnm small,.vst,.bar2 #say::placeholder,input::placeholder,textarea::placeholder{color:var(--mute)}
   #talk #say{--field:#303f55;--field-active:#384d6b}
-  :is(kbd,.chip,.st,.idf,.seg,.est,.cf,.cons,.note,.qt,.sysm,.att,.rq,.why,.pv2,.vo,.vwait,.kpi,.quota,.look,.trio>div,.dir,.steps4>div,.cmp>div,.sprev,.cond,.secc,.codes,.usage-empty,.week-list .card,.anon>div,.bk4 span,.vgc .vidle>span,.vq,.vv,.vc,.login-help,#drawer-tabs){background:var(--plane);color:var(--ink2);box-shadow:none}
+  :is(kbd,.chip,.st,.idf,.seg,.est,.cf,.cons,.note,.qt,.sysm,.att,.rq,.why,.pv2,.kpi,.quota,.look,.trio>div,.dir,.steps4>div,.cmp>div,.sprev,.cond,.secc,.codes,.usage-empty,.week-list .card,.anon>div,.bk4 span,.vq,.vv,.vc,.login-help,#drawer-tabs){background:var(--plane);color:var(--ink2);box-shadow:none}
   :is(.qbar,.share i,.pb,.bar,.vbar,.mst i){background:#a6bad32e}
   :is(.chip,.st,.sysm,.sn,.cond,.vv,button).ok,.vv.pass,.dec.done{background:#4fc4851a;color:var(--ok);--btn-bg:#4fc4851a;--btn-fg:var(--ok);--btn-hover:#4fc48536}
   :is(.chip,.st,.sn).err,.vv.fail,.sysm.fail,button.danger{background:#ff80731a;color:var(--err);--btn-bg:#ff80731a;--btn-fg:var(--err);--btn-hover:#ff807336}

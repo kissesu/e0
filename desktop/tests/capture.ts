@@ -42,7 +42,7 @@ export async function capture(app:ElectronApplication,page:Page){
     if(p===drawer)await checkButtons(page,id+' 的工作区')
     const masked=p.locator('.codes b, input[type="password"]')
     const stats=await p.evaluate(()=>{
-      const widgets=[...document.querySelectorAll('#frame,#stage,#world,.nd,.fl,#card,#talk,#sheet,.sbox,.pop,#palette,#drawer,#drawer-grip,#drawer-tabs,#tr,#cmd,#brand,#state,.rw,#panel,.ch,.sec,.pop,#mfoot,#farl,#far,.far-item,.post,.kan,.facts,.cg')]
+      const widgets=[...document.querySelectorAll('#frame,#stage,.flow-panel,#world,.nd,.fl,#card,#talk,#sheet,.sbox,.pop,#palette,#drawer,#drawer-grip,#drawer-tabs,#tr,#cmd,#brand,#state,.rw,#panel,.ch,.sec,.pop,#mfoot,#farl,#far,.far-item,.post,.kan,.facts,.cg')]
       // 只记录布局数据，避免将附件、对话或恢复码写进测量文件。
       const clipped=[...document.querySelectorAll<HTMLElement>('body *:not(svg *)')].flatMap(el=>{
         if(!el.offsetWidth||el.scrollWidth<=el.clientWidth+2||!el.clientWidth)return []

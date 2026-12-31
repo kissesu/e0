@@ -705,7 +705,7 @@ fn record(
 // 勾选时间只供显示。复核和入队读同一套依据，任一旧回执都不能替新版本过关。
 pub(crate) fn missing(db: &Connection, list: &str, hash: &str) -> Result<Vec<Value>> {
     let row = source(db, list)?;
-    query(db,"SELECT i.title,i.resource,i.proof FROM work_items i
+    query(db,"SELECT i.kind,i.title,i.resource,i.proof FROM work_items i
         JOIN work_lists l ON i.list_id=l.task_id
         LEFT JOIN events e ON e.id=i.proof AND e.task_id=l.task_id
         LEFT JOIN work_checks c ON c.receipt=i.proof AND c.tree_hash=?2 AND c.scope=?3
@@ -718,6 +718,10 @@ pub(crate) fn missing(db: &Connection, list: &str, hash: &str) -> Result<Vec<Val
           WHEN 'diff' THEN e.kind='work.candidate' AND json_extract(e.data,'$.diff_check')=1
               AND json_extract(e.data,'$.commit')=l.candidate AND json_extract(e.data,'$.tree_hash')=?2
               AND json_extract(e.data,'$.rev')=?4
+          WHEN 'custom' THEN EXISTS(SELECT 1 FROM events v JOIN work_reviews r ON r.request=json_extract(v.data,'$.request'),
+              json_each(v.data,'$.checks') p WHERE v.id=i.proof AND v.kind='verification.submitted' AND r.list_id=i.list_id
+              AND r.tree_hash=?2 AND json_extract(v.data,'$.tree_hash')=?2 AND json_extract(v.data,'$.verdict')='supported'
+              AND json_extract(p.value,'$.item_id')=i.id AND json_extract(p.value,'$.receipt') IS NOT NULL)
           WHEN 'host' THEN c.spec=i.resource AND json_extract(c.result,'$.passed')=1
           WHEN 'reproduce' THEN json_extract(c.spec,'$.kind')='reproduce' AND json_extract(c.result,'$.passed')=1
               AND json_extract(c.result,'$.matched')=1 AND json_extract(c.result,'$.reproduced')=1

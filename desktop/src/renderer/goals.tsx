@@ -234,7 +234,7 @@ function Understanding({text}:{text:string}) {
 }
 
 export function GoalSettings(){
-  const {view,profile,goal:g,go,route,control,zoom,zoomed,chat}=useWorkspace()
+  const {view,profile,goal:g,go,route,control,chat}=useWorkspace()
   const [edit,modify]=useState<{text:string;rev:number;rename?:boolean}>()
   const {run,busy,error,setError}=useSubmit()
   if(!g)return <p className="hint">找不到当前目标。</p>
@@ -358,7 +358,6 @@ export function GoalSettings(){
         <ChangeEntry type="goal" id={g.id}/>
       </div>
       {!ended&&<div className="acts">
-        {!!active.length&&<button className="ghost vis" onClick={()=>zoom(zoomed?undefined:g.id)}>{zoomed?'回到全部':'放大查看'}</button>}
         <button className="ghost vis" onClick={()=>chat({goal_id:g.id,references:[g.id]})}>在对话里提</button>
         {paused?<ActionButton className="btn pri" action={()=>control({id:g.id,rev:g.rev,action:'resume'})}>恢复目标</ActionButton>:
           <Confirm className="ghost vis" question={'暂停「'+name+'」？'} accept="暂停" reason

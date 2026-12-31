@@ -105,15 +105,28 @@ pub(crate) fn settle(db: &Connection, job: &str) -> Result<()> {
         return Ok(());
     }
     let verify = results.iter().any(|r| r["kind"] == "verify");
+    // 每个附加项必须出现在本轮通过的独立复测中，不由文字结论代勾。
+    if verify {
+        for r in results.iter().filter(|r| {
+            r["kind"] == "verify"
+                && r["verdict"] == "supported"
+                && r["tree_hash"] == row["tree_hash"]
+        }) {
+            db.execute("UPDATE work_items SET completed_at=?1,proof=(SELECT json_extract(data,'$.report') FROM events WHERE id=?2)
+             WHERE list_id=?3 AND kind='custom' AND completed_at IS NULL AND id IN (
+                SELECT json_extract(c.value,'$.item_id') FROM events e JOIN events v ON v.id=json_extract(e.data,'$.report'),
+                json_each(v.data,'$.checks') c WHERE e.id=?2 AND v.kind='verification.submitted')",params![now(),field(r,"receipt"),list])?;
+        }
+    }
     let missing = if verify {
         check::missing(db, list, field(&row, "tree_hash"))?
     } else {
         vec![]
     };
-    let ok = missing.is_empty()
-        && results
-            .iter()
-            .all(|r| r["verdict"] == "supported" && r["tree_hash"] == row["tree_hash"]);
+    let supported = results
+        .iter()
+        .all(|r| r["verdict"] == "supported" && r["tree_hash"] == row["tree_hash"]);
+    let ok = missing.is_empty() && supported;
     let proofs: Vec<_> = results.iter().map(|r| &r["receipt"]).collect();
     let summary = event(
         db,
@@ -127,7 +140,9 @@ pub(crate) fn settle(db: &Connection, job: &str) -> Result<()> {
         "UPDATE work_reviews SET summary=? WHERE list_id=? AND summary=''",
         params![summary, list],
     )?;
-    if !ok {
+    // 报告已提交、整批尚未结算时新加的检查只需补验，保留已经交回的候选。
+    let supplement_only = supported && !ok && missing.iter().all(|i| i["kind"] == "custom");
+    if !ok && !supplement_only {
         let mut feedback = results
             .iter()
             .filter(|r| r["verdict"] != "supported")
@@ -149,6 +164,10 @@ pub(crate) fn settle(db: &Connection, job: &str) -> Result<()> {
     }
     db.execute("UPDATE work_items SET completed_at=?,proof=(SELECT receipt FROM work_reviews WHERE request=resource)
         WHERE list_id=? AND kind='review' AND resource IN (SELECT request FROM work_reviews WHERE summary=?)",params![now(),list,summary])?;
+    if supplement_only {
+        supplement(db, list, field(&row, "goal_id"))?;
+        return Ok(());
+    }
     if verify {
         complete(db, list, "independent", &summary)?;
     }
@@ -171,6 +190,17 @@ pub(crate) fn settle(db: &Connection, job: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(super) fn supplement(db: &Connection, list: &str, goal: &str) -> Result<String> {
+    let co = crate::goals::coordinator(db, goal)?;
+    enqueue(
+        db,
+        list,
+        &co,
+        "feedback",
+        "清单增加了检查，保留本版候选，发起 e0_verify_request 逐项补验。",
+    )
 }
 
 pub(crate) fn reject(db: &Connection, list: &str, proof: &str, feedback: &str) -> Result<()> {

@@ -176,7 +176,7 @@ pub fn annotate(store: &Store, input: &Value) -> Result<Value> {
             VALUES(?,?,?,?,?,?,?)",
             params![id("N"), request, fingerprint, event, kind, text, now()],
         )?;
-        one(db,"SELECT id,event_id,kind,text,at,'人类' author FROM archive.notes WHERE request_id=? AND fingerprint=?",params![request,fingerprint])
+        one(db,"SELECT id,event_id,kind,text,at,? author FROM archive.notes WHERE request_id=? AND fingerprint=?",params![crate::db::person(db)?,request,fingerprint])
             .context("同号标注内容不一致")
     })
 }

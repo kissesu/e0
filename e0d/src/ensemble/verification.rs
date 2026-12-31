@@ -256,7 +256,10 @@ pub(super) fn submit(
     let mut failures = Vec::new();
     let mut regressions = Vec::new();
     let mut rejected = Vec::new();
-    let mut records=db.prepare("SELECT id,data FROM events WHERE task_id=? AND member_id=? AND attempt_id=? AND attempt_id<>''
+    let mut checks = Vec::new();
+    let required=query(db,"SELECT i.id,i.title,i.created_at FROM work_reviews r JOIN work_items i ON i.list_id=r.list_id
+         WHERE r.request=? AND r.summary='' AND i.kind='custom' AND i.completed_at IS NULL",[request])?;
+    let mut records=db.prepare("SELECT id,data,at FROM events WHERE task_id=? AND member_id=? AND attempt_id=? AND attempt_id<>''
          AND kind='receipt' AND seq>? AND json_extract(data,'$.stage')='completed' ORDER BY seq")?;
     let mut rows = records.query(params![a.task, a.member, a.attempt, seq])?;
     while let Some(row) = rows.next()? {
@@ -288,6 +291,17 @@ pub(super) fn submit(
         if output_matches(item, regression) {
             regressions.push(id.clone());
         }
+        let at: i64 = row.get(2)?;
+        for check in args["checks"].as_array().into_iter().flatten() {
+            let excerpt = field(check, "observed").trim();
+            if output_matches(item, excerpt)
+                && required
+                    .iter()
+                    .any(|i| i["id"] == check["item_id"] && i["created_at"].as_i64().unwrap() <= at)
+            {
+                checks.push(json!({"item_id":check["item_id"],"observed":excerpt,"receipt":id}));
+            }
+        }
         tools.push(json!({"id":id}));
     }
     // 保留自报结论。缺少同版成功回执，或者修复没有两项可核对的独立实测时，不能认可已修复。
@@ -305,6 +319,17 @@ pub(super) fn submit(
         "contradicted" if !stale && (!tools.is_empty() || !rejected.is_empty()) => "contradicted",
         _ => "unknown",
     };
+    if verdict == "supported" {
+        for i in required {
+            ensure!(
+                checks.iter().any(|entry| entry["item_id"] == i["id"]),
+                "请在 checks 中为 {}「{}」提供本次成功工具输出的实测摘录 observed",
+                field(&i, "id"),
+                field(&i, "title")
+            );
+        }
+    }
+    result["checks"] = json!(checks);
     let mut evidence = format!(
         "方法 {}\n预期 {}\n实测 {}\n范围 {}\n缺口 {}",
         field(args, "method"),

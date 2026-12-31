@@ -4,6 +4,9 @@ CREATE TABLE IF NOT EXISTS settings(
  default_grant TEXT NOT NULL DEFAULT '{"roots":[]}',default_rev INTEGER NOT NULL DEFAULT 1,
  follows_paused INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,imported TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS human_profile(
+ id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS client_checks(
  provider TEXT PRIMARY KEY CHECK(provider IN ('codex','claude')),summary TEXT NOT NULL
 );
@@ -69,6 +72,7 @@ CREATE TABLE IF NOT EXISTS tasks(
  follow_id TEXT NOT NULL DEFAULT '',follow_rev INTEGER NOT NULL DEFAULT 0,dependencies TEXT NOT NULL DEFAULT '[]',
  resume_at INTEGER,worktree TEXT NOT NULL DEFAULT '',cleaned INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS task_flow ON tasks(flow_id);
 CREATE INDEX IF NOT EXISTS task_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS task_goal ON tasks(goal_id,state);
 CREATE TABLE IF NOT EXISTS jobs(
@@ -87,6 +91,7 @@ CREATE TABLE IF NOT EXISTS attempts(
  session_goal TEXT NOT NULL DEFAULT '', prior TEXT NOT NULL DEFAULT '',ephemeral INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS attempt_job ON attempts(job_id);
+CREATE INDEX IF NOT EXISTS merge_stages ON events(kind,seq) WHERE kind IN ('merge.batch','merge.progress');
 CREATE INDEX IF NOT EXISTS work_batch ON events(at) WHERE kind IN ('merge.suite','merge.suite_reused','merge.packaged');
 CREATE TABLE IF NOT EXISTS sessions(
  member_id TEXT NOT NULL,provider TEXT NOT NULL,session_id TEXT NOT NULL,identity TEXT NOT NULL,
@@ -139,6 +144,11 @@ CREATE TABLE IF NOT EXISTS work_lists(
  mode TEXT NOT NULL DEFAULT 'question',project TEXT NOT NULL DEFAULT '',space TEXT NOT NULL DEFAULT '',
  base TEXT NOT NULL DEFAULT '',candidate TEXT NOT NULL DEFAULT '',files TEXT NOT NULL DEFAULT '[]',
  created_at INTEGER NOT NULL
+);
+-- 由桌面逐项确认的检查规则。分类来自交回候选的真实改动。
+CREATE TABLE IF NOT EXISTS work_rules(
+ id TEXT PRIMARY KEY,category TEXT NOT NULL,title TEXT NOT NULL,origin TEXT NOT NULL,
+ created_at INTEGER NOT NULL,UNIQUE(category,title)
 );
 CREATE TABLE IF NOT EXISTS work_items(
  id TEXT PRIMARY KEY,list_id TEXT NOT NULL REFERENCES work_lists(task_id),

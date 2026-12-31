@@ -150,7 +150,7 @@ function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean;
   const empty = rows.every(row => row.total == null)
   const stride = live ? 15 : rows.length <= 7 ? 1 : rows.length <= 14 ? 3 : 6
   return <>
-    <div className="usage-plot" aria-label={(live ? '每分钟' : '每日') + unit}>
+    <div className="usage-plot" aria-label={(live ? '每 1m ' : '每日') + unit}>
       {[0,1,2,3,4].map(i => <span key={i} className="usage-rule" style={{ bottom: i * 25 + '%' }}>
         <small>{empty ? '' : cost ? '$'+(scale>=1000?compact.format(i*scale/4):Number((i*scale/4).toPrecision(2))) : compact.format(i * scale / 4)}</small></span>)}
       <div className={live ? 'usage-bars live' : 'usage-bars'} onMouseLeave={() => setInspect(undefined)}
@@ -168,7 +168,7 @@ function Trend({ points, cost, live = false }: { points: Point[]; cost: boolean;
             <small>{label(r.at)}</small>}
         </button>)}
       </div>
-      {empty && !unpriced && <span className="usage-empty">{live ? '最近 60 分钟没有用量' : '所选日期没有用量'}</span>}
+      {empty && !unpriced && <span className="usage-empty">{live ? '最近 1h没有用量' : '所选日期没有用量'}</span>}
     </div>
     <div className="usage-legend">
       <time>{label(point.at)}</time><strong>{cost ? value(point.total,index) : <>{count(point.total)} Token</>}</strong>
@@ -210,7 +210,7 @@ export function Weekly({ now }: { now: number }) {
     <section className="week-list">
       {!data ? <Empty>正在读取用量</Empty> : <>
         <dl className="card usage-summary spend-summary">
-          <div><dt>实时花费 · 近 60 分钟</dt><dd>{liveSpend}</dd><small>{total(minutes)} Token</small></div>
+          <div><dt>实时花费 · 近 1h</dt><dd>{liveSpend}</dd><small>{total(minutes)} Token</small></div>
           <div><dt>今日花费</dt><dd>{totalAmount(daily.at(-1)!)}</dd><small>昨日 {totalAmount(daily.at(-2)!)}</small></div>
           <div><dt>本周花费 · 周一起</dt><dd>{totalAmount(thisWeek)}</dd><small>上周 {totalAmount(lastWeek)}</small></div>
           <div><dt>历史花费</dt><dd title={history.all.tokens.total!=null?breakdown(history.all.spend.total):undefined}>{totalAmount(history.all)}</dd><small>{count(history.all.tokens.total)} Token</small></div>
@@ -223,7 +223,7 @@ export function Weekly({ now }: { now: number }) {
         <div className="usage-charts">
           <article className="card usage-chart">
             <header><h2>{cost?'实时花费':'实时用量'}</h2><span className="usage-status">{disconnected ? '更新已暂停' : '截至 ' + clock(data.as_of)}</span></header>
-            <div className="usage-caption">近 60 分钟 · {liveSpend} · <b>{total(minutes)}</b> Token</div>
+            <div className="usage-caption">近 1h · {liveSpend} · <b>{total(minutes)}</b> Token</div>
             <Trend points={minutes} cost={cost} live/>
           </article>
           <article className="card usage-chart">

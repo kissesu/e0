@@ -11,6 +11,7 @@ pub(crate) mod ledger;
 pub(crate) mod preflight;
 pub(crate) mod review;
 mod rules;
+pub(crate) use rules::edit;
 
 pub(crate) fn add(
     db: &Connection,
@@ -38,7 +39,7 @@ pub(crate) fn receive(db: &Connection, task: &str) -> Result<()> {
             task,
             "deliver",
             "reply",
-            "回复 e0",
+            "正式回复",
             "正式回复的消息编号",
         )?;
     } else {
@@ -166,7 +167,10 @@ pub(crate) fn require_work(db: &Connection, message: &str) -> Result<Value> {
         task,
         &owner,
         "work_plan",
-        "e0 指定这件事要动手处理。请按原话调用 e0_work_start 拆分清单，再按清单项委派。",
+        &format!(
+            "{}指定这件事要动手处理。请按原话调用 e0_work_start 拆分清单，再按清单项委派。",
+            person(db)?
+        ),
     )?;
     event(
         db,
@@ -390,6 +394,7 @@ impl Start {
                 "改代码都要"
             },
         )?;
+        rules::apply(db, task, mode, &[])?;
         add(db, task, "deliver", "commit", "候选提交", "工作树的提交号")?;
         add(
             db,
@@ -510,7 +515,7 @@ pub(crate) fn pending(db: &Connection, task: &str) -> Result<bool> {
 pub(crate) fn view(db: &Connection, task: &str) -> Result<Value> {
     let mut list = one(
         db,
-        "SELECT l.*,t.state,t.group_id,t.goal_id FROM work_lists l JOIN tasks t ON t.id=l.task_id
+        "SELECT l.*,t.rev,t.state,t.group_id,t.goal_id FROM work_lists l JOIN tasks t ON t.id=l.task_id
         WHERE l.flow_id=(SELECT flow_id FROM tasks WHERE id=?)",
         [task],
     )?;
@@ -531,11 +536,15 @@ pub(crate) fn view(db: &Connection, task: &str) -> Result<Value> {
         ("deliver", "交什么"),
         ("clean", "收什么"),
     ] {
-        let items = query(
+        let mut items = query(
             db,
-            "SELECT * FROM work_items WHERE list_id=? AND section=? ORDER BY rowid",
+            "SELECT i.*,EXISTS(SELECT 1 FROM work_rules r WHERE i.kind='custom' AND r.id=i.resource AND r.origin=i.list_id) new_rule
+             FROM work_items i WHERE list_id=? AND section=? ORDER BY i.rowid",
             params![field(&list, "task_id"), section],
         )?;
+        if let Some(reply) = items.iter_mut().find(|i| i["kind"] == "reply") {
+            reply["title"] = format!("回复 {}", person(db)?).into();
+        }
         let done = items.iter().filter(|v| v["completed_at"].is_i64()).count();
         groups.push(
             json!({"id":section,"title":title,"done":done,"total":items.len(),"items":items}),
@@ -549,6 +558,9 @@ pub(crate) fn view(db: &Connection, task: &str) -> Result<Value> {
     .pop()
     {
         list["merge"] = state;
+    }
+    if rules::editable(&list) {
+        list["rule"] = rules::preview(db, &list)?;
     }
     list["groups"] = json!(groups);
     list["ledger"] = ledger::entry(db, field(&list, "task_id"))?;
@@ -708,17 +720,22 @@ pub(crate) fn context(db: &Connection, task: &str, job: &str) -> Result<String> 
     )?;
     let checks = query(
         db,
-        "SELECT title,reason,resource,proof FROM work_items WHERE list_id=? AND section='check'
+        "SELECT id item_id,kind,title,reason,resource,proof FROM work_items WHERE list_id=? AND section='check'
         AND (kind='host' OR completed_at IS NULL) ORDER BY rowid",
         [field(&row, "task_id")],
     )?;
+    let extra = if checks.iter().any(|i| i["kind"] == "custom") {
+        "清单中 kind 为 custom 的每一项都要由独立验证者实测，在 e0_verification_submit 的 checks 数组逐项填写 item_id 与 observed（摘录本次成功工具的原始输出）。"
+    } else {
+        ""
+    };
     let fix = if row["mode"] == "fix" {
         "这是修复任务。先写复现用例，再改实现。用 e0_check 的 reproduce 提交目标和完整用例名，由宿主用同一用例核对基线失败、候选通过。"
     } else {
         ""
     };
     Ok(format!(
-        "\n宿主清单，按未分配的 item_id 派活，派出后由宿主在交回时唤醒。只能在分配的工作树动手。{fix}\n{row}\n{}\n待验项及宿主检查凭证，可用相同参数调用 e0_check 读取或补验。规则指定的检查由宿主执行，全量只在合并队列运行。协调者在最终交回后同轮发起所需的补充检查和 e0_verify_request，资料任务请留下正式答复。全部通过时宿主直接交付，不再唤醒。\n{}",
+        "\n宿主清单，按未分配的 item_id 派活，派出后由宿主在交回时唤醒。只能在分配的工作树动手。{fix}\n{row}\n{}\n待验项及宿主检查凭证，可用相同参数调用 e0_check 读取或补验。规则指定的检查由宿主执行，全量只在合并队列运行。协调者在最终交回后同轮发起所需的补充检查和 e0_verify_request，资料任务请留下正式答复。全部通过时宿主直接交付，不再唤醒。{extra}\n{}",
         json!(items),
         json!(checks)
     ))

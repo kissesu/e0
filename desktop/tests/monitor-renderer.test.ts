@@ -202,6 +202,7 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
       return () => window.removeEventListener(name, on)
     }
     window.monitor = { query: async q => Object.freeze(await query(q)), annotate, toCore,
+      context:async()=>({profile:{name:'清禾',color:0}}),
       subscribe: (scope, handler) => listen('monitor-update', handler),
       onNavigate: handler => listen('nav', handler) }
   ` })
@@ -735,7 +736,7 @@ test('小窗口可查看群列表和消息，空消息板不渲染帖子', async
   const {page}=await start(t)
   await page.setViewportSize({width:720,height:540})
   await jump(page,'群与连线')
-  await page.locator('#card .row').filter({hasText:'人类 ⇄ 核心群'}).click()
+  await page.locator('#card .row').filter({hasText:'清禾 ⇄ 核心群'}).click()
   await page.getByText('人类原始消息').waitFor()
   await page.locator('#card .back').click()
   await page.getByTitle('核心群 · core').click()
@@ -874,7 +875,7 @@ test('能力演化严格区分分享、读取和调用，晚登记不向更早�
   await page.locator('#card .steps4').waitFor()
   assert.equal(await page.locator('#card h2 .idf').getAttribute('title'),revision)
   assert.match(await page.locator('#lineage').innerText(),/调用 1 次 · 1 个群 · 1 个目标/)
-  assert.doesNotMatch(await page.locator('#card').innerText(),/人类指定|由团队提出/)
+  assert.doesNotMatch(await page.locator('#card').innerText(),/清禾指定|人类指定|由团队提出/)
   assert.match(await page.locator('#card').innerText(),/贡献未明/)
   const use=page.locator('.steps4 .unk').filter({hasText:'自主复用'})
   assert.match(await use.innerText(),/未知/)
@@ -999,7 +1000,7 @@ test('版本表保留失败候选与旧版，完成但未归因的任务和缺�
   await page.locator('#delivery .chip').getByText('未知').or(page.locator('#delivery .chip').filter({hasText:'未知'})).waitFor()
   assert.equal(await page.locator('.rs6 b').first().innerText(),'未知')
   assert.equal(await page.locator('.rs6 b').last().innerText(),'未知')
-  assert.doesNotMatch(await page.locator('#card .in').innerText(), /GPU|人类指定/)
+  assert.doesNotMatch(await page.locator('#card .in').innerText(), /GPU|清禾指定|人类指定/)
   assert.equal(await page.locator('.v-chart .bar').count(),2)
   assert.equal(await page.locator('.v-chart .bar path').count(),1)
   assert.match(await page.locator('.v-chart .bar').last().getAttribute('aria-label') ?? '',/未知$/)
@@ -1300,11 +1301,11 @@ test('工作周报汇总原始委托，标出超过同类两倍的用时并能�
   const report=page.locator('#work-week')
   await report.getByText('核对两轮回执').waitFor()
   assert.match(await report.innerText(),/2 件事[\s\S]*回复 1 件[\s\S]*清单完成 1 件/)
-  assert.match(await report.innerText(),/成员累计[\s\S]*5 分 20 秒/)
+  assert.match(await report.innerText(),/成员累计[\s\S]*5m20s/)
   const long=report.locator('.work-entry').filter({hasText:'核对两轮回执'})
   assert.equal(await report.locator('.work-entry .over-twice').count(),1)
-  assert.match(await long.innerText(),/超过同类两倍[\s\S]*1 分 20 秒/)
-  assert.match(await long.innerText(),/首次回复 10 秒[\s\S]*清单完成 4 分 28 秒/)
+  assert.match(await long.innerText(),/超过同类两倍[\s\S]*1m20s/)
+  assert.match(await long.innerText(),/首次回复 10s[\s\S]*清单完成 4m28s/)
   assert.match(await long.innerText(),/检查 3 次[\s\S]*复用 2 次[\s\S]*打包 1 次[\s\S]*结果未知 1 次[\s\S]*复核 2 轮/)
   assert.match(await report.locator('.work-entry').filter({hasText:'还没收到答复'}).innerText(),/尚未回复[\s\S]*清单未完成/)
   await page.setViewportSize({width:870,height:740})

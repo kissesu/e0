@@ -426,7 +426,7 @@ pub(crate) fn watch(rt: &Arc<Runtime>) {
                     i32::from(!stop.load(Ordering::Acquire))
                 }
                 if unsafe { e0_system_watch(1, Arc::as_ptr(&stopping).cast(), change) } != 0 {
-                    eprintln!("无法订阅网络变化，模型请求出口仍按周期核对，检查结果最多有效 55 秒");
+                    eprintln!("无法订阅网络变化，模型请求出口仍按周期核对，检查结果最多有效 55s");
                 }
             });
         }

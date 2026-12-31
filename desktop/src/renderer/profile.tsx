@@ -16,10 +16,18 @@ const shortName=(name:string)=>Array.from(name).slice(0,12).join('')
 export function loadProfile():Profile {
   try{
     const {name,color,image}=JSON.parse(localStorage.getItem('e0.profile')||'{}')
-    if(typeof name==='string' && name.trim())return {name:shortName(name.trim()),
+    return {name:typeof name==='string'?shortName(name.trim()):'',
       color:Number.isInteger(color)?color:0,image:typeof image==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(image)?image:undefined}
   }catch{/* 第一次使用或没有有效的本机称呼 */}
   return {name:'',color:0}
+}
+// 旧版保存在本机的称呼只在宿主尚未设置时导入。头像留在本机。
+export function storeAvatar({color,image}:Profile) {
+  localStorage.setItem('e0.profile',JSON.stringify({color,image}))
+}
+export async function storeName(name:string,initial=false) {
+  const saved=await window.e0.control({action:'profile',id:'human',request_id:crypto.randomUUID(),name,initial}) as {name:string}
+  return saved.name
 }
 export function Face({profile:p,size=''}:{profile:Profile;size?:'lg'|'sm'|''}) {
   // 「一」「丨」这类笔画极少的首字单独显示像符号，改取前两个字。
@@ -30,7 +38,7 @@ export function Face({profile:p,size=''}:{profile:Profile;size?:'lg'|'sm'|''}) {
     {!p.image&&(initial||<Icon name="user" size={size==='lg'?20:14}/>)}</span>
 }
 export function ProfileSheet({first,save,close}:{first:boolean;save:(p:Profile)=>void;close:()=>void}) {
-  const {profile}=useWorkspace()
+  const {profile,refresh}=useWorkspace()
   const [name,set]=useState(profile.name)
   const [image,upload]=useState(profile.image)
   const [selected,choose]=useState(profile.image?-1:profile.color)
@@ -38,7 +46,10 @@ export function ProfileSheet({first,save,close}:{first:boolean;save:(p:Profile)=
   const {busy,error,run}=useSubmit()
   const draft={name:name.trim(),color:selected,image:selected===-1?image:undefined}
   const finish=()=>{if(draft.name&&!busy)void run(async()=>{
-    localStorage.setItem('e0.profile',JSON.stringify(draft));save(draft)
+    await storeName(draft.name)
+    storeAvatar(draft)
+    await refresh()
+    save(draft)
   })}
   return <Sheet title={first?'先设置一个称呼':'称呼与头像'} lock={first} close={close}>
     <SheetBrand step={first?1:undefined}/>

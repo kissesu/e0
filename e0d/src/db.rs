@@ -27,6 +27,15 @@ pub fn id(prefix: &str) -> String {
 pub fn sha(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes.as_ref()))
 }
+// 引用称呼的宿主文案和成员指令按当前快照展开。历史消息和签名正文保持原文。
+pub(crate) fn person(db: &Connection) -> Result<String> {
+    Ok(db.query_row(
+        "SELECT coalesce((SELECT name FROM human_profile WHERE id=1),'e0')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
@@ -407,7 +416,7 @@ pub fn message(
             json!({"reason":redact(text)}),
         );
     }
-    ensure!(!internal, "只有核心群能直接答复人类");
+    ensure!(!internal, "只有核心群能直接答复{}", person(db)?);
     let key = id("M");
     let at = now();
     let role = if member.is_empty() { "host" } else { "core" };

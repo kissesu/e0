@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Approval, ApprovalStatus, Goal, LiveGroup, MemberActivity, Message, Role, View } from '../api'
 
 export type PhoneGoal=Pick<Goal,'id'|'name'|'status'|'rev'|'progress'>
-export type Snapshot=Pick<View,'model_warning'|'goal_id'|'cursor'|'messages'|'has_more'|'tasks'|'decisions'> & {
+export type Snapshot=Pick<View,'human_name'|'model_warning'|'goal_id'|'cursor'|'messages'|'has_more'|'tasks'|'decisions'> & {
   details:boolean
   goals:PhoneGoal[]
   cards:LiveGroup[];now:MemberActivity[];roles:Record<string,Role>

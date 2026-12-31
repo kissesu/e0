@@ -1,13 +1,11 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 import anime from '../live/anime.umd.min.cjs'
-import { pair } from './traffic'
 
 export interface Link {
   id:string;a:string;b:string;c:string;name:string;hint?:string;pick:()=>void
   horizontal?:boolean;dim?:boolean
   count?:number;stamp?:number;reverse?:boolean
 }
-export interface Delivery {seq:number;source:string;target:string}
 interface Wire extends Link {
   p:number[];distances:number[];length:number;start:HTMLElement;end:HTMLElement
 }
@@ -98,7 +96,7 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
   let links:Link[]=[]
   let motions:Animation[]=[],bursts:Spark[]=[]
   let raf=0,dirty=true,dpr=1
-  let lastSeq=-1,range:string|undefined,cursor:number|undefined
+  let range:string|undefined,cursor:number|undefined
   let observed=new Set<Element>()
   const kick=()=>{if(!raf&&!document.hidden)raf=requestAnimationFrame(frame)}
   const move=()=>{dirty=true;kick()}
@@ -161,12 +159,6 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
     paint(ink,[...wires.values()],[...boxes.values()])
   }
   function flash(el:HTMLElement,c:string){
-    const card=el.querySelector('.vgc')
-    if(card){
-      card.dispatchEvent(new Event('arrival'))
-      if(!reduced.matches)card.querySelector('.vmsg')?.animate([{background:'#dce7ff'},{background:'#f2f5fa'}],{duration:900})
-      return
-    }
     el.style.setProperty('--arrive',c)
     if(reduced.matches)return
     const before=el.getAnimations({subtree:true}).find(a=>{
@@ -223,11 +215,11 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
     })
     if(motions.length||bursts.length)kick()
   }
-  function update(next:Link[],deliveries:Delivery[]=[],period?:string,revision?:number){
+  function update(next:Link[],period?:string,revision?:number){
     const previous=cursor
     cursor=revision
     // 流式文本等无关刷新会重建 React 的点击回调。读数与视觉状态相同时沿用底图。
-    if(range===period&&next.length===links.length&&(!deliveries.length||deliveries.at(-1)!.seq<=lastSeq)
+    if(range===period&&next.length===links.length
       &&next.every((edge,i)=>{
         const old=links[i]
         return edge.id===old.id&&edge.a===old.a&&edge.b===old.b&&edge.c===old.c&&edge.count===old.count&&
@@ -244,16 +236,6 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
         const received=old?(e.stamp?e.stamp>(old.stamp??previous??0):(e.count??0)>(old.count??0))
           :previous!==undefined&&e.stamp!==undefined&&e.stamp>previous
         if(received)bursts.push({id:e.id,target:e.reverse?e.a:e.b,time})
-      }
-    }
-    for(const {seq,source,target} of deliveries){
-      if(seq<=lastSeq)continue
-      lastSeq=seq
-      const id=pair(source,target)
-      if(next.some(e=>e.id===id))bursts.push({id,target,time})
-      else{
-        const card=[...root.querySelectorAll<HTMLElement>('[data-anchor]')].find(n=>n.dataset.anchor===target)
-        if(card)flash(card,getComputedStyle(card).getPropertyValue('--c'))
       }
     }
     range=period;links=next
@@ -283,7 +265,7 @@ function renderer(root:HTMLElement,canvas:HTMLCanvasElement){
   }}
 }
 
-export function useMesh(root:RefObject<HTMLElement|null>,links:Link[],deliveries?:Delivery[],period?:string,cursor?:number){
+export function useMesh(root:RefObject<HTMLElement|null>,links:Link[],period?:string,cursor?:number){
   const canvas=useRef<HTMLCanvasElement>(null)
   const mesh=useRef<ReturnType<typeof renderer>|null>(null)
   useLayoutEffect(()=>{
@@ -291,6 +273,6 @@ export function useMesh(root:RefObject<HTMLElement|null>,links:Link[],deliveries
     mesh.current=draw
     return ()=>{draw.dispose();mesh.current=null}
   },[])
-  useLayoutEffect(()=>mesh.current?.update(links,deliveries,period,cursor),[links,deliveries,period,cursor])
+  useLayoutEffect(()=>mesh.current?.update(links,period,cursor),[links,period,cursor])
   return canvas
 }

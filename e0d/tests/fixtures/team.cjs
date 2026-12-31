@@ -78,7 +78,7 @@ module.exports = {
         if(n<5)return runNext(n+1)
         call('e0_command',{command:'printf 不应运行'},reply=>{
           assert.equal(reply.success,false)
-          assert.match(reply.contentItems[0].text,/15 分钟/)
+          assert.match(reply.contentItems[0].text,/15m/)
           complete('确认额度耗尽，回合继续')
         },'refused')
       },'direct-'+n)
@@ -106,7 +106,7 @@ module.exports = {
     if(input==='挂起长任务')return true
     if(input==='停用研究成员')return call('e0_member_state',{member:'re-1',status:'disabled',reason:'验收结束'},()=>complete('已停用'))
     if(input==='长期工作')return call('e0_goal_create',{name:'测试目标',goal:'核对进度'},()=>complete('目标已建立'))
-    if(input==='交接'||input==='真实文件操作'||input.startsWith('e0 指定这件事要动手处理')){
+    if(input==='交接'||input==='真实文件操作'||input.includes('指定这件事要动手处理。请按原话调用 e0_work_start')){
       const file=input==='真实文件操作'
       return call('e0_work_start',{project:'资料',items:[file?'生成文件':'查证原文']},r=>{
         const {items}=JSON.parse(r.contentItems[0].text)

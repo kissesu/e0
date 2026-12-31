@@ -329,7 +329,7 @@ pub(crate) fn control_request(db: &Connection, root: &Path, p: &Value) -> Result
     let reason = if added != Default::default() {
         format!("开启运行环境：{}", added.label())
     } else if p["action"] == "approve" {
-        "执行人类决定并扩大当前授权".into()
+        format!("执行{}的决定并扩大当前授权", crate::db::person(db)?)
     } else {
         "扩大当前授权范围".into()
     };

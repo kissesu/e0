@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { checkButtons,checkTone } from './buttons'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { canvasFixture } from './fixtures/canvas'
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
 import type { ActivityEntry, ActivityQuery, ChangeQuery, Control, Handoff, Member, View, WorkGroup } from '../src/api'
 
@@ -52,7 +53,7 @@ function fixture(rich: boolean): View {
     member_id: m.id, group_id: m.group_id, since: Date.now()-122000, goal_id: goal, state: 'working' as const,
     action: m.id === member ? '正在运行 cargo test' : '正在复查' + '多端交付材料'.repeat(8),
   })) : []
-  return { dataset: 'cards', cursor: 1, default_grant: grant, default_rev: 1, goal_id: '',
+  return { dataset: 'cards', human_name:'清禾', cursor: 1, default_grant: grant, default_rev: 1, goal_id: '',
     goals: rich ? [{ id: goal, goal: '## **核对排期** EV-abc123def456', name: '多端交付'.repeat(14), goal_rev: 2, rev: 3,
       group_count: 2, member_count: 7, status: '推进中', grant, created_at: at, updated_at: at }] : [],
     members: roster, model: { provider: 'claude', model: 'default', effort: 'high', rev: 1 }, model_choices: {},
@@ -69,10 +70,14 @@ function fixture(rich: boolean): View {
       links: rich ? [{ source: 'core', target: work, at, busy: true, blocked: false, latest: '已核对', count: 2 }] : [] } }
 }
 
-async function open(t: TestContext, rich = true) {
+async function open(t: TestContext, rich = true, canvas=false) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
   const errors: string[] = []
   const state = structuredClone(fixture(rich))
+  if(canvas){
+    // 固定替身快照对应的时刻，避免慢机器跨过下一个整分钟。
+    await page.clock.setFixedTime(canvasFixture(state))
+  }
   const activity = [entry(1, '请复核', 'delegate'), entry(2, '开始检查', 'update'), entry(3, '正在复核', 'update'),
     entry(4, content, 'result'), { ...entry(5, '只读推理摘要', 'reasoning'), source:'' }, entry(6, '**结论可靠**', 'check')]
   const monitors: unknown[] = []
@@ -91,7 +96,7 @@ async function open(t: TestContext, rich = true) {
   })
   await page.exposeFunction('snapshot', (goal_id: string) => {
     const collaboration=state.collaboration!
-    const cards=[{id:'core',kind:'core',goal_id:'',name:'核心群',members:roster.map(m=>({...m,group_id:'core'}))},
+    const cards=[{id:'core',kind:'core',goal_id:'',name:'核心群',members:state.members.map(m=>({...m,group_id:'core'}))},
       ...collaboration.groups.filter(g=>g.status!=='released').map(g=>({...g,members:collaboration.roster.filter(m=>m.group_id===g.id)}))]
       .map(g=>({tools:0,tokens:0,usd:0,total:0,...g,members:g.members.map(m=>({...m,
         activity:collaboration.now?.find(a=>a.member_id===m.id)}))}))
@@ -100,6 +105,16 @@ async function open(t: TestContext, rich = true) {
   })
   await page.exposeFunction('control', (q: Control) => {
     controls.push(q)
+    const flow=state.canvas?.active.find(f=>f.task_id===q.id)
+    if(flow){
+      assert.equal(q.rev,flow.rev)
+      if(q.action==='check_add')flow.items.push({id:'added',section:'check',kind:'custom',title:q.title,reason:'独立验证者实测',owner:'human',created_at:Date.now()})
+      if(q.action==='check_remove')flow.items=flow.items.filter(i=>i.id!==q.item_id)
+      if(q.action==='check_rule'){
+        assert.equal(q.preview.category,'ui')
+        Object.assign(flow.items.find(i=>i.id===q.item_id)!,{owner:'rule',reason:'改了界面代码',new_rule:1})
+      }
+    }
     if(q.action==='rename')state.goals[0].name=q.text
     if(q.action==='goal')state.goals[0].goal=q.text
     state.cursor++
@@ -134,6 +149,7 @@ async function open(t: TestContext, rich = true) {
     "localStorage.setItem('e0.profile',JSON.stringify({name:'清禾',color:0}))",
     "window.e0 = {conversation:async()=>{},loginItem:async()=>'development',system:async()=>({status:'active'}),read:({goal_id})=>snapshot(goal_id),openMonitor:observe,activity,control,changes:changePage,",
     "handoffs:async q=>{const result=await handover(q);Object.freeze(result.rows);return Object.freeze(result)},",
+    "checklist:async()=>({rule:{category:'ui',scope:'改动 desktop/src/renderer 下的界面代码',checks:['类型检查','群卡测试']}}),",
     "meter:async()=>({as_of:Date.now(),minutes:[],hours:[],limits:[]}),attempts:async()=>[],",
     "onNavigate:()=>()=>{},subscribe:fn=>{const notify=e=>fn(e.detail);addEventListener('receive',notify);return ()=>removeEventListener('receive',notify)},",
     "config:async id=>({member_id:id,text:'## **规范正文**',rev:'ed45abcd12345678'}),",
@@ -183,7 +199,7 @@ test('登录启动未授权时给出可关闭的引导，登记失败时只重�
   await page.evaluate(()=>window.dispatchEvent(new Event('registration-failed')))
   await help.getByRole('button',{name:'稍后处理'}).click()
   await help.waitFor({state:'hidden'})
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await page.locator('#card .card-settings summary').waitFor()
 })
 
@@ -230,18 +246,27 @@ test('Mac 通知先说明用途，按钮触发授权，被拒后直达系统设�
 async function fits(page: Page) {
   for (const [width, height] of [[1280, 800], [1600, 1000], [1920, 1080]]) {
     await page.setViewportSize({ width, height })
-    // 画布的 ResizeObserver 在下一次绘制前更新倍率，跨帧后再读取新视口中的位置。
+    // 切换尺寸后读取右栏实际可用空间。
     await page.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))))
     const size=await page.locator('#card .in').evaluate(n=>{
       const card=n.parentElement!,box=card.getBoundingClientRect()
       return {overflow:n.scrollWidth-n.clientWidth,height:card.offsetHeight,x:box.x,y:box.y,right:box.right,bottom:box.bottom}
     })
     assert.equal(size.overflow,0,width+' 下卡片不能横向滚动')
-    assert.ok(size.height<=520&&size.x>=0&&size.y>=0&&size.right<=width&&size.bottom<=height,JSON.stringify(size))
+    const stage=await page.locator('.workflow .stage').boundingBox()
+    assert.ok(stage&&size.x>=stage.x&&size.y>=stage.y&&size.right<=width&&size.bottom<=height&&
+      Math.abs(size.height-stage.height)<1,JSON.stringify({size,stage}))
   }
 }
 
-const openGoal=(page:Page)=>page.locator('.nd[data-k="'+work+'"] .vnm button').click()
+async function openGoal(page:Page){
+  await page.getByRole('button',{name:'全部目标',exact:true}).click()
+  await page.locator('#card .grow>button').filter({hasText:'多端交付'}).first().click()
+}
+async function openGroup(page:Page){
+  if(await page.locator('#card').count())await page.getByRole('button',{name:'关闭卡片'}).click()
+  await page.locator('.gcard[data-k="'+work+'"]').click()
+}
 async function settings(card:Locator) {
   const closed=card.locator('.card-settings:not([open])>summary')
   if(await closed.count())await closed.click()
@@ -253,7 +278,10 @@ for (const rich of [true, false]) test((rich ? '满员工作' : '全部待命') 
   const { page, card } = await open(t, rich)
   // 首次加载受 GPU 编译影响。先验证页面实际成帧，再计量控件响应。
   assert.ok((await page.screenshot({timeout:15000})).length>0)
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
+  await card.locator('.back').waitFor()
+  assert.equal(await page.locator('.home .mrow').count(),rich?7:0)
+  assert.equal(await page.locator('.home .standby').count(),rich?0:7)
   assert.equal(await card.locator('.card-settings[open]').count(),0)
   await card.locator('#s-now').waitFor()
   await settings(card)
@@ -273,31 +301,31 @@ for (const rich of [true, false]) test((rich ? '满员工作' : '全部待命') 
   }
 })
 
-test('群详情进入成员后换行，卡片不动，连线跟随，返回仍回到群',async t=>{
+test('核心群和成员都在右栏换页，切换成员不移动左栏，返回仍回到群',async t=>{
   const {page,card}=await open(t)
   await page.setViewportSize({width:2560,height:1050})
-  await page.locator('.nd.core .vhd').click()
+  const home=page.locator('.home [data-k=core]')
+  await home.locator('.group-entry').click()
+  const left=await home.boundingBox()
   await card.locator('.doing').first().waitFor()
   const box=await card.boundingBox()
   await card.locator('.doing').first().click()
   for(const id of ['co-1','en-1','ve-1']){
-    const row=page.locator('[data-member="'+id+'"]')
-    if(id!=='co-1')await row.click()
+    if(id!=='co-1')await home.locator('[data-member="'+id+'"]').click()
     await card.getByRole('button',{name:'返回核心群'}).waitFor()
-    assert.equal(await row.evaluate(el=>el.classList.contains('sel')),true)
+    assert.equal(await card.locator('.ch h2').innerText(),id)
     assert.deepEqual(await card.boundingBox(),box)
-    const start=await page.locator('.branch path').first().evaluate(el=>(el as SVGPathElement).getPointAtLength(0).y)
-    assert.equal(start,await row.evaluate((el:HTMLElement)=>el.closest<HTMLElement>('.nd')!.offsetTop+el.offsetTop+el.offsetHeight/2))
+    assert.deepEqual(await home.boundingBox(),left)
   }
   await back(card)
   await card.locator('.doing').first().waitFor()
-  await page.locator('.nd.core .vhd').click()
+  await page.keyboard.press('Escape')
   assert.equal(await card.count(),0)
 })
 
 test('核心群配置保留账号状态、主动核对与选型，成员入口可以逐层返回', async t => {
   const { page, card } = await open(t)
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await settings(card)
   await card.locator('#s-model').click()
   await card.getByText('模型账号', { exact: false }).first().waitFor()
@@ -323,7 +351,7 @@ test('核心群配置保留账号状态、主动核对与选型，成员入口�
 
 test('核心群交接按三行预览、展开字段、查找旧页、按成员筛选，编号只在详情中出现', async t => {
   const { page, card } = await open(t)
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await settings(card)
   await card.locator('#s-handoffs').click()
   await card.getByText('已复核', { exact: true }).waitFor()
@@ -354,7 +382,7 @@ test('核心群交接按三行预览、展开字段、查找旧页、按成员�
 
 test('目标卡进入群列表，当前群优先，记录区分释放和核对证据，返回时保留查找条件', async t => {
   const { page, card } = await open(t)
-  assert.equal(await page.locator('.recycled-list button').count(),10)
+  assert.equal(await page.locator('.workflow .gcard').count(),2)
   await openGoal(page)
   await card.locator('#s-groups').filter({hasText:'10 个已释放'}).click()
   await card.getByText('目标下的群', { exact: true }).waitFor()
@@ -381,7 +409,7 @@ test('开始清理不算作释放，群列表与记录的释放时间一致',asy
   pool[7].released_at=new Date(2026,5,2,9,45).getTime()
   pool[8].released_at=undefined
   await refresh()
-  assert.equal(await page.locator('.recycled-list button').count(),10)
+  assert.equal(await page.locator('.workflow .gcard').count(),2)
   await openGoal(page)
   await card.locator('#s-groups').filter({hasText:'10 个已释放'}).click()
   for(const n of [7,8]){
@@ -420,12 +448,14 @@ test('目标和群变更先限定范围再计数、翻页、查找和筛选，�
   const capacity=await card.locator('.change-list button.cg').count()
   await page.setViewportSize({width:1920,height:1080})
   await packed()
-  assert.equal(await card.locator('.change-list button.cg').count(),capacity)
+  const enlarged=await card.locator('.change-list').evaluate(el=>Math.floor((el.clientHeight+6)/40))
+  assert.ok(enlarged>capacity)
+  assert.equal(await card.locator('.change-list button.cg').count(),enlarged)
   await card.getByPlaceholder('查找变更').fill('交付')
   await card.getByText(/^交付 · /).waitFor()
   await card.getByLabel('筛选变更').selectOption({label:'成员'})
   await card.getByText('没有找到符合条件的记录').waitFor()
-  await page.locator('.nd[data-k="'+work+'"] .vhd').click()
+  await openGroup(page)
   await settings(card)
   await card.locator('#s-changes').getByText('65',{exact:true}).waitFor()
   await card.locator('#s-changes').click()
@@ -437,7 +467,7 @@ test('目标和群变更先限定范围再计数、翻页、查找和筛选，�
   assert.deepEqual(monitors.at(-1),{event_id:'EV-old-64'})
   assert.ok(history.reads.some(q=>q.group_id===work&&q.before===60))
   await noRaw(card)
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await settings(card)
   await card.locator('#s-changes').getByText('166',{exact:true}).waitFor()
   const calls=history.reads.length
@@ -456,13 +486,15 @@ test('连续清理记录跨宿主分页合并，展开后可以定位原事件',
   const row=history.rows[0]
   const cleaned=Array.from({length:63},(_,i)=>({...row,id:'clean-'+i,member_id:work+'-ve-'+i,kind:'member.cleaned'}))
   history.rows=[...cleaned,{...row,id:'change',kind:'member.operation'},{...cleaned[0],id:'later'}]
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await settings(card)
   await card.locator('#s-changes').click()
   const run=card.locator('.repeated')
   await run.getByText('63 次').waitFor()
   assert.equal(await run.count(),1)
+  await card.locator('.change-list>button.cg').nth(1).waitFor()
   assert.equal(await card.locator('.change-list>button.cg').count(),2)
+  assert.ok(history.reads.some(q=>q.before===60))
   await run.locator('summary').click()
   await run.locator('button.cg').last().click()
   assert.deepEqual(monitors.at(-1),{event_id:'clean-62'})
@@ -500,11 +532,11 @@ test('目标首屏保留改名和控制，目标、理解、任务、成果、�
 
 test('群卡显示实时动作和交流摘要，按类型查看更新和完整消息，隐藏思路并跳转到正确的协作对象', async t => {
   const { page, state, card, refresh, monitors } = await open(t)
-  await page.locator('.nd[data-k="' + work + '"] .vhd').click()
+  await openGroup(page)
   await card.getByText('正在运行 cargo test', { exact: true }).waitFor()
   await card.getByText('结论可靠', { exact: true }).first().waitFor()
   assert.equal(await card.locator('.doing .tile').count(), 3)
-  assert.match(await card.innerText(), /en-1[\s\S]*正在运行 cargo test[\s\S]*2:\d\d/)
+  assert.match(await card.innerText(), /en-1[\s\S]*正在运行 cargo test[\s\S]*2m(?:[1-9]\d?s)?/)
   await fits(page)
   state.collaboration!.now!.find(m => m.member_id === member)!.action = '正在修改 desktop/src/main.ts'
   await refresh()
@@ -522,18 +554,11 @@ test('群卡显示实时动作和交流摘要，按类型查看更新和完整�
   assert.deepEqual(monitors.at(-1), { goal_id: goal, group_id: work })
 })
 
-test('点击群间连线仅联动，点击群间消息使用两个端点和目标查询原消息', async t => {
+test('在右侧群详情点群间消息时使用两个端点和目标查询原消息', async t => {
   const { page, card, queries, activity } = await open(t)
   activity.push({...entry(7,'来自核心群'),source:'core',sender:'co-1'},
     {...entry(8,'发给核心群'),target:'core',recipient:'co-1'})
-  const point=await page.locator('.ehit[data-from="core"][data-to="'+work+'"]').evaluate(el=>{
-    const line=el as SVGPathElement
-    const pos=line.getPointAtLength(line.getTotalLength()*.7).matrixTransform(line.getScreenCTM()!)
-    return {x:pos.x,y:pos.y}
-  })
-  await page.mouse.click(point.x,point.y)
-  assert.equal(await card.count(),0)
-  await page.locator('.nd.rel[data-k="'+work+'"] .vhd').click()
+  await openGroup(page)
   await card.getByText('来自核心群').click()
   await card.getByText('已核对全部材料').waitFor()
   assert.match(await card.innerText(), /请核对交付物[\s\S]*已核对全部材料/)
@@ -547,7 +572,7 @@ test('点击群间连线仅联动，点击群间消息使用两个端点和目�
 test('最近整页没有公开摘要时，群内交流继续读取最近一条可见消息',async t=>{
   const {page,card,activity}=await open(t)
   for(let i=7;i<67;i++)activity.push(entry(i,i%3?'private summary':'',i%2?'reasoning':'thinking'))
-  await page.locator('.nd[data-k="'+work+'"] .vhd').click()
+  await openGroup(page)
   await card.getByText('结论可靠',{exact:true}).waitFor()
   await card.locator('#s-discussion .r').click()
   await card.getByText('结论可靠',{exact:true}).waitFor()
@@ -562,7 +587,7 @@ test('跨群委派的封装只显示原文和成果，原文内的结构化结�
     delegation:'DG-64b924f1',from_group:'core',to_group:work,kind:'result',message_id:'GM-456abc789',
     sender:'co-1',recipient:member,rev:4,state:'done',text:content})
   activity.splice(0,activity.length,{...entry(7,wrapped,'result'),sender:'co-1',source:'core',recipient:member})
-  await page.locator('.nd[data-k="'+work+'"] .vhd').click()
+  await openGroup(page)
   await card.locator('.note-summary').getByText('已复核',{exact:true}).waitFor()
   await card.locator('#s-discussion .r').click()
   await card.getByText('展开全文').click()
@@ -578,7 +603,7 @@ test('跨群委派的封装只显示原文和成果，原文内的结构化结�
 test('活动突增超出两页后不丢中段，旧页被完成替换的工具开始不会残留', async t => {
   const { page, card, activity, refresh } = await open(t)
   activity.splice(0, activity.length, entry(1, '旧的工具动作', 'tool'), entry(2, '最初的材料'))
-  await page.locator('.nd[data-k="' + work + '"] .vhd').click()
+  await openGroup(page)
   await card.locator('#s-discussion .r').click()
   await card.getByText('旧的工具动作').first().waitFor()
   activity.shift()
@@ -602,7 +627,7 @@ test('活动突增超出两页后不丢中段，旧页被完成替换的工具�
 
 test('交接翻到首批 60 条之后，不更改只读快照',async t=>{
   const { page,card }=await open(t)
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await settings(card)
   await card.locator('#s-handoffs').click()
   for(let i=0;i<8;i++)await card.getByRole('button',{name:'下一页'}).click()
@@ -626,7 +651,7 @@ test('个人卡分开显示提议和确认的具体内容，记录之间留有�
   const {page,card,history}=await open(t)
   const item={...history.rows[0],member_id:'human',proposal_kind:'grant',reason:'开启运行环境：模拟器',goal_id:''}
   history.rows=[{...item,kind:'approval.applied'},{...item,id:'proposed',kind:'approval.proposed'}]
-  await page.locator('.nd.me').click()
+  await page.locator('.home .me .face').click()
   await card.locator('h3').filter({hasText:'我的操作与确认'}).waitFor()
   assert.equal(await card.locator('.av').count(),1)
   const line=card.locator('.profile-line')
@@ -642,7 +667,7 @@ test('个人卡分开显示提议和确认的具体内容，记录之间留有�
 
 test('模型账号先显示已有结果，重新核对未结束时也保留',async t=>{
   const {page,card}=await open(t)
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   const received=await page.evaluate(async()=>{
     window.e0.models=()=>new Promise(()=>{})
     const start=performance.now()
@@ -704,14 +729,16 @@ test('实时只列正在工作的群，计数和状态与画布相同，等待�
   const doing=card.locator('.sec').filter({hasText:'在做'})
   await doing.getByText('界面复核群',{exact:true}).waitFor()
   assert.match(await doing.innerText(),/推进中 · 2 个工作群 \+ 核心群/)
-  assert.equal(await page.locator('.nd.grp').count(),2)
-  assert.equal(await page.locator('.nd.grp .vcr').count(),3)
+  assert.equal(await page.locator('.gcard').count(),2)
+  assert.equal(await page.locator('.gcard .mchip.on').count(),2)
+  assert.equal(await page.locator('.gcard .mchip').filter({hasText:'另 5 人'}).count(),1)
   assert.doesNotMatch(await doing.innerText(),/排期群|已完成|待命/)
   await doing.getByText('界面复核群',{exact:true}).click()
-  await page.locator('#world #card[data-source="'+work+'"]').waitFor()
+  await page.locator('.stage #card #s-now .doing').first().waitFor()
+  assert.equal(await card.locator('#s-now .doing').count(),3)
   await card.getByRole('button',{name:'返回实时'}).click()
   await doing.getByText('界面复核群',{exact:true}).waitFor()
-  assert.equal(await page.locator('#world #card').count(),0)
+  assert.equal(await page.locator('.stage #card').count(),0)
   const data=state.collaboration!
   for(const member of data.now!)member.state='waiting'
   await refresh()
@@ -719,38 +746,37 @@ test('实时只列正在工作的群，计数和状态与画布相同，等待�
   assert.equal(await doing.locator('.row').count(),0)
 })
 
-test('工作群有人转为待命时，选中成员的连线跟着行移动，卡片和展开的设置保持原位',async t=>{
+test('工作群有人转为待命时，右栏成员和设置保持原位，返回显示最新人员',async t=>{
   const {state,page,card,refresh}=await open(t)
-  const group=page.locator('.nd[data-k="'+work+'"]')
-  const rows=group.locator('.vcr')
-  await rows.last().click()
+  await openGroup(page)
+  await card.locator('#s-now .doing').last().click()
   await card.getByRole('button',{name:'返回界面复核群'}).waitFor()
   assert.equal(await card.locator('.ch h2').innerText(),'ve-1')
-  assert.match(await card.locator('[data-clock]').innerText(),/^2:\d\d$/)
+  assert.match(await card.locator('[data-clock]').innerText(),/^2m(?:[1-9]\d?s)?$/)
   await settings(card)
-  const box=await card.boundingBox(),source=await group.boundingBox()
-  const from=()=>page.locator('.branch path').first().evaluate(el=>(el as SVGPathElement).getPointAtLength(0).y)
-  const old=await from()
+  const box=await card.boundingBox()
   state.collaboration!.now!.splice(0,1)
+  state.collaboration!.now!.find(p=>p.member_id===work+'-ve-1')!.action='正在核验新内容'
   await refresh()
-  await page.waitForFunction(()=>document.querySelectorAll('.nd.grp .vcr').length===2)
-  assert.equal(await from(),old-27)
+  await card.getByText('正在核验新内容',{exact:true}).waitFor()
   assert.deepEqual(await card.boundingBox(),box)
-  assert.deepEqual(await group.boundingBox(),source)
   assert.equal(await card.locator('.card-settings[open]').count(),1)
   await back(card)
   await card.locator('#s-now .doing').first().waitFor()
+  assert.equal(await card.locator('#s-now .doing').count(),2)
+  assert.match(await card.locator('#s-now .standby').innerText(),/5 人待命/)
 })
 
 test('当前概览和成员多的群仍隐藏编号，群内每名在做成员都能查到',async t=>{
-  const {state,page,card}=await open(t)
+  const {state,page,card,refresh}=await open(t)
   await page.getByRole('button',{name:'实时',exact:true}).click()
   await noRaw(card)
   const data=state.collaboration!
   data.roster.push(...Array.from({length:9},(_,i)=>({...data.roster[0],id:work+'-en-'+(i+2),role:'en' as const})))
   data.now!.push(...Array.from({length:9},(_,i)=>({group_id:work,goal_id:goal,member_id:work+'-en-'+(i+2),
     since:at,action:'正在检查 '+(i+2),state:'working' as const})))
-  await page.locator('.nd[data-k="'+work+'"] .vhd').click()
+  await refresh()
+  await openGroup(page)
   await card.getByText('结论可靠',{exact:true}).waitFor()
   const notes=card.locator('#s-discussion .note-summary')
   assert.equal(await notes.count(),3)
@@ -764,4 +790,100 @@ test('当前概览和成员多的群仍隐藏编号，群内每名在做成员�
   await card.locator('.group-record').first().click()
   await card.getByText('结论可靠',{exact:true}).waitFor()
   await fits(page)
+})
+
+test('流程画布在四种窗口完整显示四群、十步和宿主进度，清单在右侧打开',async t=>{
+  const {page,state}=await open(t,true,true)
+  const stage=page.locator('.workflow .stage')
+  const group=page.locator('.gcard').filter({hasText:'思路标签群'})
+  await group.waitFor()
+  assert.equal(await stage.locator('.gcard').count(),4)
+  assert.equal(await stage.locator('.flow .fs').count(),40)
+  assert.equal(await stage.locator('.clg').count(),16)
+  assert.equal(await stage.locator('.squares i').count(),state.canvas!.active.flatMap(f=>f.items).length)
+  assert.match(await stage.locator('.hostbar').innerText(),/第 1 批[\s\S]*宿主测试[\s\S]*2\/4/)
+  assert.match(await stage.locator('.gcard[data-item="T-1"] .status').innerText(),/第 1 批.*宿主测试 2\/4/)
+  assert.match(await stage.locator('.fs.stuck').innerText(),/卡住 1h2m/)
+  assert.match(await page.locator('.home .me').innerText(),/5 件在办[\s\S]*1 件卡住/)
+  for(const [width,height] of [[1280,800],[1680,1050],[1920,1080],[2560,1050]]){
+    await page.setViewportSize({width,height})
+    const overflow=()=>page.locator('.workflow :is(.flow,.fs,.fs>span,.gcard,.clg,.hostbar,.home,.stage,.dl,.dr,.crow,.tiles,.step-tile)').evaluateAll(nodes=>
+      nodes.flatMap(el=>el.scrollWidth>el.clientWidth+1?[el.className+' 水平溢出 '+(el.scrollWidth-el.clientWidth)]:[]))
+    assert.deepEqual(await overflow(),[],width+' 画布')
+    assert.deepEqual(await page.locator('.workflow .stage,.workflow .home').evaluateAll(nodes=>nodes.map(el=>el.scrollHeight-el.clientHeight)),[0,0])
+    assert.equal(await stage.locator('.grid').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),width===2560?3:2)
+    await page.locator('.gcard').filter({hasText:'中文名称'}).click()
+    await stage.locator('.dr').waitFor()
+    assert.equal(await stage.locator('.step-tile').count(),10)
+    assert.equal(await stage.locator('.cgp').count(),4)
+    assert.equal(await page.locator('.mrow .ref.sel[data-item="T-2"]').count(),1)
+    assert.match(await stage.locator('.prow').filter({hasText:'en-1'}).innerText(),/已交回/)
+    assert.deepEqual(await overflow(),[],width+' 清单')
+    assert.equal(await stage.evaluate(el=>el.scrollHeight-el.clientHeight),0,width+' 清单不滚动')
+    assert.equal(await stage.locator('.crow').filter({hasText:'截图核对'}).locator('.cm').innerText(),'ve-1 · 3m40s')
+    assert.equal(await stage.locator('.step-tile small').filter({hasText:'Touch ID'}).evaluate(el=>{
+      const range=document.createRange()
+      range.selectNodeContents(el)
+      return range.getClientRects().length
+    }),1,'Touch ID 不折行')
+    await page.keyboard.press('Escape')
+    await group.waitFor()
+    await stage.locator('.gcard[data-item="T-0"]').click()
+    await stage.locator('.dr').waitFor()
+    assert.equal(await stage.locator('.prow').count(),7)
+    assert.equal(await stage.locator('.step-tile.stuck small').innerText(),'卡住 1h2m')
+    assert.deepEqual(await overflow(),[],width+' 阻塞时间')
+    assert.equal(await stage.evaluate(el=>el.scrollHeight-el.clientHeight),0,width+' 七人群详情不滚动')
+    await page.keyboard.press('Escape')
+    await group.waitFor()
+  }
+})
+
+test('事名悬停联动成员、群和宿主，已结束按原话或回收群名搜索，问答只走四步',async t=>{
+  const {page,state,refresh}=await open(t,true,true)
+  const flow=state.canvas!.active[0]
+  flow.people.push({group_id:'core',id:'en-1',kind:'delegate',state:'running',since:Date.now()})
+  await refresh()
+  const ref=page.locator('.mrow .ref[data-item="T-0"]')
+  for(const area of [ref,page.locator('.gcard[data-item="T-0"]'),page.locator('.hostbar .ref[data-item="T-0"]')]){
+    await area.hover()
+    assert.equal(await page.locator('[data-item="T-0"].hl').count(),3)
+    assert.equal(await page.locator('[data-item="T-1"].hl').count(),0)
+  }
+  await page.getByRole('button',{name:/今天已结束/}).click()
+  assert.equal(await page.locator('.fin .frow').count(),7)
+  await page.locator('.fin input').fill('目标怎么删除')
+  assert.equal(await page.locator('.fin .path i').count(),10)
+  assert.equal(await page.locator('.fin .path .skip').count(),6)
+  await page.locator('.fin input').fill('排期群 5')
+  assert.equal(await page.locator('.fin .frow').count(),1)
+  await page.getByRole('button',{name:'返回',exact:true}).click()
+  await ref.click()
+  await page.getByText('临时目录不可写',{exact:false}).first().waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.gcard').first().waitFor()
+})
+
+test('清单逐项增删和确认同类规则，取消不落库，返回保留左栏',async t=>{
+  const {page,controls}=await open(t,true,true)
+  const go=(name:string)=>page.getByRole('button',{name,exact:true}).click()
+  await page.locator('.gcard').filter({hasText:'中文名称'}).click()
+  await go('加一项检查')
+  await page.getByPlaceholder(/要查什么/).fill('窄窗口下也截一张')
+  await go('加上')
+  const row=page.locator('.crow').filter({hasText:'窄窗口下也截一张'})
+  await row.getByText('去掉').click()
+  await row.waitFor({state:'detached'})
+  await go('以后同类改动都查')
+  assert.match(await page.locator('.conf').innerText(),/desktop\/src\/renderer[\s\S]*类型检查、群卡测试/)
+  await go('先不改')
+  assert.deepEqual(controls.map(v=>v.action),['check_add','check_remove'])
+  await go('以后同类改动都查')
+  await go('确认改规则')
+  await page.getByText('新规则',{exact:true}).waitFor()
+  assert.deepEqual(controls.map(v=>v.action),['check_add','check_remove','check_rule'])
+  assert.equal(await page.getByRole('button',{name:'去掉',exact:true}).count(),0)
+  await go('返回')
+  await page.locator('.home .core').waitFor()
+  assert.equal(await page.locator('.gcard').count(),4)
 })

@@ -45,7 +45,7 @@ function Proposal({row,actions:a}:{row:Exclude<Row,Message>;actions:ChatActions}
   return <div className={'dec '+(!row.state?'prop':row.state==='applied'?'done':'void')} data-proposal={row.id}>
     <div className="q">{row.reason}</div>
     {row.state?<div className={row.state==='applied'?'done-l':'void-l'}>{row.state==='applied'?confirmed(row):row.state==='rejected'?'已不采纳':'已作废'}</div>:
-      <><small>{row.author==='human'?'本人':row.author} · {time(row.created_at)} · 需确认后生效</small>
+      <><small>{row.author==='human'?a.view.human_name:row.author} · {time(row.created_at)} · 需确认后生效</small>
       <div className="ops"><button className="op pri" onClick={()=>a.run(()=>a.review(row.id))}><Icon name="scan" size={15}/>去确认</button>
         <button className="op plain" onClick={()=>a.run(()=>api('reject',{id:row.id}))}>不采纳</button></div></>}
   </div>
@@ -105,7 +105,7 @@ function Round({turn:t,latest,actions:a,anchor}:{turn:Turn;latest:boolean;action
   const status=stateText(t,true,Date.now())
   return <section data-round={t.id} data-target={targeted||undefined}>
     {(!latest||!open)&&<button className={'round'+(open?' open':'')} aria-expanded={open} onClick={()=>toggle(!open)}>
-      <span className="l1"><b>{t.human?'本人':'核心群'}</b><span>{plainLine(t.first.text)||'图片'}</span></span>
+      <span className="l1"><b>{t.human?a.view.human_name:'核心群'}</b><span>{plainLine(t.first.text)||'图片'}</span></span>
       <span className="l2"><Icon name={open?'down':'right'} size={13}/>{t.replies} 条回复 · <span className={t.state==='done'?'ok':''}>{status}</span> · {time(t.first.created_at)}</span>
     </button>}
     {open&&<>
@@ -144,7 +144,7 @@ export const Conversation=memo(function Conversation({actions:a,earlier}:{action
 },(before,after)=>{
   const a=before.actions,b=after.actions
   return a.run===b.run&&a.reply===b.reply&&a.review===b.review&&before.earlier===after.earlier&&
-    a.view.messages===b.view.messages&&a.view.tasks===b.view.tasks&&a.view.has_more===b.view.has_more&&
+    a.view.human_name===b.view.human_name&&a.view.messages===b.view.messages&&a.view.tasks===b.view.tasks&&a.view.has_more===b.view.has_more&&
     a.view.decisions===b.view.decisions&&a.view.approval===b.view.approval&&a.view.roles===b.view.roles
 })
 

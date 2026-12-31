@@ -14,7 +14,7 @@ export default function Groups({view,filter}:{view:Snapshot;filter:string}){
     if(target)target.scrollIntoView({block:'center'})
     else list.current!.scrollTop=0
   },[filter])
-  const render=(c:LiveGroup)=><LiveCard group={c} key={c.id} phone index={cards.indexOf(c)}/>
+  const render=(c:LiveGroup)=><LiveCard group={c} key={c.id} index={cards.indexOf(c)}/>
   const services=cards.filter(c=>c.kind==='service')
   return <div className="lv" ref={list}>
     {!filter&&cards.filter(c=>c.kind==='core').map(render)}

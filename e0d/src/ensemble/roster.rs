@@ -18,7 +18,7 @@ pub fn init(db: &Connection, root: &Path) -> Result<()> {
     std::fs::create_dir_all(&workspace)?;
     let created = db.execute(
         "INSERT OR IGNORE INTO groups(id,name,goal_id,kind,creator,status,mission,workspace,created_at)
-         VALUES('core','核心群','','core','human','active','直接与人类协作，组织和交付各项工作',?,?)",
+         VALUES('core','核心群','','core','human','active','接手直接委托，组织和交付各项工作',?,?)",
         params![workspace.to_string_lossy(), now()],
     )?;
     if created == 1 {

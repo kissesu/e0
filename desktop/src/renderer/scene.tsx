@@ -1,11 +1,12 @@
+import { elapsed } from '../duration'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { MemberActivity } from '../api'
 import { memberSuffix } from './common'
 import { plainLine } from './body'
 import { Icon, type IconName } from './icons'
 import { Tile, vars } from './kit'
-import { useMesh, type Delivery, type Link } from './mesh'
-export type { Delivery, Link } from './mesh'
+import { useMesh, type Link } from './mesh'
+export type { Link } from './mesh'
 
 interface Target {
   id:string; c:string; cls?:string; name:string; hint?:string; content:ReactNode; pick:()=>void
@@ -15,7 +16,7 @@ export type Frame=Target & {
   zoom:()=>void;cards:NodeCard[];columns:number
 }
 interface Layout {
-  frames:Frame[]; nodes:NodeCard[]; links:Link[]; deliveries?:Delivery[]; period?:string; cursor?:number
+  frames:Frame[]; nodes:NodeCard[]; links:Link[]; period?:string; cursor?:number
   zoom?:string; selected?:string; related:Set<string>; clear:()=>void; far?:()=>void
 }
 
@@ -34,9 +35,7 @@ export function memberTone(now:MemberActivity[]|undefined,id:string,status:strin
   return status==='工作中'?'on':/等待|暂停|未知/.test(status)?'wt':''
 }
 function activityText(m:MemberActivity,time:number){
-  const seconds=Math.max(0,Math.floor((time-m.since)/1000))
-  const elapsed=seconds<60?seconds+' 秒':Math.floor(seconds/60)+' 分'
-  return memberSuffix(m.group_id,m.member_id)+' '+plainLine(m.action)+' · '+elapsed
+  return memberSuffix(m.group_id,m.member_id)+' '+plainLine(m.action)+' · '+elapsed(time-m.since)
 }
 export function LiveLine({rows}:{rows?:MemberActivity[]}) {
   const [stamp,tick]=useState(Date.now)
@@ -65,30 +64,26 @@ export function LiveLine({rows}:{rows?:MemberActivity[]}) {
     onMouseEnter={()=>{hold.current=true}} onMouseLeave={()=>{hold.current=false}}>{activityText(m,stamp)}</div>
 }
 
-// 工作区详情浮在全景上。团队有常驻分栏，由画布自己的内边距界定。
+// 团队关系图为抽屉和底栏留出空间。
 export function available(stage:HTMLElement){
   const width=stage.clientWidth,height=stage.clientHeight
-  // 工作区只预留固定的输入条。浮动对话和右卡的尺寸不参与全景适配。
-  const bar=document.querySelector('#talk .bar2')?.getBoundingClientRect()
   const foot=document.getElementById('mfoot')?.getBoundingClientRect()
   const status=document.querySelector('#state.show')?.getBoundingClientRect()
   const top=Math.max(60,(status?.bottom??0)+12)
   const left=width<980?14:30
   const right=width-parseFloat(getComputedStyle(stage).paddingRight)-18
-  const bottom=Math.min(height-18,(foot?.top??height)-12,bar?bar.top-16:height)
+  const bottom=Math.min(height-18,(foot?.top??height)-12)
   return {x:left,y:top,w:Math.max(1,right-left),h:Math.max(1,bottom-top)}
 }
 
-// 首帧和真实画布共用全景的缩放及居中计算。人工平移只影响当前视图。
-export function fittedViewport(el:HTMLElement,field:HTMLElement,frame?:HTMLElement){
+function fittedViewport(el:HTMLElement,field:HTMLElement,frame?:HTMLElement){
   let bounds={x:0,y:0,w:field.offsetWidth,h:field.offsetHeight}
   if(frame){
-    const margin=frame.hasAttribute('data-focus')?30:20
-    const label=frame.hasAttribute('data-focus')?0:22
+    const margin=20,label=22
     bounds={x:frame.offsetLeft-margin,y:frame.offsetTop-margin-label,w:frame.offsetWidth+margin*2,h:frame.offsetHeight+margin*2+label}
   }
   const free=available(el)
-  const k=Math.min(free.w/bounds.w,free.h/bounds.h,frame?1.7:field.classList.contains('columns')?1:2)
+  const k=Math.min(free.w/bounds.w,free.h/bounds.h,frame?1.7:2)
   return {k,x:free.x+free.w/2-(bounds.x+bounds.w/2)*k,y:free.y+free.h/2-(bounds.y+bounds.h/2)*k}
 }
 
@@ -99,7 +94,7 @@ export function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTML
   useLayoutEffect(()=>{toFar.current=far})
   useLayoutEffect(()=>{
     const el=stage.current!,field=world.current!
-    const frame=zoom?[...field.querySelectorAll<HTMLElement>('.fr,[data-focus]')].find(f=>(f.dataset.focus??f.dataset.k)===zoom):undefined
+    const frame=zoom?[...field.querySelectorAll<HTMLElement>('.fr')].find(f=>f.dataset.k===zoom):undefined
     let k=1,k0=1,x=0,y=0,timer:number|undefined
     let drag:{x:number;y:number;left:number;top:number}|undefined
     let manual=false
@@ -136,7 +131,6 @@ export function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTML
     if(el.parentElement)panels.observe(el.parentElement,{childList:true})
     const wheel=(e:WheelEvent)=>{
       if(!e.ctrlKey&&!e.metaKey){
-        if((e.target as Element).closest('.canvas-detail,.tf.open,.recycled-list'))return
         const cell=(e.target as Element).closest<HTMLElement>('.mrow.one')
         if(cell&&cell.scrollWidth>cell.clientWidth&&Math.abs(e.deltaX)>Math.abs(e.deltaY))return
       }
@@ -153,7 +147,7 @@ export function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTML
       clearTimeout(timer);timer=window.setTimeout(()=>{field.style.transition=''},120)
     }
     const down=(e:PointerEvent)=>{
-      if(e.button!==0||(e.target as Element).closest('.nd,button,.ehit,.tf,.canvas-detail'))return
+      if(e.button!==0||(e.target as Element).closest('.nd,button,.ehit'))return
       shifted.current=false;drag={x:e.clientX,y:e.clientY,left:x,top:y}
     }
     const move=(e:PointerEvent)=>{
@@ -191,7 +185,7 @@ export function useCamera(stage:RefObject<HTMLElement|null>,world:RefObject<HTML
   return shifted
 }
 
-export function Scene({frames,nodes,links,zoom,selected,related,clear,far,deliveries,period,cursor}:Layout) {
+export function Scene({frames,nodes,links,zoom,selected,related,clear,far,period,cursor}:Layout) {
   const stage=useRef<HTMLElement>(null), world=useRef<HTMLDivElement>(null)
   const [hover,show]=useState<{x:number;y:number;name:string;hint?:string}>()
   const tip=useRef<HTMLDivElement>(null)
@@ -203,7 +197,7 @@ export function Scene({frames,nodes,links,zoom,selected,related,clear,far,delive
   },[hover])
   const focus=frames.find(f=>f.id===zoom)
   const shifted=useCamera(stage,world,focus?.id,far,()=>show(undefined))
-  const canvas=useMesh(stage,links,deliveries,period,cursor)
+  const canvas=useMesh(stage,links,period,cursor)
   const cls=(f:Target)=>' '+(f.cls||'')+(related.has(f.id)?' rel':'')+(selected===f.id?' sel':'')
   const node=(n:NodeCard)=>{
     const Element=n.button?'button':'div'

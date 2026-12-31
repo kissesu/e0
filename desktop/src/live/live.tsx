@@ -24,19 +24,8 @@ function Roll({value,dp=0}:{value:number;dp?:number}){
   return <b ref={el}/>
 }
 
-// 文本节点只由这一处更新，快速连续到达时取消上一次的解码。
 function Action({text}:{text:string}){
-  const el=useRef<HTMLSpanElement>(null)
-  const first=useRef(true)
-  useLayoutEffect(()=>{
-    const node=el.current!
-    node.textContent=text
-    // 手机已经合并半秒内的回执。保留整行进场，让内容直接可读，避免在滚动时逐字重排。
-    if(first.current||reduced()||node.closest('.vfold')||!node.offsetWidth){first.current=false;return}
-    const a=anime.animate(node,{textContent:anime.scrambleText({text,chars:'░▒',cursor:'▒',settleDuration:105,revealRate:Math.max(160,text.length*6)})})
-    return ()=>a.cancel()
-  },[text])
-  return <span className="va" title={text} ref={el}/>
+  return <span className="va" title={text}>{text}</span>
 }
 
 function Member({member:m}:{member:LiveMember}){
@@ -104,25 +93,7 @@ function useMotion(id:string,busy:number,dots:string,index:number){
   return ref
 }
 
-// 群间消息在连线到达时换行。流入途中，刷新快照和画布重排都保留原消息。
-function useArrival(g:LiveGroup,phone:boolean,card:React.RefObject<HTMLDivElement|null>){
-  const [message,set]=useState(g.latest)
-  const m=g.latest
-  useLayoutEffect(()=>{
-    if(!m||phone||m.source===m.target||m.target!==g.id||reduced()){set(m);return}
-    const el=card.current!
-    const finish=()=>set(m)
-    el.addEventListener('arrival',finish)
-    // 初次打开、来源卡已释放或此时不在画布上的消息没有飞行路径。
-    const timer=setTimeout(finish,860)
-    return ()=>{el.removeEventListener('arrival',finish);clearTimeout(timer)}
-  },[m?.seq,m?.at,m?.text,g.id,phone])
-  return message
-}
-
-export function LiveCard({group:g,phone=false,index=0,sub,openMember,extra}:{
-  group:LiveGroup;phone?:boolean;index?:number;sub?:string;openMember?:(id:string)=>void;extra?:ReactNode
-}){
+export function LiveCard({group:g,index}:{group:LiveGroup;index:number}){
   const [open,toggle]=useState(false)
   const full=useRef<HTMLDivElement>(null)
   const [icon,c]=groupLook(g,false),core=g.kind==='core'
@@ -130,7 +101,7 @@ export function LiveCard({group:g,phone=false,index=0,sub,openMember,extra}:{
   const rest=g.members.filter(m=>!active.includes(m))
   const busy=active.filter(m=>m.activity!.state==='working').length
   const card=useMotion(g.id,busy,g.members.map(tone).join()+g.total,index)
-  const msg=useArrival(g,phone,card)
+  const msg=g.latest
   useLayoutEffect(()=>{
     const box=full.current
     if(!open||!box||reduced())return
@@ -142,18 +113,18 @@ export function LiveCard({group:g,phone=false,index=0,sub,openMember,extra}:{
   const task=latest&&latest.activity!
   const showMessage=msg&&(!task||msg.at>task.since)
   const percent=g.total?g.done/g.total*100:0
-  const Head=phone&&!g.quota?'button':'div'
-  return <div className={'vgc'+(phone?' vfold':'')+(open?' open':'')} ref={card} data-g={g.id}>
+  const Head=!g.quota?'button':'div'
+  return <div className={'vgc vfold'+(open?' open':'')} ref={card} data-g={g.id}>
     <Head className="vhd" onClick={Head==='button'?()=>toggle(!open):undefined} aria-expanded={Head==='button'?open:undefined}>
-      <Tile icon={icon} c={c} solid={core&&!phone}/><span className="vnm"><b title={g.name}>{g.name}</b>
-      {!g.quota&&<small>{sub||(core?'唯一直接对话的群 · '+g.members.length+' 名成员':g.mission||g.members.length+' 名成员')}</small>}</span>
+      <Tile icon={icon} c={c}/><span className="vnm"><b title={g.name}>{g.name}</b>
+      {!g.quota&&<small>{core?'唯一直接对话的群 · '+g.members.length+' 名成员':g.mission||g.members.length+' 名成员'}</small>}</span>
       {!g.quota&&<><span className="vst">{g.members.map(m=><i className={tone(m)} key={m.id}/>)}</span>
       {core?<span className="vpc acc">{busy?busy+' 人在工作':'待命'}</span>:g.total>0&&<span className="vpc"><Roll value={percent}/>%</span>}
-      {phone&&<span className="vchev"><Icon name="right" size={15}/></span>}</>}
+      <span className="vchev"><Icon name="right" size={15}/></span></>}
     </Head>
     {g.quota?<div className="vwait"><Icon name="clock" size={13}/>停在{g.quota.step} · {clock(g.quota.resume_at)} 恢复</div>:<>
       {!!g.total&&!core&&<div className="vbar"><i className={percent?'':'vzero'} style={vars({width:percent+'%','--gc':c})}><b className="vsh"/></i></div>}
-      <div className="vsummary" onClick={phone?()=>toggle(true):undefined}>
+      <div className="vsummary" onClick={()=>toggle(true)}>
         <Recent stamp={showMessage?msg.seq+'-'+msg.at:latest?.id+task?.action+task?.since}>
           {showMessage?<><span className="vmi"><Icon name="chat" size={12}/></span><MessageLine message={msg}/></>:
             task?<><Tile icon={roleIcon[latest.role]} c={memberColor(latest.role,latest.id)} size="xs"/><b>{memberSuffix(g.id,latest.id)}</b>
@@ -161,18 +132,15 @@ export function LiveCard({group:g,phone=false,index=0,sub,openMember,extra}:{
               <><span className="vmi"><Icon name="clock" size={12}/></span><span className="va">{g.status==='paused'?'已暂停':'等待安排'}</span></>}
         </Recent>
       </div>
-      {(!phone||open)&&<div className="vfull" ref={full}>
-        {!!active.length&&<div className={core&&!phone?'lgrid':'vrows'}>{active.map(m=><Member key={m.id} member={m}/>)}</div>}
-        {!!rest.length&&<div className="vidle">{rest.map(m=>{
-          const Label=openMember?'button':'span'
-          return <Label key={m.id} data-role={m.role} style={openMember?vars({'--person':memberColor(m.role,m.id)}):undefined}
-            aria-label={m.name+' '+m.id} onClick={()=>openMember?.(m.id)}>
-            <Tile size="xs" icon={roleIcon[m.role]} c="#8a9bb5"/>{memberSuffix(g.id,m.id)} {m.status==='paused'||g.status==='paused'?'暂停':'空闲'}</Label>
-        })}</div>}
+      {open&&<div className="vfull" ref={full}>
+        {!!active.length&&<div className="vrows">{active.map(m=><Member key={m.id} member={m}/>)}</div>}
+        {!!rest.length&&<div className="vidle">{rest.map(m=><span key={m.id} data-role={m.role} aria-label={m.name+' '+m.id}>
+          <Tile size="xs" icon={roleIcon[m.role]} c="#8a9bb5"/>{memberSuffix(g.id,m.id)} {m.status==='paused'||g.status==='paused'?'暂停':'空闲'}
+        </span>)}</div>}
         {msg&&<div className="vmsg"><MessageLine message={msg}/></div>}
         <div className="vft" title="今日累计"><span>工具 <Roll value={g.tools}/> 次</span><span>
           {g.tokens<10000?<Roll value={g.tokens}/>:<><Roll value={g.tokens/1e6} dp={2}/>M</>} Token</span>
-          {g.usd!=null?<span>$<Roll value={g.usd} dp={2}/></span>:<span>费用未知</span>}{extra}</div>
+          {g.usd!=null?<span>$<Roll value={g.usd} dp={2}/></span>:<span>费用未知</span>}</div>
       </div>}
     </>}
   </div>

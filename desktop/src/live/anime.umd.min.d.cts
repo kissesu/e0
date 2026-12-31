@@ -5,6 +5,5 @@ declare const anime:{
   cubicBezier(x1:number,y1:number,x2:number,y2:number):(progress:number)=>number
   stagger(ms:number, options?:{start:number}):unknown
   spring(options:{bounce:number;duration:number}):unknown
-  scrambleText(options:{text:string;chars:string;cursor:string;settleDuration:number;revealRate:number}):unknown
 }
 export = anime

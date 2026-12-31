@@ -20,6 +20,7 @@ pub(super) const CONFIRMED:&str="WITH confirmed AS (
 )";
 
 pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
+    let specified_by = format!("登记时注明由{}指定", crate::db::person(db)?);
     let goal = input["goal_id"].as_str();
     let list=rows(db,"SELECT a.id,a.family,a.name,a.goal_id,a.task_id,a.origin_task,a.artifact,
         a.verification,a.details,a.hash,a.member_id,
@@ -60,7 +61,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
                 "gap" => step["text"] = json!(field(&meta, "gap")),
                 "proposal" => {
                     let attribution = match field(&meta, "origin") {
-                        "human" => "登记时注明由人类指定",
+                        "human" => specified_by.as_str(),
                         "team" => "登记时注明由团队提出",
                         _ => "发起来源未知",
                     };

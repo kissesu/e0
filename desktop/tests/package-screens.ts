@@ -54,7 +54,7 @@ try{
   await button(page,'继续').click()
   await button(page,'稍后登记').click()
   await page.locator('dialog').waitFor({state:'hidden'})
-  await page.locator('.nd.core').waitFor()
+  await page.locator('.home [data-k=core]').waitFor()
   const v=await page.evaluate(()=>window.e0.read({goal_id:''}))
   assert.equal(v.members.length,7)
   assert.deepEqual(v.goals.map(g=>g.id),['e0-self'])

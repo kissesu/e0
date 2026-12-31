@@ -1,4 +1,4 @@
-/* 实时群卡：Mac 画布样稿 live.html 和手机样稿 phone.html 共用 */
+/* 实时群卡：手机样稿 phone.html 使用 */
 .vgc{position:relative;border-radius:18px;background:#ffffffdb;box-shadow:inset 0 0 0 1px #ffffff,0 12px 32px #1b3a7016;z-index:3;padding:11px 14px 9px}
 .vhd{display:flex;align-items:center;gap:10px}
 .vnm{display:flex;flex-direction:column;min-width:0;line-height:1.3}

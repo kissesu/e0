@@ -93,7 +93,7 @@ pub(super) fn edge(db: &Connection, input: &Value) -> Result<Value> {
     let b = required(input, "target")?;
     ensure!(a != b, "请指定两个不同的通信对象");
     if a == "human" || b == "human" {
-        ensure!(a == "core" || b == "core", "只有核心群与人类对话");
+        ensure!(a == "core" || b == "core", "只有核心群可以直接对话");
     }
     let limit = page_size(input)?;
     let goal = input["goal_id"].as_str();

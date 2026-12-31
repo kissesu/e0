@@ -28,7 +28,7 @@ async function more(app:ElectronApplication){
   })
   const p=await page
   p.setDefaultTimeout(8500)
-  await p.locator('.nd.me').waitFor()
+  await p.locator(before?'.nd.me':'.home .me .face').waitFor()
   return p
 }
 
@@ -100,12 +100,12 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     await p.locator('#sname').fill('清禾')
     await button(p,'继续').click()
     const personal=await more(app)
-    await personal.locator('.nd.me').click()
+    await personal.locator(before?'.nd.me':'.home .me .face').click()
     const core=await more(app)
-    await core.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
+    await core.locator(before?'.nd.core .nh':'.home [data-k=core] .group-entry').click()
     await core.locator('#s-model').click()
     const model=await more(app)
-    await model.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
+    await model.locator(before?'.nd.core .nh':'.home [data-k=core] .group-entry').click()
     await model.locator('#s-model').click()
     await button(model.locator('#card'),'调整').click()
     const pages=[p,personal,core,model]
@@ -160,7 +160,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
     assert.equal(own.tokens-initial.tokens,34)
     assert.equal(own.requests-initial.requests,1)
     ;({app,page:p}=await suite.restart(sizing))
-    await p.locator('.nd.me').click()
+    await p.locator(before?'.nd.me':'.home .me .face').click()
     const account=p.locator(rowSelector)
     await account.getByText(/Claude team/).first().waitFor()
     await account.evaluate(el=>el.scrollIntoView({behavior:'instant',block:'center'}))

@@ -165,12 +165,12 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "config.saved" => ("保存配置", version, ""),
         "config.member" => ("固定新增成员配置", version, ""),
         "model.selected" => ("选择模型与思考深度", version, ""),
-        "message.received" => ("收到人类的消息", host, ""),
+        "message.received" => ("收到{{称呼}}的消息", host, ""),
         "message.delivered" | "personal.message" if data["role"] == "human" => {
-            ("人类的消息", host, "")
+            ("{{称呼}}的消息", host, "")
         }
         "message.delivered" | "personal.message" => ("送达消息", host, ""),
-        "human.linked" => ("人类补充了任务要求", host, ""),
+        "human.linked" => ("{{称呼}}补充了任务要求", host, ""),
         "personal.inbox" => ("原型收件", host, ""),
         "personal.run" => ("原型执行记录", host, ""),
         "personal.imported" => ("导入原型记录", host, ""),
@@ -223,8 +223,8 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "goal.created" => ("建立目标", host, ""),
         "goal.understood" => ("记录目标理解", host, ""),
         "decision.requested" | "human.requested" => ("提出问题或提议", host, ""),
-        "decision.answered" => ("人类回答了问题", host, ""),
-        "decision.resolved" => ("人类作出决定", host, ""),
+        "decision.answered" => ("{{称呼}}回答了问题", host, ""),
+        "decision.resolved" => ("{{称呼}}作出决定", host, ""),
         "basis.invalidated" => ("原依据发生变化", host, ""),
         "basis.reconsidered" => ("重新判断", host, ""),
         "basis.received" => ("收到新依据", host, ""),
@@ -363,7 +363,7 @@ const SHAPE:&str="t.id,t.seq,t.kind,t.at,t.goal_id,t.task_id,t.flow_id,t.group_i
     e.build,e.data,e.prev_hash,e.read_of,e.post_id";
 const SOURCE: &str = " FROM timeline t LEFT JOIN host.events e ON e.seq=t.seq AND e.id=t.id ";
 
-fn decorate(mut row: Value) -> Value {
+fn decorate(mut row: Value, name: &str) -> Value {
     let Some(raw) = row.as_object_mut().unwrap().remove("data") else {
         row["title"] = "内容未知".into();
         row["source"] = "宿主未留存".into();
@@ -398,7 +398,7 @@ fn decorate(mut row: Value) -> Value {
     } else if let Some(summary) = parts.into_iter().find(|s| !s.is_empty()) {
         row["summary"] = summary.chars().take(180).collect::<String>().into();
     }
-    row["title"] = title.into();
+    row["title"] = title.replace("{{称呼}}", name).into();
     row["source"] = source.into();
     if !status.is_empty() && row["member_id"] != "human" {
         row["status"] = status.into();
@@ -409,7 +409,7 @@ fn decorate(mut row: Value) -> Value {
 fn notes(db: &Connection, ids: &[&str]) -> Result<Vec<Value>> {
     rows(
         db,
-        "SELECT id,event_id,kind,text,at,'人类' author FROM archive.notes
+        "SELECT id,event_id,kind,text,at,(SELECT coalesce((SELECT name FROM host.human_profile WHERE id=1),'e0')) author FROM archive.notes
        WHERE event_id IN (SELECT value FROM json_each(?)) ORDER BY seq",
         [json!(ids).to_string()],
     )
@@ -447,7 +447,11 @@ pub(super) fn events(db: &Connection, input: &Value) -> Result<Value> {
     )?;
     let more = list.len() > size as usize;
     list.truncate(size as usize);
-    let mut list = list.into_iter().map(decorate).collect::<Vec<_>>();
+    let name = crate::db::person(db)?;
+    let mut list = list
+        .into_iter()
+        .map(|row| decorate(row, &name))
+        .collect::<Vec<_>>();
     let ids = list.iter().map(|e| field(e, "id")).collect::<Vec<_>>();
     let annotations = notes(db, &ids)?;
     if input["communication"] == true {
@@ -479,7 +483,9 @@ pub(super) fn detail(db: &Connection, input: &Value) -> Result<Value> {
     } else {
         raw = Value::Null;
     }
-    let mut out = json!({"event":decorate(row.clone()),"raw":raw,"annotations":notes(db,&[id])?});
+    let name = crate::db::person(db)?;
+    let mut out =
+        json!({"event":decorate(row.clone(),&name),"raw":raw,"annotations":notes(db,&[id])?});
     if let Some(m) = message(db, field(&row, "message_id"))? {
         out["message"] = m;
     }
@@ -505,7 +511,11 @@ pub(super) fn detail(db: &Connection, input: &Value) -> Result<Value> {
                 field(&row, "action_id")
             ],
         )?;
-        out["related"] = related.into_iter().map(decorate).collect::<Vec<_>>().into();
+        out["related"] = related
+            .into_iter()
+            .map(|row| decorate(row, &name))
+            .collect::<Vec<_>>()
+            .into();
     }
     Ok(out)
 }

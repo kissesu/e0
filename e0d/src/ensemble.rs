@@ -1,7 +1,8 @@
 //! 群内及群间协作。先在事务外读取复核材料，写入时从本次派发反查身份。
 use crate::checklist;
 use crate::db::{
-    Store, child, clean, enqueue, event, field, id, now, one, parsed, query, redact, sha as hash,
+    Store, child, clean, enqueue, event, field, id, now, one, parsed, person, query, redact,
+    sha as hash,
 };
 use crate::environment::{ReviewTree, tree_record};
 use anyhow::{Context, Result, bail, ensure};
@@ -138,10 +139,11 @@ pub fn tools(db: &Connection, member: &str) -> Result<Vec<Value>> {
         )
         .context("该成员当前不可用")?;
     let grant = catalog::permissions(db, &group)?;
+    let name = person(db)?;
     Ok(catalog::catalog()
         .iter()
         .filter(|op| op.allows(&group, &role, &grant))
-        .map(|op| op.spec())
+        .map(|op| op.spec(&name))
         .collect())
 }
 

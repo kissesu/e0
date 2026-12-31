@@ -59,7 +59,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
       assert.equal(leaks,null,name+' 显示内容')
     }
   }
-  await p.locator('.nd.core').waitFor()
+  await p.locator(before?'.nd.core':'.home [data-k=core]').waitFor()
   await p.locator('#talkTile').waitFor()
   assert.deepEqual(await (await app.browserWindow(p)).evaluate(win=>win.getContentSize()),[w,h])
   await p.evaluate(()=>document.fonts.ready.then(()=>{}))
@@ -84,7 +84,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
    await p.getByRole('dialog',{name:'新目标'}).waitFor()
    await shot('new-goal')
    await p.keyboard.press('Escape')
-   await p.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
+   await p.locator(before?'.nd.core .nh':'.home [data-k=core] .group-entry').click()
    await side.locator('#s-model').click()
    await side.getByText('重新核对').waitFor()
    await side.getByText(/9 个模型/).first().waitFor()
@@ -124,7 +124,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
    await dialog.locator('[data-model="gpt-6.3-astra"]').waitFor()
    assert.equal(await dialog.locator('[data-effort].on').getAttribute('data-effort'),'high')
    await button(dialog,'取消').click()
-   await p.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
+   await p.locator(before?'.nd.core .nh':'.home [data-k=core] .group-entry').click()
    await side.locator('#s-members').click()
    const search=side.getByPlaceholder('查找成员'),combo=side.locator('select')
    await search.click()
@@ -177,18 +177,18 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
    await shot('tooltip')
    await p.locator('#say').fill('')
    if(!before)await p.evaluate(()=>{
-     const el=document.querySelector('#world')!
+     const el=document.querySelector('.workflow .home')!
      const values:string[]=[]
-     const [push]=[()=>{values.push(getComputedStyle(el).transform);if(values.length<130)requestAnimationFrame(push)}]
+     const [push]=[()=>{values.push(JSON.stringify(el.getBoundingClientRect()));if(values.length<130)requestAnimationFrame(push)}]
      requestAnimationFrame(push)
      Reflect.set(window,'positions',values)
    })
    await p.locator('#fold').click()
    await wait(890)
-   report.camera=await p.evaluate(()=>({frames:Reflect.get(window,'positions')?.length,positions:[...new Set(Reflect.get(window,'positions'))]}))
+   report.leftColumn=await p.evaluate(()=>({frames:Reflect.get(window,'positions')?.length,positions:[...new Set(Reflect.get(window,'positions'))]}))
    if(!before){
-     assert(report.camera.frames>1)
-     assert.equal(report.camera.positions.length,1,JSON.stringify(report.camera))
+     assert(report.leftColumn.frames>1)
+     assert.equal(report.leftColumn.positions.length,1,JSON.stringify(report.leftColumn))
    }
    await p.locator('#meter').click()
    await p.locator('#usage .ut.r').filter({hasText:'codex-auto-review'}).waitFor()
@@ -262,7 +262,7 @@ for(const rich of [true,false])for(const [w,h] of [[1280,800],[1600,1000],[1920,
    await m.keyboard.press('Escape')
    await p.locator('#drawer').waitFor({state:'hidden'})
    if(!before){
-    await p.locator(before?'.nd.core .nh':'.nd.core .vhd').click()
+    await p.locator(before?'.nd.core .nh':'.home [data-k=core] .group-entry').click()
     await side.locator('#s-model').click()
     await button(side,'调整').click()
     await dialog.locator('[data-model="gpt-6.3-astra"]').click()

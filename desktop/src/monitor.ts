@@ -80,7 +80,7 @@ function placePanel({owner,view,frame}:Panel) {
 export class Monitor {
   private panels=new Map<BrowserWindow,Panel>()
   private views=new Set<Panel>()
-  private profile: {name:string;color:number;image?:string}={name:'人类',color:0}
+  private profile: {name:string;color:number;image?:string}={name:'e0',color:0}
 
   refreshMeter() {
     for(const {view,mode} of this.views) {
@@ -89,9 +89,9 @@ export class Monitor {
   }
 
   identify(p:Params) {
-    const name=typeof p.name==='string'?p.name.trim().slice(0,12):''
+    const name=typeof p.name==='string'?Array.from(p.name.trim()).slice(0,12).join(''):''
     const image=typeof p.image==='string'&&p.image.length<512_000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p.image)?p.image:undefined
-    this.profile={name:name||'人类',color:typeof p.color==='number'&&Number.isInteger(p.color)?p.color:0,image}
+    this.profile={name:name||'e0',color:typeof p.color==='number'&&Number.isInteger(p.color)?p.color:0,image}
   }
 
   constructor(service: Service, private page: string, appearance:PersonalAppearance) {

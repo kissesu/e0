@@ -135,7 +135,7 @@ export function Far(){
   const links=visible.map(b=>({id:pair('core',b.id),a:'core',b:b.id,name:b.name,c:latest.get(b.id)?.last_target==='core'?b.c:'#2b64fa',
     stamp:latest.get(b.id)?.last_seq,reverse:latest.get(b.id)?.last_target==='core',
     dim:!!l.goal_id&&l.goal_id!==b.id,pick:()=>select(b)}))
-  const mesh=useMesh(el,links,undefined,JSON.stringify([period.from,period.to]),network.cursor)
+  const mesh=useMesh(el,links,JSON.stringify([period.from,period.to]),network.cursor)
   return <>
     <main id="stage" ref={el} className="farview" data-zoom={camera.zoom}>
       <canvas className="mesh" ref={mesh} aria-hidden="true"/>

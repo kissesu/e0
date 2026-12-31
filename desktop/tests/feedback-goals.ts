@@ -63,14 +63,14 @@ export async function goals({p,w,h,report,shot}:Context){
     const understanding=state.revisions.filter(r=>r.goal_id===entry.id&&r.kind==='understanding')
     assert.equal(understanding.length,1)
     assert.match(understanding[0].text,/已知事实[\s\S]*收到了清单[\s\S]*假设[\s\S]*格式可能不同[\s\S]*待确认问题[\s\S]*需要逐行核对吗/)
-    const frame=p.locator('.fr[data-k="'+goal.id+'"]')
-    await frame.locator('.fl').filter({hasText:name}).waitFor()
+    const thread=talk.locator('[data-goal="'+goal.id+'"]')
+    await thread.filter({hasText:name}).waitFor()
     await talk.locator('.process').first().waitFor()
     if(!await talk.locator('.rc').count())await talk.locator('.process').first().click()
     await talk.locator('.rc').filter({hasText:'接手'}).first().waitFor()
     assert.equal(await p.getByRole('dialog').count(),0)
     await shot('created-'+from)
-    const bounds=(await frame.boundingBox())!
+    const bounds=(await thread.boundingBox())!
     assert(bounds.x+bounds.width>0&&bounds.x<w&&bounds.y+bounds.height>0&&bounds.y<h,JSON.stringify(bounds))
     created.push({from,title:name,text,milliseconds:elapsed,revision:goal.goal_rev,origin:goal.origin_id,
       understanding:understanding[0].text,receipt:await talk.locator('.rc').first().innerText(),bounds})
@@ -85,7 +85,7 @@ export async function goals({p,w,h,report,shot}:Context){
       await change.getByLabel('名称').fill('清单复核')
       await button(change,'保存').click()
       await change.waitFor({state:'hidden'})
-      await frame.locator('.fl').filter({hasText:'清单复核'}).waitFor()
+      await sidebar.locator('.goal-title').filter({hasText:'清单复核'}).waitFor()
       assert.equal((await read()).goals.find(g=>g.id===goal.id)?.name,'清单复核')
       await shot('goal-renamed')
     }

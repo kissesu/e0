@@ -29,7 +29,7 @@ async function switchThread(page:Page,name:string){
 }
 async function member(page:Page,id:string){
   await fold(page)
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await page.locator('#card .card-settings>summary').click()
   await page.locator('#card #s-members').click()
   await page.locator('#card .mc').filter({hasText:id}).click()
@@ -93,7 +93,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     await modal.locator('.primary').click()
     await modal.waitFor({state:'hidden'})
   }
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await page.locator('#card .card-settings>summary').click()
   assert.match(await page.locator('#s-config').innerText(),/GROUP.md/)
   await page.locator('#card #s-members').click()
@@ -141,7 +141,7 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await dialog.waitFor({state:'hidden'})
   const start=page.locator('#say')
   await start.fill('整理一批长期材料')
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await page.locator('#card .card-settings>summary').click()
   await side.locator('#s-auth').click()
   assert.equal(await side.getByRole('switch').count(),0,'总对话只管目录，运行环境只能按目标打开')
@@ -891,7 +891,7 @@ test('重载发起验证的工作区会取消签名，已登记密钥和未生�
   const shared=join(root,'..','资料')
   await mkdir(shared,{recursive:true})
   await page.evaluate(dir=>window.e0.control({action:'grant',id:'',request_id:crypto.randomUUID(),rev:1,grant:{roots:[dir]}}),shared)
-  await page.locator('.nd.me').click()
+  await page.locator('.home .me .face').click()
   await page.locator('#card').getByText('待决定 1',{exact:true}).click()
   await page.locator('#s-pend .row').filter({hasText:'放宽授权'}).click()
   await dialog.locator('details.sec-d').filter({hasText:'签名详情'}).waitFor()

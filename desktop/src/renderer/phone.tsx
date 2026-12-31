@@ -182,7 +182,7 @@ export function PhoneSettings(){
           {state.enabled&&<div className="phone-address">{state.origin||'https://'+state.host}</div>}
           {(!state.enabled||state.listening)&&(!ready?<p>配对需要先在本机{key?'恢复':'登记'}签名密钥。</p>:resume?
             <p>Mac 会弹出 Touch ID。按指纹后，已登记的设备可重新登录。取消则保持关闭。</p>:
-            <p>用 Touch ID 确认后显示二维码，取消则不生成。5 分钟内，第一台扫码的手机可查看对话、发消息和确认改动。</p>)}
+            <p>用 Touch ID 确认后显示二维码，取消则不生成。5m 内，第一台扫码的手机可查看对话、发消息和确认改动。</p>)}
           <div className="acts">
             {state.enabled&&!state.listening?<button className="btn pri" disabled={busy} onClick={connect}>重新连接</button>:
               !ready?<button className="btn pri" disabled={busy} onClick={()=>open(key?'recover':'enroll')}>{key?'恢复密钥':'登记签名密钥'}</button>:

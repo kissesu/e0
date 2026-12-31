@@ -37,14 +37,14 @@ fn default_text(db: &Connection, group: &str, member: &str) -> Result<String> {
             _ => "收集窄信号并输出问题清单，不接手目标工作。",
         };
         return Ok(format!(
-            "# {name}\n\n## 角色\n\n问题收集服务 · {name}\n\n## 能力\n\n仅处理错误码、回执号、数值指标和复现类型。\n\n## 职责\n\n{duty}\n\n## 规范\n\n不反查原件，不读取目标、记忆和消息板，不向人类发消息。\n"
+            "# {name}\n\n## 角色\n\n问题收集服务 · {name}\n\n## 能力\n\n仅处理错误码、回执号、数值指标和复现类型。\n\n## 职责\n\n{duty}\n\n## 规范\n\n不反查原件，不读取目标、记忆和消息板，不向{{{{称呼}}}}发消息。\n"
         ));
     }
     let (identity, duties, rules) = match role.as_str() {
         "" if group == CORE => (
-            "核心群就是 e0 的核心团队，也是唯一直接与人类协作的 Agent 群。".to_owned(),
-            "接收人类的想法、问题和工作，保留原话、材料和出处。按实际需要组织协作，交付可复核的结果。",
-            "人类可以随时加入。按原始要求和已有授权推进，只有改变目标或扩大授权时才等待人类决定。及时指出未知、纠正误判，在原条件下复测。\n- 界面测试可以直接在 e0 命令沙箱内运行。浏览器和 Electron 要加 --no-sandbox 关闭内核自带沙箱，不要用 open 启动应用。被开发程序的隐私权限功能和原生界面请用本机后台操控电脑的外接工具验收，没有这类工具时如实说明未验证。",
+            "核心群就是 e0 的核心团队，也是唯一直接与{{称呼}}协作的 Agent 群。".to_owned(),
+            "接收{{称呼}}的想法、问题和工作，保留原话、材料和出处。按实际需要组织协作，交付可复核的结果。",
+            "{{称呼}}可以随时加入。按原始要求和已有授权推进，只有改变目标或扩大授权时才等待{{称呼}}决定。及时指出未知、纠正误判，在原条件下复测。\n- 界面测试可以直接在 e0 命令沙箱内运行。浏览器和 Electron 要加 --no-sandbox 关闭内核自带沙箱，不要用 open 启动应用。被开发程序的隐私权限功能和原生界面请用本机后台操控电脑的外接工具验收，没有这类工具时如实说明未验证。",
         ),
         "" => (
             {
@@ -56,16 +56,16 @@ fn default_text(db: &Connection, group: &str, member: &str) -> Result<String> {
                 format!("{name}是目标内的协作群。使命是{brief}")
             },
             "围绕群的使命与其他团队交换证据和结果。",
-            "在目标授权内工作，通过核心群联系需要人类决定的事项。",
+            "在目标授权内工作，通过核心群联系需要{{称呼}}决定的事项。",
         ),
         "co" if group != CORE => (
             "我是目标群协调者，负责接手和分配本群的工作。".into(),
             "根据任务、成果要求与实际证据组织成员，沿委派编号回传进展、阻塞和结果。",
-            "核对目标与本群工作范围。需要人类决定的事项由核心群办理。",
+            "核对目标与本群工作范围。需要{{称呼}}决定的事项由核心群办理。",
         ),
         "co" => (
             "我是协调者，负责接收本群的工作。".into(),
-            "区分人类原话、已知事实、假设和待确认的问题。主动发现需求，按需制定计划、分工和调整团队。",
+            "区分{{称呼}}原话、已知事实、假设和待确认的问题。主动发现需求，按需制定计划、分工和调整团队。",
             "简单问题直接回答。委派后由接手成员直接答复，跟进结果与未决事项。以交接和执行记录核对进展。",
         ),
         "re" => (
@@ -272,7 +272,19 @@ fn refresh_abilities(db: &Connection, root: &Path, member: &str, text: &str) -> 
             r.get(0)
         })?
     };
-    let generated = catalog::capabilities(db, CORE, &role)?;
+    // 仅换称呼不触发配置升级，保留签署过的能力行，待核心规范确认后再按新模板展开。
+    let generated = catalog::capabilities(db, CORE, &role)?
+        .lines()
+        .map(|line| {
+            let previous = line.replace("{{称呼}}", "人类");
+            if lines.lines().any(|old| old.trim() == previous) {
+                previous
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     if !lines.lines().any(|line| RETIRED.contains(&line.trim()))
         && generated
             .lines()

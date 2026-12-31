@@ -6,6 +6,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 pub(crate) mod activity;
+mod canvas;
 mod collaboration;
 
 const PAGE: usize = 60;
@@ -124,7 +125,7 @@ fn decisions(db: &Connection, goal: Option<&str>) -> Result<Vec<Value>> {
              d.kind,d.rev,d.created_at,d.card,nullif(d.answer,'') AS answer,
              g.text AS approved_goal,a.text AS approved_grant,
              CASE WHEN d.kind='idea' THEN '新想法'
-               WHEN d.state='pending' THEN '待人类决定' WHEN d.state='approved' THEN '已批准'
+               WHEN d.state='pending' THEN '待决定' WHEN d.state='approved' THEN '已批准'
                WHEN d.state='invalidated' THEN '已失效' WHEN d.state='rejected' THEN '已拒绝' WHEN d.state='answered' THEN '已完成'
                WHEN d.state='withdrawn' THEN '已撤回'
                ELSE '未知' END AS status
@@ -177,9 +178,9 @@ fn follows(db: &Connection) -> Result<Vec<Value>> {
             WHEN 'failed' THEN '确认失败' ELSE '未知' END AS status,
           CASE WHEN clock<>'' THEN '每天 '||clock
                WHEN period>0 AND period%86400000=0 THEN '每 '||(period/86400000)||' 天'
-               WHEN period>0 AND period%3600000=0 THEN '每 '||(period/3600000)||' 小时'
-               WHEN period>0 AND period%60000=0 THEN '每 '||(period/60000)||' 分钟'
-               WHEN period>0 THEN '每 '||(period/1000.0)||' 秒' END AS repeat
+               WHEN period>0 AND period%3600000=0 THEN '每 '||(period/3600000)||'h'
+               WHEN period>0 AND period%60000=0 THEN '每 '||(period/60000)||'m'
+               WHEN period>0 THEN '每 '||(period/1000)||'s' END AS repeat
          FROM follows WHERE state NOT IN ('revoked','done')
          ORDER BY due_at ASC,created_at DESC,rowid DESC",
         [],
@@ -718,7 +719,7 @@ pub(crate) fn phone_delta(db: &Connection, p: &Value, from: Option<i64>) -> Resu
             }
         }
     }
-    let mut data = json!({});
+    let mut data = json!({"human_name":crate::db::person(db)?});
     if status {
         data["model_warning"] = json!(crate::kernel::egress::warning(db)?);
     }
@@ -803,6 +804,7 @@ pub(crate) fn phone_delta(db: &Connection, p: &Value, from: Option<i64>) -> Resu
     }
     scrub(&mut data);
     for key in [
+        "human_name",
         "model_warning",
         "tasks",
         "decisions",
@@ -878,6 +880,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     let s = one(
         db,
         "SELECT dataset,provider,model,effort,model_rev,default_grant,default_rev,follows_paused,
+                coalesce((SELECT name FROM human_profile WHERE id=1),'') human_name,
                 (SELECT coalesce(max(seq),0) FROM events) AS cursor
          FROM settings WHERE id=1",
         [],
@@ -942,7 +945,7 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
     };
     let mut view = json!({
       "model_warning":crate::kernel::egress::warning(db)?,
-      "dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
+      "human_name":s["human_name"],"dataset":s["dataset"],"cursor":s["cursor"],"goal_id":goal,"version":crate::versions::summary(db)?,
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
       "model_choices":model_choices,
@@ -950,6 +953,9 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
       "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db,None)?,"decisions":decisions(db,None)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs["rows"],"handoff_count":handoffs["total"],"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });
+    if input["scope"] == "workspace" && artifact.is_empty() {
+        view["canvas"] = canvas::read(db)?;
+    }
     scrub(&mut view);
     Ok(view)
 }

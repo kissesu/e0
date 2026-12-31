@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { DesktopStatus, Message, Meter, Navigate, Provider, View } from '../api'
 import { Establish } from './establish'
@@ -11,9 +11,9 @@ import { Icon } from './icons'
 import { Brand, Card, Command, useKeys } from './kit'
 import { LoginItem, MacNotifications, PhoneSettings } from './phone'
 import { Keys, Review } from './approvals'
-import { AccountSheet, loadProfile, Personal, ProfileSheet, providers, Settings, settingTitles } from './profile'
+import { AccountSheet, loadProfile, storeAvatar, storeName, Personal, ProfileSheet, providers, Settings, settingTitles } from './profile'
 import { Changes, Now } from './activity'
-import { WorkspaceScene, detailAnchor } from './canvas'
+import { WorkspaceScene } from './canvas'
 import { MeterButton, Usage, useMeter } from './meter'
 import { Chat } from './chat'
 import { Exchange, GoalGroups, GroupCard, TaskCard } from './work'
@@ -36,7 +36,6 @@ import './appearance.css'
 import { installTips } from './tips'
 import './controls.css'
 import './model.css'
-import '../live/live.css'
 import '../buttons.css'
 
 type Layer={type:Overlay;item?:string}
@@ -50,7 +49,7 @@ function titleOf(view:View,r:Route,who:string) {
   if(r.section==='changes')return '变更记录'
   if(r.section)return sectionTitles[r.section]
   const labels:Record<Page,string>={
-    goalGroups:'目标下的群',exchange:'群间交流',canvas:'画布',now:'实时',settings:settingTitles[r.item??'']||'设置',personal:who,members:'核心群',member:memberName(view.members,r.item)||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
+    goalGroups:'目标下的群',exchange:'群间交流',canvas:'画布',flow:'工作清单',finished:'已结束的事',now:'实时',settings:settingTitles[r.item??'']||'设置',personal:who,members:'核心群',member:memberName(view.members,r.item)||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
     grant:'目标与授权',task:'任务',health:'定期检查',group:view.collaboration?.groups.find(g=>g.id===r.item)?.name||'群',
     issue:'问题',build:'版本与换版',run:'自我改进',signals:'问题信号',changes:'变更记录',decisions:'决策记录',artifacts:'交付成果',follows:'跟进与记忆',chat:'对话',
   }
@@ -77,7 +76,6 @@ export function Background({state,start,details,data}:{state?:DesktopStatus;star
 // 未取得工作区数据时保留同一排控件，只在搜索位显示状态和重试。
 function WorkspaceHeader(props:{workspace:State;data?:Meter}|{workspace?:undefined;status:string;problem:string;retry:()=>void}){
   const w=props.workspace
-  const title=w?.zoomed&&plainLine(w.view.collaboration?.cards?.find(g=>g.id===w.zoomed)?.name||w.view.goals.find(g=>g.id===w.zoomed)?.name||'')
   const tools=<>
     {w?<Command open={()=>w.open('search')}/>:<div className="connection" role="status" title={props.problem}>
       <Command label={props.problem?'无法连接宿主':props.status}/>
@@ -93,10 +91,9 @@ function WorkspaceHeader(props:{workspace:State;data?:Meter}|{workspace?:undefin
       <MeterButton data={w?props.data:undefined} open={w&&(()=>w.open('usage'))}/>
     </div>
   </>
-  return <Brand name="工作区" tools={tools}>{w?.zoomed?<><button className="bk" onClick={()=>w.zoom()}><Icon name="left" size={14}/>全部目标</button>
-    <span className="cur" title={title}>{title||'目标'}</span></>:
+  return <Brand name="工作区" tools={tools}>
     <button disabled={!w} onClick={()=>w?.pick('goals')} aria-label="全部目标" aria-current={w?.route.page==='goals'}>
-      <span className="cur">全部目标</span>{w&&<span className="cnt">{w.view.goals.length}</span>}</button>}
+      <span className="cur">全部目标</span>{w&&<span className="cnt">{w.view.goals.length}</span>}</button>
     <button className="establish-link pri" disabled={!w} onClick={()=>w?.open('establish')}><Icon name="plus" size={14}/>新目标</button></Brand>
 }
 function WorkspaceBar({usage,meter}:{usage?:string;meter:ReturnType<typeof useMeter>}) {
@@ -130,18 +127,17 @@ function App() {
   const [history,stack]=useState<Place[]>([])
   const [reverse,setReverse]=useState(false)
   const [view,setView]=useState<View>()
-  const [profile,saveProfile]=useState(loadProfile)
-  useEffect(()=>{void window.e0.identify?.(profile).catch(report)},[profile])
-  const [first,setup]=useState(()=>!profile.name)
+  const [avatar,saveAvatar]=useState(loadProfile)
+  const profile=useMemo(()=>({...avatar,name:view?.human_name??''}),[avatar,view?.human_name])
+  const [first,setup]=useState(false)
   const [talking,talk]=useState(false)
-  const [zoomed,setZoom]=useState<string>()
   const [desktop,status]=useState<DesktopStatus>()
   const [accounts,identity]=useState<State['accounts']>({})
   const [rechecking,checking]=useState<State['rechecking']>({})
   const meter=useMeter('work')
   const [problem,setProblem]=useState('')
   const [banner,setBanner]=useState<{text:string;kind:'ok'|'info'}>()
-  const [layer,popup]=useState<Layer|undefined>(()=>first?{type:'profile'}:undefined)
+  const [layer,popup]=useState<Layer>()
   const [streams,setStreams]=useState<State['streams']>(new Map())
   const active=useRef(route)
   const last=useRef<View|undefined>(undefined)
@@ -154,6 +150,7 @@ function App() {
     clearTimeout(toastTimer.current);setBanner({text,kind})
     toastTimer.current=window.setTimeout(()=>setBanner(undefined),2800)
   },[])
+  useEffect(()=>{if(profile.name)void window.e0.identify?.(profile).catch(report)},[profile,report])
   const open:State['open']=useCallback((type,item)=>popup(type?{type,item}:undefined),[])
   const close=()=>{if(first)setup(false);open()}
   const generation=useRef(0)
@@ -210,7 +207,7 @@ function App() {
   useEffect(()=>{
     system()
     connect()
-    const changed=(e:StorageEvent)=>{if(e.key==='e0.profile'){const next=loadProfile();saveProfile(next);if(next.name){setup(false);open()}}}
+    const changed=(e:StorageEvent)=>{if(e.key==='e0.profile')saveAvatar(loadProfile())}
     window.addEventListener('storage',changed)
     return ()=>{window.removeEventListener('storage',changed);clearTimeout(toastTimer.current)}
   },[system,open,connect])
@@ -240,8 +237,8 @@ function App() {
     // 窄窗展开的对话会遮挡卡片。导航到卡片时收起，草稿、附件和引用继续保留。
     if(mode!=='thread'){
       const chatBox=document.querySelector('#talk.open')?.getBoundingClientRect()
-      const card=document.querySelector('#card')?.getBoundingClientRect()
-      if(chatBox&&chatBox.right>(card?.left??innerWidth*2/3-20))talk(false)
+      const area=document.querySelector('.workflow .stage')?.getBoundingClientRect()
+      if(chatBox&&area&&chatBox.right>area.left)talk(false)
     }
     const switching=page===to.page&&(page==='now'||page==='member'&&!current.section&&!to.section)
     if(mode==='push'&&page!=='canvas'&&!switching&&(page!==to.page||item!==to.item||goal_id!==to.goal_id||current.section!==to.section)){
@@ -287,16 +284,11 @@ function App() {
     navigate({page,goal_id,item,section},'push')
   }
   const pick:State['pick']=(page,goal_id=active.current.goal_id,item)=>navigate({page,goal_id,item},'root')
-  const zoom=(id?:string)=>{
-    setZoom(id)
-    if(id)pick('canvas')
-  }
   const back=()=>{
     if(history.length){
       const place=history.at(-1)!
       stack(history.slice(0,-1));navigate(place,'pop')
     }else if(route.page!=='canvas')pick('canvas')
-    else if(zoomed)zoom()
   }
   useKeys(()=>{
     if(drawer.discuss) {
@@ -322,6 +314,18 @@ function App() {
       (switching||detailPages.has(active.current.page)&&active.current.goal_id!==detail_goal_id)
     let snapshot = await window.e0.read({ goal_id, detail_goal_id, before })
     if (outdated()) return
+    if(!last.current){
+      const local=loadProfile()
+      if(local.name){
+        if(!snapshot.human_name){
+          const human_name=await storeName(local.name,true)
+          if(outdated())return
+          snapshot={...snapshot,human_name}
+        }
+        storeAvatar(local)
+      }
+      if(!snapshot.human_name){setup(true);popup({type:'profile'})}
+    }
     const old = last.current
     const cached = old?.goal_id === goal_id && old.dataset === snapshot.dataset &&
       old.messages.some(m => m.id === message_id)
@@ -395,6 +399,13 @@ function App() {
         }
       }, 70)
     }
+    // 当天结束的事按宿主本地日期归档，跨午夜即使没有新消息也要换日。
+    let midnight:number
+    function nextDay(){
+      const date=new Date()
+      midnight=window.setTimeout(()=>{schedule();nextDay()},date.setHours(24,0,0,0)-Date.now())
+    }
+    nextDay()
     const unsubscribe = window.e0.subscribe(event => {
       if(event.kind==='desktop.background'||event.kind==='desktop.login'||event.kind==='desktop.notifications'){system();return}
       if(event.kind==='meter.updated')return
@@ -420,7 +431,7 @@ function App() {
       if(document.querySelector('#sheet .lock')){deferred.current=to;return}
       if(drawer.leave())openThread(to)
     })
-    return ()=>{mounted=false;unsubscribe();stopNavigate();clearTimeout(timer)}
+    return ()=>{mounted=false;unsubscribe();stopNavigate();clearTimeout(timer);clearTimeout(midnight)}
   },[openThread,read,report,system,connect,drawer.leave])
   useEffect(()=>{
     if(!layer&&!first&&deferred.current){
@@ -430,12 +441,12 @@ function App() {
   },[first,layer,openThread,drawer.leave])
   const conversation=talking&&!layer&&!drawer.shown&&view?.goal_id===route.thread.goal_id?route.thread.goal_id:undefined
   useEffect(()=>{void window.e0.conversation(conversation).catch(report)},[conversation,report])
-  useLayoutSnapshot(!!view&&!talking&&!zoomed&&route.page==='canvas')
+  useLayoutSnapshot(!!view&&!talking&&route.page==='canvas')
   if(!view)return <FirstFrame><WorkspaceHeader problem={problem} status={desktop?.status==='upgrading'?'正在换版':'正在连接宿主'}
     retry={()=>window.e0.system().then(s=>s.status==='stopped'||s.status==='disconnected'?window.e0.background('start'):undefined)
       .then(()=>read()).then(()=>setProblem('')).catch(report)}/></FirstFrame>
   const context:State={
-    profile,desktop,system,accounts,connect,rechecking,limits:meter.data?.limits,signingIn,login,talking,zoom,zoomed,toast,open,back,pick,
+    profile,desktop,system,accounts,connect,rechecking,limits:meter.data?.limits,signingIn,login,talking,toast,open,back,pick,
     discuss:drawer.discuss?.destination.goal_id===view.goal_id?drawer.discuss:undefined,
     talk:opened=>!opened&&drawer.discuss?drawer.discuss.finish():talk(opened),
     view,inbox:decisionsForUser(view),goal:view.goals.find(p=>p.id===route.goal_id),route,thread:route.thread,go,chat,report,streams,refresh:read,
@@ -454,7 +465,7 @@ function App() {
   }
   const previous=history.at(-1)
   const {type,item}=layer??{}
-  const onCanvas=detailAnchor(route,view)
+  const onCanvas=['members','member','personal','group','goal','grant'].includes(route.page)
   const cardId=[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')
   const navigation={identity:cardId,previous:previous&&titleOf(view,previous,profile.name),scroll:route.scroll}
   const content=<>
@@ -485,8 +496,8 @@ function App() {
       if(drawer.shown&&!drawer.discuss&&(e.target as Element).closest('.workspace-bar button'))drawer.hide()
     }}>
       <WorkspaceBar meter={meter} usage={type==="usage"?item??"":undefined}/>
-      <WorkspaceScene zoomed={zoomed} {...navigation}>{onCanvas&&content}</WorkspaceScene>
-      {route.page==='settings'&&route.item==='phone'?!type&&<PhoneSettings/>:!onCanvas&&route.page!=='canvas'&&
+      <WorkspaceScene>{onCanvas&&<Card {...navigation} previous={navigation.previous??'画布'} reverse={reverse} back={back} close={()=>pick('canvas')}>{content}</Card>}</WorkspaceScene>
+      {route.page==='settings'&&route.item==='phone'?!type&&<PhoneSettings/>:!onCanvas&&!['canvas','flow','finished'].includes(route.page)&&
         <Card {...navigation} reverse={reverse} back={back} close={()=>pick('canvas')}>{content}</Card>}
       {view.model_warning&&<div role="status" className="model-warning">{view.model_warning}</div>}
 
@@ -496,7 +507,7 @@ function App() {
       {type==='model'&&<ModelSettings start={item} close={close}/>}
       {type==='config'&&<ConfigPanel start={item} close={close}/>}
       {type==='profile'&&<ProfileSheet first={first} close={close} save={p=>{
-        saveProfile(p);if(first)open('accounts');else close()
+        saveAvatar(p);if(first)open('accounts');else close()
       }}/>}
       {type==='accounts'&&<AccountSheet prev={()=>open('profile')} next={()=>view.approval?.key.public_key?close():open('enroll')}/>}
       {(type==='enroll'||type==='recover')&&<Keys key={type} mode={type} first={first}

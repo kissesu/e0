@@ -1,3 +1,4 @@
+import { elapsed } from '../src/duration'
 import { after, before, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -134,13 +135,13 @@ test('最新实质答复、待决定和提醒留在外面，过程和连续更�
   messages[18].member_id = 've-1'
   messages[14] = {...row(18, 'core', '采用哪一版', 'decision'),reply_to:'m16'}
   const page = await open(t, messages, { decisions: [{ id: 'd', message_id: 'm18', title: '采用哪一版',
-    kind: 'question', status: '待你决定', options: ['原版'] }] })
+    kind: 'question', status: '待决定', options: ['原版'] }] })
   assert.equal(await page.locator('#msg-m19').count(), 1)
   assert.equal(await page.locator('#msg-m23').count(), 1)
   assert.equal(await page.locator('#msg-m25').innerText().then(s => s.includes('最后答复')), true)
   assert.equal(await page.locator('#msg-m18 .dec').count(), 1)
   assert.equal(await page.locator('#msg-m27').count(), 1)
-  const process = page.getByRole('button', { name: /3 名成员.*用时 3 分.*已回复/ })
+  const process = page.getByRole('button', { name: /3 名成员.*用时 3m.*已回复/ })
   assert.equal(await process.locator('.turn-role').count(), 3)
   const y = (await process.boundingBox())!.y
   await process.click()
@@ -176,9 +177,9 @@ test('进行中、失败、中断分别显示，只显示工具步骤，不混�
       older: [entry('message', '此前的交接', 1)] },
   })
   const text = await page.locator('#msgs').innerText()
-  assert.match(text, /8 分后中断/)
-  assert.match(text, /8 分后失败/)
-  assert.match(text, /在做.*已 \d+ 分/)
+  assert.match(text, /8m后中断/)
+  assert.match(text, /8m后失败/)
+  assert.match(text, /在做.*已 \d+m(?:\d+s)?/)
   await page.getByRole('button', { name: /在做.*已/ }).click()
   await page.getByText('正在运行编译').waitFor()
   assert.doesNotMatch(await page.locator('#msgs').innerText(), /已公开的摘要/)
@@ -316,7 +317,7 @@ test('同一在途任务收到补充要求，前后两轮各自保留过程，�
   const first = await page.locator('#turn-m0').innerText()
   const second = await page.locator('#turn-m3').innerText()
   assert.match(first, /最初的委派/)
-  assert.match(first, /2 名成员[\s\S]*工作了 3 分 · 已补充/)
+  assert.match(first, /2 名成员[\s\S]*工作了 3m · 已补充/)
   assert.doesNotMatch(first, /在做|执行中|中断本次|停止/)
   assert.match(second, /3 名成员[\s\S]*在做/)
   assert.doesNotMatch(first, /同毫秒的工具回执|补充后的交接|正在整理回复/)
@@ -414,7 +415,7 @@ test('两个问题交替回复按原话和任务归轮，已回复的时间不�
   const page = await open(t, messages, {tasks:[{...task('等待资源',1),work_remaining:2},
     {...task('已完成',2),work_mode:'question',work_remaining:0,can_require_work:1}]})
   const first = page.locator('.talk-turn').first(), second = page.locator('.talk-turn').last()
-  assert.match(await first.innerText(), /用时 2 分 · 已回复 · 还在跟进[\s\S]*甲最新答复[\s\S]*甲初次答复/)
+  assert.match(await first.innerText(), /用时 2m · 已回复 · 还在跟进[\s\S]*甲最新答复[\s\S]*甲初次答复/)
   assert.doesNotMatch(await first.innerText(), /乙的答复/)
   assert.match(await second.innerText(), /已回复[\s\S]*乙的答复/)
   assert.doesNotMatch(await second.innerText(), /甲初次答复|甲最新答复|还在跟进/)
@@ -574,4 +575,8 @@ test('离线工作群按两个清单项依次接手，各自只唤醒一次，�
   const turns=inputs()
   assert.equal(turns.filter(text=>text.startsWith('核对委派 ')).length,2)
   assert.equal(turns.filter(text=>text.startsWith('核对返回的成果')).length,2)
+})
+
+test('手机和桌面的时长使用相邻的 s、m、h 单位',()=>{
+  assert.deepEqual([0,800,20000,840000,220000,6480000,3600000].map(elapsed),['0s','<1s','20s','14m','3m40s','1h48m','1h'])
 })

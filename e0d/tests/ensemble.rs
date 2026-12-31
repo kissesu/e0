@@ -112,11 +112,21 @@ fn identities_capabilities_and_role_checks_share_one_definition() -> Result<()> 
             .collect::<Vec<_>>(),
         ["co-1", "re-1", "en-1"]
     );
+    lab.store.write(|db| {
+        control::apply(
+            db,
+            &lab.store.root,
+            &json!({"action":"profile","id":"human","name":"清禾"}),
+        )
+    })?;
     let shared = lab.config("")?;
+    assert!(field(&shared, "text").contains("{{称呼}}"));
+    let expand = |config: &Value| field(config, "text").replace("{{称呼}}", "清禾");
+    let shared = expand(&shared);
     for member in members {
         let key = field(&member, "id");
         let config = lab.config(key)?;
-        let text = field(&config, "text");
+        let text = expand(&config);
         assert_eq!(
             text.lines()
                 .filter(|l| l.starts_with("## "))
@@ -127,7 +137,11 @@ fn identities_capabilities_and_role_checks_share_one_definition() -> Result<()> 
         assert!(!specs.is_empty());
         for t in specs {
             let desc = field(&t, "description");
-            assert!(text.contains(desc) || field(&shared, "text").contains(desc));
+            assert!(!desc.contains("{{称呼}}"));
+            assert!(
+                text.contains(desc) || shared.contains(desc),
+                "{key} 的能力和工具说明不一致，{desc}"
+            );
             assert_eq!(t["inputSchema"]["additionalProperties"], false);
             if member["role"] != "co" {
                 assert_ne!(t["name"], "e0_member_add");
@@ -1109,7 +1123,7 @@ fn capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_
     lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
     assert_eq!(lab.config(member)?["rev"], current["rev"]);
     let (_, next) = lab.task("下一项工作")?;
-    assert!(lab.start(&next)?.contains(text));
+    assert!(lab.start(&next)?.contains(&text.replace("{{称呼}}", "e0")));
     Ok(())
 }
 

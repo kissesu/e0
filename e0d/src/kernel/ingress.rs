@@ -220,7 +220,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
                 WHERE t.id=? AND t.group_id='core' AND t.public=0 AND t.origin NOT IN ('group','board')",
             [task_ref],
         )
-        .context("只能接续核心群与人类的工作")?;
+        .context("只能接续直接委托给核心群的工作")?;
         ensure!(field(&t, "goal_id") == goal, "任务和当前对话不属于同一目标");
         // 引用关注时人类表达独立受理，不能把只读复核改派成普通工作。
         correcting = t["origin"] != "watch"

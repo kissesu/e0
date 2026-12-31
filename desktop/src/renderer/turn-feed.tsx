@@ -1,18 +1,29 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { ActivityEntry, ActivityPage, ActivityQuery, LiveGroup, LiveMember, Role, View } from '../api'
 import { Body, plainLine } from './body'
-import { memberSuffix, roles, time, useWorkspace } from './common'
+import { decisionsForUser, memberSuffix, roles, time, useWorkspace } from './common'
 import { clockText, memberState, roleIcon } from './canvas'
-import { feedSteps } from './waterfall'
 import { Chip, Icon } from './icons'
 import { Controls, useCardFilter } from './cards'
 import { Head, memberColor, vars, Pager, Row, Section, Tile } from './kit'
 import { isUpdate } from './turns'
 import './turns.css'
 
+function feedSteps(view:View,groups:LiveGroup[]){
+  const {questions,changes,proposals}=decisionsForUser(view)
+  const steps=[...view.collaboration?.feed??[]]
+  for(const d of [...questions,...changes,...proposals]){
+    const author='author' in d?d.author:d.member_id
+    const from=groups.find(g=>g.members.some(m=>m.id===author))
+    steps.push({id:d.id,group_id:from?.id??'core',member_id:author??'',tone:'ask',at:d.created_at,
+      text:'reason' in d?d.reason:[d.title,d.text].filter(Boolean).join('\n')})
+  }
+  return steps.sort((a,b)=>Number(b.tone==='ask')-Number(a.tone==='ask')||b.at-a.at)
+}
+
 // 工具回执可能只带成员标识。群已释放时，名册里也可能不再有这个人。
 function speaker(view:View, id:string, group?:string) {
-  if(id==='human')return '你'
+  if(id==='human')return view.human_name
   if(id==='host')return '宿主'
   if(id&&id!=='core'){
     const team=group||view.collaboration?.roster.find(m=>m.id===id)?.group_id

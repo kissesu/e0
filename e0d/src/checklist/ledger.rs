@@ -4,18 +4,25 @@ use std::collections::HashMap;
 
 const WEEK: i64 = 7 * 24 * 60 * 60 * 1000;
 
-fn entries(
-    db: &Connection,
-    task: Option<&str>,
-    from: i64,
-    until: i64,
-    at: i64,
-) -> Result<(Vec<Value>, Value)> {
-    let (schema, filter) = if task.is_some() {
-        ("", "l.task_id=?1")
-    } else {
-        ("host.", "m.at>=?2 AND m.at<?3")
+enum Scope<'a> {
+    List(&'a str),
+    Week(i64, i64),
+    Canvas(i64),
+}
+
+fn entries(db: &Connection, scope: Scope, at: i64) -> Result<(Vec<Value>, Value)> {
+    let (schema, filter, task, from, until) = match scope {
+        Scope::List(task) => ("", "l.task_id=?1", Some(task), 0, 0),
+        Scope::Week(from, until) => ("host.", "m.at>=?2 AND m.at<?3", None, from, until),
+        Scope::Canvas(from) => (
+            "",
+            "(t.state IN ('running','queued','waiting') OR (t.state='done' AND t.updated_at>=?2))",
+            None,
+            from,
+            0,
+        ),
     };
+    let stats = !matches!(scope, Scope::Canvas(_));
     // 回传任务在接手方交回时才进入队列。重领从上一次结束算，不能重复计算首次排队。
     let sql=format!("WITH roots AS MATERIALIZED (
         SELECT l.task_id,l.flow_id,t.title,t.goal_id,l.mode,t.state,m.at started_at,m.id message_id
@@ -48,7 +55,7 @@ fn entries(
           count(*) FILTER (WHERE e.kind='work.reused' OR e.kind='work.candidate' AND json_extract(e.data,'$.diff_reused')=1
              OR e.kind='receipt' AND json_extract(e.data,'$.host_tool')='e0_check' AND json_extract(e.data,'$.item.reused')=1) checks_reused
         FROM family f JOIN {schema}events e ON e.task_id=f.id
-        WHERE e.kind IN ('turn.unknown','work.reviewed','work.checked','work.check_failed','work.reused','work.candidate','receipt')
+        WHERE {stats} AND e.kind IN ('turn.unknown','work.reviewed','work.checked','work.check_failed','work.reused','work.candidate','receipt')
         GROUP BY f.root
     )
     SELECT r.*,
@@ -64,6 +71,9 @@ fn entries(
     LEFT JOIN activity a ON a.root=r.task_id ORDER BY r.started_at DESC,r.task_id");
     let mut rows = query(db, &sql, params![task, from, until, at])?;
     let mut totals = json!({"member_ms":0,"queue_ms":0,"checks_run":0,"checks_reused":0,"packages":0,"unknown":0,"review_rounds":0});
+    if !stats {
+        return Ok((rows, totals));
+    }
     for row in &rows {
         for (key, value) in totals.as_object_mut().unwrap() {
             *value = json!(value.as_i64().unwrap() + row[key].as_i64().unwrap());
@@ -109,15 +119,19 @@ fn entries(
 }
 
 pub(super) fn entry(db: &Connection, task: &str) -> Result<Value> {
-    let (mut rows, _) = entries(db, Some(task), 0, 0, now())?;
+    let (mut rows, _) = entries(db, Scope::List(task), now())?;
     Ok(rows.pop().unwrap_or_default())
+}
+
+pub(crate) fn canvas(db: &Connection, from: i64) -> Result<Vec<Value>> {
+    Ok(entries(db, Scope::Canvas(from), now())?.0)
 }
 
 pub(crate) fn weekly(db: &Connection, input: &Value) -> Result<Value> {
     let at = now();
     let until = input["to"].as_i64().unwrap_or(at + 1).min(at + 1);
     let from = until.saturating_sub(WEEK);
-    let (mut rows, mut totals) = entries(db, None, from, until, at)?;
+    let (mut rows, mut totals) = entries(db, Scope::Week(from, until), at)?;
     let mut classes = HashMap::<String, (i64, i64)>::new();
     for row in &rows {
         if row["completed_ms"].is_i64() {

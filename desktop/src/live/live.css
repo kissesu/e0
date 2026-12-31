@@ -1,4 +1,4 @@
-/* 手机与 Mac 画布共用。 */
+/* 手机动态卡。 */
 .vgc{position:relative;border-radius:18px;background:#ffffffdb;box-shadow:inset 0 0 0 1px #ffffff,0 12px 32px #1b3a7016;z-index:3;padding:11px 14px 9px}
 .vhd{display:flex;align-items:center;gap:10px}
 .vnm{display:flex;flex-direction:column;min-width:0;line-height:1.3}
@@ -13,7 +13,6 @@
 .vbar i.vzero{position:static;overflow:visible;transition:none}.vzero .vsh{background:linear-gradient(90deg,transparent,var(--gc),transparent);opacity:.45}
 .vwait{display:flex;align-items:center;gap:6px;margin:10px 0 2px;padding:7px 10px;border-radius:11px;background:#fff6e8;color:#8a5a12;font-size:12.5px}
 .vrows{display:flex;flex-direction:column;margin-top:4px}
-.lgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;margin-top:6px}
 /* 成员一行：在做什么、已用多久；下面是命令的最新输出和刚做完的一步 */
 .vmr{display:block;width:calc(100% + 12px);margin:0 -6px;padding:6px 6px 6px;border-radius:12px;text-align:left;transition:background .25s}
 .vmr:hover{background:#2b64fa0b}
@@ -32,7 +31,7 @@
 .vtl span svg{flex:none;color:var(--ok)}
 .vtl span+span{display:none}.vmr.open .vtl span+span{display:flex}
 .vidle{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:12px;color:var(--mute)}
-.vidle>span,.vidle>button{display:flex;align-items:center;gap:5px;height:24px;padding:0 8px 0 3px;border-radius:8px;background:#15243e08}
+.vidle>span{display:flex;align-items:center;gap:5px;height:24px;padding:0 8px 0 3px;border-radius:8px;background:#15243e08}
 /* 群里刚说了什么 */
 .vmsg{display:flex;align-items:baseline;gap:5px;margin-top:6px;padding:7px 9px;border-radius:11px;background:#f2f5fa;font-size:12.5px;color:var(--ink2);min-width:0}
 .vmsg b{flex:none;font-weight:650;color:var(--ink)}
@@ -68,7 +67,6 @@
 .vmsg .va{flex:1;display:block}.vmsg small{color:var(--mute)}
 .vmr{min-width:0;overflow:hidden}.vmr.open .vtl span,.vmr.open .vo{white-space:pre-wrap;overflow-wrap:anywhere}
 .vft{flex-wrap:wrap;row-gap:4px;align-items:center}.vft .lk{margin-left:auto;font-size:11.5px}
-.vidle>button:hover{background:#2b64fa14;color:var(--acc)}
 .vwait{overflow-wrap:anywhere}.vgc.vfold .vwait{margin:8px 14px 12px}
 .vsummary,.vfold.open .vsummary{display:none}.vfold .vsummary{display:block;cursor:pointer}
 .vpc b{font-weight:inherit}.vst{max-width:24%;flex-wrap:wrap;justify-content:flex-end}

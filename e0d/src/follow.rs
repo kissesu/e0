@@ -98,7 +98,7 @@ pub fn create(db: &Connection, task: &str, member: &str, spec: &Value) -> Result
                     .context("提醒时间无效")?;
                 clock = format!("{:02}:{:02}", local.hour(), local.minute());
             } else if let Some(n) = spec["repeat"].as_i64() {
-                ensure!(n >= 60000, "重复提醒至少间隔一分钟");
+                ensure!(n >= 60000, "重复提醒至少间隔 1m");
                 period = n;
             }
             due = Some(time)

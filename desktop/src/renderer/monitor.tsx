@@ -152,7 +152,7 @@ export function Monitor() {
   </div>
   const {from,to}=period
   return <Observer.Provider value={{location,go,head,all:network,network,disconnected,report,client,
-    profile:client?.profile??{name:'人类',color:0},previous:trail.at(-1),reverse,back,pick,overlay,open,span:{from,to},period,change}}>
+    profile:client?.profile??{name:'e0',color:0},previous:trail.at(-1),reverse,back,pick,overlay,open,span:{from,to},period,change}}>
     <div className="app monitor-app" key={head.dataset} data-cursor={head.cursor} data-dataset={head.dataset}
       data-note-cursor={head.note_cursor} data-backlog={head.backlog} data-disconnected={!!disconnected}>
       <Surface/>

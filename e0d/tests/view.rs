@@ -237,7 +237,7 @@ fn snapshot_filters_cards_notices_and_revoked_followups() -> Result<()> {
         Ok((goal,decision,f))
     })?;
     let first = inspect(&s, json!({"goal_id":goal}))?;
-    assert_eq!(first["follows"][0]["repeat"], "每 2 分钟");
+    assert_eq!(first["follows"][0]["repeat"], "每 2m");
     assert_eq!(first["notices"].as_array().unwrap().len(), 3);
     let d = first["decisions"]
         .as_array()
@@ -247,7 +247,7 @@ fn snapshot_filters_cards_notices_and_revoked_followups() -> Result<()> {
         .unwrap();
     assert_eq!(d["conversation_id"], "");
     assert_eq!(d["goal_id"], goal);
-    assert_eq!(d["status"], "待人类决定");
+    assert_eq!(d["status"], "待决定");
     assert_eq!(d["options"][1], "第二项");
     for token in ["伪造状态", "不可见字段", "隐藏基线", "私有材料"] {
         assert!(!first.to_string().contains(token));

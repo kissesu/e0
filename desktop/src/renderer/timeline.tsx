@@ -73,7 +73,7 @@ function EventRow({event:e,notes,refresh,compact,restore,selected}:{event:Monito
     <div ref={node} className="cg" aria-current={selected||undefined}>
       <span className="kd" style={vars({'--c':tone[category]||color.gray})}>{category}</span>
       <button className="ct" title={e.id+' · '+e.kind+' · #'+e.seq} onClick={()=>go(logFor(e),restore&&{...restore,anchor:e.seq})}>
-        {!compact&&<small>#{e.seq} · {e.member_id==='human'?profile.name:e.member_id||'e0'}<br/></small>}{eventTitle(e,profile.name)}
+        {!compact&&<small>#{e.seq} · {e.member_id==='human'?profile.name:e.member_id||'e0'}<br/></small>}{eventTitle(e)}
         {e.summary&&<em> · {e.summary.slice(0,compact?44:140)}</em>}{e.status&&<em> · {e.status}</em>}</button>
       <button className="an" disabled={!!disconnected} onClick={()=>edit(!editing)}>{editing?'收起':'标注'}</button>
       <small title={stamp(e.at)}>{time(e.at)}</small>
@@ -103,7 +103,7 @@ function Inspector({id}:{id:string}){
   if(!e)return <p className="hint">正在读取这条记录</p>
   const refs=[e.task_id,e.attempt_id,e.action_id].filter(Boolean)
   return <>
-    <Head title={eventTitle(e,profile.name)} icon={symbol(e)} sub={'#'+e.seq+' · '+stamp(e.at)+' · '+(e.member_id==='human'?profile.name:e.member_id||'e0')}/>
+    <Head title={eventTitle(e)} icon={symbol(e)} sub={'#'+e.seq+' · '+stamp(e.at)+' · '+(e.member_id==='human'?profile.name:e.member_id||'e0')}/>
     <Section title="原始记录">
       <Integrity filter={{event_id:id}}/>
       <div className="kv">
@@ -125,7 +125,7 @@ function Inspector({id}:{id:string}){
     <Section title="关联日志">
       <div className="cf">{types.map(([key,label])=>objectId(e,key)&&<button key={key}
         onClick={()=>go({...logFor(e,key),event_id:undefined,anchor:e.seq})} title={objectId(e,key)}>{label} · {short(objectId(e,key))}</button>)}</div>
-      {result?.related?.map(item=><Row key={item.id} label={eventTitle(item,profile.name)} sub={'#'+item.seq+' · '+stamp(item.at)} icon={symbol(item)}
+      {result?.related?.map(item=><Row key={item.id} label={eventTitle(item)} sub={'#'+item.seq+' · '+stamp(item.at)} icon={symbol(item)}
         onClick={()=>go(logFor(item))}/>)}
     </Section>
     <Section title="监控标注">
@@ -172,7 +172,7 @@ function LogList(){
         {types.map(([key,label])=><button key={key} className={key===(choice||l.object_type)?'on':''}
           onClick={()=>choose(choice===key?undefined:key)}>{label}</button>)}
       </div>
-      {choice?<List rows={[...options.entries()]} render={([key,event])=><Row key={key} label={key} sub={eventTitle(event,profile.name)}
+      {choice?<List rows={[...options.entries()]} render={([key,event])=><Row key={key} label={key} sub={eventTitle(event)}
         onClick={()=>go({...logFor(event,choice),event_id:undefined})}/>}/>:<>
         <div className="cf">{['',...kinds].map(c=><button key={c} className={c===(category??'')?'on':''}
           onClick={()=>filter(c?c as Category:undefined)}>{c||'全部变更'}</button>)}</div>
@@ -223,7 +223,7 @@ function Route({task:t,data,rows}:{task:MonitorTask;data:TaskList;rows:MonitorEv
   if(receipt||t.worktree)steps.push({icon:'code',label:'工具与工作副本',text:[receipt?.summary||receipt?.title,
     t.worktree?t.worktree+(t.cleaned?' · 已清理':''):''].filter(Boolean).join(' · '),onClick:receipt&&visit(receipt)})
   const intervene=rows.find(e=>e.kind==='result.correction'||e.member_id==='human'&&e.kind!=='message.received')
-  if(intervene)steps.push({icon:'flag',kind:'ask',c:color.orange,label:profile.name+'介入',text:intervene.summary||eventTitle(intervene,profile.name),onClick:visit(intervene)})
+  if(intervene)steps.push({icon:'flag',kind:'ask',c:color.orange,label:profile.name+'介入',text:intervene.summary||eventTitle(intervene),onClick:visit(intervene)})
   const start=rows.find(e=>e.kind==='task.claimed'||e.kind==='task.reopened')
   const last=rows.find(e=>e.seq>(start?.seq??0)&&(!e.status||e.status===t.status)&&
     ['task.completed','task.failed','task.unknown','task.waiting','task.stopped'].includes(e.kind))

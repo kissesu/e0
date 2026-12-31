@@ -336,7 +336,7 @@ export interface Gain {
   task_id: string
   goal_id: string
   title: string
-  contribution?: 'e0 独立完成' | '与人类共同完成' | '人工接管' | '未知'
+  contribution?: 'e0 独立完成' | '共同完成' | '人工接管' | '未知'
 }
 export interface Delivery {
   kind: string

@@ -17,7 +17,15 @@ fn ui(file: &str) -> (&'static str, &'static str) {
             "renderer",
             "新目标直接建立并携带原话、名称与附件，失败重试不会重复建立",
         ),
-        "cards" | "canvas" | "canvas-detail" | "scene" | "members" | "groups" | "drawer" => (
+        "canvas" => (
+            "cards",
+            "流程画布在四种窗口完整显示四群、十步和宿主进度，清单在右侧打开",
+        ),
+        "checklist" => (
+            "cards",
+            "清单逐项增删和确认同类规则，取消不落库，返回保留左栏",
+        ),
+        "cards" | "scene" | "members" | "groups" | "drawer" => (
             "cards",
             "核心群配置保留账号状态、主动核对与选型，成员入口可以逐层返回",
         ),
@@ -33,7 +41,7 @@ fn ui(file: &str) -> (&'static str, &'static str) {
             "monitor-renderer",
             "团队默认列出群与成员，可检索并进入详情，关系图按需打开",
         ),
-        "story" | "timeline" | "waterfall" => (
+        "story" | "timeline" => (
             "monitor-renderer",
             "任务故事线只采用任务级结果，忽略工作失败、复测和纠正",
         ),
@@ -98,6 +106,10 @@ fn rust(path: &str) -> Option<(&'static str, &'static str)> {
             "recovery",
             "crash_after_dispatch_never_repeats_the_effect_or_receipt",
         ),
+        "e0d/src/view/canvas.rs" => (
+            "lib",
+            "checklist::tests::canvas_uses_the_original_message_open_checks_and_todays_completed_work",
+        ),
         "e0d/src/view.rs" => (
             "view",
             "distinguish_claim_progress_and_receipts_without_leaking_model_context",
@@ -111,21 +123,11 @@ pub(super) fn generate(db: &Connection, list: &str, files: &[&str]) -> Result<()
         "DELETE FROM work_items WHERE list_id=? AND (kind='full' OR kind='host' AND owner='host')",
         [list],
     )?;
+    apply(db, list, "code", files)?;
     let mut checks = BTreeMap::new();
     let mut uncovered = Vec::new();
     for &path in files {
-        let file = Path::new(path);
-        let ui_file = if path.starts_with("desktop/src/renderer/")
-            && matches!(
-                file.extension().and_then(|s| s.to_str()),
-                Some("tsx" | "ts" | "css")
-            ) {
-            file.file_stem().and_then(|s| s.to_str())
-        } else if path.starts_with("desktop/src/phone/") {
-            Some("phone")
-        } else {
-            None
-        };
+        let ui_file = ui_name(path);
         if let Some(name) = ui_file {
             let (target, case) = ui(name);
             checks.insert(json!({"kind":"types"}).to_string(), "改了界面代码");
@@ -164,4 +166,177 @@ pub(super) fn generate(db: &Connection, list: &str, files: &[&str]) -> Result<()
         )?;
     }
     Ok(())
+}
+
+fn ui_name(path: &str) -> Option<&str> {
+    let file = Path::new(path);
+    if path.starts_with("desktop/src/renderer/")
+        && matches!(
+            file.extension().and_then(|s| s.to_str()),
+            Some("tsx" | "ts" | "css")
+        )
+    {
+        file.file_stem().and_then(|s| s.to_str())
+    } else {
+        path.starts_with("desktop/src/phone/").then_some("phone")
+    }
+}
+
+fn categories(mode: &str, files: &[&str]) -> Vec<&'static str> {
+    if mode == "material" {
+        return vec!["material"];
+    }
+    let mut kinds = vec![];
+    if files.iter().any(|p| ui_name(p).is_some()) {
+        kinds.push("ui");
+    }
+    if files
+        .iter()
+        .any(|p| p.starts_with("e0d/src/") && p.ends_with(".rs"))
+    {
+        kinds.push("host");
+    }
+    kinds.push("code");
+    kinds
+}
+
+fn reason(category: &str) -> &'static str {
+    match category {
+        "ui" => "改了界面代码",
+        "host" => "改了宿主代码",
+        "material" => "交付资料",
+        _ => "改代码都要",
+    }
+}
+
+pub(super) fn editable(list: &Value) -> bool {
+    matches!(field(list, "mode"), "code" | "fix" | "material")
+        && matches!(field(list, "state"), "running" | "queued" | "waiting")
+        && matches!(field(&list["merge"], "stage"), "" | "queued")
+}
+
+pub(super) fn preview(db: &Connection, list: &Value) -> Result<Value> {
+    let files: Vec<_> = list["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let category = categories(field(list, "mode"), &files)[0];
+    let scope = match category {
+        "ui" => "改动 desktop/src/renderer 下的 TS、TSX、CSS 文件，或 desktop/src/phone 下的文件",
+        "host" => "改动 e0d/src 下的 Rust 文件",
+        "material" => "只交付资料、不改代码的工作",
+        _ => "所有改代码的工作，包括界面和宿主",
+    };
+    let checks = query(
+        db,
+        "SELECT title FROM work_items WHERE list_id=? AND section='check' AND owner<>'human'
+        AND kind<>'review' UNION SELECT title FROM work_rules WHERE category=? ORDER BY title",
+        params![field(list, "task_id"), category],
+    )?;
+    Ok(
+        json!({"category":category,"scope":scope,"checks":checks.iter().map(|r|field(r,"title")).collect::<Vec<_>>()}),
+    )
+}
+
+pub(super) fn apply(db: &Connection, list: &str, mode: &str, files: &[&str]) -> Result<()> {
+    let kinds = categories(mode, files);
+    // 本次手加的检查一直保留，其他委托才随最终改动范围增删。
+    db.execute("DELETE FROM work_items WHERE list_id=?1 AND kind='custom' AND owner='rule'
+        AND resource NOT IN (SELECT id FROM work_rules WHERE origin=?1 OR category IN (SELECT value FROM json_each(?2)))",
+        params![list,json!(kinds).to_string()])?;
+    for category in kinds {
+        for rule in query(
+            db,
+            "SELECT id,title FROM work_rules WHERE category=? ORDER BY rowid",
+            [category],
+        )? {
+            db.execute("INSERT INTO work_items(id,list_id,section,kind,title,reason,resource,owner,created_at)
+                SELECT ?1,?2,'check','custom',?3,?4,?5,'rule',?6 WHERE NOT EXISTS(
+                    SELECT 1 FROM work_items WHERE list_id=?2 AND kind='custom' AND title=?3)",
+                params![id("WI"),list,field(&rule,"title"),reason(category),field(&rule,"id"),now()])?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn edit(db: &Connection, task: &str, input: &Value) -> Result<Value> {
+    let list = view(db, task)?;
+    ensure!(
+        list["task_id"] == task && editable(&list),
+        "只能修改还在办理、尚未推送的工作清单"
+    );
+    control::check_rev(input, list["rev"].as_i64().unwrap())?;
+    let action = field(input, "action");
+    let mut job = None;
+    let item = if action == "check_add" {
+        let title = required(input, "title")?.trim();
+        ensure!(
+            !title.is_empty()
+                && title.chars().count() <= 200
+                && !title.chars().any(char::is_control),
+            "检查名称应为 1 至 200 个字，不能换行"
+        );
+        ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND section='check' AND title=?)",params![task,title],|r|r.get::<_,bool>(0))?,"清单里已有这项检查");
+        let key = id("WI");
+        db.execute(
+            "INSERT INTO work_items(id,list_id,section,kind,title,reason,owner,resource,created_at)
+            VALUES(?1,?2,'check','custom',?3,'独立验证者逐项实测','human',?1,?4)",
+            params![key, task, title, now()],
+        )?;
+        db.execute(
+            "UPDATE work_items SET proof='',completed_at=NULL WHERE list_id=? AND kind='checks'",
+            [task],
+        )?;
+        if list["merge"]["stage"] == "queued" {
+            crate::kernel::merge::withdraw(db, task)?;
+            job = Some(super::review::supplement(
+                db,
+                task,
+                field(&list, "goal_id"),
+            )?);
+        }
+        key
+    } else {
+        let key = required(input, "item_id")?;
+        let item=one(db,"SELECT title FROM work_items WHERE id=? AND list_id=? AND kind='custom' AND owner='human'",params![key,task])
+            .context("只能操作这件事单独加的检查")?;
+        if action == "check_remove" {
+            db.execute("DELETE FROM work_items WHERE id=?", [key])?;
+            checks(db, task)?;
+            if !db.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND kind='custom' AND completed_at IS NULL)",[task],|r|r.get::<_,bool>(0))?{
+                db.execute("UPDATE jobs SET state='stopped' WHERE task_id=?1 AND state='queued' AND id IN
+                   (SELECT json_extract(data,'$.job_id') FROM events WHERE task_id=?1 AND kind='check_add')",[task])?;
+                crate::kernel::merge::admit(db,task)?;
+            }
+        } else {
+            ensure!(
+                input["preview"] == list["rule"],
+                "适用范围或已有检查已变更，请重新核对"
+            );
+            let category = field(&list["rule"], "category");
+            let rule = id("WR");
+            ensure!(
+                db.execute(
+                    "INSERT OR IGNORE INTO work_rules VALUES(?,?,?,?,?)",
+                    params![rule, category, field(&item, "title"), task, now()]
+                )? == 1,
+                "同类改动已有这条规则"
+            );
+            db.execute(
+                "UPDATE work_items SET owner='rule',resource=?,reason=? WHERE id=?",
+                params![rule, reason(category), key],
+            )?;
+        }
+        key.to_owned()
+    };
+    event(
+        db,
+        action,
+        task,
+        "human",
+        json!({"item_id":item,"job_id":job,"title":input["title"],"preview":input["preview"]}),
+    )?;
+    Ok(json!({"id":item}))
 }

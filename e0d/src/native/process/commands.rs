@@ -18,7 +18,7 @@ const TERMINATED: &str = "命令被终止，长时间检查请用 e0_check";
 pub(crate) fn register(tools: &mut Vec<Value>, role: &str) {
     tools.push(json!({"name":"e0_read","description":"只读列出授权目录或查看文本文件。使用绝对路径或工作目录相对路径，start 是起始行。","inputSchema":{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"},"start":{"type":"integer","minimum":1}}}}));
     if role != "co" {
-        tools.push(json!({"name":"e0_command","description":"在本回合授权的工作目录中执行短命令。单条最多 3 分钟，累计 15 分钟，长检查和截图请用 e0_check。","inputSchema":{"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string"}}}}));
+        tools.push(json!({"name":"e0_command","description":"在本回合授权的工作目录中执行短命令。单条最多 3m，累计 15m，长检查和截图请用 e0_check。","inputSchema":{"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string"}}}}));
     }
 }
 
@@ -138,7 +138,7 @@ impl Commands {
         );
         ensure!(
             !self.remaining.is_zero(),
-            "本回合命令累计已达 15 分钟，长时间检查请用 e0_check"
+            "本回合命令累计已达 15m，长时间检查请用 e0_check"
         );
         ensure!(
             !command.trim().is_empty() && !command.contains('\0'),
@@ -263,7 +263,7 @@ mod tests {
             c.run(&sandbox, "true", &cancel)
                 .unwrap_err()
                 .to_string()
-                .contains("15 分钟")
+                .contains("15m")
         );
         Ok(())
     }

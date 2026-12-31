@@ -522,7 +522,7 @@ pub(crate) fn issue_title(problem: &Value) -> String {
         "receipt_failed" => "执行失败",
         "timeout" | "slow_response" => "超时",
         "repeated_failure" => "重复失败",
-        "human_correction" => "收到人类纠正",
+        "human_correction" => "收到纠正",
         "usage_spike" => "用量异常",
         "wrong_goal" => "目标归属错误",
         "missing_followup" => "遗漏后续工作",

@@ -32,7 +32,7 @@ function run({ p, send, session, turn, complete, tools }) {
     return
   }
   if (input === '请说明本次引用' || input === '请核实这条回复') {
-    assert.ok(prompt.includes('人类附上的业务引用'))
+    assert.ok(prompt.includes('清禾附上的业务引用'))
     assert.ok(!prompt.includes(original) && !prompt.includes(reply) && !prompt.includes(direct))
     complete(input === '请说明本次引用' ? '已收到讨论引用' : '已核对回复编号')
     return

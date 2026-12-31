@@ -73,7 +73,7 @@ export function ProblemCard(){
   return <>
     <Head icon="flag" c={color.orange} title={problemName(p.code)} sub={stageName(p.state)}/>
     <Details values={{问题编号:p.id}}/>
-    {p.state==='blocked'&&p.action&&<Section title="需要你处理"><Body text={p.action} lines={4}/></Section>}
+    {p.state==='blocked'&&p.action&&<Section title={'需要'+view.human_name+'处理'}><Body text={p.action} lines={4}/></Section>}
     <Section title="问题收集群"><div className="kv">
       <span>错误码</span><b className="mono">{p.code}</b><span>最小复现</span><Body text={p.reproduce} lines={3}/>
       <span>累计频次</span><b>{p.frequency}</b><span>优先级</span><b>{p.priority}</b>

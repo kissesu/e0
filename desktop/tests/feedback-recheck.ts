@@ -20,7 +20,7 @@ export async function slowWarmup(log:string){
 
 async function duringWarmup({p,shot,report}:Context,log:string){
   const file=log+'.catalog'
-  await p.locator('.nd.me').click()
+  await p.locator('.home .me .face').click()
   const side=p.locator('#card')
   await side.getByText(/ChatGPT plus/).first().waitFor()
   const refresh=button(side,'重新核对')
@@ -130,7 +130,7 @@ async function direct({p,report,shot}:Context){
   await form.waitFor({state:'hidden'})
   const g=await p.evaluate(async text=>(await window.e0.read({goal_id:''})).goals.find(g=>g.goal===text),original)
   assert(g)
-  const frame=p.locator('.fr[data-k="'+g.id+'"]')
+  const frame=p.locator('#threads [data-goal="'+g.id+'"]')
   await frame.waitFor()
   const name=await frame.innerText()
   assert.equal(/\*\*|## /.test(name),baseline)
@@ -211,18 +211,15 @@ export async function structuredGoals({p,shot,report}:Context,log:string){
     const goal=await p.evaluate(async text=>(await window.e0.read({goal_id:''})).goals.find(g=>g.goal===text),text)
     assert(goal)
     const thread=p.locator('#threads [data-goal="'+goal.id+'"]')
-    const frame=p.locator('.fr[data-k="'+goal.id+'"]')
     await thread.waitFor()
-    await frame.waitFor()
     const read=()=>p.evaluate(goal_id=>window.e0.read({goal_id}),goal.id)
     const state=await read()
     assert.equal(state.messages[0].text,text)
     const title=baseline?text.split('\n')[0].slice(0,28):caption
     assert.equal(goal.name,title)
     assert.equal(await thread.textContent(),title)
-    assert.equal(await frame.locator('.frame-name').textContent(),title)
     if(!baseline){
-      assert.doesNotMatch(await frame.innerText(),/[{}]|"conclusion"|"next"/)
+      assert.doesNotMatch(await thread.innerText(),/[{}]|"conclusion"|"next"/)
       assert.doesNotMatch(await p.locator('#msgs').innerText(),/[{}]|"conclusion"|"next"/)
     }
     const key=pretty?'multiline':'single'

@@ -137,7 +137,7 @@ ok:'已解决 已采用 已达成 确认成功 获益有据 效果有据 后续�
 bad:'未通过 验证失败 构建失败 权限拒绝 需要修正 未解决 不允许 差异 已拒绝 不支持',
 unk:'结果未知 证据不足 贡献未明 验证未决 等待新证据 理解存疑 未知 宿主未留存 待对照',
 warn:'条件不可比 部分支持 延迟 已断开',
-hum:'待决定 待人类决定 等待决定 待确认 人工暂停 待你决定',
+hum:'待决定 等待决定 待确认 人工暂停',
 wait:'已立项 收集中 环境阻塞 排队合并 等待换版 等待回退 等待资源 待接手 暂时空闲 可接手 待创建 计划中 排队中 已暂停',
 end:'已回退 已取代 已停止 已释放 已停用 已取消 已弃用 停止沿用 无需新群 已终止 已撤回 已并入 未使用'};
 
@@ -159,6 +159,6 @@ export function Chip({ state, label, small }: { state: string; label?: string; s
   const color = ({act:'acc',bad:'err',hum:'ask',warn:'ask',end:'wait',neu:'wait'} as Record<string,string>)[tone] || tone
   return <span className={['chip', color, small && 'sm'].filter(Boolean).join(' ')}>
     {icon ? <Icon name={icon} size={12} weight={2.2}/> : <i className="d"/>}
-    {label || (state === '待你决定'||state === '待人类决定' ? '待决定' : state)}
+    {label || state}
   </span>
 }

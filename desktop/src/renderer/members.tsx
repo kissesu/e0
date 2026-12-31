@@ -1,3 +1,4 @@
+import { elapsed } from '../duration'
 import { useEffect, useState } from 'react'
 import type { Collaboration, Config, Handoff } from '../api'
 import { actions, explain, Feedback, locate, roles, stamp, useWorkspace } from './common'
@@ -97,8 +98,7 @@ export function Examination({rows}:{rows:Sample[]}) {
     const detail=matches.length?matches.length+' 条异常':known?known+' / '+rows.length+' 已核对':'未核清'
     return <div className="fact" key={code}>
       <span className={status}><Icon name={status==='yes'?'check':status==='no'?'x':'dot'} size={14}/></span>
-      <span>{name}</span><small>{detail}{code==='slow_response'&&ms.length?' · 最慢 '+(slow>=60?Math.floor(slow/60)+' 分 ':'')+
-        slow%60+' 秒':''}</small></div>
+      <span>{name}</span><small>{detail}{code==='slow_response'&&ms.length?' · 最慢 '+elapsed(slow*1000):''}</small></div>
   })}</div>
 }
 

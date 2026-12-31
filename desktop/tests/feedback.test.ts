@@ -276,7 +276,7 @@ test('主窗口关窗重开和退出重启都还原位置，屏幕变化后窗�
   const opened=app.waitForEvent('window')
   await app.evaluate(({app})=>app.emit('activate'))
   const again=await opened
-  await again.locator('.nd.core').waitFor()
+  await again.locator('.home [data-k=core]').waitFor()
   const main=await app.browserWindow(again)
   assert.deepEqual(await main.evaluate(w=>w.getBounds()),original)
   const moved=await main.evaluate(w=>{
@@ -294,7 +294,7 @@ test('主窗口关窗重开和退出重启都还原位置，屏幕变化后窗�
   await writeFile(root+'/desktop/window.json',JSON.stringify({x:-50000,y:35000,width:9000,height:6000}))
   const next=cold.app.waitForEvent('window')
   await cold.app.evaluate(({app})=>app.emit('activate'))
-  await (await next).locator('.nd.core').waitFor()
+  await (await next).locator('.home [data-k=core]').waitFor()
   const {area,bounds}=await cold.app.evaluate(({BrowserWindow,screen})=>{
     const bounds=BrowserWindow.getAllWindows()[0].getBounds()
     return {bounds,area:screen.getDisplayMatching(bounds).workArea}
@@ -305,15 +305,14 @@ test('主窗口关窗重开和退出重启都还原位置，屏幕变化后窗�
 test('后台数据迟到时用最后一次布局先画完整外框，首帧不露空白和居中加载',{timeout:40000},async t=>{
   const {page,restart}=await desktop(t,'workspace.cjs')
   await begin(page)
-  await page.locator('.nd.core').waitFor()
+  await page.locator('.home [data-k=core]').waitFor()
   await page.waitForFunction(()=>!!localStorage.getItem('e0.workspace.layout'))
-  const before=await page.locator('.nd.core').boundingBox()
-  await page.mouse.move(14,120)
-  await page.mouse.down()
-  await page.mouse.move(164,153,{steps:8})
-  await page.mouse.up()
-  await delay(420)
-  assert((await page.locator('.nd.core').boundingBox())!.x>before!.x+120)
+  const before=await page.locator('.home [data-k=core]').boundingBox()
+  await page.locator('.home [data-k=core] .group-entry').click()
+  await page.locator('.workflow .stage #card').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.workflow .hostbar').waitFor()
+  assert.deepEqual(await page.locator('.home [data-k=core]').boundingBox(),before)
   const prior=await page.evaluate(()=>[innerWidth,innerHeight,JSON.parse(localStorage.getItem('e0.workspace.layout')||'{}').boxes.length])
   const again=await restart(`
     const {ipcMain,app}=require('electron')
@@ -331,15 +330,15 @@ test('后台数据迟到时用最后一次布局先画完整外框，首帧不�
   for(let i=0;i<100&&!await again.app.evaluate(()=>!!Reflect.get(globalThis,'firstFrame'));i++)await delay(50)
   const frame=await again.app.evaluate(()=>Reflect.get(globalThis,'firstFrame'))
   assert.deepEqual(frame,[true,true,true,false,true,true,false],JSON.stringify([prior,await again.app.evaluate(()=>Reflect.get(globalThis,'info')),await again.page.evaluate(()=>[innerWidth,innerHeight,localStorage.getItem('e0.workspace.layout')?.slice(0,50)])]))
-  await again.page.locator('.nd.core').waitFor()
+  await again.page.locator('.home [data-k=core]').waitFor()
   assert.equal(await again.page.locator('.skeleton').count(),0)
   await delay(820)
   const boxes:number[][]=await again.app.evaluate(()=>Reflect.get(globalThis,'skeleton'))
-  const actual=await again.page.locator('.nd.core').evaluate(el=>{
+  const actual=await again.page.locator('.home [data-k=core]').evaluate(el=>{
     const {x,y,width,height}=el.getBoundingClientRect()
     return [x,y,width,height]
   })
-  assert(boxes.some(box=>box.every((v,i)=>Math.abs(v-actual[i])<2)),JSON.stringify({boxes,actual,viewport:await again.page.evaluate(()=>[innerWidth,innerHeight,...['#state.show','#talk','#card','#world'].map(s=>document.querySelector(s)?.getBoundingClientRect())])}))
+  assert(boxes.some(box=>box.every((v,i)=>Math.abs(v-actual[i])<2)),JSON.stringify({boxes,actual,viewport:await again.page.evaluate(()=>[innerWidth,innerHeight,...['#state.show','#talk','#card','.home'].map(s=>document.querySelector(s)?.getBoundingClientRect())])}))
 })
 
 
@@ -379,7 +378,7 @@ test('切换本机账号时沿用已有记录，完成后设置页和模型面�
   assert.match(await modal.innerText(),/ChatGPT enterprise · 账号已切换 · 额度已用 7%/)
   assert.notEqual(await page.evaluate(async()=>(await window.e0.models('codex')).account_tag),tag)
   await page.keyboard.press('Escape')
-  await page.locator('.nd.core .vhd').click()
+  await page.locator('.home [data-k=core] .group-entry').click()
   await page.locator('#card .card-settings>summary').click()
   await page.locator('#card #s-model').click()
   await page.locator('#card').getByText(/ChatGPT enterprise.*账号已切换.*7%/).waitFor({timeout:2500})
@@ -411,7 +410,7 @@ test('仅首次读取失败时可原地重试，保留已连接的后台',{timeo
   await again.page.waitForFunction(async()=>(await window.e0.system()).status==='active')
   await again.app.evaluate(()=>Reflect.set(globalThis,'retry',true))
   await retry.click()
-  await again.page.locator('.nd.core').waitFor()
+  await again.page.locator('.home [data-k=core]').waitFor()
 })
 
 test('自选图片稍后才完成时，优先保留后来的恢复默认操作',{timeout:30000},async t=>{

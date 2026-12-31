@@ -6,9 +6,9 @@ use std::path::Path;
 
 pub(crate) const SYSTEM_DIALOG_RULE: &str = "## 共同规范 · 系统授权
 
-不弹框能办成的事就不弹。需要本人操作管理员密码、系统 Touch ID、隐私权限（文件夹、辅助功能、屏幕录制、自动化等）或钥匙串弹窗时，先在对话中说清会弹什么框、为什么需要、只查看还是会改动什么、该点哪个及取消会怎样。
-核心群用 e0_human_request 的 system 类型发送，说明送达本人后才触发。非核心群沿原委派交核心群转达，无直接对话权限的成员交协调者转达，等转达回执。
-本人不在 Mac 前（锁屏、闲置三分钟或没有桌面窗口）时，宿主改发提问，回执 wait_for_reply 为真，必须等本人答复同意后再触发。未送达、取消或拒绝时不触发。说明和答复均不扩大授权。";
+不弹框能办成的事就不弹。需要{{称呼}}操作管理员密码、系统 Touch ID、隐私权限（文件夹、辅助功能、屏幕录制、自动化等）或钥匙串弹窗时，先在对话中说清会弹什么框、为什么需要、只查看还是会改动什么、该点哪个及取消会怎样。
+核心群用 e0_human_request 的 system 类型发送，说明送达{{称呼}}后才触发。非核心群沿原委派交核心群转达，无直接对话权限的成员交协调者转达，等转达回执。
+{{称呼}}不在 Mac 前（锁屏、闲置 3m 或没有桌面窗口）时，宿主改发提问，回执 wait_for_reply 为真，必须等{{称呼}}答复同意后再触发。未送达、取消或拒绝时不触发。说明和答复均不扩大授权。";
 
 pub fn grants(db: &Connection, goal: &str) -> Result<Value> {
     let text: String = if goal.is_empty() {
@@ -83,7 +83,7 @@ pub fn create_goal(
     )?;
     ensure!(
         field(&source, "group_id") == "core" && field(&source, "role") == "human",
-        "需要人类发起的工作"
+        "此操作仅限直接委托的工作"
     );
     ensure!(field(&source, "goal_id").is_empty(), "该工作已有目标");
     let start = field(&source, "source");
@@ -680,6 +680,27 @@ pub(crate) fn execute(db: &Connection, root: &Path, input: &Value) -> Result<Val
     let action = required(input, "action")?;
     let key = field(input, "id");
     match action {
+        "profile" => {
+            let name = required(input, "name")?.trim();
+            ensure!(
+                !name.is_empty()
+                    && name.chars().count() <= 12
+                    && !name.chars().any(char::is_control),
+                "称呼须为 1 至 12 个字，不能包含控制字符"
+            );
+            if db.execute(
+                "INSERT INTO human_profile VALUES(1,?) ON CONFLICT(id)
+                 DO UPDATE SET name=excluded.name WHERE NOT ? AND name<>excluded.name",
+                params![name, input["initial"] == true],
+            )? != 0
+            {
+                event(db, "profile.changed", "", "human", json!({}))?;
+            }
+            return Ok(json!({"name":person(db)?}));
+        }
+        "check_add" | "check_remove" | "check_rule" => {
+            return crate::checklist::edit(db, key, input);
+        }
         "require_work" => return crate::checklist::require_work(db, key),
         "stop" => {
             let t = one(db, "SELECT state,rev FROM tasks WHERE id=?", [key])?;
@@ -772,7 +793,12 @@ pub(crate) fn execute(db: &Connection, root: &Path, input: &Value) -> Result<Val
                         r.get(0)
                     })?;
                 if done {
-                    reopen(db, task, "human", "人类已批准提议，请核对最新范围后继续")?;
+                    reopen(
+                        db,
+                        task,
+                        "human",
+                        &format!("{}已批准提议，请核对最新范围后继续", person(db)?),
+                    )?;
                 }
             }
         }

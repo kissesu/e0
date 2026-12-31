@@ -6,8 +6,8 @@ import type {
 import type { IconName } from './icons'
 
 // 只替换宿主生成的事件标题。原始消息、摘要和标注保留原文。
-export function eventTitle(event:MonitorEvent,name:string) {
-  return event.title.replace('人类',()=>name).replace(/^宿主/,'e0 ')
+export function eventTitle(event:MonitorEvent) {
+  return event.title.replace(/^宿主/,'e0 ')
 }
 
 export interface Location extends Omit<MonitorNavigate, 'page'> {
@@ -223,5 +223,4 @@ export function symbol(e: MonitorEvent): IconName {
 }
 export const short = (id = '') => id.length > 14 ? id.slice(0, 5) + '…' + id.slice(-5) : id
 export const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 8)
-export const ago = (ms: number) => ms >= 60_000 ? Math.floor(ms / 60_000) + ' 分钟' :
-  Math.max(0, Math.floor(ms / 1000)) + ' 秒'
+export {elapsed as ago} from '../duration'

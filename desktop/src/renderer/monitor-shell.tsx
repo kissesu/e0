@@ -18,10 +18,11 @@ import { ObserveSearch } from './observe-search'
 
 const names:Record<Location['page'],string>={
   network:'群与成员',goal:'目标',groups:'群与连线',board:'消息板',task:'来龙去脉',tasks:'所有任务',member:'成员',
-  human:'人类',edge:'群间消息',log:'变更与监控标注',output:'成果与证据链',versions:'版本记录与成果',abilities:'能力',weekly:'订阅用量',work_week:'工作周报',notices:'通知',
+  human:'个人',edge:'群间消息',log:'变更与监控标注',output:'成果与证据链',versions:'版本记录与成果',abilities:'能力',weekly:'订阅用量',work_week:'工作周报',notices:'通知',
 }
-function nameOf(n:Network,l?:Location){
+function nameOf(n:Network,name:string,l?:Location){
   if(!l)return undefined
+  if(l.page==='human')return name
   if(l.label)return l.label
   if(l.page==='board'&&l.goal_id)return l.post_id?'帖子':'消息板 · '+goalName(n,l.goal_id)
   if(l.page==='goal')return goalName(n,l.goal_id)
@@ -30,7 +31,7 @@ function nameOf(n:Network,l?:Location){
 }
 export function relative(label:string,at=Date.now()):Period{
   if(label==='全部')return {label}
-  const from=label==='今天'?new Date(at).setHours(0,0,0,0):at-(label==='近 1 小时'?1:6)*3600_000
+  const from=label==='今天'?new Date(at).setHours(0,0,0,0):at-(label==='近 1h'?1:6)*3600_000
   return {label,from}
 }
 function Range(){
@@ -42,7 +43,7 @@ function Range(){
   const after=new Date(from).getTime(),before=new Date(to).getTime()+59_999
   return <Pop id="menu" title="时间范围" close={()=>open()} style={{top:button.bottom+8,maxHeight:'calc(100vh - '+(button.bottom+16)+'px)',overflowY:'auto',right:Math.max(28,innerWidth-button.right)}}>
     {overlay==='range'?<>
-      {['近 1 小时','近 6 小时','今天','全部'].map(label=><button className={period.label===label?'on':''} key={label}
+      {['近 1h','近 6h','今天','全部'].map(label=><button className={period.label===label?'on':''} key={label}
         onClick={()=>change(relative(label))}><Icon name={period.label===label?'check':'dot'} size={15}/>
         {label}{label==='全部'&&<small>从第一个目标开始</small>}</button>)}
       <button onClick={()=>open('dates')}><Icon name="clock" size={15}/>自定起止时间</button>
@@ -100,9 +101,9 @@ function Notices(){
   </>
 }
 function Contents(){
-  const {location:l,network,previous,reverse,back}=useObserver()
+  const {location:l,network,profile,previous,reverse,back}=useObserver()
   const id=JSON.stringify({...l,scroll:undefined,post_id:l.page==='board'?undefined:l.post_id})
-  return <Card identity={id} scroll={l.scroll} reverse={reverse} previous={nameOf(network,previous)} back={back}>
+  return <Card identity={id} scroll={l.scroll} reverse={reverse} previous={nameOf(network,profile.name,previous)} back={back}>
     {l.page==='network'&&<Overview/>}
     {['groups','goal','human','member','edge'].includes(l.page)&&<Groups/>}
     {l.page==='board'&&<Board/>}
@@ -118,7 +119,7 @@ function Contents(){
   </Card>
 }
 function Toolbar(){
-  const {location:l,all,pick,overlay,open,head,period,report,back,previous,disconnected}=useObserver()
+  const {location:l,profile,all,pick,overlay,open,head,period,report,back,previous,disconnected}=useObserver()
   const [days,range]=useState(1)
   const [revision,refresh]=useState(0)
   useEffect(()=>{
@@ -130,7 +131,7 @@ function Toolbar(){
   const home=()=>pick({page:'network'})
   const tabs=[['network','群与成员'],['board','消息板'],['abilities','能力'],['versions','版本记录与成果']] as const
   const current=l.page==='board'||l.page==='abilities'||l.page==='versions'?l.page:'network'
-  const label=nameOf(all,l)
+  const label=nameOf(all,profile.name,l)
   const sync=disconnected?'连接断开 · 画面停在 '+clock(head.synced_at):
     head.backlog?'正在补读 '+head.backlog+' 条事件':'已同步到 '+clock(head.synced_at)
   useEffect(()=>{

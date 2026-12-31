@@ -109,7 +109,7 @@ export function ObserveSearch(){
   // 同一事件优先保留可直达原帖或群间消息的入口。交集总数也包括尚未加载的页。
   const found=new Set(hits.rows.map(e=>e.id))
   const changes=events.rows.filter(e=>!found.has(e.id))
-  for(const e of changes)addMatch({section:'对话',kind:'变更',title:eventTitle(e,profile.name)+' '+(e.summary??''),icon:'chat',id:e.id,
+  for(const e of changes)addMatch({section:'对话',kind:'变更',title:eventTitle(e)+' '+(e.summary??''),icon:'chat',id:e.id,
     ...scope(e.goal_id),keywords:term,hint:stamp(e.at)},logFor(e))
   const overlap=Math.max(hits.overlap??0,events.rows.length-changes.length)
   const pending=hits.total+events.total-overlap-found.size-changes.length

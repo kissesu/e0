@@ -1,3 +1,4 @@
+import { elapsed } from '../duration'
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Meter, Provider } from '../api'
 import { explain, stamp, time, subscriptionWindows, type State } from './common'
@@ -27,7 +28,7 @@ const label=(n:number|null,m:Metric)=>m==='usd'?money(n):m==='requests'?requests
 const weekday=(d:Date)=>'周'+'日一二三四五六'[d.getDay()]
 function reset(at:number,end:number){
   const mins=Math.max(0,Math.round((end-at)/60000))
-  return mins<1440?Math.floor(mins/60)+' 小时 '+mins%60+' 分后重置':weekday(new Date(end))+' '+time(end)+' 重置'
+  return mins<1440?elapsed(mins*60000)+' 后重置':weekday(new Date(end))+' '+time(end)+' 重置'
 }
 function sum(rows:Hour[],key:Part) {
   let out=0
@@ -122,7 +123,7 @@ export function MeterButton({data,open}:{data?:Meter;open?:()=>void}){
   }).join(' '):'M1 15H57'
   const today=data?.hours.filter(r=>r.at>=period(data.as_of,1))??[]
   return <button id="meter" className={'pill'+(!data?.hours.length&&!points.some(Boolean)?' empty':'')} onClick={open} disabled={!open} aria-label="用量与花费">
-    {!open?'用量':<><span className="rt" id="mrt">{data?count(points.at(-1)??null):'—'}/分</span>
+    {!open?'用量':<><span className="rt" id="mrt">{data?count(points.at(-1)??null):'—'}/m</span>
     <svg id="mspark" width="58" height="20" aria-hidden="true">
       <defs><linearGradient id="meter-fill" x1="0" y1="0" x2="0" y2="1">
         <stop stopColor={color.blue} stopOpacity=".22"/><stop offset="1" stopColor={color.blue} stopOpacity="0"/>
@@ -194,7 +195,7 @@ function Quota({data,id,rows,accounts}:{data:Meter;id:Provider;rows:Hour[];accou
       <div>{clientName(id)}{windows.length?' 订阅':''}
         {!!entries.length&&<small>花费 {amountLabel(total)}</small>}</div></div>
     {windows.length?windows.map(row=><div className="qm" key={row.duration??'current'}>
-      <small>{row.duration===300?'5 小时':row.duration===10080?'本周':'额度已用'}<b>{Math.round(row.used*100)/100}%</b></small>
+      <small>{row.duration===300?'5h':row.duration===10080?'本周':'额度已用'}<b>{Math.round(row.used*100)/100}%</b></small>
       <div className="qbar"><i style={{width:row.used+'%'}}/></div>
       {row.reset!=null&&<span title={stamp(row.reset)+' 重置'}>{reset(data.as_of,row.reset)}</span>}
     </div>):<small>{count(total.tokens)} Token · {requests(total.requests)} 次请求</small>}

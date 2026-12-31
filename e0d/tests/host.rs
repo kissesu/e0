@@ -2003,6 +2003,6 @@ fn command_budget_is_shared_by_code_and_direct_calls_in_one_turn() -> Result<()>
         .map(|row| row["ms"].as_u64().unwrap())
         .sum::<u64>();
     assert!((899995..910000).contains(&total));
-    assert!(calls[5]["code"].is_null() && field(&calls[5], "error").contains("15 分钟"));
+    assert!(calls[5]["code"].is_null() && field(&calls[5], "error").contains("15m"));
     host.stop()
 }

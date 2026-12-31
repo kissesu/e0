@@ -265,24 +265,29 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
     await mac.reload()
     await mac.locator('[data-k="isolated-3"]').waitFor()
     assert.equal(await mac.locator('#card').count(),0)
-    assert.equal(await mac.locator('.fr').count(),0)
-    assert.equal(await mac.locator('.vgc').count(),7)
-    await Promise.all([p,mac].map(page=>page.evaluate(()=>{
+    // 此夹具的七个群都是常驻群。Mac 读左栏的成员行，手机仍读动态卡。
+    const residents=mac.locator('.home .core[data-k]')
+    assert.equal(await residents.count(),7)
+    assert.equal(await mac.locator('.stage .gcard').count(),0)
+    const team=residents.filter({hasText:'材料调查群'})
+    await team.scrollIntoViewIfNeeded()
+    const id=await team.getAttribute('data-k')
+    assert(id)
+    await Promise.all([p,mac].map(page=>page.evaluate(selector=>{
       const observer=new MutationObserver(()=>{
-        const el=document.querySelector('.vnm [title="材料调查群"]')?.closest<HTMLElement>('.vgc')
-        const lines=el?.dataset.k?document.querySelectorAll('.tf:not([hidden])[data-group="'+el.dataset.k+'"] code'):el?.querySelectorAll('.va')
-        if(lines&&[...lines].some(n=>n.clientWidth&&n.textContent?.includes('cargo test --test delivery'))){
+        const lines=document.querySelectorAll(selector)
+        if([...lines].some(n=>n.clientWidth&&n.textContent?.includes('cargo test --test delivery'))){
           document.body.dataset.receipt=String(Date.now())
           observer.disconnect()
         }
       })
       observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['title']})
-    })))
+    },page===mac?'.home [data-k="'+id+'"] .mrow':'.vgc[data-g="'+id+'"] .va')))
     await writeFile(transcript+'.go','回执')
     await Promise.all([p,mac].map(async page=>{
       try{await page.waitForFunction(()=>!!document.body.dataset.receipt)}
       catch(e){
-        const line=await page.locator('.vgc:has(.vnm [title="材料调查群"])').allInnerTexts()
+        const line=await (page===mac?team:p.locator('.vgc[data-g="'+id+'"]')).allInnerTexts()
         const events=db.prepare("SELECT seq,kind,member_id,action_id FROM events WHERE group_id=(SELECT id FROM groups WHERE name='材料调查群') ORDER BY seq DESC LIMIT 6").all()
         throw Error((page===mac?'Mac':'手机')+' 未见回执 '+JSON.stringify({line,events}),{cause:e})
       }
@@ -317,15 +322,17 @@ async function liveFlow(t:TestContext,mac:Page,p:Page,root:string,transcript:str
       await button(p.locator('.gs'),'完成').click()
     }
     const session=await mac.context().newCDPSession(mac)
-    for(const [width,height] of [[1280,800],[1600,1000],[1920,1080]]){
+    for(const [width,height] of [[1280,800],[1680,1050],[1920,1080],[2560,1050]]){
       await session.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
       await delay(900)
-      const bounds=await mac.evaluate(()=>[...document.querySelectorAll<HTMLElement>('#world .nd')].map(el=>{
-        const box=el.closest('#world')!.getBoundingClientRect(),r=el.getBoundingClientRect()
-        return {id:el.dataset.k,inside:r.left>=box.left&&r.right<=box.right+.5&&r.top>=box.top&&r.bottom<=box.bottom+.5,
+      const bounds=await residents.evaluateAll(nodes=>nodes.map(el=>{
+        el.scrollIntoView({block:'center',behavior:'instant'})
+        const box=el.closest('.home')!.getBoundingClientRect(),r=el.getBoundingClientRect()
+        return {id:el.getAttribute('data-k'),inside:r.left>=box.left&&r.right<=box.right+.5&&r.top>=box.top-.5&&r.bottom<=box.bottom+.5,
           width:el.scrollWidth-el.clientWidth}
       }))
-      assert(bounds.length>=5&&bounds.every(b=>b.inside&&b.width<=1),JSON.stringify(bounds))
+      assert(bounds.length===7&&bounds.every(b=>b.inside&&b.width<=1),JSON.stringify(bounds))
+      await mac.locator('.home').evaluate(el=>el.scrollTop=0)
       await shot(mac,'24-画布-'+width)
     }
     await session.send('Emulation.clearDeviceMetricsOverride')

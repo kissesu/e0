@@ -36,13 +36,12 @@ async function geometry(page:Page,report:Context['report'],name:string,initial=t
       const columns=getComputedStyle(frame).gridTemplateColumns.split(' ').length
       return {id:frame.dataset.k,w:frame.offsetWidth,h:frame.offsetHeight,columns,cards}
     })
-    const live=!!stage.querySelector('.live-world')
-    const right=live?innerWidth:document.getElementById('card')?.getBoundingClientRect().left??innerWidth
+    const right=document.getElementById('card')?.getBoundingClientRect().left??innerWidth
     const hidden=[...stage.querySelectorAll<HTMLElement>('.nd,.fl,.fr')].filter(el=>{
       const r=el.getBoundingClientRect()
       return r.left<-.5||r.top<55||r.bottom>innerHeight+.5||r.right>right+.5
     }).map(n=>n.getAttribute('data-k')||n.className)
-    return {live,viewport:[innerWidth,innerHeight],stage:[rect.x,rect.y,rect.width,rect.height],hidden,
+    return {viewport:[innerWidth,innerHeight],stage:[rect.x,rect.y,rect.width,rect.height],hidden,
       mask:getComputedStyle(stage).maskImage,mesh:[css.position,css.zIndex,css.pointerEvents],ink,frames}
   })
   report[name+'Layout']=result
@@ -56,7 +55,7 @@ async function geometry(page:Page,report:Context['report'],name:string,initial=t
       assert(card.inset.every(x=>x>=-.4),JSON.stringify({frame:frame.id,card}))
       assert.equal(card.z,'1')
     }
-    if(frame.cards.length)assert.equal(frame.w,result.live?frame.columns*328+16:frame.columns*248+24)
+    if(frame.cards.length)assert.equal(frame.w,frame.columns*248+24)
   }
   return result.frames
 }
@@ -70,19 +69,18 @@ export async function workspace(c:Context){
   const {p,w,h,rich,report,shot}=c
   await shot('canvas')
   const side=p.locator('#card')
-  const plan=p.locator('.fr[data-k="plan"]')
-  const frames=await geometry(p,report,'canvas')
-  assert.equal(frames.length,rich?2:1)
-  const heading=await p.locator('.fl[data-k="e0-self"]').innerText()
-  assert.match(heading,/改进 e0/)
-  assert.match(heading,/预设/)
-  assert.match(heading,/用日常使用中发现的问题修复 e0/)
-  assert.equal(await p.locator('.nd.past').count(),0)
+  const home=p.locator('.workflow .home')
+  const stage=p.locator('.workflow .stage')
+  const left=await home.boundingBox()
+  assert(left)
+  assert.equal(await stage.locator('.gcard').count(),rich?2:0)
+  assert.equal(await home.locator('[data-k=core]').count(),1)
+  await stage.locator('.hostbar').waitFor()
+  report.canvasLayout={left,right:await stage.boundingBox()}
   if(rich){
-    assert.equal(await plan.locator('.nd').count(),2)
-    assert.match(await plan.locator('.fl').innerText(),/2 个工作群 \+ 核心群/)
-    assert.equal(await plan.locator('.release-entry').count(),1)
-    await plan.locator('.release-entry').filter({hasText:'已释放 10 个群'}).click()
+    await button(p.locator('#brand'),'全部目标').click()
+    await side.locator('.goal-option').filter({hasText:'2 个工作群'}).first().click()
+    await side.locator('#s-groups').click()
     const rows=side.locator('.group-record')
     await rows.nth(11).waitFor()
     assert.equal(await rows.count(),12)
@@ -94,7 +92,8 @@ export async function workspace(c:Context){
     await shot('release-record')
     await side.locator('.back').click()
     await rows.nth(11).waitFor()
-  }else assert.equal(await p.locator('.release-entry').count(),0)
+    await button(p,'关闭卡片').click()
+  }else await stage.locator('.no-groups').waitFor()
   await p.locator('#talkTile').click()
   const talk=p.locator('#talk.open')
   const expanded=()=>talk.evaluate(async el=>{await Promise.all(el.getAnimations().map(a=>a.finished))})
@@ -139,14 +138,15 @@ export async function workspace(c:Context){
   report.talk={box,small}
   await drag(p,p.locator('.talk-resize'),400-h)
   await p.locator('#fold').click()
-  await p.locator('.nd.core .vhd').click()
+  await p.locator('.home [data-k=core] .group-entry').click()
   await side.locator('#s-now').waitFor()
   await shot('core')
   const summary=side.locator('.card-summary')
+  await summary.locator('.card-settings>summary').click()
   const menu=await summary.locator('.card-menu button').allInnerTexts()
   assert(menu.length>=9)
   report.coreSummary={menu,overflow:await side.locator('.in').evaluate(el=>el.scrollHeight-el.clientHeight)}
-  assert.equal((report.coreSummary as {overflow:number}).overflow,0)
+  assert.deepEqual(await home.boundingBox(),left)
   assert.doesNotMatch(await side.innerText(),/\*\*|\{".*":|(?:ISS|EV)-[0-9a-f]+/)
   await side.locator('#s-handoffs').click()
   if(rich){
@@ -158,7 +158,7 @@ export async function workspace(c:Context){
     await side.locator('.handoff').first().waitFor()
   }
   await back(p)
-  await p.locator('.nd.me').click()
+  await p.locator('.home .me .face').click()
   await shot('personal')
   assert.doesNotMatch(await side.innerText(),/设计规范|design\.css|kit\.tsx/)
   await button(p,'全部目标').first().click()
@@ -200,49 +200,26 @@ export async function workspace(c:Context){
     report.spend=await p.locator('#usage .meter-cost').innerText()
   }
   await p.keyboard.press('Escape')
-  await p.locator('.fl[data-k="e0-self"]').click()
+  await button(p.locator('#brand'),'全部目标').click()
+  await side.locator('.goal-option .grow b').filter({hasText:'改进 e0'}).click()
   await shot('improve')
-  assert.equal(await side.locator('.in').evaluate(el=>el.scrollHeight-el.clientHeight),0)
   if(rich){
-    await plan.locator('.fl').dblclick()
-    await p.locator('.fr.expanded').waitFor()
-    await shot('zoom')
-    assert.equal(await p.locator('#brand .wn').evaluate(el=>el.scrollHeight-el.clientHeight),0)
-    const zoom=await geometry(p,report,'zoom',false)
-    assert(zoom.find(f=>f.id==='plan')?.cards.every(r=>r.more&&r.more>0))
-    await p.locator('.nd[data-k="unit-0"] .vhd').click()
+    await button(p,'关闭卡片').click()
+    await p.locator('.gcard[data-k="unit-0"]').click()
     await side.locator('#s-now').waitFor()
     await shot('group')
     assert.equal(await side.locator('.in').evaluate(el=>el.scrollHeight-el.clientHeight),0)
     assert.match(await side.innerText(),/cargo test/)
-    assert.match(await side.innerText(),/群内交流/)
-    await button(side.locator('#s-discussion'),'群内交流').click()
+    assert.match(await side.innerText(),/群里刚说的/)
+    await side.locator('#s-discussion .r').click()
     await side.getByText('请复核右侧摘要与列表层级。',{exact:false}).first().waitFor()
     await shot('members')
     await back(p)
     await side.locator('#s-now').waitFor()
     await button(p.locator('#brand'),'全部目标').click()
   }
-  // 等待成员行收起、视角适配和目标框的入场过渡同时结束后再测起点。
-  await delay(1000)
-  const node=p.locator('.nd[data-k="scope:e0-self"]')
-  const r=(await node.boundingBox())!
-  const dx=w-5-r.width-r.x,dy=h-5-r.height-r.y
-  await p.mouse.move(16,110)
-  await p.mouse.down()
-  await p.mouse.move(16+dx,110+dy,{steps:9})
-  await delay(80)
-  await p.mouse.up()
-  await shot('corner')
-  const after=(await node.boundingBox())!
-  report.cornerRect=after
-  assert(Math.abs(after.x+after.width-w+5)<2&&Math.abs(after.y+after.height-h+5)<2,JSON.stringify(after))
-  assert(await node.evaluate(el=>{
-    const r=el.getBoundingClientRect()
-    return el.contains(document.elementFromPoint(r.right-15,r.bottom-15))
-  }))
+  assert.deepEqual(await home.boundingBox(),left)
 }
-
 
 export async function drawer(c:Context){
   const {app,p,w,h,rich,report,shot}=c
@@ -383,7 +360,7 @@ export async function drawer(c:Context){
     await closed()
   }
   if(rich){
-    await p.locator('.nd[data-k="unit-0"] .vhd').click()
+    await p.locator('.gcard[data-k="unit-0"]').click()
     await p.locator('#card').getByRole('button',{name:/在团队中查看/}).first().click()
     await p.locator('#drawer[data-open=true]').waitFor()
     await monitor.locator('#card').getByText('修复工作区布局',{exact:false}).first().waitFor()
