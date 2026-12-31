@@ -684,6 +684,23 @@ test('右卡高度不随内容变化，对话展开、调节高度和收起时�
   await check()
 })
 
+test('改进 e0 只列一份环境阻塞，问题卡给出恢复操作',async t=>{
+  const state=goalData()
+  state.goals[0].id='e0-self'
+  const action='请检查磁盘剩余空间和系统临时目录 /private/tmp 的写入权限，恢复可写后宿主会自动继续。'
+  state.improvement={problems:[{id:'issue-temp',code:'environment',reproduce:'临时目录无法写入',priority:3,
+    frequency:1,state:'blocked',action,first_signal:'temp',last_signal:'temp',created_at:at,updated_at:at}],signals:[],runs:[],checks:[]}
+  const {page}=await start(t,state)
+  await visit(page,'问题信号')
+  const card=page.locator('#card')
+  await card.getByText('环境阻塞',{exact:true}).waitFor()
+  const issue=card.locator('.row').filter({hasText:'临时目录无法写入'})
+  assert.equal(await issue.count(),1)
+  await issue.click()
+  await card.getByText('需要你处理',{exact:true}).waitFor()
+  await card.getByText(action,{exact:true}).waitFor()
+})
+
 test('改进 e0 只展示未指定源码目录的提示，个人卡聚焦时调淡，直接进入目录设置',async t=>{
   const state=goalData()
   state.goals[0].id='e0-self'

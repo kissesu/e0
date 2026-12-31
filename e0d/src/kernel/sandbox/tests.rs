@@ -149,6 +149,55 @@ fn online_loopback_and_offline_study_use_the_same_launcher() -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(e0_replay_tests, ignore = "需要在外层独立验证命令沙箱")]
+fn member_executor_is_file_only_and_coordinator_cannot_edit() -> Result<()> {
+    let (_tmp, req) = fixture()?;
+    fs::write(req.cwd.join("文件"), "允许读取\n")?;
+    for role in ["en", "co"] {
+        let mut scope = Sandbox::member(&req, false)?;
+        // 只替换客户端程序。用内建读写核对文件权限，再试验它能否启动外部命令。
+        let config = fs::read_to_string(scope.codex(Path::new("/bin/zsh"), Some(role))?)?;
+        let args: Vec<String> = serde_json::from_str(
+            config
+                .lines()
+                .find_map(|s| s.strip_prefix("args = "))
+                .unwrap(),
+        )?;
+        scope.argv[1] = args[0].clone();
+        passes(
+            &scope,
+            &[
+                "/bin/zsh",
+                "-fc",
+                "read input < 文件 && [[ $input == 允许读取 ]]",
+            ],
+        )?;
+        let write = ["/bin/zsh", "-fc", "print 内容 > 编辑"];
+        if role == "co" {
+            blocked(&scope, &write)?;
+            blocked(&scope, &["/bin/zsh", "-fc", "print 新建 > 额外"])?;
+            blocked(
+                &scope,
+                &[
+                    "/bin/zsh",
+                    "-fc",
+                    "print 新建 > \"$1/额外\"",
+                    "e0",
+                    string(&req.writable_roots[0])?,
+                ],
+            )?;
+            assert_eq!(fs::read_to_string(req.cwd.join("编辑"))?, "内容\n");
+        } else {
+            passes(&scope, &write)?
+        }
+        let out = run(&scope, &["/bin/zsh", "-fc", "exec /usr/bin/touch 不可执行"])?;
+        assert!(!out.status.success());
+        assert!(!req.cwd.join("不可执行").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn stale_command_files_cannot_block_startup_and_are_retried() -> Result<()> {
     let data = tempfile::tempdir()?;
     let store = db::Store::create(data.path())?;
@@ -424,7 +473,7 @@ fn official_clients_with_local_model_fixtures() -> Result<()> {
                 .find(|p| p.is_absolute() && p.is_file())
                 .context("没有 Codex")?;
             symlink(
-                policy.sandbox.codex(&binary)?,
+                policy.sandbox.codex(&binary, None)?,
                 req.home.join("environments.toml"),
             )?;
         } else {
@@ -467,5 +516,40 @@ fn release_only_cleans_the_registered_idle_command_directory() -> Result<()> {
     assert!(release(&root, path)?);
     assert!(!path.exists());
     assert!(release(&root, path)?);
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(e0_replay_tests, ignore = "需要独立的外层复跑沙箱")]
+fn desktop_checks_can_reach_their_own_loopback_fixture_only() -> Result<()> {
+    let (dir, req) = fixture()?;
+    let store = &req.deny_roots[0];
+    let root = dir.path().join("复跑");
+    fs::create_dir(&root)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let scope = Sandbox::cached_replay(&root, &root, store, &[], None, &[port])?;
+    let assigned = port.to_string();
+    drop(listener);
+    let local = [
+        "/usr/bin/perl",
+        "-MIO::Socket::INET",
+        "-e",
+        r#"
+        alarm 4;
+        my $s=IO::Socket::INET->new(LocalAddr=>'127.0.0.1',LocalPort=>$ARGV[0],ReuseAddr=>1,Listen=>1) or die "无法监听 $!";
+        my $c=IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>$s->sockport) or die "无法连接 $!";
+        $s->accept or exit 4;"#,
+        &assigned,
+    ];
+    passes(&scope, &local)?;
+    let other = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = other.local_addr()?.port().to_string();
+    blocked(
+        &scope,
+        &["/usr/bin/nc", "-z", "-w", "1", "127.0.0.1", &port],
+    )?;
+    let plain = Sandbox::replay(&root, &root, store, &[])?;
+    blocked(&plain, &local)?;
     Ok(())
 }

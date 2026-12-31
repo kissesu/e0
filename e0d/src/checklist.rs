@@ -6,7 +6,11 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
-fn add(
+pub(crate) mod check;
+pub(crate) mod preflight;
+pub(crate) mod review;
+
+pub(crate) fn add(
     db: &Connection,
     task: &str,
     section: &str,
@@ -71,6 +75,7 @@ pub(crate) fn revise(db: &Connection, task: &str) -> Result<()> {
         ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND section='clean' AND completed_at IS NULL)",[task],|r|r.get::<_,bool>(0))?,
             "正收回上一版的资源，请稍后重开");
         event(db, "work.reopened", task, "host", view(db, task)?)?;
+        preflight::clear(db, task)?;
         db.execute(
             "DELETE FROM work_turns WHERE item_id IN (SELECT id FROM work_items WHERE list_id=?)",
             [task],
@@ -82,6 +87,7 @@ pub(crate) fn revise(db: &Connection, task: &str) -> Result<()> {
         db.execute("UPDATE work_lists SET mode='planning',space='',base='',project='',candidate='',files='[]' WHERE task_id=?",[task])?;
         db.execute("UPDATE tasks SET worktree='' WHERE id=?", [task])?;
     } else if !field(&list, "space").is_empty() {
+        db.execute("UPDATE work_blocks SET pending='' WHERE list_id=?", [task])?;
         // 整个目标换修订时每个活跃群都会单独重新判断。已接手的群保留归属，过期移交没有执行权。
         let goal_changed = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM tasks t JOIN goals g ON t.goal_id=g.id
@@ -170,6 +176,17 @@ pub(crate) fn require_work(db: &Connection, message: &str) -> Result<Value> {
     Ok(json!({"task_id":task,"mode":"planning"}))
 }
 
+pub(crate) fn granted(db: &Connection, goal: &str, project: &str) -> Result<bool> {
+    let grant = control::grants(db, goal)?;
+    Ok(Path::new(project).is_absolute()
+        && grant["roots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|root| Path::new(project).starts_with(root)))
+}
+
 fn source(db: &Connection, task: &str, args: &Value) -> Result<(String, i64)> {
     let row = one(
         db,
@@ -213,17 +230,7 @@ fn source(db: &Connection, task: &str, args: &Value) -> Result<(String, i64)> {
         ensure!(args["fix"] != true, "修复问题必须指定源码项目");
         return Ok((String::new(), 0));
     }
-    let grant = control::grants(db, goal)?;
-    ensure!(
-        Path::new(project).is_absolute()
-            && grant["roots"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .any(|root| Path::new(project).starts_with(root)),
-        "项目不在目标的已授权目录内"
-    );
+    ensure!(granted(db, goal, project)?, "项目不在目标的已授权目录内");
     Ok((project.to_owned(), 0))
 }
 
@@ -233,6 +240,7 @@ pub(crate) struct Start {
     _lease: fs::File,
     project: String,
     source_rev: i64,
+    blocked: Option<&'static str>,
     base: String,
     space: String,
 }
@@ -297,8 +305,12 @@ impl Start {
                 &base,
             ],
         )?;
-        tempfile::NamedTempFile::new_in(dir.path().join("work"))?.close()?;
+        let blocked = preflight::probe(
+            store,
+            dir.path().join("work/desktop/package.json").is_file(),
+        );
         Ok(Self {
+            blocked,
             dir,
             _lease: lease,
             project,
@@ -386,10 +398,23 @@ impl Start {
         }
         resource(db, task, "tree", "工作树", &self.space)?;
         resource(db, task, "branch", "分支", &format!("e0/{}", self.space))?;
-        let result = json!({"id":task,"project":label,"base":self.base,"worktree":self.dir.path().join("work"),
+        let mut result = json!({"id":task,"project":label,"base":self.base,"source_rev":rev,"worktree":self.dir.path().join("work"),
             "branch":format!("e0/{}",self.space),"items":assigned});
         let ready = event(db, "work.started", task, member, result.clone())?;
-        complete(db, task, "environment", &ready)?;
+        if let Some(code) = self.blocked {
+            preflight::block(db, task, code)?;
+            enqueue(
+                db,
+                task,
+                member,
+                "work_resume",
+                "环境已恢复，继续分派原清单中未完成的工作。",
+            )?;
+            result["end_turn"] = true.into();
+            result["blocked"] = preflight::action(code).into();
+        } else {
+            complete(db, task, "environment", &ready)?;
+        }
         resource(db, task, "draft", "草稿目录", &format!("{task}/{member}"))?;
         for entry in query(db,"SELECT e.data,e.attempt_id,e.member_id FROM events e JOIN jobs j ON j.attempt_id=e.attempt_id
             WHERE e.task_id=? AND e.kind='work.resources' AND j.state='running'", [task])? {
@@ -477,6 +502,15 @@ pub(crate) fn view(db: &Connection, task: &str) -> Result<Value> {
         [task],
     )?;
     list["files"] = parsed(field(&list, "files"));
+    if let Some(row) = query(
+        db,
+        "SELECT code,reason,issue FROM work_blocks WHERE list_id=?",
+        [field(&list, "task_id")],
+    )?
+    .pop()
+    {
+        list["blocked"] = row;
+    }
     let mut groups = Vec::new();
     for (section, title) in [
         ("do", "做什么"),
@@ -493,6 +527,15 @@ pub(crate) fn view(db: &Connection, task: &str) -> Result<Value> {
         groups.push(
             json!({"id":section,"title":title,"done":done,"total":items.len(),"items":items}),
         );
+    }
+    if let Some(state) = query(
+        db,
+        "SELECT stage,merged,suite FROM work_merges WHERE list_id=?",
+        [field(&list, "task_id")],
+    )?
+    .pop()
+    {
+        list["merge"] = state;
     }
     list["groups"] = json!(groups);
     Ok(list)
@@ -609,6 +652,24 @@ pub(crate) fn reconsider(db: &Connection, task: &str, next: &str) -> Result<()> 
 
 // 委派、等待和结束原回合一起提交。客户端即使在收到工具响应前断开，也不会重派。
 pub(crate) fn yield_turn(db: &Connection, job: &str, attempt: &str) -> Result<()> {
+    if let Some(row) = query(
+        db,
+        "SELECT j.task_id,b.reason FROM jobs j JOIN tasks t ON j.task_id=t.id
+        JOIN work_lists l ON l.flow_id=t.flow_id JOIN work_blocks b ON b.list_id=l.task_id
+        WHERE j.id=? AND j.attempt_id=? AND b.pending<>''",
+        params![job, attempt],
+    )?
+    .pop()
+    {
+        return queue::requeue(
+            db,
+            job,
+            attempt,
+            field(&row, "task_id"),
+            field(&row, "reason"),
+            None,
+        );
+    }
     ensure!(queue::returned(db, job, attempt, "")?, "委派回合已失效");
     db.execute(
         "INSERT INTO member_receipts(job_id,publish) VALUES(?,0)",
@@ -631,9 +692,16 @@ pub(crate) fn context(db: &Connection, task: &str, job: &str) -> Result<String> 
         AND section='do' AND (list_id=?2 OR target_task=?2 OR job_id=?3 OR owner='') ORDER BY rowid",
         params![field(&row, "task_id"), task, job],
     )?;
+    let checks = query(
+        db,
+        "SELECT title,resource,proof FROM work_items WHERE list_id=? AND section='check'
+        AND (kind='host' OR completed_at IS NULL) ORDER BY rowid",
+        [field(&row, "task_id")],
+    )?;
     Ok(format!(
-        "\n宿主清单，按未分配的 item_id 派活，派出后由宿主在交回时唤醒。只能在分配的工作树动手。\n{row}\n{}",
-        json!(items)
+        "\n宿主清单，按未分配的 item_id 派活，派出后由宿主在交回时唤醒。只能在分配的工作树动手。\n{row}\n{}\n待验项及宿主检查凭证，可用相同参数调用 e0_check 读取或补验。协调者在最终交回后同轮发起所需的检查和 e0_verify_request，资料任务请留下正式答复。全部通过时宿主直接交付，不再唤醒。\n{}",
+        json!(items),
+        json!(checks)
     ))
 }
 
@@ -661,7 +729,7 @@ pub(crate) fn member_returned(db: &Connection, job: &str, attempt: &str) -> Resu
         params![proof, now(), field(&row, "id")],
     )?;
     let prompt = format!(
-        "清单项 {} 已交回，凭证 {}，候选 {}。核对后继续未完成的清单，向委派方交回结果。\n{}",
+        "清单项 {} 已交回，凭证 {}，候选 {}。核对后继续未完成的清单。最后一项交回后请求独立验证，本回合留下正式答复，宿主待同版复核齐全再交付。\n{}",
         field(&row, "id"),
         proof,
         field(&row, "candidate"),
@@ -714,7 +782,7 @@ pub(crate) fn group_returned(
     Ok(())
 }
 
-fn complete(db: &Connection, task: &str, kind: &str, proof: &str) -> Result<()> {
+pub(crate) fn complete(db: &Connection, task: &str, kind: &str, proof: &str) -> Result<()> {
     db.execute(
         "UPDATE work_items SET proof=?,completed_at=? WHERE list_id=? AND kind=?",
         params![proof, now(), task, kind],
@@ -737,28 +805,9 @@ fn checks(db: &Connection, task: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn verified(db: &Connection, task: &str, entry: &str, result: &Value) -> Result<()> {
-    let Some(row) = query(db, "SELECT l.task_id,l.candidate,
-        (SELECT json_extract(e.data,'$.tree_hash') FROM events e WHERE e.task_id=l.task_id
-         AND e.kind='work.candidate' AND json_extract(e.data,'$.space')=l.space ORDER BY e.seq DESC LIMIT 1) AS tree_hash
-        FROM work_lists l JOIN tasks t ON l.space=t.worktree
-        WHERE t.id=? AND l.space<>'' AND l.flow_id=t.flow_id", [task])?.pop()
-    else {return Ok(())};
-    let list = field(&row, "task_id");
-    if result["verdict"] == "supported"
-        && result["stale"] == false
-        && !field(&row, "candidate").is_empty()
-        && result["tree_hash"] == row["tree_hash"]
-    {
-        complete(db, list, "independent", entry)?;
-        checks(db, list)?;
-    } else if result["stale"] != true {
-        db.execute("UPDATE work_items SET proof='',completed_at=NULL WHERE list_id=? AND kind IN ('checks','independent')",[list])?;
-    }
-    Ok(())
-}
-
 fn invalidate_candidate(db: &Connection, task: &str) -> Result<()> {
+    review::discard(db, task)?;
+    crate::kernel::merge::withdraw(db, task)?;
     db.execute(
         "UPDATE work_items SET proof='',completed_at=NULL WHERE list_id=? AND
         (section='check' AND kind<>'environment' OR section='deliver')",
@@ -828,7 +877,10 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
         .collect();
     let tree = environment::git(&work, &["rev-parse", "HEAD^{tree}"])?;
     let hash = environment::tree_hash(&work)?;
-    let inspection = environment::diff_check(&work, base, &commit)?;
+    let inspection = match store.read(|db| check::diff(db, list, &hash, &tree))? {
+        Some(passed) => passed,
+        None => environment::diff_check(&work, base, &commit)?,
+    };
     let pack = if commit != base {
         package(&dir, space, &commit)?
     } else {
@@ -842,9 +894,11 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
             "rev":previous["rev"],"commit":commit,"base":base,"tree":tree,"tree_hash":hash,"files":changed,"diff_check":inspection,"package":pack}))?;
         db.execute("UPDATE work_lists SET candidate=?,files=? WHERE task_id=?",
             params![commit,json!(changed).to_string(),list])?;
+        check::save_diff(db,list,&hash,&tree,&receipt,inspection)?;
         if !pack.is_null(){register_package(db,list,&pack)?;}
         if previous["candidate"]!=commit {
             invalidate_candidate(db,list)?;
+            check::restore(db,list,&hash)?;
         }
         if !changed.is_empty() || row["mode"]=="material" {
             complete(db,list,"commit",&commit)?;
@@ -855,16 +909,6 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
             }
             if inspection {
                 complete(db,list,"diff",&receipt)?;
-            }
-        }
-        // 验证者可能在产出者退出之前提交。只接纳本次交回期间同一棵树的复核。
-        if let Some(review)=query(db,"SELECT v.id,v.data FROM events v JOIN tasks t ON t.id=v.task_id
-            WHERE t.worktree=? AND v.kind='verification.submitted' AND v.seq>(
-                SELECT seq FROM events WHERE kind='task.claimed' AND attempt_id=?)
-            AND json_extract(v.data,'$.rev')=t.rev ORDER BY v.seq DESC LIMIT 1",params![space,attempt])?.pop(){
-            let result=parsed(field(&review,"data"));
-            if result["tree_hash"]==hash {
-                verified(db,list,field(&review,"id"),&result)?;
             }
         }
         checks(db,list)

@@ -1,14 +1,15 @@
 // 离线 App Server 的对话脚本。模型不参与验收判定。
 const fs = require('node:fs')
+const assert = require('node:assert/strict')
 const path = require('node:path')
 let pending
 module.exports = {
-  turn({p,send,session,turn,complete,item,event}) {
+  turn({p,send,session,turn,complete,item,event,tools,run}) {
     const text=p.input[0].text
     const input=text.split('\n本次输入\n').at(-1)
-    function call(tool,args,done) {
-      pending=done
-      send({method:'item/tool/call',id:'pair',params:{threadId:session,turnId:turn,callId:tool,tool,arguments:args}})
+    function call(tool,args,done,callId=tool) {
+      pending={done,callId}
+      send({method:'item/tool/call',id:'pair',params:{threadId:session,turnId:turn,callId,tool,arguments:args}})
       return true
     }
     if(input.includes('并发换号')||input.includes('并发额度')){
@@ -58,6 +59,50 @@ module.exports = {
         catch{return original.text+'已核对'}
         throw Error('身份校验失败')
       }`},r=>complete(JSON.parse(r.contentItems[0].text)))
+    if(['命令限时验收','短命令验收','累计命令验收'].includes(input)){
+      assert(!tools.some(t=>t.name==='e0_command'))
+      assert(tools.some(t=>t.name==='e0_read')&&tools.some(t=>t.name==='e0_check'))
+      assert.notEqual(run('/bin/sh','-c','exit 0').status,0)
+      return call('e0_work_start',{project:'资料',items:[input]},r=>{
+        const {items}=JSON.parse(r.contentItems[0].text)
+        call('e0_task_delegate',{item_id:items[0].item_id,member:'en-1',text:input},()=>{})
+      })
+    }
+    if(input.startsWith('接手所委派')&&text.includes('累计命令验收')){
+      const check=r=>{
+        assert(r.success)
+        assert.equal(JSON.parse(r.contentItems[0].text).exitCode,124)
+      }
+      const runNext=n=>call('e0_command',{command:'sh -c "sleep 300"'},r=>{
+        check(r)
+        if(n<5)return runNext(n+1)
+        call('e0_command',{command:'printf 不应运行'},reply=>{
+          assert.equal(reply.success,false)
+          assert.match(reply.contentItems[0].text,/15 分钟/)
+          complete('确认额度耗尽，回合继续')
+        },'refused')
+      },'direct-'+n)
+      return call('e0_code',{code:"async()=>codemode.e0_command({command:'sleep 300'})"},r=>{
+        check(r)
+        runNext(2)
+      })
+    }
+    if(input.startsWith('接手所委派')&&/命令限时验收|短命令验收/.test(text)){
+      assert(tools.some(t=>t.name==='e0_command'))
+      const next=()=>call('e0_command',{command:'printf 回合继续'},r=>{
+        const data=JSON.parse(r.contentItems[0].text)
+        assert.equal(data.exitCode,0)
+        assert.equal(data.aggregatedOutput,'回合继续')
+        complete('短命令通过')
+      },'short')
+      if(text.includes('短命令验收'))return next()
+      return call('e0_command',{command:'sleep 300'},r=>{
+        const data=JSON.parse(r.contentItems[0].text)
+        assert.equal(data.exitCode,124)
+        assert.equal(data.aggregatedOutput,'命令被终止，长时间检查请用 e0_check')
+        next()
+      },'long')
+    }
     if(input==='挂起长任务')return true
     if(input==='停用研究成员')return call('e0_member_state',{member:'re-1',status:'disabled',reason:'验收结束'},()=>complete('已停用'))
     if(input==='长期工作')return call('e0_goal_create',{name:'测试目标',goal:'核对进度'},()=>complete('目标已建立'))
@@ -68,12 +113,11 @@ module.exports = {
         call('e0_task_delegate',{item_id:items[0].item_id,member:file?'en-1':'re-1',text:file?'生成真实文件':'查证原文'},()=>{})
       })
     }
-    if(input.startsWith('清单项 '))return call('e0_verify_request',{text:'独立核对清单交回'},()=>complete('等候验证'))
+    if(input.startsWith('清单项 '))return call('e0_verify_request',{text:'独立核对清单交回'},()=>complete('研究者独立答复'))
     if(input.startsWith('在自己的草稿区')&&text.includes('独立核对清单交回')){
       item('commandExecution',{status:'completed',exitCode:0,command:'独立回读',aggregatedOutput:'一致'})
       return call('e0_verification_submit',{method:'回读',expected:'一致',observed:'一致',scope:'清单交回',gaps:'无',verdict:'supported'},()=>complete('已复测'))
     }
-    if(input.startsWith('根据交回')&&text.includes('宿主清单，按未分配')){complete('研究者独立答复');return true}
     if(input==='复核')return call('e0_verify_request',{text:'复核可执行结果'},()=>complete('等待复核'))
     if(input==='完成声明')return call('e0_result_submit',{text:'已实际运行',evidence:'输出'},()=>complete('提交完成'))
     if(input==='关联提议')return call('e0_human_request',{kind:'proposal',title:'调整目标',text:'是否改为先核对出处',basis:'需要先核对出处',goal:'先核对出处'},()=>complete('待你决定'))
@@ -110,7 +154,8 @@ module.exports = {
   },
   handle({request,complete}){
     if(request.id==='pair' && request.result) {
-      if(request.result.success)pending?.(request.result)
+      // 只有额度验收的第六条预期被拒，由该回调核对错误内容并继续同一回合。
+      if(request.result.success||pending?.callId==='refused')pending?.done(request.result)
       else complete('协作接口失败 '+request.result.contentItems[0].text,'failed',{message:request.result.contentItems[0].text})
       return true
     }

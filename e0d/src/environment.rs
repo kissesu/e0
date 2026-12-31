@@ -232,7 +232,7 @@ fn git_tool() -> Result<&'static Path> {
 }
 
 // 避免继承凭据、外部工具、全局过滤器和其他仓库的索引。
-fn git_command(repo: &Path, args: &[&str]) -> Result<Output> {
+pub(crate) fn git_command(repo: &Path, args: &[&str]) -> Result<Output> {
     let program = git_tool()?;
     let mut cmd = Command::new(program);
     cmd.current_dir(repo).env_clear();

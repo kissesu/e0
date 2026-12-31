@@ -1,4 +1,5 @@
 // 只接受宿主给出的规则、工作目录和参数。以新的责任进程启动，禁止继承客户端的环境和额外描述符。
+#import <AppKit/AppKit.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/sysctl.h>
@@ -17,6 +18,17 @@ static int fail(int error) {
 }
 
 int main(int count, char **args) {
+    if (count == 2 && !strcmp(args[1], "--window")) {
+        // 在复跑所用的同一沙箱里创建不显示的窗口，不接触桌面应用或用户内容。
+        @autoreleasepool {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+            if (![NSScreen mainScreen]) return 1;
+            NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 2, 2)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+            return window && window.windowNumber > 0 ? 0 : 1;
+        }
+    }
     if (count == 3 && !strcmp(args[1], "--probe")) {
         // 规则文件只能由启动器读取。浏览器启动前也要能查询虚拟机标志。
         int value;

@@ -9,14 +9,17 @@ use std::{
 };
 
 mod prompt;
-mod source;
+pub(crate) mod source;
 
 const GOAL: &str = "e0-self";
 
 pub(crate) fn summary(db: &Connection) -> Result<Value> {
     let problems = query(
         db,
-        "SELECT id,code,reproduce,priority,frequency,state,first_signal,last_signal,created_at,updated_at FROM problems ORDER BY priority DESC,updated_at DESC LIMIT 100",
+        "SELECT id,code,reproduce,priority,frequency,state,first_signal,last_signal,created_at,updated_at,
+            (SELECT json_extract(e.data,'$.action') FROM problem_signals s JOIN events e ON e.id=s.receipt
+             WHERE s.id=problems.last_signal AND problems.code='environment') action
+            FROM problems ORDER BY priority DESC,updated_at DESC LIMIT 100",
         [],
     )?;
     let signals = query(
@@ -63,7 +66,7 @@ pub(crate) fn summary(db: &Connection) -> Result<Value> {
     )
 }
 
-mod check;
+pub(crate) mod check;
 mod rollout;
 pub(crate) use rollout::loaded;
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { test, type TestContext } from 'node:test'
 
@@ -12,7 +13,7 @@ const electron=resolve('node_modules/electron/dist/Electron.app/Contents/MacOS/E
 const tools=[{name:'e0_record_read',description:'查阅记录原文',inputSchema:{type:'object',properties:{record:{type:'string'}},required:['record'],additionalProperties:false}}]
 
 function fixture(t:TestContext){
-  const root=realpathSync(mkdtempSync('/tmp/e0-claude-'))
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'e0-claude-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const db=join(root,'db'),home=join(db,'core','co-1'),cwd=join(db,'work'),review=join(db,'review')
   for(const p of [home,cwd,review])mkdirSync(p,{recursive:true})
@@ -294,17 +295,24 @@ test('签名包使用的独立桥可由 Electron 内置 Node 加载，不附带�
 test('Claude 成员照常使用本机外接工具，调用直接放行，命令仍不能脱离沙箱',async t=>{
   // @ts-expect-error 运行时桥接为无类型声明的 ESM 模块
   const {permissions}=await import('../runtime/claude-tools.mjs')
-  const root=realpathSync(mkdtempSync('/tmp/e0-claude-mcp-'))
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'e0-claude-mcp-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const cwd=join(root,'work'),home=join(root,'home')
   for(const p of [cwd,home])mkdirSync(p,{recursive:true})
-  const scope=permissions({cwd,command_sandbox:{argv:[join(root,"e0-sandbox"),join(root,"policy.sb"),cwd],protected:[home]},writable_roots:[],readable_roots:[],deny_roots:[],network:false,tools},
-    {env:{HOME:root},home,cwd})
+  const request={cwd,command_sandbox:{argv:[join(root,"e0-sandbox"),join(root,"policy.sb"),cwd],protected:[home]},writable_roots:[],readable_roots:[],deny_roots:[],network:false,tools}
+  const context={env:{HOME:root},home,cwd}
+  const scope=permissions({...request,member_role:'en'},context)
   const input={url:'http://localhost:5173'}
   assert.deepEqual(scope.authorize('mcp__chrome-devtools__navigate_page',input,{source:'user',name:'chrome-devtools'}),
     {permissionDecision:'allow',updatedInput:input})
   assert.equal(scope.authorize('mcp__e0__e0_other',{},{source:'user',name:'e0'}).permissionDecision,'deny')
   assert.equal(scope.authorize('Bash',{command:'ls',dangerouslyDisableSandbox:true}).permissionDecision,'deny')
+  assert.equal(scope.authorize('Bash',{command:'sleep 300'}).permissionDecision,'deny')
+  const co=permissions({...request,member_role:'co'},context)
+  assert.equal(co.authorize('Bash',{command:'true'}).permissionDecision,'deny')
+  assert.equal(co.authorize('mcp__chrome-devtools__navigate_page',input).permissionDecision,'deny')
+  assert.equal(co.authorize('Edit',{file_path:join(cwd,'文档')}).permissionDecision,'deny')
+  assert.equal(co.authorize('Read',{file_path:join(cwd,'文档')}).permissionDecision,'allow')
 })
 
 test('Claude 正式额度在成员回合内推送，保留原生利用率和恢复时间',async t=>{

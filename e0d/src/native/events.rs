@@ -112,11 +112,21 @@ impl<'a> Stream<'a> {
         };
         let success = response.is_ok();
         let end = response.as_ref().is_ok_and(|v| v["end_turn"] == true);
+        let mut picture = None;
         let text = match response {
-            Ok(v) => serde_json::to_string(&v)?,
+            Ok(mut v) => {
+                if name == "e0_check" {
+                    picture = v.as_object_mut().and_then(|obj| obj.remove("screenshot"));
+                }
+                serde_json::to_string(&v)?
+            }
             Err(e) => redact(&e.to_string()),
         };
-        server.send(json!({"id":msg["id"],"result":{"success":success,"contentItems":[{"type":"inputText","text":text}]}}))?;
+        let mut items = vec![json!({"type":"inputText","text":text})];
+        if let Some(url) = picture {
+            items.push(json!({"type":"inputImage","imageUrl":url}));
+        }
+        server.send(json!({"id":msg["id"],"result":{"success":success,"contentItems":items}}))?;
         Ok(end)
     }
 

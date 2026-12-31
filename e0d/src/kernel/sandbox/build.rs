@@ -24,6 +24,10 @@ fn main() {
                 "-Wall",
                 "-Wextra",
                 "-Werror",
+                "-x",
+                "objective-c",
+                "-framework",
+                "AppKit",
                 "src/kernel/sandbox/launch.c",
                 "-o",
             ])

@@ -396,7 +396,15 @@ fn live_correction_replaces_media_and_reaches_only_the_intended_recipient() -> R
         );
     }
     let turns = s.calls("turn/start")?;
-    assert_eq!(turns.len(), 6);
+    assert_eq!(turns.len(), 5);
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM jobs WHERE task_id=? AND kind='feedback'",
+            [&task]
+        )?["n"],
+        0
+    );
     assert!(field(&turns[0]["input"][1], "url").starts_with("data:image/gif;"));
     for turn in &turns[1..=2] {
         assert_eq!(turn["input"].as_array().unwrap().len(), 2);

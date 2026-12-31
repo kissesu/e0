@@ -78,6 +78,7 @@ use crate::db::{clean, redact};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use process::Client;
+pub(crate) use process::commands;
 pub(crate) use process::release_client;
 pub use process::verify_released;
 use serde_json::{Value, json};
@@ -164,7 +165,7 @@ fn missing(error: &anyhow::Error) -> bool {
         || text.contains("thread does not exist")
 }
 
-fn image_input(path: &Path) -> Result<Value> {
+pub(crate) fn image_input(path: &Path) -> Result<Value> {
     let bytes = fs::read(path).context("读取图片原件失败")?;
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
@@ -187,15 +188,24 @@ pub fn run(
     emit: impl FnMut(Value) -> Result<()>,
     call: impl FnMut(&str, &str, Value) -> Result<Value>,
 ) -> Result<Outcome> {
-    run_mode(req, cancel, emit, call, false)
+    let mut call = call;
+    run_mode(
+        req,
+        cancel,
+        emit,
+        |_, id, name, args| call(id, name, args),
+        false,
+        None,
+    )
 }
 
 pub(crate) fn run_mode(
     req: Request,
     cancel: Arc<AtomicBool>,
     mut emit: impl FnMut(Value) -> Result<()>,
-    mut call: impl FnMut(&str, &str, Value) -> Result<Value>,
+    mut call: impl FnMut(&crate::kernel::sandbox::Sandbox, &str, &str, Value) -> Result<Value>,
     isolated: bool,
+    role: Option<&str>,
 ) -> Result<Outcome> {
     let mut code = String::from("native_error");
     let result = (|| -> Result<Outcome> {
@@ -213,7 +223,7 @@ pub(crate) fn run_mode(
         let home = home::Home::attach(&req.home, isolated)?;
         let scope = policy::Policy::new(&req, isolated)?;
         let binary = transport::locate()?;
-        home.bind_executor(&scope.sandbox.codex(&binary)?)?;
+        home.bind_executor(&scope.sandbox.codex(&binary, role)?)?;
         let mut server = Server::open(Some(home), isolated, None, Some(cancel.clone()))?;
         emit(
             json!({"kind":"work.resources","temporary":scope.sandbox.directory(),"pid":server.client.pid(),"ledger":server.client.ledger()}),
@@ -300,7 +310,18 @@ pub(crate) fn run_mode(
                 "研究区客户端仍配置了外接工具，未提交回合"
             );
         }
-        let params = scope.thread_params(&req, model, effort, &external)?;
+        let mut params = scope.thread_params(&req, model, effort, &external)?;
+        if role.is_some() {
+            let features = &mut params["config"]["features"];
+            features["shell_tool"] = false.into();
+            features["unified_exec"] = false.into();
+        }
+        if role == Some("co") {
+            params["config"]["web_search"] = "disabled".into();
+            for server in external {
+                params["config"]["mcp_servers"][server] = json!({"enabled":false});
+            }
+        }
         let thread = server
             .rpc(
                 if resumed {
@@ -342,8 +363,15 @@ pub(crate) fn run_mode(
                     "ephemeral":req.ephemeral,"resumed":resumed,"sandbox":scope.policy,"runtimes":req.runtimes,
                     "profile":scope.id,"cwd":scope.sandbox.cwd,"requested_model":req.model,"requested_effort":req.effort}),
         )?;
+        let mut invoke = |id: &str, name: &str, args: Value| call(&scope.sandbox, id, name, args);
         let mut stream = events::Stream::new(
-            &session, &identity, &req.tools, &cancel, &mut emit, &mut call, &mut code,
+            &session,
+            &identity,
+            &req.tools,
+            &cancel,
+            &mut emit,
+            &mut invoke,
+            &mut code,
         );
         if req.compact && resumed {
             server.rpc("thread/compact/start", json!({"threadId":session}))?;

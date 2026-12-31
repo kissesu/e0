@@ -100,7 +100,7 @@ fn base_rules() -> Result<String> {
     anyhow::bail!("当前系统不支持 e0 命令沙箱")
 }
 
-fn launcher() -> Result<PathBuf> {
+pub(crate) fn launcher() -> Result<PathBuf> {
     #[cfg(debug_assertions)]
     let file = Path::new(env!("OUT_DIR")).join("e0-sandbox");
     #[cfg(not(debug_assertions))]
@@ -385,7 +385,9 @@ impl Sandbox {
             );
         }
         let mut rules = rules()?.to_owned();
-        rules.push_str("(allow file-read*)\n");
+        rules.push_str(
+            "(allow file-read*)\n(deny file-read* (regex #\"^/private/tmp/e0-check-\"))\n",
+        );
         for path in &deny {
             rules.push_str(&format!("(deny file-read* (subpath {}))\n", quote(path)?));
         }
@@ -468,7 +470,18 @@ impl Sandbox {
     }
 
     /// 宿主复跑不借用用户环境。只读编译工具、锁定依赖和系统库，只写候选副本及临时目录。
-    pub(super) fn replay(root: &Path, cwd: &Path, store: &Path, paths: &[PathBuf]) -> Result<Self> {
+    pub(crate) fn replay(root: &Path, cwd: &Path, store: &Path, paths: &[PathBuf]) -> Result<Self> {
+        Self::cached_replay(root, cwd, store, paths, None, &[])
+    }
+
+    pub(crate) fn cached_replay(
+        root: &Path,
+        cwd: &Path,
+        store: &Path,
+        paths: &[PathBuf],
+        cache: Option<&Path>,
+        ports: &[u16],
+    ) -> Result<Self> {
         let root = absolute(root)?;
         let cwd = absolute(cwd)?;
         let store = absolute(store)?;
@@ -477,6 +490,15 @@ impl Sandbox {
             "复跑工作区不能与宿主数据交叉"
         );
         let mut rules = rules()?.to_owned();
+        // Electron 的调试通道和手机测试的本地中转都由同一次桌面检查启动。
+        for port in ports {
+            rules.push_str(&format!(
+                r#"
+                (allow network-bind network-inbound (local ip "localhost:{port}"))
+                (allow network-outbound (remote ip "localhost:{port}"))
+            "#
+            ));
+        }
         // dyld 在装载共享缓存前会打开根目录。仅放开目录本身，不递归开放文件内容。
         rules.push_str("(allow file-read-metadata)\n(allow file-read-data (literal \"/\"))\n");
         for path in [
@@ -508,7 +530,20 @@ impl Sandbox {
                 quote(path)?
             ));
         }
-        Self::prepare(&store, cwd, vec![root], deny, rules, vec![])
+        let mut writes = vec![root];
+        if let Some(cache) = cache {
+            let cache = absolute(cache)?;
+            ensure!(
+                cache.starts_with(store.join("checks/build")),
+                "编译缓存必须属于本宿主"
+            );
+            rules.push_str(&format!(
+                "(allow file-link process-exec (subpath {}))\n",
+                quote(&cache)?
+            ));
+            writes.push(cache);
+        }
+        Self::prepare(&store, cwd, writes, deny, rules, vec![])
     }
 
     fn prepare(
@@ -585,8 +620,23 @@ impl Sandbox {
         json!({"argv":self.argv,"protected":self.protected})
     }
 
-    pub fn codex(&self, binary: &Path) -> Result<PathBuf> {
+    pub fn codex(&self, binary: &Path, role: Option<&str>) -> Result<PathBuf> {
         let mut args = self.argv[1..].to_vec();
+        if let Some(role) = role {
+            // exec-server 负责文件操作。即使原生客户端仍展示终端，也不能由它派生命令。
+            let profile = self.files.path().join("executor.sb");
+            let mut rules = fs::read_to_string(&args[0])?;
+            rules.push_str(&format!("(deny process-fork process-exec)\n(allow process-exec (literal \"/usr/bin/env\") (literal {}))\n",quote(&binary.canonicalize()?)?));
+            if role == "co" {
+                rules.push_str("(deny file-write* (subpath \"/\"))\n");
+                rules.push_str(&format!(
+                    "(allow file-write* (subpath {}))\n",
+                    quote(&self.tmp())?
+                ));
+            }
+            fs::write(&profile, rules)?;
+            args[0] = string(&profile)?.to_owned();
+        }
         args.extend([
             string(binary)?.to_string(),
             "exec-server".into(),

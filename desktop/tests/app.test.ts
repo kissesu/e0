@@ -1,9 +1,12 @@
 import { test } from 'node:test'
-import { begin,button } from './desktop'
+import { begin,button,electronArgs,stopTestService } from './desktop'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { _electron, type ElectronApplication } from 'playwright-core'
-import { copyFile, cp, mkdir, mkdtemp, rm, readFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join,resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { Service } from '../src/client'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { WorkspaceAPI } from '../src/api'
@@ -12,9 +15,29 @@ const source=resolve('../e0d/target/debug/e0d')
 const fixtures=resolve('../e0d/tests/fixtures')
 const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
+test('窗口在宿主登记前关闭时，等原实例退出再清理隔离目录',{timeout:35_000},async()=>{
+  const scratch=await mkdtemp(join(tmpdir(),'e0-app-'))
+  const host=join(scratch,'e0d')
+  const root=join(scratch,'data')
+  await copyFile(source,host)
+  const service=new Service(root,host)
+  // 先固定在已有守护锁、尚未写入实例的时点，避免靠计时抢在登记前。
+  await writeFile(join(root,'guard.lock'),'',{mode:0o600})
+  const stopped=stopTestService(service,true)
+  const guard=spawn(host,['guard','--data',root],{stdio:'ignore',env:{
+    PATH:process.env.PATH,HOME:scratch,CODEX_HOME:join(scratch,'codex'),
+    E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_CLAUDE_BRIDGE:join(fixtures,'claude.cjs')
+  }})
+  const exited=once(guard,'exit')
+  await stopped
+  service.close()
+  assert.deepEqual(await exited,[0,null])
+  await rm(scratch,{recursive:true})
+})
+
 test('Electron 双窗口、附件、同源保护、回到原会话及无窗口提醒',{timeout:100_000},async t=>{
   // 并行 Cargo 构建会重新链接调试程序。两次打开桌面使用同一份独立的程序和资源。
-  const sandbox=await mkdtemp('/tmp/e0-app-')
+  const sandbox=await mkdtemp(join(tmpdir(),'e0-app-'))
   const root=join(sandbox,'data')
   const desktop=join(sandbox,'desktop')
   const backend=join(sandbox,'e0d/target/debug')
@@ -29,19 +52,15 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
     throw error
   }
   const service=new Service(root,host)
-  const env={...process.env,HOME:root,CODEX_HOME:join(root,'codex'),E0_BACKGROUND_TEST:'1',E0_DATA_DIR:root,E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_FIXTURE_MODULE:join(fixtures,'team.cjs'),E0_CLAUDE_BRIDGE:join(fixtures,'claude.cjs'),E0_CLAUDE_LOG:join(sandbox,'claude.jsonl')}
-  const launch=()=>_electron.launch({args:[desktop],env,timeout:20_000})
+  const env={...process.env,HOME:sandbox,CODEX_HOME:join(sandbox,'codex'),E0_BACKGROUND_TEST:'1',E0_DATA_DIR:root,E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_FIXTURE_MODULE:join(fixtures,'team.cjs'),E0_CLAUDE_BRIDGE:join(fixtures,'claude.cjs'),E0_CLAUDE_LOG:join(sandbox,'claude.jsonl')}
+  const launch=()=>_electron.launch({args:electronArgs(desktop),env,timeout:20_000})
   let client:ElectronApplication|undefined
+  let starting=true
   const calls:string[]=[]
   t.after(async()=>{
     await client?.close().catch(()=>{})
-    await service.request('shutdown').catch(()=>{})
+    await stopTestService(service,starting)
     service.close()
-    for(let i=0;i<80;i++){
-      if(!await readFile(join(root,'instance.json')).then(()=>true,()=>false))break
-      await sleep(60)
-    }
-    assert(!await readFile(join(root,'instance.json')).then(()=>true,()=>false))
     await rm(sandbox,{recursive:true})
     assert.deepEqual(calls,[])
   })
@@ -50,6 +69,7 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   page.on('pageerror',e=>calls.push(e.message))
   page.setDefaultTimeout(9_000)
   await page.waitForSelector('.app')
+  starting=false
   await begin(page)
   const logo=page.locator('#brand img.logo')
   assert.equal(await logo.evaluate(async (img:HTMLImageElement)=>{await img.decode();return img.naturalWidth}),128)
@@ -85,7 +105,11 @@ test('Electron 双窗口、附件、同源保护、回到原会话及无窗口�
   await post('交接')
   await page.locator('.msg .tx').getByText('研究者独立答复',{exact:true}).first().waitFor()
   const row=await page.evaluate(()=>window.e0.read({goal_id:''}))
-  assert.equal(row.messages.at(-1)?.member_id,'re-1')
+  // 研究者和验证者交回各自的工作，宿主在复核收齐后交付协调者留下的正式答复。
+  const handoffs=await page.evaluate(()=>window.e0.handoffs({goal_id:''}))
+  assert(handoffs.rows.some(h=>h.sender==='co-1'&&h.recipient==='re-1'&&h.task_id===row.messages[0].task_id))
+  assert(handoffs.rows.some(h=>h.sender==='co-1'&&h.recipient==='ve-1'&&h.task_id===row.messages[0].task_id))
+  assert.equal(row.messages.at(-1)?.member_id,'co-1')
   assert.equal(row.messages.at(-1)?.reply_to,row.messages[0].id)
   const newPage=client.waitForEvent('window')
   await client.evaluate(({Menu})=>Menu.getApplicationMenu()!.items[1].submenu!.items[0].click())

@@ -13,7 +13,7 @@ import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type Page } from 'playwright-core'
-import { begin, button, desktop } from './desktop'
+import { begin, button, desktop, relayPort } from './desktop'
 import { checkKeys } from './keys'
 import { checkButtons,checkTone } from './buttons'
 import { awayFromMac, deliverNotices, loginItem, showingConversation } from '../src/background'
@@ -153,7 +153,7 @@ async function browser(t:TestContext,scratch:string,socketPath:string){
     res.on('close',()=>target.destroy())
     req.pipe(target)
   })
-  await new Promise<void>(done=>server.listen(0,'127.0.0.1',done))
+  await new Promise<void>(done=>server.listen(relayPort,'127.0.0.1',done))
   const address=server.address()
   assert(address&&typeof address==='object')
   // 忽略所有证书错误会让 Chrome 跳过图片缓存。只让这个测试进程信任这次生成的证书。
@@ -228,13 +228,13 @@ function seed(db:DatabaseSync,total:number){
   db.exec('COMMIT')
 }
 function append(db:DatabaseSync,start:number,count:number){
-  const insert=db.prepare(`INSERT INTO messages(id,at,goal_id,member_id,role,text,kind) VALUES(?,?,'continuity',?,?,?,?)`)
+  const insert=db.prepare(`INSERT INTO messages(id,at,goal_id,member_id,role,text,kind,reply_to) VALUES(?,?,'continuity',?,?,?,?,?)`)
   const at=Date.now()-count*400
   db.exec('BEGIN IMMEDIATE')
   for(let i=start;i<start+count;i++){
     const reply=i%2===1
     insert.run('log-'+i,at+400*(i-start),reply?'co-1':'',reply?'core':'human',
-      reply?'已核对这一批记录，共 27 条，顺序一致。':'核对第 '+(i/2+1)+' 批导出记录',reply?'answer':'message')
+      reply?'已核对这一批记录，共 27 条，顺序一致。':'核对第 '+(i/2+1)+' 批导出记录',reply?'answer':'message',reply?'log-'+(i-1):'')
   }
   db.exec('COMMIT')
 }
@@ -652,7 +652,7 @@ test('手机与 Mac 配对、通行密钥、签名、实时动态、断线补读
   await shot(mac,'35-配对二维码-Mac')
   assert(url.startsWith(origin+'/pair#pair=')&&url.length>origin.length+40,'桌面二维码必须能读出一次性地址')
   const local=await readFile(join(component,'proxy'),'utf8')
-  assert(local.startsWith('/private/tmp/e0-phone-'))
+  assert(local.startsWith(join(process.env.E0_REPLAY_TMP??'/private/tmp','e0-phone-')))
   const {p,cdp,authenticatorId,context,close,transfers,chrome}=await browser(t,scratch,local)
   cleanup=close
   const res=await p.goto(origin)

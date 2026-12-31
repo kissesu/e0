@@ -26,6 +26,16 @@ pub fn receipt_success(data: &Value) -> bool {
         !name.starts_with("e0") && !name.starts_with("mcp__e0")
     };
     match field(item, "type") {
+        "hostCheck" => {
+            data["host_tool"] == "e0_check"
+                && item["success"] == true
+                && item["status"] == "completed"
+        }
+        "fileRead" => {
+            data["host_tool"] == "e0_read"
+                && item["status"] == "completed"
+                && item["hash"].is_string()
+        }
         "commandExecution" => {
             if !item["exitCode"].is_null() {
                 return item["exitCode"].as_i64() == Some(0);
@@ -252,6 +262,9 @@ pub(super) fn submit(
     while let Some(row) = rows.next()? {
         let data = parsed(&row.get::<_, String>(1)?);
         let item = &data["item"];
+        if item["type"]=="hostCheck" && (item["tree_hash"]!=current || !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_checks WHERE receipt=? AND tree_hash=? AND json_extract(result,'$.passed')=1)",
+            params![field(item,"receipt"),current],|r|r.get::<_,bool>(0))?){continue}
         if !receipt_success(&data) {
             if data["late"] != true
                 && matches!(
@@ -334,7 +347,6 @@ pub(super) fn submit(
     result["receipts"] = json!(tools);
     result["rejected_receipts"] = json!(rejected);
     let entry = a.record(db, "verification.submitted", result.clone())?;
-    crate::checklist::verified(db, &a.task, &entry, &result)?;
     if !artifact.is_empty() && !stale {
         let state = match verdict {
             _ if result.get("pending").is_some() => "需要修正",

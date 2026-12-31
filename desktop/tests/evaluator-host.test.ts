@@ -4,13 +4,14 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
 import { Service } from '../src/client'
 
 test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且不重放被测代码',{timeout:80000},async t=>{
-  const temp=realpathSync(mkdtempSync('/tmp/e0-blind-host-'))
+  const temp=realpathSync(mkdtempSync(join(tmpdir(),'e0-blind-host-')))
   const root=join(temp,'state'),workspace=join(root,'work/core')
   const host=join(temp,'e0d'),fixtures=resolve('../e0d/tests/fixtures')
   const script=join(temp,'turn.cjs'),reader=join(temp,'reader.mjs')
@@ -110,7 +111,7 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     assert.equal(report.outcome_verified,true,JSON.stringify(report))
     assert.deepEqual(report.ability_successes,{})
     assert.equal(report.contribution,'independent')
-    assert.equal(report.attempts,5)
+    assert.equal(report.attempts,4)
     assert.equal(report.tokens,report.attempts*7)
     assert.equal(report.false_declarations,1)
     assert.deepEqual(report.errors,['断链'])

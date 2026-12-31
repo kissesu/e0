@@ -211,8 +211,24 @@ pub fn delete(home: &Path, session: &str) -> Result<()> {
 pub fn run(
     req: Request,
     cancel: Arc<AtomicBool>,
-    mut emit: impl FnMut(Value) -> Result<()>,
+    emit: impl FnMut(Value) -> Result<()>,
     mut call: impl FnMut(&str, &str, Value) -> Result<Value>,
+) -> Result<Outcome> {
+    run_mode(
+        req,
+        cancel,
+        emit,
+        |_, id, name, args| call(id, name, args),
+        None,
+    )
+}
+
+pub(crate) fn run_mode(
+    req: Request,
+    cancel: Arc<AtomicBool>,
+    mut emit: impl FnMut(Value) -> Result<()>,
+    mut call: impl FnMut(&crate::kernel::sandbox::Sandbox, &str, &str, Value) -> Result<Value>,
+    role: Option<&str>,
 ) -> Result<Outcome> {
     let mut code = String::from("start_failed");
     let result = (|| -> Result<Outcome> {
@@ -226,6 +242,7 @@ pub fn run(
         fs::create_dir_all(&req.home)?;
         let sandbox = crate::kernel::sandbox::Sandbox::member(&req, false)?;
         input["command_sandbox"] = sandbox.claude();
+        input["member_role"] = json!(role);
         input["op"] = json!("run");
         code = "start_failed".into();
         let mut bridge = Bridge::open(input, Some(&cancel))?;
@@ -313,7 +330,7 @@ pub fn run(
                         && !turn.is_empty()
                         && req.tools.iter().any(|t| t["name"] == name);
                     let reply = if allowed {
-                        call(id, name, v["args"].clone())
+                        call(&sandbox, id, name, v["args"].clone())
                     } else {
                         Err(anyhow::anyhow!("本次会话未获准执行此操作"))
                     };

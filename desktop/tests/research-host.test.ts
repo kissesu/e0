@@ -4,6 +4,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import type { ResearchView, ResearchLink } from '../src/research-api'
@@ -14,7 +15,7 @@ const debug=realpathSync(resolve('../e0d/target/debug/e0d'))
 // 构建真实的临时来源版本，按能力登记和独立复核的正常路径装载。账号和原生回合全部来自替身。
 test('研究分配、三组盲评、故障接续、跨轮和独立查询在同一隔离资料库贯通',{timeout:220000},async t=>{
   assert(readFileSync(debug).includes('E0_CODEX_BIN'),'只允许运行可接入替身的调试程序')
-  const dir=realpathSync(mkdtempSync('/tmp/e0-eval-'))
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'e0-eval-')))
   const data=join(dir,'source'),work=join(dir,'trial'),question=join(dir,'plan.json')
 
   const args=['test','--offline','--locked','--test','capabilities','study::export_source','--','--ignored','--exact']

@@ -156,3 +156,39 @@ CREATE TABLE IF NOT EXISTS work_turns(
  source_job TEXT NOT NULL REFERENCES jobs(id)
 );
 CREATE INDEX IF NOT EXISTS work_turn_item ON work_turns(item_id);
+-- 同版复核只有最后一份交回且发起回合结束后才能结算。原始请求和回执保留在事件里。
+CREATE TABLE IF NOT EXISTS work_reviews(
+ request TEXT PRIMARY KEY,list_id TEXT NOT NULL REFERENCES work_lists(task_id),
+ tree_hash TEXT NOT NULL,verdict TEXT NOT NULL DEFAULT '',receipt TEXT NOT NULL DEFAULT '',
+ summary TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS work_review_open ON work_reviews(list_id,summary);
+-- 宿主维护的检查环境。阻塞期间保留回合和候选，不向成员重复派发。
+CREATE TABLE IF NOT EXISTS work_blocks(
+ list_id TEXT PRIMARY KEY REFERENCES work_lists(task_id),code TEXT NOT NULL,
+ issue TEXT NOT NULL,reason TEXT NOT NULL,retry_at INTEGER NOT NULL,
+ pending TEXT NOT NULL DEFAULT ''
+);
+-- 仅存正式复跑的结果。调用回执另行记录，复用不重算、不跨项目读取输出。
+CREATE TABLE IF NOT EXISTS work_checks(
+ scope TEXT NOT NULL,tree_hash TEXT NOT NULL,spec TEXT NOT NULL,
+ receipt TEXT PRIMARY KEY,job_id TEXT NOT NULL,call_id TEXT NOT NULL,result TEXT NOT NULL,
+ UNIQUE(scope,tree_hash,spec)
+);
+
+CREATE TABLE IF NOT EXISTS work_merges(
+ list_id TEXT PRIMARY KEY REFERENCES work_lists(task_id),rev INTEGER NOT NULL,space TEXT NOT NULL,
+ project TEXT NOT NULL,candidate TEXT NOT NULL,tree_hash TEXT NOT NULL,queued_at INTEGER NOT NULL,
+ stage TEXT NOT NULL DEFAULT 'queued',merged TEXT NOT NULL DEFAULT '',suite TEXT NOT NULL DEFAULT '',
+ base TEXT NOT NULL DEFAULT '',remote TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS work_merge_order ON work_merges(stage,queued_at);
+CREATE TABLE IF NOT EXISTS work_suites(
+ project TEXT NOT NULL,base TEXT NOT NULL,tree TEXT NOT NULL,
+ receipt TEXT NOT NULL,passed INTEGER NOT NULL,summary TEXT NOT NULL,
+ PRIMARY KEY(project,base,tree)
+);
+CREATE TABLE IF NOT EXISTS work_releases(
+ commit_id TEXT PRIMARY KEY,source_rev INTEGER NOT NULL,stage TEXT NOT NULL,manifest TEXT NOT NULL,
+ proposal TEXT NOT NULL,updated_at INTEGER NOT NULL
+);

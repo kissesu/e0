@@ -251,7 +251,11 @@ pub fn prepare_call<'a>(
         return Ok(call);
     }
     let proof = match name {
-        "e0_verify_request" | "e0_verification_submit" => None,
+        "e0_verify_request"
+        | "e0_verification_submit"
+        | "e0_check_request"
+        | "e0_review_submit"
+        | "e0_check" => None,
         "e0_result_submit" if args.get("repair").is_some() => None,
         "e0_memory_write" | "e0_board_reply" if args.get("verification").is_some() => {
             Some(field(args, "verification"))
@@ -291,7 +295,7 @@ impl PreparedCall<'_> {
 
     pub(crate) fn write(
         self,
-        before: impl FnOnce(&Connection) -> Result<()>,
+        before: impl Fn(&Connection) -> Result<()>,
         after: impl FnOnce(&Connection, &mut Value) -> Result<()>,
         at_mac: impl FnOnce() -> bool,
     ) -> Result<Value> {
@@ -305,6 +309,20 @@ impl PreparedCall<'_> {
             search,
             start,
         } = self;
+        if name == "e0_check"
+            && let Some(tree) = &tree
+        {
+            let hash = tree.hash.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+            checklist::check::run(
+                store,
+                field(&tree.record, "id"),
+                job,
+                id,
+                hash,
+                &clean(args.clone()),
+                &before,
+            )?;
+        }
         let run = |db: &Connection, digest| {
             before(db)?;
             let mut value = dispatch(
@@ -449,6 +467,17 @@ fn dispatch(
         start
             .context("请先准备清单工作树")?
             .register(db, &actor.task, &actor.member, &args)?
+    } else if name == "e0_check" {
+        checklist::check::bind(
+            db,
+            &actor.task,
+            &actor.job,
+            call_id,
+            &actor.member,
+            &actor.attempt,
+            actor.tree_hash(&actor.task)?,
+            &args,
+        )?
     } else if let Some((goal, mut result)) = search {
         ensure!(goal == actor.goal, "检索期间目标已改变");
         if name == "e0_board_search" {
@@ -490,6 +519,10 @@ fn dispatch(
         checklist::assign(db, field(&args, "item_id"), &job, owner, job_id)?;
         response["item_id"] = args["item_id"].clone();
         response["end_turn"] = json!(true);
+    }
+    // 挂起没有执行检查。原回合恢复后同一请求号仍可取到补跑的正式凭证。
+    if name == "e0_check" && response["end_turn"] == true {
+        return Ok(response);
     }
     actor.record(
         db,
@@ -558,6 +591,7 @@ fn execute(
         | "e0_task_delegate"
         | "e0_plan_submit"
         | "e0_check_request"
+        | "e0_review_submit"
         | "e0_result_submit"
         | "e0_verify_request"
         | "e0_correction"

@@ -523,12 +523,23 @@ impl Runtime {
             if !self.stopping.load(Ordering::Acquire)
                 && !self.draining.load(Ordering::Acquire)
                 && !self.improvement_io.load(Ordering::Acquire)
-                && crate::improve::needed(&self.store)?
+                && (crate::checklist::preflight::due(&self.store)?
+                    || crate::kernel::merge::needed(&self.store)?
+                    || crate::improve::needed(&self.store)?)
             {
                 self.improvement_io.store(true, Ordering::Release);
                 let host = self.clone();
                 thread::spawn(move || {
-                    let outcome = crate::improve::advance(&host.store, &host.stopping);
+                    let outcome = crate::checklist::preflight::resume(&host.store, &host.stopping)
+                        .and_then(|resumed| {
+                            if resumed
+                                || crate::kernel::merge::advance(&host.store, &host.stopping)?
+                            {
+                                Ok(true)
+                            } else {
+                                crate::improve::advance(&host.store, &host.stopping)
+                            }
+                        });
                     host.improvement_io.store(false, Ordering::Release);
                     match outcome {
                         Ok(true) => host.notify(),
@@ -834,6 +845,7 @@ impl Runtime {
                     .read(|db| ensemble::ability_paths(db, root, job))?,
             );
         }
+        let role = self.study.is_none().then(|| field(j, "role"));
         let (prompt,tools,session,media,signature,transition)=self.store.write(|db|{
             ensure!(queue::current(db,job,attempt)?,"任务已变更");
             let mut tools=ensemble::tools(db,member)?;
@@ -843,6 +855,9 @@ impl Runtime {
             }
             if j["discussion"]==true||kind=="watch"{
                 tools.retain(|op|matches!(field(op,"name"),"e0_record_search"|"e0_record_read"));
+            }
+            if let Some(role)=role && j["discussion"]!=true && !matches!(kind,"watch"|"health"|"goal_understanding"){
+                native::commands::register(&mut tools,role);
             }
             crate::codemode::prepare(&mut tools);
             let signature=sha(serde_json::to_vec(&tools.iter().map(|op|(&op["name"],&op["inputSchema"],&op["deferLoading"])).collect::<Vec<_>>())?);
@@ -953,7 +968,11 @@ impl Runtime {
             }
             Ok((prompt,tools,session,media,signature,transition))
         })?;
-        let mut images = vec![];
+        let mut images = if kind == "verify" {
+            crate::checklist::check::images(&self.store, job)?
+        } else {
+            vec![]
+        };
         let mut ids = vec![];
         let metadata: Vec<_> = media.iter().map(|m| field(m, "id").to_owned()).collect();
         for m in media {
@@ -1064,7 +1083,15 @@ impl Runtime {
             self.record(j, &ids, data)
         };
         let yielded = std::cell::Cell::new(false);
-        let direct = |call_id: &str, name: &str, args: Value, parent: Option<&str>| {
+        let mut commands = native::commands::Commands::new(&req, provider, field(j, "role"));
+        if !field(j, "prior").is_empty() {
+            self.store.read(|db| commands.resume(db, task, job))?;
+        }
+        let mut direct = |sandbox: &crate::kernel::sandbox::Sandbox,
+                          call_id: &str,
+                          name: &str,
+                          args: Value,
+                          parent: Option<&str>| {
             let audit = |db: &rusqlite::Connection, success: bool| -> Result<()> {
                 if let Some(parent) = parent {
                     event(
@@ -1114,8 +1141,48 @@ impl Runtime {
                 }
                 Ok(())
             };
-            let answer = ensemble::prepare_call(&self.store, job, call_id, name, &args)
+            if matches!(name, "e0_command" | "e0_read") {
+                self.store.write(|db|{
+                    before(db)?;
+                    ensure!(db.execute("INSERT OR IGNORE INTO member_calls(job_id,call_id,fingerprint,response) VALUES(?,?,?,'null')",
+                        params![job,call_id,sha(serde_json::to_vec(&(name,&args))?)])?==1,"操作已受理，请核对原回执");
+                    if name=="e0_command"{
+                        event(db,"receipt",task,member,json!({"attempt_id":attempt,"job_id":job,"provider":provider,"action":call_id,"stage":"started",
+                            "item":{"id":call_id,"type":"commandExecution","command":required(&args,"command")?,"status":"inProgress"}}))?;
+                    }
+                    Ok(())
+                })?;
+                let result = if name == "e0_command" {
+                    self.notify();
+                    commands.run(sandbox, required(&args, "command")?, &cancel)
+                } else {
+                    commands.read(sandbox, &args, &cancel)
+                };
+                self.store.receipt(|db|{
+                    let mut item=match &result {
+                        Ok(v) if name=="e0_command"=>v.clone(),
+                        Ok(v)=>json!({"type":"fileRead","path":v["path"],"status":"completed","hash":sha(field(v,"text"))}),
+                        Err(err)=>json!({"type":if name=="e0_command"{"commandExecution"}else{"fileRead"},"status":"failed","error":redact(&err.to_string())})
+                    };
+                    item["id"]=call_id.into();
+                    audit(db,item["status"]=="completed")?;
+                    event(db,"receipt",task,member,json!({"attempt_id":attempt,"job_id":job,"provider":provider,"action":call_id,
+                        "stage":"completed","host_tool":name,"item":item,"remaining_ns":commands.remaining_ns(),
+                        "late":!queue::current(db,job,attempt)?}))?;
+                    Ok(())
+                })?;
+                self.notify();
+                return result;
+            }
+            let mut answer = ensemble::prepare_call(&self.store, job, call_id, name, &args)
                 .and_then(|call| call.write(before, after, || !self.phone.away_from_mac()));
+            if name == "e0_check"
+                && kind == "verify"
+                && parent.is_none()
+                && let Ok(result) = &mut answer
+            {
+                crate::checklist::check::attach(&self.store, result, field(&args, "image"))?;
+            }
             if answer
                 .as_ref()
                 .is_ok_and(|result| result["end_turn"] == true)
@@ -1144,7 +1211,10 @@ impl Runtime {
             answer
         };
         let tools = req.tools.clone();
-        let call = |id: &str, name: &str, args: Value| {
+        let call = |sandbox: &crate::kernel::sandbox::Sandbox,
+                    id: &str,
+                    name: &str,
+                    args: Value| {
             // 程序可能根据时间和结果改变分支。相同请求不能再次运行并增加新的写操作。
             if name == "e0_code" {
                 self.store.write(|db|{
@@ -1155,12 +1225,14 @@ impl Runtime {
                 })?;
             }
             crate::codemode::dispatch(&tools, &cancel, id, name, args, |key, op, input| {
-                direct(key, op, input, (name == "e0_code").then_some(id))
+                direct(sandbox, key, op, input, (name == "e0_code").then_some(id))
             })
         };
         let outcome = match provider {
-            "codex" => native::run_mode(req, cancel.clone(), emit, call, self.study.is_some())?,
-            "claude" => crate::claude::run(req, cancel.clone(), emit, call)?,
+            "codex" => {
+                native::run_mode(req, cancel.clone(), emit, call, self.study.is_some(), role)?
+            }
+            "claude" => crate::claude::run_mode(req, cancel.clone(), emit, call, role)?,
             _ => anyhow::bail!("宿主不可用"),
         };
         if yielded.get() {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { cp, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright-core'
@@ -12,13 +13,31 @@ import { Service } from '../src/client'
 // 改前和改后的程序都使用同一套离线客户端，运行目录只决定要核对的程序版本。
 const fixtureRoot=fileURLToPath(new URL('../../e0d/tests/fixtures/',import.meta.url))
 const host = resolve('../e0d/target/debug/e0d')
+// 宿主隔离检查只允许本次分配的回环端口。本机单独验收仍由系统分配。
+const [inspector,devtools,relay]=process.env.E0_TEST_PORTS?.split(',').map(Number)??[]
+export const relayPort=relay??0
+export function electronArgs(entry:string){
+  return inspector?['--inspect='+inspector,'--remote-debugging-port='+devtools,entry]:[entry]
+}
 export function button(page: Page | Locator, name: string) {
   return page.getByRole('button', { name, exact: true })
 }
 
+// 窗口可能先于宿主登记超时。这里只等本次启动，不再调用 ensure 拉起另一份守护者。
+export async function stopTestService(service:Service, starting:boolean) {
+  const running=()=>existsSync(join(service.directory,'instance.json'))
+  if(starting && existsSync(join(service.directory,'guard.lock'))){
+    for(let i=0;i<150 && !running();i++) await delay(100)
+    assert(running(),'宿主尚未完成登记，保留临时目录')
+  }
+  if(running()) await service.request('shutdown')
+  for(let i=0;i<120 && running();i++) await delay(75)
+  assert(!running(),'临时后台退出后才能清理目录')
+}
+
 export async function desktop(t: TestContext, fixture = 'workspace.cjs',
   prepare?:(scratch:string)=>Promise<void>, claudeBridge=join(fixtureRoot,'claude.cjs')) {
-  const scratch = await mkdtemp('/tmp/e0-workspace-')
+  const scratch = await mkdtemp(join(tmpdir(),'e0-workspace-'))
   const root = join(scratch, 'data')
   const account = join(scratch, 'empty-account')
   const transcript = join(scratch, 'fixture.jsonl')
@@ -32,15 +51,11 @@ export async function desktop(t: TestContext, fixture = 'workspace.cjs',
   }catch(e){await rm(scratch,{recursive:true,force:true});throw e}
   const service = new Service(root, executable)
   let app: ElectronApplication | undefined
+  let starting = false
   const errors: string[] = []
   t.after(async () => {
     await app?.close().catch(() => undefined)
-    const running = () => readFile(join(root, 'instance.json')).then(() => true, () => false)
-    if (await running()) {
-      await service.request('shutdown')
-      for (let i = 0; i < 120 && await running(); i++) await delay(75)
-    }
-    assert.equal(await running(), false, '临时后台退出后才能清理目录')
+    await stopTestService(service,starting)
     service.close()
     await rm(scratch, { recursive: true, force: true })
     assert.deepEqual(errors, [])
@@ -58,7 +73,8 @@ export async function desktop(t: TestContext, fixture = 'workspace.cjs',
   await writeFile(presence,software)
   await chmod(presence,0o700)
   const launch = async(entry='main.cjs')=>{
-    app = await _electron.launch({ args: [join(dist,entry)], timeout: 25_000, env: {
+    starting = true
+    app = await _electron.launch({ args: electronArgs(join(dist,entry)), timeout: 25_000, env: {
       PATH: process.env.PATH ?? '/usr/bin:/bin',
       HOME: scratch, CODEX_HOME: account, E0_BACKGROUND_TEST:'1',E0_DATA_DIR: root,
       E0_CODEX_BIN: join(fixtureRoot,'codex.cjs'),
@@ -72,15 +88,14 @@ export async function desktop(t: TestContext, fixture = 'workspace.cjs',
     await page.locator(entry==='main.cjs'?'.app':'.app,.skeleton #brand').first().waitFor({timeout:15_000}).catch(async e=>{
       throw new Error('工作区未启动 '+(await page.locator('body').innerText()).slice(0,250)+' '+errors.join(' '),{cause:e})
     })
+    starting = entry!=='main.cjs'
     return {app,page}
   }
   // 冷启动检查保留隔离库与个人资料，关闭前后台，再启动同一套程序。
   const restart = async (observer?:string, beforeStart?:()=>Promise<void>)=>{
     await app?.close()
-    const running=()=>readFile(join(root,'instance.json')).then(()=>true,()=>false)
-    if(await running())await service.request('shutdown')
-    for(let i=0;i<120&&await running();i++)await delay(75)
-    assert.equal(await running(),false,'原后台仍在运行')
+    await stopTestService(service,starting)
+    starting = false
     await beforeStart?.()
     if (observer)await writeFile(join(dist,'observe-start.cjs'),observer+"\nrequire('./main.cjs')\n")
     return launch(observer?'observe-start.cjs':'main.cjs')

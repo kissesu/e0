@@ -146,13 +146,11 @@ module.exports = {
       const image = media.find(m => m.type === 'image/png')
       dispatch('re-1','检查修订附件',[image.id])
     } else if (text.startsWith('清单项 ')) {
-      call('e0_verify_request',{text:'核对清单交回 '+(text.includes('按新附件重验')?'按新附件重验':'已完成核对')},()=>complete('等待核对'))
+      call('e0_verify_request',{text:'核对清单交回 '+(text.includes('按新附件重验')?'按新附件重验':'已完成核对')},()=>complete(text.includes('按新附件重验')?'按新附件重验':'已完成核对'))
     } else if (text.startsWith('在自己的草稿区')&&prompt.includes('核对清单交回')) {
       mark()
       call('e0_verification_submit',{method:'回读',expected:'已完成',observed:'已完成',scope:'交回',gaps:'无',verdict:'supported'},
         ()=>complete(prompt.includes('按新附件重验')?'按新附件重验':'已完成核对'))
-    } else if (text.startsWith('根据交回')&&prompt.includes('按新附件重验')) {
-      complete('按新附件重验')
     } else if (text.startsWith('接手所委派')&&prompt.includes('收窄后重验')) {
       complete('按收窄后的范围重验')
     } else if (text.startsWith('接手所委派') && prompt.includes('检查修订附件')) {

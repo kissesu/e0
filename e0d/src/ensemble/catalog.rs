@@ -7,6 +7,7 @@ pub(super) enum Audience {
     Producers,
     Coordinator,
     Verifier,
+    Checker,
 }
 
 impl Audience {
@@ -16,6 +17,7 @@ impl Audience {
             Self::Producers => matches!(role, "co" | "re" | "en"),
             Self::Coordinator => role == "co",
             Self::Verifier => role == "ve",
+            Self::Checker => role == "ch",
         }
     }
 }
@@ -121,6 +123,8 @@ pub(super) fn catalog() -> &'static [Operation] {
         let integer = json!({"type":"integer","minimum":1});
         let boolean = json!({"type":"boolean"});
         op(Everyone,false,"e0_problem_report","上报问题。仅用本人本任务回执号、预设错误码、数值指标及复现类型。",&["code","receipt","metric","reproduce"],crate::problems::schema());
+        op(Everyone,false,"e0_check","申请宿主检查，同一树可复用。diff 核对差异，types 检查桌面类型，rust 传目标名或 lib 和完整用例名，desktop 传 xxx.test.ts 与完整用例名，reproduce 在基线复现并在候选复测，screenshot 传 xxx-screen.ts，验证者直接调用可看首图，传 image 填返回清单里的图片名可看其余截图。",&["kind"],
+            json!({"kind":{"type":"string","enum":["diff","types","rust","desktop","reproduce","screenshot"]},"target":text,"case":text,"image":text}));
         op(Everyone,true,"e0_media_analysis","确实分析了本回合收到的原图后，逐件登记图片编号和分析结果。只有元数据时不得登记。",&["media_id","result"],json!({"media_id":text,"result":text}));
         let record = json!({"type":"string","enum":["message","handoff","receipt"]});
         op(Everyone,false,"e0_record_search","按关键词查找本群对话、本人收发的消息或所参与任务的工具回执。用返回的标识读取原文。", &["query"],
@@ -162,8 +166,10 @@ pub(super) fn catalog() -> &'static [Operation] {
         }));
         op(Producers,false,"e0_result_submit","提交完成声明与依据，文件成果提供相对路径和名称。可按需用 e0_check_request 或 e0_verify_request 请求复核。修复时用 repair 指明纠正号、根因、原失败条件和应保持的反向用例，由独立验证者自动复测。",&["text","evidence"],
             json!({"text":text,"evidence":text,"path":text,"name":text,"unresolved":text,"repair":repair}));
-        op(Producers,false,"e0_check_request","将中途判断或草案送给本人的检查者，收到反馈后继续。",&["text"],json!({"text":text}));
-        op(Producers,false,"e0_verify_request","请求独立复核具体候选及预期，收到复核反馈后继续。",&["text"],
+        op(Producers,false,"e0_check_request","将中途判断或草案送给本人的检查者。同版候选的意见由宿主收齐再处理。",&["text"],json!({"text":text}));
+        op(Checker,false,"e0_review_submit","对本次检查的候选提交结论与依据。疑点或证据不足须写明具体原因。",&["verdict","evidence"],
+            json!({"verdict":{"type":"string","enum":["supported","contradicted","unknown"]},"evidence":text}));
+        op(Producers,false,"e0_verify_request","请求独立复核具体候选及预期。同版复核全过不再唤醒，请在本回合留下正式答复。",&["text"],
             json!({"text":text,"member":text,"artifact":text}));
         op(Everyone,false,"e0_correction","指出原结论与反例。区分团队误判、澄清和新需求。可指定原任务、结论记录、成果、触发消息、受影响任务和同类前次纠正号。已交付的误判会重开原任务。",&["text","evidence"],
             json!({"text":text,"evidence":text,"task":text,"artifact":text,"corrects":text,"trigger":text,

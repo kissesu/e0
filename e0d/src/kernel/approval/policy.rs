@@ -122,6 +122,7 @@ pub(super) fn apply(
     );
     if kind == "source" {
         crate::improve::revoke(db)?;
+        crate::kernel::merge::revoke(db)?;
     }
     event(
         db,
@@ -158,7 +159,13 @@ pub(crate) fn check_release(db: &Connection, previous: &Value, next: &Value) -> 
 pub(crate) fn has_permit(db: &Connection, previous: &Value, next: &Value) -> Result<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM release_permits r JOIN approval_key k ON r.generation=k.generation
         LEFT JOIN improvement_runs i ON i.id=r.proposal OR i.proposal=r.proposal
-        WHERE r.digest=? AND r.previous=? AND (i.id IS NULL OR (
+        LEFT JOIN work_releases w ON w.proposal=r.proposal
+        WHERE r.digest=? AND r.previous=? AND (w.commit_id IS NULL OR
+           (w.stage IN ('awaiting','ready','installing') AND w.source_rev=(SELECT rev FROM approval_policy WHERE kind='source')
+           AND EXISTS(SELECT 1 FROM work_merges m JOIN tasks t ON t.id=m.list_id AND t.rev=m.rev
+               JOIN goals g ON g.id=t.goal_id AND g.goal_rev=t.goal_rev AND g.state='active'
+               WHERE m.merged=w.commit_id AND m.stage='merged' AND t.state='waiting')))
+           AND (i.id IS NULL OR (
            i.stage IN ('awaiting','ready','rollback','installing','restoring')
            AND i.goal_rev=(SELECT goal_rev FROM goals WHERE id='e0-self' AND state='active')
            AND i.source_rev=(SELECT rev FROM approval_policy WHERE kind='source'))))",params![sha(serde_json::to_vec(next)?),required(previous,"build")?],|r|r.get::<_,bool>(0))?)

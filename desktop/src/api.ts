@@ -564,7 +564,7 @@ export interface Collaboration {
 }
 
 export interface Improvement {
-  problems: { id: string; code: string; reproduce: string; priority: number; frequency: number; state: string
+  problems: { id: string; code: string; action?: string; reproduce: string; priority: number; frequency: number; state: string
     first_signal: string; last_signal: string; created_at: number; updated_at: number }[]
   signals: { id: string; code: string; receipt: string; metric: number; reproduce: string; created_at: number }[]
   runs: { id: string; issue: string; stage: string; fix_group: string; fix_task: string; check_group: string

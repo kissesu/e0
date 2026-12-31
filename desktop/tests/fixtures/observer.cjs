@@ -18,7 +18,7 @@ function assign({send,session,turn,complete},input,items) {
   }
   const delegate=items=>{
     const item=items.find(i=>!i.owner)
-    if(!item)return call('e0_verify_request',{text:'独立核对清单交回'},()=>complete('等待独立验证'))
+    if(!item)return call('e0_verify_request',{text:'独立核对清单交回'},()=>complete('分工已登记，各群已交回核对结果。'))
     const [name,mission,exit_when]=Object.values(plans).flat().find(([name])=>name===item.title)
     return call('e0_group_create',{item_id:item.item_id,name,mission,exit_when,temporary:true,work_scope:'当前目标'},
       group=>call('e0_task_delegate',{item_id:item.item_id,group:group.id,rev:1,text:mission},()=>{}))
@@ -27,7 +27,6 @@ function assign({send,session,turn,complete},input,items) {
   if(input.startsWith('核对委派 '))return call('e0_task_claim',{delegation:input.match(/核对委派 (DG-\w+)/)[1],rev:1},
     ()=>complete('已核对所派材料，交回结果。'))
   if(input.startsWith('核对返回的成果'))return delegate(items)
-  if(input.startsWith('根据交回')){complete('分工已登记，各群已交回核对结果。');return true}
 }
 module.exports={
   turn(context){

@@ -91,7 +91,7 @@ fn tasks(db: &Connection, goal: Option<&str>) -> Result<Vec<Value>> {
               WHEN 'running' THEN CASE
                 WHEN t.progress='已接手' THEN '已接手'
                 WHEN a.role IN ('ch','ve') THEN '复核中' ELSE '执行中' END
-              WHEN 'waiting' THEN CASE WHEN t.progress IN ('等待委派结果','还在跟进') THEN '执行中' ELSE '等待资源' END WHEN 'stopped' THEN '已取消'
+              WHEN 'waiting' THEN CASE WHEN t.progress LIKE '环境阻塞%' THEN '环境阻塞' WHEN t.progress IN ('排队合并','等待换版') THEN t.progress WHEN t.progress IN ('等待委派结果','还在跟进') THEN '执行中' ELSE '等待资源' END WHEN 'stopped' THEN '已取消'
               WHEN 'done' THEN '已完成' WHEN 'failed' THEN '确认失败'
               ELSE '结果未知' END AS status
          FROM tasks t LEFT JOIN messages h ON h.id=t.source AND h.group_id='core'

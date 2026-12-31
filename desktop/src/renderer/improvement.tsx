@@ -29,7 +29,7 @@ export function transferText(state:DesktopStatus){
 const problemNames:Record<string,string>={
   receipt_failed:'执行失败',timeout:'超时',repeated_failure:'重复失败',human_correction:'被纠正',
   usage_spike:'异常用量',wrong_goal:'目标归属错误',missing_followup:'遗漏跟进',decision_conflict:'与已确认决定冲突',
-  slow_response:'响应超时',regression:'版本退步',
+  slow_response:'响应超时',regression:'版本退步',environment:'检查环境',
 }
 export const problemName=(code:string)=>problemNames[code]||code
 const tests:Record<string,string>={baseline:'原失败基线',original:'复现用例',normal:'已有用例',history:'历史恢复用例',rust:'离线测试',
@@ -51,7 +51,7 @@ export function Signals() {
       <List rows={data?.problems??[]} empty="尚未收到问题" filter={p=>stageName(p.state)} placeholder="查找错误码、复现或问题号"
         text={p=>[problemName(p.code),p.code,p.reproduce,p.id].join(' ')} render={p=>
           <Row key={p.id} icon="flag" c={color.orange} label={problemName(p.code)+' · '+plainLine(p.reproduce)}
-            sub={p.frequency+' 次 · 优先级 '+p.priority} badge={<Chip state={stageName(p.state)} small/>}
+            sub={p.state==='blocked'&&p.action?p.action:p.frequency+' 次 · 优先级 '+p.priority} badge={<Chip state={stageName(p.state)} small/>}
             onClick={()=>go('issue','e0-self',p.id)}/>}/>
     </Section>
     <Section title="最近信号" count={data?.signals.length}>
@@ -73,6 +73,7 @@ export function ProblemCard(){
   return <>
     <Head icon="flag" c={color.orange} title={problemName(p.code)} sub={stageName(p.state)}/>
     <Details values={{问题编号:p.id}}/>
+    {p.state==='blocked'&&p.action&&<Section title="需要你处理"><Body text={p.action} lines={4}/></Section>}
     <Section title="问题收集群"><div className="kv">
       <span>错误码</span><b className="mono">{p.code}</b><span>最小复现</span><Body text={p.reproduce} lines={3}/>
       <span>累计频次</span><b>{p.frequency}</b><span>优先级</span><b>{p.priority}</b>

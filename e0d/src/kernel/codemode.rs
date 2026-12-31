@@ -52,7 +52,13 @@ pub fn prepare(tools: &mut Vec<Value>) {
     for t in tools.iter_mut() {
         if !matches!(
             field(t, "name"),
-            "e0_record_read" | "e0_record_search" | "e0_member_message" | "e0_human_request"
+            "e0_record_read"
+                | "e0_record_search"
+                | "e0_member_message"
+                | "e0_human_request"
+                | "e0_read"
+                | "e0_command"
+                | "e0_check"
         ) {
             t["deferLoading"] = json!(true);
         }
@@ -144,14 +150,14 @@ pub fn dispatch(
         let (send, rx) = mpsc::sync_channel(1);
         let (tx, recv) = mpsc::sync_channel(1);
         let io = thread::spawn(move || exchange(input, output, rx, tx));
-        let start = Instant::now();
+        let mut deadline = Instant::now() + Duration::from_secs(15);
         let result = (|| {
             send.send(json!({"tools":allowed,"code":code,"query":query}))?;
             let mut n = 0;
             let mut ready = false;
             loop {
                 ensure!(!cancel.load(Ordering::Acquire), "回合已中断");
-                ensure!(start.elapsed() < Duration::from_secs(15), "编排超时");
+                ensure!(Instant::now() < deadline, "编排超时");
                 let message = match recv.recv_timeout(Duration::from_millis(30)) {
                     Ok(v) => v,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -182,7 +188,13 @@ pub fn dispatch(
                 );
                 ensure!(!cancel.load(Ordering::Acquire), "回合已中断");
                 let key = format!("code-{}-{n}", sha(id));
-                let response = match direct(&key, op, message["args"].clone()) {
+                // 编排器同步等宿主返回，不把受单独计时的命令和检查算成脚本执行时间。
+                let started = Instant::now();
+                let reply = direct(&key, op, message["args"].clone());
+                if matches!(op, "e0_command" | "e0_check" | "e0_read") {
+                    deadline += started.elapsed();
+                }
+                let response = match reply {
                     Ok(v) => {
                         completed.push(op.to_owned());
                         if v["end_turn"] == true {

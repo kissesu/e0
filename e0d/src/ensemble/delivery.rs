@@ -132,7 +132,7 @@ fn request(
     materials: &[Value],
 ) -> Result<Value> {
     let prompt = match kind {
-        "check" => "检查交来的草案，将具体疑点与依据反馈给请求者。",
+        "check" => "检查交来的草案，用 e0_review_submit 提交结论与具体依据。",
         "verify" => {
             "在自己的草稿区独立复核同一候选，依据原始要求重跑，提交复测方法、预期、实测、范围与缺口。"
         }
@@ -151,6 +151,17 @@ fn request(
         materials,
     }
     .send(db, a)?;
+    if matches!(kind, "check" | "verify") {
+        checklist::review::register(
+            db,
+            &a.task,
+            &id,
+            &target,
+            recipient,
+            kind,
+            a.tree.as_ref().map(|_| a.tree_hash(&a.task)).transpose()?,
+        )?;
+    }
     Ok(json!({"id":id,"job_id":target,"recipient":recipient,"status":"待接手"}))
 }
 
@@ -317,6 +328,19 @@ pub(super) fn submit(
             request(db, a, "check", &recipient, text, "", &[])
         }
         "e0_verify_request" => verify(db, root, a, member, text, artifact),
+        "e0_review_submit" => {
+            ensure!(a.kind == "check", "当前没有检查请求");
+            let (_, _, request) = requested_by(db, a)?;
+            ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE attempt_id=? AND kind='check.submitted'
+                AND json_extract(data,'$.request')=?)",params![a.attempt,request],|r|r.get::<_,bool>(0))?,"本次检查已提交");
+            let entry = a.record(
+                db,
+                "check.submitted",
+                json!({"request":request,"tree_hash":a.tree_hash(&a.task)?,
+                "verdict":args["verdict"],"evidence":args["evidence"]}),
+            )?;
+            Ok(json!({"id":entry}))
+        }
         "e0_correction" => {
             let mut correction = repair::declare(db, a, args)?;
             if matches!(a.kind.as_str(), "check" | "verify") {
@@ -370,6 +394,9 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
         }
         let text = &feedback;
         let correction = submitted(db, a, "correction")?;
+        if checklist::review::returned(db, &original, &a.job, &a.attempt, text, correction)? {
+            return Ok(false);
+        }
         let recipient: String = db.query_row(
             "SELECT id FROM members WHERE group_id=?1 AND status='active' AND (id=?2 OR role='co')
                 ORDER BY id=?2 DESC,rowid LIMIT 1",

@@ -104,7 +104,7 @@ export function useConversation(){
 export const roles: Record<Role, string> = {
   co: '协调者', re: '研究者', en: '工程师', ve: '验证者', ch: '检查者',
 }
-export const actions = new Set(['已收件', '待接手', '已接手', '执行中', '复核中', '等待资源', '排队中'])
+export const actions = new Set(['已收件', '待接手', '已接手', '执行中', '复核中', '等待资源', '环境阻塞', '排队合并', '等待换版', '排队中'])
 export const currentTasks = (view: View) =>
   view.tasks.filter(t => t.goal_id === view.goal_id && actions.has(t.status))
 // 核心群从总对话建立目标后，原消息仍然属于总对话。

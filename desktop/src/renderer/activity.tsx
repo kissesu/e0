@@ -238,7 +238,7 @@ export function Now() {
     {!!view.notices.length&&<button className="more2" onClick={()=>open('notices')}>通知 · {view.notices.length}</button>}
   </>
 }
-const phases:Record<string,string>={installing:'正在换版',restoring:'正在回退',verifying:'独立复跑',building:'构建中',collecting:'收集中',open:'已立项',preparing:'准备工作副本',fixing:'修复中',checking:'独立复跑',
+const phases:Record<string,string>={installing:'正在换版',restoring:'正在回退',verifying:'独立复跑',building:'构建中',collecting:'收集中',blocked:'环境阻塞',open:'已立项',preparing:'准备工作副本',fixing:'修复中',checking:'独立复跑',
   awaiting:'待决定',ready:'等待换版',observing:'换版后观察',rebuilding:'重建旧版',reverted:'已回退',rollback:'等待回退',
   unresolved:'未解决',superseded:'已取代',closing:'正在收束',failed:'未通过',stopped:'已停止',resolved:'已解决',adopted:'已采用'}
 export const stageName=(v:string)=>phases[v]??v

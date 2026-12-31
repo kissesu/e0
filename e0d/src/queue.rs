@@ -11,6 +11,7 @@ pub(crate) fn runnable(db: &Connection, at: i64) -> Result<Vec<Value>> {
             JOIN groups g ON m.group_id=g.id LEFT JOIN goals p ON p.id=t.goal_id
             WHERE j.state='queued' AND t.state IN ('queued','waiting','running') AND j.rev=t.rev AND t.group_id=g.id AND g.status='active' AND g.kind<>'service' AND m.status='active'
             AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))
+            AND NOT EXISTS(SELECT 1 FROM work_blocks b JOIN work_lists l ON l.task_id=b.list_id WHERE l.flow_id=t.flow_id)
             AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
             AND (j.retry_at IS NULL OR j.retry_at<=?) AND NOT EXISTS(SELECT 1 FROM json_each(t.dependencies) d JOIN tasks dep ON dep.id=d.value WHERE dep.state<>'done')
             ORDER BY (t.group_id='core' AND j.kind IN ('human','reconsider','delegate')) DESC,j.rowid",[at])
@@ -31,6 +32,7 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
     let row=one(db,"SELECT j.*,t.goal_id,t.group_id,t.snapshot,t.provider,t.title,t.source,t.origin,t.worktree,t.flow_id,t.rev task_rev
         FROM jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN goals p ON p.id=t.goal_id
         WHERE j.id=? AND j.state='queued' AND t.rev=j.rev AND t.state IN('queued','running','waiting')
+        AND NOT EXISTS(SELECT 1 FROM work_blocks b JOIN work_lists l ON l.task_id=b.list_id WHERE l.flow_id=t.flow_id)
         AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
         AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))",[job])?;
     let task = field(&row, "task_id");
@@ -202,6 +204,8 @@ pub fn delivered(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
         [JobState::Done.as_str(), attempt, job],
     )?;
     crate::checklist::member_returned(db, job, attempt)?;
+    crate::checklist::review::settle(db, job)?;
+    crate::kernel::merge::admit(db, &task)?;
     settle(db, &task, attempt)?;
     Ok(true)
 }
@@ -397,6 +401,9 @@ pub fn settle(db: &Connection, task: &str, attempt: &str) -> Result<()> {
             })
         },
     )?;
+    if jobs.active == 0 && jobs.lost.is_none() && crate::checklist::preflight::waiting(db, task)? {
+        return Ok(());
+    }
     match decide(&jobs) {
         Decision::Continue => Ok(()),
         Decision::Wait(wait) => {
@@ -419,7 +426,7 @@ pub fn settle(db: &Connection, task: &str, attempt: &str) -> Result<()> {
             Ok(())
         }
         Decision::Complete if crate::checklist::pending(db, task)? => {
-            db.execute("UPDATE tasks SET state='waiting',progress='还在跟进',updated_at=? WHERE id=? AND state IN ('queued','running','waiting')",params![now(),task])?;
+            db.execute("UPDATE tasks SET state='waiting',progress=coalesce((SELECT CASE WHEN stage='merged' THEN '等待换版' ELSE '排队合并' END FROM work_merges WHERE list_id=tasks.id AND stage IN ('queued','sending','merged')),'还在跟进'),updated_at=? WHERE id=? AND state IN ('queued','running','waiting')",params![now(),task])?;
             Ok(())
         }
         Decision::Complete => finish_task(
@@ -449,6 +456,10 @@ pub(crate) fn finish_task(
     actor: &str,
     mut data: Value,
 ) -> Result<()> {
+    if matches!(state, TaskState::Stopped | TaskState::Failed) {
+        crate::checklist::preflight::clear(db, task)?;
+        crate::kernel::merge::withdraw(db, task)?;
+    }
     let rev = db
         .query_row(
             &format!(

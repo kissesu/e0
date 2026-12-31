@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import type { ResearchTask, ResearchMetrics } from '../src/research-api'
@@ -40,7 +41,7 @@ const correct='{"one":8,"two":null}'
 const original={id:'题目',prompt,criteria,inputs,request_id:'request',message_id:'source',round:1,domain:'软件开发'}
 
 function lab(t:TestContext){
-  const temp=realpathSync(mkdtempSync('/tmp/e0-blind-test-'))
+  const temp=realpathSync(mkdtempSync(join(tmpdir(),'e0-blind-test-')))
   const root=join(temp,'group'),workspace=join(root,'work/core')
   const output=join(workspace,'answer.json')
   mkdirSync(workspace,{recursive:true})

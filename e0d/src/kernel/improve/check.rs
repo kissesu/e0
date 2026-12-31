@@ -33,16 +33,16 @@ struct Run<'a> {
     deps: PathBuf,
     member: String,
 }
-struct Output {
-    code: i32,
-    out: Vec<u8>,
-    err: Vec<u8>,
+pub(crate) struct Output {
+    pub code: i32,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
 }
 impl Output {
-    fn success(&self) -> bool {
+    pub(crate) fn success(&self) -> bool {
         self.code == 0
     }
-    fn digest(&self) -> String {
+    pub(crate) fn digest(&self) -> String {
         sha(format!(
             "{}:{}:{}",
             self.code,
@@ -53,6 +53,193 @@ impl Output {
     fn reason(&self) -> String {
         // 不把编译器回显的源码、文件路径或原始输出写入事件。
         format!("退出码 {}，输出摘要 {}", self.code, self.digest())
+    }
+}
+
+// 清单检查、合并队列和既有的独立复跑共用同一套离线命令沙箱。
+pub(crate) struct Replay<'a> {
+    pub store: &'a Store,
+    pub root: &'a Path,
+    pub work: &'a Path,
+    pub deps: Option<&'a Path>,
+    pub cache: Option<&'a Path>,
+    pub tree: &'a str,
+    pub revision: &'a str,
+}
+impl Replay<'_> {
+    pub(crate) fn perform(
+        &self,
+        dir: &str,
+        bin: &str,
+        args: &[&str],
+        current: impl Fn() -> Result<()>,
+    ) -> Result<Output> {
+        // 命令和选项只能来自下面的固定复跑列表。隔离用户主目录、凭据、业务库及外部写入。
+        let root = self.root.canonicalize()?;
+        let home =
+            PathBuf::from(std::env::var_os("HOME").context("没有用户目录")?).canonicalize()?;
+        let cargo = home.join(".cargo");
+        let go_modules = home.join("go/pkg/mod");
+        let runtime = home.join(".rustup");
+        let local = home.join(".local/bin");
+        let node = local
+            .join("node")
+            .canonicalize()
+            .ok()
+            .filter(|p| p.is_file());
+        let cache = root.join("cache");
+        let lab = root.join("home");
+        let sandbox = root.join("tmp");
+        for path in [&cache, &lab, &sandbox] {
+            fs::create_dir_all(path)?;
+        }
+        if !cache.join("registry").try_exists()? && cargo.join("registry").is_dir() {
+            symlink(cargo.join("registry"), cache.join("registry"))?;
+        }
+        let tools = [
+            cargo.join("bin"),
+            local,
+            "/opt/homebrew/bin".into(),
+            "/usr/local/bin".into(),
+            "/usr/bin".into(),
+            "/bin".into(),
+            "/usr/sbin".into(),
+            "/sbin".into(),
+        ];
+        let mut paths = vec![
+            root.clone(),
+            runtime.clone(),
+            cargo.join("bin"),
+            cargo.join("registry"),
+            go_modules.clone(),
+        ];
+        if let Some(deps) = self.deps {
+            paths.push(deps.to_owned());
+        }
+        if let Some(node) = node {
+            if let Some(prefix) = node.parent().and_then(Path::parent) {
+                paths.push(prefix.join("include/node"));
+                if bin == "npm" {
+                    paths.push(prefix.join("lib/node_modules/npm"));
+                }
+            }
+            paths.push(node);
+        }
+        if Path::new(bin).is_absolute() {
+            paths.push(bin.into());
+        }
+        // 两个 Electron 调试端口和一个手机替身端口。只在桌面测试里开放这三个空闲回环端口。
+        let mut listeners = vec![];
+        let mut ports = vec![];
+        if self.cache.is_some()
+            && dir == "desktop"
+            && args.first() == Some(&"node_modules/tsx/dist/cli.mjs")
+        {
+            for _ in 0..3 {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+                ports.push(listener.local_addr()?.port());
+                listeners.push(listener);
+            }
+        }
+        let scope = crate::kernel::sandbox::Sandbox::cached_replay(
+            &root,
+            &self.work.join(dir),
+            &self.store.root,
+            &paths,
+            self.cache,
+            &ports,
+        )?;
+        let mut out = tempfile::tempfile_in(&root)?;
+        let mut err = tempfile::tempfile_in(&root)?;
+        let mut cmd = scope.command();
+        cmd.arg(format!(
+            "PATH={}",
+            std::env::join_paths(tools)?
+                .to_str()
+                .context("复跑路径编码无效")?
+        ))
+        .arg(format!("HOME={}", lab.display()))
+        .arg(format!("TMPDIR={}", sandbox.display()))
+        .arg(format!("CARGO_HOME={}", cache.display()))
+        .arg(format!("GOMODCACHE={}", go_modules.display()))
+        .arg("GOPROXY=off")
+        .arg(format!("RUSTUP_HOME={}", runtime.display()))
+        .args([
+            "CARGO_BUILD_JOBS=3",
+            "RUST_TEST_THREADS=2",
+            "CARGO_NET_OFFLINE=true",
+            "E0_BACKGROUND_TEST=1",
+        ])
+        .arg(format!("E0_SOURCE_TREE={}", self.tree))
+        .arg(format!("E0_SOURCE_COMMIT={}", self.revision))
+        .arg(format!(
+            "CLANG_MODULE_CACHE_PATH={}",
+            root.join("clang").display()
+        ))
+        .arg(format!(
+            "SWIFT_MODULECACHE_PATH={}",
+            root.join("swift").display()
+        ));
+        if self.work.join("current.icns").is_file() {
+            cmd.arg(format!(
+                "E0_REUSE_APP_ICON={}",
+                self.work.join("current.icns").display()
+            ));
+        }
+        if let Some(cache) = self.cache {
+            cmd.arg(format!("CARGO_TARGET_DIR={}", cache.display()));
+            if args.last().is_some_and(|s| s.ends_with("-screen.ts")) {
+                cmd.arg(format!("E0_SCREENS={}", root.join("screens").display()));
+            }
+        }
+        if bin == "cargo" || self.cache.is_some() && dir == "desktop" {
+            cmd.arg(format!("E0_REPLAY_TMP={}", sandbox.display()));
+        }
+        if !ports.is_empty() {
+            cmd.arg(format!(
+                "E0_TEST_PORTS={}",
+                ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+        }
+        cmd.arg(bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(err.try_clone()?)
+            .process_group(0);
+        current()?;
+        drop(listeners);
+        let mut child = cmd.spawn()?;
+        let start = Instant::now();
+        let code = loop {
+            if let Some(status) = child.try_wait()? {
+                break status.code().unwrap_or(-1);
+            }
+            if start.elapsed() > Duration::from_secs(1200) || current().is_err() {
+                // SAFETY: 只停止刚用独立进程组启动且尚未回收的本次复跑。
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                bail!("处理依据已变更、宿主停止或命令超时");
+            }
+            thread::sleep(Duration::from_millis(250));
+        };
+        let read = |file: &mut fs::File| -> Result<Vec<u8>> {
+            file.rewind()?;
+            let mut bytes = vec![];
+            file.take(16 * 1024 * 1024).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        Ok(Output {
+            code,
+            out: read(&mut out)?,
+            err: read(&mut err)?,
+        })
     }
 }
 
@@ -96,135 +283,18 @@ impl<'a> Run<'a> {
     }
 
     fn perform(&self, dir: &str, bin: &str, args: &[&str]) -> Result<Output> {
-        // 命令和选项只能来自下面的固定复跑列表。隔离用户主目录、凭据、业务库及外部写入。
-        let root = self.workspace.path().canonicalize()?;
-        let home =
-            PathBuf::from(std::env::var_os("HOME").context("没有用户目录")?).canonicalize()?;
-        let cargo = home.join(".cargo");
-        let go_modules = home.join("go/pkg/mod");
-        let runtime = home.join(".rustup");
-        let local = home.join(".local/bin");
-        let node = local
-            .join("node")
-            .canonicalize()
-            .ok()
-            .filter(|p| p.is_file());
-        let cache = root.join("cache");
-        let lab = root.join("home");
-        let sandbox = root.join("tmp");
-        for path in [&cache, &lab, &sandbox] {
-            fs::create_dir_all(path)?;
+        Replay {
+            store: self.store,
+            root: self.workspace.path(),
+            work: self.workspace.path(),
+            deps: Some(&self.deps),
+            cache: None,
+            tree: &self.tree,
+            revision: &self.revision,
         }
-        if !cache.join("registry").try_exists()? && cargo.join("registry").is_dir() {
-            symlink(cargo.join("registry"), cache.join("registry"))?;
-        }
-        let tools = [
-            cargo.join("bin"),
-            local,
-            "/opt/homebrew/bin".into(),
-            "/usr/local/bin".into(),
-            "/usr/bin".into(),
-            "/bin".into(),
-            "/usr/sbin".into(),
-            "/sbin".into(),
-        ];
-        let mut paths = vec![
-            root.clone(),
-            runtime.clone(),
-            cargo.join("bin"),
-            cargo.join("registry"),
-            go_modules.clone(),
-            self.deps.clone(),
-        ];
-        if let Some(node) = node {
-            if let Some(prefix) = node.parent().and_then(Path::parent) {
-                paths.push(prefix.join("include/node"));
-            }
-            paths.push(node);
-        }
-        if Path::new(bin).is_absolute() {
-            paths.push(bin.into());
-        }
-        let scope = crate::kernel::sandbox::Sandbox::replay(
-            &root,
-            &root.join(dir),
-            &self.store.root,
-            &paths,
-        )?;
-        let mut out = tempfile::tempfile_in(&root)?;
-        let mut err = tempfile::tempfile_in(&root)?;
-        let mut cmd = scope.command();
-        cmd.arg(format!(
-            "PATH={}",
-            std::env::join_paths(tools)?
-                .to_str()
-                .context("复跑路径编码无效")?
-        ))
-        .arg(format!("HOME={}", lab.display()))
-        .arg(format!("TMPDIR={}", sandbox.display()))
-        .arg(format!("CARGO_HOME={}", cache.display()))
-        .arg(format!("GOMODCACHE={}", go_modules.display()))
-        .arg("GOPROXY=off")
-        .arg(format!("RUSTUP_HOME={}", runtime.display()))
-        .args([
-            "CARGO_BUILD_JOBS=3",
-            "RUST_TEST_THREADS=2",
-            "CARGO_NET_OFFLINE=true",
-            "E0_BACKGROUND_TEST=1",
-        ])
-        .arg(format!(
-            "E0_REUSE_APP_ICON={}",
-            root.join("current.icns").display()
-        ))
-        .arg(format!("E0_SOURCE_TREE={}", self.tree))
-        .arg(format!("E0_SOURCE_COMMIT={}", self.revision))
-        .arg(format!(
-            "CLANG_MODULE_CACHE_PATH={}",
-            root.join("clang").display()
-        ))
-        .arg(format!(
-            "SWIFT_MODULECACHE_PATH={}",
-            root.join("swift").display()
-        ));
-        if bin == "cargo" {
-            cmd.arg(format!("E0_REPLAY_TMP={}", sandbox.display()));
-        }
-        cmd.arg(bin)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(out.try_clone()?)
-            .stderr(err.try_clone()?)
-            .process_group(0);
-        current_read(self.store, self.row)?;
-        let mut child = cmd.spawn()?;
-        let start = Instant::now();
-        let code = loop {
-            if let Some(status) = child.try_wait()? {
-                break status.code().unwrap_or(-1);
-            }
-            if self.stop.load(Ordering::Acquire)
-                || start.elapsed() > Duration::from_secs(1200)
-                || current_read(self.store, self.row).is_err()
-            {
-                // SAFETY: 只停止刚用独立进程组启动且尚未回收的本次复跑。
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-                let _ = child.wait();
-                bail!("处理依据已变更、宿主停止或命令超时");
-            }
-            thread::sleep(Duration::from_millis(250));
-        };
-        let read = |file: &mut fs::File| -> Result<Vec<u8>> {
-            file.rewind()?;
-            let mut bytes = vec![];
-            file.take(16 * 1024 * 1024).read_to_end(&mut bytes)?;
-            Ok(bytes)
-        };
-        Ok(Output {
-            code,
-            out: read(&mut out)?,
-            err: read(&mut err)?,
+        .perform(dir, bin, args, || {
+            ensure!(!self.stop.load(Ordering::Acquire), "宿主已停止");
+            current_read(self.store, self.row)
         })
     }
 

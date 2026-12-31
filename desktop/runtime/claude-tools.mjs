@@ -70,6 +70,8 @@ export function permissions(req,ctx){
       return source?.source==='sdk'&&source.name==='e0'&&req.tools.some(t=>name===prefix+t.name)
         ?allow(input):deny('当前成员未获此协作操作')
     }
+    if(req.member_role==='co'&&!readFiles.includes(name))return deny('协调者只可读代码、协作和申请 e0_check')
+    if(req.member_role&&['Bash','PowerShell','BashOutput'].includes(name))return deny('请用 e0_command 执行短命令，长时间检查请用 e0_check')
     // 本机为客户端配置的外接工具（浏览器、后台操控电脑等）照常可用。回合不向人类征询，调用直接放行并留回执。
     if(name.startsWith('mcp__'))return allow(input)
     if(['WebSearch','WebFetch'].includes(name))return req.network?allow(input):deny('当前范围未授权联网')
@@ -137,6 +139,11 @@ export function operations(req,scope,bridge){
       check(entry,'没有收到此协作操作的原生请求','sandbox')
       entry.consumed=true
       const reply=await bridge.call(entry.id,op.name,args)
+      if(op.name==='e0_check'&&reply.ok&&reply.value?.screenshot){
+        const {screenshot,...report}=reply.value
+        const [header,data]=screenshot.split(',')
+        return {content:[{type:'text',text:JSON.stringify(report)},{type:'image',mimeType:header.slice(5,-7),data}]}
+      }
       return {isError:!reply.ok,content:[{type:'text',text:reply.ok?JSON.stringify(reply.value??null):reply.error}]}
     },{alwaysLoad:!op.deferLoading})
   })

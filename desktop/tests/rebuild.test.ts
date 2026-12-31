@@ -4,10 +4,11 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 
 test('重建只接受已采用的内容和可核实的本地提交', t => {
-  const root=mkdtempSync('/tmp/e0-rebuild-test-')
+  const root=mkdtempSync(join(tmpdir(),'e0-rebuild-test-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const db=new DatabaseSync(join(root,'e0.sqlite'))
   t.after(()=>db.close())

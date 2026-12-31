@@ -6,6 +6,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+pub(crate) mod commands;
 #[cfg(target_os = "macos")]
 mod darwin;
 #[cfg(target_os = "macos")]

@@ -67,13 +67,11 @@ module.exports = {
       const [output] = shared()
       assert.equal(fs.readFileSync(output.path,'utf8'),'{print $1}')
       call('e0_group_release',{group,reason:'工具已交回',tools:[output.id]},
-        ()=>call('e0_verify_request',{text:'核对最终交回'},()=>complete('待核验')))
+        ()=>call('e0_verify_request',{text:'核对最终交回'},()=>complete('已核对接收的工具文件')))
     } else if (input.startsWith('在自己的草稿区')) {
       item('commandExecution',{command:'读取筛选文件',exitCode:0,status:'completed',aggregatedOutput:'一致'})
       call('e0_verification_submit',{method:'独立读取',expected:'一致',observed:'一致',scope:'文件',gaps:'无',verdict:'supported'},
         ()=>complete('验证通过'))
-    } else if (input.startsWith('根据交回')) {
-      complete('已核对接收的工具文件')
     } else complete(null,'failed',{message:'意外的工作类型 '+input})
     return true
   },

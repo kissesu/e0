@@ -117,13 +117,10 @@ createInterface({input:process.stdin}).on('line',line=>{
         emit('receipt',{session,turn,stage:'completed',action:'check',item:{type:'commandExecution',command:'独立回读',exitCode:0,aggregatedOutput:'核对通过'}})
         return emit('call',{id:'verify',name:'e0_verification_submit',args:{method:'回读',expected:'核对通过',observed:'核对通过',scope:'交回',gaps:'无',verdict:'supported'}})
       }
-      if(text.startsWith('根据交回')&&req.prompt.includes('宿主清单，按未分配'))return complete('研究者已复核')
       if(text==='停用研究者')return emit('call',{id:'disable',name:'e0_member_state',args:{member:'re-1',status:'disabled',reason:'工作已完成'}})
       if(text==='主动检查')return emit('call',{id:'check',name:'e0_check_request',args:{text:'核对写入结果'}})
       if(text.startsWith('接手所委派')&&req.prompt.includes('生成真实文件')){
-        fs.writeFileSync(join(req.cwd,'result.txt'),'核对通过')
-        emit('receipt',{session,turn,stage:'completed',action:'command',item:{type:'commandExecution',command:'写入并回读 result.txt',cwd:req.cwd,exitCode:0,aggregatedOutput:fs.readFileSync(join(req.cwd,'result.txt'),'utf8')}})
-        return emit('call',{id:'submit',name:'e0_result_submit',args:{name:'核对结果',path:'result.txt',text:'已保存',evidence:'command'}})
+        return emit('call',{id:'command',name:'e0_command',args:{command:'printf 核对通过 > result.txt && cat result.txt'}})
       }
       if(text==='跨片段脱敏'){
         emit('delta',{text:'sk-ant-',session,turn})
@@ -133,6 +130,11 @@ createInterface({input:process.stdin}).on('line',line=>{
       return complete(text.startsWith('接手所委派')?'研究者已复核':'Claude 已接手')
     }
     case 'reply':
+      if(p.id==='command'&&p.ok){
+        if(p.value.exitCode!==0||p.value.aggregatedOutput!=='核对通过')return fail('invalid_operation','未收到命令回执')
+        return emit('call',{id:'submit',name:'e0_result_submit',args:{name:'核对结果',path:'result.txt',text:'已保存',evidence:'command'}})
+      }
+      if(p.id==='ask'&&p.ok)return complete('研究者已复核')
       if(p.id==='work'&&p.ok)return emit('call',{id:'h1',name:'e0_task_delegate',
         args:{item_id:p.value.items[0].item_id,member:text==='协作委派'?'re-1':'en-1',text:text==='协作委派'?'核实原始答复':'生成真实文件'}})
       if(p.value?.end_turn)return

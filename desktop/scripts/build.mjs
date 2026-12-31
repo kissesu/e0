@@ -38,8 +38,8 @@ async function buildPhone(){
     const iconset=join(dir,'e0.iconset')
     execFileSync('/usr/bin/iconutil',['-c','iconset','-o',iconset,process.env.E0_REUSE_APP_ICON||'src/e0.icns'])
     // 不在构建时处理图片：sips 会写系统临时目录，自我改进的复跑沙箱不允许。
-    // 图标直接取图标集里的原图，手机背景是预先裁好的 src/phone/lake.jpg。
-    const icon=asset('icon','png',readFileSync(join(iconset,'icon_256x256.png')))
+    // 手机图标和背景预先按页面所需尺寸导出，512 像素的原图只放进清单。
+    const icon=asset('icon','png',readFileSync('src/phone/icon.png'))
     const big=asset('home','png',readFileSync(join(iconset,'icon_512x512.png')))
     const background=asset('lake','jpg',readFileSync('src/phone/lake.jpg'))
     const manifest=asset('manifest','webmanifest',JSON.stringify({name:'e0',short_name:'e0',start_url:'/',scope:'/',display:'standalone',

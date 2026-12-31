@@ -154,7 +154,7 @@ impl Host {
         )?;
         assert_eq!(
             jobs.iter().map(|j| field(j, "kind")).collect::<Vec<_>>(),
-            ["human", "delegate", "work_result", "verify", "feedback"]
+            ["human", "delegate", "work_result", "verify"]
         );
         assert_eq!(jobs[0]["result"], "");
         assert!(jobs.iter().all(|j| j["state"] == "done"));
@@ -652,7 +652,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     host.check_dispatch(&delegated)?;
     let frames = host.claude_requests()?;
     let starts: Vec<_> = frames.iter().filter(|f| f["op"] == "run").collect();
-    assert_eq!(starts.len(), 6);
+    assert_eq!(starts.len(), 5);
     assert_eq!(frames.iter().filter(|f| f["op"] == "interrupt").count(), 1);
     assert!(starts[0]["session"].is_null());
     assert!(
@@ -664,7 +664,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     assert_eq!(starts[1]["session"], prior["session_id"]);
     assert!(starts[2]["session"].is_null());
     assert!(starts.iter().all(|s| s["network"] == true));
-    assert_eq!(frames.iter().filter(|f| f["op"] == "dispatch").count(), 6);
+    assert_eq!(frames.iter().filter(|f| f["op"] == "dispatch").count(), 5);
     assert!(frames.iter().any(|f| f["op"] == "reply" && f["ok"] == true));
     let file = host.done("真实落盘")?;
     let asset = one(
@@ -675,7 +675,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     assert_eq!(fs::read_to_string(field(&asset, "path"))?, "核对通过");
     let trace = one(
         &db,
-        "SELECT e.flow_id,e.group_id,e.action_id,e.member_id,e.data,a.provider,a.effort FROM events e JOIN attempts a ON e.attempt_id=a.id WHERE e.task_id=? AND e.kind='receipt'",
+        "SELECT e.flow_id,e.group_id,e.action_id,e.member_id,e.data,a.provider,a.effort FROM events e JOIN attempts a ON e.attempt_id=a.id WHERE e.task_id=? AND e.kind='receipt' AND e.action_id='command' AND json_extract(e.data,'$.stage')='completed'",
         [&file],
     )?;
     assert_eq!(trace["provider"], "claude");
@@ -683,6 +683,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     assert_eq!(trace["effort"], "low");
     assert_eq!(trace["member_id"], "en-1");
     assert_eq!(trace["action_id"], "command");
+    assert_eq!(parsed(field(&trace, "data"))["host_tool"], "e0_command");
     assert_eq!(parsed(field(&trace, "data"))["item"]["exitCode"], 0);
     assert!(
         !host
@@ -1916,5 +1917,92 @@ fn egress_pauses_both_clients_without_retry_and_recovers_in_place() -> Result<()
             fs::remove_file(dir.join(f))?
         }
     }
+    host.stop()
+}
+
+#[test]
+#[cfg_attr(e0_replay_tests, ignore = "需要外层命令沙箱")]
+fn coordinator_has_no_shell_and_producer_uses_host_command() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let task = host.done("短命令验收")?;
+    host.check_dispatch(&task)?;
+    let receipt=one(&host.db()?,"SELECT member_id,json_extract(data,'$.item.aggregatedOutput') text FROM events WHERE task_id=? AND kind='receipt'
+        AND json_extract(data,'$.stage')='completed' AND json_extract(data,'$.host_tool')='e0_command'",[&task])?;
+    assert_eq!(receipt, json!({"member_id":"en-1","text":"回合继续"}));
+    host.stop()
+}
+
+#[test]
+#[ignore = "使用正式的单命令三分钟时限，单独运行"]
+fn command_timeout_returns_a_failure_and_continues_same_attempt() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let task = host.send("命令限时验收")?;
+    let db = host.db()?;
+    let start = Instant::now();
+    loop {
+        let state = one(&db, "SELECT state FROM tasks WHERE id=?", [&task])?;
+        ensure!(
+            start.elapsed() < Duration::from_secs(215),
+            "限时后没有继续回合"
+        );
+        if matches!(field(&state, "state"), "done" | "failed" | "unknown") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    host.wait(&task, "done")?;
+    host.check_dispatch(&task)?;
+    let calls=query(&db,"SELECT attempt_id,json_extract(data,'$.item.exitCode') code,json_extract(data,'$.item.durationMs') ms,
+        json_extract(data,'$.item.aggregatedOutput') output FROM events WHERE task_id=? AND kind='receipt' AND json_extract(data,'$.host_tool')='e0_command'
+        AND json_extract(data,'$.stage')='completed' ORDER BY seq",[&task])?;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["attempt_id"], calls[1]["attempt_id"]);
+    assert_eq!(calls[0]["code"], 124);
+    assert_eq!(calls[0]["output"], "命令被终止，长时间检查请用 e0_check");
+    assert!((180000..190000).contains(&calls[0]["ms"].as_i64().unwrap()));
+    assert_eq!(calls[1]["code"], 0);
+    assert_eq!(calls[1]["output"], "回合继续");
+    host.stop()
+}
+
+#[test]
+#[ignore = "使用正式的累计十五分钟时限，单独运行"]
+fn command_budget_is_shared_by_code_and_direct_calls_in_one_turn() -> Result<()> {
+    let mut host = Host::new(false)?;
+    let task = host.send("累计命令验收")?;
+    let db = host.db()?;
+    let start = Instant::now();
+    loop {
+        let state = one(&db, "SELECT state FROM tasks WHERE id=?", [&task])?;
+        ensure!(
+            start.elapsed() < Duration::from_secs(970),
+            "累计限额后没有继续回合"
+        );
+        if matches!(field(&state, "state"), "done" | "failed" | "unknown") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    host.wait(&task, "done")?;
+    host.check_dispatch(&task)?;
+    let calls=query(&db,"SELECT attempt_id,json_extract(data,'$.item.exitCode') code,json_extract(data,'$.item.durationMs') ms,
+        json_extract(data,'$.item.error') error FROM events WHERE task_id=? AND kind='receipt' AND json_extract(data,'$.host_tool')='e0_command'
+        AND json_extract(data,'$.stage')='completed' ORDER BY seq",[&task])?;
+    assert_eq!(calls.len(), 6);
+    let nested=query(&db,"SELECT json_extract(data,'$.item.tool') op,json_extract(data,'$.item.success') ok
+        FROM events WHERE task_id=? AND kind='receipt' AND json_extract(data,'$.item.parent_tool_use_id') IS NOT NULL",[&task])?;
+    assert_eq!(json!(nested), json!([{"op":"e0_command","ok":0}]));
+    assert!(
+        calls
+            .iter()
+            .all(|row| row["attempt_id"] == calls[0]["attempt_id"])
+    );
+    assert!(calls[..5].iter().all(|row| row["code"] == 124));
+    let total = calls[..5]
+        .iter()
+        .map(|row| row["ms"].as_u64().unwrap())
+        .sum::<u64>();
+    assert!((899995..910000).contains(&total));
+    assert!(calls[5]["code"].is_null() && field(&calls[5], "error").contains("15 分钟"));
     host.stop()
 }

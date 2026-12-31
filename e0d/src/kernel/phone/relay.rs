@@ -52,7 +52,7 @@ impl Relay {
         let socket_dir = tempfile::Builder::new()
             .prefix("e0-phone-")
             .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/private/tmp")?;
+            .tempdir_in(crate::kernel::sandbox::temporary_root())?;
         let path = socket_dir.path().join("http");
         let listener = UnixListener::bind(&path)?;
         let mut command = Command::new(helper);
