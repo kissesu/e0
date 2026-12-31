@@ -163,10 +163,7 @@ fn authorize(
 ) -> Result<(Actor, &'static catalog::Operation)> {
     ensure!(!call_id.trim().is_empty(), "工具调用缺少请求号");
     let actor = Actor::resolve(db, job_id)?;
-    ensure!(
-        actor.kind != "health",
-        "本回合不接受额外的协作操作"
-    );
+    ensure!(actor.kind != "health", "本回合不接受额外的协作操作");
     ensure!(
         actor.kind != "work_fix" || name == "e0_check",
         "修复回合只能申请宿主检查，交回后由宿主安排验证"

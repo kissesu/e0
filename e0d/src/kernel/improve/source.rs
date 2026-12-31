@@ -52,15 +52,11 @@ pub(crate) fn digest(work: &Path) -> Result<String> {
     Ok(sha(serde_json::to_vec(&files)?))
 }
 
-fn hash_ref(key: &str) -> Result<&str> {
+pub(super) fn archive(repo: &Path, commit: &str, work: &Path) -> Result<()> {
     ensure!(
-        matches!(key.len(), 40 | 64) && key.bytes().all(|b| b.is_ascii_hexdigit()),
+        matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()),
         "提交号无效"
     );
-    Ok(key)
-}
-pub(super) fn archive(repo: &Path, commit: &str, work: &Path) -> Result<()> {
-    hash_ref(commit)?;
     let files = git_bytes(
         repo,
         &[

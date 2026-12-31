@@ -862,10 +862,7 @@ impl Runtime {
             );
         }
         if j["discussion"] != true
-            && !matches!(
-                kind,
-                "watch" | "health" | "work_fix" | "goal_understanding"
-            )
+            && !matches!(kind, "watch" | "health" | "work_fix" | "goal_understanding")
         {
             readable.extend(
                 self.store

@@ -1,12 +1,12 @@
 //! 试运行只在在线备份产生的独立数据库上启动握手，永不构造 Runtime。
 use super::{bundle, channel::*};
 use crate::{
-    db::Store,
+    db::{self, Store},
     environment::{self, git},
     ipc::{Owner, Server},
 };
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OpenFlags, backup::Backup};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, backup::Backup};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -109,6 +109,20 @@ fn check_worktree(root: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
+fn rehearse(root: &Path) -> Result<Value> {
+    // 预演早于排空。迁移会停止旧任务并追加回执，只有正式接手才能提交这些变化。
+    let mut db = db::open(root)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    db::migrate(&tx)?;
+    ensure!(
+        tx.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok"
+            && !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "试运行副本一致性检查失败"
+    );
+    tx.rollback()?;
+    position(&db)
+}
+
 pub(super) fn serve(root: &Path, token: &str) -> Result<()> {
     let marker = read(&root.join("probe.json"))?;
     ensure!(
@@ -133,16 +147,9 @@ pub(super) fn serve(root: &Path, token: &str) -> Result<()> {
         check_worktree(root, version).context("候选程序无法使用同包 Git")?;
         private(root, inode)?;
     }
-    let store = Store::create(root)?;
-    let point = store.read(|db| {
-        ensure!(
-            db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok"
-                && !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
-            "试运行副本一致性检查失败"
-        );
-        position(db)
-    })?;
+    let point = rehearse(root)?;
     ensure!(point == original, "试运行更改了交接位置");
+    let store = Store::attach(owner.root.clone(), db::required(&point, "dataset")?.into())?;
     let server = Server::bind(owner, &store)?;
     let stop = Arc::new(AtomicBool::new(false));
     let parent = stop.clone();
@@ -264,6 +271,79 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn old_store(root: &Path) -> Result<Store> {
+        let store = Store::create(root)?;
+        store.write(|db| {
+            crate::ensemble::init(db, &store.root)?;
+            crate::problems::ensure_self_goal(db)?;
+            db.execute_batch(include_str!("../../../tests/fixtures/repairs-schema.sql"))?;
+            db.execute_batch(include_str!("../../../tests/fixtures/repairs-v8.sql"))?;
+            let job = crate::queue::claim(db, "old-job", false)?;
+            crate::queue::begin(db, "old-job", db::required(&job, "attempt_id")?)
+        })?;
+        Ok(store)
+    }
+
+    #[test]
+    fn migration_preserves_pending_proposal_and_running_job_position() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = old_store(&dir.path().join("source"))?;
+        let before = source.read(position)?;
+        assert_eq!(before["running"], 1);
+        assert_eq!(before["attempts"], 1);
+        assert_eq!(db::field(&before, "hash").len(), 64);
+        let copy = dir.path().join("copy");
+        fs::create_dir(&copy)?;
+        readonly(&source.root)?.backup("main", copy.join("e0.sqlite"), None)?;
+        assert_eq!(frontier(&copy)?, before);
+        let state = |db: &Connection| {
+            db::one(
+                db,
+                "SELECT user_version,p.state proposal,j.state job
+                 FROM pragma_user_version,proposals p,jobs j WHERE p.id='pending' AND j.id='old-job'",
+                [],
+            )
+        };
+        assert_eq!(rehearse(&copy)?, before);
+        assert_eq!(frontier(&copy)?, before);
+        assert_eq!(
+            state(&readonly(&copy)?)?,
+            json!({"user_version":8,"proposal":"pending","job":"running"})
+        );
+
+        let migrated = Store::create(&copy)?;
+        assert_eq!(
+            migrated.read(state)?,
+            json!({"user_version":9,"proposal":"invalidated","job":"stopped"})
+        );
+        let after = migrated.read(position)?;
+        assert_eq!(after["running"], 0);
+        assert_ne!(after["hash"], before["hash"]);
+        assert_eq!(source.read(position)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_checks_foreign_keys_before_rollback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let copy = old_store(dir.path())?;
+        // 仅在预演撤回旧提议时制造延迟外键错误，回滚后再查就看不到了。
+        copy.write(|db| {
+            db.execute_batch("CREATE TABLE broken(id TEXT REFERENCES proposals(id) DEFERRABLE INITIALLY DEFERRED);
+                CREATE TRIGGER break_retirement AFTER UPDATE ON proposals
+                WHEN NEW.id='pending' AND NEW.state='invalidated'
+                BEGIN INSERT INTO broken VALUES('missing'); END;")?;
+            Ok(())
+        })?;
+        let before = copy.read(position)?;
+        assert_eq!(
+            rehearse(&copy.root).unwrap_err().to_string(),
+            "试运行副本一致性检查失败"
+        );
+        assert_eq!(frontier(&copy.root)?, before);
+        Ok(())
+    }
 
     #[test]
     fn git_probe_uses_an_isolated_worktree_and_removes_it_even_on_error() -> Result<()> {
