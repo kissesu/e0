@@ -226,3 +226,9 @@ CREATE TABLE IF NOT EXISTS work_releases(
  commit_id TEXT PRIMARY KEY,source_rev INTEGER NOT NULL,stage TEXT NOT NULL,manifest TEXT NOT NULL,
  proposal TEXT NOT NULL,updated_at INTEGER NOT NULL
 );
+-- 观察从实际加载开始。问题重开后保留原清单，直到宿主登记回退清单。
+CREATE TABLE IF NOT EXISTS work_observations(
+ issue TEXT PRIMARY KEY REFERENCES problems(id),list_id TEXT NOT NULL REFERENCES work_lists(task_id),
+ signal TEXT NOT NULL REFERENCES problem_signals(id),adopted INTEGER NOT NULL,since INTEGER NOT NULL,
+ baseline TEXT NOT NULL,comparison TEXT NOT NULL DEFAULT '{}'
+);

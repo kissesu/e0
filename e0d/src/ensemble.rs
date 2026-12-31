@@ -31,7 +31,7 @@ pub(crate) use config::release_revisions;
 pub use config::{capture, read_config, save_config, save_config_with_draft};
 pub use delivery::{context, finish};
 pub(crate) use delivery::{finish_reply, turn_context};
-pub(crate) use organization::improvement_group;
+pub(crate) use organization::{Improvement, improvement_group};
 pub use organization::{effective_grant, prepared, scope};
 pub use repair::human_input;
 pub use roster::init;

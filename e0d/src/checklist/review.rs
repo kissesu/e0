@@ -202,7 +202,9 @@ pub(crate) fn settle(db: &Connection, job: &str) -> Result<()> {
 pub(super) fn supplement(db: &Connection, list: &str, goal: &str) -> Result<String> {
     let recipient: String = db
         .query_row(
-            "SELECT i.owner FROM work_items i JOIN tasks t ON t.id=i.list_id
+            "SELECT CASE WHEN i.owner='host' THEN (SELECT id FROM members
+                WHERE group_id=t.group_id AND role='en' AND status='active' ORDER BY rowid LIMIT 1)
+                ELSE i.owner END FROM work_items i JOIN tasks t ON t.id=i.list_id
         WHERE t.id=? AND t.origin='improvement' AND i.section='do'",
             [list],
             |r| r.get(0),
@@ -228,6 +230,17 @@ pub(crate) fn reject(db: &Connection, list: &str, proof: &str, feedback: &str) -
         FROM work_items i WHERE i.list_id=? AND i.id=?",
         params![list, item],
     )?;
+    if owner["owner"] == "host" {
+        // 退回的撤销提交不能交给成员改写。原问题已经重开。
+        return queue::finish_task(
+            db,
+            list,
+            queue::TaskState::Failed,
+            &format!("回退未通过，已停止合并。{feedback}"),
+            "host",
+            json!({"receipt":proof}),
+        );
+    }
     db.execute("DELETE FROM work_turns WHERE item_id=?", [item])?;
     db.execute("UPDATE work_items SET completed_at=NULL,proof='',owner='',reserved_group=?,job_id='',target_task=''
         WHERE list_id=? AND id=? AND section='do'",params![field(&owner,"responsible"),list,item])?;

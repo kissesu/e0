@@ -362,7 +362,8 @@ pub(crate) fn loaded(db: &Connection, manifest: &Value, phase: &str, receipt: &s
         )?;
         for item in query(
             db,
-            "SELECT m.list_id,t.origin,t.source FROM work_merges m JOIN tasks t ON t.id=m.list_id AND t.rev=m.rev
+            "SELECT m.list_id,t.origin,t.source,l.mode FROM work_merges m JOIN tasks t ON t.id=m.list_id AND t.rev=m.rev
+            JOIN work_lists l ON l.task_id=m.list_id
             WHERE m.stage='merged' AND m.merged=? AND t.state='waiting'",
             [commit],
         )? {
@@ -373,7 +374,7 @@ pub(crate) fn loaded(db: &Connection, manifest: &Value, phase: &str, receipt: &s
                 [list],
             )?;
             if item["origin"] == "improvement" {
-                db.execute("UPDATE problems SET state='observing',updated_at=? WHERE id=?",params![now(),field(&item,"source")])?;
+                crate::improve::adopted(db, &item, manifest, receipt)?;
             } else {
                 message(
                     db,

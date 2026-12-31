@@ -27,7 +27,7 @@ pub(crate) fn add(
     Ok(key)
 }
 
-fn create(db: &Connection, task: &str) -> Result<bool> {
+pub(crate) fn create(db: &Connection, task: &str) -> Result<bool> {
     Ok(db.execute(
         "INSERT OR IGNORE INTO work_lists(task_id,flow_id,source,created_at)
         SELECT id,flow_id,source,created_at FROM tasks WHERE id=?",
@@ -256,6 +256,38 @@ pub(crate) struct Start {
 
 impl Start {
     pub(crate) fn prepare(store: &Store, project: String, source_rev: i64) -> Result<Self> {
+        Self::from_main(store, project, source_rev, |project, dir| {
+            // 只读取获准项目的 main，不改原仓库的分支、索引、工作树或未提交文件。
+            environment::git(
+                dir,
+                &[
+                    "clone",
+                    "--quiet",
+                    "--local",
+                    "--no-hardlinks",
+                    "--no-checkout",
+                    "--single-branch",
+                    "--no-tags",
+                    "--branch",
+                    "main",
+                    "--",
+                    project,
+                    "repo",
+                ],
+            )?;
+            environment::git(
+                &dir.join("repo"),
+                &["rev-parse", "--verify", "refs/heads/main^{commit}"],
+            )
+        })
+    }
+
+    pub(crate) fn from_main(
+        store: &Store,
+        project: String,
+        source_rev: i64,
+        main: impl FnOnce(&str, &Path) -> Result<String>,
+    ) -> Result<Self> {
         let root = &store.root;
         let trees = root.join("trees");
         environment::managed(root, &trees)?;
@@ -269,8 +301,9 @@ impl Start {
         lease.try_lock()?;
         fs::write(dir.path().join(".owner"), &store.dataset)?;
         let repo = dir.path().join("repo");
-        if project.is_empty() {
+        let base = if project.is_empty() {
             environment::init(&repo)?;
+            environment::git(&repo, &["rev-parse", "HEAD"])?
         } else {
             let checked = control::check_scope(root, &json!({"roots":[project]}))?;
             ensure!(checked["roots"][0] == project, "项目目录已改变位置");
@@ -279,29 +312,8 @@ impl Start {
                 environment::git(original, &["rev-parse", "--show-toplevel"])? == project,
                 "请指定项目仓库根目录"
             );
-            // 只读取获准项目的 main，不改原仓库的分支、索引、工作树或未提交文件。
-            environment::git(
-                dir.path(),
-                &[
-                    "clone",
-                    "--quiet",
-                    "--local",
-                    "--no-hardlinks",
-                    "--no-checkout",
-                    "--single-branch",
-                    "--no-tags",
-                    "--branch",
-                    "main",
-                    "--",
-                    &project,
-                    "repo",
-                ],
-            )?;
-        }
-        let base = environment::git(
-            &repo,
-            &["rev-parse", "--verify", "refs/heads/main^{commit}"],
-        )?;
+            main(&project, dir.path())?
+        };
         environment::git(
             &repo,
             &[
@@ -327,6 +339,30 @@ impl Start {
             base,
             space,
         })
+    }
+
+    pub(crate) fn revert(&self, merge: &str, title: &str) -> Result<Candidate> {
+        let dir = self.dir.path();
+        let work = dir.join("work");
+        environment::git(&work, &["revert", "--no-commit", "-m", "1", merge])?;
+        environment::git(
+            &work,
+            &[
+                "commit",
+                "-q",
+                "-m",
+                &format!("{title}\n\n撤销合并 {merge}"),
+            ],
+        )?;
+        let commit = environment::git(&work, &["rev-parse", "HEAD"])?;
+        Candidate::inspect(
+            dir,
+            &self.space,
+            &self.base,
+            commit,
+            self.blocked,
+            |_, _| Ok(None),
+        )
     }
 
     pub(crate) fn register(
@@ -753,6 +789,13 @@ pub(crate) fn context(db: &Connection, task: &str, job: &str) -> Result<String> 
     } else {
         ""
     };
+    if row["origin"] == "improvement" && row["mode"] == "code" {
+        return Ok(format!(
+            "\n宿主已生成撤销提交。只读核对本版候选，无需正式回复。全量只在合并队列运行。{extra}\n{row}\n{}\n待验项和宿主凭证\n{}",
+            json!(items),
+            json!(checks)
+        ));
+    }
     if row["origin"] == "improvement" {
         return Ok(format!(
             "\n宿主已立项。工程师只在分配的工作树修复，交回后由宿主安排独立验证，无需正式回复。{fix}全量只在合并队列运行。{extra}\n{row}\n{}\n待验项和宿主凭证\n{}",
@@ -925,76 +968,184 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
     lock.lock()?;
     environment::check_tree(&repo, &work, &format!("e0/{space}"))?;
     let commit = environment::commit(&work, &format!("交回清单项 {}", field(claim, "work_item")))?;
-    let base = field(&row, "base");
-    let files = environment::git_bytes(
-        &work,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            base,
-            &commit,
-            "--",
-        ],
-    )?;
-    let changed: Vec<_> = std::str::from_utf8(&files)?
-        .split_terminator('\0')
-        .collect();
-    let tree = environment::git(&work, &["rev-parse", "HEAD^{tree}"])?;
-    let hash = environment::tree_hash(&work)?;
     let blocked = preflight::probe(store, work.join("desktop/package.json").is_file());
-    let cached = store.read(|db| check::diff(db, list, &hash, &tree))?;
-    let inspection = match cached {
-        Some(passed) => passed,
-        None => environment::diff_check(&work, base, &commit)?,
-    };
-    let pack = if commit != base {
-        package(&dir, space, &commit)?
-    } else {
-        Value::Null
-    };
+    let candidate = Candidate::inspect(
+        &dir,
+        space,
+        field(&row, "base"),
+        commit,
+        blocked,
+        |hash, tree| store.read(|db| check::diff(db, list, hash, tree)),
+    )?;
     store.receipt(|db| {
-        if !queue::current(db,job,attempt)? {return Ok(())}
-        let previous=one(db,"SELECT l.candidate,t.rev,(SELECT data FROM events e
+        if queue::current(db, job, attempt)? {
+            candidate.record(db, list, field(claim, "work_item"), attempt)?;
+        }
+        Ok(())
+    })
+}
+
+// 宿主生成的撤销提交和成员交回走相同的差异检查、打包和清单登记。
+pub(crate) struct Candidate {
+    space: String,
+    base: String,
+    commit: String,
+    changed: Vec<String>,
+    tree: String,
+    hash: String,
+    blocked: Option<&'static str>,
+    reused: bool,
+    inspection: bool,
+    pack: Value,
+}
+
+impl Candidate {
+    fn inspect(
+        dir: &Path,
+        space: &str,
+        base: &str,
+        commit: String,
+        blocked: Option<&'static str>,
+        cached: impl FnOnce(&str, &str) -> Result<Option<bool>>,
+    ) -> Result<Self> {
+        let work = dir.join("work");
+        let files = environment::git_bytes(
+            &work,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                base,
+                &commit,
+                "--",
+            ],
+        )?;
+        let changed: Vec<_> = std::str::from_utf8(&files)?
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect();
+        let tree = environment::git(&work, &["rev-parse", "HEAD^{tree}"])?;
+        let hash = environment::tree_hash(&work)?;
+        let cached = cached(&hash, &tree)?;
+        let inspection = match cached {
+            Some(passed) => passed,
+            None => environment::diff_check(&work, base, &commit)?,
+        };
+        let pack = if commit != base {
+            package(dir, space, &commit)?
+        } else {
+            Value::Null
+        };
+        Ok(Self {
+            space: space.into(),
+            base: base.into(),
+            commit,
+            changed,
+            tree,
+            hash,
+            blocked,
+            reused: cached.is_some(),
+            inspection,
+            pack,
+        })
+    }
+
+    fn record(&self, db: &Connection, list: &str, item: &str, attempt: &str) -> Result<String> {
+        let Self {
+            space,
+            base,
+            commit,
+            changed,
+            tree,
+            hash,
+            blocked,
+            reused,
+            inspection,
+            pack,
+        } = self;
+        let inspection = *inspection;
+        let previous=one(db,"SELECT l.candidate,l.mode,t.rev,(SELECT data FROM events e
             WHERE e.kind='work.candidate' AND e.task_id=l.task_id AND json_extract(e.data,'$.space')=l.space ORDER BY seq DESC LIMIT 1) proof
             FROM work_lists l JOIN tasks t ON t.id=l.task_id
             WHERE l.task_id=? AND l.space=?",params![list,space])?;
-        let receipt=event(db,"work.candidate",list,"host",json!({"space":space,"item_id":claim["work_item"],"attempt_id":attempt,
-            "environment":blocked.is_none(),"diff_reused":cached.is_some(),
-            "rev":previous["rev"],"commit":commit,"base":base,"tree":tree,"tree_hash":hash,"files":changed,"diff_check":inspection,"package":pack}))?;
-        db.execute("UPDATE work_lists SET candidate=?,files=? WHERE task_id=?",
-            params![commit,json!(changed).to_string(),list])?;
-        check::save_diff(db,list,&hash,&tree,&receipt,inspection)?;
-        if !pack.is_null(){register_package(db,list,&pack)?;}
-        let prior=parsed(field(&previous,"proof"));
-        if previous["candidate"]!=commit || prior["tree_hash"]!=hash || prior["rev"]!=previous["rev"] {
-            invalidate_candidate(db,list)?;
-            if row["mode"]!="material" {
-                rules::generate(db,list,&changed)?;
+        let receipt = event(
+            db,
+            "work.candidate",
+            list,
+            "host",
+            json!({"space":space,"item_id":item,"attempt_id":attempt,
+            "environment":blocked.is_none(),"diff_reused":reused,
+            "rev":previous["rev"],"commit":commit,"base":base,"tree":tree,"tree_hash":hash,"files":changed,"diff_check":inspection,"package":pack}),
+        )?;
+        db.execute(
+            "UPDATE work_lists SET candidate=?,files=? WHERE task_id=?",
+            params![commit, json!(changed).to_string(), list],
+        )?;
+        check::save_diff(db, list, hash, tree, &receipt, inspection)?;
+        if !pack.is_null() {
+            register_package(db, list, pack)?;
+        }
+        let prior = parsed(field(&previous, "proof"));
+        if previous["candidate"] != *commit
+            || prior["tree_hash"] != *hash
+            || prior["rev"] != previous["rev"]
+        {
+            invalidate_candidate(db, list)?;
+            if previous["mode"] != "material" {
+                rules::generate(
+                    db,
+                    list,
+                    &changed.iter().map(String::as_str).collect::<Vec<_>>(),
+                )?;
             }
-            check::restore(db,list,&hash)?;
+            check::restore(db, list, hash)?;
         }
-        if let Some(code)=blocked {
-            preflight::block(db,list,code)?;
-        }else if !db.query_row("SELECT EXISTS(SELECT 1 FROM work_blocks WHERE list_id=?)",[list],|r|r.get::<_,bool>(0))? {
-            complete(db,list,"environment",&receipt)?;
+        if let Some(code) = blocked {
+            preflight::block(db, list, code)?;
+        } else if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_blocks WHERE list_id=?)",
+            [list],
+            |r| r.get::<_, bool>(0),
+        )? {
+            complete(db, list, "environment", &receipt)?;
         }
-        if !changed.is_empty() || row["mode"]=="material" {
-            complete(db,list,"commit",&commit)?;
+        if !changed.is_empty() || previous["mode"] == "material" {
+            complete(db, list, "commit", commit)?;
         }
         if !changed.is_empty() {
-            if !db.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND kind='diff')",[list],|r|r.get::<_,bool>(0))? {
-                add(db,list,"check","diff","检查提交差异","候选实际改动了文件")?;
+            if !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND kind='diff')",
+                [list],
+                |r| r.get::<_, bool>(0),
+            )? {
+                add(
+                    db,
+                    list,
+                    "check",
+                    "diff",
+                    "检查提交差异",
+                    "候选实际改动了文件",
+                )?;
             }
             if inspection {
-                complete(db,list,"diff",&receipt)?;
+                complete(db, list, "diff", &receipt)?;
             }
         }
-        checks(db,list)
-    })
+        checks(db, list)?;
+        Ok(receipt)
+    }
+
+    pub(crate) fn hand_back(&self, db: &Connection, list: &str, item: &str) -> Result<&str> {
+        let receipt = self.record(db, list, item, "")?;
+        db.execute(
+            "UPDATE work_items SET owner='host',proof=?,completed_at=? WHERE id=?",
+            params![receipt, now(), item],
+        )?;
+        Ok(&self.hash)
+    }
 }
 
 pub(crate) fn opened(

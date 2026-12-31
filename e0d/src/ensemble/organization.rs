@@ -341,13 +341,19 @@ pub(super) fn settle(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(crate) enum Improvement<'a> {
+    Fix,
+    Replay,
+    Rollback { hash: &'a str, merge: &'a str },
+}
+
 /// 预设目标的固定委派复用核心群已有的建群、署名和资源交接。信号不能指定成员、授权或命令。
 pub(crate) fn improvement_group(
     db: &Connection,
     root: &Path,
     task: &str,
     issue: &str,
-    check: bool,
+    kind: Improvement<'_>,
 ) -> Result<(String, String)> {
     let goal = "e0-self";
     let owner = recipient(db, goal, CORE)?;
@@ -369,22 +375,28 @@ pub(crate) fn improvement_group(
         snapshot: field(&row, "snapshot").into(),
         tree: None,
     };
-    let (title, mission, work, exit, worker) = if check {
-        (
+    let (title, mission, work, exit, worker) = match kind {
+        Improvement::Replay => (
             "复跑",
             "核对冻结的候选是否解决原问题并保持已有行为",
             "独立副本及无业务数据的临时环境",
             "交回原例、正常样本、历史回放的真实命令回执",
             "ve-1",
-        )
-    } else {
-        (
+        ),
+        Improvement::Rollback { .. } => (
+            "回退",
+            "独立核对宿主生成的撤销提交",
+            "只读候选，在草稿区复测",
+            "确认只撤销指定修复并保留其余主线改动",
+            "ve-1",
+        ),
+        Improvement::Fix => (
             "修复",
             "用最小改动修复已登记问题",
             "只写已授权源码的独立工作副本",
             "交回可重建的改动并移交独立验证",
             "en-1",
-        )
+        ),
     };
     let problem = one(
         db,
@@ -402,5 +414,15 @@ pub(crate) fn improvement_group(
         params![group, member, mission, task],
     )?;
     config::capture(db, root, task)?;
+    if let Improvement::Rollback { hash, merge } = kind {
+        let host = Actor {
+            group: group.into(),
+            member: "host".into(),
+            tree: Some((task.into(), Ok(hash.into()))),
+            ..actor
+        };
+        let prompt = format!("回退：{summary}。{exit}。原合并提交 {merge}，以第一父提交为主线。");
+        delivery::verify(db, root, &host, &member, &prompt, "")?;
+    }
     Ok((group.into(), member))
 }

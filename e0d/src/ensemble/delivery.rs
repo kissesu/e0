@@ -15,10 +15,16 @@ impl Note<'_> {
     fn send(&self, db: &Connection, a: &Actor) -> Result<String> {
         let key = id("HO");
         let text = redact(self.text);
+        // 宿主直接交给验证者时没有上游成员回合，只等待本次复核交回。
+        let source = if a.member == "host" {
+            self.target
+        } else {
+            &a.job
+        };
         db.execute(
             "INSERT INTO handoffs(id,task_id,goal_id,sender,recipient,text,created_at,kind,source_job,target_job,artifact,materials)
              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![key,a.task,a.goal,a.member,self.recipient,text,now(),self.kind,a.job,self.target,self.artifact,json!(self.materials).to_string()])?;
+            params![key,a.task,a.goal,a.member,self.recipient,text,now(),self.kind,source,self.target,self.artifact,json!(self.materials).to_string()])?;
         a.record(db,"member.handoff",json!({"id":key,"kind":self.kind,"sender":a.member,"recipient":self.recipient,
             "target_job":self.target,"text":text,"artifact":self.artifact,"materials":self.materials}))?;
         Ok(key)
@@ -190,7 +196,7 @@ fn requested_by(db: &Connection, a: &Actor) -> Result<(String, String, String)> 
     .context("未找到原始交接请求")
 }
 
-fn verify(
+pub(super) fn verify(
     db: &Connection,
     root: &Path,
     a: &Actor,

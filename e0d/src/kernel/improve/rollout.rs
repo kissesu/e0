@@ -1,22 +1,10 @@
 //! 只有新进程写入确认回执才算换版。旧包随交接清理，退步时按原提交重新构建。
+use super::observe::{affected, measure, regressed};
 use super::*;
 use std::{
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
 };
-
-fn measure(db: &Connection, row: &Value, after: i64) -> Result<Value> {
-    // 按原失败任务类别和实际完成状态计数，不读任务原文。
-    let result = one(db,"SELECT count(*) total,coalesce(sum(t.state='done'),0) succeeded FROM tasks t
-      WHERE t.state IN('done','failed','unknown') AND t.origin=(SELECT src.origin FROM events e JOIN tasks src ON src.id=e.task_id
-       JOIN problem_signals s ON s.receipt=e.id WHERE s.id=?) AND t.origin<>'improvement'
-       AND EXISTS(SELECT 1 FROM events a WHERE a.task_id=t.id AND a.kind='task.claimed' AND a.seq>?)",params![field(row,"first_signal"),after])?;
-    let signals=one(db,"SELECT count(*) n,min(e.seq) first_seq FROM problem_signals s JOIN events e ON e.kind='problem.report'
-        AND json_extract(e.data,'$.id')=s.id WHERE s.cluster=? AND e.seq>?",params![field(row,"cluster"),after])?;
-    Ok(
-        json!({"total":result["total"],"succeeded":result["succeeded"],"recurrences":signals["n"],"first_seq":signals["first_seq"]}),
-    )
-}
 
 pub(crate) fn loaded(db: &Connection, manifest: &Value, phase: &str, receipt: &str) -> Result<()> {
     let cursor: i64 = db.query_row("SELECT seq FROM events WHERE id=?", [receipt], |r| r.get(0))?;
@@ -97,19 +85,11 @@ pub(super) fn observe(db: &Connection) -> Result<()> {
         let row = load(db, field(&item, "id"))?;
         let id = field(&row, "id");
         let before = parsed(field(&row, "baseline"));
-        let after = measure(
-            db,
-            &row,
-            row["adopted_cursor"].as_i64().context("缺少换版位置")?,
-        )?;
+        let cursor_at_load = row["adopted_cursor"].as_i64().context("缺少换版位置")?;
+        let after = measure(db, &row, cursor_at_load)?;
         let adopted = parsed(field(&row, "candidate"));
         let active = adopted == supervise::manifest()?;
-        let count = |v: &Value, col: &str| v[col].as_u64().unwrap_or_default();
-        let worse = count(&after, "recurrences") > 0
-            || (count(&after, "total") >= 3
-                && count(&before, "total") > 0
-                && count(&after, "succeeded") * count(&before, "total")
-                    < count(&before, "succeeded") * count(&after, "total"));
+        let worse = regressed(&before, &after);
         let stage = if !active {
             "superseded"
         } else if worse {
@@ -124,7 +104,7 @@ pub(super) fn observe(db: &Connection) -> Result<()> {
                 field(&row, "check_task"),
                 "host",
                 json!({"run":id,"before":before,"after":after,
-                "build":adopted["build"],"stage":stage,"regressed":worse,"sufficient":count(&after,"total")>0}),
+                "build":adopted["build"],"stage":stage,"regressed":worse,"sufficient":after["total"]!=0}),
             )?;
         }
         db.execute(
@@ -138,9 +118,7 @@ pub(super) fn observe(db: &Connection) -> Result<()> {
             )?;
         }
         if stage == "rebuilding" {
-            let impact=query(db,"SELECT t.id,t.state FROM tasks t JOIN task_releases b ON t.id=b.task_id JOIN releases r ON b.release_id=r.id
-                WHERE json_extract(r.manifest,'$.build')=? AND EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.seq>?)",
-                params![adopted["build"].as_str(),row["adopted_cursor"].as_i64()])?;
+            let impact = affected(db, field(&adopted, "build"), cursor_at_load)?;
             event(
                 db,
                 "improvement.regressed",

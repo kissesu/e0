@@ -67,7 +67,9 @@ pub(crate) fn summary(db: &Connection) -> Result<Value> {
 }
 
 pub(crate) mod check;
+mod observe;
 mod rollout;
+pub(crate) use observe::{adopted, end_observation};
 pub(crate) use rollout::loaded;
 
 fn load(db: &Connection, key: &str) -> Result<Value> {
@@ -83,9 +85,12 @@ fn load(db: &Connection, key: &str) -> Result<Value> {
 
 // 在准备工作树前和登记事务里用同一条件选题。旧版在途的修复仍由原调度器收尾。
 fn issue(db: &Connection) -> Result<Option<Value>> {
-    Ok(query(db, "SELECT p.*,s.rev source_rev,json_extract(s.body,'$.directory') directory,g.goal_rev
+    Ok(query(db, "SELECT p.*,s.rev source_rev,json_extract(s.body,'$.directory') directory,g.goal_rev,
+        o.list_id repair,m.base batch_base,m.candidate,m.merged,m.remote
         FROM problems p JOIN goals g ON g.id=p.goal_id AND g.state='active'
         JOIN approval_policy s ON s.kind='source' AND json_extract(s.body,'$.directory')<>''
+        LEFT JOIN work_observations o ON o.issue=p.id
+        LEFT JOIN work_merges m ON m.list_id=o.list_id
         WHERE p.state='open' AND p.goal_id='e0-self'
         AND NOT EXISTS(SELECT 1 FROM foreground_waiting)
         AND NOT EXISTS(SELECT 1 FROM tasks t JOIN work_lists l ON l.task_id=t.id
@@ -93,13 +98,20 @@ fn issue(db: &Connection) -> Result<Option<Value>> {
         AND NOT EXISTS(SELECT 1 FROM improvement_runs WHERE stage NOT IN ('failed','cancelled','reverted','observing','superseded'))
         AND NOT EXISTS (SELECT 1 FROM problem_signals ps JOIN events ev ON ps.receipt=ev.id JOIN tasks src ON src.id=ev.task_id
           WHERE ps.id=p.last_signal AND src.origin='improvement')
-        ORDER BY p.priority DESC,p.created_at,p.rowid LIMIT 1", [])?.pop())
+        ORDER BY o.list_id IS NULL,p.priority DESC,p.created_at,p.rowid LIMIT 1", [])?.pop())
 }
 
-fn start(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Result<bool> {
+fn start(
+    store: &Store,
+    stop: &std::sync::atomic::AtomicBool,
+    backend: &mut dyn crate::kernel::merge::Backend,
+) -> Result<bool> {
     let Some(problem) = store.read(issue)? else {
         return Ok(false);
     };
+    if problem["repair"].is_string() {
+        return observe::rollback(store, stop, backend, &problem);
+    }
     let work = checklist::Start::prepare(
         store,
         required(&problem, "directory")?.to_owned(),
@@ -113,7 +125,7 @@ fn start(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Result<bool> {
         let title = format!("修复：{}", crate::problems::issue_title(&problem));
         let task = ingress::new_task(db, GOAL, "improvement", key, &title)?;
         let list = work.register(db, &task, "host", &json!({"project":GOAL,"fix":true,"items":[title]}))?;
-        let (group, member) = ensemble::improvement_group(db, &store.root, &task, key, false)?;
+        let (group, member) = ensemble::improvement_group(db, &store.root, &task, key, ensemble::Improvement::Fix)?;
         if list["blocked"].is_string() {
             checklist::preflight::waiting(db, &task)?;
         }
@@ -273,6 +285,7 @@ pub(super) fn revoke_task(db: &Connection, task: &str, reason: &str) -> Result<(
 
 /// 目录撤销与阻止后续领取同一事务。正在运行的构建在轮询中取消，不依赖模型自行停下。
 pub(crate) fn revoke(db: &Connection) -> Result<()> {
+    end_observation(db, None)?;
     for row in query(
         db,
         "SELECT t.id FROM tasks t JOIN work_lists l ON l.task_id=t.id
@@ -349,7 +362,7 @@ fn freeze(store: &Store, row: &Value) -> Result<bool> {
     store.write(|db|{
         current(db,row)?;
         let task=ingress::new_task(db,GOAL,"improvement","",&format!("独立复跑：{}",crate::problems::issue_title(row)))?;
-        let (group,member)=ensemble::improvement_group(db,&store.root,&task,field(row,"issue"),true)?;
+        let (group,member)=ensemble::improvement_group(db,&store.root,&task,field(row,"issue"),ensemble::Improvement::Replay)?;
         ensure!(row["fix_group"]!=group,"不能由修复群自行验证");
         db.execute("UPDATE improvement_runs SET stage='checking',commit_id=?,check_group=?,check_task=?,updated_at=? WHERE id=?",
             params![revision.commit,group,task,now(),field(row,"id")])?;
@@ -399,12 +412,23 @@ pub(crate) fn needed(store: &Store) -> Result<bool> {
       OR NOT EXISTS(SELECT 1 FROM foreground_waiting) AND EXISTS(SELECT 1 FROM improvement_runs i
           WHERE i.stage NOT IN ('failed','cancelled','reverted','superseded','observing')
           AND (i.stage<>'fixing' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=i.fix_task AND t.state IN ('done','failed','stopped','unknown'))))",
-          [],|r|r.get::<_,bool>(0))? || replay(db)?.is_some() || issue(db)?.is_some()))
+          [],|r|r.get::<_,bool>(0))? || observe::needed(db)? || replay(db)?.is_some() || issue(db)?.is_some()))
 }
 
 pub(crate) fn advance(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Result<bool> {
+    advance_with(store, stop, &mut crate::kernel::merge::Host)
+}
+
+pub(crate) fn advance_with(
+    store: &Store,
+    stop: &std::sync::atomic::AtomicBool,
+    backend: &mut dyn crate::kernel::merge::Backend,
+) -> Result<bool> {
     rollout::clean(store)?;
-    store.write(rollout::observe)?;
+    store.write(|db| {
+        rollout::observe(db)?;
+        observe::advance(db)
+    })?;
     let Some(_slot) = crate::kernel::merge::locked(store)? else {
         return Ok(false);
     };
@@ -445,7 +469,7 @@ pub(crate) fn advance(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Re
     }
     drop(_slot);
     let Some(row) = store.read(legacy)? else {
-        return start(store, stop);
+        return start(store, stop, backend);
     };
     let step = || -> Result<bool> {
         if row["goal_state"] == "paused" {

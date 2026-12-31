@@ -22,7 +22,8 @@ fn legacy_start(db: &Connection, root: &Path) -> Result<Option<Value>> {
         "",
         &format!("修复：{}", crate::problems::issue_title(&issue)),
     )?;
-    let (group, member) = ensemble::improvement_group(db, root, &task, issue_id, false)?;
+    let (group, member) =
+        ensemble::improvement_group(db, root, &task, issue_id, ensemble::Improvement::Fix)?;
     let at = now();
     let manifest = supervise::manifest()?;
     db.execute("INSERT INTO improvement_runs(id,issue,stage,source_rev,goal_rev,initial_manifest,fix_group,fix_task,first_signal,signal_count,created_at,updated_at)

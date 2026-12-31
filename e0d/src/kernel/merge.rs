@@ -111,6 +111,7 @@ pub(crate) fn admit(db: &Connection, task: &str) -> Result<()> {
 
 pub(crate) fn withdraw(db: &Connection, list: &str) -> Result<()> {
     if db.execute("DELETE FROM work_merges WHERE list_id=?", [list])? > 0 {
+        crate::improve::end_observation(db, Some(list))?;
         db.execute(
             "DELETE FROM work_items WHERE list_id=? AND kind='merge'",
             [list],
@@ -121,7 +122,7 @@ pub(crate) fn withdraw(db: &Connection, list: &str) -> Result<()> {
 }
 
 // 有人等回复时，后台修复只能随同一批前台候选合入。已经发出的推送始终先核对回执。
-const PENDING:&str="WITH ready AS (SELECT q.*,q.rowid position,t.goal_id,t.origin FROM work_merges q JOIN work_lists l ON l.task_id=q.list_id AND l.space=q.space AND l.candidate=q.candidate
+const PENDING:&str="WITH ready AS (SELECT q.*,q.rowid position,t.goal_id,t.origin,l.mode FROM work_merges q JOIN work_lists l ON l.task_id=q.list_id AND l.space=q.space AND l.candidate=q.candidate
     JOIN tasks t ON t.id=l.task_id AND t.rev=q.rev AND t.worktree=q.space LEFT JOIN goals g ON g.id=t.goal_id
     WHERE q.stage IN ('queued','sending') AND t.state='waiting' AND coalesce(g.state,'active')='active'
     AND (q.project<>'e0-self' OR NOT EXISTS(SELECT 1 FROM work_releases WHERE stage IN ('building','awaiting','ready','installing')))
@@ -258,7 +259,7 @@ pub(crate) trait Backend {
     ) -> Result<()>;
 }
 
-struct Host;
+pub(crate) struct Host;
 
 pub(crate) fn repository_ready(store: &Store, row: &Value) -> Result<()> {
     let path = required(row, "source")?;
@@ -663,7 +664,7 @@ fn acknowledge(
                     answer(db,list,field(item,"goal_id"),"全量测试通过，已合并")?;
                 }
             }
-            if item["origin"] == "improvement" {
+            if item["origin"] == "improvement" && item["mode"] == "fix" {
                 crate::improve::remember(db, list, commit)?;
             }
             db.execute(

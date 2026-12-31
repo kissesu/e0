@@ -1501,10 +1501,10 @@ impl merge::Backend for Offline {
                 ],
             )?;
             for file in files.lines() {
-                let expected = format!("{}:{file}", field(row, "candidate"));
+                // 撤销提交可能删除文件，两棵树都没有该路径也是一致。
                 assert_eq!(
-                    environment::git(repo, &["rev-parse", &format!("{rev}:{file}")])?,
-                    environment::git(repo, &["rev-parse", &expected])?,
+                    environment::git(repo, &["ls-tree", rev, "--", file])?,
+                    environment::git(repo, &["ls-tree", field(row, "candidate"), "--", file])?,
                     "合并结果没有保留候选文件 {file}"
                 );
                 batch.push(file.to_owned());
@@ -1628,7 +1628,7 @@ fn improvement_rejects_a_passing_baseline_and_returns_to_the_engineer() -> Resul
     Ok(())
 }
 
-fn merged_repair(module: &str, protected: bool) -> Result<()> {
+fn merged_repair(module: &str, protected: bool) -> Result<(Lab, Offline, Value)> {
     let lab = Lab::new()?;
     let writer = lab.repair_project(module)?;
     let task = field(&writer, "id");
@@ -1660,7 +1660,21 @@ fn merged_repair(module: &str, protected: bool) -> Result<()> {
         remote: Some(repo.clone()),
         ..Default::default()
     };
-    assert!(lab.merge(&mut remote)?);
+    if protected {
+        // 让修复排在批内第一位，整批提交就不是待撤销的合并节点。
+        let _lock = merge::locked(&lab.store)?.unwrap();
+        let mut items = merge::prepared(&lab.store)?;
+        items.reverse();
+        assert_eq!(items[0]["list_id"], task);
+        assert!(merge::process(
+            &lab.store,
+            &AtomicBool::new(false),
+            &mut remote,
+            &items
+        )?);
+    } else {
+        assert!(lab.merge(&mut remote)?);
+    }
     assert_eq!(remote.suites.len(), 1);
     assert_eq!(remote.published.len(), 1);
     let commit = environment::git(&repo, &["rev-parse", "refs/heads/main"])?;
@@ -1708,14 +1722,7 @@ fn merged_repair(module: &str, protected: bool) -> Result<()> {
     } else {
         assert_eq!(lab.count(pending)?, 0);
         assert_eq!(lab.count("SELECT count(*) FROM work_releases r JOIN release_permits p ON p.proposal=r.proposal WHERE r.stage='ready'")?,1);
-        lab.store.write(|db| {
-            db.execute(
-                "UPDATE work_releases SET stage='installing' WHERE stage='ready'",
-                [],
-            )?;
-            merge::loaded(db, &manifest, "confirmed", "替身运行回执")
-        })?;
-        assert!(cleanup(&lab.store, &[])?);
+        lab.confirm_release(&manifest)?;
         let done = lab.list(&writer)?;
         assert_eq!(done["state"], "done");
         assert_eq!(done["merge"]["stage"], "released");
@@ -1742,17 +1749,363 @@ fn merged_repair(module: &str, protected: bool) -> Result<()> {
             .read(|db| query(db, "SELECT id FROM messages WHERE task_id=?", [task]))?
             .is_empty()
     );
-    Ok(())
+    Ok((lab, remote, manifest))
 }
 
 #[test]
 fn improvement_batches_with_human_work_and_releases_without_a_reply() -> Result<()> {
-    merged_repair("follow.rs", false)
+    merged_repair("follow.rs", false).map(|_| ())
 }
 
 #[test]
 fn improvement_kernel_change_requires_signature_for_the_pushed_batch() -> Result<()> {
-    merged_repair("kernel/follow.rs", true)
+    merged_repair("kernel/follow.rs", true).map(|_| ())
+}
+
+impl Lab {
+    fn confirm_release(&self, manifest: &Value) -> Result<()> {
+        self.store.write(|db| {
+            assert_eq!(db.execute("UPDATE work_releases SET stage='installing' WHERE stage='ready' AND commit_id=?",
+                [field(manifest,"commit")])?,1);
+            db.execute("DELETE FROM release_permits", [])?;
+            let receipt=event(db,"version.loaded","","host",json!({"manifest":manifest}))?;
+            merge::loaded(db,manifest,"confirmed",&receipt)
+        })?;
+        assert!(cleanup(&self.store, &[])?);
+        Ok(())
+    }
+
+    fn advance_main(&self, remote: &mut Offline, file: &str, content: &str) -> Result<String> {
+        let dir = self._dir.path().join("后续主线");
+        environment::git(
+            &self.repo,
+            &[
+                "clone",
+                "--no-hardlinks",
+                remote.remote.as_ref().unwrap().to_str().unwrap(),
+                dir.to_str().unwrap(),
+            ],
+        )?;
+        fs::write(dir.join(file), content)?;
+        let latest = environment::commit(&dir, "换版后人工又前进一次")?;
+        remote.remote = Some(dir);
+        Ok(latest)
+    }
+
+    fn observe(&self, remote: &mut Offline) -> Result<bool> {
+        crate::improve::advance_with(&self.store, &AtomicBool::new(false), remote)
+    }
+
+    fn rollback(&self, remote: &mut Offline) -> Result<Value> {
+        assert!(crate::improve::needed(&self.store)?);
+        assert!(self.observe(remote)?);
+        assert!(!crate::improve::needed(&self.store)?);
+        let task=self.store.read(|db| one(db,
+            "SELECT t.id,t.group_id,t.title,t.source,t.worktree FROM tasks t JOIN work_lists l ON l.task_id=t.id
+                JOIN problems p ON p.id=t.source AND p.state='open'
+                WHERE t.origin='improvement' AND l.mode='code' AND t.state='queued'",[]))?;
+        assert_eq!(task["title"], "回退：跟进功能回归");
+        let list = self.list(&task)?;
+        assert_eq!(list["groups"][0]["items"][0]["title"], task["title"]);
+        assert_eq!(list["groups"][0]["items"][0]["owner"], "host");
+        assert_eq!(list["groups"][0]["done"], 1);
+        assert_eq!(list["groups"][2]["total"], 1);
+        assert_eq!(list["groups"][2]["items"][0]["kind"], "rollout");
+        assert_eq!(list["groups"][2]["done"], 0);
+        assert_ne!(list["candidate"], "");
+        assert!(list["merge"].is_null());
+        assert_eq!(
+            self.count("SELECT count(*) FROM events WHERE kind='improvement.regressed'")?,
+            1
+        );
+        assert_eq!(self.count("SELECT count(*) FROM work_observations")?, 0);
+        let group = field(&task, "group_id");
+        environment::init(&environment::work(&self.store.root, group))?;
+        self.store
+            .write(|db| ensemble::prepared(db, &self.store.root, group))?;
+        Ok(task)
+    }
+
+    fn merge_rollback(&self, remote: &mut Offline, task: &Value, before: &Value) -> Result<Value> {
+        self.submit_verification(field(task, "id"))?;
+        assert_eq!(self.list(task)?["merge"]["stage"], "queued");
+        assert!(self.merge(remote)?);
+        assert_eq!(remote.suites.len(), 2);
+        assert_eq!(
+            self.count("SELECT count(*) FROM goal_memory WHERE goal_id='e0-self'")?,
+            1
+        );
+        let repo = remote.remote.as_ref().unwrap();
+        let row = self
+            .store
+            .read(|db| one(db, "SELECT * FROM work_releases WHERE stage='building'", []))?;
+        let manifest = json!({"commit":row["commit_id"],"tree":environment::git(repo,&["rev-parse","main^{tree}"])?,"build":"替身回退包"});
+        assert_eq!(
+            manifest["commit"],
+            environment::git(repo, &["rev-parse", "main"])?
+        );
+        merge::packaged(&self.store, &row, repo, field(before, "commit"), &manifest)?;
+        Ok(manifest)
+    }
+}
+
+#[test]
+fn improvement_recurrence_reverts_only_the_repair_on_remote_main() -> Result<()> {
+    let (mut lab, mut remote, manifest) = merged_repair("follow.rs", false)?;
+    // 同版重启、其他问题均不回退。该批已在远端，授权工作副本仍停在修复前。
+    lab.store.write(|db| {
+        event(
+            db,
+            "version.loaded",
+            "",
+            "host",
+            json!({"manifest":manifest}),
+        )?;
+        report_regression(db, "reply")
+    })?;
+    assert!(!lab.observe(&mut remote)?);
+    assert!(!crate::improve::needed(&lab.store)?);
+    let latest = lab.advance_main(&mut remote, "后续改动", "后来的提交")?;
+
+    let waiting = lab.send("先处理前台")?;
+    lab.store.write(|db| report_regression(db, "follow"))?;
+    assert!(crate::improve::needed(&lab.store)?);
+    assert!(!lab.observe(&mut remote)?);
+    assert!(!crate::improve::needed(&lab.store)?);
+    assert_eq!(lab.count("SELECT count(*) FROM work_observations o JOIN problems p ON p.id=o.issue WHERE p.state='open'")?,1);
+    lab.finish(&waiting, "已经回答")?;
+    lab.store = Store::create(&lab.store.root)?;
+    let task = lab.rollback(&mut remote)?;
+    let list = lab.list(&task)?;
+    assert_eq!(list["base"], latest);
+    let tree = environment::candidate(&lab.store.root, &task);
+    assert_eq!(environment::git(&tree, &["rev-parse", "HEAD^"])?, latest);
+    assert_eq!(environment::git(&tree, &["rev-parse", "main"])?, latest);
+    assert_eq!(
+        environment::git(&tree, &["rev-parse", "HEAD"])?,
+        list["candidate"]
+    );
+    assert!(
+        environment::git(&tree, &["log", "-1", "--format=%B"])?
+            .contains(field(&manifest, "commit"))
+    );
+    assert!(!tree.join("e0d/tests/regression.rs").exists());
+    assert_eq!(
+        fs::read_to_string(tree.join("e0d/src/follow.rs"))?,
+        "pub const VALUE:u8=1;\n"
+    );
+    lab.store.write(|db| report_regression(db, "follow"))?;
+    assert!(!lab.observe(&mut remote)?);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM events WHERE kind='improvement.rollback'")?,
+        1
+    );
+    let reverted = lab.merge_rollback(&mut remote, &task, &manifest)?;
+    let dir = remote.remote.as_ref().unwrap();
+    assert_eq!(
+        environment::git(dir, &["show", "main:人工改动"])?,
+        "前台候选"
+    );
+    assert_eq!(
+        environment::git(dir, &["show", "main:后续改动"])?,
+        "后来的提交"
+    );
+    assert_eq!(
+        environment::git(dir, &["show", "main:e0d/src/follow.rs"])?,
+        "pub const VALUE:u8=1;"
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM proposals WHERE kind='kernel'")?,
+        0
+    );
+    lab.confirm_release(&reverted)?;
+    assert_eq!(lab.list(&task)?["state"], "done");
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE state='open'")?,
+        1
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM work_observations")?, 0);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM events WHERE kind='improvement.reverted'")?,
+        1
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM messages m JOIN tasks t ON t.id=m.task_id WHERE t.origin='improvement'")?,0);
+    Ok(())
+}
+
+fn observed_task(db: &Connection, origin: &str, state: queue::TaskState) -> Result<()> {
+    let task = ingress::new_task(db, "", origin, "", "替身观察样本")?;
+    event(db, "task.claimed", &task, "host", json!({}))?;
+    queue::finish_task(db, &task, state, "样本结束", "host", json!({}))
+}
+
+#[test]
+fn improvement_success_rate_drop_requires_three_tasks_and_a_new_kernel_signature() -> Result<()> {
+    let (lab, mut remote, manifest) = merged_repair("kernel/follow.rs", true)?;
+    lab.store.write(|db| {
+        // 只在替身库模拟第一次签署。换版前的复发计入基线，不能触发回退。
+        report_regression(db, "follow")?;
+        observed_task(db, "human", queue::TaskState::Done)?;
+        observed_task(db, "human", queue::TaskState::Failed)?;
+        db.execute(
+            "UPDATE proposals SET state='approved' WHERE state='pending'",
+            [],
+        )?;
+        db.execute(
+            "UPDATE work_releases SET stage='ready' WHERE stage='awaiting'",
+            [],
+        )?;
+        Ok(())
+    })?;
+    assert!(!crate::improve::needed(&lab.store)?);
+    lab.confirm_release(&manifest)?;
+    lab.store.write(|db| {
+        observed_task(db, "human", queue::TaskState::Failed)?;
+        observed_task(db, "human", queue::TaskState::Failed)?;
+        observed_task(db, "autonomous", queue::TaskState::Failed)?;
+        observed_task(db, "improvement", queue::TaskState::Failed)?;
+        observed_task(db, "human", queue::TaskState::Stopped)
+    })?;
+    assert!(!lab.observe(&mut remote)?);
+    assert!(!crate::improve::needed(&lab.store)?);
+    let row = lab
+        .store
+        .read(|db| one(db, "SELECT baseline,comparison FROM work_observations", []))?;
+    let baseline = parsed(field(&row, "baseline"));
+    let comparison = parsed(field(&row, "comparison"));
+    assert_eq!(baseline["total"], 2);
+    assert_eq!(baseline["succeeded"], 1);
+    assert_eq!(comparison["total"], 2);
+    assert_eq!(comparison["succeeded"], 0);
+    assert_eq!(comparison["recurrences"], 0);
+    lab.store
+        .write(|db| observed_task(db, "human", queue::TaskState::Done))?;
+    let task = lab.rollback(&mut remote)?;
+    let tree = environment::candidate(&lab.store.root, &task);
+    let node = environment::git(&tree, &["rev-parse", "HEAD^^"])?;
+    assert_ne!(node, manifest["commit"]);
+    assert!(environment::git(&tree, &["log", "-1", "--format=%B"])?.contains(&node));
+    let reverted = lab.merge_rollback(&mut remote, &task, &manifest)?;
+    let repo = remote.remote.as_ref().unwrap();
+    assert_eq!(
+        environment::git(repo, &["show", "main:人工改动"])?,
+        "前台候选"
+    );
+    assert_eq!(
+        environment::git(repo, &["show", "main:e0d/src/kernel/follow.rs"])?,
+        "pub const VALUE:u8=1;"
+    );
+    let pending = lab.store.read(|db| {
+        one(
+            db,
+            "SELECT p.change FROM work_releases r JOIN proposals p ON p.id=r.proposal
+        WHERE p.kind='kernel' AND p.state='pending' AND r.stage='awaiting'",
+            [],
+        )
+    })?;
+    let change = parsed(field(&pending, "change"));
+    assert_eq!(change["after"], reverted);
+    assert!(field(&change, "diff").contains("e0d/src/kernel/follow.rs"));
+    assert_eq!(lab.count("SELECT count(*) FROM release_permits")?, 0);
+    assert_eq!(lab.list(&task)?["groups"][2]["done"], 0);
+    Ok(())
+}
+
+#[test]
+fn improvement_observation_ignores_missing_baseline_and_expires_on_version_change() -> Result<()> {
+    let (lab, mut remote, manifest) = merged_repair("follow.rs", false)?;
+    lab.store.write(|db| {
+        for _ in 0..3 {
+            observed_task(db, "human", queue::TaskState::Failed)?;
+        }
+        Ok(())
+    })?;
+    assert!(!lab.observe(&mut remote)?);
+    assert_eq!(lab.count("SELECT count(*) FROM work_observations WHERE json_extract(baseline,'$.total')=0 AND json_extract(comparison,'$.total')=3")?,1);
+    lab.store.write(|db| {
+        let mut next = manifest.clone();
+        next["build"] = json!("另一个运行版本");
+        event(db, "version.loaded", "", "host", json!({"manifest":next}))?;
+        report_regression(db, "follow")
+    })?;
+    assert!(crate::improve::needed(&lab.store)?);
+    assert!(!lab.observe(&mut remote)?);
+    assert!(!crate::improve::needed(&lab.store)?);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE state='superseded'")?,
+        1
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM work_observations")?, 0);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM events WHERE kind='improvement.regressed'")?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn improvement_rollback_conflict_does_not_overwrite_later_work() -> Result<()> {
+    let (lab, mut remote, _) = merged_repair("follow.rs", false)?;
+    let latest = lab.advance_main(&mut remote, "e0d/src/follow.rs", "pub const VALUE:u8=3;\n")?;
+    lab.store.write(|db| report_regression(db, "follow"))?;
+    assert!(lab.observe(&mut remote)?);
+    assert_eq!(lab.count("SELECT count(*) FROM tasks t JOIN work_lists l ON l.task_id=t.id JOIN problems p ON p.id=t.source
+        WHERE t.title='回退：跟进功能回归' AND t.state='failed' AND p.state='open'
+        AND t.progress LIKE '无法生成撤销提交%' AND l.candidate=''")?,1);
+    assert_eq!(lab.count("SELECT count(*) FROM work_observations")?, 0);
+    assert!(!lab.merge(&mut remote)?);
+    assert_eq!(remote.published.len(), 1);
+    assert_eq!(
+        environment::git(remote.remote.as_ref().unwrap(), &["rev-parse", "main"])?,
+        latest
+    );
+    Ok(())
+}
+
+#[test]
+fn improvement_rejected_rollback_never_goes_to_a_writer_or_the_queue() -> Result<()> {
+    let (lab, mut remote, _) = merged_repair("follow.rs", false)?;
+    lab.store.write(|db| report_regression(db, "follow"))?;
+    let task = lab.rollback(&mut remote)?;
+    let verifier = lab.claim(field(&task, "id"), "verify")?;
+    // 缺少同版复测凭证，不得把宿主的撤销提交退给工程师改写。
+    assert!(lab.finish(&verifier, "证据不足")?.is_none());
+    assert_eq!(lab.list(&task)?["state"], "failed");
+    assert_eq!(lab.count("SELECT count(*) FROM jobs j JOIN work_lists l ON l.task_id=j.task_id
+        JOIN tasks t ON t.id=l.task_id WHERE t.origin='improvement' AND l.mode='code' AND j.kind<>'verify'")?,0);
+    assert!(cleanup(&lab.store, &[])?);
+    assert!(!lab.merge(&mut remote)?);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE state='open'")?,
+        1
+    );
+    assert_eq!(remote.published.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn improvement_stopped_after_confirmation_retires_the_observation() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.open_problem()?;
+    let writer = lab.start_repair()?;
+    let task = field(&writer, "id");
+    lab.store.write(|db| {
+        // 模拟已确认、尚未回收工作树的清单。停止会撤掉它的合并记录。
+        db.execute("INSERT INTO work_merges(list_id,rev,space,project,candidate,tree_hash,queued_at,stage)
+            SELECT task_id,1,space,project,'候选','摘要',0,'released' FROM work_lists WHERE task_id=?", [task])?;
+        let receipt=event(db,"version.loaded","","host",json!({}))?;
+        crate::improve::adopted(db,&json!({"list_id":task,"mode":"fix","source":writer["source"]}),
+            &json!({"build":"已加载","commit":"替身提交"}),&receipt)?;
+        control::stop(db,task,"手动停止")?;
+        report_regression(db,"follow")
+    })?;
+    assert_eq!(lab.count("SELECT count(*) FROM work_observations")?, 0);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE state='superseded'")?,
+        1
+    );
+    assert!(!crate::improve::needed(&lab.store)?);
+    Ok(())
 }
 
 #[test]
