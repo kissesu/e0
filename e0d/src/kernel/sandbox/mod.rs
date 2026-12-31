@@ -550,6 +550,10 @@ impl Sandbox {
         })
     }
 
+    pub(crate) fn directory(&self) -> &Path {
+        self.files.path()
+    }
+
     fn tmp(&self) -> PathBuf {
         self.files.path().join("tmp")
     }

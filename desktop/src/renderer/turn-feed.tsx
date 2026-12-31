@@ -10,7 +10,7 @@ import { Head, memberColor, vars, Pager, Row, Section, Tile } from './kit'
 import { isUpdate } from './turns'
 import './turns.css'
 
-// 工具回执和思路可能只带成员标识。群已释放时，名册里也可能不再有这个人。
+// 工具回执可能只带成员标识。群已释放时，名册里也可能不再有这个人。
 function speaker(view:View, id:string, group?:string) {
   if(id==='human')return '你'
   if(id==='host')return '宿主'
@@ -146,7 +146,7 @@ export function UpdateFold({ rows, children, focus }: {
 
 const activityKinds: Record<string, string> = {
   tool:'工具', delegate:'委派', result:'结果', check:'检查意见', update:'进展', request:'请求',
-  plan:'计划', message:'消息', blocked:'受阻', review:'复核', handoff:'交接', reply:'回复',reasoning:'思路',direct:'群间消息',
+  plan:'计划', message:'消息', blocked:'受阻', review:'复核', handoff:'交接', reply:'回复',direct:'群间消息',
   correction:'修正',feedback:'反馈',claimed:'接手',progress:'进度',group_retention:'留存',
 }
 
@@ -189,14 +189,7 @@ function noteContent(entry:ActivityEntry):Note {
 
 function ActivityRow({ entry,lines }: { entry: Note; lines:number }) {
   const { view } = useWorkspace()
-  const [open, setOpen] = useState(false)
   const sender = speaker(view, entry.sender, entry.source), recipient = speaker(view, entry.recipient, entry.target)
-  if (entry.kind === 'reasoning') return <>
-    <Fold open={open} toggle={() => setOpen(!open)} kind="thought">
-      <RoleAvatar id={entry.sender}/><b>思路</b><span>{sender}</span><small>{time(entry.at)}</small>
-    </Fold>
-    {open && <div className="fold-children"><Body text={entry.text} lines={lines}/></div>}
-  </>
   return <div className="activity-row" data-activity={entry.id}>
     <div className="activity-by">
       <RoleAvatar id={entry.sender || ''}/>
@@ -220,7 +213,7 @@ function ActivitySummary({rows,group,member}:{rows:ActivityEntry[];group:string;
   const {go,view}=useWorkspace()
   const recent=view.collaboration?.feed?.filter(s=>s.tone==='say'&&(s.group_id===group||s.target===group))??[]
   const messages=[...recent.map(s=>({id:s.id,text:s.text,at:s.at,sender:s.member_id,recipient:s.recipient||'',target:s.target,source:s.group_id})),
-    ...rows.filter(r=>!['tool','reasoning'].includes(r.kind))].sort((a,b)=>b.at-a.at)
+    ...rows.filter(r=>r.kind!=='tool')].sort((a,b)=>b.at-a.at)
   const latest=view.collaboration?.cards?.find(g=>g.id===group)?.latest
   if(latest&&!messages.some(m=>m.at===latest.at))messages.push({...latest,id:'latest'})
   const seen=new Set<string>()
@@ -296,7 +289,7 @@ function ActivityTimeline({ query, compact, since, card, member }: FeedProps) {
         if(node)anchor.current={node,top:first.current.getBoundingClientRect().bottom}
       }
       more.current=false
-      setPage({entries:pages.reverse().flat().map(noteContent),before:current.before})
+      setPage({entries:pages.reverse().flat().filter(row=>row.kind!=='reasoning').map(noteContent),before:current.before})
       setError(false)
     }
     setLoading(true)

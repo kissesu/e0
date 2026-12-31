@@ -27,7 +27,7 @@ before(async () => {
       const view = {dataset:'test',goal_id:'',cursor:1,messages:[],goals:[],members,tasks:[],decisions:[],artifacts:[]}
       const store = {view,profile:{name:'清禾'},route:{page:'canvas',goal_id:''},thread:{goal_id:''},talking:true,streams:new Map(),
         chat:route=>window.show({route}),talk:talking=>window.show({talking}),
-        report:reason=>{throw reason},loadEarlier:async before=>{
+        control:async action=>{window.lastAction=action},report:reason=>{throw reason},loadEarlier:async before=>{
           if (window.hold) await new Promise(resolve=>{window.release=resolve})
           const earlier=window.older.filter(m=>m.seq<before)
           window.show({messages:[...earlier,...view.messages],has_more:false})
@@ -103,7 +103,7 @@ test('320 条记录首次只展开最近三轮，全部展开和折叠后可以�
   assert.equal(await page.locator('.msg.me').count(), 80)
   await page.getByRole('button', { name: '全部折叠' }).click()
   assert.equal(await page.locator('.msg.me').count(), 0)
-  await page.getByRole('button', { name: /第 1 轮.*3 条回复.*已交付/ }).click()
+  await page.getByRole('button', { name: /第 1 轮.*3 条回复.*已回复/ }).click()
   assert.equal(await page.locator('#msg-m4 .bub').innerText(), '第 1 轮\n具体要求')
   const close = page.locator('#msg-m4').getByRole('button', { name: '收起本轮' })
   await page.mouse.move(1, 1)
@@ -115,7 +115,7 @@ test('320 条记录首次只展开最近三轮，全部展开和折叠后可以�
       time.right < box.left && time.top >= box.top && time.bottom <= box.bottom && !el.closest('.mact')
   }))
   await close.click()
-  await page.getByRole('button', { name: /第 1 轮.*3 条回复.*已交付/ }).waitFor()
+  await page.getByRole('button', { name: /第 1 轮.*3 条回复.*已回复/ }).waitFor()
   assert.equal(await page.locator('.msg.me').count(), 0)
 })
 
@@ -127,11 +127,11 @@ test('最新实质答复、待决定和提醒留在外面，过程和连续更�
   const page = await open(t, messages, { decisions: [{ id: 'd', message_id: 'm18', title: '采用哪一版',
     kind: 'question', status: '待你决定', options: ['原版'] }] })
   assert.equal(await page.locator('#msg-m19').count(), 1)
-  assert.equal(await page.locator('#msg-m23').count(), 0)
+  assert.equal(await page.locator('#msg-m23').count(), 1)
   assert.equal(await page.locator('#msg-m25').innerText().then(s => s.includes('最后答复')), true)
   assert.equal(await page.locator('#msg-m18 .dec').count(), 1)
   assert.equal(await page.locator('#msg-m27').count(), 1)
-  const process = page.getByRole('button', { name: /3 名成员.*工作了 5 分.*已交付/ })
+  const process = page.getByRole('button', { name: /3 名成员.*用时 3 分.*已回复/ })
   assert.equal(await process.locator('.turn-role').count(), 3)
   const y = (await process.boundingBox())!.y
   await process.click()
@@ -156,7 +156,7 @@ test('上滚补载保持锚点，旧轮中的状态消息可由搜索直接定�
   }), true)
 })
 
-test('进行中、失败、中断分别显示，工具与可见思路按需展开，不混用消息正文', async t => {
+test('进行中、失败、中断分别显示，只显示工具步骤，不混用消息正文', async t => {
   const entry = (kind: string, text: string, n: number): ActivityEntry => ({
     kind, text, at: at + n, id: 'event' + n, task_id: 't20', sender: 'co-1', recipient: '',
   })
@@ -173,8 +173,7 @@ test('进行中、失败、中断分别显示，工具与可见思路按需展�
   await page.getByRole('button', { name: /在做.*已/ }).click()
   await page.getByText('正在运行编译').waitFor()
   assert.doesNotMatch(await page.locator('#msgs').innerText(), /已公开的摘要/)
-  await page.getByRole('button', { name: /思路/ }).click()
-  await page.getByText('已公开的摘要').waitFor()
+  assert.equal(await page.getByRole('button', { name: /思路/ }).count(), 0)
   await page.getByRole('button', { name: '查看更早的活动' }).click()
   await page.getByText('此前的交接').waitFor()
   assert.match(await page.locator('#msgs').innerText(), /此前的交接[\s\S]*正在运行编译/)
@@ -392,4 +391,22 @@ test('数组下标与代码示例照原文呈现，序列化的嵌套结果按�
   const display=await page.locator('.body-text').innerText()
   assert.doesNotMatch(display,/observed|event_id|EV-/)
   assert.match(display,/证据[\s\S]*观察[\s\S]*复核通过/)
+})
+
+test('两个问题交替回复按原话和任务归轮，已回复的时间不受后续工作影响', async t => {
+  const messages = [
+    {...row(1, 'human', '问题甲'), task_id:'t1'},
+    {...row(2, 'human', '问题乙'), task_id:'t2'},
+    {...row(3, 'core', '甲初次答复', 'answer'), task_id:'t1', reply_to:'m1'},
+    {...row(4, 'core', '乙的答复', 'answer'), task_id:'t2'},
+    {...row(5, 'core', '甲最新答复', 'answer'), task_id:'t1', reply_to:'m1'},
+  ]
+  const page = await open(t, messages, {tasks:[task('执行中',1),task('已完成',2)]})
+  const first = page.locator('.talk-turn').first(), second = page.locator('.talk-turn').last()
+  assert.match(await first.innerText(), /用时 2 分 · 已回复 · 还在跟进[\s\S]*甲最新答复[\s\S]*甲初次答复/)
+  assert.doesNotMatch(await first.innerText(), /乙的答复/)
+  assert.match(await second.innerText(), /已回复[\s\S]*乙的答复/)
+  assert.doesNotMatch(await second.innerText(), /甲初次答复|甲最新答复|还在跟进/)
+  await first.locator('#msg-m3').getByRole('button',{name:'要动手处理'}).click()
+  assert.deepEqual(await page.evaluate(()=>(window as any).lastAction),{action:'require_work',id:'m3'})
 })

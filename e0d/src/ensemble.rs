@@ -1,16 +1,13 @@
 //! 群内及群间协作。先在事务外读取复核材料，写入时从本次派发反查身份。
+use crate::checklist;
 use crate::db::{
-    BUSY_TIMEOUT, Store, child, clean, enqueue, event, field, id, now, one, open, parsed, query,
-    redact, sha as hash,
+    Store, child, clean, enqueue, event, field, id, now, one, parsed, query, redact, sha as hash,
 };
 use crate::environment::{ReviewTree, tree_record};
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::path::Path;
 
 mod ability;
 mod board;
@@ -188,6 +185,8 @@ pub struct PreparedCall<'a> {
     name: &'a str,
     args: &'a Value,
     tree: Option<ReviewTree>,
+    search: Option<(String, Value)>,
+    start: Option<checklist::Start>,
 }
 
 pub fn prepare_call<'a>(
@@ -204,7 +203,53 @@ pub fn prepare_call<'a>(
         name,
         args,
         tree: None,
+        search: None,
+        start: None,
     };
+    if name == "e0_work_start" {
+        let source = store.read(|db| {
+            let (actor, _) = authorize(db, job, id, name, args)?;
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM member_calls WHERE job_id=? AND call_id=?)",
+                params![job, id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(None);
+            }
+            Ok(Some(checklist::prepare(
+                db,
+                &actor.task,
+                &clean(args.clone()),
+            )?))
+        })?;
+        if let Some((project, rev)) = source {
+            call.start = Some(checklist::Start::prepare(&store.root, project, rev)?);
+        }
+        return Ok(call);
+    }
+    if matches!(
+        name,
+        "e0_record_search" | "e0_board_search" | "e0_memory_search" | "e0_ability_search"
+    ) {
+        call.search = store.read(|db| {
+            let (actor, _) = authorize(db, job, id, name, args)?;
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM member_calls WHERE job_id=? AND call_id=?)",
+                params![job, id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(None);
+            }
+            let args = clean(args.clone());
+            let result = match name {
+                "e0_record_search" => records::search(db, &actor, &args)?,
+                "e0_ability_search" => ability::search(db, &store.root, &actor, &args)?,
+                _ => board::execute(db, &store.root, &actor, name, &args)?,
+            };
+            Ok(Some((actor.goal, result)))
+        })?;
+        return Ok(call);
+    }
     let proof = match name {
         "e0_verify_request" | "e0_verification_submit" => None,
         "e0_result_submit" if args.get("repair").is_some() => None,
@@ -257,45 +302,49 @@ impl PreparedCall<'_> {
             name,
             args,
             tree,
+            search,
+            start,
         } = self;
         let run = |db: &Connection, digest| {
             before(db)?;
-            let mut value = dispatch(db, &store.root, (job, id), name, args, digest, at_mac())?;
+            let mut value = dispatch(
+                db,
+                &store.root,
+                (job, id),
+                name,
+                args,
+                digest,
+                search,
+                start.as_ref(),
+                at_mac(),
+            )?;
             after(db, &mut value)?;
             Ok(value)
         };
         let Some(mut tree) = tree else {
-            return store.write(|db| run(db, None));
+            let value = store.write(|db| run(db, None))?;
+            if let Some(start) = start
+                && value["worktree"] == json!(start.dir.path().join("work"))
+            {
+                let _ = start.dir.keep();
+            }
+            return Ok(value);
         };
         let task = field(&tree.record, "id").to_owned();
-        let mut db = open(&store.root)?;
-        let mut remaining = BUSY_TIMEOUT;
-        loop {
-            tree.refresh(&store.root)?;
-            // 核对文件后不能带着旧摘要排队等写锁。遇到争用先等锁空出，再到事务外重新核对。
-            db.busy_timeout(Duration::ZERO)?;
-            match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-                Ok(tx) => {
-                    tx.busy_timeout(BUSY_TIMEOUT)?;
-                    ensure!(
-                        tree_record(&tx, &task)? == tree.record,
-                        "复核依据已变更，请重试"
-                    );
-                    let value = run(&tx, Some((task, tree.hash)))?;
-                    tx.commit()?;
-                    return Ok(value);
-                }
-                Err(err)
-                    if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
-                        && !remaining.is_zero() => {}
-                Err(err) => return Err(err.into()),
-            }
-            db.busy_timeout(remaining)?;
-            let start = Instant::now();
-            db.transaction_with_behavior(TransactionBehavior::Immediate)?
-                .rollback()?;
-            remaining = remaining.saturating_sub(start.elapsed());
-        }
+        // 等到轮到本次写入后再核对摘要，目录扫描不持有数据库事务。
+        store.write_after(
+            || {
+                tree.refresh(&store.root)?;
+                Ok(tree)
+            },
+            |db, tree| {
+                ensure!(
+                    tree_record(db, &task)? == tree.record,
+                    "复核依据已变更，请重试"
+                );
+                run(db, Some((task, tree.hash)))
+            },
+        )
     }
 }
 
@@ -308,7 +357,17 @@ pub fn call(
     name: &str,
     args: &Value,
 ) -> Result<Value> {
-    dispatch(db, root, (job_id, call_id), name, args, None, false)
+    dispatch(
+        db,
+        root,
+        (job_id, call_id),
+        name,
+        args,
+        None,
+        None,
+        None,
+        false,
+    )
 }
 
 fn dispatch(
@@ -318,6 +377,8 @@ fn dispatch(
     name: &str,
     args: &Value,
     tree: Option<(String, Result<String>)>,
+    search: Option<(String, Value)>,
+    start: Option<&checklist::Start>,
     at_mac: bool,
 ) -> Result<Value> {
     let name = if name == "problem.report" {
@@ -352,6 +413,15 @@ fn dispatch(
     // 复核之后再取用参数，调用者不能借请求参数覆盖真实身份、任务或授权。
     let args = clean(args.clone());
     op.validate(&args)?;
+    let temporary =
+        name == "e0_group_create" && args["kind"] != "service" && args["temporary"] != false;
+    let assigned = name == "e0_task_delegate"
+        || name == "e0_task_create"
+            && args.get("member").is_some()
+            && args["member"] != actor.member;
+    if temporary || assigned {
+        checklist::available(db, &actor.task, &args)?;
+    }
     if actor.group == CORE
         && actor.goal.is_empty()
         && (name == "e0_group_create" && args["kind"] != "service"
@@ -375,7 +445,52 @@ fn dispatch(
         actor.goal =
             crate::control::create_goal(db, &actor.task, &actor.member, &title, description)?;
     }
-    let response = execute(db, root, &actor, name, &args, at_mac)?;
+    let mut response = if name == "e0_work_start" {
+        start
+            .context("请先准备清单工作树")?
+            .register(db, &actor.task, &actor.member, &args)?
+    } else if let Some((goal, mut result)) = search {
+        ensure!(goal == actor.goal, "检索期间目标已改变");
+        if name == "e0_board_search" {
+            board::check_read(db, &actor)?;
+        } else if name == "e0_ability_search" {
+            ability::replay(db, root, &actor, name, &result)?;
+            let hits: Vec<_> = result["abilities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| field(v, "id"))
+                .collect();
+            result["id"] = actor
+                .record(
+                    db,
+                    "capability.search",
+                    json!({"query":args["query"],"hits":hits}),
+                )?
+                .into();
+        }
+        result
+    } else {
+        execute(db, root, &actor, name, &args, at_mac)?
+    };
+    if temporary {
+        checklist::reserve(db, field(&args, "item_id"), field(&response, "group_id"))?;
+    }
+    if assigned {
+        let owner = args["group"].as_str().unwrap_or(field(&args, "member"));
+        let job = if name == "e0_task_create" {
+            db.query_row(
+                "SELECT id FROM jobs WHERE task_id=?",
+                [field(&response, "id")],
+                |r| r.get::<_, String>(0),
+            )?
+        } else {
+            field(&response, "job_id").to_owned()
+        };
+        checklist::assign(db, field(&args, "item_id"), &job, owner)?;
+        response["item_id"] = args["item_id"].clone();
+        response["end_turn"] = json!(true);
+    }
     actor.record(
         db,
         "member.operation",
@@ -411,6 +526,9 @@ fn execute(
             [&a.task],|r|r.get::<_,bool>(0))?, "请先确认接手当前委派及其修订");
     }
     match name {
+        "e0_record_search" | "e0_board_search" | "e0_memory_search" | "e0_ability_search" => {
+            bail!("请在只读连接上准备检索")
+        }
         name if name.starts_with("e0_ability_") => ability::execute(db, root, a, name, args),
         "e0_media_analysis" => records::image_result(db, a, args),
         "e0_problem_report" => crate::problems::report(db, &a.task, &a.member, args),
@@ -444,7 +562,7 @@ fn execute(
         | "e0_verify_request"
         | "e0_correction"
         | "e0_verification_submit" => delivery::submit(db, root, a, name, args),
-        "e0_record_search" => records::search(db, a, args),
+
         "e0_record_read" => records::read(db, a, args),
         "e0_task_create" => {
             let owner = if member.is_empty() { &a.member } else { member };

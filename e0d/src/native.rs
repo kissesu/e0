@@ -214,6 +214,9 @@ pub(crate) fn run_mode(
         let binary = transport::locate()?;
         home.bind_executor(&scope.sandbox.codex(&binary)?)?;
         let mut server = Server::open(Some(home), isolated, None, Some(cancel.clone()))?;
+        emit(
+            json!({"kind":"work.resources","temporary":scope.sandbox.directory(),"pid":server.client.pid()}),
+        )?;
         let executor = server
             .rpc("environment/info", json!({"environmentId":"e0"}))
             .context("无法启动 e0 沙箱内的 Codex 命令执行器")?;

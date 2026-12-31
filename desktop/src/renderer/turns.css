@@ -60,3 +60,6 @@
 #msgs .bub :is(code,pre){background:#ffffff24}
 #msgs .ev2 .body-details{margin:0}
 #msgs .ev2 .body-details button{margin:3px 4px 3px 0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+
+#msgs .msg .mh{flex-wrap:wrap}
+#msgs .mact button{white-space:nowrap}

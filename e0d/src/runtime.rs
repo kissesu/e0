@@ -48,16 +48,20 @@ struct Updates {
 }
 fn private_workspace(job: &Value) -> bool {
     matches!(field(job, "role"), "ve" | "ch")
+        || (job["work_mode"].is_string() || field(job, "worktree").starts_with("W-"))
+            && !job["work_item"].is_string()
         || job["discussion"] == true
         || matches!(field(job, "job_kind"), "watch" | "goal_understanding")
 }
 fn bind_workspace(db: &rusqlite::Connection, claim: &mut Value, item: &Value) -> Result<()> {
     claim["role"] = item["role"].clone();
     claim["discussion"] = json!(item["goal_state"] == "paused");
-    if private_workspace(claim) {
+    if private_workspace(claim) || field(claim, "worktree").starts_with("W-") {
         let mut held = parsed(field(claim, "grants"));
         held["roots"] = json!([]);
-        held["runtimes"] = json!(native::Runtimes::default());
+        if private_workspace(claim) {
+            held["runtimes"] = json!(native::Runtimes::default());
+        }
         claim["grants"] = held.to_string().into();
         db.execute(
             "UPDATE jobs SET grants=? WHERE id=?",
@@ -314,7 +318,9 @@ impl Runtime {
             if busy&&!independent{return Ok(None)}
             // 同一任务中的工作只向已交接的成员派发，禁止与同一成员的旧修订争用私有状态。
             if item["goal_state"]!="active" && !(item["goal_state"]=="paused"&&independent){return Ok(None)}
-            environment::isolate_parallel(db,task)?;
+            if item["origin"]!="human" {
+                environment::isolate_parallel(db,task)?;
+            }
             ensemble::capture(db,&self.store.root,task)?;
             if item["kind"]=="watch"{
                 let allowed:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM follows f JOIN tasks t ON t.follow_id=f.id AND t.follow_rev=f.rev CROSS JOIN settings s WHERE t.id=? AND f.pending=t.id AND f.state='active' AND NOT s.follows_paused AND f.provider=s.provider)",[task],|r|r.get(0))?;
@@ -526,7 +532,14 @@ impl Runtime {
             )?;
         }
         let ready=self.store.read(|db|query(db,"SELECT id,group_id,worktree,state,rev FROM tasks WHERE cleaned=0 AND state IN('done','stopped','failed','unknown') ORDER BY updated_at",[]))?;
-        let mut seen = false;
+        let active: Vec<_> = self
+            .active
+            .lock()
+            .unwrap()
+            .values()
+            .map(|r| r.task.clone())
+            .collect();
+        let mut seen = crate::checklist::cleanup(&self.store, &active)?;
         for t in ready {
             if self
                 .active
@@ -1015,6 +1028,7 @@ impl Runtime {
             }
             self.record(j, &ids, data)
         };
+        let yielded = std::cell::Cell::new(false);
         let direct = |call_id: &str, name: &str, args: Value, parent: Option<&str>| {
             let audit = |db: &rusqlite::Connection, success: bool| -> Result<()> {
                 if let Some(parent) = parent {
@@ -1048,6 +1062,9 @@ impl Runtime {
             };
             let after = |db: &rusqlite::Connection, result: &mut Value| {
                 audit(db, true)?;
+                if result["end_turn"] == true {
+                    crate::checklist::yield_turn(db, job, attempt)?;
+                }
                 if let Some(pause)=query(db,"SELECT json_extract(data,'$.reason') AS reason FROM events e JOIN goals p ON p.id=e.goal_id WHERE p.state='paused' AND e.kind IN ('goal.pause','project.pause') AND p.id=? ORDER BY e.seq DESC LIMIT 1",[field(j,"goal_id")])?.first(){
                     result["goal_control"]=json!({"status":"人工暂停","reason":pause["reason"],"instruction":"安全收束在途工作，保存已确认进度，不开始新工作。"});
                 }
@@ -1055,6 +1072,12 @@ impl Runtime {
             };
             let answer = ensemble::prepare_call(&self.store, job, call_id, name, &args)
                 .and_then(|call| call.write(before, after, || !self.phone.away_from_mac()));
+            if answer
+                .as_ref()
+                .is_ok_and(|result| result["end_turn"] == true)
+            {
+                yielded.set(true);
+            }
             if parent.is_some() && answer.is_err() {
                 self.store.write(|db| audit(db, false))?;
             }
@@ -1096,22 +1119,29 @@ impl Runtime {
             "claude" => crate::claude::run(req, cancel.clone(), emit, call)?,
             _ => anyhow::bail!("宿主不可用"),
         };
-        let ready = self.store.write(|db| {
-            let current = queue::returned(db, job, attempt, &outcome.text)?;
-            if current
-                && !ephemeral
-                && let Err(reason) = environment::retain_notes(root, j, member, &draft)
-            {
+        if yielded.get() {
+            return Ok(());
+        }
+        if j["work_item"].is_string() {
+            crate::checklist::candidate(&self.store, j)?;
+        }
+        let ready = self
+            .store
+            .receipt(|db| queue::returned(db, job, attempt, &outcome.text))?;
+        if ready
+            && !ephemeral
+            && let Err(reason) = environment::retain_notes(root, j, member, &draft)
+        {
+            self.store.write(|db| {
                 event(
                     db,
                     "notes.failed",
                     task,
                     member,
                     json!({"attempt_id":attempt,"reason":reason.to_string()}),
-                )?;
-            }
-            Ok(current)
-        })?;
+                )
+            })?;
+        }
         if ready {
             self.publish(job, attempt, &outcome.text)?;
         }
@@ -1134,11 +1164,15 @@ impl Runtime {
         data["job_id"] = json!(job);
         data["attempt_id"] = json!(attempt);
         let ephemeral = j["ephemeral"] == 1;
-        self.store.write(|db|{
+        self.store.receipt(|db|{
+            let mut data = data.clone();
             let current=queue::current(db,job,attempt)?;
             ensure!(current||kind!="session","工作已停止，未发出回合");
             if !current {data["late"]=json!(true);}
             match kind.as_str(){
+                "work.resources" if current=>{
+                    crate::checklist::opened(db,task,attempt,member,&data)?;
+                }
                 "identity"=>{
                     if let Some(scope)=&self.study{scope.check_identity(db,required(&data,"identity")?)?;}
                     db.execute("UPDATE attempts SET identity=? WHERE id=?",params![field(&data,"identity"),attempt])?;
@@ -1211,7 +1245,7 @@ impl Runtime {
             .unwrap()
             .recent
             .retain(|e| e["attempt_id"] != attempt);
-        self.store.write(|db|{
+        self.store.receipt(|db|{
             // 暂停时已经收到的答复只待交付。恢复时按原领取号接手，不再请求模型。
             if !queue::current(db,job,attempt)? && !queue::resume_reply(db,job,attempt)? {return Ok(())}
             let j=one(db,"SELECT j.member_id,j.kind,j.rev,t.id,t.origin,t.source,t.goal_id,t.group_id,t.goal_rev,

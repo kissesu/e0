@@ -334,6 +334,7 @@ pub(super) fn submit(
     result["receipts"] = json!(tools);
     result["rejected_receipts"] = json!(rejected);
     let entry = a.record(db, "verification.submitted", result.clone())?;
+    crate::checklist::verified(db, &a.task, &entry, &result)?;
     if !artifact.is_empty() && !stale {
         let state = match verdict {
             _ if result.get("pending").is_some() => "需要修正",

@@ -4,15 +4,19 @@ use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, param
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{
+        Arc, Condvar, LazyLock, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use uuid::Uuid;
 
-pub(crate) use crate::record::migrate;
 pub use crate::record::event;
+pub(crate) use crate::record::migrate;
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -114,38 +118,115 @@ pub fn clean(v: Value) -> Value {
 pub struct Store {
     pub root: PathBuf,
     pub dataset: String,
+    writer: Arc<Writer>,
 }
 
-pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+// 同一个库只用一条写连接。先取号再等连接，长事务结束时后来者不能插队。
+struct Writer {
+    next: AtomicU64,
+    ready: Condvar,
+    turn: Mutex<(u64, Connection)>,
+}
+
+impl Writer {
+    fn get(root: &Path) -> Result<Arc<Self>> {
+        static WRITERS: LazyLock<Mutex<HashMap<PathBuf, Weak<Writer>>>> =
+            LazyLock::new(Default::default);
+        let mut writers = WRITERS.lock().unwrap();
+        if let Some(writer) = writers.get(root).and_then(Weak::upgrade) {
+            return Ok(writer);
+        }
+        writers.retain(|_, writer| writer.strong_count() > 0);
+        let writer = Arc::new(Self {
+            next: AtomicU64::new(0),
+            ready: Condvar::new(),
+            turn: Mutex::new((0, open(root)?)),
+        });
+        writers.insert(root.to_owned(), Arc::downgrade(&writer));
+        Ok(writer)
+    }
+
+    fn run<T>(&self, op: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let ticket = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut turn = self.turn.lock().unwrap_or_else(|err| err.into_inner());
+        while turn.0 != ticket {
+            turn = self.ready.wait(turn).unwrap_or_else(|err| err.into_inner());
+        }
+        // 持锁到事务提交或回滚。即使调用方异常退出，下一位也能继续。
+        turn.0 += 1;
+        self.ready.notify_all();
+        op(&mut turn.1)
+    }
+}
 
 pub fn open(root: &Path) -> Result<Connection> {
     let db = Connection::open(root.join("e0.sqlite"))?;
-    db.busy_timeout(BUSY_TIMEOUT)?;
+    db.busy_timeout(Duration::from_secs(10))?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA recursive_triggers=ON;")?;
     Ok(db)
 }
 impl Store {
+    pub(crate) fn attach(root: PathBuf, dataset: String) -> Result<Self> {
+        Ok(Self {
+            writer: Writer::get(&root)?,
+            root,
+            dataset,
+        })
+    }
+
     pub fn create(path: &Path) -> Result<Self> {
         fs::create_dir_all(path)?;
         let root = path.canonicalize()?;
-        let mut db = open(&root)?;
-        db.execute_batch("PRAGMA journal_mode=WAL;")?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        migrate(&tx)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO settings(id,dataset) VALUES(1,?)",
-            [id("data")],
-        )?;
-        let dataset = tx.query_row("SELECT dataset FROM settings", [], |r| r.get(0))?;
-        tx.commit()?;
-        Ok(Self { root, dataset })
+        let writer = Writer::get(&root)?;
+        let dataset = writer.run(|db| {
+            db.execute_batch("PRAGMA journal_mode=WAL;")?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            migrate(&tx)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO settings(id,dataset) VALUES(1,?)",
+                [id("data")],
+            )?;
+            let dataset = tx.query_row("SELECT dataset FROM settings", [], |r| r.get(0))?;
+            tx.commit()?;
+            Ok(dataset)
+        })?;
+        Ok(Self {
+            root,
+            dataset,
+            writer,
+        })
     }
     pub fn write<T>(&self, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let mut db = open(&self.root)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = op(&tx)?;
-        tx.commit()?;
-        Ok(result)
+        self.write_after(|| Ok(()), |db, ()| op(db))
+    }
+    pub(crate) fn write_after<T, U>(
+        &self,
+        prepare: impl FnOnce() -> Result<U>,
+        op: impl FnOnce(&Connection, U) -> Result<T>,
+    ) -> Result<T> {
+        self.writer.run(|db| {
+            let ready = prepare()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let result = op(&tx, ready)?;
+            tx.commit()?;
+            Ok(result)
+        })
+    }
+    // 只重试未提交的数据库回执，调用客户端和执行工具不在这个闭包里。
+    pub(crate) fn receipt<T>(&self, op: impl Fn(&Connection) -> Result<T>) -> Result<T> {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked, SystemIoFailure};
+        match self.write(&op) {
+            Err(err)
+                if matches!(
+                    err.downcast_ref::<rusqlite::Error>()
+                        .and_then(|e| e.sqlite_error_code()),
+                    Some(DatabaseBusy | DatabaseLocked | SystemIoFailure)
+                ) =>
+            {
+                self.write(op)
+            }
+            result => result,
+        }
     }
     pub fn read<T>(&self, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let mut db = open(&self.root)?;
@@ -348,6 +429,9 @@ pub fn message(
     };
     db.execute("INSERT INTO outbox(id,at,message_id,kind,receiver,intent,state) VALUES(?,?,?,?,'human',?,'local')",
         params![id("OUT"),at,key,intent,key])?;
+    if intent == "answer" {
+        crate::checklist::reply(db, task, &reply, &key)?;
+    }
     event(
         db,
         "message.delivered",
@@ -381,4 +465,74 @@ pub fn new_task(
     db.execute("INSERT INTO tasks(id,flow_id,goal_id,group_id,member_id,source,title,goal_rev,created_at,updated_at,origin,snapshot)
         VALUES(?,?,?,'core',?,?,?,?,?,?,?,?)",params![key,id("FL"),goal,crate::goals::coordinator(db,goal)?,source,title,goal_rev,at,at,origin,key])?;
     Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eight_members_write_receipts_in_one_queue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::create(dir.path())?;
+        let barrier = std::sync::Barrier::new(8);
+        let other = Store::create(dir.path())?;
+        std::thread::scope(|scope| -> Result<()> {
+            let handles: Vec<_> = (0..8).map(|n| {
+                let store = if n % 2 == 0 { &store } else { &other };
+                let barrier = &barrier;
+                scope.spawn(move || -> Result<()> {
+                    let member = format!("en-{n}");
+                    barrier.wait();
+                    for i in 0..500 {
+                        store.receipt(|db| event(db, "receipt", "", &member,
+                            json!({"action":format!("{n}-{i}"),"stage":"completed","item":{"type":"commandExecution","exitCode":0}})))?;
+                    }
+                    Ok(())
+                })
+            }).collect();
+            for handle in handles {
+                handle.join().unwrap()?;
+            }
+            Ok(())
+        })?;
+        store.read(|db| {
+            let rows = query(db, "SELECT member_id,count(DISTINCT action_id) n FROM events WHERE kind='receipt' GROUP BY member_id", [])?;
+            assert_eq!(rows.len(), 8);
+            assert!(rows.iter().all(|row| row["n"] == 500));
+            assert_eq!(one(db, "SELECT count(*) n FROM events WHERE kind IN ('turn.unknown','task.unknown')", [])?["n"], 0);
+            assert_eq!(one(db, "SELECT count(*) n FROM events a JOIN events b ON b.seq=a.seq+1 WHERE a.hash<>b.prev_hash", [])?["n"], 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn receipt_retries_only_the_rolled_back_write() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::create(dir.path())?;
+        let writes = std::cell::Cell::new(0);
+        let action = id("action");
+        store.receipt(|db| {
+            writes.set(writes.get() + 1);
+            event(db, "receipt", "", "en-1", json!({"action":action}))?;
+            if writes.get() == 1 {
+                // 活跃的读游标使 DROP TABLE 返回 SQLITE_LOCKED，回滚本次回执。
+                let mut statement = db.prepare("SELECT * FROM settings")?;
+                let mut rows = statement.query([])?;
+                rows.next()?;
+                db.execute("DROP TABLE settings", [])?;
+            }
+            Ok(())
+        })?;
+        assert_eq!(writes.get(), 2);
+        assert_eq!(
+            store.read(|db| one(
+                db,
+                "SELECT count(*) n FROM events WHERE action_id=?",
+                [&action]
+            ))?["n"],
+            1
+        );
+        Ok(())
+    }
 }

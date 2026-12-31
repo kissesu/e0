@@ -290,6 +290,7 @@ pub fn send(db: &Connection, p: &Value) -> Result<Value> {
             &prompt,
         )?;
     }
+    crate::checklist::receive(db, &task)?;
     let mut result = json!({"message_id":msg,"task_id":task,"receipt":accepted,"status":"已收件"});
     if p.get("new_goal").is_some() {
         result["goal_id"] = json!(goal)

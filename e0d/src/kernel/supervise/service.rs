@@ -204,10 +204,7 @@ pub(super) fn serve(
             "本次交接不属于当前程序"
         );
         t.check_point(&frontier(root)?)?;
-        Store {
-            root: root.clone(),
-            dataset: t.dataset,
-        }
+        Store::attach(root.clone(), t.dataset)?
     };
     let server = Server::bind(owner, &store)?;
     let instance = read(&store.root.join("instance.json"))?;

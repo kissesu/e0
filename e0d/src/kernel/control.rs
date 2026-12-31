@@ -674,6 +674,7 @@ pub(crate) fn execute(db: &Connection, root: &Path, input: &Value) -> Result<Val
     let action = required(input, "action")?;
     let key = field(input, "id");
     match action {
+        "require_work" => return crate::checklist::require_work(db, key),
         "stop" => {
             let t = one(db, "SELECT state,rev FROM tasks WHERE id=?", [key])?;
             check_rev(input, t["rev"].as_i64().unwrap())?;

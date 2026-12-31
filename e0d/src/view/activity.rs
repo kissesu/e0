@@ -407,7 +407,7 @@ pub(super) fn desktop(db: &Connection) -> Result<(Vec<Value>, Vec<Value>)> {
             }
             _ => {
                 row["payload"] = row["data"].take();
-                format_event(&mut row);
+                format_event(&mut row, false);
                 step["tone"] = json!(if row["kind"] == "check" {
                     "check"
                 } else {
@@ -526,30 +526,53 @@ const NOTES:&str="SELECT h.id,h.created_at at,h.rowid position,h.kind,h.sender,h
       AND e.kind IN ('receipt','plan.submitted','result.submitted','verification.submitted','verification.unavailable','result.correction',
         'task.delegated','task.returned','task.handoff','review.returned','progress','task.claimed')
       AND json_extract(e.data,'$.late') IS NOT 1
-      AND (e.kind<>'receipt' OR (json_extract(e.data,'$.item.type') NOT IN ('agentMessage','dynamicToolCall')
+      AND (e.kind<>'receipt' OR (json_extract(e.data,'$.item.type') NOT IN ('agentMessage','dynamicToolCall','reasoning')
         AND (json_extract(e.data,'$.stage') IS NOT 'started' OR e.action_id='' OR NOT EXISTS (
           SELECT 1 FROM events f WHERE f.attempt_id=e.attempt_id AND f.action_id=e.action_id
            AND f.task_id=e.task_id AND f.kind='receipt' AND f.seq>e.seq AND json_extract(f.data,'$.late') IS NOT 1))))";
 
-fn format_event(row: &mut Value) {
+fn format_event(row: &mut Value, steps: bool) {
     let body = parsed(field(row, "payload"));
     row.as_object_mut().unwrap().remove("payload");
+    if steps {
+        let item = &body["item"];
+        let text = match field(row, "kind") {
+            "receipt" => match field(item, "type") {
+                "commandExecution"
+                    if item["commandActions"]
+                        .as_array()
+                        .is_some_and(|actions| actions.iter().any(|v| v["type"] == "read")) =>
+                {
+                    "查看文件"
+                }
+                "commandExecution" => "运行命令",
+                "fileChange" => "修改文件",
+                "webSearch" => "检索资料",
+                "imageView" => "查看图片",
+                _ => "调用工具",
+            },
+            "task.claimed" | "claimed" => "接手任务",
+            "task.delegated" | "delegate" | "request" => "委派工作",
+            "task.handoff" | "handoff" => "移交任务",
+            "task.returned" | "result" => "交回结果",
+            "plan.submitted" => "提交计划",
+            "verification.submitted" | "review.returned" | "check" => "提交检查",
+            "verification.unavailable" => "独立验证暂不可用",
+            "result.submitted" => "提交成果",
+            "result.correction" | "correction" => "提交修正",
+            "verify" => "请求独立验证",
+            "progress" => "更新进展",
+            _ => "传递消息",
+        };
+        row["text"] = json!(text);
+        row["kind"] = json!("tool");
+        return;
+    }
     if body.is_null() {
         return;
     }
     let item = &body["item"];
     let (kind, text) = match field(row, "kind") {
-        // 仅取客户端明确提供的可读摘要，绝不取 content、原始输出或原始工具参数。
-        "receipt" if item["type"] == "reasoning" => (
-            "reasoning",
-            item["summary"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-        ),
         "receipt" => ("tool", action(item, field(&body, "stage"))),
         "task.claimed" => ("update", "已接手任务".into()),
         "task.delegated" | "task.handoff" => (
@@ -646,7 +669,7 @@ pub(super) fn page(db: &Connection, input: &Value) -> Result<Value> {
         .map(|r| json!({"at":r["at"],"position":r["position"],"id":r["id"]}));
     for row in &mut entries {
         row.as_object_mut().unwrap().remove("position");
-        format_event(row)
+        format_event(row, !task.is_empty())
     }
     entries.retain(|r| !field(r, "text").trim().is_empty());
     let mut page = json!({"entries":entries,"before":next});

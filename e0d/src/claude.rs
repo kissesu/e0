@@ -229,6 +229,9 @@ pub fn run(
         input["op"] = json!("run");
         code = "start_failed".into();
         let mut bridge = Bridge::open(input, Some(&cancel))?;
+        emit(
+            json!({"kind":"work.resources","temporary":sandbox.directory(),"pid":bridge.client.pid()}),
+        )?;
         let mut interrupted = None;
         let mut identity = String::new();
         let mut session = String::new();
@@ -321,6 +324,16 @@ pub fn run(
                         }
                     };
                     bridge.send(&response)?;
+                    if response["value"]["end_turn"] == true {
+                        bridge.send(&json!({"op":"interrupt"}))?;
+                        return Ok(Outcome {
+                            identity,
+                            session,
+                            turn,
+                            text: String::new(),
+                            usage,
+                        });
+                    }
                 }
                 "receipt" | "usage" | "delta" | "compacted" | "limits" => {
                     ensure!(

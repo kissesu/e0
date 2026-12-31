@@ -421,7 +421,13 @@ fn artifact_history_is_scoped_and_only_requested_native_evidence_is_shown() -> R
     let summary = inspect(&store, json!({}))?;
     assert!(summary["artifacts"][0]["trace"].is_null());
     assert_eq!(summary["artifacts"][0]["supersedes"], "old");
-    assert!(summary["collaboration"]["feed"].as_array().unwrap().iter().any(|s| s["command"] == "run-tests"));
+    assert!(
+        summary["collaboration"]["feed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["command"] == "run-tests")
+    );
     let detail = inspect(&store, json!({"artifact_id":"new"}))?;
     assert!(detail["collaboration"].is_null());
     assert!(detail["artifacts"][1]["trace"].is_null());
@@ -657,13 +663,15 @@ fn live_group_activity_is_projected_from_current_receipts_only() -> Result<()> {
         &s,
         json!({"kind":"activity","group_id":"left","goal_id":"plan"}),
     )?;
-    assert!(
-        group["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["kind"] == "reasoning" && e["text"] == "对比两份结果")
-    );
+    assert!(!group.to_string().contains("对比两份结果"));
+    let steps = inspect(
+        &s,
+        json!({"kind":"activity","group_id":"left","goal_id":"plan","task_id":"test"}),
+    )?;
+    assert!(steps.to_string().contains("运行命令"));
+    for forbidden in ["对比两份结果", "reasoning", "cargo test", "已完成标题核对"] {
+        assert!(!steps.to_string().contains(forbidden));
+    }
     assert!(group.to_string().contains("已完成标题核对"));
     for forbidden in ["内部字段不应展示", "不要展示输出", "迟到的动作"] {
         assert!(!group.to_string().contains(forbidden));
@@ -695,7 +703,8 @@ fn live_group_activity_is_projected_from_current_receipts_only() -> Result<()> {
         let first = inspect(&s, prior)?;
         let rows = first["entries"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["text"], "已完成标题核对");
+        assert_eq!(rows[0]["id"], "handoff");
+        assert_eq!(rows[0]["text"], "交回结果");
     }
     let newest = inspect(&s, q.clone())?;
     q["before"] = newest["before"].clone();

@@ -79,6 +79,7 @@ fn tasks(db: &Connection, goal: Option<&str>) -> Result<Vec<Value>> {
     query(db,
         "SELECT t.id,t.goal_id,t.group_id,coalesce(m.id,'') AS message_id,m.goal_id AS conversation_id,
             CASE WHEN t.state='queued' THEN '' ELSE t.member_id END AS member_id,
+            (SELECT mode FROM work_lists WHERE task_id=t.id) AS work_mode,
             t.rev,t.title,substr(t.progress,1,480) AS progress,t.created_at,t.updated_at,t.resume_at,
             CASE t.state
               WHEN 'queued' THEN CASE WHEN t.origin='human' THEN '已收件' ELSE '待接手' END
@@ -790,6 +791,9 @@ pub(crate) fn phone_delta(db: &Connection, p: &Value, from: Option<i64>) -> Resu
 }
 
 pub fn read(db: &Connection, input: &Value) -> Result<Value> {
+    if input["kind"] == "checklist" {
+        return crate::checklist::view(db, crate::db::required(input, "task_id")?);
+    }
     if input["kind"] == "changes" {
         let mut result = collaboration::changes(db, input)?;
         scrub(&mut result);

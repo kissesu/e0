@@ -97,7 +97,7 @@ impl<'a> Stream<'a> {
         usage
     }
 
-    fn tool(&mut self, server: &mut Server, msg: &Value, allowed: bool) -> Result<()> {
+    fn tool(&mut self, server: &mut Server, msg: &Value, allowed: bool) -> Result<bool> {
         let p = &msg["params"];
         let name = p["tool"].as_str().unwrap_or("");
         let id = p["callId"].as_str().unwrap_or("");
@@ -111,11 +111,13 @@ impl<'a> Stream<'a> {
             (self.call)(id, name, p["arguments"].clone())
         };
         let success = response.is_ok();
+        let end = response.as_ref().is_ok_and(|v| v["end_turn"] == true);
         let text = match response {
             Ok(v) => serde_json::to_string(&v)?,
             Err(e) => redact(&e.to_string()),
         };
-        server.send(json!({"id":msg["id"],"result":{"success":success,"contentItems":[{"type":"inputText","text":text}]}}))
+        server.send(json!({"id":msg["id"],"result":{"success":success,"contentItems":[{"type":"inputText","text":text}]}}))?;
+        Ok(end)
     }
 
     fn item(
@@ -274,7 +276,13 @@ impl<'a> Stream<'a> {
                 (root && (turn.is_empty() || actual == turn)) || self.children.contains(thread);
             if msg.get("id").is_some() {
                 if method == "item/tool/call" {
-                    self.tool(server, &msg, related && !compacting)?;
+                    if self.tool(server, &msg, related && !compacting)? {
+                        server.request(
+                            "turn/interrupt",
+                            json!({"threadId":self.session,"turnId":turn}),
+                        )?;
+                        return Ok((String::new(), frame.usage));
+                    }
                 } else {
                     server.decline(&msg)?;
                     if related {

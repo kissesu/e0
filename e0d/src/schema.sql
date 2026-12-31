@@ -130,3 +130,23 @@ CREATE TABLE IF NOT EXISTS health_checks(
  decisions TEXT NOT NULL,response_ms INTEGER,review TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS health_due ON health_checks(review,goal_id,at);
+
+-- 一条原始委托和它的下游共享清单。回执与清单项在同一事务落库。
+CREATE TABLE IF NOT EXISTS work_lists(
+ task_id TEXT PRIMARY KEY REFERENCES tasks(id),flow_id TEXT NOT NULL UNIQUE,source TEXT NOT NULL,
+ mode TEXT NOT NULL DEFAULT 'question',project TEXT NOT NULL DEFAULT '',space TEXT NOT NULL DEFAULT '',
+ base TEXT NOT NULL DEFAULT '',candidate TEXT NOT NULL DEFAULT '',files TEXT NOT NULL DEFAULT '[]',
+ created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS work_items(
+ id TEXT PRIMARY KEY,list_id TEXT NOT NULL REFERENCES work_lists(task_id),
+ section TEXT NOT NULL CHECK(section IN ('do','check','deliver','clean')),
+ kind TEXT NOT NULL,title TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',
+ owner TEXT NOT NULL DEFAULT '',reserved_group TEXT NOT NULL DEFAULT '',
+ job_id TEXT NOT NULL DEFAULT '',target_task TEXT NOT NULL DEFAULT '',
+ resource TEXT NOT NULL DEFAULT '',proof TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL,completed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS work_by_list ON work_items(list_id,section);
+CREATE UNIQUE INDEX IF NOT EXISTS work_by_job ON work_items(job_id) WHERE job_id<>'';
+CREATE UNIQUE INDEX IF NOT EXISTS work_proof ON work_items(list_id,kind,resource) WHERE section<>'do';

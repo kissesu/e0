@@ -22,22 +22,23 @@ export interface Turn {
   replies: number
   state: 'done' | 'working' | 'failed' | 'stopped' | 'waiting' | 'supplemented'
   status: string
+  following?: boolean
   end: number
   since?: number
   until?: number
 }
-const statusRows = new Set(['delegate', 'plan', 'check', 'reasoning', 'handoff'])
+const statusRows = new Set(['delegate', 'plan', 'check', 'handoff'])
 function foldTurn(first: Message, earlier: boolean, rows: Row[], task: Task | undefined,
   decisions: Map<string, Decision>): Turn {
   const human = first.author === 'human' ? first : undefined
   const messages = rows.filter((row): row is Message => 'seq' in row && row !== human)
-  const answer = messages.findLast(m => m.author === 'core' && (!m.kind || m.kind === 'answer' || m.kind === 'result')
+  const answer = messages.find(m => m.author === 'core' && (!m.kind || m.kind === 'answer' || m.kind === 'result')
     && !decisions.has(m.id) && !!(m.text.trim() || m.media?.length || m.artifact_id))
   const process: Message[] = [], visible: Row[] = []
   for (const row of rows) {
     if (row === human) continue
     if (human && 'seq' in row && row !== answer && !decisions.has(row.id)
-      && (isUpdate(row) || statusRows.has(row.kind ?? '') || row.author === 'core' && (!row.kind || row.kind === 'answer' || row.kind === 'result')))
+      && (isUpdate(row) || statusRows.has(row.kind ?? '')))
       process.push(row)
     else visible.push(row)
   }
@@ -48,13 +49,13 @@ function foldTurn(first: Message, earlier: boolean, rows: Row[], task: Task | un
   const status = task?.status || human?.status || ''
   const failed = messages.findLast(m => m.kind === 'failure')
   const question = messages.some(m => pending(decisions.get(m.id)?.status ?? ''))
-  const end = Math.max(first.created_at, task?.updated_at ?? 0, answer?.created_at ?? 0, failed?.created_at ?? 0)
-  const state = /中断|取消|停止|终止/.test(status) ? 'stopped'
-    : /失败/.test(status) || failed && (!answer || failed.seq > answer.seq) && !actions.has(status) ? 'failed'
+  const end = answer?.created_at ?? Math.max(first.created_at, task?.updated_at ?? 0, failed?.created_at ?? 0)
+  const state = answer ? 'done' : /中断|取消|停止|终止/.test(status) ? 'stopped'
+    : /失败/.test(status) || failed && !actions.has(status) ? 'failed'
     : question ? 'waiting' : actions.has(status) ? 'working'
-    : answer || status === '已完成' || status === '已交付' ? 'done' : 'waiting'
-  return { id: first.id, first, earlier, human, task, process, visible, members: [...members],
-    replies: messages.length, state, status: question ? '待决定' : status || '待接手', end }
+    : 'waiting'
+  return { id: first.id, first, earlier, human, task, process, visible: visible.reverse(), following: !!answer && actions.has(status), members: [...members],
+    replies: messages.length, state, status: question ? '待决定' : status === '已完成' ? '待回复' : status || '待接手', end }
 }
 
 // 消息序号是会话的权威顺序。搜索定位带回的页面可能与尾页不相邻，缺口两边不能拼成一轮。
@@ -74,9 +75,30 @@ export function foldTurns(view: Conversation) {
   for (const row of view.collaboration?.runs ?? []) add(row.task_id, row.member_id, row.created_at)
   const turns: Turn[] = [], lead: Row[] = []
   const lastByTask = new Map<string, Turn>()
-  let first: Message | undefined, earlier = false, rows: Row[] = [], change = 0
-  function flush() {
-    if (!first) return
+  // 回复号优先，其次按任务归轮。带有关联但原话尚未加载的回复单列，不能借用相邻的问题。
+  type Batch = {first: Message; earlier: boolean; rows: Row[]}
+  const batches: Batch[] = []
+  const byMessage = new Map<string, Batch>(), byTask = new Map<string, Batch>()
+  let change = 0, current: Batch | undefined
+  for (const [index, m] of view.messages.entries()) {
+    if (m.kind === 'reasoning') continue
+    while (change < changes.length && changes[change].created_at < m.created_at)
+      (current?.rows ?? lead).push(changes[change++])
+    const gap = index === 0 ? view.has_more : (m.previous_seq ?? 0) > view.messages[index - 1].seq
+    const taskId = m.task_id || sources.get(m.id)?.id
+    const linked = m.reply_to ? byMessage.get(m.reply_to) : taskId ? byTask.get(taskId) : gap ? undefined : current
+    let batch = m.author === 'human' ? undefined : linked
+    if (!batch) {
+      batch = { first: m, earlier: !!gap, rows: [] }
+      batches.push(batch)
+      current = batch
+    }
+    batch.rows.push(m)
+    byMessage.set(m.id, batch)
+    if (taskId && (m.author === 'human' || !byTask.has(taskId))) byTask.set(taskId, batch)
+  }
+  (current?.rows ?? lead).push(...changes.slice(change))
+  for (const { first, earlier, rows } of batches) {
     const task = tasks.get(first.task_id ?? '') ?? sources.get(first.id)
     const turn = foldTurn(first, earlier, rows, task, decisions)
     // 在途补充可能沿用原任务，工具与交接按补充时间分段。实时流只属于最后一次补充。
@@ -88,28 +110,14 @@ export function foldTurns(view: Conversation) {
           && (!row.kind || row.kind === 'answer' || row.kind === 'result') && !decisions.has(row.id))
         previous.end = answer?.created_at ?? first.created_at
         previous.state = answer ? 'done' : 'supplemented'
-        previous.status = answer ? '已交付' : '已补充'
+        previous.status = answer ? '已回复' : '已补充'
+        previous.following = false
       }
       if (previous || task.message_id && task.message_id !== first.id) turn.since = first.created_at
       lastByTask.set(task.id, turn)
     }
     turns.push(turn)
-    rows = []
   }
-  for (const [i, m] of view.messages.entries()) {
-    while (change < changes.length && changes[change].created_at < m.created_at)
-      (first ? rows : lead).push(changes[change++])
-    const gap = i === 0 ? view.has_more : (m.previous_seq ?? 0) > view.messages[i - 1].seq
-    if (!first || gap || m.author === 'human') {
-      flush()
-      first = m
-      earlier = gap
-    }
-    rows.push(m)
-  }
-  const tail = first ? rows : lead
-  tail.push(...changes.slice(change))
-  flush()
   for (const turn of turns) {
     if (!turn.task) continue
     const members=new Set<string>()
@@ -137,7 +145,7 @@ export function elapsed(ms: number) {
 export function stateText(turn: Turn, short: boolean, now: number) {
   const took = elapsed((turn.state === 'working' ? now : turn.end) - turn.first.created_at)
   switch (turn.state) {
-    case 'done': return short ? '已交付' : '工作了 ' + took + ' · 已交付'
+    case 'done': return (short ? '' : '用时 ' + took + ' · ') + '已回复' + (turn.following ? ' · 还在跟进' : '')
     case 'working': return short ? '在做' : '在做 · 已 ' + took
     case 'failed': return short ? '失败' : took + '后失败'
     case 'stopped': return short ? '中断' : took + '后中断'

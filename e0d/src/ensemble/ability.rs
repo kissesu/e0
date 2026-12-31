@@ -12,6 +12,7 @@ mod usage;
 pub use access::{ability_paths, bind_abilities};
 pub(crate) use freeze::freeze_abilities;
 pub use usage::ability_receipt;
+pub(super) use usage::search;
 
 pub fn active_abilities(db: &Connection) -> Result<Vec<String>> {
     let mut stmt = db.prepare("SELECT ability_id FROM ability_selections s WHERE state='active'
@@ -94,7 +95,6 @@ pub(super) fn execute(
         "e0_ability_register" => revisions::register(db, root, a, args),
         "e0_ability_state" => revisions::change(db, root, a, args),
         "e0_ability_share" => access::share(db, root, a, args),
-        "e0_ability_search" => usage::search(db, root, a, args),
         "e0_ability_use" => usage::select(db, root, a, args),
         "e0_ability_evidence" => usage::evidence(db, root, a, args),
         _ => bail!("没有这项能力操作"),

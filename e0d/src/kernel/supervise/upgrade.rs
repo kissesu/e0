@@ -171,10 +171,7 @@ impl Transfer {
     fn failed(&self, root: &Path) -> Result<()> {
         if unlocked(root)? {
             let owner = Owner::acquire(root)?;
-            let store = Store {
-                root: owner.root.clone(),
-                dataset: self.dataset.clone(),
-            };
+            let store = Store::attach(owner.root.clone(), self.dataset.clone())?;
             let evidence = json!({"operation":self.operation,"reason":self.reason,"phase":"failed",
                 "dataset":self.dataset,"previous_build":self.previous["build"],"build":self.next["build"]});
             versions::failed(&store, &self.next, &evidence)?;

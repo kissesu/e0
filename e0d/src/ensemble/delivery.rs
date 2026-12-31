@@ -52,6 +52,7 @@ pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Res
     if !matches!(a.kind.as_str(), "improve_fix" | "health") {
         group.push_str("\n改动大、涉及数据、权限或不可撤回的操作时请检查者或验证者复核，小而容易撤回的改动可以直接交付。");
     }
+    group.push_str(&checklist::context(db, &a.task, job_id)?);
     let group = format!("{group}\n\n{}", crate::control::SYSTEM_DIALOG_RULE);
     let member = instructions(&a.member, &a.role)?;
     if a.kind == "improve_fix" {
@@ -133,7 +134,7 @@ fn request(
             "在自己的草稿区独立复核同一候选，依据原始要求重跑，提交复测方法、预期、实测、范围与缺口。"
         }
         "delegate" if a.group != CORE => "接手所委派的工作，完成后交回本群协调者和委派方。",
-        "delegate" => "接手所委派的工作。完成后直接答复人类，结果会同时交回协调者。",
+        "delegate" => "接手所委派的清单项。完成后交回协调者，由协调者正式回复 e0。",
         "feedback" => "根据交回的材料重新判断并继续工作。核对原始要求，保留矛盾与证据缺口。",
         _ => bail!("交接方式无效"),
     };
@@ -395,7 +396,7 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
         }
         .send(db, a)?;
     }
-    Ok(a.group == CORE && can_answer(db, &a.task, &a.job)?)
+    Ok(a.group == CORE && a.role == "co" && can_answer(db, &a.task, &a.job)?)
 }
 
 fn can_answer(db: &Connection, task: &str, job: &str) -> Result<bool> {

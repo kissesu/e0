@@ -7,7 +7,12 @@ pub(super) fn summary(row: &Value) -> Value {
         "scope":details["scope"],"limits":details["limits"],"network":details["network"]==true})
 }
 
-pub(super) fn search(db: &Connection, root: &Path, a: &Actor, args: &Value) -> Result<Value> {
+pub(in crate::ensemble) fn search(
+    db: &Connection,
+    root: &Path,
+    a: &Actor,
+    args: &Value,
+) -> Result<Value> {
     let query = field(args, "query").to_lowercase();
     let rows: Vec<_> = access::catalog(db, root, a)?
         .iter()
@@ -21,13 +26,7 @@ pub(super) fn search(db: &Connection, root: &Path, a: &Actor, args: &Value) -> R
             })
         })
         .collect();
-    let hits: Vec<_> = rows.iter().map(|v| field(v, "id")).collect();
-    let event = a.record(
-        db,
-        "capability.search",
-        json!({"query":args["query"],"hits":hits}),
-    )?;
-    Ok(json!({"id":event,"abilities":rows}))
+    Ok(json!({"abilities":rows}))
 }
 
 fn quote(arg: &str) -> String {

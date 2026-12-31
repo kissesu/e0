@@ -134,12 +134,14 @@ pub(super) fn catalog() -> &'static [Operation] {
         op(Coordinator,false,"e0_member_state","暂停、恢复或停用本群成员。停用会删除其会话与笔记。",&["member","status","reason"],
             json!({"member":text,"status":{"type":"string","enum":["paused","active","disabled"]},"reason":text}));
         let scope = fields(&[],json!({"roots":strings,"board_read":boolean,"board_write":boolean}));
-        op(Coordinator,false,"e0_group_create","工作群默认临时，填写 name、mission、work_scope、exit_when，长期群另需 reason。独立信号服务仅提交 kind=service 与 signal，授权只能缩小。",&[],
-            json!({"signal":crate::problems::schema()["code"],"kind":{"type":"string","enum":["work","service"]},"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
+        op(Coordinator,true,"e0_work_start","开始工作。先列出各项工作 items，project 填 e0-self（改进 e0）、已授权的项目仓库绝对路径或资料（不改代码）。修问题须填 fix=true。返回每项的 item_id、main 基线和工作树。",&["project","items"],
+            json!({"project":text,"items":strings,"fix":boolean}));
+        op(Coordinator,false,"e0_group_create","临时群须用开始工作返回的 item_id，填写 name、mission、work_scope、exit_when，长期群另需 reason。独立信号服务仅提交 kind=service 与 signal，授权只能缩小。",&[],
+            json!({"item_id":text,"signal":crate::problems::schema()["code"],"kind":{"type":"string","enum":["work","service"]},"name":text,"mission":text,"reason":text,"work_scope":text,"temporary":boolean,"exit_when":text,"scope":scope}));
         op(Coordinator,false,"e0_group_config","读取由本群创建的群配置，提供 member 可读取其成员配置。写入时提供当前 rev 和四段 text，能力由宿主生成。核心群修改自身配置需填写 reason 并等待人类签名。",&["group"],
             json!({"group":text,"member":text,"rev":text,"text":text,"draft_id":text,"reason":text}));
-        op(Coordinator,false,"e0_task_delegate","按预期结果与依据委派本项工作。member 指本群研究者或工程师，跨群改用 group 和当前任务修订 rev，可附成果和依赖。",&["text"],
-            json!({"member":text,"group":text,"rev":integer,"text":text,"materials":strings,"dependencies":strings}));
+        op(Coordinator,false,"e0_task_delegate","先开始工作，再按 item_id 委派。派出后本回合结束，交回后由宿主唤醒。member 指本群研究者或工程师，跨群改用 group 和当前任务修订 rev，可附成果和依赖。",&["item_id","text"],
+            json!({"item_id":text,"member":text,"group":text,"rev":integer,"text":text,"materials":strings,"dependencies":strings}));
         op(Coordinator,false,"e0_task_claim","按已知修订 rev 接手指定委派 delegation 或公开任务 public_task。公开任务可并行接手。",&["rev"],
             json!({"delegation":text,"public_task":text,"rev":integer}));
         op(Coordinator,false,"e0_task_progress","按委派号和委派修订回传进展或阻塞。完成声明、验证与成果沿原委派号回传。",&["delegation","rev","state","text"],
@@ -148,8 +150,8 @@ pub(super) fn catalog() -> &'static [Operation] {
             json!({"task":text,"group":text,"rev":integer,"reason":text,"mode":{"type":"string","enum":["transfer","split","merge"]},"materials":strings}));
         op(Coordinator,false,"e0_group_release","使命完成后解散本群或所组织的目标群。列出移交给创建者复用的工具成果号，余下成果保留来源。",&["group","reason"],
             json!({"group":text,"reason":text,"tools":strings}));
-        op(Producers,false,"e0_task_create","为新发现另开任务。若使用上游结论，dependencies 填所依赖的任务号。",&["title","reason"],
-            json!({"title":text,"reason":text,"member":text,"dependencies":strings}));
+        op(Producers,false,"e0_task_create","为新发现另开任务。派给其他成员时须使用未分配的 item_id。若使用上游结论，dependencies 填所依赖的任务号。",&["title","reason"],
+            json!({"item_id":text,"title":text,"reason":text,"member":text,"dependencies":strings}));
         op(Producers,false,"e0_task_reopen","用反例或纠正重开本群同目标中已结束的任务。",&["task","reason"],
             json!({"task":text,"reason":text}));
         op(Producers,false,"e0_plan_submit","提交行动计划或修订及其依据。可按需用 e0_check_request 请对应检查者复核。",&["text"],

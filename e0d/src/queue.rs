@@ -56,7 +56,9 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
         member,
         json!({"job_id":job,"attempt_id":attempt,"action_id":attempt,"prior":prior,"rev":row["rev"],"origin":row["origin"],"ephemeral":ephemeral,"version":version,"snapshot":row["snapshot"],"running_build":build()}),
     )?;
-    one(db,"SELECT j.id job_id,t.*,j.kind AS job_kind,j.prompt,j.member_id worker,j.attempt_id,j.grants,a.ephemeral,a.prior
+    one(db,"SELECT j.id job_id,t.*,j.kind AS job_kind,j.prompt,j.member_id worker,j.attempt_id,j.grants,a.ephemeral,a.prior,
+        (SELECT i.id FROM work_items i WHERE i.job_id=j.id) work_item,
+        (SELECT l.mode FROM work_lists l WHERE l.task_id=t.id) work_mode
         FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN attempts a ON j.attempt_id=a.id WHERE j.id=?",[job])
 }
 
@@ -189,6 +191,7 @@ pub fn delivered(db: &Connection, job: &str, attempt: &str) -> Result<bool> {
         "UPDATE jobs SET state=?,result=(SELECT output FROM attempts WHERE id=?) WHERE id=?",
         [JobState::Done.as_str(), attempt, job],
     )?;
+    crate::checklist::member_returned(db, job, attempt)?;
     settle(db, &task, attempt)?;
     Ok(true)
 }
@@ -403,6 +406,10 @@ pub fn settle(db: &Connection, task: &str, attempt: &str) -> Result<()> {
                 ),
                 params![progress, at, now(), task],
             )?;
+            Ok(())
+        }
+        Decision::Complete if crate::checklist::pending(db, task)? => {
+            db.execute("UPDATE tasks SET state='waiting',progress='还在跟进',updated_at=? WHERE id=? AND state IN ('queued','running','waiting')",params![now(),task])?;
             Ok(())
         }
         Decision::Complete => finish_task(

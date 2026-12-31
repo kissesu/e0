@@ -35,6 +35,10 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     // 有的 Codex 安装入口是启动器。初始化握手后、配置命令执行器或提交任何输入前
     // 记下实际客户端的进程身份，运行期间不把成员后来派生的工具纳入暂停范围。
     #[cfg(target_os = "macos")]

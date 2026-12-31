@@ -506,6 +506,7 @@ pub(super) fn settle(db: &Connection) -> Result<()> {
             )
         {
             let job = field(&row, "return_job");
+            checklist::group_returned(db, task, state, field(&data, "message_id"), job)?;
             let n = db.execute(
                 "UPDATE jobs SET state='queued' WHERE id=? AND state='waiting'",
                 [job],

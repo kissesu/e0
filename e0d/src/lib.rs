@@ -1,6 +1,7 @@
 //! e0 本机宿主
 
 pub mod api;
+mod checklist;
 pub mod claude;
 pub mod db;
 pub mod ensemble;

@@ -70,6 +70,7 @@ export interface Handoff {
 }
 
 export interface Task {
+  work_mode?: string
   id: string
   goal_id: string
   conversation_id?: string
@@ -366,7 +367,7 @@ export interface Send {
 
 export type Control = { request_id: string; id: string; rev?: number } & (
   | { action: 'pause' | 'terminate'; reason?: string }
-  | { action: 'resume' | 'withdraw' | 'stop' }
+  | { action: 'resume' | 'withdraw' | 'stop' | 'require_work' }
   | { action: 'goal' | 'rename'; text: string }
   | { action: 'grant'; grant: Grant }
   | { action: 'approve' | 'reject'; goal?: string; grant?: Grant }

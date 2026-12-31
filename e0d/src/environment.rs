@@ -28,7 +28,9 @@ pub fn scratch(root: &Path, task: &str, member: &str) -> PathBuf {
     root.join("drafts").join(task).join(member)
 }
 pub fn candidate(root: &Path, t: &Value) -> PathBuf {
-    if field(t, "worktree").is_empty() {
+    if field(t, "worktree").starts_with("W-") {
+        root.join("trees").join(field(t, "worktree")).join("work")
+    } else if field(t, "worktree").is_empty() {
         work(root, field(t, "group_id"))
     } else {
         root.join("trees").join(field(t, "id"))
@@ -250,7 +252,14 @@ fn git_command(repo: &Path, args: &[&str]) -> Result<Output> {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ALLOW_PROTOCOL", "")
+        .env(
+            "GIT_ALLOW_PROTOCOL",
+            if args.first() == Some(&"clone") {
+                "file"
+            } else {
+                ""
+            },
+        )
         .env("GIT_CEILING_DIRECTORIES", repo.parent().unwrap_or(repo))
         .args([
             "-c",
@@ -287,6 +296,27 @@ pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String> {
         .trim()
         .to_string())
 }
+pub(crate) fn diff_check(repo: &Path, base: &str, commit: &str) -> Result<bool> {
+    let result = git_command(
+        repo,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--check",
+            base,
+            commit,
+            "--",
+        ],
+    )?;
+    ensure!(
+        result.stderr.is_empty(),
+        "无法检查候选差异。{}",
+        redact(&String::from_utf8_lossy(&result.stderr))
+    );
+    Ok(result.status.success())
+}
+
 pub(crate) fn check_repo(repo: &Path) -> Result<()> {
     let admin = repo.join(".git");
     ensure!(
@@ -349,7 +379,7 @@ pub fn init(repo: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_tree(repo: &Path, folder: &Path, branch: &str) -> Result<()> {
+pub(crate) fn check_tree(repo: &Path, folder: &Path, branch: &str) -> Result<()> {
     let link = folder.join(".git");
     let mut marker = String::new();
     regular(&link)?.take(8192).read_to_string(&mut marker)?;
@@ -426,7 +456,9 @@ pub fn prepare(root: &Path, t: &Value, member: &str) -> Result<(PathBuf, PathBuf
         "成员标识无效"
     );
     managed(root, &draft)?;
-    if folder != repo {
+    if field(t, "worktree").starts_with("W-") {
+        ensure!(folder.is_dir(), "清单工作树已收回");
+    } else if folder != repo {
         let lock = File::open(&repo)?;
         lock.lock()?;
         check_repo(&repo)?;
@@ -761,7 +793,10 @@ pub fn cleanup(store: &Store, t: &Value) -> Result<()> {
         fs::remove_dir_all(&draft)?
     }
     let mut record = json!({"draft":draft,"removed":!draft.exists(),"rev":rev});
-    if repo.join(".git").exists() {
+    // 清单工作树由整件事共同持有，子任务只能收回自己的草稿。
+    if field(t, "worktree").starts_with("W-") {
+        record["worktree"] = t["worktree"].clone();
+    } else if repo.join(".git").exists() {
         check_repo(&repo)?;
         if folder != repo {
             if !retire_tree(store, t, &repo, &folder, &mut record)? {

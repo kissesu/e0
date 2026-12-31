@@ -399,7 +399,7 @@ function ApprovalLine({item:p}:{item:ApprovalSummary&{state?:string;resolved_at?
 
 function Entry({message:m,reply,task,decision,process,showReceipt,collapse}:{message:Message;reply:(correction?:boolean)=>void
   task?:Task;decision?:Decision;process?:ReactNode;showReceipt?:boolean;collapse?:()=>void}) {
-  const {view,chat,go,profile,route,report,open,goal}=useConversation()
+  const {view,chat,go,profile,route,report,open,goal,control}=useConversation()
   const human=m.author==='human',core=m.author==='core'
   const source=m.reply_to ? view.messages.find(row=>row.id===m.reply_to) : undefined
   const refs=referencesOf(m)
@@ -429,6 +429,9 @@ function Entry({message:m,reply,task,decision,process,showReceipt,collapse}:{mes
   }
   const action=<span className="mact">{!isPast(goal)&&<button className="reply" onClick={()=>reply()}>回复</button>}
     {core&&!isPast(goal)&&<button onClick={()=>reply(true)}>纠正</button>}
+    {core&&m.kind==='answer'&&m.reply_to&&!isPast(goal)&&
+      <ActionButton disabled={!!task?.work_mode&&task.work_mode!=='question'}
+        action={()=>control({action:'require_work',id:m.id})}>{task?.work_mode&&task.work_mode!=='question'?'已安排处理':'要动手处理'}</ActionButton>}
     {task&&<button onClick={()=>go('task',task.goal_id,task.id)}>任务</button>}</span>
   return <article className={'m msg '+(human?'me':core?'':'sysm')+(highlight?' located':'')} data-message={m.id} id={'msg-'+m.id}>
     {!human&&<div className="mh"><span className="ri"><Icon name={core?'hub':'inbox'}/></span>

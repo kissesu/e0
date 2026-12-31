@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>e0 画布：群布局、1–10 流程与清单</title>
+<style>
+/* 颜色只表达状态：绿＝做完、已打勾，蓝＝正在进行，珊瑚＝卡住，琥珀＝要 e0 出手，紫＝e0 自己加的项，斜纹＝问答不经过。其余一律中性。 */
+:root{
+  --st-done:#7be3a83b;--st-done-ink:#c2f5d9;
+  --st-now:#7aa5ff5c;--st-now-ink:#e3edff;
+  --st-stuck:#ff978a54;--st-stuck-ink:#ffdcd6;
+  --st-todo:#ffffff0d;
+  --st-skip:repeating-linear-gradient(135deg,#ffffff1a 0 2px,#ffffff00 2px 6px);
+  --ink:#f1f5fc;--ink2:#d3dcec;--mute:#a9b8ce;--faint:#8a9ab3;--dim:#6b7b95;
+  --line:#ffffff14;
+  --acc:#8cb7ff;--acc-ink:#bcd4ff;--acc-bg:#598fff33;
+  --ok:#6bdf9d;--ok-ink:#97ecbf;--ok-bg:#6bdf9d24;
+  --ask:#ffc377;--ask-ink:#ffd8a3;--ask-bg:#ffc37726;
+  --err:#ff9589;--err-ink:#ffbdb4;--err-bg:#ff95892b;
+  --vio:#b7a0ff;--vio-ink:#d6caff;--vio-bg:#b7a0ff29;
+  --btn:#c7dcff12;--btn-h:#c7dcff21;
+  --panel:rgb(33 44 61 / .8);--panel-h:rgb(42 55 76 / .86);
+  --edge:inset 0 0 0 1px #ffffff12,0 12px 34px #0309162e;
+  --home-w:clamp(328px,21.5vw,372px);
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:#0a0d17;color:var(--ink);font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden;user-select:none;word-break:keep-all;overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit;border:0;background:none;padding:0;margin:0;text-align:inherit;outline:none}
+button,[role=button]{cursor:pointer}
+p,h1,h2,h3,h4{margin:0;font-size:inherit;font-weight:inherit}
+svg{flex:none;display:block}
+code{font:500 .94em/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:-.01em}
+.t{font-variant-numeric:tabular-nums}
+
+/* 背景：代替使用者自选的壁纸，模糊后只剩色块 */
+#bg{position:fixed;inset:-80px;z-index:0;filter:blur(48px) saturate(115%);background:
+  radial-gradient(40% 50% at 80% 12%,#a01a4d 0,#a01a4d00 72%),
+  radial-gradient(36% 44% at 57% 48%,#2a46b2 0,#2a46b200 72%),
+  radial-gradient(32% 40% at 22% 20%,#561a70 0,#561a7000 72%),
+  radial-gradient(40% 48% at 10% 90%,#7a1236 0,#7a123600 72%),
+  radial-gradient(34% 40% at 92% 88%,#3b1c6e 0,#3b1c6e00 72%),
+  linear-gradient(160deg,#170b1f,#0b1022 55%,#1a0a16)}
+
+.panel{background:var(--panel);-webkit-backdrop-filter:blur(26px) saturate(135%);backdrop-filter:blur(26px) saturate(135%);box-shadow:var(--edge);border-radius:16px}
+
+/* 按钮：无边框浅色填充，按用途分色 */
+.btn{height:30px;padding:0 12px;border-radius:9px;background:var(--btn);color:var(--ink2);font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:background .15s}
+.btn:hover,.btn:focus-visible{background:var(--btn-h)}
+.btn.sm{height:26px;padding:0 9px;border-radius:8px;font-size:12px;gap:5px}
+.btn.pri{background:#598fff2e;color:var(--acc-ink)}.btn.pri:hover,.btn.pri:focus-visible{background:#598fff47}
+.btn.ok{background:var(--ok-bg);color:var(--ok-ink)}.btn.ok:hover,.btn.ok:focus-visible{background:#6bdf9d38}
+.btn.vio{background:var(--vio-bg);color:var(--vio-ink)}.btn.vio:hover,.btn.vio:focus-visible{background:#b7a0ff3d}
+
+/* 顶栏 */
+.bar{position:fixed;z-index:4;top:0;left:0;right:0;height:52px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:0 16px 0 96px}
+.bar .l{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;color:var(--ink)}
+.logo{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;background:#2b3547;color:#e9eefb;font:700 13px/1 -apple-system,sans-serif}
+.logo sub{font-size:8px;line-height:1;margin:7px 0 0 1px}
+.cmd{width:300px;height:32px;border-radius:10px;background:#1d283ad9;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);display:flex;align-items:center;padding:0 12px;color:var(--faint);font-size:13px}
+.cmd kbd{margin-left:auto;font:600 11px ui-monospace,Menlo,monospace;color:var(--faint);background:#ffffff0f;border-radius:5px;padding:2px 5px}
+.bar .r{display:flex;justify-content:flex-end}
+.bar .r .btn{width:32px;height:32px;padding:0;justify-content:center;background:#1d283ad9}
+
+/* 画布：左边常驻（e0、核心群、宿主），右边临时群 */
+.canvas{position:fixed;z-index:1;top:52px;left:0;right:0;bottom:0;display:grid;grid-template-columns:var(--home-w) minmax(0,1fr);gap:20px;padding:6px 24px 24px}
+.home,.stage{min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#ffffff24 transparent;overscroll-behavior:contain}
+.home{display:flex;flex-direction:column;gap:14px;padding-bottom:2px}
+.stage{container:stage/inline-size}
+
+/* 共用：卡头 */
+.phead{display:flex;align-items:center;gap:8px;min-height:26px}
+.gt{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:#c7dcff14;color:var(--ink2);flex:none}
+.phead>b{font-size:14px;font-weight:650;color:var(--ink)}
+.tag{font-size:11px;font-weight:600;color:var(--mute);background:#ffffff0f;padding:1px 6px;border-radius:5px;white-space:nowrap}
+.phead .cnt{margin-left:auto;font-size:12px;color:var(--faint);white-space:nowrap}
+.psub{font-size:12px;color:var(--faint);margin:3px 0 0 34px;text-wrap:pretty}
+.ref{display:inline;padding:1px 6px;margin:0 3px;border-radius:6px;background:#c7dcff17;color:var(--ink);font-weight:600;transition:background .15s,color .15s;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.ref:hover,.ref.hl,.ref.sel,.ref:focus-visible{background:var(--acc-bg);color:var(--acc-ink)}
+
+/* e0 */
+.me{padding:14px 12px 12px 16px}
+.me .top{display:grid;grid-template-columns:40px minmax(0,1fr);column-gap:12px;align-items:center}
+.avatar{grid-row:span 2;width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:#354154;color:#eef3fc;font:650 15px/1 -apple-system,sans-serif}
+.me .top b{font-size:15px;font-weight:650;line-height:1.3}
+.me .top p{font-size:13px;color:var(--ink2)}
+.me .sum{font-size:12px;color:var(--mute);margin:8px 0 10px 52px;text-wrap:pretty}
+.me .sum .e{color:var(--err-ink)}
+.me .go{display:flex;align-items:center;gap:6px;width:100%;height:32px;padding:0 8px 0 12px;border-radius:9px;background:#ffffff08;font-size:12.5px;color:var(--ink2);transition:background .15s}
+.me .go:hover,.me .go:focus-visible,.me .go.sel{background:#ffffff12}
+.me .go .t{margin-left:auto;color:var(--faint)}
+.me .go svg{color:var(--faint)}
+
+/* 核心群 */
+.core{padding:14px 16px 16px}
+.mrows{display:flex;flex-direction:column;gap:2px;margin-top:12px}
+.mrow{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;align-items:start;padding:6px 8px;margin:0 -8px;border-radius:10px;transition:background .15s}
+.mrow.sel{background:#598fff14}
+.rt{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;background:#c7dcff12;color:var(--mute);flex:none}
+.mrow.on .rt{background:var(--acc-bg);color:var(--acc-ink)}
+.mrow .nm{display:flex;align-items:baseline;gap:6px;font-size:13px;line-height:1.35}
+.mrow .nm b{font-weight:650;color:var(--ink)}
+.mrow .nm small{font-size:11.5px;color:var(--faint)}
+.mrow p{font-size:12.5px;color:var(--ink2);margin-top:3px;line-height:1.6}
+.mrow p .t{color:var(--acc);font-size:11.5px;margin-left:4px;white-space:nowrap}
+.idle{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--faint)}
+.idle>span:first-child{margin-right:4px}
+.chip{height:22px;padding:0 7px;border-radius:7px;background:#ffffff0c;color:var(--mute);font-size:11.5px;font-weight:600;display:inline-flex;align-items:center;white-space:nowrap}
+.sect{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.sect h4{font-size:12px;color:var(--faint);font-weight:600;margin-bottom:8px}
+.icard{display:flex;flex-direction:column;gap:9px;width:100%;padding:12px;border-radius:12px;background:#ffffff08;transition:background .15s}
+.icard:hover,.icard:focus-visible,.icard.hl{background:#ffffff10}
+.icard.sel{background:#598fff17}
+.icard .gtitle{font-size:13.5px}
+.icard .flow{gap:2px}
+.icard .fs>span{padding:0 3px}
+
+/* 宿主：停在临时群下面，内容多时贴住画布底边 */
+.hostbar{position:sticky;bottom:0;z-index:2;margin-top:14px;padding:14px 0;display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);align-items:start}
+.hostbar>*{padding:0 18px;min-width:0}
+.hostbar>*+*{border-left:1px solid var(--line)}
+.hostbar .psub{margin-left:34px}
+@container stage (max-width:760px){.hostbar{grid-template-columns:minmax(0,1fr);row-gap:12px}.hostbar>*+*{border-left:0}}
+.hrow{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start;font-size:12.5px;line-height:1.6;color:var(--ink2)}
+.hk{font-size:11px;font-weight:650;padding:1px 6px;border-radius:6px;margin-top:2px;white-space:nowrap}
+.hk.err{background:var(--err-bg);color:var(--err-ink)}
+.hk.acc{background:var(--acc-bg);color:var(--acc-ink)}
+.hrow small{display:block;font-size:11.5px;color:var(--faint)}
+.hbar{display:flex;align-items:center;gap:10px;margin-top:4px}
+.meter{flex:1;height:4px;border-radius:2px;background:#ffffff14;overflow:hidden}
+.meter i{display:block;height:100%;border-radius:2px;background:var(--acc)}
+.hbar small{flex:none}
+
+/* 临时群区 */
+.grid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+@container stage (min-width:1560px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container stage (max-width:700px){.grid{grid-template-columns:minmax(0,1fr)}}
+
+/* 临时群卡：一张卡就是一个群和它负责的那件事 */
+.gcard{container-type:inline-size;display:flex;flex-direction:column;gap:11px;padding:18px 20px 20px;min-width:0;transition:background .15s}
+.gcard:hover,.gcard:focus-visible{background:var(--panel-h)}
+.ghead{display:flex;align-items:center;gap:8px;min-height:26px;margin-left:-2px}
+.ghead .tag{margin-left:-4px}
+.gname{font-size:13px;font-weight:650;color:var(--ink2);padding:2px 7px;margin-left:-3px;border-radius:7px;transition:background .15s,color .15s;white-space:nowrap}
+.gcard.hl .gname,.gcard.sel .gname{background:var(--acc-bg);color:var(--acc-ink)}
+.mch{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.mchip{height:22px;padding:0 7px;border-radius:7px;background:#ffffff0b;color:var(--faint);font-size:11.5px;font-weight:600;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.mchip.on{background:var(--acc-bg);color:var(--acc-ink)}
+.gtitle{font-size:15px;font-weight:620;line-height:1.45;color:#f4f7fd;text-wrap:balance;word-break:keep-all;overflow-wrap:anywhere}
+.gmeta{font-size:11.5px;color:var(--faint);margin-top:-6px}
+.status{font-size:12.5px;line-height:1.55;color:var(--ink2);text-wrap:pretty}
+.status.err{color:var(--err-ink)}
+.status .next{display:block;font-size:12px;color:var(--mute);margin-top:2px}
+.status .next svg{display:inline-block;vertical-align:-2px;margin-right:4px;color:var(--faint)}
+
+@container (min-width:560px){
+  .gcard>*{margin-inline:4px}
+  .gtitle{font-size:15.5px}
+  .sq i{width:9px;height:9px}
+  .fs b{font-size:11.5px}
+  .fs>span{height:26px;font-size:11.5px}
+}
+/* 1–10 流程条：每一步上面写名字，格子里写用时，底色表示状态。
+   每格至少放得下自己的字，多出的宽度平分；容器窄时去掉序号，不折行 */
+.flow{display:flex;gap:3px;min-width:0;container-type:inline-size}
+.fs{flex:1 1 0;min-width:max-content;display:flex;flex-direction:column;gap:4px}
+.fs b{display:block;text-align:center;font-size:11px;font-weight:600;line-height:14px;color:var(--faint);white-space:nowrap}
+.fs b i{font-style:normal;font-variant-numeric:tabular-nums;margin-right:3px;opacity:.75}
+@container (max-width:430px){.fs b i{display:none}}
+.fs>span{height:24px;padding:0 5px;border-radius:7px;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;background:var(--st-todo)}
+.fs.done b{color:var(--mute)}
+.fs.done>span{background:var(--st-done);color:var(--st-done-ink)}
+.fs.now b{color:var(--acc-ink);font-weight:700}
+.fs.now>span{background:var(--st-now);color:var(--st-now-ink)}
+.fs.stuck b{color:var(--err-ink);font-weight:700}
+.fs.stuck>span{background:var(--st-stuck);color:var(--st-stuck-ink)}
+.fs.todo b{color:#7f90aa}
+.fs.skip b{color:var(--dim);opacity:.6}
+.fs.skip>span{background:var(--st-skip)}
+
+/* 清单进度：每一项一个小方格，按四组排 */
+.cl{margin-top:auto;padding-top:12px;border-top:1px solid var(--line);display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:18px}
+.clh{font-size:11.5px;color:var(--mute);line-height:18px;white-space:nowrap}
+.clh b{display:block;font-size:14px;font-weight:650;color:var(--ink);line-height:22px;margin-top:5px;font-variant-numeric:tabular-nums}
+.clgs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:10px}
+.clg{min-width:0}
+.clg .l{display:block;font-size:11.5px;color:var(--mute);line-height:18px;white-space:nowrap}
+.clg .l span{color:var(--faint);margin-left:5px;font-variant-numeric:tabular-nums}
+.sq{display:flex;flex-wrap:wrap;gap:2px;align-items:center;min-height:22px;margin-top:5px}
+.sq i{width:8px;height:8px;border-radius:2.5px;background:#ffffff1c}
+.sq i.done{background:#6bdf9dc2}
+.sq i.now{background:var(--acc)}
+.sq i.stuck{background:var(--err)}
+.sq i.mine{background:#b7a0ff66}
+
+/* 下钻：一件事的详情 */
+.detail{display:grid;gap:14px;grid-template-columns:minmax(300px,400px) minmax(0,720px);align-items:start}
+@container stage (max-width:780px){.detail{grid-template-columns:minmax(0,1fr)}}
+.dl{padding:12px 16px 16px}
+.dl .nav{display:flex;align-items:center;gap:8px;margin-bottom:14px}
+.dl .nav .tag{margin-left:auto}
+.dtitle{font-size:18px;font-weight:650;line-height:1.45;margin-top:10px;text-wrap:balance;word-break:keep-all;overflow-wrap:anywhere}
+.dmeta{font-size:12px;color:var(--faint);margin-top:4px;text-wrap:pretty}
+.dsec{margin-top:18px}
+.dsec h3{display:flex;align-items:baseline;gap:8px;font-size:12px;font-weight:600;color:var(--faint);margin-bottom:8px}
+.dsec h3 span{color:var(--mute);font-weight:500}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+.tile{padding:7px 7px 6px;border-radius:9px;background:var(--st-todo);min-width:0;display:flex;flex-direction:column;gap:2px}
+.tile .tn{display:flex;align-items:baseline;gap:4px;white-space:nowrap}
+.tile .tn i{font-style:normal;font-size:10.5px;font-weight:650;color:var(--dim);font-variant-numeric:tabular-nums}
+.tile .tn b{font-size:12.5px;font-weight:650;color:var(--mute)}
+.tile small{font-size:11px;font-weight:600;color:var(--dim);min-height:16px;line-height:16px;font-variant-numeric:tabular-nums;display:flex;flex-wrap:wrap;align-items:center;column-gap:3px}
+.tile.done{background:var(--st-done)}.tile.done .tn i{color:var(--faint)}.tile.done .tn b{color:var(--ink2)}.tile.done small{color:var(--st-done-ink)}
+.tile.now{background:var(--st-now)}.tile.now .tn i,.tile.now .tn b,.tile.now small{color:var(--st-now-ink)}
+.tile.stuck{background:var(--st-stuck)}.tile.stuck .tn i,.tile.stuck .tn b,.tile.stuck small{color:var(--st-stuck-ink)}
+.tile.skip{background:var(--st-skip)}.tile.skip .tn{opacity:.6}
+.nowp{font-size:13px;line-height:1.6;color:var(--ink);text-wrap:pretty}
+.nowp.err{color:var(--err-ink)}
+.nextp{font-size:12px;color:var(--mute);margin-top:3px;text-wrap:pretty}
+.prow{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:10px;align-items:center;padding:5px 0}
+.prow .nm{display:flex;align-items:baseline;gap:6px;font-size:13px;min-width:0}
+.prow .nm b{font-weight:650}
+.prow .nm small{font-size:11.5px;color:var(--faint)}
+.prow .ps{font-size:12px;color:var(--mute);text-align:right}
+.prow.on .rt{background:var(--acc-bg);color:var(--acc-ink)}
+.prow.on .ps{color:var(--acc-ink)}
+.prow.plain{grid-template-columns:24px minmax(0,1fr)}
+.prow.plain .rt{background:#ffffff08;color:var(--faint)}
+.subh{font-size:11.5px;color:var(--faint);margin:10px 0 2px}
+
+/* 清单 */
+.dr{padding:14px 20px 18px}
+.chead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.chead h2{font-size:15px;font-weight:650}
+.chead>b{font-size:15px;font-weight:650;color:var(--ink2);font-variant-numeric:tabular-nums}
+.chead p{flex-basis:100%;font-size:12px;color:var(--faint);margin-top:3px;text-wrap:pretty}
+.cgp{margin-top:14px}
+.cgp h3{display:flex;align-items:center;gap:8px;min-height:26px;font-size:13px;font-weight:650;color:var(--ink2);padding-bottom:6px;border-bottom:1px solid var(--line);margin-bottom:2px}
+.cgp h3 span{font-size:12px;font-weight:500;color:var(--faint);font-variant-numeric:tabular-nums}
+.cgp h3 small{font-size:11.5px;font-weight:500;color:var(--dim)}
+.cgp h3 .btn{margin-left:auto}
+.crow{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:4px 10px;align-items:start;padding:5px 0}
+.st{width:18px;height:18px;border-radius:6px;display:grid;place-items:center;margin-top:1px;background:#ffffff0e}
+.st.done{background:var(--ok-bg);color:var(--ok)}
+.st.now{background:var(--acc-bg)}.st.now:after{content:"";width:6px;height:6px;border-radius:2px;background:var(--acc)}
+.st.stuck{background:var(--err-bg);color:var(--err)}
+.ct{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 8px;min-width:0}
+.ct .tx{font-size:13px;line-height:1.5;color:var(--ink2);text-wrap:pretty}
+.crow.todo .tx{color:var(--mute)}
+.crow.now .tx,.crow.stuck .tx{color:var(--ink)}
+.why{font-size:11px;font-weight:600;line-height:18px;padding:0 6px;border-radius:5px;background:#ffffff0f;color:#b3c1d6;white-space:nowrap}
+.why.mine{background:var(--vio-bg);color:var(--vio-ink)}
+.why.newrule{background:var(--ok-bg);color:var(--ok-ink)}
+.cm{font-size:11.5px;line-height:20px;color:var(--faint);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.crow.now .cm{color:var(--acc-ink)}
+.crow.stuck .cm{color:var(--err-ink)}
+.cd{grid-column:2/-1;font-size:12px;color:var(--mute);line-height:1.5;text-wrap:pretty}
+.crow.stuck .cd{color:var(--err-ink)}
+.cacts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin:-3px 0}
+.cnote{grid-column:2/-1;font-size:12px;color:var(--ok-ink);text-wrap:pretty}
+.addrow{margin-top:8px}
+.addf{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.addf input{flex:1 1 220px;min-width:0;height:30px;border-radius:9px;background:#ffffff0f;padding:0 10px;font-size:13px;color:var(--ink);user-select:text}
+.addf input::placeholder{color:var(--faint)}
+.addf input:focus{background:#ffffff17}
+.conf{grid-column:2/-1;margin-top:6px;padding:12px 14px;border-radius:12px;background:#b7a0ff17}
+.conf b{display:block;font-size:13px;font-weight:650;color:var(--ink)}
+.conf p{font-size:12.5px;color:var(--ink2);margin-top:4px;line-height:1.6;text-wrap:pretty}
+.conf b+p{margin-top:6px}
+.conf p.s{font-size:12px;color:var(--mute);margin-top:4px}
+.conf .acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.empty{margin-top:14px;padding:14px;border-radius:12px;background:#ffffff08;font-size:12.5px;color:var(--mute);line-height:1.6;text-wrap:pretty}
+
+/* 已结束的事 */
+.fin{padding:12px 16px 16px;max-width:820px}
+.fin .nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.fin h1{font-size:16px;font-weight:650}
+.fin .find{margin-left:auto;width:min(260px,100%);height:30px;border-radius:9px;background:#ffffff0f;padding:0 10px;font-size:12.5px;color:var(--ink);user-select:text}
+.fin .find::placeholder{color:var(--faint)}
+.fin .find:focus{background:#ffffff17}
+.fin .dmeta{margin-top:8px}
+.frow{display:grid;grid-template-columns:minmax(0,1fr) auto 118px;gap:16px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.path{display:flex;gap:2px}
+.path i{width:10px;height:14px;border-radius:3px;background:#6bdf9d61}
+.path i.skip{background:var(--st-skip)}
+.fgrp h3+.frow{border-top:0}
+.frow .tx{font-size:13px;color:var(--ink2);text-wrap:pretty}
+.frow .tx .why{margin-left:8px}
+.frow .cm{line-height:1.5}
+.fgrp{margin-top:14px}
+.fgrp h3{font-size:12px;font-weight:600;color:var(--faint);margin-bottom:2px}
+.fgrp h3 span{color:var(--mute);font-weight:500;margin-left:6px}
+
+.fade{animation:fade .18s ease-out}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<header class="bar">
+  <div class="l"><span class="logo">E<sub>0</sub></span>工作区</div>
+  <div class="cmd">搜索<kbd>⌘K</kbd></div>
+  <div class="r"><button class="btn" title="设置" aria-label="设置"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 5h11M2.5 11h11"/><rect x="9" y="3.1" width="3" height="3.8" rx="1.1" fill="#1d283a"/><rect x="4" y="9.1" width="3" height="3.8" rx="1.1" fill="#1d283a"/></svg></button></div>
+</header>
+<main class="canvas">
+  <aside class="home" id="home"></aside>
+  <section class="stage" id="stage"></section>
+</main>
+<script>
+const STEPS=['收件','接手','产出','环境','验证','回复','合并','生效','清理','结束'];
+const STEP_TIP=['e0 交代的事到了核心群','协调者把这件事拆成清单','临时群改代码，交候选','宿主检查环境，不通过就挂起，宿主自己修','宿主跑相关检查，验证者独立核对','验证通过后才回复 e0','进合并队列，攒一批只跑一次全量测试','换版，要 e0 按 Touch ID','收回工作树、分支、会话和临时目录','清单四组都打勾才算结束'];
+const GROUPS=[['do','做什么','这件事要改的内容'],['verify','验什么','宿主按改了哪些文件挑选'],['deliver','交什么','交给 e0 和合并的东西'],['collect','收什么','资源创建时自动登记，做完收回']];
+const RULES={'改了界面代码':'类型检查、群卡测试','改代码都要':'复现用例、截图核对'};
+
+const sv=(d,w=14,sw=1.5)=>`<svg width="${w}" height="${w}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I={
+  group:sv('<rect x="5.1" y="1.6" width="5.8" height="5.8" rx="1.7"/><rect x="1.6" y="8.6" width="5.8" height="5.8" rx="1.7"/><rect x="8.6" y="8.6" width="5.8" height="5.8" rx="1.7"/>'),
+  host:sv('<rect x="2" y="2.4" width="12" height="4.8" rx="1.6"/><rect x="2" y="8.8" width="12" height="4.8" rx="1.6"/><path d="M4.8 4.8h2.4M4.8 11.2h2.4"/>'),
+  co:sv('<path d="M2.5 5.4h10.2L10.4 3.1M13.5 10.6H3.3l2.3 2.3"/>',13),
+  re:sv('<path d="M8 4.3C6.6 3.3 4.6 3 2.5 3.3v9c2.1-.3 4.1 0 5.5 1 1.4-1 3.4-1.3 5.5-1v-9C11.4 3 9.4 3.3 8 4.3zM8 4.3v9"/>',13),
+  en:sv('<path d="M5.6 4.4 2.2 8l3.4 3.6M10.4 4.4 13.8 8l-3.4 3.6"/>',13),
+  ve:sv('<path d="M8 1.9 13 3.8v3.9c0 3.1-2.1 5.4-5 6.5-2.9-1.1-5-3.4-5-6.5V3.8z"/><path d="m5.8 8 1.6 1.6 2.9-3"/>',13),
+  ch:sv('<path d="m1.8 8.6 2.6 2.6 5.1-5.3M7.8 10.6l.6.6 5.3-5.3"/>',13),
+  check:sv('<path d="m3.6 8.4 2.9 2.9 5.9-6.4"/>',12,2.2),
+  bang:sv('<path d="M8 3.6v5.1M8 12.1v.3"/>',12,2.2),
+  back:sv('<path d="M10 3.5 5.5 8l4.5 4.5"/>',14,1.8),
+  next:sv('<path d="m6 3.5 4.5 4.5L6 12.5"/>',13,1.7),
+  plus:sv('<path d="M8 3.4v9.2M3.4 8h9.2"/>',13,1.8),
+  x:sv('<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',12,1.7),
+  rule:sv('<path d="M3 7.3v-.8a2.4 2.4 0 0 1 2.4-2.4H12L10 2.1M13 8.7v.8a2.4 2.4 0 0 1-2.4 2.4H4l2 2"/>',12,1.6),
+  touch:sv('<path d="M4.6 13.4c-.7-1.2-1-2.5-1-3.9a4.4 4.4 0 0 1 8.8 0v.6M8 9.4v1.1c0 1.3.4 2.4 1.1 3.3M6 13.9c-.4-1-.6-2.1-.6-3.3a2.6 2.6 0 0 1 5.2-.4M12 12.6c.3-.6.4-1.2.4-1.9"/>',12,1.4)
+};
+
+/* 同一时刻的快照。临时群按建群先后排，新建的群排在最后。 */
+const ITEMS=[
+{id:'progress',title:'进度一直显示 0%；临时群 7 个人只有 1 个在干活',goal:'改进 e0',group:'进度修复群',size:7,cls:'改代码都要',
+ chips:[{t:'en-1',r:'en',tip:'en-1 工程师：已交候选，在等环境'},{t:'en-2',r:'en',tip:'en-2 工程师：已交候选，在等环境'},{t:'另 5 人',tip:'另外 5 人待命'}],
+ people:[{r:'en',id:'en-1',role:'工程师',st:'已交候选，在等环境'},{r:'en',id:'en-2',role:'工程师',st:'已交候选，在等环境'}],others:'另外 5 人待命',
+ step:4,mode:'stuck',note:'卡住 1h2m',times:{1:'0s',2:'3m',3:'21m'},
+ now:'临时目录不可写，宿主在修',next:'修好后自动接着验证，不用 e0 出手',
+ dnow:'环境检查没通过：临时目录不可写（Operation not permitted）。宿主在修，已 1h2m。',dnext:'修好后自动接着验证，不用 e0 出手。',
+ meta:'已过 1h48m',dmeta:'目标：改进 e0 · 已过 1h48m · 成员用时 41m',
+ list:{do:[{t:'进度按清单打勾数计算',s:'done',m:'en-1 · c71e0d4'},{t:'进度变化时宿主立刻更新',s:'done',m:'en-1 · c71e0d4'},{t:'协调者派活时每项指定一人',s:'done',m:'en-2 · c71e0d4'}],
+  verify:[{t:'环境检查',why:'每件都查',s:'stuck',m:'1h2m',d:'临时目录不可写（Operation not permitted），宿主在修'},{t:'复现用例',why:'改代码都要',s:'todo',m:'旧版失败、新版通过才算'},{t:'截图核对',why:'改代码都要',s:'todo'},{t:'全量测试',why:'合并前跑一次',s:'todo',m:'宿主执行'}],
+  deliver:[{t:'候选提交 c71e0d4',s:'done',m:'en-1、en-2'},{t:'回复 e0',s:'todo',m:'验证通过后发'},{t:'合并并换版',s:'todo',m:'要 e0 按 Touch ID'}],
+  collect:[{t:'进度修复群的会话',s:'todo',m:'做完后释放'},{t:'工作树和分支 T-7c20d1f3',s:'todo',m:'合并后删'}]}},
+{id:'layout',title:'布局有问题：确认窗口按钮挡住正文',goal:'改进 e0',group:'布局修复群',size:3,cls:'改了界面代码',
+ chips:[{t:'3 人',tip:'3 人都已交完'}],people:[],others:'3 人都已交完',
+ step:7,mode:'now',note:'8m / 约 14m',times:{1:'0s',2:'1m',3:'9m',4:'15s',5:'6m',6:'16:08'},
+ now:'和另一份候选同批跑全量测试',next:'测试通过后换版，要 e0 按 Touch ID',touch:true,
+ dnow:'在合并队列第 1 批，和另一份候选一起跑全量测试，8m / 约 14m。',dnext:'测试通过后换版，要 e0 按 Touch ID。回复已于 16:08 发给 e0。',
+ meta:'从收件到回复 17m',dmeta:'目标：改进 e0 · 从收件到回复 17m · 成员用时 33m',
+ list:{do:[{t:'确认窗口的按钮移到正文下方',s:'done',m:'e82c4d0'},{t:'正文太长时在窗口里滚动',s:'done',m:'e82c4d0'}],
+  verify:[{t:'环境检查',why:'每件都查',s:'done',m:'15s'},{t:'复现用例',why:'改代码都要',s:'done',m:'旧版失败、新版通过'},{t:'类型检查',why:'改了界面代码',s:'done',m:'8s'},{t:'群卡测试',why:'改了界面代码',s:'done',m:'11s'},{t:'截图核对',why:'改代码都要',s:'done',m:'ve-1'},{t:'全量测试',why:'合并前跑一次',s:'now',m:'宿主 · 8m / 约 14m'}],
+  deliver:[{t:'候选提交 e82c4d0',s:'done'},{t:'回复 e0',s:'done',m:'16:08 发出'},{t:'合并并换版',s:'todo',m:'要 e0 按 Touch ID'}],
+  collect:[{t:'布局修复群的会话',s:'done',m:'已释放'},{t:'临时目录',s:'done'}]}},
+{id:'cn',short:'中文名称',title:'所有群成员使用中文名称；增加群卡的内边距',goal:'改进 e0',group:'修复群',size:2,cls:'改了界面代码',
+ chips:[{t:'en-1',r:'en',tip:'en-1 工程师：已交候选'},{t:'ch-1',r:'ch',tip:'ch-1 检查者：待命'}],
+ people:[{r:'en',id:'en-1',role:'工程师',st:'已交候选'},{r:'ch',id:'ch-1',role:'检查者',st:'待命'}],
+ helpers:[{r:'ve',id:'ve-1',role:'核心群验证者',st:'在做截图核对 3m40s',on:true}],
+ step:5,mode:'now',note:'3m40s',times:{1:'0s',2:'2m',3:'14m',4:'20s'},
+ now:'核心群 ve-1 在做截图核对',next:'验证通过后回复 e0',
+ dnow:'核心群 ve-1 在做截图核对，已 3m40s。',dnext:'验证通过后回复 e0。',
+ meta:'已过 21m',dmeta:'目标：改进 e0 · 已过 21m · 成员用时 26m',
+ list:{do:[{t:'成员显示名改为中文',s:'done',m:'en-1 · a3f91c2'},{t:'群卡内边距 8 → 12px',s:'done',m:'en-1 · a3f91c2'}],
+  verify:[{t:'环境检查',why:'每件都查',s:'done',m:'20s'},{t:'复现用例',why:'改代码都要',s:'done',m:'旧版失败、新版通过'},{t:'类型检查',why:'改了界面代码',s:'done',m:'9s'},{t:'群卡测试',why:'改了界面代码',s:'done',m:'文件没变，沿用上次'},{t:'截图核对',why:'改代码都要',s:'now',m:'ve-1 · 3m40s'},{t:'深色、浅色各截一张',mine:true,s:'todo'},{t:'全量测试',why:'合并前跑一次',s:'todo',m:'宿主执行'}],
+  deliver:[{t:'候选提交 a3f91c2',s:'done'},{t:'回复 e0',s:'todo',m:'验证通过后发'},{t:'合并并换版',s:'todo',m:'要 e0 按 Touch ID'}],
+  collect:[{t:'修复群的会话',s:'done',m:'已释放 212 MB'},{t:'临时目录',s:'done'},{t:'工作树和分支 T-b4952e9a',s:'todo',m:'合并后删'}]}},
+{id:'think',title:'思路标签是英文，而且回复顺序反了',goal:'改进 e0',group:'思路标签群',size:2,cls:'改代码都要',
+ chips:[{t:'en-1',r:'en',on:true,tip:'en-1 工程师：在改'},{t:'en-2',r:'en',on:true,tip:'en-2 工程师：在改'}],
+ people:[{r:'en',id:'en-1',role:'工程师',st:'在改',on:true},{r:'en',id:'en-2',role:'工程师',st:'在改',on:true}],
+ step:3,mode:'now',note:'6m',times:{1:'0s',2:'2m'},
+ now:'en-1、en-2 在改',next:'改完交候选，宿主接着查环境',
+ dnow:'en-1、en-2 在改「回复按发出先后排列」。',dnext:'改完交候选，宿主接着查环境。',
+ meta:'已过 8m',dmeta:'目标：改进 e0 · 已过 8m · 成员用时 11m',
+ list:{do:[{t:'思路标签改成中文',s:'done',m:'en-1 · 7d0e3b1'},{t:'思路展开后的标题改成中文',s:'done',m:'en-1 · 7d0e3b1'},{t:'回复按发出先后排列',s:'now',m:'en-1、en-2'}],
+  verify:[{t:'环境检查',why:'每件都查',s:'todo'},{t:'复现用例',why:'改代码都要',s:'todo'},{t:'截图核对',why:'改代码都要',s:'todo'},{t:'全量测试',why:'合并前跑一次',s:'todo',m:'宿主执行'}],
+  deliver:[{t:'候选提交',s:'todo'},{t:'回复 e0',s:'todo',m:'验证通过后发'},{t:'合并并换版',s:'todo',m:'要 e0 按 Touch ID'}],
+  collect:[{t:'思路标签群的会话',s:'todo',m:'做完后释放'},{t:'工作树和分支 T-3e9a47c2',s:'todo',m:'合并后删'}]}},
+{id:'notify',short:'手机通知',title:'手机上收到的通知太多，能不能合并成一条',goal:'改进 e0',group:'核心群',inCore:true,
+ people:[{r:'co',id:'co-1',role:'协调者',st:'在拆清单',on:true}],
+ step:2,mode:'now',note:'2m',times:{1:'0s'},
+ now:'co-1 在拆清单，齐了才派给临时群',
+ dnow:'co-1 在拆清单，已过 2m。',dnext:'清单齐了才派给临时群。',
+ meta:'已过 2m',dmeta:'目标：改进 e0 · 已过 2m',list:null}
+];
+const DONE=[
+ {t:'为什么叫设置？它能设置什么？',qa:true,m:'回复 1m'},
+ {t:'手机图标不要用 sips 处理',m:'回复 12m · 共 31m'},
+ {t:'设置里的图标改成彩色',m:'回复 4m · 共 9m'},
+ {t:'提示条移到顶部',m:'回复 6m · 共 18m'},
+ {t:'画布详情卡随内容变高',m:'回复 5m · 共 14m'},
+ {t:'为什么要分两个入口',qa:true,m:'回复 1m'},
+ {t:'目标怎么删除',qa:true,m:'回复 2m'}
+];
+
+const S={view:'grid',adding:false,confirm:null,note:null,query:'',hl:null};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* 标题只在标点处断行：数字和汉字之间的空格不作断行点 */
+const nb=s=>s.replace(/ \/ /g,'\u00a0/\u00a0').replace(/Operation not permitted/g,'Operation\u00a0not\u00a0permitted').replace(/(?<=[\u4e00-\u9fff\d%]) (?=[\u4e00-\u9fff\d])/g,'\u00a0');
+const title=s=>nb(esc(s));
+const fmt=s=>nb(esc(s)).replace(/\b(T-[0-9a-f]{8}|[0-9a-f]{7})\b/g,'<code>$1</code>');
+const byId=id=>ITEMS.find(i=>i.id===id);
+const open=id=>S.view===id;
+const all=it=>GROUPS.flatMap(([k])=>it.list[k]);
+const doneOf=a=>a.filter(c=>c.s==='done').length;
+
+/* 每一步的状态：做完、正在做、卡住、还没到；问答只走 1、2、6、10，其余步骤不经过 */
+const QA_SKIP=[3,4,5,7,8,9];
+const stepState=(it,n)=>it.qa&&QA_SKIP.includes(n)?'skip':n<it.step?'done':n===it.step?it.mode:'todo';
+const stepTime=(it,n)=>{const st=stepState(it,n);return st==='done'?it.times[n]:n===it.step?it.note:''};
+const STATE_NAME={done:'做完',now:'正在做',stuck:'卡住',todo:'还没到',skip:'问答不经过'};
+function flowStrip(it){
+  return `<div class="flow" aria-label="第 ${it.step} 步：${STEPS[it.step-1]}">${STEPS.map((s,i)=>{const n=i+1,st=stepState(it,n),tm=stepTime(it,n);
+    return `<span class="fs ${st}" title="第 ${n} 步${s}，${STATE_NAME[st]}：${STEP_TIP[i]}"><b><i>${n}</i>${s}</b><span>${tm?nb(tm):''}</span></span>`}).join('')}</div>`;
+}
+const STATE={done:'已完成',now:'进行中',stuck:'卡住',todo:'未做'};
+function squares(a){return `<span class="sq">${a.map(c=>`<i class="${c.s}${c.mine?' mine':''}" title="${esc(c.t)}：${STATE[c.s]}${c.mine?'，e0 加的':''}"></i>`).join('')}</span>`}
+function checklistMini(it){
+  const a=all(it);
+  return `<div class="cl"><p class="clh">清单<b>${doneOf(a)}/${a.length}</b></p><div class="clgs">${GROUPS.map(([k,n])=>{const g=it.list[k];return `<div class="clg"><span class="l">${n}<span>${doneOf(g)}/${g.length}</span></span>${squares(g)}</div>`}).join('')}</div></div>`;
+}
+function card(it){
+  const chips=it.chips.map(c=>`<span class="mchip${c.on?' on':''}" title="${esc(c.tip)}">${c.r?I[c.r]:''}${c.t}</span>`).join('');
+  return `<div class="gcard panel${open(it.id)?' sel':''}" role="button" tabindex="0" data-item="${it.id}" data-open="${it.id}" aria-label="${esc(it.group+'：'+it.title)}">
+    <div class="ghead"><span class="gt">${I.group}</span><span class="gname">${it.group}</span><span class="tag" title="核心群为这件事建的群，做完回收">临时</span><span class="mch">${chips}</span></div>
+    <p class="gtitle">${title(it.title)}</p>
+    <p class="gmeta">${nb(it.goal+' · '+it.meta)}</p>
+    ${flowStrip(it)}
+    <p class="status${it.mode==='stuck'?' err':''}">${nb(it.now)}${it.next?`<span class="next">${it.touch?I.touch:''}${nb(it.next)}</span>`:''}</p>
+    ${checklistMini(it)}
+  </div>`;
+}
+
+function home(){
+  const cn=byId('cn'), nt=byId('notify');
+  const idle=[['re-1','研究者'],['en-1','工程师'],['ch-1','协调者的检查者'],['ch-2','研究者的检查者'],['ch-3','工程师的检查者']];
+  return `
+  <section class="panel me">
+    <div class="top"><span class="avatar">e0</span><b>e0</b><p>现在没有要出手的事</p></div>
+    <p class="sum">${ITEMS.length} 件在办，<span class="e">${ITEMS.filter(i=>i.mode==='stuck').length} 件卡住</span>，宿主在修</p>
+    <button class="go${S.view==='done'?' sel':''}" data-view="done">今天已结束<span class="t">7 件</span>${I.next}</button>
+  </section>
+  <section class="panel core">
+    <div class="phead"><span class="gt">${I.group}</span><b>核心群</b><span class="tag" title="唯一直接和 e0 对话的群">常驻</span><span class="cnt">7 人 · 2 人在做</span></div>
+    <div class="mrows">
+      <div class="mrow on${open('notify')?' sel':''}"><span class="rt">${I.co}</span><div><div class="nm"><b>co-1</b><small>协调者</small></div><p>在给<button class="ref${open('notify')?' sel':''}" data-item="notify" data-open="notify">${nt.short}</button>拆清单</p></div></div>
+      <div class="mrow on${open('cn')?' sel':''}"><span class="rt">${I.ve}</span><div><div class="nm"><b>ve-1</b><small>验证者</small></div><p>在给<button class="ref${open('cn')?' sel':''}" data-item="cn" data-open="cn">${cn.short}</button>做截图核对<span class="t">3m40s</span></p></div></div>
+    </div>
+    <div class="idle"><span>待命</span>${idle.map(([id,role])=>`<span class="chip" title="${id} ${role}">${id}</span>`).join('')}</div>
+    <div class="sect">
+      <h4>正在接手 1 件</h4>
+      <div class="icard${open('notify')?' sel':''}" role="button" tabindex="0" data-item="notify" data-open="notify">
+        <p class="gtitle">${title(nt.title)}</p>
+        ${flowStrip(nt)}
+        <p class="status">${nt.now}</p>
+      </div>
+    </div>
+  </section>`;
+}
+
+function hostBar(){
+  return `<section class="panel hostbar">
+    <div><div class="phead"><span class="gt">${I.host}</span><b>宿主</b><span class="tag">后台程序</span></div><p class="psub">查环境、跑检查、合并、换版、清理</p></div>
+    <div class="hrow"><span class="hk err">在修</span><div><button class="ref" data-item="progress" data-open="progress">进度修复群</button>的临时目录不可写<small>已 1h2m，修好后自动接着验证</small></div></div>
+    <div class="hrow"><span class="hk acc">合并</span><div>第 1 批：<button class="ref" data-item="layout" data-open="layout">布局修复群</button>和另一份候选<div class="hbar"><span class="meter"><i style="width:57%"></i></span><small>全量测试 8m / 约 14m</small></div></div></div>
+  </section>`;
+}
+
+function gridView(){
+  const temps=ITEMS.filter(i=>!i.inCore);
+  return `<div class="grid">${temps.map(card).join('')}</div>
+  ${hostBar()}`;
+}
+
+function tiles(it){
+  return `<div class="tiles">${STEPS.map((name,i)=>{const n=i+1,st=stepState(it,n);
+    let sm=(stepTime(it,n)||'').replace(/ \/ /g,'\u00a0/ ').replace(/约 /g,'约\u00a0');
+    if(n===8&&st==='todo') sm='Touch ID';
+    return `<div class="tile ${st}" title="${STEP_TIP[i]}"><span class="tn"><i>${n}</i><b>${name}</b></span><small>${sm}</small></div>`}).join('')}</div>`;
+}
+function people(it){
+  const row=p=>`<div class="prow${p.on?' on':''}"><span class="rt">${I[p.r]}</span><span class="nm"><b>${p.id}</b><small>${p.role}</small></span><span class="ps">${p.st}</span></div>`;
+  let h=(it.people||[]).map(row).join('');
+  if(it.others) h+=`<div class="prow plain"><span class="rt">${I.group}</span><span class="nm"><small>${it.others}</small></span></div>`;
+  if(it.helpers) h+=`<p class="subh">核心群来帮忙</p>`+it.helpers.map(row).join('');
+  return h;
+}
+function crow(it,c,i){
+  const glyph=c.s==='done'?I.check:c.s==='stuck'?I.bang:'';
+  const why=c.mine?'<span class="why mine">e0 加的</span>':c.why?`<span class="why">${c.why}</span>`:'';
+  const nr=c.rule?'<span class="why newrule">新规则</span>':'';
+  const right=c.mine&&S.confirm!==i
+    ?`<div class="cacts"><button class="btn sm" data-act="remove" data-i="${i}">${I.x}去掉</button><button class="btn sm vio" data-act="ask" data-i="${i}">${I.rule}以后同类改动都查</button></div>`
+    :`<span class="cm">${c.m?fmt(c.m):''}</span>`;
+  let h=`<div class="crow ${c.s}"><span class="st ${c.s}">${glyph}</span><span class="ct"><span class="tx">${fmt(c.t)}</span>${why}${nr}</span>${right}`;
+  if(c.d) h+=`<p class="cd">${fmt(c.d)}</p>`;
+  if(c.mine&&S.confirm===i) h+=`<div class="conf"><b>以后同类改动都查「${esc(c.t)}」</b><p>同类指<span class="why">${it.cls}</span>的改动，这件事就属于这一类。</p><p>确认后改成规则，以后这类改动的清单会自动带上这一项。</p><p class="s">这类改动现在会查：${RULES[it.cls]}</p><div class="acts"><button class="btn ok" data-act="promote" data-i="${i}">${I.check}确认改规则</button><button class="btn" data-act="cancel">先不改</button></div></div>`;
+  if(c.rule&&S.note===i) h+=`<p class="cnote">规则已改：以后${it.cls}的改动都会查这一项</p>`;
+  return h+'</div>';
+}
+function checklist(it){
+  if(!it.list) return `<section class="panel dr"><div class="chead"><h2>清单</h2><p>宿主为每件事维护一份清单，分做什么、验什么、交什么、收什么四组，四组都打勾才算结束。</p></div><div class="empty">co-1 正在拆清单，齐了以后显示在这里，再派给临时群。</div></section>`;
+  const a=all(it);
+  return `<section class="panel dr"><div class="chead"><h2>清单</h2><b>${doneOf(a)}/${a.length}</b><p>宿主维护，四组都打勾才算结束；e0 可以给这件事加检查。</p></div>
+  ${GROUPS.map(([k,n,hint])=>{const g=it.list[k];
+    let rows=g.map((c,i)=>crow(it,c,k==='verify'?i:'x'+i)).join('');
+    if(k==='verify'&&S.adding) rows+=`<form class="addf" data-act="addform"><input id="newcheck" placeholder="要查什么，例如：窄窗口下也截一张" autocomplete="off"><button class="btn pri" type="submit">${I.plus}加上</button><button class="btn" type="button" data-act="cancel">取消</button></form>`;
+    const add=k==='verify'&&!S.adding?`<button class="btn pri sm" data-act="add">${I.plus}加一项检查</button>`:'';
+    return `<div class="cgp"><h3>${n}<span>${doneOf(g)}/${g.length}</span><small>${hint}</small>${add}</h3>${rows}</div>`}).join('')}
+  </section>`;
+}
+function detailView(id){
+  const it=byId(id);
+  const kind=it.inCore?'核心群 · 正在接手':`临时群 · ${it.size} 人`;
+  return `<div class="detail fade">
+    <section class="panel dl">
+      <div class="nav"><button class="btn" data-back>${I.back}返回</button><span class="tag">${kind}</span></div>
+      <div class="phead"><span class="gt">${I.group}</span><b>${it.group}</b></div>
+      <h1 class="dtitle">${title(it.title)}</h1>
+      <p class="dmeta">${nb(it.dmeta)}</p>
+      <div class="dsec"><h3>流程<span>第 ${it.step} 步：${STEPS[it.step-1]}</span></h3>${tiles(it)}</div>
+      <div class="dsec"><h3>现在</h3><p class="nowp${it.mode==='stuck'?' err':''}">${nb(it.dnow)}</p><p class="nextp">${nb(it.dnext)}</p></div>
+      <div class="dsec"><h3>成员</h3>${people(it)}</div>
+    </section>
+    ${checklist(it)}
+  </div>`;
+}
+function doneView(){
+  const q=S.query.trim();
+  const path=d=>`<span class="path" aria-label="${d.qa?'问答：走了收件、接手、回复、结束':'十步都走完'}">${STEPS.map((s,i)=>{const sk=d.qa&&QA_SKIP.includes(i+1);return `<i class="${sk?'skip':''}" title="第 ${i+1} 步${s}：${sk?'问答不经过':'做完'}"></i>`}).join('')}</span>`;
+  const rows=DONE.filter(d=>!q||d.t.includes(q)).map(d=>`<div class="frow"><span class="tx">${esc(d.t)}${d.qa?'<span class="why">问答</span>':''}</span>${path(d)}<span class="cm">${d.m}</span></div>`).join('');
+  return `<section class="panel fin fade">
+    <div class="nav"><button class="btn" data-back>${I.back}返回</button><h1>已结束的事</h1><input class="find" id="find" placeholder="搜索已结束的事" value="${esc(S.query)}" autocomplete="off"></div>
+    <p class="dmeta">做完的临时群都已回收。只做问答的事走收件、接手、回复、结束四步，没经过的步骤画成斜纹。</p>
+    <div class="fgrp"><h3>今天<span>7 件</span></h3>${rows||'<p class="empty">没有找到</p>'}</div>
+  </section>`;
+}
+
+function render(keepScroll){
+  const st=document.getElementById('stage');
+  const y=st.scrollTop;
+  document.getElementById('home').innerHTML=home();
+  st.innerHTML=S.view==='grid'?gridView():S.view==='done'?doneView():detailView(S.view);
+  st.scrollTop=keepScroll?y:0;
+  S.hl=null;
+}
+function go(view){S.view=view;S.adding=false;S.confirm=null;S.note=null;render(false)}
+
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-open],[data-back],[data-view],[data-act]');
+  if(!t) return;
+  if(t.dataset.open){go(t.dataset.open);return}
+  if(t.hasAttribute('data-back')){go('grid');return}
+  if(t.dataset.view){go(t.dataset.view);return}
+  const it=byId(S.view), v=it&&it.list&&it.list.verify, act=t.dataset.act, i=+t.dataset.i;
+  if(act==='add'){S.adding=true;S.confirm=null;render(true);document.getElementById('newcheck').focus()}
+  else if(act==='cancel'){S.adding=false;S.confirm=null;render(true)}
+  else if(act==='remove'){v.splice(i,1);S.confirm=null;S.note=null;render(true)}
+  else if(act==='ask'){S.confirm=i;S.adding=false;S.note=null;render(true)}
+  else if(act==='promote'){const c=v[i];c.mine=false;c.why=it.cls;c.rule=true;S.confirm=null;S.note=i;render(true)}
+});
+document.addEventListener('submit',e=>{
+  e.preventDefault();
+  const it=byId(S.view), input=document.getElementById('newcheck'), text=input.value.trim();
+  if(!text){input.focus();return}
+  const v=it.list.verify, at=v.findIndex(c=>c.t==='全量测试');
+  v.splice(at<0?v.length:at,0,{t:text,mine:true,s:'todo'});
+  S.adding=false;render(true);
+});
+document.addEventListener('input',e=>{
+  if(e.target.id!=='find') return;
+  S.query=e.target.value;
+  const pos=e.target.selectionStart;render(true);
+  const f=document.getElementById('find');f.focus();f.setSelectionRange(pos,pos);
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    if(S.confirm!==null||S.adding){S.confirm=null;S.adding=false;render(true)}
+    else if(S.view!=='grid') go('grid');
+    return;
+  }
+  if((e.key==='Enter'||e.key===' ')&&e.target.matches('[role=button][data-open]')){e.preventDefault();go(e.target.dataset.open)}
+});
+/* 不画连线：指到一件事时，画布上同一件事的其他位置一起提亮 */
+document.addEventListener('mouseover',e=>{
+  const el=e.target.closest('[data-item]'), id=el?el.dataset.item:null;
+  if(id===S.hl) return;
+  S.hl=id;
+  document.querySelectorAll('[data-item]').forEach(n=>n.classList.toggle('hl',!!id&&n.dataset.item===id&&n!==el));
+});
+render(false);
+</script>
+</body>
+</html>

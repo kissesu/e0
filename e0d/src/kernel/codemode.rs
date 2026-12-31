@@ -185,6 +185,9 @@ pub fn dispatch(
                 let response = match direct(&key, op, message["args"].clone()) {
                     Ok(v) => {
                         completed.push(op.to_owned());
+                        if v["end_turn"] == true {
+                            return Ok(json!({"end_turn":true,"completed":completed,"last":v}));
+                        }
                         if let Some(control) = v.get("goal_control") {
                             return Ok(
                                 json!({"goal_control":control,"completed":completed,"last":v}),
