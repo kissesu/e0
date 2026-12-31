@@ -923,3 +923,11 @@ done)
 (cd e0d && cargo test --lib checklist::tests::only_personal_checks_can_be_removed_and_confirmed_rules_follow_the_final_diff -- --exact)
 (cd desktop && node scripts/build.mjs && npx tsx --test --test-name-pattern='^(?:流程画布在四种窗口完整显示四群、十步和宿主进度，清单在右侧打开|事名悬停联动成员、群和宿主，已结束按原话或回收群名搜索，问答只走四步|清单逐项增删和确认同类规则，取消不落库，返回保留左栏)$' tests/cards.test.ts)
 ```
+
+## 12 月 31 日　换版后能力说明新旧并存
+
+- 换到 5c9c2df 后，宿主刷新核心群能力段时没有认出改写过的旧句，协调者、工程师和研究者同时保留新旧两句，例如旧的「按预期结果与依据委派」和新的「先开始工作，再按 item_id 委派」。补登 10 条旧句为退役，线上规范已改用新版生成的能力段。
+
+```sh
+(cd e0d && cargo test --test ensemble capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_snapshot -- --exact)
+```

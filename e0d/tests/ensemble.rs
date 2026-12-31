@@ -1101,6 +1101,9 @@ fn capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_
         "- 提交完成声明和可核对依据，自动送交检查。文件成果同时提供相对路径与名称。\n",
         "- 提交行动计划或修订及其依据，自动送给对应检查者。\n",
         "- 提交完成声明与依据，文件成果提供相对路径和名称。修复时用 repair 指明纠正号、根因、原失败条件和应保持的反向用例，自动交给检查者和独立验证者。\n",
+        "- 按预期结果与依据委派本项工作。member 指本群研究者或工程师，跨群改用 group 和当前任务修订 rev，可附成果和依赖。\n",
+        "- 将中途判断或草案送给本人的检查者，收到反馈后继续。\n",
+        "- 用反例或纠正重开本群同项目中已结束的任务。\n",
         "- 人类另行指定的能力说明\n\n## 职责\n人类指定职责\n\n## 规范\n人类指定规范\n",
     );
     let legacy = lab.save(member, field(&before, "rev"), old)?;
@@ -1119,6 +1122,9 @@ fn capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_
     assert!(text.contains("e0_check_request 或 e0_verify_request"));
     assert!(!text.contains("文件成果同时提供相对路径"));
     assert!(!text.contains("自动送给") && !text.contains("自动交给检查者"));
+    assert!(text.contains("先开始工作，再按 item_id 委派"));
+    assert!(!text.contains("按预期结果与依据委派") && !text.contains("收到反馈后继续"));
+    assert!(!text.contains("同项目"));
     assert!(lab.start(&running)?.contains(old));
     lab.store.write(|db| ensemble::init(db, &lab.store.root))?;
     assert_eq!(lab.config(member)?["rev"], current["rev"]);
