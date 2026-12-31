@@ -543,6 +543,7 @@ test('桌面从问答转为实际宿主清单，重复请求只派一次并在�
   const {service,send,completed,inputs}=await checklistHost(t)
   const origin=await send('替我核对资料')
   const before=await completed(origin.task_id,'question')
+  await service.request('work.control',{request_id:'设置称呼',action:'profile',id:'human',name:'清禾'})
   const page=await open(t,before.messages,{tasks:before.tasks})
   await page.exposeFunction('controlHost',async(action:object)=>{
     for(const request_id of ['甲','乙'])await service.request('work.control',{...action,request_id})
@@ -557,7 +558,9 @@ test('桌面从问答转为实际宿主清单，重复请求只派一次并在�
   assert.equal(list.groups.length,4)
   assert.ok(list.groups.every(g=>g.total>0&&g.done===g.total))
   const turns=inputs()
-  assert.equal(turns.filter(text=>text.startsWith('e0 指定这件事要动手处理')).length,1)
+  const plans=turns.filter(text=>text.includes('指定这件事要动手处理'))
+  assert.equal(plans.length,1)
+  assert.match(plans[0],/^清禾指定这件事要动手处理。/)
   assert.equal(turns.filter(text=>text.startsWith('接手所委派')).length,1)
 })
 
