@@ -1,5 +1,5 @@
 //! 自我改进入口。收集群没有访问源码和原始回执的能力。只有获准的目标才能启动修复。
-use crate::{approval, control, db::*, ensemble, environment, ingress, supervise};
+use crate::{approval, checklist, control, db::*, ensemble, environment, ingress, supervise};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -81,45 +81,114 @@ fn load(db: &Connection, key: &str) -> Result<Value> {
         JOIN tasks t ON t.id=i.fix_task JOIN goals g ON g.id='e0-self' WHERE i.id=?",[key])
 }
 
-fn start(db: &Connection, root: &Path) -> Result<Option<Value>> {
-    let Some(issue) = query(
-        db,
-        "SELECT p.*,s.rev source_rev,g.goal_rev FROM problems p
-        JOIN goals g ON g.id=p.goal_id AND g.state='active'
+// 在准备工作树前和登记事务里用同一条件选题。旧版在途的修复仍由原调度器收尾。
+fn issue(db: &Connection) -> Result<Option<Value>> {
+    Ok(query(db, "SELECT p.*,s.rev source_rev,json_extract(s.body,'$.directory') directory,g.goal_rev
+        FROM problems p JOIN goals g ON g.id=p.goal_id AND g.state='active'
         JOIN approval_policy s ON s.kind='source' AND json_extract(s.body,'$.directory')<>''
         WHERE p.state='open' AND p.goal_id='e0-self'
+        AND NOT EXISTS(SELECT 1 FROM foreground_waiting)
+        AND NOT EXISTS(SELECT 1 FROM tasks t JOIN work_lists l ON l.task_id=t.id
+            WHERE t.goal_id='e0-self' AND t.origin='improvement' AND t.state IN ('queued','running','waiting','unknown'))
+        AND NOT EXISTS(SELECT 1 FROM improvement_runs WHERE stage NOT IN ('failed','cancelled','reverted','observing','superseded'))
         AND NOT EXISTS (SELECT 1 FROM problem_signals ps JOIN events ev ON ps.receipt=ev.id JOIN tasks src ON src.id=ev.task_id
           WHERE ps.id=p.last_signal AND src.origin='improvement')
-        ORDER BY p.priority DESC,p.created_at LIMIT 1",
-        [],
-    )?
-    .pop() else {
-        return Ok(None);
+        ORDER BY p.priority DESC,p.created_at,p.rowid LIMIT 1", [])?.pop())
+}
+
+fn start(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Result<bool> {
+    let Some(problem) = store.read(issue)? else {
+        return Ok(false);
     };
-    let key = id("IM");
-    let issue_id = field(&issue, "id");
-    let task = ingress::new_task(
-        db,
-        GOAL,
-        "improvement",
-        "",
-        &format!("修复：{}", crate::problems::issue_title(&issue)),
+    let work = checklist::Start::prepare(
+        store,
+        required(&problem, "directory")?.to_owned(),
+        problem["source_rev"].as_i64().unwrap(),
     )?;
-    let (group, member) = ensemble::improvement_group(db, root, &task, issue_id, false)?;
-    let at = now();
-    let manifest = supervise::manifest()?;
-    db.execute("INSERT INTO improvement_runs(id,issue,stage,source_rev,goal_rev,initial_manifest,fix_group,fix_task,first_signal,signal_count,created_at,updated_at)
-        VALUES(?,?,'preparing',?,?,?,?,?,?,?,?,?)",params![key,issue_id,issue["source_rev"].as_i64(),
-        issue["goal_rev"].as_i64(),manifest.to_string(),group,task,issue["last_signal"].as_str(),issue["frequency"].as_i64(),at,at])?;
-    db.execute("UPDATE problems SET state='fixing' WHERE id=?", [issue_id])?;
+    let registered = store.write(|db| {
+        if stop.load(std::sync::atomic::Ordering::Acquire) || issue(db)?.as_ref() != Some(&problem) {
+            return Ok(false);
+        }
+        let key = field(&problem, "id");
+        let title = format!("修复：{}", crate::problems::issue_title(&problem));
+        let task = ingress::new_task(db, GOAL, "improvement", key, &title)?;
+        let list = work.register(db, &task, "host", &json!({"project":GOAL,"fix":true,"items":[title]}))?;
+        let (group, member) = ensemble::improvement_group(db, &store.root, &task, key, false)?;
+        if list["blocked"].is_string() {
+            checklist::preflight::waiting(db, &task)?;
+        }
+        let item = field(&list["items"][0], "item_id");
+        let prompt = format!(
+            "问题 {key}，错误码 {}，复现步骤 {}，同类信号 {} 次。只在清单工作树写复现用例和最小修复，用 e0_check 的 reproduce 提交目标和完整用例名。交回后宿主自动安排独立验证。不要提交 Git、联网或访问原仓库。",
+            field(&problem,"code"),field(&problem,"reproduce"),problem["frequency"]
+        );
+        assign(db, &task, item, &member, &prompt)?;
+        event(db, "improvement.assigned", &task, "host",
+            json!({"issue":key,"group_id":group,"worker":member,"item_id":item,"signal":problem["last_signal"],"source_rev":problem["source_rev"]}))?;
+        Ok(true)
+    })?;
+    if registered {
+        let _ = work.dir.keep();
+    }
+    Ok(registered)
+}
+
+pub(crate) fn assign(
+    db: &Connection,
+    task: &str,
+    item: &str,
+    member: &str,
+    prompt: &str,
+) -> Result<String> {
+    let job = enqueue(db, task, member, "work_fix", prompt)?;
+    // 宿主直接派给工程师，没有上游成员回合。
+    checklist::assign(db, item, &job, member, &job)?;
+    db.execute("UPDATE problems SET state='fixing',updated_at=? WHERE id=(SELECT source FROM tasks WHERE id=?)",
+        params![now(),task])?;
+    Ok(job)
+}
+
+// 只在整批通过且推送确认后，按本次候选的独立复核回执记下修复经验。
+pub(crate) fn remember(db: &Connection, task: &str, commit: &str) -> Result<()> {
+    let row = one(db, "SELECT p.cluster,t.title,t.group_id,l.base,l.candidate,
+        v.id verification,v.member_id,json_extract(v.data,'$.tree_hash') tree_hash,
+        json_extract(c.spec,'$.target') target,json_extract(c.spec,'$.case') test,c.receipt reproduced
+        FROM tasks t JOIN problems p ON p.id=t.source JOIN work_lists l ON l.task_id=t.id
+        JOIN work_items i ON i.list_id=t.id AND i.kind='independent'
+        JOIN work_reviews r ON r.list_id=t.id AND r.summary=i.proof
+        JOIN events e ON e.id=r.receipt JOIN events v ON v.id=json_extract(e.data,'$.report')
+        JOIN work_items f ON f.list_id=t.id AND f.kind='reproduce' JOIN work_checks c ON c.receipt=f.proof
+        WHERE t.id=? AND v.kind='verification.submitted' AND r.verdict='supported' LIMIT 1", [task])?;
+    let key = id("MEM");
+    let member = field(&row, "member_id");
+    let text = format!(
+        "{}。用例 {} / {} 在基线 {} 失败，在候选 {} 通过。独立验证和全量测试通过，已合入 {}。",
+        field(&row, "title"),
+        field(&row, "target"),
+        field(&row, "test"),
+        field(&row, "base"),
+        field(&row, "candidate"),
+        commit
+    );
+    let scope = "本次修复和独立验证";
+    db.execute("INSERT INTO goal_memory(id,goal_id,group_id,member_id,task_id,topic,text,scope,groups,verification,verdict,evidence,created_at)
+        VALUES(?,'e0-self',?,?,?,?,?,?,'[]',?,'supported',?,?)",
+        params![key,field(&row,"group_id"),member,task,field(&row,"cluster"),text,scope,field(&row,"verification"),row.to_string(),now()])?;
     event(
         db,
-        "improvement.assigned",
-        &task,
-        "host",
-        json!({"run":key,"issue":issue_id,"group_id":group,"worker":member,"signal":issue["last_signal"],"source_rev":issue["source_rev"]}),
+        "memory.written",
+        task,
+        member,
+        json!({"id":key,"verification":row["verification"],"topic":row["cluster"],"scope":scope,"groups":[],"verdict":"supported","sha256":sha(&text)}),
     )?;
-    Ok(Some(load(db, &key)?))
+    Ok(())
+}
+
+pub(crate) fn finish(db: &Connection, issue: &str, group: &str, reason: &str) -> Result<()> {
+    close_group(db, group, reason)?;
+    db.execute("UPDATE problems SET state='unresolved',updated_at=? WHERE id=? AND state IN ('fixing','checking')",
+        params![now(),issue])?;
+    Ok(())
 }
 
 fn close_group(db: &Connection, group: &str, reason: &str) -> Result<()> {
@@ -185,22 +254,34 @@ fn invalidate(db: &Connection, row: &Value, stage: &str, reason: &str) -> Result
 }
 
 /// 修复者只可领取专用临时回合。收窄后丢弃旧候选，原问题由改进调度器按新范围重新领用。
-pub(super) fn revoke_task(db: &Connection, task: &str) -> Result<()> {
+pub(super) fn revoke_task(db: &Connection, task: &str, reason: &str) -> Result<()> {
+    if let Some(list) = query(db, "SELECT source FROM work_lists WHERE task_id=?", [task])?.pop() {
+        control::stop_by(db, task, reason, "host")?;
+        db.execute(
+            "UPDATE problems SET state='open',updated_at=? WHERE id=?",
+            params![now(), field(&list, "source")],
+        )?;
+        return Ok(());
+    }
     let key: String = db.query_row(
         "SELECT id FROM improvement_runs WHERE fix_task=?1 OR check_task=?1",
         [task],
         |r| r.get(0),
     )?;
-    invalidate(
-        db,
-        &load(db, &key)?,
-        "cancelled",
-        "授权已收窄，按新范围重新修复",
-    )
+    invalidate(db, &load(db, &key)?, "cancelled", reason)
 }
 
 /// 目录撤销与阻止后续领取同一事务。正在运行的构建在轮询中取消，不依赖模型自行停下。
 pub(crate) fn revoke(db: &Connection) -> Result<()> {
+    for row in query(
+        db,
+        "SELECT t.id FROM tasks t JOIN work_lists l ON l.task_id=t.id
+        WHERE t.origin='improvement' AND t.state IN ('queued','running','waiting','unknown')
+        AND NOT EXISTS(SELECT 1 FROM work_merges m WHERE m.list_id=t.id AND m.stage='released')",
+        [],
+    )? {
+        revoke_task(db, field(&row, "id"), "源码目录已改变，旧候选不可采用")?;
+    }
     let rows = query(
         db,
         "SELECT id FROM improvement_runs WHERE stage NOT IN ('cancelled','failed','reverted','superseded','observing')",
@@ -288,14 +369,12 @@ fn foreground(db: &Connection) -> Result<bool> {
     )
 }
 
-fn next(db: &Connection, root: &Path) -> Result<Option<Value>> {
+fn legacy(db: &Connection) -> Result<Option<Value>> {
     if foreground(db)? {
         return Ok(None);
     }
-    if let Some(key)=query(db,"SELECT id FROM improvement_runs WHERE stage NOT IN ('failed','cancelled','reverted','observing','superseded') ORDER BY rowid LIMIT 1",[])?.pop(){
-        return Ok(Some(load(db,field(&key,"id"))?))
-    }
-    start(db, root)
+    query(db,"SELECT id FROM improvement_runs WHERE stage NOT IN ('failed','cancelled','reverted','observing','superseded') ORDER BY rowid LIMIT 1",[])?
+        .pop().map(|key| load(db,field(&key,"id"))).transpose()
 }
 
 fn replay(db: &Connection) -> Result<Option<Value>> {
@@ -306,8 +385,9 @@ fn replay(db: &Connection) -> Result<Option<Value>> {
         JOIN approval_policy a ON a.kind='source' AND a.rev=r.source_rev
         JOIN goals g ON g.id='e0-self' AND g.state='active'
         WHERE r.receipt='' AND p.state IN ('collecting','unresolved','reverted','superseded') AND json_extract(a.body,'$.directory')<>''
-        AND s.rowid>coalesce((SELECT max(prev.rowid) FROM improvement_runs i
-            JOIN problem_signals prev ON prev.id=i.first_signal WHERE i.issue=p.id),0)
+        AND s.rowid>coalesce((SELECT max(prev.rowid) FROM events a
+            JOIN problem_signals prev ON prev.id=json_extract(a.data,'$.signal')
+            WHERE a.kind='improvement.assigned' AND json_extract(a.data,'$.issue')=p.id),0)
         AND NOT EXISTS(SELECT 1 FROM foreground_waiting)
         ORDER BY r.rowid LIMIT 1",[])?.pop())
 }
@@ -316,14 +396,10 @@ pub(crate) fn needed(store: &Store) -> Result<bool> {
     store.read(|db|Ok(db.query_row("SELECT
       EXISTS(SELECT 1 FROM improvement_runs i WHERE i.cleaned=0 AND i.stage IN ('observing','superseded','failed','cancelled','reverted'))
       OR EXISTS(SELECT 1 FROM improvement_runs i WHERE i.stage='observing' AND EXISTS(SELECT 1 FROM events e WHERE e.seq>i.since AND e.kind IN ('local.reminder','problem.report','task.completed','task.failed','version.loaded')))
-      OR NOT EXISTS(SELECT 1 FROM foreground_waiting) AND (
-        EXISTS(SELECT 1 FROM improvement_runs i WHERE i.stage NOT IN ('failed','cancelled','reverted','superseded','observing')
-          AND (i.stage<>'fixing' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=i.fix_task AND t.state IN ('done','failed','stopped','unknown'))))
-        OR EXISTS(SELECT 1 FROM problems p JOIN goals g ON p.goal_id=g.id CROSS JOIN approval_policy a
-          WHERE a.kind='source' AND json_extract(a.body,'$.directory')<>'' AND p.state='open' AND g.state='active' AND g.id='e0-self'
-          AND NOT EXISTS(SELECT 1 FROM improvement_runs WHERE stage='fixing')
-          AND NOT EXISTS (SELECT 1 FROM problem_signals ps JOIN events ev ON ps.receipt=ev.id JOIN tasks src ON src.id=ev.task_id
-            WHERE ps.id=p.last_signal AND src.origin='improvement')))",[],|r|r.get::<_,bool>(0))? || replay(db)?.is_some()))
+      OR NOT EXISTS(SELECT 1 FROM foreground_waiting) AND EXISTS(SELECT 1 FROM improvement_runs i
+          WHERE i.stage NOT IN ('failed','cancelled','reverted','superseded','observing')
+          AND (i.stage<>'fixing' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=i.fix_task AND t.state IN ('done','failed','stopped','unknown'))))",
+          [],|r|r.get::<_,bool>(0))? || replay(db)?.is_some() || issue(db)?.is_some()))
 }
 
 pub(crate) fn advance(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Result<bool> {
@@ -368,8 +444,9 @@ pub(crate) fn advance(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Re
         });
     }
     drop(_slot);
-    let row = store.write(|db| next(db, &store.root))?;
-    let Some(row) = row else { return Ok(false) };
+    let Some(row) = store.read(legacy)? else {
+        return start(store, stop);
+    };
     let step = || -> Result<bool> {
         if row["goal_state"] == "paused" {
             return Ok(false);

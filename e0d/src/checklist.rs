@@ -27,13 +27,16 @@ pub(crate) fn add(
     Ok(key)
 }
 
-pub(crate) fn receive(db: &Connection, task: &str) -> Result<()> {
-    if db.execute(
+fn create(db: &Connection, task: &str) -> Result<bool> {
+    Ok(db.execute(
         "INSERT OR IGNORE INTO work_lists(task_id,flow_id,source,created_at)
         SELECT id,flow_id,source,created_at FROM tasks WHERE id=?",
         [task],
-    )? == 1
-    {
+    )? == 1)
+}
+
+pub(crate) fn receive(db: &Connection, task: &str) -> Result<()> {
+    if create(db, task)? {
         add(
             db,
             task,
@@ -333,6 +336,10 @@ impl Start {
         member: &str,
         args: &Value,
     ) -> Result<Value> {
+        let automatic = member == "host";
+        if automatic {
+            create(db, task)?;
+        }
         let (project, rev) = source(db, task, args)?;
         ensure!(
             project == self.project && rev == self.source_rev,
@@ -368,7 +375,12 @@ impl Start {
         let mut assigned = Vec::new();
         for item in items {
             let title = item.as_str().context("工作项缺少名称")?;
-            let key = add(db, task, "do", "work", title, "协调者拆分")?;
+            let reason = if automatic {
+                "宿主立项"
+            } else {
+                "协调者拆分"
+            };
+            let key = add(db, task, "do", "work", title, reason)?;
             assigned.push(json!({"item_id":key,"title":title,"base":self.base}));
         }
         add(db, task, "check", "environment", "环境检查", "每件都查")?;
@@ -395,15 +407,17 @@ impl Start {
             },
         )?;
         rules::apply(db, task, mode, &[])?;
-        add(db, task, "deliver", "commit", "候选提交", "工作树的提交号")?;
-        add(
-            db,
-            task,
-            "deliver",
-            "checks",
-            "宿主检查结果",
-            "全部检查的通过凭证",
-        )?;
+        if !automatic {
+            add(db, task, "deliver", "commit", "候选提交", "工作树的提交号")?;
+            add(
+                db,
+                task,
+                "deliver",
+                "checks",
+                "宿主检查结果",
+                "全部检查的通过凭证",
+            )?;
+        }
         if rev > 0 {
             add(
                 db,
@@ -421,17 +435,22 @@ impl Start {
         let ready = event(db, "work.started", task, member, result.clone())?;
         if let Some(code) = self.blocked {
             preflight::block(db, task, code)?;
-            enqueue(
-                db,
-                task,
-                member,
-                "work_resume",
-                "环境已恢复，继续分派原清单中未完成的工作。",
-            )?;
+            if !automatic {
+                enqueue(
+                    db,
+                    task,
+                    member,
+                    "work_resume",
+                    "环境已恢复，继续分派原清单中未完成的工作。",
+                )?;
+            }
             result["end_turn"] = true.into();
             result["blocked"] = preflight::action(code).into();
         } else {
             complete(db, task, "environment", &ready)?;
+        }
+        if automatic {
+            return Ok(result);
         }
         resource(db, task, "draft", "草稿目录", &format!("{task}/{member}"))?;
         for entry in query(db,"SELECT e.data,e.attempt_id,e.member_id FROM events e JOIN jobs j ON j.attempt_id=e.attempt_id
@@ -706,7 +725,7 @@ pub(crate) fn yield_turn(db: &Connection, job: &str, attempt: &str) -> Result<()
 }
 
 pub(crate) fn context(db: &Connection, task: &str, job: &str) -> Result<String> {
-    let Some(row) = query(db,"SELECT l.task_id,l.project,l.base,l.candidate,l.mode FROM work_lists l
+    let Some(row) = query(db,"SELECT l.task_id,l.project,l.base,l.candidate,l.mode,t.origin FROM work_lists l
         JOIN tasks t ON t.flow_id=l.flow_id WHERE t.id=? AND (t.id=l.task_id OR t.worktree=l.space AND l.space<>'')",[task])?.pop()
         else {return Ok(String::new())};
     if row["mode"] == "question" || row["mode"] == "planning" {
@@ -734,6 +753,13 @@ pub(crate) fn context(db: &Connection, task: &str, job: &str) -> Result<String> 
     } else {
         ""
     };
+    if row["origin"] == "improvement" {
+        return Ok(format!(
+            "\n宿主已立项。工程师只在分配的工作树修复，交回后由宿主安排独立验证，无需正式回复。{fix}全量只在合并队列运行。{extra}\n{row}\n{}\n待验项和宿主凭证\n{}",
+            json!(items),
+            json!(checks)
+        ));
+    }
     Ok(format!(
         "\n宿主清单，按未分配的 item_id 派活，派出后由宿主在交回时唤醒。只能在分配的工作树动手。{fix}\n{row}\n{}\n待验项及宿主检查凭证，可用相同参数调用 e0_check 读取或补验。规则指定的检查由宿主执行，全量只在合并队列运行。协调者在最终交回后同轮发起所需的补充检查和 e0_verify_request，资料任务请留下正式答复。全部通过时宿主直接交付，不再唤醒。{extra}\n{}",
         json!(items),
@@ -749,7 +775,7 @@ pub(crate) fn member_returned(db: &Connection, job: &str, attempt: &str) -> Resu
          JOIN work_lists l ON l.task_id=i.list_id
          WHERE w.job_id=? AND i.target_task=j.task_id AND i.completed_at IS NULL AND i.owner=j.member_id
          AND parent.state IN ('running','queued','waiting')
-         AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.source_job=j.id AND h.kind IN ('check','verify'))
+         AND (j.kind='work_fix' OR NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.source_job=j.id AND h.kind IN ('check','verify')))
          AND NOT EXISTS(SELECT 1 FROM work_turns n JOIN jobs b ON b.id=n.job_id
              WHERE n.item_id=i.id AND b.state IN ('queued','claimed','running','waiting'))",
         [job])?.pop() else {return Ok(())};
@@ -764,6 +790,9 @@ pub(crate) fn member_returned(db: &Connection, job: &str, attempt: &str) -> Resu
         "UPDATE work_items SET proof=?,completed_at=? WHERE id=?",
         params![proof, now(), field(&row, "id")],
     )?;
+    if row["source_job"] == job {
+        return Ok(());
+    }
     let prompt = format!(
         "清单项 {} 已交回，凭证 {}，候选 {}。核对后继续未完成的清单。最后一项交回后请求独立验证，本回合留下正式答复，宿主待同版复核齐全再交付。\n{}",
         field(&row, "id"),
@@ -996,9 +1025,9 @@ pub(crate) fn opened(
 const READY: &str = "SELECT l.*,t.state,t.rev FROM work_lists l JOIN tasks t ON t.id=l.task_id
     WHERE l.space<>'' AND (t.state IN ('stopped','failed') OR
         t.state='waiting' AND NOT EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section<>'clean' AND completed_at IS NULL)
-        AND EXISTS(SELECT 1 FROM work_items i JOIN messages m ON m.id=i.proof JOIN outbox o ON o.message_id=m.id
+        AND (t.origin='improvement' OR EXISTS(SELECT 1 FROM work_items i JOIN messages m ON m.id=i.proof JOIN outbox o ON o.message_id=m.id
             WHERE i.list_id=l.task_id AND i.kind='reply' AND m.task_id=l.task_id AND m.reply_to=l.source
-            AND m.kind='answer' AND m.role='core' AND o.kind='answer' AND o.receiver='human')
+            AND m.kind='answer' AND m.role='core' AND o.kind='answer' AND o.receiver='human'))
         AND (l.mode='material' OR EXISTS(SELECT 1 FROM work_merges q WHERE q.list_id=l.task_id AND q.rev=t.rev
             AND q.candidate=l.candidate AND q.space=l.space AND q.stage IN ('merged','released'))))
     AND EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section='clean' AND completed_at IS NULL)

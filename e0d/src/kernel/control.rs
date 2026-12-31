@@ -435,6 +435,9 @@ fn invalidate_task(
     {
         return Ok(());
     }
+    if t["origin"] == "improvement" {
+        return super::improve::revoke_task(db, task, reason);
+    }
     let last: String = db
         .query_row(
             "SELECT id FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1",
@@ -610,7 +613,7 @@ fn goal_control(
             if narrowed {
                 let jobs = query(
                     db,
-                    "SELECT t.id,t.group_id,t.origin,j.grants,j.member_id worker FROM jobs j JOIN tasks t ON t.id=j.task_id
+                    "SELECT t.id,t.group_id,j.grants,j.member_id worker FROM jobs j JOIN tasks t ON t.id=j.task_id
                     WHERE t.goal_id=? AND j.state IN ('claimed','running') ORDER BY j.rowid",
                     [key],
                 )?;
@@ -639,18 +642,14 @@ fn goal_control(
                                     .any(|cap| Path::new(root).starts_with(cap))
                             });
                     if changed && interrupted.insert(field(t, "id")) {
-                        if t["origin"] == "improvement" {
-                            super::improve::revoke_task(db, field(t, "id"))?;
-                        } else {
-                            invalidate_task(
-                                db,
-                                field(t, "id"),
-                                "授权已收窄，按当前范围接续",
-                                "",
-                                "human",
-                                Some(field(t, "worker")),
-                            )?;
-                        }
+                        invalidate_task(
+                            db,
+                            field(t, "id"),
+                            "授权已收窄，按当前范围接续",
+                            "",
+                            "human",
+                            Some(field(t, "worker")),
+                        )?;
                     }
                 }
             }

@@ -8,6 +8,37 @@ struct Lab {
     source: PathBuf,
     _dir: Option<TempDir>,
 }
+// 只为在途旧运行的回归测试还原旧库起点，新问题一律由宿主建清单。
+fn legacy_start(db: &Connection, root: &Path) -> Result<Option<Value>> {
+    let Some(issue) = issue(db)? else {
+        return Ok(None);
+    };
+    let key = id("IM");
+    let issue_id = field(&issue, "id");
+    let task = ingress::new_task(
+        db,
+        GOAL,
+        "improvement",
+        "",
+        &format!("修复：{}", crate::problems::issue_title(&issue)),
+    )?;
+    let (group, member) = ensemble::improvement_group(db, root, &task, issue_id, false)?;
+    let at = now();
+    let manifest = supervise::manifest()?;
+    db.execute("INSERT INTO improvement_runs(id,issue,stage,source_rev,goal_rev,initial_manifest,fix_group,fix_task,first_signal,signal_count,created_at,updated_at)
+        VALUES(?,?,'preparing',?,?,?,?,?,?,?,?,?)",params![key,issue_id,issue["source_rev"].as_i64(),
+        issue["goal_rev"].as_i64(),manifest.to_string(),group,task,issue["last_signal"].as_str(),issue["frequency"].as_i64(),at,at])?;
+    db.execute("UPDATE problems SET state='fixing' WHERE id=?", [issue_id])?;
+    event(
+        db,
+        "improvement.assigned",
+        &task,
+        "host",
+        json!({"run":key,"issue":issue_id,"group_id":group,"worker":member,"signal":issue["last_signal"],"source_rev":issue["source_rev"]}),
+    )?;
+    Ok(Some(load(db, &key)?))
+}
+
 fn run(db: &Connection) -> Result<Value> {
     let row = one(
         db,
@@ -70,12 +101,12 @@ impl Lab {
             let input=json!({"kind":"source","value":{"directory":self.source},"reason":"只读原库后在工作副本修复","rev":1});
             let pending=approval::request(db,&store.root,"approval.propose",&input)?;
             assert_eq!(pending["pending"],true);
-            assert!(next(db,&store.root)?.is_none());
+            assert!(legacy_start(db,&store.root)?.is_none());
             approval::tests::sign_for_test(db,&store.root,&pending)?;
             Ok(())
         })?;
         assert!(needed(store)?);
-        assert!(!advance(store, &AtomicBool::new(false))?);
+        store.write(|db| legacy_start(db, &store.root))?;
         let row = store.read(run)?;
         let group = field(&row, "fix_group");
         environment::init(&environment::work(&store.root, group))?;
@@ -283,12 +314,12 @@ fn failed_work_is_reopened_by_new_evidence_and_not_by_itself() -> Result<()> {
             1
         );
         signal(db, field(&row, "fix_task"))?;
-        assert!(next(db, &lab.store.root)?.is_none());
+        assert!(legacy_start(db, &lab.store.root)?.is_none());
         let external = ingress::new_task(db, "", "human", "", "新回执")?;
         signal(db, &external)?;
-        assert!(next(db, &lab.store.root)?.is_none());
+        assert!(legacy_start(db, &lab.store.root)?.is_none());
         signal(db, &ingress::new_task(db, "", "human", "", "另一件事")?)?;
-        assert!(next(db, &lab.store.root)?.is_some());
+        assert!(legacy_start(db, &lab.store.root)?.is_some());
         Ok(())
     })?;
     Ok(())
@@ -371,7 +402,7 @@ fn disabling_a_runtime_restarts_repairs_only_through_the_improvement_queue() -> 
             single(db, "SELECT count(*) FROM jobs WHERE kind='reconsider'")?,
             0
         );
-        let retry = next(db, &store.root)?.context("未按新授权重新立项")?;
+        let retry = legacy_start(db, &store.root)?.context("未按新授权重新立项")?;
         assert_ne!(retry["fix_task"], row["fix_task"]);
         assert_eq!(retry["stage"], "preparing");
         assert_eq!(retry["issue"], row["issue"]);

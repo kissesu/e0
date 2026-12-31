@@ -23,7 +23,7 @@ pub(super) fn read(db: &Connection) -> Result<Value> {
     let mut active = Vec::new();
     let mut finished = Vec::new();
     // 只投影用于展示的凭证编号，成员的工具参数和输出仍只在对应详情里读取。
-    for facts in query(db,"SELECT l.task_id,m.text title,t.rev,g.name goal,g.state goal_state,
+    for facts in query(db,"SELECT l.task_id,coalesce(m.text,t.title) title,t.rev,g.name goal,g.state goal_state,
         b.code blocked,b.reason reason,q.stage AS 'merge',q.queued_at,r.stage AS rollout,
         (SELECT min(a.created_at) FROM attempts a WHERE a.task_id=l.task_id) AS taken_at,
         (SELECT min(j.created_at) FROM work_items i JOIN jobs j ON j.id=i.job_id WHERE i.list_id=l.task_id AND i.section='do') AS assigned_at,
@@ -32,7 +32,7 @@ pub(super) fn read(db: &Connection) -> Result<Value> {
             AND json_extract(e.data,'$.commit')=l.candidate) AS candidate_at,
         (SELECT min(d.created_at) FROM decisions d WHERE d.task_id=t.id AND d.state='pending') AS decision_at
         FROM json_each(?) sel JOIN work_lists l ON l.task_id=sel.value JOIN tasks t ON t.id=l.task_id
-        JOIN messages m ON m.seq=(SELECT min(seq) FROM messages WHERE task_id=t.id AND role='human' AND group_id='core')
+        LEFT JOIN messages m ON m.seq=(SELECT min(seq) FROM messages WHERE task_id=t.id AND role='human' AND group_id='core')
         LEFT JOIN goals g ON g.id=t.goal_id LEFT JOIN work_blocks b ON b.list_id=l.task_id
         LEFT JOIN work_merges q ON q.list_id=l.task_id LEFT JOIN work_releases r ON r.commit_id=q.merged",[&selected])?{
         let row=&mut rows[index[field(&facts,"task_id")]];

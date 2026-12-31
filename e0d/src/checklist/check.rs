@@ -604,13 +604,16 @@ pub(crate) fn run(
     record(store, &row, hash, args, &cache, job, call, &current)
 }
 
+const DUE: &str = "FROM work_due d WHERE NOT EXISTS(SELECT 1 FROM tasks t
+    WHERE t.id=d.list_id AND t.origin='improvement' AND EXISTS(SELECT 1 FROM foreground_waiting))";
+
 pub(crate) fn due(store: &Store) -> Result<bool> {
-    store.read(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM work_due)", [], |r| r.get(0))?))
+    store.read(|db| Ok(db.query_row(&format!("SELECT EXISTS(SELECT 1 {DUE})"), [], |r| r.get(0))?))
 }
 
 // 最后一项交回后，先由宿主跑清单里的具名检查，再让协调者看到结果和发起复核。
 pub(crate) fn advance(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Result<bool> {
-    let Some(rule)=store.read(|db|Ok(query(db,"SELECT * FROM work_due ORDER BY created_at,json_extract(resource,'$.kind')<>'types',id LIMIT 1",[])?.pop()))? else {return Ok(false)};
+    let Some(rule)=store.read(|db|Ok(query(db,&format!("SELECT * {DUE} ORDER BY created_at,json_extract(resource,'$.kind')<>'types',id LIMIT 1"),[])?.pop()))? else {return Ok(false)};
     let list = field(&rule, "list_id");
     let item = field(&rule, "id");
     let hash = required(&rule, "tree_hash")?;
@@ -618,7 +621,7 @@ pub(crate) fn advance(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Re
     let current = |db: &Connection| -> Result<bool> {
         Ok(!stop.load(std::sync::atomic::Ordering::Acquire)
             && db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM work_due WHERE id=? AND candidate=? AND tree_hash=?)",
+                &format!("SELECT EXISTS(SELECT 1 {DUE} AND id=? AND candidate=? AND tree_hash=?)"),
                 params![item, field(&rule, "candidate"), hash],
                 |r| r.get::<_, bool>(0),
             )?)

@@ -19,6 +19,8 @@ use std::{
 
 mod release;
 pub(crate) use release::loaded;
+#[cfg(test)]
+pub(crate) use release::packaged;
 // 源码授权修订后，尚未完成的 e0 合入和交接不能借新授权继续。
 pub(crate) fn revoke(db: &Connection) -> Result<()> {
     release::revoke(db)?;
@@ -53,7 +55,7 @@ fn answer(db: &Connection, list: &str, goal: &str, text: &str) -> Result<String>
 }
 
 pub(crate) fn admit(db: &Connection, task: &str) -> Result<()> {
-    let Some(row)=query(db,"SELECT l.task_id,l.project,l.space,l.candidate,t.rev,t.goal_id,
+    let Some(row)=query(db,"SELECT l.task_id,l.project,l.space,l.candidate,t.rev,t.goal_id,t.origin,
         json_extract(e.data,'$.tree_hash') tree_hash FROM work_lists l JOIN tasks t ON t.id=l.task_id
         JOIN work_items v ON v.list_id=l.task_id AND v.kind='independent' AND v.completed_at IS NOT NULL
         JOIN events e ON e.id=v.proof AND e.kind='work.reviewed' AND e.task_id=l.task_id
@@ -72,19 +74,22 @@ pub(crate) fn admit(db: &Connection, task: &str) -> Result<()> {
     }
     db.execute("INSERT INTO work_merges(list_id,rev,space,project,candidate,tree_hash,queued_at) VALUES(?,?,?,?,?,?,?)",
         params![list,row["rev"].as_i64(),field(&row,"space"),field(&row,"project"),field(&row,"candidate"),field(&row,"tree_hash"),now()])?;
-    checklist::add(
-        db,
-        list,
-        "deliver",
-        "merge",
-        "合并并推送",
-        "最新主线的整批检查通过后合入",
-    )?;
-    let reply = if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND kind='full')",
-        [list],
-        |r| r.get::<_, bool>(0),
-    )? {
+    if row["origin"] != "improvement" {
+        checklist::add(
+            db,
+            list,
+            "deliver",
+            "merge",
+            "合并并推送",
+            "最新主线的整批检查通过后合入",
+        )?;
+    }
+    let reply = if row["origin"] == "improvement"
+        || db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND kind='full')",
+            [list],
+            |r| r.get::<_, bool>(0),
+        )? {
         None
     } else {
         Some(answer(
@@ -115,14 +120,18 @@ pub(crate) fn withdraw(db: &Connection, list: &str) -> Result<()> {
     Ok(())
 }
 
-const PENDING:&str="SELECT q.*,t.goal_id FROM work_merges q JOIN work_lists l ON l.task_id=q.list_id AND l.space=q.space AND l.candidate=q.candidate
+// 有人等回复时，后台修复只能随同一批前台候选合入。已经发出的推送始终先核对回执。
+const PENDING:&str="WITH ready AS (SELECT q.*,q.rowid position,t.goal_id,t.origin FROM work_merges q JOIN work_lists l ON l.task_id=q.list_id AND l.space=q.space AND l.candidate=q.candidate
     JOIN tasks t ON t.id=l.task_id AND t.rev=q.rev AND t.worktree=q.space LEFT JOIN goals g ON g.id=t.goal_id
     WHERE q.stage IN ('queued','sending') AND t.state='waiting' AND coalesce(g.state,'active')='active'
     AND (q.project<>'e0-self' OR NOT EXISTS(SELECT 1 FROM work_releases WHERE stage IN ('building','awaiting','ready','installing')))
     AND NOT EXISTS(SELECT 1 FROM work_blocks WHERE list_id=q.list_id)
     AND NOT EXISTS(SELECT 1 FROM work_items i WHERE i.list_id=q.list_id AND i.completed_at IS NULL AND i.section IN ('do','check') AND i.kind<>'full')
     AND NOT EXISTS(SELECT 1 FROM tasks a JOIN jobs j ON j.task_id=a.id AND j.rev=a.rev
-        WHERE a.flow_id=l.flow_id AND j.state IN ('claimed','running','queued','waiting','unknown'))";
+        WHERE a.flow_id=l.flow_id AND j.state IN ('claimed','running','queued','waiting','unknown')))
+    SELECT q.* FROM ready q WHERE (q.origin<>'improvement' OR q.stage='sending'
+        OR NOT EXISTS(SELECT 1 FROM foreground_waiting)
+        OR EXISTS(SELECT 1 FROM ready h WHERE h.origin='human' AND h.project=q.project AND h.stage='queued'))";
 
 pub(crate) fn needed(store: &Store) -> Result<bool> {
     store.read(|db| {
@@ -154,7 +163,7 @@ pub(crate) fn pending(store: &Store) -> Result<Vec<Value>> {
     store.write(|db| {
         let items = query(
             db,
-            &format!("{PENDING} ORDER BY (q.stage='sending') DESC,q.queued_at,q.rowid"),
+            &format!("{PENDING} ORDER BY (q.stage='sending') DESC,q.origin='improvement',q.queued_at,q.position"),
             [],
         )?;
         let mut rows: Vec<Value> = vec![];
@@ -650,7 +659,12 @@ fn acknowledge(
             checklist::complete(db, list, "merge", &receipt)?;
             if db.execute("UPDATE work_items SET proof=?,completed_at=? WHERE list_id=? AND kind='full' AND completed_at IS NULL",params![proof,now(),list])?==1{
                 checklist::checks(db,list)?;
-                answer(db,list,field(item,"goal_id"),"全量测试通过，已合并")?;
+                if item["origin"] != "improvement" {
+                    answer(db,list,field(item,"goal_id"),"全量测试通过，已合并")?;
+                }
+            }
+            if item["origin"] == "improvement" {
+                crate::improve::remember(db, list, commit)?;
             }
             db.execute(
                 "UPDATE tasks SET progress=?,updated_at=? WHERE id=?",

@@ -400,7 +400,7 @@ impl Lab {
 
     fn submit_verification(&self, task: &str) -> Result<()> {
         let verifier = self.claim(task, "verify")?;
-        self.store.write(|db| event(db,"receipt",task,"ve-1",json!({
+        self.store.write(|db| event(db,"receipt",task,field(&verifier,"worker"),json!({
             "attempt_id":verifier["attempt_id"],"stage":"completed","item":{"type":"commandExecution","exitCode":0}
         })))?;
         let result=self.call(&verifier,"e0_verification_submit",json!({
@@ -1206,6 +1206,208 @@ fn host_runs_one_named_case_with_a_persistent_build_cache() -> Result<()> {
 use crate::kernel::merge;
 use std::sync::atomic::AtomicBool;
 
+fn report_regression(db: &Connection, step: &str) -> Result<()> {
+    let task = ingress::new_task(db, "", "human", "", "替身原任务")?;
+    let receipt = event(db, "receipt", &task, "host", json!({}))?;
+    crate::problems::collect(db, "regression", &receipt, 1, step)?;
+    Ok(())
+}
+
+impl Lab {
+    fn open_problem(&self) -> Result<()> {
+        self.store.write(|db| {
+            for _ in 0..2 {
+                report_regression(db, "follow")?;
+            }
+            db.execute(
+                "UPDATE approval_policy SET body=? WHERE kind='source'",
+                [json!({"directory":self.repo}).to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn start_repair(&self) -> Result<Value> {
+        assert!(crate::improve::advance(
+            &self.store,
+            &AtomicBool::new(false)
+        )?);
+        let row = self.store.read(|db| {
+            one(
+                db,
+                "SELECT t.id,t.group_id FROM tasks t JOIN work_lists l ON l.task_id=t.id
+            WHERE t.origin='improvement' AND t.state='queued'",
+                [],
+            )
+        })?;
+        let group = field(&row, "group_id");
+        environment::init(&environment::work(&self.store.root, group))?;
+        self.store
+            .write(|db| ensemble::prepared(db, &self.store.root, group))?;
+        self.claim(field(&row, "id"), "work_fix")
+    }
+}
+
+#[test]
+fn improvement_starts_one_host_list_from_main_and_yields_to_people() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.open_problem()?;
+    let stop = AtomicBool::new(false);
+    let question = lab.send("请先回答这个问题")?;
+    assert!(!crate::improve::needed(&lab.store)?);
+    assert!(!crate::improve::advance(&lab.store, &stop)?);
+    lab.finish(&question, "已回答")?;
+    let writer = lab.start_repair()?;
+    let task = field(&writer, "id");
+    let group = field(&writer, "group_id");
+    let list = lab.list(&writer)?;
+    assert_eq!(list["project"], "e0-self");
+    assert_eq!(list["mode"], "fix");
+    assert_eq!(
+        list["base"],
+        environment::git(&lab.repo, &["rev-parse", "main"])?
+    );
+    let work = environment::candidate(&lab.store.root, &writer);
+    assert_eq!(fs::read_to_string(work.join("界面.txt"))?, "基线");
+    assert!(!work.join("未提交.txt").exists());
+    assert_eq!(parsed(field(&writer, "grants"))["roots"], json!([]));
+    assert_eq!(writer["worker"], format!("{group}-en-1"));
+    assert!(
+        lab.call(&writer, "e0_verify_request", json!({"text":"尝试自行复核"}))
+            .is_err()
+    );
+    let groups = &list["groups"];
+    assert_eq!(groups[0]["items"][0]["title"], "修复：跟进功能回归");
+    assert_eq!(groups[0]["items"][0]["owner"], writer["worker"]);
+    assert_eq!(groups[0]["items"][0]["id"], writer["work_item"]);
+    assert_eq!(groups[1]["total"], 3);
+    assert_eq!(groups[1]["done"], 1);
+    assert_eq!(groups[2]["total"], 1);
+    assert_eq!(groups[2]["items"][0]["kind"], "rollout");
+    assert_eq!(groups[3]["total"], 2);
+    let view = lab
+        .store
+        .read(|db| view::read(db, &json!({"scope":"workspace"})))?;
+    let card = &view["canvas"]["active"][0];
+    assert_eq!(card["task_id"], task);
+    assert_eq!(card["origin"], "improvement");
+    assert_eq!(card["title"], "修复：跟进功能回归");
+    assert_eq!(card["goal"], "改进 e0");
+    assert_eq!(card["group_ids"], json!([group]));
+    assert_eq!(card["people"][0]["id"], writer["worker"]);
+    assert!(card["message_id"].is_null());
+    assert_eq!(lab.count("SELECT count(*) FROM improvement_runs")?, 0);
+    lab.store.write(|db| {
+        report_regression(db, "delivery")?;
+        report_regression(db, "delivery")
+    })?;
+    assert!(!crate::improve::needed(&lab.store)?);
+    assert!(!crate::improve::advance(&lab.store, &stop)?);
+    lab.store.write(|db| control::stop(db, task, "停止修复"))?;
+    assert!(cleanup(&lab.store, &[])?);
+    assert!(!work.exists());
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE state='unresolved'")?,
+        1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM group_lifecycle WHERE close_requested=1")?,
+        1
+    );
+    assert!(crate::improve::needed(&lab.store)?);
+    Ok(())
+}
+
+#[test]
+fn improvement_source_revocation_stops_the_writer_and_reopens_the_issue() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.open_problem()?;
+    let writer = lab.start_repair()?;
+    let work = environment::candidate(&lab.store.root, &writer);
+    lab.store.write(|db| {
+        let input =
+            json!({"kind":"source","value":{"directory":""},"reason":"撤销替身授权","rev":1});
+        assert_eq!(
+            crate::approval::request(db, &lab.store.root, "approval.propose", &input)?["applied"],
+            true
+        );
+        assert!(!queue::current(
+            db,
+            field(&writer, "job_id"),
+            field(&writer, "attempt_id")
+        )?);
+        Ok(())
+    })?;
+    assert_eq!(lab.list(&writer)?["state"], "stopped");
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE state='open'")?,
+        1
+    );
+    assert!(!crate::improve::needed(&lab.store)?);
+    assert!(cleanup(&lab.store, &[])?);
+    assert!(!work.exists());
+    Ok(())
+}
+
+#[test]
+fn improvement_without_a_change_waits_for_new_evidence() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.open_problem()?;
+    let writer = lab.start_repair()?;
+    let job = field(&writer, "job_id");
+    let text = "没有写出可复现的用例";
+    assert!(queue::return_native(&lab.store, &writer, text)?);
+    lab.store.write(|db| {
+        assert!(!ensemble::finish(db, &lab.store.root, job, text)?);
+        assert!(!queue::delivered(db, job, field(&writer, "attempt_id"))?);
+        report_regression(db, "follow")
+    })?;
+    assert_eq!(lab.list(&writer)?["state"], "failed");
+    assert_eq!(
+        lab.count("SELECT count(*) FROM jobs WHERE state='queued'")?,
+        0
+    );
+    assert!(!crate::improve::needed(&lab.store)?);
+    lab.store.write(|db| report_regression(db, "follow"))?;
+    assert!(crate::improve::needed(&lab.store)?);
+    Ok(())
+}
+
+#[test]
+fn improvement_targeted_checks_yield_and_goal_revision_restarts_from_the_issue() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.open_problem()?;
+    let writer = lab.start_repair()?;
+    let dir = environment::candidate(&lab.store.root, &writer).join("e0d/src");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("checklist.rs"), "// 替身改动\n")?;
+    lab.finish(&writer, "交回手头的改动")?;
+    assert!(check::due(&lab.store)?);
+    let question = lab.send("先处理前台工作")?;
+    assert!(!check::due(&lab.store)?);
+    lab.finish(&question, "已处理")?;
+    assert!(check::due(&lab.store)?);
+    lab.store.write(|db| {
+        control::apply(
+            db,
+            &lab.store.root,
+            &json!({"action":"goal","id":"e0-self","rev":1,"text":"按新目标修复跟进问题"}),
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(lab.list(&writer)?["state"], "stopped");
+    assert!(!check::due(&lab.store)?);
+    let retry = lab.start_repair()?;
+    assert_eq!(retry["source"], writer["source"]);
+    assert_eq!(retry["goal_rev"], 2);
+    assert_ne!(retry["worktree"], writer["worktree"]);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM jobs WHERE kind='reconsider'")?,
+        0
+    );
+    Ok(())
+}
+
 impl Lab {
     fn queue_change(&self, name: &str, text: &str) -> Result<Value> {
         self.queue_project(json!(self.repo), name, text)
@@ -1249,13 +1451,15 @@ impl Lab {
 struct Offline {
     suites: Vec<Vec<String>>,
     published: Vec<String>,
+    remote: Option<PathBuf>,
     fail_send: bool,
     lost_ack: bool,
 }
 
 impl merge::Backend for Offline {
     fn main(&mut self, source: &Path, repo: &Path) -> Result<(String, String)> {
-        let reference = if self.published.is_empty() {
+        let source = self.remote.as_deref().unwrap_or(source);
+        let reference = if self.remote.is_some() || self.published.is_empty() {
             "refs/heads/main"
         } else {
             "refs/test/accepted"
@@ -1331,12 +1535,224 @@ impl merge::Backend for Offline {
                 "refs/test/accepted",
             ],
         )?;
-        environment::git(source, &["bundle", "unbundle", bundle.to_str().unwrap()])?;
-        environment::git(source, &["update-ref", "refs/test/accepted", commit])?;
+        let (destination, reference) = match &self.remote {
+            Some(path) => (path.as_path(), "refs/heads/main"),
+            None => (source, "refs/test/accepted"),
+        };
+        environment::git(
+            destination,
+            &["bundle", "unbundle", bundle.to_str().unwrap()],
+        )?;
+        environment::git(destination, &["update-ref", reference, commit])?;
         self.published.push(commit.to_owned());
         ensure!(!self.lost_ack, "模拟已收到但未确认");
         Ok(())
     }
+}
+
+impl Lab {
+    // 只用无依赖的小仓库，基线和候选由宿主跑同一条具名测试。
+    fn repair_project(&self, module: &str) -> Result<Value> {
+        let dir = self.repo.join("e0d");
+        fs::create_dir_all(dir.join("src/kernel"))?;
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='repair'\nversion='0.1.0'\nedition='2024'\n",
+        )?;
+        fs::write(
+            dir.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname='repair'\nversion='0.1.0'\n",
+        )?;
+        fs::write(
+            dir.join("src/lib.rs"),
+            format!("#[path=\"{module}\"] mod behavior;\npub use behavior::VALUE;\n"),
+        )?;
+        fs::write(dir.join("src").join(module), "pub const VALUE:u8=1;\n")?;
+        let head = environment::commit(&self.repo, "修复前的主线")?;
+        environment::git(&self.repo, &["update-ref", "refs/heads/main", &head])?;
+        self.open_problem()?;
+        self.start_repair()
+    }
+
+    fn submit_repair(&self, writer: &Value, module: &str, fails_before: bool) -> Result<Value> {
+        let work = environment::candidate(&self.store.root, writer).join("e0d");
+        fs::create_dir_all(work.join("tests"))?;
+        let condition = if fails_before {
+            "repair::VALUE == 2"
+        } else {
+            "repair::VALUE > 0"
+        };
+        fs::write(
+            work.join("tests/regression.rs"),
+            format!("#[test] fn fixed(){{assert!({condition})}}\n"),
+        )?;
+        fs::write(work.join("src").join(module), "pub const VALUE:u8=2;\n")?;
+        let check = self.call(
+            writer,
+            "e0_check",
+            json!({"kind":"reproduce","target":"regression","case":"fixed"}),
+        )?;
+        assert_eq!(check["passed"], fails_before, "{check}");
+        assert!(self.finish(writer, "修改跟进行为并交回复现用例")?.is_none());
+        let task = field(writer, "id");
+        self.submit_verification(task)?;
+        Ok(check)
+    }
+}
+
+#[test]
+fn improvement_rejects_a_passing_baseline_and_returns_to_the_engineer() -> Result<()> {
+    let lab = Lab::new()?;
+    let writer = lab.repair_project("follow.rs")?;
+    let result = lab.submit_repair(&writer, "follow.rs", false)?;
+    assert_eq!(result["baseline"]["passed"], true);
+    let list = lab.list(&writer)?;
+    assert!(
+        list["groups"][1]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "reproduce" && r["completed_at"].is_null())
+    );
+    assert!(list["merge"].is_null());
+    assert_eq!(
+        lab.count("SELECT count(*) FROM work_reviews WHERE verdict='supported'")?,
+        1
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM goal_memory")?, 0);
+    let retry = lab.claim(field(&writer, "id"), "work_fix")?;
+    assert_eq!(retry["worker"], writer["worker"]);
+    assert_eq!(retry["work_item"], writer["work_item"]);
+    assert_eq!(retry["worktree"], writer["worktree"]);
+    assert!(field(&retry, "prompt").contains("reproduce"));
+    Ok(())
+}
+
+fn merged_repair(module: &str, protected: bool) -> Result<()> {
+    let lab = Lab::new()?;
+    let writer = lab.repair_project(module)?;
+    let task = field(&writer, "id");
+    let checked = lab.submit_repair(&writer, module, true)?;
+    let queued = lab.list(&writer)?;
+    assert_eq!(queued["merge"]["stage"], "queued", "{queued}");
+    assert_eq!(checked["baseline"]["base"], queued["base"]);
+    assert_eq!(checked["reproduced"], true);
+    assert_ne!(checked["baseline"]["exit_code"], 0);
+    assert_eq!(queued["groups"][0]["done"], 1);
+    assert_eq!(queued["groups"][2]["done"], 0);
+    assert_eq!(lab.count("SELECT count(*) FROM messages")?, 0);
+    let human = lab.queue_project(json!("e0-self"), "人工改动", "前台候选\n")?;
+    let repo = lab._dir.path().join("remote.git");
+    environment::git(
+        &lab.repo,
+        &[
+            "clone",
+            "--bare",
+            "--no-hardlinks",
+            "--single-branch",
+            "-b",
+            "main",
+            ".",
+            repo.to_str().unwrap(),
+        ],
+    )?;
+    let mut remote = Offline {
+        remote: Some(repo.clone()),
+        ..Default::default()
+    };
+    assert!(lab.merge(&mut remote)?);
+    assert_eq!(remote.suites.len(), 1);
+    assert_eq!(remote.published.len(), 1);
+    let commit = environment::git(&repo, &["rev-parse", "refs/heads/main"])?;
+    assert_eq!(commit, remote.published[0]);
+    assert_eq!(
+        environment::git(&repo, &["show", "main:人工改动"])?,
+        "前台候选"
+    );
+    assert_eq!(
+        environment::git(&repo, &["show", &format!("main:e0d/src/{module}")])?,
+        "pub const VALUE:u8=2;"
+    );
+    assert_eq!(
+        environment::git(&lab.repo, &["rev-parse", "main"])?,
+        queued["base"]
+    );
+    assert_eq!(lab.list(&human)?["merge"]["merged"], commit);
+    assert_eq!(lab.list(&writer)?["merge"]["merged"], commit);
+    assert_eq!(
+        lab.count(
+            "SELECT count(*) FROM goal_memory m JOIN events e ON m.verification=e.id
+        WHERE m.goal_id='e0-self' AND e.kind='verification.submitted' AND m.verdict='supported'"
+        )?,
+        1
+    );
+    assert!(!cleanup(&lab.store, &[])?);
+    let row = lab
+        .store
+        .read(|db| one(db, "SELECT * FROM work_releases WHERE stage='building'", []))?;
+    let manifest = json!({"commit":commit,"tree":environment::git(&repo,&["rev-parse","main^{tree}"])?,"build":"替身包"});
+    merge::packaged(&lab.store, &row, &repo, field(&queued, "base"), &manifest)?;
+    let pending = "SELECT count(*) FROM proposals WHERE kind='kernel' AND state='pending'";
+    if protected {
+        assert_eq!(lab.count(pending)?, 1);
+        assert_eq!(
+            lab.count(
+                "SELECT count(*) FROM work_releases r JOIN proposals p ON r.proposal=p.id
+            WHERE r.stage='awaiting' AND json_extract(p.change,'$.after.commit')=r.commit_id
+            AND instr(json_extract(p.change,'$.diff'),'e0d/src/kernel/')>0"
+            )?,
+            1
+        );
+        assert_eq!(lab.count("SELECT count(*) FROM release_permits")?, 0);
+        assert_eq!(lab.list(&writer)?["groups"][2]["done"], 0);
+    } else {
+        assert_eq!(lab.count(pending)?, 0);
+        assert_eq!(lab.count("SELECT count(*) FROM work_releases r JOIN release_permits p ON p.proposal=r.proposal WHERE r.stage='ready'")?,1);
+        lab.store.write(|db| {
+            db.execute(
+                "UPDATE work_releases SET stage='installing' WHERE stage='ready'",
+                [],
+            )?;
+            merge::loaded(db, &manifest, "confirmed", "替身运行回执")
+        })?;
+        assert!(cleanup(&lab.store, &[])?);
+        let done = lab.list(&writer)?;
+        assert_eq!(done["state"], "done");
+        assert_eq!(done["merge"]["stage"], "released");
+        assert!(
+            done["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|g| g["done"] == g["total"])
+        );
+        assert_eq!(done["ledger"]["packages"], 1);
+        assert!(done["ledger"]["first_reply_ms"].is_null());
+        assert_eq!(
+            lab.count("SELECT count(*) FROM messages WHERE text='已生效'")?,
+            1
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM problems WHERE state='observing'")?,
+            1
+        );
+    }
+    assert!(
+        lab.store
+            .read(|db| query(db, "SELECT id FROM messages WHERE task_id=?", [task]))?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn improvement_batches_with_human_work_and_releases_without_a_reply() -> Result<()> {
+    merged_repair("follow.rs", false)
+}
+
+#[test]
+fn improvement_kernel_change_requires_signature_for_the_pushed_batch() -> Result<()> {
+    merged_repair("kernel/follow.rs", true)
 }
 
 #[test]

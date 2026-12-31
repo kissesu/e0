@@ -50,7 +50,7 @@ pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Res
     };
     // 共同规范随每次派发下达，续接旧快照也适用，不改写用户的群或成员配置。
     let mut group = instructions("", "")?;
-    if !matches!(a.kind.as_str(), "improve_fix" | "health") {
+    if !matches!(a.kind.as_str(), "improve_fix" | "work_fix" | "health") {
         group.push_str("\n改动大、涉及数据、权限或不可撤回的操作时请检查者或验证者复核，小而容易撤回的改动可以直接交付。");
     }
     group.push_str(&checklist::context(db, &a.task, job_id)?);
@@ -59,6 +59,9 @@ pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Res
         crate::control::SYSTEM_DIALOG_RULE.replace("{{称呼}}", &name)
     );
     let member = instructions(&a.member, &a.role)?;
+    if a.kind == "work_fix" {
+        return Ok(format!("{group}\n{member}"));
+    }
     if a.kind == "improve_fix" {
         return Ok(format!(
             "{group}\n{member}\n在本群独立的源码工作副本中修复问题。只有本次副本可写，不能从记录读取原始业务材料。独立验证群负责构建和复跑。"
@@ -495,12 +498,13 @@ fn missing_understanding(db: &Connection, a: &Actor) -> Result<()> {
     Ok(())
 }
 
-pub fn finish(db: &Connection, _root: &Path, job_id: &str, text: &str) -> Result<bool> {
-    Ok(finish_reply(db, job_id, text)?.is_some())
+pub fn finish(db: &Connection, root: &Path, job_id: &str, text: &str) -> Result<bool> {
+    Ok(finish_reply(db, root, job_id, text)?.is_some())
 }
 
 pub(crate) fn finish_reply<'a>(
     db: &Connection,
+    root: &Path,
     job_id: &str,
     text: &'a str,
 ) -> Result<Option<Cow<'a, str>>> {
@@ -529,7 +533,7 @@ pub(crate) fn finish_reply<'a>(
     if let Some(publish) = receipt {
         return Ok(publish.then_some(answer));
     }
-    let a = Actor::resolve(db, job_id)?;
+    let mut a = Actor::resolve(db, job_id)?;
     let visible = if crate::control::initial_goal(db, &a.task, &a.kind, &a.member)?
         .is_some_and(|goal| !goal.submitted)
     {
@@ -545,6 +549,30 @@ pub(crate) fn finish_reply<'a>(
             }
             None => false,
         }
+    } else if a.kind == "work_fix" {
+        // 原生进程已经退出，宿主固定的候选就是独立验证的依据。检查排完后验证者才能领取。
+        let candidate = one(db, "SELECT t.title,l.files,json_extract(e.data,'$.tree_hash') hash FROM tasks t
+            JOIN work_lists l ON l.task_id=t.id JOIN events e ON e.task_id=t.id AND e.kind='work.candidate'
+            WHERE t.id=? AND e.attempt_id=? AND json_extract(e.data,'$.commit')=l.candidate",
+            params![a.task,a.attempt])?;
+        if candidate["files"] == "[]" {
+            crate::queue::fail_job(
+                db,
+                job_id,
+                "no_candidate",
+                "修复没有交回改动，原问题仍未解决",
+            )?;
+            return Ok(None);
+        }
+        a.tree = Some((a.task.clone(), Ok(field(&candidate, "hash").to_owned())));
+        let request = format!(
+            "{}。独立复测清单中的复现用例，核对候选。工程师交回说明仅作参考。\n{text}",
+            field(&candidate, "title")
+        );
+        verify(db, root, &a, "", &request, "")?;
+        db.execute("UPDATE problems SET state='checking',updated_at=? WHERE id=(SELECT source FROM tasks WHERE id=?)",
+            params![now(),a.task])?;
+        false
     } else if a.kind == "improve_fix" {
         false
     } else if a.kind == "health" {

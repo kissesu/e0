@@ -96,39 +96,6 @@ fn build(store: &Store, row: &Value, stop: &AtomicBool) -> Result<()> {
     let previous = supervise::manifest()?;
     let before = required(&previous, "commit")?;
     let tree = git(repo.path(), &["rev-parse", &format!("{commit}^{{tree}}")])?;
-    let changes = environment::git_bytes(
-        repo.path(),
-        &[
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            before,
-            commit,
-            "--",
-        ],
-    )?;
-    let protected = std::str::from_utf8(&changes)?
-        .split_terminator('\0')
-        .any(source::sensitive);
-    let diff = if protected {
-        String::from_utf8(environment::git_bytes(
-            repo.path(),
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--full-index",
-                "--binary",
-                before,
-                commit,
-                "--",
-            ],
-        )?)?
-    } else {
-        String::new()
-    };
     let copy = checkout(repo.path(), commit)?;
     let work = copy.path().join("code");
     let source_hash = source::digest(&work)?;
@@ -191,21 +158,66 @@ fn build(store: &Store, row: &Value, stop: &AtomicBool) -> Result<()> {
             && manifest["source_hash"] == source_hash,
         "候选包与合并提交不一致"
     );
+    packaged(store, row, repo.path(), before, &manifest)
+}
+
+// 确认打包来源后，以运行版本到本批合并提交的完整差异决定是否需要本人签名。
+pub(crate) fn packaged(
+    store: &Store,
+    row: &Value,
+    repo: &Path,
+    before: &str,
+    manifest: &Value,
+) -> Result<()> {
+    let commit = required(row, "commit_id")?;
+    let changes = environment::git_bytes(
+        repo,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            before,
+            commit,
+            "--",
+        ],
+    )?;
+    let protected = std::str::from_utf8(&changes)?
+        .split_terminator('\0')
+        .any(source::sensitive);
+    let diff = if protected {
+        String::from_utf8(environment::git_bytes(
+            repo,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--full-index",
+                "--binary",
+                before,
+                commit,
+                "--",
+            ],
+        )?)?
+    } else {
+        String::new()
+    };
     store.write(|db|{
         basis(db,row)?;
         let (stage,proposal)=if protected{
-            let proposal=approval::kernel(db,&manifest,&diff,"host","合并后的源码涉及受保护的宿主内核，请核对完整差异")?;
+            let proposal=approval::kernel(db,manifest,&diff,"host","合并后的源码涉及受保护的宿主内核，请核对完整差异")?;
             ("awaiting",required(&proposal,"id")?.to_owned())
         }else{
             let permit=id("MERGE");
-            approval::permit(db,&manifest,&permit)?;
+            approval::permit(db,manifest,&permit)?;
             ("ready",permit)
         };
         db.execute("UPDATE work_releases SET stage=?,manifest=?,proposal=?,updated_at=? WHERE commit_id=?",params![stage,manifest.to_string(),proposal,now(),commit])?;
         db.execute("UPDATE tasks SET progress=?,updated_at=? WHERE id IN (SELECT list_id FROM work_merges WHERE merged=?) AND state='waiting'",
             params![if protected{format!("等待{}核对内核差异并用 Touch ID 确认",crate::db::person(db)?)}else{"等待换版".to_owned()},now(),commit])?;
         let lists=query(db,"SELECT list_id FROM work_merges WHERE merged=? AND stage='merged'",[commit])?;
-        event(db,"merge.packaged","","host",json!({"lists":lists.iter().map(|r|&r["list_id"]).collect::<Vec<_>>(),"commit":commit,"tree":tree,"build":manifest["build"],"stage":stage,"proposal":proposal}))?;
+        event(db,"merge.packaged","","host",json!({"lists":lists.iter().map(|r|&r["list_id"]).collect::<Vec<_>>(),"commit":commit,"tree":manifest["tree"],"build":manifest["build"],"stage":stage,"proposal":proposal}))?;
         Ok(())
     })
 }
@@ -350,7 +362,7 @@ pub(crate) fn loaded(db: &Connection, manifest: &Value, phase: &str, receipt: &s
         )?;
         for item in query(
             db,
-            "SELECT m.list_id FROM work_merges m JOIN tasks t ON t.id=m.list_id AND t.rev=m.rev
+            "SELECT m.list_id,t.origin,t.source FROM work_merges m JOIN tasks t ON t.id=m.list_id AND t.rev=m.rev
             WHERE m.stage='merged' AND m.merged=? AND t.state='waiting'",
             [commit],
         )? {
@@ -360,14 +372,18 @@ pub(crate) fn loaded(db: &Connection, manifest: &Value, phase: &str, receipt: &s
                 "UPDATE work_merges SET stage='released' WHERE list_id=?",
                 [list],
             )?;
-            message(
-                db,
-                list,
-                &crate::goals::owner(db, list)?,
-                "answer",
-                "已生效",
-                json!({"commit":commit}),
-            )?;
+            if item["origin"] == "improvement" {
+                db.execute("UPDATE problems SET state='observing',updated_at=? WHERE id=?",params![now(),field(&item,"source")])?;
+            } else {
+                message(
+                    db,
+                    list,
+                    &crate::goals::owner(db, list)?,
+                    "answer",
+                    "已生效",
+                    json!({"commit":commit}),
+                )?;
+            }
             event(
                 db,
                 "merge.loaded",

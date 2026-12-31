@@ -168,6 +168,10 @@ fn authorize(
         "本回合不接受额外的协作操作"
     );
     ensure!(
+        actor.kind != "work_fix" || name == "e0_check",
+        "修复回合只能申请宿主检查，交回后由宿主安排验证"
+    );
+    ensure!(
         actor.kind != "goal_understanding" || name == "e0_goal_understanding",
         "本回合仅补交目标理解"
     );

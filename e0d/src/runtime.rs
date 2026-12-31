@@ -356,7 +356,7 @@ impl Runtime {
                     return Ok(None)
                 }
             }
-            let mut claim=queue::claim(db,job,self.study.is_some()||busy||matches!(field(&item,"kind"),"watch"|"health"|"improve_fix"|"goal_understanding")||item["goal_state"]=="paused")?;
+            let mut claim=queue::claim(db,job,self.study.is_some()||busy||matches!(field(&item,"kind"),"watch"|"health"|"improve_fix"|"work_fix"|"goal_understanding")||item["goal_state"]=="paused")?;
             if !field(&claim,"prior").is_empty() {
                 let Some(steps)=queue::retry::steps(db,task,job)? else {
                     queue::unknown(db, job, "早先发出的工具操作结果未知，待核对实际效果。")?;
@@ -864,7 +864,7 @@ impl Runtime {
         if j["discussion"] != true
             && !matches!(
                 kind,
-                "watch" | "health" | "improve_fix" | "goal_understanding"
+                "watch" | "health" | "improve_fix" | "work_fix" | "goal_understanding"
             )
         {
             readable.extend(
@@ -877,6 +877,7 @@ impl Runtime {
             ensure!(queue::current(db,job,attempt)?,"任务已变更");
             let mut tools=ensemble::tools(db,member)?;
             if matches!(kind,"health"|"improve_fix"){tools.clear();}
+            if kind=="work_fix"{tools.retain(|op|op["name"]=="e0_check");}
             if kind=="goal_understanding" {
                 ensemble::understanding_only(&mut tools,control::needs_name(db,field(j,"goal_id"))?);
             }
@@ -1395,7 +1396,7 @@ impl Runtime {
             ensure!(j["goal_rev"]==j["current_rev"]&&j["goal_state"]!="terminated","交付依据已失效");
             if queue::hold_reply(db,job,task,member,attempt)? {return Ok(())}
             let valid=j["kind"]!="watch"||follow::settle(db,task)?;
-            let reply=if valid{ensemble::finish_reply(db,job,text)?}else{None};
+            let reply=if valid{ensemble::finish_reply(db,&self.store.root,job,text)?}else{None};
             if j["kind"]=="reconsider"{
                 event(db,"basis.reconsidered",task,member,json!({"attempt_id":attempt,"rev":j["rev"]}))?;
             }

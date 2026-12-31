@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS problem_signals(
  UNIQUE(receipt,code)
 );
 CREATE INDEX IF NOT EXISTS problem_cluster ON problem_signals(cluster,created_at);
+-- 新旧修复都在立项时记录信号，重开只统计最后一次立项后的新证据。
+CREATE INDEX IF NOT EXISTS problem_assigned ON events(json_extract(data,'$.issue')) WHERE kind='improvement.assigned';
 CREATE TABLE IF NOT EXISTS problems(
  id TEXT PRIMARY KEY, cluster TEXT NOT NULL UNIQUE, code TEXT NOT NULL, reproduce TEXT NOT NULL,
  first_signal TEXT NOT NULL REFERENCES problem_signals(id), last_signal TEXT NOT NULL REFERENCES problem_signals(id),

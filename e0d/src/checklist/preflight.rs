@@ -184,7 +184,8 @@ pub(crate) fn waiting(db: &Connection, task: &str) -> Result<bool> {
 
 const DUE: &str = "FROM work_blocks b JOIN work_lists l ON l.task_id=b.list_id
     JOIN tasks t ON t.id=l.task_id LEFT JOIN goals g ON g.id=t.goal_id
-    WHERE b.retry_at<=? AND coalesce(g.state,'active')='active'";
+    WHERE b.retry_at<=? AND coalesce(g.state,'active')='active'
+    AND (t.origin<>'improvement' OR NOT EXISTS(SELECT 1 FROM foreground_waiting))";
 
 pub(crate) fn due(store: &Store) -> Result<bool> {
     store.read(|db| {

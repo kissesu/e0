@@ -281,8 +281,9 @@ fn promote(db: &Connection, issue: &Value, signal: &str, reproduced: bool) -> Re
             "SELECT count(DISTINCT coalesce(nullif(t.flow_id,''),t.id))>=2
         FROM problem_signals s JOIN events e ON e.id=s.receipt JOIN tasks t ON t.id=e.task_id
         WHERE s.cluster=? AND s.created_at>=? AND t.origin<>'improvement' AND t.state<>'stopped'
-        AND s.rowid>coalesce((SELECT max(p.rowid) FROM improvement_runs i
-            JOIN problem_signals p ON p.id=i.first_signal WHERE i.issue=?),0)",
+        AND s.rowid>coalesce((SELECT max(p.rowid) FROM events a
+            JOIN problem_signals p ON p.id=json_extract(a.data,'$.signal')
+            WHERE a.kind='improvement.assigned' AND json_extract(a.data,'$.issue')=?),0)",
             params![
                 field(issue, "cluster"),
                 now() - 86_400_000,

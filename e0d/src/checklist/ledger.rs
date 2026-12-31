@@ -13,7 +13,13 @@ enum Scope<'a> {
 fn entries(db: &Connection, scope: Scope, at: i64) -> Result<(Vec<Value>, Value)> {
     let (schema, filter, task, from, until) = match scope {
         Scope::List(task) => ("", "l.task_id=?1", Some(task), 0, 0),
-        Scope::Week(from, until) => ("host.", "m.at>=?2 AND m.at<?3", None, from, until),
+        Scope::Week(from, until) => (
+            "host.",
+            "coalesce(m.at,l.created_at)>=?2 AND coalesce(m.at,l.created_at)<?3",
+            None,
+            from,
+            until,
+        ),
         Scope::Canvas(from) => (
             "",
             "(t.state IN ('running','queued','waiting') OR (t.state='done' AND t.updated_at>=?2))",
@@ -25,11 +31,11 @@ fn entries(db: &Connection, scope: Scope, at: i64) -> Result<(Vec<Value>, Value)
     let stats = !matches!(scope, Scope::Canvas(_));
     // 回传任务在接手方交回时才进入队列。重领从上一次结束算，不能重复计算首次排队。
     let sql=format!("WITH roots AS MATERIALIZED (
-        SELECT l.task_id,l.flow_id,t.title,t.goal_id,l.mode,t.state,m.at started_at,m.id message_id
+        SELECT l.task_id,l.flow_id,t.title,t.goal_id,t.origin,l.mode,t.state,coalesce(m.at,l.created_at) started_at,m.id message_id
         FROM {schema}work_lists l JOIN {schema}tasks t ON t.id=l.task_id
-        JOIN {schema}messages m ON m.seq=(SELECT min(seq) FROM {schema}messages
+        LEFT JOIN {schema}messages m ON m.seq=(SELECT min(seq) FROM {schema}messages
             WHERE task_id=l.task_id AND role='human' AND group_id='core')
-        WHERE t.origin='human' AND {filter}
+        WHERE (t.origin='human' AND m.id IS NOT NULL OR t.origin='improvement') AND {filter}
     ), family AS MATERIALIZED (
         SELECT r.task_id root,t.id FROM roots r JOIN {schema}tasks t ON t.flow_id=r.flow_id
     ), jobs_in_flow AS (
