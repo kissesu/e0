@@ -3,6 +3,8 @@ import type { Locator, Page } from 'playwright-core'
 
 // 读取合成后的背景，兼容透明色、color-mix 和过渡帧。焦点环不是按钮描边。
 export async function checkButtons(page:Page,screen:string){
+  // 切换主题后按钮底色还在过渡，等过渡结束再读，否则会读到上一主题的颜色。
+  await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished.catch(()=>{}))))
   const bad=await page.locator('button:visible,[role=button]:visible,a[href]:visible,details:not(.rpanel,.usage-days)>summary:visible:not(.row)').evaluateAll(nodes=>{
     const violations:string[]=[]
     const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true})!
