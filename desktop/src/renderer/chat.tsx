@@ -12,7 +12,7 @@ import { goalColor } from './marks'
 import { Body, plainLine } from './body'
 import { ActivityFeed, Fold, Members, UpdateFold, foldUpdates } from './turn-feed'
 import { confirmed } from '../live/diff'
-import { foldTurns, stateText, type Row, type Turn } from './turns'
+import { canRequireWork, foldTurns, stateText, type Row, type Turn } from './turns'
 import { TalkResize, useTurnList } from './talk-layout'
 import { accept, Files, stage, maximumSize } from './media'
 import { LinkPicker, linkTargets, ScopeEditor } from './goals'
@@ -429,9 +429,8 @@ function Entry({message:m,reply,task,decision,process,showReceipt,collapse}:{mes
   }
   const action=<span className="mact">{!isPast(goal)&&<button className="reply" onClick={()=>reply()}>回复</button>}
     {core&&!isPast(goal)&&<button onClick={()=>reply(true)}>纠正</button>}
-    {core&&m.kind==='answer'&&m.reply_to&&!isPast(goal)&&
-      <ActionButton disabled={!!task?.work_mode&&task.work_mode!=='question'}
-        action={()=>control({action:'require_work',id:m.id})}>{task?.work_mode&&task.work_mode!=='question'?'已安排处理':'要动手处理'}</ActionButton>}
+    {!decision&&!isPast(goal)&&canRequireWork(m,task)&&
+      <ActionButton action={()=>control({action:'require_work',id:m.id})}>要动手处理</ActionButton>}
     {task&&<button onClick={()=>go('task',task.goal_id,task.id)}>任务</button>}</span>
   return <article className={'m msg '+(human?'me':core?'':'sysm')+(highlight?' located':'')} data-message={m.id} id={'msg-'+m.id}>
     {!human&&<div className="mh"><span className="ri"><Icon name={core?'hub':'inbox'}/></span>
@@ -474,8 +473,8 @@ function Entry({message:m,reply,task,decision,process,showReceipt,collapse}:{mes
       <span><i/>已收到</span><span className="sep">→</span>
       <span><i className={task?.member_id?'':'wait'}/>{task?.member_id?memberName(view.members,task.member_id)+' 接手':status==='已完成'?'e0 已处理':'待接手'}</span>
       <span className="sep">→</span>
-      {task?<button onClick={()=>go('task',task.goal_id,task.id)} title={plainLine(task.progress||task.title)}>
-        <i className={actions.has(task.status)?'cur':''}/><span className="ellipsis">{actions.has(task.status)&&plainLine(task.progress||'')||task.status}</span>
+      {task?<button onClick={()=>go('task',task.goal_id,task.id)}>
+        <i className={actions.has(task.status)?'cur':''}/><span className="ellipsis">{task.status}</span>
       </button>:<span><i className={status?'':'wait'}/>{status||'等待处理'}</span>}
       {task&&actions.has(task.status)&&<Stop task={task}/>}</div></div>}</>}
   </article>
@@ -529,7 +528,7 @@ function Conversation({composer,switching}:{composer:ReturnType<typeof useCompos
       <div className="mh"><Icon name="hub"/><b>核心群</b>
         <span>{memberName(view.members, update.member_id || t.member_id)}</span>
         <Chip state={t.status} small/></div>
-      <div className="tx"><Body text={update.text} lines={12}/></div>
+      <div className="tx">正在整理回复</div>
     </div>
   }
   function entry(m: Row, process?: ReactNode, showReceipt?: boolean, turn?: Turn) {
@@ -548,7 +547,7 @@ function Conversation({composer,switching}:{composer:ReturnType<typeof useCompos
     const title = human && (plainLine(human.text) || human.media?.[0]?.name || '消息')
     const previous = turns[i - 1]?.first
     return <Fragment key={turn.id}>
-      {turn.earlier && <ActionButton className="more2" action={() => list.earlier(first)}>
+      {turn.earlier && <ActionButton className="more2" action={() => list.earlier(turn.earlier!)}>
         <Icon name="up" size={13}/>查看更早的消息
       </ActionButton>}
       {(!previous || !sameDay(first.created_at, previous.created_at)) && <div className="day">

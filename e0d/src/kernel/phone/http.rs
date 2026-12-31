@@ -453,7 +453,7 @@ fn control(db: &Connection, root: &Path, p: &Value) -> Result<Value> {
     ensure!(
         matches!(
             field(p, "action"),
-            "pause" | "resume" | "terminate" | "review" | "approve" | "reject"
+            "pause" | "resume" | "terminate" | "review" | "approve" | "reject" | "require_work"
         ) && p.as_object().is_some_and(|o| o.keys().all(|k| matches!(
             k.as_str(),
             "request_id" | "id" | "rev" | "action" | "reason"
@@ -470,4 +470,62 @@ fn control(db: &Connection, root: &Path, p: &Value) -> Result<Value> {
         root,
         &json!({"id":required(p,"id")?,"rev":p["rev"],"action":p["action"],"reason":field(p,"reason")}),
     )
+}
+
+#[test]
+fn phone_promotes_only_the_current_ordinary_answer() -> Result<()> {
+    use crate::{ensemble, queue, view};
+    let tmp = tempfile::tempdir()?;
+    let store = Store::create(tmp.path())?;
+    store.write(|db| {
+        ensemble::init(db, &store.root)?;
+        let input = send(
+            db,
+            &json!({"request_id":"手机提问","text":"能否核对","goal_id":""}),
+        )?;
+        let task = field(&input, "task_id");
+        let job: String =
+            db.query_row("SELECT id FROM jobs WHERE task_id=?", [task], |r| r.get(0))?;
+        ensemble::capture(db, &store.root, task)?;
+        let claim = queue::claim(db, &job, false)?;
+        let attempt = field(&claim, "attempt_id");
+        queue::begin(db, &job, attempt)?;
+        assert!(queue::returned(db, &job, attempt, "可以")?);
+        let reply = message(db, task, "co-1", "answer", "可以", json!({}))?;
+        assert!(queue::delivered(db, &job, attempt)?);
+        let before = view::phone(db, &json!({}))?;
+        assert_eq!(before["tasks"][0]["work_mode"], "question");
+        assert_eq!(before["tasks"][0]["work_remaining"], 0);
+        assert_eq!(before["tasks"][0]["can_require_work"], 1);
+        let request = |id: &str| {
+            control(
+                db,
+                &store.root,
+                &json!({"action":"require_work","id":id,"request_id":"手机改派"}),
+            )
+        };
+        assert!(request(field(&input, "message_id")).is_err());
+        db.execute("UPDATE tasks SET state='stopped' WHERE id=?", [task])?;
+        assert!(request(&reply).is_err());
+        db.execute("UPDATE tasks SET state='done' WHERE id=?", [task])?;
+        request(&reply)?;
+        request(&reply)?;
+        let after = view::phone_delta(
+            db,
+            &json!({"after":before["messages"][1]["seq"]}),
+            before["cursor"].as_i64(),
+        )?;
+        assert_eq!(after["tasks"][0]["work_mode"], "planning");
+        assert_eq!(after["tasks"][0]["can_require_work"], 0);
+        assert_eq!(after["tasks"][0]["work_remaining"], 1);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM jobs WHERE kind='work_plan'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        Ok(())
+    })
 }

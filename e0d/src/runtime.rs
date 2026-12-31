@@ -36,6 +36,7 @@ struct Running {
     goal: String,
     member: String,
     task: String,
+    writing: String,
     attempt: String,
     cancel: Arc<AtomicBool>,
     cancelled_by_pause: bool,
@@ -48,7 +49,8 @@ struct Updates {
 }
 fn private_workspace(job: &Value) -> bool {
     matches!(field(job, "role"), "ve" | "ch")
-        || (job["work_mode"].is_string() || field(job, "worktree").starts_with("W-"))
+        || (job["work_mode"].is_string() && job["study"] != true
+            || field(job, "worktree").starts_with("W-"))
             && !job["work_item"].is_string()
         || job["discussion"] == true
         || matches!(field(job, "job_kind"), "watch" | "goal_understanding")
@@ -58,7 +60,10 @@ fn bind_workspace(db: &rusqlite::Connection, claim: &mut Value, item: &Value) ->
     claim["discussion"] = json!(item["goal_state"] == "paused");
     if private_workspace(claim) || field(claim, "worktree").starts_with("W-") {
         let mut held = parsed(field(claim, "grants"));
-        held["roots"] = json!([]);
+        // 用资料清单接手的成员仍受原资料目录的授权约束，启动时只读挂载。
+        if private_workspace(claim) || claim["work_mode"] != "material" {
+            held["roots"] = json!([]);
+        }
         if private_workspace(claim) {
             held["runtimes"] = json!(native::Runtimes::default());
         }
@@ -99,6 +104,7 @@ impl Runtime {
             "研究副本不接收原方案路径"
         );
         native::recover(&store.root)?;
+        crate::checklist::recover(&store)?;
         // 沙箱不可用时保留工作区与诊断入口，成员和复跑都无法取得规则。
         if let Err(error) = crate::kernel::sandbox::rules() {
             log_error("命令沙箱不可用，已停止成员执行和离线复跑", &error);
@@ -305,6 +311,11 @@ impl Runtime {
                 AND t.group_id=g.id AND m.status='active' AND g.status='active' AND t.rev=j.rev AND t.state IN('queued','running','waiting')",[job])?.pop() else{return Ok(None)};
             let member=field(&item,"member_id");
             let task=field(&item,"task_id");
+            let space=field(&item,"worktree");
+            if space.starts_with("W-") && running.values().any(|r|r.writing==space)
+                && db.query_row("SELECT EXISTS(SELECT 1 FROM work_turns WHERE job_id=?)",[job],|r|r.get::<_,bool>(0))?{
+                return Ok(None)
+            }
             // 暂停期间保留队列、成员和重试次数。纯本机指令仍由宿主处理。
             if !crate::kernel::egress::accepting(field(&item,"provider")) {
                 let local=item["group_id"]=="core" && item["kind"]=="human" && item["goal_state"]=="active"
@@ -346,6 +357,8 @@ impl Runtime {
                 };
                 if !steps.is_empty(){claim["confirmed"]=json!(steps);}
             }
+            // 冻结研究臂在独立数据根的指定目录作答，权限由研究隔离策略进一步收窄。
+            claim["study"]=json!(self.study.is_some());
             bind_workspace(db, &mut claim, &item)?;
             Ok(Some(claim))
         })?;
@@ -357,6 +370,11 @@ impl Runtime {
                 goal: crate::goals::session_goal(&j).into(),
                 member: field(&j, "worker").into(),
                 task: field(&j, "id").into(),
+                writing: if private_workspace(&j) {
+                    String::new()
+                } else {
+                    field(&j, "worktree").into()
+                },
                 attempt: field(&j, "attempt_id").into(),
                 cancel: cancel.clone(),
                 cancelled_by_pause: false,
@@ -539,7 +557,8 @@ impl Runtime {
             .values()
             .map(|r| r.task.clone())
             .collect();
-        let mut seen = crate::checklist::cleanup(&self.store, &active)?;
+        let cleanup = crate::checklist::cleanup(&self.store, &active);
+        let mut seen = matches!(cleanup, Ok(true));
         for t in ready {
             if self
                 .active
@@ -573,7 +592,7 @@ impl Runtime {
         if seen {
             self.notify();
         }
-        Ok(())
+        cleanup.map(|_| ())
     }
 
     fn retire_goals(&self) -> Result<()> {
@@ -749,6 +768,17 @@ impl Runtime {
         let group = field(j, "group_id");
         let provider = field(j, "provider");
         let (folder, draft) = environment::prepare(root, j, member)?;
+        if field(j, "worktree").starts_with("W-") {
+            self.store.receipt(|db| {
+                crate::checklist::resource(
+                    db,
+                    task,
+                    "draft",
+                    "草稿目录",
+                    &format!("{task}/{member}"),
+                )
+            })?;
+        }
         let ephemeral = j["ephemeral"] == 1;
         if !ephemeral {
             environment::restore_notes(root, j, member, &draft)?;
@@ -772,7 +802,12 @@ impl Runtime {
             readable.push(folder.clone())
         } else {
             writable.push(draft.clone());
-            writable.extend(
+            let access = if j["work_mode"] == "material" {
+                &mut readable
+            } else {
+                &mut writable
+            };
+            access.extend(
                 grant["roots"]
                     .as_array()
                     .into_iter()
@@ -1063,6 +1098,15 @@ impl Runtime {
             let after = |db: &rusqlite::Connection, result: &mut Value| {
                 audit(db, true)?;
                 if result["end_turn"] == true {
+                    if kind == "reconsider" {
+                        event(
+                            db,
+                            "basis.reconsidered",
+                            task,
+                            member,
+                            json!({"attempt_id":attempt,"rev":j["rev"]}),
+                        )?;
+                    }
                     crate::checklist::yield_turn(db, job, attempt)?;
                 }
                 if let Some(pause)=query(db,"SELECT json_extract(data,'$.reason') AS reason FROM events e JOIN goals p ON p.id=e.goal_id WHERE p.state='paused' AND e.kind IN ('goal.pause','project.pause') AND p.id=? ORDER BY e.seq DESC LIMIT 1",[field(j,"goal_id")])?.first(){
@@ -1122,12 +1166,7 @@ impl Runtime {
         if yielded.get() {
             return Ok(());
         }
-        if j["work_item"].is_string() {
-            crate::checklist::candidate(&self.store, j)?;
-        }
-        let ready = self
-            .store
-            .receipt(|db| queue::returned(db, job, attempt, &outcome.text))?;
+        let ready = queue::return_native(&self.store, j, &outcome.text)?;
         if ready
             && !ephemeral
             && let Err(reason) = environment::retain_notes(root, j, member, &draft)

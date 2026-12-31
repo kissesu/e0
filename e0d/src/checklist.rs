@@ -48,17 +48,86 @@ pub(crate) fn receive(db: &Connection, task: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn reply(db: &Connection, task: &str, source: &str, message: &str) -> Result<()> {
+pub(crate) fn reply(
+    db: &Connection,
+    task: &str,
+    source: &str,
+    message: &str,
+    kind: &str,
+) -> Result<()> {
+    // 问答有时只发一张待决定卡。动手工作仍须另发正式回复。
     db.execute("UPDATE work_items SET proof=?1,completed_at=?2 WHERE kind='reply' AND completed_at IS NULL
-        AND list_id=(SELECT task_id FROM work_lists WHERE task_id=?3 AND source=?4 AND mode<>'planning')",
-        params![message,now(),task,source])?;
+        AND list_id=(SELECT task_id FROM work_lists WHERE task_id=?3 AND source=?4 AND mode<>'planning'
+          AND (mode='question' OR ?5='answer'))",
+        params![message,now(),task,source,kind])?;
     Ok(())
 }
 
+pub(crate) fn revise(db: &Connection, task: &str) -> Result<()> {
+    let Some(list) = query(db, "SELECT * FROM work_lists WHERE task_id=?", [task])?.pop() else {
+        return Ok(());
+    };
+    if retiring(db, task)? {
+        ensure!(!db.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND section='clean' AND completed_at IS NULL)",[task],|r|r.get::<_,bool>(0))?,
+            "正收回上一版的资源，请稍后重开");
+        event(db, "work.reopened", task, "host", view(db, task)?)?;
+        db.execute(
+            "DELETE FROM work_turns WHERE item_id IN (SELECT id FROM work_items WHERE list_id=?)",
+            [task],
+        )?;
+        db.execute(
+            "DELETE FROM work_items WHERE list_id=? AND kind<>'reply'",
+            [task],
+        )?;
+        db.execute("UPDATE work_lists SET mode='planning',space='',base='',project='',candidate='',files='[]' WHERE task_id=?",[task])?;
+        db.execute("UPDATE tasks SET worktree='' WHERE id=?", [task])?;
+    } else if !field(&list, "space").is_empty() {
+        // 整个目标换修订时每个活跃群都会单独重新判断。已接手的群保留归属，过期移交没有执行权。
+        let goal_changed = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks t JOIN goals g ON t.goal_id=g.id
+            WHERE t.id=? AND t.goal_rev<>g.goal_rev)",
+            [task],
+            |r| r.get::<_, bool>(0),
+        )?;
+        for child in query(db,"SELECT DISTINCT target_task FROM work_items WHERE list_id=?1 AND section='do'
+            AND target_task NOT IN ('',?1) AND NOT (?2 AND EXISTS(SELECT 1 FROM group_delegations d
+                WHERE d.target_job=work_items.job_id AND d.mode='delegate' AND d.state IN ('claimed','progress') AND d.returned_at IS NULL))",params![task,goal_changed])? {
+            control::stop_by(db,field(&child,"target_task"),"上游工作依据已变化","host")?;
+        }
+        db.execute("UPDATE work_items SET owner='',target_task='',job_id='',proof='',completed_at=NULL WHERE list_id=?1 AND section='do'
+            AND (target_task=?1 OR NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=work_items.target_task AND t.state IN ('running','queued','waiting')))",[task])?;
+        db.execute(
+            "DELETE FROM work_turns WHERE item_id IN (SELECT id FROM work_items
+            WHERE list_id=? AND section='do' AND owner='')",
+            [task],
+        )?;
+    }
+    invalidate_candidate(db, task)
+}
+
+// 问答入口和实际执行共用同一范围。建项目标的原话与答复决策不属于普通问答。
+pub(crate) const ORDINARY_QUESTION: &str = "t.origin='human' AND h.role='human' AND h.task_id=t.id
+    AND h.group_id='core' AND h.intent<>'team_error'
+    AND NOT EXISTS(SELECT 1 FROM decisions d WHERE d.message_id=h.reply_to)
+    AND (t.goal_id='' OR EXISTS(SELECT 1 FROM goals g WHERE g.id=t.goal_id
+        AND g.state='active' AND g.origin_id<>h.id))";
+
+pub(crate) const ANSWER_CORRECTION: &str =
+    "SELECT c.id FROM events c JOIN events d ON d.id=c.corrects AND d.task_id=c.task_id
+    WHERE c.task_id=m.task_id AND c.kind='result.correction'
+      AND json_extract(c.data,'$.category')='team_error'
+      AND ((d.kind='message.delivered' AND json_extract(d.data,'$.message_id')=m.id)
+         OR EXISTS (SELECT 1 FROM artifacts a WHERE a.task_id=c.task_id AND a.message_id=m.id
+                    AND a.id=json_extract(c.data,'$.artifact')))
+    ORDER BY c.seq DESC LIMIT 1";
+
 pub(crate) fn require_work(db: &Connection, message: &str) -> Result<Value> {
-    let row = one(db,"SELECT t.id,t.source,t.goal_id,t.state,m.reply_to FROM messages m JOIN tasks t ON t.id=m.task_id
-        JOIN messages h ON h.id=m.reply_to AND h.role='human'
-        WHERE m.id=? AND m.role='core' AND m.kind='answer' AND m.group_id='core'", [message])
+    let row = one(db,&format!("SELECT t.id,t.source,t.goal_id,t.state,m.reply_to FROM messages m JOIN tasks t ON t.id=m.task_id
+        JOIN messages h ON h.id=m.reply_to AND h.goal_id=m.goal_id
+        WHERE m.id=? AND m.role='core' AND m.kind='answer' AND m.group_id='core'
+          AND t.group_id='core' AND t.public=0 AND {ORDINARY_QUESTION}
+          AND NOT EXISTS({ANSWER_CORRECTION})
+          AND NOT EXISTS(SELECT 1 FROM messages c WHERE c.reply_to=m.id AND c.role='human' AND c.intent='team_error')"), [message])
         .context("请选择一条正式回复")?;
     let task = field(&row, "id");
     ensure!(
@@ -115,7 +184,16 @@ fn source(db: &Connection, task: &str, args: &Value) -> Result<(String, i64)> {
     );
     let goal = field(&row, "goal_id");
     let project = required(args, "project")?;
-    if project == "e0-self" || goal == "e0-self" {
+    let self_source = db
+        .query_row(
+            "SELECT json_extract(body,'$.directory')=? FROM approval_policy WHERE kind='source'",
+            [project],
+            |r| r.get::<_, Option<bool>>(0),
+        )
+        .optional()?
+        .flatten()
+        == Some(true);
+    if project == "e0-self" || goal == "e0-self" || self_source && goal.is_empty() {
         ensure!(
             matches!(goal, "" | "e0-self"),
             "不能跨目标使用改进 e0 的源码"
@@ -152,6 +230,7 @@ fn source(db: &Connection, task: &str, args: &Value) -> Result<(String, i64)> {
 // 在写事务外准备。只有登记、操作回执和外层事务一起提交后才交出目录所有权。
 pub(crate) struct Start {
     pub dir: TempDir,
+    _lease: fs::File,
     project: String,
     source_rev: i64,
     base: String,
@@ -159,7 +238,8 @@ pub(crate) struct Start {
 }
 
 impl Start {
-    pub(crate) fn prepare(root: &Path, project: String, source_rev: i64) -> Result<Self> {
+    pub(crate) fn prepare(store: &Store, project: String, source_rev: i64) -> Result<Self> {
+        let root = &store.root;
         let trees = root.join("trees");
         environment::managed(root, &trees)?;
         fs::create_dir_all(&trees)?;
@@ -168,6 +248,9 @@ impl Start {
             .rand_bytes(16)
             .tempdir_in(&trees)?;
         let space = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
+        let lease = fs::File::open(dir.path())?;
+        lease.try_lock()?;
+        fs::write(dir.path().join(".owner"), &store.dataset)?;
         let repo = dir.path().join("repo");
         if project.is_empty() {
             environment::init(&repo)?;
@@ -217,6 +300,7 @@ impl Start {
         tempfile::NamedTempFile::new_in(dir.path().join("work"))?.close()?;
         Ok(Self {
             dir,
+            _lease: lease,
             project,
             source_rev,
             base,
@@ -306,12 +390,53 @@ impl Start {
             "branch":format!("e0/{}",self.space),"items":assigned});
         let ready = event(db, "work.started", task, member, result.clone())?;
         complete(db, task, "environment", &ready)?;
+        resource(db, task, "draft", "草稿目录", &format!("{task}/{member}"))?;
         for entry in query(db,"SELECT e.data,e.attempt_id,e.member_id FROM events e JOIN jobs j ON j.attempt_id=e.attempt_id
             WHERE e.task_id=? AND e.kind='work.resources' AND j.state='running'", [task])? {
             opened(db,task,field(&entry,"attempt_id"),field(&entry,"member_id"),&parsed(field(&entry,"data")))?;
         }
         Ok(result)
     }
+}
+
+// 建仓期间宿主中断，事务没有接管的目录只凭本库标记和空闲租约回收。
+pub(crate) fn recover(store: &Store) -> Result<()> {
+    let trees = store.root.join("trees");
+    environment::managed(&store.root, &trees)?;
+    if !trees.try_exists()? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(trees)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(space) = name.to_str().filter(|name| name.starts_with("W-")) else {
+            continue;
+        };
+        let dir = entry.path();
+        let marker = dir.join(".owner");
+        if !entry.file_type()?.is_dir()
+            || !marker.symlink_metadata().is_ok_and(|m| m.is_file())
+            || fs::read(&marker)? != store.dataset.as_bytes()
+        {
+            continue;
+        }
+        let lease = fs::File::open(&dir)?;
+        match lease.try_lock() {
+            Err(fs::TryLockError::WouldBlock) => continue,
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
+        }
+        if !store.read(|db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_lists WHERE space=?)",
+                [space],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })? {
+            fs::remove_dir_all(dir)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare(db: &Connection, task: &str, args: &Value) -> Result<(String, i64)> {
@@ -390,11 +515,12 @@ pub(crate) fn available(db: &Connection, task: &str, args: &Value) -> Result<()>
     if !group.is_empty() {
         ensure!(
             !db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM work_items WHERE reserved_group=? AND list_id<>?)",
-                params![group, field(&row, "task_id")],
+                "SELECT EXISTS(SELECT 1 FROM work_items WHERE reserved_group=? AND
+                   (list_id<>? OR (id<>? AND owner='')))",
+                params![group, field(&row, "task_id"), key],
                 |r| r.get::<_, bool>(0)
             )?,
-            "临时群属于另一件事"
+            "临时群须先接手本次为它预留的清单项"
         );
     }
     Ok(())
@@ -408,11 +534,21 @@ pub(crate) fn reserve(db: &Connection, item: &str, group: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn assign(db: &Connection, item: &str, job: &str, owner: &str) -> Result<()> {
+pub(crate) fn assign(
+    db: &Connection,
+    item: &str,
+    job: &str,
+    owner: &str,
+    source: &str,
+) -> Result<()> {
     let target: String =
         db.query_row("SELECT task_id FROM jobs WHERE id=?", [job], |r| r.get(0))?;
     ensure!(db.execute("UPDATE work_items SET owner=?,job_id=?,target_task=? WHERE id=? AND owner='' AND section='do'",
         params![owner,job,target,item])?==1,"这一项已有负责人");
+    db.execute(
+        "INSERT INTO work_turns(job_id,item_id,source_job) VALUES(?,?,?)",
+        params![job, item, source],
+    )?;
     db.execute("UPDATE tasks SET worktree=(SELECT l.space FROM work_lists l JOIN work_items i ON i.list_id=l.task_id WHERE i.id=?) WHERE id=?",
         params![item,target])?;
     event(
@@ -422,6 +558,52 @@ pub(crate) fn assign(db: &Connection, item: &str, job: &str, owner: &str) -> Res
         "host",
         json!({"item_id":item,"owner":owner,"job_id":job}),
     )?;
+    Ok(())
+}
+
+pub(crate) fn resume_owner(db: &Connection, prior: &str, next: &str) -> Result<()> {
+    db.execute("INSERT INTO work_turns(job_id,item_id,source_job)
+        SELECT j.id,w.item_id,w.source_job FROM work_turns w JOIN work_items i ON i.id=w.item_id
+        JOIN jobs j ON j.id=?1 JOIN jobs p ON p.id=w.job_id AND p.task_id=j.task_id AND p.member_id=j.member_id
+        WHERE w.job_id=?2 AND i.target_task=j.task_id AND i.completed_at IS NULL",params![next,prior])?;
+    Ok(())
+}
+
+// 授权收窄会撤回当前回合。仅当前仍由同一收件人负责的委派可以接续。
+pub(crate) fn reconsider(db: &Connection, task: &str, next: &str) -> Result<()> {
+    if let Some(row) = query(
+        db,
+        "SELECT i.job_id FROM work_items i JOIN jobs j ON j.id=?2
+        JOIN group_delegations d ON d.target_task=i.target_task AND d.target_job=i.job_id
+        WHERE i.target_task=?1 AND i.completed_at IS NULL AND d.returned_at IS NULL
+          AND d.recipient=j.member_id AND i.owner=d.to_group AND d.state<>'pending'",
+        params![task, next],
+    )?
+    .pop()
+    {
+        resume_owner(db, field(&row, "job_id"), next)?;
+    }
+    for row in query(
+        db,
+        "SELECT d.id,d.sender,j.prompt,t.rev FROM group_delegations d
+        JOIN work_items i ON i.job_id=d.target_job JOIN jobs j ON j.id=d.return_job
+        JOIN tasks t ON t.id=d.source_task WHERE d.source_task=? AND d.mode='delegate'
+          AND d.returned_at IS NULL AND j.state='stopped' AND i.completed_at IS NULL",
+        [task],
+    )? {
+        let wait = enqueue(
+            db,
+            task,
+            field(&row, "sender"),
+            "group_result",
+            field(&row, "prompt"),
+        )?;
+        db.execute("UPDATE jobs SET state='waiting' WHERE id=?", [&wait])?;
+        db.execute(
+            "UPDATE group_delegations SET source_rev=?,return_job=?,source_job=? WHERE id=?",
+            params![row["rev"].as_i64(), wait, next, field(&row, "id")],
+        )?;
+    }
     Ok(())
 }
 
@@ -446,7 +628,7 @@ pub(crate) fn context(db: &Connection, task: &str, job: &str) -> Result<String> 
     let items = query(
         db,
         "SELECT id item_id,title,owner,proof FROM work_items WHERE list_id=?1
-        AND section='do' AND (list_id=?2 OR target_task=?2 OR job_id=?3) ORDER BY rowid",
+        AND section='do' AND (list_id=?2 OR target_task=?2 OR job_id=?3 OR owner='') ORDER BY rowid",
         params![field(&row, "task_id"), task, job],
     )?;
     Ok(format!(
@@ -456,41 +638,43 @@ pub(crate) fn context(db: &Connection, task: &str, job: &str) -> Result<String> 
 }
 
 pub(crate) fn member_returned(db: &Connection, job: &str, attempt: &str) -> Result<()> {
-    let Some(row) = query(
-        db,
-        "SELECT i.id,i.list_id,i.owner,j.result,j.kind,l.candidate,h.sender
-        FROM work_items i JOIN jobs j ON j.id=i.job_id JOIN work_lists l ON l.task_id=i.list_id
-        LEFT JOIN handoffs h ON h.target_job=j.id AND h.kind='delegate'
-        WHERE i.job_id=? AND i.completed_at IS NULL AND j.kind IN ('delegate','autonomous')",
-        [job],
-    )?
-    .pop() else {
-        return Ok(());
-    };
-    let task = field(&row, "list_id");
+    let Some(row) = query(db,
+        "SELECT i.id,i.list_id,i.owner,j.result,l.candidate,w.source_job,s.task_id,s.member_id
+         FROM work_turns w JOIN work_items i ON w.item_id=i.id JOIN jobs j ON j.id=w.job_id
+         JOIN jobs s ON s.id=w.source_job JOIN tasks parent ON parent.id=s.task_id AND parent.rev=s.rev
+         JOIN work_lists l ON l.task_id=i.list_id
+         WHERE w.job_id=? AND i.target_task=j.task_id AND i.completed_at IS NULL AND i.owner=j.member_id
+         AND parent.state IN ('running','queued','waiting')
+         AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.source_job=j.id AND h.kind IN ('check','verify'))
+         AND NOT EXISTS(SELECT 1 FROM work_turns n JOIN jobs b ON b.id=n.job_id
+             WHERE n.item_id=i.id AND b.state IN ('queued','claimed','running','waiting'))",
+        [job])?.pop() else {return Ok(())};
     let proof = event(
         db,
         "work.returned",
-        task,
+        field(&row, "list_id"),
         field(&row, "owner"),
         json!({"item_id":row["id"],"attempt_id":attempt,"job_id":job,"candidate":row["candidate"]}),
     )?;
     db.execute(
-        "UPDATE work_items SET proof=?,completed_at=? WHERE job_id=?",
-        params![proof, now(), job],
+        "UPDATE work_items SET proof=?,completed_at=? WHERE id=?",
+        params![proof, now(), field(&row, "id")],
     )?;
-    let owner = match row["sender"].as_str() {
-        Some(sender) => sender.to_owned(),
-        None => crate::goals::owner(db, task)?,
-    };
     let prompt = format!(
-        "清单项 {} 已交回，凭证 {}，候选 {}。核对后继续未完成的清单，正式回复 e0。\n{}",
+        "清单项 {} 已交回，凭证 {}，候选 {}。核对后继续未完成的清单，向委派方交回结果。\n{}",
         field(&row, "id"),
         proof,
         field(&row, "candidate"),
         field(&row, "result")
     );
-    enqueue(db, task, &owner, "work_result", &prompt)?;
+    let next = enqueue(
+        db,
+        field(&row, "task_id"),
+        field(&row, "member_id"),
+        "work_result",
+        &prompt,
+    )?;
+    resume_owner(db, field(&row, "source_job"), &next)?;
     Ok(())
 }
 
@@ -503,9 +687,10 @@ pub(crate) fn group_returned(
 ) -> Result<()> {
     let Some(row) = query(
         db,
-        "SELECT i.id,l.candidate FROM work_items i JOIN work_lists l ON i.list_id=l.task_id
-        WHERE i.target_task=? AND i.section='do' AND i.completed_at IS NULL",
-        [target],
+        "SELECT i.id,l.candidate,d.source_job FROM work_items i JOIN work_lists l ON i.list_id=l.task_id
+        JOIN group_delegations d ON d.target_task=i.target_task AND d.target_job=i.job_id
+        WHERE i.target_task=? AND d.return_job=? AND i.section='do' AND i.completed_at IS NULL",
+        params![target,job],
     )?
     .pop() else {
         return Ok(());
@@ -516,6 +701,7 @@ pub(crate) fn group_returned(
             params![proof, now(), field(&row, "id")],
         )?;
     }
+    resume_owner(db, field(&row, "source_job"), job)?;
     let detail = format!(
         "\n清单项 {}，交回状态 {state}，凭证 {proof}，候选 {}。",
         field(&row, "id"),
@@ -552,24 +738,57 @@ fn checks(db: &Connection, task: &str) -> Result<()> {
 }
 
 pub(crate) fn verified(db: &Connection, task: &str, entry: &str, result: &Value) -> Result<()> {
-    let Some(list) = db
-        .query_row(
-            "SELECT l.task_id FROM work_lists l JOIN tasks t ON l.space=t.worktree
-        WHERE t.id=? AND l.space<>'' AND l.flow_id=t.flow_id",
-            [task],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-    else {
-        return Ok(());
-    };
-    if result["verdict"] == "supported" && result["stale"] == false {
-        complete(db, &list, "independent", entry)?;
-        checks(db, &list)?;
-    } else {
+    let Some(row) = query(db, "SELECT l.task_id,l.candidate,
+        (SELECT json_extract(e.data,'$.tree_hash') FROM events e WHERE e.task_id=l.task_id
+         AND e.kind='work.candidate' AND json_extract(e.data,'$.space')=l.space ORDER BY e.seq DESC LIMIT 1) AS tree_hash
+        FROM work_lists l JOIN tasks t ON l.space=t.worktree
+        WHERE t.id=? AND l.space<>'' AND l.flow_id=t.flow_id", [task])?.pop()
+    else {return Ok(())};
+    let list = field(&row, "task_id");
+    if result["verdict"] == "supported"
+        && result["stale"] == false
+        && !field(&row, "candidate").is_empty()
+        && result["tree_hash"] == row["tree_hash"]
+    {
+        complete(db, list, "independent", entry)?;
+        checks(db, list)?;
+    } else if result["stale"] != true {
         db.execute("UPDATE work_items SET proof='',completed_at=NULL WHERE list_id=? AND kind IN ('checks','independent')",[list])?;
     }
     Ok(())
+}
+
+fn invalidate_candidate(db: &Connection, task: &str) -> Result<()> {
+    db.execute(
+        "UPDATE work_items SET proof='',completed_at=NULL WHERE list_id=? AND
+        (section='check' AND kind<>'environment' OR section='deliver')",
+        [task],
+    )?;
+    Ok(())
+}
+
+// 包含基线历史，原仓库后来移走也能单独取出交付提交。临时包与工作树同寿命。
+fn package(dir: &Path, space: &str, commit: &str) -> Result<Value> {
+    let name = format!("{commit}.bundle");
+    let file = dir.join(&name);
+    let path = file.to_str().context("候选路径无效")?;
+    let repo = dir.join("repo");
+    let branch = format!("refs/heads/e0/{space}");
+    environment::git(&repo, &["bundle", "create", "-q", path, &branch])?;
+    ensure!(
+        environment::git(&repo, &["bundle", "list-heads", path])? == format!("{commit} {branch}"),
+        "保存期间候选已变化"
+    );
+    fs::File::open(&file)?.sync_all()?;
+    fs::File::open(dir)?.sync_all()?;
+    Ok(json!({"file":name,"sha256":environment::digest(&file)?}))
+}
+
+fn register_package(db: &Connection, task: &str, info: &Value) -> Result<()> {
+    let file = required(info, "file")?;
+    db.execute("UPDATE work_items SET kind='backup',title='旧备份' WHERE list_id=? AND kind='package' AND resource<>? AND completed_at IS NULL",
+        params![task,file])?;
+    resource(db, task, "package", "候选包", file)
 }
 
 // 原生客户端退出后才固定提交。只统计与这次 main 基线的实际差异。
@@ -577,8 +796,8 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
     let job = field(claim, "job_id");
     let attempt = field(claim, "attempt_id");
     let Some(row)=store.read(|db| Ok(query(db,"SELECT l.* FROM work_lists l JOIN work_items i ON l.task_id=i.list_id
-        JOIN jobs j ON j.id=i.job_id WHERE j.id=? AND j.attempt_id=? AND j.state='running' AND i.completed_at IS NULL",
-        params![job,attempt])?.pop()))? else {return Ok(())};
+        JOIN jobs j ON j.task_id=i.target_task AND j.id=? WHERE i.id=? AND j.attempt_id=? AND j.state='running'",
+        params![job,field(claim,"work_item"),attempt])?.pop()))? else {return Ok(())};
     let list = field(&row, "task_id");
     let space = field(&row, "space");
     let dir = store.root.join("trees").join(space);
@@ -596,6 +815,7 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
             "diff",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-renames",
             "--name-only",
             "-z",
             base,
@@ -607,15 +827,24 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
         .split_terminator('\0')
         .collect();
     let tree = environment::git(&work, &["rev-parse", "HEAD^{tree}"])?;
+    let hash = environment::tree_hash(&work)?;
     let inspection = environment::diff_check(&work, base, &commit)?;
+    let pack = if commit != base {
+        package(&dir, space, &commit)?
+    } else {
+        Value::Null
+    };
     store.receipt(|db| {
         if !queue::current(db,job,attempt)? {return Ok(())}
-        let receipt=event(db,"work.candidate",list,"host",json!({"item_id":claim["work_item"],"attempt_id":attempt,
-            "commit":commit,"base":base,"tree":tree,"files":changed,"diff_check":inspection}))?;
+        let previous=one(db,"SELECT l.candidate,t.rev FROM work_lists l JOIN tasks t ON t.id=l.task_id
+            WHERE l.task_id=? AND l.space=?",params![list,space])?;
+        let receipt=event(db,"work.candidate",list,"host",json!({"space":space,"item_id":claim["work_item"],"attempt_id":attempt,
+            "rev":previous["rev"],"commit":commit,"base":base,"tree":tree,"tree_hash":hash,"files":changed,"diff_check":inspection,"package":pack}))?;
         db.execute("UPDATE work_lists SET candidate=?,files=? WHERE task_id=?",
             params![commit,json!(changed).to_string(),list])?;
-        if row["candidate"]!=commit {
-            db.execute("UPDATE work_items SET proof='',completed_at=NULL WHERE list_id=? AND kind IN ('commit','checks','diff','independent')",[list])?;
+        if !pack.is_null(){register_package(db,list,&pack)?;}
+        if previous["candidate"]!=commit {
+            invalidate_candidate(db,list)?;
         }
         if !changed.is_empty() || row["mode"]=="material" {
             complete(db,list,"commit",&commit)?;
@@ -626,6 +855,16 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
             }
             if inspection {
                 complete(db,list,"diff",&receipt)?;
+            }
+        }
+        // 验证者可能在产出者退出之前提交。只接纳本次交回期间同一棵树的复核。
+        if let Some(review)=query(db,"SELECT v.id,v.data FROM events v JOIN tasks t ON t.id=v.task_id
+            WHERE t.worktree=? AND v.kind='verification.submitted' AND v.seq>(
+                SELECT seq FROM events WHERE kind='task.claimed' AND attempt_id=?)
+            AND json_extract(v.data,'$.rev')=t.rev ORDER BY v.seq DESC LIMIT 1",params![space,attempt])?.pop(){
+            let result=parsed(field(&review,"data"));
+            if result["tree_hash"]==hash {
+                verified(db,list,field(&review,"id"),&result)?;
             }
         }
         checks(db,list)
@@ -657,81 +896,263 @@ pub(crate) fn opened(
     Ok(())
 }
 
-pub(crate) fn cleanup(store: &Store, active: &[String]) -> Result<bool> {
-    let rows=store.read(|db|query(db,"SELECT l.*,t.state FROM work_lists l JOIN tasks t ON l.task_id=t.id
-        WHERE l.space<>'' AND (t.state IN ('stopped','failed') OR
-            t.state='waiting' AND NOT EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section<>'clean' AND completed_at IS NULL))
-        AND EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section='clean' AND completed_at IS NULL)
-        AND NOT EXISTS(SELECT 1 FROM tasks x JOIN jobs j ON j.task_id=x.id WHERE x.flow_id=l.flow_id
-           AND j.state IN ('queued','running','claimed','waiting'))",[]))?;
-    let mut changed = false;
-    for row in rows {
-        let task = field(&row, "task_id");
-        let owners = store.read(|db| {
-            query(
-                db,
-                "SELECT id,group_id FROM tasks WHERE flow_id=?",
-                [field(&row, "flow_id")],
-            )
-        })?;
-        if owners
-            .iter()
-            .any(|o| active.iter().any(|id| o["id"] == *id))
-        {
-            continue;
+const READY: &str = "SELECT l.*,t.state,t.rev FROM work_lists l JOIN tasks t ON t.id=l.task_id
+    WHERE l.space<>'' AND (t.state IN ('stopped','failed') OR
+        t.state='waiting' AND NOT EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section<>'clean' AND completed_at IS NULL))
+    AND EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section='clean' AND completed_at IS NULL)
+    AND NOT EXISTS(SELECT 1 FROM tasks x JOIN jobs j ON j.task_id=x.id WHERE x.flow_id=l.flow_id
+       AND j.state IN ('queued','running','claimed','waiting'))";
+
+pub(crate) fn retiring(db: &Connection, task: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_lists l JOIN events e ON e.task_id=l.task_id
+        WHERE l.task_id=? AND e.kind='work.retiring' AND json_extract(e.data,'$.space')=l.space)",
+        [task],
+        |r| r.get(0),
+    )?)
+}
+
+// 所有权交给归档后才能删除独立仓库。回收中断后按持久回执逐项接着做。
+fn preserve(store: &Store, row: &Value, dir: &Path) -> Result<bool> {
+    let task = field(row, "task_id");
+    let space = field(row, "space");
+    if let Some(entry) = store.read(|db| {
+        Ok(query(
+            db,
+            "SELECT data FROM events WHERE task_id=? AND kind='work.retiring'
+        AND json_extract(data,'$.space')=? ORDER BY seq DESC LIMIT 1",
+            params![task, space],
+        )?
+        .pop())
+    })? {
+        // 上次可能在写完归档回执后中断。恢复删除前仍需有可用的交付原件。
+        let proof = parsed(field(&entry, "data"));
+        if proof["commit"] != row["base"] {
+            let archive = store
+                .root
+                .join("artifacts")
+                .join(task)
+                .join(required(&proof["package"], "file")?);
+            environment::managed(&store.root, &archive)?;
+            ensure!(
+                environment::digest(&archive)? == proof["package"]["sha256"],
+                "交付归档已改变，保留现场"
+            );
         }
-        let resources = store.read(|db| {
-            query(
-                db,
-                "SELECT * FROM work_items WHERE list_id=? AND section='clean'
-            AND completed_at IS NULL ORDER BY rowid DESC",
-                [task],
-            )
-        })?;
-        for resource in resources {
-            let kind = field(&resource, "kind");
-            let key = field(&resource, "resource");
-            match kind {
-                "draft" => {
-                    let path = store.root.join("drafts").join(key);
-                    environment::managed(&store.root, &path)?;
-                    if path.exists() {
-                        fs::remove_dir_all(path)?;
-                    }
+        return Ok(true);
+    }
+    let repo = dir.join("repo");
+    let work = dir.join("work");
+    let lock = fs::File::open(&repo)?;
+    lock.lock()?;
+    environment::check_tree(&repo, &work, &format!("e0/{space}"))?;
+    let received = store.read(|db| {
+        Ok(query(
+            db,
+            "SELECT data FROM events WHERE task_id=? AND kind='work.candidate'
+        AND json_extract(data,'$.space')=? ORDER BY seq DESC LIMIT 1",
+            params![task, space],
+        )?
+        .pop()
+        .map(|r| parsed(field(&r, "data")))
+        .unwrap_or(Value::Null))
+    })?;
+    let stopped = row["state"] != "waiting";
+    let commit = if stopped {
+        environment::commit(&work, "保留停止前尚未交回的工作")?
+    } else {
+        let head = environment::git(&work, &["rev-parse", "HEAD"])?;
+        if head != row["candidate"] || received["tree_hash"] != environment::tree_hash(&work)? {
+            store.receipt(|db| {
+                if !current_list(db, row)? {
+                    return Ok(());
                 }
-                "temporary" => {
-                    if Path::new(key).try_exists()? {
-                        crate::kernel::sandbox::recover(&store.root)?;
-                        ensure!(!Path::new(key).try_exists()?, "命令临时目录仍在使用");
-                    }
-                }
-                "process" => {
-                    let owner = owners
-                        .iter()
-                        .find(|o| o["id"] == resource["target_task"])
-                        .context("找不到进程归属")?;
-                    crate::native::verify_released(&store.root, field(owner, "group_id"))?;
-                }
-                "tree" | "branch" => {
-                    let dir = store.root.join("trees").join(field(&row, "space"));
-                    environment::managed(&store.root, &dir)?;
-                    if dir.exists() {
-                        fs::remove_dir_all(dir)?;
-                    }
-                }
-                _ => anyhow::bail!("未知清理项 {kind}"),
-            }
-            store.receipt(|db|{
-                let proof=event(db,"work.cleaned",task,"host",json!({"item_id":resource["id"],"kind":kind,"resource":key}))?;
-                db.execute("UPDATE work_items SET proof=?,completed_at=? WHERE id=? AND completed_at IS NULL",
-                    params![proof,now(),field(&resource,"id")])?;
-                if !pending(db,task)? {
-                    queue::settle(db,task,"")?;
-                }
+                invalidate_candidate(db, task)?;
+                event(
+                    db,
+                    "work.changed",
+                    task,
+                    "host",
+                    json!({"commit":head,"previous":row["candidate"]}),
+                )?;
                 Ok(())
             })?;
-            changed = true;
+            return Ok(false);
         }
+        head
+    };
+    let mut proof = json!({"space":space,"commit":commit,"base":row["base"]});
+    if commit != row["base"] {
+        let pack = if received["commit"] == commit && received["package"].is_object() {
+            received["package"].clone()
+        } else {
+            package(dir, space, &commit)?
+        };
+        let file = required(&pack, "file")?;
+        ensure!(file == format!("{commit}.bundle"), "候选包与提交不符");
+        let source = dir.join(file);
+        ensure!(
+            environment::digest(&source)? == pack["sha256"],
+            "候选包已改变，保留工作树"
+        );
+        let archive = store.root.join("artifacts").join(task);
+        environment::managed(&store.root, &archive)?;
+        fs::create_dir_all(&archive)?;
+        let dest = archive.join(file);
+        if dest.try_exists()? {
+            ensure!(
+                environment::digest(&dest)? == pack["sha256"],
+                "交付归档已有不同内容"
+            );
+        } else {
+            fs::hard_link(&source, &dest)?;
+        }
+        fs::File::open(&archive)?.sync_all()?;
+        proof["package"] = pack;
+        proof["archive"] = json!(dest);
+        proof["reason"] = json!(if stopped {
+            "保留停止前的工作进度"
+        } else {
+            "保留未合并的候选提交"
+        });
+    }
+    store.receipt(|db| {
+        if !current_list(db, row)? {
+            return Ok(false);
+        }
+        if proof["package"].is_object() {
+            register_package(db, task, &proof["package"])?;
+        }
+        event(db, "work.retiring", task, "host", proof.clone())?;
+        Ok(true)
+    })
+}
+
+fn current_list(db: &Connection, row: &Value) -> Result<bool> {
+    Ok(query(
+        db,
+        &format!("{READY} AND l.task_id=?"),
+        [field(row, "task_id")],
+    )?
+    .last()
+        == Some(row))
+}
+
+pub(crate) fn cleanup(store: &Store, active: &[String]) -> Result<bool> {
+    let rows = store.read(|db| query(db, READY, []))?;
+    if rows.is_empty() {
+        return Ok(false);
+    }
+    let trees = store.root.join("trees");
+    environment::managed(&store.root, &trees)?;
+    let lock = fs::File::open(&trees)?;
+    match lock.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => return Ok(false),
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
+    }
+    let mut changed = false;
+    let mut failures = Vec::new();
+    for row in rows {
+        match cleanup_list(store, &trees, &row, active) {
+            Ok(done) => changed |= done,
+            Err(error) => failures.push(format!("{} 回收中断。{error:#}", field(&row, "task_id"))),
+        }
+    }
+    ensure!(failures.is_empty(), "{}", failures.join("。"));
+    Ok(changed)
+}
+
+fn cleanup_list(store: &Store, trees: &Path, row: &Value, active: &[String]) -> Result<bool> {
+    let mut changed = false;
+    let task = field(row, "task_id");
+    let owners = store.read(|db| {
+        query(
+            db,
+            "SELECT id,group_id FROM tasks WHERE flow_id=?",
+            [field(row, "flow_id")],
+        )
+    })?;
+    if owners
+        .iter()
+        .any(|owner| active.iter().any(|id| owner["id"] == *id))
+        || !store.read(|db| current_list(db, row))?
+    {
+        return Ok(false);
+    }
+    let dir = trees.join(field(row, "space"));
+    environment::managed(&store.root, &dir)?;
+    let processes=store.read(|db|query(db,"SELECT t.group_id,json_extract(e.data,'$.ledger') ledger
+            FROM work_items i JOIN tasks t ON t.id=i.target_task JOIN events e ON e.task_id=t.id
+            AND e.kind='work.resources' AND e.attempt_id=substr(i.resource,1,instr(i.resource,'/')-1)
+            WHERE i.list_id=? AND i.kind='process' AND i.completed_at IS NULL",[task]))?;
+    for process in processes {
+        if let Some(id) = process["ledger"].as_str() {
+            crate::native::release_client(&store.root, field(&process, "group_id"), id)?;
+        } else {
+            crate::native::verify_released(&store.root, field(&process, "group_id"))?;
+        }
+    }
+    if !preserve(store, row, &dir)? {
+        return Ok(false);
+    }
+    let resources = store.read(|db| {
+        query(
+            db,
+            "SELECT * FROM work_items WHERE list_id=? AND section='clean'
+            AND completed_at IS NULL ORDER BY rowid DESC",
+            [task],
+        )
+    })?;
+    for resource in resources {
+        let kind = field(&resource, "kind");
+        let key = field(&resource, "resource");
+        match kind {
+            "draft" => {
+                let path = store.root.join("drafts").join(key);
+                environment::managed(&store.root, &path)?;
+                if path.try_exists()? {
+                    fs::remove_dir_all(path)?;
+                }
+            }
+            "temporary" => {
+                if !crate::kernel::sandbox::release(&store.root, Path::new(key))? {
+                    break;
+                }
+            }
+            "process" => {}
+            "package" | "backup" => {
+                let file = dir.join(key);
+                environment::managed(&dir, &file)?;
+                if file.try_exists()? {
+                    fs::remove_file(file)?;
+                }
+            }
+            "tree" | "branch" => {
+                if dir.try_exists()? {
+                    fs::remove_dir_all(&dir)?;
+                }
+            }
+            _ => anyhow::bail!("未知清理项 {kind}"),
+        }
+        store.receipt(|db| {
+            let proof = event(
+                db,
+                "work.cleaned",
+                task,
+                "host",
+                json!({"item_id":resource["id"],"kind":kind,"resource":key}),
+            )?;
+            db.execute(
+                "UPDATE work_items SET proof=?,completed_at=? WHERE id=? AND completed_at IS NULL",
+                params![proof, now(), field(&resource, "id")],
+            )?;
+            if !pending(db, task)? {
+                queue::settle(db, task, "")?;
+            }
+            Ok(())
+        })?;
+        changed = true;
     }
     Ok(changed)
 }

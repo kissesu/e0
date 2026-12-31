@@ -287,7 +287,7 @@ pub(super) fn resources(db: &Connection, input: &Value) -> Result<Value> {
     let mut tasks=rows(db,&format!("{roots},
       impact AS (SELECT r.root,min(t.created_at) start,
         max(CASE WHEN t.state IN ('queued','running','waiting') THEN ?2 ELSE t.updated_at END) end,
-        max(t.state='waiting' AND t.progress<>'等待委派结果') waiting
+        max(t.state='waiting' AND t.progress NOT IN ('等待委派结果','还在跟进')) waiting
         FROM host.tasks t JOIN roots r ON r.id=t.id GROUP BY r.root),
       samples AS (SELECT r.root,
         count(DISTINCT CASE WHEN e.kind='receipt' AND coalesce(json_extract(e.data,'$.item.type'),'') NOT IN ('reasoning','agentMessage')

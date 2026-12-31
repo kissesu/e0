@@ -62,6 +62,15 @@ impl Lab {
     fn invoke(&self, job: &str, id: &str, tool: &str, args: Value) -> Result<Value> {
         ensemble::prepare_call(&self.store, job, id, tool, &args)?.run()
     }
+    fn item(&self, job: &str) -> Result<Value> {
+        let plan = self.invoke(
+            job,
+            "plan-work",
+            "e0_work_start",
+            json!({"project":"资料","items":["独立核对材料"]}),
+        )?;
+        Ok(plan["items"][0]["item_id"].clone())
+    }
     fn config(&self, member: &str) -> Result<Value> {
         self.store
             .write(|db| ensemble::read_config(db, &self.store.root, member))
@@ -138,7 +147,7 @@ fn identities_capabilities_and_role_checks_share_one_definition() -> Result<()> 
             &job,
             "02",
             "e0_task_delegate",
-            json!({"member":"en-1","text":"指派","actor":"co-1"})
+            json!({"member":"en-1","item_id":lab.item(&job)?,"text":"指派","actor":"co-1"})
         )
         .is_err()
     );
@@ -147,7 +156,7 @@ fn identities_capabilities_and_role_checks_share_one_definition() -> Result<()> 
             &job,
             "03",
             "e0_task_delegate",
-            json!({"member":"ve-1","text":"实现"})
+            json!({"member":"ve-1","item_id":lab.item(&job)?,"text":"实现"})
         )
         .is_err()
     );
@@ -247,7 +256,7 @@ fn snapshots_are_per_work_and_context_is_private() -> Result<()> {
         &co,
         "d",
         "e0_task_delegate",
-        json!({"member":"re-1","text":"独立调研"}),
+        json!({"member":"re-1","item_id":lab.item(&co)?,"text":"独立调研"}),
     )?;
     let re = field(&delegated, "job_id");
     let ctx = lab.start(re)?;
@@ -262,7 +271,7 @@ fn snapshots_are_per_work_and_context_is_private() -> Result<()> {
             .is_err()
     );
     assert!(!lab.finish(&co, "内部委派")?);
-    assert!(lab.finish(re, "这是研究结果")?);
+    assert!(!lab.finish(re, "这是研究结果")?);
     let (_, next) = lab.task("继续")?;
     let next_context = lab.start(&next)?;
     assert!(next_context.contains("共同规范乙") && next_context.contains("这是研究结果"));
@@ -270,7 +279,7 @@ fn snapshots_are_per_work_and_context_is_private() -> Result<()> {
         &next,
         "d",
         "e0_task_delegate",
-        json!({"member":"re-1","text":"继续调研"}),
+        json!({"member":"re-1","item_id":lab.item(&next)?,"text":"继续调研"}),
     )?;
     assert!(lab.start(field(&again, "job_id"))?.contains("研究者私有乙"));
     Ok(())
@@ -296,7 +305,7 @@ fn new_member_uses_creation_revision_and_never_inherits_a_session() -> Result<()
             sender,
             "d",
             "e0_task_delegate",
-            json!({"member":"en-2","text":"查找复现条件"}),
+            json!({"member":"en-2","item_id":lab.item(sender)?,"text":"查找复现条件"}),
         )?;
         let ctx = lab.start(field(&d, "job_id"))?;
         assert!(ctx.contains("图形工程师") && !ctx.contains("创建后才加入的规则"));
@@ -348,7 +357,7 @@ fn only_explicit_checks_reach_the_paired_checker_and_return_to_sender() -> Resul
                 &co,
                 "dispatch",
                 "e0_task_delegate",
-                json!({"member":member,"text":"提出计划"}),
+                json!({"member":member,"item_id":lab.item(&co)?,"text":"提出计划"}),
             )?;
             let job = field(&d, "job_id");
             lab.start(job)?;
@@ -412,7 +421,7 @@ fn only_explicit_checks_reach_the_paired_checker_and_return_to_sender() -> Resul
         )?;
         assert!(declared.get("review").is_none());
         assert_eq!(checks()?, 1);
-        assert!(lab.finish(next, "已执行")?);
+        assert_eq!(lab.finish(next, "已执行")?, member == "co-1");
     }
     Ok(())
 }
@@ -470,7 +479,7 @@ fn searchable_originals_exclude_private_transcripts_unrelated_receipts_and_summa
         &co,
         "delegate",
         "e0_task_delegate",
-        json!({"member":"re-1","text":"核对资料"}),
+        json!({"member":"re-1","item_id":lab.item(&co)?,"text":"核对资料"}),
     )?;
     let re = field(&delegated, "job_id");
     lab.start(re)?;
@@ -560,11 +569,11 @@ fn only_existing_material_references_and_one_call_per_request_are_allowed() -> R
             &co,
             "bad",
             "e0_task_delegate",
-            json!({"member":"re-1","text":"接手","materials":["missing"]})
+            json!({"member":"re-1","item_id":lab.item(&co)?,"text":"接手","materials":["missing"]})
         )
         .is_err()
     );
-    let input = json!({"member":"re-1","text":"接手","materials":["one"]});
+    let input = json!({"member":"re-1","item_id":lab.item(&co)?,"text":"接手","materials":["one"]});
     let first = lab.invoke(&co, "d", "e0_task_delegate", input.clone())?;
     assert_eq!(lab.invoke(&co, "d", "e0_task_delegate", input)?, first);
     assert_eq!(
@@ -616,7 +625,7 @@ fn goal_creation_tasks_proposals_and_reminders_are_real_records() -> Result<()> 
         &co,
         "child",
         "e0_task_create",
-        json!({"title":"另做反例","reason":"核对误判","member":"re-1"}),
+        json!({"item_id":lab.item(&co)?,"title":"另做反例","reason":"核对误判","member":"re-1"}),
     )?;
     lab.store.write(|db| {
         let row = one(
@@ -866,7 +875,7 @@ fn direct_user_correction_revokes_old_request_and_broken_config_only_affects_own
             &co,
             "d",
             "e0_task_delegate",
-            json!({"member":"re-1","text":"配置不可用"})
+            json!({"member":"re-1","item_id":lab.item(&co)?,"text":"配置不可用"})
         )
         .is_err()
     );
@@ -874,7 +883,7 @@ fn direct_user_correction_revokes_old_request_and_broken_config_only_affects_own
         &co,
         "e",
         "e0_task_delegate",
-        json!({"member":"en-1","text":"独立实现"}),
+        json!({"member":"en-1","item_id":lab.item(&co)?,"text":"独立实现"}),
     )?;
     let en = field(&delegated, "job_id");
     assert!(lab.start(en)?.contains("独立实现"));
@@ -917,7 +926,7 @@ fn role_and_revision_are_checked_again_when_a_pending_call_arrives() -> Result<(
             &co,
             "delegate",
             "e0_task_delegate",
-            json!({"member":"re-1","text":"核验"}),
+            json!({"member":"re-1","item_id":lab.item(&co)?,"text":"核验"}),
         )?;
         let job = field(&delegated, "job_id");
         lab.start(job)?;

@@ -429,8 +429,8 @@ pub fn message(
     };
     db.execute("INSERT INTO outbox(id,at,message_id,kind,receiver,intent,state) VALUES(?,?,?,?,'human',?,'local')",
         params![id("OUT"),at,key,intent,key])?;
-    if intent == "answer" {
-        crate::checklist::reply(db, task, &reply, &key)?;
+    if intent == "answer" || intent == "decision" && role == "core" {
+        crate::checklist::reply(db, task, &reply, &key, kind)?;
     }
     event(
         db,

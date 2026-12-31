@@ -24,7 +24,7 @@ mod verification;
 pub(crate) use ability::freeze_abilities;
 pub use ability::{ability_paths, ability_receipt, active_abilities, bind_abilities};
 pub use board::check_transfer;
-pub(crate) use board::{refresh_claims, reply_materials};
+pub(crate) use board::{reconcile, refresh_claims, reply_materials};
 pub(crate) use config::confirmed_config;
 pub(crate) use config::release_revisions;
 pub use config::{capture, read_config, save_config, save_config_with_draft};
@@ -223,7 +223,7 @@ pub fn prepare_call<'a>(
             )?))
         })?;
         if let Some((project, rev)) = source {
-            call.start = Some(checklist::Start::prepare(&store.root, project, rev)?);
+            call.start = Some(checklist::Start::prepare(store, project, rev)?);
         }
         return Ok(call);
     }
@@ -487,7 +487,7 @@ fn dispatch(
         } else {
             field(&response, "job_id").to_owned()
         };
-        checklist::assign(db, field(&args, "item_id"), &job, owner)?;
+        checklist::assign(db, field(&args, "item_id"), &job, owner, job_id)?;
         response["item_id"] = args["item_id"].clone();
         response["end_turn"] = json!(true);
     }

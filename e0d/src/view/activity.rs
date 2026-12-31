@@ -273,7 +273,7 @@ pub(super) fn cards(db: &Connection, active: &[Value]) -> Result<Vec<Value>> {
                 member["activity"] = current.clone();
                 let steps=query(db,"SELECT data FROM events WHERE member_id=? AND group_id=? AND kind='receipt'
                     AND json_extract(data,'$.stage')='completed' AND json_extract(data,'$.late') IS NOT 1
-                    AND json_extract(data,'$.item.type') NOT IN ('reasoning','agentMessage','plan')
+                    AND json_extract(data,'$.item.type') NOT IN ('reasoning','thinking','agentMessage','plan')
                     ORDER BY seq DESC LIMIT 6",params![field(m,"id"),group])?;
                 member["steps"] = json!(
                     steps
@@ -526,7 +526,7 @@ const NOTES:&str="SELECT h.id,h.created_at at,h.rowid position,h.kind,h.sender,h
       AND e.kind IN ('receipt','plan.submitted','result.submitted','verification.submitted','verification.unavailable','result.correction',
         'task.delegated','task.returned','task.handoff','review.returned','progress','task.claimed')
       AND json_extract(e.data,'$.late') IS NOT 1
-      AND (e.kind<>'receipt' OR (json_extract(e.data,'$.item.type') NOT IN ('agentMessage','dynamicToolCall','reasoning')
+      AND (e.kind<>'receipt' OR (json_extract(e.data,'$.item.type') NOT IN ('agentMessage','dynamicToolCall','reasoning','thinking')
         AND (json_extract(e.data,'$.stage') IS NOT 'started' OR e.action_id='' OR NOT EXISTS (
           SELECT 1 FROM events f WHERE f.attempt_id=e.attempt_id AND f.action_id=e.action_id
            AND f.task_id=e.task_id AND f.kind='receipt' AND f.seq>e.seq AND json_extract(f.data,'$.late') IS NOT 1))))";
@@ -564,7 +564,11 @@ fn format_event(row: &mut Value, steps: bool) {
             "progress" => "更新进展",
             _ => "传递消息",
         };
-        row["text"] = json!(text);
+        row["text"] = if text == "委派工作" && !field(row, "target_name").is_empty() {
+            json!(format!("委派给{}", field(row, "target_name")))
+        } else {
+            json!(text)
+        };
         row["kind"] = json!("tool");
         return;
     }
@@ -575,6 +579,7 @@ fn format_event(row: &mut Value, steps: bool) {
     let (kind, text) = match field(row, "kind") {
         "receipt" => ("tool", action(item, field(&body, "stage"))),
         "task.claimed" => ("update", "已接手任务".into()),
+        "progress" => ("update", "更新进展".into()),
         "task.delegated" | "task.handoff" => (
             "delegate",
             ["text", "title"]
@@ -656,7 +661,10 @@ pub(super) fn page(db: &Connection, input: &Value) -> Result<Value> {
     let mut entries = query(
         db,
         &format!(
-            "SELECT * FROM ({sql}) WHERE (at,position,id)<(?4,?5,?6) ORDER BY at DESC,position DESC,id DESC LIMIT ?7"
+            "SELECT n.*,(SELECT g.name FROM groups g WHERE g.id=CASE
+                WHEN n.kind='task.delegated' THEN json_extract(n.payload,'$.to_group')
+                WHEN n.kind IN ('delegate','request') AND n.target<>n.source THEN n.target END) target_name
+             FROM ({sql}) n WHERE (at,position,id)<(?4,?5,?6) ORDER BY at DESC,position DESC,id DESC LIMIT ?7"
         ),
         params![goal, a, b, before, position, previous, PAGE + 1],
     )?;
@@ -669,7 +677,8 @@ pub(super) fn page(db: &Connection, input: &Value) -> Result<Value> {
         .map(|r| json!({"at":r["at"],"position":r["position"],"id":r["id"]}));
     for row in &mut entries {
         row.as_object_mut().unwrap().remove("position");
-        format_event(row, !task.is_empty())
+        format_event(row, !task.is_empty());
+        row.as_object_mut().unwrap().remove("target_name");
     }
     entries.retain(|r| !field(r, "text").trim().is_empty());
     let mut page = json!({"entries":entries,"before":next});

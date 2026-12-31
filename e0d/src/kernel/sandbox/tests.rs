@@ -446,3 +446,26 @@ fn official_clients_with_local_model_fixtures() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn release_only_cleans_the_registered_idle_command_directory() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let root = data.path().canonicalize()?;
+    let command = tempfile::Builder::new()
+        .prefix("e0-command-")
+        .tempdir_in(temporary_root())?;
+    let path = command.path();
+    fs::File::create_new(path.join(owner_marker(&root)))?;
+    fs::create_dir(path.join("tmp"))?;
+    assert!(!release(other.path(), path)?);
+    let lease = fs::File::open(path)?;
+    lease.try_lock()?;
+    assert!(!release(&root, path)?);
+    assert!(path.is_dir());
+    drop(lease);
+    assert!(release(&root, path)?);
+    assert!(!path.exists());
+    assert!(release(&root, path)?);
+    Ok(())
+}

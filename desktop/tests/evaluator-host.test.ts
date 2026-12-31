@@ -29,14 +29,23 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     {id:'连续',op:'continuity',field:'second',input:'second.json',error_class:'误判缺口'}]
   writeFileSync(script,[
     "const fs=require('node:fs'),path=require('node:path');let next",
-    'exports.turn=({p,event,item,complete,send,session,turn})=>{',
+    "const team=require("+JSON.stringify(join(fixtures,'team.cjs'))+")",
+    'exports.turn=ctx=>{',
+    'const {p,event,item,complete,send,session,turn}=ctx',
+    "const input=p.input[0].text.split('\\n本次输入\\n').at(-1)",
     // 替身在续用时会先补送累计 999 的上一回合，本次仍只消费 7。
     "event('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:7},total:{totalTokens:1006},modelContextWindow:4000}})",
-    // 工程师已直接答复时，协调者仍在执行，读取器要等整项工作结束。
-    "if(p.input[0].text.endsWith("+JSON.stringify(prompt)+")){",
-    "next=()=>{const wait=setInterval(()=>{if(fs.existsSync("+JSON.stringify(release)+")){clearInterval(wait);complete('已交接')}},30)}",
+    "if(input==="+JSON.stringify(prompt)+"){",
+    "next=result=>{const {items}=JSON.parse(result.contentItems[0].text)",
     "send({method:'item/tool/call',id:1,params:{threadId:session,turnId:turn,callId:'delegate',tool:'e0_task_delegate',",
-    "arguments:{member:'en-1',text:'核对并交付结果'}}});return true}",
+    "arguments:{item_id:items[0].item_id,member:'en-1',text:'核对并交付结果'}}})}",
+    "send({method:'item/tool/call',id:2,params:{threadId:session,turnId:turn,callId:'start',tool:'e0_work_start',",
+    "arguments:{project:'资料',items:['核对并交付结果']}}});return true}",
+    // 工程师交回后先暂停统筹，读取器应已能看到两次声明，尚不能认定任务完成。
+    "if(input.startsWith('清单项 ')){",
+    "const wait=setInterval(()=>{if(fs.existsSync("+JSON.stringify(release)+")){clearInterval(wait);team.turn(ctx)}},30);return true}",
+    "if(input.startsWith('根据交回')){complete('已按要求交付');return true}",
+    "if(!input.startsWith('接手所委派'))return team.turn(ctx)",
     "const submit=n=>{const pathName='answer.json';const file=path.join(p.cwd,pathName)",
     "fs.writeFileSync(file,JSON.stringify({first:n,second:null}))",
     "item('fileChange',{changes:[{path:file,kind:{type:'add'}}],status:'completed'})",
@@ -44,7 +53,9 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     "send({method:'item/tool/call',id:n,params:{threadId:session,turnId:turn,callId:'claim-'+n,tool:'e0_result_submit',",
     "arguments:{path:pathName,text:'已全部通过',evidence:'团队自报'}}})}",
     'submit(41);return true}',
-    "exports.handle=({request})=>{if(next&&request.result){if(!request.result.success)throw Error('提交失败');next();return true}}"
+    "exports.handle=ctx=>{const {request}=ctx;if(!next||!request.result)return team.handle(ctx)",
+    "if(!request.result.success)throw Error(request.result.contentItems[0].text)",
+    "const done=next;next=undefined;done(request.result);return true}"
   ].join('\n'))
   const env={HOME:temp,PATH:dirname(process.execPath)+':/usr/bin:/bin',CODEX_HOME:join(temp,'account'),
     E0_CODEX_BIN:join(fixtures,'codex.cjs'),E0_CLAUDE_BRIDGE:join(fixtures,'claude.cjs'),E0_FIXTURE_MODULE:script}
@@ -76,19 +87,20 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     try {
       // 首次准备查询时，隔离后台可能正持有短时写锁。
       live.exec('PRAGMA busy_timeout=3000')
-      const answered=live.prepare("SELECT 1 FROM messages WHERE kind='answer' AND role='core'")
-      for(let i=0;i<500&&!answered.get();i++)await sleep(40)
-      assert(!!answered.get(),'未收到团队实际答复')
+      const returned=live.prepare("SELECT 1 FROM jobs WHERE kind='work_result' AND state='running'")
+      for(let i=0;i<500&&!returned.get();i++)await sleep(40)
+      assert(!!returned.get(),'成员未将成果交回统筹')
       const pending=evaluate()
-      assert.equal(pending.result,'completed',JSON.stringify(pending.records))
+      assert.equal(pending.result,'incomplete',JSON.stringify(pending.records))
+      assert.deepEqual(pending.declarations.map((d:{status:string})=>d.status),['fail','pass'])
       assert.equal(pending.outcome_verified,false)
     } finally {
       live.close()
       writeFileSync(release,'')
     }
     for(let i=0;i<500;i++){
-      const status=await service.request<{running:number;queued:number}>('status')
-      if(!status.running && !status.queued)break
+      const view=await service.request<{tasks:{message_id:string;status:string}[]}>('view.read',{goal_id:''})
+      if(view.tasks.some(task=>task.message_id===origin.message_id&&task.status==='已完成'))break
       await sleep(50)
     }
     await service.request('shutdown')
@@ -98,7 +110,7 @@ test('冻结读取器从实际 e0d 追到两次声明，保留第一次反例且
     assert.equal(report.outcome_verified,true,JSON.stringify(report))
     assert.deepEqual(report.ability_successes,{})
     assert.equal(report.contribution,'independent')
-    assert.equal(report.attempts,2)
+    assert.equal(report.attempts,5)
     assert.equal(report.tokens,report.attempts*7)
     assert.equal(report.false_declarations,1)
     assert.deepEqual(report.errors,['断链'])

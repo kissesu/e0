@@ -36,7 +36,7 @@ pub(super) fn read(db: &Connection, input: &Value) -> Result<Value> {
     let goals=rows(db,&format!("{info}, work AS (
          SELECT goal_id,count(*) FILTER(WHERE state IN ('queued','running')) live,
             count(*) FILTER(WHERE state='running' AND progress='复核中') reviewing,
-            count(*) FILTER(WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') waiting
+            count(*) FILTER(WHERE state='waiting' AND public=0 AND progress NOT IN ('等待委派结果','还在跟进')) waiting
          FROM host.tasks WHERE ?3 IS NULL AND goal_id<>'' AND (?1 IS NULL OR goal_id=?1)
             AND state IN ('queued','running','waiting') GROUP BY goal_id
        ), pending AS (

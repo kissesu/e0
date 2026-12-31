@@ -175,7 +175,7 @@ pub(super) fn read(db: &Connection, goal: &str, detail: &str) -> Result<Value> {
 pub(super) fn attempts(db: &Connection, task: &str, goal: &str) -> Result<Value> {
     let tries=query(db,"SELECT a.id,a.member_id,a.created_at,a.ended_at,a.state,a.rev,a.provider,a.model,a.effort,
         (SELECT count(DISTINCT e.action_id) FROM events e WHERE e.attempt_id=a.id AND e.kind='receipt'
-            AND e.action_id<>'' AND json_extract(e.data,'$.item.type') NOT IN ('reasoning','agentMessage')) actions,
+            AND e.action_id<>'' AND json_extract(e.data,'$.item.type') NOT IN ('reasoning','thinking','agentMessage')) actions,
         (SELECT count(*) FROM events e WHERE e.attempt_id=a.id AND e.kind='accepted') turns
         FROM attempts a JOIN tasks t ON a.task_id=t.id WHERE t.id=? AND t.goal_id=? ORDER BY a.rowid DESC",params![task,goal])?;
     Ok(json!(tries))

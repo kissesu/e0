@@ -6,7 +6,7 @@ import { Body, plainLine } from '../renderer/body'
 import { memberSuffix, pending } from '../renderer/common'
 import { Icon } from '../renderer/icons'
 import { Tile } from '../renderer/kit'
-import { foldTurns, stateText, type Row, type Turn } from '../renderer/turns'
+import { canRequireWork, foldTurns, stateText, type Row, type Turn } from '../renderer/turns'
 import { api, query, time, type Snapshot } from './session'
 
 type Run=(action:()=>Promise<unknown>)=>void
@@ -91,6 +91,8 @@ function Entry({row:m,actions:a}:{row:Row;actions:ChatActions}){
     {me&&source&&<div className="qt">{plainLine(source.text)}</div>}
     {decision?<DecisionCard m={m} d={decision} actions={a}/>:m.text&&<div className={me?'bub':'tx'}>{me?m.text:<Body text={m.text}/>}</div>}
     {m.media?.filter(p=>p.type.startsWith('image/')).map(p=><Image key={p.id} media={p}/>)}
+    {!decision&&canRequireWork(m,view.tasks.find(t=>t.id===m.task_id))&&
+      <button className="op" onClick={()=>a.run(()=>api('control',{request_id:crypto.randomUUID(),action:'require_work',id:m.id}))}>要动手处理</button>}
     {me&&<div className="rc">{m.status||'已收到'} · {time(m.created_at)}</div>}
   </article>
 }
@@ -108,6 +110,7 @@ function Round({turn:t,latest,actions:a,anchor}:{turn:Turn;latest:boolean;action
     </button>}
     {open&&<>
       {t.human&&<Entry row={t.human} actions={a}/>}
+      {t.human&&latest&&!t.process.length&&<div className="rc">{stateText(t,false,Date.now())}</div>}
       {!!t.process.length&&<><button className={'proc'+(process?' open':'')} onClick={()=>steps(!process)} aria-expanded={process}>
         <Icon name="route" size={14}/>{t.members[0]||'核心群'} · {t.process.length} 步 <span className="cur">{status}</span><span className="chev">›</span>
       </button>{process&&<div className="steps show">{t.process.map(m=><div key={m.id} data-message={m.id}><b>{m.member_id||'核心群'}</b>

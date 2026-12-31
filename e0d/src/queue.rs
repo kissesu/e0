@@ -57,8 +57,10 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
         json!({"job_id":job,"attempt_id":attempt,"action_id":attempt,"prior":prior,"rev":row["rev"],"origin":row["origin"],"ephemeral":ephemeral,"version":version,"snapshot":row["snapshot"],"running_build":build()}),
     )?;
     one(db,"SELECT j.id job_id,t.*,j.kind AS job_kind,j.prompt,j.member_id worker,j.attempt_id,j.grants,a.ephemeral,a.prior,
-        (SELECT i.id FROM work_items i WHERE i.job_id=j.id) work_item,
-        (SELECT l.mode FROM work_lists l WHERE l.task_id=t.id) work_mode
+        (SELECT i.id FROM work_turns w JOIN work_items i ON i.id=w.item_id
+         WHERE w.job_id=j.id AND i.target_task=t.id AND i.completed_at IS NULL
+           AND (i.owner=j.member_id OR i.owner=t.group_id)) work_item,
+        (SELECT l.mode FROM work_lists l WHERE l.flow_id=t.flow_id) work_mode
         FROM jobs j JOIN tasks t ON j.task_id=t.id JOIN attempts a ON j.attempt_id=a.id WHERE j.id=?",[job])
 }
 
@@ -83,6 +85,14 @@ pub fn begin(db: &Connection, job: &str, attempt: &str) -> Result<()> {
         json!({"job_id":job,"attempt_id":attempt,"action_id":attempt,"grant":parsed(field(&j,"grants"))}),
     )?;
     Ok(())
+}
+
+// 交付可能在暂停或重启后继续。原生答复进入可恢复状态前，先固定当时的工作树。
+pub fn return_native(store: &Store, claim: &Value, text: &str) -> Result<bool> {
+    if claim["work_item"].is_string() {
+        crate::checklist::candidate(store, claim)?;
+    }
+    store.receipt(|db| returned(db, field(claim, "job_id"), field(claim, "attempt_id"), text))
 }
 
 pub fn returned(db: &Connection, job: &str, attempt: &str, text: &str) -> Result<bool> {
@@ -443,7 +453,7 @@ pub(crate) fn finish_task(
         .query_row(
             &format!(
                 "UPDATE tasks SET state=?,progress=?,updated_at=?,resume_at=NULL,rev=rev+?
-        WHERE id=? AND state IN {OPEN_TASKS} RETURNING rev"
+        WHERE id=? AND (state IN {OPEN_TASKS} OR (?1='stopped' AND state='unknown' AND worktree LIKE 'W-%')) RETURNING rev"
             ),
             params![
                 state.as_str(),
@@ -481,6 +491,16 @@ pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
     if !current(db, job, attempt)? {
         return Ok(());
     }
+    ensemble::reconcile(db, attempt)?;
+    let steps = retry::steps(db, task, job)?;
+    event(
+        db,
+        "turn.reconciled",
+        task,
+        "host",
+        json!({"job_id":job,"attempt_id":attempt,"confirmed":steps,
+        "unresolved":steps.is_none()}),
+    )?;
     db.execute(
         "UPDATE attempts SET state=?,ended_at=? WHERE id=?",
         params![AttemptState::Unknown.as_str(), now(), attempt],
@@ -501,6 +521,14 @@ pub fn unknown(db: &Connection, job: &str, reason: &str) -> Result<()> {
 }
 
 pub fn recover(db: &Connection) -> Result<Vec<Value>> {
+    for row in query(
+        db,
+        "SELECT DISTINCT i.attempt_id FROM effect_intents i JOIN attempts a ON a.id=i.attempt_id
+        WHERE i.state='unknown' AND a.state='unknown'",
+        [],
+    )? {
+        ensemble::reconcile(db, field(&row, "attempt_id"))?;
+    }
     let rows=query(db,"SELECT j.id,j.task_id,j.member_id,a.id attempt_id,a.state,a.output,a.session_id,a.turn_id
         FROM jobs j JOIN attempts a ON a.id=j.attempt_id WHERE j.state IN ('claimed','running') ORDER BY j.rowid",[])?;
     let mut replies = vec![];

@@ -230,7 +230,7 @@ pub fn run(
         code = "start_failed".into();
         let mut bridge = Bridge::open(input, Some(&cancel))?;
         emit(
-            json!({"kind":"work.resources","temporary":sandbox.directory(),"pid":bridge.client.pid()}),
+            json!({"kind":"work.resources","temporary":sandbox.directory(),"pid":bridge.client.pid(),"ledger":bridge.client.ledger()}),
         )?;
         let mut interrupted = None;
         let mut identity = String::new();

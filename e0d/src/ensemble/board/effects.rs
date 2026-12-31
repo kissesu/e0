@@ -152,21 +152,33 @@ pub(super) fn resolve(db: &Connection, a: &Actor, args: &Value) -> Result<Value>
     )
     .context("需提供本次尝试在意图登记后的原生工具回执")?;
     let data = parsed(field(&raw, "data"));
-    let tool = &data["item"];
-    ensure!(
-        receipt_success(&data) && matches!(field(tool, "type"), "commandExecution" | "mcpToolCall"),
-        "操作尚无成功的原生工具回执"
-    );
-    let mut applied = None;
-    for key_name in ["aggregatedOutput", "stdout", "result", "output"] {
-        observed(&tool[key_name], key, &mut applied)?;
-    }
+    let applied = outcome(&data, key)?;
     let applied = applied.context("工具回执无法确认该意图的实际效果")?;
     if !applied && row["attempt_id"] != a.attempt {
         let live=db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE attempt_id=? AND state IN ('claimed','running'))",
             [field(&row,"attempt_id")],|r|r.get::<_,bool>(0))?;
         ensure!(!live, "原执行者仍持有在途回合，不能判定未生效");
     }
+    let state = settle(db, key, receipt, applied)?;
+    a.record(db,"effect.resolved",json!({"intent":key,"public_task":public,"post_id":item["post_id"],
+        "state":state,"receipt":receipt,"cause":row["claim_event"],"action_id":key,"native_action":raw["action_id"]}))?;
+    Ok(response(&existing(db, a, key)?, false))
+}
+
+fn outcome(data: &Value, key: &str) -> Result<Option<bool>> {
+    let tool = &data["item"];
+    ensure!(
+        receipt_success(data) && matches!(field(tool, "type"), "commandExecution" | "mcpToolCall"),
+        "操作尚无成功的原生工具回执"
+    );
+    let mut applied = None;
+    for key_name in ["aggregatedOutput", "stdout", "result", "output"] {
+        observed(&tool[key_name], key, &mut applied)?;
+    }
+    Ok(applied)
+}
+
+fn settle(db: &Connection, key: &str, receipt: &str, applied: bool) -> Result<&'static str> {
     let state = if applied { "applied" } else { "not_applied" };
     let changed = db.execute(
         "INSERT OR IGNORE INTO effect_receipts(receipt,intent) VALUES(?,?)",
@@ -177,7 +189,61 @@ pub(super) fn resolve(db: &Connection, a: &Actor, args: &Value) -> Result<Value>
         "UPDATE effect_intents SET state=?,receipt=?,updated_at=? WHERE id=? AND state='unknown'",
         params![state, receipt, now(), key],
     )?;
-    a.record(db,"effect.resolved",json!({"intent":key,"public_task":public,"post_id":item["post_id"],
-        "state":state,"receipt":receipt,"cause":row["claim_event"],"action_id":key,"native_action":raw["action_id"]}))?;
-    Ok(response(&existing(db, a, key)?, false))
+    Ok(state)
+}
+
+// 失联后只信同一意图、同一尝试、登记之后的成功回执。没有证据或互相矛盾时保持未知。
+pub(crate) fn reconcile(db: &Connection, attempt: &str) -> Result<()> {
+    for intent in query(
+        db,
+        "SELECT * FROM effect_intents WHERE state='unknown' AND attempt_id=?",
+        [attempt],
+    )? {
+        let key = field(&intent, "id");
+        let receipts = query(
+            db,
+            "SELECT e.id,e.action_id,e.data FROM events e JOIN events c ON c.id=?1
+            WHERE e.kind='receipt' AND e.seq>c.seq AND e.attempt_id=?2 AND e.task_id=c.task_id
+              AND e.member_id=c.member_id AND e.group_id=c.group_id AND e.goal_id=c.goal_id
+              AND NOT EXISTS(SELECT 1 FROM effect_receipts WHERE receipt=e.id) ORDER BY e.seq",
+            params![field(&intent, "claim_event"), attempt],
+        )?;
+        let mut observed = None;
+        let mut receipt = None;
+        for row in &receipts {
+            let data = parsed(field(row, "data"));
+            if !receipt_success(&data)
+                || !matches!(
+                    field(&data["item"], "type"),
+                    "commandExecution" | "mcpToolCall"
+                )
+            {
+                continue;
+            }
+            match outcome(&data, key) {
+                Ok(Some(applied)) if observed.is_none_or(|prior| prior == applied) => {
+                    observed = Some(applied);
+                    receipt = Some(row);
+                }
+                Ok(None) => {}
+                _ => {
+                    receipt = None;
+                    break;
+                }
+            }
+        }
+        if let (Some(applied), Some(row)) = (observed, receipt) {
+            let state = settle(db, key, field(row, "id"), applied)?;
+            event(
+                db,
+                "effect.resolved",
+                field(&intent, "task_id"),
+                "host",
+                json!({"intent":key,
+                "public_task":intent["public_task"],"state":state,"receipt":row["id"],"cause":intent["claim_event"],
+                "action_id":key,"native_action":row["action_id"],"attempt_id":attempt}),
+            )?;
+        }
+    }
+    Ok(())
 }

@@ -332,7 +332,8 @@ pub fn stop(db: &Connection, task: &str, why: &str) -> Result<()> {
 
 pub(crate) fn stop_by(db: &Connection, task: &str, why: &str, actor: &str) -> Result<()> {
     let affected=query(db,"WITH RECURSIVE tree(id) AS (SELECT id FROM tasks WHERE id=? UNION SELECT t.id FROM tasks t JOIN tree ON t.parent_id=tree.id)
-        SELECT id FROM tasks WHERE id IN tree AND state IN ('queued','running','waiting')",[task])?;
+        SELECT id FROM tasks WHERE id IN tree AND (state IN ('queued','running','waiting')
+        OR (state='unknown' AND worktree LIKE 'W-%'))",[task])?;
     for t in affected {
         let key = field(&t, "id");
         db.execute("UPDATE jobs SET state='stopped' WHERE task_id=? AND state IN ('running','queued','claimed','waiting')",[key])?;
@@ -364,6 +365,7 @@ pub fn reopen(db: &Connection, task: &str, member: &str, reason: &str) -> Result
         "只能重新打开已完成或已确认失败的任务"
     );
     ensure!(row["origin"] != "watch", "持续关注只能按原委托重新核对");
+    crate::checklist::revise(db, task)?;
     let corrects: String = db.query_row(
         "SELECT id FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1",
         [task],
@@ -428,7 +430,9 @@ fn invalidate_task(
         "SELECT state,member_id,rev,group_id,origin FROM tasks WHERE id=?",
         [task],
     )?;
-    if !matches!(field(&t, "state"), "running" | "queued" | "waiting") {
+    if !matches!(field(&t, "state"), "running" | "queued" | "waiting")
+        || crate::checklist::retiring(db, task)?
+    {
         return Ok(());
     }
     let last: String = db
@@ -445,6 +449,7 @@ fn invalidate_task(
         crate::follow::invalidate(db, task, reason, actor)?;
         return Ok(());
     }
+    crate::checklist::revise(db, task)?;
     db.execute("UPDATE tasks SET rev=rev+1,updated_at=?,state='queued',goal_rev=coalesce((SELECT goal_rev FROM goals WHERE goals.id=tasks.goal_id),goal_rev),
         progress='待重新判断',source=CASE WHEN ?='' THEN source ELSE ? END WHERE id=?",params![now(),source,source,task])?;
     db.execute(
@@ -464,7 +469,7 @@ fn invalidate_task(
         // 任务上的最后领取人可能只是并发检查者。收窄后交还实际持有旧权限的成员。
         affected_worker.unwrap_or_else(|| field(&t, "member_id"))
     };
-    enqueue(
+    let next = enqueue(
         db,
         task,
         member,
@@ -473,6 +478,7 @@ fn invalidate_task(
             "先核对已有回执和未确认的效果，不重复已发出的操作。根据最新材料重新判断并重验。\n{reason}"
         ),
     )?;
+    crate::checklist::reconsider(db, task, &next)?;
     Ok(())
 }
 

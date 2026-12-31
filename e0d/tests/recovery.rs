@@ -183,6 +183,7 @@ impl Service {
         until(&format!("任务转为{state}"), || {
             t = one(&db, "SELECT * FROM tasks WHERE id=?", [task])?;
             if field(&t, "state") != state
+                && !(state == "done" && t["progress"] == "还在跟进")
                 && matches!(
                     field(&t, "state"),
                     "failed" | "unknown" | "waiting" | "stopped"
@@ -374,7 +375,7 @@ fn live_correction_replaces_media_and_reaches_only_the_intended_recipient() -> R
     )?;
     assert_eq!(
         json!(replies),
-        json!([{"text":"按新附件重验","member_id":"re-1","reply_to":receipt["message_id"]}])
+        json!([{"text":"按新附件重验","member_id":"co-1","reply_to":receipt["message_id"]}])
     );
     assert_eq!(
         one(
@@ -395,9 +396,9 @@ fn live_correction_replaces_media_and_reaches_only_the_intended_recipient() -> R
         );
     }
     let turns = s.calls("turn/start")?;
-    assert_eq!(turns.len(), 3);
+    assert_eq!(turns.len(), 6);
     assert!(field(&turns[0]["input"][1], "url").starts_with("data:image/gif;"));
-    for turn in &turns[1..] {
+    for turn in &turns[1..=2] {
         assert_eq!(turn["input"].as_array().unwrap().len(), 2);
         assert_eq!(
             turn["input"][1]["url"],
@@ -407,8 +408,11 @@ fn live_correction_replaces_media_and_reaches_only_the_intended_recipient() -> R
     assert!(field(&turns[1]["input"][0], "text").contains(&audio));
     assert!(!turns[1].to_string().contains("UklGRiQAAABXQVZF"));
     assert!(!field(&turns[2]["input"][0], "text").contains(&audio));
+    for turn in &turns[3..] {
+        assert!(!turn.to_string().contains("data:image/gif;"));
+    }
     let interrupts = s.calls("turn/interrupt")?;
-    assert_eq!(interrupts.len(), 1);
+    assert_eq!(interrupts.len(), 2);
     assert_eq!(
         interrupts[0]["turnId"],
         one(
@@ -480,7 +484,7 @@ fn stop_or_terminate_interrupts_each_active_turn_in_the_tree_only() -> Result<()
             );
         }
         let interrupts = s.calls("turn/interrupt")?;
-        assert_eq!(interrupts.len(), 3 * (index + 1));
+        assert_eq!(interrupts.len(), 4 * (index + 1));
         for a in prior {
             assert_eq!(
                 interrupts
@@ -528,7 +532,10 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
         }))
     };
     grant(1, true)?;
-    let (task, child) = active_tree(&s, &goal)?;
+    let task = s.send(&goal, "检查授权甲")?;
+    s.wait_for_receipts(&task, 1)?;
+    let child = s.send(&goal, "检查授权乙")?;
+    s.wait_for_receipts(&child, 1)?;
     grant(2, false)?;
     let db = s.db()?;
     for key in [&task, &child] {
@@ -548,9 +555,10 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
         assert!(answer["n"].as_i64().unwrap() > 0);
     }
     let interrupted = s.calls("turn/interrupt")?;
-    assert_eq!(interrupted.len(), 3);
+    // 两次成功委派和两次授权收窄各中断对应回合一次。
+    assert_eq!(interrupted.len(), 6);
     let denied = s.calls("late-dispatch")?;
-    assert_eq!(denied.len(), 3);
+    assert_eq!(denied.len(), 2);
     assert!(denied.iter().all(|r| r["success"] == false));
     assert_eq!(
         one(
@@ -575,17 +583,22 @@ fn shrinking_live_grants_uses_new_profile_for_all_reconsidered_turns() -> Result
         assert_eq!(turn["approvalPolicy"], "never");
         // 成员始终联网，授权收窄只影响目录。
         assert_eq!(permission["network"]["enabled"], true);
-        let open = permission["filesystem"][extra.to_str().unwrap()] == "write";
+        let access = &permission["filesystem"][extra.to_str().unwrap()];
+        assert_ne!(access, "write");
+        let open = access == "read";
         assert_eq!(permission["filesystem"][s.root.to_str().unwrap()], "deny");
         if text.contains("授权已收窄") {
             resumed += 1;
             assert!(!open);
-        } else if !text.ends_with("开始目标") {
+        } else if text.contains("本次输入\n接手所委派") && !text.contains("收窄后重验")
+        {
             assert!(open);
             broad += 1;
+        } else {
+            assert!(!open);
         }
     }
-    assert_eq!(broad, 3);
+    assert_eq!(broad, 2);
     assert!(resumed >= 2);
     s.stop()
 }
@@ -888,7 +901,12 @@ fn crash_of_parallel_turns_classifies_each_unknown_external_effect() -> Result<(
         FROM jobs j JOIN attempts a ON a.job_id=j.id WHERE j.task_id IN (?,?) ORDER BY j.rowid",
         params![task, child],
     )?;
-    assert_eq!(states.len(), 3);
+    assert_eq!(states.len(), 4);
+    assert_eq!(
+        states[0],
+        json!({"member_id":"co-1","job":"done","attempt":"delivered","marked":0})
+    );
+    let states = &states[1..];
     assert!(
         states
             .iter()
@@ -1064,7 +1082,7 @@ fn pause_researcher(s: &Service) -> Result<String> {
     s.wait_for_receipts(&task, 1)?;
     s.wait(&s.send("", "暂停研究者")?, "done")?;
     until("原生回合收到中断", || {
-        Ok(!s.calls("turn/interrupt")?.is_empty())
+        Ok(s.calls("turn/interrupt")?.len() == 2)
     })?;
     Ok(task)
 }
@@ -1157,10 +1175,7 @@ fn pause_with_unconfirmed_effect_never_replays_it() -> Result<()> {
         )?["n"],
         2
     );
-    assert_eq!(
-        fs::read_to_string(s.root.join("work/core/次数.txt"))?,
-        "执行\n"
-    );
+    assert_eq!(fs::read_to_string(s.home.join("次数.txt"))?, "执行\n");
     s.stop()
 }
 
@@ -1262,7 +1277,7 @@ fn disabling_member_during_a_turn_declines_its_last_tool_and_erases_the_session(
             )?["n"]
                 == 1)
     })?;
-    assert_eq!(s.calls("turn/interrupt")?[0]["turnId"], a["turn_id"]);
+    assert_eq!(s.calls("turn/interrupt")?[1]["turnId"], a["turn_id"]);
     assert_eq!(s.wait(&task, "failed")?["progress"], "成员已停用");
     assert_eq!(
         one(
@@ -1613,10 +1628,7 @@ fn codex_other_retries_once_on_the_same_thread_unless_a_tool_is_pending() -> Res
             }
             _ => {
                 assert!(field(&result, "progress").contains("结果未知"));
-                assert_eq!(
-                    fs::read_to_string(s.root.join("work/core/次数.txt"))?,
-                    "执行\n"
-                );
+                assert_eq!(fs::read_to_string(s.home.join("次数.txt"))?, "执行\n");
             }
         }
         s.stop()?;
@@ -1639,10 +1651,7 @@ fn quota_with_unconfirmed_action_is_not_replayed_after_restart() -> Result<()> {
         s.launch()?;
         s.wait(&task, "unknown")?;
         assert_eq!(s.calls("turn/start")?.len(), 1);
-        assert_eq!(
-            fs::read_to_string(s.root.join("work/core/次数.txt"))?,
-            "执行\n"
-        );
+        assert_eq!(fs::read_to_string(s.home.join("次数.txt"))?, "执行\n");
         assert_eq!(
             one(
                 &s.db()?,
@@ -1716,10 +1725,7 @@ fn quota_after_confirmed_work_continues_from_receipts_without_reissuing_input() 
                 .any(|p| p.contains(&receipt) && p.contains("不重复"))
         );
         if event_kind == "receipt" {
-            assert_eq!(
-                fs::read_to_string(s.root.join("work/core/次数.txt"))?,
-                "执行\n"
-            );
+            assert_eq!(fs::read_to_string(s.home.join("次数.txt"))?, "执行\n");
         } else {
             assert_eq!(
                 one(
@@ -1744,10 +1750,11 @@ fn paused_member_reply_survives_recovery_and_resumes_once() -> Result<()> {
     {
         let _owner = ipc::Owner::acquire(&s.root)?;
         let store = e0d::db::Store::create(&s.root)?;
-        store.write(|db|{
-            let a=one(db,"SELECT id,job_id FROM attempts WHERE member_id='re-1' AND task_id=? AND state='accepted'",[&task])?;
-            assert!(e0d::queue::returned(db,required(&a,"job_id")?,required(&a,"id")?,"研究者已经核验")?);
-            db.execute("UPDATE members SET status='paused' WHERE id='re-1'",[])?;
+        let claim=store.read(|db|one(db,"SELECT a.id attempt_id,a.job_id,w.item_id work_item FROM attempts a
+            JOIN work_turns w ON w.job_id=a.job_id WHERE a.member_id='re-1' AND a.task_id=? AND a.state='accepted'",[&task]))?;
+        assert!(e0d::queue::return_native(&store, &claim, "研究者已经核验")?);
+        store.write(|db| {
+            db.execute("UPDATE members SET status='paused' WHERE id='re-1'", [])?;
             Ok(())
         })?;
     }
@@ -1777,7 +1784,15 @@ fn paused_member_reply_survives_recovery_and_resumes_once() -> Result<()> {
     assert_eq!(
         one(
             &db,
-            "SELECT count(*) n FROM messages WHERE task_id=? AND member_id='re-1' AND text='研究者已经核验'",
+            "SELECT count(*) n FROM handoffs WHERE task_id=? AND sender='re-1' AND recipient='co-1' AND kind='result' AND text='研究者已经核验'",
+            [&task]
+        )?["n"],
+        1
+    );
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*) n FROM messages WHERE task_id=? AND member_id='co-1' AND kind='answer'",
             [&task]
         )?["n"],
         1

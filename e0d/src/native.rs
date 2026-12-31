@@ -78,6 +78,7 @@ use crate::db::{clean, redact};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use process::Client;
+pub(crate) use process::release_client;
 pub use process::verify_released;
 use serde_json::{Value, json};
 use std::{
@@ -215,7 +216,7 @@ pub(crate) fn run_mode(
         home.bind_executor(&scope.sandbox.codex(&binary)?)?;
         let mut server = Server::open(Some(home), isolated, None, Some(cancel.clone()))?;
         emit(
-            json!({"kind":"work.resources","temporary":scope.sandbox.directory(),"pid":server.client.pid()}),
+            json!({"kind":"work.resources","temporary":scope.sandbox.directory(),"pid":server.client.pid(),"ledger":server.client.ledger()}),
         )?;
         let executor = server
             .rpc("environment/info", json!({"environmentId":"e0"}))

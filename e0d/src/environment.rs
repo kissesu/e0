@@ -833,7 +833,7 @@ pub fn cleanup(store: &Store, t: &Value) -> Result<()> {
     })
 }
 
-fn tree_hash(dir: &Path) -> Result<String> {
+pub(crate) fn tree_hash(dir: &Path) -> Result<String> {
     hash_entries(dir, |_, _| {})
 }
 

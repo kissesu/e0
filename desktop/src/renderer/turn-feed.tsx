@@ -272,16 +272,20 @@ function ActivityTimeline({ query, compact, since, card, member }: FeedProps) {
     let live = true
     async function load(){
       const pages:ActivityEntry[][]=[]
+      const addPage=(page:ActivityPage)=>{
+        const entries=page.entries.filter(row=>row.kind!=='reasoning'&&row.kind!=='thinking')
+        if(entries.length)pages.push(entries)
+      }
       let current=await window.e0.activity(query)
       // 宿主按原始记录分页，再移除没有公开摘要的回执，空页仍可能有上一页。
-      if(current.entries.length)pages.push(current.entries)
+      addPage(current)
       while(live&&current.before&&(since==null||current.before.at>=since)&&(pages.length<depth||searching)){
         const before=current.before
         current=await window.e0.activity({...query,before})
         if(current.before&&(current.before.at>before.at||current.before.at===before.at&&
           ((current.before.position??0)>(before.position??0)||current.before.id===before.id)))
           throw new Error('活动游标未前移')
-        if(current.entries.length)pages.push(current.entries)
+        addPage(current)
       }
       if(!live)return
       if(more.current&&!card&&first.current){
@@ -289,7 +293,7 @@ function ActivityTimeline({ query, compact, since, card, member }: FeedProps) {
         if(node)anchor.current={node,top:first.current.getBoundingClientRect().bottom}
       }
       more.current=false
-      setPage({entries:pages.reverse().flat().filter(row=>row.kind!=='reasoning').map(noteContent),before:current.before})
+      setPage({entries:pages.reverse().flat().map(noteContent),before:current.before})
       setError(false)
     }
     setLoading(true)

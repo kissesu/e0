@@ -498,7 +498,7 @@ test('目标首屏保留改名和控制，目标、理解、任务、成果、�
   await card.getByRole('button', { name: '暂停目标' }).waitFor()
 })
 
-test('群卡显示实时动作和交流摘要，按类型查看更新、思路和完整消息，并跳转到正确的协作对象', async t => {
+test('群卡显示实时动作和交流摘要，按类型查看更新和完整消息，隐藏思路并跳转到正确的协作对象', async t => {
   const { page, state, card, refresh, monitors } = await open(t)
   await page.locator('.nd[data-k="' + work + '"] .vhd').click()
   await card.getByText('正在运行 cargo test', { exact: true }).waitFor()
@@ -513,8 +513,8 @@ test('群卡显示实时动作和交流摘要，按类型查看更新、思路�
   await card.getByText('2 条更新').click()
   await card.getByText('开始检查').waitFor()
   assert.doesNotMatch(await card.innerText(), /只读推理摘要/)
-  await card.getByRole('button',{name:/思路.*en-1/}).click()
-  await card.getByText('只读推理摘要').waitFor()
+  assert.equal(await card.getByRole('button',{name:/思路/}).count(),0)
+  assert.equal(await card.getByText('只读推理摘要').count(),0)
   await noRaw(card)
   await card.getByLabel('筛选交流类型').selectOption({ label: '检查意见' })
   assert.doesNotMatch(await card.innerText(), /开始检查/)
@@ -546,11 +546,12 @@ test('点击群间连线仅联动，点击群间消息使用两个端点和目�
 
 test('最近整页没有公开摘要时，群内交流继续读取最近一条可见消息',async t=>{
   const {page,card,activity}=await open(t)
-  for(let i=7;i<67;i++)activity.push(entry(i,'','reasoning'))
+  for(let i=7;i<67;i++)activity.push(entry(i,i%3?'private summary':'',i%2?'reasoning':'thinking'))
   await page.locator('.nd[data-k="'+work+'"] .vhd').click()
   await card.getByText('结论可靠',{exact:true}).waitFor()
   await card.locator('#s-discussion .r').click()
   await card.getByText('结论可靠',{exact:true}).waitFor()
+  assert.doesNotMatch(await card.innerText(),/private summary/)
   await noRaw(card)
 })
 

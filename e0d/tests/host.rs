@@ -120,7 +120,10 @@ impl Host {
                 return Ok(t);
             }
             if Instant::now() > limit
-                || matches!(field(&t, "state"), "failed" | "unknown" | "waiting")
+                || (matches!(field(&t, "state"), "failed" | "unknown")
+                    || t["state"] == "waiting"
+                        && t["progress"] != "还在跟进"
+                        && t["progress"] != "等待委派结果")
                     && t["state"] != state
             {
                 bail!(
@@ -141,6 +144,36 @@ impl Host {
         let id = self.send(text)?;
         self.wait(&id, "done")?;
         Ok(id)
+    }
+    fn check_dispatch(&self, task: &str) -> Result<()> {
+        let db = self.db()?;
+        let jobs = query(
+            &db,
+            "SELECT kind,member_id,state,result FROM jobs WHERE task_id=? ORDER BY rowid",
+            [task],
+        )?;
+        assert_eq!(
+            jobs.iter().map(|j| field(j, "kind")).collect::<Vec<_>>(),
+            ["human", "delegate", "work_result", "verify", "feedback"]
+        );
+        assert_eq!(jobs[0]["result"], "");
+        assert!(jobs.iter().all(|j| j["state"] == "done"));
+        assert!(field(&jobs[2], "result") != "");
+        let list = self.rpc("view.read", json!({"kind":"checklist","task_id":task}))?;
+        for group in list["groups"].as_array().unwrap() {
+            assert_eq!(group["done"], group["total"]);
+        }
+        let dirs = query(
+            &db,
+            "SELECT kind,resource FROM work_items WHERE list_id=? AND kind IN ('process','temporary')",
+            [task],
+        )?;
+        assert_eq!(dirs.len(), jobs.len() * 2);
+        for dir in dirs.iter().filter(|d| d["kind"] == "temporary") {
+            assert!(!std::path::Path::new(field(dir, "resource")).exists());
+        }
+        assert!(!self.root.join("trees").join(field(&list, "space")).exists());
+        Ok(())
     }
     fn wait_for_researcher_cleanup(&self) -> Result<()> {
         // 任务目录先清理。成员会话与笔记由同一轮调度的后续步骤释放。
@@ -284,12 +317,21 @@ fn handoffs_compaction_restart_release() -> Result<()> {
         "SELECT member_id,text FROM messages WHERE role='core' AND task_id=?",
         [&delegated],
     )?;
-    assert_eq!(reply["member_id"], "re-1");
+    assert_eq!(reply["member_id"], "co-1");
+    host.check_dispatch(&delegated)?;
+    let requests = fs::read_to_string(host.dir.path().join("requests.jsonl"))?;
+    assert_eq!(
+        requests
+            .lines()
+            .filter(|s| parsed(s)["method"] == "turn/interrupt")
+            .count(),
+        1
+    );
     assert_eq!(reply["text"], "研究者独立答复");
     assert_eq!(
         one(
             &db,
-            "SELECT count(*) n FROM handoffs WHERE recipient='co-1' AND task_id=?",
+            "SELECT count(*) n FROM handoffs WHERE recipient='co-1' AND kind='result' AND task_id=?",
             [&delegated]
         )?["n"],
         1
@@ -606,10 +648,12 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
         "SELECT text,member_id FROM messages WHERE task_id=? AND kind='answer'",
         [&delegated],
     )?;
-    assert_eq!(result, json!({"text":"研究者已复核","member_id":"re-1"}));
+    assert_eq!(result, json!({"text":"研究者已复核","member_id":"co-1"}));
+    host.check_dispatch(&delegated)?;
     let frames = host.claude_requests()?;
     let starts: Vec<_> = frames.iter().filter(|f| f["op"] == "run").collect();
-    assert_eq!(starts.len(), 3);
+    assert_eq!(starts.len(), 6);
+    assert_eq!(frames.iter().filter(|f| f["op"] == "interrupt").count(), 1);
     assert!(starts[0]["session"].is_null());
     assert!(
         !starts[0]["prompt"]
@@ -620,7 +664,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     assert_eq!(starts[1]["session"], prior["session_id"]);
     assert!(starts[2]["session"].is_null());
     assert!(starts.iter().all(|s| s["network"] == true));
-    assert_eq!(frames.iter().filter(|f| f["op"] == "dispatch").count(), 3);
+    assert_eq!(frames.iter().filter(|f| f["op"] == "dispatch").count(), 6);
     assert!(frames.iter().any(|f| f["op"] == "reply" && f["ok"] == true));
     let file = host.done("真实落盘")?;
     let asset = one(
@@ -637,7 +681,7 @@ fn claude_uses_same_task_semantics_and_isolated_state() -> Result<()> {
     assert_eq!(trace["provider"], "claude");
     assert_eq!(trace["group_id"], "core");
     assert_eq!(trace["effort"], "low");
-    assert_eq!(trace["member_id"], "co-1");
+    assert_eq!(trace["member_id"], "en-1");
     assert_eq!(trace["action_id"], "command");
     assert_eq!(parsed(field(&trace, "data"))["item"]["exitCode"], 0);
     assert!(

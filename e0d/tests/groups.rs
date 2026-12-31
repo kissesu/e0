@@ -53,20 +53,35 @@ impl Team {
         self.call(job, &db::id("C"), name, args)
     }
     fn call(&self, job: &Value, call: &str, name: &str, args: Value) -> Result<Value> {
-        self.store.write(|db| {
-            ensemble::call(
-                db,
-                &self.store.root,
-                field(job, "job_id"),
-                call,
-                name,
-                &args,
-            )
-        })
+        ensemble::prepare_call(&self.store, field(job, "job_id"), call, name, &args)?.run()
+    }
+    fn plan(&self, job: &Value, titles: &[&str]) -> Result<()> {
+        self.invoke(
+            job,
+            "e0_work_start",
+            json!({"project":"资料","items":titles}),
+        )?;
+        Ok(())
+    }
+    fn item(&self, job: &Value, group: &str) -> Result<Value> {
+        let task = field(job, "id");
+        let list = self
+            .store
+            .read(|db| e0d::view::read(db, &json!({"kind":"checklist","task_id":task})))?;
+        if list["mode"] == "question" {
+            self.plan(job, &["独立复核"])?;
+        }
+        let row=self.store.read(|db|one(db,"SELECT id FROM work_items WHERE list_id=?1 AND section='do'
+            AND owner='' AND reserved_group IN ('',?2) ORDER BY reserved_group=?2 DESC,rowid LIMIT 1",params![field(&list,"task_id"),group]))?;
+        Ok(row["id"].clone())
     }
     fn group(&self, job: &Value, name: &str, temp: bool) -> Result<String> {
-        let value=self.invoke(job,"e0_group_create",json!({"name":name,"work_scope":"核对当前目标的材料","mission":"实测","reason":"交叉验证",
-            "temporary":temp,"exit_when":"将结果交给创建者"}))?;
+        let mut args = json!({"name":name,"work_scope":"核对当前目标的材料","mission":"实测","reason":"交叉验证",
+            "temporary":temp,"exit_when":"将结果交给创建者"});
+        if temp {
+            args["item_id"] = self.item(job, "")?;
+        }
+        let value = self.invoke(job, "e0_group_create", args)?;
         Ok(field(&value, "id").to_owned())
     }
     fn prepare(&self, group: &str) -> Result<()> {
@@ -78,7 +93,7 @@ impl Team {
         self.invoke(
             job,
             "e0_task_delegate",
-            json!({"group":g,"rev":job["rev"],"text":"独立完成并交回实测结果"}),
+            json!({"item_id":self.item(job,g)?,"group":g,"rev":job["rev"],"text":"独立完成并交回实测结果"}),
         )
     }
     fn receive(&self, d: &Value) -> Result<Value> {
@@ -93,27 +108,43 @@ impl Team {
             "e0_task_claim",
             json!({"delegation":d["id"],"rev":d["rev"]}),
         )?;
+        if j["accept"]["end_turn"] == true {
+            assert!(j["work_item"].is_null());
+            let claim = j["accept"].clone();
+            assert!(!self.finish(&j, "")?);
+            j = self.start(field(d, "target_task"), "work_resume")?;
+            assert_eq!(j["work_item"], claim["item_id"]);
+            j["accept"] = claim;
+        }
         Ok(j)
     }
     fn finish(&self, j: &Value, text: &str) -> Result<bool> {
-        self.store.write(|db| {
-            let job = field(j, "job_id");
-            let attempt = field(j, "attempt_id");
-            assert!(queue::returned(db, job, attempt, text)?);
-            let visible = ensemble::finish(db, &self.store.root, job, text)?;
-            if visible {
-                db::message(
-                    db,
-                    field(j, "id"),
-                    field(j, "worker"),
-                    "answer",
-                    text,
-                    json!({}),
-                )?;
-            }
-            assert!(queue::delivered(db, job, attempt)?);
-            Ok(visible)
-        })
+        self.store
+            .write(|db| {
+                let job = field(j, "job_id");
+                let attempt = field(j, "attempt_id");
+                assert!(queue::returned(db, job, attempt, text)?);
+                let visible = ensemble::finish(db, &self.store.root, job, text)?;
+                if visible {
+                    db::message(
+                        db,
+                        field(j, "id"),
+                        field(j, "worker"),
+                        "answer",
+                        text,
+                        json!({}),
+                    )?;
+                }
+                assert!(queue::delivered(db, job, attempt)?);
+                Ok(visible)
+            })
+            .and_then(|visible| {
+                let task = self.task(j)?;
+                if task["state"] == "done" && field(&task, "worktree").starts_with("W-") {
+                    environment::cleanup(&self.store, &task)?;
+                }
+                Ok(visible)
+            })
     }
     fn task(&self, job: &Value) -> Result<Value> {
         self.store
@@ -139,6 +170,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
 {
     let t = Team::new()?;
     let core = t.goal()?;
+    t.plan(&core, &["调查", "独立调查", "复查"])?;
     let goal = field(&core, "goal_id");
     let base = t._temp.path().canonicalize()?.join("资料");
     let shared = base.join("授权的子目录");
@@ -227,7 +259,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
     let task = t.invoke(
         &recv,
         "e0_task_create",
-        json!({"title":"复查","reason":"对照","member":added["id"]}),
+        json!({"item_id":t.item(&recv,"")?,"title":"复查","reason":"对照","member":added["id"]}),
     )?;
     let researcher = t.start(field(&task, "id"), "autonomous")?;
     assert!(t.group(&researcher, "错误创建", false).is_err());
@@ -261,7 +293,7 @@ fn recursive_groups_inherit_only_the_live_intersection_and_keep_human_records_pr
 fn only_creator_signs_configs_and_an_existing_assignment_keeps_its_snapshot() -> Result<()> {
     let t = Team::new()?;
     let core = t.goal()?;
-    let g = t.group(&core, "复现群", true)?;
+    let g = t.group(&core, "复现群", false)?;
     let config = t.invoke(&core, "e0_group_config", json!({"group":g}))?;
     let body = format!("{}\n早期规范\n", field(&config, "text"));
     let first = t.invoke(
@@ -340,7 +372,7 @@ fn delegation_waits_for_a_real_claim_and_returns_each_artifact_once_after_restar
         t.invoke(
             &core,
             "e0_task_delegate",
-            json!({"group":g,"text":"过期","rev":2})
+            json!({"item_id":t.item(&core,&g)?,"group":g,"text":"过期","rev":2})
         )
         .is_err()
     );
@@ -367,7 +399,7 @@ fn delegation_waits_for_a_real_claim_and_returns_each_artifact_once_after_restar
         json!({"delegation":d["id"],"rev":claim["rev"],"state":"progress","text":"正在复验"}),
     )?;
     assert_eq!(progress["rev"], 3);
-    let file = environment::work(&t.store.root, &g).join("复验.txt");
+    let file = environment::candidate(&t.store.root, &job).join("复验.txt");
     fs::write(&file, "实测完成")?;
     let result = t.invoke(
         &job,
@@ -496,6 +528,7 @@ fn pending_work_can_finish_during_close_and_unstaffed_public_tasks_do_not_hold_r
 -> Result<()> {
     let t = Team::new()?;
     let core = t.goal()?;
+    t.plan(&core, &["原有任务", "追加核对"])?;
     let g = t.group(&core, "临时群", true)?;
     let d = t.assign(&core, &g)?;
     t.close(&core, &g)?;
@@ -539,6 +572,7 @@ fn cascade_closes_children_first_retains_stable_artifacts_and_reassigns_persiste
 -> Result<()> {
     let t = Team::new()?;
     let core = t.goal()?;
+    t.plan(&core, &["整合", "对照"])?;
     let g = t.group(&core, "整合", true)?;
     t.prepare(&g)?;
     let parent = t.receive(&t.assign(&core, &g)?)?;
@@ -546,7 +580,7 @@ fn cascade_closes_children_first_retains_stable_artifacts_and_reassigns_persiste
     let permanent = t.group(&parent, "长期", false)?;
     t.prepare(&permanent)?;
     t.prepare(&nested)?;
-    let file = environment::work(&t.store.root, &g).join("提取.awk");
+    let file = environment::candidate(&t.store.root, &parent).join("提取.awk");
     fs::write(file, "{ print $1 }")?;
     let submitted = t.invoke(
         &parent,
@@ -649,6 +683,7 @@ fn cascade_closes_children_first_retains_stable_artifacts_and_reassigns_persiste
 fn stopped_nested_work_and_unknown_results_never_replay_a_native_action() -> Result<()> {
     let t = Team::new()?;
     let core = t.goal()?;
+    t.plan(&core, &["证据", "嵌套"])?;
     let g = t.group(&core, "证据", true)?;
     t.prepare(&g)?;
     let outer = t.receive(&t.assign(&core, &g)?)?;
@@ -670,7 +705,10 @@ fn stopped_nested_work_and_unknown_results_never_replay_a_native_action() -> Res
         .store
         .write(|db| ingress::send(db, &json!({"text":"再次核对","goal_id":core["goal_id"]})))?;
     let next = t.start(field(&input, "task_id"), "human")?;
-    let delegated = t.receive(&t.assign(&next, &g)?)?;
+    assert!(t.assign(&next, &g).is_err(), "临时群不能沿用到下一件事");
+    let fresh = t.group(&next, "重新核对", true)?;
+    t.prepare(&fresh)?;
+    let delegated = t.receive(&t.assign(&next, &fresh)?)?;
     assert!(!t.finish(&next, "等待")?);
     t.store
         .write(|db| queue::unknown(db, field(&delegated, "job_id"), "外部执行结果待核对"))?;
@@ -686,6 +724,7 @@ fn stopped_nested_work_and_unknown_results_never_replay_a_native_action() -> Res
 fn internal_direct_messages_never_publish_followup_feedback_to_a_human() -> Result<()> {
     let t = Team::new()?;
     let core = t.goal()?;
+    t.plan(&core, &["独立核对", "查证意见"])?;
     let g = t.group(&core, "独立群", false)?;
     t.prepare(&g)?;
     let other = t.receive(&t.assign(&core, &g)?)?;
@@ -711,25 +750,27 @@ fn internal_direct_messages_never_publish_followup_feedback_to_a_human() -> Resu
         )?["text"],
         "只交给核心群的意见"
     );
-    let delegate = t.invoke(
-        &coordinator,
-        "e0_task_delegate",
-        json!({"member":"re-1","text":"查证内部意见"}),
-    )?;
-    assert!(!t.finish(&coordinator, "内部委派")?);
-    let researcher = t.start(field(&coordinator, "id"), "delegate")?;
-    assert_eq!(researcher["job_id"], delegate["job_id"]);
+    // 直接消息没有清单项的执行权。检查反馈仍须只回给发起成员。
+    let item = t.item(&core, "")?;
     assert!(
         t.invoke(
-            &researcher,
+            &coordinator,
+            "e0_task_delegate",
+            json!({"item_id":item,"member":"re-1","text":"查证内部意见"})
+        )
+        .is_err()
+    );
+    t.invoke(&coordinator, "e0_check_request", json!({"text":"复查"}))?;
+    assert!(!t.finish(&coordinator, "内部回复")?);
+    let reviewer = t.start(field(&coordinator, "id"), "check")?;
+    assert!(
+        t.invoke(
+            &reviewer,
             "e0_record_read",
             json!({"kind":"message","id":m["id"]})
         )
         .is_err()
     );
-    t.invoke(&researcher, "e0_check_request", json!({"text":"复查"}))?;
-    assert!(!t.finish(&researcher, "内部回复")?);
-    let reviewer = t.start(field(&coordinator, "id"), "check")?;
     assert!(!t.finish(&reviewer, "交回检查意见")?);
     let feedback = t.start(field(&coordinator, "id"), "feedback")?;
     assert!(!t.finish(&feedback, "核对完毕")?);
@@ -746,9 +787,10 @@ fn internal_direct_messages_never_publish_followup_feedback_to_a_human() -> Resu
 fn split_transfer_and_merge_follow_the_same_evidence_and_keep_unresolved_actions() -> Result<()> {
     let t = Team::new()?;
     let core = t.goal()?;
+    t.plan(&core, &["整理原件"])?;
     let first = t.group(&core, "调查", false)?;
     t.prepare(&first)?;
-    let file = environment::work(&t.store.root, "core").join("原始.txt");
+    let file = environment::candidate(&t.store.root, &t.task(&core)?).join("原始.txt");
     fs::write(&file, "授权交接材料")?;
     let asset = t.invoke(
         &core,
@@ -759,7 +801,7 @@ fn split_transfer_and_merge_follow_the_same_evidence_and_keep_unresolved_actions
     let d = t.invoke(
         &core,
         "e0_task_delegate",
-        json!({"group":first,"rev":1,"text":request,"materials":[asset["artifact"]]}),
+        json!({"item_id":t.item(&core,&first)?,"group":first,"rev":1,"text":request,"materials":[asset["artifact"]]}),
     )?;
     let mut owner = t.receive(&d)?;
     let mut unresolved = Vec::new();
@@ -1001,10 +1043,11 @@ fn delegate_from_general_conversation_creates_one_versioned_goal() -> Result<()>
         .store
         .write(|db| ingress::send(db, &json!({"text":"独立检查结果，保留结论"})))?;
     let job = team.start(field(&receipt, "task_id"), "human")?;
+    team.plan(&job, &["检查", "交叉验证"])?;
     let group = team.group(&job, "检查组", true)?;
     team.prepare(&group)?;
-    team.assign(&job, &group)?;
     team.group(&job, "第二组", true)?;
+    team.assign(&job, &group)?;
     team.store.read(|db|{
         let rows=query(db,"SELECT g.id,g.goal,m.text,m.goal_id,r.rev,r.message_id FROM goals g JOIN messages m ON m.id=g.origin_id JOIN revisions r ON r.goal_id=g.id WHERE r.kind='goal'",[])?;
         assert_eq!(rows.len(),1);
@@ -1025,6 +1068,9 @@ fn service_only_receives_validated_signals_and_never_gets_target_material() -> R
     let mut long = spec.clone();
     long["temporary"] = false.into();
     assert!(t.invoke(&j, "e0_group_create", long).is_err());
+    t.plan(&j, &["有限使命", "核对服务范围"])?;
+    let mut spec = spec;
+    spec["item_id"] = t.item(&j, "")?;
     let temp = t.invoke(&j, "e0_group_create", spec)?;
     let service = t.invoke(
         &j,
@@ -1167,11 +1213,15 @@ fn coordinators_share_the_overview_but_receive_only_their_goals() -> Result<()> 
     t.invoke(
         &work,
         "e0_task_delegate",
-        json!({"member":"re-1","text":"复核甲的进度"}),
+        json!({"item_id":t.item(&work,"")?,"member":"re-1","text":"复核甲的进度"}),
     )?;
     assert!(!t.finish(&work, "已委派")?);
     let research = t.start(field(&work, "id"), "delegate")?;
-    assert!(t.finish(&research, "甲的独立复核结果")?);
+    assert!(!t.finish(&research, "甲的独立复核结果")?);
+    let returned = t.start(field(&work, "id"), "work_result")?;
+    assert_eq!(returned["worker"], "co-2");
+    assert!(field(&returned, "context").contains("甲的独立复核结果"));
+    assert!(t.finish(&returned, "甲的独立复核结果")?);
     let b = t.goal()?;
     assert_eq!(b["worker"], "co-1");
     assert!(!field(&b, "context").contains("甲的独立复核结果"));
@@ -1207,7 +1257,10 @@ fn coordinators_share_the_overview_but_receive_only_their_goals() -> Result<()> 
     t.finish(&other, "乙已收到")?;
     let back = t.start(field(&ask(goal)?, "task_id"), "human")?;
     assert_eq!(back["worker"], "co-2");
-    assert!(field(&back, "context").contains("甲的独立复核结果"));
+    assert!(
+        !field(&back, "context").contains("甲的独立复核结果"),
+        "已交回的结果不重复投递"
+    );
     t.invoke(&back, "e0_commitment", json!({"id":promise["id"]}))?;
     t.finish(&back, "甲已收到")?;
     let general = t.start(field(&ask(&json!(""))?, "task_id"), "human")?;

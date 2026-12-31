@@ -13,7 +13,13 @@ mod tracker;
 #[cfg(target_os = "macos")]
 pub(super) use tracker::recover;
 #[cfg(target_os = "macos")]
+pub(crate) use tracker::release_client;
+#[cfg(target_os = "macos")]
 pub use tracker::verify_released;
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn release_client(root: &Path, group: &str, _: &str) -> Result<()> {
+    verify_released(root, group)
+}
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn recover(_: &Path) -> Result<()> {
@@ -37,6 +43,12 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn pid(&self) -> u32 {
         self.child.id()
+    }
+    pub(crate) fn ledger(&self) -> Option<&str> {
+        #[cfg(target_os = "macos")]
+        return self.watcher.as_ref().map(|watcher| watcher.id.as_str());
+        #[cfg(not(target_os = "macos"))]
+        None
     }
 
     // 有的 Codex 安装入口是启动器。初始化握手后、配置命令执行器或提交任何输入前

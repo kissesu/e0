@@ -112,7 +112,7 @@ export function useTurnList(turns: Turn[], recent: Set<string>, sent: RefObject<
     const saved=anchor.current
     if (saved) {
       // 后台推送或实时文本并不意味着更早的页面已经到达。
-      if(saved.before==null || !turns.some(t=>t.earlier && t.first.seq===saved.before)){
+      if(saved.before==null || !turns.some(t=>t.earlier?.seq===saved.before)){
         const start = document.getElementById(saved.id)
         if (start) node.scrollTop += start.getBoundingClientRect().top - node.getBoundingClientRect().top - saved.top
         anchor.current = null
@@ -151,7 +151,7 @@ export function useTurnList(turns: Turn[], recent: Set<string>, sent: RefObject<
     const up = node.scrollTop < lastTop.current
     pinned.current = nearEnd(node)
     lastTop.current = node.scrollTop
-    if (talking && up && !pinned.current && node.scrollHeight>node.clientHeight && node.scrollTop < 64 && turns[0]?.earlier) void earlier(turns[0].first)
+    if (talking && up && !pinned.current && node.scrollHeight>node.clientHeight && node.scrollTop < 64 && turns[0]?.earlier) void earlier(turns[0].earlier)
   }
   return { list, focus, expanded, working, toggle, toggleProcess, all, earlier, onScroll, turnId }
 }

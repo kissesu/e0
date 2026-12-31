@@ -62,6 +62,41 @@ impl Lab {
         ensemble::prepare_call(&self.store, job, call, tool, &args)?.run()
     }
 
+    fn plan(&self, titles: &[&str]) -> Result<Vec<Value>> {
+        let plan = self.call(
+            &self.core,
+            "e0_work_start",
+            json!({"project":"资料","items":titles}),
+        )?;
+        Ok(plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["item_id"].clone())
+            .collect())
+    }
+
+    // 消息板认领不授予代派清单的权限。由协调者明确派出，再以认领的任务作为受限来源。
+    fn assigned(&self, group: &str, item: &Value) -> Result<String> {
+        let request = self.call(
+            &self.core,
+            "e0_task_delegate",
+            json!({"item_id":item,"group":group,"text":"复测原帖中的材料","rev":1}),
+        )?;
+        self.receive(&request)
+    }
+
+    fn folder(&self, job: &str) -> Result<std::path::PathBuf> {
+        let task = self.store.read(|db| {
+            one(
+                db,
+                "SELECT t.* FROM tasks t JOIN jobs j ON j.task_id=t.id WHERE j.id=?",
+                [job],
+            )
+        })?;
+        Ok(e0d::environment::candidate(&self.store.root, &task))
+    }
+
     fn group(&self, name: &str) -> Result<String> {
         self.create(&self.core, name, json!({}))
     }
@@ -338,7 +373,7 @@ impl Lab {
                 [job],
             )
         })?;
-        let cwd = self.store.root.join("work").join(field(&info, "group_id"));
+        let cwd = self.folder(job)?;
         let output = Command::new("/bin/sh")
             .args(["-c", program, "--", arg])
             .current_dir(&cwd)
@@ -409,7 +444,12 @@ impl Lab {
     }
 
     fn submit(&self, group: &str, job: &str) -> Result<String> {
-        let path = self.store.root.join("work").join(group).join("proof.txt");
+        let folder = self.folder(job)?;
+        assert!(
+            folder == e0d::environment::work(&self.store.root, group)
+                || folder.starts_with(self.store.root.join("trees"))
+        );
+        let path = folder.join("proof.txt");
         fs::write(path, "复现通过")?;
         let result = self.call(
             job,
@@ -1088,7 +1128,7 @@ fn releasing_claimant_reopens_registration_and_preserves_undecided_effect() -> R
     let group = lab.call(
         &lab.core,
         "e0_group_create",
-        json!({"name":"临时协作群","mission":"复测一次",
+        json!({"item_id":lab.plan(&["复测一次"])?[0],"name":"临时协作群","mission":"复测一次",
         "work_scope":"本目标","reason":"补充结果","temporary":true,"exit_when":"留存证据"}),
     )?;
     let g = field(&group, "id");
@@ -1128,6 +1168,7 @@ fn releasing_claimant_reopens_registration_and_preserves_undecided_effect() -> R
 #[test]
 fn handoff_cannot_expose_a_private_assignment_or_its_materials() -> Result<()> {
     let lab = Lab::new()?;
+    let items = lab.plan(&["受限复测", "独立复核", "附带原成果"])?;
     let a = lab.group("受限接手方")?;
     let b = lab.group("获准继任方")?;
     let other = lab.group("无查看权限")?;
@@ -1143,17 +1184,17 @@ fn handoff_cannot_expose_a_private_assignment_or_its_materials() -> Result<()> {
         lab.call(
             job,
             "e0_task_delegate",
-            json!({"group":other,"text":"请复测","rev":1})
+            json!({"item_id":items[0],"group":other,"text":"请复测","rev":1})
         )
         .is_err()
     );
     assert_eq!(lab.count("group.message")?, outgoing);
-    let independent = lab.contact(&a)?;
+    let independent = lab.assigned(&a, &items[1])?;
     assert!(
         lab.call(
             &independent,
             "e0_task_delegate",
-            json!({"group":other,"text":"附带原成果","materials":[artifact],"rev":1})
+            json!({"item_id":items[2],"group":other,"text":"附带原成果","materials":[artifact],"rev":1})
         )
         .is_err()
     );
@@ -1315,11 +1356,24 @@ impl Lab {
     fn receive(&self, request: &Value) -> Result<String> {
         let job = field(request, "job_id");
         self.start(job)?;
-        self.call(
+        let claim = self.call(
             job,
             "e0_task_claim",
             json!({"delegation":request["id"],"rev":request["rev"]}),
         )?;
+        if claim["end_turn"] == true {
+            self.finish(job)?;
+            let next = self.store.read(|db| {
+                one(
+                    db,
+                    "SELECT id FROM jobs WHERE task_id=? AND kind='work_resume'",
+                    [field(request, "target_task")],
+                )
+            })?;
+            let key = field(&next, "id");
+            self.start(key)?;
+            return Ok(key.into());
+        }
         Ok(job.to_owned())
     }
 }
@@ -1332,19 +1386,20 @@ fn unread_assignment_cannot_be_retrieved_from_a_different_job_after_access_is_re
     let receiver = lab.group("待收件群")?;
     let work = lab.work(&[&owner, &receiver])?;
     let claim = lab.accept(&work, &owner)?;
-    let sender = field(&claim, "job");
-    let send = |text: &str| {
+    let items = lab.plan(&["接手", "检验历史", "校验撤权"])?;
+    let sender = &lab.assigned(&owner, &items[0])?;
+    let send = |text: &str, item: &Value| {
         lab.call(
             sender,
             "e0_task_delegate",
-            json!({"group":receiver,"rev":1,"text":text}),
+            json!({"item_id":item,"dependencies":[claim["task"]],"group":receiver,"rev":1,"text":text}),
         )
     };
-    let earlier = send("已接收的历史条件")?;
+    let earlier = send("已接收的历史条件", &items[1])?;
     let prior_job = lab.receive(&earlier)?;
     lab.finish(&prior_job)?;
     let secret = "尚未交付的限阅条件";
-    let pending = send(secret)?;
+    let pending = send(secret, &items[2])?;
     let grant = |enabled: bool| {
         lab.store.write(|db| {
             db.execute(
@@ -1402,10 +1457,11 @@ fn managing_a_group_does_not_grant_read_access_to_restricted_delegations() -> Re
     let source = lab.accept(&work, &origin)?;
     let asset = lab.submit(&origin, field(&source, "job"))?;
     let instruction = "按仅向指定群提供的清单逐行复核";
+    let items = lab.plan(&["发起复测", "按清单核对"])?;
     let request = lab.call(
-        field(&source, "job"),
+        &lab.assigned(&origin,&items[0])?,
         "e0_task_delegate",
-        json!({"group":worker,"text":instruction,"rev":1,"materials":[asset]}),
+        json!({"item_id":items[1],"dependencies":[source["task"]],"group":worker,"text":instruction,"rev":1,"materials":[asset]}),
     )?;
     let owner = lab.receive(&request)?;
     let args = json!({"task":request["target_task"],"group":next,"mode":"transfer","reason":"移交复测","rev":1});
@@ -1439,10 +1495,11 @@ fn delegated_work_preserves_the_original_audience_across_groups() -> Result<()> 
     let d = lab.group("获准接收群")?;
     let work = lab.work(&[&a, &b, &d])?;
     let claim = lab.accept(&work, &a)?;
+    let items = lab.plan(&["接手", "复测", "转交", "核对边界"])?;
     let delegated = lab.call(
-        field(&claim, "job"),
+        &lab.assigned(&a,&items[0])?,
         "e0_task_delegate",
-        json!({"group":b,"rev":1,"text":"单独复测"}),
+        json!({"item_id":items[1],"dependencies":[claim["task"]],"group":b,"rev":1,"text":"单独复测"}),
     )?;
     let job = lab.receive(&delegated)?;
     let before = lab.count("group.message")?;
@@ -1450,7 +1507,7 @@ fn delegated_work_preserves_the_original_audience_across_groups() -> Result<()> 
         lab.call(
             &job,
             "e0_task_delegate",
-            json!({"group":c,"rev":1,"text":"再委派"})
+            json!({"group":c,"rev":1,"item_id":items[2],"text":"再委派"})
         )
         .is_err()
     );
@@ -1459,14 +1516,14 @@ fn delegated_work_preserves_the_original_audience_across_groups() -> Result<()> 
     let onward = lab.call(
         &job,
         "e0_task_delegate",
-        json!({"group":d,"rev":1,"text":"在原范围内协作"}),
+        json!({"group":d,"rev":1,"item_id":items[2],"text":"在原范围内协作"}),
     )?;
     let final_job = lab.receive(&onward)?;
     assert!(
         lab.call(
             &final_job,
             "e0_task_delegate",
-            json!({"group":c,"rev":1,"text":"再次尝试"})
+            json!({"group":c,"rev":1,"item_id":items[3],"text":"再次尝试"})
         )
         .is_err()
     );
@@ -1485,13 +1542,14 @@ fn mixed_sources_constrain_references_messages_and_materials_after_handoff() -> 
     let second = lab.work(&[&a, &b, &d, &e])?;
     let y = lab.accept(&second, &a)?;
     let input = lab.submit(&a, field(&y, "job"))?;
+    let items = lab.plan(&["交叉核查", "同时核查", "独立处理", "核查交接"])?;
     let request = lab.call(
-        field(&x, "job"),
+        &lab.assigned(&a,&items[0])?,
         "e0_task_delegate",
-        json!({"group":b,"rev":1,"text":"同时核查第二份成果","materials":[input]}),
+        json!({"item_id":items[1],"dependencies":[x["task"]],"group":b,"rev":1,"text":"同时核查第二份成果","materials":[input]}),
     )?;
     let job = lab.receive(&request)?;
-    let independent = lab.contact(&b)?;
+    let independent = lab.assigned(&b, &items[2])?;
     let output = lab.submit(&b, &job)?;
     let proof = lab.verify(&job, &output, "supported")?;
     let memory =
@@ -1513,7 +1571,7 @@ fn mixed_sources_constrain_references_messages_and_materials_after_handoff() -> 
             lab.call(
                 &job,
                 "e0_task_delegate",
-                json!({"group":group,"rev":1,"text":"越过来源范围"})
+                json!({"group":group,"rev":1,"item_id":items[3],"text":"越过来源范围"})
             )
             .is_err()
         );
@@ -1537,11 +1595,11 @@ fn mixed_sources_constrain_references_messages_and_materials_after_handoff() -> 
             lab.call(
                 &independent,
                 "e0_task_delegate",
-                json!({"group":group,"rev":1,"text":"转交材料","materials":[output]})
+                json!({"group":group,"rev":1,"item_id":items[3],"text":"转交材料","materials":[output]})
             )
             .is_err()
         );
-        let delegate = json!({"group":group,"rev":1,"text":"依赖该任务","dependencies":[request["target_task"]]});
+        let delegate = json!({"group":group,"rev":1,"item_id":items[3],"text":"依赖该任务","dependencies":[request["target_task"]]});
         assert!(
             lab.call(&independent, "e0_task_delegate", delegate)
                 .is_err()
@@ -1613,7 +1671,7 @@ fn mixed_sources_constrain_references_messages_and_materials_after_handoff() -> 
             lab.call(
                 &successor,
                 "e0_task_delegate",
-                json!({"group":group,"rev":1,"text":"交接后继续转交"})
+                json!({"group":group,"rev":1,"item_id":items[3],"text":"交接后继续转交"})
             )
             .is_err()
         );
@@ -1635,10 +1693,11 @@ fn releasing_a_delegate_keeps_unrelated_files_and_checks_the_released_source() -
     let inbox = notice(&work, &contributor);
     lab.start(&inbox)?;
     lab.finish(&inbox)?;
+    let items = lab.plan(&["处理受限材料", "复测材料"])?;
     let request = lab.call(
-        field(&claim, "job"),
+        &lab.assigned(&owner,&items[0])?,
         "e0_task_delegate",
-        json!({"group":contributor,"rev":1,"text":"给出复测结果"}),
+        json!({"item_id":items[1],"dependencies":[claim["task"]],"group":contributor,"rev":1,"text":"给出复测结果"}),
     )?;
     let restricted = lab.receive(&request)?;
     let independent = lab.contact(&contributor)?;
@@ -2067,5 +2126,54 @@ fn reply_archive_cannot_expand_the_private_audience_or_cross_goals() -> Result<(
         "e0_group_message",
         json!({"group":a,"text":"仍在指定群内交流"}),
     )?;
+    Ok(())
+}
+
+#[test]
+fn reconcile_unknown_effect_from_original_receipts_without_executing_again() -> Result<()> {
+    let lab = Lab::new()?;
+    let first = lab.group("失联组")?;
+    let second = lab.group("接手组")?;
+    let work = lab.work(&[&first, &second])?;
+    let owner = lab.accept(&work, &first)?;
+    let job = field(&owner, "job");
+    let cases = [
+        ("已生效", vec![true], "applied"),
+        ("未生效", vec![false], "not_applied"),
+        ("相互矛盾", vec![true, false], "unknown"),
+        ("没有输出", vec![], "unknown"),
+    ];
+    let mut intents = Vec::new();
+    for (purpose, results, expected) in cases {
+        let args = json!({"public_task":work["public_task"],"purpose":purpose});
+        let claim = lab.call(job, "e0_effect_claim", args.clone())?;
+        let intent = field(&claim, "intent");
+        for applied in results {
+            lab.command(
+                job,
+                &format!(r#"printf '%s\n' '{{"intent":"{intent}","applied":{applied}}}'"#),
+                "",
+            )?;
+        }
+        intents.push((args, expected, intent.to_owned()));
+    }
+    lab.store
+        .write(|db| queue::unknown(db, job, "原生进程已中断"))?;
+    lab.store.write(queue::recover)?;
+    assert_eq!(lab.count("effect.resolved")?, 2);
+    let successor = lab.accept(&work, &second)?;
+    for (args, expected, intent) in intents {
+        let row = lab.store.read(|db| {
+            one(
+                db,
+                "SELECT state,receipt FROM effect_intents WHERE id=?",
+                [&intent],
+            )
+        })?;
+        assert_eq!(row["state"], expected);
+        assert_eq!(field(&row, "receipt").is_empty(), expected == "unknown");
+        let inherited = lab.call(field(&successor, "job"), "e0_effect_claim", args)?;
+        assert_eq!(inherited["execute"], expected == "not_applied");
+    }
     Ok(())
 }

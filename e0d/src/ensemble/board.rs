@@ -6,6 +6,7 @@ use access::*;
 mod access;
 mod claims;
 mod effects;
+pub(crate) use effects::reconcile;
 mod inbox;
 mod memory;
 mod posts;

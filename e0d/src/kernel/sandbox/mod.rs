@@ -272,35 +272,52 @@ fn owner_marker(data: &Path) -> String {
 
 /// 原生进程已回收。只清理带有本资料库标记且无人持锁的目录，其他实例与在途回合不受影响。
 pub(crate) fn recover(data: &Path) -> Result<()> {
-    let marker = owner_marker(&absolute(data)?);
     for entry in fs::read_dir(temporary_root())?.flatten() {
-        if !entry
+        if entry
             .file_name()
             .as_encoded_bytes()
             .starts_with(b"e0-command-")
-            || !entry.file_type().is_ok_and(|t| t.is_dir())
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+            && let Err(error) = release(data, &entry.path())
         {
-            continue;
-        }
-        let path = entry.path();
-        if path
-            .join(&marker)
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file())
-            && let Ok(lease) = fs::File::open(&path)
-            && lease.try_lock().is_ok()
-        {
-            // 先清理命令可写的临时内容。只读缓存清理失败时保留实例标记，下次启动再试。
-            let cleanup = match fs::remove_dir_all(path.join("tmp")) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => fs::remove_dir_all(&path),
-            };
-            if let Err(error) = cleanup {
-                eprintln!("上次回合的临时目录未能清理，下次启动时重试。{error}");
-            }
+            eprintln!("上次回合的临时目录未能清理，下次启动时重试。{error}");
         }
     }
     Ok(())
+}
+
+// 清单回收只处理指定目录，不扫描或回收其他回合。
+pub(crate) fn release(data: &Path, path: &Path) -> Result<bool> {
+    if !path.try_exists()? {
+        return Ok(true);
+    }
+    let marker = owner_marker(&absolute(data)?);
+    if path.parent() != Some(temporary_root())
+        || !path.symlink_metadata()?.is_dir()
+        || !path
+            .file_name()
+            .is_some_and(|s| s.as_encoded_bytes().starts_with(b"e0-command-"))
+        || !path
+            .join(marker)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    {
+        return Ok(false);
+    }
+    let lease = fs::File::open(path)?;
+    match lease.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => return Ok(false),
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
+    }
+    // 先清理命令可写的临时内容。只读缓存清理失败时保留实例标记，下次启动再试。
+    if let Err(e) = fs::remove_dir_all(path.join("tmp"))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e.into());
+    }
+    fs::remove_dir_all(path)?;
+    Ok(true)
 }
 
 pub(crate) struct Sandbox {

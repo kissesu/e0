@@ -2,7 +2,7 @@
 use anyhow::Result;
 use e0d::{
     control,
-    db::{Store, field, one, required},
+    db::{Store, field, message, one, required},
     ensemble, ingress, queue,
 };
 use rusqlite::Connection;
@@ -38,6 +38,16 @@ fn finish(db: &Connection, root: &Path, turn: &Value, visible: bool) -> Result<(
     // 回执重放不得再次派发补交或重复报告失败。
     for _ in 0..2 {
         assert_eq!(ensemble::finish(db, root, job, "普通回复")?, visible);
+    }
+    if visible {
+        message(
+            db,
+            required(turn, "id")?,
+            required(turn, "worker")?,
+            "answer",
+            "普通回复",
+            json!({}),
+        )?;
     }
     queue::delivered(db, job, attempt)?;
     Ok(())

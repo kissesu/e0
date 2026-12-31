@@ -65,8 +65,25 @@ impl Lab {
         )?
         .run()
     }
+    fn plan(&self, items: &[&str]) -> Result<Vec<Value>> {
+        let plan = self.call(
+            &self.core,
+            "e0_work_start",
+            json!({"project":"资料","items":items}),
+        )?;
+        Ok(plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["item_id"].clone())
+            .collect())
+    }
     fn setup(&self) -> Result<String> {
-        let result=self.call(&self.core,"e0_group_create",json!({"name":"核对群","mission":"复跑交接内容","work_scope":"当前目标","reason":"独立检查","temporary":true,"exit_when":"交回结果"}))?;
+        let items = self.plan(&["核对材料"])?;
+        self.temporary(&items[0])
+    }
+    fn temporary(&self, item: &Value) -> Result<String> {
+        let result=self.call(&self.core,"e0_group_create",json!({"item_id":item,"name":"核对群","mission":"复跑交接内容","work_scope":"当前目标","reason":"独立检查","temporary":true,"exit_when":"交回结果"}))?;
         let group = field(&result, "id");
         let row = self.lifecycle(group)?;
         assert_eq!(row["stage"], "preparing");
@@ -86,8 +103,12 @@ impl Lab {
     }
     fn artifact(&self, t: &Value) -> Result<String> {
         let root = &self.host.store.root;
+        let task = self
+            .host
+            .store
+            .read(|db| one(db, "SELECT * FROM tasks WHERE id=?", [field(t, "id")]))?;
         fs::write(
-            work(root, field(t, "group_id")).join("核对.txt"),
+            environment::candidate(root, &task).join("核对.txt"),
             "可核对的原件",
         )?;
         self.host
@@ -250,6 +271,10 @@ fn direct_goal_repair_respects_delegation_review_and_human_decisions() -> Result
         ),
     ] {
         let lab = direct_goal()?;
+        let mut args = args;
+        if tool == "e0_task_delegate" {
+            args["item_id"] = lab.plan(&["核对"])?[0].clone();
+        }
         lab.call(&lab.core, tool, args)?;
         publish_twice(&lab, &lab.core, "等待其他人核对，尚不能作为结论。")?;
         let repair = start(&lab.host.store, "core", "goal_understanding")?;
@@ -507,21 +532,29 @@ fn narrowing_a_goal_invalidates_only_jobs_exceeding_the_new_scope() -> Result<()
         })
     };
     grant(1, json!([dir]))?;
-    let local =lab.call(&lab.core,"e0_group_create",json!({"name":"只读原文","mission":"只核对材料","exit_when":"给出结论","work_scope":"当前目标","reason":"不需要目录","scope":{"roots":[]}}))?;
+    let items = lab.plan(&["只读原文", "核对目录"])?;
+    let local =lab.call(&lab.core,"e0_group_create",json!({"item_id":items[0],"name":"只读原文","mission":"只核对材料","exit_when":"给出结论","work_scope":"当前目标","reason":"不需要目录","scope":{"roots":[]}}))?;
     let local = required(&local, "id")?.to_owned();
     lab.host.prepare_group(&lab.lifecycle(&local)?)?;
-    let shared_group =lab.call(&lab.core,"e0_group_create",json!({"name":"核对目录","mission":"在共享目录核对","exit_when":"给出实测结果","work_scope":"当前目标","reason":"需要目录"}))?;
+    let shared_group =lab.call(&lab.core,"e0_group_create",json!({"item_id":items[1],"name":"核对目录","mission":"在共享目录核对","exit_when":"给出实测结果","work_scope":"当前目标","reason":"需要目录"}))?;
     let shared_group = required(&shared_group, "id")?;
     lab.host.prepare_group(&lab.lifecycle(shared_group)?)?;
-    for group in [local.as_str(), shared_group] {
-        lab.call(
+    let take = |group: &str, item: &Value| -> Result<Value> {
+        let request = lab.call(
             &lab.core,
-            "e0_group_message",
-            json!({"group":group,"text":"各自核对材料"}),
+            "e0_task_delegate",
+            json!({"group":group,"item_id":item,"rev":1,"text":"各自核对材料"}),
         )?;
-    }
-    let narrow = start(store, &local, "group_message")?;
-    let wide = start(store, shared_group, "group_message")?;
+        let turn = start(store, group, "group_delegate")?;
+        lab.call(
+            &turn,
+            "e0_task_claim",
+            json!({"delegation":request["id"],"rev":request["rev"]}),
+        )?;
+        Ok(turn)
+    };
+    let narrow = take(&local, &items[0])?;
+    let wide = take(shared_group, &items[1])?;
     assert_eq!(parsed(field(&narrow, "grants"))["roots"], json!([]));
     assert_eq!(parsed(field(&wide, "grants"))["roots"], json!([dir]));
     grant(2, json!([]))?;
@@ -657,12 +690,18 @@ fn unclaimed_work_is_not_reported_as_a_resource_shortage() -> Result<()> {
 #[test]
 fn desktop_feed_pairs_receipts_and_keeps_each_public_message() -> Result<()> {
     let lab = Lab::new()?;
-    let read = || lab.host.store.read(|db| {
-        let view = crate::view::read(db, &json!({}))?;
-        Ok(view["collaboration"]["feed"].as_array().unwrap().clone())
-    });
+    let read = || {
+        lab.host.store.read(|db| {
+            let view = crate::view::read(db, &json!({}))?;
+            Ok(view["collaboration"]["feed"].as_array().unwrap().clone())
+        })
+    };
     let send = |body| lab.host.record(&lab.core, &[], body);
-    assert!(read()?.iter().any(|s| s["member_id"] == "co-1" && s["finished_at"].is_null()));
+    assert!(
+        read()?
+            .iter()
+            .any(|s| s["member_id"] == "co-1" && s["finished_at"].is_null())
+    );
     let command = json!({"type":"commandExecution","command":"printf 20","status":"inProgress",
         "cwd":"/tmp/private","arguments":{"private":"不应公开"}});
     send(json!({"kind":"receipt","action":"cmd-1","stage":"started","item":command}))?;
@@ -673,22 +712,39 @@ fn desktop_feed_pairs_receipts_and_keeps_each_public_message() -> Result<()> {
     assert!(run["result"].is_null());
     assert_eq!(run["output"], "一\n二\n三");
     assert!(!run.to_string().contains("private"));
-    send(json!({"kind":"receipt","action":"cmd-1","stage":"completed","item":{
+    send(
+        json!({"kind":"receipt","action":"cmd-1","stage":"completed","item":{
         "type":"commandExecution","command":"printf 20","exitCode":0,
-        "aggregatedOutput":"跳过这一行\n1\n2\n3\n4\n5\npassword=secret_value"}}))?;
-    send(json!({"kind":"receipt","action":"cmd-2","stage":"completed","item":{
-        "type":"commandExecution","command":"printf 21","exitCode":1}}))?;
+        "aggregatedOutput":"跳过这一行\n1\n2\n3\n4\n5\npassword=secret_value"}}),
+    )?;
+    send(
+        json!({"kind":"receipt","action":"cmd-2","stage":"completed","item":{
+        "type":"commandExecution","command":"printf 21","exitCode":1}}),
+    )?;
     lab.host.store.write(|db| {
         for text in ["交回核对意见", "[复核] 已补充命令输出"] {
-            crate::db::event(db,"group.message",field(&lab.core,"task_id"),"co-1",
-                json!({"from_group":"core","to_group":"problems","text":text}))?;
+            crate::db::event(
+                db,
+                "group.message",
+                field(&lab.core, "task_id"),
+                "co-1",
+                json!({"from_group":"core","to_group":"problems","text":text}),
+            )?;
         }
-        crate::db::event(db,"receipt",field(&lab.core,"task_id"),"co-1",
-            json!({"late":true,"item":{"type":"commandExecution","command":"迟到"}}))?;
+        crate::db::event(
+            db,
+            "receipt",
+            field(&lab.core, "task_id"),
+            "co-1",
+            json!({"late":true,"item":{"type":"commandExecution","command":"迟到"}}),
+        )?;
         Ok(())
     })?;
     let next = read()?;
-    let tools = next.iter().filter(|s| s["tone"] == "run").collect::<Vec<_>>();
+    let tools = next
+        .iter()
+        .filter(|s| s["tone"] == "run")
+        .collect::<Vec<_>>();
     assert_eq!(tools.len(), 2);
     assert_eq!(tools[1]["id"], run["id"]);
     assert!(tools[1]["finished_at"].is_number());
@@ -696,9 +752,18 @@ fn desktop_feed_pairs_receipts_and_keeps_each_public_message() -> Result<()> {
     assert_eq!(tools[0]["result"], "失败 · 退出码 1");
     assert_eq!(tools[1]["output"], "1\n2\n3\n4\n5\n[已脱敏]");
     assert_eq!(tools[0]["text"], "未能完成运行 printf 21");
-    assert_eq!(next.iter().filter(|s| s["tone"]=="say" && s["target"]=="problems").count(),2);
+    assert_eq!(
+        next.iter()
+            .filter(|s| s["tone"] == "say" && s["target"] == "problems")
+            .count(),
+        2
+    );
     assert!(next.iter().any(|s| s["text"] == "[复核] 已补充命令输出"));
-    assert!(!next.iter().any(|s| s["member_id"]=="co-1" && s["finished_at"].is_null()));
+    assert!(
+        !next
+            .iter()
+            .any(|s| s["member_id"] == "co-1" && s["finished_at"].is_null())
+    );
     Ok(())
 }
 
@@ -727,27 +792,33 @@ fn an_unavailable_ability_index_never_discards_native_receipts() -> Result<()> {
 #[test]
 fn disabled_assignee_and_checker_do_not_strand_the_group() -> Result<()> {
     let lab = Lab::new()?;
-    let group = lab.setup()?;
+    let items = lab.plan(&["检查交付", "先核对", "再核对"])?;
+    let group = lab.temporary(&items[0])?;
     let store = &lab.host.store;
-    lab.call(
+    let offer = lab.call(
         &lab.core,
-        "e0_group_message",
-        json!({"group":group,"text":"独立核对"}),
+        "e0_task_delegate",
+        json!({"item_id":items[0],"group":group,"rev":1,"text":"独立核对"}),
     )?;
-    let sender = start(store, &group, "group_message")?;
+    let sender = start(store, &group, "group_delegate")?;
+    lab.call(
+        &sender,
+        "e0_task_claim",
+        json!({"delegation":offer["id"],"rev":offer["rev"]}),
+    )?;
     let member = format!("{group}-re-1");
-    let delegate = || {
+    let delegate = |item: &Value| {
         lab.call(
             &sender,
             "e0_task_delegate",
-            json!({"member":member,"text":"检查交付条件"}),
+            json!({"item_id":item,"member":member,"text":"检查交付条件"}),
         )
     };
-    delegate()?;
+    delegate(&items[1])?;
     let current = start(store, &group, "delegate")?;
     lab.call(&current, "e0_check_request", json!({"text":"复核原件"}))?;
     store.write(|db| finish(db, &current))?;
-    delegate()?;
+    delegate(&items[2])?;
     let change = |state: &str| {
         lab.call(
             &sender,
@@ -912,7 +983,7 @@ fn paused_unissued_claim_waits_after_recovery() -> Result<()> {
     lab.call(
         &lab.core,
         "e0_task_delegate",
-        json!({"member":"re-1","text":"领取后尚未发出"}),
+        json!({"item_id":lab.plan(&["领取"])?[0],"member":"re-1","text":"领取后尚未发出"}),
     )?;
     let task = field(&lab.core, "id");
     let store = &lab.host.store;
@@ -950,7 +1021,7 @@ fn disabled_member_answer_across_restart_is_kept_without_delivery() -> Result<()
     lab.call(
         &lab.core,
         "e0_task_delegate",
-        json!({"member":"re-1","text":"核查依据"}),
+        json!({"item_id":lab.plan(&["核查依据"])?[0],"member":"re-1","text":"核查依据"}),
     )?;
     let turn = start(store, "core", "delegate")?;
     let attempt = field(&turn, "attempt_id");
@@ -1018,7 +1089,8 @@ fn disabled_member_answer_across_restart_is_kept_without_delivery() -> Result<()
 fn closing_docker_rechecks_the_affected_task_and_preserves_independent_tasks() -> Result<()> {
     let lab = Lab::new()?;
     let store = &lab.host.store;
-    let group = lab.setup()?;
+    let items = lab.plan(&["检查容器接口"])?;
+    let group = lab.temporary(&items[0])?;
     store.write(|db| {
         let p = control::apply(
             db,
@@ -1028,12 +1100,17 @@ fn closing_docker_rechecks_the_affected_task_and_preserves_independent_tasks() -
         assert_eq!(p["pending"], true);
         crate::approval::tests::sign_for_test(db, &store.root, &p)
     })?;
-    lab.call(
+    let request = lab.call(
         &lab.core,
-        "e0_group_message",
-        json!({"group":group,"text":"检查容器接口"}),
+        "e0_task_delegate",
+        json!({"group":group,"item_id":items[0],"rev":1,"text":"检查容器接口"}),
     )?;
-    let wide = start(store, &group, "group_message")?;
+    let wide = start(store, &group, "group_delegate")?;
+    lab.call(
+        &wide,
+        "e0_task_claim",
+        json!({"delegation":request["id"],"rev":request["rev"]}),
+    )?;
     assert_eq!(parsed(field(&wide, "grants"))["runtimes"]["docker"], true);
     lab.call(&wide, "e0_check_request", json!({"text":"核对容器草案"}))?;
     let check = start(store, &group, "check")?;

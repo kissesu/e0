@@ -1,4 +1,5 @@
 //! 工作区的只读投影。调用方持有一个读事务，游标和页面看到的是同一版数据。
+use crate::checklist::{ANSWER_CORRECTION, ORDINARY_QUESTION};
 use crate::db::{field, one, parsed, query, redact};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
@@ -34,8 +35,8 @@ fn goals(db: &Connection) -> Result<Vec<Value>> {
         db,
         "WITH work AS (
             SELECT goal_id, max(updated_at) AS updated_at,
-                   min(updated_at) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') AS waiting_since,
-                   min(resume_at) FILTER (WHERE state='waiting' AND public=0 AND progress<>'等待委派结果') AS resume_at,
+                   min(updated_at) FILTER (WHERE state='waiting' AND public=0 AND progress NOT IN ('等待委派结果','还在跟进')) AS waiting_since,
+                   min(resume_at) FILTER (WHERE state='waiting' AND public=0 AND progress NOT IN ('等待委派结果','还在跟进')) AS resume_at,
                    count(*) FILTER (WHERE state IN ('queued','running')) AS live,
                    count(*) FILTER (WHERE progress='复核中' AND state='running') AS reviewing
             FROM tasks WHERE goal_id<>'' GROUP BY goal_id
@@ -77,23 +78,28 @@ fn goals(db: &Connection) -> Result<Vec<Value>> {
 
 fn tasks(db: &Connection, goal: Option<&str>) -> Result<Vec<Value>> {
     query(db,
-        "SELECT t.id,t.goal_id,t.group_id,coalesce(m.id,'') AS message_id,m.goal_id AS conversation_id,
+        &format!("SELECT t.id,t.goal_id,t.group_id,coalesce(h.id,'') AS message_id,h.goal_id AS conversation_id,
             CASE WHEN t.state='queued' THEN '' ELSE t.member_id END AS member_id,
-            (SELECT mode FROM work_lists WHERE task_id=t.id) AS work_mode,
+            l.mode AS work_mode,
+            CASE WHEN l.task_id IS NOT NULL THEN
+              (SELECT count(*) FROM work_items WHERE list_id=t.id AND completed_at IS NULL)
+            END AS work_remaining,
+            ({ORDINARY_QUESTION} AND t.state='done' AND coalesce(l.mode,'question')='question') AS can_require_work,
             t.rev,t.title,substr(t.progress,1,480) AS progress,t.created_at,t.updated_at,t.resume_at,
             CASE t.state
               WHEN 'queued' THEN CASE WHEN t.origin='human' THEN '已收件' ELSE '待接手' END
               WHEN 'running' THEN CASE
                 WHEN t.progress='已接手' THEN '已接手'
                 WHEN a.role IN ('ch','ve') THEN '复核中' ELSE '执行中' END
-              WHEN 'waiting' THEN CASE WHEN t.progress='等待委派结果' THEN '执行中' ELSE '等待资源' END WHEN 'stopped' THEN '已取消'
+              WHEN 'waiting' THEN CASE WHEN t.progress IN ('等待委派结果','还在跟进') THEN '执行中' ELSE '等待资源' END WHEN 'stopped' THEN '已取消'
               WHEN 'done' THEN '已完成' WHEN 'failed' THEN '确认失败'
               ELSE '结果未知' END AS status
-         FROM tasks t LEFT JOIN messages m ON m.id=t.source AND m.group_id='core'
+         FROM tasks t LEFT JOIN messages h ON h.id=t.source AND h.group_id='core'
+           LEFT JOIN work_lists l ON l.task_id=t.id
            LEFT JOIN members a ON a.id=t.member_id
          WHERE t.group_id='core' AND t.public=0 AND t.origin NOT IN ('group','board')
-            AND (?1 IS NULL OR m.goal_id=?1 OR t.goal_id=?1)
-         ORDER BY t.updated_at DESC,t.rowid DESC", [goal])
+            AND (?1 IS NULL OR h.goal_id=?1 OR t.goal_id=?1)
+         ORDER BY t.updated_at DESC,t.rowid DESC"), [goal])
 }
 
 fn members(db: &Connection) -> Result<Vec<Value>> {
@@ -219,7 +225,7 @@ fn messages(
         before = db
             .query_row(
                 "SELECT seq+1 FROM messages WHERE id=? AND goal_id=? AND group_id='core'
-             AND role IN ('human','core','host')",
+             AND role IN ('human','core','host') AND kind NOT IN ('reasoning','thinking')",
                 params![target, goal],
                 |r| r.get(0),
             )
@@ -228,11 +234,20 @@ fn messages(
     // 搜索关键词按字面匹配。没有 query 时由目标和 seq 索引直取单页。
     let direction = if after.is_some() { "ASC" } else { "DESC" };
     let scope = if global { "1" } else { "m.goal_id=?1" };
+    const DISPLAY: &str = "CASE WHEN m.role='human' THEN m.text
+    WHEN m.kind IN ('update','progress','status') THEN '更新进展'
+    WHEN m.kind IN ('receipt','tool') THEN '调用工具'
+    WHEN m.kind='task.claimed' THEN '接手任务'
+    WHEN m.kind='delegate' THEN '委派工作'
+    WHEN m.kind='handoff' THEN '移交任务'
+    WHEN m.kind='plan' THEN '提交计划'
+    WHEN m.kind='check' THEN '提交检查'
+    ELSE m.text END";
     let filter = if needle.is_empty() {
         "1".to_owned()
     } else {
         format!(
-            "(instr(lower(m.text),lower(?3))>0 OR instr(lower(m.id),lower(?3))>0
+            "(instr(lower({DISPLAY}),lower(?3))>0 OR instr(lower(m.id),lower(?3))>0
          OR instr(lower(m.reference),lower(?3))>0 OR EXISTS (
            SELECT 1 FROM message_links l WHERE l.message_id=m.id AND instr(lower(l.object_id),lower(?3))>0)
          OR EXISTS (
@@ -253,7 +268,8 @@ fn messages(
         ""
     };
     let sql = format!(
-        "SELECT {total} m.id,m.seq,m.goal_id,m.role AS author,m.kind,m.text,m.at AS created_at,
+        "SELECT {total} m.id,m.seq,m.goal_id,m.role AS author,m.kind,
+                {DISPLAY} AS text,m.at AS created_at,
                 nullif(m.member_id,'') AS member_id,nullif(m.task_id,'') AS task_id,
                 (SELECT original.id FROM messages original WHERE original.id=m.reply_to
                   AND original.goal_id=m.goal_id AND original.group_id='core') AS reply_to,
@@ -265,17 +281,11 @@ fn messages(
                   ORDER BY h.seq DESC LIMIT 1
                 ) END overturned_by,
                 CASE WHEN m.role='core' AND m.task_id<>'' THEN (
-                  SELECT c.id FROM events c JOIN events d ON d.id=c.corrects AND d.task_id=c.task_id
-                  WHERE c.task_id=m.task_id AND c.kind='result.correction'
-                    AND json_extract(c.data,'$.category')='team_error'
-                    AND ((d.kind='message.delivered' AND json_extract(d.data,'$.message_id')=m.id)
-                       OR EXISTS (SELECT 1 FROM artifacts a WHERE a.task_id=c.task_id AND a.message_id=m.id
-                                  AND a.id=json_extract(c.data,'$.artifact')))
-                  ORDER BY c.seq DESC LIMIT 1
+                  {ANSWER_CORRECTION}
                 ) END correction_event,
                 (SELECT id FROM artifacts a WHERE a.message_id=m.id ORDER BY a.rowid DESC LIMIT 1) AS artifact_id
          FROM messages m WHERE {scope} AND m.seq<?2 AND m.seq>?5 AND m.group_id='core'
-            AND m.role IN ('core','human','host') AND {filter}
+            AND m.role IN ('core','human','host') AND m.kind NOT IN ('reasoning','thinking') AND {filter}
          ORDER BY m.seq {direction} LIMIT ?4"
     );
     let mut rows = query(
@@ -308,6 +318,27 @@ fn messages(
     }
 
     if !rows.is_empty() {
+        // 页外原话只作归轮依据，不算入分页条数。先和本页一起读附件，再收回到对应回复里。
+        let size = rows.len();
+        let mut anchors = Vec::new();
+        if needle.is_empty() {
+            let ids = json!(rows.iter().map(|r| field(r, "id")).collect::<Vec<_>>()).to_string();
+            for mut question in query(db,
+                "SELECT min(i.key) pos,h.id,h.seq,h.goal_id,h.role author,h.kind,h.text,h.at created_at,
+                        nullif(h.task_id,'') task_id,CASE WHEN h.intent='team_error' THEN h.intent END intent
+                 FROM json_each(?1) i JOIN messages m ON m.id=i.value
+                 JOIN messages h ON h.id=CASE WHEN m.reply_to<>'' THEN m.reply_to ELSE (
+                    SELECT p.id FROM messages p WHERE p.task_id=m.task_id AND p.goal_id=m.goal_id
+                      AND p.group_id='core' AND p.role='human' AND p.seq<m.seq ORDER BY p.seq DESC LIMIT 1
+                 ) END
+                 WHERE m.role<>'human' AND (m.reply_to<>'' OR m.task_id<>'')
+                   AND h.role='human' AND h.group_id='core' AND h.goal_id=m.goal_id AND h.seq<?2
+                 GROUP BY h.id ORDER BY h.seq", params![ids,rows[0]["seq"].as_i64()])? {
+                anchors.push(question["pos"].as_u64().context("找不到原话所属回复")? as usize);
+                question.as_object_mut().unwrap().remove("pos");
+                rows.push(question);
+            }
+        }
         let ids = json!(rows.iter().map(|r| field(r, "id")).collect::<Vec<_>>()).to_string();
         for link in query(
             db,
@@ -372,6 +403,9 @@ fn messages(
                 .as_array_mut()
                 .unwrap()
                 .push(receipt["id"].clone());
+        }
+        for (pos, question) in anchors.into_iter().zip(rows.split_off(size)) {
+            rows[pos]["question"] = question;
         }
     }
     Ok((rows, more, matched))
@@ -708,7 +742,14 @@ pub(crate) fn phone_delta(db: &Connection, p: &Value, from: Option<i64>) -> Resu
                 task.as_object_mut().unwrap().retain(|k, _| {
                     matches!(
                         k.as_str(),
-                        "id" | "goal_id" | "message_id" | "member_id" | "status" | "updated_at"
+                        "id" | "goal_id"
+                            | "message_id"
+                            | "member_id"
+                            | "status"
+                            | "updated_at"
+                            | "work_mode"
+                            | "work_remaining"
+                            | "can_require_work"
                     )
                 });
             }

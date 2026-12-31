@@ -232,8 +232,8 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   assert.equal(approved.decisions[0].approved_goal, approved.goals.find(g => g.id === goal)!.goal)
   assert.equal(approved.notices.length, 0)
   assert.deepEqual(approved.default_grant.roots, [])
-  await send('继续核对')
-  await settled(goal)
+  await send('真实文件操作')
+  await settled(goal, v => v.artifacts.some(a => a.name === '资料'))
   await focus()
   await side.locator('#s-auth').click()
   await side.locator('.sources > summary').click()
@@ -272,8 +272,9 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
   await send('交接')
   await page.locator('.msg .tx').getByText('研究者独立答复', { exact: true }).first().waitFor()
   const delegated = await settled(goal)
-  assert.equal(delegated.messages.at(-1)?.member_id, 're-1')
+  assert.equal(delegated.messages.at(-1)?.member_id, 'co-1')
   assert.ok(delegated.handoffs.some(h => h.sender === 'co-1' && h.recipient === 're-1'))
+  assert.ok(delegated.handoffs.some(h => h.sender === 're-1' && h.recipient === 'co-1'))
   await editMember(page)
   assert.match(await editor.inputValue(),/核对时保留出处/)
   await page.keyboard.press('Escape')
@@ -342,8 +343,11 @@ test('离线工作区通过原生工具建项、答疑、决定、调整授权�
     .map(r => r.params.fixtureSandbox)
   assert.ok(profiles.every(p => p.network.enabled === true), '成员始终可以联网')
   assert.notEqual(profiles[0].filesystem[shared], 'write')
-  assert.ok(profiles.some(p => p.filesystem[shared] === 'write'), '扩大授权后的下一回合须使用新权限')
-  assert.notEqual(profiles.at(-1).filesystem[shared], 'write')
+  const workers = requests.filter(r => r.method === 'turn/start'
+    && r.params.input[0].text.split('\n本次输入\n').at(-1).startsWith('接手所委派'))
+  assert.deepEqual(workers.map(r => r.params.fixtureSandbox.filesystem[shared]), ['read', undefined],
+    '授权后获派成员可读原件，移除后下一项不能再访问')
+  assert.ok(profiles.every(p => p.filesystem[shared] !== 'write'), '只能在获派工作树内修改资料')
 })
 
 test('从总对话在停机及交接期间打开同一张换版卡，不依赖宿主实例文件', {timeout:60_000},async t=>{
@@ -419,22 +423,26 @@ test('按目标确认运行环境并在下一回合采用，关闭无需再签�
   await confirmation.locator('.primary').click()
   await confirmation.waitFor({state:'hidden'})
   await runtime.locator('[aria-label="iOS 模拟器"][aria-checked="true"]').waitFor()
-  const lastScope=async()=>{
+  const assignedScope=async(count:number)=>{
     const calls=(await readFile(transcript,'utf8')).trim().split('\n').map(l=>JSON.parse(l))
-    return calls.filter(c=>c.method==='turn/start').at(-1).params.fixtureSandbox
+    const turns=calls.filter(c=>c.method==='turn/start').map(c=>c.params)
+    const assigned=turns.filter(p=>p.input[0].text.split('\n本次输入\n').at(-1).startsWith('接手所委派'))
+    assert.equal(assigned.length,count)
+    assert.ok(turns.filter(p=>!assigned.includes(p)).every(p=>!p.fixtureSandbox.simulator))
+    return assigned.at(-1).fixtureSandbox
   }
   assert.equal(await page.locator('#destination span').innerText(),'总对话')
   await switchThread(page,'材料核对')
-  await send('继续核对')
+  await send('交接')
   await settled(goal)
-  assert.equal((await lastScope()).simulator,true)
+  assert.equal((await assignedScope(1)).simulator,true)
   assert.equal((await read(goal)).goals.find(g=>g.id==='e0-self')?.grant.runtimes?.ios_simulator??false,false)
   await focus()
   await simulator.click()
   await runtime.locator('[aria-label="iOS 模拟器"][aria-checked="false"]').waitFor()
-  await send('重新核对')
+  await send('真实文件操作')
   await settled(goal)
-  assert.equal((await lastScope()).simulator,false)
+  assert.equal((await assignedScope(2)).simulator,false)
   assert.equal((await read(goal)).approval?.pending.length,0)
 })
 

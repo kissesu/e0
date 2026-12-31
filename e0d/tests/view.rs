@@ -500,6 +500,34 @@ fn only_targeted_corrections_mark_a_reply_and_keep_the_original() -> Result<()> 
     assert_eq!(old["overturned_by"], id);
     assert_eq!(find(&id)["intent"], "team_error");
     assert_eq!(find(&json!(other))["overturned_by"], Value::Null);
+    let promote = |id: &str| {
+        s.write(|db| control::apply(db, &s.root, &json!({"action":"require_work","id":id})))
+    };
+    assert!(promote(&first).is_err());
+    let correction = s.write(|db| {
+        let delivered: String = db.query_row(
+            "SELECT id FROM events WHERE kind='message.delivered'
+            AND json_extract(data,'$.message_id')=?",
+            [&other],
+            |r| r.get(0),
+        )?;
+        event(
+            db,
+            "result.correction",
+            &task,
+            "co-1",
+            json!({"corrects":delivered,"category":"team_error"}),
+        )
+    })?;
+    let updated = inspect(&s, json!({}))?;
+    let corrected = updated["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == other)
+        .unwrap();
+    assert_eq!(corrected["correction_event"], correction);
+    assert!(promote(&other).is_err());
     s.read(|db| {
         assert_eq!(
             db.query_row(
@@ -891,5 +919,84 @@ fn changes_page_counts_and_filters_before_the_global_preview_limit() -> Result<(
         changes(json!({"goal_id":"later","group_id":"first"}))?["total"],
         0
     );
+    Ok(())
+}
+
+#[test]
+fn page_keeps_the_right_originals_and_searches_only_host_steps() -> Result<()> {
+    let (_tmp, s) = setup()?;
+    let (a, b, c) = s.write(|db| {
+        let a = ingress::send(db, &json!({"text":"甲的原话"}))?;
+        let b = ingress::send(db, &json!({"text":"乙的原话"}))?;
+        let c = ingress::send(
+            db,
+            &json!({"text":"甲的新条件","task_id":a["task_id"],"reply_to":a["message_id"]}),
+        )?;
+        assert_eq!(c["task_id"], a["task_id"]);
+        for i in 0..61 {
+            message(db, "", "", "reminder", &format!("旧通知{i}"), json!({}))?;
+        }
+        for (n, source, kind) in [
+            (1, &b, "answer"),
+            (2, &a, "answer"),
+            (3, &c, "answer"),
+            (4, &a, "reasoning"),
+            (5, &a, "thinking"),
+            (6, &b, "update"),
+        ] {
+            let text = if kind == "answer" {
+                format!("答复{n}")
+            } else {
+                format!("private summary {n}")
+            };
+            let reply = if n == 3 {
+                ""
+            } else {
+                field(source, "message_id")
+            };
+            db.execute(
+                "INSERT INTO messages(id,at,role,task_id,kind,text,reply_to,member_id)
+                VALUES(?,?,'core',?,?,?,?,'co-1')",
+                params![id("M"), now(), field(source, "task_id"), kind, text, reply],
+            )?;
+        }
+        db.execute(
+            "INSERT INTO groups(id,name,goal_id,creator,status,mission,workspace,created_at,kind)
+            VALUES('repair','修复群','','core','active','改进布局','',1,'service')",
+            [],
+        )?;
+        event(
+            db,
+            "task.delegated",
+            field(&a, "task_id"),
+            "co-1",
+            json!({"to_group":"repair","text":"private summary"}),
+        )?;
+        Ok((a, b, c))
+    })?;
+    let v = inspect(&s, json!({}))?;
+    let rows = v["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 60);
+    assert_eq!(v["has_more"], true);
+    for (i, source) in [&b, &a, &c].into_iter().enumerate() {
+        let answer = &rows[56 + i];
+        assert_eq!(answer["text"], format!("答复{}", i + 1));
+        assert_eq!(
+            answer["question"]["id"],
+            source["message_id"],
+            "第 {} 条答复 {answer}",
+            i + 1
+        );
+    }
+    assert_eq!(rows[59]["text"], "更新进展");
+    assert!(!v["messages"].to_string().contains("private summary"));
+    let hidden = inspect(&s, json!({"kind":"messages","query":"private summary"}))?;
+    assert_eq!(hidden["messages"], json!([]));
+    let activity = inspect(
+        &s,
+        json!({"kind":"activity","goal_id":"","group_id":"core","task_id":a["task_id"]}),
+    )?;
+    assert!(activity.to_string().contains("委派给修复群"));
+    assert!(!activity.to_string().contains("private summary"));
     Ok(())
 }

@@ -71,6 +71,14 @@ pub(crate) fn resume_at(db: &Connection, attempt: &str, code: &str) -> Result<i6
 // 同一回合的不同子线程可能重复使用动作号。协作操作单独有提交事务，
 // 没有收到原生工具的结束帧时也保留其真实登记号和产出的对象号。
 pub(crate) fn steps(db: &Connection, task: &str, job: &str) -> Result<Option<Vec<Value>>> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM effect_intents i JOIN attempts a ON a.id=i.attempt_id
+        WHERE i.state='unknown' AND a.job_id=?)",
+        [job],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(None);
+    }
     let rows=query(db,"SELECT e.id,e.kind,e.attempt_id,e.action_id,
         json_extract(e.data,'$.session') AS session,json_extract(e.data,'$.turn') AS turn,
         json_extract(e.data,'$.stage') AS stage,json_extract(e.data,'$.item.type') AS tool,
@@ -85,6 +93,11 @@ pub(crate) fn steps(db: &Connection, task: &str, job: &str) -> Result<Option<Vec
         WHERE e.task_id=? AND a.job_id=? AND a.state IN ('accepted','sent','waiting')
         AND e.kind IN ('member.operation','receipt') ORDER BY e.seq",params![task,job])?;
     let mut pending = HashSet::new();
+    let operations: HashSet<_> = rows
+        .iter()
+        .filter(|row| row["kind"] == "member.operation")
+        .map(|row| (field(row, "attempt_id"), field(row, "action_id")))
+        .collect();
     let mut confirmed = vec![];
     for row in &rows {
         if row["kind"] == "member.operation" {
@@ -111,6 +124,12 @@ pub(crate) fn steps(db: &Connection, task: &str, job: &str) -> Result<Option<Vec
             field(row, "turn"),
             field(row, "action_id"),
         );
+        if matches!(field(row, "tool"), "dynamicToolCall" | "tool_use")
+            && !key.3.is_empty()
+            && operations.contains(&(key.0, key.3))
+        {
+            continue;
+        }
         // 结束帧可能只含最初发出的命令。保留未知退出码，不据此推断实际完成。
         let terminal = matches!(field(row, "status"), "failed" | "declined")
             || if row["tool"] == "commandExecution" {

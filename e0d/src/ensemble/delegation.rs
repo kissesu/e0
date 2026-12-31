@@ -281,6 +281,12 @@ pub(super) fn send(
         "group_delegate"
     };
     let (task, job) = route(db, root, source, group, kind, text)?;
+    if handoff {
+        // 接手确认前只能读取原候选，接手后另起可写回合。
+        db.execute("UPDATE tasks SET worktree=(SELECT worktree FROM tasks WHERE id=?1)
+            WHERE id=?2 AND EXISTS(SELECT 1 FROM work_items WHERE target_task=?1 AND section='do' AND completed_at IS NULL)",
+            params![source,task])?;
+    }
     let reply = {
         let wait = enqueue(
             db,
@@ -321,6 +327,16 @@ pub(super) fn send(
     } else {
         text.into()
     };
+    if handoff
+        && source == a.task
+        && db.query_row(
+            "SELECT worktree LIKE 'W-%' FROM tasks WHERE id=?",
+            [source],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        data["end_turn"] = json!(true);
+    }
     a.record(
         db,
         if handoff {
@@ -373,6 +389,13 @@ fn transfer(db: &Connection, a: &Actor, row: &Value, data: &mut Value) -> Result
     let old = field(row, "source_task");
     let from = field(row, "from_group");
     require_owner(db, old)?;
+    let assignment = query(
+        db,
+        "SELECT i.id,w.source_job FROM work_items i JOIN work_turns w ON w.job_id=i.job_id
+        WHERE i.target_task=? AND i.section='do' AND i.owner=? AND i.completed_at IS NULL",
+        params![old, from],
+    )?
+    .pop();
     // 工作重新归属前先保存实际在途回合。新方只能先对账，不能把未决动作当成未执行。
     let actions = query(
         db,
@@ -423,6 +446,28 @@ fn transfer(db: &Connection, a: &Actor, row: &Value, data: &mut Value) -> Result
         [&a.task]
     )?);
     data["effects"] = json!(board::registered_effects(db, &a.task)?);
+    if let Some(item) = assignment {
+        let id = field(&item, "id");
+        db.execute(
+            "UPDATE work_items SET owner=?,target_task=?,job_id=? WHERE id=?",
+            params![a.group, a.task, a.job, id],
+        )?;
+        let next = enqueue(
+            db,
+            &a.task,
+            &a.member,
+            "work_resume",
+            &format!("接手清单项 {id}。先核对已交回的凭证和仍待核对的操作，再继续工作。\n{data}"),
+        )?;
+        for job in [&a.job, &next] {
+            db.execute(
+                "INSERT INTO work_turns(job_id,item_id,source_job) VALUES(?,?,?)",
+                params![job, id, field(&item, "source_job")],
+            )?;
+        }
+        data["item_id"] = item["id"].clone();
+        data["end_turn"] = json!(true);
+    }
     data["workspace"] = workspace;
     data["member"] = a.member.clone().into();
     a.record(db, "task.transferred", data.clone())?;

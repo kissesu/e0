@@ -284,6 +284,7 @@ impl Tree {
 }
 
 pub(super) struct Watcher {
+    pub id: String,
     queue: Arc<Queue>,
     worker: JoinHandle<(Tree, Result<()>)>,
 }
@@ -300,6 +301,12 @@ impl Watcher {
         let Some(ledger) = Ledger::begin(home, provider, service, client)? else {
             return Ok(None);
         };
+        let id = ledger
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let queue = Arc::new(Queue::new()?);
         queue.watch(client)?;
         let mut tree = Tree {
@@ -315,7 +322,7 @@ impl Watcher {
                 let result = tree.watch(&watch);
                 (tree, result)
             })?;
-        Ok(Some(Self { queue, worker }))
+        Ok(Some(Self { id, queue, worker }))
     }
 
     pub fn close(
@@ -373,6 +380,18 @@ fn settle(root: &Path, group: &str, strict: bool) -> Result<()> {
 
 pub fn verify_released(root: &Path, group: &str) -> Result<()> {
     settle(root, group, true)
+}
+
+// 清单只等待本回合登记的客户端。其他任务可以继续使用同一个群。
+pub(crate) fn release_client(root: &Path, group: &str, id: &str) -> Result<()> {
+    Uuid::parse_str(id).context("原生进程登记号无效")?;
+    let path = group_dir(root, group)?.join(id);
+    if path.try_exists()? {
+        Ledger::resume(path, group)?
+            .context("原生客户端仍在运行")?
+            .release(Ok(()))?;
+    }
+    Ok(())
 }
 
 pub(in crate::native) fn recover(root: &Path) -> Result<()> {

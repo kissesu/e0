@@ -830,11 +830,16 @@ fn unverifiable_cases_wrong_identity_and_replaced_bytes_never_count_as_verified_
 fn source_restrictions_survive_registration_references_and_cross_group_calls() -> Result<()> {
     let lab = Lab::new()?;
     let core = lab.next()?;
-    let create = |name: &str| -> Result<String> {
+    let plan = lab.call(
+        &core,
+        "e0_work_start",
+        json!({"project":"资料","items":["提供材料","复用材料","独立核查"]}),
+    )?;
+    let create = |name: &str, index: usize| -> Result<String> {
         let group = lab.call(
             &core,
             "e0_group_create",
-            json!({"name":name,"mission":"独立核查","exit_when":"交付核查报告","work_scope":"本目标","reason":"在原范围复现"}),
+            json!({"item_id":plan["items"][index]["item_id"],"name":name,"mission":"独立核查","exit_when":"交付核查报告","work_scope":"本目标","reason":"在原范围复现"}),
         )?;
         let key = field(&group, "id");
         fs::create_dir_all(environment::work(&lab.store.root, key))?;
@@ -842,9 +847,9 @@ fn source_restrictions_survive_registration_references_and_cross_group_calls() -
             .write(|db| ensemble::prepared(db, &lab.store.root, key))?;
         Ok(key.to_owned())
     };
-    let author = create("提供方")?;
-    let peer = create("复用方")?;
-    let hidden = create("未授权方")?;
+    let author = create("提供方", 0)?;
+    let peer = create("复用方", 1)?;
+    let hidden = create("未授权方", 2)?;
     let post = lab.call(
         &core,
         "e0_board_post",

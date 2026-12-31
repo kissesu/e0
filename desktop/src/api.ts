@@ -71,6 +71,8 @@ export interface Handoff {
 
 export interface Task {
   work_mode?: string
+  work_remaining?: number
+  can_require_work?: number
   id: string
   goal_id: string
   conversation_id?: string
@@ -104,6 +106,7 @@ export interface Media {
 }
 
 export interface Message {
+  question?: Message
   kind?:string
   intent?: 'team_error'
   overturned_by?: string

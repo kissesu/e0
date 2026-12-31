@@ -72,11 +72,14 @@ pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Res
     )?;
     let inbox=query(db,
         "SELECT id,sender,task_id,kind,text,artifact,materials,created_at FROM handoffs
-         WHERE recipient=?1 AND goal_id=?3 AND (target_job=?2 OR (target_job='' AND read_by IN ('',?2)))
+         WHERE recipient=?1 AND goal_id=?3 AND (target_job=?2 OR (target_job='' AND read_by IN ('',?2))
+           OR (kind='request' AND ?5 IN ('work_resume','reconsider') AND target_job=(
+             SELECT i.job_id FROM work_items i JOIN work_turns w ON w.item_id=i.id
+             WHERE w.job_id=?2 AND i.target_task=?6 AND i.owner=?4 AND i.completed_at IS NULL)))
            AND (kind<>'group_retention' OR (goal_id=?3 AND EXISTS(
              SELECT 1 FROM group_lifecycle l WHERE l.group_id=handoffs.sender AND l.steward=?4 AND l.stage='released')))
          ORDER BY rowid",
-        params![a.member,job_id,a.goal,a.group])?;
+        params![a.member,job_id,a.goal,a.group,a.kind,a.task])?;
     for note in &inbox {
         let key = field(note, "id");
         if db.execute(
@@ -374,6 +377,12 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
             |r| r.get(0),
         )?;
         let note = request(db, a, "feedback", &recipient, text, &artifact, &[])?;
+        let prior: String = db.query_row(
+            "SELECT source_job FROM handoffs WHERE id=?",
+            [&original],
+            |r| r.get(0),
+        )?;
+        checklist::resume_owner(db, &prior, field(&note, "job_id"))?;
         a.record(db,"review.returned",json!({"id":note["id"],"request":original,"recipient":recipient,"requested_by":sender,"artifact":artifact,"correction":correction}))?;
         return Ok(false);
     }

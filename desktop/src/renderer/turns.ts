@@ -13,7 +13,7 @@ type Conversation = Pick<View,'goal_id'|'tasks'|'decisions'|'messages'|'has_more
 export interface Turn {
   id: string
   first: Message
-  earlier: boolean
+  earlier?: Message
   human?: Message
   task?: Task
   process: Message[]
@@ -27,19 +27,28 @@ export interface Turn {
   since?: number
   until?: number
 }
-const statusRows = new Set(['delegate', 'plan', 'check', 'handoff'])
-function foldTurn(first: Message, earlier: boolean, rows: Row[], task: Task | undefined,
+const steps = new Map(Object.entries({
+  update:'更新进展', progress:'更新进展', status:'更新进展', receipt:'调用工具', tool:'调用工具',
+  'task.claimed':'接手任务', delegate:'委派工作', plan:'提交计划', check:'提交检查', handoff:'移交任务',
+}))
+export function canRequireWork(m: Message, task?: Task) {
+  return m.author === 'core' && m.kind === 'answer' && !m.overturned_by && !m.correction_event
+    && !!m.reply_to && task?.can_require_work === 1 && task.status === '已完成'
+    && (!task.work_mode || task.work_mode === 'question') && m.task_id === task.id && m.reply_to === task.message_id
+}
+function foldTurn(first: Message, earlier: Message | undefined, rows: Row[], task: Task | undefined,
   decisions: Map<string, Decision>): Turn {
   const human = first.author === 'human' ? first : undefined
   const messages = rows.filter((row): row is Message => 'seq' in row && row !== human)
-  const answer = messages.find(m => m.author === 'core' && (!m.kind || m.kind === 'answer' || m.kind === 'result')
+  const answers = messages.filter(m => m.author === 'core' && (!m.kind || m.kind === 'answer' || m.kind === 'result')
     && !decisions.has(m.id) && !!(m.text.trim() || m.media?.length || m.artifact_id))
+  const answer = answers[0]
+  const replies = new Set(answers)
   const process: Message[] = [], visible: Row[] = []
   for (const row of rows) {
     if (row === human) continue
-    if (human && 'seq' in row && row !== answer && !decisions.has(row.id)
-      && (isUpdate(row) || statusRows.has(row.kind ?? '')))
-      process.push(row)
+    if ('seq' in row && replies.has(row)) visible.push(answers.pop()!)
+    else if (human && 'seq' in row && !decisions.has(row.id) && steps.has(row.kind ?? '')) process.push(row)
     else visible.push(row)
   }
   const members = new Set<string>()
@@ -54,7 +63,9 @@ function foldTurn(first: Message, earlier: boolean, rows: Row[], task: Task | un
     : /失败/.test(status) || failed && !actions.has(status) ? 'failed'
     : question ? 'waiting' : actions.has(status) ? 'working'
     : 'waiting'
-  return { id: first.id, first, earlier, human, task, process, visible: visible.reverse(), following: !!answer && actions.has(status), members: [...members],
+  const following = !!answer && !/中断|取消|停止|终止|失败/.test(status)
+    && (task?.work_remaining == null ? actions.has(status) : task.work_remaining > 0)
+  return { id: first.id, first, earlier, human, task, process, visible, following, members: [...members],
     replies: messages.length, state, status: question ? '待决定' : status === '已完成' ? '待回复' : status || '待接手', end }
 }
 
@@ -75,29 +86,41 @@ export function foldTurns(view: Conversation) {
   for (const row of view.collaboration?.runs ?? []) add(row.task_id, row.member_id, row.created_at)
   const turns: Turn[] = [], lead: Row[] = []
   const lastByTask = new Map<string, Turn>()
-  // 回复号优先，其次按任务归轮。带有关联但原话尚未加载的回复单列，不能借用相邻的问题。
-  type Batch = {first: Message; earlier: boolean; rows: Row[]}
+  // 页外原话参与归轮，翻页游标始终取真实页面的第一条。补载后保留完整原话。
+  const messages = new Map(view.messages.map(m => [m.id, m]))
+  const gaps = new Set(view.messages.filter((m,i) => i && (m.previous_seq ?? 0) > view.messages[i-1].seq))
+  for (const {question:q} of view.messages) {
+    if (q?.author==='human' && q.goal_id===view.goal_id && !messages.has(q.id)) messages.set(q.id,q)
+  }
+  type Batch = {first: Message; earlier?: Message; rows: Row[]}
   const batches: Batch[] = []
   const byMessage = new Map<string, Batch>(), byTask = new Map<string, Batch>()
   let change = 0, current: Batch | undefined
-  for (const [index, m] of view.messages.entries()) {
-    if (m.kind === 'reasoning') continue
+  for (const original of [...messages.values()].sort((a,b)=>a.seq-b.seq)) {
+    if (original.kind === 'reasoning' || original.kind === 'thinking') continue
+    const step = original.author !== 'human' && steps.get(original.kind ?? '')
+    const m = step ? {...original,text:step} : original
     while (change < changes.length && changes[change].created_at < m.created_at)
       (current?.rows ?? lead).push(changes[change++])
-    const gap = index === 0 ? view.has_more : (m.previous_seq ?? 0) > view.messages[index - 1].seq
+    const gap = gaps.has(original)
     const taskId = m.task_id || sources.get(m.id)?.id
-    const linked = m.reply_to ? byMessage.get(m.reply_to) : taskId ? byTask.get(taskId) : gap ? undefined : current
+    // 缺少归属的旧消息单独显示，不能凭前后位置把另一个问题标成已回复。
+    const linked = m.reply_to ? byMessage.get(m.reply_to) : taskId ? byTask.get(taskId)
+      : undefined
     let batch = m.author === 'human' ? undefined : linked
     if (!batch) {
-      batch = { first: m, earlier: !!gap, rows: [] }
+      batch = { first: m, rows: [] }
       batches.push(batch)
       current = batch
     }
+    if (gap) batch.earlier = original
+    if (m.reply_to && m.author !== 'human' && !linked) byMessage.set(m.reply_to,batch)
     batch.rows.push(m)
     byMessage.set(m.id, batch)
     if (taskId && (m.author === 'human' || !byTask.has(taskId))) byTask.set(taskId, batch)
   }
   (current?.rows ?? lead).push(...changes.slice(change))
+  if (view.has_more && batches.length) batches[0].earlier = view.messages[0]
   for (const { first, earlier, rows } of batches) {
     const task = tasks.get(first.task_id ?? '') ?? sources.get(first.id)
     const turn = foldTurn(first, earlier, rows, task, decisions)

@@ -150,3 +150,9 @@ CREATE TABLE IF NOT EXISTS work_items(
 CREATE INDEX IF NOT EXISTS work_by_list ON work_items(list_id,section);
 CREATE UNIQUE INDEX IF NOT EXISTS work_by_job ON work_items(job_id) WHERE job_id<>'';
 CREATE UNIQUE INDEX IF NOT EXISTS work_proof ON work_items(list_id,kind,resource) WHERE section<>'do';
+-- 复核交回和下游交回产生新回合，沿原始委派保留负责人和返回地址。
+CREATE TABLE IF NOT EXISTS work_turns(
+ job_id TEXT PRIMARY KEY REFERENCES jobs(id),item_id TEXT NOT NULL REFERENCES work_items(id),
+ source_job TEXT NOT NULL REFERENCES jobs(id)
+);
+CREATE INDEX IF NOT EXISTS work_turn_item ON work_turns(item_id);
