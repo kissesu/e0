@@ -965,3 +965,12 @@ done)
 ```sh
 launchctl print gui/501/local.e0.guard | grep -E 'last exit code|cdhash' -A2
 ```
+
+## 12 月 31 日　宿主检查提速
+
+- 每次检查新建 Cargo 主目录，依赖源码路径随之改变，Cargo 把 273 个依赖全部重编。沙箱里 xcrun 读写不了缓存，每调一次编译器或链接器多花约 2 秒。修复任务 T-09896905be6d4755 跑了 91 分钟，约 75 分钟在等检查。
+- 现在主目录固定在编译缓存里，编译器、链接器和 SDK 由宿主先查好再交给检查。照宿主环境（3 个并行、xcrun 无缓存）实测同一条用例：原来 599 秒，现在 27 秒；依赖要整个重编时 93 秒。
+
+```sh
+(cd e0d && cargo test --lib checklist::tests::host_runs_one_named_case_with_a_persistent_build_cache -- --exact)
+```

@@ -1170,11 +1170,14 @@ fn host_runs_one_named_case_with_a_persistent_build_cache() -> Result<()> {
     fs::create_dir_all(dir.join("tests"))?;
     fs::write(
         dir.join("Cargo.toml"),
-        "[package]\nname='sample'\nversion='0.1.0'\nedition='2024'\n",
+        "[package]\nname='sample'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nitoa='1'\n",
     )?;
+    // 依赖取宿主自己锁定的版本，离线也一定在本机。
     fs::write(
         dir.join("Cargo.lock"),
-        "version = 4\n[[package]]\nname='sample'\nversion='0.1.0'\n",
+        "version = 4\n[[package]]\nname='sample'\nversion='0.1.0'\ndependencies=['itoa']\n\
+        [[package]]\nname='itoa'\nversion='1.0.19'\nsource='registry+https://github.com/rust-lang/crates.io-index'\n\
+        checksum='3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4'\n",
     )?;
     fs::write(
         dir.join("tests/named.rs"),
@@ -1187,19 +1190,33 @@ fn host_runs_one_named_case_with_a_persistent_build_cache() -> Result<()> {
             json!({"kind":"rust","target":"named","case":name}),
         )
     };
+    let row = lab.store.read(|db| check::source(db, field(&co, "id")))?;
+    let cache = check::build_cache(&lab.store, &row, "check")?;
+    let dependency = || -> Result<std::time::SystemTime> {
+        for entry in fs::read_dir(cache.join("debug/deps"))? {
+            let name = entry?.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("libitoa-") && name.ends_with(".rlib") {
+                return Ok(fs::metadata(cache.join("debug/deps").join(&*name))?.modified()?);
+            }
+        }
+        anyhow::bail!("缓存里没有依赖的编译产物")
+    };
     let first = check("selected")?;
     assert_eq!(first["passed"], true, "{first}");
+    let built = dependency()?;
     assert_eq!(check("selected")?["reused"], true);
+    // 每次检查换一个临时目录，依赖仍沿用第一次的编译结果。
     let miss = check("absent")?;
     assert_eq!(miss["passed"], false, "{miss}");
     assert_eq!(miss["matched"], false);
+    assert_eq!(dependency()?, built, "换了检查目录后依赖被重新编译");
+    // 编译器和链接器直接用工具链里的，不经过 xcrun 外壳。
+    assert!(!field(&first, "stderr").contains("xcrun"), "{first}");
     let ledger = &lab.list(&co)?["ledger"];
     assert_eq!(ledger["checks_run"], 2);
     assert_eq!(ledger["checks_reused"], 1);
     assert!(!dir.join("target").exists());
-    let row = lab.store.read(|db| check::source(db, field(&co, "id")))?;
-    let cache = check::build_cache(&lab.store, &row, "check")?;
-    assert!(cache.join("debug/deps").is_dir());
     Ok(())
 }
 

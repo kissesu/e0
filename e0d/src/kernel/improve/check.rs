@@ -60,7 +60,8 @@ impl Replay<'_> {
             .canonicalize()
             .ok()
             .filter(|p| p.is_file());
-        let cache = root.join("cache");
+        // Cargo 按依赖源码的绝对路径判断是否重编。主目录随编译缓存固定，依赖只在首次检查时编译。
+        let cache = self.cache.join("cargo");
         let lab = root.join("home");
         let sandbox = root.join("tmp");
         for path in [&cache, &lab, &sandbox] {
@@ -69,7 +70,11 @@ impl Replay<'_> {
         if !cache.join("registry").try_exists()? && cargo.join("registry").is_dir() {
             symlink(cargo.join("registry"), cache.join("registry"))?;
         }
+        // 沙箱里 xcrun 用不了自己的缓存，经 /usr/bin 外壳调一次编译器或链接器要多花约 2 秒。
+        // 宿主先查出工具链和 SDK，检查里直接调用。
+        let (toolchain, sdk) = xcode()?;
         let tools = [
+            toolchain,
             cargo.join("bin"),
             local,
             "/opt/homebrew/bin".into(),
@@ -134,6 +139,7 @@ impl Replay<'_> {
         .arg(format!("GOMODCACHE={}", go_modules.display()))
         .arg("GOPROXY=off")
         .arg(format!("RUSTUP_HOME={}", runtime.display()))
+        .arg(format!("SDKROOT={}", sdk.display()))
         .args([
             "CARGO_BUILD_JOBS=3",
             "RUST_TEST_THREADS=2",
@@ -209,6 +215,21 @@ impl Replay<'_> {
             err: read(&mut err)?,
         })
     }
+}
+
+fn xcode() -> Result<(PathBuf, PathBuf)> {
+    let find = |args: &[&str]| -> Result<PathBuf> {
+        let out = std::process::Command::new("/usr/bin/xcrun")
+            .args(args)
+            .output()?;
+        ensure!(out.status.success(), "找不到 Xcode 命令行工具");
+        Ok(PathBuf::from(String::from_utf8(out.stdout)?.trim_end()))
+    };
+    let cc = find(&["--find", "cc"])?;
+    Ok((
+        cc.parent().context("编译器路径无效")?.to_owned(),
+        find(&["--show-sdk-path"])?,
+    ))
 }
 
 // 单次失败的复现只读已授权源码的 main。在临时副本跑同一条宿主具名检查，绕开失败结果缓存。
