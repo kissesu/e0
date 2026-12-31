@@ -1771,23 +1771,35 @@ fn dispatch_replies(lab: &Lab) -> Result<Vec<Value>> {
 const {createHash} = require('node:crypto')
 const path = require('node:path')
 const assert = require('node:assert/strict')
+const reads = new Map()
 let policy
-exports.handle = ({request:{method,params:p}}) => {
+exports.handle = ({request:{method,params:p,id,result},complete}) => {
   if (method==='thread/start'||method==='thread/resume') policy=p.fixtureSandbox.filesystem
+  const file=reads.get(id)
+  if (!file) return
+  const value=result.contentItems[0].text
+  assert.equal(result.success,true,value)
+  const read=JSON.parse(value)
+  assert.equal(read.path,file.path)
+  // 两份原件都以文件名作为全文。
+  assert.equal(read.text,file.name)
+  assert.equal(createHash('sha256').update(read.text).digest('hex'),file.hash)
+  reads.delete(id)
+  if (!reads.size) complete('原件与摘要一致')
+  return true
 }
-exports.turn = ({p,item,complete,run}) => {
+exports.turn = ({p,send,session,turn}) => {
   const line=p.input[0].text.split('\n').find(s=>s.startsWith('[{')&&s.includes('"expected":'))
   if (!line) return false
   for (const file of JSON.parse(line)) {
     const dir=path.join(process.env.E0_FIXTURE_ROOT,'artifacts',file.id)
     assert.equal(path.dirname(file.path),dir)
     assert.equal(policy[dir],'read')
-    const out=run('/bin/cat',file.path)
-    assert.equal(out.status,0)
-    assert.equal(createHash('sha256').update(out.stdout).digest('hex'),file.hash)
-    item('commandExecution',{status:'completed',command:'cat '+file.path,cwd:p.cwd,exitCode:out.status,aggregatedOutput:out.stdout})
+    reads.set(file.id,file)
+    send({method:'item/tool/call',id:file.id,params:{
+      threadId:session,turnId:turn,callId:file.id,tool:'e0_read',arguments:{path:file.path}
+    }})
   }
-  complete('原件与摘要一致')
   return true
 }
 "#,
@@ -1901,8 +1913,9 @@ fn reply_archive_reaches_only_the_receiving_turn_and_its_verifier() -> Result<()
         Ok(())
     })?;
     let calls = dispatch_replies(&lab)?;
+    let artifacts = root.join("artifacts");
     let materials = |job: &str| {
-        lab.store.read(|db|query(db,"SELECT j.state,e.data FROM jobs j LEFT JOIN events e
+        lab.store.read(|db|query(db,"SELECT j.state,j.result,j.member_id,e.data FROM jobs j LEFT JOIN events e
         ON e.task_id=j.task_id AND e.attempt_id=j.attempt_id AND e.kind='group.materials' WHERE j.id=?", [job]))
     };
     for target in [&core[..], &peer[..], field(&request, "job_id")] {
@@ -1912,14 +1925,23 @@ fn reply_archive_reaches_only_the_receiving_turn_and_its_verifier() -> Result<()
         let mounts = data["materials"].as_array().context("未收到回复原件")?;
         assert_eq!(mounts.len(), 2);
         for (id, name) in [(&submitted, "原件.txt"), (&input, "依据.txt")] {
+            let hash = e0d::db::sha(name);
             assert!(mounts.iter().any(|row| row["id"] == *id
                 && row["source"] == reply["id"]
-                && row["hash"] == e0d::db::sha(name)));
-            let read=lab.store.read(|db|one(db,"SELECT json_extract(e.data,'$.item.command') command
-                FROM events e JOIN jobs j ON j.attempt_id=e.attempt_id WHERE j.id=? AND e.kind='receipt'
-                  AND json_extract(e.data,'$.item.exitCode')=0 AND json_extract(e.data,'$.item.aggregatedOutput')=?",
-                params![target,name]))?;
-            assert!(field(&read, "command").ends_with(&format!("/{id}/{name}")));
+                && row["hash"] == hash));
+            let read = lab.store.read(|db| {
+                one(
+                    db,
+                    "SELECT json_extract(e.data,'$.item.path') path,json_extract(e.data,'$.item.hash') hash
+                     FROM events e JOIN jobs j ON j.attempt_id=e.attempt_id
+                     WHERE j.id=? AND e.kind='receipt' AND e.action_id=?
+                       AND json_extract(e.data,'$.host_tool')='e0_read' AND json_extract(e.data,'$.stage')='completed'
+                       AND json_extract(e.data,'$.item.type')='fileRead' AND json_extract(e.data,'$.item.status')='completed'",
+                    params![target, id],
+                )
+            })?;
+            assert_eq!(read["path"], json!(artifacts.join(id).join(name)));
+            assert_eq!(read["hash"], hash);
         }
     }
     for target in [&removed[..], field(&unrelated, "target_job")] {
@@ -1927,7 +1949,6 @@ fn reply_archive_reaches_only_the_receiving_turn_and_its_verifier() -> Result<()
         assert_eq!(rows[0]["state"], "done", "{rows:?}");
         assert!(rows[0]["data"].is_null());
     }
-    let artifacts = root.join("artifacts");
     let mut count = 0;
     for call in &calls {
         let p = &call["params"];
