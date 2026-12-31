@@ -12,13 +12,13 @@ import { Board } from './board'
 import { Groups } from './groups'
 import { Abilities } from './abilities'
 import { Versions } from './versions'
-import { Resources } from './resources'
+import { Resources, WorkWeek } from './resources'
 import { Weekly } from './weekly'
 import { ObserveSearch } from './observe-search'
 
 const names:Record<Location['page'],string>={
   network:'群与成员',goal:'目标',groups:'群与连线',board:'消息板',task:'来龙去脉',tasks:'所有任务',member:'成员',
-  human:'人类',edge:'群间消息',log:'变更与监控标注',output:'成果与证据链',versions:'版本记录与成果',abilities:'能力',weekly:'订阅用量',notices:'通知',
+  human:'人类',edge:'群间消息',log:'变更与监控标注',output:'成果与证据链',versions:'版本记录与成果',abilities:'能力',weekly:'订阅用量',work_week:'工作周报',notices:'通知',
 }
 function nameOf(n:Network,l?:Location){
   if(!l)return undefined
@@ -113,6 +113,7 @@ function Contents(){
     {l.page==='abilities'&&<Abilities/>}
     {l.page==='versions'&&<Versions/>}
     {l.page==='weekly'&&<Weekly now={Date.now()}/>}
+    {l.page==='work_week'&&<WorkWeek/>}
     {l.page==='notices'&&<Notices/>}
   </Card>
 }

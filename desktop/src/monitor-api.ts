@@ -392,6 +392,18 @@ export interface WeekAccount {
   minutes: (number | null)[]
   last_at: number | null
 }
+export interface WorkLedger {
+  first_reply_ms: number | null
+  completed_ms: number | null
+  member_ms: number
+  queue_ms: number
+  checks_run: number
+  checks_reused: number
+  packages: number
+  unknown: number
+  review_rounds: number
+}
+
 export interface MonitorViews {
   outputs:{artifacts:import('./api').Artifact[];uses?:{id:string;kind:string;at:number;task_id:string;member_id:string}[]}
   mission:{released?:{id:string;released_at?:number;bytes?:number}[];current:{goal:string;goal_rev:number;coordinator:string;progress:string;created_at:number};revisions:{
@@ -404,6 +416,14 @@ export interface MonitorViews {
     total:number;overlap:number;has_more:boolean}
   meter: import('./api').Meter
   weekly: { as_of: number; accounts: WeekAccount[] }
+  work_week: {
+    from: number
+    to: number
+    as_of: number
+    totals: WorkLedger & { answered: number; completed: number }
+    items: (WorkLedger & { task_id: string; goal_id: string; title: string; mode: string; started_at: number
+      state: string; peer_ms: number | null; over_twice: boolean })[]
+  }
   network: Network
   group: GroupDetail
   edge: EdgeDetail

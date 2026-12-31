@@ -204,7 +204,8 @@ fn build(store: &Store, row: &Value, stop: &AtomicBool) -> Result<()> {
         db.execute("UPDATE work_releases SET stage=?,manifest=?,proposal=?,updated_at=? WHERE commit_id=?",params![stage,manifest.to_string(),proposal,now(),commit])?;
         db.execute("UPDATE tasks SET progress=?,updated_at=? WHERE id IN (SELECT list_id FROM work_merges WHERE merged=?) AND state='waiting'",
             params![if protected{"等待本人核对内核差异并用 Touch ID 确认"}else{"等待换版"},now(),commit])?;
-        event(db,"merge.packaged","","host",json!({"commit":commit,"tree":tree,"build":manifest["build"],"stage":stage,"proposal":proposal}))?;
+        let lists=query(db,"SELECT list_id FROM work_merges WHERE merged=? AND stage='merged'",[commit])?;
+        event(db,"merge.packaged","","host",json!({"lists":lists.iter().map(|r|&r["list_id"]).collect::<Vec<_>>(),"commit":commit,"tree":tree,"build":manifest["build"],"stage":stage,"proposal":proposal}))?;
         Ok(())
     })
 }

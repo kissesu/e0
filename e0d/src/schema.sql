@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS attempts(
  usage TEXT NOT NULL DEFAULT '{}',ended_at INTEGER,build TEXT NOT NULL,identity TEXT NOT NULL DEFAULT '',
  session_goal TEXT NOT NULL DEFAULT '', prior TEXT NOT NULL DEFAULT '',ephemeral INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS attempt_job ON attempts(job_id);
+CREATE INDEX IF NOT EXISTS work_batch ON events(at) WHERE kind IN ('merge.suite','merge.suite_reused','merge.packaged');
 CREATE TABLE IF NOT EXISTS sessions(
  member_id TEXT NOT NULL,provider TEXT NOT NULL,session_id TEXT NOT NULL,identity TEXT NOT NULL,
  goal_id TEXT NOT NULL DEFAULT '',compact INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL,PRIMARY KEY(member_id,provider,goal_id)
@@ -175,6 +177,26 @@ CREATE TABLE IF NOT EXISTS work_checks(
  receipt TEXT PRIMARY KEY,job_id TEXT NOT NULL,call_id TEXT NOT NULL,result TEXT NOT NULL,
  UNIQUE(scope,tree_hash,spec)
 );
+
+-- 用户还在等第一次正式回复时，后台修复和独立复跑先让出名额。
+CREATE VIEW IF NOT EXISTS foreground_waiting AS
+ SELECT l.task_id FROM work_lists l JOIN tasks t ON t.id=l.task_id
+ JOIN work_items i ON i.list_id=l.task_id AND i.kind='reply' AND i.completed_at IS NULL
+ LEFT JOIN goals g ON g.id=t.goal_id
+ WHERE t.origin='human' AND t.state IN ('queued','running','waiting') AND coalesce(g.state,'active')='active';
+
+-- 只在最后一项产出交回后执行规则。失败也有凭证，交给协调者处理，不循环重跑。
+CREATE VIEW IF NOT EXISTS work_due AS
+ SELECT i.id,i.list_id,l.flow_id,l.space,l.candidate,i.resource,i.created_at,
+   (SELECT json_extract(e.data,'$.tree_hash') FROM events e WHERE e.kind='work.candidate'
+      AND e.task_id=l.task_id AND json_extract(e.data,'$.space')=l.space AND json_extract(e.data,'$.commit')=l.candidate
+      AND json_extract(e.data,'$.rev')=t.rev ORDER BY e.seq DESC LIMIT 1) tree_hash
+ FROM work_items i JOIN work_lists l ON l.task_id=i.list_id JOIN tasks t ON t.id=i.list_id
+ LEFT JOIN goals g ON g.id=t.goal_id
+ WHERE i.kind='host' AND i.owner='host' AND i.proof='' AND l.candidate<>'' AND l.candidate<>l.base
+   AND t.state IN ('running','queued','waiting') AND coalesce(g.state,'active')='active'
+   AND NOT EXISTS(SELECT 1 FROM work_items d WHERE d.list_id=i.list_id AND d.section='do' AND d.completed_at IS NULL)
+   AND NOT EXISTS(SELECT 1 FROM work_blocks b WHERE b.list_id=i.list_id);
 
 CREATE TABLE IF NOT EXISTS work_merges(
  list_id TEXT PRIMARY KEY REFERENCES work_lists(task_id),rev INTEGER NOT NULL,space TEXT NOT NULL,

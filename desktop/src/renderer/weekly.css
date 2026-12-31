@@ -94,3 +94,18 @@
 .week-list :is(dl,dd){margin-inline:0}
 .week-list dl.usage-summary{margin-top:0}
 .week-list .quota-heading span{font-weight:400;font-size:12px;color:var(--mute)}
+
+#work-week{container-type:inline-size;font-variant-numeric:tabular-nums}
+#work-week :is(.ch,.sec h3){flex-wrap:wrap}
+#work-week .seg{margin-left:auto;flex:none}
+#work-week .work-counts{display:flex;gap:2px 13px;flex-wrap:wrap}
+#work-week .work-counts>span{white-space:nowrap}
+#work-week .work-summary{font-weight:550;margin:14px 0 10px}
+#work-week .kpi b{font-size:clamp(15px,2.4cqw,20px)}
+#work-week :is(p,small){font-size:12px;color:var(--mute);font-weight:400}
+#work-week .work-entry{display:grid;gap:5px;text-align:left;background:transparent;width:100%;padding:14px 8px;border-top:1px solid var(--line);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+#work-week .work-entry b{font-size:14px;margin-right:8px}
+#work-week .work-entry:hover{background:var(--plane)}
+#work-week .over-twice{font-size:12px;font-weight:600;color:var(--ask)}
+#work-week h3 .over-twice{margin-left:10px}
+@container (max-width:640px){#work-week .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}

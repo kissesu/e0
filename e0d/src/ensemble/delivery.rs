@@ -432,6 +432,16 @@ fn publish(db: &Connection, a: &Actor, text: &str) -> Result<bool> {
         }
         .send(db, a)?;
     }
+    // 代码交回不等于正式交付。统筹漏发独立验证请求时，交回回合只补提醒一次。
+    if a.group==CORE && a.role=="co" && matches!(a.kind.as_str(),"work_result"|"group_result")
+        && db.query_row("SELECT EXISTS(SELECT 1 FROM work_lists l WHERE l.task_id=?1 AND l.mode IN ('code','fix')
+            AND NOT EXISTS(SELECT 1 FROM work_items i WHERE i.list_id=l.task_id AND i.section='do' AND i.completed_at IS NULL)
+            AND NOT EXISTS(SELECT 1 FROM events e WHERE e.task_id=l.task_id AND e.kind='human.requested' AND json_extract(e.data,'$.job_id')=?2)
+            AND NOT EXISTS(SELECT 1 FROM jobs j JOIN tasks t ON j.task_id=t.id WHERE t.flow_id=l.flow_id AND j.rev=t.rev
+                AND j.id<>?2 AND j.state IN ('queued','claimed','running','waiting','unknown')))",
+            params![a.task,a.job],|r|r.get::<_,bool>(0))? {
+        enqueue(db,&a.task,&a.member,"feedback","交回的候选尚未独立验证。请核对宿主检查凭证并发起 e0_verify_request，正式回复由宿主在验收后发出。")?;
+    }
     Ok(a.group == CORE && a.role == "co" && can_answer(db, &a.task, &a.job)?)
 }
 
@@ -441,6 +451,7 @@ fn can_answer(db: &Connection, task: &str, job: &str) -> Result<bool> {
             SELECT id,parent_id,origin FROM tasks WHERE id=?1
             UNION SELECT t.id,t.parent_id,t.origin FROM tasks t JOIN ancestors p ON p.parent_id=t.id)
          SELECT EXISTS(SELECT 1 FROM ancestors WHERE origin='group')
+            OR EXISTS(SELECT 1 FROM work_lists l JOIN ancestors a ON l.task_id=a.id WHERE l.mode IN ('code','fix'))
             OR EXISTS(SELECT 1 FROM group_delegations WHERE source_job=?2 AND mode='delegate')",
         params![task,job], |r|r.get::<_,bool>(0))? {
         return Ok(false)

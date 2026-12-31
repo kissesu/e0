@@ -106,8 +106,7 @@ pub(crate) fn settle(db: &Connection, job: &str) -> Result<()> {
     }
     let verify = results.iter().any(|r| r["kind"] == "verify");
     let missing = if verify {
-        query(db,"SELECT title,resource,proof FROM work_items WHERE list_id=? AND completed_at IS NULL
-            AND (section='check' AND kind NOT IN ('review','independent','environment') OR kind='commit') ORDER BY rowid",[list])?
+        check::missing(db, list, field(&row, "tree_hash"))?
     } else {
         vec![]
     };

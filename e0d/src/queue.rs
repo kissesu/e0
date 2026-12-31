@@ -12,6 +12,8 @@ pub(crate) fn runnable(db: &Connection, at: i64) -> Result<Vec<Value>> {
             WHERE j.state='queued' AND t.state IN ('queued','waiting','running') AND j.rev=t.rev AND t.group_id=g.id AND g.status='active' AND g.kind<>'service' AND m.status='active'
             AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))
             AND NOT EXISTS(SELECT 1 FROM work_blocks b JOIN work_lists l ON l.task_id=b.list_id WHERE l.flow_id=t.flow_id)
+            AND NOT EXISTS(SELECT 1 FROM work_due d WHERE d.flow_id=t.flow_id)
+            AND (t.origin<>'improvement' OR NOT EXISTS(SELECT 1 FROM foreground_waiting))
             AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
             AND (j.retry_at IS NULL OR j.retry_at<=?) AND NOT EXISTS(SELECT 1 FROM json_each(t.dependencies) d JOIN tasks dep ON dep.id=d.value WHERE dep.state<>'done')
             ORDER BY (t.group_id='core' AND j.kind IN ('human','reconsider','delegate')) DESC,j.rowid",[at])
@@ -33,6 +35,8 @@ pub fn claim(db: &Connection, job: &str, ephemeral: bool) -> Result<Value> {
         FROM jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN goals p ON p.id=t.goal_id
         WHERE j.id=? AND j.state='queued' AND t.rev=j.rev AND t.state IN('queued','running','waiting')
         AND NOT EXISTS(SELECT 1 FROM work_blocks b JOIN work_lists l ON l.task_id=b.list_id WHERE l.flow_id=t.flow_id)
+        AND NOT EXISTS(SELECT 1 FROM work_due d WHERE d.flow_id=t.flow_id)
+        AND (t.origin<>'improvement' OR NOT EXISTS(SELECT 1 FROM foreground_waiting))
         AND NOT EXISTS(SELECT 1 FROM jobs u WHERE u.task_id=t.id AND u.rev=t.rev AND u.state='unknown')
         AND (coalesce(p.state,'active')='active' OR (p.state='paused' AND j.kind='human'))",[job])?;
     let task = field(&row, "task_id");

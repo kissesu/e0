@@ -39,6 +39,16 @@ pub(crate) fn revoke(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn answer(db: &Connection, list: &str, goal: &str, text: &str) -> Result<String> {
+    let co = crate::goals::coordinator(db, goal)?;
+    let reply = message(db, list, &co, "answer", text, json!({}))?;
+    db.execute(
+        "UPDATE artifacts SET message_id=? WHERE task_id=? AND message_id=''",
+        params![reply, list],
+    )?;
+    Ok(reply)
+}
+
 pub(crate) fn admit(db: &Connection, task: &str) -> Result<()> {
     let Some(row)=query(db,"SELECT l.task_id,l.project,l.space,l.candidate,t.rev,t.goal_id,
         json_extract(e.data,'$.tree_hash') tree_hash FROM work_lists l JOIN tasks t ON t.id=l.task_id
@@ -49,11 +59,14 @@ pub(crate) fn admit(db: &Connection, task: &str) -> Result<()> {
         AND json_extract(e.data,'$.commit')=l.candidate AND json_extract(e.data,'$.passed')=1 AND json_extract(e.data,'$.rev')=t.rev
         AND NOT EXISTS(SELECT 1 FROM work_merges q WHERE q.list_id=l.task_id)
         AND NOT EXISTS(SELECT 1 FROM work_items i WHERE i.list_id=l.task_id AND i.completed_at IS NULL
-            AND (i.section IN ('do','check') OR i.kind IN ('checks','commit')))
+            AND (i.section='do' OR i.kind='review'))
         AND NOT EXISTS(SELECT 1 FROM tasks a JOIN jobs j ON j.task_id=a.id AND j.rev=a.rev
             WHERE a.flow_id=l.flow_id AND j.state IN ('claimed','running','queued','waiting','unknown'))",[task])?.pop()
         else{return Ok(())};
     let list = field(&row, "task_id");
+    if !checklist::check::missing(db, list, field(&row, "tree_hash"))?.is_empty() {
+        return Ok(());
+    }
     db.execute("INSERT INTO work_merges(list_id,rev,space,project,candidate,tree_hash,queued_at) VALUES(?,?,?,?,?,?,?)",
         params![list,row["rev"].as_i64(),field(&row,"space"),field(&row,"project"),field(&row,"candidate"),field(&row,"tree_hash"),now()])?;
     checklist::add(
@@ -64,12 +77,20 @@ pub(crate) fn admit(db: &Connection, task: &str) -> Result<()> {
         "合并并推送",
         "最新主线的整批检查通过后合入",
     )?;
-    let co = crate::goals::coordinator(db, field(&row, "goal_id"))?;
-    let reply = message(db, list, &co, "answer", "已修好，排队合并", json!({}))?;
-    db.execute(
-        "UPDATE artifacts SET message_id=? WHERE task_id=? AND message_id=''",
-        params![reply, list],
-    )?;
+    let reply = if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_items WHERE list_id=? AND kind='full')",
+        [list],
+        |r| r.get::<_, bool>(0),
+    )? {
+        None
+    } else {
+        Some(answer(
+            db,
+            list,
+            field(&row, "goal_id"),
+            "已修好，排队合并",
+        )?)
+    };
     event(
         db,
         "merge.queued",
@@ -96,7 +117,7 @@ const PENDING:&str="SELECT q.*,t.goal_id FROM work_merges q JOIN work_lists l ON
     WHERE q.stage IN ('queued','sending') AND t.state='waiting' AND coalesce(g.state,'active')='active'
     AND (q.project<>'e0-self' OR NOT EXISTS(SELECT 1 FROM work_releases WHERE stage IN ('building','awaiting','ready','installing')))
     AND NOT EXISTS(SELECT 1 FROM work_blocks WHERE list_id=q.list_id)
-    AND NOT EXISTS(SELECT 1 FROM work_items i WHERE i.list_id=q.list_id AND i.completed_at IS NULL AND i.section IN ('do','check'))
+    AND NOT EXISTS(SELECT 1 FROM work_items i WHERE i.list_id=q.list_id AND i.completed_at IS NULL AND i.section IN ('do','check') AND i.kind<>'full')
     AND NOT EXISTS(SELECT 1 FROM tasks a JOIN jobs j ON j.task_id=a.id AND j.rev=a.rev
         WHERE a.flow_id=l.flow_id AND j.state IN ('claimed','running','queued','waiting','unknown'))";
 
@@ -530,7 +551,19 @@ impl Batch<'_> {
         } else {
             self.store.read(|db|Ok(query(db,"SELECT passed,receipt,summary FROM work_suites WHERE project=? AND base=? AND tree=?",params![self.project,self.base,tree])?.pop()))
         }?;
+        let lists = items.iter().map(|r| &r["list_id"]).collect::<Vec<_>>();
         let (passed, receipt, summary) = if let Some(row) = cached {
+            self.store.receipt(|db| {
+                current_items(db, &items)?;
+                event(
+                    db,
+                    "merge.suite_reused",
+                    field(&group[0], "list_id"),
+                    "host",
+                    json!({"lists":lists,"tree":tree,"receipt":row["receipt"]}),
+                )?;
+                Ok(())
+            })?;
             (
                 row["passed"] == 1,
                 field(&row, "receipt").to_owned(),
@@ -547,7 +580,7 @@ impl Batch<'_> {
                 current_items(db,&items)?;
                 let receipt=event(db,if conflict{"merge.conflict"}else{"merge.suite"},field(&group[0],"list_id"),"host",
                     json!({"base":self.base,"tree":tree,"commit":commit,"passed":ok,"summary":reason,
-                        "candidates":items.iter().map(|r|&r["candidate"]).collect::<Vec<_>>() }))?;
+                        "lists":lists,"candidates":items.iter().map(|r|&r["candidate"]).collect::<Vec<_>>() }))?;
                 if !conflict{
                     db.execute("INSERT INTO work_suites VALUES(?,?,?,?,?,?)",params![self.project,self.base,tree,receipt,ok,reason])?;
                 }
@@ -598,6 +631,10 @@ fn acknowledge(
                 params![commit, proof, base, list],
             )?;
             checklist::complete(db, list, "merge", &receipt)?;
+            if db.execute("UPDATE work_items SET proof=?,completed_at=? WHERE list_id=? AND kind='full' AND completed_at IS NULL",params![proof,now(),list])?==1{
+                checklist::checks(db,list)?;
+                answer(db,list,field(item,"goal_id"),"全量测试通过，已合并")?;
+            }
             db.execute(
                 "UPDATE tasks SET progress=?,updated_at=? WHERE id=?",
                 params![
@@ -709,7 +746,7 @@ pub(crate) fn process(
 }
 
 pub(crate) fn locked(store: &Store) -> Result<Option<fs::File>> {
-    let dir = store.root.join("checks/merge");
+    let dir = store.root.join("checks");
     environment::managed(&store.root, &dir)?;
     fs::create_dir_all(&dir)?;
     let lock = fs::File::open(&dir)?;

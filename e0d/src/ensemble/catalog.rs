@@ -122,7 +122,7 @@ pub(super) fn catalog() -> &'static [Operation] {
         let strings = json!({"type":"array","items":text});
         let integer = json!({"type":"integer","minimum":1});
         let boolean = json!({"type":"boolean"});
-        op(Everyone,false,"e0_problem_report","上报问题。仅用本人本任务回执号、预设错误码、数值指标及复现类型。",&["code","receipt","metric","reproduce"],crate::problems::schema());
+        op(Everyone,false,"e0_problem_report","上报问题。仅用本人本任务回执号、预设错误码、数值指标及复现类型。具名测试失败可用 e0_check 返回的 receipt，填 receipt_failed 和 command，宿主按原检查复现。",&["code","receipt","metric","reproduce"],crate::problems::schema());
         op(Everyone,false,"e0_check","申请宿主检查，同一树可复用。diff 核对差异，types 检查桌面类型，rust 传目标名或 lib 和完整用例名，desktop 传 xxx.test.ts 与完整用例名，reproduce 在基线复现并在候选复测，screenshot 传 xxx-screen.ts，验证者直接调用可看首图，传 image 填返回清单里的图片名可看其余截图。",&["kind"],
             json!({"kind":{"type":"string","enum":["diff","types","rust","desktop","reproduce","screenshot"]},"target":text,"case":text,"image":text}));
         op(Everyone,true,"e0_media_analysis","确实分析了本回合收到的原图后，逐件登记图片编号和分析结果。只有元数据时不得登记。",&["media_id","result"],json!({"media_id":text,"result":text}));

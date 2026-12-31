@@ -59,6 +59,7 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
   const notes: Note[] = []
   const hours:import('../src/api').Meter['hours']=[]
   const accounts: import('../src/monitor-api').WeekAccount[] = []
+  const workWeek:Partial<import('../src/monitor-api').MonitorViews['work_week']>={}
   const resources:import('../src/monitor-api').MonitorViews['resources']['resources']=[]
   const abilities: Ability[] = []
   const artifacts:import('../src/api').Artifact[]=[]
@@ -140,6 +141,11 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
           goal_id:goal,at,group_id:'core',text:'旧帖第 '+(n-1-i)+' 项'})),has_more:n-length>1}
       }
       case 'resources':return {...head,resources}
+      case 'work_week': {
+        const to=q.to??head.synced_at
+        return {...head,from:to-7*86400000,to,as_of:head.synced_at,...workWeek,
+          items:q.to?[]:workWeek.items}
+      }
       case 'abilities': return { ...head, abilities }
       case 'versions': return { ...head, ...versions }
       case 'group': return { ...head, group:network.groups.find(g => g.id === q.group_id),
@@ -207,7 +213,7 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
     await canvas.waitFor()
     await page.locator('.nd.core').waitFor()
   }
-  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, artifacts, versions, accounts, business, hours, resources, events, currentTask }
+  return { page, core, notes, calls, update, head, network, canvas, edgeRows, abilities, artifacts, versions, accounts, business, hours, resources, workWeek, events, currentTask }
 }
 
 async function jump(page:Page,name:string){
@@ -1280,4 +1286,37 @@ test('仅有混合任务时仍显示已知的订阅金额和缺失的额外付�
   await cost.waitFor()
   assert.match(await cost.innerText(),/花费 ≥\$65\.84[\s\S]*订阅额度内 \$65\.84/)
   assert.match(await page.locator('#usage .rr.f').innerText(),/≥\$65\.84/)
+})
+
+test('工作周报汇总原始委托，标出超过同类两倍的用时并能回查任务',async t=>{
+  const {page,head,workWeek,calls,currentTask}=await start(t)
+  const counts={member_ms:240000,queue_ms:7000,checks_run:3,checks_reused:2,packages:1,unknown:1,review_rounds:2}
+  const item={...counts,task_id:'T-week',goal_id:'',title:'核对两轮回执',mode:'fix',started_at:head.synced_at-300000,
+    state:'done',first_reply_ms:10000,completed_ms:268000,peer_ms:80000,over_twice:true}
+  Object.assign(workWeek,{totals:{...counts,member_ms:320000,first_reply_ms:10000,completed_ms:268000,completed:1,answered:1},
+    items:[item,{...item,task_id:'T-open',title:'还没收到答复',state:'waiting',over_twice:false,member_ms:80000,first_reply_ms:null,completed_ms:null}]})
+  Object.assign(currentTask,{id:item.task_id,title:item.title,goal_id:item.goal_id})
+  await jump(page,'工作周报')
+  const report=page.locator('#work-week')
+  await report.getByText('核对两轮回执').waitFor()
+  assert.match(await report.innerText(),/2 件事[\s\S]*回复 1 件[\s\S]*清单完成 1 件/)
+  assert.match(await report.innerText(),/成员累计[\s\S]*5 分 20 秒/)
+  const long=report.locator('.work-entry').filter({hasText:'核对两轮回执'})
+  assert.equal(await report.locator('.work-entry .over-twice').count(),1)
+  assert.match(await long.innerText(),/超过同类两倍[\s\S]*1 分 20 秒/)
+  assert.match(await long.innerText(),/首次回复 10 秒[\s\S]*清单完成 4 分 28 秒/)
+  assert.match(await long.innerText(),/检查 3 次[\s\S]*复用 2 次[\s\S]*打包 1 次[\s\S]*结果未知 1 次[\s\S]*复核 2 轮/)
+  assert.match(await report.locator('.work-entry').filter({hasText:'还没收到答复'}).innerText(),/尚未回复[\s\S]*清单未完成/)
+  await page.setViewportSize({width:870,height:740})
+  assert.ok(await report.evaluate(e=>e.scrollWidth<=e.clientWidth))
+  await report.getByRole('button',{name:'前一周'}).click()
+  await report.getByText('这周还没有新委托').waitFor()
+  assert.ok(calls.some(q=>q.kind==='work_week'&&q.to===head.synced_at-7*86400000))
+  await report.getByRole('button',{name:'后一周'}).click()
+  await long.click()
+  await page.locator('#card h2').filter({hasText:item.title}).waitFor()
+  assert.ok(calls.some(q=>q.kind==='tasks'&&q.task_id==='T-week'))
+  await jump(page,'资源')
+  await page.locator('#usage').getByRole('button',{name:'工作周报'}).click()
+  await long.waitFor()
 })

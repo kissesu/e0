@@ -33,19 +33,19 @@ pub(crate) fn source(db: &Connection, list: &str) -> Result<Value> {
     Ok(row)
 }
 
-pub(super) fn needs_desktop(args: &Value) -> bool {
+pub(crate) fn needs_desktop(args: &Value) -> bool {
     matches!(field(args, "kind"), "desktop" | "types" | "screenshot")
         || field(args, "target").ends_with(".test.ts")
 }
 
-fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
 }
 
-fn validate(row: &Value, args: &Value) -> Result<()> {
+pub(crate) fn validate(row: &Value, args: &Value) -> Result<()> {
     let kind = required(args, "kind")?;
     let target = field(args, "target");
     let case = field(args, "case");
@@ -341,7 +341,11 @@ fn result(out: &Output, ok: bool) -> Value {
     json!({"passed":out.success()&&ok,"exit_code":out.code,"digest":out.digest(),"stdout":text(&out.out),"stderr":text(&out.err)})
 }
 
-fn targeted(run: &Replay<'_>, args: &Value, current: &impl Fn() -> Result<()>) -> Result<Value> {
+pub(crate) fn targeted(
+    run: &Replay<'_>,
+    args: &Value,
+    current: &impl Fn() -> Result<()>,
+) -> Result<Value> {
     let kind = field(args, "kind");
     if kind == "types" {
         let out = run.perform(
@@ -441,6 +445,7 @@ fn perform(
     } else {
         None
     };
+    let mut failure = None;
     if kind == "reproduce" {
         let old = preflight::workspace()?;
         let path = repo.to_str().context("仓库路径无效")?;
@@ -486,6 +491,9 @@ fn perform(
                 json!({"passed":false,"reason":"原版未能复现指定用例的失败","baseline":baseline}),
             );
         }
+        failure = Some(
+            json!({"base":base,"matched":true,"exit_code":baseline["exit_code"],"digest":baseline["digest"]}),
+        );
     }
     mount(&copy, cache, deps.as_deref())?;
     let run = Replay {
@@ -498,7 +506,8 @@ fn perform(
         revision: "",
     };
     let mut response = targeted(&run, args, current)?;
-    if kind == "reproduce" {
+    if let Some(baseline) = failure {
+        response["baseline"] = baseline;
         response["reproduced"] = true.into();
     }
     Ok(response)
@@ -514,21 +523,17 @@ fn spec(args: &Value) -> Value {
 }
 
 // 等待锁时也响应停止和撤权，等待和执行均不占数据库写锁。
-fn acquire(cache: &Path, current: &impl Fn() -> Result<()>) -> Result<fs::File> {
-    let lock = fs::File::open(cache)?;
+fn acquire(store: &Store, current: &impl Fn() -> Result<()>) -> Result<fs::File> {
     loop {
         current()?;
-        match lock.try_lock() {
-            Ok(()) => return Ok(lock),
-            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
-            Err(fs::TryLockError::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(200))
-            }
+        if let Some(slot) = crate::kernel::merge::locked(store)? {
+            return Ok(slot);
         }
+        std::thread::sleep(std::time::Duration::from_millis(200))
     }
 }
 
-// 按项目串行占用编译目录，等候者获得锁后重新查结果。
+// 与合并队列、自我改进共用检查名额，等候者获得锁后重新查结果。
 pub(crate) fn run(
     store: &Store,
     task: &str,
@@ -547,23 +552,30 @@ pub(crate) fn run(
     let current = || {
         store.read(|db|{
         before(db)?;
-        ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM jobs j JOIN tasks t ON t.id=j.task_id AND j.rev=t.rev
-            WHERE j.id=? AND j.state='running' AND t.state='running')",[job],|r|r.get::<_,bool>(0))? && source(db,task)?==row,"检查依据已变化");
+        let running = job.is_empty() || db.query_row("SELECT EXISTS(SELECT 1 FROM jobs j JOIN tasks t ON t.id=j.task_id AND j.rev=t.rev
+            WHERE j.id=? AND j.state='running' AND t.state='running')",[job],|r|r.get::<_,bool>(0))?;
+        ensure!(running && source(db,task)?==row,"检查依据已变化");
         Ok(())
     })
     };
-    let cache = build_cache(store, &row, "check")?;
-    let _lock = acquire(&cache, &current)?;
-    if store.read(|db| {
-        Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM work_checks WHERE scope=? AND tree_hash=? AND spec=?)
+    let cached = || {
+        store.read(|db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_checks WHERE scope=? AND tree_hash=? AND spec=?)
         OR EXISTS(SELECT 1 FROM work_blocks WHERE list_id=?)",
-            params![scope, hash, spec, list],
-            |r| r.get::<_, bool>(0),
-        )?)
-    })? {
+                params![scope, hash, spec, list],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
+    };
+    if cached()? {
         return Ok(());
     }
+    let _lock = acquire(store, &current)?;
+    if cached()? {
+        return Ok(());
+    }
+    let cache = build_cache(store, &row, "check")?;
     let work = store
         .root
         .join("trees")
@@ -577,6 +589,10 @@ pub(crate) fn run(
             before(db)?;
             ensure!(source(db, task)? == row, "环境检查依据已变化");
             preflight::block(db, list, code)?;
+            if job.is_empty() {
+                preflight::waiting(db, list)?;
+                return Ok(());
+            }
             let request = json!({"job":job,"call":call,"hash":hash,"args":args});
             db.execute(
                 "UPDATE work_blocks SET pending=? WHERE list_id=?",
@@ -586,6 +602,81 @@ pub(crate) fn run(
         });
     }
     record(store, &row, hash, args, &cache, job, call, &current)
+}
+
+pub(crate) fn due(store: &Store) -> Result<bool> {
+    store.read(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM work_due)", [], |r| r.get(0))?))
+}
+
+// 最后一项交回后，先由宿主跑清单里的具名检查，再让协调者看到结果和发起复核。
+pub(crate) fn advance(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Result<bool> {
+    let Some(rule)=store.read(|db|Ok(query(db,"SELECT * FROM work_due ORDER BY created_at,json_extract(resource,'$.kind')<>'types',id LIMIT 1",[])?.pop()))? else {return Ok(false)};
+    let list = field(&rule, "list_id");
+    let item = field(&rule, "id");
+    let hash = required(&rule, "tree_hash")?;
+    let spec = field(&rule, "resource");
+    let current = |db: &Connection| -> Result<bool> {
+        Ok(!stop.load(std::sync::atomic::Ordering::Acquire)
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_due WHERE id=? AND candidate=? AND tree_hash=?)",
+                params![item, field(&rule, "candidate"), hash],
+                |r| r.get::<_, bool>(0),
+            )?)
+    };
+    let result = run(store, list, "", item, hash, &parsed(spec), &|db| {
+        ensure!(current(db)?, "候选已变化或宿主已停止");
+        Ok(())
+    })
+    .and_then(|()| {
+        let work = store
+            .root
+            .join("trees")
+            .join(field(&rule, "space"))
+            .join("work");
+        ensure!(
+            environment::tree_hash(&work)? == hash,
+            "检查期间工作树发生变化，请重新交回"
+        );
+        Ok(())
+    });
+    store.receipt(|db| {
+        if !current(db)? {
+            return Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_blocks WHERE list_id=?)",
+                [list],
+                |r| r.get(0),
+            )?);
+        }
+        if let Err(e) = &result {
+            let reason = redact(&e.to_string());
+            let proof = event(
+                db,
+                "work.check_failed",
+                list,
+                "host",
+                json!({"item_id":item,"reason":reason,"tree_hash":hash}),
+            )?;
+            db.execute(
+                "UPDATE work_items SET proof=? WHERE id=?",
+                params![proof, item],
+            )?;
+        } else {
+            let row = source(db, list)?;
+            let saved = one(
+                db,
+                "SELECT receipt,result FROM work_checks WHERE scope=? AND tree_hash=? AND spec=?",
+                params![field(&row, "scope"), hash, spec],
+            )?;
+            apply(
+                db,
+                list,
+                field(&saved, "receipt"),
+                spec,
+                &parsed(field(&saved, "result")),
+            )?;
+        }
+        Ok(true)
+    })
 }
 
 fn record(
@@ -611,6 +702,30 @@ fn record(
     })
 }
 
+// 勾选时间只供显示。复核和入队读同一套依据，任一旧回执都不能替新版本过关。
+pub(crate) fn missing(db: &Connection, list: &str, hash: &str) -> Result<Vec<Value>> {
+    let row = source(db, list)?;
+    query(db,"SELECT i.title,i.resource,i.proof FROM work_items i
+        JOIN work_lists l ON i.list_id=l.task_id
+        LEFT JOIN events e ON e.id=i.proof AND e.task_id=l.task_id
+        LEFT JOIN work_checks c ON c.receipt=i.proof AND c.tree_hash=?2 AND c.scope=?3
+        WHERE i.list_id=?1 AND (i.section='check' AND i.kind NOT IN ('review','independent','full') OR i.kind='commit')
+        AND (i.completed_at IS NULL OR NOT coalesce(CASE i.kind
+          WHEN 'commit' THEN i.proof=l.candidate
+          WHEN 'environment' THEN (e.kind='work.ready' OR e.kind='work.candidate' AND json_extract(e.data,'$.environment')=1)
+              AND json_extract(e.data,'$.commit')=l.candidate AND json_extract(e.data,'$.tree_hash')=?2
+              AND json_extract(e.data,'$.rev')=?4 AND NOT EXISTS(SELECT 1 FROM work_blocks WHERE list_id=?1)
+          WHEN 'diff' THEN e.kind='work.candidate' AND json_extract(e.data,'$.diff_check')=1
+              AND json_extract(e.data,'$.commit')=l.candidate AND json_extract(e.data,'$.tree_hash')=?2
+              AND json_extract(e.data,'$.rev')=?4
+          WHEN 'host' THEN c.spec=i.resource AND json_extract(c.result,'$.passed')=1
+          WHEN 'reproduce' THEN json_extract(c.spec,'$.kind')='reproduce' AND json_extract(c.result,'$.passed')=1
+              AND json_extract(c.result,'$.matched')=1 AND json_extract(c.result,'$.reproduced')=1
+              AND json_extract(c.result,'$.baseline.base')=l.base AND json_extract(c.result,'$.baseline.matched')=1
+              AND json_extract(c.result,'$.baseline.exit_code')<>0
+        END,0)) ORDER BY i.rowid",params![list,hash,field(&row,"scope"),row["rev"].as_i64()])
+}
+
 // 成员仍在等待时，由宿主补跑原检查。内容已变则只恢复原回合，不能给新树套用旧凭证。
 pub(super) fn resume(
     store: &Store,
@@ -633,7 +748,7 @@ pub(super) fn resume(
         Ok(())
     })
     };
-    let _lock = acquire(&cache, &current)?;
+    let _lock = acquire(store, &current)?;
     let work = store
         .root
         .join("trees")
@@ -682,17 +797,21 @@ pub(super) fn resume(
     })
 }
 
+pub(super) fn title(args: &Value) -> String {
+    match field(args, "kind") {
+        "types" => "桌面类型检查".to_owned(),
+        "reproduce" => format!("复现并复测 {}", field(args, "case")),
+        "screenshot" => format!("截图核对 {}", field(args, "target")),
+        _ => format!("{} · {}", field(args, "target"), field(args, "case")),
+    }
+}
+
 fn apply(db: &Connection, list: &str, receipt: &str, spec: &str, result: &Value) -> Result<()> {
     if spec == DIFF {
         return Ok(());
     }
     let args = parsed(spec);
-    let title = match field(&args, "kind") {
-        "types" => "桌面类型检查".to_owned(),
-        "reproduce" => format!("复现并复测 {}", field(&args, "case")),
-        "screenshot" => format!("截图核对 {}", field(&args, "target")),
-        _ => format!("{} · {}", field(&args, "target"), field(&args, "case")),
-    };
+    let title = title(&args);
     let passed = result["passed"] == true;
     db.execute("INSERT INTO work_items(id,list_id,section,kind,title,reason,resource,proof,created_at,completed_at)
         VALUES(?,?,'check','host',?,'成员申请，宿主执行',?,?,?,?)
@@ -763,7 +882,7 @@ pub(crate) fn bind(
 pub(crate) fn restore(db: &Connection, list: &str, hash: &str) -> Result<()> {
     let specs = query(
         db,
-        "SELECT resource FROM work_items WHERE list_id=? AND kind='host'",
+        "SELECT resource,owner FROM work_items WHERE list_id=? AND kind='host'",
         [list],
     )?;
     if specs.is_empty() {
@@ -779,6 +898,15 @@ pub(crate) fn restore(db: &Connection, list: &str, hash: &str) -> Result<()> {
         )?
         .pop()
         {
+            if item["owner"] == "host" {
+                event(
+                    db,
+                    "work.reused",
+                    list,
+                    "host",
+                    json!({"receipt":result["receipt"],"tree_hash":hash}),
+                )?;
+            }
             apply(
                 db,
                 list,

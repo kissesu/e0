@@ -48,8 +48,10 @@ impl Lab {
         store.write(|db| {
             ensemble::init(db, &store.root)?;
             crate::problems::ensure_self_goal(db)?;
-            let t = ingress::new_task(db, "", "human", "", "隔离测试")?;
-            signal(db, &t)?;
+            for title in ["隔离测试一", "隔离测试二"] {
+                let t = ingress::new_task(db, "", "human", "", title)?;
+                signal(db, &t)?;
+            }
             let view = summary(db)?;
             assert_eq!(view["problems"][0]["state"], "open");
             assert_eq!(view["runs"], json!([]));
@@ -284,6 +286,8 @@ fn failed_work_is_reopened_by_new_evidence_and_not_by_itself() -> Result<()> {
         assert!(next(db, &lab.store.root)?.is_none());
         let external = ingress::new_task(db, "", "human", "", "新回执")?;
         signal(db, &external)?;
+        assert!(next(db, &lab.store.root)?.is_none());
+        signal(db, &ingress::new_task(db, "", "human", "", "另一件事")?)?;
         assert!(next(db, &lab.store.root)?.is_some());
         Ok(())
     })?;
@@ -301,7 +305,10 @@ fn kernel_paths_are_protected_and_runtime_paths_are_not() {
         "e0d/src/kernel/merge.rs",
         "e0d/src/kernel/merge/release.rs",
         "e0d/src/native/process/commands.rs",
+        "e0d/src/problems.rs",
         "e0d/src/checklist/check.rs",
+        "e0d/src/checklist/rules.rs",
+        "e0d/src/checklist/review.rs",
         "e0d/src/checklist/preflight.rs",
         "e0d/src/kernel/sandbox/gui.sb",
         "e0d/src/native/transport.rs",
@@ -395,12 +402,16 @@ fn a_fix_without_a_new_failing_case_is_not_accepted() -> Result<()> {
     let failed = finish_repair(&lab.store)?;
     assert_eq!(failed["stage"], "failed");
     assert!(field(&failed, "reason").contains("新增复现用例"));
-    // 同类信号累计到上次立项时的两倍前不重开。
+    // 修复后的新证据也必须来自不同委托。
     lab.store.write(|db| {
-        db.execute("UPDATE improvement_runs SET signal_count=2", [])?;
         let external = ingress::new_task(db, "", "human", "", "新回执")?;
-        for expected in ["unresolved", "unresolved", "open"] {
-            signal(db, &external)?;
+        let other = ingress::new_task(db, "", "human", "", "另一件事")?;
+        for (task, expected) in [
+            (&external, "unresolved"),
+            (&external, "unresolved"),
+            (&other, "open"),
+        ] {
+            signal(db, task)?;
             assert_eq!(
                 one(db, "SELECT state FROM problems", [])?["state"],
                 expected

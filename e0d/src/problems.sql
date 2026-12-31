@@ -10,3 +10,8 @@ CREATE TABLE IF NOT EXISTS problems(
  frequency INTEGER NOT NULL, priority INTEGER NOT NULL, state TEXT NOT NULL, goal_id TEXT NOT NULL DEFAULT '',
  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
+
+-- 单次具名失败等待低优先级复跑。只存信号和授权版号，执行参数来自宿主检查原件。
+CREATE TABLE IF NOT EXISTS problem_replays(
+ signal TEXT PRIMARY KEY REFERENCES problem_signals(id),source_rev INTEGER NOT NULL,spec TEXT NOT NULL,receipt TEXT NOT NULL DEFAULT ''
+);

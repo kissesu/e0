@@ -59,7 +59,7 @@ fn hash_ref(key: &str) -> Result<&str> {
     );
     Ok(key)
 }
-fn archive(repo: &Path, commit: &str, work: &Path) -> Result<()> {
+pub(super) fn archive(repo: &Path, commit: &str, work: &Path) -> Result<()> {
     hash_ref(commit)?;
     let files = git_bytes(
         repo,
@@ -349,7 +349,10 @@ fn inline_tests(text: &str) -> Option<&str> {
 // 宿主内核集中在 e0d/src/kernel。还保护命令与检查的执行入口、桌面主进程、签名助手及核签界面。
 pub(crate) fn sensitive(path: &str) -> bool {
     path.starts_with("e0d/src/kernel/")
+        || path == "e0d/src/problems.rs"
         || path == "e0d/src/checklist/check.rs"
+        || path == "e0d/src/checklist/rules.rs"
+        || path == "e0d/src/checklist/review.rs"
         || path == "e0d/src/checklist/preflight.rs"
         || path == "e0d/src/native/process/commands.rs"
         || path.starts_with("desktop/src/phone/")

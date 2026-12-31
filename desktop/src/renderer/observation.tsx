@@ -27,7 +27,7 @@ export interface Location extends Omit<MonitorNavigate, 'page'> {
   far?:boolean
   diagram?:boolean
   directory?:'history'|'released'|'goal'
-  page: 'human'|'member'|'goal'|'edge'|'output'|'notices'|'network' | 'weekly' | 'groups' | 'board' | 'tasks' | 'task' | 'log' | 'abilities' | 'versions'
+  page: 'human'|'member'|'goal'|'edge'|'output'|'notices'|'network' | 'weekly' | 'work_week' | 'groups' | 'board' | 'tasks' | 'task' | 'log' | 'abilities' | 'versions'
   source?: string
   target?: string
   post_id?: string
@@ -51,6 +51,7 @@ export const teamLinks:[title:string,icon:IconName,target:(n:Network)=>Location|
   ['所有任务','list',()=>({page:'tasks'}),'来龙去脉 全部任务'],
   ['成果与证据链','doc',()=>({page:'output'})],
   ['资源','chart',()=>'resources','按原任务汇总 用量 花费 等待 耗时 未上报'],
+  ['工作周报','clock',()=>({page:'work_week'}),'原始委托 首次回复 清单完成 排队 用时 检查 复核 打包'],
   ['订阅用量','gauge',()=>'weekly','Token 每日 每周 每月 历史 额度 按订阅'],
   ['变更与监控标注','log',()=>({page:'log'}),'日志 原文 纠错 核对 事件'],
   ['时间范围','clock',()=>'range','自定范围'],

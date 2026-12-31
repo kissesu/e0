@@ -243,6 +243,52 @@ impl Replay<'_> {
     }
 }
 
+// 单次失败的复现只读已授权源码的 main。在临时副本跑同一条宿主具名检查，绕开失败结果缓存。
+pub(super) fn replay_issue(
+    store: &Store,
+    row: &Value,
+    current: &impl Fn() -> Result<()>,
+) -> Result<Value> {
+    use crate::checklist::{check, preflight};
+    let spec = parsed(required(row, "spec")?);
+    let source = source::authorized(store, row)?;
+    let commit = environment::git(
+        &source,
+        &["rev-parse", "--verify", "refs/heads/main^{commit}"],
+    )?;
+    let dir = preflight::workspace()?;
+    let work = dir.path().join("code");
+    fs::create_dir(&work)?;
+    source::archive(&source, &commit, &work)?;
+    let desktop = check::needs_desktop(&spec);
+    ensure!(preflight::probe(store, desktop).is_none(), "复现环境未就绪");
+    let project = json!({"source":source});
+    let deps = desktop
+        .then(|| check::dependencies(&project, &work))
+        .transpose()?;
+    let cache = check::build_cache(store, &project, "problem")?;
+    check::mount(&work, &cache, deps.as_deref())?;
+    let run = Replay {
+        store,
+        root: dir.path(),
+        work: &work,
+        cache: Some(&cache),
+        deps: deps.as_deref(),
+        tree: &commit,
+        revision: &commit,
+    };
+    let mut result = check::targeted(&run, &spec, current)?;
+    ensure!(
+        environment::git(
+            &source,
+            &["rev-parse", "--verify", "refs/heads/main^{commit}"]
+        )? == commit,
+        "主线已改变"
+    );
+    result["commit"] = commit.into();
+    Ok(result)
+}
+
 impl<'a> Run<'a> {
     fn new(store: &'a Store, row: &'a Value, stop: &'a AtomicBool, revision: &str) -> Result<Self> {
         let source = source::authorized(store, row)?;
@@ -283,6 +329,16 @@ impl<'a> Run<'a> {
     }
 
     fn perform(&self, dir: &str, bin: &str, args: &[&str]) -> Result<Output> {
+        let _slot = loop {
+            ensure!(!self.stop.load(Ordering::Acquire), "宿主已停止或开始移交");
+            if let Some(slot) = crate::kernel::merge::locked(self.store)?
+                && !self.store.read(foreground)?
+            {
+                break slot;
+            }
+            current_read(self.store, self.row)?;
+            thread::sleep(Duration::from_millis(200));
+        };
         Replay {
             store: self.store,
             root: self.workspace.path(),

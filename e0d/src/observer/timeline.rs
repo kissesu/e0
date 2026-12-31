@@ -202,6 +202,7 @@ fn description(kind: &str, data: &Value) -> (&'static str, &'static str, &'stati
         "group.releasing" | "group.cleanup_started" => ("回收群资源", host, ""),
         "group.released" => ("释放群并核对清理", host, ""),
         "problem.rejected" => ("拒收问题信号", host, ""),
+        "problem.blocked" => ("环境阻塞", host, ""),
         "problem.opened" => ("问题立项", host, ""),
         "problem.report" => ("收到问题信号", host, ""),
         "group.failure" | "group.io_failed" => ("群内工作受阻", host, "确认失败"),

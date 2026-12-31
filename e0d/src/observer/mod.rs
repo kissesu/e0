@@ -93,6 +93,7 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
             "abilities" => abilities::read(db, input)?,
             "versions" => releases::versions(db, input)?,
             "weekly" => weekly::read(db, now())?,
+            "work_week" => crate::checklist::ledger::weekly(db, input)?,
             "meter" => meter(db, true, Some(&store.root))?,
             "resources" => meter::resources(db, input)?,
             "group" => social::group(db, input)?,

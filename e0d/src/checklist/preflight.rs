@@ -139,7 +139,7 @@ pub(crate) fn block(db: &Connection, list: &str, code: &str) -> Result<()> {
             })?;
         event(
             db,
-            "problem.opened",
+            "problem.blocked",
             "",
             "host",
             json!({"goal_id":"e0-self","issue":key,"signal":signal,"action":action(code)}),
@@ -270,7 +270,11 @@ pub(super) fn retry(
                 block(db,list,code)?;
                 return Ok(false)
             }
-            let receipt=event(db,"work.ready",list,"host",json!({"issue":row["issue"]}))?;
+            let current=one(db,"SELECT l.candidate,t.rev,(SELECT json_extract(e.data,'$.tree_hash') FROM events e
+                WHERE e.task_id=l.task_id AND e.kind='work.candidate' AND json_extract(e.data,'$.space')=l.space
+                ORDER BY seq DESC LIMIT 1) tree_hash FROM work_lists l JOIN tasks t ON t.id=l.task_id WHERE l.task_id=?",[list])?;
+            let receipt=event(db,"work.ready",list,"host",json!({"issue":row["issue"],"commit":current["candidate"],
+                "rev":current["rev"],"tree_hash":current["tree_hash"]}))?;
             clear(db,list)?;
             db.execute("UPDATE work_items SET reason='每件都查' WHERE list_id=? AND kind='environment'",[list])?;
             complete(db,list,"environment",&receipt)?;

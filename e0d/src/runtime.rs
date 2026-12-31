@@ -22,6 +22,7 @@ pub struct Runtime {
     pub(crate) phone: crate::kernel::phone::Phone,
     study: Option<crate::study::Isolation>,
     group_io: AtomicBool,
+    check_io: AtomicBool,
     improvement_io: AtomicBool,
     draining: AtomicBool,
     pub store: Store,
@@ -142,6 +143,7 @@ impl Runtime {
             plan,
             stopping: Arc::new(AtomicBool::new(false)),
             group_io: AtomicBool::new(false),
+            check_io: AtomicBool::new(false),
             improvement_io: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             active: Mutex::default(),
@@ -170,7 +172,10 @@ impl Runtime {
     pub fn set_draining(&self, draining: bool) {
         {
             let _active = self.active.lock().unwrap();
-            self.draining.store(draining, Ordering::Release);
+            self.draining.store(
+                draining || self.stopping.load(Ordering::Acquire),
+                Ordering::Release,
+            );
         }
         self.notify();
     }
@@ -180,11 +185,13 @@ impl Runtime {
         self.draining.load(Ordering::Acquire)
             && active.is_empty()
             && !self.group_io.load(Ordering::Acquire)
+            && !self.check_io.load(Ordering::Acquire)
             && !self.improvement_io.load(Ordering::Acquire)
     }
 
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::Release);
+        self.draining.store(true, Ordering::Release);
         self.notify();
     }
     // 界面刷新只推进内存偏移，不产生团队事件或要求业务调度重新领任务。
@@ -446,6 +453,7 @@ impl Runtime {
             if self.stopping.load(Ordering::Acquire) {
                 if self.active.lock().unwrap().is_empty()
                     && !self.group_io.load(Ordering::Acquire)
+                    && !self.check_io.load(Ordering::Acquire)
                     && !self.improvement_io.load(Ordering::Acquire)
                 {
                     break;
@@ -522,31 +530,51 @@ impl Runtime {
             crate::health::maintain(&self.store)?;
             if !self.stopping.load(Ordering::Acquire)
                 && !self.draining.load(Ordering::Acquire)
-                && !self.improvement_io.load(Ordering::Acquire)
-                && (crate::checklist::preflight::due(&self.store)?
-                    || crate::kernel::merge::needed(&self.store)?
-                    || crate::improve::needed(&self.store)?)
+                && !self.check_io.load(Ordering::Acquire)
             {
-                self.improvement_io.store(true, Ordering::Release);
-                let host = self.clone();
-                thread::spawn(move || {
-                    let outcome = crate::checklist::preflight::resume(&host.store, &host.stopping)
-                        .and_then(|resumed| {
-                            if resumed
-                                || crate::kernel::merge::advance(&host.store, &host.stopping)?
-                            {
-                                Ok(true)
-                            } else {
-                                crate::improve::advance(&host.store, &host.stopping)
-                            }
-                        });
-                    host.improvement_io.store(false, Ordering::Release);
-                    match outcome {
-                        Ok(true) => host.notify(),
-                        Err(err) => log_error("自我改进未能推进", &err),
-                        _ => {}
-                    }
-                });
+                // 后台独立验证在两条命令之间让出检查名额。前台的环境恢复、自动检查和合并不能排在整轮复跑之后。
+                if crate::checklist::preflight::due(&self.store)?
+                    || crate::checklist::check::due(&self.store)?
+                    || crate::kernel::merge::needed(&self.store)?
+                {
+                    self.check_io.store(true, Ordering::Release);
+                    let host = self.clone();
+                    thread::spawn(move || {
+                        let result =
+                            crate::checklist::preflight::resume(&host.store, &host.stopping)
+                                .and_then(|resumed| {
+                                    Ok(resumed
+                                        || crate::checklist::check::advance(
+                                            &host.store,
+                                            &host.stopping,
+                                        )?
+                                        || crate::kernel::merge::advance(
+                                            &host.store,
+                                            &host.stopping,
+                                        )?)
+                                });
+                        host.check_io.store(false, Ordering::Release);
+                        match result {
+                            Ok(true) => host.notify(),
+                            Err(err) => log_error("清单检查未能推进", &err),
+                            _ => {}
+                        }
+                    });
+                } else if !self.improvement_io.load(Ordering::Acquire)
+                    && crate::improve::needed(&self.store)?
+                {
+                    self.improvement_io.store(true, Ordering::Release);
+                    let host = self.clone();
+                    thread::spawn(move || {
+                        let result = crate::improve::advance(&host.store, &host.draining);
+                        host.improvement_io.store(false, Ordering::Release);
+                        match result {
+                            Ok(true) => host.notify(),
+                            Err(err) => log_error("自我改进未能推进", &err),
+                            _ => {}
+                        }
+                    });
+                }
             }
         }
         let replies=self.store.read(|db|query(db,"SELECT j.id,a.id attempt_id,a.output FROM jobs j

@@ -7,8 +7,10 @@ use std::{fs, path::Path};
 use tempfile::TempDir;
 
 pub(crate) mod check;
+pub(crate) mod ledger;
 pub(crate) mod preflight;
 pub(crate) mod review;
+mod rules;
 
 pub(crate) fn add(
     db: &Connection,
@@ -367,7 +369,14 @@ impl Start {
         }
         add(db, task, "check", "environment", "环境检查", "每件都查")?;
         if mode == "fix" {
-            add(db, task, "check", "reproduce", "复现用例", "修问题要查")?;
+            add(
+                db,
+                task,
+                "check",
+                "reproduce",
+                "复现用例",
+                "改代码都要，修复前失败且修复后通过",
+            )?;
         }
         add(
             db,
@@ -375,7 +384,11 @@ impl Start {
             "check",
             "independent",
             "独立验证",
-            "独立核对交回的成果",
+            if mode == "material" {
+                "独立核对交回的成果"
+            } else {
+                "改代码都要"
+            },
         )?;
         add(db, task, "deliver", "commit", "候选提交", "工作树的提交号")?;
         add(
@@ -538,6 +551,7 @@ pub(crate) fn view(db: &Connection, task: &str) -> Result<Value> {
         list["merge"] = state;
     }
     list["groups"] = json!(groups);
+    list["ledger"] = ledger::entry(db, field(&list, "task_id"))?;
     Ok(list)
 }
 
@@ -694,12 +708,17 @@ pub(crate) fn context(db: &Connection, task: &str, job: &str) -> Result<String> 
     )?;
     let checks = query(
         db,
-        "SELECT title,resource,proof FROM work_items WHERE list_id=? AND section='check'
+        "SELECT title,reason,resource,proof FROM work_items WHERE list_id=? AND section='check'
         AND (kind='host' OR completed_at IS NULL) ORDER BY rowid",
         [field(&row, "task_id")],
     )?;
+    let fix = if row["mode"] == "fix" {
+        "这是修复任务。先写复现用例，再改实现。用 e0_check 的 reproduce 提交目标和完整用例名，由宿主用同一用例核对基线失败、候选通过。"
+    } else {
+        ""
+    };
     Ok(format!(
-        "\n宿主清单，按未分配的 item_id 派活，派出后由宿主在交回时唤醒。只能在分配的工作树动手。\n{row}\n{}\n待验项及宿主检查凭证，可用相同参数调用 e0_check 读取或补验。协调者在最终交回后同轮发起所需的检查和 e0_verify_request，资料任务请留下正式答复。全部通过时宿主直接交付，不再唤醒。\n{}",
+        "\n宿主清单，按未分配的 item_id 派活，派出后由宿主在交回时唤醒。只能在分配的工作树动手。{fix}\n{row}\n{}\n待验项及宿主检查凭证，可用相同参数调用 e0_check 读取或补验。规则指定的检查由宿主执行，全量只在合并队列运行。协调者在最终交回后同轮发起所需的补充检查和 e0_verify_request，资料任务请留下正式答复。全部通过时宿主直接交付，不再唤醒。\n{}",
         json!(items),
         json!(checks)
     ))
@@ -790,11 +809,14 @@ pub(crate) fn complete(db: &Connection, task: &str, kind: &str, proof: &str) -> 
     Ok(())
 }
 
-fn checks(db: &Connection, task: &str) -> Result<()> {
+pub(crate) fn checks(db: &Connection, task: &str) -> Result<()> {
     let proof: Option<String> = db
         .query_row(
-            "SELECT json_group_array(proof) FROM work_items WHERE list_id=?
-        AND section='check' HAVING count(*)>0 AND count(*)=count(completed_at)",
+            "SELECT json_object('commit',l.candidate,'rev',t.rev,'receipts',json_group_array(i.proof),
+              'tree_hash',(SELECT json_extract(e.data,'$.tree_hash') FROM events e WHERE e.kind='work.candidate'
+                 AND e.task_id=l.task_id AND json_extract(e.data,'$.space')=l.space ORDER BY e.seq DESC LIMIT 1))
+             FROM work_items i JOIN work_lists l ON i.list_id=l.task_id JOIN tasks t ON t.id=l.task_id
+             WHERE i.list_id=? AND i.section='check' HAVING count(*)>0 AND count(*)=count(i.completed_at)",
             [task],
             |r| r.get(0),
         )
@@ -877,7 +899,9 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
         .collect();
     let tree = environment::git(&work, &["rev-parse", "HEAD^{tree}"])?;
     let hash = environment::tree_hash(&work)?;
-    let inspection = match store.read(|db| check::diff(db, list, &hash, &tree))? {
+    let blocked = preflight::probe(store, work.join("desktop/package.json").is_file());
+    let cached = store.read(|db| check::diff(db, list, &hash, &tree))?;
+    let inspection = match cached {
         Some(passed) => passed,
         None => environment::diff_check(&work, base, &commit)?,
     };
@@ -888,17 +912,29 @@ pub(crate) fn candidate(store: &Store, claim: &Value) -> Result<()> {
     };
     store.receipt(|db| {
         if !queue::current(db,job,attempt)? {return Ok(())}
-        let previous=one(db,"SELECT l.candidate,t.rev FROM work_lists l JOIN tasks t ON t.id=l.task_id
+        let previous=one(db,"SELECT l.candidate,t.rev,(SELECT data FROM events e
+            WHERE e.kind='work.candidate' AND e.task_id=l.task_id AND json_extract(e.data,'$.space')=l.space ORDER BY seq DESC LIMIT 1) proof
+            FROM work_lists l JOIN tasks t ON t.id=l.task_id
             WHERE l.task_id=? AND l.space=?",params![list,space])?;
         let receipt=event(db,"work.candidate",list,"host",json!({"space":space,"item_id":claim["work_item"],"attempt_id":attempt,
+            "environment":blocked.is_none(),"diff_reused":cached.is_some(),
             "rev":previous["rev"],"commit":commit,"base":base,"tree":tree,"tree_hash":hash,"files":changed,"diff_check":inspection,"package":pack}))?;
         db.execute("UPDATE work_lists SET candidate=?,files=? WHERE task_id=?",
             params![commit,json!(changed).to_string(),list])?;
         check::save_diff(db,list,&hash,&tree,&receipt,inspection)?;
         if !pack.is_null(){register_package(db,list,&pack)?;}
-        if previous["candidate"]!=commit {
+        let prior=parsed(field(&previous,"proof"));
+        if previous["candidate"]!=commit || prior["tree_hash"]!=hash || prior["rev"]!=previous["rev"] {
             invalidate_candidate(db,list)?;
+            if row["mode"]!="material" {
+                rules::generate(db,list,&changed)?;
+            }
             check::restore(db,list,&hash)?;
+        }
+        if let Some(code)=blocked {
+            preflight::block(db,list,code)?;
+        }else if !db.query_row("SELECT EXISTS(SELECT 1 FROM work_blocks WHERE list_id=?)",[list],|r|r.get::<_,bool>(0))? {
+            complete(db,list,"environment",&receipt)?;
         }
         if !changed.is_empty() || row["mode"]=="material" {
             complete(db,list,"commit",&commit)?;
@@ -942,7 +978,12 @@ pub(crate) fn opened(
 
 const READY: &str = "SELECT l.*,t.state,t.rev FROM work_lists l JOIN tasks t ON t.id=l.task_id
     WHERE l.space<>'' AND (t.state IN ('stopped','failed') OR
-        t.state='waiting' AND NOT EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section<>'clean' AND completed_at IS NULL))
+        t.state='waiting' AND NOT EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section<>'clean' AND completed_at IS NULL)
+        AND EXISTS(SELECT 1 FROM work_items i JOIN messages m ON m.id=i.proof JOIN outbox o ON o.message_id=m.id
+            WHERE i.list_id=l.task_id AND i.kind='reply' AND m.task_id=l.task_id AND m.reply_to=l.source
+            AND m.kind='answer' AND m.role='core' AND o.kind='answer' AND o.receiver='human')
+        AND (l.mode='material' OR EXISTS(SELECT 1 FROM work_merges q WHERE q.list_id=l.task_id AND q.rev=t.rev
+            AND q.candidate=l.candidate AND q.space=l.space AND q.stage IN ('merged','released'))))
     AND EXISTS(SELECT 1 FROM work_items WHERE list_id=l.task_id AND section='clean' AND completed_at IS NULL)
     AND NOT EXISTS(SELECT 1 FROM tasks x JOIN jobs j ON j.task_id=x.id WHERE x.flow_id=l.flow_id
        AND j.state IN ('queued','running','claimed','waiting'))";
@@ -1057,7 +1098,7 @@ fn preserve(store: &Store, row: &Value, dir: &Path) -> Result<bool> {
         proof["reason"] = json!(if stopped {
             "保留停止前的工作进度"
         } else {
-            "保留未合并的候选提交"
+            "保留本次交付的候选原件"
         });
     }
     store.receipt(|db| {

@@ -280,32 +280,95 @@ fn freeze(store: &Store, row: &Value) -> Result<bool> {
     })
 }
 
+fn foreground(db: &Connection) -> Result<bool> {
+    Ok(
+        db.query_row("SELECT EXISTS(SELECT 1 FROM foreground_waiting)", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 fn next(db: &Connection, root: &Path) -> Result<Option<Value>> {
+    if foreground(db)? {
+        return Ok(None);
+    }
     if let Some(key)=query(db,"SELECT id FROM improvement_runs WHERE stage NOT IN ('failed','cancelled','reverted','observing','superseded') ORDER BY rowid LIMIT 1",[])?.pop(){
         return Ok(Some(load(db,field(&key,"id"))?))
     }
     start(db, root)
 }
 
+fn replay(db: &Connection) -> Result<Option<Value>> {
+    Ok(query(db,"SELECT r.signal,r.source_rev,g.goal_rev,e.task_id,r.spec,s.cluster
+        FROM problem_replays r JOIN problem_signals s ON s.id=r.signal JOIN events e ON e.id=s.receipt
+        JOIN tasks t ON t.id=e.task_id AND t.state<>'stopped'
+        JOIN problems p ON p.cluster=s.cluster
+        JOIN approval_policy a ON a.kind='source' AND a.rev=r.source_rev
+        JOIN goals g ON g.id='e0-self' AND g.state='active'
+        WHERE r.receipt='' AND p.state IN ('collecting','unresolved','reverted','superseded') AND json_extract(a.body,'$.directory')<>''
+        AND s.rowid>coalesce((SELECT max(prev.rowid) FROM improvement_runs i
+            JOIN problem_signals prev ON prev.id=i.first_signal WHERE i.issue=p.id),0)
+        AND NOT EXISTS(SELECT 1 FROM foreground_waiting)
+        ORDER BY r.rowid LIMIT 1",[])?.pop())
+}
+
 pub(crate) fn needed(store: &Store) -> Result<bool> {
     store.read(|db|Ok(db.query_row("SELECT
       EXISTS(SELECT 1 FROM improvement_runs i WHERE i.cleaned=0 AND i.stage IN ('observing','superseded','failed','cancelled','reverted'))
-      OR EXISTS(SELECT 1 FROM improvement_runs i WHERE i.stage NOT IN ('failed','cancelled','reverted','superseded','observing')
-       AND (i.stage<>'fixing' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=i.fix_task AND t.state IN ('done','failed','stopped','unknown'))))
       OR EXISTS(SELECT 1 FROM improvement_runs i WHERE i.stage='observing' AND EXISTS(SELECT 1 FROM events e WHERE e.seq>i.since AND e.kind IN ('local.reminder','problem.report','task.completed','task.failed','version.loaded')))
-      OR EXISTS(SELECT 1 FROM problems p JOIN goals g ON p.goal_id=g.id CROSS JOIN approval_policy a
-       WHERE a.kind='source' AND json_extract(a.body,'$.directory')<>'' AND p.state='open' AND g.state='active' AND g.id='e0-self'
-        AND NOT EXISTS(SELECT 1 FROM improvement_runs WHERE stage='fixing')
-        AND NOT EXISTS (SELECT 1 FROM problem_signals ps JOIN events ev ON ps.receipt=ev.id JOIN tasks src ON src.id=ev.task_id
-          WHERE ps.id=p.last_signal AND src.origin='improvement'))",[],|r|r.get(0))?))
+      OR NOT EXISTS(SELECT 1 FROM foreground_waiting) AND (
+        EXISTS(SELECT 1 FROM improvement_runs i WHERE i.stage NOT IN ('failed','cancelled','reverted','superseded','observing')
+          AND (i.stage<>'fixing' OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=i.fix_task AND t.state IN ('done','failed','stopped','unknown'))))
+        OR EXISTS(SELECT 1 FROM problems p JOIN goals g ON p.goal_id=g.id CROSS JOIN approval_policy a
+          WHERE a.kind='source' AND json_extract(a.body,'$.directory')<>'' AND p.state='open' AND g.state='active' AND g.id='e0-self'
+          AND NOT EXISTS(SELECT 1 FROM improvement_runs WHERE stage='fixing')
+          AND NOT EXISTS (SELECT 1 FROM problem_signals ps JOIN events ev ON ps.receipt=ev.id JOIN tasks src ON src.id=ev.task_id
+            WHERE ps.id=p.last_signal AND src.origin='improvement')))",[],|r|r.get::<_,bool>(0))? || replay(db)?.is_some()))
 }
 
 pub(crate) fn advance(store: &Store, stop: &std::sync::atomic::AtomicBool) -> Result<bool> {
     rollout::clean(store)?;
-    let row = store.write(|db| {
-        rollout::observe(db)?;
-        next(db, &store.root)
-    })?;
+    store.write(rollout::observe)?;
+    let Some(_slot) = crate::kernel::merge::locked(store)? else {
+        return Ok(false);
+    };
+    if let Some(pending) = store.read(replay)? {
+        let current = || {
+            store.read(|db| {
+                ensure!(
+                    !stop.load(std::sync::atomic::Ordering::Acquire)
+                        && replay(db)?.as_ref() == Some(&pending),
+                    "前台有工作或复现依据已变化"
+                );
+                Ok(())
+            })
+        };
+        let result = check::replay_issue(store, &pending, &current);
+        return store.receipt(|db| {
+            if stop.load(std::sync::atomic::Ordering::Acquire)
+                || replay(db)?.as_ref() != Some(&pending)
+            {
+                return Ok(false);
+            }
+            let result = match &result {
+                Ok(out) => out,
+                Err(err) => {
+                    event(
+                        db,
+                        "problem.replay_failed",
+                        "",
+                        "host",
+                        json!({"signal":pending["signal"],"reason_hash":sha(err.to_string())}),
+                    )?;
+                    &Value::Null
+                }
+            };
+            crate::problems::replayed(db, &pending, result)?;
+            Ok(true)
+        });
+    }
+    drop(_slot);
+    let row = store.write(|db| next(db, &store.root))?;
     let Some(row) = row else { return Ok(false) };
     let step = || -> Result<bool> {
         if row["goal_state"] == "paused" {

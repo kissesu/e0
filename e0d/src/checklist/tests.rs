@@ -261,11 +261,12 @@ fn handback_is_not_a_reply_and_stop_cleans_the_whole_list() -> Result<()> {
     );
     let resume = lab.claim(task, "work_result")?;
     assert!(field(&resume, "prompt").contains(item.as_str().unwrap()));
-    let reply = lab.finish(&resume, "已交候选，正在独立验证")?.unwrap();
+    assert!(lab.finish(&resume, "已交候选，正在独立验证")?.is_none());
     let list = lab.list(&co)?;
-    assert_eq!(list["groups"][2]["items"][0]["proof"], reply);
-    assert_eq!(list["groups"][2]["done"], 2);
-    assert_eq!(list["state"], "waiting");
+    assert_eq!(list["groups"][2]["items"][0]["proof"], "");
+    assert_eq!(list["groups"][2]["done"], 1);
+    assert!(list["ledger"]["first_reply_ms"].is_null());
+    assert_eq!(lab.count("SELECT count(*) FROM jobs WHERE kind='feedback' AND state='queued' AND prompt LIKE '%独立验证%'")?,1);
     assert!(!cleanup(&lab.store, &[])?);
     lab.store.write(|db| control::stop(db, task, "手动停止"))?;
     assert!(cleanup(&lab.store, &[])?);
@@ -338,11 +339,25 @@ fn self_project_is_main_and_a_group_wakes_the_coordinator_once() -> Result<()> {
     let resumed = lab.claim(task, "group_result")?;
     assert!(field(&resumed, "prompt").contains(item.as_str().unwrap()));
     assert_eq!(lab.list(&co)?["groups"][0]["done"], 1);
-    lab.finish(&resumed, "正在跟进")?;
+    assert!(lab.finish(&resumed, "正在跟进")?.is_none());
     assert_eq!(
-        lab.count("SELECT count(*) FROM messages WHERE kind='answer' AND goal_id=''")?,
+        lab.count("SELECT count(*) FROM messages WHERE kind='answer'")?,
+        0
+    );
+    let next = lab.claim(task, "feedback")?;
+    lab.call(&next, "e0_verify_request", json!({"text":"核对修复"}))?;
+    lab.finish(&next, "已交验证")?;
+    lab.submit_verification(task)?;
+    // 该夹具没有复现用例。独立验证赞成也不能产生正式回复。
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages WHERE kind='answer'")?,
+        0
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM jobs WHERE kind='group_result'")?,
         1
     );
+    assert_eq!(lab.count("SELECT count(*) FROM jobs WHERE kind='feedback' AND state='queued' AND prompt LIKE '%复现用例%'")?,1);
     Ok(())
 }
 
@@ -432,6 +447,11 @@ fn archive_survives_cleanup_and_all_four_sections_settle_once() -> Result<()> {
     let reply = lab.deliver(task)?;
     assert_eq!(lab.list(&co)?["state"], "waiting");
     assert!(!cleanup(&lab.store, &[task.to_owned()])?);
+    lab.store
+        .write(|db| complete(db, task, "reply", "不存在的消息编号"))?;
+    assert!(!cleanup(&lab.store, &[])?);
+    assert!(file.is_file());
+    lab.store.write(|db| complete(db, task, "reply", &reply))?;
     let dir = file.parent().unwrap().parent().unwrap();
     let bundle = dir.join(format!("{}.bundle", commits[1]));
     let bytes = fs::read(&bundle)?;
@@ -586,8 +606,18 @@ fn changed_request_revokes_the_old_attempt_and_old_proofs() -> Result<()> {
         1
     );
     let result = lab.claim(task, "work_result")?;
-    lab.finish(&result, "第三版")?;
-    assert_eq!(lab.list(&co)?["state"], "waiting");
+    lab.verify(&result)?;
+    let final_list = lab.list(&co)?;
+    assert_eq!(final_list["state"], "waiting");
+    assert_eq!(final_list["merge"]["stage"], "queued");
+    let reply = lab.store.read(|db| {
+        one(
+            db,
+            "SELECT reply_to FROM messages WHERE id=?",
+            [field(&final_list["groups"][2]["items"][0], "proof")],
+        )
+    })?;
+    assert_eq!(reply["reply_to"], final_list["source"]);
     assert!(!cleanup(&lab.store, &[])?);
     Ok(())
 }
@@ -1000,8 +1030,12 @@ fn blocked_environment_suspends_work_and_recovers_once() -> Result<()> {
     assert!(!retry(Some("temporary"))?);
     assert_eq!(lab.count("SELECT count(*) FROM problems WHERE state='blocked' AND goal_id='e0-self' AND frequency=1")?,1);
     assert_eq!(
-        lab.count("SELECT count(*) FROM events WHERE kind='problem.opened'")?,
+        lab.count("SELECT count(*) FROM events WHERE kind='problem.blocked'")?,
         1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM events WHERE kind='problem.opened'")?,
+        0
     );
     assert_eq!(
         lab.count("SELECT count(*) FROM jobs WHERE kind IN ('verify','delegate')")?,
@@ -1144,6 +1178,9 @@ fn host_runs_one_named_case_with_a_persistent_build_cache() -> Result<()> {
     let miss = check("absent")?;
     assert_eq!(miss["passed"], false, "{miss}");
     assert_eq!(miss["matched"], false);
+    let ledger = &lab.list(&co)?["ledger"];
+    assert_eq!(ledger["checks_run"], 2);
+    assert_eq!(ledger["checks_reused"], 1);
     assert!(!dir.join("target").exists());
     let row = lab.store.read(|db| check::source(db, field(&co, "id")))?;
     let cache = check::build_cache(&lab.store, &row, "check")?;
@@ -1174,7 +1211,9 @@ impl Lab {
         let waiting = self.list(&co)?;
         assert_eq!(waiting["merge"]["stage"], "queued", "{waiting}");
         assert_eq!(waiting["state"], "waiting");
-        assert_eq!(waiting["groups"][2]["done"], 3);
+        // 这里的样本文件没有对应规则，入队时只有提交号，不能提前确认检查或回复。
+        assert_eq!(waiting["groups"][2]["done"], 1);
+        assert_eq!(waiting["groups"][2]["items"][0]["proof"], "");
         assert!(!cleanup(&self.store, &[])?);
         Ok(co)
     }
@@ -1242,8 +1281,15 @@ impl merge::Backend for Offline {
                     field(row, "candidate"),
                 ],
             )?;
-            assert!(environment::git(repo, &["show", &format!("{rev}:{files}")])?.contains(&files));
-            batch.push(files);
+            for file in files.lines() {
+                let expected = format!("{}:{file}", field(row, "candidate"));
+                assert_eq!(
+                    environment::git(repo, &["rev-parse", &format!("{rev}:{file}")])?,
+                    environment::git(repo, &["rev-parse", &expected])?,
+                    "合并结果没有保留候选文件 {file}"
+                );
+                batch.push(file.to_owned());
+            }
         }
         let ok = !batch.iter().any(|v| v == "坏改动");
         self.suites.push(batch);
@@ -1285,8 +1331,8 @@ fn merge_queue_bisects_one_bad_candidate_and_publishes_the_other_two_once() -> R
     let bad = lab.queue_change("坏改动", "坏改动\n")?;
     let last = lab.queue_change("乙", "乙\n")?;
     assert_eq!(
-        lab.count("SELECT count(*) FROM messages WHERE text='已修好，排队合并'")?,
-        3
+        lab.count("SELECT count(*) FROM messages WHERE kind='answer'")?,
+        0
     );
     let mut remote = Offline::default();
     assert!(lab.merge(&mut remote)?);
@@ -1312,6 +1358,11 @@ fn merge_queue_bisects_one_bad_candidate_and_publishes_the_other_two_once() -> R
         assert_eq!(state["groups"][2]["done"], 4);
     }
     let state = lab.list(&bad)?;
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages WHERE text='全量测试通过，已合并'")?,
+        2
+    );
+    assert_eq!(state["groups"][2]["items"][0]["proof"], "");
     assert_eq!(state["groups"][0]["done"], 0);
     assert!(state["merge"].is_null());
     assert_eq!(
@@ -1343,6 +1394,7 @@ fn merge_queue_reuses_one_unchanged_tree_and_recovers_missing_acknowledgement() 
     };
     assert!(lab.merge(&mut remote).is_err());
     assert_eq!(lab.list(&item)?["merge"]["stage"], "sending");
+    assert_eq!(lab.list(&item)?["ledger"]["checks_run"], 2);
     remote.fail_send = false;
     remote.lost_ack = true;
     assert!(lab.merge(&mut remote).is_err());
@@ -1354,10 +1406,33 @@ fn merge_queue_reuses_one_unchanged_tree_and_recovers_missing_acknowledgement() 
         1
     );
     assert_eq!(
-        lab.count("SELECT count(*) FROM messages WHERE text='已修好，排队合并'")?,
+        lab.count("SELECT count(*) FROM messages WHERE text='全量测试通过，已合并'")?,
         1
     );
+    let ledger = &lab.list(&item)?["ledger"];
+    assert_eq!(ledger["checks_run"], 2);
+    assert_eq!(ledger["checks_reused"], 1);
+    assert_eq!(ledger["packages"], 0);
+    assert_eq!(ledger["review_rounds"], 1);
+    assert!(ledger["first_reply_ms"].is_i64() && ledger["completed_ms"].is_null());
     assert!(cleanup(&lab.store, &[])?);
+    let done = &lab.list(&item)?["ledger"];
+    let times = lab.store.read(|db| {
+        one(
+            db,
+            "SELECT
+        (SELECT min(at) FROM messages WHERE kind='answer')-min(at) reply,
+        (SELECT max(completed_at) FROM work_items)-min(at) completed,
+        (SELECT sum(ended_at-created_at) FROM attempts) members,
+        (SELECT sum(a.created_at-j.created_at) FROM attempts a JOIN jobs j ON j.id=a.job_id) queued
+        FROM messages WHERE role='human'",
+            [],
+        )
+    })?;
+    assert_eq!(done["first_reply_ms"], times["reply"]);
+    assert_eq!(done["completed_ms"], times["completed"]);
+    assert_eq!(done["member_ms"], times["members"]);
+    assert_eq!(done["queue_ms"], times["queued"]);
     Ok(())
 }
 
@@ -1405,6 +1480,9 @@ fn one_release_per_merged_commit_requires_matching_running_manifest() -> Result<
     assert_eq!(remote.suites.len(), 1);
     assert_eq!(remote.published.len(), 1);
     let commit = &remote.published[0];
+    // 总对话发起的两项 e0 工作都要回到总对话，且回的是各自的原话。
+    assert_eq!(lab.count("SELECT count(*) FROM messages m JOIN work_lists l ON l.task_id=m.task_id AND l.source=m.reply_to
+        WHERE m.kind='answer' AND m.goal_id='' AND m.text='全量测试通过，已合并'")?,2);
     assert_eq!(
         lab.count("SELECT count(*) FROM work_releases WHERE stage='building'")?,
         1
@@ -1419,6 +1497,13 @@ fn one_release_per_merged_commit_requires_matching_running_manifest() -> Result<
     // 在隔离库注入验包和安装交接结果，不打包、不申请签名、不启动换版。
     let manifest = json!({"commit":commit,"build":"新包","tree":"已合并的树"});
     lab.store.write(|db| {
+        event(
+            db,
+            "merge.packaged",
+            "",
+            "host",
+            json!({"lists":[a["id"],b["id"]],"commit":commit}),
+        )?;
         db.execute(
             "UPDATE work_releases SET stage='installing',manifest=? WHERE commit_id=?",
             params![manifest.to_string(), commit],
@@ -1445,8 +1530,15 @@ fn one_release_per_merged_commit_requires_matching_running_manifest() -> Result<
     assert_eq!(lab.count(notified)?, 2);
     for co in [a, b] {
         assert_eq!(lab.list(&co)?["merge"]["stage"], "released");
+        assert_eq!(lab.list(&co)?["ledger"]["packages"], 1);
+        assert_eq!(lab.list(&co)?["ledger"]["checks_run"], 2);
     }
     assert!(cleanup(&lab.store, &[])?);
+    let week = crate::observer::query(&lab.store, &json!({"kind":"work_week"}))?;
+    assert_eq!(week["totals"]["packages"], 1);
+    assert_eq!(week["totals"]["checks_run"], 3);
+    assert_eq!(week["totals"]["review_rounds"], 2);
+    assert_eq!(week["totals"]["completed"], 2);
     Ok(())
 }
 
@@ -1498,8 +1590,12 @@ fn screenshot_waits_for_dependencies_then_reaches_only_the_verifier() -> Result<
         0
     );
     assert_eq!(
-        lab.count("SELECT count(*) FROM events WHERE kind='problem.opened'")?,
+        lab.count("SELECT count(*) FROM events WHERE kind='problem.blocked'")?,
         1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM events WHERE kind='problem.opened'")?,
+        0
     );
     let deps = lab.repo.join("desktop/node_modules/tsx/dist");
     fs::create_dir_all(&deps)?;
@@ -1595,16 +1691,38 @@ fn reproduce_requires_the_same_case_to_fail_before_and_pass_after() -> Result<()
     let actual = run("fixed")?;
     assert_eq!(actual["passed"], true, "{actual}");
     assert_eq!(actual["reproduced"], true);
+    assert_eq!(actual["baseline"]["base"], head);
+    assert_eq!(actual["baseline"]["matched"], true);
+    assert_ne!(actual["baseline"]["exit_code"], 0);
     assert_eq!(run("fixed")?["reused"], true);
-    let never_failed = run("unchanged")?;
+    lab.finish(&writer, "已修复版本号")?;
+    lab.verify(&lab.claim(field(&co, "id"), "work_result")?)?;
+    assert_eq!(lab.list(&co)?["merge"]["stage"], "queued");
+    assert!(lab.merge(&mut Offline::default())?);
+    assert!(cleanup(&lab.store, &[])?);
+    let done = lab.list(&co)?;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["ledger"]["checks_run"], 4);
+    assert_eq!(done["ledger"]["checks_reused"], 1);
+
+    let other = lab.send("核对未改动的用例")?;
+    let start = lab.call(
+        &other,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["验证"],"fix":true}),
+    )?;
+    let writer = lab.dispatch(&other, &start["items"][0])?;
+    let tests = Path::new(field(&start, "worktree")).join("e0d/tests");
+    fs::create_dir_all(&tests)?;
+    fs::write(tests.join("regression.rs"), "#[test] fn unchanged(){}\n")?;
+    let never_failed = lab.call(
+        &writer,
+        "e0_check",
+        json!({"kind":"reproduce","target":"regression","case":"unchanged"}),
+    )?;
     assert_eq!(never_failed["passed"], false, "{never_failed}");
     assert_eq!(never_failed["baseline"]["passed"], true);
-    assert_eq!(
-        lab.count(
-            "SELECT count(*) FROM work_items WHERE kind='checks' AND completed_at IS NOT NULL"
-        )?,
-        0
-    );
+    assert_eq!(lab.store.read(|db|one(db,"SELECT count(*) n FROM work_items WHERE list_id=? AND kind IN ('checks','reproduce') AND completed_at IS NOT NULL",[field(&other,"id")]))?["n"],0);
     Ok(())
 }
 
@@ -1769,5 +1887,466 @@ fn merge_queue_waits_only_for_the_candidate_with_missing_dependencies() -> Resul
         lab.count("SELECT count(*) FROM problems WHERE state='blocked'")?,
         1
     );
+    Ok(())
+}
+
+#[test]
+fn uncovered_file_defers_the_answer_until_the_accepted_suite() -> Result<()> {
+    let lab = Lab::new()?;
+    let co = lab.send("更新未识别格式")?;
+    let task = field(&co, "id");
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["更新数据"]}),
+    )?;
+    let worker = lab.dispatch(&co, &start["items"][0])?;
+    fs::write(
+        Path::new(field(&start, "worktree")).join("记录.xyz"),
+        "记录.xyz\n",
+    )?;
+    lab.finish(&worker, "交回")?;
+    let pending = "SELECT count(*) FROM work_items WHERE kind='full' AND title='全量测试' AND completed_at IS NULL";
+    assert_eq!(lab.count(pending)?, 1);
+    let owner = lab.claim(task, "work_result")?;
+    lab.verify(&owner)?;
+    let answers = "SELECT count(*) FROM messages WHERE kind='answer'";
+    assert_eq!(lab.count(answers)?, 0);
+    assert_eq!(lab.list(&co)?["merge"]["stage"], "queued");
+    assert!(!cleanup(&lab.store, &[])?);
+    let mut remote = Offline {
+        lost_ack: true,
+        ..Default::default()
+    };
+    assert!(lab.merge(&mut remote).is_err());
+    assert_eq!(lab.count(answers)?, 0);
+    assert!(lab.merge(&mut remote)?);
+    assert_eq!(lab.count(pending)?, 0);
+    assert_eq!(lab.count(answers)?, 1);
+    assert_eq!(remote.suites.len(), 1);
+    let merged = lab.list(&co)?;
+    let message = lab.store.read(|db| {
+        one(
+            db,
+            "SELECT id,reply_to FROM messages WHERE kind='answer' AND task_id=?",
+            [task],
+        )
+    })?;
+    assert_eq!(message["reply_to"], merged["source"]);
+    assert_eq!(merged["groups"][2]["items"][0]["proof"], message["id"]);
+    assert_eq!(lab.count("SELECT count(*) FROM work_items i JOIN work_merges m ON m.list_id=i.list_id AND m.suite=i.proof WHERE i.kind='full'")?,1);
+    assert!(cleanup(&lab.store, &[])?);
+    assert_eq!(lab.list(&co)?["state"], "done");
+    Ok(())
+}
+
+#[test]
+fn renderer_rules_use_the_final_diff_and_expire_when_the_candidate_changes() -> Result<()> {
+    let lab = Lab::new()?;
+    let co = lab.send("调整聊天样式")?;
+    let task = field(&co, "id");
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["改聊天","改模型"]}),
+    )?;
+    let root = Path::new(field(&start, "worktree")).join("desktop/src/renderer");
+    fs::create_dir_all(&root)?;
+    let writer = lab.dispatch(&co, &start["items"][0])?;
+    fs::write(root.join("chat.tsx"), "第一版\n")?;
+    fs::write(root.join("chat.css"), "第一版\n")?;
+    lab.finish(&writer, "提交聊天")?;
+    let list = lab.list(&co)?;
+    let specs = || {
+        lab.store.read(|db|query(db,"SELECT json_extract(resource,'$.kind') kind,json_extract(resource,'$.case') test,reason,proof FROM work_items WHERE kind='host' ORDER BY kind",[]))
+    };
+    let first = specs()?;
+    assert_eq!(first.len(), 2, "{list}");
+    assert_eq!(first[0]["kind"], "desktop");
+    assert_eq!(first[1]["kind"], "types");
+    assert!(first.iter().all(|v| v["reason"] == "改了界面代码"));
+    assert_eq!(
+        lab.count("SELECT count(*) FROM work_items WHERE kind='full'")?,
+        0
+    );
+    let resume = lab.claim(task, "work_result")?;
+    let second = lab.dispatch(&resume, &start["items"][1])?;
+    fs::remove_file(root.join("chat.tsx"))?;
+    fs::remove_file(root.join("chat.css"))?;
+    fs::write(root.join("model.tsx"), "第二版\n")?;
+    lab.finish(&second, "改为模型页")?;
+    let latest = specs()?;
+    assert_eq!(latest.len(), 2);
+    assert_ne!(latest[0]["test"], first[0]["test"]);
+    assert!(latest.iter().all(|v| v["proof"] == ""));
+    assert_eq!(
+        lab.list(&co)?["files"],
+        json!(["desktop/src/renderer/model.tsx"])
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(e0_replay_tests, ignore = "需要在外层独立验证命令沙箱")]
+fn automatic_ui_checks_wait_for_environment_and_bind_each_tree() -> Result<()> {
+    let lab = Lab::new()?;
+    let desktop = lab.repo.join("desktop");
+    for folder in ["src/renderer", "scripts", "tests"] {
+        fs::create_dir_all(desktop.join(folder))?;
+    }
+    fs::write(desktop.join("package.json"), "{}")?;
+    fs::write(desktop.join("package-lock.json"), "{}")?;
+    fs::write(
+        desktop.join("scripts/build.mjs"),
+        "import {copyFileSync} from 'node:fs';copyFileSync('src/renderer/chat.tsx','built')",
+    )?;
+    fs::write(desktop.join("tests/renderer.test.ts"), "候选测试")?;
+    fs::write(desktop.join("src/renderer/chat.tsx"), "原版\n")?;
+    let commit = environment::commit(&lab.repo, "模拟界面工程")?;
+    environment::git(&lab.repo, &["update-ref", "refs/heads/main", &commit])?;
+    let co = lab.send("界面检查")?;
+    let task = field(&co, "id");
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":lab.repo,"items":["聊天"]}),
+    )?;
+    let writer = lab.dispatch(&co, &start["items"][0])?;
+    let file = Path::new(field(&start, "worktree")).join("desktop/src/renderer/chat.tsx");
+    fs::write(&file, "第一版\n")?;
+    lab.finish(&writer, "交回第一版")?;
+    assert!(lab.claim(task, "work_result").is_err());
+    let stop = AtomicBool::new(false);
+    let advance = || check::advance(&lab.store, &stop);
+    assert!(advance()?);
+    assert_eq!(lab.list(&co)?["blocked"]["code"], "dependencies");
+    assert!(!advance()?);
+    let ran = || lab.count("SELECT count(*) FROM events WHERE kind='work.checked'");
+    assert_eq!(ran()?, 0);
+    let deps = desktop.join("node_modules");
+    fs::create_dir_all(deps.join("typescript/bin"))?;
+    fs::create_dir_all(deps.join("tsx/dist"))?;
+    fs::write(
+        deps.join("typescript/bin/tsc"),
+        "require('node:assert/strict').deepEqual(process.argv.slice(2),['--noEmit'])",
+    )?;
+    fs::write(
+        deps.join("tsx/dist/cli.mjs"),
+        r#"
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+const name='消息重试沿用请求号，引用原任务、流式显示与定向停止'
+assert.deepEqual(process.argv.slice(2),['--test','--test-reporter=tap','--test-name-pattern=^'+name+'$','tests/renderer.test.ts'])
+const failed=readFileSync('built','utf8').trim()==='第一版'
+console.log((failed?'not ok':'ok')+' 1 - '+name)
+if(failed)process.exitCode=1
+"#,
+    )?;
+    lab.store.write(|db| {
+        db.execute("UPDATE work_blocks SET retry_at=0", [])?;
+        Ok(())
+    })?;
+    assert!(preflight::resume(&lab.store, &stop)?);
+    for n in 1..=2 {
+        assert!(advance()?);
+        assert!(advance()?);
+        assert!(!advance()?);
+        assert_eq!(ran()?, n * 2);
+        let owner = lab.claim(task, "work_result")?;
+        let lookup = lab.call(&owner, "e0_check", json!({"kind":"types"}))?;
+        assert_eq!(lookup["passed"], true);
+        assert_eq!(lookup["reused"], true);
+        assert_eq!(ran()?, n * 2);
+        if n == 1 {
+            lab.call(&owner, "e0_verify_request", json!({"text":"核对第一版"}))?;
+            lab.finish(&owner, "待验")?;
+            lab.submit_verification(task)?;
+            assert!(lab.list(&co)?["merge"].is_null());
+            let again = lab.claim(task, "feedback")?;
+            let next = lab.dispatch(&again, &start["items"][0])?;
+            fs::write(&file, "第二版\n")?;
+            lab.finish(&next, "修正")?;
+            assert_eq!(
+                lab.count("SELECT count(*) FROM work_items WHERE kind='host' AND proof<>''")?,
+                0
+            );
+        } else {
+            lab.call(&owner, "e0_verify_request", json!({"text":"核对最终提交"}))?;
+            lab.finish(&owner, "再验")?;
+            lab.submit_verification(task)?;
+            assert_eq!(
+                lab.count("SELECT count(*) FROM jobs WHERE kind='feedback'")?,
+                1
+            );
+        }
+    }
+    let list = lab.list(&co)?;
+    assert_eq!(list["merge"]["stage"], "queued", "{list}");
+    assert_eq!(list["groups"][1]["done"], list["groups"][1]["total"]);
+    assert_eq!(list["ledger"]["review_rounds"], 2);
+    assert_eq!(list["ledger"]["checks_run"], 6);
+    assert_eq!(list["ledger"]["checks_reused"], 2);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages WHERE text='已修好，排队合并'")?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn an_old_receipt_cannot_pass_a_new_candidate_even_after_a_positive_review() -> Result<()> {
+    let lab = Lab::new()?;
+    let co = lab.send("修复两个版本")?;
+    let task = field(&co, "id");
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":lab.repo,"fix":true,"items":["第一项","第二项"]}),
+    )?;
+    let path = Path::new(field(&start, "worktree")).join("界面.txt");
+    let first = lab.dispatch(&co, &start["items"][0])?;
+    fs::write(&path, "旧版本\n")?;
+    lab.finish(&first, "交回第一项")?;
+    let owner = lab.claim(task, "work_result")?;
+    let second = lab.dispatch(&owner, &start["items"][1])?;
+    fs::write(&path, "新版本\n")?;
+    lab.finish(&second, "交回第二项")?;
+    lab.store.write(|db|{
+        // 模拟一份晚到的旧树通过回执。即使投影误勾，也不能用它为新版背书。
+        let old = one(db,"SELECT json_extract(data,'$.tree_hash') hash FROM events WHERE kind='work.candidate' ORDER BY seq LIMIT 1",[])?;
+        let scope=check::source(db,task)?;
+        let receipt=event(db,"work.checked",task,"host",json!({"tree_hash":old["hash"],"passed":true}))?;
+        let spec=json!({"kind":"reproduce","target":"example","case":"old"});
+        db.execute("INSERT INTO work_checks VALUES(?,?,?,?,'','',?)",params![field(&scope,"scope"),field(&old,"hash"),spec.to_string(),receipt,json!({"reproduced":true,"passed":true}).to_string()])?;
+        complete(db,task,"reproduce",&receipt)?;
+        Ok(())
+    })?;
+    let result = lab.claim(task, "work_result")?;
+    lab.call(&result, "e0_verify_request", json!({"text":"申请验证"}))?;
+    lab.finish(&result, "已验证")?;
+    lab.submit_verification(task)?;
+    assert!(lab.list(&co)?["merge"].is_null());
+    assert_eq!(
+        lab.count("SELECT count(*) FROM jobs WHERE kind='feedback'")?,
+        1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages WHERE kind='answer'")?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(e0_replay_tests, ignore = "需要在外层独立验证命令沙箱")]
+fn one_named_failure_needs_a_matching_host_replay_and_yields_to_foreground() -> Result<()> {
+    let lab = Lab::new()?;
+    let dir = lab.repo.join("e0d");
+    fs::create_dir_all(dir.join("src"))?;
+    fs::create_dir_all(dir.join("tests"))?;
+    fs::create_dir_all(lab.repo.join("desktop"))?;
+    fs::write(lab.repo.join("desktop/说明.md"), "替身")?;
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname='signal'\nversion='0.1.0'\nedition='2024'\n",
+    )?;
+    fs::write(
+        dir.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname='signal'\nversion='0.1.0'\n",
+    )?;
+    fs::write(dir.join("src/lib.rs"), "pub const OK: bool = true;\n")?;
+    fs::write(
+        dir.join("tests/probe.rs"),
+        r#"
+#[test] fn stable(){panic!("模拟同一错误")}
+#[test] fn transient(){assert!(signal::OK)}
+#[test] fn different(){if signal::OK {panic!("主线的另一种失败")} else {panic!("候选才出现的失败")}}
+"#,
+    )?;
+    let main = environment::commit(&lab.repo, "最小复现项目")?;
+    environment::git(&lab.repo, &["update-ref", "refs/heads/main", &main])?;
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE approval_policy SET body=? WHERE kind='source'",
+            [json!({"directory":lab.repo}).to_string()],
+        )?;
+        Ok(())
+    })?;
+    let co = lab.send("核对一次失败")?;
+    let start = lab.call(
+        &co,
+        "e0_work_start",
+        json!({"project":"e0-self","items":["核对"]}),
+    )?;
+    let work = Path::new(field(&start, "worktree"));
+    fs::write(work.join("e0d/src/lib.rs"), "pub const OK: bool = false;\n")?;
+    for case in ["transient", "different", "stable"] {
+        let result = lab.call(
+            &co,
+            "e0_check",
+            json!({"kind":"rust","target":"probe","case":case}),
+        )?;
+        assert_eq!(result["matched"], true, "{result}");
+        assert_eq!(result["passed"], false, "{result}");
+        let signal=lab.call(&co,"e0_problem_report",json!({"receipt":result["receipt"],"metric":1,"code":"receipt_failed","reproduce":"command"}))?;
+        assert!(signal["id"].is_string());
+    }
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE state='collecting'")?,
+        3
+    );
+    assert!(!crate::improve::needed(&lab.store)?);
+    assert!(!crate::improve::advance(&lab.store, &stop)?);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM events WHERE kind='problem.replayed'")?,
+        0
+    );
+    // 即便信号先到，随后手动停止也不能触发复跑。
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE tasks SET state='stopped' WHERE id=?",
+            [field(&co, "id")],
+        )?;
+        Ok(())
+    })?;
+    assert!(!crate::improve::needed(&lab.store)?);
+    // 前台已经按失败结束，后台只能读授权主线，不能把成员副本当成复现依据。
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE tasks SET state='failed' WHERE id=?",
+            [field(&co, "id")],
+        )?;
+        Ok(())
+    })?;
+    assert!(crate::improve::needed(&lab.store)?);
+    let held = crate::kernel::merge::locked(&lab.store)?.unwrap();
+    assert!(!crate::improve::advance(&lab.store, &stop)?);
+    drop(held);
+    for expected in [0, 0, 1] {
+        assert!(crate::improve::advance(&lab.store, &stop)?);
+        assert_eq!(
+            lab.count("SELECT count(*) FROM problems WHERE state='open'")?,
+            expected
+        );
+    }
+    assert_eq!(
+        lab.count("SELECT count(*) FROM events WHERE kind='problem.replayed'")?,
+        3
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM events WHERE kind='problem.opened' AND json_extract(data,'$.reproduced')=1")?,1);
+    assert_eq!(lab.count("SELECT count(*) FROM events WHERE kind LIKE 'problem.%' AND (data LIKE '%模拟同一错误%' OR data LIKE '%probe%')")?,0);
+    assert_eq!(lab.count("SELECT count(*) FROM improvement_runs")?, 0);
+    Ok(())
+}
+
+#[test]
+fn ledger_follows_all_children_attempts_and_the_first_formal_answer() -> Result<()> {
+    let lab = Lab::new()?;
+    let co = lab.send("核对这件事的用时")?;
+    let task = field(&co, "id");
+    let pending = lab.list(&co)?;
+    assert!(pending["ledger"]["first_reply_ms"].is_null());
+    assert!(pending["ledger"]["completed_ms"].is_null());
+    let nested=lab.store.write(|db|{
+        let sub=child(db,task,"core","en-1","子任务")?;
+        let nested=child(db,&sub,"core","en-1","子任务的子任务")?;
+        let at=now()-10_000;
+        db.execute("UPDATE messages SET at=? WHERE role='human' AND task_id=?",params![at,task])?;
+        db.execute("UPDATE jobs SET created_at=?",[at])?;
+        db.execute("UPDATE attempts SET created_at=?,ended_at=?,state='delivered'",params![at+100,at+1100])?;
+        for (id,child,begin,end,prior) in [("第一轮",&sub,200,700,""),("重排",&sub,1200,2000,"第一轮"),("验证",&nested,300,1800,"")]{
+            db.execute("INSERT INTO attempts(id,job_id,task_id,member_id,rev,created_at,ended_at,state,provider,model,effort,build,prior)
+                SELECT ?,id,task_id,member_id,rev,?,?,'delivered','codex','','','',? FROM jobs WHERE task_id=?",
+                params![id,at+begin,at+end,prior,child])?;
+        }
+        db.execute("UPDATE jobs SET state='done'",[])?;
+        event(db,"turn.unknown",&sub,"en-1",json!({"attempt_id":"第一轮","reason":"效果待核对"}))?;
+        event(db,"task.unknown",&sub,"host",json!({}))?;
+        event(db,"work.reviewed",task,"host",json!({"receipts":["甲","乙","丙"],"passed":false}))?;
+        event(db,"work.reviewed",task,"host",json!({"receipts":["丁"],"passed":true}))?;
+        event(db,"work.checked",&nested,"host",json!({"passed":true}))?;
+        event(db,"receipt",&nested,"en-1",json!({"host_tool":"e0_check","item":{"reused":true}}))?;
+        message(db,task,"","reminder","不是正式回复",json!({}))?;
+        let first=message(db,task,"co-1","answer","第一次答复",json!({}))?;
+        db.execute("UPDATE messages SET at=? WHERE id=?",params![at+3000,first])?;
+        message(db,task,"co-1","answer","后续进度",json!({}))?;
+        db.execute("UPDATE work_items SET completed_at=? WHERE list_id=?",params![at+5000,task])?;
+        db.execute("UPDATE tasks SET state='done'",[])?;
+        Ok(nested)
+    })?;
+    let unrelated = lab.send("另一个问题")?;
+    let list = lab.list(&co)?;
+    let ledger = &list["ledger"];
+    assert_eq!(ledger["first_reply_ms"], 3000, "{ledger}");
+    assert_eq!(ledger["completed_ms"], 5000);
+    assert_eq!(ledger["member_ms"], 3800);
+    assert_eq!(ledger["queue_ms"], 1100);
+    assert_eq!(ledger["checks_run"], 1);
+    assert_eq!(ledger["checks_reused"], 1);
+    assert_eq!(ledger["packages"], 0);
+    assert_eq!(ledger["unknown"], 1);
+    assert_eq!(ledger["review_rounds"], 2);
+    assert_eq!(&lab.list(&json!({"id":nested}))?["ledger"], ledger);
+    assert!(lab.list(&unrelated)?["ledger"]["completed_ms"].is_null());
+    Ok(())
+}
+
+#[test]
+fn weekly_report_compares_other_completed_work_in_the_same_class_only() -> Result<()> {
+    let lab = Lab::new()?;
+    for (title, mode, elapsed) in [
+        ("正常问答", "question", 100),
+        ("长问答", "question", 201),
+        ("只有一件修复", "fix", 1000),
+        ("同类甲", "code", 50),
+        ("恰好两倍", "code", 100),
+        ("上周的问答", "question", 8000),
+    ] {
+        let co = lab.send(title)?;
+        let task = field(&co, "id");
+        lab.finish(&co, "已经答复")?;
+        lab.store.write(|db| {
+            db.execute(
+                "UPDATE work_lists SET mode=? WHERE task_id=?",
+                params![mode, task],
+            )?;
+            db.execute(
+                "UPDATE attempts SET ended_at=created_at+? WHERE task_id=?",
+                params![elapsed, task],
+            )?;
+            if title == "上周的问答" {
+                db.execute(
+                    "UPDATE messages SET at=at-8*86400000 WHERE task_id=?",
+                    [task],
+                )?;
+            }
+            Ok(())
+        })?;
+    }
+    let pending = lab.send("刚收到的问题")?;
+    lab.store.write(|db| {
+        db.execute(
+            "UPDATE work_lists SET mode='planning' WHERE task_id=?",
+            [field(&pending, "id")],
+        )?;
+        Ok(())
+    })?;
+    let report = crate::observer::query(&lab.store, &json!({"kind":"work_week"}))?;
+    let rows = report["items"].as_array().context("缺少逐件账目")?;
+    assert_eq!(rows.len(), 6);
+    let long: Vec<_> = rows
+        .iter()
+        .filter(|row| row["over_twice"] == true)
+        .collect();
+    assert_eq!(long.len(), 1, "{rows:?}");
+    assert_eq!(long[0]["title"], "长问答");
+    assert_eq!(long[0]["peer_ms"], 100);
+    assert!(
+        rows.iter()
+            .any(|r| r["task_id"] == pending["id"] && r["first_reply_ms"].is_null())
+    );
+    assert_eq!(report["totals"]["completed"], 5);
+    assert_eq!(report["totals"]["answered"], 5);
     Ok(())
 }

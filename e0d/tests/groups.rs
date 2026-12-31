@@ -1129,7 +1129,7 @@ fn service_only_receives_validated_signals_and_never_gets_target_material() -> R
         assert_eq!(
             one(
                 db,
-                "SELECT count(*) n FROM problems WHERE state='open' AND goal_id='e0-self'",
+                "SELECT count(*) n FROM problems WHERE state='collecting' AND goal_id=''",
                 []
             )?["n"],
             1
@@ -1141,6 +1141,13 @@ fn service_only_receives_validated_signals_and_never_gets_target_material() -> R
         )?;
         assert_eq!(inbox.len(), 1);
         assert!(!json!(inbox).to_string().contains("禁止传递原件"));
+        Ok(())
+    })?;
+    t.store.write(|db|{
+        let other=ingress::new_task(db,"","human","","另一件事")?;
+        db::event(db,"receipt",&other,"co-1",json!({"stage":"completed","item":{"type":"commandExecution","exitCode":124,"aggregatedOutput":"禁止传递原件"}}))?;
+        assert_eq!(one(db,"SELECT count(*) n FROM problems WHERE state='open' AND goal_id='e0-self'",[])?["n"],1);
+        assert_eq!(one(db,"SELECT count(*) n FROM events WHERE kind='problem.received' AND data LIKE '%禁止传递原件%'",[])?["n"],0);
         Ok(())
     })
 }
@@ -1170,7 +1177,16 @@ fn automatic_problem_sources_are_distinct_and_ranked() -> Result<()> {
             "SELECT code,frequency,priority FROM problems ORDER BY priority DESC",
             [],
         )?;
-        assert_eq!(rows.len(), 5);
+        // 同一任务的重试只累计原失败次数，不再额外生成一份重复失败问题。
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            one(
+                db,
+                "SELECT count(*) n FROM problems WHERE state='collecting'",
+                []
+            )?["n"],
+            4
+        );
         assert_eq!(rows[0]["code"], "human_correction");
         assert_eq!(rows.last().unwrap()["code"], "usage_spike");
         assert_eq!(
