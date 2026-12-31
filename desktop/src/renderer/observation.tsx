@@ -14,7 +14,6 @@ export interface Location extends Omit<MonitorNavigate, 'page'> {
   member_id?:string
   artifact_id?:string
   message_id?:string
-  build?:string
   label?:string
   scroll?:number
   anchor?:number

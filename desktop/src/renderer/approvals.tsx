@@ -46,7 +46,7 @@ export function Review({id,close}:{id:string;close:()=>void}) {
     if(yes)await window.e0.confirm({action:'approve',id,digest:review.digest})
     else await window.e0.reject(id)
     await refresh()
-    yes&&review.kind!=='kernel'?toast('改动已确认并生效'):toast(yes?'已允许换版，当前仍运行原版本。复跑通过后关闭最后一个窗口即可换版':human?'提议已取消':'已不采纳这项提议','info')
+    yes&&review.kind!=='kernel'?toast('改动已确认并生效'):toast(yes?'已允许换版，当前仍运行原版本。关闭最后一个窗口后即可换版':human?'提议已取消':'已不采纳这项提议','info')
     close()
   })
   const change=review?.change

@@ -534,6 +534,25 @@ pub(crate) fn issue_title(problem: &Value) -> String {
     format!("{step}{problem}")
 }
 
+pub(crate) fn list(db: &Connection) -> Result<Vec<Value>> {
+    query(
+        db,
+        "SELECT id,code,reproduce,priority,frequency,state,first_signal,last_signal,created_at,updated_at,
+            (SELECT json_extract(e.data,'$.action') FROM problem_signals s JOIN events e ON e.id=s.receipt
+             WHERE s.id=problems.last_signal AND problems.code='environment') action
+            FROM problems ORDER BY priority DESC,updated_at DESC LIMIT 100",
+        [],
+    )
+}
+
+pub(crate) fn signals(db: &Connection) -> Result<Vec<Value>> {
+    query(
+        db,
+        "SELECT id,code,receipt,metric,reproduce,created_at FROM problem_signals ORDER BY rowid DESC LIMIT 100",
+        [],
+    )
+}
+
 pub(crate) fn ensure_self_goal(db: &Connection) -> Result<()> {
     let at = now();
     let description = "复现并修复有证据的问题，独立验证后核对复发";
@@ -545,23 +564,7 @@ pub(crate) fn ensure_self_goal(db: &Connection) -> Result<()> {
         }
         event(db,"goal.created","","host",json!({"goal_id":"e0-self","goal_rev":1,"name":"改进 e0"}))?;
     } else {
-        // 只更新固定的产品显示名和可追溯至原问题的自动群名，保留事件链、修订和人类原话。
         db.execute("UPDATE goals SET name='改进 e0' WHERE id='e0-self' AND name<>'改进 e0'", [])?;
-        let generated = query(db, "SELECT g.id,p.code,p.reproduce,g.id=i.check_group AS rerun
-            FROM groups g JOIN improvement_runs i ON g.id IN (i.fix_group,i.check_group)
-            JOIN problems p ON p.id=i.issue
-            WHERE g.goal_id='e0-self' AND g.name IN ('修复 · ' || i.issue,'独立验证 · ' || i.issue)", [])?;
-        for row in generated {
-            let prefix = if row["rerun"] == 1 { "复跑" } else { "修复" };
-            let name = format!("{prefix}：{}", issue_title(&row));
-            db.execute("UPDATE groups SET name=? WHERE id=?", params![name,field(&row,"id")])?;
-        }
-        for row in query(db, "SELECT t.id,p.code,p.reproduce FROM tasks t
-            JOIN improvement_runs i ON t.id=i.check_task JOIN problems p ON p.id=i.issue
-            WHERE t.goal_id='e0-self' AND t.origin='improvement' AND t.title='独立复跑 ' || i.issue", [])? {
-            let title = format!("独立复跑：{}", issue_title(&row));
-            db.execute("UPDATE tasks SET title=? WHERE id=?", params![title,field(&row,"id")])?;
-        }
     }
     db.execute("UPDATE groups SET mission='按固定信号去重、聚类和排序，证据足够时在「改进 e0」立项'
         WHERE id='problems' AND kind='service' AND mission LIKE '按固定信号去重、聚类和排序，证据足够时向 %立项'", [])?;

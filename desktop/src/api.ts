@@ -339,7 +339,9 @@ export interface View {
   login_waits?: {provider:Provider;total:number}[]
   collaboration?: Collaboration
   goal_state?: GoalState
-  improvement?: Improvement
+  problems?: { id: string; code: string; action?: string; reproduce: string; priority: number; frequency: number; state: string
+    first_signal: string; last_signal: string; created_at: number; updated_at: number }[]
+  problem_signals?: { id: string; code: string; receipt: string; metric: number; reproduce: string; created_at: number }[]
   approval?: ApprovalStatus
   dataset: string
   cursor: number
@@ -587,16 +589,4 @@ export interface Collaboration {
   changes: { id: string; at: number; kind: string; goal_id: string; task_id: string; member_id: string; group_id: string
     group_name?: string | null; reason?: string | null; proposal_kind?: string | null }[]
   signals: { received: number; clusters: number; opened: number; today: number }
-}
-
-export interface Improvement {
-  problems: { id: string; code: string; action?: string; reproduce: string; priority: number; frequency: number; state: string
-    first_signal: string; last_signal: string; created_at: number; updated_at: number }[]
-  signals: { id: string; code: string; receipt: string; metric: number; reproduce: string; created_at: number }[]
-  runs: { id: string; issue: string; stage: string; fix_group: string; fix_task: string; check_group: string
-    check_task: string; proposal: string; adopted_cursor?:number; initial_commit: string; commit_id: string; reason: string
-    baseline: Record<string, unknown>; comparison: Record<string, unknown>; created_at: number; updated_at: number
-    old_build?: string; new_build?: string; first_use?:string; permit?:boolean }[]
-  receipts?:{id:string;kind:string;at:number;run:string;handshake?:string}[]
-  checks: { receipt: string; command?:string; result_hash?:string; run: string; kind: string; revision: string; round: number; status: number; passed: number; at: number }[]
 }

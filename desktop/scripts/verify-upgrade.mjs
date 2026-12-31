@@ -66,7 +66,8 @@ try {
   assert.deepEqual(fresh.messages,[])
   assert.deepEqual(fresh.goals.map(g=>[g.id,g.name]),[['e0-self','改进 e0']])
   assert.equal(fresh.approval.policies.source.value.directory,'')
-  assert.deepEqual(fresh.improvement.runs,[])
+  assert.deepEqual(fresh.problems,[])
+  assert.deepEqual(fresh.problem_signals,[])
   assert(existsSync(join(root,'work/core/.git/HEAD')))
   for(const provider of ['codex','claude']){
     let catalog

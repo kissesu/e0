@@ -164,7 +164,7 @@ fn authorize(
     ensure!(!call_id.trim().is_empty(), "工具调用缺少请求号");
     let actor = Actor::resolve(db, job_id)?;
     ensure!(
-        !matches!(actor.kind.as_str(), "health" | "improve_fix"),
+        actor.kind != "health",
         "本回合不接受额外的协作操作"
     );
     ensure!(

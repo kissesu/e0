@@ -86,7 +86,8 @@ export interface Observed {
   rejections?:{category:'raw_material'|'invalid_format'|'unverified'|'unknown';total:number}[]
   stats:{provider:import('./api').Provider;model:string;effort:string;session_count:number;
     received:number;clusters:number;opened:number;today:number;rejected:number}
-  improvement?: import('./api').Improvement
+  problems?: import('./api').View['problems']
+  problem_signals?: import('./api').View['problem_signals']
   health?:import('./api').Collaboration['health']
 }
 export interface Network {

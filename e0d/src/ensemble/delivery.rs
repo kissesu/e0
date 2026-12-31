@@ -56,7 +56,7 @@ pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Res
     };
     // 共同规范随每次派发下达，续接旧快照也适用，不改写用户的群或成员配置。
     let mut group = instructions("", "")?;
-    if !matches!(a.kind.as_str(), "improve_fix" | "work_fix" | "health") {
+    if !matches!(a.kind.as_str(), "work_fix" | "health") {
         group.push_str("\n改动大、涉及数据、权限或不可撤回的操作时请检查者或验证者复核，小而容易撤回的改动可以直接交付。");
     }
     group.push_str(&checklist::context(db, &a.task, job_id)?);
@@ -67,11 +67,6 @@ pub(crate) fn turn_context(db: &Connection, job_id: &str, discover: bool) -> Res
     let member = instructions(&a.member, &a.role)?;
     if a.kind == "work_fix" {
         return Ok(format!("{group}\n{member}"));
-    }
-    if a.kind == "improve_fix" {
-        return Ok(format!(
-            "{group}\n{member}\n在本群独立的源码工作副本中修复问题。只有本次副本可写，不能从记录读取原始业务材料。独立验证群负责构建和复跑。"
-        ));
     }
     if a.kind == "health" {
         return Ok(format!(
@@ -578,8 +573,6 @@ pub(crate) fn finish_reply<'a>(
         verify(db, root, &a, "", &request, "")?;
         db.execute("UPDATE problems SET state='checking',updated_at=? WHERE id=(SELECT source FROM tasks WHERE id=?)",
             params![now(),a.task])?;
-        false
-    } else if a.kind == "improve_fix" {
         false
     } else if a.kind == "health" {
         crate::health::finish(db, job_id, text)?;

@@ -49,7 +49,7 @@ const posts: BoardPost[] = [thread, { ...thread, id:'post-2', status:'已接手'
   { ...thread, id:'post-3', status:'有结果', text:'结果待核对' },
   { ...thread, id:'post-4', status:'已验证', text:'已核对原始证据' },
   { ...thread, id:'post-5', kind:'发现', text:'发现消息边界', status:undefined, audience:[] }]
-async function start(t: TestContext, multi = false, improvement?:import('../src/api').Improvement,diagram=true) {
+async function start(t: TestContext, multi = false, report?:Pick<import('../src/api').View,'problems'|'problem_signals'>,diagram=true) {
   const page = await open(t)
   const events = history.slice()
   const currentTask = {...task}
@@ -124,7 +124,7 @@ async function start(t: TestContext, multi = false, improvement?:import('../src/
       }
     }
     switch (q.kind) {
-      case 'overview':return {...head,improvement,stats:{provider:'codex',model:'',effort:'low',session_count:1,today:0,rejected:0,opened:0}}
+      case 'overview':return {...head,...report,stats:{provider:'codex',model:'',effort:'low',session_count:1,today:0,rejected:0,opened:0}}
       case 'meter':return {...head,minutes:[],hours,limits:[],as_of:head.synced_at,
         lifetime:hours.length&&hours.every(r=>r.usd!=null)?hours.reduce((s,r)=>s+r.usd!,0):null}
       case 'outputs':return {...head,artifacts,outputs:[]}
@@ -450,7 +450,7 @@ test('长标题、长原文和长列表保留选中行，讨论只转交引用�
 test('观测搜索覆盖成员、实际成果、能力和问题，用编号查找后按原目标打开',async t=>{
   const issue={id:'ISS-deadbeef0321',code:'timeout',reproduce:'重新计算指标',priority:2,frequency:3,state:'open',
     first_signal:'sig-1',last_signal:'sig-1',created_at:at,updated_at:at}
-  const {page,network,artifacts,abilities,calls}=await start(t,true,{problems:[issue],runs:[],signals:[],checks:[]})
+  const {page,network,artifacts,abilities,calls}=await start(t,true,{problems:[issue]})
   network.goals.push({...network.goals[0],id:'e0-self',name:'改进 e0'})
   network.groups.push({id:'problems',name:'问题收集群',kind:'service',goal_id:'',member_count:0,task_count:0,status:'协作中'})
   const file={id:'ART-aabb112233445566',name:'表格原件',goal_id:goal,task_id:task.id,status:'形成候选',created_at:at}
@@ -946,14 +946,11 @@ test('能力禁用和恢复均可追查，只在有选择记录时标明自主�
 })
 
 test('问题归类与版本概览只在详情中显示技术编号',async t=>{
-  const issue='ISS-0123456789abcdef',id='FIX-1234567890abcdef',receipt='EV-1111111111111111'
+  const issue='ISS-0123456789abcdef',receipt='EV-1111111111111111'
   const {page,network,versions}=await start(t,false,{
-    problems:[{id:issue,code:'ui',reproduce:'**标题栏间距**',priority:1,frequency:4,state:'opened',
+    problems:[{id:issue,code:'ui',reproduce:'**标题栏间距**',priority:1,frequency:4,state:'open',
       first_signal:'s',last_signal:'s',created_at:at,updated_at:at}],
-    signals:[{id:'s',code:'ui',receipt,metric:3,reproduce:'**标题栏间距**',created_at:at}],
-    runs:[{id,issue,stage:'ready',fix_group:'',fix_task:task.id,check_group:'',check_task:'',proposal:'',
-      initial_commit:'',commit_id:'',reason:'',baseline:{},comparison:{},created_at:at,updated_at:at,new_build:'d'.repeat(64)}],
-    checks:[],
+    problem_signals:[{id:'s',code:'ui',receipt,metric:3,reproduce:'**标题栏间距**',created_at:at}],
   })
   network.groups.push({id:'problems',name:'问题收集群',kind:'service',goal_id:'',member_count:0,task_count:0,status:'协作中'})
   Object.assign(versions,results())
@@ -965,12 +962,14 @@ test('问题归类与版本概览只在详情中显示技术编号',async t=>{
   const detail=card.locator('details').filter({hasText:issue}).first()
   await detail.locator('summary').click()
   assert.ok((await detail.innerText()).includes(issue))
-  await problem.click()
+  await card.getByText('待立项',{exact:true}).waitFor()
+  await card.getByText('查看回执',{exact:true}).first().waitFor()
+  await jump(page,'版本记录与成果')
   await card.locator('.rerun').first().waitFor()
-  assert.match(await card.locator('.idf').first().innerText(),/标题栏间距/)
-  assert.doesNotMatch(await card.innerText(),/ISS-|FIX-123|c{8}|d{8}/)
-  await card.locator('details').filter({hasText:id}).first().locator('summary').click()
-  assert.ok((await card.innerText()).includes(issue))
+  assert.doesNotMatch(await card.innerText(),/c{8}/)
+  const version=card.locator('details').filter({hasText:release}).first()
+  await version.locator('summary').click()
+  assert.ok((await version.innerText()).includes(release))
 })
 
 test('版本表保留失败候选与旧版，完成但未归因的任务和缺失 Token 均显示未知', async t => {

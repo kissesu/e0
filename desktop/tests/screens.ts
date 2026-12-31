@@ -237,8 +237,7 @@ test('工作区逐屏核对', {timeout:180000},async t=>{
     await page.locator('.home .me .face').click()
     await page.locator('#state .stp').waitFor()
     await button(page.locator('#state'),'换版详情').click()
-    await card.locator('#s-run').waitFor()
-    assert.equal(await card.locator('.fact').count(),6)
+    await card.locator('.build-summary').getByText('换版进度').waitFor()
     await shot('W24')
     await page.keyboard.press('Escape')
   }finally{await rm(marker)}

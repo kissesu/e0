@@ -37,7 +37,7 @@ async function buildPhone(){
   try{
     const iconset=join(dir,'e0.iconset')
     execFileSync('/usr/bin/iconutil',['-c','iconset','-o',iconset,process.env.E0_REUSE_APP_ICON||'src/e0.icns'])
-    // 不在构建时处理图片：sips 会写系统临时目录，自我改进的复跑沙箱不允许。
+    // 不在构建时处理图片：sips 会写系统临时目录，离线检查沙箱不允许。
     // 手机图标和背景预先按页面所需尺寸导出，512 像素的原图只放进清单。
     const icon=asset('icon','png',readFileSync('src/phone/icon.png'))
     const big=asset('home','png',readFileSync(join(iconset,'icon_512x512.png')))

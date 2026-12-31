@@ -104,9 +104,12 @@ pub fn handle(rt: &std::sync::Arc<Runtime>, method: &str, p: &Value) -> Result<V
     match method{
         "study.progress"=>return s.read(crate::queue::progress),
         "status"=>return s.read(|db|one(db,"SELECT dataset,provider,model,effort,(SELECT count(*) FROM jobs WHERE state IN ('claimed','running')) running,(SELECT count(*) FROM jobs WHERE state='queued') queued,(SELECT coalesce(max(seq),0) FROM events) cursor,
-            EXISTS(SELECT 1 FROM improvement_runs i JOIN release_permits r ON r.proposal IN (i.id,i.proposal)
-                JOIN goals g ON g.id='e0-self' AND g.state='active'
-                WHERE i.stage IN ('ready','rollback','awaiting')) exchange_ready FROM settings",[])),
+            EXISTS(SELECT 1 FROM work_releases w JOIN release_permits r ON r.proposal=w.proposal
+                JOIN work_merges m ON m.merged=w.commit_id AND m.stage='merged'
+                JOIN tasks t ON t.id=m.list_id AND t.rev=m.rev AND t.state='waiting'
+                JOIN goals g ON g.id=t.goal_id AND g.goal_rev=t.goal_rev AND g.state='active'
+                WHERE w.stage IN ('ready','awaiting') AND w.source_rev=(SELECT rev FROM approval_policy WHERE kind='source')
+                AND NOT EXISTS(SELECT 1 FROM work_blocks WHERE list_id=m.list_id)) exchange_ready FROM settings",[])),
         "shutdown"=>{rt.shutdown();return Ok(json!({"stopping":true}));}
         "view.read" if p["scope"]=="research"=>return s.read(|db|crate::research::read(db,p)),
         "view.read" if p["scope"]=="monitor"=>return crate::observer::query(s,p),

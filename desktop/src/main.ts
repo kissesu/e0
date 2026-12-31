@@ -220,7 +220,7 @@ async function subscribe(start:Status,monitor:Monitor) {
         broadcast(event)
       }
       if(batch.events.some(e=>e.kind==='message.delivered'||e.kind==='model.egress'))await deliver()
-      if(batch.events.some(e=>['improvement.verified','improvement.rebuilt','approval.applied','goal.resume'].includes(e.kind))) void yieldForUpgrade()
+      if(batch.events.some(e=>['merge.packaged','approval.applied','goal.resume'].includes(e.kind))) void yieldForUpgrade()
       cursor=batch.cursor
       offset=batch.offset
     }catch{

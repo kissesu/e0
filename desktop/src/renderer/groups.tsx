@@ -103,23 +103,18 @@ function Goal(){
 function SignalReport(){
   const {survey,go}=useObserver()
   const stats=survey?.stats
-  const data=survey?.improvement
   return <>
     <Section title="累计"><div className="trio quad">{([['信号',stats?.received],['去重后',stats?.clusters],
       ['立项',stats?.opened],['拒收',stats?.rejected]] as const).map(([k,v])=><div key={k}><small>{k}</small><b>{v??'—'}</b></div>)}</div>
       {!!survey?.rejections?.length&&<p className="gap"><Icon name="warn" size={13}/><span>{
         survey.rejections.map(r=>({raw_material:'信号里夹带了原始材料',invalid_format:'不符合固定格式',unverified:'来源没有通过核对',unknown:'原因未记录'}[r.category]+' '+r.total+' 次')).join('，')
         }。被拒的内容不进入服务群。</span></p>}</Section>
-    <Section title="归类" count={data?.problems.length}>
-      <List rows={data?.problems??[]} filter={p=>stageName(p.state)} empty="尚未归类"
+    <Section title="归类" count={survey?.problems?.length}>
+      <List rows={survey?.problems??[]} filter={p=>stageName(p.state)} empty="尚未归类"
         render={p=><div key={p.id}><Row label={problemName(p.code)+' · '+plainLine(p.reproduce)} sub={stageName(p.state)}
-          badge={<span className="pct">{p.frequency}</span>} onClick={()=>{
-            const run=data?.runs.find(r=>r.issue===p.id)
-            if(run)go({page:'versions',build:run.id})
-            else go({page:'goal',goal_id:'e0-self'})
-          }}/><Details values={{问题编号:p.id}}/></div>}/>
+          badge={<span className="pct">{p.frequency}</span>} onClick={()=>go({page:'goal',goal_id:'e0-self'})}/><Details values={{问题编号:p.id}}/></div>}/>
     </Section>
-    <Section title="最近收到的信号"><List rows={data?.signals??[]} size={4} filter={s=>problemName(s.code)}
+    <Section title="最近收到的信号"><List rows={survey?.problem_signals??[]} size={4} filter={s=>problemName(s.code)}
       render={s=><div key={s.id}><Row wrap label={problemName(s.code)+' · '+plainLine(s.reproduce)}
         sub={'指标 '+s.metric+' · '+stamp(s.created_at)} badge={<EventLink id={s.receipt}>查看回执</EventLink>}/>
         <Details values={{信号:s.id,类型:s.code,回执:s.receipt}}/></div>}/></Section>

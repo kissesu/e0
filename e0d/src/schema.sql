@@ -190,7 +190,7 @@ CREATE TABLE IF NOT EXISTS work_checks(
  UNIQUE(scope,tree_hash,spec)
 );
 
--- 用户还在等第一次正式回复时，后台修复和独立复跑先让出名额。
+-- 用户还在等第一次正式回复时，后台改进先让出名额。
 CREATE VIEW IF NOT EXISTS foreground_waiting AS
  SELECT l.task_id FROM work_lists l JOIN tasks t ON t.id=l.task_id
  JOIN work_items i ON i.list_id=l.task_id AND i.kind='reply' AND i.completed_at IS NULL

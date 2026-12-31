@@ -354,9 +354,9 @@ test('从总对话在停机及交接期间打开同一张换版卡，不依赖�
   const {page,side,dialog,root}=await launch(t)
   const state=page.locator('#state')
   const check=async()=>{
-    await side.locator('#s-run').waitFor()
+    await side.locator('.build-summary').waitFor()
     assert.equal(await side.locator('h2').first().innerText(),'版本与换版')
-    assert.equal(await side.locator('.facts .fact').count(),6)
+    await button(side,'查看版本记录与成果').waitFor()
     assert.equal(await page.locator('#destination span').innerText(),'总对话')
     assert.doesNotMatch(await page.locator('body').innerText(),/ENOENT|ECONNREFUSED|instance\.json|e0\.sock/)
     await button(side,'关闭卡片').click()

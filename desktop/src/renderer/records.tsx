@@ -63,10 +63,10 @@ export const workspaceLinks=(name:string,thread?:string,grantName?:string):Short
   ['决策记录','flag',w=>w.go('decisions')],
   ['交付成果','box',w=>w.go('artifacts',''),undefined,'全部成果'],
   ['问题信号','signal',w=>w.go('signals'),undefined,'问题收集群'],
-  ['自我改进','e0',w=>w.go('goal','e0-self',undefined,'runs'),'改进 e0','改进内容 修复任务 已确认的改动 独立复跑'],
+  ['自我改进','e0',w=>w.go('goal','e0-self',undefined,'problems'),'改进 e0','改进内容 问题信号 已确认的改动'],
   ['源码目录','lock',w=>w.go('grant','e0-self'),'改进 e0','指定源码目录'],
   ['通知','inbox',w=>w.open('notices')],
-  ['版本与换版','box',w=>w.go('build'),'换版详情 · 宿主与版本','怎样换版 换版许可 候选版本'],
+  ['版本与换版','box',w=>w.go('build'),'换版详情 · 宿主与版本','怎样换版 当前版本 目标版本'],
 ]
 
 const recentMessages=recentLinks<{goal_id:string;message_id:string}>()
@@ -133,7 +133,7 @@ export function Search({local,close}:{local:boolean;close:()=>void}) {
       run:()=>go('follows',f.goal_id,f.id),hint:f.status,...scope(f.goal_id)})
     for(const p of view.approval?.pending??[])rows.push({section:'问题',kind:'review',title:p.reason,id:p.id,
       icon:'finger',run:()=>open('review',p.id),hint:kinds[p.kind]})
-    for(const p of view.improvement?.problems??[])rows.push({section:'问题',title:problemName(p.code),id:p.id,icon:'signal',
+    for(const p of view.problems??[])rows.push({section:'问题',title:problemName(p.code),id:p.id,icon:'signal',
       run:()=>go('issue','e0-self',p.id),hint:p.reproduce,keywords:p.code,...scope('e0-self')})
     const visit=(title:string,icon:IconName,run:()=>void,hint?:string,keywords?:string)=>rows.push({section:'前往',title,icon,run,hint,keywords})
     const target=targetGoal(workspace)

@@ -950,7 +950,8 @@ pub fn read(db: &Connection, input: &Value) -> Result<Value> {
       "default_grant":grant(&parsed(field(&s,"default_grant")))?,"default_rev":s["default_rev"],
       "model":{"provider":s["provider"],"model":s["model"],"effort":s["effort"],"rev":s["model_rev"]},
       "model_choices":model_choices,
-      "messages":messages,"has_more":more,"message_count":message_count,"goals":goals,"goal_state":crate::goals::state(db,detail)?,"approval":crate::approval::summary(db)?,"improvement":crate::improve::summary(db)?,"collaboration":collaboration,"members":members(db)?,
+      "messages":messages,"has_more":more,"message_count":message_count,"goals":goals,"goal_state":crate::goals::state(db,detail)?,"approval":crate::approval::summary(db)?,
+      "problems":crate::problems::list(db)?,"problem_signals":crate::problems::signals(db)?,"collaboration":collaboration,"members":members(db)?,
       "login_waits":crate::queue::retry::login_waits(db)?, "tasks":tasks(db,None)?,"decisions":decisions(db,None)?,"notices":notices(db)?,"artifacts":artifacts,
       "revisions":revisions,"handoffs":handoffs["rows"],"handoff_count":handoffs["total"],"follows":follows(db)?,"follows_paused":s["follows_paused"]==1,
     });

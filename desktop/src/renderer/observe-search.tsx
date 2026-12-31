@@ -82,17 +82,16 @@ export function ObserveSearch(){
     run:jump({page:'output',goal_id:a.goal_id,artifact_id:a.id,label:plainLine(a.name)||'交付成果'})})
   for(const a of abilities?.abilities??[])rows.push({section:'交付',kind:'能力',title:a.name,id:a.id,icon:'hex',c:color.violet,...scope(a.goal_id),
     hint:a.status,keywords:'能力 传播 复测 '+a.summary,run:jump({page:'abilities',ability_id:a.id,goal_id:a.goal_id})})
-  for(const p of survey?.improvement?.problems??[]){
-    const run=survey?.improvement?.runs.find(r=>r.issue===p.id)
+  for(const p of survey?.problems??[]){
     rows.push({section:'问题',title:problemName(p.code),id:p.id,icon:'signal',c:color.orange,...scope('e0-self'),
       hint:plainLine(p.reproduce)||stageName(p.state),keywords:[p.code,p.reproduce,p.first_signal,p.last_signal].join(' '),
-      run:jump(run?{page:'versions',goal_id:'e0-self',build:run.id}:{page:'groups',group_id:'problems',label:'问题收集群'})})
+      run:jump({page:'groups',group_id:'problems',label:'问题收集群'})})
   }
   rows.push(
     {section:'前往',title:'群与成员',icon:'net',keywords:'团队',run:()=>pick({page:'network'})},
     {section:'前往',title:'消息板',icon:'board',keywords:'工作帖 待接手',run:jump({page:'board'})},
     {section:'前往',title:'能力',icon:'hex',keywords:'版本 演化 传播 复测',run:jump({page:'abilities'})},
-    {section:'前往',title:'版本记录与成果',icon:'layers',keywords:'候选 自我改进 交付 回退',run:jump({page:'versions'})},
+    {section:'前往',title:'版本记录与成果',icon:'layers',keywords:'候选 交付 回退',run:jump({page:'versions'})},
     {section:'前往',title:'通知',icon:'bell',run:jump({page:'notices'})},
     {section:'前往',title:'研究',icon:'flask',keywords:'研究区',run:()=>window.monitor.openResearch().catch(report)},
     {section:'前往',title:'回到核心群',icon:'chat',keywords:'工作区',run:()=>window.monitor.toCore({goal_id:l.goal_id??''}).catch(report)},

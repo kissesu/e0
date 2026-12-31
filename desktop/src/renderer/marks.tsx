@@ -34,6 +34,6 @@ export function groupLook(g: { id: string; kind?: string; goal_id?: string | nul
   if (g.id === 'core') return ['hub', color.blue]
   if (released) return ['archive', '#7d8ba3']
   if (g.kind === 'service') return ['inbox', '#56657e']
-  if (g.goal_id === 'e0-self') return /验证|^复跑[:：]/.test(g.name) ? ['shieldok', color.violet] : ['code', color.violet]
+  if (g.goal_id === 'e0-self') return g.name.includes('验证') ? ['shieldok', color.violet] : ['code', color.violet]
   return ['users', goalColor(g.goal_id ?? '')]
 }

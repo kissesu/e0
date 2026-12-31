@@ -82,7 +82,8 @@ pub fn query(store: &Store, input: &Value) -> Result<Value> {
                         WHEN 'unverified' THEN 'unverified' ELSE 'unknown' END category,count(*) AS total
                         FROM timeline t JOIN host.events e ON t.id=e.id AND t.seq=e.seq
                         WHERE t.kind='problem.rejected' GROUP BY category ORDER BY total DESC,category",[])?.into();
-                    result["improvement"] = crate::improve::summary(db)?;
+                    result["problems"] = crate::problems::list(db)?.into();
+                    result["problem_signals"] = crate::problems::signals(db)?.into();
                     result["health"]=rows(db,"SELECT h.message_id,h.response_ms,h.goal_id,h.at,j.member_id checker,
                        (SELECT group_concat(p.code) FROM host.problem_signals p WHERE p.receipt=h.receipt) anomalies
                        FROM host.health_checks h LEFT JOIN host.jobs j ON j.id=h.review ORDER BY h.at DESC LIMIT 100",[])?.into();

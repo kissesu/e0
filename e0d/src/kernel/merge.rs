@@ -401,7 +401,7 @@ impl Backend for Host {
             root: copy.path(),
             tree,
             revision,
-            cache: Some(&cache),
+            cache: &cache,
             deps: deps.as_deref(),
         };
         let mut passed = vec![];

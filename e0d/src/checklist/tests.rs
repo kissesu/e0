@@ -1056,9 +1056,9 @@ fn blocked_environment_suspends_work_and_recovers_once() -> Result<()> {
         lab.count("SELECT count(*) FROM jobs WHERE kind IN ('verify','delegate')")?,
         0
     );
-    let details = lab.store.read(crate::improve::summary)?;
-    assert_eq!(details["problems"][0]["reproduce"], "临时目录无法写入");
-    assert!(field(&details["problems"][0], "action").contains("/private/tmp"));
+    let problems = lab.store.read(crate::problems::list)?;
+    assert_eq!(problems[0]["reproduce"], "临时目录无法写入");
+    assert!(field(&problems[0], "action").contains("/private/tmp"));
     assert!(retry(None)?);
     assert!(!retry(None)?);
     assert_eq!(
@@ -1248,6 +1248,162 @@ impl Lab {
     }
 }
 
+const REPAIRS_V8: &str = concat!(
+    include_str!("../../tests/fixtures/repairs-schema.sql"),
+    include_str!("../../tests/fixtures/repairs-v8.sql"),
+);
+
+#[test]
+fn improvement_upgrade_retires_old_runs_and_requeues_once() -> Result<()> {
+    let mut lab = Lab::new()?;
+    lab.store.write(|db| {
+        db.execute_batch(REPAIRS_V8)?;
+        db.execute(
+            "UPDATE approval_policy SET body=? WHERE kind='source'",
+            [json!({"directory":lab.repo}).to_string()],
+        )?;
+        Ok(())
+    })?;
+    // 正式换版核对失败时，作废回执、收群、提议和删表必须随交接一起回滚。
+    let interrupted: Result<()> = lab.store.write(|db| {
+        crate::record::migrate(db)?;
+        anyhow::bail!("替身交接中断")
+    });
+    assert_eq!(interrupted.unwrap_err().to_string(), "替身交接中断");
+    assert_eq!(lab.count("PRAGMA user_version")?, 8);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM proposals WHERE state='pending'")?,
+        3
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM tasks WHERE state='stopped'")?,
+        0
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM sqlite_schema WHERE name='permanent_rerun'")?,
+        1
+    );
+
+    lab.store = Store::create(&lab.store.root)?;
+    assert_eq!(lab.count("PRAGMA user_version")?, 9);
+    assert_eq!(lab.count("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'improvement_*' OR name='permanent_rerun'")?, 0);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM pragma_foreign_key_check")?,
+        0
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM tasks WHERE state='stopped'")?,
+        2
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM jobs WHERE state='stopped'")?,
+        1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM group_lifecycle WHERE close_requested=1")?,
+        2
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE state='open'")?,
+        6
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM problems WHERE id='ended' AND state='unresolved'")?,
+        1
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM proposals WHERE id='pending' AND state='invalidated' AND resolved_at IS NOT NULL")?, 1);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM proposals WHERE id='approved' AND state='applied'")?,
+        1
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM release_permits")?, 0);
+    assert_eq!(lab.count("SELECT count(*) FROM work_lists")?, 0);
+    let writer = lab.start_repair()?;
+    assert_eq!(lab.list(&writer)?["mode"], "fix");
+    lab.store = Store::create(&lab.store.root)?;
+    assert!(!crate::improve::needed(&lab.store)?);
+    assert_eq!(lab.count("SELECT count(*) FROM work_lists")?, 1);
+    assert_eq!(lab.count("SELECT count(*) FROM events WHERE kind='improvement.stopped' AND json_extract(data,'$.stage')='cancelled'")?, 6);
+    Ok(())
+}
+
+#[test]
+fn improvement_upgrade_preserves_checklists_observations_and_release_permits() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let package = json!({"build":"清单候选"});
+    lab.store.write(|db| {
+        db.execute_batch(REPAIRS_V8)?;
+        // 观察中、已退步待建回退、已建回退、待签换版和已获准换版均不属于旧运行。
+        for (id,state,mode,task) in [
+            ("observed","observing","fix","done"), ("due","open","fix","done"),
+            ("rollback","open","code","queued"), ("awaiting","checking","fix","waiting"),
+            ("ready","checking","fix","waiting"),
+        ] {
+            db.execute("INSERT INTO problems VALUES(?1,?1,'regression','follow','watch','watch',2,1,?2,'e0-self',1,1)",params![id,state])?;
+            let list = ingress::new_task(db, "e0-self", "improvement", id, id)?;
+            db.execute("UPDATE tasks SET state=? WHERE id=?",params![task,list])?;
+            db.execute("INSERT INTO work_lists(task_id,flow_id,source,mode,project,created_at)
+                SELECT id,flow_id,source,?,'e0-self',1 FROM tasks WHERE id=?",params![mode,list])?;
+            if task=="done" {
+                db.execute("INSERT INTO work_observations(issue,list_id,signal,adopted,since,baseline)
+                    VALUES(?,?,'watch',1,1,'{}')",params![id,list])?;
+            }
+            if task=="waiting" {
+                db.execute("INSERT INTO work_merges(list_id,rev,space,project,candidate,tree_hash,queued_at,stage,merged)
+                    VALUES(?,1,'','e0-self','','',1,'merged',?)",params![list,id])?;
+            }
+        }
+        db.execute("INSERT INTO work_releases VALUES('awaiting',1,'awaiting','{}','batch',1),('ready',1,'ready',?,'merge',1)",[package.to_string()])?;
+        crate::approval::permit(db,&package,"merge")?;
+        Ok(())
+    })?;
+    let snapshot = |db: &Connection| -> Result<_> {
+        Ok((
+            query(db, "SELECT * FROM work_lists", [])?,
+            query(
+                db,
+                "SELECT t.*,p.state issue FROM tasks t JOIN problems p ON t.source=p.id",
+                [],
+            )?,
+            query(db, "SELECT * FROM work_observations", [])?,
+            query(db, "SELECT * FROM work_merges", [])?,
+            query(db, "SELECT * FROM work_releases", [])?,
+            query(
+                db,
+                "SELECT * FROM proposals WHERE id IN ('manual','batch')",
+                [],
+            )?,
+        ))
+    };
+    let before = lab.store.read(snapshot)?;
+    lab.store = Store::create(&lab.store.root)?;
+    assert_eq!(lab.store.read(snapshot)?, before);
+    assert_eq!(lab.count("SELECT count(*) FROM release_permits")?, 1);
+    lab.store
+        .read(|db| crate::approval::check_release(db, &json!({"build":build()}), &package))?;
+    assert!(!crate::improve::needed(&lab.store)?);
+
+    let rt = crate::runtime::Runtime::new(lab.store, Default::default())?;
+    let status = || crate::api::handle(&rt, "status", &Value::Null);
+    assert_eq!(status()?["exchange_ready"], 1);
+    rt.store.write(|db| {
+        db.execute("DELETE FROM release_permits WHERE proposal='merge'", [])?;
+        Ok(())
+    })?;
+    assert_eq!(status()?["exchange_ready"], 0);
+    let view = crate::api::handle(&rt, "view.read", &json!({"scope":"workspace"}))?;
+    assert!(view.get("improvement").is_none());
+    assert!(
+        view["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "unsigned" && p["state"] == "open")
+    );
+    assert_eq!(view["problem_signals"].as_array().unwrap().len(), 7);
+    Ok(())
+}
+
 #[test]
 fn improvement_starts_one_host_list_from_main_and_yields_to_people() -> Result<()> {
     let lab = Lab::new()?;
@@ -1296,7 +1452,6 @@ fn improvement_starts_one_host_list_from_main_and_yields_to_people() -> Result<(
     assert_eq!(card["group_ids"], json!([group]));
     assert_eq!(card["people"][0]["id"], writer["worker"]);
     assert!(card["message_id"].is_null());
-    assert_eq!(lab.count("SELECT count(*) FROM improvement_runs")?, 0);
     lab.store.write(|db| {
         report_regression(db, "delivery")?;
         report_regression(db, "delivery")
@@ -3020,7 +3175,6 @@ fn one_named_failure_needs_a_matching_host_replay_and_yields_to_foreground() -> 
     );
     assert_eq!(lab.count("SELECT count(*) FROM events WHERE kind='problem.opened' AND json_extract(data,'$.reproduced')=1")?,1);
     assert_eq!(lab.count("SELECT count(*) FROM events WHERE kind LIKE 'problem.%' AND (data LIKE '%模拟同一错误%' OR data LIKE '%probe%')")?,0);
-    assert_eq!(lab.count("SELECT count(*) FROM improvement_runs")?, 0);
     Ok(())
 }
 

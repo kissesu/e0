@@ -117,7 +117,7 @@ fn build(store: &Store, row: &Value, stop: &AtomicBool) -> Result<()> {
             root: copy.path(),
             work: &work,
             deps: Some(&deps),
-            cache: Some(&cache),
+            cache: &cache,
             tree: &tree,
             revision: commit,
         };

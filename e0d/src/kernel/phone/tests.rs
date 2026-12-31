@@ -148,6 +148,7 @@ fn same_preview_must_be_approved_before_dns_and_certificate() -> Result<()> {
 fn upgrade_invalidates_the_previous_origin_only_once() -> Result<()> {
     let (dir, rt, _) = fixture()?;
     rt.store.write(|db|{
+        db.execute_batch(include_str!("../../../tests/fixtures/repairs-schema.sql"))?;
         db.execute_batch("PRAGMA user_version=7;
             UPDATE phone_access SET enabled=1,host='old.example.test',vapid='old';
             INSERT INTO phone_devices VALUES('a','一','old.example.test','c1','{}',1),('b','二','old.example.test','c2','{}',1);
@@ -155,7 +156,7 @@ fn upgrade_invalidates_the_previous_origin_only_once() -> Result<()> {
             INSERT INTO phone_sessions VALUES('token','b',1);
             INSERT INTO phone_approvals VALUES('p','一');")?;
         crate::record::migrate(db)?;
-        assert_eq!(one(db,"SELECT user_version FROM pragma_user_version",[])?["user_version"],8);
+        assert_eq!(one(db,"SELECT user_version FROM pragma_user_version",[])?["user_version"],9);
         assert_eq!(one(db,"SELECT enabled,host,vapid FROM phone_access",[])?,json!({"enabled":0,"host":"","vapid":""}));
         for table in ["phone_devices","phone_sessions","phone_push"]{
             assert_eq!(one(db,&format!("SELECT count(*) n FROM {table}"),[])?["n"],0);

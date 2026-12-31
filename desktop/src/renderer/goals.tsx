@@ -5,10 +5,9 @@ import { Icon } from './icons'
 import { environments, runtimeNames } from './runtimes'
 import { jumpColor, color, Head, List, Row, Section, Sheet, SheetBrand, Tile, Toggle, vars } from './kit'
 import { goalColor, goalStatus, groupCount, taskProgress } from './canvas'
-import { ChangeEntry, Changes, stageName } from './activity'
+import { ChangeEntry, Changes } from './activity'
 import { Body, plainLine } from './body'
 import { CardList, Details, Entry } from './cards'
-import { problemName } from './improvement'
 import { GoalStory, TaskList, defaultWorkspaces, workFor } from './work'
 
 function RuntimeOptions({grant,locked,update}: {grant:Grant;locked:boolean;update:(next:Grant)=>void}) {
@@ -256,7 +255,6 @@ export function GoalSettings(){
   const close=()=>modify(undefined)
   const source=view.approval?.policies.source.value.directory
   const {preferences=[],commitments=[]}=view.goal_state??{}
-  const runs=view.improvement?.runs??[]
   const confirmed=self?view.approval?.history?.filter(p=>p.state==='applied'&&(p.goal_id===g.id||p.kind==='kernel'||p.kind==='source'))??[]:[]
   const name=plainLine(g.name)||'目标'
   const c=goalColor(g.id)
@@ -299,16 +297,8 @@ export function GoalSettings(){
               <Body text={u.text} understanding lines={3}/></div>}/></details>}
       </Section>}
       {section==='story'&&<GoalStory goal={g}/>}
-      {section==='runs'&&self&&<><Section title="改进内容">
+      {section==='problems'&&self&&<><Section title="改进内容">
         <Row icon="inbox" label="问题收集群" sub="分类、去重、排序，证据足够时立项" onClick={()=>go('signals')}/>
-        <CardList name="修复任务" rows={runs} empty={source?'还没有修复任务。':'未指定源码目录，先收集信号和立项。'}
-          category={r=>stageName(r.stage)} render={r=>{
-            const issue=view.improvement?.problems.find(p=>p.id===r.issue)
-            const subject=issue?[problemName(issue.code),plainLine(issue.reproduce)].filter(Boolean).join(' · '):'修复任务'
-            return <div key={r.id}><Row icon="e0" c={color.violet} label={subject} wrap
-              sub={[stageName(r.stage),plainLine(r.reason),when(r.updated_at)].filter(Boolean).join(' · ')} onClick={()=>go('run',g.id,r.id)}/>
-              <Details values={{问题:r.issue,修复:r.id}}/></div>
-          }}/>
       </Section>
       {!!confirmed.length&&<Section title="已确认的改动" count={confirmed.length}>
         <List rows={confirmed} size={5} render={p=><div key={p.id} className="msgline">
@@ -348,7 +338,7 @@ export function GoalSettings(){
           value={questions.length?questions.length+' 项待回答':plainLine(understanding[0].text)}/>}
         <Entry id="s-auth" icon={self?'folder':'lock'} label={self?'源码目录':'目标与授权'} value={access} onClick={()=>go('grant',g.id)}/>
         <Entry id="s-story" icon="lineage" label="来龙去脉" section="story" value={g.coordinator?'分管 '+g.coordinator:'核心群'}/>
-        {self&&<Entry id="s-runs" icon="e0" label="自我改进" section="runs" value={runs.length+' 项修复'}/>}
+        {self&&<Entry id="s-problems" icon="e0" label="自我改进" section="problems" value="问题信号与已确认的改动"/>}
         <Entry id="s-task" icon="route" label="任务" section="tasks" value={workFor(view,g.id).length+' 项'}/>
         <Entry id="s-out" icon="box" label="成果" section="outputs" value={artifacts.length+' 份'}/>
         <Entry id="s-groups" icon="users" label="群" value={active.length+' 个在场 · '+(groups.length-active.length)+' 个已释放'}

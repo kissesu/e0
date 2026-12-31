@@ -721,8 +721,8 @@ test('改进 e0 只列一份环境阻塞，问题卡给出恢复操作',async t=
   const state=goalData()
   state.goals[0].id='e0-self'
   const action='请检查磁盘剩余空间和系统临时目录 /private/tmp 的写入权限，恢复可写后宿主会自动继续。'
-  state.improvement={problems:[{id:'issue-temp',code:'environment',reproduce:'临时目录无法写入',priority:3,
-    frequency:1,state:'blocked',action,first_signal:'temp',last_signal:'temp',created_at:at,updated_at:at}],signals:[],runs:[],checks:[]}
+  state.problems=[{id:'issue-temp',code:'environment',reproduce:'临时目录无法写入',priority:3,
+    frequency:1,state:'blocked',action,first_signal:'temp',last_signal:'temp',created_at:at,updated_at:at}]
   const {page}=await start(t,state)
   await visit(page,'问题信号')
   const card=page.locator('#card')
@@ -1667,8 +1667,7 @@ test('W1 默认与保留版本来自宿主，与目标上一次实际运行的�
   await page.setViewportSize({ width:780, height:580 })
   assert.ok(await page.locator('#card .in').evaluate(el => el.scrollWidth <= el.clientWidth))
   await visit(page,'版本与换版')
-  await page.locator('#s-run').waitFor()
-  assert.equal(await page.locator('.facts .fact').count(),6)
+  await page.locator('.build-summary').waitFor()
   assert.equal(await page.locator('.build-summary .mono').first().getAttribute('title'),state.version.current)
   await page.locator('#card .body-details summary').first().click()
   assert.ok((await page.locator('#card .body-details').first().innerText()).includes(state.version.retained.join('、')))
@@ -1947,19 +1946,13 @@ test('对话搜索仅列当前目标实际打开过的消息，输入后先五�
   assert.ok(reads.length&&reads.every(x=>(x.args as {goal_id:string}).goal_id===''))
 })
 
-test('工作区搜索分开同名目标，成员编号仅用于查找，复跑群用验证图标',async t=>{
+test('工作区搜索分开同名目标，成员编号仅用于查找',async t=>{
   const data=searchData()
   const base=goalData().goals[0]
   data.goals.push({...base,id:'e0-self',name:'交付复核'},{...base,id:'elsewhere',name:'交付复核'})
-  data.collaboration!.groups.push({id:'retest',goal_id:'e0-self',kind:'work',name:'复跑：原始样例',
-    created_at:at,total:1,done:0,active:0,waiting:0,mission:'核对',exit_when:'已验证',creator:'co-1',temporary:1,status:'active'})
   const {page}=await start(t,data)
   await page.locator('#cmd').click()
   const q=page.locator('#pq'),list=page.locator('#pl')
-  await q.fill('复跑：')
-  const shield=list.locator('[data-section="群"] .pi .tile svg').first()
-  assert.equal(await shield.getAttribute('data-icon'),'shieldok')
-  assert.equal(await shield.locator('path').count(),2)
   await q.fill('交付复核')
   assert.equal(await list.locator('[data-section="目标"] .pi').count(),2)
   await q.fill('co-1')

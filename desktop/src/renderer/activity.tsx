@@ -23,10 +23,9 @@ const named:Record<string,string>={
   'group.received':'收到群间消息','group.message':'群间往来','group.materials':'交接材料','group.delivered':'交付',
   'group.retained':'留存交付材料','group.releasing':'开始释放','group.failure':'群任务失败','group.io_failed':'读写失败',
   'member.cleaned':'清理成员资料','member.handoff':'移交工作','member.operation':'成员操作','member.state':'调整成员状态',
-  'improvement.checkout':'导出工作副本','improvement.frozen':'冻结修复提交','improvement.handoff':'交给新版本',
-  'improvement.adopted':'新版本已启用','improvement.executed':'复跑完成','improvement.compared':'完成复发核对',
-  'improvement.regressed':'发现退步','improvement.reverted':'回退版本','improvement.stopped':'停止修复',
-  'improvement.verified':'独立复跑通过','improvement.assigned':'安排修复','improvement.rebuilt':'回退版本已构建',
+  'improvement.assigned':'安排修复','improvement.adopted':'新版本已启用','improvement.compared':'完成复发核对',
+  'improvement.regressed':'发现退步','improvement.rollback':'安排回退','improvement.reverted':'已回退',
+  'improvement.stopped':'停止修复',
 }
 export const changeName=(kind:string)=>named[kind]||kind
 type Change=Collaboration['changes'][number]
@@ -228,17 +227,14 @@ export function Now() {
       {!work.length&&!busy&&<p className="hint">当前没有在途工作</p>}
     </Section>
     <Section title="刚交付" right={<button className="r" onClick={()=>go('artifacts')}>全部成果</button>}>
-      {view.improvement?.runs.slice(0,1).map(r=><Row key={r.id} icon="layers" c={color.violet} label={plainLine(view.improvement?.problems.find(p=>p.id===r.issue)?.reproduce||'自我改进')}
-        sub={stageName(r.stage)} onClick={()=>go('run','e0-self',r.id)}/>)}
       {view.artifacts.slice(0,3).map(a=><Row key={a.id} label={plainLine(a.name)} sub={[plainLine(a.member_id||''),when(a.created_at)].filter(Boolean).join(' · ')}
         icon="doc" c={color.green} badge={<Chip state={a.status}/>} onClick={()=>go('artifacts',a.goal_id,a.id)}/>)}
-      {!view.artifacts.length&&!view.improvement?.runs.length&&<p className="hint">暂无交付成果</p>}
+      {!view.artifacts.length&&<p className="hint">暂无交付成果</p>}
     </Section>
     <FollowShort/>
     {!!view.notices.length&&<button className="more2" onClick={()=>open('notices')}>通知 · {view.notices.length}</button>}
   </>
 }
-const phases:Record<string,string>={installing:'正在换版',restoring:'正在回退',verifying:'独立复跑',building:'构建中',collecting:'收集中',blocked:'环境阻塞',open:'已立项',preparing:'准备工作副本',fixing:'修复中',checking:'独立复跑',
-  awaiting:'待决定',ready:'等待换版',observing:'换版后观察',rebuilding:'重建旧版',reverted:'已回退',rollback:'等待回退',
-  unresolved:'未解决',superseded:'已取代',closing:'正在收束',failed:'未通过',stopped:'已停止',resolved:'已解决',adopted:'已采用'}
+const phases:Record<string,string>={collecting:'收集中',blocked:'环境阻塞',open:'待立项',fixing:'修复中',checking:'验证中',
+  observing:'换版后观察',reverted:'已回退',unresolved:'未解决',superseded:'已取代',resolved:'已解决'}
 export const stageName=(v:string)=>phases[v]??v

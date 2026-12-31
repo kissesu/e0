@@ -3,13 +3,10 @@ import type { Usage,Versions as VersionsData } from '../monitor-api'
 import { date, day, sameDay, stamp } from './common'
 import { groupName, short, useObserver, useQuery } from './observation'
 import { Claims, useResearchLinks } from './abilities'
-import { groupHue, Badge,Discuss,EventLink,GoalScope } from './net-parts'
-import { jumpColor, Head,List,Row,Section,color } from './kit'
-import { stageName } from './activity'
+import { Badge,EventLink,GoalScope } from './net-parts'
+import { Head,List,Row,Section,color } from './kit'
 import { plainLine } from './body'
 import { Details } from './cards'
-import { candidateName, RunFacts } from './improvement'
-import { Changes } from './timeline'
 
 const count = (n: number) => n.toLocaleString('zh-CN')
 const unit = (n: number) => n >= 1_000_000_000 ? '亿' : n >= 100_000 ? '万' : ''
@@ -78,10 +75,9 @@ function Resources({ usage, waits }: { usage: Usage[]; waits?: number }) {
 }
 
 export function Outcomes({goal}:{goal?:string}){
-  const {go,survey}=useObserver()
+  const {go}=useObserver()
   const outputs=useQuery({kind:'outputs',goal_id:goal})
   const abilities=useQuery({kind:'abilities',goal_id:goal})
-  const r=!goal||goal==='e0-self'?survey?.improvement?.runs[0]:undefined
   const a=outputs?.artifacts[0],b=abilities?.abilities[0]
   const calls=b?.events.filter(e=>e.kind==='call')??[]
   return <>
@@ -89,8 +85,7 @@ export function Outcomes({goal}:{goal?:string}){
       onClick={()=>go({page:'output',goal_id:goal??a?.goal_id,artifact_id:a?.id})}/>
     <Row icon="hex" c={color.violet} label={b?.name||'能力目录'} sub={b?b.status+' · 调用 '+calls.length+' 次':'查看接入、调用与效果'}
       onClick={()=>go({page:'abilities',goal_id:goal??b?.goal_id,ability_id:b?.id,group_id:b?.events.find(e=>e.kind==='build')?.group_id})}/>
-    <Row icon="box" c={color.blue} label={r?'e0 · '+candidateName(survey?.improvement,r):'版本记录与成果'}
-      sub={r?stageName(r.stage):'可运行版本、对照与用量'} onClick={()=>go({page:'versions',goal_id:goal??(r?'e0-self':undefined),build:r?.id})}/>
+    <Row icon="box" c={color.blue} label="版本记录与成果" sub="可运行版本、对照与用量" onClick={()=>go({page:'versions',goal_id:goal})}/>
   </>
 }
 function Past({data:d}:{data:VersionsData}){
@@ -139,22 +134,13 @@ function Past({data:d}:{data:VersionsData}){
 }
 
 export function Versions(){
-  const {network,location:l,go,survey}=useObserver()
+  const {location:l}=useObserver()
   const d=useQuery({kind:'versions',goal_id:l.goal_id})
-  const data=!l.goal_id||l.goal_id==='e0-self'?survey?.improvement:undefined
-  const r=l.build?data?.runs.find(r=>r.id===l.build):data?.runs[0]
   const current=d?.versions.find(b=>b.id===d.version?.current&&b.to==null)
   return <>
-    <Head icon="box" c={color.blue} title={<>e0 <span className="idf">{r?candidateName(data,r)+' · '+stageName(r.stage):'版本记录与成果'}</span></>}
-      sub={<>{r?.fix_group&&<><button {...jumpColor(groupHue(network,r.fix_group))} className="lk" onClick={()=>go({page:'groups',goal_id:'e0-self',group_id:r.fix_group})}>
-        {groupName(network,r.fix_group)}</button> · </>}{current?'正在运行 · '+(plainLine(current.text)||'当前默认版本'):'当前版本未上报'}</>}/>
-    <Details values={{当前版本:current?.id,当前构建:current?.build,修复记录:r?.id,问题编号:r?.issue,候选构建:r?.new_build}}/>
-    {r&&data?<><RunFacts run={r} data={data} inspect={event_id=>go({page:'log',event_id})}/>
-    <Changes filter={{task_id:r.check_task||r.fix_task}}/>
-    <div className="acts"><Discuss goal="e0-self" ids={[r.check_task||r.fix_task]}/></div>
-    {data.runs.length>1&&<Section title="其他候选"><List rows={data.runs.filter(v=>v!==r)} filter={v=>stageName(v.stage)}
-      render={v=><Row key={v.id} label={candidateName(data,v)} sub={stamp(v.updated_at)} badge={<Badge state={stageName(v.stage)}/>}
-        onClick={()=>go({...l,build:v.id})}/>}/></Section>}</>:<p className="hint">{l.build?'当前记录中未找到这次候选。':'暂无候选构建记录。'}</p>}
+    <Head icon="box" c={color.blue} title={<>e0 <span className="idf">版本记录与成果</span></>}
+      sub={current?'正在运行 · '+(plainLine(current.text)||'当前默认版本'):'当前版本未上报'}/>
+    <Details values={{当前版本:current?.id,当前构建:current?.build}}/>
     {d&&<Past data={d}/>}
     <GoalScope page="versions"/>
   </>

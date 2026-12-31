@@ -4,10 +4,10 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 pub(crate) fn supports(version: i64) -> bool {
-    matches!(version, 7 | SCHEMA_VERSION)
+    matches!(version, 7 | 8 | SCHEMA_VERSION)
 }
 
 // 正式交接和确认回执共用同一写事务。未确认就退出时旧程序仍能接手。
@@ -30,12 +30,50 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     }
     db.execute_batch(include_str!("phone/schema.sql"))?;
     db.execute_batch(include_str!("../problems.sql"))?;
-    db.execute_batch(include_str!("improve/schema.sql"))?;
     db.execute_batch(include_str!("../schema.sql"))?;
     db.execute_batch(include_str!("versions.sql"))?;
+    if matches!(version, 7 | 8) {
+        retire_repairs(db)?;
+    }
     db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
+
+// 第九版取消独立运行。只按旧记录收尾，不能凭问题状态或任务来源撤掉已经走清单的工作。
+fn retire_repairs(db: &Connection) -> Result<()> {
+    let reason = "自我改进改用清单，原运行作废";
+    db.execute_batch(include_str!("upgrade-v9.sql"))?;
+    for run in query(db, "SELECT * FROM temp.retired_repairs", [])? {
+        for (task, group) in [("fix_task", "fix_group"), ("check_task", "check_group")] {
+            if !field(&run, task).is_empty() {
+                super::control::stop_by(db, field(&run, task), reason, "host")?;
+                super::improve::close_group(db, field(&run, group), reason)?;
+            }
+        }
+        db.execute(
+            "UPDATE proposals SET state='invalidated',resolved_at=? WHERE id=? AND state='pending'",
+            params![now(), field(&run, "proposal")],
+        )?;
+        db.execute(
+            "UPDATE problems SET state='open',updated_at=? WHERE id=?
+             AND NOT EXISTS(SELECT 1 FROM work_observations WHERE issue=problems.id)
+             AND NOT EXISTS(SELECT 1 FROM work_lists l JOIN tasks t ON t.id=l.task_id
+                WHERE l.source=problems.id AND t.origin='improvement' AND t.state IN ('queued','running','waiting','unknown'))",
+            params![now(), field(&run, "issue")],
+        )?;
+        event(
+            db,
+            "improvement.stopped",
+            field(&run, "fix_task"),
+            "host",
+            json!({"run":run["id"],"issue":run["issue"],"stage":"cancelled","previous":run["stage"],
+                "proposal_id":run["proposal"],"reason":reason}),
+        )?;
+    }
+    db.execute_batch("DROP TABLE temp.retired_repairs")?;
+    Ok(())
+}
+
 pub fn event(db: &Connection, kind: &str, task: &str, member: &str, data: Value) -> Result<String> {
     let (goal, flow, group, post): (String, String, String, String) = db
         .query_row(

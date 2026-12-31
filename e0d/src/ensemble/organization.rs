@@ -343,7 +343,6 @@ pub(super) fn settle(db: &Connection) -> Result<()> {
 
 pub(crate) enum Improvement<'a> {
     Fix,
-    Replay,
     Rollback { hash: &'a str, merge: &'a str },
 }
 
@@ -376,13 +375,6 @@ pub(crate) fn improvement_group(
         tree: None,
     };
     let (title, mission, work, exit, worker) = match kind {
-        Improvement::Replay => (
-            "复跑",
-            "核对冻结的候选是否解决原问题并保持已有行为",
-            "独立副本及无业务数据的临时环境",
-            "交回原例、正常样本、历史回放的真实命令回执",
-            "ve-1",
-        ),
         Improvement::Rollback { .. } => (
             "回退",
             "独立核对宿主生成的撤销提交",

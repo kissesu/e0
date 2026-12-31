@@ -1,9 +1,8 @@
 //! 观察跟随已生效的清单。统计窗口固定在换版回执，唤醒游标只用于跳过看过的事件。
 use super::*;
 use crate::kernel::merge;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(super) fn measure(db: &Connection, row: &Value, after: i64) -> Result<Value> {
+fn measure(db: &Connection, row: &Value, after: i64) -> Result<Value> {
     // 按原失败任务类别和实际完成状态计数，不读任务原文。
     let result = one(db,"SELECT count(*) total,coalesce(sum(t.state='done'),0) succeeded FROM tasks t
       WHERE t.state IN('done','failed','unknown') AND t.origin=(SELECT src.origin FROM events e JOIN tasks src ON src.id=e.task_id
@@ -16,7 +15,7 @@ pub(super) fn measure(db: &Connection, row: &Value, after: i64) -> Result<Value>
     )
 }
 
-pub(super) fn regressed(before: &Value, after: &Value) -> bool {
+fn regressed(before: &Value, after: &Value) -> bool {
     let count = |v: &Value, col: &str| v[col].as_u64().unwrap_or_default();
     count(after, "recurrences") > 0
         || (count(after, "total") >= 3
@@ -25,7 +24,7 @@ pub(super) fn regressed(before: &Value, after: &Value) -> bool {
                 < count(before, "succeeded") * count(after, "total"))
 }
 
-pub(super) fn affected(db: &Connection, build: &str, after: i64) -> Result<Vec<Value>> {
+fn affected(db: &Connection, build: &str, after: i64) -> Result<Vec<Value>> {
     query(db, "SELECT t.id,t.state FROM tasks t JOIN task_releases b ON t.id=b.task_id JOIN releases r ON b.release_id=r.id
         WHERE json_extract(r.manifest,'$.build')=? AND EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.seq>?)",
         params![build,after])

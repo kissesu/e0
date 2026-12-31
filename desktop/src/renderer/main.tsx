@@ -19,7 +19,7 @@ import { Chat } from './chat'
 import { Exchange, GoalGroups, GroupCard, TaskCard } from './work'
 import { sectionTitles } from './cards'
 import { plainLine } from './body'
-import { BuildCard, ImprovementCard, ProblemCard, Signals, transferRun, transferTarget, transferText } from './improvement'
+import { BuildCard, ProblemCard, Signals, transferTarget, transferText } from './improvement'
 import { GrantCard, GoalSettings, Goals } from './goals'
 import { Artifacts, Decisions, Follows, Notices, Search, workspaceLinks } from './records'
 import { MemberCard, Members, Health } from './members'
@@ -51,18 +51,18 @@ function titleOf(view:View,r:Route,who:string) {
   const labels:Record<Page,string>={
     goalGroups:'目标下的群',exchange:'群间交流',canvas:'画布',flow:'工作清单',finished:'已结束的事',now:'实时',settings:settingTitles[r.item??'']||'设置',personal:who,members:'核心群',member:memberName(view.members,r.item)||'群成员',goals:'全部目标',goal:view.goals.find(g=>g.id===r.goal_id)?.name||'目标',
     grant:'目标与授权',task:'任务',health:'定期检查',group:view.collaboration?.groups.find(g=>g.id===r.item)?.name||'群',
-    issue:'问题',build:'版本与换版',run:'自我改进',signals:'问题信号',changes:'变更记录',decisions:'决策记录',artifacts:'交付成果',follows:'跟进与记忆',chat:'对话',
+    issue:'问题',build:'版本与换版',signals:'问题信号',changes:'变更记录',decisions:'决策记录',artifacts:'交付成果',follows:'跟进与记忆',chat:'对话',
   }
   return plainLine(labels[r.page])||'上一级'
 }
 
-export function Background({state,start,details,data}:{state?:DesktopStatus;start:()=>void;details?:()=>void;data?:View['improvement']}) {
+export function Background({state,start,details}:{state?:DesktopStatus;start:()=>void;details?:()=>void}) {
   if(!state||state.status==='active')return null
   const labels={starting:'正在连接宿主',stopping:'宿主正在停止领取工作',stopped:'宿主已停止 · 进度已保存',
     disconnected:'与宿主的连接已断开 · 正在重连',upgrading:'正在换版'}
   const steps=['暂停接新工作','交给新版本','核对数据','新版本就绪']
   const changing=state.status==='upgrading'
-  const target=changing?transferTarget(state,transferRun(data,state)):undefined
+  const target=changing?transferTarget(state):undefined
   return <div id="state" className={'show'+(changing?' changing':'')} role="status">
     {changing?<span className="step-icon"><Icon name="refresh" size={15}/></span>:<Icon name="power" size={15}/>}
     <b>{state.reverting?'正在回退':changing&&target?'正在换到':labels[state.status]}
@@ -104,7 +104,7 @@ function WorkspaceBar({usage,meter}:{usage?:string;meter:ReturnType<typeof useMe
   return <>
     <WorkspaceHeader workspace={workspace} data={data}/>
     {usage!=null&&<Usage focus={usage} data={data} accounts={workspace.accounts} error={error} close={()=>open()}/>}
-    <Background state={desktop} data={view.improvement} details={()=>go('build')} start={()=>window.e0.background('start').then(system).catch(report)}/>
+    <Background state={desktop} details={()=>go('build')} start={()=>window.e0.background('start').then(system).catch(report)}/>
     {desktop?.status==='active'&&!wait&&(desktop.loginItem==='requires-approval'||desktop.loginItem==='failed'
       ?<LoginItem notice/>:<MacNotifications notice/>)}
     {desktop?.status==='active' && wait && <div id="state" role="status" className="show">
@@ -211,13 +211,12 @@ function App() {
     window.addEventListener('storage',changed)
     return ()=>{window.removeEventListener('storage',changed);clearTimeout(toastTimer.current)}
   },[system,open,connect])
-  const moving=view?.improvement?.runs.some(r=>r.stage==='installing'||r.stage==='restoring')
   useEffect(()=>{
-    if(desktop?.status!=='upgrading'&&!moving)return
+    if(desktop?.status!=='upgrading')return
     system()
     const timer=setInterval(system,500)
     return ()=>clearInterval(timer)
-  },[desktop?.status,moving,system])
+  },[desktop?.status,system])
 
   const navigate=useCallback((to:Place,mode:'root'|'push'|'pop'|'thread',thread?:Navigate)=>{
     const current=active.current
@@ -411,7 +410,7 @@ function App() {
       if(event.kind==='meter.updated')return
       if(event.kind==='models.updated'){connect(false,event.data.provider);return}
       if(event.kind==='reconnect'){system();connect();setProblem('')}
-      if(event.kind==='approval.key_changed'||event.kind==='improvement.handoff')system()
+      if(event.kind==='approval.key_changed'||event.kind==='merge.handoff')system()
       if(event.kind==='model.selected'||event.kind==='model.changed'||event.kind==='model.egress'||event.kind==='task.waiting'&&['not_logged_in','account_changed'].includes(event.data.code??''))connect()
       const task = event.task_id
       if (event.kind !== 'delta') return schedule()
@@ -483,7 +482,6 @@ function App() {
         {route.page==='exchange'&&<Exchange/>}
         {route.page==='signals'&&<Signals/>}
         {route.page==='issue'&&<ProblemCard/>}
-        {route.page==='run'&&<ImprovementCard/>}
         {route.page==='build'&&<BuildCard/>}
         {route.page==='artifacts'&&<Artifacts/>}
         {route.page==='decisions'&&<Decisions/>}

@@ -38,9 +38,9 @@ export function accountSummary(info?:Catalogue & {switched?:boolean}, models=fal
 }
 export const isPast=(g?:{status:string})=>g?.status==='已完成'||g?.status==='已终止'
 
-export type Page = 'canvas' | 'flow' | 'finished' | 'now' | 'settings' | 'personal' | 'member' | 'group' | 'goalGroups' | 'exchange' | 'grant' | 'task' | 'health' | 'signals' | 'issue' | 'run' | 'build' | 'changes' | 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
+export type Page = 'canvas' | 'flow' | 'finished' | 'now' | 'settings' | 'personal' | 'member' | 'group' | 'goalGroups' | 'exchange' | 'grant' | 'task' | 'health' | 'signals' | 'issue' | 'build' | 'changes' | 'goals' | 'chat' | 'goal' | 'decisions' | 'artifacts' | 'members' | 'follows'
 export type CardSection = 'roster' | 'assign' | 'model' | 'config' | 'handoffs' | 'changes' | 'mission' |
-  'release' | 'discussion' | 'tasks' | 'goal' | 'understanding' | 'story' | 'outputs' | 'runs' | 'commitments' | 'preferences'
+  'release' | 'discussion' | 'tasks' | 'goal' | 'understanding' | 'story' | 'outputs' | 'problems' | 'commitments' | 'preferences'
 export type CardFilter = {query:string;kind:string;page:number}
 export interface Route extends Navigate {
   page: Page
