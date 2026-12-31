@@ -48,7 +48,7 @@ export function canvasFixture(view:View) {
       if(i!==3)add('clean','draft','临时目录','宿主自动登记',candidate)
       if(i!==1)add('clean','tree','工作树和分支','合并后回收')
     }
-    return {task_id:'T-'+i,rev:3,goal_id:view.goals[0].id,goal:view.goals[0].name,mode:i===4?'planning':'fix',title,items,
+    return {task_id:'T-'+i,rev:3,origin:'human',state:'running',goal_id:view.goals[0].id,goal:view.goals[0].name,mode:i===4?'planning':'fix',title,items,
       group_ids:i===4?[]:[group],started_at:start,taken_at:start,assigned_at:i===4?undefined:assigned,
       candidate_at:candidate,first_reply_ms:i===1?17*minute:null,member_ms:[41,33,26,11,2][i]*minute,
       blocked:i===0?'temporary':undefined,blocked_at:i===0?candidate:undefined,reason:i===0?'临时目录不可写，恢复可写后自动接着验证':undefined,
@@ -62,9 +62,9 @@ export function canvasFixture(view:View) {
     since:p.since,state:'working' as const,action:p.kind==='verify'?'做截图核对':p.kind==='human'?'拆清单':'改代码'})))
   const finished:WorkFlow[]=['为什么叫设置？它能设置什么？','手机图标不要用 sips 处理','设置里的图标改成彩色',
     '提示条移到顶部','画布详情卡随内容变高','为什么要分两个入口','目标怎么删除'].map((title,i)=>({
-      task_id:'old-'+i,rev:1,goal_id:'',title,mode:i===0||i>4?'question':'code',items:[],people:[],
+      task_id:'old-'+i,rev:1,origin:'human',state:'done',goal_id:'',title,mode:i===0||i>4?'question':'code',items:[],people:[],
       started_at:now-60*minute,first_reply_ms:(i+1)*minute,finished_at:now-i*minute,member_ms:minute,
       group_ids:i===0||i>4?[]:[c.groups[4+i].id]}))
-  view.canvas={active,finished,batch:{at:now-8*minute,number:1,lists:['T-1'],phase:'宿主测试',step:2,total:4}}
+  view.canvas={active,finished,issue_lists:[],batch:{at:now-8*minute,number:1,lists:['T-1'],phase:'宿主测试',step:2,total:4}}
   return now
 }

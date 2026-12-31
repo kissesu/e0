@@ -10,6 +10,9 @@ const sections:[CheckSection,string,string][]=[
 ]
 const count=(items:WorkItem[])=>items.filter(i=>i.completed_at!=null).length+'/'+items.length
 const labels={done:'已完成',now:'进行中',stuck:'卡住',todo:'未做'}
+export const flowResults:Partial<Record<WorkFlow['state'],string>>={
+  done:'已完成',failed:'确认失败',stopped:'已停止',unknown:'结果未知',
+}
 const personal=(i:WorkItem)=>i.kind==='custom'&&i.owner==='human'
 export function batchFor(f:WorkFlow,batch:WorkCanvas['batch']){
   return f.queued_at&&batch&&batch.at>=f.queued_at&&batch.lists.includes(f.task_id)?batch:undefined
@@ -18,12 +21,14 @@ const verifying=(f:WorkFlow)=>f.people.find(p=>p.kind==='verify'&&p.state==='run
 function state(f:WorkFlow,i:WorkItem,batch:WorkCanvas['batch']){
   if(i.completed_at!=null)return 'done'
   if((i.kind==='environment'&&f.blocked)||(i.kind==='host'&&i.proof))return 'stuck'
+  if(flowResults[f.state])return 'todo'
   if(i.kind==='work'&&i.owner||i.kind==='review'||
-    (i.kind==='merge'||i.kind==='full')&&batch||i.kind==='rollout'&&f.rollout||
+    (i.kind==='merge'||i.kind==='full')&&batch||i.kind==='rollout'&&(f.rollout||f.origin==='improvement'&&f.merge)||
     i.kind==='independent'&&verifying(f))return 'now'
   return 'todo'
 }
 function evidence(f:WorkFlow,i:WorkItem,now:number,batch:WorkCanvas['batch']){
+  if(flowResults[f.state]&&!i.completed_at)return '未完成'
   if(i.kind==='environment'){
     if(f.blocked_at)return elapsed(now-f.blocked_at)
     if(f.candidate_at&&i.completed_at&&i.completed_at>f.candidate_at)return elapsed(i.completed_at-f.candidate_at)
@@ -32,7 +37,14 @@ function evidence(f:WorkFlow,i:WorkItem,now:number,batch:WorkCanvas['batch']){
     const member=verifying(f)
     if(member)return memberSuffix(member.group_id,member.id)+' · '+elapsed(now-member.since)
   }
-  if(i.kind==='rollout'&&!i.completed_at)return f.rollout==='awaiting'?'等 Touch ID':'需要 Touch ID'
+  if(i.kind==='rollout'&&!i.completed_at){
+    if(f.rollout==='awaiting')return '等 Touch ID'
+    if(f.rollout==='installing')return '正在换版'
+    if(f.rollout==='ready')return '等待换版'
+    if(f.origin==='improvement')return f.pushed_at?'已推送，准备换版':
+      f.merge==='sending'?'正在推送':f.merge==='queued'?'排队合并':'等待入队'
+    return '需要 Touch ID'
+  }
   if(i.kind==='reply'){
     if(i.completed_at)return new Date(i.completed_at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'})+' 发出'
     return f.merge?'全量测试通过后发':'验证通过后发'
@@ -41,7 +53,7 @@ function evidence(f:WorkFlow,i:WorkItem,now:number,batch:WorkCanvas['batch']){
   if(i.kind==='reproduce'&&i.completed_at)return '旧版失败、新版通过'
   if(i.kind==='checks'&&i.completed_at)return '凭证已齐'
   if(i.kind==='work'){
-    const owner=memberSuffix(f.group_ids.find(g=>i.owner.startsWith(g+'-'))??'',i.owner)
+    const owner=i.owner==='host'?'宿主':memberSuffix(f.group_ids.find(g=>i.owner.startsWith(g+'-'))??'',i.owner)
     const label=f.group_ids.includes(owner)?i.completed_at?'已交回':'已分派':owner
     return [label,i.commit_id?.slice(0,7)].filter(Boolean).join(' · ')
   }
@@ -73,7 +85,7 @@ export function Checklist({flow:f,now}:{flow:WorkFlow;now:number}){
   const [confirmation,confirm]=useState<{id:string;preview:RulePreview}>()
   const [busy,wait]=useState(false)
   const ready=f.mode!=='question'&&f.mode!=='planning'
-  const editable=ready&&(!f.merge||f.merge==='queued')
+  const editable=ready&&!flowResults[f.state]&&(!f.merge||f.merge==='queued')
   const base={id:f.task_id,rev:f.rev}
   function cancel(){add(false);confirm(undefined);set('')}
   async function run(action:()=>Promise<void>){
@@ -112,12 +124,12 @@ export function Checklist({flow:f,now}:{flow:WorkFlow;now:number}){
   }
   return <section className="flow-panel dr">
     <div className="chead"><h2>清单</h2>{ready&&<b>{count(f.items)}</b>}
-      <p>宿主维护，四组都打勾才算结束。{editable?profile.name+' 可以给这件事加检查。':ready?'已开始推送，清单已锁定。':''}</p></div>
+      <p>宿主维护，四组都打勾才算结束。{editable?profile.name+' 可以给这件事加检查。':ready&&!flowResults[f.state]?'已开始推送，清单已锁定。':''}</p></div>
     {!ready?<p className="empty">{f.mode==='question'?'问答直接回复。需要动手时，协调者会先拆清单。':'协调者正在拆清单，齐了再派给临时群。'}</p>:
       sections.map(([key,title,hint])=>{
         const items=f.items.filter(i=>i.section===key)
         return <div className="cgp" key={key}>
-          <h3>{title}<span>{count(items)}</span><small>{hint}</small>
+          <h3>{title}<span>{count(items)}</span><small>{key==='deliver'&&f.origin==='improvement'?'核对实际运行版本':hint}</small>
             {key==='check'&&editable&&!adding&&<button className="btn pri sm" disabled={busy} onClick={()=>{confirm(undefined);add(true)}}><Icon name="plus" size={13}/>加一项检查</button>}</h3>
           {items.map(row)}
           {key==='check'&&editable&&adding&&<form className="addf" onSubmit={e=>{

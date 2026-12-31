@@ -521,8 +521,8 @@ function goalData() {
 
 function addGroup(data:View,name='本机验证群'){
   const goal=data.goals[0]
-  data.canvas={active:[{task_id:'job',rev:1,mode:'code',title:goal.origin!,goal_id:goal.id,goal:goal.name,
-    group_ids:['validation'],people:[],items:[],started_at:at,member_ms:0}],finished:[]}
+  data.canvas={active:[{task_id:'job',rev:1,origin:'human',state:'running',mode:'code',title:goal.origin!,goal_id:goal.id,goal:goal.name,
+    group_ids:['validation'],people:[],items:[],started_at:at,member_ms:0}],finished:[],issue_lists:[]}
   data.collaboration={groups:[{id:'validation',kind:'work',goal_id:data.goals[0].id,name,
     created_at:at,total:1,done:0,active:0,waiting:0,mission:'核对',exit_when:'已交付',creator:'co-1',
     temporary:1,status:'active'}],roster:[],runs:[],assignments:[],sessions:[],health:[],changes:[],

@@ -942,3 +942,18 @@ done)
 (cd e0d && cargo test --test view)
 (cd desktop && node scripts/build.mjs && npx tsx --test tests/cards.test.ts tests/renderer.test.ts tests/phone.test.ts tests/feedback.test.ts)
 ```
+
+## 12 月 31 日　自我改进并入清单流程（第 71 条）
+
+- 替身验证了从 e0 的 main 建清单、同版复现与独立验证、合批推送和换版确认。受保护的改动须签名，复发时只撤销原修复的合并节点，原问题重新打开。旧库未结束的改进作废，关联待签提议撤回。
+- 修复和回退都按[画布样稿](e0-design/画布.html)展示十格和四组清单。第 1 步为「宿主立项」，第 6 步画斜纹。问题卡能打开在办和跨天回收的清单，人工委托仍显示回复。
+
+```sh
+(cd e0d && cargo test --lib checklist::tests::improvement_starts_one_host_list_from_main_and_yields_to_people -- --exact)
+(cd e0d && cargo test --lib checklist::tests::improvement_rejects_a_passing_baseline_and_returns_to_the_engineer -- --exact)
+(cd e0d && cargo test --lib checklist::tests::improvement_batches_with_human_work_and_releases_without_a_reply -- --exact)
+(cd e0d && cargo test --lib checklist::tests::improvement_kernel_change_requires_signature_for_the_pushed_batch -- --exact)
+(cd e0d && cargo test --lib checklist::tests::improvement_recurrence_reverts_only_the_repair_on_remote_main -- --exact)
+(cd e0d && cargo test --lib checklist::tests::improvement_upgrade_retires_old_runs_and_requeues_once -- --exact)
+(cd desktop && node scripts/build.mjs && npx tsc --noEmit && npx tsx --test --test-name-pattern='^(?:自我改进群卡和详情显示宿主立项、回复斜纹和四组清单，合并与生效按回执推进|问题卡按问题编号打开回退和已回收的原修复，返回后仍能查看两份清单)$' tests/cards.test.ts)
+```

@@ -835,6 +835,11 @@ pub(crate) fn phone_delta(db: &Connection, p: &Value, from: Option<i64>) -> Resu
 }
 
 pub fn read(db: &Connection, input: &Value) -> Result<Value> {
+    if input["kind"] == "flow" {
+        let mut result = canvas::detail(db, crate::db::required(input, "task_id")?)?;
+        scrub(&mut result);
+        return Ok(result);
+    }
     if input["kind"] == "checklist" {
         return crate::checklist::view(db, crate::db::required(input, "task_id")?);
     }

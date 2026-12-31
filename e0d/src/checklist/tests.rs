@@ -1452,6 +1452,10 @@ fn improvement_starts_one_host_list_from_main_and_yields_to_people() -> Result<(
     assert_eq!(card["group_ids"], json!([group]));
     assert_eq!(card["people"][0]["id"], writer["worker"]);
     assert!(card["message_id"].is_null());
+    let links = &view["canvas"]["issue_lists"];
+    assert_eq!(links[0]["issue_id"], list["source"]);
+    assert_eq!(links[0]["task_id"], task);
+    assert_eq!(links[0]["title"], card["title"]);
     lab.store.write(|db| {
         report_regression(db, "delivery")?;
         report_regression(db, "delivery")
@@ -1914,7 +1918,36 @@ fn improvement_batches_with_human_work_and_releases_without_a_reply() -> Result<
 
 #[test]
 fn improvement_kernel_change_requires_signature_for_the_pushed_batch() -> Result<()> {
-    merged_repair("kernel/follow.rs", true).map(|_| ())
+    let (lab, _, manifest) = merged_repair("kernel/follow.rs", true)?;
+    let rollout = |db: &Connection| -> Result<Value> {
+        let workspace = view::read(db, &json!({"scope":"workspace"}))?;
+        let flow = workspace["canvas"]["active"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["origin"] == "improvement")
+            .unwrap();
+        assert_eq!(flow["merge"], "merged");
+        assert!(flow["pushed_at"].is_i64());
+        Ok(flow["rollout"].clone())
+    };
+    lab.store.write(|db| {
+        assert_eq!(rollout(db)?, "awaiting");
+        // 替身已确认，桌面还没关窗，换版队列仍停在 awaiting。
+        let row = one(
+            db,
+            "SELECT proposal FROM work_releases WHERE stage='awaiting'",
+            [],
+        )?;
+        let proposal = field(&row, "proposal");
+        db.execute(
+            "UPDATE proposals SET state='applied' WHERE id=?",
+            [proposal],
+        )?;
+        crate::approval::permit(db, &manifest, proposal)?;
+        assert_eq!(rollout(db)?, "ready");
+        Ok(())
+    })
 }
 
 impl Lab {
@@ -2033,6 +2066,44 @@ fn improvement_recurrence_reverts_only_the_repair_on_remote_main() -> Result<()>
     let task = lab.rollback(&mut remote)?;
     let list = lab.list(&task)?;
     assert_eq!(list["base"], latest);
+    // 前一天的修复已收群，观察行也已删除。按问题仍能打开原清单和本次回退。
+    lab.store.write(|db| {
+        db.execute("UPDATE tasks SET updated_at=updated_at-172800000 WHERE origin='improvement' AND state='done'", [])?;
+        Ok(())
+    })?;
+    let workspace = lab
+        .store
+        .read(|db| view::read(db, &json!({"scope":"workspace"})))?;
+    let canvas = &workspace["canvas"];
+    let links = canvas["issue_lists"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    assert!(links.iter().all(|l| l["issue_id"] == task["source"]));
+    assert_eq!(links[0]["task_id"], task["id"]);
+    assert_eq!(canvas["active"][0]["group_ids"], json!([task["group_id"]]));
+    assert!(canvas["active"][0]["assigned_at"].is_null());
+    let repair = &links[1]["task_id"];
+    assert!(
+        !canvas["finished"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["task_id"] == *repair)
+    );
+    let archived = lab
+        .store
+        .read(|db| view::read(db, &json!({"kind":"flow","task_id":repair})))?;
+    assert_eq!(archived["mode"], "fix");
+    assert_eq!(archived["merge"], "released");
+    assert!(archived["pushed_at"].is_i64());
+    let items = archived["items"].as_array().unwrap();
+    for section in ["do", "check", "deliver", "clean"] {
+        assert!(items.iter().any(|i| i["section"] == section));
+    }
+    assert!(
+        items
+            .iter()
+            .all(|i| i["completed_at"].is_i64() && i["kind"] != "reply")
+    );
     let tree = environment::candidate(&lab.store.root, &task);
     assert_eq!(environment::git(&tree, &["rev-parse", "HEAD^"])?, latest);
     assert_eq!(environment::git(&tree, &["rev-parse", "main"])?, latest);

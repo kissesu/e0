@@ -1,14 +1,15 @@
-//! 与消息使用同一个读事务。只取在办和今天结束的委托，历史群回收后仍按原委托归档。
+//! 画布只列在办和今天结束的清单。问题卡按需读取历次修复和回退的详情。
 use super::*;
 use std::collections::HashMap;
 
-pub(super) fn read(db: &Connection) -> Result<Value> {
-    let today = db.query_row(
-        "SELECT 1000*unixepoch('now','localtime','start of day','utc')",
-        [],
-        |r| r.get::<_, i64>(0),
-    )?;
-    let mut rows = crate::checklist::ledger::canvas(db, today)?;
+pub(super) fn detail(db: &Connection, task: &str) -> Result<Value> {
+    let mut row = crate::checklist::ledger::entry(db, task)?;
+    ensure!(row["origin"] == "improvement", "未找到改进清单");
+    populate(db, std::slice::from_mut(&mut row), true)?;
+    Ok(row)
+}
+
+fn populate(db: &Connection, rows: &mut [Value], detail: bool) -> Result<()> {
     let mut ids = Vec::new();
     let mut index = HashMap::new();
     for (i, row) in rows.iter_mut().enumerate() {
@@ -20,11 +21,14 @@ pub(super) fn read(db: &Connection) -> Result<Value> {
         row["items"] = json!([]);
     }
     let selected = json!(ids).to_string();
-    let mut active = Vec::new();
-    let mut finished = Vec::new();
     // 只投影用于展示的凭证编号，成员的工具参数和输出仍只在对应详情里读取。
     for facts in query(db,"SELECT l.task_id,coalesce(m.text,t.title) title,t.rev,g.name goal,g.state goal_state,
-        b.code blocked,b.reason reason,q.stage AS 'merge',q.queued_at,r.stage AS rollout,
+        b.code blocked,b.reason reason,q.stage AS 'merge',q.queued_at,
+        CASE WHEN r.stage='awaiting' AND EXISTS(SELECT 1 FROM release_permits WHERE proposal=r.proposal)
+             THEN 'ready' ELSE r.stage END AS rollout,
+        CASE WHEN t.origin='improvement' AND q.stage IN ('merged','released') THEN
+          (SELECT at FROM events e WHERE e.task_id=l.task_id AND e.kind='merge.pushed' ORDER BY seq DESC LIMIT 1) END pushed_at,
+        CASE WHEN t.state IN ('failed','stopped','unknown') THEN t.progress END progress,
         (SELECT min(a.created_at) FROM attempts a WHERE a.task_id=l.task_id) AS taken_at,
         (SELECT min(j.created_at) FROM work_items i JOIN jobs j ON j.id=i.job_id WHERE i.list_id=l.task_id AND i.section='do') AS assigned_at,
         (SELECT max(at) FROM events e WHERE e.task_id=l.task_id AND e.kind='work.blocked' AND b.code IS NOT NULL) AS blocked_at,
@@ -46,7 +50,7 @@ pub(super) fn read(db: &Connection) -> Result<Value> {
     }
     let open = json!(
         rows.iter()
-            .filter(|r| r["state"] != "done")
+            .filter(|r| detail || r["state"] != "done")
             .map(|r| &r["task_id"])
             .collect::<Vec<_>>()
     )
@@ -75,6 +79,19 @@ pub(super) fn read(db: &Connection) -> Result<Value> {
         if item["kind"]=="reply"{item["title"]=format!("回复 {name}").into();}
         row["items"].as_array_mut().unwrap().push(item);
     }
+    Ok(())
+}
+
+pub(super) fn read(db: &Connection) -> Result<Value> {
+    let today = db.query_row(
+        "SELECT 1000*unixepoch('now','localtime','start of day','utc')",
+        [],
+        |r| r.get::<_, i64>(0),
+    )?;
+    let mut rows = crate::checklist::ledger::canvas(db, today)?;
+    populate(db, &mut rows, false)?;
+    let mut active = Vec::new();
+    let mut finished = Vec::new();
     for mut row in rows {
         if row["state"] == "done" {
             if let Some(duration) = row["completed_ms"].as_i64() {
@@ -103,5 +120,13 @@ pub(super) fn read(db: &Connection) -> Result<Value> {
             batch["lists"] = parsed(field(&batch, "lists"));
         }
     }
-    Ok(json!({"active":active,"finished":finished,"batch":batch}))
+    // 回退立项后观察记录已移除。问题与历次清单的关联始终保留在任务来源里。
+    let issue_lists = query(
+        db,
+        "SELECT t.source issue_id,l.task_id,t.title,t.state,l.created_at
+        FROM tasks t JOIN work_lists l ON l.task_id=t.id
+        WHERE t.goal_id='e0-self' AND t.origin='improvement' ORDER BY l.rowid DESC",
+        [],
+    )?;
+    Ok(json!({"active":active,"finished":finished,"batch":batch,"issue_lists":issue_lists}))
 }

@@ -5,6 +5,7 @@ import { jumpColor, color,Head,List,Row,Section } from './kit'
 import { stageName } from './activity'
 import { Body,plainLine } from './body'
 import { Details } from './cards'
+import { flowResults } from './checklist'
 
 export function transferTarget(state:DesktopStatus){
   return state.reverting?state.previousBuild:state.candidateBuild
@@ -54,6 +55,7 @@ export function ProblemCard(){
   const p=view.problems?.find(p=>p.id===route.item)
   if(!p)return <p className="hint">当前快照中未找到该问题。</p>
   const signals=(view.problem_signals??[]).filter(s=>s.code===p.code&&s.reproduce===p.reproduce)
+  const lists=view.canvas?.issue_lists.filter(l=>l.issue_id===p.id)??[]
   return <>
     <Head icon="flag" c={color.orange} title={problemName(p.code)} sub={stageName(p.state)}/>
     <Details values={{问题编号:p.id}}/>
@@ -62,6 +64,11 @@ export function ProblemCard(){
       <span>错误码</span><b className="mono">{p.code}</b><span>最小复现</span><Body text={p.reproduce} lines={3}/>
       <span>累计频次</span><b>{p.frequency}</b><span>优先级</span><b>{p.priority}</b>
       <span>首次</span><span>{stamp(p.created_at)}</span><span>最近</span><span>{stamp(p.updated_at)}</span></div></Section>
+    {!!lists.length&&<Section title="工作清单" count={lists.length}>
+      <List rows={lists} render={l=><Row key={l.task_id} icon="doc" label={l.title} sub={stamp(l.created_at)}
+        badge={<Chip small state={flowResults[l.state]??'在办'}/>}
+        onClick={()=>go('flow','e0-self',l.task_id)}/>}/>
+    </Section>}
     <Section title="自我改进">
       <Row targetColor={color.violet} icon="e0" label="改进 e0" c={color.violet} sub={view.approval?.policies.source.value.directory?'已指定源码目录':'未指定源码目录 · 只收集信号和立项'}
         onClick={()=>go('goal','e0-self')}/>

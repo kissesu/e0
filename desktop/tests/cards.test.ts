@@ -846,6 +846,145 @@ test('流程画布在四种窗口完整显示四群、十步和宿主进度，�
   }
 })
 
+function improvement(state:View){
+  const f=state.canvas!.active[1]
+  f.origin='improvement'
+  f.goal_id=state.canvas!.active[2].goal_id='e0-self'
+  f.title='修复：跟进功能回归'
+  f.first_reply_ms=null
+  f.items=f.items.filter((item,i)=>item.section==='do'?i===0:item.section!=='deliver'||item.kind==='rollout')
+  f.items[0].title=f.title
+  f.items.push({id:'tree',section:'clean',title:'工作树',kind:'tree',owner:'host',created_at:f.started_at,reason:'宿主登记'})
+  return f
+}
+
+test('自我改进群卡和详情显示宿主立项、回复斜纹和四组清单，合并与生效按回执推进',async t=>{
+  const {page,state,refresh}=await open(t,true,true)
+  const f=improvement(state)
+  const group=page.locator('.gcard[data-item="T-1"]')
+  const human=page.locator('.gcard[data-item="T-2"]')
+  const queued=f.queued_at!
+  const checked=f.items.find(i=>i.kind==='independent')!
+  const candidate=f.candidate_at
+  f.taken_at=f.candidate_at=f.items[0].completed_at=undefined
+  f.merge=f.queued_at=checked.completed_at=undefined
+  await refresh()
+  await group.getByText(f.title).waitFor()
+  assert.equal(await group.locator('.fs').count(),10)
+  assert.equal(await group.locator('.clg').count(),4)
+  assert.match(await group.locator('.fs').first().innerText(),/宿主立项/)
+  assert.match(await group.locator('.fs.skip').innerText(),/回复/)
+  assert.match(await group.locator('.fs.skip>span').evaluate(el=>getComputedStyle(el).backgroundImage),/repeating-linear-gradient/)
+  assert.match(await group.locator('.fs.now').innerText(),/接手/)
+  assert.match(await group.locator('.status').innerText(),/等待工程师接手/)
+  f.taken_at=f.started_at+60000
+  await refresh()
+  await group.locator('.fs.now').filter({hasText:'产出'}).waitFor()
+  f.candidate_at=f.items[0].completed_at=candidate
+  await refresh()
+  await group.locator('.fs.now').filter({hasText:'验证'}).waitFor()
+  assert.doesNotMatch(await group.locator('.status').innerText(),/回复|协调者|Touch ID/)
+  assert.match(await human.locator('.fs').first().innerText(),/收件/)
+  assert.equal(await human.locator('.fs.skip').count(),0)
+  assert.match(await human.locator('.status').innerText(),/验证通过后回复/)
+  checked.completed_at=queued
+  f.merge='queued'
+  f.queued_at=queued
+  await refresh()
+  await group.locator('.fs.now').filter({hasText:'合并'}).waitFor()
+  assert.doesNotMatch(await group.locator('.status').innerText(),/回复|Touch ID/)
+  for(const [width,height] of [[1280,800],[1680,1050],[1920,1080]]){
+    await page.setViewportSize({width,height})
+    const overflow=(scope:Locator)=>scope.evaluateAll(nodes=>nodes.filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>n.className))
+    assert.deepEqual(await overflow(group.locator('.flow,.fs,.clg')),[],width+' 群卡')
+    await group.click()
+    await page.locator('.detail .dr').waitFor()
+    assert.deepEqual(await overflow(page.locator('.detail :is(.tiles,.step-tile,.tn,.dl,.dr,.crow)')),[],width+' 清单')
+    assert.equal(await page.locator('.step-tile').count(),10)
+    assert.equal(await page.locator('.cgp').count(),4)
+    assert.match(await page.locator('.step-tile').first().innerText(),/宿主立项/)
+    assert.match(await page.locator('.step-tile.skip').evaluate(el=>getComputedStyle(el).backgroundImage),/repeating-linear-gradient/)
+    assert.doesNotMatch(await page.locator('.dr').innerText(),/回复|Touch ID/)
+    await page.keyboard.press('Escape')
+    await group.waitFor()
+  }
+  await group.click()
+  f.merge='merged'
+  f.pushed_at=queued+60000
+  f.rollout='awaiting'
+  await refresh()
+  await page.locator('.nowp').filter({hasText:'确认换版'}).waitFor()
+  assert.match(await page.locator('.step-tile.now').innerText(),/生效/)
+  assert.match(await page.locator('.step-tile').nth(6).innerText(),/1m/)
+  assert.match(await page.locator('.dr').innerText(),/等 Touch ID/)
+  f.rollout='ready'
+  await refresh()
+  await page.locator('.nowp').filter({hasText:'等待换版'}).waitFor()
+  assert.doesNotMatch(await page.locator('.detail').innerText(),/Touch ID/)
+  f.merge='released'
+  f.rollout='loaded'
+  for(const item of f.items)if(item.section!=='clean')item.completed_at??=queued+120000
+  await refresh()
+  await page.locator('.step-tile.now').filter({hasText:'清理'}).waitFor()
+})
+
+test('问题卡按问题编号打开回退和已回收的原修复，返回后仍能查看两份清单',async t=>{
+  const {page,state,card,refresh}=await open(t,true,true)
+  const f=improvement(state)
+  const repair=structuredClone(f)
+  repair.task_id='old-repair'
+  repair.state='done'
+  repair.group_ids=['g-5']
+  repair.merge='released'
+  repair.pushed_at=repair.queued_at!+60000
+  repair.completed_ms=20*60000
+  repair.finished_at=repair.started_at+repair.completed_ms
+  for(const item of repair.items)item.completed_at??=repair.finished_at
+  state.canvas!.finished.unshift({...repair,items:[]})
+  await page.evaluate(record=>{window.e0.flow=async id=>{
+    if(id!==record.task_id)throw Error('清单编号不符')
+    return record
+  }},repair)
+  f.title='回退：跟进功能回归'
+  f.mode='code'
+  f.assigned_at=f.taken_at=f.merge=f.queued_at=undefined
+  f.items[0].title=f.title
+  f.items[0].owner='host'
+  f.items=f.items.filter(i=>i.kind!=='reproduce')
+  f.items.find(i=>i.kind==='independent')!.completed_at=null
+  state.problems=[{id:'P-1',code:'regression',reproduce:'交回后跟进',priority:3,frequency:2,state:'open',
+    first_signal:'first',last_signal:'last',created_at:at,updated_at:at}]
+  state.canvas!.issue_lists=[f,repair].map(item=>({issue_id:'P-1',task_id:item.task_id,title:item.title,state:item.state,created_at:item.started_at}))
+  state.canvas!.issue_lists.push({issue_id:'P-2',task_id:'other',title:repair.title,state:'done',created_at:at})
+  await refresh()
+  await page.locator('.gcard').getByText(f.title).waitFor()
+  await page.locator('#cmd').click()
+  await page.locator('#pq').fill('交回后跟进')
+  await page.locator('#pl .pi').getByText('版本退步',{exact:true}).click()
+  const links=card.locator('.sec').filter({hasText:'工作清单'}).locator('.row')
+  await links.first().waitFor()
+  assert.equal(await links.count(),2)
+  await links.filter({hasText:f.title}).click()
+  await page.locator('.step-tile.now').filter({hasText:'验证'}).waitFor()
+  assert.match(await page.locator('.step-tile.skip').innerText(),/回复/)
+  assert.match(await page.locator('.crow').first().innerText(),/宿主/)
+  await page.keyboard.press('Escape')
+  await links.filter({hasText:repair.title}).click()
+  await page.locator('.dtitle').getByText(repair.title).waitFor()
+  assert.equal(await page.locator('.cgp').count(),4)
+  assert.equal(await page.locator('.step-tile.done').count(),9)
+  assert.equal(await page.locator('.dr button').count(),0)
+  await page.locator('.dl .nav button').click()
+  await links.first().waitFor()
+  await page.getByRole('button',{name:'关闭卡片'}).click()
+  await page.getByRole('button',{name:/今天已结束/}).click()
+  const row=page.locator('.fin .frow').filter({hasText:repair.title})
+  await row.waitFor()
+  assert.equal(await row.locator('.path i').first().getAttribute('title'),'宿主立项已完成')
+  assert.equal(await row.locator('.path i.skip').getAttribute('title'),'回复不经过')
+  assert.equal(await row.locator('.cm').innerText(),'共 20m')
+})
+
 test('事名悬停联动成员、群和宿主，已结束按原话或回收群名搜索，问答只走四步',async t=>{
   const {page,state,refresh}=await open(t,true,true)
   const flow=state.canvas!.active[0]

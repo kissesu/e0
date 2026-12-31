@@ -124,7 +124,7 @@ fn entries(db: &Connection, scope: Scope, at: i64) -> Result<(Vec<Value>, Value)
     Ok((rows, totals))
 }
 
-pub(super) fn entry(db: &Connection, task: &str) -> Result<Value> {
+pub(crate) fn entry(db: &Connection, task: &str) -> Result<Value> {
     let (mut rows, _) = entries(db, Scope::List(task), now())?;
     Ok(rows.pop().unwrap_or_default())
 }

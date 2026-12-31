@@ -1,13 +1,13 @@
 import {useEffect, useState} from 'react'
 import type {Goal, LiveGroup, LiveMember, LiveStep, View, WorkCanvas, WorkFlow, WorkGroup, WorkItem} from '../api'
 import {elapsed} from '../duration'
-import {memberSuffix, pending, roles, useWorkspace} from './common'
+import {explain, memberSuffix, pending, roles, stamp, useWorkspace} from './common'
 import {roleIcon} from '../live/activity'
 import {plainLine} from './body'
 import {Face} from './profile'
 import {groupLook as look} from './marks'
 import {Icon} from './icons'
-import {batchFor, Checklist, ChecklistMini} from './checklist'
+import {batchFor, Checklist, ChecklistMini, flowResults} from './checklist'
 import './canvas.css'
 
 export { roleIcon }
@@ -42,34 +42,43 @@ export function memberState(m:LiveMember,group:LiveGroup,steps:LiveStep[]){
 }
 
 const steps=['收件','接手','产出','环境','验证','回复','合并','生效','清理','结束']
+const stepLabel=(f:WorkFlow,n:number)=>f.origin==='improvement'&&n===1?'宿主立项':steps[n-1]
 const stateName={done:'做完',now:'正在做',stuck:'卡住',todo:'还没到',skip:'不经过'}
 const questionSkips=[3,4,5,7,8,9]
+const skipped=(f:WorkFlow,n:number)=>f.mode==='question'?questionSkips.includes(n):
+  f.origin==='improvement'&&n===6||f.mode==='material'&&(n===7||n===8)
 const running=(p:WorkFlow['people'][number])=>p.state==='running'||p.state==='claimed'
 const first=(f:WorkFlow,kind:string)=>f.items.find(i=>i.kind===kind)
 const lastEnd=(items:WorkItem[])=>items.length&&items.every(i=>i.completed_at!=null)?Math.max(...items.map(i=>i.completed_at!)):undefined
 const clock=(stamp:number)=>new Date(stamp).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
 
-// 用各步自己的凭证，不把并行的检查时间重复计入产出。未回复而已入队时，第六格保持待办。
+// 宿主立项时已建清单。工程师接手看首次领取，回退由宿主直接生成候选。
 function path(f:WorkFlow,now:number,name:string){
   const work=f.items.filter(i=>i.section==='do'),checks=f.items.filter(i=>i.section==='check'&&i.kind!=='full')
-  const qa=f.mode==='question', planning=qa||f.mode==='planning'
+  const automatic=f.origin==='improvement',rollback=automatic&&f.mode==='code'
+  const planning=f.mode==='question'||f.mode==='planning'
+  const issued=automatic?f.started_at:f.taken_at
+  const accepted=rollback?f.started_at:automatic?f.taken_at:f.assigned_at
   const ready=lastEnd(work),verified=lastEnd(checks)
   const environment=first(f,'environment')?.completed_at
-  const reply=first(f,'reply')?.completed_at,merge=first(f,'merge')?.completed_at,live=first(f,'rollout')
+  const reply=first(f,'reply')?.completed_at,live=first(f,'rollout')
+  const merge=automatic?f.pushed_at:first(f,'merge')?.completed_at
   const clean=lastEnd(f.items.filter(i=>i.section==='clean'))
   const end=lastEnd(f.items)
-  const current=!f.taken_at?1:f.blocked?4:planning||!f.assigned_at?2:!ready?3:!environment?4:
-    !verified?5:!reply&&!f.merge?6:f.mode!=='material'&&!merge?7:live&&!live.completed_at?8:!end?9:10
-  const start=[f.started_at,f.taken_at,f.assigned_at,f.candidate_at??ready,environment??ready,verified,f.queued_at,
+  const current=!issued?1:f.blocked?4:planning||!accepted?2:!ready?3:!environment?4:
+    !verified?5:!automatic&&!reply&&!f.merge?6:f.mode!=='material'&&!merge?7:live&&!live.completed_at?8:!end?9:10
+  const start=[f.started_at,issued,accepted,f.candidate_at??ready,environment??ready,verified,f.queued_at,
     merge,live?.completed_at??merge??reply,end]
-  const finish=[f.taken_at,f.assigned_at,ready,environment,verified,reply,merge,live?.completed_at,clean,end]
-  const tips=[name+' 交代的事到了核心群','协调者拆出清单再分派','成员交回工作和候选','宿主检查环境，阻塞时恢复后接续',
-    '宿主跑相关检查，验证者独立核对','正式回复发给 '+name,'同批候选只跑一次全量测试',
-    '换版需 '+name+' 按 Touch ID','收回工作树、分支、会话和临时目录','清单四组都打勾才算结束']
-  const cells=steps.map((label,i)=>{
-    const n=i+1
-    const skip=qa?questionSkips.includes(n):!planning&&((n===8&&!live)||(n===7&&f.mode==='material'))
-    const state=skip?'skip':n===current&&f.blocked?'stuck':n===current&&n!==10?'now':
+  const finish=[issued,accepted,ready,environment,verified,reply,merge,live?.completed_at,clean,end]
+  const tips=[automatic?'宿主为问题建立清单':name+' 交代的事到了核心群',
+    rollback?'宿主接手回退':automatic?'修复群工程师领取工作':'协调者拆出清单再分派',
+    rollback?'宿主交回撤销提交':'成员交回工作和候选','宿主检查环境，阻塞时恢复后接续',
+    '宿主跑相关检查，验证者独立核对',automatic?'自我改进无需正式回复':'正式回复发给 '+name,'同批候选只跑一次全量测试',
+    automatic?'换版后核对实际运行版本':'换版需 '+name+' 按 Touch ID','收回工作树、分支、会话和临时目录','清单四组都打勾才算结束']
+  const cells=steps.map((_,i)=>{
+    const n=i+1,label=stepLabel(f,n)
+    const skip=skipped(f,n)||!automatic&&!planning&&n===8&&!live
+    const state=skip?'skip':n===current&&(f.blocked||f.state==='failed')?'stuck':n===current&&n!==10&&!flowResults[f.state]?'now':
       (n<current||n===10)&&finish[i]!=null?'done':'todo'
     const since=start[i]
     let text=''
@@ -78,14 +87,14 @@ function path(f:WorkFlow,now:number,name:string){
     if(state==='done')text=n===6?clock(reply!):since==null?'—':elapsed(Math.max(0,finish[i]!-since))
     return {n,label,state,text,tip:'第 '+n+' 步'+label+'，'+stateName[state]+'。'+tips[i]}
   })
-  return {current,cells}
+  return {current,cells,label:cells[current-1].label,automatic}
 }
 type Path=ReturnType<typeof path>
 function Strip({model,detail=false}:{model:Path;detail?:boolean}){
-  return <div className={detail?'tiles':'flow'} aria-label={'第 '+model.current+' 步，'+steps[model.current-1]}>
+  return <div className={detail?'tiles':'flow'} aria-label={'第 '+model.current+' 步，'+model.label}>
     {model.cells.map(({n,label,state,text,tip})=>detail?
       <div key={n} className={'step-tile '+state} title={tip}><span className="tn"><i>{n}</i><b>{label}</b></span>
-        <small>{text||(n===8&&state==='todo'?'Touch ID':'')}</small></div>:
+        <small>{text||(n===8&&state==='todo'&&!model.automatic?'Touch ID':'')}</small></div>:
       <span key={n} className={'fs '+state} title={tip}><b><i>{n}</i>{label}</b><span>{text}</span></span>)}
   </div>
 }
@@ -95,13 +104,17 @@ const personId=(p:WorkFlow['people'][number])=>memberSuffix(p.group_id,p.id)
 function status(f:WorkFlow,current:number,name:string,canvas?:WorkCanvas){
   const active=f.people.filter(running)
   const who=active.slice(0,3).map(personId).join('、')
+  const automatic=f.origin==='improvement'
   const touch=f.rollout==='awaiting'
+  const result=flowResults[f.state]
+  if(result)return {action:result,next:f.state==='done'?'清单四组均已完成':f.progress}
   if(f.decision_at)return {action:'等待 '+name+' 决定',next:'打开实时，查看待决定的事',ask:true}
   if(f.goal_state==='paused')return {action:'目标已暂停',next:'继续目标后恢复工作'}
   if(f.blocked)return {action:blockReason(f.blocked)+'，宿主在复查',next:'环境恢复后自动接着办'}
   switch(current){
     case 1:return {action:'核心群已收件',next:'等待协调者接手'}
-    case 2:return {action:(who||'协调者')+(f.mode==='question'?' 在核对原话':' 在拆清单'),next:f.mode==='question'?'问答直接回复，需要动手再拆清单':'清单齐了再分派'}
+    case 2:return automatic?{action:'宿主已派给修复群',next:'等待工程师接手'}:
+      {action:(who||'协调者')+(f.mode==='question'?' 在核对原话':' 在拆清单'),next:f.mode==='question'?'问答直接回复，需要动手再拆清单':'清单齐了再分派'}
     case 3:{
       const pending=f.items.filter(i=>i.kind==='work'&&i.owner&&!i.completed_at)
       const job=pending.length===1?'「'+pending[0].title+'」':'清单上的工作'
@@ -111,8 +124,8 @@ function status(f:WorkFlow,current:number,name:string,canvas?:WorkCanvas){
     case 5:{
       const verifier=active.find(p=>p.kind==='verify')
       const action=verifier?(verifier.group_id==='core'?'核心群 ':'')+personId(verifier)+' 在做'+(first(f,'independent')?.title??'独立验证'):
-        f.items.some(i=>i.kind==='host'&&!i.completed_at)?'宿主在核对相关用例':(who||'协调者')+' 在核对候选'
-      return {action,next:'验证通过后回复 '+name}
+        f.items.some(i=>i.kind==='host'&&!i.completed_at)?'宿主在核对相关用例':automatic?'等待独立验证':(who||'协调者')+' 在核对候选'
+      return {action,next:automatic?'验证通过后进入合并队列':'验证通过后回复 '+name}
     }
     case 6:return {action:'验证已通过',next:'正在交付给 '+name}
     case 7:{
@@ -120,10 +133,10 @@ function status(f:WorkFlow,current:number,name:string,canvas?:WorkCanvas){
       const action=f.merge==='sending'?'全量测试通过，正在推送':batch?'第 '+batch.number+' 批'+
         (batch.step?'正在跑全量测试 · '+batch.phase+' '+batch.step+'/'+batch.total:'正在核对候选'):
         f.merge?'候选已进入合并队列':'等待候选入队'
-      return {action,
-      next:!first(f,'reply')?.completed_at?'全量测试通过后回复 '+name:first(f,'rollout')?'合并后换版，需要 '+name+' 按 Touch ID':'合并后收回工作树和分支'}
+      return {action,next:automatic?'推送到 main 后换版':!first(f,'reply')?.completed_at?'全量测试通过后回复 '+name:
+        first(f,'rollout')?'合并后换版，需要 '+name+' 按 Touch ID':'合并后收回工作树和分支'}
     }
-    case 8:return {action:touch?'等待 '+name+' 确认换版':f.rollout==='installing'?'正在换版':'宿主在准备新版',
+    case 8:return {action:touch?'等待 '+name+' 确认换版':f.rollout==='installing'?'正在换版':f.rollout==='ready'?'等待换版':'宿主在准备新版',
       next:touch?'按 Touch ID 后换版':'新版运行后核对版本',ask:touch}
     case 9:return {action:'宿主在收回资源',next:'清单四组都打勾后结束'}
     default:return {action:'已结束',next:'可在今天已结束中查阅'}
@@ -131,6 +144,8 @@ function status(f:WorkFlow,current:number,name:string,canvas?:WorkCanvas){
 }
 
 function meta(f:WorkFlow,now:number){
+  if(f.completed_ms!=null)return '共 '+elapsed(f.completed_ms)
+  if(flowResults[f.state])return '立项于 '+stamp(f.started_at)
   return f.first_reply_ms!=null?'从收件到回复 '+elapsed(f.first_reply_ms):'已过 '+elapsed(now-f.started_at)
 }
 function useTeam(id:string){
@@ -210,11 +225,11 @@ function Temporary({id,flow:f,board}:{id:string;flow?:WorkFlow;board:Board}){
   const list=members.toSorted((a,b)=>Number(!!active(b))-Number(!!active(a)))
   const model=f&&path(f,board.now,profile.name)
   const info=f&&model&&status(f,model.current,profile.name,view.canvas)
-  const open=()=>f?pick('flow',f.goal_id,id):pick('group',goal,id)
+  const open=()=>f?pick('flow',f.goal_id,f.origin==='improvement'?f.task_id:id):pick('group',goal,id)
   return <div role="button" tabIndex={0} className={'flow-panel gcard'+(f&&board.lit===f.task_id?' hl':'')}
     data-k={id} data-item={f?.task_id} onClick={open} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}}}>
     <div className="ghead"><span className="gt"><Icon name="hub"/></span><span className="gname">{name}</span>
-      <span className="tag" title="核心群为每件要动手的事建一个，做完回收">临时</span>
+      <span className="tag" title={model?.automatic?'宿主立项时建群，做完回收':'核心群为每件要动手的事建一个，做完回收'}>临时</span>
       <span className="mch">{list.slice(0,2).map(m=><span className={'mchip'+(active(m)?' on':'')} key={m.id}
         title={roles[m.role]+' · '+(m.activity?.action??(active(m)?'在做':'待命'))}>
         <Icon name={roleIcon[m.role]} size={13}/>{memberSuffix(id,m.id)}</span>)}
@@ -225,7 +240,7 @@ function Temporary({id,flow:f,board}:{id:string;flow?:WorkFlow;board:Board}){
     {f&&info&&model?<><p className="gmeta">{f.goal&&plainLine(f.goal)+' · '}{meta(f,board.now)}</p>
       <Strip model={model}/>
       <p className={'status'+(f.blocked?' err':info.ask?' ask':'')}>{info.action}
-        <span className="next">{first(f,'rollout')&&model.current===7&&<Icon name="finger" size={13}/>}{info.next}</span></p>
+        <span className="next">{(model.automatic?f.rollout==='awaiting':first(f,'rollout')&&model.current===7)&&<Icon name="finger" size={13}/>}{info.next}</span></p>
       <ChecklistMini flow={f}/></>:
       <p className="status">{group&&groupStatus(group)}<span className="next">查看群成员、任务与交流</span></p>}
   </div>
@@ -272,11 +287,11 @@ function Finished(){
     <div className="fgrp"><h3>今天<span>{matching.length} 件</span></h3>
       {matching.map(f=><div className="frow" key={f.task_id}>
         <span className="tx">{f.title}{f.mode==='question'&&<span className="why">问答</span>}</span>
-        <span className="path">{steps.map((label,i)=>{
-          const skip=f.mode==='question'?questionSkips.includes(i+1):f.mode==='material'&&[7,8].includes(i+1)
+        <span className="path">{steps.map((_,i)=>{
+          const label=stepLabel(f,i+1),skip=skipped(f,i+1)
           return <i key={label} className={skip?'skip':''} title={label+(skip?'不经过':'已完成')}/>
         })}</span>
-        <span className="cm">{f.first_reply_ms!=null&&'回复 '+elapsed(f.first_reply_ms)}{f.mode!=='question'&&' · 共 '+elapsed(f.finished_at!-f.started_at)}</span>
+        <span className="cm">{[f.first_reply_ms!=null&&'回复 '+elapsed(f.first_reply_ms),f.mode!=='question'&&'共 '+elapsed(f.finished_at!-f.started_at)].filter(Boolean).join(' · ')}</span>
       </div>)}
       {!matching.length&&<p className="empty">{query?'没有找到':'今天还没有已结束的事'}</p>}
     </div>
@@ -299,20 +314,32 @@ function Detail({flow:f,groupId,board}:{flow:WorkFlow;groupId:string;board:Board
   }
   return <div className="detail">
     <section className="flow-panel dl">
-      <div className="nav"><Return/><span className="tag">{team.group?.temporary?'临时群':'常驻群'} · {team.members.length} 人</span></div>
-      <div className="phead"><button className="group-entry" onClick={()=>groupId==='core'?go('members',''):go('group',f.goal_id,groupId)}>
-        <span className="gt"><Icon name="hub"/></span><b>{team.name}</b><Icon name="right" size={13}/></button></div>
+      <div className="nav"><Return/><span className="tag">{flowResults[f.state]?'清单记录':(team.group?.temporary?'临时群':'常驻群')+' · '+team.members.length+' 人'}</span></div>
+      {(team.group||groupId==='core')&&<div className="phead"><button className="group-entry" onClick={()=>groupId==='core'?go('members',''):go('group',f.goal_id,groupId)}>
+        <span className="gt"><Icon name="hub"/></span><b>{team.name}</b><Icon name="right" size={13}/></button></div>}
       <h1 className="dtitle">{f.title}</h1>
       <p className="dmeta">{f.goal&&<>目标 <button className="ref" onClick={()=>go('goal',f.goal_id)}>{plainLine(f.goal)}</button> · </>}
         {meta(f,board.now)} · 成员用时 {elapsed(f.member_ms)}</p>
-      <div className="dsec"><h3>流程<span>第 {model.current} 步 · {steps[model.current-1]}</span></h3><Strip model={model} detail/></div>
-      <div className="dsec"><h3>现在</h3><p className={'nowp'+(f.blocked?' err':info.ask?' ask':'')}>{info.action}</p>
+      <div className="dsec"><h3>流程<span>第 {model.current} 步 · {model.label}</span></h3><Strip model={model} detail/></div>
+      <div className="dsec"><h3>{flowResults[f.state]?'结果':'现在'}</h3><p className={'nowp'+(f.blocked?' err':info.ask?' ask':'')}>{info.action}</p>
         <p className="nextp">{info.next}</p>{info.ask&&<button className="btn" onClick={()=>pick('now')}>查看待决定</button>}</div>
-      <div className="dsec"><h3>成员</h3>{team.members.map(person)}
-        {groupId!=='core'&&!!helpers.length&&<><p className="subh">核心群来帮忙</p>{helpers.map(person)}</>}</div>
+      {!!team.members.length&&<div className="dsec"><h3>成员</h3>{team.members.map(person)}
+        {groupId!=='core'&&!!helpers.length&&<><p className="subh">核心群来帮忙</p>{helpers.map(person)}</>}</div>}
     </section>
     <Checklist key={f.task_id} flow={f} now={board.now}/>
   </div>
+}
+
+function Archived({task,board}:{task:string;board:Board}){
+  const [flow,show]=useState<WorkFlow>()
+  const [error,fail]=useState('')
+  useEffect(()=>{
+    let live=true
+    window.e0.flow(task).then(f=>{if(live)show(f)}).catch(e=>{if(live)fail(explain(e))})
+    return ()=>{live=false}
+  },[task])
+  return flow?<Detail flow={flow} groupId={flow.group_ids[0]??''} board={board}/>:
+    <section className="flow-panel fin"><Return/><p className="empty">{error||'正在读取清单'}</p></section>
 }
 
 export function WorkspaceScene(){
@@ -342,6 +369,7 @@ export function WorkspaceScene(){
     <section className="stage flow-ui" key={route.page==='flow'?route.item:route.page==='finished'?'finished':'grid'}>
       {route.page==='finished'?<Finished/>:selected?
         <Detail flow={selected} groupId={selected.group_ids.includes(route.item!)?route.item!:groupOf(selected)} board={board}/>:
+        route.page==='flow'&&view.canvas?.issue_lists.some(l=>l.task_id===route.item)?<Archived task={route.item!} board={board}/>:
         route.page==='flow'?<section className="flow-panel fin"><Return/><p className="empty">这件事已离开在办清单。</p></section>:
         <><div className="grid">{temporary.map(g=><Temporary key={g.id} id={g.id} flow={active.find(f=>f.group_ids.includes(g.id))} board={board}/>)}</div>
           {!temporary.length&&<div className="flow-panel no-groups"><Icon name="hub" size={26}/><b>当前没有临时群</b>

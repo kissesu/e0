@@ -321,14 +321,16 @@ export interface WorkItem {
 export interface RulePreview { category:string; scope:string; checks:string[] }
 export interface WorkFlow {
   task_id:string; rev:number; goal_id:string; goal?:string; goal_state?:string; title:string; mode:'question'|'planning'|'code'|'fix'|'material'
+  origin:'human'|'improvement'; state:'running'|'waiting'|'queued'|'done'|'failed'|'stopped'|'unknown'; progress?:string
   group_ids:string[]; items:WorkItem[]
   people:{id:string;group_id:string;kind:string;state:string;since:number}[]
   started_at:number; taken_at?:number; assigned_at?:number; candidate_at?:number; queued_at?:number; decision_at?:number
-  first_reply_ms?:number|null; member_ms:number; finished_at?:number
+  first_reply_ms?:number|null; member_ms:number; finished_at?:number; completed_ms?:number|null; pushed_at?:number
   blocked?:string; blocked_at?:number; reason?:string; merge?:string; rollout?:string
 }
 export interface WorkCanvas {
   active:WorkFlow[]; finished:WorkFlow[]
+  issue_lists:{issue_id:string;task_id:string;title:string;state:WorkFlow['state'];created_at:number}[]
   batch?:{at:number;number:number;lists:string[];step?:number;total?:number;phase?:string}|null
 }
 
@@ -459,6 +461,7 @@ export interface WorkspaceAPI extends AppearanceReader {
   identify(profile:{ name:string;color:number;image?:string }):Promise<void>
   openMonitor(to?: MonitorNavigate): Promise<void>
   checklist(task_id:string):Promise<{rule?:RulePreview}>
+  flow(task_id:string):Promise<WorkFlow>
   read(params: {
     goal_id?: string; detail_goal_id?: string; before?: number; query?: string; message_id?: string; artifact_id?: string
   }): Promise<View>
