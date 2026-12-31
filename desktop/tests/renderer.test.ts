@@ -608,11 +608,12 @@ test('设置从顶栏、⌘, 和 ⌘K 直达，六个二级页都能返回且不
   const {page}=await start(t)
   const titles=['外观','手机访问','模型账号','签名密钥','宿主与版本','登录时启动']
   await page.locator('.home .me .face').click()
-  await page.locator('.workflow .stage #card').waitFor()
+  await page.locator('#card .profile-line').waitFor()
   await page.keyboard.press('Meta+,')
   const rows=page.locator('#s-settings .row')
   await rows.first().waitFor()
-  assert.equal(await page.locator('.workflow .stage #card').count(),0)
+  assert.equal(await page.locator('#card').count(),1)
+  assert.equal(await page.locator('#card .profile-line').count(),0)
   assert.equal(await rows.count(),titles.length)
   const targets=['#appearance','.phone-access','#s-accounts','#s-key','#s-host','#card .row']
   for(const [i,title] of titles.entries()){
@@ -631,11 +632,12 @@ test('设置从顶栏、⌘, 和 ⌘K 直达，六个二级页都能返回且不
     }
   }
   await page.locator('.home [data-k=core] .group-entry').click()
-  await page.locator('.workflow .stage #card').waitFor()
+  await page.locator('#card #s-now').waitFor()
   assert.equal(await rows.count(),0)
   await button(page,'设置').click()
   await rows.first().waitFor()
-  assert.equal(await page.locator('.workflow .stage #card').count(),0)
+  assert.equal(await page.locator('#card').count(),1)
+  assert.equal(await page.locator('#card #s-now').count(),0)
 })
 
 test('搜索覆盖工作区和团队入口，空结果不会直接发消息',async t=>{
@@ -739,9 +741,9 @@ test('改进 e0 未指定源码目录时左栏保留目录入口，可从个人�
   const hint=page.locator('.home .source-entry')
   assert.match(await hint.innerText(),/改进 e0 · 未指定目录/)
   await page.locator('.home .me .face').click()
-  await page.locator('.stage #card .profile-line').waitFor()
+  await page.locator('#card .profile-line').waitFor()
   await hint.click()
-  await page.locator('.stage #card #s-src').waitFor()
+  await page.locator('#card #s-src').waitFor()
 })
 
 test('空画布能建立目标，实时和个人详情的打开及返回保持左栏原位',async t=>{
@@ -757,16 +759,19 @@ test('空画布能建立目标，实时和个人详情的打开及返回保持�
   assert.deepEqual(await home(),initialBox)
   await page.keyboard.press('Escape')
   await page.locator('#card').waitFor({state:'detached'})
+  // 个人卡和群卡浮在画布上，画布照常显示，关掉后左栏和画布都不动。
   await page.locator('.home .me .face').click()
-  await page.locator('.stage #card .profile-line').waitFor()
+  await page.locator('#card .profile-line').waitFor()
+  assert.ok(await page.locator('.no-groups').isVisible())
   assert.deepEqual(await home(),initialBox)
-  await button(page,'返回画布').click()
-  await page.locator('.no-groups').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('#card').waitFor({state:'detached'})
   assert.deepEqual(await home(),initialBox)
   await page.locator('.home [data-k=core] .group-entry').click()
-  await page.locator('.stage #card').waitFor()
+  await page.locator('#card #s-now').waitFor()
+  assert.ok(await page.locator('.no-groups').isVisible())
   await page.keyboard.press('Escape')
-  await page.locator('.no-groups').waitFor()
+  await page.locator('#card').waitFor({state:'detached'})
   assert.deepEqual(await home(),initialBox)
 })
 
@@ -1883,7 +1888,7 @@ test('按钮按用途着色，个人外观、选中项、目标跳转与顶栏�
 test('个人卡片不向使用者提供设计规范页',async t=>{
   const {page}=await start(t)
   await page.locator('.home .me .face').click()
-  await page.locator('.workflow .stage #card .profile-line').waitFor()
+  await page.locator('#card .profile-line').waitFor()
   assert.doesNotMatch(await page.locator('#card').innerText(),/外观|手机访问|模型账号|签名密钥|宿主与版本|登录时启动|设计规范/)
   await visit(page,'宿主与版本')
   await page.locator('#card').getByText('版本与换版',{exact:true}).waitFor()

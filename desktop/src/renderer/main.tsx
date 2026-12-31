@@ -465,7 +465,6 @@ function App() {
   }
   const previous=history.at(-1)
   const {type,item}=layer??{}
-  const onCanvas=['members','member','personal','group','goal','grant'].includes(route.page)
   const cardId=[route.page,goalCards.has(route.page)?route.goal_id:'',route.item,route.section].join(':')
   const navigation={identity:cardId,previous:previous&&titleOf(view,previous,profile.name),scroll:route.scroll}
   const content=<>
@@ -496,8 +495,8 @@ function App() {
       if(drawer.shown&&!drawer.discuss&&(e.target as Element).closest('.workspace-bar button'))drawer.hide()
     }}>
       <WorkspaceBar meter={meter} usage={type==="usage"?item??"":undefined}/>
-      <WorkspaceScene>{onCanvas&&<Card {...navigation} previous={navigation.previous??'画布'} reverse={reverse} back={back} close={()=>pick('canvas')}>{content}</Card>}</WorkspaceScene>
-      {route.page==='settings'&&route.item==='phone'?!type&&<PhoneSettings/>:!onCanvas&&!['canvas','flow','finished'].includes(route.page)&&
+      <WorkspaceScene/>
+      {route.page==='settings'&&route.item==='phone'?!type&&<PhoneSettings/>:!['canvas','flow','finished'].includes(route.page)&&
         <Card {...navigation} reverse={reverse} back={back} close={()=>pick('canvas')}>{content}</Card>}
       {view.model_warning&&<div role="status" className="model-warning">{view.model_warning}</div>}
 

@@ -27,7 +27,7 @@ async function shot(page:Page,name:string){
   await page.screenshot({path:join(output,name+'.png'),animations:'disabled',scale:'css'})
 }
 
-test('系统启动代理只登记一次，关闭后不自动重新登记，后台通知按前台会话分流',async t=>{
+test('系统启动代理首次登记，换版后仍开启的重新登记，关闭后不自动重新登记，后台通知按前台会话分流',async t=>{
   const {mkdtemp,rm}=await import('node:fs/promises')
   const scratch=await mkdtemp(join(tmpdir(),'login-'))
   t.after(()=>rm(scratch,{recursive:true,force:true}))
@@ -39,18 +39,22 @@ test('系统启动代理只登记一次，关闭后不自动重新登记，后�
     if(action==='disable')status='disabled'
     return status
   }
-  assert.equal(await loginItem(scratch,'startup',fake),'enabled')
-  assert.equal(await loginItem(scratch,'startup',fake),'enabled')
+  assert.equal(await loginItem(scratch,'startup','b1',fake),'enabled')
+  assert.equal(await loginItem(scratch,'startup','b1',fake),'enabled')
+  assert.equal(await loginItem(scratch,'startup','b2',fake),'enabled')
+  assert.equal(await loginItem(scratch,'startup','b2',fake),'enabled')
   status='requires-approval'
-  assert.equal(await loginItem(scratch,'startup',fake),'requires-approval')
-  assert.equal(await loginItem(scratch,'settings',fake),'requires-approval')
-  await assert.rejects(loginItem(scratch,'disable',async()=>status),/撤销/)
-  assert.equal(await loginItem(scratch,'disable',fake),'disabled')
-  assert.equal(await loginItem(scratch,'startup',fake),'disabled')
-  assert.deepEqual(calls,['enable','status','status','settings','disable','status'])
+  assert.equal(await loginItem(scratch,'startup','b2',fake),'requires-approval')
+  assert.equal(await loginItem(scratch,'settings','b2',fake),'requires-approval')
+  await assert.rejects(loginItem(scratch,'disable','b2',async()=>status),/撤销/)
+  assert.equal(await loginItem(scratch,'disable','b2',fake),'disabled')
+  assert.equal(await loginItem(scratch,'startup','b2',fake),'disabled')
+  assert.equal(await loginItem(scratch,'startup','b3',fake),'disabled')
+  assert.equal(await loginItem(scratch,'startup','b3',fake),'disabled')
+  assert.deepEqual(calls,['enable','status','refresh','status','status','settings','disable','status','refresh','status'])
   await unlink(join(scratch,'login-agent'))
-  assert.equal(await loginItem(scratch,'startup',async()=>'disabled'),'failed')
-  assert.equal(await loginItem(scratch,'startup',fake),'enabled')
+  assert.equal(await loginItem(scratch,'startup','b3',async()=>'disabled'),'failed')
+  assert.equal(await loginItem(scratch,'startup','b3',fake),'enabled')
   assert.equal(calls.at(-1),'enable')
   assert(awayFromMac('locked',1)&&awayFromMac('idle',1)&&awayFromMac('active',0))
   assert(!awayFromMac('active',1))

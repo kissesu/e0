@@ -376,8 +376,9 @@ fn messages(
             row["media"].as_array_mut().unwrap().push(file);
         }
         // 同任务可能有多次尝试、多人复核。回执只和实际答复同一成员的本次尝试关联。
+        // 先算出本页回复再按尝试号取回执，否则规划器会把大任务的全部事件逐条和投递比对。
         let sql = format!(
-            "WITH replies AS (
+            "WITH replies AS MATERIALIZED (
                SELECT i.key AS pos,m.task_id,m.member_id,d.seq AS delivered,{ANSWER_ATTEMPT} AS attempt
                FROM json_each(?) i JOIN messages m ON m.id=i.value
                  JOIN events d ON d.task_id=m.task_id AND d.member_id=m.member_id

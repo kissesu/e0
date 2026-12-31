@@ -931,3 +931,14 @@ done)
 ```sh
 (cd e0d && cargo test --test ensemble capability_upgrade_preserves_other_sections_manual_lines_drafts_and_inflight_snapshot -- --exact)
 ```
+
+## 12 月 31 日　弹窗慢、画布消失和换版后登录项失效
+
+- 对话和群卡读取慢：同任务的回执被逐条拿去和投递比对，总规划一次读 1.7 s。改成先算出本页回复再取回执，同一份数据 30 ms。
+- 核心群、群、成员和个人的卡片浮在画布右侧，画布照常显示。「在做」一行不再撑出卡外，设置只留一个箭头，来源入口回到首页卡内。
+- 启动代理是临时签名，系统只放行登记时那一份程序，换版后反复退出。现在仍开启的在换版后按新程序重新登记一次。
+
+```sh
+(cd e0d && cargo test --test view)
+(cd desktop && node scripts/build.mjs && npx tsx --test tests/cards.test.ts tests/renderer.test.ts tests/phone.test.ts tests/feedback.test.ts)
+```

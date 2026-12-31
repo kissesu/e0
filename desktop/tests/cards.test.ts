@@ -253,9 +253,11 @@ async function fits(page: Page) {
       return {overflow:n.scrollWidth-n.clientWidth,height:card.offsetHeight,x:box.x,y:box.y,right:box.right,bottom:box.bottom}
     })
     assert.equal(size.overflow,0,width+' 下卡片不能横向滚动')
+    // 卡片浮在画布右侧，不盖左栏，画布照常露在左边。
+    const home=await page.locator('.workflow .home').boundingBox()
     const stage=await page.locator('.workflow .stage').boundingBox()
-    assert.ok(stage&&size.x>=stage.x&&size.y>=stage.y&&size.right<=width&&size.bottom<=height&&
-      Math.abs(size.height-stage.height)<1,JSON.stringify({size,stage}))
+    assert.ok(home&&stage&&size.x>=home.x+home.width&&size.right<=width&&size.bottom<=height&&stage.x<size.x,
+      JSON.stringify({size,home,stage}))
   }
 }
 
@@ -279,7 +281,7 @@ for (const rich of [true, false]) test((rich ? '满员工作' : '全部待命') 
   // 首次加载受 GPU 编译影响。先验证页面实际成帧，再计量控件响应。
   assert.ok((await page.screenshot({timeout:15000})).length>0)
   await page.locator('.home [data-k=core] .group-entry').click()
-  await card.locator('.back').waitFor()
+  await card.locator('#s-now').waitFor()
   assert.equal(await page.locator('.home .mrow').count(),rich?7:0)
   assert.equal(await page.locator('.home .standby').count(),rich?0:7)
   assert.equal(await card.locator('.card-settings[open]').count(),0)
@@ -459,9 +461,14 @@ test('目标和群变更先限定范围再计数、翻页、查找和筛选，�
   await settings(card)
   await card.locator('#s-changes').getByText('65',{exact:true}).waitFor()
   await card.locator('#s-changes').click()
-  const next=card.getByRole('button',{name:'下一页'})
+  const next=card.getByRole('button',{name:'下一页'}),delivered=card.getByText(/^交付 · /)
   await card.locator('.change-list button.cg').first().waitFor()
-  for(let i=0;i<65&&!await card.getByText(/^交付 · /).count();i++)await next.click()
+  // 翻到已读出的最后一页会向宿主补读，读完后交付记录出现在本页，或下一页恢复可点。
+  for(let i=0;i<65;i++){
+    await delivered.or(card.locator('.pager button:enabled',{hasText:'下一页'})).first().waitFor()
+    if(await delivered.count())break
+    await next.click()
+  }
   assert.ok(await next.isDisabled())
   await card.getByText(/^交付 · /).click()
   assert.deepEqual(monitors.at(-1),{event_id:'EV-old-64'})
@@ -734,11 +741,11 @@ test('实时只列正在工作的群，计数和状态与画布相同，等待�
   assert.equal(await page.locator('.gcard .mchip').filter({hasText:'另 5 人'}).count(),1)
   assert.doesNotMatch(await doing.innerText(),/排期群|已完成|待命/)
   await doing.getByText('界面复核群',{exact:true}).click()
-  await page.locator('.stage #card #s-now .doing').first().waitFor()
+  await card.locator('#s-now .doing').first().waitFor()
   assert.equal(await card.locator('#s-now .doing').count(),3)
+  assert.equal(await page.locator('.stage .gcard').count(),2)
   await card.getByRole('button',{name:'返回实时'}).click()
   await doing.getByText('界面复核群',{exact:true}).waitFor()
-  assert.equal(await page.locator('.stage #card').count(),0)
   const data=state.collaboration!
   for(const member of data.now!)member.state='waiting'
   await refresh()

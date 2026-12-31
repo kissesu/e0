@@ -24,6 +24,12 @@ int main(int argc, const char *argv[]) {
                 [agent registerAndReturnError:&error];
                 status = agent.status;
             }
+        } else if (!strcmp(argv[1], "refresh")) {
+            // 系统按登记时的签名放行代理。换版后的程序签名不同，仍开启时按新程序重新登记。
+            if (status == SMAppServiceStatusEnabled) {
+                if ([agent unregisterAndReturnError:&error]) [agent registerAndReturnError:&error];
+                status = agent.status;
+            }
         } else if (!strcmp(argv[1], "disable")) {
             [agent unregisterAndReturnError:&error];
             status = agent.status;

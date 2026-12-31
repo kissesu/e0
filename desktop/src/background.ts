@@ -1,24 +1,26 @@
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { LoginAction, LoginStatus, Notice, NotificationAccess } from './api'
 
-async function manage(action:LoginAction){
+async function manage(action:LoginAction|'refresh'){
   const helper=join(process.resourcesPath,'runtime/e0-login.app/Contents/MacOS/e0-login')
   const {stdout}=await promisify(execFile)(helper,[action],{timeout:10000})
   return stdout.trim()
 }
 
 // 首次成功登记以后只读系统状态，尊重用户关闭登录启动的选择。
-export async function loginItem(profile:string,action:LoginAction|'startup',invoke=manage):Promise<LoginStatus>{
+// 系统只放行登记时那一份代理程序。临时签名每次构建都不同，换版后仍开启的按新程序重新登记一次。
+export async function loginItem(profile:string,action:LoginAction|'startup',build:string,invoke=manage):Promise<LoginStatus>{
   const seen=join(profile,'login-agent')
-  const command=action==='startup'?(existsSync(seen)?'status':'enable'):action
+  const known=existsSync(seen)?readFileSync(seen,'utf8'):undefined
+  const command=action!=='startup'?action:known==null?'enable':known===build?'status':'refresh'
   const result=await invoke(command)
   if(result!=='enabled'&&result!=='disabled'&&result!=='requires-approval')throw Error('系统未返回登录项状态')
   if(command==='disable'&&result!=='disabled')throw Error('未能撤销登录启动项')
   if(command==='enable'&&result==='disabled')return 'failed'
-  if(command==='enable'||command==='disable')writeFileSync(seen,'1',{mode:0o600})
+  if(command==='enable'||command==='disable'||command==='refresh')writeFileSync(seen,build,{mode:0o600})
   return result
 }
 

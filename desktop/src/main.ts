@@ -32,7 +32,7 @@ let loginState:LoginStatus='development'
 async function updateLogin(action:LoginAction|'startup'){
   if(!app.isPackaged||process.env.CFFIXED_USER_HOME)return 'development'
   let next:LoginStatus
-  try{next=await loginItem(profile,action)}
+  try{next=await loginItem(profile,action,JSON.parse(readFileSync(join(process.resourcesPath,'release.json'),'utf8')).build)}
   catch(e){
     console.error('登录启动项操作失败',e)
     if(action==='settings')throw Error('无法打开系统设置。请进入「通用 → 登录项与扩展」。')

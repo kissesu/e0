@@ -309,7 +309,7 @@ test('后台数据迟到时用最后一次布局先画完整外框，首帧不�
   await page.waitForFunction(()=>!!localStorage.getItem('e0.workspace.layout'))
   const before=await page.locator('.home [data-k=core]').boundingBox()
   await page.locator('.home [data-k=core] .group-entry').click()
-  await page.locator('.workflow .stage #card').waitFor()
+  await page.locator('#card').waitFor()
   await page.keyboard.press('Escape')
   await page.locator('.workflow .hostbar').waitFor()
   assert.deepEqual(await page.locator('.home [data-k=core]').boundingBox(),before)

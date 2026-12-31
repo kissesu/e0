@@ -21,6 +21,10 @@
 #card .card-summary .ch p .lk{max-width:calc(100% - 9em);vertical-align:bottom}
 #card .card-summary .ch .chip{flex:none}
 #card .card-summary .sec{margin-top:13px;padding-top:12px}
+#card .card-settings{margin-top:12px}
+#card .card-settings>summary{display:flex;align-items:center;gap:6px;width:fit-content;padding:3px 9px 3px 7px;list-style:none}
+#card .card-settings>summary::-webkit-details-marker{display:none}
+#card .card-settings[open]>summary svg{transform:rotate(90deg)}
 #card .card-menu{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;border-top:1px solid var(--line);margin-top:14px;padding-top:6px}
 #card .card-entry{display:grid;grid-template-columns:17px auto minmax(0,1fr) 13px;align-items:center;gap:10px;width:calc(100% + 16px);margin-inline:-8px;padding-inline:8px;height:38px;border-radius:10px;transition:background .2s}
 #card .card-entry:hover{background:#2b64fa0d}
@@ -28,11 +32,11 @@
 #card .card-entry>svg{color:var(--mute)}
 #card .card-entry:hover>svg{color:var(--acc)}
 #card .card-entry>span{font-size:13px;color:var(--mute);text-align:right;font-variant-numeric:tabular-nums}
-#card :is(.card-entry,.doing)>span:not(.turn-role){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#card .doing{display:flex;align-items:center;gap:8px;font-size:13px;line-height:27px}
+#card :is(.card-entry,.doing)>span:not(.turn-role,.tile){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#card .doing{display:flex;align-items:center;gap:8px;width:100%;padding:2px 8px;border-radius:6px;font-size:13px;line-height:27px}
 #card .doing b{font-size:12px;font-weight:600;max-width:25%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#card .doing>span:not(.turn-role){flex:1;color:var(--ink2)}
-#card .doing.waiting>span:not(.turn-role){color:var(--ask)}
+#card .doing>span:not(.turn-role,.tile){flex:1;color:var(--ink2)}
+#card .doing.waiting>span:not(.turn-role,.tile){color:var(--ask)}
 #card .doing small{flex:none;font-variant-numeric:tabular-nums}
 #card .card-controls{display:flex;align-items:stretch;gap:6px;margin:8px 0 10px}
 #card .card-controls .cq{flex:1;min-width:0;margin:0}

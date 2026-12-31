@@ -1,4 +1,4 @@
-import {useEffect, useState, type ReactNode} from 'react'
+import {useEffect, useState} from 'react'
 import type {Goal, LiveGroup, LiveMember, LiveStep, View, WorkCanvas, WorkFlow, WorkGroup, WorkItem} from '../api'
 import {elapsed} from '../duration'
 import {memberSuffix, pending, roles, useWorkspace} from './common'
@@ -315,7 +315,7 @@ function Detail({flow:f,groupId,board}:{flow:WorkFlow;groupId:string;board:Board
   </div>
 }
 
-export function WorkspaceScene({children}:{children?:ReactNode}){
+export function WorkspaceScene(){
   const {view,route,go,open}=useWorkspace()
   const [now,tick]=useState(Date.now)
   const [lit,light]=useState<string>()
@@ -339,15 +339,15 @@ export function WorkspaceScene({children}:{children?:ReactNode}){
       {permanent.map(id=><Resident key={id} id={id} board={board} flows={active.filter(f=>groupOf(f)===id)}/>)}
       {source&&<button className="source-entry" onClick={()=>go('grant','e0-self')}>改进 e0 · 未指定目录<Icon name="right"/></button>}
     </aside>
-    <section className={'stage'+(children?'':' flow-ui')} key={route.page==='flow'?route.item:route.page==='finished'?'finished':'grid'}>
-      {children|| (route.page==='finished'?<Finished/>:selected?
+    <section className="stage flow-ui" key={route.page==='flow'?route.item:route.page==='finished'?'finished':'grid'}>
+      {route.page==='finished'?<Finished/>:selected?
         <Detail flow={selected} groupId={selected.group_ids.includes(route.item!)?route.item!:groupOf(selected)} board={board}/>:
         route.page==='flow'?<section className="flow-panel fin"><Return/><p className="empty">这件事已离开在办清单。</p></section>:
         <><div className="grid">{temporary.map(g=><Temporary key={g.id} id={g.id} flow={active.find(f=>f.group_ids.includes(g.id))} board={board}/>)}</div>
           {!temporary.length&&<div className="flow-panel no-groups"><Icon name="hub" size={26}/><b>当前没有临时群</b>
             <p>需要动手的事由核心群拆出清单，分派后在这里查看进度。</p>
             <button className="btn pri" onClick={()=>open('establish')}><Icon name="plus" size={13}/>建立新目标</button></div>}
-          <Host board={board}/></>)}
+          <Host board={board}/></>}
     </section>
   </main>
 }
