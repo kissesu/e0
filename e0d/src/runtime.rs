@@ -463,12 +463,11 @@ impl Runtime {
                     log_error("核对移交前的控制状态失败", &e)
                 }
             } else {
-                let due=self.store.read(|db|Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM follows f CROSS JOIN settings s
-                    LEFT JOIN goals p ON p.id=f.goal_id WHERE f.kind='reminder' AND f.state='active' AND f.due_at<=? AND s.follows_paused=0 AND coalesce(p.state,'active')='active')",[now()],|r|r.get::<_,bool>(0))?));
+                let due = self.store.read(|db| follow::due(db, now()));
                 if matches!(due, Ok(true)) {
                     match self.store.write(|db| follow::timers(db, now())) {
                         Ok(n) if n > 0 => self.notify(),
-                        Err(e) => log_error("送达提醒失败", &e),
+                        Err(e) => log_error("派发到期跟进失败", &e),
                         _ => {}
                     }
                 }

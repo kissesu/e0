@@ -26,10 +26,10 @@ pub(crate) fn assign(db: &Connection, goal: &str, member: &str, by: &str) -> Res
         )? == 1,
         "分管需要有效目标和核心群协调者"
     );
-    db.execute("UPDATE jobs SET member_id=? WHERE state='queued' AND kind='human' AND attempt_id='' AND task_id IN
+    db.execute("UPDATE jobs SET member_id=? WHERE state='queued' AND kind IN ('human','commitment') AND attempt_id='' AND task_id IN
         (SELECT id FROM tasks WHERE group_id='core' AND goal_id=?)",params![member,goal])?;
     db.execute("UPDATE tasks SET member_id=? WHERE goal_id=? AND group_id='core' AND state='queued' AND EXISTS(
-        SELECT 1 FROM jobs j WHERE j.task_id=tasks.id AND j.kind='human' AND j.state='queued' AND j.attempt_id='')",params![member,goal])?;
+        SELECT 1 FROM jobs j WHERE j.task_id=tasks.id AND j.kind IN ('human','commitment') AND j.state='queued' AND j.attempt_id='')",params![member,goal])?;
     db.execute("UPDATE handoffs SET recipient=? WHERE goal_id=? AND kind='result' AND read_by='' AND target_job='' AND recipient IN (SELECT id FROM members WHERE group_id='core' AND role='co')",params![member,goal])?;
     event(
         db,

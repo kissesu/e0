@@ -638,6 +638,13 @@ fn execute(
         "e0_commitment" => {
             let key = if let Some(key) = args["id"].as_str() {
                 ensure!(args["text"].is_null()&&args["due_at"].is_null()&&db.execute("UPDATE commitments SET state='done',closed_at=? WHERE id=? AND goal_id=? AND state='open' AND (member_id=? OR ?='co')",params![now(),key,a.goal,a.member,a.role])?==1,"没有可完成的本目标承诺");
+                // 原回合可能在跟进排队后兑现。只收回尚未领取、未经修订的那次派发。
+                if let Some(task) = db.query_row(
+                    "SELECT id FROM tasks WHERE origin='commitment' AND follow_id=? AND state='queued' AND rev=1",
+                    [key], |r| r.get::<_, String>(0),
+                ).optional()? {
+                    crate::control::stop_by(db, &task, "承诺已兑现", "host")?;
+                }
                 key.to_owned()
             } else {
                 let key = id("CM");

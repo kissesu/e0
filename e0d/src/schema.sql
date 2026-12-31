@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS tasks(
 CREATE INDEX IF NOT EXISTS task_flow ON tasks(flow_id);
 CREATE INDEX IF NOT EXISTS task_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS task_goal ON tasks(goal_id,state);
+CREATE UNIQUE INDEX IF NOT EXISTS commitment_task ON tasks(follow_id) WHERE origin='commitment';
 CREATE TABLE IF NOT EXISTS jobs(
  id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id),member_id TEXT NOT NULL,kind TEXT NOT NULL,
  prompt TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'queued',rev INTEGER NOT NULL,created_at INTEGER NOT NULL,
@@ -101,6 +102,7 @@ CREATE TABLE IF NOT EXISTS commitments(
  id TEXT PRIMARY KEY,goal_id TEXT NOT NULL,task_id TEXT NOT NULL,member_id TEXT NOT NULL,
  text TEXT NOT NULL,due_at INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'open',created_at INTEGER NOT NULL,closed_at INTEGER
 );
+CREATE INDEX IF NOT EXISTS commitment_queue ON commitments(due_at) WHERE state='open';
 CREATE TABLE IF NOT EXISTS follows(
  id TEXT PRIMARY KEY,goal_id TEXT NOT NULL,kind TEXT NOT NULL,text TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'active',
  rev INTEGER NOT NULL DEFAULT 1,due_at INTEGER,period INTEGER NOT NULL DEFAULT 0,clock TEXT NOT NULL DEFAULT '',

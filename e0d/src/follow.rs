@@ -303,10 +303,24 @@ pub fn local(db: &Connection, task: &str, text: &str, plan: &Path) -> Result<Opt
     )))
 }
 
+const DUE_REMINDERS: &str = "SELECT f.* FROM follows f CROSS JOIN settings s LEFT JOIN goals p ON p.id=f.goal_id
+    WHERE f.state='active' AND f.kind='reminder' AND f.due_at<=?1 AND NOT s.follows_paused AND coalesce(p.state,'active')='active'";
+const DUE_COMMITMENTS: &str = "SELECT c.id,c.goal_id,c.task_id,c.due_at FROM commitments c
+    JOIN tasks t ON t.id=c.task_id CROSS JOIN settings s LEFT JOIN goals g ON g.id=c.goal_id
+    WHERE c.state='open' AND c.due_at<=?1 AND NOT s.follows_paused AND (c.goal_id='' OR g.state='active')
+    AND t.state NOT IN ('stopped','unknown')
+    AND NOT EXISTS(SELECT 1 FROM tasks WHERE origin='commitment' AND follow_id=c.id)";
+
+pub(crate) fn due(db: &Connection, at: i64) -> Result<bool> {
+    Ok(db.query_row(
+        &format!("SELECT EXISTS({DUE_REMINDERS}) OR EXISTS({DUE_COMMITMENTS})"),
+        [at],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn timers(db: &Connection, at: i64) -> Result<usize> {
-    let items=query(db,"SELECT f.* FROM follows f CROSS JOIN settings s LEFT JOIN goals p ON p.id=f.goal_id
-        WHERE f.state='active' AND f.kind='reminder' AND f.due_at<=? AND NOT s.follows_paused AND coalesce(p.state,'active')='active'
-        ORDER BY f.due_at",[at])?;
+    let items = query(db, &format!("{DUE_REMINDERS} ORDER BY f.due_at"), [at])?;
     for f in &items {
         let due = f["due_at"].as_i64().unwrap();
         let period = f["period"].as_i64().unwrap();
@@ -353,7 +367,30 @@ pub fn timers(db: &Connection, at: i64) -> Result<usize> {
             json!({"follow_id":key}),
         )?;
     }
-    Ok(items.len())
+    // 跟进任务按承诺去重，承诺仍由成员核实后显式关闭。
+    let commitments = query(db, &format!("{DUE_COMMITMENTS} ORDER BY c.due_at"), [at])?;
+    for c in &commitments {
+        let key = field(c, "id");
+        let task = new_task(db, field(c, "goal_id"), "commitment", "", "跟进到期承诺")?;
+        let owner: String = db.query_row(
+            "UPDATE tasks SET follow_id=? WHERE id=? RETURNING member_id",
+            params![key, task],
+            |r| r.get(0),
+        )?;
+        let prompt = format!(
+            "请核对原任务 {} 的到期承诺 {key}，跟进未完成的工作。兑现后用 e0_commitment 提交该 id。",
+            field(c, "task_id")
+        );
+        enqueue(db, &task, &owner, "commitment", &prompt)?;
+        event(
+            db,
+            "commitment.due",
+            &task,
+            "host",
+            json!({"id":key,"source_task":c["task_id"],"due_at":c["due_at"]}),
+        )?;
+    }
+    Ok(items.len() + commitments.len())
 }
 
 pub fn scan(store: &Store) -> Result<()> {
