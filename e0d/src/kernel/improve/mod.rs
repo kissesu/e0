@@ -141,12 +141,15 @@ pub(super) fn close_group(db: &Connection, group: &str, reason: &str) -> Result<
             params![reason, now(), group],
         )? == 1
     {
+        let goal: String = db.query_row("SELECT goal_id FROM groups WHERE id=?", [group], |r| {
+            r.get(0)
+        })?;
         event(
             db,
             "group.closing",
             "",
             "host",
-            json!({"group_id":group,"goal_id":GOAL,"reason":reason}),
+            json!({"group_id":group,"goal_id":goal,"reason":reason}),
         )?;
     }
     Ok(())

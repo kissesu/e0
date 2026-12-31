@@ -975,3 +975,12 @@ launchctl print gui/501/local.e0.guard | grep -E 'last exit code|cdhash' -A2
 ```sh
 (cd e0d && cargo test --lib checklist::tests::host_runs_one_named_case_with_a_persistent_build_cache -- --exact)
 ```
+
+## 12 月 31 日　终止也结束失联的任务，并解散空出来的临时群
+
+- 本人终止所有工作后，画布上仍挂着 12 月 30 日的两个临时群。它们各有一个任务当天失联（结果未知，没有清单工作树）。终止原来只停排队、在办、等待和带工作树的失联任务，停下的工作也不解散它的临时群，所以这两个群一直留着。
+- 现在终止会停下整棵任务树里的失联任务，原回执照旧保留；群里没有别的在办工作时由宿主安排解散，资源收回后进入解散。
+
+```sh
+(cd e0d && cargo test --test groups stopping_work_ends_lost_contact_tasks_and_dissolves_their_temporary_group -- --exact)
+```

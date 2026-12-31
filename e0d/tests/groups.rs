@@ -721,6 +721,40 @@ fn stopped_nested_work_and_unknown_results_never_replay_a_native_action() -> Res
 }
 
 #[test]
+fn stopping_work_ends_lost_contact_tasks_and_dissolves_their_temporary_group() -> Result<()> {
+    let t = Team::new()?;
+    let core = t.goal()?;
+    t.plan(&core, &["核对"])?;
+    let g = t.group(&core, "核对", true)?;
+    t.prepare(&g)?;
+    let delegated = t.receive(&t.assign(&core, &g)?)?;
+    t.store.write(|db| {
+        // 12 月 30 日以前的任务没有清单工作树，失联后也要能停。
+        db.execute(
+            "UPDATE tasks SET worktree='' WHERE id=?",
+            [field(&delegated, "id")],
+        )?;
+        queue::unknown(db, field(&delegated, "job_id"), "外部执行结果待核对")
+    })?;
+    t.settle()?;
+    assert_eq!(t.task(&delegated)?["state"], "unknown");
+    t.store
+        .write(|db| control::stop(db, field(&core, "id"), "本人终止"))?;
+    t.settle()?;
+    assert_eq!(t.task(&delegated)?["state"], "stopped");
+    assert_eq!(t.lifecycle(&g)?["stage"], "closing");
+    // 宿主收回停下任务的资源后，群进入解散。
+    environment::cleanup(&t.store, &t.task(&delegated)?)?;
+    t.settle()?;
+    let group = t.lifecycle(&g)?;
+    assert_eq!(
+        group["stage"], "releasing",
+        "停下的临时群仍在画布上：{group}"
+    );
+    Ok(())
+}
+
+#[test]
 fn internal_direct_messages_never_publish_followup_feedback_to_a_human() -> Result<()> {
     let t = Team::new()?;
     let core = t.goal()?;

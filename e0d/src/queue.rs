@@ -470,7 +470,7 @@ pub(crate) fn finish_task(
         .query_row(
             &format!(
                 "UPDATE tasks SET state=?,progress=?,updated_at=?,resume_at=NULL,rev=rev+?
-        WHERE id=? AND (state IN {OPEN_TASKS} OR (?1='stopped' AND state='unknown' AND worktree LIKE 'W-%')) RETURNING rev,origin,source,group_id"
+        WHERE id=? AND (state IN {OPEN_TASKS} OR (?1='stopped' AND state='unknown')) RETURNING rev,origin,source,group_id"
             ),
             params![
                 state.as_str(),

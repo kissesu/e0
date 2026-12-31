@@ -331,11 +331,11 @@ pub fn stop(db: &Connection, task: &str, why: &str) -> Result<()> {
 }
 
 pub(crate) fn stop_by(db: &Connection, task: &str, why: &str, actor: &str) -> Result<()> {
+    // 结果未知的任务一并停下，原回执照旧保留。
     let affected=query(db,"WITH RECURSIVE tree(id) AS (SELECT id FROM tasks WHERE id=? UNION SELECT t.id FROM tasks t JOIN tree ON t.parent_id=tree.id)
-        SELECT id FROM tasks WHERE id IN tree AND (state IN ('queued','running','waiting')
-        OR (state='unknown' AND worktree LIKE 'W-%'))",[task])?;
-    for t in affected {
-        let key = field(&t, "id");
+        SELECT id,group_id FROM tasks WHERE id IN tree AND state IN ('queued','running','waiting','unknown')",[task])?;
+    for t in &affected {
+        let key = field(t, "id");
         db.execute("UPDATE jobs SET state='stopped' WHERE task_id=? AND state IN ('running','queued','claimed','waiting')",[key])?;
         db.execute("UPDATE follows SET state='paused',rev=rev+1,pending='',observed='',error='复核已停止' WHERE pending=? AND state='active'",[key])?;
         crate::queue::finish_task(
@@ -346,6 +346,19 @@ pub(crate) fn stop_by(db: &Connection, task: &str, why: &str, actor: &str) -> Re
             actor,
             json!({"why":why,"root":task}),
         )?;
+    }
+    // 停下的工作不会再有协调者来解散它的临时群。群里没有别的在办工作时，由宿主安排解散。
+    for t in &affected {
+        let group = field(t, "group_id");
+        let idle: bool = db.query_row(
+            "SELECT temporary=1 AND NOT EXISTS(SELECT 1 FROM tasks WHERE group_id=?1
+                AND state IN ('queued','running','waiting','unknown')) FROM groups WHERE id=?1",
+            [group],
+            |r| r.get(0),
+        )?;
+        if idle {
+            super::improve::close_group(db, group, why)?;
+        }
     }
     Ok(())
 }
